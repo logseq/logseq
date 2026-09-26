@@ -274,7 +274,9 @@
    (when-not (string? repo-or-conn)
      (ensure-storage-ready! repo-or-conn))
    (let [expand-tx? (and (not (string? repo-or-conn))
-                         (not (:replay-datoms? tx-meta)))
+                         (not (:replay-datoms? tx-meta))
+                         ;; an undo/redo replaying recorded datoms is the whole change: add nothing
+                         (not (:undo-redo/replay-tx-datoms? tx-meta)))
          tx-data (->> tx-data
                       entity->db-id
                       (map (fn [m]
