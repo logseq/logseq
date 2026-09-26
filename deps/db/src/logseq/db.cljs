@@ -224,10 +224,14 @@
                       (remove (fn [m] (or ;; db/id
                                        (integer? m)
                                        (empty? m)))))
-         tx-data (if expand-tx?
+         ;; An undo/redo replaying recorded datoms (local graphs) is the whole change, in
+         ;; order: add nothing, and keep an op that repeats after its opposite
+         expand-deletes? (and expand-tx?
+                              (not (:undo-redo/replay-tx-datoms? tx-meta)))
+         tx-data (if expand-deletes?
                    (delete-blocks/expand-delete-blocks-tx @repo-or-conn tx-data tx-meta)
                    tx-data)
-         delete-blocks-tx (when expand-tx?
+         delete-blocks-tx (when expand-deletes?
                             (delete-blocks/update-refs-history @repo-or-conn tx-data tx-meta))
          tx-data (concat tx-data delete-blocks-tx)
          tx-meta (dissoc tx-meta :replay-datoms?)]
