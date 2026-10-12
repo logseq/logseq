@@ -83,7 +83,7 @@
 (defn- reject-ws-upgrade!
   [^js socket status reason]
   (.write socket
-          (str "HTTP/1.1 " status " Conflict\r\n"
+          (str "HTTP/1.1 " status " " (get {409 "Conflict" 500 "Internal Server Error"} status "Error") "\r\n"
                "Connection: close\r\n"
                "Content-Type: application/json\r\n\r\n"
                "{\"error\":\"" reason "\"}"))
@@ -180,9 +180,12 @@
                                            (handle-ws-connection ctx user ws-socket)))
                          (reject-ws-upgrade! socket 409 "graph not ready")))
                      (.destroy socket)))
+                 ;; an auth error (a malformed token, a JWKS fetch failure) or a
+                 ;; failed readiness check: answer, as an HTTP request gets a 500
                  (p/catch (fn [error]
                             (log/error :db-sync/ws-error error)
-                            (.destroy socket))))))
+                            (when-not (.-destroyed socket)
+                              (reject-ws-upgrade! socket 500 "server error")))))))
       (p/let [_ (js/Promise.
                  (fn [resolve]
                    (.listen server (:port cfg)
