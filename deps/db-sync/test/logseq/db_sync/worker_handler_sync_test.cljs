@@ -330,7 +330,7 @@
 
 (deftest handle-http-answers-500-when-an-async-route-fails-test
   (async done
-         (let [request (js/Request. "http://localhost/sync/graph-1/tx/batch"
+         (let [request (js/Request. "http://localhost/tx/batch"
                                     #js {:method "POST" :body "not json"})]
            (-> (p/let [response (sync-handler/handle-http #js {} request)
                        body (json-body response)]
@@ -2007,7 +2007,7 @@
                          :conn conn
                          :schema-ready true
                          :sql sql}
-               {:keys [request]} (request-url "/sync/graph-1/snapshot/stream?graph-id=graph-1")
+               {:keys [request]} (request-url "/snapshot/stream?graph-id=graph-1")
                original-compression-stream (.-CompressionStream js/globalThis)
                restore! #(aset js/globalThis "CompressionStream" original-compression-stream)]
            (aset js/globalThis
@@ -2053,7 +2053,7 @@
                          :conn conn
                          :schema-ready true
                          :sql sql}
-               {:keys [request]} (request-url "/sync/graph-1/snapshot/stream?graph-id=graph-1")]
+               {:keys [request]} (request-url "/snapshot/stream?graph-id=graph-1")]
            (-> (p/with-redefs [storage/snapshot-index (fn [_sql]
                                                        {:metadata-rows [(first rows)] :node-addresses [2]})
                                storage/snapshot-node-rows (fn [_sql _addresses] [(second rows)])]

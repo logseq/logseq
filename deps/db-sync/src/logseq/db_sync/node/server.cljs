@@ -64,7 +64,10 @@
 (defn- <authorized-user
   [env graph-id request]
   (p/let [claims (auth/auth-claims request env)
-          user (presence/claims->user claims)
+          ;; Tokens granted to third-party OAuth clients are confined to the
+          ;; semantic API surface; they never open a sync WebSocket.
+          user (when (and claims (not (auth/third-party-oauth-token? claims env)))
+                 (presence/claims->user claims))
           allowed? (when user (index/<user-has-access-to-graph? (aget env "DB") graph-id (:user-id user)))]
     (when allowed? user)))
 
