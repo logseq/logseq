@@ -224,10 +224,13 @@
                       (remove (fn [m] (or ;; db/id
                                        (integer? m)
                                        (empty? m)))))
-         tx-data (if expand-tx?
+         ;; An EDN import reuses the ids it retracts: cleanup would delete imported history
+         cleanup-deleted-blocks? (and expand-tx?
+                                      (not (:logseq.db.sqlite.export/imported-data? tx-meta)))
+         tx-data (if cleanup-deleted-blocks?
                    (delete-blocks/expand-delete-blocks-tx @repo-or-conn tx-data tx-meta)
                    tx-data)
-         delete-blocks-tx (when expand-tx?
+         delete-blocks-tx (when cleanup-deleted-blocks?
                             (delete-blocks/update-refs-history @repo-or-conn tx-data tx-meta))
          tx-data (concat tx-data delete-blocks-tx)
          tx-meta (dissoc tx-meta :replay-datoms?)]
