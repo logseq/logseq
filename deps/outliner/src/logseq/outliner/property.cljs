@@ -607,7 +607,7 @@
       :else
       ;; only value-ref-property types should call this
       (when-let [v' (if (and number-property? (string? v))
-                      (parse-double v)
+                      (fail-parse-double v) ; non-number text is refused, not turned into nil
                       v)]
         (find-or-create-property-value conn property-id v' block-id)))))
 
