@@ -282,13 +282,20 @@
                    ;; Re-point descendant :block/page at the surviving page.
                    ;; block->page / move-to-library: descendants still point at the
                    ;; old page. page->block: they still point at the demoted page.
+                   ;; The walk stops at a nested page: its blocks belong to it.
                    children-page-tx (fn [page-id]
-                                      (keep (fn [child-id]
-                                              (let [child (d/entity db-after child-id)]
-                                                (when (and child (not (ldb/page? child)))
-                                                  {:db/id child-id
-                                                   :block/page page-id})))
-                                            (ldb/get-block-full-children-ids db-after id)))]
+                                      (loop [parent-ids [id]
+                                             tx []]
+                                        (if-let [parent-id (first parent-ids)]
+                                          (let [child-ids (->> (d/datoms db-after :avet :block/parent parent-id)
+                                                               (map :e)
+                                                               (remove #(ldb/page? (d/entity db-after %))))]
+                                            (recur (into (rest parent-ids) child-ids)
+                                                   (into tx (map (fn [child-id]
+                                                                   {:db/id child-id
+                                                                    :block/page page-id})
+                                                                 child-ids))))
+                                          tx)))]
                (when block-after
                  (cond
                    ;; move non-page block to Library
