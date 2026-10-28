@@ -595,7 +595,7 @@
 
       (and (integer? v)
            (or (not number-property?)
-               (and (not (false? entity-id?))
+               (and (not (false? entity-id?)) (pos-int? v) ; 0 and negatives are values: d/entity throws on them
                     (= property-id (:db/ident (:logseq.property/created-from-property (d/entity @conn v)))))))
       v
 
