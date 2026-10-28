@@ -8,6 +8,7 @@
             ["url" :refer [fileURLToPath]]
             [cljs-bean.core :as bean]
             [clojure.string :as string]
+            [electron.assets-protocol :as assets-protocol]
             [electron.cli-install :as cli-install]
             [electron.configs :as cfgs]
             [electron.db :as db]
@@ -87,22 +88,9 @@
                          (catch :default _ nil))]
            (callback #js {:path path})
            (callback -6)) ; net::ERR_FILE_NOT_FOUND
-         (let [path (-> resource-url
-                        (decode-protected-assets-schema-path)
-                        (string/replace "assets://" "")
-                        (js/decodeURIComponent))]
-           (cond (string/starts-with? path "/")
-                 (callback #js {:path path})
-
-                 ;; assume windows unc path
-                 utils/win32?
-                 (do (logger/debug :resolve-assets-url url)
-                     (callback #js {:path (str "//" path)}))
-
-                 :else
-                 (do
-                   (logger/warn ::resolve-assets-url "Unknown assets url" url)
-                   (callback #js {:path path}))))))))
+         (callback #js {:path (assets-protocol/url->file-path
+                               (decode-protected-assets-schema-path resource-url)
+                               utils/win32?)})))))
 
   (.registerFileProtocol
    protocol FILE_LSP_SCHEME
