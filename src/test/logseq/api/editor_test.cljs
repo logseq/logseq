@@ -3,8 +3,10 @@
             [clojure.string :as string]
             [datascript.core :as d]
             [frontend.commands :as commands]
+            [frontend.db.async :as db-async]
             [frontend.db.conn :as conn]
             [frontend.extensions.pdf.assets :as pdf-assets]
+            [frontend.handler.assets :as assets-handler]
             [frontend.handler.code :as code-handler]
             [frontend.handler.editor :as editor-handler]
             [frontend.handler.editor.format :as editor-format]
@@ -992,7 +994,15 @@
               (p/do!
                (api-editor/open_pdf_viewer "https://example.com/doc.pdf")
                (is (= "https://example.com/doc.pdf"
-                      (:href (:pdf/current (state/get-state)))))))))
+                      (:href (:pdf/current (state/get-state)))))
+               (state/set-state! :pdf/current nil)
+               (p/with-redefs [db-async/<get-block
+                               (fn [& _] (p/resolved {:block/uuid "pdf-uuid"
+                                                      :logseq.property.asset/plugin-id "my-plugin"}))
+                               assets-handler/<make-asset-url p/resolved]
+                 (p/let [_ (api-editor/open_pdf_viewer "pdf-uuid")]
+                   (is (= "../assets/storages/my-plugin/pdf-uuid.pdf"
+                          (:href (:pdf/current (state/get-state)))))))))))
         (p/catch (fn [error]
                    (is false (str error))))
         (p/finally done))))

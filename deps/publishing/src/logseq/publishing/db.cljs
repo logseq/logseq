@@ -3,6 +3,7 @@
   (:require [clojure.set :as set]
             [datascript.core :as d]
             [logseq.db.common.entity-plus :as entity-plus]
+            [logseq.db.frontend.asset :as db-asset]
             [logseq.db.frontend.malli-schema :as db-malli-schema]
             [logseq.db.frontend.rules :as rules]))
 
@@ -68,10 +69,17 @@
 
 (defn- get-db-assets
   [db]
-  (->> (d/q '[:find [(pull ?b [:block/uuid :logseq.property.asset/type]) ...]
+  (->> (d/q '[:find [(pull ?b [:block/uuid :logseq.property.asset/type :logseq.property.asset/plugin-id]) ...]
               :where [?b :block/tags :logseq.class/Asset]]
             db)
-       (map #(str (:block/uuid %) "." (:logseq.property.asset/type %)))))
+       (keep (fn [asset]
+               (try
+                 (db-asset/asset-file-path (:block/uuid asset)
+                                           (:logseq.property.asset/type asset)
+                                           (:logseq.property.asset/plugin-id asset))
+                 ;; synced data can be malformed; only that asset fails to export
+                 (catch :default e
+                   (js/console.error "Skipped asset with an invalid path" (str (:block/uuid asset)) e)))))))
 
 (defn- add-missing-built-in-block-timestamps
   [db]

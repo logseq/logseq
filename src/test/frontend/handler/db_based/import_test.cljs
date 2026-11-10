@@ -75,6 +75,26 @@
            [(import-handler/classify-existing-graph-path source)
             (import-handler/suggested-graph-name source)]))))
 
+(deftest zip-asset-file-name-test
+  (doseq [[entry-name expected]
+          [["assets/a.png" "a.png"]
+           ["Notes/assets/a.png" "a.png"]
+           ["Notes/assets/nested/a.png" "a.png"]
+           ["Notes/assets/storages/my-plugin/a.png" "storages/my-plugin/a.png"]
+           ["Notes/assets/storages/my-plugin/cache/a.json" "storages/my-plugin/cache/a.json"]
+           ["Notes/assets/storages/my-plugin/assets/a.json" "storages/my-plugin/assets/a.json"]
+           ["assets/storages/my-plugin/assets/a.json" "storages/my-plugin/assets/a.json"]
+           ["Notes/assets/storages/my-plugin/%2e%2e/%2e%2e/a.png" "a.png"]
+           ["Notes/assets/storages/my-plugin/.\t./.\t./a.png" "a.png"]
+           ["Notes/assets/storages/a.png" "a.png"]
+           ["Notes/assets/storages/../a.png" "a.png"]
+           ["Notes/assets/storages/.hidden/a.png" "a.png"]
+           ["Notes/assets/storages/my-plugin/../../a.png" "a.png"]
+           ["Notes/assets/storages/my-plugin/..\\..\\..\\a.png" "a.png"]
+           ["Notes/assets/..\\..\\a.png" "a.png"]
+           ["Notes/assets/storages/my-plugin/.." nil]]]
+    (is (= expected (#'import-handler/asset-file-name entry-name)) entry-name)))
+
 (deftest import-existing-local-graph-rejects-missing-sqlite-test
   (async done
     (let [notifications (atom [])

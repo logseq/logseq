@@ -4682,6 +4682,67 @@ let () =
           Js.Promise.resolve pass));
 
   test_promise
+    "CLI parity sync asset download finds a plugin asset in its sandbox"
+    (fun () ->
+      let root = temp_dir "logseq-cli-sync-asset-plugin-" in
+      let request_called = ref false in
+      let asset_uuid = "00000000-0000-4000-8000-000000000abc" in
+      let repo = Cli_primitive.create_repo "demo" in
+      let dir =
+        root ^ "/graphs/"
+        ^ Graph_dir.graph_dir_name_of_repo repo
+        ^ "/assets/storages/my-plugin"
+      in
+      mkdir_p dir;
+      write_file (dir ^ "/" ^ asset_uuid ^ ".png") "x";
+      let server =
+        invoke_server (fun body ->
+            if Js.String.includes ~search:"thread-api/pull" body then (
+              expect_named_contains "pulls plugin id" body
+                "logseq.property.asset/plugin-id";
+              "[\"^ \",\"~:db/id\",123,\"~:block/uuid\",\"~u" ^ asset_uuid
+              ^ "\",\"~:block/tags\",[[\"^ \",\"~:db/ident\",\"~:logseq.class/Asset\"]]"
+              ^ ",\"~:logseq.property.asset/type\",\"png\""
+              ^ ",\"~:logseq.property.asset/checksum\",\"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881\""
+              ^ ",\"~:logseq.property.asset/remote-metadata\",[\"^ \"]"
+              ^ ",\"~:logseq.property.asset/plugin-id\",\"my-plugin\"]")
+            else if Js.String.includes ~search:"thread-api/db-sync-status" body
+            then
+              "[\"^ \",\"~:repo\",\"logseq_db_demo\",\"~:graph-id\",\"graph-id\",\"~:ws-state\",\"~:open\"]"
+            else if
+              Js.String.includes
+                ~search:"thread-api/db-sync-request-asset-download" body
+            then (
+              request_called := true;
+              "[\"^ \",\"~:result\",true]")
+            else "null")
+      in
+      with_server server (fun base_url ->
+          let action =
+            Sync.Sync_asset_download
+              {
+                repo;
+                graph = Cli_config.repo_to_graph repo;
+                id = None;
+                uuid = Some asset_uuid;
+              }
+          in
+          let cfg =
+            {
+              (config ~repo:"demo" ~root_dir:root ()) with
+              Cli_config.base_url = Some base_url;
+            }
+          in
+          let* result =
+            effect_to_promise
+              (execute_with_output Sync.execute action cfg Output.Mode.Human)
+          in
+          remove_tree root;
+          expect_bool "plugin asset ok" false (Cli_result.is_error result);
+          expect_bool "plugin asset not requested" false !request_called;
+          Js.Promise.resolve pass));
+
+  test_promise
     "CLI parity sync asset download requires active sync before requesting"
     (fun () ->
       let root = temp_dir "logseq-cli-sync-asset-stopped-" in

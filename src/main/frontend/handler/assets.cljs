@@ -415,11 +415,12 @@
     (p/let [exists? (p/catch (fs/stat path)
                              (constantly nil))]
       (if exists?
-        (p/let [result (fs/readdir path {:path-only? true})]
-          (p/all (map (fn [path]
-                        (p/let [data (fs/read-file-raw path "" {})]
-                          (let [path' (util/node-path.join "assets" (util/node-path.basename path))]
-                            [path' data]))) result)))
+        (p/let [result (fs/readdir path {:path-only? true})
+                root (common-util/path-normalize (path/url-to-path path))]
+          (p/all (map (fn [file-path]
+                        (p/let [data (fs/read-file-raw file-path "" {})]
+                          [(str "assets" (subs (path/url-to-path file-path) (count root))) data]))
+                      result)))
         (p/resolved [])))
     (p/resolved [])))
 

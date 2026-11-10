@@ -49,6 +49,26 @@
     #_(is (= ["thumb-on-fire_1648822523866_0.PNG"] assets)
           "Only exports assets from public pages")))
 
+(deftest clean-export!-returns-asset-paths
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "page1"}
+                :blocks [{:block/title "plain"} {:block/title "sandboxed"} {:block/title "malformed"}]}])
+        plain (db-test/find-block-by-content @conn "plain")
+        sandboxed (db-test/find-block-by-content @conn "sandboxed")
+        malformed (db-test/find-block-by-content @conn "malformed")
+        _ (d/transact! conn
+                       (for [[block attrs] [[plain {}]
+                                            [malformed {:logseq.property.asset/type "image/png"}]
+                                            [sandboxed {:logseq.property.asset/plugin-id "my-plugin"}]]]
+                         (merge {:db/id (:db/id block)
+                                 :block/tags :logseq.class/Asset
+                                 :logseq.property.asset/type "png"}
+                                attrs)))
+        [_ assets] (publish-db/clean-export! @conn)]
+    (is (= #{(str (:block/uuid plain) ".png")
+             (str "storages/my-plugin/" (:block/uuid sandboxed) ".png")}
+           (set assets)))))
+
 (deftest filter-only-public-pages-and-blocks-adds-missing-built-in-page-timestamps
   (let [conn (db-test/create-conn-with-blocks
               [{:page {:block/title "page1"

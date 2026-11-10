@@ -114,7 +114,8 @@
                 :logseq.property.asset/width
                 :logseq.property.asset/height
                 :logseq.property.asset/resize-metadata
-                :logseq.property.asset/external-url}
+                :logseq.property.asset/external-url
+                :logseq.property.asset/plugin-id}
               (keys reference))))
 
 (deftest canonical-property-reference-values-keep-type-tags-test
@@ -1161,7 +1162,8 @@
                    :logseq.property.asset/type "webp"
                    :logseq.property.asset/width 800
                    :logseq.property.asset/height 1200
-                   :logseq.property.asset/external-url "https://example.com/poster.webp"}
+                   :logseq.property.asset/external-url "https://example.com/poster.webp"
+                   :logseq.property.asset/plugin-id "my-plugin"}
                   {:db/id -4
                    :block/uuid row-uuid
                    :block/tx-id 10
@@ -1247,6 +1249,7 @@
       (is (= 1200 (:logseq.property.asset/height cover)))
       (is (= "https://example.com/poster.webp"
              (:logseq.property.asset/external-url cover)))
+      (is (= "my-plugin" (:logseq.property.asset/plugin-id cover)))
       (assert-shallow-identity-ref cover))))
 
 (deftest canonical-task-snapshot-includes-complete-positioned-choices-test

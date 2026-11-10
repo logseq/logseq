@@ -123,7 +123,7 @@
   (write-file! [_this _repo dir rpath content _opts]
     (p/let [fpath (path/url-to-path (path/path-join dir rpath))
             containing-dir (path/parent fpath)
-            _ (<ensure-dir! containing-dir)
+            _ (<mkdir-recur! containing-dir)
             _ (js/window.pfs.writeFile fpath content)]))
 
   (rename! [_this _repo old-path new-path]
