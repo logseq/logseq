@@ -453,8 +453,12 @@
                                (update store :resource-slot-keys disj slot-key)
                                store)]
                    (if-let [slot (get-in store [:slots slot-key])]
-                     (if resource?
-                       (update store :slots dissoc slot-key)
+                     ;; A failed load is not data: warming it would make the next mount
+                     ;; render the old error before its retry can start.
+                     (if (or resource? (= :error (get-in slot [:snapshot :status])))
+                       (-> store
+                           (update :slots dissoc slot-key)
+                           (reindex-slot slot-key slot nil))
                        (-> store
                            (update :slots dissoc slot-key)
                            (warm-miss slot-key slot)))

@@ -222,6 +222,33 @@
                          (subs/resource-snapshot resource-key)))
                   (unsubscribe))))))))
 
+(deftest unmounted-error-snapshot-is-not-served-from-warm-cache-test
+  (async done
+         (let [block-uuid (random-uuid)
+               calls (atom 0)]
+           (finish-async!
+            done
+            (p/with-redefs [subs/<load-block
+                            (fn [_graph-id requested-uuid]
+                              (if (= 1 (swap! calls inc))
+                                (p/rejected (js/Error. "Failed to fetch"))
+                                (p/resolved
+                                 (block-patch 1 {requested-uuid
+                                                 (block requested-uuid 1 "recovered")}))))]
+              (p/let [unsubscribe (subs/subscribe-block! block-uuid (fn []))
+                      _ (p/delay 0)
+                      _ (is (= :error (:status (subs/block-snapshot block-uuid))))
+                      _ (unsubscribe)
+                      _ (is (= :loading (:status (subs/block-snapshot block-uuid)))
+                            "A remount must not render the failure it is about to retry.")
+                      unsubscribe (subs/subscribe-block! block-uuid (fn []))
+                      _ (p/delay 0)]
+                (is (= 2 @calls))
+                (is (= {:status :ready :title "recovered"}
+                       (let [{:keys [status value]} (subs/block-snapshot block-uuid)]
+                         {:status status :title (:block/title value)})))
+                (unsubscribe)))))))
+
 (deftest worker-snapshot-and-delta-roundtrip-update-mounted-block-test
   (async done
          (let [conn (db-test/create-conn)
