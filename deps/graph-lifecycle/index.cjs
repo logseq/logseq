@@ -820,8 +820,11 @@ async function startGraph({ storage, repo, script, owner = 'cli', createEmpty = 
       args.push(...extraArgs);
       const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
       if (owner === 'electron' && !extraArgs.includes('--embedding-endpoint')) delete env.LOGSEQ_EMBEDDINGS_URL;
-      const child = cp.spawn(process.execPath, args, { detached: owner !== 'electron',
-        stdio: 'ignore', env });
+      // Keep stderr: V8/Node fatal errors (e.g. heap OOM aborts) never reach the app log otherwise.
+      const stderrFd = fs.openSync(path.join(ctx.dir, 'worker-stderr.log'), 'a');
+      const child = cp.spawn(process.execPath, ['--report-on-fatalerror', `--report-directory=${ctx.dir}`, ...args],
+        { detached: owner !== 'electron', stdio: ['ignore', 'ignore', stderrFd], env });
+      fs.closeSync(stderrFd);
       child.on('error', () => {}); // Readiness or the missing PID reports spawn failure.
       const pid = child.pid;
       if (!pid || !pidExists(pid)) fail('Worker failed to spawn', 'server-start-failed');
