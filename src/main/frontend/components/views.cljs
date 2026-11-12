@@ -937,14 +937,16 @@
     [:span.font-medium.tabular-nums (str value \p \x)]]
    (shui/slider
     {:class "relative flex w-full touch-none select-none items-center"
-     :value #js [value]
+     ;; A scalar value: Base UI reports single-thumb drags as a number, so an
+     ;; array value made `first` throw and every drag update was dropped.
+     :value value
      :min gallery-min-card-dimension
      :max gallery-max-card-dimension
      :step 1
      :on-value-change (fn [result]
-                        (on-change (gallery-slider-value (first result))))
-     :on-value-commit (fn [result]
-                        (on-commit (gallery-slider-value (first result))))}
+                        (on-change (gallery-slider-value result)))
+     :on-value-committed (fn [result]
+                           (on-commit (gallery-slider-value result)))}
     (shui/slider-track
      {:class "relative h-2 w-full grow overflow-hidden rounded-full bg-secondary"}
      (shui/slider-range

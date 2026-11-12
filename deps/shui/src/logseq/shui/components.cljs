@@ -110,6 +110,7 @@
 (def SelectSeparatorPart (primitive-part SelectPrimitive "Separator"))
 (def SelectTriggerPart (primitive-part SelectPrimitive "Trigger"))
 (def SelectValuePart (primitive-part SelectPrimitive "Value"))
+(def SliderControlPart (primitive-part SliderPrimitive "Control"))
 (def SliderIndicatorPart (primitive-part SliderPrimitive "Indicator"))
 (def SliderRootPart (primitive-part SliderPrimitive "Root"))
 (def SliderThumbPart (primitive-part SliderPrimitive "Thumb"))
@@ -662,7 +663,18 @@
         (react/createElement RadioIndicatorPart #js {:className "flex items-center justify-center"}
                              (react/createElement IconCircle #js {:className "h-2.5 w-2.5 fill-current text-current"})))))))
 
-(def Slider (forward-part SliderRootPart "ui__slider relative flex w-full touch-none select-none items-center"))
+(def ^:private SliderRoot (forward-part SliderRootPart "ui__slider relative flex w-full touch-none select-none items-center"))
+(def ^:private SliderControl (forward-part SliderControlPart "ui__slider-control relative flex w-full grow touch-none select-none items-center"))
+
+(def Slider
+  "Base UI only handles pointer dragging in Slider.Control; callers keep the
+  Radix-style Root > Track/Thumb shape, so the control is inserted here."
+  (react/forwardRef
+   (fn [^js props ref]
+     (let [props' (clean-props! (copy-props props) "children")]
+       (when ref (set-prop! props' "ref" ref))
+       (react/createElement SliderRoot props'
+                            (react/createElement SliderControl #js {:children (prop props "children")}))))))
 (def SliderTrack (forward-part SliderTrackPart "ui__slider-track relative h-2 w-full grow overflow-hidden rounded-full bg-secondary"))
 (def SliderRange (forward-part SliderIndicatorPart "ui__slider-range absolute h-full bg-primary"))
 (def SliderThumb (forward-part SliderThumbPart "ui__slider-thumb block h-5 w-5 rounded-full border-2 border-primary bg-background ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"))
