@@ -465,9 +465,23 @@
     (is (= :user.property/website
            (#'views/gallery-asset-property-ident
             (assoc (test-class-view)
-                   :logseq.property.view/gallery-asset-property-ident :user.property/website)
+                   :logseq.property.view/gallery-asset-property {:db/id 1 :db/ident :user.property/website})
             (test-gallery-columns [website-property title-property])))
         "A configured URL property is used as the cover source.")))
+
+(deftest gallery-query-view-uses-configured-cover-among-several-test
+  ;; Several asset properties means none is auto-selected; the view's chosen
+  ;; cover arrives as a property ref, with no derived ident key.
+  (let [cover-1 {:db/ident :user.property/cover-1 :block/title "Cover 1" :logseq.property/type :asset}
+        cover-2 {:db/ident :user.property/cover-2 :block/title "Cover 2" :logseq.property/type :asset}
+        columns (test-gallery-columns [cover-1 cover-2])
+        query-view {:logseq.property.view/feature-type :query-result}]
+    (is (nil? (#'views/gallery-asset-property-ident query-view columns)))
+    (is (= :user.property/cover-2
+           (#'views/gallery-asset-property-ident
+            (assoc query-view :logseq.property.view/gallery-asset-property
+                   {:db/id 2 :block/uuid (random-uuid) :db/ident :user.property/cover-2})
+            columns)))))
 
 (deftest gallery-card-cover-url-extracts-remote-image-urls-test
   (let [image-url "https://picsum.photos/400/300.jpg"]

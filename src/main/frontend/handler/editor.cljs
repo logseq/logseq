@@ -1196,7 +1196,6 @@
     :logseq.property.recycle/original-page-title
     :logseq.property/view-for-id
     :logseq.property/views
-    :logseq.property.view/gallery-asset-property-ident
     :logseq.property.view/type-id
     :logseq.property.view/type-ident})
 

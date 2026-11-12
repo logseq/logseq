@@ -269,10 +269,6 @@
       (assoc :logseq.property.view/type-id (ref-db-id (:logseq.property.view/type m))
              :logseq.property.view/type-ident (ref-ident (:logseq.property.view/type m)))
 
-      (contains? m :logseq.property.view/gallery-asset-property)
-      (assoc :logseq.property.view/gallery-asset-property-ident
-             (ref-ident (:logseq.property.view/gallery-asset-property m)))
-
       (contains? m :logseq.property/_view-for)
       (assoc :logseq.property/views (:logseq.property/_view-for m))
 

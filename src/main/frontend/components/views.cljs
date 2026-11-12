@@ -825,7 +825,7 @@
 
 (defn- gallery-asset-property-ident
   [view columns]
-  (let [configured-ident (:logseq.property.view/gallery-asset-property-ident view)
+  (let [configured-ident (:db/ident (:logseq.property.view/gallery-asset-property view))
         view-for (:logseq.property/view-for view)
         feature-type (:logseq.property.view/feature-type view)
         asset-tag? (= :logseq.class/Asset (:db/ident view-for))
