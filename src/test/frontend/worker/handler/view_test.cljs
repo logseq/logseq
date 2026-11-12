@@ -13,6 +13,7 @@
                            :block/title "Topic"
                            :logseq.property/type :node}
                 :property-ident :user.property/topic
+                :view-id 1
                 :operator :is
                 :value "stale"}]
     (d/transact! conn (sqlite-create-graph/build-db-initial-data "{}"))
@@ -87,3 +88,19 @@
                 :property-ident :logseq.property/deadline
                 :operator operator
                 :value value})))))))
+
+(deftest view-filter-data-without-view-skips-graph-wide-values
+  ;; Operator dropdowns ask without a view; get-property-values would then scan
+  ;; every value of the property in the graph.
+  (let [conn (d/create-conn db-schema/schema)]
+    (d/transact! conn (sqlite-create-graph/build-db-initial-data "{}"))
+    (with-redefs [db-view/get-property-values
+                  (fn [& _] (throw (ex-info "graph-wide property value scan" {})))]
+      (let [data (worker-view/view-filter-data
+                  @conn
+                  {:property {:db/ident :user.property/topic
+                              :logseq.property/type :node}
+                   :property-ident :user.property/topic})]
+        (is (= [:is :is-not :text-contains :text-not-contains] (:operators data)))
+        (is (= :property-values (:value-source data)))
+        (is (nil? (:values data)))))))

@@ -85,13 +85,16 @@
     value))
 
 (defn view-filter-data
-  [db {:keys [property property-ident operator value] :as option}]
+  [db {:keys [property property-ident operator value view-id] :as option}]
   (let [property (or property
                      (some-> (d/entity db property-ident)
                              entity-util/entity->map))
         operator (or operator :is)
         value-source (view-filter-value-source property operator)
-        values (when (= :property-values value-source)
+        ;; Only the value picker passes a view. Operator lookups must not fall into
+        ;; get-property-values' graph-wide scan: on a large graph that result alone
+        ;; overflowed the worker heap when it was serialized.
+        values (when (and view-id (= :property-values value-source))
                  (mapv normalize-view-filter-value
                        (db-view/get-property-values db (:db/ident property) option)))]
     {:operators (view-filter-operators property)

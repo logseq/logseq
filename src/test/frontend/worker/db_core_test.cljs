@@ -3444,6 +3444,7 @@
                               :block/title "Topic"
                               :logseq.property/type :node}
                    :property-ident :user.property/topic
+                   :view-id 1
                    :operator :is
                    :value "stale"}]
        (d/transact! conn (sqlite-create-graph/build-db-initial-data "{}"))
