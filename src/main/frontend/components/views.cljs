@@ -917,9 +917,10 @@
               :checked (= asset-property-ident (:id column))
               :onCheckedChange (fn [checked?]
                                  (when checked?
-                                   (set-view-property! view-entity
-                                                       :logseq.property.view/gallery-asset-property
-                                                       (<property-ident->id (:id column)))))
+                                   (p/let [property-id (<property-ident->id (:id column))]
+                                     (set-view-property! view-entity
+                                                         :logseq.property.view/gallery-asset-property
+                                                         property-id))))
               :onSelect (fn [e] (.preventDefault e))}
              (:name column)))))))))
 
