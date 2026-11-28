@@ -172,7 +172,7 @@ async function messagePage(db, botId, sessionId, url) {
   const after = cursor(url.searchParams.get("after"));
   if (before !== null && after !== null) fail(400, "Use one message cursor");
   const {rows} = await db.query(
-    `SELECT id,bot_id,session_id,seq,author,body,proposal,created_at,attachments,handoff,requested_agent FROM messages
+    `SELECT id,bot_id,session_id,seq,author,body,proposal,created_at,attachments,handoff,requested_agent,in_reply_to FROM messages
        WHERE bot_id=$1 AND ${sessionId ? "session_id=$2::uuid" : "session_id IS NULL AND $2::uuid IS NULL"}
          AND ($3::bigint IS NULL OR seq<$3) AND ($4::bigint IS NULL OR seq>$4)
        ORDER BY seq ${after === null ? "DESC" : "ASC"} LIMIT $5`,
@@ -361,7 +361,16 @@ async function route(pool, owner, request, access) {
   if (!resource && method === "GET") {
     const {rows: sessions} = await pool.query(
       "SELECT * FROM sessions WHERE bot_id=$1 ORDER BY updated_at DESC,id LIMIT 100", [bot.id]);
-    const {rows: automations} = await pool.query("SELECT * FROM bot_automations WHERE bot_id=$1 ORDER BY next_at", [bot.id]);
+    const {rows: automations} = await pool.query(`SELECT a.*, (extract(epoch FROM a.next_at)*1000)::bigint AS next_at_ms,
+      COALESCE(history.runs, '[]') AS history
+      FROM bot_automations a LEFT JOIN LATERAL (
+        SELECT jsonb_agg(to_jsonb(item) ORDER BY item.started_at DESC,item.id) AS runs FROM (
+          SELECT ar.id,ar.session_id,ar.trigger,ar.started_at,
+            (extract(epoch FROM ar.started_at)*1000)::bigint AS started_at_ms,COALESCE(r.state,'skipped') AS status
+          FROM bot_automation_runs ar LEFT JOIN bot_runs r ON r.message_id=ar.id
+          WHERE ar.automation_id=a.id ORDER BY ar.started_at DESC,ar.id LIMIT 5
+        ) item
+      ) history ON true WHERE a.bot_id=$1 ORDER BY a.next_at`, [bot.id]);
     return {bot, sessions, automations, agents: availableAgents, canManage: bot.owner === owner,
       mentionableBots: await visibleBots(pool, owner, access.memberships, bot), ...await messagePage(pool, bot.id, null, url)};
   }
@@ -391,11 +400,29 @@ async function route(pool, owner, request, access) {
       const {rows: engaged} = await pool.query(
         `SELECT COALESCE(agent,$2) AS name FROM bot_runs WHERE session_id=$1 GROUP BY 1 ORDER BY min(seq)`,
         [session.id, session.agent]);
-      return {session, root, bot, participants: engaged.map(item => item.name), agents: availableAgents,
+      const {rows: [live]} = bot.owner === owner ? await pool.query(
+        `SELECT message_id AS id,agent,approval FROM bot_runs
+        WHERE session_id=$1 AND state='working' AND runner_id IS NOT NULL AND lease_until>now()
+          AND approval->>'decision' IS NULL AND (approval->>'expiresAt')::timestamptz>now()
+        ORDER BY seq LIMIT 1`, [session.id]) : {rows: []};
+      return {session, root, bot, live: live ?? null, participants: engaged.map(item => item.name), agents: availableAgents,
         mentionableBots: await visibleBots(pool, owner, access.memberships, bot), ...await messagePage(pool, bot.id, session.id, url)};
     }
     if (action === "messages" && method === "POST") {
       return sendMessage(pool, owner, bot, session.id, await jsonBody(request), access);
+    }
+    if (action === "approval" && method === "POST") {
+      if (bot.owner !== owner) fail(403, "Only the Bot owner can decide this request");
+      const body = await jsonBody(request);
+      if (!["approve", "deny"].includes(body.decision)) fail(400, "Invalid approval decision");
+      const decision = await pool.query(`UPDATE bot_runs
+        SET approval=jsonb_set(approval,'{decision}',to_jsonb($3::text))
+        WHERE session_id=$1 AND state='working' AND runner_id IS NOT NULL AND lease_until>now()
+          AND approval->>'id'=$2 AND (approval->>'expiresAt')::timestamptz>now()
+          AND (approval->>'decision' IS NULL OR approval->>'decision'=$3)`,
+      [session.id, id(body.permissionId), body.decision]);
+      if (!decision.rowCount) fail(409, "This approval request has expired or already been answered");
+      return {saved: true};
     }
   }
   if (resource === "automations" && !itemKey && method === "POST") {
@@ -419,13 +446,64 @@ async function route(pool, owner, request, access) {
   if (resource === "automations" && itemKey && !action && method === "PATCH") {
     if (bot.owner !== owner) fail(403, "Only the Bot owner can change automations");
     const body = await jsonBody(request);
-    if (typeof body.enabled !== "boolean") fail(400, "Invalid automation state");
-    const update = await pool.query("UPDATE bot_automations SET enabled=$1 WHERE id=$2 AND bot_id=$3",
-      [body.enabled, id(itemKey), bot.id]);
+    if ((!Object.hasOwn(body, "enabled") && !Object.hasOwn(body, "reuseThread")) ||
+        ["enabled", "reuseThread"].some(key => Object.hasOwn(body, key) && typeof body[key] !== "boolean")) {
+      fail(400, "Invalid automation settings");
+    }
+    const update = await pool.query(`UPDATE bot_automations SET enabled=COALESCE($1,enabled),
+      reuse_thread=COALESCE($2,reuse_thread) WHERE id=$3 AND bot_id=$4`,
+    [body.enabled ?? null, body.reuseThread ?? null, id(itemKey), bot.id]);
     if (!update.rowCount) fail(404, "Automation not found");
     return {saved: true};
   }
+  if (resource === "automations" && itemKey && action === "run" && method === "POST") {
+    if (bot.owner !== owner) fail(403, "Only the Bot owner can run automations");
+    const body = await jsonBody(request);
+    return transaction(pool, async db => {
+      const {rows: [rule]} = await db.query("SELECT * FROM bot_automations WHERE id=$1 AND bot_id=$2 FOR UPDATE",
+        [id(itemKey), bot.id]);
+      if (!rule) fail(404, "Automation not found");
+      const sessionId = await runAutomation(db, bot, rule, availableAgents, id(body.id), "manual");
+      return {sessionId};
+    });
+  }
   fail(404, "Not found");
+}
+
+async function runAutomation(db, bot, rule, agents, messageId, trigger) {
+  const {rows: [existing]} = await db.query("SELECT automation_id,session_id FROM bot_automation_runs WHERE id=$1", [messageId]);
+  if (existing) {
+    if (existing.automation_id !== rule.id) fail(409, "Automation run identifier already used");
+    return existing.session_id;
+  }
+  const name = rule.agent ?? bot.default_agent;
+  let sessionId = null;
+  if (hasAgent(agents, name)) {
+    if (rule.reuse_thread) {
+      const {rows: [previous]} = await db.query(`SELECT s.id FROM bot_automation_runs ar
+        JOIN sessions s ON s.id=ar.session_id WHERE ar.automation_id=$1 AND s.agent=$2
+        ORDER BY ar.started_at DESC,ar.id LIMIT 1`, [rule.id, name]);
+      sessionId = previous?.id ?? null;
+    }
+    if (!await insertMessage(db, bot.id, sessionId, messageId, "bot", rule.prompt)) {
+      fail(409, "Automation run identifier already used");
+    }
+    if (sessionId) {
+      await enqueueRun(db, messageId, sessionId, name, {automation: true});
+      await db.query("UPDATE sessions SET status=CASE WHEN status='running' THEN status ELSE 'queued' END,updated_at=now() WHERE id=$1",
+        [sessionId]);
+    } else {
+      sessionId = await newSession(db, bot, messageId, rule.prompt, name, {automation: true});
+    }
+  } else {
+    if (!await insertMessage(db, bot.id, null, messageId, "bot",
+      "An automation was skipped because its Agent is no longer configured.")) {
+      fail(409, "Automation run identifier already used");
+    }
+  }
+  await db.query("INSERT INTO bot_automation_runs (id,automation_id,session_id,trigger) VALUES ($1,$2,$3,$4)",
+    [messageId, rule.id, sessionId, trigger]);
+  return sessionId;
 }
 
 async function enqueueScheduled(pool, availableAgents) {
@@ -435,15 +513,7 @@ async function enqueueScheduled(pool, availableAgents) {
        ORDER BY next_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`);
     if (!rule) return false;
     const {rows: [bot]} = await db.query("SELECT * FROM bots WHERE id=$1", [rule.bot_id]);
-    const messageId = randomUUID();
-    const name = rule.agent ?? bot.default_agent;
-    if (hasAgent(await availableAgents(bot.owner, bot.repository), name)) {
-      await insertMessage(db, bot.id, null, messageId, "bot", rule.prompt);
-      await newSession(db, bot, messageId, rule.prompt, name, {automation: true});
-    } else {
-      await insertMessage(db, bot.id, null, messageId, "bot",
-        "An automation was skipped because its Agent is no longer configured.");
-    }
+    await runAutomation(db, bot, rule, await availableAgents(bot.owner, bot.repository), randomUUID(), "scheduled");
     const next = nextWeekly({...rule, timeZone: rule.time_zone}, Math.max(Date.now(), Number(rule.next_at)));
     await db.query("UPDATE bot_automations SET next_at=$1 WHERE id=$2", [next, rule.id]);
     return true;
@@ -508,7 +578,7 @@ async function expireLeases(pool, recoverServerWork = false) {
       ) THEN 'queued'
       ELSE 'attention' END,
       runner_id=CASE WHEN r.state='leased' THEN NULL ELSE r.runner_id END,
-      lease_until=NULL,lease_id=NULL,work_from=NULL
+      lease_until=NULL,lease_id=NULL,work_from=NULL,approval=NULL
     WHERE state IN ('leased','working') AND
       (lease_until<=now() OR $1 AND state='working' AND runner_id IS NULL)
     RETURNING session_id,state
@@ -532,10 +602,10 @@ function validAcpAgents(runner, agents) {
     && agents.every(agent => runner.agents.includes(agent) && localAgentNames.includes(agent));
 }
 
-async function runnerRoute(pool, request, canExport, notifyRevoked) {
+async function runnerRoute(pool, request, canExport, notifyRevoked, publishPreview) {
   const path = new URL(request.url).pathname;
-  const runPath = path.match(/^\/bots\/runner\/runs\/([^/]+)\/(start|renew|complete|attachments)(?:\/([^/]+))?$/);
-  let revoked;
+  const runPath = path.match(/^\/bots\/runner\/runs\/([^/]+)\/(start|renew|complete|attachments|progress|approval)(?:\/([^/]+))?$/);
+  let revoked, preview;
   const response = await transaction(pool, async db => {
     const runner = await lookupRunner(db, request, true);
     if (!runner) fail(401, "Invalid device credential");
@@ -588,7 +658,7 @@ async function runnerRoute(pool, request, canExport, notifyRevoked) {
     const leaseId = id(request.headers.get("x-logseq-lease"));
     const {rows: [job]} = await db.query(`SELECT r.*,r.lease_until>now() AS lease_valid,
       COALESCE(r.agent,s.agent) AS agent,s.agent AS primary_agent,s.bot_id,
-      b.owner,b.graph_id,b.graph_block_id FROM bot_runs r
+      b.owner,b.graph_id,b.shared_graph_id,b.graph_block_id FROM bot_runs r
       JOIN sessions s ON r.session_id=s.id JOIN bots b ON s.bot_id=b.id
       WHERE r.message_id=$1 AND r.runner_id=$2 AND r.lease_id=$3 FOR UPDATE OF r`, [id(runId), runnerId, leaseId]);
     if (!job) fail(409, "This device no longer holds the job");
@@ -599,7 +669,28 @@ async function runnerRoute(pool, request, canExport, notifyRevoked) {
       if (!attachment) fail(404, "Attachment not found");
       return new Response(attachment.payload, {headers: {"content-type": "application/octet-stream"}});
     }
+    if (!file && action === "approval" && request.method === "GET") {
+      if (!job.lease_valid || job.state !== "working") fail(409, "The job lease expired");
+      return Response.json({approval: job.approval});
+    }
     if (file || request.method !== "POST") fail(404, "Not found");
+    if (action === "progress" || action === "approval") {
+      if (!job.lease_valid || job.state !== "working") fail(409, "The job lease expired");
+      const body = await jsonBody(request);
+      if (action === "progress") {
+        if (typeof body.preview !== "string" || body.preview.length > 24000 ||
+            !["thinking", "responding", "tool"].includes(body.activity)) fail(400, "Invalid Agent progress");
+        preview = {job, event: {type: "bots.preview", botId: job.bot_id, sessionId: job.session_id,
+          runId: job.message_id, agent: job.agent, text: body.preview, activity: body.activity}};
+        return Response.json({accepted: true});
+      }
+      if (job.approval?.id !== body.id) {
+        const approval = {id: id(body.id), title: text(body.title, 500), expiresAt: new Date(Date.now() + 60000).toISOString()};
+        await db.query("UPDATE bot_runs SET approval=$2 WHERE message_id=$1", [job.message_id, approval]);
+        return Response.json({approval});
+      }
+      return Response.json({approval: job.approval});
+    }
     if (action === "complete") {
       const body = await jsonBody(request);
       if (!["done", "failed", "attention", "needs_input"].includes(body.state)) fail(400, "Invalid job result");
@@ -613,7 +704,8 @@ async function runnerRoute(pool, request, canExport, notifyRevoked) {
       if (job.result_hash?.equals(digest)) return Response.json({accepted: true});
       if (!job.lease_valid || job.state !== "working") fail(409, "The job lease expired");
       await settleJob(db, job, result, canExport);
-      await db.query("UPDATE bot_runs SET lease_until=NULL,result_hash=$1 WHERE message_id=$2", [digest, job.message_id]);
+      await db.query("UPDATE bot_runs SET lease_until=NULL,result_hash=$1,approval=NULL WHERE message_id=$2",
+        [digest, job.message_id]);
       return Response.json({accepted: true});
     }
     if (!job.lease_valid || (action === "start" ? !["leased", "working"].includes(job.state) : job.state !== "working")) {
@@ -627,6 +719,7 @@ async function runnerRoute(pool, request, canExport, notifyRevoked) {
     return Response.json({accepted: true});
   });
   if (revoked) await notifyRevoked(revoked.owner, revoked.id);
+  if (preview) await publishPreview(preview.job, preview.event);
   return response;
 }
 
@@ -916,6 +1009,17 @@ function createBotRuntime(pool, env, options = {}) {
     catch (error) { console.error("Bots device event failed", error.code ?? error.name); }
   }
 
+  async function publishPreview(job, event) {
+    if (!publish) return;
+    try {
+      const accounts = new Set(job.shared_graph_id ? await options.graphMembers(job.graph_id) : []);
+      if (await options.hasGraphAccess(job.owner, job.graph_id)) accounts.add(job.owner);
+      await Promise.all([...accounts].map(account => publish(account, event)));
+    } catch (error) {
+      console.error("Bots preview delivery failed", error.code ?? error.name);
+    }
+  }
+
   async function runnerWakes(sessions) {
     if (!sessions.length) return new Map();
     // Inspect the same head of each thread that claim can lease.
@@ -1010,7 +1114,7 @@ function createBotRuntime(pool, env, options = {}) {
     },
     async handleRunner(request) {
       try {
-        return await runnerRoute(pool, request, canExport, notifyRevoked);
+        return await runnerRoute(pool, request, canExport, notifyRevoked, publishPreview);
       } catch (error) {
         if (error instanceof RequestError) return Response.json({error: error.message}, {status: error.status});
         console.error("Bots device request failed", error.code ?? error.name);

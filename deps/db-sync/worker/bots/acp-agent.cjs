@@ -5,7 +5,7 @@ const transport = "acp-v1";
 const maxFrame = 1024 * 1024;
 const maxReply = 24000;
 
-async function runAcp(executable, {cwd, env, prompt, sessionId, signal}) {
+async function runAcp(executable, {cwd, env, prompt, sessionId, signal, onProgress, onPermission}) {
   const stop = AbortSignal.any([AbortSignal.timeout(20 * 60000), ...(signal ? [signal] : [])]);
   stop.throwIfAborted();
   const detached = process.platform !== "win32";
@@ -18,6 +18,8 @@ async function runAcp(executable, {cwd, env, prompt, sessionId, signal}) {
   let collecting = false;
   let approvalRequired = false;
   let approvalTimeout;
+  let awaitingPermission = false;
+  let activity = "thinking";
   let reply = "";
   let buffer = "";
 
@@ -47,26 +49,57 @@ async function runAcp(executable, {cwd, env, prompt, sessionId, signal}) {
     if (frame?.jsonrpc !== "2.0") throw new Error("Invalid ACP message");
     if (frame.method && frame.id != null) {
       if (frame.method === "session/request_permission") {
-        send({id: frame.id, result: {outcome: {outcome: "cancelled"}}});
-        if (collecting && frame.params?.sessionId === sessionId && !approvalRequired) {
-          approvalRequired = true;
-          send({method: "session/cancel", params: {sessionId}});
-          approvalTimeout = setTimeout(() => fail(new Error("ACP cancellation timed out")), 2000);
+        if (onPermission && collecting && frame.params?.sessionId === sessionId && !awaitingPermission) {
+          const options = Array.isArray(frame.params.options) ? frame.params.options : [];
+          const allow = options.find(option => option?.kind === "allow_once" && typeof option.optionId === "string");
+          const deny = options.find(option => option?.kind === "reject_once" && typeof option.optionId === "string");
+          const title = frame.params.toolCall?.title;
+          if (allow && typeof title === "string" && title.trim() && title.length <= 500) {
+            awaitingPermission = true;
+            Promise.resolve().then(() => onPermission(title, stop)).then(decision => {
+              if (!collecting || failure || stop.aborted) return;
+              const option = decision === "approve" ? allow : decision === "deny" ? deny : null;
+              if (!option) {
+                cancelPermission(frame.id, true);
+                return;
+              }
+              send({id: frame.id, result: {outcome: {outcome: "selected", optionId: option.optionId}}});
+            }).catch(() => { if (collecting && !failure) cancelPermission(frame.id, true); })
+              .catch(fail).finally(() => { awaitingPermission = false; });
+            return;
+          }
         }
+        cancelPermission(frame.id, collecting && frame.params?.sessionId === sessionId && !awaitingPermission);
       } else {
         send({id: frame.id, error: {code: -32601, message: "Method not supported"}});
       }
     } else if (frame.method === "session/update") {
       const update = frame.params?.update;
-      if (collecting && frame.params.sessionId === sessionId && update?.sessionUpdate === "agent_message_chunk"
-          && update.content?.type === "text" && typeof update.content.text === "string") {
-        reply += update.content.text.slice(0, maxReply - reply.length);
+      if (collecting && frame.params?.sessionId === sessionId && update) {
+        if (update.sessionUpdate === "agent_message_chunk" && update.content?.type === "text"
+            && typeof update.content.text === "string") {
+          reply += update.content.text.slice(0, maxReply - reply.length);
+          activity = "responding";
+          onProgress?.({preview: reply, activity});
+        } else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+          activity = ["completed", "failed"].includes(update.status) ? "thinking" : "tool";
+          onProgress?.({preview: reply, activity});
+        }
       }
     } else if (!frame.method && pending.has(frame.id)) {
       const {resolve, reject} = pending.get(frame.id);
       pending.delete(frame.id);
       if (Object.hasOwn(frame, "result") && !Object.hasOwn(frame, "error")) resolve(frame.result);
       else reject(new Error("ACP request failed"));
+    }
+  }
+
+  function cancelPermission(id, stopTurn) {
+    send({id, result: {outcome: {outcome: "cancelled"}}});
+    if (stopTurn && !approvalRequired) {
+      approvalRequired = true;
+      send({method: "session/cancel", params: {sessionId}});
+      approvalTimeout = setTimeout(() => fail(new Error("ACP cancellation timed out")), 2000);
     }
   }
 
@@ -116,6 +149,7 @@ async function runAcp(executable, {cwd, env, prompt, sessionId, signal}) {
       throw new Error("Invalid ACP session ID");
     }
     collecting = true;
+    onProgress?.({preview: "", activity: "thinking"});
     const outcome = await request("session/prompt", {sessionId, prompt: [{type: "text", text: prompt}]}).catch(error => {
       if (!approvalRequired || stop.aborted) throw error;
     });
@@ -124,10 +158,11 @@ async function runAcp(executable, {cwd, env, prompt, sessionId, signal}) {
       return {...provider, state: "needs_input", reply: "The local Agent requested approval. Review the task on the paired device."};
     }
     if (outcome?.stopReason !== "end_turn") {
-      return {...provider, state: "attention", reply: reply.trim() || "The local Agent stopped before completing the turn."};
+      return {...provider, state: "attention", reply: "The local Agent stopped before completing the turn."};
     }
     return {...provider, state: "done", reply};
   } finally {
+    collecting = false;
     clearTimeout(approvalTimeout);
     stop.removeEventListener("abort", abort);
     child.stdin.end();

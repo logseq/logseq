@@ -97,7 +97,7 @@ function localAgents(env, acpCommands = {}) {
           acpEnv.INITIAL_AGENT_MODE = "workspace-write";
         }
         return runAcp(acp, {cwd: cwdFor(work), env: acpEnv, prompt: agentPrompt(work),
-          sessionId: work.provider_session_id, signal: work.signal});
+          sessionId: work.provider_session_id, signal: work.signal, onProgress: work.onProgress, onPermission: work.onPermission});
       } : provider;
       if (acp && !job.provider_transport && !job.provider_session_id) {
         throw new Error("The server did not select a runner transport");

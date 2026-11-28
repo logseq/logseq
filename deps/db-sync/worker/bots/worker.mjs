@@ -23,6 +23,8 @@ async function deadline(request, path, response, publishes) {
       (request.method === "POST" && (path === "/bots" || path.endsWith("/start"))))) return Date.now();
   if (request.method === "PATCH" && /\/automations\/[^/]+$/.test(path)) return Date.now();
   if (request.method !== "POST") return null;
+  if (path.endsWith("/approval")) return publishes ? Date.now() : null;
+  if (/\/automations\/[^/]+\/run$/.test(path)) return Date.now();
   if (path.endsWith("/messages")) {
     if (publishes) return Date.now();
     const {sessionId, message} = await response.clone().json();

@@ -1,4 +1,5 @@
 const {accessSync, constants, realpathSync, statSync} = require("node:fs");
+const {randomUUID} = require("node:crypto");
 const {homedir, hostname} = require("node:os");
 const {delimiter, isAbsolute, join} = require("node:path");
 const {setTimeout: delay} = require("node:timers/promises");
@@ -199,6 +200,38 @@ async function listen(config, {
     const stop = signal ? AbortSignal.any([signal, run.signal]) : run.signal;
     const call = (action, options) => api(path + "/" + action, {lease, signal: stop, ...options});
     let heartbeat;
+    let preview;
+    let progressTimer;
+    let publishing = false;
+    function onProgress(update) {
+      preview = update;
+      if (stop.aborted || publishing || progressTimer) return;
+      progressTimer = setTimeout(() => {
+        progressTimer = undefined;
+        const {preview: current, activity} = preview;
+        preview = undefined;
+        publishing = true;
+        call("progress", {body: {preview: current.slice(0, 12000).replaceAll("\0", "").toWellFormed(), activity}})
+          .catch(() => {}).finally(() => {
+            publishing = false;
+            if (preview) onProgress(preview);
+          });
+      }, 1200);
+    }
+    async function onPermission(title, permissionSignal) {
+      const id = randomUUID();
+      const result = await retry(() => call("approval", {signal: permissionSignal, body: {id, title}}), permissionSignal, 2);
+      const {approval} = await result.json();
+      const expires = Date.parse(approval.expiresAt);
+      while (!permissionSignal.aborted && Date.now() < expires) {
+        await pause(2500, permissionSignal);
+        const response = await call("approval", {method: "GET", signal: permissionSignal});
+        const current = (await response.json()).approval;
+        if (current?.id !== id) return null;
+        if (current.decision) return current.decision;
+      }
+      return null;
+    }
     try {
       const agent = localNames.includes(job.agent) && providers[job.agent];
       await retry(() => call("start"), stop);
@@ -223,7 +256,7 @@ async function listen(config, {
           const response = await retry(() => call("attachments/" + encodeURIComponent(file.id), {method: "GET"}), stop);
           files.push({name: file.name, payload: Buffer.from(await response.arrayBuffer())});
         }
-        result = await agent({...job, files, signal: stop});
+        result = await agent({...job, files, signal: stop, onProgress, onPermission});
         if (typeof result.reply !== "string" || result.reply.trim() === "") throw new Error("Empty Agent reply");
         result = {
           state: ["needs_input", "attention"].includes(result.state) ? result.state : "done",
@@ -235,8 +268,11 @@ async function listen(config, {
         if (stop.aborted) return;
         result = {state: "attention", reply: "The local Agent did not return a verified result. Check the workspace before running it again."};
       }
+      clearTimeout(progressTimer);
+      preview = undefined;
       await retry(() => call("complete", {body: result}), stop);
     } finally {
+      clearTimeout(progressTimer);
       run.abort();
       await heartbeat;
     }

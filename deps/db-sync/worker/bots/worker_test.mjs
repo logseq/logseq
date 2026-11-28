@@ -138,6 +138,26 @@ test("Worker arms only due work and drives device workflows and cloud recovery",
     assert.equal((await device("claim")).data.job, null);
     assert.equal(writes, previousWrites);
     assert.equal((await device("runs/" + job.id + "/start", null, job.lease)).status, 200);
+    const progress = "runs/" + job.id + "/progress";
+    const alarmBeforePreview = writes;
+    assert.equal((await device(progress, {preview: "Partial output", activity: "responding"}, randomUUID())).status, 409);
+    assert.equal((await device(progress, {preview: "Partial output", activity: "responding"}, job.lease)).status, 200);
+    assert.equal(writes, alarmBeforePreview, "A preview does not schedule an alarm");
+    assert.deepEqual(phoneEvents.at(-1), {type: "bots.preview", botId: main.slice(6),
+      sessionId: job.session_id, runId: job.id, agent: "pi", text: "Partial output", activity: "responding"});
+    assert.ok(!notifications.some(event => event.type === "bots.preview"));
+    assert.ok(!(await call(thread)).data.messages.some(message => message.body === "Partial output"));
+    const {rows: [persisted]} = await db.query("SELECT to_jsonb(r) AS value FROM bot_runs r WHERE message_id=$1", [job.id]);
+    assert.ok(!Object.hasOwn(persisted.value, "preview") && !Object.hasOwn(persisted.value, "activity"));
+    const approvalPath = "runs/" + job.id + "/approval";
+    const permissionId = randomUUID();
+    assert.equal((await device(approvalPath, {id: permissionId, title: "Run project tests"}, job.lease)).status, 200);
+    assert.equal((await call(thread)).data.live.approval.id, permissionId);
+    assert.equal((await call(thread + "/approval", {permissionId, decision: "approve"}, {sub: owner + "-other"})).status, 404);
+    assert.equal((await call(thread + "/approval", {permissionId, decision: "approve"})).status, 200);
+    const decided = await call("/bots/runner/" + approvalPath, null, {sub: null, credential, lease: job.lease});
+    assert.equal(decided.data.approval.decision, "approve");
+    assert.equal((await call(thread + "/approval", {permissionId, decision: "deny"})).status, 409);
     const complete = {state: "done", reply: "Desktop evidence", providerSessionId: "pi-thread", providerTransport: "acp-v1"};
     await Promise.all([device("runs/" + job.id + "/complete", complete, job.lease),
       device("runs/" + job.id + "/complete", complete, job.lease)]).then(results =>
@@ -149,6 +169,9 @@ test("Worker arms only due work and drives device workflows and cloud recovery",
     assert.equal(delivered.session.status, "completed");
     assert.deepEqual(delivered.participants, ["pi", "cursor"]);
     assert.equal(delivered.messages.filter(message => message.author === "pi").length, 1);
+    assert.equal(delivered.messages.find(message => message.author === "pi").in_reply_to, job.id);
+    assert.equal(delivered.live, null);
+    assert.equal((await device(progress, {preview: "Too late", activity: "responding"}, job.lease)).status, 409);
     assert.match(delivered.messages.at(-1).body, /Desktop evidence/);
     assert.equal(exports[0].path, `/api/v1/graphs/${graph}/blocks/${block}/children`);
     assert.match(exports[0].body.blocks[0].title, /Desktop evidence/);
@@ -172,6 +195,20 @@ test("Worker arms only due work and drives device workflows and cloud recovery",
     await bots.repair(env, Date.now());
     await runAlarm();
     assert.ok((await call(main)).data.messages.some(message => message.body === "Mock cursor: Scheduled check"));
+
+    const rulePath = main + "/automations/" + automation;
+    const snapshot = (await call(main)).data.automations[0];
+    assert.equal(snapshot.history[0].trigger, "scheduled");
+    await call(rulePath, {reuseThread: true, enabled: false}, {method: "PATCH"});
+    const manual = randomUUID();
+    const manualResult = await call(rulePath + "/run", {id: manual});
+    assert.equal(manualResult.data.sessionId, snapshot.history[0].session_id);
+    assert.equal((await call(rulePath + "/run", {id: manual})).data.sessionId, manualResult.data.sessionId);
+    await runAlarm();
+    const updatedRule = (await call(main)).data.automations[0];
+    assert.equal(updatedRule.next_at, snapshot.next_at);
+    assert.equal(updatedRule.enabled, false);
+    assert.deepEqual(updatedRule.history.map(item => [item.trigger, item.status]), [["manual", "done"], ["scheduled", "done"]]);
 
     // Simulate the loss of a provider invocation before it can settle.
     const startId = randomUUID();

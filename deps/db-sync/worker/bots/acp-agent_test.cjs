@@ -55,6 +55,16 @@ function mockAdapter() {
       const prompt = params.prompt[0].text;
       if (prompt === "disconnect") process.exit(1);
       if (prompt === "wait") return;
+      if (prompt === "remote approval") {
+        promptId = id;
+        send({method: "session/update", params: {sessionId,
+          update: {sessionUpdate: "tool_call", title: "Internal command text", status: "in_progress"}}});
+        update(sessionId, "Preparing ");
+        send({id: "permission", method: "session/request_permission", params: {sessionId,
+          toolCall: {title: "Run project tests"}, options: [{kind: "allow_once", optionId: "once"},
+            {kind: "allow_always", optionId: "always"}]}});
+        return;
+      }
       if (prompt === "approval") {
         promptId = id;
         send({id: "permission", method: "session/request_permission", params: {sessionId, options: []}});
@@ -64,6 +74,10 @@ function mockAdapter() {
       update(sessionId, `${name} ${loaded ? "resumed" : "started"}: `);
       update(sessionId, prompt);
       result(id, {stopReason: "end_turn"});
+    } else if (id === "permission" && response?.outcome?.outcome === "selected") {
+      assert.equal(response.outcome.optionId, "once");
+      update(sessionId, "tests");
+      result(promptId, {stopReason: "end_turn"});
     } else if (method === "session/cancel") {
       result(promptId, {stopReason: "cancelled"});
     }
@@ -118,6 +132,23 @@ test("ACP cancels permission-gated turns and rejects disconnected or aborted tur
   assert.match(readFileSync(path + ".log", "utf8"), /cancelled\nsession\/cancel\n/);
   await assert.rejects(execute(path, cwd, "disconnect"), /ACP adapter closed/);
   await assert.rejects(execute(path, cwd, "wait", {signal: AbortSignal.timeout(200)}), {name: "TimeoutError"});
+});
+
+test("ACP emits previews and tool activity, then resumes after a one-time approval", async t => {
+  const {cwd, launcher} = fixtures(t);
+  const updates = [];
+  const result = await execute(launcher("pi"), cwd, "remote approval", {
+    onProgress: update => updates.push(update),
+    onPermission: title => {
+      assert.equal(title, "Run project tests");
+      return "approve";
+    },
+  });
+  assert.equal(result.reply, "Preparing tests");
+  assert.deepEqual(updates, [
+    {preview: "", activity: "thinking"}, {preview: "", activity: "tool"},
+    {preview: "Preparing ", activity: "responding"}, {preview: "Preparing tests", activity: "responding"},
+  ]);
 });
 
 test("CLI pairs multiple checkouts and keeps paths local", async t => {

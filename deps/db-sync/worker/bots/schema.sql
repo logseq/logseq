@@ -79,6 +79,17 @@ CREATE INDEX IF NOT EXISTS bot_automations_due ON bot_automations (next_at, id) 
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS reply_count integer NOT NULL DEFAULT 0;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS provider_cursor text;
 ALTER TABLE bot_runs ADD COLUMN IF NOT EXISTS last_reply text;
+ALTER TABLE bot_runs ADD COLUMN IF NOT EXISTS approval jsonb;
+
+CREATE TABLE IF NOT EXISTS bot_automation_runs (
+  id uuid PRIMARY KEY,
+  automation_id uuid NOT NULL REFERENCES bot_automations(id) ON DELETE CASCADE,
+  session_id uuid REFERENCES sessions(id) ON DELETE SET NULL,
+  trigger text NOT NULL CHECK (trigger IN ('scheduled','manual')),
+  started_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS bot_automation_runs_history ON bot_automation_runs (automation_id, started_at DESC, id);
+ALTER TABLE bot_automations ADD COLUMN IF NOT EXISTS reuse_thread boolean NOT NULL DEFAULT false;
 
 CREATE TABLE IF NOT EXISTS bot_graph_exports (
   id uuid PRIMARY KEY REFERENCES bot_runs(message_id) ON DELETE CASCADE,
@@ -220,4 +231,7 @@ CREATE OR REPLACE TRIGGER bot_run_ready AFTER INSERT ON bot_runs
 CREATE OR REPLACE TRIGGER bot_run_state_changed AFTER UPDATE OF state ON bot_runs
   FOR EACH ROW WHEN (OLD.state IS DISTINCT FROM NEW.state AND
     NEW.state IN ('queued', 'done', 'failed', 'needs_input', 'attention'))
+  EXECUTE FUNCTION queue_bot_event();
+CREATE OR REPLACE TRIGGER bot_run_approval_changed AFTER UPDATE OF approval ON bot_runs
+  FOR EACH ROW WHEN (OLD.approval IS DISTINCT FROM NEW.approval)
   EXECUTE FUNCTION queue_bot_event();
