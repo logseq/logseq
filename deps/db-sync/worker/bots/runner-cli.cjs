@@ -7,7 +7,7 @@ const {discoverAgents, listen, pair, repositoryDirectories, revoke} = require(".
 const help = `Usage:
   logseq agent runner pair --workspace <directory> [--agent codex] [--agent pi] [--repository <owner/name>] [--server <origin>]
   logseq agent runner pair --repo-workspace <owner/name=directory> [--repo-workspace <owner/name=directory>] [--workspace <default-directory>]
-  logseq agent runner listen [--repo-workspace <owner/name=directory>]
+  logseq agent runner listen [--repo-workspace <owner/name=directory>] [--tailnet-url <https-origin>] [--tailnet-port <local-port>]
   logseq agent runner revoke
 
 Pair uses the current CLI login. Use --auth-file for a custom CLI auth file and --config for a custom runner config.`;
@@ -43,6 +43,7 @@ async function main(args) {
     help: {type: "boolean"}, workspace: {type: "string"}, repository: {type: "string"},
     agent: {type: "string", multiple: true}, server: {type: "string"}, config: {type: "string"},
     "auth-file": {type: "string"}, "repo-workspace": {type: "string", multiple: true},
+    "tailnet-url": {type: "string"}, "tailnet-port": {type: "string"},
   }});
   if (values.help || positionals.length === 0) {
     console.log(help);
@@ -87,13 +88,17 @@ async function main(args) {
     return;
   }
   const {workspaces} = await withRepoWorkspaces(config, values["repo-workspace"]);
+  const tailnetURL = values["tailnet-url"];
+  const tailnetPort = Number(values["tailnet-port"] ?? "47343");
+  if (!Number.isInteger(tailnetPort) || tailnetPort < 1024 || tailnetPort > 65535 ||
+      (values["tailnet-port"] && !tailnetURL)) throw new Error("Choose a local port from 1024 to 65535 with --tailnet-url");
   const stop = new AbortController();
   const abort = () => stop.abort();
   process.once("SIGINT", abort);
   process.once("SIGTERM", abort);
   let status;
   try {
-    await listen({...config, workspaces}, {signal: stop.signal, onStatus(next) {
+    await listen({...config, workspaces, tailnetURL, tailnetPort}, {signal: stop.signal, onStatus(next) {
       if (status !== next) console.log("Logseq Bot runner " + next);
       status = next;
     }});

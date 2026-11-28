@@ -2,11 +2,13 @@ const assert = require("node:assert/strict");
 const {randomUUID} = require("node:crypto");
 const {mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} = require("node:fs");
 const {createServer} = require("node:http");
+const net = require("node:net");
+const tls = require("node:tls");
 const {tmpdir} = require("node:os");
 const {join} = require("node:path");
 const {test} = require("node:test");
 const {setTimeout: sleep} = require("node:timers/promises");
-const {WebSocketServer} = require("ws");
+const {WebSocket, WebSocketServer} = require("ws");
 const {createAccountEvents} = require("../account_events_node.cjs");
 const {runAcp} = require("./acp-agent.cjs");
 const {listen} = require("./runner-client.cjs");
@@ -72,8 +74,15 @@ function mockAdapter() {
       }
       update("other-session", "Not this turn");
       update(sessionId, `${name} ${loaded ? "resumed" : "started"}: `);
-      update(sessionId, prompt);
-      result(id, {stopReason: "end_turn"});
+      if (prompt.includes("Direct fixture")) {
+        setTimeout(() => {
+          update(sessionId, prompt);
+          result(id, {stopReason: "end_turn"});
+        }, 1500);
+      } else {
+        update(sessionId, prompt);
+        result(id, {stopReason: "end_turn"});
+      }
     } else if (id === "permission" && response?.outcome?.outcome === "selected") {
       assert.equal(response.outcome.optionId, "once");
       update(sessionId, "tests");
@@ -316,6 +325,159 @@ test("paired runner claims on wake, stays idle without polling, and resumes both
     await stop();
     sockets.close();
     await new Promise(resolve => server.close(resolve));
+    await service.close();
+  }
+});
+
+test("a signed direct socket wakes a real runner and streams to the same durable thread", {skip: !database, timeout: 20_000}, async t => {
+  const {cwd, launcher} = fixtures(t);
+  const owner = randomUUID(), graph = randomUUID(), bot = randomUUID();
+  const acpCommands = {codex: launcher("codex"), pi: launcher("pi")};
+  const tailnetOrigin = process.env.LOGSEQ_BOTS_TEST_TAILNET_URL;
+  const advertised = tailnetOrigin ?? "https://runner.testing.ts.net:8443";
+  const directPort = tailnetOrigin ? 47343 : await new Promise(resolve => {
+    const reservation = net.createServer();
+    reservation.listen(0, "127.0.0.1", () => {
+      const {port} = reservation.address();
+      reservation.close(() => resolve(port));
+    });
+  });
+  const endpoint = tailnetOrigin ? tailnetOrigin.replace("https:", "wss:") : `ws://127.0.0.1:${directPort}`;
+  const events = createAccountEvents({});
+  let suppressAccountWake = true;
+  let claims = 0, ready = false;
+  const service = await createBotService({LOGSEQ_BOTS_DATABASE_URL: database}, {
+    graphsFor: async account => account === owner ? [graph] : [],
+    hasGraphAccess: async (account, graphId) => account === owner && graphId === graph,
+    onlineRunners: events.onlineRunners,
+    publish(account, event) {
+      if (event.type !== "runner.available" || !suppressAccountWake) events.publish(account, event);
+    },
+  });
+
+  const controller = new AbortController();
+  const accountSockets = new WebSocketServer({noServer: true});
+  const directSockets = new Set();
+  const api = createServer();
+  let listener, gateway;
+  try {
+    await new Promise(resolve => api.listen(0, "127.0.0.1", resolve));
+    const base = "http://127.0.0.1:" + api.address().port;
+    api.on("upgrade", async (request, socket, buffer) => {
+      const identity = await service.runnerIdentity(new Request(base + request.url, {headers: request.headers}));
+      if (!identity) { socket.destroy(); return; }
+      accountSockets.handleUpgrade(request, socket, buffer, client => events.attach(client, identity));
+    });
+    t.mock.method(globalThis, "fetch", (url, options) => {
+      if (url.endsWith("/claim")) claims++;
+      return service.handleRunner(new Request(url, options));
+    });
+    if (tailnetOrigin) {
+      gateway = tls.createServer({cert: readFileSync(process.env.LOGSEQ_BOTS_TEST_TAILNET_CERT),
+        key: readFileSync(process.env.LOGSEQ_BOTS_TEST_TAILNET_KEY)}, client => {
+        const local = net.connect(directPort, "127.0.0.1");
+        client.on("error", () => local.destroy());
+        local.on("error", () => client.destroy());
+        client.on("close", () => local.destroy());
+        local.on("close", () => client.destroy());
+        client.pipe(local).pipe(client);
+      });
+      await new Promise(resolve => gateway.listen(47443, "127.0.0.1", resolve));
+    }
+
+    async function account(path, data, direct = false, accountId = owner) {
+      const response = await service.handle(accountId, new Request(base + path, {
+        method: data ? "POST" : "GET", body: data ? JSON.stringify(data) : undefined,
+        headers: direct ? {"x-logseq-bot-direct": "1"} : {},
+      }));
+      return {status: response.status, body: await response.json()};
+    }
+
+    function dial(ticket) {
+      const socket = new WebSocket(endpoint + "/logseq/runner", {
+        headers: {authorization: "Bearer " + ticket}, handshakeTimeout: 5000,
+      });
+      directSockets.add(socket);
+      socket.on("close", () => directSockets.delete(socket));
+      return socket;
+    }
+
+    async function preview(ticket, expected) {
+      const socket = dial(ticket);
+      return new Promise((resolve, reject) => {
+        const deadline = setTimeout(() => { socket.terminate(); reject(new Error("No direct preview")); }, 6000);
+        socket.on("error", reject);
+        socket.on("close", () => {
+          clearTimeout(deadline);
+          reject(new Error("The direct stream closed before a preview arrived"));
+        });
+        socket.on("message", raw => {
+          const event = JSON.parse(raw);
+          if (event.text?.includes(expected)) {
+            clearTimeout(deadline);
+            resolve(event);
+          }
+        });
+      });
+    }
+
+    const {body: {credential}} = await account("/bots/runners", {name: "Direct fixture", agents: ["codex", "pi"]});
+    listener = listen({credential, root: cwd, server: base, tailnetURL: advertised, tailnetPort: directPort,
+      commands: acpCommands}, {acpCommands, signal: controller.signal,
+      onStatus: state => { if (state === "online") ready = true; }});
+    await waitFor(async () => ready, Boolean);
+    const main = "/bots/" + bot;
+    assert.equal((await account("/bots", {id: bot, graphId: graph, name: "Direct Bot", defaultAgent: "codex"})).status, 200);
+    const requestId = randomUUID();
+    const {body: dispatch} = await account(main + "/messages",
+      {id: requestId, agent: "codex", body: "Direct fixture first"}, true);
+    const thread = main + "/sessions/" + dispatch.sessionId;
+    assert.equal(dispatch.direct.origin, advertised);
+    assert.equal((await account(thread)).body.direct, undefined);
+    assert.equal((await account(thread, null, true, "other")).status, 404);
+    assert.equal((await account(thread, null, true)).body.direct.runId, requestId);
+    const invalid = dial("invalid");
+    await new Promise((resolve, reject) => {
+      invalid.on("open", () => reject(new Error("Accepted a forged ticket")));
+      invalid.on("error", error => {
+        try { assert.match(error.message, /401/); resolve(); }
+        catch (error) { reject(error); }
+      });
+    });
+    assert.equal(claims, 1);
+    const began = Date.now();
+    const first = await preview(dispatch.direct.ticket, "codex started:");
+    const firstPreviewMs = Date.now() - began;
+    assert.equal(first.runId, requestId);
+    assert.ok(first.revision > 0);
+    assert.deepEqual((await account(thread)).body.messages, []);
+    const finished = await waitFor(() => account(thread), result => result.body.session.status === "completed");
+    assert.equal(finished.body.messages.length, 1);
+    assert.match(finished.body.messages[0].body, /^codex started:[\s\S]*Direct fixture first$/);
+    assert.equal((await account(thread, null, true)).body.direct, undefined);
+
+    const {body: followup} = await account(thread + "/messages",
+      {id: randomUUID(), body: "Direct fixture follow-up"}, true);
+    assert.equal(followup.direct.sessionId, dispatch.sessionId);
+    const same = await preview(followup.direct.ticket, "codex resumed:");
+    assert.equal(same.sessionId, dispatch.sessionId);
+    await waitFor(() => account(thread), result => result.body.messages.some(message => message.body.includes("resumed")));
+
+    suppressAccountWake = false;
+    await account(thread + "/messages", {id: randomUUID(), agent: "pi", body: "Fallback fixture"});
+    const fallback = await waitFor(() => account(thread), result => result.body.messages.some(message => message.author === "pi"));
+    assert.deepEqual(fallback.body.messages.filter(message => message.author === "codex").map(message => message.in_reply_to),
+      [requestId, followup.message.id]);
+    assert.match(fallback.body.messages.at(-1).body, /pi started:/);
+    if (tailnetOrigin) t.diagnostic("WSS handshake to first preview over Tailscale: " + firstPreviewMs + " ms");
+  } finally {
+    controller.abort();
+    for (const client of directSockets) client.terminate();
+    for (const client of accountSockets.clients) client.terminate();
+    accountSockets.close();
+    api.close();
+    gateway?.close();
+    await listener;
     await service.close();
   }
 });

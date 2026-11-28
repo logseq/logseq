@@ -1,4 +1,5 @@
 const {createHash, randomBytes, randomUUID} = require("node:crypto");
+const {tailnetOrigin, makeTicket} = require("./direct-ticket.cjs");
 const {isRunnerRequest} = require("../account_events.cjs");
 const {cloudAgents, devinLimits} = require("./cloud-providers.cjs");
 const {weeklyProposal, nextWeekly} = require("./schedule.cjs");
@@ -215,8 +216,42 @@ async function newSession(db, bot, rootId, prompt, selectedAgent, options) {
   return sessionId;
 }
 
+async function directTurn(pool, bot, sessionId) {
+  const {rows: [row]} = await pool.query(`WITH head AS (
+    SELECT r.message_id,r.runner_id AS claimed_by,r.state,r.lease_until,r.due_at,m.actor,s.repository,
+      COALESCE(r.agent,s.agent) AS agent,binding.runner_id AS bound_runner,binding.provider_session_id
+    FROM bot_runs r JOIN sessions s ON s.id=r.session_id JOIN messages m ON m.id=r.message_id
+    LEFT JOIN bot_runs first ON first.message_id=r.workflow_root_id
+    LEFT JOIN bot_thread_agents binding ON binding.session_id=s.id AND binding.agent=COALESCE(r.agent,s.agent)
+    WHERE s.id=$1 AND s.bot_id=$2 AND r.state IN ('queued','poll','leased','working')
+    ORDER BY COALESCE(first.seq,r.seq),r.seq LIMIT 1
+  ) SELECT d.id,d.direct_origin,d.token_hash,head.message_id FROM head
+    JOIN bot_runners d ON d.owner=$3 AND d.revoked_at IS NULL AND d.direct_origin IS NOT NULL
+      AND head.agent=ANY(d.agents) AND ((head.repository='' AND d.has_default_workspace)
+        OR head.repository=ANY(COALESCE(d.repositories,ARRAY[d.repository])))
+    WHERE (head.actor IS NULL OR head.actor=$3) AND head.agent=ANY($4::text[]) AND (
+      (head.state IN ('leased','working') AND head.lease_until>now() AND head.claimed_by=d.id) OR
+      (head.state='queued' AND head.due_at<=now() AND
+        (head.bound_runner=d.id OR head.bound_runner IS NULL AND head.provider_session_id IS NULL)))
+    ORDER BY d.seen_at DESC,d.id LIMIT 1`, [sessionId, bot.id, bot.owner, localAgentNames]);
+  if (!row) return null;
+  return {origin: row.direct_origin, botId: bot.id, sessionId, runId: row.message_id,
+    ticket: makeTicket(row.token_hash, row.id, bot.id, sessionId, row.message_id)};
+}
+
+async function directFor(pool, bot, owner, sessionId, enabled) {
+  if (!enabled || !sessionId || bot.owner !== owner) return {};
+  try {
+    const direct = await directTurn(pool, bot, sessionId);
+    return direct ? {direct} : {};
+  } catch (error) {
+    console.error("Bots direct ticket failed", error.code ?? error.name);
+    return {};
+  }
+}
+
 async function sendMessage(pool, owner, bot, sessionId, body, access) {
-  return transaction(pool, async db => {
+  const result = await transaction(pool, async db => {
     const session = sessionId && await sessionById(db, bot.id, sessionId);
     const messageId = id(body.id);
     const files = attachmentList(body.attachments);
@@ -308,6 +343,7 @@ async function sendMessage(pool, owner, bot, sessionId, body, access) {
     }
     return {message, sessionId};
   });
+  return {...result, ...await directFor(pool, bot, owner, result.sessionId, access.direct)};
 }
 
 async function route(pool, owner, request, access) {
@@ -405,7 +441,8 @@ async function route(pool, owner, request, access) {
         WHERE session_id=$1 AND state='working' AND runner_id IS NOT NULL AND lease_until>now()
           AND approval->>'decision' IS NULL AND (approval->>'expiresAt')::timestamptz>now()
         ORDER BY seq LIMIT 1`, [session.id]) : {rows: []};
-      return {session, root, bot, live: live ?? null, participants: engaged.map(item => item.name), agents: availableAgents,
+      return {session, root, bot, live: live ?? null,
+        ...await directFor(pool, bot, owner, session.id, access.direct), participants: engaged.map(item => item.name), agents: availableAgents,
         mentionableBots: await visibleBots(pool, owner, access.memberships, bot), ...await messagePage(pool, bot.id, session.id, url)};
     }
     if (action === "messages" && method === "POST") {
@@ -619,10 +656,13 @@ async function runnerRoute(pool, request, canExport, notifyRevoked, publishPrevi
       return Response.json({revoked: true});
     }
     if (path === "/bots/runner/workspaces" && request.method === "PUT") {
-      const {repositories, hasDefaultWorkspace} = runnerWorkspaces(await jsonBody(request));
-      await db.query(`UPDATE bot_runners SET repositories=$2,has_default_workspace=$3 WHERE id=$1
-        AND (repositories IS DISTINCT FROM $2 OR has_default_workspace IS DISTINCT FROM $3)`,
-      [runnerId, repositories, hasDefaultWorkspace]);
+      const body = await jsonBody(request);
+      const {repositories, hasDefaultWorkspace} = runnerWorkspaces(body);
+      const origin = body.directOrigin == null ? null : tailnetOrigin(body.directOrigin);
+      if (body.directOrigin != null && !origin) fail(400, "Invalid Tailscale HTTPS origin");
+      await db.query(`UPDATE bot_runners SET repositories=$2,has_default_workspace=$3,direct_origin=$4 WHERE id=$1
+        AND (repositories IS DISTINCT FROM $2 OR has_default_workspace IS DISTINCT FROM $3 OR direct_origin IS DISTINCT FROM $4)`,
+      [runnerId, repositories, hasDefaultWorkspace, origin]);
       return Response.json({saved: true});
     }
     if (path === "/bots/runner/claim" && request.method === "POST") {
@@ -645,7 +685,7 @@ async function runnerRoute(pool, request, canExport, notifyRevoked, publishPrevi
       const providerTransport = job.provider_transport ??
         (job.provider_session_id || !acpAgents.includes(job.agent) ? "cli" : "acp-v1");
       return Response.json({job: {
-        id: job.message_id, lease: job.lease_id, agent: job.agent, session_id: job.session_id,
+        id: job.message_id, lease: job.lease_id, agent: job.agent, session_id: job.session_id, bot_id: job.bot_id,
         repository: job.repository, prompt: context.prompt, provider_session_id: job.provider_session_id,
         provider_transport: providerTransport,
         previous_turn: job.previous_turn,
@@ -681,7 +721,8 @@ async function runnerRoute(pool, request, canExport, notifyRevoked, publishPrevi
         if (typeof body.preview !== "string" || body.preview.length > 24000 ||
             !["thinking", "responding", "tool"].includes(body.activity)) fail(400, "Invalid Agent progress");
         preview = {job, event: {type: "bots.preview", botId: job.bot_id, sessionId: job.session_id,
-          runId: job.message_id, agent: job.agent, text: body.preview, activity: body.activity}};
+          runId: job.message_id, agent: job.agent, text: body.preview, activity: body.activity,
+          ...(Number.isSafeInteger(body.revision) && body.revision > 0 ? {revision: body.revision} : {})}};
         return Response.json({accepted: true});
       }
       if (job.approval?.id !== body.id) {
@@ -1090,6 +1131,7 @@ function createBotRuntime(pool, env, options = {}) {
         let imported = false;
         const memberships = await options.graphsFor?.(owner) ?? [];
         const access = {memberships, onlineRunners: options.onlineRunners,
+          direct: request.headers.get("x-logseq-bot-direct") === "1",
           canShare: graph => options.canShareGraph?.(owner, graph) ?? false,
           available: bot => !bot || bot.owner === owner ? availableAgents(owner, bot?.repository) :
             builtInAgents(bot.owner).map(item => ({...item, available: item.available && sharedAgents.has(item.name)})),
@@ -1104,7 +1146,10 @@ function createBotRuntime(pool, env, options = {}) {
           const runnerId = new URL(request.url).pathname.split("/")[3];
           await notifyRevoked(owner, id(runnerId));
         }
-        return Response.json(result, imported ? {headers: {"x-logseq-bots-changed": "1"}} : undefined);
+        const headers = new Headers();
+        if (imported) headers.set("x-logseq-bots-changed", "1");
+        if (result.direct) headers.set("cache-control", "no-store");
+        return Response.json(result, {headers});
       }
       catch (error) {
         if (error instanceof RequestError) return Response.json({error: error.message}, {status: error.status});

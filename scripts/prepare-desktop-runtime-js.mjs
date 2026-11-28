@@ -23,7 +23,7 @@ const copyPairs = [
     from: path.join(distDir, "logseq.js"),
     to: path.join(staticJsDir, "logseq.js"),
   },
-  ...["acp-agent.cjs", "local-agents.cjs", "runner-client.cjs", "runner-cli.cjs"].flatMap(name => {
+  ...["acp-agent.cjs", "direct-runner.cjs", "direct-ticket.cjs", "local-agents.cjs", "runner-client.cjs", "runner-cli.cjs"].flatMap(name => {
     const from = path.join(repoRoot, "deps", "db-sync", "worker", "bots", name);
     return [staticDir, staticJsDir].map(directory => ({
       from,

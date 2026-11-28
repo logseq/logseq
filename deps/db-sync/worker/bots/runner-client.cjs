@@ -1,3 +1,5 @@
+const {openDirectRunner} = require("./direct-runner.cjs");
+const {tailnetOrigin} = require("./direct-ticket.cjs");
 const {accessSync, constants, realpathSync, statSync} = require("node:fs");
 const {randomUUID} = require("node:crypto");
 const {homedir, hostname} = require("node:os");
@@ -121,7 +123,7 @@ function watchJobs(server, credential, acpAgents, signal, pingMs) {
   signal?.addEventListener("abort", abort, {once: true});
   if (signal?.aborted) abort();
   return {
-    close,
+    close, wake,
     get connected() { return ready && !failure; },
     async next() {
       if (!pending) await new Promise(resolve => { waiter = resolve; });
@@ -181,6 +183,11 @@ async function listen(config, {
   const acpAgents = Object.keys(acpCommands);
   const directories = repositoryDirectories(config);
   const workspaces = {repositories: Object.keys(directories), hasDefaultWorkspace: Boolean(config.root)};
+  let events;
+  const origin = tailnetOrigin(config.tailnetURL);
+  if (config.tailnetURL && !origin) throw new Error("Choose a Tailscale HTTPS origin");
+  const direct = origin ? await openDirectRunner(config.credential, config.tailnetPort ?? 47343, () => events?.wake()) : null;
+  const registration = {...workspaces, directOrigin: origin};
 
   async function retry(action, stop = signal, attempts = 5) {
     for (let attempt = 1; ; attempt++) {
@@ -203,18 +210,26 @@ async function listen(config, {
     let preview;
     let progressTimer;
     let publishing = false;
-    function onProgress(update) {
-      preview = update;
+    let revision = 0;
+    function onProgress({preview: text, activity}) {
+      const cleanText = text.slice(0, 12000).replaceAll("\0", "").toWellFormed();
+      if (preview?.preview === cleanText && preview.activity === activity) return;
+      preview = {preview: cleanText, activity, revision: ++revision};
+      direct?.preview({type: "bots.preview", botId: job.bot_id, sessionId: job.session_id,
+        runId: job.id, agent: job.agent, text: cleanText, activity, revision});
+      scheduleProgress();
+    }
+    function scheduleProgress() {
       if (stop.aborted || publishing || progressTimer) return;
       progressTimer = setTimeout(() => {
         progressTimer = undefined;
-        const {preview: current, activity} = preview;
+        const update = preview;
         preview = undefined;
         publishing = true;
-        call("progress", {body: {preview: current.slice(0, 12000).replaceAll("\0", "").toWellFormed(), activity}})
+        call("progress", {body: update})
           .catch(() => {}).finally(() => {
             publishing = false;
-            if (preview) onProgress(preview);
+            if (preview) scheduleProgress();
           });
       }, 1200);
     }
@@ -273,6 +288,7 @@ async function listen(config, {
       await retry(() => call("complete", {body: result}), stop);
     } finally {
       clearTimeout(progressTimer);
+      direct?.finish(job.id);
       run.abort();
       await heartbeat;
     }
@@ -280,40 +296,44 @@ async function listen(config, {
 
   let failures = 0;
   let registered = false;
-  while (!signal?.aborted) {
-    let events;
-    try {
-      if (!registered) {
-        await api("/workspaces", {method: "PUT", signal, body: workspaces});
-        registered = true;
-      }
-      events = watchJobs(server, config.credential, acpAgents, signal, pingMs);
-      while (!signal?.aborted) {
-        await events.next();
-        while (events.connected && !signal?.aborted) {
-          const response = await api("/claim", {signal, body: {acpAgents, workspaces}});
-          const {job} = await response.json();
-          failures = 0;
-          onStatus(job ? "working" : "online");
-          if (!job) break;
-          await execute(job);
+  try {
+    while (!signal?.aborted) {
+      try {
+        if (!registered) {
+          await api("/workspaces", {method: "PUT", signal, body: registration});
+          registered = true;
         }
+        events = watchJobs(server, config.credential, acpAgents, signal, pingMs);
+        while (!signal?.aborted) {
+          await events.next();
+          while (events.connected && !signal?.aborted) {
+            const response = await api("/claim", {signal, body: {acpAgents, workspaces}});
+            const {job} = await response.json();
+            failures = 0;
+            onStatus(job ? "working" : "online");
+            if (!job) break;
+            await execute(job);
+          }
+        }
+      } catch (error) {
+        if (signal?.aborted) return;
+        if (error.status === 401 || error.status === 403) {
+          onStatus("revoked");
+          return;
+        }
+        onStatus("reconnecting");
+        events?.close();
+        failures = Math.min(failures + 1, 5);
+        const backoff = reconnectMs * 2 ** (failures - 1);
+        try { await pause(Math.min(30000, backoff + Math.random() * reconnectMs)); }
+        catch (abort) { if (!signal?.aborted) throw abort; }
+      } finally {
+        events?.close();
+        events = undefined;
       }
-    } catch (error) {
-      if (signal?.aborted) return;
-      if (error.status === 401 || error.status === 403) {
-        onStatus("revoked");
-        return;
-      }
-      onStatus("reconnecting");
-      events?.close();
-      failures = Math.min(failures + 1, 5);
-      const backoff = reconnectMs * 2 ** (failures - 1);
-      try { await pause(Math.min(30000, backoff + Math.random() * reconnectMs)); }
-      catch (abort) { if (!signal?.aborted) throw abort; }
-    } finally {
-      events?.close();
     }
+  } finally {
+    direct?.close();
   }
 }
 
