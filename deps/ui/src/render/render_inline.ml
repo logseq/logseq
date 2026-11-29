@@ -1324,23 +1324,21 @@ let css_dimension style name =
   let want = String.lowercase_ascii name in
   List.fold_left
     (fun found part ->
-      match found with
-      | Some _ -> found
-      | None -> (
-          match String.index_opt part ':' with
-          | None -> None
-          | Some i ->
-              let key =
-                String.lowercase_ascii
-                  (String.trim (String.sub part 0 i))
+      let parsed =
+        match String.index_opt part ':' with
+        | None -> None
+        | Some i ->
+            let key =
+              String.lowercase_ascii
+                (String.trim (String.sub part 0 i))
+            in
+            if key <> want then None
+            else
+              let value =
+                String.trim
+                  (String.sub part (i + 1)
+                     (String.length part - i - 1))
               in
-              if key <> want then None
-              else
-                let value =
-                  String.trim
-                    (String.sub part (i + 1)
-                       (String.length part - i - 1))
-                in
               let value =
                 if String.length value > 2
                    && String.sub value (String.length value - 2) 2 = "px"
@@ -1349,7 +1347,9 @@ let css_dimension style name =
               in
               (match float_of_string_opt value with
                | Some f when f >= 0. -> Some (int_of_float (Float.round f))
-               | _ -> None)))
+               | _ -> None)
+      in
+      (match parsed with Some _ -> parsed | None -> found))
     None
     (String.split_on_char ';' style)
 
