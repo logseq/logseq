@@ -656,13 +656,13 @@ let cloze_reveal_all = ref false
 let cloze_answer_cue arg_str =
   let rec last_from pos acc =
     match find_sub arg_str pos "\\\\" with
-    | j when j >= 0 -> last_from (j + 1) j
+    | j when j >= 0 -> last_from (j + 2) j
     | _ -> acc
   in
   match last_from 0 (-1) with
   | j when j >= 0 ->
-      ( String.trim (sub arg_str 0 j)
-      , Some (String.trim (sub arg_str (j + 2) (String.length arg_str - j - 2))) )
+      let cue = String.trim (sub arg_str (j + 2) (String.length arg_str - j - 2)) in
+      (String.trim (sub arg_str 0 j), if cue = "" then None else Some cue)
   | _ -> (String.trim arg_str, None)
 
 (* {{cloze answer\\cue}} — click/Enter/Space toggles span.cloze ->
