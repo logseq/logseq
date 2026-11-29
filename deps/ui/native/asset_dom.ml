@@ -396,10 +396,10 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
                    [ Ui_parts.pressable ~on_press:(fun _ -> ())
                        (Lui_elements.box ~key:"lb-zoom-hit"
                           [ Ui_parts.string_prop Lui_protocol.AccessibilityLabel
-                              ~value_signal:(reactive
-                                             (fun z ->
-                                               I18n.t (if z then "pdf/zoom-out" else "pdf/zoom-in"))
-                                             (Signal.value zoomed))
+                              ~value:(reactive
+                                      (fun z ->
+                                        I18n.t (if z then "pdf/zoom-out" else "pdf/zoom-in"))
+                                      (Signal.value zoomed))
                               (Lui_elements.icon_button ~variant:`ghost ~size:`icon
                                  ~icon:(reactive
                                         (fun z ->
