@@ -1345,7 +1345,7 @@ let video_embed_shell ~macro_name ~macro_id ~uuid ~arguments ~occurrence
                ]
              [ inner ]
          ; box ~style_class:"video-embed-resize-handle" ~width:16 ~height:40
-             ~margin_left:(-11) ~margin_right:(-5) ~pointer_capture:true
+             ~margin_left:(-6) ~margin_right:(-10) ~pointer_capture:true
              ~data_attrs:
                [ ("role", "separator")
                ; ("aria-orientation", "vertical")
@@ -1353,7 +1353,7 @@ let video_embed_shell ~macro_name ~macro_id ~uuid ~arguments ~occurrence
              ~on_pointer_down:(fun detail -> start_resize detail.Lui_protocol.x)
              ~on_pointer_up:on_up
              ~on_pointer_cancel:on_cancel
-             [ box ~width:6 ~height:40 ~corner_radius:3
+             [ box ~width:6 ~height:40 ~margin_left:6 ~corner_radius:3
                  ~background:(reactive
                    (fun h r ->
                      if h || r then "rgba(0,0,0,0.7)" else "rgba(0,0,0,0.3)")
