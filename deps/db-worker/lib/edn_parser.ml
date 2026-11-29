@@ -542,24 +542,29 @@ module Parser = struct
         | None -> any (Symbol token))
 
   let read_char parser =
-    let token = read_token parser in
-    match token with
-    | "" -> parse_error parser "missing character literal"
-    | "newline" -> any (Char (Uchar.of_char '\n'))
-    | "return" -> any (Char (Uchar.of_char '\r'))
-    | "space" -> any (Char (Uchar.of_char ' '))
-    | "tab" -> any (Char (Uchar.of_char '\t'))
-    | "backspace" -> any (Char (Uchar.of_char '\b'))
-    | "formfeed" -> any (Char (Uchar.of_char '\012'))
-    | _ when String.length token > 0 && token.[0] = 'o' -> (
-        match octal_char_of_token token with
-        | Some uchar -> any (Char uchar)
-        | None -> parse_error parser ("invalid character literal: \\" ^ token))
-    | _ when String.length token = 5 && token.[0] = 'u' ->
-        let char_parser = create (String.sub token 1 4) in
-        any (Char (read_hex4 char_parser))
-    | _ when String.length token = 1 -> any (Char (Uchar.of_char token.[0]))
-    | _ -> parse_error parser ("invalid character literal: \\" ^ token)
+    match peek parser with
+    | Some ch when is_delimiter ch && not (is_whitespace ch) ->
+        parser.pos <- parser.pos + 1;
+        any (Char (Uchar.of_char ch))
+    | _ ->
+        let token = read_token parser in
+        match token with
+        | "" -> parse_error parser "missing character literal"
+        | "newline" -> any (Char (Uchar.of_char '\n'))
+        | "return" -> any (Char (Uchar.of_char '\r'))
+        | "space" -> any (Char (Uchar.of_char ' '))
+        | "tab" -> any (Char (Uchar.of_char '\t'))
+        | "backspace" -> any (Char (Uchar.of_char '\b'))
+        | "formfeed" -> any (Char (Uchar.of_char '\012'))
+        | _ when String.length token > 0 && token.[0] = 'o' -> (
+            match octal_char_of_token token with
+            | Some uchar -> any (Char uchar)
+            | None -> parse_error parser ("invalid character literal: \\" ^ token))
+        | _ when String.length token = 5 && token.[0] = 'u' ->
+            let char_parser = create (String.sub token 1 4) in
+            any (Char (read_hex4 char_parser))
+        | _ when String.length token = 1 -> any (Char (Uchar.of_char token.[0]))
+        | _ -> parse_error parser ("invalid character literal: \\" ^ token)
 
   let reader_macro_list macro value =
     any (List (Array.of_list [ any (Symbol macro); value ]))
