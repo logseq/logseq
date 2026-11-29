@@ -1334,18 +1334,18 @@ let css_dimension style name =
             in
             if key <> want then None
             else
-              let value =
+              let raw_value =
                 String.trim
                   (String.sub part (i + 1)
                      (String.length part - i - 1))
               in
-              let value =
-                if String.length value > 2
-                   && String.sub value (String.length value - 2) 2 = "px"
-                then String.sub value 0 (String.length value - 2)
-                else value
+              let dimension_value =
+                if String.length raw_value > 2
+                   && String.sub raw_value (String.length raw_value - 2) 2 = "px"
+                then String.sub raw_value 0 (String.length raw_value - 2)
+                else raw_value
               in
-              (match float_of_string_opt value with
+              (match float_of_string_opt dimension_value with
                | Some f when f >= 0. -> Some (int_of_float (Float.round f))
                | _ -> None)
       in
@@ -1374,7 +1374,7 @@ let hiccup_img_el ~cls ~attrs : t =
   if Lui_ui.host context <> Lui_protocol.GenericHost then
     (D.el ~tag:"img" ~style_class:cls ~attrs []) context parent
   else
-    let src = List.assoc_opt "src" attrs in
+    let raw_src = List.assoc_opt "src" attrs in
     let alt = List.assoc_opt "alt" attrs in
     let style = Option.value (List.assoc_opt "style" attrs) ~default:"" in
     let width = hiccup_dimension attrs style "width"
@@ -1390,8 +1390,8 @@ let hiccup_img_el ~cls ~attrs : t =
       | Some "no-referrer" -> Some `no_referrer
       | _ -> None
     in
-    let src = Option.map Platform.media_url src in
-    (image ?width ?height ?url:src ?alt ?loading ?referrer_policy
+    let media_src = Option.map Platform.media_url raw_src in
+    (image ?width ?height ?url:media_src ?alt ?loading ?referrer_policy
        ~style_class:cls [])
       context parent
 
