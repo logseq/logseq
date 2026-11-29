@@ -2209,15 +2209,22 @@ let () =
     in
     n = 0 || at 0
   in
-  let rec in_dropdown_menu ?(depth = 0) node =
+  let starts_with s prefix =
+    let n = String.length prefix in
+    String.length s >= n && String.sub s 0 n = prefix
+  in
+  let rec in_property_submenu ?(depth = 0) node =
     node <> 0 && depth <= 64
     &&
     (match Lui_store.string_prop store node "style-class" with
-     | Some cls when contains_sub cls "ui__dropdown-menu" -> true
+     | Some cls when contains_sub cls "ls-property-dropdown" -> true
      | _ ->
-         (match Lui_store.parent store node with
-          | Some parent -> in_dropdown_menu ~depth:(depth + 1) parent
-          | None -> false))
+         (match Lui_store.string_prop store node "accessibility-identifier" with
+          | Some id when starts_with id "property-submenu-" -> true
+          | _ ->
+              (match Lui_store.parent store node with
+               | Some parent -> in_property_submenu ~depth:(depth + 1) parent
+               | None -> false)))
   in
   let rec in_block_context_menu ?(depth = 0) node =
     node <> 0 && depth <= 64
@@ -2247,9 +2254,9 @@ let () =
     in_block_context_menu (dom_key_target ())
     || in_block_context_menu (Ui.overlay_top ui)
   in
-  let dropdown_menu_key_target () =
-    in_dropdown_menu (dom_key_target ())
-    || in_dropdown_menu (Ui.overlay_top ui)
+  let property_submenu_key_target () =
+    in_property_submenu (dom_key_target ())
+    || in_property_submenu (Ui.overlay_top ui)
   in
   let block_context_menu_editable_focus () =
     block_context_menu_key_target ()
@@ -2275,7 +2282,7 @@ let () =
         (* Horizontal submenu navigation belongs to the shared menu state;
            keep vertical movement on the native focus machine so closed-menu
            focus acquisition is unchanged. *)
-        block_context_menu_key_target () || dropdown_menu_key_target ()
+        block_context_menu_key_target () || property_submenu_key_target ()
       | Input.Arrow_up
       | Input.Arrow_down | Input.Home | Input.End | Input.Return
       | Input.Space | Input.Escape ->
@@ -2656,10 +2663,8 @@ let () =
               on_dom_key ~before_default:true ~down:true
                 ~scancode:sdl_key.scancode
                 ~keymod:sdl_key.keymod ~repeat ();
-              if menu_owned then begin
-                on_component_input ();
-                Host_requests.drain_dom_focus ()
-              end;
+              if menu_owned then on_component_input ();
+              Host_requests.drain_dom_focus ();
               true
           | _ -> false
         in
