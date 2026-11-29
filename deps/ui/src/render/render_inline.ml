@@ -1816,7 +1816,7 @@ and macro_else_el ~refs ~self name arguments : t =
      (fun ms ->
        match List.assoc_opt name ms with
        | Some content ->
-           D.el ~tag:"div" ~style_class:"macro"
+           D.el ~tag:"span" ~style_class:"macro"
              ~attrs:
                [ ("data-macro-name", name); ("style", "display:inline") ]
              (parse ~refs ~self (macro_subs content arguments))
