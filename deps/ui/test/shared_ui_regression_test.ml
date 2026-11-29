@@ -1742,8 +1742,8 @@ let run_views ~registry ~profile ~finish =
       ~view:(fun _ctx ms _send ->
         ignore ms;
         Lui_elements.column
-          [ Render_inline.hiccup_el
-              "[:img.testcls {:src \"https://example.invalid/hiccup.png\" :style {:width 120 :height 60}}]" ])
+          (Render_inline.parse
+             "before {{img https://example.invalid/hiccup.png, 120, 60, testcls}} after"))
       ()
   in
   check "Native hiccup images use host image loading and explicit dimensions"
