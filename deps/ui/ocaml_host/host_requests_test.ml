@@ -188,7 +188,11 @@ let () =
      && Render_inline.update_video_macro_width_in_content
           "{{youtube abc, w=320}}" ~name:"youtube"
           ~arguments:[ "abc"; "w=320" ] ~occurrence:0 None
-        = "{{youtube abc}}")
+        = "{{youtube abc}}"
+     && Render_inline.update_video_macro_width_in_content
+          "```clj\n{{youtube abc}}\n```\n{{youtube abc}}"
+          ~name:"youtube" ~arguments:[ "abc" ] ~occurrence:0 (Some 320)
+        = "```clj\n{{youtube abc}}\n```\n{{youtube abc, w=320}}")
 
 let () =
   let store = Lui_store.create () in

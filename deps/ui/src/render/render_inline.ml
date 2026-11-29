@@ -1036,6 +1036,53 @@ let set_video_width_argument arguments width =
        | Some n when n > 0 -> ("w=" ^ string_of_int n) :: more
        | _ -> more)
 
+(* Code fence lines whose contents never render as inline macros. The
+   resize occurrence indexes visible embeds, so the source rewrite must
+   not count macro-looking text inside those fences. *)
+let video_code_fence_ranges content =
+  let n = String.length content in
+  let line_end pos =
+    match String.index_from_opt content pos '\n' with
+    | Some newline -> newline
+    | None -> n
+  in
+  let trim_left line_start stop =
+    let rec go i =
+      if i < stop && (content.[i] = ' ' || content.[i] = '\t') then go (i + 1)
+      else i
+    in
+    go line_start
+  in
+  let starts_at pos text ci =
+    let m = String.length text in
+    pos + m <= n
+    &&
+    let part = String.sub content pos m in
+    if ci then String.lowercase_ascii part = text else part = text
+  in
+  let rec scan line_start in_fence fence_start ranges =
+    if line_start >= n then ranges
+    else
+      let stop = line_end line_start in
+      let first = trim_left line_start stop in
+      let markdown = starts_at first "```" false in
+      let org_start = starts_at first "#+begin_src" true in
+      let org_end = starts_at first "#+end_src" true in
+      let next = if stop < n then stop + 1 else n in
+      match in_fence with
+      | None when markdown || org_start ->
+          scan next (Some (if markdown then `markdown else `org)) line_start ranges
+      | Some `markdown when markdown ->
+          scan next None 0 ((fence_start, next) :: ranges)
+      | Some `org when org_end ->
+          scan next None 0 ((fence_start, next) :: ranges)
+      | _ -> scan next in_fence fence_start ranges
+  in
+  scan 0 None 0 []
+
+let in_video_code_fence ranges pos =
+  List.exists (fun (start, stop) -> pos >= start && pos < stop) ranges
+
 (* cljs update-video-macro-width-in-content. Its regexp only recognizes
    macros at content start or after whitespace, counts occurrences among
    macros with the same name and first argument, and rewrites just the
@@ -1052,6 +1099,7 @@ let update_video_macro_width_in_content content ~name ~arguments ~occurrence wid
       let out = Buffer.create n in
       let copied = ref 0 in
       let seen = ref (-1) in
+      let code_ranges = video_code_fence_ranges content in
       let rec scan pos =
         match find_sub content pos "{{" with
         | k when k >= 0 -> (
@@ -1062,7 +1110,9 @@ let update_video_macro_width_in_content content ~name ~arguments ~occurrence wid
                 let raw_arguments = macro_arguments raw_arg_str in
                 let bounded = k = 0 || ws content.[k - 1] in
                 let matches =
-                  bounded && raw_name = name
+                  bounded
+                  && not (in_video_code_fence code_ranges k)
+                  && raw_name = name
                   && (match raw_arguments with
                       | first :: _ -> first = target_url_or_id
                       | [] -> false)
