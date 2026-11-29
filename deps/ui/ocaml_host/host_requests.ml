@@ -60,6 +60,32 @@ type env = {
 let env : env option ref = ref None
 let install e = env := Some e
 
+(* Out-of-range scroll-top writes are geometry-dependent: content
+   mounted in the same commit only receives its scroll range after the
+   next layout. Queue those writes for the post-layout flush instead of
+   clamping against the previous frame's range. *)
+type pending_scroll_top = { scroll_node : int; scroll_top : float }
+let pending_scroll_tops = ref []
+
+let queue_scroll_top id top =
+  pending_scroll_tops := { scroll_node = id; scroll_top = top } :: !pending_scroll_tops;
+  match !env with
+  | Some e -> e.repaint ()
+  | None -> ()
+
+let flush_pending_scroll_tops () =
+  match !env with
+  | Some e when !pending_scroll_tops <> [] ->
+    let jobs = List.rev !pending_scroll_tops in
+    pending_scroll_tops := [];
+    List.iter
+      (fun job ->
+         if Lui_store.mem e.store job.scroll_node then
+           e.apply_actions
+             (Ui.scroll_to e.ui e.store job.scroll_node job.scroll_top))
+      jobs
+  | _ -> ()
+
 (* ---------- json helpers ---------- *)
 
 let jget (name : string) (j : J.t) : J.t option =
@@ -1079,7 +1105,14 @@ let dom_op (e : env) (op : string) (body : string) =
     (match target with
      | Some id ->
        let top = jfloat "top" parsed in
-       e.apply_actions (Ui.scroll_to e.ui e.store id top)
+       let already_queued =
+         List.exists (fun job -> job.scroll_node = id) !pending_scroll_tops
+       in
+       if
+         (not already_queued)
+         && top <= Ui.scroll_cap e.ui id +. 0.001
+       then e.apply_actions (Ui.scroll_to e.ui e.store id top)
+       else queue_scroll_top id top
      | None -> ())
   | "focus" ->
     (match target with
