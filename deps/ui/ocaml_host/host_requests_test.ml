@@ -1270,6 +1270,69 @@ let () = with_test_entry (fun () ->
     print_endline "native tweet embed dimensions: OK"
   in
   validate_tweet_embed ();
+  let validate_macro_warning_block_flow () =
+    let warning_store = Lui_store.create () in
+    let backend =
+      { backend_profile = profile MacOS GenericHost
+      ; apply_batch = (fun batch -> Lui_store.apply_batch warning_store batch; true) }
+    in
+    let registry = Lui_extension.registry () in
+    Logseq_el.register_all registry;
+    Logseq_katex.register registry;
+    Logseq_codemirror.register registry;
+    Logseq_editor.register registry;
+    let app =
+      Lui_app.create_with_extensions backend registry Model.initial
+        (fun model () -> model)
+        (fun _ctx _ms _ ->
+          Lui_elements.column [ Render.wrap "before {{query (page foo)}} after" ])
+    in
+    Fun.protect
+      ~finally:(fun () -> ignore (Lui_app.dispose app))
+      (fun () ->
+        ignore (Lui_app.start app);
+        ignore (Lui_app.flush app);
+        let warning =
+          List.find_opt
+            (fun id ->
+              Lui_store.string_prop warning_store id "style-class" = Some "warning")
+            (Lui_store.preorder warning_store)
+        in
+        match warning with
+        | None -> check "Native macro warning mounts" false
+        | Some id ->
+            let layout = Lui_layout.create () in
+            Lui_layout.sync ~scale:1.
+              ~measure:(fun _id text _width _height ->
+                Some (float_of_int (String.length text) *. 8., 24.))
+              ~width:1440. ~height:900. layout warning_store;
+            let text_node value =
+              List.find_opt
+                (fun node -> Lui_store.string_prop warning_store node "text" = Some value)
+                (Lui_store.preorder warning_store)
+            in
+            (match Lui_layout.rect layout id, text_node "before ", text_node " after" with
+             | Some rect, Some before, Some after -> (
+                 check "Native macro warning fills the wrapping layout width"
+                   (rect.Lui_scene.w >= 1439.5 && rect.Lui_scene.h >= 24.);
+                 check "Native macro warning message remains visible"
+                   (List.exists
+                      (fun node ->
+                        match Lui_store.string_prop warning_store node "text" with
+                        | Some text ->
+                            Str_util.contains text "{{query}} is deprecated"
+                        | None -> false)
+                      (Lui_store.preorder warning_store));
+                 match Lui_layout.rect layout before, Lui_layout.rect layout after with
+                 | Some before_rect, Some after_rect ->
+                     check "Native macro warning breaks surrounding inline text"
+                       (before_rect.Lui_scene.y +. before_rect.Lui_scene.h <= rect.Lui_scene.y
+                        && after_rect.Lui_scene.y >= rect.Lui_scene.y +. rect.Lui_scene.h)
+                 | _ -> check "Native macro warning surrounding text layout" false)
+             | _ -> check "Native macro warning layout rect" false));
+    print_endline "native macro warning block flow: OK"
+  in
+  validate_macro_warning_block_flow ();
   let store=Lui_store.create () and ui=Lui_window.Ui.create () in
   let rects=Lui_window.Rects.create () in
   List.iter (Lui_store.apply_op store)
