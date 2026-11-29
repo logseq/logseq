@@ -1209,8 +1209,16 @@ let video_embed_parent_width ~uuid ~macro_name ~macro_id ~occurrence =
     in
     match nth occurrence matching with
     | Some el ->
-        let _, _, w, _ = el.Ui_services.rect () in
-        if w > 1. then max 160 (int_of_float w) else fallback ()
+        let container =
+          match el.Ui_services.closest ".block-title-wrap" with
+          | Some _ as parent -> parent
+          | None -> el.Ui_services.closest ".ls-block"
+        in
+        (match container with
+         | Some parent ->
+             let _, _, w, _ = parent.Ui_services.rect () in
+             if w > 1. then max 160 (int_of_float w) else fallback ()
+         | None -> fallback ())
     | None -> fallback ()
   with _ -> fallback ()
 
