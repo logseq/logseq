@@ -682,8 +682,10 @@ async function runnerRoute(pool, request, canExport, notifyRevoked, publishPrevi
       const job = await claim(db, {...runner, acpAgents, repositories, hasDefaultWorkspace}, []);
       if (!job) return Response.json({job: null});
       const context = await withThreadContext(db, job);
-      const providerTransport = job.provider_transport ??
-        (job.provider_session_id || !acpAgents.includes(job.agent) ? "cli" : "acp-v1");
+      const supportsAcp = acpAgents.includes(job.agent);
+      // An ACP-configured Codex can load the same native session created by its CLI.
+      const providerTransport = job.agent === "codex" && supportsAcp ? "acp-v1" :
+        job.provider_transport ?? (job.provider_session_id || !supportsAcp ? "cli" : "acp-v1");
       return Response.json({job: {
         id: job.message_id, lease: job.lease_id, agent: job.agent, session_id: job.session_id, bot_id: job.bot_id,
         repository: job.repository, prompt: context.prompt, provider_session_id: job.provider_session_id,

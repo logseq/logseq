@@ -569,9 +569,19 @@ test("paired devices claim only their own jobs and continue the same workflow an
     assert.equal((await runner(firstDevice,"/claim")).body.job,null);
     const {job:followup} = (await runner(secondDevice,"/claim", {body: {acpAgents: ["codex"]}})).body;
     assert.equal(followup.provider_session_id,"local-codex-thread");
-    assert.equal(followup.provider_transport, "cli");
+    assert.equal(followup.provider_transport, "acp-v1");
     assert.equal((await runner(secondDevice,"/runs/" + followup.id + "/start",{lease:followup.lease})).status,200);
-    await db.query("UPDATE bot_runs SET lease_until=now()-interval '1 second' WHERE message_id=$1", [followup.id]);
+    assert.equal((await runner(secondDevice, "/runs/" + followup.id + "/complete", {
+      lease: followup.lease,
+      body: {...result, providerTransport: "acp-v1"},
+    })).status, 200);
+    await callOwner(thread + "/messages", {id:randomUUID(), body:"Check the result"});
+    assert.equal((await runner(secondDevice, "/claim")).body.job, null);
+    const {job: resumed} = (await runner(secondDevice, "/claim", {body:{acpAgents:["codex"]}})).body;
+    assert.equal(resumed.provider_session_id, followup.provider_session_id);
+    assert.equal(resumed.provider_transport, "acp-v1");
+    assert.equal((await runner(secondDevice,"/runs/" + resumed.id + "/start",{lease:resumed.lease})).status,200);
+    await db.query("UPDATE bot_runs SET lease_until=now()-interval '1 second' WHERE message_id=$1", [resumed.id]);
     await waitFor(() => callOwner(thread), value => value.session?.status === "attention");
     assert.equal((await runner(secondDevice,"/claim")).body.job,null);
     assert.equal((await callOwner("/bots/runners/" + secondDevice.id + "/revoke",{},outsider)).status,404);
