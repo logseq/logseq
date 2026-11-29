@@ -1219,6 +1219,15 @@ let () = with_test_entry (fun () ->
     ~request_flush:Runtime.flush
     ~dom:{Ui_dom_native.ops with by_id=(fun identifier -> !fixture_element_by_id identifier)}
     ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
+  let zotero_config =
+    Wire.Map
+      [ ( Wire.String "research"
+        , Wire.Map
+            [ Wire.Keyword "zotero-data-directory", Wire.String "/tmp/zotero-data" ] ) ]
+  in
+  check "Zotero settings fall back to the available profile"
+    (Render_inline.zotero_setting (Some zotero_config) "zotero-data-directory"
+     = Some "/tmp/zotero-data");
   let validate_tweet_embed () =
     let tweet_store = Lui_store.create () in
     let backend =
