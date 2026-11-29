@@ -259,7 +259,7 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
     if count > 0 then begin
       let i = Runtime.signal_get index in
       Runtime.signal_set index ((i + d + count) mod count);
-      Runtime.signal_set zoomed false
+      if count > 1 then Runtime.signal_set zoomed false
     end
   in
   let toggle_zoom () =
@@ -291,14 +291,16 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
                ~foreground:"#fff" ~background:"rgba(0,0,0,0.35)"
                ~on_press:(fun _ -> step d) [] ])
   in
-  let scroll_width =
-    max 320 (int_of_float (Ui_services.dom_viewport_width () -. 176.))
+  let viewport_width =
+    Ui_services.viewport_width_signal ~scheduler:context.Lui_ui.ui_scheduler
+      ~scope:context.Lui_ui.ui_scope
   in
-  let scroll_height =
-    max 240 (int_of_float (Ui_services.dom_viewport_height () -. 64.))
+  let viewport_height =
+    Ui_services.viewport_height_signal ~scheduler:context.Lui_ui.ui_scheduler
+      ~scope:context.Lui_ui.ui_scope
   in
-  let current_image key identifier width =
-    Lui_elements.image ~key ~accessibility_identifier:identifier ?width
+  let current_image key identifier =
+    Lui_elements.image ~key ~accessibility_identifier:identifier
       ~url:(reactive
             (fun i -> if count = 0 then "" else sources.(i))
             (Signal.value index))
@@ -307,17 +309,29 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
   let unzoomed_image () =
     Ui_parts.pressable ~on_press:(fun _ -> press_image ())
       (Lui_elements.box ~key:"lb-image-box"
-         [ current_image "lb-image" "native-lightbox-image" None ])
+         [ current_image "lb-image" "native-lightbox-image" ])
   in
   let zoomed_image () =
     Ui_parts.pressable ~on_press:(fun _ -> press_image ())
       (Lui_elements.column ~key:"lb-zoom-hit-column"
-         [ Lui_elements.scroll ~key:"lb-zoom-scroll" ~width:scroll_width
-             ~height:scroll_height
-             [ Lui_elements.column ~key:"lb-zoom-content" ~main:`center
-                 ~cross:`center
-                 [ current_image "lb-zoomed-image" "native-lightbox-zoomed-image"
-                     (Some (scroll_width * 2)) ] ] ])
+         [ Ui_parts.int_prop Lui_protocol.WidthValue
+             ~value_signal:(reactive
+                            (fun w -> max 320 (int_of_float (w -. 176.)))
+                            viewport_width)
+             (Ui_parts.int_prop Lui_protocol.HeightValue
+                ~value_signal:(reactive
+                               (fun h -> max 240 (int_of_float (h -. 64.)))
+                               viewport_height)
+                (Lui_elements.scroll ~key:"lb-zoom-scroll"
+                   [ Lui_elements.column ~key:"lb-zoom-content" ~main:`center
+                       ~cross:`center
+                       [ Ui_parts.int_prop Lui_protocol.WidthValue
+                           ~value_signal:(reactive
+                                          (fun w ->
+                                            2 * max 320 (int_of_float (w -. 176.)))
+                                          viewport_width)
+                           (current_image "lb-zoomed-image"
+                              "native-lightbox-zoomed-image") ] ])) ])
   in
   (* web parity: PhotoSwipe steps slides on ArrowLeft/ArrowRight.
      Native keydown bubbles up the node ancestor chain, so a listener on
@@ -381,14 +395,14 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
                [ Lui_elements.row ~key:"lb-toolbar" ~gap:8
                    [ Ui_parts.pressable ~on_press:(fun _ -> ())
                        (Lui_elements.box ~key:"lb-zoom-hit"
-                          [ Lui_elements.icon_button ~variant:`ghost ~size:`icon
-                              ~icon:(reactive
-                                     (fun z ->
-                                       if z then `app "zoom-out" else `app "zoom-in")
-                                     (Signal.value zoomed))
-                              ~label:(I18n.t "asset/maximize")
-                              ~foreground:"#fff" ~background:"rgba(0,0,0,0.35)"
-                              ~on_press:(fun _ -> toggle_zoom ()) [] ])
+                          [ reactive
+                              (fun z ->
+                                Lui_elements.icon_button ~variant:`ghost ~size:`icon
+                                  ~icon:(`app (if z then "zoom-out" else "zoom-in"))
+                                  ~label:(I18n.t (if z then "pdf/zoom-out" else "pdf/zoom-in"))
+                                  ~foreground:"#fff" ~background:"rgba(0,0,0,0.35)"
+                                  ~on_press:(fun _ -> toggle_zoom ()) [])
+                              (Signal.value zoomed) ])
                    ; Lui_elements.icon_button ~key:"lb-close" ~variant:`ghost
                        ~size:`icon ~icon:(`app "x") ~label:(I18n.t "ui/close")
                        ~autofocus:true
