@@ -390,6 +390,13 @@ let ac_inner (st : S.t) : t =
    side=bottom lands its top edge at anchor.bottom = y+1 *)
 let popup_anchor_dy = 1.
 
+(* Popover available-height is a validated nonnegative layout contract.
+   Anchors can transiently sit outside the viewport before collision
+   measurement flips the popup; clamp those measurements instead of
+   crashing the host. *)
+let available_below ?(inset = 5.) y =
+  Float.max 0. (Ui_services.dom_viewport_height () -. y -. inset)
+
 (* cljs shui composed-popup bakes popup-transition-class into the
    PopoverContent classes; LUI authors them as rules on
    .ui__popover-content et al. (lui-overlay.css), so the emit side only
@@ -433,8 +440,8 @@ let ac_popover (st : S.t) : t =
      ~available_height:(reactive
        (fun (v : S.view) height ->
          match v.S.ac with
-         | Some {S.flip=Some (_, available); _} -> available
-         | Some a -> height -. a.S.y -. 5.
+         | Some {S.flip=Some (_, available); _} -> Float.max 0. available
+         | Some a -> Float.max 0. (height -. a.S.y -. 5.)
          | None -> 0.)
        vs (Signal.value viewport_height))
      ~on_dismiss:(fun _ -> S.close_ac st)
@@ -792,7 +799,7 @@ let cm_sub_el (st : S.t) (idx : int) (x : float) (y : float)
         (popover ~transition:Ui_components.popover_transition ~key:"cm-sub"
            ~target:(let x, y = (x, y) in At (x, y)) ~role:`menu ~min_width:128 ~min_height:0
            ~accessibility_identifier:"block-context-submenu"
-           ~available_height:(Ui_services.dom_viewport_height () -. y -. 5.)
+           ~available_height:(available_below y)
            ~style_class:"ui__dropdown-menu-sub-content"
            ~data_attrs:[ ("tabindex", "-1"); ("data-keep-selection", "") ]
            ~on_dismiss:(fun _ -> cm_close_sub st)
@@ -972,9 +979,9 @@ let cm_popover (st : S.t) : t =
                       (* a flipped menu grows upward from the anchor's
                          top edge; a below menu fills down to the
                          viewport edge *)
-                      if m.S.flip then m.S.atop -. 5.
+                      if m.S.flip then Float.max 0. (m.S.atop -. 5.)
                       else
-                        Ui_services.dom_viewport_height () -. m.S.cy -. 5.
+                        available_below m.S.cy
                   | None -> 0.)
                 vs))
               ~data_attrs:[ ("data-keep-selection", "") ]
@@ -1172,8 +1179,7 @@ let pv_popover (st : S.t) (p : S.pv) : t =
         ~padding:4
         ~border_color:"hsl(var(--border))" ~border_width:1
         ~corner_radius:6
-        ~available_height:
-          (Ui_services.dom_viewport_height () -. p.S.pv_y -. 5.)
+        ~available_height:(available_below p.S.pv_y)
         ~style_class:"ui__popover-content ls-preview-popup"
         ~on_dismiss:(fun _ -> close_pv st)
     [ Ui_components.with_props
