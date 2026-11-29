@@ -633,7 +633,11 @@ let test_edn2 () =
   eqs "print int64" "42" (Edn.to_string (Wire.Int64 42L));
   eqs "print float" "2.5" (Edn.to_string (Wire.Float 2.5));
   check "EDN rejects odd map"
-    (try ignore (Edn.parse "{:a 1 :dangling}"); false with Edn.Parse_error _ -> true)
+    (try ignore (Edn.parse "{:a 1 :dangling}"); false with Edn.Parse_error _ -> true);
+  check "exact EDN accepts trailing discard"
+    (Wire.map_get_int (Edn.parse_exact "{:a 1 #_ :dropped}") "a" = Some 1);
+  check "exact EDN rejects trailing forms"
+    (try ignore (Edn.parse_exact "{:a 1} }"); false with Edn.Parse_error _ -> true)
 
 (* ---- Fuzzy ---- *)
 

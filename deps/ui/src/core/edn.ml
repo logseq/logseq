@@ -124,6 +124,9 @@ and parse_collection s j open_c =
     match read_token s j with
     | Some (TClose c), j' when c = close_c -> (List.rev acc, j')
     | None, _ -> raise (Parse_error "unterminated collection")
+    | Some TDiscard, j ->
+        let _, j' = parse_value s j in
+        go acc j'
     | _ ->
         let v, j' = parse_value s j in
         go (v :: acc) j'
@@ -142,6 +145,18 @@ and parse_collection s j open_c =
   | _ -> (Wire.List elems, j')
 
 let parse s = fst (parse_value s 0)
+
+let parse_exact s =
+  let value, i = parse_value s 0 in
+  let rec trailing i =
+    match read_token s i with
+    | None, _ -> value
+    | Some TDiscard, j ->
+        let _, j = parse_value s j in
+        trailing j
+    | Some _, _ -> raise (Parse_error "Trailing forms")
+  in
+  trailing i
 
 let rec write b (w : Wire.t) =
   match w with

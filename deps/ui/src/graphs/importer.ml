@@ -234,7 +234,7 @@ let import_file_graph repo files =
         let* config = file_item config in
         (match Wire.get config "file/content" with
          | Some (Wire.String source) ->
-             (try ignore (Edn.parse source)
+             (try ignore (Edn.parse_exact source)
               with _ ->
                 invalid_config := true;
                 import_error "Invalid logseq/config.edn")
