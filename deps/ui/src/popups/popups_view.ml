@@ -791,19 +791,35 @@ let cm_sub_item_el (st : S.t) idx (it : S.cm_item) : t =
 
 (* Menu and picker children remain in the parent popover tree so popup
    dismissal and Escape follow the nested layer ownership. *)
+let cm_submenu_target idx : Lui_elements.popover_target =
+  Anchor { side = `right; source = Target ("cm-sub-" ^ string_of_int idx)
+         ; align = `start; offset = (-4.); align_offset = (-4.) }
+
 let cm_sub_el (st : S.t) (idx : int) (y : float)
     (block_id : string) (multi : bool) (sub : S.cm_sub) : t =
   match sub with
   | S.Sub_menu items ->
       Ui_components.menu_surface
         (popover ~transition:Ui_components.popover_transition ~key:"cm-sub"
-           ~target:(Anchor { side = `right; source = Target ("cm-sub-" ^ string_of_int idx);
-             align = `start; offset = (-4.); align_offset = (-4.) })
+           ~target:(cm_submenu_target idx)
            ~role:`menu ~min_width:128 ~min_height:0
            ~accessibility_identifier:"block-context-submenu"
            ~available_height:(available_below y)
            ~style_class:"ui__dropdown-menu-sub-content"
            ~data_attrs:[ ("tabindex", "-1"); ("data-keep-selection", "") ]
+           ~on_appear:(fun _ ->
+             match (S.get st).S.cm with
+             | Some current when current.S.sub_open = idx
+                                && current.S.sub_focus_first ->
+                 List.find_mapi
+                   (fun idx -> function
+                     | (S.Ci_item _ | S.Ci_sub _) as item -> Some (idx, item)
+                     | _ -> None)
+                   items
+                 |> Option.iter (fun (first, item) ->
+                   focus_cm_item st ~sub:true first item);
+                 S.disarm_cm_sub_focus st
+             | _ -> ())
            ~on_dismiss:(fun _ -> cm_close_sub st)
            [ box ~key:"w" ~min_height:0
                (List.mapi (cm_sub_item_el st) items) ])
@@ -1362,6 +1378,7 @@ let menu_keydown st (ev : Ui_services.ev) =
                 (Ui_services.dom_by_id (cm_item_id ~sub:false idx item));
               (match (S.get st).S.cm, subkind with
                | Some opened, S.Sub_menu subitems when opened.S.sub_open = idx ->
+                   S.arm_cm_sub_focus st;
                    List.find_mapi
                      (fun idx -> function
                        | (S.Ci_item _ | S.Ci_sub _) as item -> Some (idx, item)

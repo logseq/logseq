@@ -1230,6 +1230,14 @@ let test_cm_submenu st =
     sub_idx;
   P.close_cm st
 
+let test_cm_submenu_target () =
+  check "block submenus anchor beside their trigger"
+    (Popups_view.cm_submenu_target 7
+     = Lui_elements.Anchor
+         { side = `right; source = Lui_elements.Target "cm-sub-7"
+         ; align = `start; offset = (-4.); align_offset = (-4.) })
+;;
+
 (* menu keyboard traversal — ArrowUp/Down/Home/End walk the interactive
    items (Ci_item + Ci_sub only; separators and composite rows are
    skipped), Enter runs the highlighted command. The cljs menu owns
@@ -2204,6 +2212,7 @@ let run ~finish =
   test_cm_activation st;
   test_cm_scope st;
   test_cm_submenu st;
+  test_cm_submenu_target ();
   test_cm_keynav st s;
   (* B. editor keys *)
   test_add_comment_blank_ctrl_space_scalar_tag ();

@@ -178,6 +178,7 @@ type cm =
   ; entries : cm_item list
   ; sub_open : int (* index into entries, -1 = none *)
   ; sub_xy : float * float
+  ; sub_focus_first : bool
   ; highlighted : cm_highlight option
   ; tag : (string * int * bool) option
     (* Some (uuid, db/id, private?) => block-tag chip menu, not the
@@ -3136,7 +3137,7 @@ let open_cm ?allow_cut ?allow_delete t ~scope ~ax ~atop ~abot ~block_id ~multi =
     { epoch = next_cm_epoch t
     ; cx = ax; cy = (if flip then atop else abot); atop; flip
     ; block_id; scope; multi; entries; sub_open = -1; sub_xy = (0., 0.)
-    ; highlighted = None; tag = None }
+    ; sub_focus_first = false; highlighted = None; tag = None }
   in
   set_cm t (Some cm)
 ;;
@@ -3149,7 +3150,7 @@ let open_cm_edit t ~scope ~ax ~atop ~abot ~block_id =
     { epoch = next_cm_epoch t
     ; cx = ax; cy = (if flip then atop else abot); atop; flip
     ; block_id; scope; multi = false; entries = edit_entries ()
-    ; sub_open = -1; sub_xy = (0., 0.); tag = None
+    ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false; tag = None
     ; highlighted = None })
 ;;
 
@@ -3180,7 +3181,7 @@ let open_cm_tag t ~scope ~ax ~atop ~abot ~block_id ~tag_uuid ~tag_id ~tag_title
     ; cx = ax; cy = (if flip then atop else abot); atop; flip
     ; block_id; scope; multi = false
     ; entries = tag_entries ~title:tag_title ~priv
-    ; sub_open = -1; sub_xy = (0., 0.)
+    ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false
     ; tag = Some (tag_uuid, tag_id, priv)
     ; highlighted = None })
 ;;
@@ -3189,6 +3190,7 @@ let open_cm_sub t ~index ~x ~y =
   match (get t).cm with
   | Some cm when cm.sub_open <> index ->
       set_cm t (Some { cm with sub_open = index; sub_xy = (x, y)
+                            ; sub_focus_first = false
                             ; highlighted = Some (Main_item index) })
   | _ -> ()
 ;;
@@ -3196,8 +3198,22 @@ let open_cm_sub t ~index ~x ~y =
 let close_cm_sub t =
   match (get t).cm with
   | Some cm when cm.sub_open <> -1 ->
-      set_cm t (Some { cm with sub_open = -1
+      set_cm t (Some { cm with sub_open = -1; sub_focus_first = false
                             ; highlighted = Some (Main_item cm.sub_open) })
+  | _ -> ()
+;;
+
+let arm_cm_sub_focus t =
+  match (get t).cm with
+  | Some cm when cm.sub_open >= 0 && not cm.sub_focus_first ->
+      set_cm t (Some { cm with sub_focus_first = true })
+  | _ -> ()
+;;
+
+let disarm_cm_sub_focus t =
+  match (get t).cm with
+  | Some cm when cm.sub_focus_first ->
+      set_cm t (Some { cm with sub_focus_first = false })
   | _ -> ()
 ;;
 
