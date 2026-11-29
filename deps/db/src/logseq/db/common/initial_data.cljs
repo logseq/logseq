@@ -33,13 +33,15 @@
           stored-id))))
 
 (defn get-first-page-by-title
-  "Return the oldest page's db id for :block/title"
+  "Return the oldest non-journal page's db id for :block/title.
+  Journals are identified by :block/journal-day, not title."
   [db page-name]
   {:pre [(string? page-name)]}
   (->> (d/datoms db :avet :block/title page-name)
        (filter (fn [d]
                  (let [e (d/entity db (:e d))]
-                   (entity-util/page? e))))
+                   (and (entity-util/page? e)
+                        (not (entity-util/journal? e))))))
        (map :e)
        sort
        first))

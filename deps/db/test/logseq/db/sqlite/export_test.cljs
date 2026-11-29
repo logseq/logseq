@@ -1697,3 +1697,23 @@
                                                                :edn-label "invalid tx EDN"})]
        (is (some? (:error result)))
        (is (re-find #"validation error" (:error result)))))))
+
+(deftest import-ordinary-page-does-not-merge-into-older-journal-with-same-title
+  (let [page-uuid (random-uuid)
+        conn (db-test/create-conn-with-blocks
+              [{:page {:build/journal 20241218}}
+               {:page {:block/title "Dec 18th, 2024"
+                       :block/uuid page-uuid}}])
+        journal (ldb/get-journal-page-by-day @conn 20241218)
+        {:keys [init-tx block-props-tx]}
+        (sqlite-export/build-import
+         {:pages-and-blocks
+          [{:page {:block/title "Dec 18th, 2024"}
+            :blocks [{:block/title "imported ordinary page block"}]}]}
+         @conn {})]
+    (d/transact! conn (concat init-tx block-props-tx))
+    (let [imported (db-test/find-block-by-content @conn "imported ordinary page block")]
+      (is (some? imported))
+      (is (= page-uuid (:block/uuid (:block/page imported)))
+          "ordinary-page import matches the non-journal page, not the older journal")
+      (is (not= (:block/uuid journal) (:block/uuid (:block/page imported)))))))

@@ -123,7 +123,9 @@
              [[:db/retract (:db/id class) :block/order (:block/order class)]]))))
       [:logseq.class/Comments :logseq.class/Comment]))))
 
-(defn- repair-journal-titles-and-names
+(defn- repair-journal-titles
+  "Rewrite stored journal :block/title to the current title-format.
+  :block/name stays on the default formatter."
   [db]
   (db-journal/title-format-tx db))
 
@@ -174,7 +176,8 @@
    ["65.35" {:delete-properties [:block/scheduled :block/deadline :block/marker
                                  :block/priority :block/properties-text-values
                                  :block/invalid-properties]}]
-   ["65.36" {:fix repair-journal-titles-and-names}]])
+   ["65.36" {:fix repair-journal-titles}]
+   ["65.37" {:fix repair-journal-titles}]])
 
 (let [[major minor] (last (sort (map (comp (juxt :major :minor) db-schema/parse-schema-version first)
                                      schema-version->updates)))]

@@ -1179,6 +1179,39 @@
       (is (= (default-journal-name journal-day) (:block/name page))
           "Journal block/name stays on the default formatter"))))
 
+(deftest get-case-page-prefers-ordinary-page-over-journal-title-test
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:build/journal 20241218}}
+               {:page {:block/title "Dec 18th, 2024"}}])
+        journal (ldb/get-journal-page-by-day @conn 20241218)
+        page (ldb/get-case-page @conn "Dec 18th, 2024")]
+    (is (ldb/journal? journal))
+    (is (some? page))
+    (is (not (ldb/journal? page)))
+    (is (= (:db/id page) (:db/id (ldb/get-case-page @conn "Dec 18th, 2024")))
+        "exact-title lookup skips journals so import cannot merge into them")
+    (is (= (:db/id journal) (:db/id (ldb/get-page @conn "Dec 18th, 2024")))
+        "get-page still resolves the journal by default name")))
+
+(deftest import-ordinary-page-does-not-merge-into-older-journal-with-same-title-test
+  (let [page-uuid (random-uuid)
+        conn (db-test/create-conn-with-blocks
+              [{:page {:build/journal 20241218}}
+               {:page {:block/title "Dec 18th, 2024"
+                       :block/uuid page-uuid}}])
+        journal (ldb/get-journal-page-by-day @conn 20241218)
+        txs (sqlite-export/build-import
+             {:pages-and-blocks
+              [{:page {:block/title "Dec 18th, 2024"}
+                :blocks [{:block/title "imported ordinary page block"}]}]}
+             @conn {})]
+    (ldb/transact! conn (sqlite-export/import-tx-data txs) {::sqlite-export/imported-data? true})
+    (let [imported (db-test/find-block-by-content @conn "imported ordinary page block")]
+      (is (some? imported))
+      (is (= page-uuid (:block/uuid (:block/page imported)))
+          "ordinary-page import matches the non-journal page, not the older journal")
+      (is (not= (:block/uuid journal) (:block/uuid (:block/page imported)))))))
+
 (deftest apply-template-today-dynamic-variable-persists-journal-ref-test
   (testing "apply-template stores <% today %> as a DB graph id ref to the journal page"
     (let [today (date-time-util/ms->journal-day (js/Date.))

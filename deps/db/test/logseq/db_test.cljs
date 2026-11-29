@@ -71,6 +71,20 @@
     (is (= "movie" (:block/title (ldb/get-case-page @conn "movie"))))
     (is (= "Movie" (:block/title (ldb/get-case-page @conn "Movie"))))))
 
+(deftest get-case-page-prefers-ordinary-page-over-journal-title
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:build/journal 20241218}}
+               {:page {:block/title "Dec 18th, 2024"}}])
+        journal (ldb/get-journal-page-by-day @conn 20241218)
+        page (ldb/get-case-page @conn "Dec 18th, 2024")]
+    (is (ldb/journal? journal))
+    (is (some? page))
+    (is (not (ldb/journal? page)))
+    (is (= (:db/id page) (:db/id (ldb/get-case-page @conn "Dec 18th, 2024")))
+        "exact-title lookup skips journals so import cannot merge into them")
+    (is (= (:db/id journal) (:db/id (ldb/get-page @conn "Dec 18th, 2024")))
+        "get-page still resolves the journal by default name")))
+
 (deftest get-journal-page-by-day
   (let [conn (db-test/create-conn-with-blocks
               {:pages-and-blocks

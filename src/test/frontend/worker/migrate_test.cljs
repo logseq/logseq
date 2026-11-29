@@ -32,6 +32,29 @@
         (is (nil? (db-migrate/migrate conn))))
       (finally (ldb/register-transact-pipeline-fn! identity)))))
 
+(deftest migrate-65-37-repairs-stale-titles-after-name-collision-skip
+  (let [conn (d/create-conn db-schema/schema)
+        stored #(-> (d/datoms @conn :eavt %1 %2) first :v)]
+    (d/transact! conn (sqlite-create-graph/build-db-initial-data ""))
+    (d/transact! conn [{:db/ident :logseq.kv/schema-version :kv/value {:major 65 :minor 36}}
+                      [:db/add :logseq.class/Journal :logseq.property.journal/title-format "yyyy-MM-dd EEEE"]
+                      {:block/title "Dec 18th, 2024"
+                       :block/name "dec 18th, 2024"
+                       :block/journal-day 20241218
+                       :block/tags :logseq.class/Journal}
+                      {:block/title "2024-12-18 Wednesday"
+                       :block/name "2024-12-18 wednesday"}])
+    (db-migrate/migrate conn)
+    (let [journal-id (:e (first (d/datoms @conn :avet :block/journal-day 20241218)))
+          page-id (:e (first (d/datoms @conn :avet :block/name "2024-12-18 wednesday")))]
+      (is (= {:major 65 :minor 37}
+             (:kv/value (d/entity @conn :logseq.kv/schema-version))))
+      (is (= "2024-12-18 Wednesday" (stored journal-id :block/title))
+          "65.37 rewrites titles skipped by the 65.36 name occupancy check")
+      (is (= "dec 18th, 2024" (stored journal-id :block/name)))
+      (is (= "2024-12-18 Wednesday" (stored page-id :block/title)))
+      (is (not= journal-id page-id)))))
+
 (deftest migrate-journal-title-format-name-swap-test
   (let [conn (d/create-conn db-schema/schema)]
     (d/transact! conn (sqlite-create-graph/build-db-initial-data ""))
