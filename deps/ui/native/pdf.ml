@@ -203,10 +203,7 @@ let asset_uuid (asset : Model.pdf_asset) =
   match asset.Model.pdf_block_uuid with
   | Some uuid -> Some uuid
   | None ->
-      let base = Filename.basename asset.Model.pdf_url in
-      if Filename.check_suffix base ".pdf" then
-        Some (String.sub base 0 (String.length base - 4))
-      else None
+      if asset.Model.pdf_url <> "" then Some asset.Model.pdf_key else None
 
 let string_contains text needle =
   let text_len = String.length text in
