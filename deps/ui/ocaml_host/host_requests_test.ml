@@ -1218,7 +1218,8 @@ let () = with_test_entry (fun () ->
       Lui_app.create_with_extensions backend registry Model.initial
         (fun model () -> model)
         (fun _ctx _ms _ ->
-          Lui_elements.column [ Render_inline.tweet_iframe "20" ])
+          Lui_elements.column
+            [ Logseq_el.txt "before "; Render_inline.tweet_iframe "20"; Logseq_el.txt " after" ])
     in
     Fun.protect
       ~finally:(fun () -> ignore (Lui_app.dispose app))
@@ -1239,11 +1240,23 @@ let () = with_test_entry (fun () ->
                && Lui_store.string_prop tweet_store id "min-height" = Some "240px");
             let layout = Lui_layout.create () in
             Lui_layout.sync ~scale:1. ~width:1440. ~height:900. layout tweet_store;
-            (match Lui_layout.rect layout id with
-             | Some rect ->
-                 check "Native tweet embed layout is visible"
-                   (rect.Lui_scene.w > 1000. && rect.Lui_scene.h >= 240.)
-             | None -> check "Native tweet embed layout rect" false));
+            let rect_of_text value =
+              match
+                List.find_opt
+                  (fun node -> Lui_store.string_prop tweet_store node "text" = Some value)
+                  (Lui_store.preorder tweet_store)
+              with
+              | None -> None
+              | Some node -> Lui_layout.rect layout node
+            in
+            (match Lui_layout.rect layout id, rect_of_text "before ", rect_of_text " after" with
+             | Some rect, Some before, Some after ->
+                 check "Native tweet embed fills the layout width"
+                   (rect.Lui_scene.w >= 1439.5 && rect.Lui_scene.h >= 240.);
+                 check "Native full-width tweet embed separates surrounding text"
+                   (before.Lui_scene.y +. before.Lui_scene.h <= rect.Lui_scene.y
+                    && after.Lui_scene.y >= rect.Lui_scene.y +. rect.Lui_scene.h)
+             | _ -> check "Native tweet embed layout rect" false));
     print_endline "native tweet embed dimensions: OK"
   in
   validate_tweet_embed ();
