@@ -1276,7 +1276,8 @@ let video_embed_shell ~macro_name ~macro_id ~uuid ~arguments ~occurrence
   and on_dom_move ev = update_width ev.Ui_services.x
   and on_up detail =
     if !drag_active then begin
-      update_width detail.Lui_protocol.x;
+      if detail.Lui_protocol.x <> !drag_start_x || !drag_current_width <> None then
+        update_width detail.Lui_protocol.x;
       let width = !drag_current_width in
       let start_width = !drag_start_width in
       stop ();
