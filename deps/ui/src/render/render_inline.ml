@@ -513,6 +513,10 @@ let image_el ~src ~alt =
    extension layer in the dep graph *)
 let pdf_link_press : (src:string -> unit) ref = ref (fun ~src:_ -> ())
 
+(* Zotero file macros use the same inversion: the concrete asset opener
+   belongs to the pdf extension layer and is installed at boot. *)
+let zotero_pdf_press : (path:string -> unit) ref = ref (fun ~path:_ -> ())
+
 let pdf_link_el ~src ~alt : t =
   Ui_parts.pressable ~on_press:(fun _ -> !pdf_link_press ~src)
     (text ~style_class:"is-pdf" ~value:alt [])
@@ -1850,6 +1854,108 @@ and macro_warning_el value =
     ~ext_props:[ ("width", Lui_protocol.StringValue "100%") ]
     [ text ~value [] ]
 
+and zotero_warning_el value =
+  D.el ~tag:"p" ~style_class:"warning"
+    ~ext_props:[ ("width", Lui_protocol.StringValue "100%") ]
+    [ text ~value [] ]
+
+and zotero_config_sig context =
+  Logseq_el.own context
+    (Signal.cutoff ( = )
+       (Signal.map
+          (fun model -> Wire.get model.Model.graph_config "zotero/settings-v2")
+          (Runtime.model_signal ())))
+
+and zotero_profile_name config =
+  let names =
+    match config with
+    | Some (Wire.Map kvs) ->
+        List.filter_map
+          (fun (key, _) ->
+            match key with
+            | Wire.String name | Wire.Keyword name | Wire.Symbol name -> Some name
+            | _ -> None)
+          kvs
+    | _ -> []
+  in
+  let stored =
+    match Ui_services.storage_get "setting-profile" with
+    | Some value -> Some (Ui_services.storage_unquote value)
+    | None -> None
+  in
+  match stored with
+  | Some profile when List.mem profile names -> profile
+  | _ ->
+      if List.mem "default" names then "default"
+      else match names with
+      | profile :: _ -> profile
+      | [] -> "default"
+
+and zotero_setting config key =
+  match config with
+  | Some ((Wire.Map _) as settings) ->
+      let profile = zotero_profile_name config in
+      (match Wire.get settings profile with
+       | Some profile_map -> Wire.map_get_string profile_map key
+       | None -> None)
+  | _ -> None
+
+and zotero_edn_string value =
+  try match Edn.parse value with
+  | Wire.String parsed -> parsed
+  | _ -> value
+  with _ -> value
+
+and zotero_join base leaf =
+  if Str_util.ends_with base "/" then base ^ leaf else base ^ "/" ^ leaf
+
+and zotero_open_button full_path =
+  Ui_components.button ~key:("zotero-open-" ^ full_path) ~variant:`primary ~size:`sm
+    ~text:(U.t "ui/open") ~label:(U.t "ui/open")
+    ~on_press:(fun _ ->
+      let lower = String.lowercase_ascii full_path in
+      if Str_util.ends_with lower "pdf" then !zotero_pdf_press ~path:full_path
+      else Ui_services.env_open_url full_path)
+    []
+
+and zotero_imported_file_el arguments : t =
+ fun context parent ->
+  let config_sig = zotero_config_sig context in
+  (reactive
+     (fun config ->
+       match arguments with
+       | item_key :: filename :: _ -> (
+           match zotero_setting config "zotero-data-directory" with
+           | Some directory when String.trim directory <> "" ->
+               let filename = zotero_edn_string filename in
+               zotero_open_button
+                 ("file://" ^ zotero_join (zotero_join (zotero_join directory "storage") item_key) filename)
+           | _ -> zotero_warning_el (U.t "zotero/imported-file-warning"))
+       | _ -> D.txt "")
+     config_sig)
+    context parent
+
+and zotero_linked_file_el arguments : t =
+ fun context parent ->
+  let config_sig = zotero_config_sig context in
+  (reactive
+     (fun config ->
+       match arguments with
+       | path :: _ -> (
+           match zotero_setting config "zotero-linked-attachment-base-directory" with
+           | Some directory when String.trim directory <> "" ->
+               let path = zotero_edn_string path in
+               let leaf =
+                 if Str_util.starts_with path "attachments:" then
+                   String.sub path 12 (String.length path - 12)
+                 else path
+               in
+               zotero_open_button ("file://" ^ zotero_join directory leaf)
+           | _ -> zotero_warning_el (U.t "zotero/linked-file-warning"))
+       | _ -> D.txt "")
+     config_sig)
+    context parent
+
 and macro_el ~refs ~self body =
   let name, arg_str = macro_args body in
   let arguments = macro_arguments arg_str in
@@ -1871,6 +1977,8 @@ and macro_el ~refs ~self body =
   | "embed" ->
       (* cljs: {{embed}} is deprecated — renders a warning, not an embed *)
       macro_warning_el (U.t "block.macro/embed-deprecated")
+  | "zotero-imported-file" -> zotero_imported_file_el arguments
+  | "zotero-linked-file" -> zotero_linked_file_el arguments
   | "youtube" -> macro_video_el name arguments (Some `youtube)
   | "vimeo" -> macro_video_el name arguments (Some `vimeo)
   | "bilibili" -> macro_video_el name arguments (Some `bilibili)

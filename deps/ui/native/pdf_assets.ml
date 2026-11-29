@@ -41,6 +41,18 @@ let open_pdf_file_direct ~uuid ~ext ~(b : Model.block) : unit =
 let open_pdf_file ~uuid ~ext ~(b : Model.block) : unit =
   open_pdf_file_direct ~uuid ~ext ~b
 
+(* Zotero macros carry file:// URLs. The host pdf loader expects the
+   underlying filesystem path, while the asset key can remain the original
+   identity used by annotation lookups. *)
+let open_pdf_path path =
+  let local_path =
+    if Str_util.starts_with path "file://" then
+      String.sub path 7 (String.length path - 7)
+    else path
+  in
+  Pdf_state.set_current
+    (Some (inflate ~uuid:None ~db_id:None ~external_url:None ~path:local_path))
+
 let open_pdf_file_in_new_window_hook = ref None
 
 let set_open_pdf_file_in_new_window_hook hook =
