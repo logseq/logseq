@@ -1241,7 +1241,7 @@ let split_tag_spec spec =
     in
     go 0
   in
-  let tag = String.lowercase_ascii (sub spec 0 m) in
+  let tag = sub spec 0 m in
   let id = ref "" and cls = Buffer.create 8 in
   let rec go i =
     if i < n then (
