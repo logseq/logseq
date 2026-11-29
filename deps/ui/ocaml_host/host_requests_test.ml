@@ -8,6 +8,30 @@ let () = Option.iter register_fixture_fonts (Sys.getenv_opt "LOGSEQ_NATIVE_FONT_
 let check message condition = if not condition then failwith message
 
 let () =
+  check "Zotero file URLs encode spaces and fragment characters"
+    (Render_inline.zotero_file_url "/tmp/zotero/a b/#hash file.pdf"
+     = "file:///tmp/zotero/a%20b/%23hash%20file.pdf");
+  check "Zotero attachment paths reject parent traversal"
+    (Render_inline.zotero_has_parent_segment "../secret.pdf"
+     && Render_inline.zotero_has_parent_segment "sub/../secret.pdf"
+     && Render_inline.zotero_has_parent_segment "sub\\..\\secret.pdf"
+     && not (Render_inline.zotero_has_parent_segment "sub/..file.pdf"));
+  check "Zotero file URLs use UTF-8 bytes and Windows drive syntax"
+    (Render_inline.zotero_file_url "C:\\Zotero\\é #.pdf"
+     = "file:///C:/Zotero/%C3%A9%20%23.pdf");
+  check "Zotero file URLs preserve POSIX literal backslashes"
+    (Render_inline.zotero_file_url "/tmp/zotero/a\\b #.pdf"
+     = "file:///tmp/zotero/a%5Cb%20%23.pdf");
+  check "Windows file URL paths expose their drive shape"
+    (Pdf_assets.windows_drive_file_path "/C:/Zotero/a.pdf");
+  check "Zotero macro arguments parse realistic quoted filenames"
+    (Render_inline.zotero_edn_string "\"quoted file.pdf\"" = "quoted file.pdf");
+  check "Native Zotero file URLs decode percent-encoded local paths"
+    (Pdf_assets.percent_decode "/tmp/zotero/a%20b/%23hash%20file.pdf"
+     = "/tmp/zotero/a b/#hash file.pdf");
+  print_endline "native Zotero file path handling: OK"
+
+let () =
   ignore (Bridge.take_requests ());
   Host.set_host_op (fun name payload ->
     Native_embed.platform_request (name ^ "\n" ^ payload))
@@ -1203,6 +1227,15 @@ let () = with_test_entry (fun () ->
     ~request_flush:Runtime.flush
     ~dom:{Ui_dom_native.ops with by_id=(fun identifier -> !fixture_element_by_id identifier)}
     ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
+  let zotero_config =
+    Wire.Map
+      [ ( Wire.String "research"
+        , Wire.Map
+            [ Wire.Keyword "zotero-data-directory", Wire.String "/tmp/zotero-data" ] ) ]
+  in
+  check "Zotero settings fall back to the available profile"
+    (Render_inline.zotero_setting (Some zotero_config) "zotero-data-directory"
+     = Some "/tmp/zotero-data");
   let validate_tweet_embed () =
     let tweet_store = Lui_store.create () in
     let backend =

@@ -149,6 +149,16 @@ let open_pdf_link ~original_path ~href =
   | None ->
       Ui_services.log_error ("pdf inflate failed", original_path)
 
+(* Zotero macros carry a complete file:// URL rather than a block asset
+   reference; open it without inventing an owner block. *)
+let open_pdf_path path =
+  match
+    inflate_asset ~original_path:path ~href:path ~block_uuid:None
+      ~block_db_id:None ~block_external_url:None
+  with
+  | Some asset -> Pdf_state.set_current (Some asset)
+  | None -> Ui_services.log_error ("pdf inflate failed", path)
+
 (* ---------- hl <-> wire ---------- *)
 
 let sc_rect_wire (r : Model.hl_rect) : W.t =

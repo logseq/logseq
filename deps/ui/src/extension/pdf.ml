@@ -462,6 +462,8 @@ let install () : unit =
           Pdf_assets.open_pdf_link ~original_path:src ~href:url;
           Js.Promise.resolve ())
          |> Js.Promise.catch (fun _ -> Js.Promise.resolve ())));
+  Render_inline.zotero_pdf_press :=
+    (fun ~path -> Pdf_assets.open_pdf_path path);
   S.create_today_journal :=
     (fun () ->
       let* _ = Graph.create_today_journal (Runtime.repo ()) in
