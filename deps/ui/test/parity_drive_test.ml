@@ -1230,6 +1230,14 @@ let test_cm_submenu st =
     sub_idx;
   P.close_cm st
 
+let test_cm_submenu_target () =
+  check "block submenus anchor beside their trigger"
+    (Popups_view.cm_submenu_target 7
+     = Lui_elements.Anchor
+         { side = `right; source = Lui_elements.Target "cm-sub-7"
+         ; align = `start; offset = (-4.); align_offset = (-4.) })
+;;
+
 (* menu keyboard traversal — ArrowUp/Down/Home/End walk the interactive
    items (Ci_item + Ci_sub only; separators and composite rows are
    skipped), Enter runs the highlighted command. The cljs menu owns
@@ -1242,6 +1250,7 @@ let test_cm_keynav st s =
   let menu_el = Stub_dom.make_element "div" in
   let item_el = Stub_dom.make_element "div" in
   let picker_item_el = Stub_dom.make_element "div" in
+  let sub_item_el = Stub_dom.make_element "div" in
   let sub_trigger_id = ref "" in
   let rect =
     Js.Json.object_
@@ -1259,9 +1268,11 @@ let test_cm_keynav st s =
   Stub_dom.set_field menu_el "className" "ls-context-menu-content";
   ignore (Stub_dom.append_child (Stub_dom.get_field document "body") menu_el);
   ignore (Stub_dom.append_child (Stub_dom.get_field document "body") picker_item_el);
+  ignore (Stub_dom.append_child (Stub_dom.get_field document "body") sub_item_el);
   Stub_dom.set_field document "getElementById" (fun id ->
       if id = "block-context-menu" then menu_el
       else if id = !sub_trigger_id then item_el
+      else if id = "cm-sub-item-0" then sub_item_el
       else if Str_util.starts_with id "cm-item-"
            || Str_util.starts_with id "cm-sub-"
       then menu_el
@@ -1271,6 +1282,8 @@ let test_cm_keynav st s =
       Stub_dom.set_field document "getElementById" prev_byid;
       Stub_dom.detach menu_el;
       Stub_dom.detach picker_item_el;
+      Stub_dom.detach sub_item_el;
+      Ui_services.storage_remove "developer-mode";
       Stub_dom.set_field document "activeElement" previous_focus)
     (fun () ->
       P.open_cm ~scope:"main" st ~ax:10. ~atop:10. ~abot:10. ~block_id:"b1" ~multi:false;
@@ -1393,6 +1406,35 @@ let test_cm_keynav st s =
                 | None -> check "Shift+Tab keeps the root menu open" false)
            | None -> check "block context menu fixture has a submenu" false)
        | None -> check "menu stays open for submenu keys" false);
+      Ui_services.storage_set "developer-mode" "true";
+      P.close_cm st;
+      P.open_cm ~scope:"main" st ~ax:10. ~atop:10. ~abot:10. ~block_id:"b1" ~multi:false;
+      S.flush s;
+      (match cm_of st with
+       | Some cm -> (
+           match
+             List.find_mapi
+               (fun i -> function
+                 | P.Ci_sub (_, P.Sub_menu _) -> Some i
+                 | _ -> None)
+               cm.P.entries
+           with
+           | Some nested_idx ->
+               sub_trigger_id := "cm-sub-" ^ string_of_int nested_idx;
+               set_item_attr "id" !sub_trigger_id;
+               set_item_attr "data-cm-sub" (string_of_int nested_idx);
+               Popups_view.handle_keydown st (ev "ArrowRight");
+               (match cm_of st with
+                | Some opened ->
+                    check "ArrowRight focuses the first nested submenu row"
+                      (opened.P.highlighted = Some (P.Sub_item 0)
+                       && Stub_dom.get_field document "activeElement" == sub_item_el)
+                | None -> check "nested submenu stays open" false)
+           | None -> check "developer menu exposes a nested submenu" false)
+       | None -> check "developer menu opens" false);
+      Ui_services.storage_remove "developer-mode";
+      P.close_cm st;
+      P.open_cm ~scope:"main" st ~ax:10. ~atop:10. ~abot:10. ~block_id:"b1" ~multi:false;
       Popups_view.handle_keydown st (ev "Tab");
       check "Tab closes the block context menu" (cm_of st = None);
       P.open_cm ~scope:"main" st ~ax:10. ~atop:10. ~abot:10. ~block_id:"b1" ~multi:false;
@@ -2170,6 +2212,7 @@ let run ~finish =
   test_cm_activation st;
   test_cm_scope st;
   test_cm_submenu st;
+  test_cm_submenu_target ();
   test_cm_keynav st s;
   (* B. editor keys *)
   test_add_comment_blank_ctrl_space_scalar_tag ();

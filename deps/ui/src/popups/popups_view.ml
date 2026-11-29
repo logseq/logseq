@@ -791,17 +791,35 @@ let cm_sub_item_el (st : S.t) idx (it : S.cm_item) : t =
 
 (* Menu and picker children remain in the parent popover tree so popup
    dismissal and Escape follow the nested layer ownership. *)
-let cm_sub_el (st : S.t) (idx : int) (x : float) (y : float)
+let cm_submenu_target idx : Lui_elements.popover_target =
+  Anchor { side = `right; source = Target ("cm-sub-" ^ string_of_int idx)
+         ; align = `start; offset = (-4.); align_offset = (-4.) }
+
+let cm_sub_el (st : S.t) (idx : int) (y : float)
     (block_id : string) (multi : bool) (sub : S.cm_sub) : t =
   match sub with
   | S.Sub_menu items ->
       Ui_components.menu_surface
         (popover ~transition:Ui_components.popover_transition ~key:"cm-sub"
-           ~target:(let x, y = (x, y) in At (x, y)) ~role:`menu ~min_width:128 ~min_height:0
+           ~target:(cm_submenu_target idx)
+           ~role:`menu ~min_width:128 ~min_height:0
            ~accessibility_identifier:"block-context-submenu"
            ~available_height:(available_below y)
            ~style_class:"ui__dropdown-menu-sub-content"
            ~data_attrs:[ ("tabindex", "-1"); ("data-keep-selection", "") ]
+           ~on_appear:(fun _ ->
+             match (S.get st).S.cm with
+             | Some current when current.S.sub_open = idx
+                                && current.S.sub_focus_first ->
+                 List.find_mapi
+                   (fun idx -> function
+                     | (S.Ci_item _ | S.Ci_sub _) as item -> Some (idx, item)
+                     | _ -> None)
+                   items
+                 |> Option.iter (fun (first, item) ->
+                   focus_cm_item st ~sub:true first item);
+                 S.disarm_cm_sub_focus st
+             | _ -> ())
            ~on_dismiss:(fun _ -> cm_close_sub st)
            [ box ~key:"w" ~min_height:0
                (List.mapi (cm_sub_item_el st) items) ])
@@ -843,15 +861,15 @@ let cm_sub_el (st : S.t) (idx : int) (x : float) (y : float)
 (* Keep only values needed to position/apply a child so highlight changes
    do not remount an open picker. *)
 let cm_sub_state (st : S.t)
-    : (int * float * float * string * bool * S.cm_sub) option Signal.signal =
+    : (int * float * string * bool * S.cm_sub) option Signal.signal =
   Signal.map
     (fun (v : S.view) ->
       match v.S.cm with
       | Some m when m.S.sub_open >= 0 -> (
-          let x, y = m.S.sub_xy in
+          let _, y = m.S.sub_xy in
           match List.nth_opt m.S.entries m.S.sub_open with
           | Some (S.Ci_sub (_, sub)) ->
-              Some (m.S.sub_open, x, y, m.S.block_id, m.S.multi, sub)
+              Some (m.S.sub_open, y, m.S.block_id, m.S.multi, sub)
           | _ -> None)
       | _ -> None)
     (Signal.value (st.S.vs))
@@ -998,8 +1016,8 @@ let cm_popover (st : S.t) : t =
                 [ reactive
                     (fun sub ->
                       match sub with
-                      | Some (idx, x, y, block_id, multi, sub) ->
-                          cm_sub_el st idx x y block_id multi sub
+                      | Some (idx, y, block_id, multi, sub) ->
+                          cm_sub_el st idx y block_id multi sub
                       | None -> Logseq_el.nothing)
                     (Logseq_el.own context (cm_sub_state st)) ]
               ]))))
@@ -1360,13 +1378,14 @@ let menu_keydown st (ev : Ui_services.ev) =
                 (Ui_services.dom_by_id (cm_item_id ~sub:false idx item));
               (match (S.get st).S.cm, subkind with
                | Some opened, S.Sub_menu subitems when opened.S.sub_open = idx ->
+                   S.arm_cm_sub_focus st;
                    List.find_mapi
                      (fun idx -> function
-                       | S.Ci_item _ | S.Ci_sub _ -> Some idx
+                       | (S.Ci_item _ | S.Ci_sub _) as item -> Some (idx, item)
                        | _ -> None)
                      subitems
-                   |> Option.iter (fun first ->
-                     S.highlight_cm st (Some (S.Sub_item first)))
+                   |> Option.iter (fun (first, item) ->
+                     focus_cm_item st ~sub:true first item)
                | _ -> ());
               true
           | _ -> true)
