@@ -1148,7 +1148,7 @@ let tweet_iframe id =
       [ ( "src"
         , "https://platform.twitter.com/embed/Tweet.html?id=" ^ id
           ^ if dark then "&theme=dark" else "" )
-      ; ("style", "width:100%;min-height:240px;border:0")
+      ; ("style", "border:0")
       ; ("loading", "lazy")
       ; ("allow", "encrypted-media; picture-in-picture")
       ; ("allow-full-screen", "allowfullscreen") ]
