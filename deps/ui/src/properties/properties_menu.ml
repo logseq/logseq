@@ -105,6 +105,9 @@ let submenu_key_entries : (int, submenu_key_entry) Hashtbl.t =
 
 let submenu_dom_seq = ref 0
 
+let prevent_native_default (ev : Ui_services.ev) =
+  if Platform.desktop then ev.Ui_services.prevent_default ()
+
 let horizontal_key (ev : Ui_services.ev) =
   match ev.Ui_services.key, ev.Ui_services.target with
   | Some "ArrowRight", Some target ->
@@ -122,7 +125,7 @@ let horizontal_key (ev : Ui_services.ev) =
       in
       (match entry with
        | Some entry ->
-           ev.Ui_services.prevent_default ();
+           prevent_native_default ev;
            entry.open_from_keyboard ()
        | None -> ())
   | Some "ArrowLeft", Some target ->
@@ -140,7 +143,7 @@ let horizontal_key (ev : Ui_services.ev) =
       in
       (match entry with
        | Some entry ->
-           ev.Ui_services.prevent_default ();
+           prevent_native_default ev;
            entry.close_from_keyboard ()
        | None -> ())
   | _ -> ()
@@ -170,6 +173,7 @@ let submenu_row_enter coordinator row_submenu =
 let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hover : t =
  fun context parent ->
   let open_ = Signal.state context.Lui_ui.ui_scheduler false in
+  let keyboard_open = ref false in
   let id = submenu_id coordinator in
   incr submenu_dom_seq;
   let key_id = !submenu_dom_seq in
@@ -226,6 +230,7 @@ let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hove
   in
   let open_from_keyboard () =
     cancel_timers ();
+    keyboard_open := true;
     set_open true
   in
   let close_from_keyboard () =
@@ -237,6 +242,14 @@ let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hove
   in
   Hashtbl.replace submenu_key_entries key_id
     { trigger_id; panel_id; open_from_keyboard; close_from_keyboard };
+  let focus_first_row (panel : Ui_services.el) =
+    if !keyboard_open then begin
+      keyboard_open := false;
+      match panel.Ui_services.query "menuitem, [role='menuitem']" with
+      | Some row -> row.Ui_services.focus ()
+      | None -> ()
+    end
+  in
   let hover = { cancel_close; schedule_close } in
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
     cancel_timers ();
@@ -247,6 +260,7 @@ let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hove
      ~accessibility_identifier:trigger_id
      ~on_press:(fun _ ->
        cancel_timers ();
+       keyboard_open := false;
        set_open true)
      ~on_pointer_enter:(fun _ ->
        submenu_row_enter coordinator (Some id);
@@ -260,6 +274,10 @@ let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hove
          (popover ~target:(Anchor { side = `right; source = Target trigger_id;
                     align = `start; offset = (-4.); align_offset = 0. }) ~role:`menu ~min_width:128 ~padding
             ~accessibility_identifier:panel_id
+            ~on_appear:(fun _ ->
+              match Ui_services.dom_by_id panel_id with
+              | Some panel -> focus_first_row panel
+              | None -> ())
             ~background:"hsl(var(--popover))"
             ~border_color:"hsl(var(--border))" ~border_width:1
             ~corner_radius:6 ~transition:Ui_components.popover_transition
