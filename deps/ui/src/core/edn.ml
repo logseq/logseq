@@ -66,7 +66,10 @@ let read_token s i =
     | '"' -> let str, j = read_string s i in (Some (TStr str), j)
     | _ ->
         let rec go j =
-          if j >= String.length s || is_delim (String.get s j) then j
+          if j >= String.length s then j
+          else if String.get s j = ';' && j = i + 1 && String.get s i = '\\' then
+            go (j + 1)
+          else if is_delim (String.get s j) then j
           else go (j + 1)
         in
         let j = go i in

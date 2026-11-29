@@ -637,7 +637,11 @@ let test_edn2 () =
   check "exact EDN accepts trailing discard"
     (Wire.map_get_int (Edn.parse_exact "{:a 1} #_ :old; disabled setting") "a" = Some 1);
   check "exact EDN rejects trailing forms"
-    (try ignore (Edn.parse_exact "{:a 1} }"); false with Edn.Parse_error _ -> true)
+    (try ignore (Edn.parse_exact "{:a 1} }"); false with Edn.Parse_error _ -> true);
+  check "exact EDN accepts semicolon character literal"
+    (match Edn.parse_exact "{:a \\;}" with
+     | Wire.Map _ -> true
+     | _ -> false)
 
 (* ---- Fuzzy ---- *)
 
