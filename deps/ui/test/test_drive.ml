@@ -1071,10 +1071,10 @@ let test_embed_parity () =
          (subtree_contains n (fun c -> has_tok c "warning"))
    | [] -> check "unknown macro node" false)
 
-(* the :macros page is loaded with an empty config first, then the
-   supported config-reload action installs :macros — mounted macro nodes
-   must repaint live rather than keeping the unknown-macro warning until
-   restart *)
+(* the :macros page is loaded with an empty config first, then one
+   supported config-reload action installs :macros and a second replaces
+   the expansion — mounted macro nodes must repaint live rather than
+   keeping either the unknown warning or the first expansion until restart *)
 let test_custom_macro_page () =
   send (Action.Navigate_to (Model.Page "p"));
   send
@@ -1083,20 +1083,32 @@ let test_custom_macro_page () =
   let macro_node () =
     find_where (fun n -> attr_val n "data-macro-name" = Some "cm-hi")
   in
+  let config content =
+    Edn.parse
+      (Printf.sprintf {|{:macros {"cm-hi" "%s"}}|} content)
+  in
+  let load_config content =
+    send (Action.Graph_config_loaded ("logseq_db_test", config content))
+  in
   (match macro_node () with
    | n :: _ ->
        check "custom macro starts as unknown without config"
          (subtree_contains n (fun c -> has_tok c "warning"))
    | [] -> check "initial custom macro node" false);
-  send
-    (Action.Graph_config_loaded
-       ( "logseq_db_test"
-       , Edn.parse {|{:macros {"cm-hi" "[[pre $1 post]]"}}|} ));
+  load_config "before $1";
   (match macro_node () with
    | n :: _ ->
        check "custom macro repaints live after config reload"
-         (not (subtree_contains n (fun c -> has_tok c "warning")))
-   | [] -> check "live custom macro node" false)
+         (subtree_contains n (fun c -> M.string_prop c "text" = Some "before ab"))
+   | [] -> check "live custom macro node" false);
+  load_config "[[pre $1 post]]";
+  (match macro_node () with
+   | n :: _ ->
+       check "custom macro replacement clears prior expansion"
+         (not
+            (subtree_contains n (fun c ->
+               M.string_prop c "text" = Some "before ab")))
+   | [] -> check "replaced custom macro node" false)
 
 (* ---------------- async stage: worker-fed views ---------------- *)
 
