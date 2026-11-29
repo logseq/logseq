@@ -8,6 +8,22 @@ let () = Option.iter register_fixture_fonts (Sys.getenv_opt "LOGSEQ_NATIVE_FONT_
 let check message condition = if not condition then failwith message
 
 let () =
+  check "Zotero file URLs encode spaces and fragment characters"
+    (Render_inline.zotero_file_url "/tmp/zotero/a b/#hash file.pdf"
+     = "file:///tmp/zotero/a%20b/%23hash%20file.pdf");
+  check "Zotero attachment paths reject parent traversal"
+    (Render_inline.zotero_has_parent_segment "../secret.pdf"
+     && Render_inline.zotero_has_parent_segment "sub/../secret.pdf"
+     && Render_inline.zotero_has_parent_segment "sub\\..\\secret.pdf"
+     && not (Render_inline.zotero_has_parent_segment "sub/..file.pdf"));
+  check "Zotero macro arguments parse realistic quoted filenames"
+    (Render_inline.zotero_edn_string "\"quoted file.pdf\"" = "quoted file.pdf");
+  check "Native Zotero file URLs decode percent-encoded local paths"
+    (Pdf_assets.percent_decode "/tmp/zotero/a%20b/%23hash%20file.pdf"
+     = "/tmp/zotero/a b/#hash file.pdf");
+  print_endline "native Zotero file path handling: OK"
+
+let () =
   ignore (Bridge.take_requests ());
   Host.set_host_op (fun name payload ->
     Native_embed.platform_request (name ^ "\n" ^ payload))

@@ -1909,6 +1909,27 @@ and zotero_edn_string value =
 and zotero_join base leaf =
   if Str_util.ends_with base "/" then base ^ leaf else base ^ "/" ^ leaf
 
+and zotero_has_parent_segment path =
+  String.split_on_char '/' path
+  |> List.concat_map (String.split_on_char '\\')
+  |> List.exists (fun segment -> segment = "..")
+
+and zotero_url_encode path =
+  let buf = Buffer.create (String.length path) in
+  String.iter
+    (fun c ->
+      let code = Char.code c in
+      if
+        (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+        || (c >= '0' && c <= '9')
+        || c = '-' || c = '.' || c = '_' || c = '~' || c = '/'
+      then Buffer.add_char buf c
+      else Buffer.add_string buf (Printf.sprintf "%%%02X" code))
+    path;
+  Buffer.contents buf
+
+and zotero_file_url path = "file://" ^ zotero_url_encode path
+
 and zotero_open_button full_path =
   Ui_components.button ~key:("zotero-open-" ^ full_path) ~variant:`primary ~size:`sm
     ~text:(U.t "ui/open") ~label:(U.t "ui/open")
@@ -1928,8 +1949,11 @@ and zotero_imported_file_el arguments : t =
            match zotero_setting config "zotero-data-directory" with
            | Some directory when String.trim directory <> "" ->
                let filename = zotero_edn_string filename in
-               zotero_open_button
-                 ("file://" ^ zotero_join (zotero_join (zotero_join directory "storage") item_key) filename)
+               if zotero_has_parent_segment filename then D.txt ""
+               else
+                 zotero_open_button
+                   (zotero_file_url
+                      (zotero_join (zotero_join (zotero_join directory "storage") item_key) filename))
            | _ -> zotero_warning_el (U.t "zotero/imported-file-warning"))
        | _ -> D.txt "")
      config_sig)
@@ -1950,7 +1974,8 @@ and zotero_linked_file_el arguments : t =
                    String.sub path 12 (String.length path - 12)
                  else path
                in
-               zotero_open_button ("file://" ^ zotero_join directory leaf)
+               if zotero_has_parent_segment leaf then D.txt ""
+               else zotero_open_button (zotero_file_url (zotero_join directory leaf))
            | _ -> zotero_warning_el (U.t "zotero/linked-file-warning"))
        | _ -> D.txt "")
      config_sig)

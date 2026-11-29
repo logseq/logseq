@@ -44,10 +44,40 @@ let open_pdf_file ~uuid ~ext ~(b : Model.block) : unit =
 (* Zotero macros carry file:// URLs. The host pdf loader expects the
    underlying filesystem path, while the asset key can remain the original
    identity used by annotation lookups. *)
+let percent_decode s =
+  let n = String.length s in
+  let buf = Buffer.create n in
+  let hex c =
+    match c with
+    | '0' .. '9' -> Char.code c - Char.code '0'
+    | 'a' .. 'f' -> 10 + Char.code c - Char.code 'a'
+    | 'A' .. 'F' -> 10 + Char.code c - Char.code 'A'
+    | _ -> -1
+  in
+  let rec go i =
+    if i < n then begin
+      (match s.[i] with
+       | '%' when i + 2 < n ->
+           let hi = hex s.[i + 1] and lo = hex s.[i + 2] in
+           if hi >= 0 && lo >= 0 then begin
+             Buffer.add_char buf (Char.chr ((hi lsl 4) lor lo));
+             go (i + 3)
+           end else begin
+             Buffer.add_char buf '%';
+             go (i + 1)
+           end
+       | c ->
+           Buffer.add_char buf c;
+           go (i + 1))
+    end
+  in
+  go 0;
+  Buffer.contents buf
+
 let open_pdf_path path =
   let local_path =
     if Str_util.starts_with path "file://" then
-      String.sub path 7 (String.length path - 7)
+      percent_decode (String.sub path 7 (String.length path - 7))
     else path
   in
   Pdf_state.set_current
