@@ -1947,7 +1947,7 @@ and try_bracket ~find ~refs ~self ~table s i =
     | j when j > i + 2 ->
         let inner = sub s (i + 2) (j - i - 2) in
         Some
-          ( page_ref ~refs ~self inner
+          ( page_ref ~refs ~self ~table inner
           , j + 2 - i
           , Rs_atomic (String.trim inner, "ed-page-ref") )
     | _ -> None
@@ -1985,7 +1985,7 @@ and try_bracket ~find ~refs ~self ~table s i =
                    if String.trim label = "" then None else Some label
                  in
                  Some
-                   ( page_ref ?label:alias_label ~refs ~self target
+                   ( page_ref ?label:alias_label ~refs ~self ~table target
                    , k + 1 - i
                    , Rs_page_alias
                        (Option.value alias_label ~default:target,
@@ -2001,12 +2001,12 @@ and try_bracket ~find ~refs ~self ~table s i =
 (* span.page-reference[data-ref] with bracket spans around a.page-ref;
    uuid targets resolve via thread-api/pull and re-parse the resolved
    title (cljs page-reference/page-reference-content). *)
-and page_ref ?(tag = false) ?label ~refs ~self name =
+and page_ref ?(tag = false) ?label ~refs ~self ?(table = false) name =
   let name = String.trim name in
   if Wire.is_uuid_string name then
     if List.mem name refs then text []
     else if tag then resolved_tag_ref ~refs ~self name
-    else resolved_ref ?label ~refs ~self name
+    else resolved_ref ?label ~refs ~self ~table name
   else
     (* cljs data-ref is the resolved entity uuid, not the written name *)
     fun context parent ->
@@ -2030,7 +2030,7 @@ and page_ref ?(tag = false) ?label ~refs ~self name =
    a bare a.page-ref.broken holding the literal [[uuid]] text.  Resolved
    pages render their title as plain text; block titles are re-parsed
    with the ref chain extended. *)
-and resolved_ref ?label ~refs ~self uuid : t =
+and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
  fun context parent ->
   let st =
     uuid_meta_state context uuid ~fallback:(plain_ref_meta "" true false)
@@ -2100,7 +2100,7 @@ and resolved_ref ?label ~refs ~self uuid : t =
                    | None ->
                        [ row ~display:`contents
                            (if is_math then [ katex_el ~block:false ~display:false (first_line title) ]
-                            else parse ~refs:child_refs ~self:uuid (first_line title)) ])))
+                            else parse ~refs:child_refs ~self:uuid ~table (first_line title)) ])))
         in
         let children =
           [ bracket_if_shown model_source "[["
@@ -2393,7 +2393,7 @@ and try_hash ~refs ~self s i =
         Some
           ( (if Wire.is_uuid_string inner
              then preview_link (resolved_tag_ref ~refs ~self inner)
-             else page_ref ~tag:true ~refs ~self inner)
+             else page_ref ~tag:true ~refs ~self ~table:false inner)
           , j + 2 - i
           , Rs_atomic ("#" ^ inner, "ed-tag") )
     | _ -> None
