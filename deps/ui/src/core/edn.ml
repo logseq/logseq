@@ -12,7 +12,7 @@ type token =
 
 let is_delim c =
   List.mem c
-    [ ' '; '\t'; '\n'; '\r'; ','; '{'; '}'; '['; ']'; '('; ')'; '"' ]
+    [ ' '; '\t'; '\n'; '\r'; ','; '{'; '}'; '['; ']'; '('; ')'; '"'; ';' ]
 
 let rec skip_ws s i =
   if i >= String.length s then i
@@ -66,7 +66,13 @@ let read_token s i =
     | '"' -> let str, j = read_string s i in (Some (TStr str), j)
     | _ ->
         let rec go j =
-          if j >= String.length s || is_delim (String.get s j) then j
+          if j >= String.length s then j
+          else if
+            j = i + 1 && String.get s i = '\\'
+            && is_delim (String.get s j)
+            && not (List.mem (String.get s j) [ ' '; '\t'; '\n'; '\r'; ',' ])
+          then go (j + 1)
+          else if is_delim (String.get s j) then j
           else go (j + 1)
         in
         let j = go i in
@@ -124,6 +130,9 @@ and parse_collection s j open_c =
     match read_token s j with
     | Some (TClose c), j' when c = close_c -> (List.rev acc, j')
     | None, _ -> raise (Parse_error "unterminated collection")
+    | Some TDiscard, j ->
+        let _, j' = parse_value s j in
+        go acc j'
     | _ ->
         let v, j' = parse_value s j in
         go (v :: acc) j'
@@ -142,6 +151,18 @@ and parse_collection s j open_c =
   | _ -> (Wire.List elems, j')
 
 let parse s = fst (parse_value s 0)
+
+let parse_exact s =
+  let value, i = parse_value s 0 in
+  let rec trailing i =
+    match read_token s i with
+    | None, _ -> value
+    | Some TDiscard, j ->
+        let _, j = parse_value s j in
+        trailing j
+    | Some _, _ -> raise (Parse_error "Trailing forms")
+  in
+  trailing i
 
 let rec write b (w : Wire.t) =
   match w with

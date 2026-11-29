@@ -282,6 +282,13 @@ let test_local_relative_asset () =
     ; (* Windows backslash paths *)
       ("assets\\test.png", true) ]
 
+(* Valid EDN character literals may use delimiter characters; config import
+   relies on the worker parser accepting them. *)
+let test_edn_delimiter_character_literal () =
+  check "EDN delimiter character literal"
+    (try ignore (Edn_parser.of_edn_string "{:a \\;}"); true
+     with Edn_parser.Parse_error _ -> false)
+
 (* deftest graph-repo-names-trim-surrounding-whitespace *)
 let test_graph_repo_names_trim () =
   List.iter
@@ -498,6 +505,8 @@ let () =
             test_remove_hidden_files
         ; Alcotest.test_case "local-relative-asset?" `Quick
             test_local_relative_asset
+        ; Alcotest.test_case "edn-delimiter-character-literal" `Quick
+            test_edn_delimiter_character_literal
         ; Alcotest.test_case "graph-repo-names-trim-surrounding-whitespace"
             `Quick test_graph_repo_names_trim ] )
     ; ( "graph_dir_test"

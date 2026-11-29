@@ -212,6 +212,7 @@ let import_terminal result =
 let import_file_graph repo files =
   let previous_repo = (Runtime.model ()).Model.repo in
   let attaching = ref false in
+  let invalid_config = ref false in
   let partial = ref false in
   let stage = ref "prepare files" in
   let run =
@@ -231,6 +232,15 @@ let import_file_graph repo files =
     | [ config ], rest ->
         stage := "read config";
         let* config = file_item config in
+        (match Wire.get config "file/content" with
+         | Some (Wire.String source) ->
+             (try ignore (Edn.parse_exact source)
+              with _ ->
+                invalid_config := true;
+                import_error "Invalid logseq/config.edn")
+         | _ ->
+             invalid_config := true;
+             import_error "Missing logseq/config.edn content");
         let rec read_files acc = function
           | [] -> Js.Promise.resolve (List.rev acc)
           | ((path, _) as file) :: rest ->
@@ -269,6 +279,7 @@ let import_file_graph repo files =
                   (match Wire.get result "validation" with
                    | Some validation -> status validation | None -> "missing"));
              import_error "Directory import did not complete");
+        attaching := false;
         stage := "restore imported graph";
         let* _ = Graphs_ops.refresh () in
         let* () = Graphs_ops.navigate_journal repo in
@@ -279,7 +290,17 @@ let import_file_graph repo files =
   in
   run |> Js.Promise.catch (fun _error ->
       Ui_services.log_error_message ("directory import failed during " ^ !stage);
-      Toast.error (T.t "import/import-error");
+      if !invalid_config then Toast.error (T.t "import/invalid-edn-file")
+      else Toast.error (T.t "import/import-error");
+      let cleanup =
+        if !attaching then
+          Runtime.invoke1 "thread-api/unsafe-unlink-db" (Wire.String repo)
+          |> Js.Promise.catch (fun cleanup_error ->
+                 Ui_services.log_error ("directory import cleanup failed", cleanup_error);
+                 Js.Promise.resolve Wire.Nil)
+        else Js.Promise.resolve Wire.Nil
+      in
+      let* _ = cleanup in
       if !attaching then
         match previous_repo with
         | Some previous ->
