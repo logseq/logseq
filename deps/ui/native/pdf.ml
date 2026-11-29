@@ -153,24 +153,31 @@ let popout_page () =
   end
 
 let open_popout_asset uuid =
-  let path =
-    Filename.concat
-      (Asset_store.asset_dir (Runtime.repo ()))
-      (uuid ^ ".pdf")
-  in
-  if not (Sys.file_exists path) then Js.Promise.resolve false
-  else begin
-    let db_id =
-      match argv_value "--pdf-dbid" with
-      | Some value -> int_of_string_opt value
-      | None -> None
-    in
-    Pdf_state.set_current
-      (Some
-         (Pdf_assets.inflate ~uuid:(Some uuid) ~db_id
-            ~external_url:(argv_value "--pdf-external-url") ~path));
-    Js.Promise.resolve true
-  end
+  match argv_value "--pdf-path" with
+  | Some path when Sys.file_exists path ->
+      Pdf_state.set_current
+        (Some
+           (Pdf_assets.inflate ~uuid:None ~db_id:None ~external_url:None ~path));
+      Js.Promise.resolve true
+  | _ ->
+      let path =
+        Filename.concat
+          (Asset_store.asset_dir (Runtime.repo ()))
+          (uuid ^ ".pdf")
+      in
+      if not (Sys.file_exists path) then Js.Promise.resolve false
+      else begin
+        let db_id =
+          match argv_value "--pdf-dbid" with
+          | Some value -> int_of_string_opt value
+          | None -> None
+        in
+        Pdf_state.set_current
+          (Some
+             (Pdf_assets.inflate ~uuid:(Some uuid) ~db_id
+                ~external_url:(argv_value "--pdf-external-url") ~path));
+        Js.Promise.resolve true
+      end
 
 let schedule_popout_open uuid =
   let rec retry attempts =
@@ -223,7 +230,7 @@ let hash_with_graph_id hash =
     | _ -> hash
 
 
-let request_popout ~uuid ?dbid ?page ?external_url () =
+let request_popout ~uuid ?dbid ?page ?external_url ?path () =
   let payload =
     J.stringify
       (J.object_list
@@ -237,6 +244,9 @@ let request_popout ~uuid ?dbid ?page ?external_url () =
             | _ -> [])
          @ (match external_url with
             | Some url when url <> "" -> [ "external_url", J.string url ]
+            | _ -> [])
+         @ (match path with
+            | Some path when path <> "" -> [ "path", J.string path ]
             | _ -> [])))
   in
   Platform.request_host "pdf-popout" payload
@@ -508,8 +518,14 @@ let on_dom_event name payload =
          | Some v ->
              (match asset_uuid v.asset with
               | Some uuid ->
+                  let path =
+                    match v.asset.Model.pdf_block_uuid with
+                    | Some _ -> None
+                    | None -> Some v.asset.Model.pdf_url
+                  in
                   request_popout ~uuid ?dbid:v.asset.Model.pdf_block_db_id
-                    ~page:v.page ?external_url:v.asset.Model.pdf_block_external_url ()
+                    ~page:v.page ?external_url:v.asset.Model.pdf_block_external_url
+                    ?path ()
               | None -> ())
          | None -> ())
   | "pdf-hl-add" -> add_hl (hl_of_json j)
