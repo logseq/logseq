@@ -135,6 +135,53 @@ let () =
   check "Native video embed frame dimensions" (!failures = []);
   print_endline "native video embed frame dimensions: OK"
 
+let () =
+  let store = Lui_store.create () in
+  let backend =
+    { backend_profile = profile MacOS GenericHost
+    ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) }
+  in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry;
+  Logseq_katex.register registry;
+  Logseq_codemirror.register registry;
+  Logseq_editor.register registry;
+  let previous_model_source = !Runtime.model_source in
+  let app =
+    Lui_app.create_with_extensions backend registry Model.initial
+      (fun model () -> model)
+      (fun _ctx ms _ ->
+        Runtime.model_source := Some ms;
+        Lui_elements.column
+          (Render_inline.parse
+             "before {{img https://example.invalid/hiccup.png, 120, 60, testcls}} after"))
+  in
+  Fun.protect
+    ~finally:(fun () ->
+      ignore (Lui_app.dispose app);
+      Runtime.model_source := previous_model_source)
+    (fun () ->
+      ignore (Lui_app.start app);
+      ignore (Lui_app.flush app);
+      ignore (Lui_app.flush app);
+      let image =
+        List.find_opt
+          (fun id -> Lui_store.kind store id = "image")
+          (Lui_store.preorder store)
+      in
+      match image with
+      | None -> check "Native img macro mounts a typed image" false
+      | Some id ->
+          check "Native img macro uses the expanded URL"
+            (Lui_store.string_prop store id "url"
+             = Some "https://example.invalid/hiccup.png");
+          check "Native img macro preserves the expansion class"
+            (Lui_store.string_prop store id "style-class" = Some "testcls");
+          check "Native img macro maps explicit dimensions"
+            (Lui_store.int_prop store id "width" = Some 120
+             && Lui_store.int_prop store id "height" = Some 60));
+  print_endline "native img macro typed image dimensions: OK"
+
 
 
 let () =
