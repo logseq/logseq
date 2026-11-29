@@ -216,7 +216,6 @@ let inline_asset_renderer : (string -> Model.block -> t) option ref = ref None
 type pull_cache =
   { c_name_uuid : (string, string) Hashtbl.t
   ; c_uuid_meta : (string, ref_meta) Hashtbl.t
-  ; c_macros : (string * string) list option ref (* config.edn :macros *)
   }
 
 let pull_caches : (string, pull_cache) Hashtbl.t = Hashtbl.create 4
@@ -228,7 +227,6 @@ let repo_cache repo =
       let c =
         { c_name_uuid = Hashtbl.create 256
         ; c_uuid_meta = Hashtbl.create 256
-        ; c_macros = ref None
         }
       in
       Hashtbl.replace pull_caches repo c;
@@ -1190,25 +1188,15 @@ let macro_subs content arguments =
   in
   go content 1 arguments
 
-(* config.edn :macros behind the same memoized-pull pattern — read once
-   per repo, republished into each mount's signal *)
-let macros_state context =
-  let st = Signal.state context.Lui_ui.ui_scheduler [] in
-  let sync = ref true in
-  Render_state.with_repo (fun repo ->
-      let cache = repo_cache repo in
-      match !(cache.c_macros) with
-      | Some ms ->
-          if !sync then Signal.set st ms else Runtime.signal_set st ms
-      | None ->
-          ignore
-            (let* cfg = Sdk_config.read_config repo in
-             let ms = macros_of_config cfg in
-             cache.c_macros := Some ms;
-             if !sync then Signal.set st ms else Runtime.signal_set st ms;
-             Js.Promise.resolve ()));
-  sync := false;
-  st
+(* config.edn :macros are view state, not worker data: derive them from
+   the effective config in the app model so supported config edits repaint
+   mounted macro expansions without a restart or row remount. *)
+let macros_sig context =
+  Logseq_el.own context
+    (Signal.cutoff ( = )
+       (Signal.map
+          (fun model -> macros_of_config model.Model.graph_config)
+          (Runtime.model_signal ())))
 
 (* ---------- inline hiccup (cljs Inline_Hiccup + hiccup->html) ---------- *)
 
@@ -1811,7 +1799,7 @@ and macro_el ~refs ~self body =
    unknown names keep the literal {{name args}} inside a warning *)
 and macro_else_el ~refs ~self name arguments : t =
  fun context parent ->
-  let st = macros_state context in
+  let ms_sig = macros_sig context in
   (reactive
      (fun ms ->
        match List.assoc_opt name ms with
@@ -1829,7 +1817,7 @@ and macro_else_el ~refs ~self name arguments : t =
                      , U.tf "block.macro/unsupported-name" [ name ] ) ]
                  ~text:(macro_to_text name arguments)
                  [] ])
-     (Signal.value st))
+     ms_sig)
     context parent
 
 (* [:tag {:attrs} children] — cljs Inline_Hiccup; the tag is checked
