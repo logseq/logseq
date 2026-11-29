@@ -1196,6 +1196,7 @@ let video_embed_shell ~macro_name ~macro_id ~uuid ~arguments ~occurrence
           !cancel_move ();
           !cancel_up ();
           !cancel_cancel ();
+          !Render_libs.embeds_input_capture_hook false;
           (Ui_services.dom_body ()).Ui_services.remove_class "is-resizing-video";
           Runtime.signal_set resizing false;
           drag_active := false
@@ -1227,6 +1228,7 @@ let video_embed_shell ~macro_name ~macro_id ~uuid ~arguments ~occurrence
       and on_cancel _ev = stop ()
       in
       Signal.on_dispose context.Lui_ui.ui_scope stop;
+      !Render_libs.embeds_input_capture_hook true;
       (Ui_services.dom_body ()).Ui_services.add_class "is-resizing-video";
       let subscribe name f =
         (Ui_services.get ()).dom.subscribe_window_event name f
@@ -1246,9 +1248,12 @@ let video_embed_shell ~macro_name ~macro_id ~uuid ~arguments ~occurrence
          ~on_pointer_leave:(fun _ -> Runtime.signal_set hovered false)
          [ D.el ~tag:"div" ~style_class:"video-embed-frame"
              ~attrs_signal_v:
-               (D.attrs_signal width_s (fun w ->
+               (D.attrs_signal
+                  (Signal.map2 (fun w r -> (w, r)) width_s resizing_s)
+                  (fun (w, resizing) ->
                     [ ( "style"
-                      , Printf.sprintf "width:%dpx;aspect-ratio:16 / 9" w )
+                      , Printf.sprintf "width:%dpx;aspect-ratio:16 / 9%s" w
+                          (if resizing then ";pointer-events:none" else "") )
                     ]))
              ~ext_prop_signals:
                [ ( "width"
@@ -1262,21 +1267,23 @@ let video_embed_shell ~macro_name ~macro_id ~uuid ~arguments ~occurrence
                      width_s )
                ]
              [ inner ]
-         ; column ~style_class:"video-embed-resize-handle" ~width:6 ~height:40
-             ~margin_left:(-11) ~margin_right:5 ~corner_radius:3
-             ~background:(reactive
-               (fun h r ->
-                 if h || r then "rgba(0,0,0,0.7)" else "rgba(0,0,0,0.3)")
-               hover_s resizing_s)
-             ~opacity:(reactive
-               (fun h r -> if h || r then 1. else 0.)
-               hover_s resizing_s)
+         ; column ~style_class:"video-embed-resize-handle" ~width:16 ~height:40
+             ~margin_left:(-11) ~margin_right:(-5)
              ~data_attrs:
                [ ("role", "separator")
                ; ("aria-orientation", "vertical")
                ; ("style", "cursor:col-resize;user-select:none;touch-action:none") ]
              ~on_pointer_down:(fun detail -> start_resize detail.Lui_protocol.x)
-             []
+             [ box ~width:6 ~height:40 ~corner_radius:3
+                 ~background:(reactive
+                   (fun h r ->
+                     if h || r then "rgba(0,0,0,0.7)" else "rgba(0,0,0,0.3)")
+                   hover_s resizing_s)
+                 ~opacity:(reactive
+                   (fun h r -> if h || r then 1. else 0.)
+                   hover_s resizing_s)
+                 []
+             ]
          ] ])
     context parent
 

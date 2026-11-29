@@ -7,6 +7,10 @@ let youtube_seek_hook : (int -> int -> unit) ref = ref (fun _ _ -> ())
 let youtube_time_hook : (int -> Runtime.video_timestamp) ref =
   ref (fun _ -> Runtime.No_video)
 
+(* The host hides OS webview overlays while a resize drag owns the
+   pointer; otherwise those native subviews swallow move/up events. *)
+let embeds_input_capture_hook : (bool -> unit) ref = ref (fun _ -> ())
+
 let node_id (el : Dom_ext.element) =
   match Dom_ext.num_prop "node-id" el with
   | Some value -> Some (int_of_float value)

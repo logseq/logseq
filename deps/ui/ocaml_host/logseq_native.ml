@@ -1035,6 +1035,7 @@ let () =
   in
   Render_libs.youtube_seek_hook := Host_webviews.seek_youtube webviews;
   Render_libs.youtube_time_hook := Host_webviews.playback_time webviews;
+  Render_libs.embeds_input_capture_hook := Host_webviews.set_input_capture webviews;
   let content_bounds = Hashtbl.create 16 in
   let bounds_revision = ref (-1, -1) in
   let content_box id =

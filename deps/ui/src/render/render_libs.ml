@@ -98,6 +98,10 @@ external youtube_read_js : Js.Json.t -> int Js.Nullable.t Js.Undefined.t = "read
 
 let register_youtube frame = youtube_register_js youtube_driver frame
 
+(* Native installs this hook to hide OS webview overlays during embed
+   resize drags. Browser iframes are ordinary DOM and need no host hide. *)
+let embeds_input_capture_hook : (bool -> unit) ref = ref (fun _ -> ())
+
 let video_timestamp () =
   match Js.Undefined.toOption (youtube_read_js youtube_driver) with
   | None -> Runtime.No_video
