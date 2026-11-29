@@ -37,11 +37,13 @@ type t = {
   mutable frame_index : int;
   mutable backend_error : string;
   mutable passive_paints : int;
+  mutable input_capture : bool;
 }
 
 let create env =
   { env; states = Hashtbl.create 8; pending_seeks = Hashtbl.create 4
-  ; frame_index = 0; backend_error = ""; passive_paints = 0 }
+  ; frame_index = 0; backend_error = ""; passive_paints = 0
+  ; input_capture = false }
 
 let with_passive_paints t f =
   t.passive_paints <- t.passive_paints + 1;
@@ -371,6 +373,12 @@ let hide state =
   | Some view -> Lui_webview.set_visible view false
   | None -> ()
 
+let set_input_capture t capture =
+  if t.input_capture <> capture then begin
+    t.input_capture <- capture;
+    if capture then Hashtbl.iter (fun _ state -> hide state) t.states
+  end
+
 let solid_black r =
   Lui_paint.fill r (0., 0., 0., 0.) ~paint:Solid ~c1:(color 0 0 0 255)
     ~c2:(color 0 0 0 255) ~grad:(0., 0., 0., 0.) ~border:(0., 0., 0., 0.)
@@ -418,14 +426,19 @@ let paint t (ctx : Lui_paint.ctx) store node frame =
     in
     let clipped = rect_intersect (t.env.clip_of id frame) ctx.viewport in
     let logical = logical_rect ctx.scale clipped in
-    let occluded = t.env.occluded id clipped in
+    let occluded = t.input_capture || t.env.occluded id clipped in
     if passive then ()
     else if rect_empty clipped || logical.w < 1. || logical.h < 1. then hide state
     else if occluded then hide state
     else ensure t state source (sandbox_of store id) logical;
     (* The black backing exists only behind a live overlay; when occlusion
-       hides that overlay, leave the page background visible instead. *)
-    let base = if occluded && not passive then [] else [ solid_black frame ] in
+       hides that overlay, leave the page background visible instead. Input
+       capture is different: the embed disappears only while the resize drag
+       owns the pointer, so keep its backing rect visible. *)
+    let base =
+      if occluded && not t.input_capture && not passive then []
+      else [ solid_black frame ]
+    in
     if state.error = "" then base
     else
       base

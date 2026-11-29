@@ -62,6 +62,7 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
                     || s.[j + nl] = '}'))
               names
           in
+          let occurrences = Hashtbl.create 4 in
           let rec go i acc_text segs =
             match Render_inline.find_sub s i "{{" with
             | k when k >= 0 && is_video_at (k + 2) -> (
@@ -69,6 +70,16 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
                 | j when j > k + 2 ->
                     let before = String.sub s i (k - i) in
                     let body = String.sub s (k + 2) (j - k - 2) in
+                    let name, arg_str = Render_inline.macro_args body in
+                    let arguments = Render_inline.macro_arguments arg_str in
+                    let first = match arguments with x :: _ -> x | [] -> "" in
+                    let occurrence_key = name ^ "\n" ^ first in
+                    let occurrence =
+                      Option.value
+                        (Hashtbl.find_opt occurrences occurrence_key)
+                        ~default:0
+                    in
+                    Hashtbl.replace occurrences occurrence_key (occurrence + 1);
                     let segs =
                       if String.trim before = "" then segs
                       else
@@ -77,7 +88,9 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
                         :: segs
                     in
                     let segs =
-                      Render_inline.macro_el ~refs:[] ~self body :: segs
+                      Render_inline.macro_el ~refs:[] ~self
+                        ~video_occurrence:occurrence body
+                      :: segs
                     in
                     go (j + 2) "" segs
                 | _ ->

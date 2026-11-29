@@ -2213,7 +2213,9 @@ let on_click ev =
                          .cloze-revealed, .query-table, .image-resize, \
                          .view-action-type, .ui-fenced-code-editor, \
                          .block-editor, .prefix-link, .asset-container, \
-                         .ls-comment-row, [data-pressable]"
+                         .video-embed-shell, .video-embed-frame, \
+                         .video-embed-resize-handle, .ls-comment-row, \
+                         [data-pressable]"
                         target
                     with
                     | Some _ -> ()
@@ -2390,7 +2392,8 @@ let on_mousedown (ev : Ui_services.ev) =
             sup.fn, [contenteditable=true], .cloze, \
             .cloze-revealed, .query-table, .image-resize, \
             .view-action-type, .ui-fenced-code-editor, \
-            .asset-container, .ls-comment-row"
+            .asset-container, .video-embed-shell, .video-embed-frame, \
+            .video-embed-resize-handle, .ls-comment-row"
            ev.Ui_services.target
        with
        | Some _ -> ("", now, stale)

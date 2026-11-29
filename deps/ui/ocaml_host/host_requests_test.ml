@@ -132,7 +132,9 @@ let () =
           (fun _ _ _ ->
             Lui_elements.column
               [ Render_inline.video_embed_shell ~macro_name:"youtube"
-                  ~macro_id:"fixture" ?width (Logseq_el.el ~tag:"iframe" []) ])
+                  ~macro_id:"fixture" ~uuid:"video-test-block"
+                  ~arguments:[ "fixture" ] ~occurrence:0 ?width
+                  (Logseq_el.el ~tag:"iframe" []) ])
       in
       Fun.protect
         ~finally:(fun () -> ignore (Lui_app.dispose app))
@@ -167,6 +169,34 @@ let () =
   List.iter prerr_endline (List.rev !failures);
   check "Native video embed frame dimensions" (!failures = []);
   print_endline "native video embed frame dimensions: OK"
+
+let () =
+  check "Video width rewrite follows the master macro contract"
+    (Render_inline.update_video_macro_width_in_content
+       "before {{youtube abc}} after" ~name:"youtube"
+       ~arguments:[ "abc" ] ~occurrence:0 (Some 320)
+     = "before {{youtube abc, w=320}} after"
+     && Render_inline.update_video_macro_width_in_content
+          "{{video https://x, autoplay=1, w=200, loop=1}}" ~name:"video"
+          ~arguments:[ "https://x"; "autoplay=1"; "w=200"; "loop=1" ]
+          ~occurrence:0 (Some 320)
+        = "{{video https://x, w=320, autoplay=1, loop=1}}"
+     && Render_inline.update_video_macro_width_in_content
+          "{{youtube abc}} x {{youtube abc}}" ~name:"youtube"
+          ~arguments:[ "abc" ] ~occurrence:1 (Some 320)
+        = "{{youtube abc}} x {{youtube abc, w=320}}"
+     && Render_inline.update_video_macro_width_in_content
+          "{{youtube abc, w=320}}" ~name:"youtube"
+          ~arguments:[ "abc"; "w=320" ] ~occurrence:0 None
+        = "{{youtube abc}}"
+     && Render_inline.update_video_macro_width_in_content
+          "```clj\n{{youtube abc}}\n```\n{{youtube abc}}"
+          ~name:"youtube" ~arguments:[ "abc" ] ~occurrence:0 (Some 320)
+        = "```clj\n{{youtube abc}}\n```\n{{youtube abc, w=320}}"
+     && Render_inline.update_video_macro_width_in_content
+          "fencefirst\n```\n{{youtube abc}}\n```\nfencemid {{youtube abc}} fencetail"
+          ~name:"youtube" ~arguments:[ "abc" ] ~occurrence:1 (Some 320)
+        = "fencefirst\n```\n{{youtube abc}}\n```\nfencemid {{youtube abc, w=320}} fencetail")
 
 let () =
   let store = Lui_store.create () in

@@ -1020,6 +1020,125 @@ let video_width arguments =
       else None)
     arguments
 
+let video_width_argument a = Str_util.starts_with a "w="
+
+(* cljs components/block/video.cljs set-video-width-argument: the width
+   is canonicalized directly after the URL/id and replaces every prior
+   w= argument. *)
+let set_video_width_argument arguments width =
+  match arguments with
+  | [] -> []
+  | url_or_id :: more ->
+      let more = List.filter (fun a -> not (video_width_argument a)) more in
+      url_or_id
+      ::
+      (match width with
+       | Some n when n > 0 -> ("w=" ^ string_of_int n) :: more
+       | _ -> more)
+
+(* Code fence lines whose contents never render as inline macros. The
+   resize occurrence indexes visible embeds, so the source rewrite must
+   not count macro-looking text inside those fences. *)
+let video_code_fence_ranges content =
+  let n = String.length content in
+  let line_end pos =
+    match String.index_from_opt content pos '\n' with
+    | Some newline -> newline
+    | None -> n
+  in
+  let trim_left line_start stop =
+    let rec go i =
+      if i < stop && (content.[i] = ' ' || content.[i] = '\t') then go (i + 1)
+      else i
+    in
+    go line_start
+  in
+  let starts_at pos text ci =
+    let m = String.length text in
+    pos + m <= n
+    &&
+    let part = String.sub content pos m in
+    if ci then String.lowercase_ascii part = text else part = text
+  in
+  let rec scan line_start in_fence fence_start ranges =
+    if line_start >= n then ranges
+    else
+      let stop = line_end line_start in
+      let first = trim_left line_start stop in
+      let markdown = starts_at first "```" false in
+      let org_start = starts_at first "#+begin_src" true in
+      let org_end = starts_at first "#+end_src" true in
+      let next = if stop < n then stop + 1 else n in
+      match in_fence with
+      | None when markdown || org_start ->
+          scan next (Some (if markdown then `markdown else `org)) line_start ranges
+      | Some `markdown when markdown ->
+          scan next None 0 ((fence_start, next) :: ranges)
+      | Some `org when org_end ->
+          scan next None 0 ((fence_start, next) :: ranges)
+      | _ -> scan next in_fence fence_start ranges
+  in
+  (* Native extracts a source block only when the opening fence starts the
+     whole title. Fences later in inline content currently still render
+     macros inline, so counting them as resize occurrences keeps the
+     renderer and source rewrite indexes aligned there. *)
+  if starts_at 0 "```" false || starts_at 0 "#+begin_src" true then
+    scan 0 None 0 []
+  else []
+
+let in_video_code_fence ranges pos =
+  List.exists (fun (start, stop) -> pos >= start && pos < stop) ranges
+
+(* cljs update-video-macro-width-in-content. Its regexp only recognizes
+   macros at content start or after whitespace, counts occurrences among
+   macros with the same name and first argument, and rewrites just the
+   requested occurrence. *)
+let update_video_macro_width_in_content content ~name ~arguments ~occurrence width =
+  match arguments with
+  | [] -> content
+  | target_url_or_id :: _ ->
+      if not (List.mem name [ "video"; "youtube"; "vimeo"; "bilibili"; "loom" ])
+      then content
+      else
+      let ws c = c = ' ' || c = '\t' || c = '\n' || c = '\r' || c = '\012' in
+      let n = String.length content in
+      let out = Buffer.create n in
+      let copied = ref 0 in
+      let seen = ref (-1) in
+      let code_ranges = video_code_fence_ranges content in
+      let rec scan pos =
+        match find_sub content pos "{{" with
+        | k when k >= 0 -> (
+            match find_sub content (k + 2) "}}" with
+            | j when j > k + 2 ->
+                let body = sub content (k + 2) (j - k - 2) in
+                let raw_name, raw_arg_str = macro_args body in
+                let raw_arguments = macro_arguments raw_arg_str in
+                let bounded = k = 0 || ws content.[k - 1] in
+                let matches =
+                  bounded
+                  && not (in_video_code_fence code_ranges k)
+                  && raw_name = name
+                  && (match raw_arguments with
+                      | first :: _ -> first = target_url_or_id
+                      | [] -> false)
+                in
+                if matches then incr seen;
+                if matches && !seen = occurrence then begin
+                  Buffer.add_substring out content !copied (k - !copied);
+                  Buffer.add_string out
+                    (macro_to_text raw_name
+                       (set_video_width_argument raw_arguments width));
+                  copied := j + 2
+                end;
+                scan (j + 2)
+            | _ -> scan (k + 2))
+        | _ -> ()
+      in
+      scan 0;
+      Buffer.add_substring out content !copied (n - !copied);
+      Buffer.contents out
+
 (* TODO(component): <iframe> embeds are imperative (youtube
    enablejsapi postMessage seek, plugin-loaded src) — no iframe kind *)
 
@@ -1063,47 +1182,205 @@ let provider_iframe src =
       ; ("src", src) ]
     []
 
+(* Installed by the editor layer: persist a resized width into the
+   source block. Render stays dependency-free through this hook. *)
+let video_width_save :
+    (uuid:string -> name:string -> arguments:string list -> occurrence:int
+     -> width:int option -> unit) ref =
+  ref (fun ~uuid:_ ~name:_ ~arguments:_ ~occurrence:_ ~width:_ -> ())
+
+let video_embed_parent_width ~uuid ~macro_name ~macro_id ~occurrence =
+  let fallback () = max 160 (int_of_float (Ui_services.dom_viewport_width () -. 96.)) in
+  try
+    let matching =
+      Ui_services.dom_query_all ".video-embed-block"
+      |> List.filter (fun el ->
+             el.Ui_services.attr "data-video-macro-name" = Some macro_name
+             && el.Ui_services.attr "data-video-macro-id" = Some macro_id
+             &&
+             match el.Ui_services.closest ".ls-block" with
+             | Some block -> block.Ui_services.attr "data-blockid" = Some uuid
+             | None -> false)
+    in
+    let rec nth i xs =
+      match xs with
+      | x :: rest -> if i = 0 then Some x else nth (i - 1) rest
+      | [] -> None
+    in
+    match nth occurrence matching with
+    | Some el ->
+        let container =
+          match el.Ui_services.closest ".block-title-wrap" with
+          | Some _ as parent -> parent
+          | None -> el.Ui_services.closest ".ls-block"
+        in
+        (match container with
+         | Some parent ->
+             let _, _, w, _ = parent.Ui_services.rect () in
+             if w > 1. then max 160 (int_of_float w) else fallback ()
+         | None -> fallback ())
+    | None -> fallback ()
+  with _ -> fallback ()
+
 (* cljs block/video-inline-segments-cp .video-embed-block +
-   video-embed-cp .video-embed-shell > .video-embed-frame[width,
-   aspect-ratio] (embed-block kept for the e2e contract). The cljs
-   resize handle rewrites , w=N in the block source — deferred: LUI has
-   no editing-surface write path for it yet *)
-let video_embed_shell ~macro_name ~macro_id ?width inner =
-  let w = max 160 (Option.value ~default:560 width) in
-  let h = (w * 9) / 16 in
+   video-embed-cp .video-embed-shell > .video-embed-frame +
+   .video-embed-resize-handle. The shell is a horizontal flex row; the
+   handle's negative left margin overlays it at the frame's trailing
+   edge without CSS positioning, so the same geometry works on native. *)
+let video_embed_shell ~macro_name ~macro_id ~uuid ~arguments ~occurrence
+    ?width inner =
+  let initial_w = max 160 (Option.value ~default:560 width) in
  fun context parent ->
-  let height_props =
-    if Lui_ui.host context = Lui_protocol.GenericHost then
-      [ ("height", Lui_protocol.StringValue (string_of_int h ^ "px")) ]
-    else []
+  let width_state = Signal.state context.Lui_ui.ui_scheduler initial_w in
+  let width_s = Signal.value width_state in
+  let hovered = Signal.state context.Lui_ui.ui_scheduler false in
+  let resizing = Signal.state context.Lui_ui.ui_scheduler false in
+  let hover_s = Signal.value hovered and resizing_s = Signal.value resizing in
+  let last_plain_up = ref 0. in
+  let drag_active = ref false in
+  let save_width width =
+    !video_width_save ~uuid ~name:macro_name ~arguments ~occurrence ~width
   in
-  (D.el ~tag:"div" ~style_class:"video-embed-block embed-block"
-     ~attrs:
+  let drag_start_x = ref 0. in
+  let drag_start_width = ref 0 in
+  let drag_max_width = ref 0 in
+  let drag_current_width = ref None in
+  let cancel_move = ref (fun () -> ()) in
+  let cancel_blur = ref (fun () -> ()) in
+  let cancel_window_subscriptions () =
+    let move = !cancel_move and blur = !cancel_blur in
+    cancel_move := (fun () -> ());
+    cancel_blur := (fun () -> ());
+    move ();
+    blur ()
+  in
+  let rec stop () =
+    if !drag_active then begin
+      drag_active := false;
+      drag_current_width := None;
+      cancel_window_subscriptions ();
+      !Render_libs.embeds_input_capture_hook false;
+      (Ui_services.dom_body ()).Ui_services.remove_class "is-resizing-video";
+      Runtime.signal_set resizing false
+    end
+  and update_width x =
+    if !drag_active then begin
+      let upper = max 160 !drag_max_width in
+      let next =
+        min upper
+          (max 160 (!drag_start_width + int_of_float (x -. !drag_start_x)))
+      in
+      drag_current_width := Some next;
+      Runtime.signal_set width_state next
+    end
+  and on_dom_move ev = update_width ev.Ui_services.x
+  and on_up detail =
+    if !drag_active then begin
+      if detail.Lui_protocol.x <> !drag_start_x || !drag_current_width <> None then
+        update_width detail.Lui_protocol.x;
+      let width = !drag_current_width in
+      let start_width = !drag_start_width in
+      stop ();
+      match width with
+      | Some next when next <> start_width -> save_width (Some next)
+      | _ ->
+          let now = Js.Date.now () in
+          if now -. !last_plain_up < 350. then begin
+            last_plain_up := 0.;
+            Runtime.signal_set width_state 560;
+            save_width None
+          end
+          else last_plain_up := now
+    end
+  and on_cancel _detail = stop ()
+  in
+  let start_resize start_x =
+    if not !drag_active then begin
+      drag_active := true;
+      drag_start_x := start_x;
+      drag_start_width := Runtime.signal_get width_state;
+      drag_max_width :=
+        video_embed_parent_width ~uuid ~macro_name ~macro_id ~occurrence;
+      drag_current_width := None;
+      Runtime.signal_set resizing true;
+      (* The SDL host does not yet emit typed PointerMove to captured detail
+         targets. Down/up stay typed for gesture ordering; movement uses the
+         DOM window stream that both native and web hosts already provide. *)
+      cancel_move :=
+        (Ui_services.get ()).dom.subscribe_window_event "pointermove" on_dom_move;
+      cancel_blur :=
+        (Ui_services.get ()).dom.subscribe_window_event "blur" (fun _ -> stop ());
+      !Render_libs.embeds_input_capture_hook true;
+      (Ui_services.dom_body ()).Ui_services.add_class "is-resizing-video"
+    end
+  in
+  Signal.on_dispose context.Lui_ui.ui_scope stop;
+  (box ~style_class:"video-embed-block embed-block"
+     ~container_relative_frame:`horizontal
+     ~data_attrs:
        [ ("data-video-macro-name", macro_name)
        ; ("data-video-macro-id", macro_id) ]
-     [ D.el ~tag:"div" ~style_class:"video-embed-shell"
+     [ row ~style_class:"video-embed-shell" ~cross:`center ~margin_vertical:4
+         ~on_pointer_enter:(fun _ -> Runtime.signal_set hovered true)
+         ~on_pointer_leave:(fun _ -> Runtime.signal_set hovered false)
          [ D.el ~tag:"div" ~style_class:"video-embed-frame"
-             ~attrs:[("style", "aspect-ratio:16 / 9")]
-             ~ext_props:
-               (("width", Lui_protocol.StringValue (string_of_int w ^ "px"))
-                :: height_props)
-             [ inner ] ] ])
+             ~attrs_signal_v:
+               (D.attrs_signal
+                  (Signal.map2 (fun w r -> (w, r)) width_s resizing_s)
+                  (fun (w, resizing) ->
+                    [ ( "style"
+                      , Printf.sprintf "width:%dpx;aspect-ratio:16 / 9%s" w
+                          (if resizing then ";pointer-events:none" else "") )
+                    ]))
+             ~ext_prop_signals:
+               [ ( "width"
+                 , Signal.map
+                     (fun w -> Lui_protocol.StringValue (string_of_int w ^ "px"))
+                     width_s )
+               ; ( "height"
+                 , Signal.map
+                     (fun w ->
+                       Lui_protocol.StringValue (string_of_int ((w * 9) / 16) ^ "px"))
+                     width_s )
+               ]
+             [ inner ]
+         ; box ~style_class:"video-embed-resize-handle" ~width:16 ~height:40
+             ~margin_left:(-6) ~margin_right:(-10) ~pointer_capture:true
+             ~data_attrs:
+               [ ("role", "separator")
+               ; ("aria-orientation", "vertical")
+               ; ("style", "cursor:col-resize;user-select:none;touch-action:none") ]
+             ~on_pointer_down:(fun detail -> start_resize detail.Lui_protocol.x)
+             ~on_pointer_up:on_up
+             ~on_pointer_cancel:on_cancel
+             [ box ~width:6 ~height:40 ~margin_left:6 ~corner_radius:3
+                 ~inert:true
+                 ~background:(reactive
+                   (fun h r ->
+                     if h || r then "rgba(0,0,0,0.7)" else "rgba(0,0,0,0.3)")
+                   hover_s resizing_s)
+                 ~opacity:(reactive
+                   (fun h r -> if h || r then 1. else 0.)
+                   hover_s resizing_s)
+                 []
+             ]
+         ] ])
     context parent
 
 (* cljs macro-video-cp: provider-hint names accept bare ids; {{video}}
    requires a real URL — the warning text is literally "{{video …}}" *)
-let macro_video_el name arguments hint =
+let macro_video_el ~uuid ~occurrence name arguments hint =
   match arguments with
   | url_or_id :: _ ->
       if hint <> None || looks_like_url url_or_id then
         let width = video_width arguments in
         match input_video url_or_id hint with
         | Some (Ve_youtube (id, start)) ->
-            video_embed_shell ~macro_name:name ~macro_id:url_or_id ?width
-              (youtube_iframe id start)
+            video_embed_shell ~macro_name:name ~macro_id:url_or_id ~uuid
+              ~arguments ~occurrence ?width (youtube_iframe id start)
         | Some (Ve_iframe src) ->
-            video_embed_shell ~macro_name:name ~macro_id:url_or_id ?width
-              (provider_iframe src)
+            video_embed_shell ~macro_name:name ~macro_id:url_or_id ~uuid
+              ~arguments ~occurrence ?width (provider_iframe src)
         | None -> D.txt ""
       else
         D.el ~tag:"div" ~style_class:"video-embed-block embed-block"
@@ -2009,7 +2286,7 @@ and zotero_linked_file_el arguments : t =
      config_sig)
     context parent
 
-and macro_el ~refs ~self body =
+and macro_el ~refs ~self ?(video_occurrence = 0) body =
   let name, arg_str = macro_args body in
   let arguments = macro_arguments arg_str in
   match name with
@@ -2025,11 +2302,11 @@ and macro_el ~refs ~self body =
       macro_warning_el (U.t "block.macro/embed-deprecated")
   | "zotero-imported-file" -> zotero_imported_file_el arguments
   | "zotero-linked-file" -> zotero_linked_file_el arguments
-  | "youtube" -> macro_video_el name arguments (Some `youtube)
-  | "vimeo" -> macro_video_el name arguments (Some `vimeo)
-  | "bilibili" -> macro_video_el name arguments (Some `bilibili)
-  | "loom" -> macro_video_el name arguments (Some `loom)
-  | "video" -> macro_video_el name arguments None
+  | "youtube" -> macro_video_el ~uuid:self ~occurrence:video_occurrence name arguments (Some `youtube)
+  | "vimeo" -> macro_video_el ~uuid:self ~occurrence:video_occurrence name arguments (Some `vimeo)
+  | "bilibili" -> macro_video_el ~uuid:self ~occurrence:video_occurrence name arguments (Some `bilibili)
+  | "loom" -> macro_video_el ~uuid:self ~occurrence:video_occurrence name arguments (Some `loom)
+  | "video" -> macro_video_el ~uuid:self ~occurrence:video_occurrence name arguments None
   | "youtube-timestamp" -> (
       (* cljs: parse failure renders nothing *)
       match arguments with

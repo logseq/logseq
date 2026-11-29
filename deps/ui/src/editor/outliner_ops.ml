@@ -2117,6 +2117,25 @@ let redo ?owner () =
              Js.Promise.resolve ())
   | None -> Js.Promise.resolve ()
 
+(* Rendered video embeds persist their resize through the editor write
+   path. The render layer owns the drag interaction; this hook owns the
+   block-title rewrite + save. *)
+let () =
+  Render_inline.video_width_save :=
+    (fun ~uuid ~name ~arguments ~occurrence ~width ->
+      match S.find uuid with
+      | Some b ->
+          let content = b.Model.block_title in
+          let content' =
+            Render_inline.update_video_macro_width_in_content content ~name
+              ~arguments ~occurrence width
+          in
+          if content' <> content then
+            ignore
+              (let* sop = save_block_parsed uuid content' in
+               apply_and_refresh [ sop ])
+      | None -> ())
+
 (* sdk bridge (and other non-editor mutation paths) refresh the view
    through this Runtime hook *)
 let () =
