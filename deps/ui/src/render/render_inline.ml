@@ -1078,7 +1078,13 @@ let video_code_fence_ranges content =
           scan next None 0 ((fence_start, next) :: ranges)
       | _ -> scan next in_fence fence_start ranges
   in
-  scan 0 None 0 []
+  (* Native extracts a source block only when the opening fence starts the
+     whole title. Fences later in inline content currently still render
+     macros inline, so counting them as resize occurrences keeps the
+     renderer and source rewrite indexes aligned there. *)
+  if starts_at 0 "```" false || starts_at 0 "#+begin_src" true then
+    scan 0 None 0 []
+  else []
 
 let in_video_code_fence ranges pos =
   List.exists (fun (start, stop) -> pos >= start && pos < stop) ranges
