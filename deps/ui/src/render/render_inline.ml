@@ -1320,6 +1320,31 @@ let hiccup_attr_map kvs =
     kvs;
   (!id, !cls, List.rev !attrs)
 
+let css_declarations style =
+  let parts = ref [] and start = ref 0 in
+  let quote = ref None and escaped = ref false and depth = ref 0 in
+  let push end_ =
+    parts := String.sub style !start (end_ - !start) :: !parts
+  in
+  String.iteri
+    (fun i c ->
+      if !escaped then escaped := false
+      else
+        match !quote, c with
+        | Some _, '\\' -> escaped := true
+        | Some q, closing when closing = q -> quote := None
+        | Some _, _ -> ()
+        | None, ('\'' | '"') -> quote := Some c
+        | None, '(' -> incr depth
+        | None, ')' -> depth := max 0 (!depth - 1)
+        | None, ';' when !depth = 0 ->
+            push i;
+            start := i + 1
+        | None, _ -> ())
+    style;
+  push (String.length style);
+  List.rev !parts
+
 let css_dimension style name =
   let want = String.lowercase_ascii name in
   List.fold_left
@@ -1341,7 +1366,7 @@ let css_dimension style name =
               in
               let dimension_value =
                 if String.length raw_value > 2
-                   && String.sub raw_value (String.length raw_value - 2) 2 = "px"
+                   && String.lowercase_ascii (String.sub raw_value (String.length raw_value - 2) 2) = "px"
                 then String.sub raw_value 0 (String.length raw_value - 2)
                 else raw_value
               in
@@ -1351,7 +1376,7 @@ let css_dimension style name =
       in
       (match parsed with Some _ -> parsed | None -> found))
     None
-    (String.split_on_char ';' style)
+    (css_declarations style)
 
 let attr_dimension attrs name =
   match List.assoc_opt name attrs with
