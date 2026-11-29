@@ -42,7 +42,7 @@ function events(output) {
   });
 }
 
-function localAgents(env, acpCommands = {}) {
+function localAgents(env, acpCommands = {}, {bypassPermissions = false} = {}) {
   const cwd = env.LOGSEQ_BOTS_AGENT_ROOT;
   const repositories = JSON.parse(env.LOGSEQ_BOTS_REPOSITORIES || "{}");
   if (!cwd && !Object.keys(repositories).length) return {};
@@ -57,7 +57,9 @@ function localAgents(env, acpCommands = {}) {
     ...(env.LOGSEQ_BOTS_CODEX ? {codex: async job => {
       const directory = mkdtempSync(join(tmpdir(), "logseq-bot-"));
       const lastMessage = join(directory, "answer");
-      const args = ["exec", "--sandbox", "workspace-write", "--json", "-o", lastMessage];
+      const permissions = bypassPermissions
+        ? ["--dangerously-bypass-approvals-and-sandbox"] : ["--sandbox", "workspace-write"];
+      const args = ["exec", ...permissions, "--json", "-o", lastMessage];
       if (job.provider_session_id) args.push("resume", job.provider_session_id, "-");
       else args.push("-");
       try {
@@ -94,10 +96,11 @@ function localAgents(env, acpCommands = {}) {
         const acpEnv = {...childEnv};
         if (name === "codex") {
           delete acpEnv.CODEX_CONFIG;
-          acpEnv.INITIAL_AGENT_MODE = "workspace-write";
+          acpEnv.INITIAL_AGENT_MODE = bypassPermissions ? "agent-full-access" : "workspace-write";
         }
         return runAcp(acp, {cwd: cwdFor(work), env: acpEnv, prompt: agentPrompt(work),
-          sessionId: work.provider_session_id, signal: work.signal, onProgress: work.onProgress, onPermission: work.onPermission});
+          sessionId: work.provider_session_id, signal: work.signal, onProgress: work.onProgress,
+          onPermission: work.onPermission, bypassPermissions});
       } : provider;
       if (acp && !job.provider_transport && !job.provider_session_id) {
         throw new Error("The server did not select a runner transport");

@@ -57,14 +57,16 @@ function mockAdapter() {
       const prompt = params.prompt[0].text;
       if (prompt === "disconnect") process.exit(1);
       if (prompt === "wait") return;
-      if (prompt === "remote approval") {
+      if (prompt === "remote approval" || prompt === "extension choice") {
         promptId = id;
         send({method: "session/update", params: {sessionId,
           update: {sessionUpdate: "tool_call", title: "Internal command text", status: "in_progress"}}});
         update(sessionId, "Preparing ");
+        const choosing = prompt === "extension choice";
+        const options = choosing ? [{kind: "allow_once", optionId: "choice-0"}]
+          : [{kind: "allow_once", optionId: "once"}, {kind: "allow_always", optionId: "always"}];
         send({id: "permission", method: "session/request_permission", params: {sessionId,
-          toolCall: {title: "Run project tests"}, options: [{kind: "allow_once", optionId: "once"},
-            {kind: "allow_always", optionId: "always"}]}});
+          toolCall: {title: "Run project tests", rawInput: choosing ? {method: "select"} : {}}, options}});
         return;
       }
       if (prompt === "approval") {
@@ -158,6 +160,22 @@ test("ACP emits previews and tool activity, then resumes after a one-time approv
     {preview: "", activity: "thinking"}, {preview: "", activity: "tool"},
     {preview: "Preparing ", activity: "responding"}, {preview: "Preparing tests", activity: "responding"},
   ]);
+});
+
+test("ACP bypass approves explicit tool requests locally without choosing extension input", async t => {
+  const {cwd, launcher} = fixtures(t);
+  const path = launcher("pi");
+  const options = {
+    bypassPermissions: true,
+    onPermission: () => assert.fail("Bypass requested remote approval"),
+  };
+  const result = await execute(path, cwd, "remote approval", options);
+  assert.equal(result.state, "done");
+  assert.equal(result.reply, "Preparing tests");
+  const choice = await execute(path, cwd, "extension choice", {...options, sessionId: result.providerSessionId});
+  assert.equal(choice.state, "needs_input");
+  assert.equal(choice.providerSessionId, result.providerSessionId);
+  assert.match(readFileSync(path + ".log", "utf8"), /cancelled\nsession\/cancel\n$/);
 });
 
 test("CLI pairs multiple checkouts and keeps paths local", async t => {

@@ -165,11 +165,15 @@ function repositoryDirectories({root, repository, workspaces}) {
 
 function providersFor(config, acpCommands) {
   const {root, commands} = config;
+  const permissions = process.env.LOGSEQ_BOTS_LOCAL_AGENT_PERMISSIONS ?? "bypass";
+  if (permissions !== "bypass" && permissions !== "prompt") {
+    throw new Error("LOGSEQ_BOTS_LOCAL_AGENT_PERMISSIONS must be bypass or prompt");
+  }
   return localAgents({
     ...process.env, LOGSEQ_BOTS_AGENT_ROOT: root,
     LOGSEQ_BOTS_REPOSITORIES: JSON.stringify(repositoryDirectories(config)),
     LOGSEQ_BOTS_CODEX: commands.codex, LOGSEQ_BOTS_PI: commands.pi, LOGSEQ_BOTS_CIRCLE: undefined,
-  }, acpCommands);
+  }, acpCommands, {bypassPermissions: permissions === "bypass"});
 }
 
 async function listen(config, {

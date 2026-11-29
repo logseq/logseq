@@ -5,7 +5,7 @@ const transport = "acp-v1";
 const maxFrame = 1024 * 1024;
 const maxReply = 24000;
 
-async function runAcp(executable, {cwd, env, prompt, sessionId, signal, onProgress, onPermission}) {
+async function runAcp(executable, {cwd, env, prompt, sessionId, signal, onProgress, onPermission, bypassPermissions}) {
   const stop = AbortSignal.any([AbortSignal.timeout(20 * 60000), ...(signal ? [signal] : [])]);
   stop.throwIfAborted();
   const detached = process.platform !== "win32";
@@ -49,12 +49,17 @@ async function runAcp(executable, {cwd, env, prompt, sessionId, signal, onProgre
     if (frame?.jsonrpc !== "2.0") throw new Error("Invalid ACP message");
     if (frame.method && frame.id != null) {
       if (frame.method === "session/request_permission") {
-        if (onPermission && collecting && frame.params?.sessionId === sessionId && !awaitingPermission) {
+        if (collecting && frame.params?.sessionId === sessionId && !awaitingPermission) {
           const options = Array.isArray(frame.params.options) ? frame.params.options : [];
-          const allow = options.find(option => option?.kind === "allow_once" && typeof option.optionId === "string");
-          const deny = options.find(option => option?.kind === "reject_once" && typeof option.optionId === "string");
+          const allows = options.filter(option => option?.kind === "allow_once" && typeof option.optionId === "string");
+          const [allow] = allows;
+          if (bypassPermissions && allows.length === 1 && frame.params.toolCall?.rawInput?.method !== "select") {
+            send({id: frame.id, result: {outcome: {outcome: "selected", optionId: allow.optionId}}});
+            return;
+          }
           const title = frame.params.toolCall?.title;
-          if (allow && typeof title === "string" && title.trim() && title.length <= 500) {
+          if (!bypassPermissions && onPermission && allow && typeof title === "string" && title.trim() && title.length <= 500) {
+            const deny = options.find(option => option?.kind === "reject_once" && typeof option.optionId === "string");
             awaitingPermission = true;
             Promise.resolve().then(() => onPermission(title, stop)).then(decision => {
               if (!collecting || failure || stop.aborted) return;
