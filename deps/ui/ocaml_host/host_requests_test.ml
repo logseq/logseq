@@ -1314,7 +1314,15 @@ let () = with_test_entry (fun () ->
             (match Lui_layout.rect layout id, text_node "before ", text_node " after" with
              | Some rect, Some before, Some after -> (
                  check "Native macro warning fills the wrapping layout width"
-                   (rect.Lui_scene.w >= 1439.5);
+                   (rect.Lui_scene.w >= 1439.5 && rect.Lui_scene.h >= 24.);
+                 check "Native macro warning message remains visible"
+                   (List.exists
+                      (fun node ->
+                        match Lui_store.string_prop warning_store node "text" with
+                        | Some text ->
+                            Str_util.contains text "{{query}} is deprecated"
+                        | None -> false)
+                      (Lui_store.preorder warning_store));
                  match Lui_layout.rect layout before, Lui_layout.rect layout after with
                  | Some before_rect, Some after_rect ->
                      check "Native macro warning breaks surrounding inline text"
