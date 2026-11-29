@@ -1071,13 +1071,32 @@ let test_embed_parity () =
          (subtree_contains n (fun c -> has_tok c "warning"))
    | [] -> check "unknown macro node" false)
 
-(* the :macros page is loaded last so async_checks (after the worker
-   microtasks drain) can assert the expanded content *)
+(* the :macros page is loaded with an empty config first, then the
+   supported config-reload action installs :macros — mounted macro nodes
+   must repaint live rather than keeping the unknown-macro warning until
+   restart *)
 let test_custom_macro_page () =
   send (Action.Navigate_to (Model.Page "p"));
   send
     (Action.Page_loaded
-       (page [ block "cm" "res {{cm-hi ab}} done" ]))
+       (page [ block "cm" "res {{cm-hi ab}} done" ]));
+  let macro_node () =
+    find_where (fun n -> attr_val n "data-macro-name" = Some "cm-hi")
+  in
+  (match macro_node () with
+   | n :: _ ->
+       check "custom macro starts as unknown without config"
+         (subtree_contains n (fun c -> has_tok c "warning"))
+   | [] -> check "initial custom macro node" false);
+  send
+    (Action.Graph_config_loaded
+       ( "logseq_db_test"
+       , Edn.parse {|{:macros {"cm-hi" "[[pre $1 post]]"}}|} ));
+  (match macro_node () with
+   | n :: _ ->
+       check "custom macro repaints live after config reload"
+         (not (subtree_contains n (fun c -> has_tok c "warning")))
+   | [] -> check "live custom macro node" false)
 
 (* ---------------- async stage: worker-fed views ---------------- *)
 
@@ -1275,11 +1294,8 @@ let worker_handler name args : W.t =
       | _ -> W.Map [])
   | "thread-api/get-page-route-info" -> page_summary "Fav Page"
   | "thread-api/get-file-content" ->
-      (* graph config: one user macro for the custom-macro render path *)
       W.String "{:macros {\"cm-hi\" \"[[pre $1 post]]\"}}"
   | "thread-api/list-db" ->
-      (* model_stub has no repo set — the macro config falls back to
-         resolving the graph name through list-db *)
       W.Array
         [ W.Map [ W.Keyword "name", W.String "logseq_db_test" ] ]
   | "thread-api/get-page-blocks-tree" -> W.List []
@@ -1419,9 +1435,9 @@ let async_checks () =
        check "views sticky-columns"
          (List.exists (fun n -> has_tok n "sticky-columns") nodes)
    | None -> ());
-  (* :macros {"cm-hi" "[[pre $1 post]]"} — expanded content renders
-     through the inline renderer once the config promise resolves;
-     the [[pre ab post]] page-ref link carries data-ref on its anchor *)
+  (* :macros {"cm-hi" "[[pre $1 post]]"} — the live config action expands
+     the mounted macro; once ref pulls resolve, the [[pre ab post]] link
+     carries data-ref on its anchor *)
   check "custom macro expanded"
     (find_where (fun n -> attr_val n "data-ref" = Some "pre ab post")
      <> []);
