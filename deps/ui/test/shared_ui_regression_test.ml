@@ -1735,6 +1735,26 @@ let run_views ~registry ~profile ~finish =
        && M.string_prop node "alt" = Some "Fixture")
       (nodes native_inline_image));
   ignore (Lui_app.dispose native_inline_image.S.app);
+  let native_hiccup_image =
+    S.mount ~registry
+      ~profile:(Lui_protocol.profile Lui_protocol.LinuxOS Lui_protocol.GenericHost)
+      ~initial:Model.initial ~reducer:(fun m () -> m)
+      ~view:(fun _ctx ms _send ->
+        ignore ms;
+        Lui_elements.column
+          [ Render_inline.hiccup_el
+              "[:img.testcls {:src \"https://example.invalid/hiccup.png\" :style {:width 120 :height 60}}]" ])
+      ()
+  in
+  check "Native hiccup images use host image loading and explicit dimensions"
+    (List.exists (fun node ->
+       node.M.kind = "image"
+       && M.string_prop node "url" = Some "https://example.invalid/hiccup.png"
+       && M.string_prop node "style-class" = Some "testcls"
+       && Hashtbl.find_opt node.M.props "width" = Some (P.IntValue 120)
+       && Hashtbl.find_opt node.M.props "height" = Some (P.IntValue 60))
+      (nodes native_hiccup_image));
+  ignore (Lui_app.dispose native_hiccup_image.S.app);
   let install_file_host : (string -> unit Js.Promise.t) -> (unit -> unit) =
     [%mel.raw {|function (openPath) {
       const previous = window.apis;

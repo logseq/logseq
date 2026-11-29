@@ -1319,6 +1319,81 @@ let hiccup_attr_map kvs =
     kvs;
   (!id, !cls, List.rev !attrs)
 
+let css_dimension style name =
+  let want = String.lowercase_ascii name in
+  List.fold_left
+    (fun found part ->
+      match found with
+      | Some _ -> found
+      | None -> (
+          match String.index_opt part ':' with
+          | None -> None
+          | Some i ->
+              let key =
+                String.lowercase_ascii
+                  (String.trim (String.sub part 0 i))
+              in
+              if key <> want then None
+              else
+                let value =
+                  String.trim
+                    (String.sub part (i + 1)
+                       (String.length part - i - 1))
+                in
+              let value =
+                if String.length value > 2
+                   && String.sub value (String.length value - 2) 2 = "px"
+                then String.sub value 0 (String.length value - 2)
+                else value
+              in
+              (match float_of_string_opt value with
+               | Some f when f >= 0. -> Some (int_of_float (Float.round f))
+               | _ -> None)))
+    None
+    (String.split_on_char ';' style)
+
+let attr_dimension attrs name =
+  match List.assoc_opt name attrs with
+  | Some value -> (
+      match float_of_string_opt (String.trim value) with
+      | Some f when f >= 0. -> Some (int_of_float (Float.round f))
+      | _ -> None)
+  | None -> None
+
+let hiccup_dimension attrs style name =
+  match css_dimension style name with
+  | Some _ as dimension -> dimension
+  | None -> attr_dimension attrs name
+
+(* Native raw elements have no browser image loader. Mount hiccup images
+   through the typed image kind so the native host performs its normal
+   fetch/decode, intrinsic measurement, and explicit geometry layout. *)
+let hiccup_img_el ~cls ~attrs : t =
+ fun context parent ->
+  if Lui_ui.host context <> Lui_protocol.GenericHost then
+    (D.el ~tag:"img" ~style_class:cls ~attrs []) context parent
+  else
+    let src = List.assoc_opt "src" attrs in
+    let alt = List.assoc_opt "alt" attrs in
+    let style = Option.value (List.assoc_opt "style" attrs) ~default:"" in
+    let width = hiccup_dimension attrs style "width"
+    and height = hiccup_dimension attrs style "height" in
+    let loading =
+      match List.assoc_opt "loading" attrs with
+      | Some "lazy" -> Some `lazy_
+      | Some "eager" -> Some `eager
+      | _ -> None
+    in
+    let referrer_policy =
+      match List.assoc_opt "referrerpolicy" attrs with
+      | Some "no-referrer" -> Some `no_referrer
+      | _ -> None
+    in
+    let src = Option.map Platform.media_url src in
+    (image ?width ?height ?url:src ?alt ?loading ?referrer_policy
+       ~style_class:cls [])
+      context parent
+
 let rec hiccup_node spec rest =
   let tag, spec_id, spec_cls = split_tag_spec spec in
   if
@@ -1341,8 +1416,10 @@ let rec hiccup_node spec rest =
     in
     let attrs = if id = "" then attrs else ("id", id) :: attrs in
     Some
-      (D.el ~tag ~style_class:cls ~attrs
-         (List.concat_map hiccup_child rest))
+      (if tag = "img" then hiccup_img_el ~cls ~attrs
+       else
+         D.el ~tag ~style_class:cls ~attrs
+           (List.concat_map hiccup_child rest))
 
 and hiccup_child w =
   match w with
