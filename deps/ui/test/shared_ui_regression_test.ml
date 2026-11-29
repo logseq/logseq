@@ -1462,6 +1462,32 @@ let run_views ~registry ~profile ~finish =
     Runtime.app_flush := (fun () -> S.flush s);
     s
   in
+  let previous_popup = !Popups_state.active in
+  Fun.protect
+    ~finally:(fun () -> Popups_state.active := previous_popup)
+    (fun () ->
+      let popup_state = ref None in
+      let autocomplete = mount (fun _ context parent ->
+        let st = Popups_state.make context.Lui_ui.ui_scheduler in
+        popup_state := Some st;
+        Popups_view.ac_popover st context parent) in
+      Fun.protect
+        ~finally:(fun () -> ignore (Lui_app.dispose autocomplete.S.app))
+        (fun () ->
+          let st = Option.get !popup_state in
+          Popups_state.set_ac st (Some
+            { Popups_state.kind = Popups_state.Slash
+            ; x = 100.; y = 900.; cy = 890.; pos_pending = false
+            ; flip = None; flipx = None; query = "/"; tpos = 0; tlen = 1
+            ; items = [ Popups_state.mk_item ~key:"upload" ~label:"Upload"
+                          (Popups_state.Noop) ]
+            ; chosen = 0; auuid = ""; editor = None; replaced_source = None });
+          S.flush autocomplete;
+          let popup = List.find (fun node -> node.M.kind = "popover")
+            (nodes autocomplete) in
+          check "Offscreen autocomplete clamps popover available height"
+            (Hashtbl.find_opt popup.M.props "available-height"
+             = Some (P.FloatValue 0.))));
   let () =
     let token = Ui_services.storage_get "id-token"
     and server = Ui_services.storage_get "sync-server-url" in

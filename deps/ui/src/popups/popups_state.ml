@@ -1411,9 +1411,10 @@ let measure_ac ?(retries = 120) t kind =
                     else None
                   in
                   let below =
-                    Ui_services.dom_viewport_height () -. a.y -. 5.
+                    Float.max 0.
+                      (Ui_services.dom_viewport_height () -. a.y -. 5.)
                   in
-                  let above = a.cy -. 5. in
+                  let above = Float.max 0. (a.cy -. 5.) in
                   (* Compare the natural bottom-side height, not the
                      current clipped height, so flipping cannot feed
                      back into its own overflow decision. *)
