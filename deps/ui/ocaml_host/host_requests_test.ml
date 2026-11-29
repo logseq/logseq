@@ -1238,7 +1238,10 @@ let () = with_test_entry (fun () ->
               (Lui_store.string_prop tweet_store id "width" = Some "100%"
                && Lui_store.string_prop tweet_store id "min-height" = Some "240px");
             let layout = Lui_layout.create () in
-            Lui_layout.sync ~scale:1. ~width:1440. ~height:900. layout tweet_store;
+            Lui_layout.sync ~scale:1.
+              ~measure:(fun _id text _width _height ->
+                Some (float_of_int (String.length text) *. 8., 24.))
+              ~width:1440. ~height:900. layout tweet_store;
             let text_node value =
               List.find_opt
                 (fun node -> Lui_store.string_prop tweet_store node "text" = Some value)
@@ -1256,7 +1259,13 @@ let () = with_test_entry (fun () ->
                          = Some "block-title-wrap"
                      | None -> false)
                     && Lui_store.parent tweet_store before = wrap_parent
-                    && Lui_store.parent tweet_store after = wrap_parent)
+                    && Lui_store.parent tweet_store after = wrap_parent);
+                 (match Lui_layout.rect layout before, Lui_layout.rect layout after with
+                  | Some before_rect, Some after_rect ->
+                      check "Native full-width tweet embed separates surrounding text"
+                        (before_rect.Lui_scene.y +. before_rect.Lui_scene.h <= rect.Lui_scene.y
+                         && after_rect.Lui_scene.y >= rect.Lui_scene.y +. rect.Lui_scene.h)
+                  | _ -> check "Native tweet surrounding text layout" false)
              | _ -> check "Native tweet embed layout rect" false));
     print_endline "native tweet embed dimensions: OK"
   in
