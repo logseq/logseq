@@ -1339,6 +1339,52 @@ let () = with_test_entry (fun () ->
                          && after_rect.Lui_scene.y >= rect.Lui_scene.y +. rect.Lui_scene.h)
                   | _ -> check "Native tweet surrounding text layout" false)
              | _ -> check "Native tweet embed layout rect" false));
+    let table_store = Lui_store.create () in
+    let table_backend =
+      { backend_profile = profile MacOS GenericHost
+      ; apply_batch = (fun batch -> Lui_store.apply_batch table_store batch; true) }
+    in
+    let uuid = "11111111-1111-4111-8111-111111111111" in
+    let table_model =
+      { Model.initial with Model.repo = Some "tweet-table-fixture" }
+    in
+    let previous_read_model = !Runtime.read_model in
+    let previous_model_source = !Runtime.model_source in
+    Runtime.read_model := (fun () -> table_model);
+    Render_inline.prime_pull_meta ~name:"tweet-ref" ~uuid
+      ~entity:(Wire.Map [ Wire.Keyword "block/title", Wire.String "{{tweet 20}}" ]);
+    let table_app =
+      Lui_app.create_with_extensions table_backend registry table_model
+        (fun model () -> model)
+        (fun _ctx ms _ ->
+          Runtime.model_source := Some ms;
+          Lui_elements.column
+            (Render_inline.parse ~table:true
+               ("before [[" ^ uuid ^ "]] after")))
+    in
+    Fun.protect
+      ~finally:(fun () ->
+        ignore (Lui_app.dispose table_app);
+        Runtime.read_model := previous_read_model;
+        Runtime.model_source := previous_model_source;
+        Render_inline.invalidate_pull_caches ())
+      (fun () ->
+        ignore (Lui_app.start table_app);
+        ignore (Lui_app.flush table_app);
+        let nodes = Lui_store.preorder table_store in
+        check "Table tweet references render literal macro text"
+          (List.exists
+             (fun id ->
+               Lui_store.string_prop table_store id "text"
+               = Some "{{twitter 20}}")
+             nodes);
+        check "Table tweet references do not mount embeds"
+          (not
+             (List.exists
+                (fun id ->
+                  Lui_store.string_prop table_store id "style-class"
+                  = Some "tweet-embed")
+                nodes)));
     print_endline "native tweet embed dimensions: OK"
   in
   validate_tweet_embed ();
