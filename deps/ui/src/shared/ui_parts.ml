@@ -33,6 +33,19 @@ let pressable ~on_press (elem : t) : t =
   register_press context node on_press;
   node
 
+(* Pointer-enter adapter for container kinds whose constructors do not
+   expose the event. This is still the typed PointerEnter channel; it
+   only avoids changing every element constructor for menu coordination. *)
+let pointer_enter ~on_pointer_enter (elem : t) : t =
+ fun context parent ->
+  let node = elem context parent in
+  ignore (standard_kind context node);
+  Lui_ui.bool_property context node Lui_protocol.PointerEnabled true;
+  Lui_ui.on_event context node (function
+    | Lui_protocol.PointerEnter _ -> on_pointer_enter ()
+    | _ -> ());
+  node
+
 (* reactive style_class — kinds take only a static ~style_class, so bind
    StyleClass on the mounted node (same wrap pattern as pressable) *)
 let class_signal source f (elem : t) : t =

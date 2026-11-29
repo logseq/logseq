@@ -4770,10 +4770,42 @@ let run_views ~registry ~profile ~finish =
     M.string_prop node "accessibility-label" = Some (I18n.t "property/ui-position")) property_items in
   let popover_count () = List.length (List.filter (fun node -> node.M.kind = "popover")
     (nodes property_menu)) in
-  S.dispatch property_menu (P.PointerEnter position_row.M.id);
-  check "Hovering UI position opens its submenu" (popover_count () = 2);
-  S.press property_menu position_row.M.id;
-  check "Pressing an already hovered UI-position parent keeps both menus open" (popover_count () = 2);
+  let window : Js.Json.t = Stub_dom.get_field Stub_dom.global "window" in
+  let previous_timeout : Js.Json.t = Stub_dom.get_field window "setTimeout"
+  and previous_clear : Js.Json.t = Stub_dom.get_field window "clearTimeout" in
+  let pending_timers = ref [] and next_timer = ref 0 in
+  Stub_dom.set_field window "setTimeout" (fun f _ ->
+    incr next_timer;
+    pending_timers := (!next_timer, f) :: !pending_timers;
+    !next_timer);
+  Stub_dom.set_field window "clearTimeout" (fun id ->
+    pending_timers := List.filter (fun (timer, _) -> timer <> id) !pending_timers);
+  Fun.protect
+    ~finally:(fun () ->
+      Stub_dom.set_field window "setTimeout" previous_timeout;
+      Stub_dom.set_field window "clearTimeout" previous_clear)
+    (fun () ->
+      let fire_timers () =
+        let ready = List.rev !pending_timers in
+        pending_timers := [];
+        List.iter (fun (_, f) -> f ()) ready;
+        S.flush property_menu
+      in
+      S.dispatch property_menu (P.PointerEnter position_row.M.id);
+      check "Hovering UI position waits for its submenu dwell" (popover_count () = 1);
+      fire_timers ();
+      check "Hovering UI position opens its submenu after the dwell" (popover_count () = 2);
+      let submenu = List.find (fun node ->
+        node.M.kind = "popover" && node.M.id <> surface.M.id) (nodes property_menu) in
+      S.dispatch property_menu (P.PointerLeave position_row.M.id);
+      S.dispatch property_menu (P.PointerEnter submenu.M.id);
+      fire_timers ();
+      check "Entering the UI-position submenu cancels its close grace" (popover_count () = 2);
+      S.press property_menu position_row.M.id;
+      check "Pressing an open UI-position row keeps both menus open" (popover_count () = 2);
+      S.dispatch property_menu (P.PointerEnter name_row.M.id);
+      fire_timers ();
+      check "Entering another property-menu row closes the open submenu" (popover_count () = 1));
   S.press property_menu name_row.M.id;
   check "Activating the property-name menu's first row opens the rename form"
     (List.exists (fun node -> node.M.kind = "text-field"
