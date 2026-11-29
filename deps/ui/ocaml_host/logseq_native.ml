@@ -2887,6 +2887,7 @@ let () =
       (max 0. (metrics.paint_ms -. layout_ms -. metrics.render_ms));
     let populate_started = perf_s () in
     populate_rects ();
+    Host_requests.flush_pending_scroll_tops ();
     Host_images.sync_visible images store;
     fire_viewport_events ();
     refresh_cursor ();
