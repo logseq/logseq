@@ -19,6 +19,11 @@ let () =
   check "Zotero file URLs use UTF-8 bytes and Windows drive syntax"
     (Render_inline.zotero_file_url "C:\\Zotero\\é #.pdf"
      = "file:///C:/Zotero/%C3%A9%20%23.pdf");
+  check "Zotero file URLs preserve POSIX literal backslashes"
+    (Render_inline.zotero_file_url "/tmp/zotero/a\\b #.pdf"
+     = "file:///tmp/zotero/a%5Cb%20%23.pdf");
+  check "Windows file URL paths expose their drive shape"
+    (Pdf_assets.windows_drive_file_path "/C:/Zotero/a.pdf");
   check "Zotero macro arguments parse realistic quoted filenames"
     (Render_inline.zotero_edn_string "\"quoted file.pdf\"" = "quoted file.pdf");
   check "Native Zotero file URLs decode percent-encoded local paths"

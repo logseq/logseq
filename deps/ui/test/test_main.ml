@@ -33,6 +33,11 @@ let () = Test_lui_apply.test_menu_document_keyboard ()
 let () = Theme_web_test.run ()
 
 let () =
+  check "Zotero file URLs encode UTF-8 under Melange"
+    (Render_inline.zotero_file_url {js|C:\\Zotero\\é #.pdf|js}
+     = "file:///C:/Zotero/%C3%A9%20%23.pdf")
+
+let () =
   List.iter (fun (email,expected) ->
     check ("email masking preserves complete Unicode graphemes: " ^ email)
       (Page_menu.mask_email email=expected))
