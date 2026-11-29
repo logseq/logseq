@@ -82,12 +82,41 @@ let config_item ~icon_name ~title ?desc ?desc_el ?toggle ?chevron ?min_height ~o
        [ config_trailing ?desc ?desc_el ?toggle ?chevron title ])
 
 (* dropdown-menu-sub: trigger row with desc + chevron, items in a
-   popover at the trigger's right edge *)
-let config_sub ?(padding = 4) ~icon_name ~title ?desc items : t =
+   popover at the trigger's right edge. Pointer dismissal follows the
+   same grace model as the block context menu: moving away arms a short
+   close delay, while entering either the trigger or the open sub-surface
+   cancels it. *)
+let config_sub ?(padding = 4) ~sub_key ~icon_name ~title ?desc items : t =
  fun context parent ->
   let open_ = Signal.state context.Lui_ui.ui_scheduler false in
+  let close_timer = ref None in
+  let cancel_close () =
+    Option.iter Ui_services.timers_clear_timeout !close_timer;
+    close_timer := None
+  in
+  let schedule_close () =
+    cancel_close ();
+    if Runtime.signal_get open_ then
+      close_timer :=
+        Some
+          (Ui_services.timers_timeout
+             (fun () ->
+               close_timer := None;
+               Runtime.signal_set open_ false)
+             120)
+  in
+  let selector = Printf.sprintf "[data-property-sub='%s']" sub_key in
+  Ui_services.dom_subscribe_document_event ~scope:context.Lui_ui.ui_scope
+    "mousemove"
+    (fun ev ->
+      if Runtime.signal_get open_ then
+        match ev.Ui_services.target with
+        | Some el when el.Ui_services.closest selector <> None -> cancel_close ()
+        | _ -> schedule_close ());
+  Signal.on_dispose context.Lui_ui.ui_scope cancel_close;
   (Ui_components.with_props [ Ui_components.Prop.accessibility_label title ]
    @@ Ui_components.menu_item ~icon:(Icons.name_ref icon_name)
+     ~data_attrs:[ ("data-property-sub", sub_key) ]
      ~on_press:(fun _ ->
        Runtime.signal_set open_ true)
      ~on_pointer_enter:(fun _ -> Runtime.signal_set open_ true)
@@ -98,6 +127,7 @@ let config_sub ?(padding = 4) ~icon_name ~title ?desc items : t =
             ~background:"hsl(var(--popover))"
             ~border_color:"hsl(var(--border))" ~border_width:1
             ~corner_radius:6 ~transition:Ui_components.popover_transition
+            ~data_attrs:[ ("data-property-sub", sub_key) ]
             ~on_dismiss:(fun _ -> Runtime.signal_set open_ false)
             [ column ~gap:0 items ])
      ])
@@ -167,7 +197,7 @@ let rec type_submenu m ~close : t =
     context parent
 
 and type_sub_open m ~close ?desc () =
-  config_sub ~icon_name:"letter-t" ~title:(I18n.t "property/type") ?desc
+  config_sub ~sub_key:"type" ~icon_name:"letter-t" ~title:(I18n.t "property/type") ?desc
     (List.map
        (fun (ty, label_key) ->
          Ui_components.menu_item ~text:(I18n.t label_key)
@@ -187,7 +217,7 @@ and type_sub_open m ~close ?desc () =
        type_names)
 
 let position_submenu m ~close =
-  config_sub ~icon_name:"float-left" ~title:(I18n.t "property/ui-position")
+  config_sub ~sub_key:"position" ~icon_name:"float-left" ~title:(I18n.t "property/ui-position")
     ?desc:(match D.getf (prop_entity m) "logseq.property/ui-position" with
            | Some _ ->
                Option.map I18n.t (List.assoc_opt (D.row_position m.row) positions)
@@ -667,7 +697,7 @@ let checkbox_mapping_item m ~close : t =
        ])
       context parent
   in
-  config_sub ~icon_name:"checkbox"
+  config_sub ~sub_key:"checkbox-mapping" ~icon_name:"checkbox"
     ~title:(I18n.t "property/checkbox-state-mapping")
     [ Ui_components.with_props [ Ui_components.Prop.font_size "0.875rem" ]
         (column ~gap:16 ~padding:8 ~width:159
