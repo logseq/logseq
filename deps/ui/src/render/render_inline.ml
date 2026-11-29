@@ -1233,70 +1233,78 @@ let video_embed_shell ~macro_name ~macro_id ~uuid ~arguments ~occurrence
   let save_width width =
     !video_width_save ~uuid ~name:macro_name ~arguments ~occurrence ~width
   in
+  let drag_start_x = ref 0. in
+  let drag_start_width = ref 0 in
+  let drag_max_width = ref 0 in
+  let drag_current_width = ref None in
+  let cancel_move = ref (fun () -> ()) in
+  let cancel_blur = ref (fun () -> ()) in
+  let cancel_window_subscriptions () =
+    let move = !cancel_move and blur = !cancel_blur in
+    cancel_move := (fun () -> ());
+    cancel_blur := (fun () -> ());
+    move ();
+    blur ()
+  in
+  let rec stop () =
+    if !drag_active then begin
+      drag_active := false;
+      drag_current_width := None;
+      cancel_window_subscriptions ();
+      !Render_libs.embeds_input_capture_hook false;
+      (Ui_services.dom_body ()).Ui_services.remove_class "is-resizing-video";
+      Runtime.signal_set resizing false
+    end
+  and update_width x =
+    if !drag_active then begin
+      let upper = max 160 !drag_max_width in
+      let next =
+        min upper
+          (max 160 (!drag_start_width + int_of_float (x -. !drag_start_x)))
+      in
+      drag_current_width := Some next;
+      Runtime.signal_set width_state next
+    end
+  and on_dom_move ev = update_width ev.Ui_services.x
+  and on_up _detail =
+    if !drag_active then begin
+      let width = !drag_current_width in
+      let start_width = !drag_start_width in
+      stop ();
+      match width with
+      | Some next when next <> start_width -> save_width (Some next)
+      | _ ->
+          let now = Js.Date.now () in
+          if now -. !last_plain_up < 350. then begin
+            last_plain_up := 0.;
+            Runtime.signal_set width_state 560;
+            save_width None
+          end
+          else last_plain_up := now
+    end
+  and on_cancel _detail = stop ()
+  in
   let start_resize start_x =
     if not !drag_active then begin
       drag_active := true;
+      drag_start_x := start_x;
+      drag_start_width := Runtime.signal_get width_state;
+      drag_max_width :=
+        video_embed_parent_width ~uuid ~macro_name ~macro_id ~occurrence;
+      drag_current_width := None;
       Runtime.signal_set resizing true;
-      let start_width = Runtime.signal_get width_state in
-      let max_width =
-        video_embed_parent_width ~uuid ~macro_name ~macro_id ~occurrence
-      in
-      let current_width = ref None in
-      let active = ref true in
-      let cancel_move = ref (fun () -> ()) in
-      let cancel_up = ref (fun () -> ()) in
-      let cancel_cancel = ref (fun () -> ()) in
-      let cancel_blur = ref (fun () -> ()) in
-      let rec stop () =
-        if !active then begin
-          active := false;
-          !cancel_move ();
-          !cancel_up ();
-          !cancel_cancel ();
-          !cancel_blur ();
-          !Render_libs.embeds_input_capture_hook false;
-          (Ui_services.dom_body ()).Ui_services.remove_class "is-resizing-video";
-          Runtime.signal_set resizing false;
-          drag_active := false
-        end
-      and on_move ev =
-        if not !active then ()
-        else begin
-          let upper = max 160 max_width in
-          let next =
-            min upper (max 160 (start_width + int_of_float (ev.Ui_services.x -. start_x)))
-          in
-          current_width := Some next;
-          Runtime.signal_set width_state next
-        end
-      and on_up _ev =
-        let width = !current_width in
-        stop ();
-        match width with
-        | Some next when next <> start_width -> save_width (Some next)
-        | Some _ -> ()
-        | None ->
-            let now = Js.Date.now () in
-            if now -. !last_plain_up < 350. then begin
-              last_plain_up := 0.;
-              Runtime.signal_set width_state 560;
-              save_width None
-            end
-            else last_plain_up := now
-      and on_cancel _ev = stop ()
-      in
-      Signal.on_dispose context.Lui_ui.ui_scope stop;
+      (* The SDL host does not yet emit typed PointerMove to captured detail
+         targets. Down/up stay typed for gesture ordering; movement uses the
+         DOM window stream that both native and web hosts already provide. *)
+      cancel_move :=
+        (Ui_services.get ()).dom.subscribe_window_event "pointermove" on_dom_move;
+      cancel_blur :=
+        (Ui_services.get ()).dom.subscribe_window_event "blur" (fun _ -> stop ());
       !Render_libs.embeds_input_capture_hook true;
-      (Ui_services.dom_body ()).Ui_services.add_class "is-resizing-video";
-      let subscribe name f =
-        (Ui_services.get ()).dom.subscribe_window_event name f
-      in
-      cancel_move := subscribe "pointermove" on_move;
-      cancel_up := subscribe "pointerup" on_up;
-      cancel_cancel := subscribe "pointercancel" on_cancel;
-      cancel_blur := subscribe "blur" on_cancel
+      (Ui_services.dom_body ()).Ui_services.add_class "is-resizing-video"
     end
   in
+  Signal.on_dispose context.Lui_ui.ui_scope stop;
   (box ~style_class:"video-embed-block embed-block"
      ~container_relative_frame:`horizontal
      ~data_attrs:
@@ -1326,13 +1334,15 @@ let video_embed_shell ~macro_name ~macro_id ~uuid ~arguments ~occurrence
                      width_s )
                ]
              [ inner ]
-         ; column ~style_class:"video-embed-resize-handle" ~width:16 ~height:40
-             ~margin_left:(-11) ~margin_right:(-5)
+         ; box ~style_class:"video-embed-resize-handle" ~width:16 ~height:40
+             ~margin_left:(-11) ~margin_right:(-5) ~pointer_capture:true
              ~data_attrs:
                [ ("role", "separator")
                ; ("aria-orientation", "vertical")
                ; ("style", "cursor:col-resize;user-select:none;touch-action:none") ]
              ~on_pointer_down:(fun detail -> start_resize detail.Lui_protocol.x)
+             ~on_pointer_up:on_up
+             ~on_pointer_cancel:on_cancel
              [ box ~width:6 ~height:40 ~corner_radius:3
                  ~background:(reactive
                    (fun h r ->
