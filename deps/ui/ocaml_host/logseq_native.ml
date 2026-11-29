@@ -2601,8 +2601,11 @@ let () =
          then begin
            Host_requests.reset_editor_pointer editor_pointer;
            (* A button-up outside the window never reaches us — release
-              the text-input hold or wanted stays ignored forever. *)
-           Native_window.hold_pointer text_input false
+              the text-input hold or wanted stays ignored forever. Window
+              listeners use the same DOM blur contract as the web host to
+              cancel pointer gestures whose release may never arrive. *)
+           Native_window.hold_pointer text_input false;
+           Platform.emit_event "blur" (Js.Json.JObject [])
          end);
         (match input, event.kind with
          | Some (Input.Key_down _), Sdl.Event.Key_down key ->

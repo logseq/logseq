@@ -1240,12 +1240,14 @@ let video_embed_shell ~macro_name ~macro_id ~uuid ~arguments ~occurrence
       let cancel_move = ref (fun () -> ()) in
       let cancel_up = ref (fun () -> ()) in
       let cancel_cancel = ref (fun () -> ()) in
+      let cancel_blur = ref (fun () -> ()) in
       let rec stop () =
         if !active then begin
           active := false;
           !cancel_move ();
           !cancel_up ();
           !cancel_cancel ();
+          !cancel_blur ();
           !Render_libs.embeds_input_capture_hook false;
           (Ui_services.dom_body ()).Ui_services.remove_class "is-resizing-video";
           Runtime.signal_set resizing false;
@@ -1285,7 +1287,8 @@ let video_embed_shell ~macro_name ~macro_id ~uuid ~arguments ~occurrence
       in
       cancel_move := subscribe "pointermove" on_move;
       cancel_up := subscribe "pointerup" on_up;
-      cancel_cancel := subscribe "pointercancel" on_cancel
+      cancel_cancel := subscribe "pointercancel" on_cancel;
+      cancel_blur := subscribe "blur" on_cancel
     end
   in
   (box ~style_class:"video-embed-block embed-block"
