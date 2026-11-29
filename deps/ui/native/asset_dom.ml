@@ -395,14 +395,19 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
                [ Lui_elements.row ~key:"lb-toolbar" ~gap:8
                    [ Ui_parts.pressable ~on_press:(fun _ -> ())
                        (Lui_elements.box ~key:"lb-zoom-hit"
-                          [ reactive
-                              (fun z ->
-                                Lui_elements.icon_button ~variant:`ghost ~size:`icon
-                                  ~icon:(`app (if z then "zoom-out" else "zoom-in"))
-                                  ~label:(I18n.t (if z then "pdf/zoom-out" else "pdf/zoom-in"))
-                                  ~foreground:"#fff" ~background:"rgba(0,0,0,0.35)"
-                                  ~on_press:(fun _ -> toggle_zoom ()) [])
-                              (Signal.value zoomed) ])
+                          [ Ui_parts.string_prop Lui_protocol.AccessibilityLabel
+                              ~value_signal:(reactive
+                                             (fun z ->
+                                               I18n.t (if z then "pdf/zoom-out" else "pdf/zoom-in"))
+                                             (Signal.value zoomed))
+                              (Lui_elements.icon_button ~variant:`ghost ~size:`icon
+                                 ~icon:(reactive
+                                        (fun z ->
+                                          if z then `app "zoom-out" else `app "zoom-in")
+                                        (Signal.value zoomed))
+                                 ~label:(I18n.t "pdf/zoom-in")
+                                 ~foreground:"#fff" ~background:"rgba(0,0,0,0.35)"
+                                 ~on_press:(fun _ -> toggle_zoom ()) []) ])
                    ; Lui_elements.icon_button ~key:"lb-close" ~variant:`ghost
                        ~size:`icon ~icon:(`app "x") ~label:(I18n.t "ui/close")
                        ~autofocus:true
