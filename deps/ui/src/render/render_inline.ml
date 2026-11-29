@@ -1241,7 +1241,7 @@ let split_tag_spec spec =
     in
     go 0
   in
-  let tag = sub spec 0 m in
+  let tag = String.lowercase_ascii (sub spec 0 m) in
   let id = ref "" and cls = Buffer.create 8 in
   let rec go i =
     if i < n then (
@@ -1297,7 +1297,8 @@ let hiccup_attr_map kvs =
   List.iter
     (fun (k, v) ->
       match k with
-      | Wire.Keyword n | Wire.String n | Wire.Symbol n -> (
+      | Wire.Keyword raw_name | Wire.String raw_name | Wire.Symbol raw_name -> (
+          let n = String.lowercase_ascii raw_name in
           match n, v with
           | _, _ when is_event_attr n -> ()
           | _, Wire.String s when bad_url_attr n s -> ()
