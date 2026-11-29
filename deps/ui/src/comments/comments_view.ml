@@ -395,7 +395,7 @@ let comment_row ~scope ~area_uuid st (comment : Model.block Signal.signal) =
                   typography "0.75rem" 600 (text ~value:name [])) author))
                @ time_children)) comment
         ; comment_body ~scope ~area_uuid st comment ]])
-    ; align `top_trailing (reactive (comment_actions st) comment) ]
+    ; reactive (fun comment -> align `top_trailing (comment_actions st comment)) comment ]
 
 let add_box ~scope area_uuid : t =
  fun ctx parent ->
