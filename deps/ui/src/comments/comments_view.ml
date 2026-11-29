@@ -530,10 +530,23 @@ let area_el ?(scope = "main") (blocks : Model.block Signal.signal) : t =
               ; reactive ~equal:(fun (a : Model.block) b ->
                     List.map (fun c -> c.Model.block_uuid) (comments_of a)
                     = List.map (fun c -> c.Model.block_uuid) (comments_of b))
-                  (fun _ -> box ~height:0 ~on_appear:(fun _ ->
-                    Option.iter (fun list ->
-                      list.Ui_services.set_scroll_top (list.scroll_height ()))
-                      (Ui_services.dom_by_id ("comments-list-" ^ uuid))) []) blocks ] ]
+                  (fun (block : Model.block) ->
+                    let ids =
+                      List.map
+                        (fun (comment : Model.block) ->
+                          Option.value comment.block_uuid ~default:"")
+                        (comments_of block)
+                    in
+                    (* A changing key remounts the sentinel; [on_appear]
+                       does not fire again when [reactive] retains an
+                       otherwise identical box. *)
+                    let bottom_key =
+                      "comments-bottom-" ^ uuid ^ "-" ^ String.concat "|" ids
+                    in
+                    box ~key:bottom_key ~height:0 ~on_appear:(fun _ ->
+                      Option.iter (fun list ->
+                        list.Ui_services.set_scroll_top 1e9)
+                        (Ui_services.dom_by_id ("comments-list-" ^ uuid))) []) blocks ] ]
       ; if Ui_services.env_publishing () then Logseq_el.nothing else
           reactive ~equal:(fun (a : Model.block) b -> a.block_uuid = b.block_uuid)
             (fun block -> add_box ~scope (Option.value block.block_uuid ~default:"")) blocks ]) ]) blocks)
