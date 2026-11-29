@@ -376,13 +376,19 @@ let string_of_utf8_bytes (bytes : string) : string =
          packages still decrypt. *)
       bytes
   | Some cps ->
+      (* Accumulate in reverse to keep Melange stack usage constant. *)
       let units =
         cps
-        |> List.concat_map (fun cp ->
-               if cp <= 0xFFFF then [ cp ]
+        |> List.fold_left
+             (fun acc cp ->
+               if cp <= 0xFFFF then cp :: acc
                else
                  let cp = cp - 0x10000 in
-                 [ 0xD800 lor (cp lsr 10); 0xDC00 lor (cp land 0x3FF) ])
+                 (0xDC00 lor (cp land 0x3FF))
+                 :: (0xD800 lor (cp lsr 10))
+                 :: acc)
+             []
+        |> List.rev
         |> Array.of_list
       in
       Unicode.of_utf16_units units

@@ -1387,4 +1387,15 @@ let () =
              Js.Promise.resolve ())
       |> Js.Promise.catch (fun _e ->
              Fest.expect |> Fest.ok false;
-             Js.Promise.resolve ()))
+             Js.Promise.resolve ()));
+
+  Fest.Promise.test "encrypt-decrypt-long-text-value-roundtrip-test" (fun () ->
+      let title =
+        String.concat "" (Array.to_list (Array.make 40_000 {js|a中😀|js}))
+      in
+      promise_of_task
+        (let* aes_key = generate_aes_key_impl () in
+         let* encrypted = encrypt_text_value_impl aes_key title in
+         let* decrypted = decrypt_text_value_impl aes_key encrypted in
+         eq decrypted (Wire.String title);
+         pure ()))
