@@ -8,6 +8,15 @@ let () = Option.iter register_fixture_fonts (Sys.getenv_opt "LOGSEQ_NATIVE_FONT_
 let check message condition = if not condition then failwith message
 
 let () =
+  check "Cloze cues use only the last separator"
+    (Render_inline.cloze_answer_cue "a\\\\b\\\\c" = ("a\\\\b", Some "c")
+     && Render_inline.cloze_answer_cue "answer" = ("answer", None)
+     && Render_inline.cloze_answer_cue ("a" ^ String.make 3 '\\')
+        = ("a", Some (String.make 1 '\\'))
+     && Render_inline.cloze_answer_cue ("a" ^ String.make 2 '\\')
+        = ("a", None))
+
+let () =
   check "Zotero file URLs encode spaces and fragment characters"
     (Render_inline.zotero_file_url "/tmp/zotero/a b/#hash file.pdf"
      = "file:///tmp/zotero/a%20b/%23hash%20file.pdf");

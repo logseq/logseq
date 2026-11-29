@@ -651,6 +651,20 @@ let timestamp_text_el ~literal =
    flag is a shared render option. *)
 let cloze_reveal_all = ref false
 
+(* cljs fsrs.cljs cloze-cp: every \\ segment before the last belongs to
+   the answer; only the final segment is the cue. *)
+let cloze_answer_cue arg_str =
+  let rec last_from pos acc =
+    match find_sub arg_str pos "\\\\" with
+    | j when j >= 0 -> last_from (j + 2) j
+    | _ -> acc
+  in
+  match last_from 0 (-1) with
+  | j when j >= 0 ->
+      let cue = String.trim (sub arg_str (j + 2) (String.length arg_str - j - 2)) in
+      (String.trim (sub arg_str 0 j), if cue = "" then None else Some cue)
+  | _ -> (String.trim arg_str, None)
+
 (* {{cloze answer\\cue}} — click/Enter/Space toggles span.cloze ->
    span.cloze-revealed showing the answer (cljs fsrs.cljs cloze-cp). *)
 let cloze_el answer cue : t =
@@ -1999,16 +2013,9 @@ and macro_el ~refs ~self body =
   let name, arg_str = macro_args body in
   let arguments = macro_arguments arg_str in
   match name with
-  | "cloze" -> (
-      (* answer\\cue — cue is the last \\-separated segment *)
-      match find_sub arg_str 0 "\\\\" with
-      | j when j >= 0 ->
-          let cue =
-            String.trim
-              (sub arg_str (j + 2) (String.length arg_str - j - 2))
-          in
-          cloze_el (String.trim (sub arg_str 0 j)) (Some cue)
-      | _ -> cloze_el (String.trim arg_str) None)
+  | "cloze" ->
+      let answer, cue = cloze_answer_cue arg_str in
+      cloze_el answer cue
   | "query" -> macro_warning_el (U.t "block.macro/query-deprecated")
   | "namespace" ->
       macro_warning_el
