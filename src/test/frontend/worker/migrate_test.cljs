@@ -24,8 +24,10 @@
       (let [journal-id (:e (first (d/datoms @conn :avet :block/journal-day 20241216)))
             collision-id (:e (first (d/datoms @conn :avet :block/journal-day 20241217)))]
         (is (= "2024-12-16 Monday" (stored journal-id :block/title)))
-        (is (= "2024-12-16 monday" (stored journal-id :block/name)))
-        (is (= "stale" (stored collision-id :block/title)))
+        (is (= "2024-12-16" (stored journal-id :block/name))
+            "migration does not rewrite journal :block/name")
+        (is (= "2024-12-17 Tuesday" (stored collision-id :block/title))
+            "title repair is not skipped when a page occupies the formatted name")
         (is (= "2024-12-17" (stored collision-id :block/name)))
         (is (nil? (db-migrate/migrate conn))))
       (finally (ldb/register-transact-pipeline-fn! identity)))))
@@ -38,9 +40,11 @@
                       {:block/title "2024/01/02" :block/name "2024/01/02" :block/journal-day 20240102 :block/tags :logseq.class/Journal}
                       {:block/title "2024/02/01" :block/name "2024/02/01" :block/journal-day 20240201 :block/tags :logseq.class/Journal}])
     (db-migrate/migrate conn)
-    (doseq [[day title] [[20240102 "2024/02/01"] [20240201 "2024/01/02"]]]
+    (doseq [[day title name] [[20240102 "2024/02/01" "2024/01/02"]
+                              [20240201 "2024/01/02" "2024/02/01"]]]
       (let [journal (ldb/get-journal-page-by-day @conn day)]
-        (is (= title (:block/name journal)))
+        (is (= name (:block/name journal))
+            "migration leaves journal :block/name unchanged")
         (is (= title (:v (first (d/datoms @conn :eavt (:db/id journal) :block/title)))))))))
 
 (defn- entities-with

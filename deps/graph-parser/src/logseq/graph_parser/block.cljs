@@ -361,7 +361,7 @@
         page-name' (cond
                      (and journal-day page-entity)
                      (stored-block-attr db (:db/id page-entity) :block/name)
-                     (and journal-day (or db-based? @*export-to-db-graph?))
+                     (and journal-day @*export-to-db-graph?)
                      (common-util/page-name-sanity-lc original-page-name')
                      :else page-name)
         page (merge
