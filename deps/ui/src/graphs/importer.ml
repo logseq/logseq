@@ -279,6 +279,7 @@ let import_file_graph repo files =
                   (match Wire.get result "validation" with
                    | Some validation -> status validation | None -> "missing"));
              import_error "Directory import did not complete");
+        attaching := false;
         stage := "restore imported graph";
         let* _ = Graphs_ops.refresh () in
         let* () = Graphs_ops.navigate_journal repo in
