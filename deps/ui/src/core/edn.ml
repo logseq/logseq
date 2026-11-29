@@ -12,7 +12,7 @@ type token =
 
 let is_delim c =
   List.mem c
-    [ ' '; '\t'; '\n'; '\r'; ','; '{'; '}'; '['; ']'; '('; ')'; '"' ]
+    [ ' '; '\t'; '\n'; '\r'; ','; '{'; '}'; '['; ']'; '('; ')'; '"'; ';' ]
 
 let rec skip_ws s i =
   if i >= String.length s then i
