@@ -246,18 +246,37 @@ let lightbox_sources () : string array =
 (* Native retained-overlay approximation of the web PhotoSwipe surface.
    Multi-image navigation follows the web semantics: the lightbox opens
    on the clicked asset and previous/next step through the document's
-   images with wrap-around. Pinch/zoom and sharing chrome remain
-   documented parity gaps. *)
+   images with wrap-around. Double-clicking or pressing the zoom control
+   switches into a scrollable 2x view; pinch gestures and sharing chrome
+   remain documented parity gaps. *)
 let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
  fun context parent ->
   let count = Array.length sources in
   let index = Signal.state context.Lui_ui.ui_scheduler start in
+  let zoomed = Signal.state context.Lui_ui.ui_scheduler false in
   let close () = close_image_lightbox () in
   let step d =
     if count > 0 then begin
       let i = Runtime.signal_get index in
-      Runtime.signal_set index ((i + d + count) mod count)
+      Runtime.signal_set index ((i + d + count) mod count);
+      if count > 1 then Runtime.signal_set zoomed false
     end
+  in
+  let toggle_zoom () =
+    Runtime.signal_set zoomed (not (Runtime.signal_get zoomed))
+  in
+  (* A single click on the image is inert (it only prevents backdrop
+     dismissal), so detect PhotoSwipe's double-click zoom with the typed
+     Press channel. Generic containers cannot use ListItem's
+     DoublePressEnabled property. *)
+  let last_image_press = ref 0. in
+  let press_image () =
+    let now = Js.Date.now () in
+    if now -. !last_image_press <= 350. then begin
+      last_image_press := 0.;
+      toggle_zoom ()
+    end
+    else last_image_press := now
   in
   (* prev/next flank the image inside the centered backdrop row. Each
      control is wrapped in a no-op pressable so its press does not bubble
@@ -269,8 +288,50 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
         (Lui_elements.box ~key ~padding:16
            [ Lui_elements.icon_button ~variant:`ghost ~size:`icon
                ~icon:(`app icon_name) ~label:icon_label
-               ~foreground:"white" ~background:"rgba(0,0,0,0.35)"
+               ~foreground:"#fff" ~background:"rgba(0,0,0,0.35)"
                ~on_press:(fun _ -> step d) [] ])
+  in
+  let viewport_width =
+    Ui_services.viewport_width_signal ~scheduler:context.Lui_ui.ui_scheduler
+      ~scope:context.Lui_ui.ui_scope
+  in
+  let viewport_height =
+    Ui_services.viewport_height_signal ~scheduler:context.Lui_ui.ui_scheduler
+      ~scope:context.Lui_ui.ui_scope
+  in
+  let current_image key identifier =
+    Lui_elements.image ~key ~accessibility_identifier:identifier
+      ~url:(reactive
+            (fun i -> if count = 0 then "" else sources.(i))
+            (Signal.value index))
+      ~alt []
+  in
+  let unzoomed_image () =
+    Ui_parts.pressable ~on_press:(fun _ -> press_image ())
+      (Lui_elements.box ~key:"lb-image-box"
+         [ current_image "lb-image" "native-lightbox-image" ])
+  in
+  let zoomed_image () =
+    Ui_parts.pressable ~on_press:(fun _ -> press_image ())
+      (Lui_elements.column ~key:"lb-zoom-hit-column"
+         [ Ui_parts.int_prop Lui_protocol.WidthValue
+             ~value_signal:(reactive
+                            (fun w -> max 320 (int_of_float (w -. 176.)))
+                            viewport_width)
+             (Ui_parts.int_prop Lui_protocol.HeightValue
+                ~value_signal:(reactive
+                               (fun h -> max 240 (int_of_float (h -. 64.)))
+                               viewport_height)
+                (Lui_elements.scroll ~key:"lb-zoom-scroll"
+                   [ Lui_elements.column ~key:"lb-zoom-content" ~main:`center
+                       ~cross:`center
+                       [ Ui_parts.int_prop Lui_protocol.WidthValue
+                           ~value_signal:(reactive
+                                          (fun w ->
+                                            2 * max 320 (int_of_float (w -. 176.)))
+                                          viewport_width)
+                           (current_image "lb-zoomed-image"
+                              "native-lightbox-zoomed-image") ] ])) ])
   in
   (* web parity: PhotoSwipe steps slides on ArrowLeft/ArrowRight.
      Native keydown bubbles up the node ancestor chain, so a listener on
@@ -314,22 +375,44 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
                   [ Lui_elements.row ~key:"lb-image-row" ~main:`center
                       ~cross:`center
                       [ nav "lb-prev" (I18n.t "ui/previous") "chevron-left" (-1)
-                      ; Ui_parts.pressable ~on_press:(fun _ -> ())
-                          (Lui_elements.box ~key:"lb-image-box"
-                             [ Lui_elements.image ~key:"lb-image"
-                                 ~url:(reactive
-                                       (fun i ->
-                                         if count = 0 then "" else sources.(i))
-                                       (Signal.value index))
-                                 ~alt [] ])
+                      ; reactive
+                          (fun z ->
+                            if z then zoomed_image () else unzoomed_image ())
+                          (Signal.value zoomed)
                       ; nav "lb-next" (I18n.t "ui/next") "chevron-right" 1 ] ])
+           ; Lui_elements.overlay ~key:"lb-counter" ~alignment:`top_leading
+               ~padding:16
+               [ Lui_elements.text ~key:"lb-counter-text" ~foreground:"#fff"
+                   ~margin_top:32
+                   ~font_size:"13px"
+                   ~value:(reactive
+                           (fun i ->
+                             Printf.sprintf "%d / %d" (i + 1) count)
+                           (Signal.value index))
+                   [] ]
            ; Lui_elements.overlay ~key:"lb-chrome" ~alignment:`top_trailing
                ~padding:16
-               [ Lui_elements.icon_button ~key:"lb-close" ~variant:`ghost
-                   ~size:`icon ~icon:(`app "x") ~label:(I18n.t "ui/close")
-                   ~autofocus:true
-                   ~foreground:"white" ~background:"rgba(0,0,0,0.35)"
-                   ~on_press:(fun _ -> close ()) [] ] ] ] ])
+               [ Lui_elements.row ~key:"lb-toolbar" ~gap:8
+                   [ Ui_parts.pressable ~on_press:(fun _ -> ())
+                       (Lui_elements.box ~key:"lb-zoom-hit"
+                          [ Ui_parts.string_prop Lui_protocol.AccessibilityLabel
+                              ~value:(reactive
+                                      (fun z ->
+                                        I18n.t (if z then "pdf/zoom-out" else "pdf/zoom-in"))
+                                      (Signal.value zoomed))
+                              (Lui_elements.icon_button ~variant:`ghost ~size:`icon
+                                 ~icon:(reactive
+                                        (fun z ->
+                                          if z then `app "zoom-out" else `app "zoom-in")
+                                        (Signal.value zoomed))
+                                 ~label:(I18n.t "pdf/zoom-in")
+                                 ~foreground:"#fff" ~background:"rgba(0,0,0,0.35)"
+                                 ~on_press:(fun _ -> toggle_zoom ()) []) ])
+                   ; Lui_elements.icon_button ~key:"lb-close" ~variant:`ghost
+                       ~size:`icon ~icon:(`app "x") ~label:(I18n.t "ui/close")
+                       ~autofocus:true
+                       ~foreground:"#fff" ~background:"rgba(0,0,0,0.35)"
+                       ~on_press:(fun _ -> close ()) [] ] ] ] ] ])
     context parent
 
 let open_image_lightbox ~source ~alt =
