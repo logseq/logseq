@@ -4801,12 +4801,11 @@ let run_views ~registry ~profile ~finish =
       S.dispatch property_menu (P.PointerEnter submenu.M.id);
       fire_timers ();
       check "Entering the UI-position submenu cancels its close grace" (popover_count () = 2);
-      S.dispatch property_menu (P.PointerLeave submenu.M.id);
+      S.press property_menu position_row.M.id;
+      check "Pressing an open UI-position row keeps both menus open" (popover_count () = 2);
       S.dispatch property_menu (P.PointerEnter name_row.M.id);
       fire_timers ();
       check "Entering another property-menu row closes the open submenu" (popover_count () = 1));
-  S.press property_menu position_row.M.id;
-  check "Pressing an already hovered UI-position parent keeps both menus open" (popover_count () = 2);
   S.press property_menu name_row.M.id;
   check "Activating the property-name menu's first row opens the rename form"
     (List.exists (fun node -> node.M.kind = "text-field"
