@@ -487,6 +487,7 @@ let area_el ?(scope = "main") (blocks : Model.block Signal.signal) : t =
   (reactive ~equal:(fun (a : Model.block) b -> a.block_uuid = b.block_uuid)
     (fun block ->
     let uuid = Option.value block.block_uuid ~default:"" in
+    let list_id = "comments-list-" ^ scope ^ "-" ^ uuid in
     column ~style_class:"ls-comments-area"
       ~accessibility_identifier:("area-" ^ uuid)
       ~on_appear:(fun _ -> Comments_ops.reveal_if_requested uuid)
@@ -520,7 +521,7 @@ let area_el ?(scope = "main") (blocks : Model.block Signal.signal) : t =
                 (Option.value state.target_titles ~default:[])))
           (Signal.value st)
       ; scroll ~orientation:`vertical ~max_height:320
-          ~accessibility_identifier:("comments-list-" ^ uuid)
+          ~accessibility_identifier:list_id
           [ column ~style_class:"ls-comments-list" ~padding_horizontal:8 ~padding_vertical:4
               ~min_width:0
               [ keyed ~source:(reactive (fun (block : Model.block) ->
@@ -546,7 +547,7 @@ let area_el ?(scope = "main") (blocks : Model.block Signal.signal) : t =
                     box ~key:bottom_key ~height:0 ~on_appear:(fun _ ->
                       Option.iter (fun list ->
                         list.Ui_services.set_scroll_top 1e9)
-                        (Ui_services.dom_by_id ("comments-list-" ^ uuid))) []) blocks ] ]
+                        (Ui_services.dom_by_id list_id)) []) blocks ] ]
       ; if Ui_services.env_publishing () then Logseq_el.nothing else
           reactive ~equal:(fun (a : Model.block) b -> a.block_uuid = b.block_uuid)
             (fun block -> add_box ~scope (Option.value block.block_uuid ~default:"")) blocks ]) ]) blocks)
