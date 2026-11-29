@@ -67,8 +67,11 @@ let read_token s i =
     | _ ->
         let rec go j =
           if j >= String.length s then j
-          else if String.get s j = ';' && j = i + 1 && String.get s i = '\\' then
-            go (j + 1)
+          else if
+            j = i + 1 && String.get s i = '\\'
+            && is_delim (String.get s j)
+            && not (List.mem (String.get s j) [ ' '; '\t'; '\n'; '\r'; ',' ])
+          then go (j + 1)
           else if is_delim (String.get s j) then j
           else go (j + 1)
         in
