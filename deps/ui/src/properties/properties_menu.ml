@@ -159,11 +159,12 @@ let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hove
   in
   let cancel_timers () =
     cancel_close ();
-    cancel_open ();
-    deactivate ()
+    cancel_open ()
   in
   let hover = { cancel_close; schedule_close } in
-  Signal.on_dispose context.Lui_ui.ui_scope cancel_timers;
+  Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
+    cancel_timers ();
+    deactivate ());
   (Ui_components.with_props [ Ui_components.Prop.accessibility_label title ]
    @@ Ui_components.menu_item ~icon:(Icons.name_ref icon_name)
      ~on_press:(fun _ ->
