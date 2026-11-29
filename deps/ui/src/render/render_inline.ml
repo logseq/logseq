@@ -1842,6 +1842,14 @@ and resolved_tag_ref ~refs ~self uuid : t =
         ~foreground:Ui_components.tag_link_foreground [] ])))
     context parent
 
+and macro_warning_el value =
+  (* cljs emits div.warning: a block box even inside inline title flow.
+     Native inline flow is flex-like, so the typed full-width constraint is
+     what makes surrounding text wrap before and after the warning. *)
+  D.el ~tag:"div" ~style_class:"warning"
+    ~ext_props:[ ("width", Lui_protocol.StringValue "100%") ]
+    [ text ~value [] ]
+
 and macro_el ~refs ~self body =
   let name, arg_str = macro_args body in
   let arguments = macro_arguments arg_str in
@@ -1856,18 +1864,13 @@ and macro_el ~refs ~self body =
           in
           cloze_el (String.trim (sub arg_str 0 j)) (Some cue)
       | _ -> cloze_el (String.trim arg_str) None)
-  | "query" ->
-      box ~style_class:"warning"
-        [ text ~value:(U.t "block.macro/query-deprecated") [] ]
+  | "query" -> macro_warning_el (U.t "block.macro/query-deprecated")
   | "namespace" ->
-      box ~style_class:"warning"
-        [ text
-            ~value:(U.tf "block.macro/namespace-deprecated" [ U.t "library/title" ])
-            [] ]
+      macro_warning_el
+        (U.tf "block.macro/namespace-deprecated" [ U.t "library/title" ])
   | "embed" ->
       (* cljs: {{embed}} is deprecated — renders a warning, not an embed *)
-      box ~style_class:"warning"
-        [ text ~value:(U.t "block.macro/embed-deprecated") [] ]
+      macro_warning_el (U.t "block.macro/embed-deprecated")
   | "youtube" -> macro_video_el name arguments (Some `youtube)
   | "vimeo" -> macro_video_el name arguments (Some `vimeo)
   | "bilibili" -> macro_video_el name arguments (Some `bilibili)
