@@ -584,8 +584,8 @@ CAMLprim void logseq_native_install_menus(void) {
           ((id(*)(Class, SEL))objc_msgSend)(t, sel_registerName("new"));
     }
 
-    const unsigned long modShift = 1UL << 17, modCtrl = 1UL << 18,
-                        modOpt = 1UL << 19, modCmd = 1UL << 20;
+    const unsigned long modShift = 1UL << 17, modOpt = 1UL << 19,
+                        modCmd = 1UL << 20;
 
     id main = new_menu("");
 
@@ -609,9 +609,9 @@ CAMLprim void logseq_native_install_menus(void) {
     menu_add_item(edit, "Select All", "a", modCmd, kMenuSelectAll);
 
     id view = menu_add_submenu(main, "View");
-    menu_add_item(view, "Enter Full Screen", "f", modCtrl | modCmd,
-                  kMenuFullScreen);
-    menu_add_sep(view);
+    /* AppKit injects its own stateful fullscreen item for fullscreen-capable
+       windows. Adding another static item duplicates it and never changes to
+       Exit Full Screen. */
     /* No key equivalent: the app's own binding is the "t l" sequence,
        which a single NSMenuItem accelerator cannot express. */
     menu_add_item(view, "Toggle Left Sidebar", "", 0,
