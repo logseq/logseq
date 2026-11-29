@@ -1020,6 +1020,69 @@ let video_width arguments =
       else None)
     arguments
 
+let video_width_argument a = Str_util.starts_with a "w="
+
+(* cljs components/block/video.cljs set-video-width-argument: the width
+   is canonicalized directly after the URL/id and replaces every prior
+   w= argument. *)
+let set_video_width_argument arguments width =
+  match arguments with
+  | [] -> []
+  | url_or_id :: more ->
+      let more = List.filter (fun a -> not (video_width_argument a)) more in
+      url_or_id
+      ::
+      (match width with
+       | Some n when n > 0 -> ("w=" ^ string_of_int n) :: more
+       | _ -> more)
+
+(* cljs update-video-macro-width-in-content. Its regexp only recognizes
+   macros at content start or after whitespace, counts occurrences among
+   macros with the same name and first argument, and rewrites just the
+   requested occurrence. *)
+let update_video_macro_width_in_content content ~name ~arguments ~occurrence width =
+  match arguments with
+  | [] -> content
+  | target_url_or_id :: _ ->
+      if not (List.mem name [ "video"; "youtube"; "vimeo"; "bilibili"; "loom" ])
+      then content
+      else
+      let ws c = c = ' ' || c = '\t' || c = '\n' || c = '\r' || c = '\012' in
+      let n = String.length content in
+      let out = Buffer.create n in
+      let copied = ref 0 in
+      let seen = ref (-1) in
+      let rec scan pos =
+        match find_sub content pos "{{" with
+        | k when k >= 0 -> (
+            match find_sub content (k + 2) "}}" with
+            | j when j > k + 2 ->
+                let body = sub content (k + 2) (j - k - 2) in
+                let raw_name, raw_arg_str = macro_args body in
+                let raw_arguments = macro_arguments raw_arg_str in
+                let bounded = k = 0 || ws content.[k - 1] in
+                let matches =
+                  bounded && raw_name = name
+                  && (match raw_arguments with
+                      | first :: _ -> first = target_url_or_id
+                      | [] -> false)
+                in
+                if matches then incr seen;
+                if matches && !seen = occurrence then begin
+                  Buffer.add_substring out content !copied (k - !copied);
+                  Buffer.add_string out
+                    (macro_to_text raw_name
+                       (set_video_width_argument raw_arguments width));
+                  copied := j + 2
+                end;
+                scan (j + 2)
+            | _ -> scan (k + 2))
+        | _ -> ()
+      in
+      scan 0;
+      Buffer.add_substring out content !copied (n - !copied);
+      Buffer.contents out
+
 (* TODO(component): <iframe> embeds are imperative (youtube
    enablejsapi postMessage seek, plugin-loaded src) — no iframe kind *)
 
@@ -1063,47 +1126,174 @@ let provider_iframe src =
       ; ("src", src) ]
     []
 
+(* Installed by the editor layer: persist a resized width into the
+   source block. Render stays dependency-free through this hook. *)
+let video_width_save :
+    (uuid:string -> name:string -> arguments:string list -> occurrence:int
+     -> width:int option -> unit) ref =
+  ref (fun ~uuid:_ ~name:_ ~arguments:_ ~occurrence:_ ~width:_ -> ())
+
+let video_embed_parent_width ~uuid ~macro_name ~macro_id ~occurrence =
+  let fallback () = max 160 (int_of_float (Ui_services.dom_viewport_width () -. 96.)) in
+  try
+    let matching =
+      Ui_services.dom_query_all ".video-embed-block"
+      |> List.filter (fun el ->
+             el.Ui_services.attr "data-video-macro-name" = Some macro_name
+             && el.Ui_services.attr "data-video-macro-id" = Some macro_id
+             &&
+             match el.Ui_services.closest ".ls-block" with
+             | Some block -> block.Ui_services.attr "data-blockid" = Some uuid
+             | None -> false)
+    in
+    let rec nth i xs =
+      match xs with
+      | x :: rest -> if i = 0 then Some x else nth (i - 1) rest
+      | [] -> None
+    in
+    match nth occurrence matching with
+    | Some el ->
+        let _, _, w, _ = el.Ui_services.rect () in
+        if w > 1. then max 160 (int_of_float w) else fallback ()
+    | None -> fallback ()
+  with _ -> fallback ()
+
 (* cljs block/video-inline-segments-cp .video-embed-block +
-   video-embed-cp .video-embed-shell > .video-embed-frame[width,
-   aspect-ratio] (embed-block kept for the e2e contract). The cljs
-   resize handle rewrites , w=N in the block source — deferred: LUI has
-   no editing-surface write path for it yet *)
-let video_embed_shell ~macro_name ~macro_id ?width inner =
-  let w = max 160 (Option.value ~default:560 width) in
-  let h = (w * 9) / 16 in
+   video-embed-cp .video-embed-shell > .video-embed-frame +
+   .video-embed-resize-handle. The shell is a horizontal flex row; the
+   handle's negative left margin overlays it at the frame's trailing
+   edge without CSS positioning, so the same geometry works on native. *)
+let video_embed_shell ~macro_name ~macro_id ~uuid ~arguments ~occurrence
+    ?width inner =
+  let initial_w = max 160 (Option.value ~default:560 width) in
  fun context parent ->
-  let height_props =
-    if Lui_ui.host context = Lui_protocol.GenericHost then
-      [ ("height", Lui_protocol.StringValue (string_of_int h ^ "px")) ]
-    else []
+  let width_state = Signal.state context.Lui_ui.ui_scheduler initial_w in
+  let width_s = Signal.value width_state in
+  let hovered = Signal.state context.Lui_ui.ui_scheduler false in
+  let resizing = Signal.state context.Lui_ui.ui_scheduler false in
+  let hover_s = Signal.value hovered and resizing_s = Signal.value resizing in
+  let last_plain_up = ref 0. in
+  let drag_active = ref false in
+  let save_width width =
+    !video_width_save ~uuid ~name:macro_name ~arguments ~occurrence ~width
   in
-  (D.el ~tag:"div" ~style_class:"video-embed-block embed-block"
-     ~attrs:
+  let start_resize start_x =
+    if not !drag_active then begin
+      drag_active := true;
+      Runtime.signal_set resizing true;
+      let start_width = Runtime.signal_get width_state in
+      let max_width =
+        video_embed_parent_width ~uuid ~macro_name ~macro_id ~occurrence
+      in
+      let current_width = ref None in
+      let active = ref true in
+      let cancel_move = ref (fun () -> ()) in
+      let cancel_up = ref (fun () -> ()) in
+      let cancel_cancel = ref (fun () -> ()) in
+      let rec stop () =
+        if !active then begin
+          active := false;
+          !cancel_move ();
+          !cancel_up ();
+          !cancel_cancel ();
+          (Ui_services.dom_body ()).Ui_services.remove_class "is-resizing-video";
+          Runtime.signal_set resizing false;
+          drag_active := false
+        end
+      and on_move ev =
+        if not !active then ()
+        else begin
+          let upper = max 160 max_width in
+          let next =
+            min upper (max 160 (start_width + int_of_float (ev.Ui_services.x -. start_x)))
+          in
+          current_width := Some next;
+          Runtime.signal_set width_state next
+        end
+      and on_up _ev =
+        let width = !current_width in
+        stop ();
+        match width with
+        | Some next when next <> start_width -> save_width (Some next)
+        | Some _ -> ()
+        | None ->
+            let now = Js.Date.now () in
+            if now -. !last_plain_up < 350. then begin
+              last_plain_up := 0.;
+              Runtime.signal_set width_state 560;
+              save_width None
+            end
+            else last_plain_up := now
+      and on_cancel _ev = stop ()
+      in
+      Signal.on_dispose context.Lui_ui.ui_scope stop;
+      (Ui_services.dom_body ()).Ui_services.add_class "is-resizing-video";
+      let subscribe name f =
+        (Ui_services.get ()).dom.subscribe_window_event name f
+      in
+      cancel_move := subscribe "pointermove" on_move;
+      cancel_up := subscribe "pointerup" on_up;
+      cancel_cancel := subscribe "pointercancel" on_cancel
+    end
+  in
+  (box ~style_class:"video-embed-block embed-block"
+     ~container_relative_frame:`horizontal
+     ~data_attrs:
        [ ("data-video-macro-name", macro_name)
        ; ("data-video-macro-id", macro_id) ]
-     [ D.el ~tag:"div" ~style_class:"video-embed-shell"
+     [ row ~style_class:"video-embed-shell" ~cross:`center ~margin_vertical:4
+         ~on_pointer_enter:(fun _ -> Runtime.signal_set hovered true)
+         ~on_pointer_leave:(fun _ -> Runtime.signal_set hovered false)
          [ D.el ~tag:"div" ~style_class:"video-embed-frame"
-             ~attrs:[("style", "aspect-ratio:16 / 9")]
-             ~ext_props:
-               (("width", Lui_protocol.StringValue (string_of_int w ^ "px"))
-                :: height_props)
-             [ inner ] ] ])
+             ~attrs_signal_v:
+               (D.attrs_signal width_s (fun w ->
+                    [ ( "style"
+                      , Printf.sprintf "width:%dpx;aspect-ratio:16 / 9" w )
+                    ]))
+             ~ext_prop_signals:
+               [ ( "width"
+                 , Signal.map
+                     (fun w -> Lui_protocol.StringValue (string_of_int w ^ "px"))
+                     width_s )
+               ; ( "height"
+                 , Signal.map
+                     (fun w ->
+                       Lui_protocol.StringValue (string_of_int ((w * 9) / 16) ^ "px"))
+                     width_s )
+               ]
+             [ inner ]
+         ; column ~style_class:"video-embed-resize-handle" ~width:6 ~height:40
+             ~margin_left:(-11) ~margin_right:5 ~corner_radius:3
+             ~background:(reactive
+               (fun h r ->
+                 if h || r then "rgba(0,0,0,0.7)" else "rgba(0,0,0,0.3)")
+               hover_s resizing_s)
+             ~opacity:(reactive
+               (fun h r -> if h || r then 1. else 0.)
+               hover_s resizing_s)
+             ~data_attrs:
+               [ ("role", "separator")
+               ; ("aria-orientation", "vertical")
+               ; ("style", "cursor:col-resize;user-select:none;touch-action:none") ]
+             ~on_pointer_down:(fun detail -> start_resize detail.Lui_protocol.x)
+             []
+         ] ])
     context parent
 
 (* cljs macro-video-cp: provider-hint names accept bare ids; {{video}}
    requires a real URL — the warning text is literally "{{video …}}" *)
-let macro_video_el name arguments hint =
+let macro_video_el ~uuid ~occurrence name arguments hint =
   match arguments with
   | url_or_id :: _ ->
       if hint <> None || looks_like_url url_or_id then
         let width = video_width arguments in
         match input_video url_or_id hint with
         | Some (Ve_youtube (id, start)) ->
-            video_embed_shell ~macro_name:name ~macro_id:url_or_id ?width
-              (youtube_iframe id start)
+            video_embed_shell ~macro_name:name ~macro_id:url_or_id ~uuid
+              ~arguments ~occurrence ?width (youtube_iframe id start)
         | Some (Ve_iframe src) ->
-            video_embed_shell ~macro_name:name ~macro_id:url_or_id ?width
-              (provider_iframe src)
+            video_embed_shell ~macro_name:name ~macro_id:url_or_id ~uuid
+              ~arguments ~occurrence ?width (provider_iframe src)
         | None -> D.txt ""
       else
         D.el ~tag:"div" ~style_class:"video-embed-block embed-block"
@@ -2009,7 +2199,7 @@ and zotero_linked_file_el arguments : t =
      config_sig)
     context parent
 
-and macro_el ~refs ~self body =
+and macro_el ~refs ~self ?(video_occurrence = 0) body =
   let name, arg_str = macro_args body in
   let arguments = macro_arguments arg_str in
   match name with
@@ -2025,11 +2215,11 @@ and macro_el ~refs ~self body =
       macro_warning_el (U.t "block.macro/embed-deprecated")
   | "zotero-imported-file" -> zotero_imported_file_el arguments
   | "zotero-linked-file" -> zotero_linked_file_el arguments
-  | "youtube" -> macro_video_el name arguments (Some `youtube)
-  | "vimeo" -> macro_video_el name arguments (Some `vimeo)
-  | "bilibili" -> macro_video_el name arguments (Some `bilibili)
-  | "loom" -> macro_video_el name arguments (Some `loom)
-  | "video" -> macro_video_el name arguments None
+  | "youtube" -> macro_video_el ~uuid:self ~occurrence:video_occurrence name arguments (Some `youtube)
+  | "vimeo" -> macro_video_el ~uuid:self ~occurrence:video_occurrence name arguments (Some `vimeo)
+  | "bilibili" -> macro_video_el ~uuid:self ~occurrence:video_occurrence name arguments (Some `bilibili)
+  | "loom" -> macro_video_el ~uuid:self ~occurrence:video_occurrence name arguments (Some `loom)
+  | "video" -> macro_video_el ~uuid:self ~occurrence:video_occurrence name arguments None
   | "youtube-timestamp" -> (
       (* cljs: parse failure renders nothing *)
       match arguments with
