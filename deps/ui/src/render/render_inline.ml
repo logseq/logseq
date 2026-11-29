@@ -1937,9 +1937,11 @@ and zotero_windows_drive_path path =
    && path.[1] = ':' && (path.[2] = '/' || path.[2] = '\\'))
 
 and zotero_file_url path =
-  let normalized = Str_util.replace_all path ~pat:"\\" ~rep:"/" in
-  if zotero_windows_drive_path normalized then
-    "file:///" ^ zotero_url_encode normalized
+  let windows_drive = zotero_windows_drive_path path in
+  let normalized =
+    if windows_drive then Str_util.replace_all path ~pat:"\\" ~rep:"/" else path
+  in
+  if windows_drive then "file:///" ^ zotero_url_encode normalized
   else "file://" ^ zotero_url_encode normalized
 
 and zotero_open_button full_path =
