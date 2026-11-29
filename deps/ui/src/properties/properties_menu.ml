@@ -201,7 +201,10 @@ let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hove
       if value then
         coordinator.active <-
           Some (id, fun () -> !schedule_close_ref ())
-      else deactivate ())
+      else begin
+        keyboard_open := false;
+        deactivate ()
+      end)
   in
   let schedule_close () =
     if Runtime.signal_get open_ && Option.is_none !close_timer then
@@ -228,10 +231,28 @@ let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hove
     cancel_close ();
     cancel_open ()
   in
+  let focus_first_row (panel : Ui_services.el) =
+    if !keyboard_open then begin
+      keyboard_open := false;
+      match
+        panel.Ui_services.query
+          "menuitem, [role='menuitem'], [role='option']"
+      with
+      | Some row -> row.Ui_services.focus ()
+      | None -> ()
+    end
+  in
+  let focus_panel_first_row () =
+    match Ui_services.dom_by_id panel_id with
+    | Some panel -> focus_first_row panel
+    | None -> ()
+  in
   let open_from_keyboard () =
     cancel_timers ();
+    let already_open = Runtime.signal_get open_ in
     keyboard_open := true;
-    set_open true
+    set_open true;
+    if already_open then focus_panel_first_row ()
   in
   let close_from_keyboard () =
     cancel_timers ();
@@ -242,14 +263,6 @@ let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hove
   in
   Hashtbl.replace submenu_key_entries key_id
     { trigger_id; panel_id; open_from_keyboard; close_from_keyboard };
-  let focus_first_row (panel : Ui_services.el) =
-    if !keyboard_open then begin
-      keyboard_open := false;
-      match panel.Ui_services.query "menuitem, [role='menuitem']" with
-      | Some row -> row.Ui_services.focus ()
-      | None -> ()
-    end
-  in
   let hover = { cancel_close; schedule_close } in
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
     cancel_timers ();
