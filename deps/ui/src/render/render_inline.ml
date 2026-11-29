@@ -1884,7 +1884,7 @@ let highlight_segments ~query text : t list =
       @ [ mark (String.sub text j m) ]
       @ if j + m < n then [ D.txt (String.sub text (j + m) (n - j - m)) ] else []
 
-let rec parse ?(refs = []) ?(self = "") ?highlight s =
+let rec parse ?(refs = []) ?(self = "") ?(table = false) ?highlight s =
   let find = substring_finder s in
   let els = ref [] in
   let buf = Buffer.create 64 in
@@ -1903,7 +1903,7 @@ let rec parse ?(refs = []) ?(self = "") ?highlight s =
       flush ();
       ())
     else
-      match try_match ~find ~refs ~self s i with
+      match try_match ~find ~refs ~self ~table s i with
       | Some (e, len, spec) ->
           flush ();
           (match spec with
@@ -1920,28 +1920,28 @@ let rec parse ?(refs = []) ?(self = "") ?highlight s =
   go 0;
   List.rev !els
 
-and try_match ~find ~refs ~self s i : (t * int * run_spec) option =
+and try_match ~find ~refs ~self ~table s i : (t * int * run_spec) option =
   match s.[i] with
-  | '[' -> try_bracket ~find ~refs ~self s i
+  | '[' -> try_bracket ~find ~refs ~self ~table s i
   | '#' -> try_hash ~refs ~self s i
   | '(' -> try_paren s i
   | '!' -> try_image s i
   | '`' -> try_code s i
-  | '*' -> try_star ~refs ~self s i
-  | '_' -> try_uscore ~refs ~self s i
-  | '~' -> try_strike ~refs ~self s i
-  | '^' -> try_hl ~refs ~self s i
-  | '=' -> try_eq ~refs ~self s i
+  | '*' -> try_star ~refs ~self ~table s i
+  | '_' -> try_uscore ~refs ~self ~table s i
+  | '~' -> try_strike ~refs ~self ~table s i
+  | '^' -> try_hl ~refs ~self ~table s i
+  | '=' -> try_eq ~refs ~self ~table s i
   | '$' -> try_math s i
-  | '{' -> try_macro ~refs ~self s i
-  | '<' -> try_lt ~refs ~self s i
+  | '{' -> try_macro ~refs ~self ~table s i
+  | '<' -> try_lt ~refs ~self ~table s i
   | ':' -> try_emoji s i
   | 'h' -> try_url s i
   | '\n' -> Some (text ~value:"\n" [], 1, Rs_plain)
   | _ -> None
 
 (* [[page]] / [label]([[page]]) / [label](url) *)
-and try_bracket ~find ~refs ~self s i =
+and try_bracket ~find ~refs ~self ~table s i =
   if Str_util.starts_at s i "[[" then
     match find (i + 2) "]]" with
     | j when j > i + 2 ->
@@ -1992,7 +1992,7 @@ and try_bracket ~find ~refs ~self s i =
                         target_start, target_end) )
              | None ->
                  Some
-                   ( external_link url (parse ~refs ~self label)
+                   ( external_link url (parse ~refs ~self ~table label)
                    , k + 1 - i
                    , Rs_atomic ((if label = "" then url else label), "ed-link") ))
         | _ -> None)
@@ -2286,7 +2286,7 @@ and zotero_linked_file_el arguments : t =
      config_sig)
     context parent
 
-and macro_el ~refs ~self ?(video_occurrence = 0) body =
+and macro_el ~refs ~self ?(table = false) ?(video_occurrence = 0) body =
   let name, arg_str = macro_args body in
   let arguments = macro_arguments arg_str in
   match name with
@@ -2327,17 +2327,19 @@ and macro_el ~refs ~self ?(video_occurrence = 0) body =
         ~text:(Printf.sprintf "{{function %s}}" arg) []
   | "tweet" | "twitter" -> (
       match arguments with
-      | arg :: _ -> (
-          match tweet_id_of arg with
-          | Some id -> tweet_iframe id
-          | None -> D.txt "")
+      | arg :: _ ->
+          if table then D.txt (Printf.sprintf "{{twitter %s}}" arg)
+          else (
+            match tweet_id_of arg with
+            | Some id -> tweet_iframe id
+            | None -> D.txt "")
       | [] -> D.txt "")
-  | _ -> macro_else_el ~refs ~self name arguments
+  | _ -> macro_else_el ~refs ~self ~table name arguments
 
 (* cljs macro-else-cp + render-macro — user macros from config.edn
    :macros render their expanded content through the inline renderer;
    unknown names keep the literal {{name args}} inside a warning *)
-and macro_else_el ~refs ~self name arguments : t =
+and macro_else_el ~refs ~self ~table name arguments : t =
  fun context parent ->
   let ms_sig = macros_sig context in
   (reactive
@@ -2347,7 +2349,7 @@ and macro_else_el ~refs ~self name arguments : t =
            D.el ~tag:"span" ~style_class:"macro"
              ~attrs:
                [ ("data-macro-name", name); ("style", "display:inline") ]
-             (parse ~refs ~self (macro_subs content arguments))
+             (parse ~refs ~self ~table (macro_subs content arguments))
        | None ->
            D.el ~tag:"div" ~style_class:"macro"
              ~attrs:[ ("data-macro-name", name) ]
@@ -2471,12 +2473,12 @@ and try_code s i =
   | _ -> None
 
 (* **bold** / *italic* *)
-and try_star ~refs ~self s i =
+and try_star ~refs ~self ~table s i =
   if Str_util.starts_at s i "**" then
     match find_sub s (i + 2) "**" with
     | j when j > i + 2 ->
         Some
-          ( emph "b" (parse ~refs ~self (sub s (i + 2) (j - i - 2)))
+          ( emph "b" (parse ~refs ~self ~table (sub s (i + 2) (j - i - 2)))
           , j + 2 - i
           , Rs_wrapped (2, 2, true, "ed-bold", false) )
     | _ -> None
@@ -2484,18 +2486,18 @@ and try_star ~refs ~self s i =
     match find_sub s (i + 1) "*" with
     | j when j > i + 1 ->
         Some
-          ( emph "i" (parse ~refs ~self (sub s (i + 1) (j - i - 1)))
+          ( emph "i" (parse ~refs ~self ~table (sub s (i + 1) (j - i - 1)))
           , j + 1 - i
           , Rs_wrapped (1, 1, true, "ed-italic", false) )
     | _ -> None
 
 (* __bold__ / _italic_ *)
-and try_uscore ~refs ~self s i =
+and try_uscore ~refs ~self ~table s i =
   if Str_util.starts_at s i "__" then
     match find_sub s (i + 2) "__" with
     | j when j > i + 2 ->
         Some
-          ( emph "b" (parse ~refs ~self (sub s (i + 2) (j - i - 2)))
+          ( emph "b" (parse ~refs ~self ~table (sub s (i + 2) (j - i - 2)))
           , j + 2 - i
           , Rs_wrapped (2, 2, true, "ed-bold", false) )
     | _ -> None
@@ -2503,42 +2505,42 @@ and try_uscore ~refs ~self s i =
     match find_sub s (i + 1) "_" with
     | j when j > i + 1 ->
         Some
-          ( emph "i" (parse ~refs ~self (sub s (i + 1) (j - i - 1)))
+          ( emph "i" (parse ~refs ~self ~table (sub s (i + 1) (j - i - 1)))
           , j + 1 - i
           , Rs_wrapped (1, 1, true, "ed-italic", false) )
     | _ -> None
 
 (* ~~strike~~ *)
-and try_strike ~refs ~self s i =
+and try_strike ~refs ~self ~table s i =
   if Str_util.starts_at s i "~~" then
     match find_sub s (i + 2) "~~" with
     | j when j > i + 2 ->
         Some
-          ( emph "del" (parse ~refs ~self (sub s (i + 2) (j - i - 2)))
+          ( emph "del" (parse ~refs ~self ~table (sub s (i + 2) (j - i - 2)))
           , j + 2 - i
           , Rs_wrapped (2, 2, true, "ed-strike", false) )
     | _ -> None
   else None
 
 (* ^^highlight^^ *)
-and try_hl ~refs ~self s i =
+and try_hl ~refs ~self ~table s i =
   if Str_util.starts_at s i "^^" then
     match find_sub s (i + 2) "^^" with
     | j when j > i + 2 ->
         Some
-          ( emph "mark" (parse ~refs ~self (sub s (i + 2) (j - i - 2)))
+          ( emph "mark" (parse ~refs ~self ~table (sub s (i + 2) (j - i - 2)))
           , j + 2 - i
           , Rs_wrapped (2, 2, true, "ed-hl", false) )
     | _ -> None
   else None
 
 (* ==highlight== — markdown delimiter for the same mldoc Highlight *)
-and try_eq ~refs ~self s i =
+and try_eq ~refs ~self ~table s i =
   if Str_util.starts_at s i "==" then
     match find_sub s (i + 2) "==" with
     | j when j > i + 2 ->
         Some
-          ( emph "mark" (parse ~refs ~self (sub s (i + 2) (j - i - 2)))
+          ( emph "mark" (parse ~refs ~self ~table (sub s (i + 2) (j - i - 2)))
           , j + 2 - i
           , Rs_wrapped (2, 2, true, "ed-hl", false) )
     | _ -> None
@@ -2566,24 +2568,24 @@ and try_math s i =
     | _ -> None
 
 (* {{macro ...}} *)
-and try_macro ~refs ~self s i =
+and try_macro ~refs ~self ~table s i =
   if Str_util.starts_at s i "{{" then
     match find_sub s (i + 2) "}}" with
     | j when j > i + 2 ->
         let body = sub s (i + 2) (j - i - 2) in
         Some
-          ( macro_el ~refs ~self body
+          ( macro_el ~refs ~self ~table body
           , j + 2 - i
           , Rs_atomic ("{{" ^ fst (macro_args body) ^ "}}", "ed-macro") )
     | _ -> None
   else None
 
 (* <tag>x</tag> / <day> / <br> *)
-and try_lt ~refs ~self s i =
+and try_lt ~refs ~self ~table s i =
   match try_date s i with
   | Some hit -> Some hit
   | None -> (
-      match try_html_tag ~refs ~self s i with
+      match try_html_tag ~refs ~self ~table s i with
       | Some hit -> Some hit
       | None ->
           if Str_util.starts_at s i "<br>" then
@@ -2610,7 +2612,7 @@ and try_date s i =
   else None
 
 (* <u>x</u> <ins>x</ins> etc — small whitelist *)
-and try_html_tag ~refs ~self s i =
+and try_html_tag ~refs ~self ~table s i =
   let open_tags =
     [ "u"; "ins"; "del"; "s"; "mark"; "b"; "i"; "em"; "strong"; "code"
     ; "sup"; "sub"; "small"; "kbd" ]
@@ -2624,7 +2626,7 @@ and try_html_tag ~refs ~self s i =
           let inner = sub s (i + open_len) (j - i - open_len) in
           let dom_tag = match t with "ins" -> "u" | "s" -> "del" | x -> x in
           Some
-            ( emph dom_tag (parse ~refs ~self inner)
+            ( emph dom_tag (parse ~refs ~self ~table inner)
             , j + String.length close - i
             , Rs_wrapped (open_len, String.length close, true, "ed-" ^ t, false) )
       | _ -> None
@@ -2656,7 +2658,7 @@ and plain_text ?(refs = []) ?(self = "") s =
   let rec go i =
     if i >= n then Some s
     else
-      match try_match ~find ~refs ~self s i with
+      match try_match ~find ~refs ~self ~table:false s i with
       | Some _ -> None
       | None -> go (i + 1)
   in
@@ -2687,7 +2689,7 @@ let match_tokens s : span_tok list =
   let rec go i acc =
     if i >= n then List.rev acc
     else
-      match try_match ~find ~refs:[] ~self:"" s i with
+      match try_match ~find ~refs:[] ~self:"" ~table:false s i with
       | Some (_, len, tok_spec) ->
           go (i + len) ({ tok_start = i; tok_stop = i + len; tok_spec } :: acc)
       | None -> go (i + 1) acc

@@ -430,7 +430,7 @@ let title_cell inst ~row_uuid ~blk (c : V.column) : t =
                            if title <> "" then title
                            else (Decode.block_of_wire blk).Model.block_title})
                      (row ~grow:1. ~min_width:0 ~height:32 ~cross:`center
-                       [ text ~white_space:`nowrap (Render_inline.parse ~self:row_uuid title) ])
+                       [ text ~white_space:`nowrap (Render_inline.parse ~self:row_uuid ~table:true title) ])
                  ; Ui_parts.float_prop L.Opacity
                      ~value:(reactive (fun on -> if on then 1. else 0.) (Signal.value hovered))
                      (Ui_components.with_props
