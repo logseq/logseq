@@ -81,6 +81,7 @@ let installed = State_cell.Once.make ()
 
 let install () =
   State_cell.Once.run installed (fun () ->
+    Properties_menu.install_horizontal_keys ();
     S.chain_worker ();
     Ui_services.nav_on_navigate S.close_overlays;
     Ui_services.dom_on_document_event "keydown" on_keydown)

@@ -2201,6 +2201,24 @@ let () =
         | None -> None)
     | _ -> None
   in
+  let contains_sub haystack needle =
+    let n = String.length needle in
+    let rec at i =
+      i + n <= String.length haystack
+      && (String.sub haystack i n = needle || at (i + 1))
+    in
+    n = 0 || at 0
+  in
+  let rec in_dropdown_menu ?(depth = 0) node =
+    node <> 0 && depth <= 64
+    &&
+    (match Lui_store.string_prop store node "style-class" with
+     | Some cls when contains_sub cls "ui__dropdown-menu" -> true
+     | _ ->
+         (match Lui_store.parent store node with
+          | Some parent -> in_dropdown_menu ~depth:(depth + 1) parent
+          | None -> false))
+  in
   let rec in_block_context_menu ?(depth = 0) node =
     node <> 0 && depth <= 64
     &&
@@ -2229,6 +2247,10 @@ let () =
     in_block_context_menu (dom_key_target ())
     || in_block_context_menu (Ui.overlay_top ui)
   in
+  let dropdown_menu_key_target () =
+    in_dropdown_menu (dom_key_target ())
+    || in_dropdown_menu (Ui.overlay_top ui)
+  in
   let block_context_menu_editable_focus () =
     block_context_menu_key_target ()
     &&
@@ -2249,7 +2271,12 @@ let () =
            otherwise keep their own focus order; the custom block context
            menu owns Tab itself in every case. *)
         Ui.overlay_top ui = 0 || block_context_menu_key_target ()
-      | Input.Arrow_left | Input.Arrow_right | Input.Arrow_up
+      | Input.Arrow_left | Input.Arrow_right ->
+        (* Horizontal submenu navigation belongs to the shared menu state;
+           keep vertical movement on the native focus machine so closed-menu
+           focus acquisition is unchanged. *)
+        block_context_menu_key_target () || dropdown_menu_key_target ()
+      | Input.Arrow_up
       | Input.Arrow_down | Input.Home | Input.End | Input.Return
       | Input.Space | Input.Escape ->
         (* Logseq's custom context menu has nested submenu state that the
@@ -2458,10 +2485,8 @@ let () =
             let menu_owned = block_context_menu_key_target () in
             on_dom_key ~before_default:true ~down:true ~scancode:sc ~keymod:km
               ~repeat:false ();
-            if menu_owned then begin
-              on_component_input ();
-              Host_requests.drain_dom_focus ()
-            end
+            if menu_owned then on_component_input ();
+            Host_requests.drain_dom_focus ()
           end;
           if down && not !component_input then
             apply_actions (handle_input (Input.Key_down (key, mods, false)));

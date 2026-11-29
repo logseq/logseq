@@ -86,12 +86,71 @@ type submenu_hover =
   ; schedule_close : unit -> unit
   }
 
+type submenu_key_entry =
+  { trigger_id : string
+  ; panel_id : string
+  ; open_from_keyboard : unit -> unit
+  ; close_from_keyboard : unit -> unit
+  }
+
 type submenu_coordinator =
   { mutable active : (int * (unit -> unit)) option
   ; mutable next_id : int
   }
 
 let submenu_coordinator () = { active = None; next_id = 0 }
+
+let submenu_key_entries : (int, submenu_key_entry) Hashtbl.t =
+  Hashtbl.create 8
+
+let submenu_dom_seq = ref 0
+
+let horizontal_key (ev : Ui_services.ev) =
+  match ev.Ui_services.key, ev.Ui_services.target with
+  | Some "ArrowRight", Some target ->
+      let entry =
+        Hashtbl.fold
+          (fun _ (entry : submenu_key_entry) found ->
+            match found with
+            | Some _ -> found
+            | None when
+                Option.is_some
+                  (target.Ui_services.closest ("#" ^ entry.trigger_id)) ->
+                Some entry
+            | None -> None)
+          submenu_key_entries None
+      in
+      (match entry with
+       | Some entry ->
+           ev.Ui_services.prevent_default ();
+           entry.open_from_keyboard ()
+       | None -> ())
+  | Some "ArrowLeft", Some target ->
+      let entry =
+        Hashtbl.fold
+          (fun _ (entry : submenu_key_entry) found ->
+            match found with
+            | Some _ -> found
+            | None when
+                Option.is_some
+                  (target.Ui_services.closest ("#" ^ entry.panel_id)) ->
+                Some entry
+            | None -> None)
+          submenu_key_entries None
+      in
+      (match entry with
+       | Some entry ->
+           ev.Ui_services.prevent_default ();
+           entry.close_from_keyboard ()
+       | None -> ())
+  | _ -> ()
+
+let horizontal_keys_installed = ref false
+
+let install_horizontal_keys () =
+  if not !horizontal_keys_installed then (
+    horizontal_keys_installed := true;
+    Ui_services.dom_on_document_event ~capture:true "keydown" horizontal_key)
 
 let submenu_id coordinator =
   coordinator.next_id <- coordinator.next_id + 1;
@@ -112,6 +171,10 @@ let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hove
  fun context parent ->
   let open_ = Signal.state context.Lui_ui.ui_scheduler false in
   let id = submenu_id coordinator in
+  incr submenu_dom_seq;
+  let key_id = !submenu_dom_seq in
+  let trigger_id = Printf.sprintf "property-submenu-trigger-%d" key_id in
+  let panel_id = Printf.sprintf "property-submenu-panel-%d" key_id in
   let close_timer = ref None in
   let open_timer = ref None in
   let schedule_close_ref = ref (fun () -> ()) in
@@ -161,12 +224,27 @@ let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hove
     cancel_close ();
     cancel_open ()
   in
+  let open_from_keyboard () =
+    cancel_timers ();
+    set_open true
+  in
+  let close_from_keyboard () =
+    cancel_timers ();
+    set_open false;
+    match Ui_services.dom_by_id trigger_id with
+    | Some trigger -> trigger.Ui_services.focus ()
+    | None -> ()
+  in
+  Hashtbl.replace submenu_key_entries key_id
+    { trigger_id; panel_id; open_from_keyboard; close_from_keyboard };
   let hover = { cancel_close; schedule_close } in
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
     cancel_timers ();
+    Hashtbl.remove submenu_key_entries key_id;
     deactivate ());
   (Ui_components.with_props [ Ui_components.Prop.accessibility_label title ]
    @@ Ui_components.menu_item ~icon:(Icons.name_ref icon_name)
+     ~accessibility_identifier:trigger_id
      ~on_press:(fun _ ->
        cancel_timers ();
        set_open true)
@@ -179,8 +257,9 @@ let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hove
        schedule_close ())
      [ config_trailing ?desc ~chevron:true title
      ; if_ ~test:(Signal.value open_)
-         (popover ~target:(Anchor { side = `right; source = Parent;
+         (popover ~target:(Anchor { side = `right; source = Target trigger_id;
                     align = `start; offset = (-4.); align_offset = 0. }) ~role:`menu ~min_width:128 ~padding
+            ~accessibility_identifier:panel_id
             ~background:"hsl(var(--popover))"
             ~border_color:"hsl(var(--border))" ~border_width:1
             ~corner_radius:6 ~transition:Ui_components.popover_transition
