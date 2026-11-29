@@ -1152,6 +1152,9 @@ let tweet_iframe id =
       ; ("loading", "lazy")
       ; ("allow", "encrypted-media; picture-in-picture")
       ; ("allow-full-screen", "allowfullscreen") ]
+    ~ext_props:
+      [ ("width", Lui_protocol.StringValue "100%")
+      ; ("min-height", Lui_protocol.StringValue "240px") ]
     []
 
 (* ---------- custom macros (cljs state/get-macros) ---------- *)

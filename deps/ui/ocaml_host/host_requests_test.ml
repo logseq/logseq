@@ -182,8 +182,6 @@ let () =
              && Lui_store.int_prop store id "height" = Some 60));
   print_endline "native img macro typed image dimensions: OK"
 
-
-
 let () =
   let module U = Lui_window.Ui in
   let module I = Lui_window.Input in
@@ -1203,6 +1201,50 @@ let () = with_test_entry (fun () ->
     ~request_flush:Runtime.flush
     ~dom:{Ui_dom_native.ops with by_id=(fun identifier -> !fixture_element_by_id identifier)}
     ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
+  let validate_tweet_embed () =
+    let tweet_store = Lui_store.create () in
+    let backend =
+      { backend_profile = profile MacOS GenericHost
+      ; apply_batch = (fun batch -> Lui_store.apply_batch tweet_store batch; true) }
+    in
+    let registry = Lui_extension.registry () in
+    Logseq_el.register_all registry;
+    Logseq_katex.register registry;
+    Logseq_codemirror.register registry;
+    Logseq_editor.register registry;
+    let app =
+      Lui_app.create_with_extensions backend registry Model.initial
+        (fun model () -> model)
+        (fun _ctx _ms _ ->
+          Lui_elements.column [ Render_inline.tweet_iframe "20" ])
+    in
+    Fun.protect
+      ~finally:(fun () -> ignore (Lui_app.dispose app))
+      (fun () ->
+        ignore (Lui_app.start app);
+        ignore (Lui_app.flush app);
+        let tweet =
+          List.find_opt
+            (fun id ->
+              Lui_store.string_prop tweet_store id "style-class" = Some "tweet-embed")
+            (Lui_store.preorder tweet_store)
+        in
+        match tweet with
+        | None -> check "Native tweet embed mounts" false
+        | Some id ->
+            check "Native tweet embed carries width and minimum height"
+              (Lui_store.string_prop tweet_store id "width" = Some "100%"
+               && Lui_store.string_prop tweet_store id "min-height" = Some "240px");
+            let layout = Lui_layout.create () in
+            Lui_layout.sync ~scale:1. ~width:1440. ~height:900. layout tweet_store;
+            (match Lui_layout.rect layout id with
+             | Some rect ->
+                 check "Native tweet embed layout is visible"
+                   (rect.Lui_scene.w > 1000. && rect.Lui_scene.h >= 240.)
+             | None -> check "Native tweet embed layout rect" false));
+    print_endline "native tweet embed dimensions: OK"
+  in
+  validate_tweet_embed ();
   let store=Lui_store.create () and ui=Lui_window.Ui.create () in
   let rects=Lui_window.Rects.create () in
   List.iter (Lui_store.apply_op store)
