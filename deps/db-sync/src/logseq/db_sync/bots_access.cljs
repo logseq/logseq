@@ -31,6 +31,16 @@
                                                            "union select user_id from graph_members where graph_id=?")
                                                       graph-id graph-id)]
                          (to-array (map #(aget % "user_id") (common/get-sql-rows result)))))
+       :graphMemberNames (fn [graph-id]
+                           (p/let [result (common/<d1-all db {:session "first-primary"}
+                                                          (str "select u.id, u.username from users u "
+                                                               "where u.id in (select user_id from graphs where graph_id=? "
+                                                               "union select user_id from graph_members where graph_id=?)")
+                                                          graph-id graph-id)]
+                             (clj->js (into {} (keep (fn [row]
+                                                       (when-let [name (aget row "username")]
+                                                         [(aget row "id") name]))
+                                                     (common/get-sql-rows result))))))
        :canShareGraph (fn [user-id graph-id]
                         (p/let [manager? (index/<user-is-manager? db graph-id user-id)]
                           (if manager?

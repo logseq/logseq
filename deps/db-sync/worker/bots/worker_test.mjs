@@ -210,6 +210,36 @@ test("Worker arms only due work and drives device workflows and cloud recovery",
     assert.equal(updatedRule.enabled, false);
     assert.deepEqual(updatedRule.history.map(item => [item.trigger, item.status]), [["manual", "done"], ["scheduled", "done"]]);
 
+    const plain = {id: randomUUID(), mode: "conversation", body: "How is Android doing?"};
+    const conversation = await call(main + "/messages", plain);
+    assert.equal(conversation.status, 200);
+    assert.equal(conversation.data.sessionId, null);
+    assert.equal((await call(main + "/messages", plain)).data.conversationId, conversation.data.conversationId);
+    await runAlarm();
+    const chatJob = (await device("claim", {acpAgents: ["pi"]})).data.job;
+    assert.equal(chatJob.id, plain.id);
+    assert.equal(chatJob.conversation, true);
+    const chatPath = "runs/" + chatJob.id + "/";
+    assert.equal((await device(chatPath + "start", null, chatJob.lease)).status, 200);
+    const parts = ["Checking Android", "Ready for review"];
+    assert.equal((await device(chatPath + "progress", {preview: parts[1], parts, activity: "responding"}, chatJob.lease)).status, 200);
+    assert.deepEqual(phoneEvents.at(-1).parts, parts);
+    assert.equal(phoneEvents.at(-1).conversation, true);
+    assert.ok(!(await call(main)).data.messages.some(message => parts.includes(message.body)));
+    const chatPermission = randomUUID();
+    assert.equal((await device(chatPath + "approval", {id: chatPermission, title: "Run checks"}, chatJob.lease)).status, 200);
+    assert.equal((await call(main)).data.live.approval.id, chatPermission);
+    assert.equal((await call(main + "/conversation/approval", {permissionId: chatPermission, decision: "approve"})).status, 200);
+    assert.equal((await call(main)).data.live, null);
+    const finalParts = [parts[0], "Ready:\n" + "\\".repeat(17000)];
+    const result = {state: "done", messages: finalParts,
+      providerSessionId: "conversation-pi", providerTransport: "acp-v1"};
+    assert.equal((await device(chatPath + "complete", result, chatJob.lease)).status, 200);
+    assert.equal((await device(chatPath + "complete", result, chatJob.lease)).status, 200);
+    const chat = (await call(main)).data;
+    assert.deepEqual(chat.messages.filter(message => message.in_reply_to === plain.id).map(message => message.body), finalParts);
+    assert.ok(chat.sessions.every(session => session.id !== conversation.data.conversationId));
+
     // Simulate the loss of a provider invocation before it can settle.
     const startId = randomUUID();
     const pollId = randomUUID();

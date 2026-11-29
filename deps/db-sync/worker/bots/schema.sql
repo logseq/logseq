@@ -27,6 +27,16 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 CREATE INDEX IF NOT EXISTS sessions_bot_order ON sessions (bot_id, updated_at DESC, id);
 
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'task'
+  CHECK (kind IN ('task', 'conversation'));
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS conversation_actor text
+  CHECK ((kind = 'conversation') = (conversation_actor IS NOT NULL));
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS closed_at timestamptz;
+CREATE UNIQUE INDEX IF NOT EXISTS sessions_open_conversation
+  ON sessions (bot_id, conversation_actor) WHERE kind='conversation' AND closed_at IS NULL;
+CREATE INDEX IF NOT EXISTS sessions_conversation_actor
+  ON sessions (bot_id, conversation_actor, updated_at DESC) WHERE kind='conversation';
+
 CREATE TABLE IF NOT EXISTS messages (
   id uuid PRIMARY KEY,
   bot_id uuid NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
@@ -221,7 +231,8 @@ CREATE OR REPLACE TRIGGER bot_changed AFTER INSERT OR UPDATE ON bots
 CREATE OR REPLACE TRIGGER bot_session_created AFTER INSERT ON sessions
   FOR EACH ROW EXECUTE FUNCTION queue_bot_event();
 CREATE OR REPLACE TRIGGER bot_session_status AFTER UPDATE ON sessions
-  FOR EACH ROW WHEN (OLD.status IS DISTINCT FROM NEW.status OR OLD.provider_url IS DISTINCT FROM NEW.provider_url)
+  FOR EACH ROW WHEN (OLD.status IS DISTINCT FROM NEW.status OR OLD.provider_url IS DISTINCT FROM NEW.provider_url
+    OR OLD.closed_at IS DISTINCT FROM NEW.closed_at)
   EXECUTE FUNCTION queue_bot_event();
 CREATE OR REPLACE TRIGGER bot_message_added AFTER INSERT ON messages
   FOR EACH ROW EXECUTE FUNCTION queue_bot_event();
@@ -236,3 +247,7 @@ CREATE OR REPLACE TRIGGER bot_run_state_changed AFTER UPDATE OF state ON bot_run
 CREATE OR REPLACE TRIGGER bot_run_approval_changed AFTER UPDATE OF approval ON bot_runs
   FOR EACH ROW WHEN (OLD.approval IS DISTINCT FROM NEW.approval)
   EXECUTE FUNCTION queue_bot_event();
+
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_part integer;
+CREATE INDEX IF NOT EXISTS bot_sessions_attention ON sessions(bot_id)
+  WHERE kind='task' AND status='needs_input';

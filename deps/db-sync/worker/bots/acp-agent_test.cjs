@@ -27,8 +27,8 @@ function mockAdapter() {
   const sessionId = `${name}-session`;
   const send = message => process.stdout.write(JSON.stringify({jsonrpc: "2.0", ...message}) + "\n");
   const result = (id, value) => send({id, result: value});
-  const update = (session, text) => send({method: "session/update", params: {sessionId: session,
-    update: {sessionUpdate: "agent_message_chunk", content: {type: "text", text}}}});
+  const update = (session, text, messageId) => send({method: "session/update", params: {sessionId: session,
+    update: {sessionUpdate: "agent_message_chunk", messageId, content: {type: "text", text}}}});
   let promptId;
   let loaded = false;
   createInterface({input: process.stdin}).on("line", raw => {
@@ -57,6 +57,22 @@ function mockAdapter() {
       const prompt = params.prompt[0].text;
       if (prompt === "disconnect") process.exit(1);
       if (prompt === "wait") return;
+      if (prompt.includes("Direct fixture conversation")) {
+        update(sessionId, "Inline update", "first");
+        setTimeout(() => {
+          update(sessionId, "Inline final answer", "second");
+          result(id, {stopReason: "end_turn"});
+        }, 1500);
+        return;
+      }
+      if (prompt === "Segmented reply") {
+        update(sessionId, "First", "commentary");
+        update(sessionId, " update", "commentary");
+        update(sessionId, "Final", "answer");
+        update(sessionId, " answer", "answer");
+        result(id, {stopReason: "end_turn"});
+        return;
+      }
       if (prompt === "remote approval" || prompt === "extension choice") {
         promptId = id;
         send({method: "session/update", params: {sessionId,
@@ -132,6 +148,17 @@ test("ACP rejects incompatible or non-resumable agents and never starts another 
   const path = launcher("codex");
   await assert.rejects(execute(path, cwd, "Follow up", {sessionId: "unknown"}), /ACP request failed/);
   assert.equal(readFileSync(path + ".log", "utf8"), "initialize\nsession/load\n");
+});
+
+test("ACP preserves separate provider messages while appending text chunks within each one", async t => {
+  const {cwd, launcher} = fixtures(t);
+  const updates = [];
+  const result = await execute(launcher("codex"), cwd, "Segmented reply", {
+    onProgress: update => updates.push(update),
+  });
+  assert.deepEqual(result.messages, ["First update", "Final answer"]);
+  assert.deepEqual(updates.slice(-2).map(update => update.parts),
+    [["First update", "Final"], ["First update", "Final answer"]]);
 });
 
 test("ACP cancels permission-gated turns and rejects disconnected or aborted turns", async t => {
@@ -487,6 +514,20 @@ test("a signed direct socket wakes a real runner and streams to the same durable
     assert.deepEqual(fallback.body.messages.filter(message => message.author === "codex").map(message => message.in_reply_to),
       [requestId, followup.message.id]);
     assert.match(fallback.body.messages.at(-1).body, /pi started:/);
+    suppressAccountWake = true;
+    const plain = {id: randomUUID(), mode: "conversation", body: "Direct fixture conversation"};
+    const {body: chat} = await account(main + "/messages", plain, true);
+    assert.equal(chat.sessionId, null);
+    assert.equal(chat.direct.conversation, true);
+    assert.equal(chat.direct.sessionId, chat.conversationId);
+    const inline = await preview(chat.direct.ticket, "Inline update");
+    assert.equal(inline.conversation, true);
+    assert.equal(inline.runId, plain.id);
+    const done = await waitFor(() => account(main), result => result.body.messages.filter(message =>
+      message.in_reply_to === plain.id && message.session_id === null).length === 2);
+    assert.deepEqual(done.body.messages.filter(message => message.in_reply_to === plain.id).map(message => message.body),
+      ["Inline update", "Inline final answer"]);
+    assert.equal((await account(main, null, true)).body.direct, undefined);
     if (tailnetOrigin) t.diagnostic("WSS handshake to first preview over Tailscale: " + firstPreviewMs + " ms");
   } finally {
     controller.abort();

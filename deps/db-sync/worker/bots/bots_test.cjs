@@ -159,12 +159,140 @@ test("a confirmed weekly automation creates one new thread and posts its summary
       assert.equal(report.sessions.length, 1);
       assert.equal(report.sessions[0].agent, "circle");
       assert.match(report.messages.at(-1).body, /^Mock circle:/);
+      assert.equal(report.messages.at(-1).automation_session_id, report.sessions[0].id);
       assert.ok(Date.parse(report.automations[0].next_at) > Date.now());
     } finally {
       await db.end();
       await service.close();
     }
   });
+
+test("main sends reuse the Default Agent context while tasks and automation keep separate routes",
+  {skip: !database}, async () => {
+    const jobs = [];
+    const answer = async job => {
+      jobs.push(job);
+      return {state: "done", providerSessionId: job.provider_session_id ?? "fixture-" + job.session_id,
+        reply: "Answer: " + job.prompt};
+    };
+    const service = await createBotService({LOGSEQ_BOTS_DATABASE_URL: database}, {
+      providers: {circle: answer, cursor: answer},
+    });
+    try {
+      const bot = randomUUID();
+      const main = "/bots/" + bot;
+      const send = (body, fields = {}) => call(service, main + "/messages",
+        {id: randomUUID(), mode: "conversation", body, ...fields});
+      const view = () => call(service, main);
+      await call(service, "/bots", {id: bot, name: "Mobile Engineer"});
+      assert.equal((await send("Unconfigured")).status, 409);
+      assert.deepEqual((await view()).body.messages, []);
+      const setDefault = agent => service.handle(owner, new Request("http://localhost" + main, {
+        method: "PATCH", body: JSON.stringify({defaultAgent: agent}),
+      }));
+      assert.equal((await setDefault("circle")).status, 200);
+      const id = randomUUID();
+      const deliveries = await Promise.all([
+        send("Check the status button", {id}), send("Check the status button", {id}), send("What about Android?"),
+      ]);
+      const context = deliveries[0].body.conversationId;
+      assert.ok(context);
+      for (const delivery of deliveries) {
+        assert.equal(delivery.status, 200);
+        assert.equal(delivery.body.sessionId, null);
+        assert.equal(delivery.body.conversationId, context);
+      }
+      const first = await waitFor(view, value => value.messages.filter(m => m.author === "circle").length === 2);
+      assert.deepEqual(first.sessions, []);
+      assert.equal(first.conversation.id, context);
+      assert.equal(jobs.length, 2);
+      assert.ok(jobs.every(job => job.session_id === context && job.session_kind === "conversation"));
+      assert.equal(jobs[1].provider_session_id, "fixture-" + context);
+      assert.equal((await call(service, main + "/sessions/" + context)).status, 404);
+
+      const proposal = await send("帮我建个自动化，每周一9:30总结新的 issue", {timeZone: "Asia/Shanghai"});
+      assert.equal(proposal.body.conversationId, undefined);
+      const rule = (await view()).body.messages.find(message => message.proposal)?.proposal;
+      assert.deepEqual(rule, {hour: 9, minute: 30, weekday: 1, timeZone: "Asia/Shanghai",
+        prompt: "总结新的 issue", agent: null});
+      const question = await send("每周一的同步报告是怎么生成的？");
+      assert.equal(question.body.conversationId, context);
+      const automationId = randomUUID();
+      const created = await call(service, main + "/automations", {...rule, id: automationId});
+      assert.equal(created.status, 200);
+      const edit = await service.handle(owner, new Request("http://localhost" + main + "/automations/" + automationId, {
+        method: "PATCH", body: JSON.stringify({...rule, prompt: "Check new issues", hour: 10}),
+      }));
+      assert.equal(edit.status, 200);
+      assert.ok((await view()).body.automations.some(item => item.id === automationId &&
+        item.hour === 10 && item.prompt === "Check new issues"));
+      const task = await send("每周一的任务检查", {mode: "task", agent: "cursor"});
+      assert.ok(task.body.sessionId);
+      assert.notEqual(task.body.sessionId, context);
+      const found = await call(service, main + "/sessions?q=" + encodeURIComponent("任务检查"));
+      assert.deepEqual(found.body.sessions.map(session => session.id), [task.body.sessionId]);
+      assert.equal(found.body.more, false);
+      const thread = main + "/sessions/" + task.body.sessionId;
+      await waitFor(() => call(service, thread), value => value.session?.status === "completed");
+      await call(service, thread + "/messages", {id: randomUUID(), body: "Continue the task"});
+      await waitFor(() => call(service, thread), value => value.messages.some(m => m.body === "Answer: Continue the task"));
+      assert.equal(jobs.at(-1).provider_session_id, "fixture-" + task.body.sessionId);
+
+      const reset = () => call(service, main + "/conversation/reset", {contextId: context});
+      assert.equal((await reset()).status, 200);
+      const restarted = await send("New context");
+      assert.notEqual(restarted.body.conversationId, context);
+      assert.equal((await reset()).status, 200);
+      assert.equal((await view()).body.conversation.id, restarted.body.conversationId);
+      await waitFor(view, value => value.messages.some(m => m.body === "Answer: New context"));
+      assert.equal((await setDefault("cursor")).status, 200);
+      const changed = await send("Use the new default");
+      assert.notEqual(changed.body.conversationId, restarted.body.conversationId);
+      const finished = await waitFor(view, value => value.messages.some(m =>
+        m.author === "cursor" && m.body === "Answer: Use the new default"));
+      assert.equal(finished.sessions.length, 1);
+      assert.ok(finished.messages.some(m => m.body === "Answer: Check the status button"));
+    } finally {
+      await service.close();
+    }
+  });
+
+test("a shared Bot keeps each member's default conversation context separate", {skip: !database}, async () => {
+  const member = randomUUID();
+  const seen = [];
+  const service = await createBotService({
+    LOGSEQ_BOTS_DATABASE_URL: database, LOGSEQ_BOTS_SHARED_AGENTS: "circle",
+  }, {
+    hasGraphAccess: async (account, graph) => [owner, member].includes(account) && graph === fixtureGraph,
+    canShareGraph: async account => account === owner,
+    graphMemberNames: async () => ({[owner]: "Owner", [member]: "QA teammate"}),
+    providers: {circle: async job => {
+      seen.push(job);
+      return {state: "done", reply: "Context " + job.session_id, providerSessionId: "fixture-" + job.session_id};
+    }},
+  });
+  try {
+    const bot = randomUUID();
+    const main = "/bots/" + bot;
+    await call(service, "/bots", {id: bot, name: "Shared QA", defaultAgent: "circle", sharedGraphId: fixtureGraph});
+    const send = (body, actor) => call(service, main + "/messages", {id: randomUUID(), mode: "conversation", body}, actor);
+    const [first, second] = await Promise.all([send("Owner question", owner), send("Member question", member)]);
+    assert.ok(first.body.conversationId && second.body.conversationId);
+    assert.notEqual(first.body.conversationId, second.body.conversationId);
+    const view = await waitFor(() => call(service, main), view => view.messages.filter(m => m.author === "circle").length === 2);
+    assert.equal(view.messages.find(message => message.body === "Owner question").is_mine, true);
+    const other = view.messages.find(message => message.body === "Member question");
+    assert.equal(other.is_mine, false);
+    assert.equal(other.actor_name, "QA teammate");
+    assert.ok(seen.every(job => job.provider_session_id == null));
+    assert.equal((await call(service, main, null, member)).body.conversation.id, second.body.conversationId);
+    await call(service, main + "/conversation/reset", {contextId: first.body.conversationId}, member);
+    assert.equal((await call(service, main)).body.conversation.id, first.body.conversationId);
+    assert.equal((await send("每周一检查状态", member)).status, 403);
+  } finally {
+    await service.close();
+  }
+});
 
 test("provider receives the ACU cap and an ambiguous start consumes the rolling budget",
   {skip: !database}, async t => {
@@ -333,6 +461,7 @@ test("checks team membership and forwards a message and file once", {skip: !data
       {method: "PUT", body}));
     assert.equal((await upload(outsider, "review evidence")).status, 404);
     assert.equal((await upload(member, "review evidence")).status, 200);
+    assert.equal((await call(service, uploadPath, null, member)).status, 404);
     assert.equal((await upload(member, "review evidence")).status, 200);
     assert.equal((await upload(owner, "review evidence")).status, 409);
     const payload = {id: randomUUID(), body: "", targetBotId: target,
@@ -344,6 +473,11 @@ test("checks team membership and forwards a message and file once", {skip: !data
     assert.equal(inbox.messages.length, 1);
     assert.equal(inbox.messages[0].handoff.source_id, source);
     assert.equal(inbox.messages[0].attachments[0].name, "notes.txt");
+    const file = await call(service, uploadPath, null, owner);
+    assert.equal(Buffer.from(file.body.payload, "hex").toString(), "review evidence");
+    assert.equal((await call(service, uploadPath, null, outsider)).status, 404);
+    const copied = await call(service, path(target) + "/uploads/" + inbox.messages[0].attachments[0].id, null, member);
+    assert.deepEqual(copied.body, file.body);
     const send = await call(service, path(source) + "/messages",
       {id: randomUUID(), body: "Run the review", targetBotId: target, agent: "codex"}, member);
     assert.equal(send.status, 200);

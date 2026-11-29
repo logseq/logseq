@@ -4,6 +4,7 @@ const {setTimeout: delay} = require("node:timers/promises");
 const transport = "acp-v1";
 const maxFrame = 1024 * 1024;
 const maxReply = 24000;
+const maxMessages = 48;
 
 async function runAcp(executable, {cwd, env, prompt, sessionId, signal, onProgress, onPermission, bypassPermissions}) {
   const stop = AbortSignal.any([AbortSignal.timeout(20 * 60000), ...(signal ? [signal] : [])]);
@@ -20,8 +21,32 @@ async function runAcp(executable, {cwd, env, prompt, sessionId, signal, onProgre
   let approvalTimeout;
   let awaitingPermission = false;
   let activity = "thinking";
-  let reply = "";
+  const messages = [];
+  const messagesById = new Map();
+  let replyLength = 0;
   let buffer = "";
+
+  function reportProgress() {
+    if (!onProgress) return;
+    const parts = messages.map(message => message.text);
+    onProgress({preview: parts.join("\n\n"), activity, ...(parts.length > 1 ? {parts} : {})});
+  }
+
+  function appendMessage(update) {
+    const text = update.content.text.slice(0, maxReply - replyLength);
+    if (!text) return;
+    const id = typeof update.messageId === "string" && update.messageId.length > 0 && update.messageId.length <= 200
+      ? update.messageId : null;
+    let message = id ? messagesById.get(id) : messages.at(-1)?.id === null ? messages.at(-1) : null;
+    if (!message) {
+      if (messages.length === maxMessages) return;
+      message = {id, text: ""};
+      messages.push(message);
+      if (id) messagesById.set(id, message);
+    }
+    message.text += text;
+    replyLength += text.length;
+  }
 
   function fail(error) {
     failure ??= error;
@@ -83,12 +108,12 @@ async function runAcp(executable, {cwd, env, prompt, sessionId, signal, onProgre
       if (collecting && frame.params?.sessionId === sessionId && update) {
         if (update.sessionUpdate === "agent_message_chunk" && update.content?.type === "text"
             && typeof update.content.text === "string") {
-          reply += update.content.text.slice(0, maxReply - reply.length);
+          appendMessage(update);
           activity = "responding";
-          onProgress?.({preview: reply, activity});
+          reportProgress();
         } else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
           activity = ["completed", "failed"].includes(update.status) ? "thinking" : "tool";
-          onProgress?.({preview: reply, activity});
+          reportProgress();
         }
       }
     } else if (!frame.method && pending.has(frame.id)) {
@@ -165,7 +190,9 @@ async function runAcp(executable, {cwd, env, prompt, sessionId, signal, onProgre
     if (outcome?.stopReason !== "end_turn") {
       return {...provider, state: "attention", reply: "The local Agent stopped before completing the turn."};
     }
-    return {...provider, state: "done", reply};
+    const parts = messages.map(message => message.text).filter(text => text.trim() !== "");
+    return {...provider, state: "done", reply: parts.join("\n\n"),
+      ...(parts.length > 1 ? {messages: parts} : {})};
   } finally {
     collecting = false;
     clearTimeout(approvalTimeout);

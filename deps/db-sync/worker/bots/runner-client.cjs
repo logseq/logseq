@@ -215,12 +215,20 @@ async function listen(config, {
     let progressTimer;
     let publishing = false;
     let revision = 0;
-    function onProgress({preview: text, activity}) {
-      const cleanText = text.slice(0, 12000).replaceAll("\0", "").toWellFormed();
-      if (preview?.preview === cleanText && preview.activity === activity) return;
-      preview = {preview: cleanText, activity, revision: ++revision};
+    function onProgress({preview: text, activity, parts}) {
+      let remaining = 10000;
+      const clipped = parts?.flatMap(part => {
+        const value = part.slice(0, remaining).replaceAll("\0", "").toWellFormed();
+        remaining -= value.length;
+        return value ? [value] : [];
+      });
+      const segments = clipped?.length > 1 ? clipped : undefined;
+      const cleanText = (segments?.at(-1)?.slice(0, 1500) ?? text.slice(0, 12000)).replaceAll("\0", "").toWellFormed();
+      if (preview?.preview === cleanText && preview.activity === activity && !segments) return;
+      preview = {preview: cleanText, activity, revision: ++revision, ...(segments ? {parts: segments} : {})};
       direct?.preview({type: "bots.preview", botId: job.bot_id, sessionId: job.session_id,
-        runId: job.id, agent: job.agent, text: cleanText, activity, revision});
+        ...(job.conversation ? {conversation: true} : {}),
+        runId: job.id, agent: job.agent, text: cleanText, activity, revision, ...(segments ? {parts: segments} : {})});
       scheduleProgress();
     }
     function scheduleProgress() {
@@ -277,11 +285,15 @@ async function listen(config, {
         }
         result = await agent({...job, files, signal: stop, onProgress, onPermission});
         if (typeof result.reply !== "string" || result.reply.trim() === "") throw new Error("Empty Agent reply");
+        const messages = result.messages?.map(message => message.replaceAll("\0", "").trim().toWellFormed())
+          .filter(Boolean);
+        const reply = messages?.at(-1) ?? result.reply.replaceAll("\0", "").trim().slice(0, 24000).toWellFormed();
+        if (!reply) throw new Error("Empty Agent reply");
         result = {
           state: ["needs_input", "attention"].includes(result.state) ? result.state : "done",
           providerSessionId: result.providerSessionId,
           providerTransport: result.providerTransport,
-          reply: result.reply.trim().slice(0, 24000).toWellFormed(),
+          ...(messages?.length > 1 ? {messages} : {reply}),
         };
       } catch {
         if (stop.aborted) return;
