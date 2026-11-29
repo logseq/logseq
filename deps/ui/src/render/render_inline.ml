@@ -1915,20 +1915,32 @@ and zotero_has_parent_segment path =
   |> List.exists (fun segment -> segment = "..")
 
 and zotero_url_encode path =
-  let buf = Buffer.create (String.length path) in
+  let bytes = Fuzzy.utf8_bytes path in
+  let buf = Buffer.create (String.length bytes) in
   String.iter
     (fun c ->
       let code = Char.code c in
       if
         (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
         || (c >= '0' && c <= '9')
-        || c = '-' || c = '.' || c = '_' || c = '~' || c = '/'
+        || c = '-' || c = '.' || c = '_' || c = '~' || c = '/' || c = ':'
       then Buffer.add_char buf c
       else Buffer.add_string buf (Printf.sprintf "%%%02X" code))
-    path;
+    bytes;
   Buffer.contents buf
 
-and zotero_file_url path = "file://" ^ zotero_url_encode path
+and zotero_windows_drive_path path =
+  String.length path >= 3
+  &&
+  (let c = path.[0] in
+   ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))
+   && path.[1] = ':' && (path.[2] = '/' || path.[2] = '\\'))
+
+and zotero_file_url path =
+  let normalized = Str_util.replace_all path ~pat:"\\" ~rep:"/" in
+  if zotero_windows_drive_path normalized then
+    "file:///" ^ zotero_url_encode normalized
+  else "file://" ^ zotero_url_encode normalized
 
 and zotero_open_button full_path =
   Ui_components.button ~key:("zotero-open-" ^ full_path) ~variant:`primary ~size:`sm

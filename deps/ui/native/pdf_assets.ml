@@ -74,11 +74,26 @@ let percent_decode s =
   go 0;
   Buffer.contents buf
 
+let windows_drive_file_path path =
+  String.length path >= 4
+  && path.[0] = '/'
+  &&
+  (let c = path.[1] in
+   ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))
+   && path.[2] = ':' && path.[3] = '/')
+
 let open_pdf_path path =
   let local_path =
     if Str_util.starts_with path "file://" then
       percent_decode (String.sub path 7 (String.length path - 7))
     else path
+  in
+  let local_path =
+    if Sys.os_type = "Win32" && windows_drive_file_path local_path then
+      Str_util.replace_all
+        (String.sub local_path 1 (String.length local_path - 1))
+        ~pat:"/" ~rep:"\\"
+    else local_path
   in
   Pdf_state.set_current
     (Some (inflate ~uuid:None ~db_id:None ~external_url:None ~path:local_path))
