@@ -77,6 +77,7 @@ type mount = {
   os : operating_system;
   uuid : string;
   value : string;
+  line_separator : string;
   read_only : bool;
   publish : string -> unit;
   mirror_source : string -> unit;
@@ -144,9 +145,26 @@ let keyboard_platform = function
   | LinuxOS -> Linux
   | _ -> Other
 
+let document value = State.Text.of_string (State.Utf16.of_utf8 value)
+
+let line_separator value =
+  match String.index_opt value '\r', String.index_opt value '\n' with
+  | Some cr, Some lf when lf = cr + 1 -> "\r\n"
+  | Some cr, Some lf when cr < lf -> "\r"
+  | Some _, None -> "\r"
+  | _ -> "\n"
+
+let editor_doc editor = State.Editor_state.doc (View.state (Textarea.editor editor))
+
+let storage_text (mount : mount) editor text =
+  if mount.line_separator = "\n" then text
+  else
+    let line_separator = State.Utf16.of_utf8 mount.line_separator in
+    State.Utf16.to_utf8 (State.Text.slice_string (editor_doc editor) ~line_separator ())
+
 let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_entry =
   let { os; value; read_only; _ } = mount in
-  let doc = State.Text.of_string (State.Utf16.of_utf8 value) in
+  let doc = document value in
   let selection = State.Editor_selection.single (State.Text.length doc) in
   let extensions = State.Extension.group
       [ State.Facet.of_ State.Editor_state.read_only_facet read_only
@@ -164,7 +182,11 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
       ~window_focused:(window_focused ()) in
   let publish_change previous =
     let next = (Textarea.snapshot editor).text in
-    if previous <> next then with_entry (fun () -> (!binding).publish next) in
+    if previous <> next then begin
+      let mount = !binding in
+      let source = storage_text mount editor next in
+      with_entry (fun () -> mount.publish source)
+    end in
   let controller : Ui.textarea_controller =
     { snapshot = (fun () ->
         let snapshot = Textarea.snapshot editor in
@@ -208,14 +230,16 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
 
 let sync_model_text ui store (current : mounted) value =
   let view = Textarea.editor current.editor in
-  let doc = State.Editor_state.doc (View.state view) in
-  let changes = State.Change_set.Edit
-      { from = 0; to_ = Some (State.Text.length doc);
-        insert = Some (State.Change_set.String (State.Utf16.of_utf8 value)) } in
-  let annotations = [ State.Annotation.of_ State.Transaction.add_to_history false ] in
-  match View.dispatch_specs view [State.Transaction.spec ~changes ~annotations ()] with
-  | Ok () -> Ui.sync_textarea ui store ~node:current.node
-  | Error _ -> failwith "Could not synchronize the mounted CodeMirror document"
+  let doc = editor_doc current.editor and next = document value in
+  if not (State.Text.equal doc next) then begin
+    let changes = State.Change_set.Edit
+        { from = 0; to_ = Some (State.Text.length doc);
+          insert = Some (State.Change_set.Text next) } in
+    let annotations = [ State.Annotation.of_ State.Transaction.add_to_history false ] in
+    match View.dispatch_specs view [State.Transaction.spec ~changes ~annotations ()] with
+    | Ok () -> Ui.sync_textarea ui store ~node:current.node
+    | Error _ -> failwith "Could not synchronize the mounted CodeMirror document"
+  end
 
 let connect_mounted ~application ui store ~window_focused ~with_entry =
   let desired = Hashtbl.create 16 in
@@ -242,7 +266,8 @@ let connect_mounted ~application ui store ~window_focused ~with_entry =
       let previous = !(current.binding) in
       if previous != mount then begin
         current.binding := mount;
-        let text = (Textarea.snapshot current.editor).text in
+        let snapshot = Textarea.snapshot current.editor in
+        let text = storage_text mount current.editor snapshot.text in
         if mount.value <> text then
           if previous.value <> mount.value then sync_model_text ui store current mount.value
           else with_entry (fun () -> mount.mirror_source text; Host.enqueue (fun () -> ()))
@@ -251,7 +276,9 @@ let connect_mounted ~application ui store ~window_focused ~with_entry =
 let mount_editor context node ~uuid ~value ~read_only ~publish ~mirror_source =
   let application = context.Lui_ui.ui_application in
   let os = context.Lui_ui.ui_profile.profile_os in
-  let mount = { application; node; os; uuid; value; read_only; publish; mirror_source } in
+  let mount =
+    { application; node; os; uuid; value; line_separator = line_separator value;
+      read_only; publish; mirror_source } in
   mounts := mount :: !mounts;
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
     mounts := List.filter (fun current -> current != mount) !mounts)
@@ -342,7 +369,13 @@ let cm ?key ?(uuid = "") ?(lang = "") ?(value = "") ?(read_only = false)
         if lang = "calc" then begin
           let output =
             reactive
-              (fun source -> Render_calc.output_el source)
+              (fun source ->
+                let source =
+                  if String.contains source '\r' then
+                    State.Utf16.to_utf8 (State.Text.to_string (document source))
+                  else source
+                in
+                Render_calc.output_el source)
               (Signal.value source)
           in
           ignore (output context (Some p))

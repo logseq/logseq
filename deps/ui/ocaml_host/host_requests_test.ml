@@ -12677,7 +12677,7 @@ let () = with_test_entry (fun () ->
       (fun _context _ _ ->
          Lui_elements.row
            [ Logseq_codemirror.cm ~uuid:"calc-key" ~lang:"calc"
-               ~value:"1+1" ~source_role:"block"
+               ~value:"1+1\r\n2+" ~source_role:"block"
                ~on_event:(fun ~name ~value ~key ->
                  events := (name, value, key) :: !events)
                () ])
@@ -12707,13 +12707,15 @@ let () = with_test_entry (fun () ->
          let ctrl = { W.Input.mods_none with ctrl = true } in
          let shifted_ctrl = { ctrl with shift = true } in
          W.Ui.set_focused ui store textarea;
-         input (W.Input.Paste "\n2+");
          input (W.Input.Paste "3");
+         input (W.Input.Paste "\n4");
          input (W.Input.Key_down (W.Input.Other 29, ctrl, false));
-         expect "Undo removes the last paste" (W.Ui.shadow ui = "1+1\n2+");
+         expect "Undo removes the last paste" (W.Ui.shadow ui = "1+1\n2+3");
          input (W.Input.Key_down (W.Input.Other 29, shifted_ctrl, false));
          expect "Shift-Ctrl-Z redoes the paste with older undo history remaining"
-           (W.Ui.shadow ui = "1+1\n2+3");
+           (W.Ui.shadow ui = "1+1\n2+3\n4");
+         expect "Native input exports the original CRLF line separator"
+           (List.nth_opt !events 0 = Some ("input", Some "1+1\r\n2+3\r\n4", None));
          input (W.Input.Key_down
            (W.Input.Return, { W.Input.mods_none with shift = true }, false))
      | None -> ());
@@ -12726,7 +12728,7 @@ let () = with_test_entry (fun () ->
         !events
     in
     expect "Native textarea Shift-Enter did not emit exactly one cm key event"
-      (shift_enter_events = [ "key", Some "1+1\n2+3", Some "Shift-Enter" ]);
+      (shift_enter_events = [ "key", Some "1+1\r\n2+3\r\n4", Some "Shift-Enter" ]);
     List.iter prerr_endline (List.rev !errors);
     check "Native Shift-Enter cm-event mapping" (!errors = []));
   print_endline "native Shift-Enter cm-event mapping: OK")

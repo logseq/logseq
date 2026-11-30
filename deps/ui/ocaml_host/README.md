@@ -33,6 +33,10 @@ textarea. CodeMirror owns the document, directed selection, and undo history.
 LUI supplies text shaping, caret and selection paint, clipboard, IME, and
 accessibility. Logseq receives accepted input through its existing save path.
 Shift-Enter still inserts a sibling, and calc output follows accepted edits.
+CodeMirror treats LF, CRLF, and CR as logical line breaks. Source events use
+the mounted block's first line separator throughout, defaulting to LF for
+a block with no line breaks. This preserves the separator of uniform
+sources and normalizes mixed separators after the first edit.
 
 The textarea paints plain text and one selection. Syntax highlighting, gutters,
 folds, and other CodeMirror decorations require custom painting. Caret reveal
