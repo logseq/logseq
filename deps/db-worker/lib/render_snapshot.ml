@@ -498,13 +498,13 @@ let block_refs_count_bounded ~(cache : batch_cache) (db : db)
     let total =
       List.fold_left
         (fun total alias_id ->
-          List.fold_left
+          Seq.fold_left
             (fun n (d : datom) ->
               if n > limit then raise Over_limit
               else if hidden_ref (Some d.e) then n
               else n + 1)
             total
-            (List.of_seq (datoms db Avet ~a:"block/refs" ~v:(Ref alias_id) ())))
+            (datoms db Avet ~a:"block/refs" ~v:(Ref alias_id) ()))
         0 with_alias
     in
     if total > limit then None else Some total
