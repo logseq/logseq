@@ -220,23 +220,33 @@ let gallery_cover ~width ~height (value : W.t) : Lui_elements.t =
 let preview_images (_items : Wire.t list) : unit = ()
 
 let lightbox_key = "native-asset-lightbox"
+let lightbox_image_id = "native-lightbox-image"
+let lightbox_zoomed_image_id = "native-lightbox-zoomed-image"
+let lightbox_scroll_id = "native-lightbox-scroll"
 
 let lightbox_pinch_handler = ref None
 let lightbox_wheel_handler = ref None
 let lightbox_natural_size_handler = ref None
+let lightbox_wheel_anchor = ref None
+
+let apply_lightbox_wheel_anchor () =
+  let anchor = !lightbox_wheel_anchor in
+  lightbox_wheel_anchor := None;
+  Option.iter (fun apply -> apply ()) anchor
 
 let clear_lightbox_handlers () =
   lightbox_pinch_handler := None;
   lightbox_wheel_handler := None;
-  lightbox_natural_size_handler := None
+  lightbox_natural_size_handler := None;
+  lightbox_wheel_anchor := None
 
 let close_image_lightbox () =
   clear_lightbox_handlers ();
   Properties_state.remove_view_overlay lightbox_key
 
-let zoom_lightbox_by_wheel delta =
+let zoom_lightbox_by_wheel ~capture_anchor delta =
   match !lightbox_wheel_handler with
-  | Some zoom when delta <> 0. -> zoom delta; true
+  | Some zoom when delta <> 0. -> zoom ~capture_anchor delta; true
   | _ -> false
 
 (* Modal surfaces are positioned by the native host, so the generic
@@ -273,10 +283,14 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
   let zoom_scale = Signal.state context.Lui_ui.ui_scheduler 1. in
   let natural_width = Signal.state context.Lui_ui.ui_scheduler 0. in
   let natural_height = Signal.state context.Lui_ui.ui_scheduler 0. in
-  let set_zoom scale =
+  let set_zoom ?(capture_anchor = fun () -> None) scale =
     let scale = Float.max 1. (Float.min 4. scale) in
-    Runtime.signal_set zoom_scale scale;
-    Runtime.signal_set zoomed (scale > 1.01)
+    if scale <> Runtime.signal_get zoom_scale then begin
+      let is_zoomed = scale > 1.01 in
+      lightbox_wheel_anchor := (if is_zoomed then capture_anchor () else None);
+      Runtime.signal_set zoom_scale scale;
+      Runtime.signal_set zoomed is_zoomed
+    end
   in
   let close () = close_image_lightbox () in
   let step d =
@@ -331,6 +345,7 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
     let inset = if count > 1 then 176. else 64. in
     max 320 (int_of_float (w -. inset))
   in
+  let zoom_viewport_height h = max 240 (int_of_float (h -. 64.)) in
   let rec measure_natural_size identifier attempts =
     let retry () =
       if attempts > 1 then
@@ -364,7 +379,17 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
   let unzoomed_image () =
     Ui_parts.pressable ~on_press:(fun _ -> press_image ())
       (Lui_elements.box ~key:"lb-image-box"
-         [ current_image "lb-image" "native-lightbox-image" ])
+         [ current_image "lb-image" lightbox_image_id ])
+  in
+  let zoom_image_width w h natural_w natural_h scale =
+    let available_w = float (zoom_viewport_width w) in
+    let available_h = float (zoom_viewport_height h) in
+    let fitted =
+      if natural_w > 0. && natural_h > 0. then
+        natural_w *. Float.min 1.
+          (Float.min (available_w /. natural_w) (available_h /. natural_h))
+      else available_w in
+    int_of_float (fitted *. scale)
   in
   let zoomed_image () =
     Ui_parts.pressable ~on_press:(fun _ -> press_image ())
@@ -372,39 +397,23 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
          [ Ui_parts.int_prop Lui_protocol.WidthValue
              ~value_signal:(reactive zoom_viewport_width viewport_width)
              (Ui_parts.int_prop Lui_protocol.HeightValue
-                ~value_signal:(reactive
-                               (fun h -> max 240 (int_of_float (h -. 64.)))
-                               viewport_height)
+                ~value_signal:(reactive zoom_viewport_height viewport_height)
                 (Lui_elements.scroll ~key:"lb-zoom-scroll"
-                   [ Lui_elements.column ~key:"lb-zoom-content" ~main:`center
-                       ~cross:`center
-                       [ Ui_parts.int_prop Lui_protocol.WidthValue
-                           ~value_signal:(reactive
-                                          (fun w h natural_w natural_h scale ->
-                                            let available_w =
-                                              float (zoom_viewport_width w)
-                                            in
-                                            let available_h =
-                                              float (max 240 (int_of_float (h -. 64.)))
-                                            in
-                                            let fitted =
-                                              if natural_w > 0. && natural_h > 0. then
-                                                let fit_scale =
-                                                  Float.min 1.
-                                                    (Float.min
-                                                       (available_w /. natural_w)
-                                                       (available_h /. natural_h))
-                                                in
-                                                natural_w *. fit_scale
-                                              else available_w
-                                            in
-                                            int_of_float (fitted *. scale))
-                                          viewport_width viewport_height
-                                          (Signal.value natural_width)
-                                          (Signal.value natural_height)
-                                          (Signal.value zoom_scale))
-                           (current_image "lb-zoomed-image"
-                              "native-lightbox-zoomed-image") ] ])) ])
+                   ~accessibility_identifier:lightbox_scroll_id
+                   (* Center only within content at least as wide as the
+                      image, so overflow starts at the reachable left edge. *)
+                   [ Ui_parts.int_prop Lui_protocol.MinHeight
+                       ~value_signal:(reactive zoom_viewport_height viewport_height)
+                       (Lui_elements.column ~key:"lb-zoom-content" ~main:`center
+                          ~cross:`center
+                          ~min_width:(reactive zoom_image_width viewport_width viewport_height
+                                        (Signal.value natural_width) (Signal.value natural_height)
+                                        (Signal.value zoom_scale))
+                          [ Ui_parts.int_prop Lui_protocol.WidthValue
+                              ~value_signal:(reactive zoom_image_width viewport_width viewport_height
+                                               (Signal.value natural_width) (Signal.value natural_height)
+                                               (Signal.value zoom_scale))
+                              (current_image "lb-zoomed-image" lightbox_zoomed_image_id) ]) ])) ])
   in
   lightbox_pinch_handler := Some (fun payload ->
     let scale = Ui_dom_native.jnum "scale" payload in
@@ -412,16 +421,16 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
     | 1 when scale > 0. -> set_zoom (Runtime.signal_get zoom_scale *. scale)
     | 2 when Runtime.signal_get zoom_scale < 1.05 -> set_zoom 1.
     | _ -> ());
-  let wheel_handler = Some (fun delta ->
+  let wheel_handler = Some (fun ~capture_anchor delta ->
     (* SDL wheel units are lines, with positive values scrolling up. *)
-    set_zoom (Runtime.signal_get zoom_scale *. (2. ** (delta *. 0.05)))) in
+    set_zoom ~capture_anchor (Runtime.signal_get zoom_scale *. (2. ** (delta *. 0.05)))) in
   lightbox_wheel_handler := wheel_handler;
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
     if !lightbox_wheel_handler == wheel_handler then clear_lightbox_handlers ());
   lightbox_natural_size_handler := Some (fun () ->
     measure_natural_size
-      (if Runtime.signal_get zoomed then "native-lightbox-zoomed-image"
-       else "native-lightbox-image")
+      (if Runtime.signal_get zoomed then lightbox_zoomed_image_id
+       else lightbox_image_id)
       1);
   (* web parity: PhotoSwipe steps slides on ArrowLeft/ArrowRight.
      Native keydown bubbles up the node ancestor chain, so a listener on
