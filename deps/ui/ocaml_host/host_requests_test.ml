@@ -41,6 +41,27 @@ let () =
   print_endline "native Zotero file path handling: OK"
 
 let () =
+  let path =
+    if Sys.win32 then "C:\\tmp\\café # %20.pdf" else "/tmp/café # %20.pdf"
+  in
+  let uri = Uri.of_string (Platform_native.resource_url path) in
+  let src_with_host host = Uri.to_string (Uri.with_host uri (Some host)) in
+  List.iter
+    (fun (src, expected) ->
+      Pdf_state.set_current None;
+      Pdf_assets.open_inline_pdf ~src;
+      check ("Native inline PDF resolves only absolute local file URLs: " ^ src)
+        (Option.map (fun asset -> asset.Model.pdf_url) !Pdf_state.current
+         = expected))
+    [ Uri.to_string uri ^ "?download=1#page=2", Some path
+    ; src_with_host "localhost", Some path
+    ; src_with_host "remote.invalid", None
+    ; "file:relative.pdf", None
+    ; "file:///tmp/invalid%00.pdf", None
+    ];
+  Pdf_state.set_current None
+
+let () =
   ignore (Bridge.take_requests ());
   Host.set_host_op (fun name payload ->
     Native_embed.platform_request (name ^ "\n" ^ payload))

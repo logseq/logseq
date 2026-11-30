@@ -82,6 +82,10 @@ let windows_drive_file_path path =
    ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))
    && path.[2] = ':' && path.[3] = '/')
 
+let show_pdf path =
+  Pdf_state.set_current
+    (Some (inflate ~uuid:None ~db_id:None ~external_url:None ~path))
+
 let open_pdf_path path =
   let local_path =
     if Str_util.starts_with path "file://" then
@@ -95,12 +99,18 @@ let open_pdf_path path =
         ~pat:"/" ~rep:"\\"
     else local_path
   in
-  Pdf_state.set_current
-    (Some (inflate ~uuid:None ~db_id:None ~external_url:None ~path:local_path))
+  show_pdf local_path
 
 let open_inline_pdf ~src =
   let uri = Uri.of_string src in
   match Uri.scheme uri, Uri.host uri with
+  | Some "file", (None | Some "" | Some "localhost")
+    when Uri.userinfo uri = None && Uri.port uri = None
+         && String.starts_with ~prefix:"/" (Uri.path uri) ->
+      let path = Platform_native.file_uri_path uri in
+      if not (Filename.is_relative path || String.contains path '\000'
+              || (Sys.win32 && String.starts_with ~prefix:"\\\\" path))
+      then show_pdf path
   | None, None ->
       let path = Uri.path uri in
       let name =
@@ -115,7 +125,7 @@ let open_inline_pdf ~src =
         try Some (Asset_store.asset_path (repo ()) name)
         with Invalid_argument _ -> None
       in
-      Option.iter open_pdf_path path
+      Option.iter show_pdf path
   | _ -> ()
 
 let open_pdf_file_in_new_window_hook = ref None
