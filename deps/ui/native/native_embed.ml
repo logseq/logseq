@@ -692,6 +692,15 @@ let extension_event node identifier name values =
 let editor_model block_id =
   with_entry_lock (fun () -> Editor_actions.edit_model block_id)
 
+let enter_block_editor ~scope block_id =
+  with_entry_lock (fun () ->
+    Option.iter (fun app ->
+      if not (Keyboard_capture.active ()) then begin
+        Editor_actions.enter_edit ~scope block_id (-1);
+        ignore (Lui_app.flush app)
+      end) !current_app;
+    take_patches_dbg "editor-entry")
+
 let update_editor_model block_id update =
   with_entry_lock (fun () ->
       Option.iter (fun app ->
