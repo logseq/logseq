@@ -809,12 +809,14 @@ let measure_text ?(width = 0.) t id s =
       if code || inherited_str store id "white-space" = Some "nowrap" then 0.
       else if Float.is_finite width && width > 0. then width /. scale else 0.
     in
-    let s = match Logseq_codemirror.folding ~node:id s with
-      | None -> s
-      | Some folded -> Native_code_folding.text folded in
     let w, h = Lui_text.Cache.measure (layout_cache t id) ~width
       ?line_height:(line_height_of store id) (font_of store id) s in
     (w *. scale, h *. scale)
+
+let folded_text id source =
+  match Logseq_codemirror.folding ~node:id source with
+  | Some folded -> Native_code_folding.text folded
+  | None -> source
 
 (* Native input and paint use the same shaped text, including password masks. *)
 let ordinary_input store id =
@@ -907,7 +909,7 @@ let bind_input t ui =
       let text =
         if Lui_store.kind store id = "secure-field" then
           Lui_paint.secure_mask text
-        else text
+        else folded_text id text
       in
       measure_text t id text);
   Lui_window.Ui.set_caret_ops ui (fun _store id text ~lw ~lh ->

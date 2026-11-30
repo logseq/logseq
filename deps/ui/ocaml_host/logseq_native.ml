@@ -1365,6 +1365,7 @@ let () =
         let scale_now = text_engine.scale () in
         let w = Host_interaction.measure_width w in
         let text = Option.value ~default:text (Logseq_codemirror.projected_text id) in
+        let text = Text_engine.folded_text id text in
         let key = (id, text, w, scale_now) in
         match Hashtbl.find_opt measure_memo key with
         | Some r -> r
