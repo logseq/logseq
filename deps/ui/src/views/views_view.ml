@@ -473,8 +473,8 @@ let load_blocks ?(merge = false) ?(fresh = fun () -> true)
         { s with V.blocks; fetch_limit = Option.value fetch_limit ~default:s.V.fetch_limit });
       f ())
 
-let fetch_props (state : V.vstate) ~fresh ~on_error f =
-  if state.V.props_loaded then f state.V.all_props
+let fetch_props (state : V.vstate) ~reload ~fresh ~on_error f =
+  if state.V.props_loaded && not reload then f state.V.all_props
   else
     Db.get_all_properties ~on_error (fun props ->
       if fresh () then begin
@@ -615,7 +615,8 @@ let load_view_data ?(fetch_limit = 0) ?(built_in=false) ?on_ready ?(selecting=fa
           (fun blocks collapse ->
             blocks_ready := Some (blocks, collapse);
             commit ());
-        fetch_props state ~fresh ~on_error (fun all_props ->
+        let reload = match inst.V.kind with V.KPropertyPage _ -> true | _ -> false in
+        fetch_props state ~reload ~fresh ~on_error (fun all_props ->
           fetch_column_properties inst ~fresh ~on_error all_props
             (fun ~asset_class props ->
               let state = { state with V.query_idents; all_props; asset_class } in
