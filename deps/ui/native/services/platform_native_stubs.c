@@ -1,7 +1,7 @@
 #include <caml/alloc.h>
 #include <caml/mlvalues.h>
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -12,12 +12,13 @@ static bool has_usable_address(const struct sockaddr *address) {
   if (address->sa_family == AF_INET) {
     const struct sockaddr_in *in = (const struct sockaddr_in *)address;
     const uint32_t ip = ntohl(in->sin_addr.s_addr);
-    return ip != INADDR_ANY && (ip >> 24) != 127;
+    return ip != INADDR_ANY && (ip >> 24) != 127 && (ip >> 16) != 0xa9fe;
   }
   if (address->sa_family == AF_INET6) {
     const struct sockaddr_in6 *in = (const struct sockaddr_in6 *)address;
     return !IN6_IS_ADDR_UNSPECIFIED(&in->sin6_addr) &&
-           !IN6_IS_ADDR_LOOPBACK(&in->sin6_addr);
+           !IN6_IS_ADDR_LOOPBACK(&in->sin6_addr) &&
+           !IN6_IS_ADDR_LINKLOCAL(&in->sin6_addr);
   }
   return false;
 }
@@ -25,7 +26,7 @@ static bool has_usable_address(const struct sockaddr *address) {
 
 CAMLprim value logseq_native_network_online(value unit) {
   (void)unit;
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
   struct ifaddrs *interfaces;
   if (getifaddrs(&interfaces) != 0) return Val_none;
 

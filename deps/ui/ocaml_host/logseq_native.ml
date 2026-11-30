@@ -1741,7 +1741,7 @@ let () =
   let last_online = ref None in
   let next_network_check = ref 0. in
   let poll_network now =
-    if not Host_platform.is_macos && now >= !next_network_check then begin
+    if now >= !next_network_check then begin
       next_network_check := now +. 1.;
       match Platform.sample_online () with
       | Some online when !last_online <> Some online ->
