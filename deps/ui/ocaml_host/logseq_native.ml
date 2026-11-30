@@ -3173,6 +3173,13 @@ let () =
       let accepts (model : Edit_model.t) =
         model.source = source && model.composition = None in
       let copy lo hi = Lui_shell.clipboard_write (String.sub source lo (hi - lo)) in
+      let select_exact model anchor caret =
+        let selected = Edit_model.select model ~anchor ~focus:caret in
+        if selected.anchor = Some anchor && selected.caret = caret then Some selected
+        else None in
+      let replace model lo hi text =
+        Option.map (fun _ -> Edit_model.splice model lo hi text)
+          (select_exact model lo hi) in
       (match (request : Lui_ax_linux.text_edit) with
        | Copy (lo, hi) ->
          accepted := Option.fold ~none:false ~some:(fun model ->
@@ -3180,22 +3187,22 @@ let () =
        | _ ->
          apply_patches (Native_embed.update_editor_model bid (fun model ->
            if not (accepts model) then model
-           else begin
-             accepted := true;
-             match request with
-             | Select (anchor, focus) -> Edit_model.select model ~anchor ~focus
-             | Replace (lo, hi, text) -> Edit_model.splice model lo hi text
-             | Cut (lo, hi) ->
-               (match Edit_model.selection_range (Edit_model.select model ~anchor:lo ~focus:hi) with
-                | Some (lo, hi) when copy lo hi -> Edit_model.splice model lo hi ""
-                | _ -> accepted := false; model)
-             | Paste pos ->
-               (match Lui_shell.clipboard_read () with
-                | Some text when String.is_valid_utf_8 text && not (String.contains text '\000') ->
-                  Edit_model.splice model pos pos text
-                | _ -> accepted := false; model)
-             | Copy _ -> assert false
-           end)));
+           else
+             let next = match request with
+               | Select (anchor, caret) -> select_exact model anchor caret
+               | Replace (lo, hi, text) -> replace model lo hi text
+               | Cut (lo, hi) ->
+                 (match replace model lo hi "" with
+                  | Some next when lo < hi && copy lo hi -> Some next
+                  | _ -> None)
+               | Paste pos ->
+                 (match Lui_shell.clipboard_read () with
+                  | Some text when String.is_valid_utf_8 text && not (String.contains text '\000') ->
+                    replace model pos pos text
+                  | _ -> None)
+               | Copy _ -> assert false in
+             accepted := Option.is_some next;
+             Option.value ~default:model next)));
       if !accepted then
         Option.map (linux_editor_snapshot id) (Native_embed.editor_model bid)
       else None)
