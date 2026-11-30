@@ -97,7 +97,9 @@ let view_tab inst (v_sig : Wr.view_ent Signal.signal) : t =
        ~accessibility_identifier:(view_tab_anchor_id inst v0)
        ~on_press:(fun _ ->
          let v = Signal.get v_sig in
-         if (V.get inst).V.view_uuid = v.Wr.vu then
+         if (V.get inst).V.view_uuid = v.Wr.vu
+            && not (Option.exists (V.fetch_fresh inst) !(inst.V.pending_selection))
+         then
            match Ui_services.dom_by_id (view_tab_anchor_id inst v) with
            | Some b ->
                ignore
@@ -118,20 +120,13 @@ let view_tab inst (v_sig : Wr.view_ent Signal.signal) : t =
                                            (fun x -> x.Wr.vu <> v.Wr.vu)
                                            (V.get inst).V.views
                                        in
-                                       V.update inst (fun s ->
-                                           let s = { s with V.views = next } in
-                                           match next with
-                                           | n :: _ -> V.apply_view_entity s n
-                                           | [] -> s);
-                                       refresh inst) ) ]
+                                       V.update inst (fun s -> { s with V.views = next });
+                                       match next with
+                                       | n :: _ -> (V.ops ()).V.o_select_view inst n
+                                       | [] -> ())) ]
                          else [])))
            | None -> ()
-         else begin
-           V.update inst (fun s ->
-               let s' = V.apply_view_entity s v in
-               { s' with V.selected = V.Sset.empty });
-           refresh inst
-         end)
+         else (V.ops ()).V.o_select_view inst v)
        [ (* cljs view-tab-button: (when-not references? icon) — the refs
             sections show the bare title *)
          if_
@@ -618,14 +613,10 @@ let rec show_more_menu inst =
                                  ( c.V.c_name
                                  , s.V.group_by = Some c.V.c_id
                                  , fun checked ->
-                                     V.update inst (fun s ->
-                                         { s with
-                                           V.group_by =
-                                             (if checked then Some c.V.c_id
-                                              else None)
-                                         });
-                                     V.persist_group_by inst;
-                                     refresh inst ))
+                                     (V.ops ()).V.o_reconfigure inst
+                                       (fun s -> { s with
+                                         V.group_by = if checked then Some c.V.c_id else None })
+                                       (fun () -> V.persist_group_by inst) ))
                              gcs ) ])
               ; (* cljs group-by-page?: sort-groups shows whenever
                    block/page is a groupable column, regardless of the
@@ -695,9 +686,9 @@ let display_type_el inst : toolbar_el =
       match Ui_services.dom_by_id wrap_id with
       | Some anchor ->
           let set dt =
-            V.update inst (fun s -> { s with V.display_type = dt });
-            V.persist_display_type inst;
-            refresh inst
+            (V.ops ()).V.o_reconfigure inst
+              (fun s -> { s with V.display_type = dt })
+              (fun () -> V.persist_display_type inst)
           in
           ignore
             (P.show_select ~anchor ~surface:`popover ~toggle:true
@@ -1350,9 +1341,7 @@ let render_head inst : t =
           ~mount:(fun vs ->
             Ui_components.button ~variant:`ghost
               ~text:(reactive (fun (v : Wr.view_ent) -> V.display_title v) vs)
-              ~on_press:(fun _ ->
-                V.update inst (fun s -> V.apply_view_entity s (Signal.get vs));
-                refresh inst) [])
+              ~on_press:(fun _ -> (V.ops ()).V.o_select_view inst (Signal.get vs)) [])
       ; text ~value:(reactive (fun s -> I.live_query (count_of s)) (sig_of inst)) []
       ; search_el inst ]) ctx parent
   else

@@ -193,8 +193,8 @@ let column_of_ident (s : V.vstate) (ident : string) : V.column option =
                (I.built_in_display_title ~ident ~fallback ())
                "default" ()))
 
-let build_columns (inst : V.inst) (properties : W.t list) : V.column list =
-  let s = V.get inst in
+let build_columns ?state (inst : V.inst) (properties : W.t list) : V.column list =
+  let s = match state with Some s -> s | None -> V.get inst in
   let props = List.filter_map column_of_property properties in
   let with_tags =
     if List.exists (fun c -> c.V.c_id = "block/tags") props then props

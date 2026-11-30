@@ -2292,7 +2292,9 @@ let run_views ~registry ~profile ~finish =
     and previous_stack = !Views_popup.stack_st and previous_ops = !Views_state.ops_ref in
     Runtime.read_model := (fun () -> {Model.initial with repo=Some "reference-facets"});
     Views_state.install_ops
-      {o_refresh=(fun _ -> ()); o_refresh_src=(fun _ _ -> ()); o_create_view=(fun _ -> ());
+      {o_refresh=(fun _ -> ()); o_select_view=(fun _ _ -> ());
+       o_reconfigure=(fun _ _ _ -> ());
+       o_refresh_src=(fun _ _ -> ()); o_create_view=(fun _ -> ());
        o_rename_box=(fun _ _ -> Lui_elements.spacer []); o_export=(fun _ -> ());
        o_add_object=(fun _ -> ()); o_title_of_uuid=(fun _ uuid -> uuid);
        o_load_more=(fun _ -> ()); o_full_action_rows=(fun _ reply -> reply (Error "Full action rows are not installed"))};
@@ -3591,12 +3593,17 @@ let run_views ~registry ~profile ~finish =
           if List.mem 81 initial then begin
             let chip=List.find (fun n -> (n.M.kind="button" || n.M.kind="link")
               && List.mem (button_label n) [Some "Card";Some "#Card"]) (nodes picker) in
-            let actions=ref [] and previous_send= !Runtime.app_send in
-            Runtime.app_send:=(fun action -> actions:=action::!actions;true);
-            S.press picker chip.M.id;
-            Runtime.app_send:=previous_send;
+            let previous_hash = Ui_services.nav_hash () in
+            let nav_user_initiated = !Subs_state.nav_user_initiated in
+            let destination = Fun.protect
+                ~finally:(fun () ->
+                  Ui_services.nav_set_hash previous_hash;
+                  Subs_state.nav_user_initiated := nav_user_initiated)
+                (fun () ->
+                  S.press picker chip.M.id;
+                  Ui_services.nav_hash ()) in
             check "A populated table node chip navigates without editing or opening a picker"
-              (!actions=[Action.Navigate_to (Model.Page "node-81")]
+              (destination = Runtime.nav_hash "#/page/node-81"
                && !chosen=initial && not (Properties_state.view_overlay_open ()))
           end;
           let document = !(Stub_dom.document_ref) in
@@ -5595,7 +5602,9 @@ let run_views ~registry ~profile ~finish =
       let inst = {created with Views_state.st=Signal.state sched initial} in
       sorting_inst := Some inst;
       Views_state.install_ops
-        {o_refresh=(fun _ -> incr refreshes); o_refresh_src=(fun _ _ -> ());
+        {o_refresh=(fun _ -> incr refreshes); o_select_view=(fun _ _ -> ());
+         o_reconfigure=(fun _ _ _ -> ());
+         o_refresh_src=(fun _ _ -> ());
          o_create_view=(fun _ -> ()); o_rename_box=(fun _ _ -> Lui_elements.spacer []);
          o_export=(fun _ -> ()); o_add_object=(fun _ -> ());
          o_title_of_uuid=(fun _ uuid -> uuid); o_load_more=(fun _ -> ());

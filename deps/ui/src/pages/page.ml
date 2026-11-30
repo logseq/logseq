@@ -884,13 +884,13 @@ let foldable_content key inner : t =
    filter-cog/sort/filter/search/display-type/menu actions, the body
    renders the grouped-by-page list *)
 
-let references_view ~page_uuid ~has_refs () : t =
+let references_view ?(virtualize = true) ~page_uuid ~has_refs () : t =
   (* Views owns loading, settled-empty and live worker refreshes. *)
   if not has_refs then Logseq_el.nothing
   else
     column ~key:"refs" ~style_class:"references"
       [ box ~key:"rvw" ~grow:1.
-          [ Views_view.view ~kind:Views_state.KLinkedRefs
+          [ Views_view.route_view ~virtualize ~kind:Views_state.KLinkedRefs
               ~owner:(Wire.Uuid page_uuid) ] ]
 
 (* Journals share the page reference view, including filters, grouping,
@@ -898,7 +898,37 @@ let references_view ~page_uuid ~has_refs () : t =
 let journal_references_view (p : Model.page) : t =
   match p.Model.page_uuid with
   | None -> Logseq_el.nothing
-  | Some uuid -> references_view ~page_uuid:uuid ~has_refs:true ()
+  | Some uuid -> references_view ~virtualize:false ~page_uuid:uuid ~has_refs:true ()
+
+let () =
+  Router.prepare_views := (fun ~current route pages ->
+    let repo = Runtime.repo () in
+    let open Promise_ext in
+    let prepare (page : Model.page) =
+      match page.page_uuid with
+      | None -> []
+      | Some uuid when not page.page_recycled ->
+          let owner = Wire.Uuid uuid in
+          let refs = Views_view.prepare ~current ~owner ~kind:Views_state.KLinkedRefs in
+          (match route with
+           | Model.Home | Model.Journals -> [refs]
+           | _ when page.page_is_tag ->
+               [refs; Views_view.prepare ~current ~owner ~kind:(Views_state.KTagPage uuid)]
+           | _ when page.page_is_property ->
+               [refs; Views_view.prepare ~current ~owner ~kind:(Views_state.KPropertyPage uuid)]
+           | _ -> [refs])
+      | Some _ -> [] in
+    let views = match route with
+      | Model.All_pages ->
+          [Views_view.prepare ~current ~owner:(Wire.String "$$$views") ~kind:Views_state.KAllPages]
+      | Model.Page "Recycle" -> []
+      | _ -> List.concat_map prepare pages in
+    match views with
+    | [] -> Js.Promise.resolve (fun () -> Views_view.publish_prepared ~repo ~route [])
+    | _ ->
+        let* views = Js.Promise.all (Array.of_list views) in
+        Js.Promise.resolve (fun () ->
+          Views_view.publish_prepared ~repo ~route (Array.to_list views)))
 
 (* cljs lsp-pagebar-slot: a sibling of .ls-page-title inside the title's
    flex-row.space-between wrapper, NOT inside .block-content-wrapper —
@@ -935,26 +965,45 @@ let unlinked_references_view (m : Model.t) : t =
   match m.unlinked_exists, m.route_page with
   | true, Some p -> (
       match p.Model.page_uuid with
-      | Some uuid ->
+      | Some uuid -> fun ctx parent ->
+          let kind = Views_state.KUnlinkedRefs and owner = Wire.Uuid uuid in
+          let opening = ref false in
+          let open_refs () =
+            if not !opening then begin
+              opening := true;
+              let repo = Runtime.repo () and route = Runtime.route () in
+              let current () =
+                let model = Runtime.model () in
+                Ui_effect.alive ctx.Lui_ui.ui_scope
+                && Runtime.repo () = repo && model.Model.route = route
+                && model.Model.unlinked_exists && not model.Model.unlinked_open
+                && Option.exists (fun page -> page.Model.page_uuid = Some uuid)
+                     model.Model.route_page
+              in
+              let open Promise_ext in
+              ignore (let* prepared = Views_view.prepare ~current ~kind ~owner in
+                if current () then begin
+                  Views_view.publish_prepared ~repo ~route [prepared];
+                  Runtime.send Action.Unlinked_toggle_open
+                end;
+                opening := false;
+                Js.Promise.resolve ())
+            end in
           column ~key:"urefs" ~style_class:"unlinked-references"
             [ column ~key:"uv1" ~gap:8
                 [ column ~key:"uv2" ~gap:8
                     [ column ~key:"uv3"
                         [ (if m.unlinked_open
                            then
-                             Views_view.view
-                               ~kind:Views_state.KUnlinkedRefs
-                               ~owner:(Wire.Uuid uuid)
+                             Views_view.route_view ~virtualize:true ~kind ~owner
                            else
                              foldable_title "urefs-t" ~collapsed:true
-                               ~on_click:(fun () ->
-                                 Runtime.send Action.Unlinked_toggle_open;
-                                 Runtime.flush ())
+                               ~on_click:open_refs
                                (unlinked_head_collapsed "urefs"))
                         ]
                     ]
                 ]
-            ]
+            ] ctx parent
       | None -> Logseq_el.nothing)
   | _ -> Logseq_el.nothing
 
@@ -1154,7 +1203,7 @@ let page_route (r : Model.route) =
      merged day records into each item; pages: page_sig) *)
   match r with
   | Model.Page _ | Model.Block_zoom _ | Model.Library | Model.Journals
-  | Model.Home ->
+  | Model.Home | Model.All_pages ->
       true
   | _ -> false
 
@@ -1402,12 +1451,20 @@ let ref_flags (p : Model.page option) =
         , p.page_uuid )
   | None -> None
 
+let same_page_route (a : Model.t) (b : Model.t) =
+  a.route = b.route
+  || match a.route, b.route, a.route_page, b.route_page with
+     | Model.Page old_title, Model.Page new_title, Some old_page, Some new_page
+       when old_title <> "Recycle" && new_title <> "Recycle" ->
+         old_page.page_uuid <> None && old_page.page_uuid = new_page.page_uuid
+     | _ -> false
+
 (* Linked refs mount as soon as the page uuid exists. page_ref_count
    is a full index walk and must not gate the section or remount it
    when the count arrives. Unlinked stays on its own equality so that
    flag does not tear the linked rows down. *)
 let linked_refs_eq (a : Model.t) (b : Model.t) =
-  a.route = b.route && ref_flags a.route_page = ref_flags b.route_page
+  same_page_route a b && ref_flags a.route_page = ref_flags b.route_page
 
 let unlinked_refs_eq (a : Model.t) (b : Model.t) =
   a.unlinked_exists = b.unlinked_exists
@@ -1441,7 +1498,7 @@ let unlinked_refs_el (m : Model.t) : t =
       else box ~key:"urefs" ~margin_left:4 ~margin_top:30 [ unlinked_references_view m ]
 
 (* Class and property objects share the same panel spacing in every container. *)
-let object_tabs_el ~key_prefix (page : Model.page) : t =
+let object_tabs_el ?(view = Views_view.view) ~key_prefix (page : Model.page) : t =
   match page.Model.page_uuid with
   | None -> Logseq_el.nothing
   | Some uuid ->
@@ -1452,12 +1509,12 @@ let object_tabs_el ~key_prefix (page : Model.page) : t =
       column ~key:(key_prefix ^ "-" ^ uuid) ~style_class:"page-tabs" ~min_width:0
         [ column ~style_class:"ui__tabs-content" ~margin_top:8 ~min_width:0
             [ box ~margin_left:4 ~min_width:0
-                [ Views_view.view ~kind ~owner:(Wire.Uuid uuid) ] ] ]
+                [ view ~kind ~owner:(Wire.Uuid uuid) ] ] ]
 
 let page_tabs_el (m : Model.t) : t =
   match m.Model.route_page with
   | Some page when page.Model.page_is_tag || page.Model.page_is_property ->
-      object_tabs_el ~key_prefix:"ptabs" page
+      object_tabs_el ~view:(Views_view.route_view ~virtualize:true) ~key_prefix:"ptabs" page
   | _ -> Logseq_el.nothing
 
 (* cljs page.cljs recycled? branch — soft-delete keeps the route and
@@ -1555,7 +1612,7 @@ let region (ms : Model.t Signal.signal) : t =
       else
       let shell =
         a.phase = b.phase
-        && a.route = b.route
+        && same_page_route a b
         && a.page_missing = b.page_missing
         && page_key a.route_page = page_key b.route_page
       in
@@ -1589,7 +1646,7 @@ let region (ms : Model.t Signal.signal) : t =
           (* cljs all_pages.cljs renders .ls-all-pages inside the page
              wrapper — the objects view mounts declaratively here *)
           column ~key:"graphs-view" ~style_class:"ls-all-pages" ~grow:1.
-            [ Views_view.view ~kind:Views_state.KAllPages
+            [ Views_view.route_view ~virtualize:true ~kind:Views_state.KAllPages
                 ~owner:(Wire.String "$$$views") ]
       | Model.Ready, Model.All_graphs -> Graphs_view.view ms
       | Model.Ready, Model.Page "Recycle" ->

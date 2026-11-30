@@ -1,5 +1,13 @@
 # Plugin API Migrations
 
+## LUI route publication
+
+`App.onRouteChanged` for page, journal and All Pages navigation runs after
+the destination and its initial view data are published. When a route opens
+by name or UUID, use the callback to read the committed destination. For
+example, call `logseq.Editor.getCurrentPage()` inside the callback when
+handling page navigation. The callback payload is unchanged.
+
 ## Closed property choice labels
 
 The properties UI displays an untitled closed choice using its typed

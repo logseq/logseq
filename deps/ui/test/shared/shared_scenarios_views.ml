@@ -206,11 +206,8 @@ let stale_view_data (h : ('m, 'a) host) ~finish =
       (* stale first: v2's response resolves while v1 is current *)
       h.release "thread-api/get-render-snapshots";
       h.after 20 (fun () ->
-          (* v1's fresh fetch is still parked — the view shows its
-             loading state; the one thing that must never paint is the
-             stale view's row *)
-          h.check "views: stale response did not paint"
-            (not (has s "text:Gamma"));
+          h.check "views: displayed rows survive until the latest response is ready"
+            (row_titles s = [ "Alpha" ]);
           h.release "thread-api/get-render-snapshots";
           h.after 20 (fun () ->
               h.check "views: fresh response painted"
