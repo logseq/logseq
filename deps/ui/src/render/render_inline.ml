@@ -2390,12 +2390,16 @@ and try_hash ~refs ~self s i =
     match find_sub s (i + 3) "]]" with
     | j when j > i + 3 ->
         let inner = sub s (i + 3) (j - i - 3) in
-        Some
-          ( (if Wire.is_uuid_string inner
-             then preview_link (resolved_tag_ref ~refs ~self inner)
-             else page_ref ~tag:true ~refs ~self ~table:false inner)
-          , j + 2 - i
-          , Rs_atomic ("#" ^ inner, "ed-tag") )
+        if Wire.is_uuid_string inner then
+          Some
+            ( preview_link (resolved_tag_ref ~refs ~self inner)
+            , j + 2 - i
+            , Rs_atomic (inner, "ed-tag ed-tag-ref") )
+        else
+          Some
+            ( page_ref ~tag:true ~refs ~self ~table:false inner
+            , j + 2 - i
+            , Rs_atomic ("#" ^ inner, "ed-tag") )
     | _ -> None
   else
     let n = String.length s in
