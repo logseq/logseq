@@ -317,42 +317,44 @@ let fragment_offset_at e ctx x y =
       (Lui_text.hit_test layout ((wx -. x0) /. scale, (wy -. y0) /. scale))
   end
 
-let fragment_line_ranges e ctx =
+let iter_fragment_line_ranges ~skip_hidden e ctx emit =
   let n = Array.length ctx.nodes in
-  if n = 0 || Array.length ctx.runs = 0 then ""
-  else begin
+  if n > 0 && Array.length ctx.runs > 0 then begin
     (* group consecutive runs sharing a baseline y into visual
        lines; each line's range unions its run spans. *)
-    let b = Buffer.create 128 in
     let cur_y = ref Float.nan and lo = ref max_int and hi = ref 0 in
+    let first = ref true in
     let flush () =
       if !lo < !hi then begin
-        if Buffer.length b > 0 then Buffer.add_char b ';';
-        Buffer.add_string b (Printf.sprintf "%d,%d" !lo !hi)
+        (* Concealed leading delimiters still belong to the first row. *)
+        let start = if skip_hidden && !first then fst ctx.runs.(0) else !lo in
+        first := false;
+        emit start !hi
       end
     in
     for i = 0 to n - 1 do
       let id = ctx.nodes.(i) in
-      let base, stop = run_at ctx i in
-      let text = Option.value ~default:"" (Lui_store.string_prop e.store id "text") in
-      let layout, _, y0 = e.text_layout id text in
-      Array.iter (fun (line : Lui_text.line_layout) ->
-        let y = y0 +. line.ll_top *. e.scale () in
-        let slo = base + line.ll_line.start in
-        let shi = min stop (base + line.ll_line.stop) in
-        if Float.is_nan !cur_y || abs_float (y -. !cur_y) < 1. then begin
-          cur_y := y;
-          lo := min !lo slo;
-          hi := max !hi shi
-        end else begin
-          flush ();
-          cur_y := y;
-          lo := slo;
-          hi := shi
-        end) layout.lay_lines
+      if not skip_hidden || Lui_store.string_prop e.store id "display" <> Some "none" then begin
+        let base, stop = run_at ctx i in
+        let text = Option.value ~default:"" (Lui_store.string_prop e.store id "text") in
+        let layout, _, y0 = e.text_layout id text in
+        Array.iter (fun (line : Lui_text.line_layout) ->
+          let y = y0 +. line.ll_top *. e.scale () in
+          let slo = base + line.ll_line.start in
+          let shi = min stop (base + line.ll_line.stop) in
+          if Float.is_nan !cur_y || abs_float (y -. !cur_y) < 1. then begin
+            cur_y := y;
+            lo := min !lo slo;
+            hi := max !hi shi
+          end else begin
+            flush ();
+            cur_y := y;
+            lo := slo;
+            hi := shi
+          end) layout.lay_lines
+      end
     done;
-    flush ();
-    Buffer.contents b
+    flush ()
   end
 
 let fragment_scroll_height e ctx =
@@ -447,27 +449,43 @@ let offset_at e ctx x y =
       ((wx-.surface.surface_x)/.scale,(wy-.surface.surface_y)/.scale) in
     source_offset ctx group surface ~bias:`Hit offset
 
-let line_ranges e ctx =
+let iter_line_ranges ?(skip_hidden = false) e ctx emit =
   match paragraph_views e ctx with
-  | None -> fragment_line_ranges e ctx
+  | None -> iter_fragment_line_ranges ~skip_hidden e ctx emit
   | Some views ->
-    let buffer=Buffer.create 128 in
     Array.iter (fun (group,surface) ->
       match surface with
       | None ->
-        let ranges=fragment_line_ranges e (group_context ctx group) in
-        if ranges<>"" then begin
-          if Buffer.length buffer>0 then Buffer.add_char buffer ';';
-          Buffer.add_string buffer ranges
-        end
+        iter_fragment_line_ranges ~skip_hidden e (group_context ctx group) emit
       | Some surface ->
       Array.iteri (fun index (line:Lui_text.line_layout) ->
         let first=source_offset ctx group surface ~bias:(if index=0 then `Before else `After) line.ll_line.start
         and last=source_offset ctx group surface ~bias:`After line.ll_line.stop in
-        if Buffer.length buffer>0 then Buffer.add_char buffer ';';
-        Buffer.add_string buffer (Printf.sprintf "%d,%d" first last))
-        surface.Text_engine.surface_layout.lay_lines) views;
-    Buffer.contents buffer
+        emit first last)
+        surface.Text_engine.surface_layout.lay_lines) views
+
+let line_ranges e ctx =
+  let buffer = Buffer.create 128 in
+  iter_line_ranges e ctx (fun first last ->
+    if Buffer.length buffer > 0 then Buffer.add_char buffer ';';
+    Printf.bprintf buffer "%d,%d" first last);
+  Buffer.contents buffer
+
+let accessibility_editor ~sink ~block_id ~source =
+  Option.bind !env (fun e ->
+    if Lui_store.string_prop e.store sink "source" <> Some source then None
+    else match ed_ctx e block_id with
+      | Some ctx when ctx.sink = sink && Array.length ctx.nodes = Array.length ctx.runs ->
+        Some (e, ctx)
+      | _ -> None)
+
+let accessibility_line_starts e ctx source =
+  let starts = ref [0] in
+  iter_line_ranges ~skip_hidden:true e ctx (fun first _ -> starts := first :: !starts);
+  (* The fragment measurement omits blank rows. Restore hard line starts,
+     including the empty final line after a trailing newline. *)
+  String.iteri (fun i c -> if c = '\n' then starts := (i + 1) :: !starts) source;
+  List.sort_uniq Int.compare !starts
 
 let scroll_height e ctx =
   match paragraph_views e ctx with
@@ -517,6 +535,78 @@ let selection_rects e ctx (first,last) =
          y=surface.surface_y+.rect.ry*.e.scale ()-.ctx.oy;
          w=rect.rw*.e.scale ();h=rect.rh*.e.scale ()})
         (Lui_text.selection_rects surface.surface_layout (!lo,!hi)))
+
+let accessibility_bounds e ctx ~clip ~caret =
+  let bounds = ref [] in
+  let scale = e.scale () in
+  let add first last rect =
+    let rect = Lui_scene.rect_intersect clip rect in
+    if not (Lui_scene.rect_empty rect) then
+      bounds := (first, last, rect) :: !bounds in
+  (* These are the same indivisible shaped units and line boxes used by
+     selection_rects. Walk them once instead of selecting each character
+     independently, which would repeatedly scan the entire layout. *)
+  let units (layout : Lui_text.layout) x y emit =
+    Array.iter (fun (line : Lui_text.line_layout) ->
+      let top = y +. line.ll_top *. scale and h = line.ll_height *. scale in
+      if top < clip.Lui_scene.y +. clip.h && top +. h > clip.y then
+        Array.iter (fun (unit : Lui_text.cunit) ->
+          let rect = Lui_scene.rect (x +. unit.cx0 *. scale) top
+            ((unit.cx1 -. unit.cx0) *. scale) h in
+          emit unit.cs unit.ce rect)
+          line.ll_units)
+      layout.lay_lines in
+  let fragment index =
+    let node = ctx.nodes.(index) in
+    let first, last = ctx.runs.(index) in
+    let rect = e.rect_of node in
+    if first < last && not (Lui_scene.rect_empty (Lui_scene.rect_intersect clip rect))
+       && Lui_store.string_prop e.store node "display" <> Some "none" then
+      if ctx.kinds.(index) = "a" then add first last rect
+      else
+        match Lui_store.string_prop e.store node "text" with
+        | None -> ()
+        | Some text ->
+          let layout, x, y = e.text_layout node text in
+          units layout x y (fun lo hi rect ->
+            let lo = first + lo and hi = min last (first + hi) in
+            if lo < hi then add lo hi rect) in
+  (match paragraph_views e ctx with
+   | None -> Array.iteri (fun index _ -> fragment index) ctx.nodes
+   | Some views ->
+     Array.iter (fun (group, surface) ->
+       match surface with
+       | None -> Array.iter fragment group.group_indices
+       | Some surface ->
+         (* Walk the source projections in display order. Ignore padding
+            and collapsed markup, which lack a drawn source interval. *)
+         let ranges = Array.to_list group.group_indices
+           |> List.filter_map (fun index ->
+             let first, last = ctx.runs.(index) in
+             let range = Hashtbl.find surface.Text_engine.surface_ranges ctx.nodes.(index) in
+             if range.content_lo >= range.content_hi || first >= last then None
+             else Some (range.content_lo, range.content_hi, first, last, ctx.kinds.(index) = "a"))
+           |> List.sort (fun (a, _, _, _, _) (b, _, _, _, _) -> Int.compare a b)
+           |> ref in
+         let rec emit lo hi rect = function
+           | (start, stop, first, last, atomic) :: rest when start < hi ->
+             if lo < stop then begin
+               let a, b = if atomic then first, last
+                 else first + max 0 (lo - start), min last (first + hi - start) in
+               if a < b then add a b rect
+             end;
+             emit lo hi rect rest
+           | _ -> () in
+         let rec discard_before lo = function
+           | (_, stop, _, _, _) :: rest when stop <= lo -> discard_before lo rest
+           | remaining -> remaining in
+         units surface.surface_layout surface.surface_x surface.surface_y (fun lo hi rect ->
+           ranges := discard_before lo !ranges;
+           emit lo hi rect !ranges))
+       views);
+  let x, y, h = caret_rect e ctx caret in
+  add caret caret (Lui_scene.rect (ctx.ox +. x) (ctx.oy +. y) scale h);
+  !bounds
 
 (* ---------- ref resolution (domops.rs twin) ----------
 

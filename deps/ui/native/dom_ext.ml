@@ -623,6 +623,33 @@ type rect_request = {
   reject_rect : exn -> unit;
 }
 let rect_requests : (int, rect_request) Hashtbl.t = Hashtbl.create 4
+
+type rect_measurement = {
+  mutable rect_pending_flag : bool;
+  mutable rect_completed : int;
+  mutable rect_consumed : int;
+}
+
+let node_rect_measurements : (int, rect_measurement) Hashtbl.t =
+  Hashtbl.create 32
+let ref_rect_measurements : (string, rect_measurement) Hashtbl.t =
+  Hashtbl.create 32
+
+let measurement_in table key =
+  match Hashtbl.find_opt table key with
+  | Some measurement -> measurement
+  | None ->
+      let measurement =
+        { rect_pending_flag = false; rect_completed = 0; rect_consumed = 0 }
+      in
+      Hashtbl.replace table key measurement;
+      measurement
+
+let note_measurement table key =
+  let measurement = measurement_in table key in
+  measurement.rect_pending_flag <- false;
+  measurement.rect_completed <- measurement.rect_completed + 1
+
 let next_rect_request = ref 0
 
 let measure_rect identifier =
@@ -636,6 +663,13 @@ let measure_rect identifier =
                                   ("measurement-id", Js.Json.number (float_of_int id))])])) )
 
 let note_node_rect (j : Js.Json.t) : bool =
+  Option.iter
+    (fun id -> note_measurement node_rect_measurements (int_of_float id))
+    (num_prop "nodeId" j);
+  (match prop "ref" j with
+   | Js.Json.JObject _ as ref_ ->
+       Option.iter (note_measurement ref_rect_measurements) (ref_key_of ref_)
+   | _ -> ());
   (match num_prop "measurement-id" (prop "ref" j) with
    | None -> ()
    | Some number ->
@@ -679,45 +713,94 @@ let note_node_rect (j : Js.Json.t) : bool =
   node_changed || ref_changed
 
 let request_measure (el : element) : unit =
-  Host.dom_op "measure-node"
-    (Js.Json.stringify (Js.Json.JObject [("ref", el)]))
+  let should_send =
+    match num_prop "node-id" el, ref_key_of el with
+    | Some id, _ ->
+        let measurement =
+          measurement_in node_rect_measurements (int_of_float id)
+        in
+        if measurement.rect_pending_flag then false
+        else (
+          measurement.rect_pending_flag <- true;
+          true)
+    | None, Some key ->
+        let measurement = measurement_in ref_rect_measurements key in
+        if measurement.rect_pending_flag then false
+        else (
+          measurement.rect_pending_flag <- true;
+          true)
+    | None, None -> false
+  in
+  if should_send then
+    Host.dom_op "measure-node"
+      (Js.Json.stringify (Js.Json.JObject [("ref", el)]))
 
 let bounding_rect (el : element) : rect =
   match prop "rect" el with
   | Js.Json.JObject _ as r -> r
   | _ -> (
-      (* fire measure-node for anything the host resolves: a node-id or
-         a "#ref"/"ref-id" identifier handle *)
-      (match num_prop "node-id" el, ref_key_of el with
-       | None, None -> ()
-       | _ -> request_measure el);
       match Option.map int_of_float (num_prop "node-id" el) with
-      | Some id -> (
-          match Hashtbl.find_opt rect_store id with
-          | Some r -> r
-          | None -> Js.Json.JObject [])
+      | Some id ->
+          let measurement = measurement_in node_rect_measurements id in
+          if (not measurement.rect_pending_flag)
+             && measurement.rect_completed = measurement.rect_consumed
+          then request_measure el;
+          let result =
+            match Hashtbl.find_opt rect_store id with
+            | Some r -> r
+            | None -> Js.Json.JObject []
+          in
+          if (not measurement.rect_pending_flag)
+             && measurement.rect_completed > measurement.rect_consumed
+          then measurement.rect_consumed <- measurement.rect_completed;
+          result
       | None -> (
           match ref_key_of el with
           | Some k ->
-              Option.value (Hashtbl.find_opt ref_rect_store k)
-                ~default:(Js.Json.JObject [])
+              let measurement = measurement_in ref_rect_measurements k in
+              if (not measurement.rect_pending_flag)
+                 && measurement.rect_completed = measurement.rect_consumed
+              then request_measure el;
+              let result =
+                Option.value (Hashtbl.find_opt ref_rect_store k)
+                  ~default:(Js.Json.JObject [])
+              in
+              if (not measurement.rect_pending_flag)
+                 && measurement.rect_completed > measurement.rect_consumed
+              then measurement.rect_consumed <- measurement.rect_completed;
+              result
           | None -> Js.Json.JObject []))
 
-(* A resolvable element (node-id or "#ref"/"ref-id" handle) whose rect
-   hasn't landed in the stores yet is pending — [bounding_rect] fires
-   the measure-node request, so polling this flips to false once the
-   host replies. Elements the host can't resolve never go pending: an
-   empty rect from them is a real zero, not "unmeasured". *)
+(* A resolvable element (node-id or "#ref"/"ref-id" handle) is pending
+   while a fresh measurement request is in flight. Once a response is
+   consumed by [bounding_rect], the next polling cycle starts another
+   measurement so a cached pre-scroll rect cannot satisfy a later query.
+   Elements the host can't resolve never go pending: an empty rect from
+   them is a real zero, not "unmeasured". *)
 let rect_pending (el : element) : bool =
   match prop "rect" el with
   | Js.Json.JObject (_ :: _) -> false
   | _ -> (
       match num_prop "node-id" el, ref_key_of el with
       | None, None -> false
-      | _ -> (
-          match bounding_rect el with
-          | Js.Json.JObject [] -> true
-          | _ -> false))
+      | Some id, _ ->
+          let measurement =
+            measurement_in node_rect_measurements (int_of_float id)
+          in
+          if measurement.rect_pending_flag then true
+          else if measurement.rect_completed > measurement.rect_consumed
+          then false
+          else (
+            request_measure el;
+            true)
+      | None, Some key ->
+          let measurement = measurement_in ref_rect_measurements key in
+          if measurement.rect_pending_flag then true
+          else if measurement.rect_completed > measurement.rect_consumed
+          then false
+          else (
+            request_measure el;
+            true))
 
 (* <img> natural size — same fire-and-poll convention as rects: the
    "natural-size" dom-op makes the host measure the decoded image and
@@ -732,12 +815,14 @@ let prune_nodes alive =
   let keep id value = if alive id then Some value else None in
   Hashtbl.filter_map_inplace keep overlays;
   Hashtbl.filter_map_inplace keep rect_store;
+  Hashtbl.filter_map_inplace keep node_rect_measurements;
   Hashtbl.filter_map_inplace keep natural_store;
   Hashtbl.filter_map_inplace (fun key id ->
     if alive id then Some id
     else begin
       Hashtbl.remove live_fields key;
       Hashtbl.remove ref_rect_store key;
+      Hashtbl.remove ref_rect_measurements key;
       None
     end) reference_owners
 

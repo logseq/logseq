@@ -1693,17 +1693,15 @@ and run_command st repo (cid : string) =
     close st;
     st.svs.Svs.exec_palette_command cid)
   else
-  let nav hash target =
+  let nav hash =
     (* navigation intent, same as goto_page: commit and close any
        in-progress edit — go/journals etc. can target the current route,
        where the hash no-ops and no later hook clears the editor *)
     st.svs.Svs.exit_edit ();
     close st;
     let target_hash = st.svs.Svs.nav_hash hash in
-    (* setting an identical hash fires no hashchange, so resolve would
-       never run and the cleared route would stick on the empty view *)
+    (* Setting an identical hash emits no navigation event. *)
     let same = Ui_services.nav_hash () = target_hash in
-    st.svs.Svs.send_navigate target;
     Ui_services.nav_set_hash target_hash;
     if same then st.svs.Svs.resolve_route ()
   in
@@ -1761,15 +1759,15 @@ and run_command st repo (cid : string) =
           { v with filter = Some G_themes; input = "" });
       st.svs.Svs.set_input_value "";
       refresh st
-  | "go/home" -> nav "#/" Svs.Nav_home
+  | "go/home" -> nav "#/"
   | "go/journals" ->
       (* cljs go-to-journals! — #/all-journals when a default-home page
          owns #/ *)
       ignore
-        (let* (h, r) = st.svs.Svs.journals_target () in
-         Ui_task.resolve (nav h r; st.svs.Svs.scroll_to_top ()))
-  | "go/all-graphs" -> nav "#/graphs" Svs.Nav_all_graphs
-  | "go/all-pages" -> nav "#/all-pages" Svs.Nav_all_pages
+        (let* hash = st.svs.Svs.journals_target () in
+         Ui_task.resolve (nav hash))
+  | "go/all-graphs" -> nav "#/graphs"
+  | "go/all-pages" -> nav "#/all-pages"
   | "ui/toggle-settings" ->
       (* cljs toggle-settings-modal! — toggles the settings dialog,
          not the #/settings route *)
@@ -1794,7 +1792,7 @@ and run_command st repo (cid : string) =
       close st;
       let day = Option.value (cur_day ()) ~default:(st.svs.Svs.today_journal_day ()) in
       goto_journal_day (st.svs.Svs.shift_journal_day day (-1)))
-  | "graph/add" -> nav "#/graphs" Svs.Nav_all_graphs
+  | "graph/add" -> nav "#/graphs"
   | "graph/open" | "graph/remove" ->
       close st;
       st.svs.Svs.dialogs_open (if cid = "graph/open" then "graph-open" else "graph-remove")
