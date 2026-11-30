@@ -24,10 +24,11 @@ let create_today_journal : (unit -> unit Js.Promise.t) ref =
 (* A block reference arms a scroll target for the next or current viewer. *)
 let ref_hl : Model.hl option ref = ref None
 
-let same_pdf (left : Model.pdf_asset) (right : Model.pdf_asset) =
-  left.pdf_key = right.pdf_key
-  && left.pdf_block_uuid = right.pdf_block_uuid
-  && left.pdf_block_db_id = right.pdf_block_db_id
+let same_pdf (opened : Model.pdf_asset) (requested : Model.pdf_asset) =
+  opened.pdf_key = requested.pdf_key
+  && opened.pdf_block_uuid = requested.pdf_block_uuid
+  && (requested.pdf_block_db_id = None
+      || opened.pdf_block_db_id = requested.pdf_block_db_id)
 
 (* cljs set-current-pdf!: same identity is a no-op; a different pdf
    settles through nil (unmount) first — imperative teardown handles the
