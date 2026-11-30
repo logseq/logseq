@@ -1934,14 +1934,23 @@ let title_for_edit (title : string) : string Js.Promise.t =
               match Hashtbl.find_opt tbl u with
               | None -> ()
               | Some t ->
-                  Buffer.add_substring b title !cursor
-                    ((if has_hash then i - 1 else i) - !cursor);
-                  if has_hash then Buffer.add_char b '#';
-                  Buffer.add_string b
-                    (if has_hash && not (String.exists Title_refs.is_name_end t)
-                     then t
-                     else "[[" ^ t ^ "]]");
-                  cursor := e)
+                  let bare_tag =
+                    has_hash && not (String.exists Title_refs.is_name_end t)
+                  in
+                  let bracketed_end = t ^ "]]" in
+                  (* Keep the UUID if the label would close the ref early. *)
+                  if bare_tag
+                     || (t = String.trim t
+                         && Title_refs.find_close bracketed_end 0
+                            = Some (String.length t))
+                  then begin
+                    Buffer.add_substring b title !cursor
+                      ((if has_hash then i - 1 else i) - !cursor);
+                    if has_hash then Buffer.add_char b '#';
+                    Buffer.add_string b
+                      (if bare_tag then t else "[[" ^ bracketed_end);
+                    cursor := e
+                  end)
             toks;
           Buffer.add_substring b title !cursor (n - !cursor);
           Js.Promise.resolve (Buffer.contents b))

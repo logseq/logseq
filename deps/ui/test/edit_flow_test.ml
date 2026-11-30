@@ -1027,8 +1027,10 @@ let test_quick_add_resync_preserves_saved_draft (h : host) =
   let previous_worker = !Runtime.worker in
   let uuid = "quick-note" in
   let tag_uuid = "cf8930ea-8c00-40d0-a000-000000000123" in
-  let title = "Saved Quick Add draft #[[Project Alpha]]" in
-  let stored_title = "Saved Quick Add draft #[[" ^ tag_uuid ^ "]]" in
+  let bracket_tag_uuid = "cf8930ea-8c00-40d0-a000-000000000124" in
+  let bracket_ref = "#[[" ^ bracket_tag_uuid ^ "]]" in
+  let title = "Saved Quick Add draft #[[Project Alpha]] " ^ bracket_ref in
+  let stored_title = "Saved Quick Add draft #[[" ^ tag_uuid ^ "]] " ^ bracket_ref in
   Quick_add_state.set (fun _ ->
     { page_uuid = Some "quick-page"; blocks = [Test_check.block uuid ""] });
   S.set (fun st ->
@@ -1048,13 +1050,18 @@ let test_quick_add_resync_preserves_saved_draft (h : host) =
         Js.Promise.resolve (W.Map
           [W.kw "block/title", W.String "Project Alpha";
            W.kw "block/name", W.String "project alpha"])
+    | "thread-api/pull", [_; _; W.Array [W.Keyword "block/uuid"; W.Uuid tag]]
+      when tag = bracket_tag_uuid ->
+        Js.Promise.resolve (W.Map
+          [W.kw "block/title", W.String "[QA]";
+           W.kw "block/name", W.String "[qa]"])
     | _ -> worker.Worker_client.invoke_fn name args) };
   let* () = Ops.resync_open_editor () in
   let current = editing_now () in
   Runtime.worker := previous_worker;
   Quick_add_state.set (fun _ -> previous_quick_add);
   reset_editor ();
-  check "Quick Add resync preserves the saved draft, multiword tag and caret"
+  check "Quick Add resync preserves the saved draft, tag identities and caret"
     (current.S.buffer = title && current.S.model.EM.caret = String.length title);
   Js.Promise.resolve ()
 
