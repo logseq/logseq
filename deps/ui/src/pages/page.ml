@@ -38,7 +38,7 @@ let breadcrumb_row (items : (string * string * string) list) : t list =
       (text ~key:("bcsep-" ^ key_id) ~style_class:"breadcrumb__separator"
          ~padding_horizontal:4 ~value:"/" [])
   and crumb key_id label hash =
-    row ~key:("bcseg-" ^ key_id) ~min_width:0 ~shrink:1.
+    row ~key:("bcseg-" ^ key_id) ~min_width:0 ~max_width:224 ~shrink:1.
       ~style_class:"breadcrumb__segment"
       [link ~key:("bclink-" ^ key_id) ~min_width:0 ~grow:1.
       ~url:(Runtime.nav_hash hash) ~target:`self_

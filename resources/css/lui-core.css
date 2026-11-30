@@ -1454,7 +1454,6 @@ a.page-title {
   display: inline-flex;
   align-items: center;
   min-width: 0;
-  max-width: var(--breadcrumb-segment-max-width, 28ch);
   vertical-align: middle;
 }
 
@@ -1464,10 +1463,6 @@ a.page-title {
   text-overflow: ellipsis;
   white-space: nowrap;
   vertical-align: middle;
-}
-
-.breadcrumb--block-page {
-  --breadcrumb-segment-max-width: 28ch;
 }
 
 /* ============================ Outliner =================================== */
