@@ -439,7 +439,6 @@ let ensure_attached (repo : string) : string =
             | None -> spawn_daemon repo
           in
           Hashtbl.replace attached key (pid, port, base);
-          record_last_repo repo;
           base)
 
 (* Cold-start overlap: spawn the graph's daemon on a background thread
@@ -579,15 +578,17 @@ let ipc (args : Wire.t list) : Wire.t Js.Promise.t =
           boot_mark "ipc getGraphs";
           Host.enqueue (fun () ->
               resolve (Wire.Array (list_repo_names ())))
-      | [ Wire.String "db-worker-runtime"; Wire.String repo; _ ] ->
+      | [ Wire.String "db-worker-runtime"; Wire.String repo; options ] ->
           boot_mark ("ipc db-worker-runtime " ^ repo);
+          let background = Wire.get options "background?" = Some (Wire.Bool true) in
           let base = ensure_attached repo in
+          if not background then record_last_repo repo;
           Host.enqueue (fun () ->
               resolve
                 (Wire.Map [ (Wire.kw "base-url", Wire.String base) ]));
           (* launchctl calls take ~300ms — keep them off the ipc
              resolution path *)
-          ensure_login_daemon repo
+          if not background then ensure_login_daemon repo
       | [ Wire.String "releaseDbWorkerRuntime"; Wire.String repo ] ->
           (* detach only — the daemon keeps the repo open so a later
              attach (or the next app launch) is instant *)
@@ -719,6 +720,8 @@ type transport =
   ; mutable sse : sse_state option
   ; mutable sink : string -> Wire.t -> unit
   ; pending : (string * Wire.t list) Queue.t
+  ; opening : (string, int) Hashtbl.t
+  ; importing : (string, string option) Hashtbl.t
   ; dead : string Js.Promise.t
   }
 
@@ -860,7 +863,7 @@ let attach (t : transport) (repo : string) (base_url : string) : unit =
   boot_mark ("sse attach " ^ repo);
   ignore (Thread.create (fun () -> sse_thread t host port state) ())
 
-let list_graphs () : Wire.t Js.Promise.t =
+let list_graphs t : Wire.t Js.Promise.t =
   let* graphs = ipc [ Wire.String "getGraphs" ] in
   let names =
     match graphs with
@@ -869,7 +872,9 @@ let list_graphs () : Wire.t Js.Promise.t =
   in
   Js.Promise.resolve
     (Wire.Array
-       (List.map (fun w -> Wire.Map [ (Wire.kw "name", w) ]) names))
+       (List.filter_map (function
+          | Wire.String repo when Hashtbl.mem t.importing repo -> None
+          | w -> Some (Wire.Map [ (Wire.kw "name", w) ])) names))
 
 let flush_pending (t : transport) : unit Js.Promise.t =
   let rec loop () =
@@ -881,35 +886,83 @@ let flush_pending (t : transport) : unit Js.Promise.t =
   in
   loop ()
 
+let runtime_base repo options =
+  let* runtime = ipc [ Wire.String "db-worker-runtime"; Wire.String repo; options ] in
+  match Wire.map_get_string runtime "base-url" with
+  | Some base when base <> "" -> Js.Promise.resolve base
+  | _ -> Js.Promise.reject (Failure ("db-worker-runtime returned no base-url for " ^ repo))
+
 let invoke (t : transport) (name : string) (args : Wire.t list) :
     Wire.t Js.Promise.t =
-  match name with
-  | "thread-api/init" -> Js.Promise.resolve Wire.Nil
-  | "thread-api/list-db" -> list_graphs ()
-  | "thread-api/create-or-open-db" -> (
-      match args with
-      | Wire.String repo :: _ ->
-          let* rt =
-            ipc
-              [ Wire.String "db-worker-runtime"
-              ; Wire.String repo
-              ; Wire.Map [] ]
+  match name, args with
+  | "thread-api/init", _ -> Js.Promise.resolve Wire.Nil
+  | "thread-api/list-db", _ -> list_graphs t
+  | "thread-api/create-or-open-db", Wire.String repo :: options :: _
+    when Wire.get options "background?" = Some (Wire.Bool true) ->
+        let db_path =
+          Filename.concat (Filename.concat (graphs_dir ()) (encode_graph repo)) "db.sqlite"
+        in
+        if Hashtbl.mem t.opening repo || Hashtbl.mem t.importing repo
+           || Sys.file_exists db_path
+        then Js.Promise.reject (Failure ("Import target is already in use: " ^ repo))
+        else begin
+          (* Only import and rollback use this worker until normal activation.
+             Keep the current graph's invokes and event stream attached. *)
+          Hashtbl.replace t.importing repo None;
+          let* base = runtime_base repo options in
+          Hashtbl.replace t.importing repo (Some base);
+          post_invoke base name args
+        end
+  | "thread-api/create-or-open-db", Wire.String repo :: _ ->
+        if Hashtbl.mem t.importing repo then
+          Js.Promise.reject (Failure ("Graph import is in progress: " ^ repo))
+        else begin
+          let count = Option.value (Hashtbl.find_opt t.opening repo) ~default:0 in
+          Hashtbl.replace t.opening repo (count + 1);
+          let release () =
+            match Hashtbl.find t.opening repo with
+            | 1 -> Hashtbl.remove t.opening repo
+            | count -> Hashtbl.replace t.opening repo (count - 1)
           in
-          (match Wire.map_get_string rt "base-url" with
-           | Some base when base <> "" ->
-               if base <> t.base_url then (
-                 (if t.repo <> "" && t.repo <> repo then
-                    ignore
-                      (ipc
-                         [ Wire.String "releaseDbWorkerRuntime"
-                         ; Wire.String t.repo ]));
-                 attach t repo base)
-           | _ ->
-               failwith
-                 ("db-worker-runtime returned no base-url for " ^ repo));
-          let* _ = flush_pending t in
-          post_invoke t.base_url name args
-      | _ -> Js.Promise.reject (Failure "create-or-open-db: bad args"))
+          (let* result =
+            let* base = runtime_base repo (Wire.Map []) in
+            if base <> t.base_url then begin
+              if t.repo <> "" && t.repo <> repo then
+                ignore (ipc [ Wire.String "releaseDbWorkerRuntime"; Wire.String t.repo ]);
+              attach t repo base
+            end;
+            let* _ = flush_pending t in
+            post_invoke base name args
+          in
+          release ();
+          Js.Promise.resolve result)
+          |> Js.Promise.catch (fun error ->
+                 release ();
+                 Js.Promise.reject error)
+        end
+  | "thread-api/create-or-open-db", _ ->
+      Js.Promise.reject (Failure "create-or-open-db: bad args")
+  | "thread-api/import-file-graph", Wire.String repo :: _
+    when Hashtbl.mem t.importing repo ->
+      (match Hashtbl.find t.importing repo with
+       | Some base -> post_invoke base name args
+       | None -> Js.Promise.reject (Failure ("Import worker is not ready for " ^ repo)))
+  | "ui/finish-file-graph-import", [ Wire.String repo ] ->
+      Hashtbl.remove t.importing repo;
+      Js.Promise.resolve Wire.Nil
+  | "thread-api/unsafe-unlink-db", Wire.String repo :: options :: _
+    when Wire.get options "background?" = Some (Wire.Bool true) ->
+      (match Hashtbl.find_opt t.importing repo with
+       | None | Some None ->
+           Hashtbl.remove t.importing repo;
+           Js.Promise.resolve Wire.Nil
+       | Some (Some base) ->
+           (let* result = post_invoke base name args in
+            Hashtbl.remove t.importing repo;
+            Js.Promise.resolve result)
+           |> Js.Promise.catch (fun error ->
+                  Hashtbl.remove t.importing repo;
+                  Js.Promise.reject error))
   | _ ->
       if t.base_url = "" then (
         Queue.add (name, args) t.pending;
@@ -922,6 +975,8 @@ let create_transport () : transport =
   ; sse = None
   ; sink = (fun _ _ -> ())
   ; pending = Queue.create ()
+  ; opening = Hashtbl.create 4
+  ; importing = Hashtbl.create 4
   ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())
   }
 

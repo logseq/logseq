@@ -111,7 +111,11 @@ let onmessage (sink : sink) worker event =
   | None -> handle_frame sink data
 
 (* invoke qkw (e.g. "thread-api/init") with decoded wire args *)
-let invoke t name args = t.invoke_fn name args
+let invoke t name args =
+  match name with
+  (* The SDL transport alone holds a staging reservation. *)
+  | "ui/finish-file-graph-import" -> Js.Promise.resolve Wire.Nil
+  | _ -> t.invoke_fn name args
 
 let invoke1 t name a = invoke t name [ a ]
 let invoke2 t name a b = invoke t name [ a; b ]
