@@ -3196,10 +3196,10 @@ let () =
     | None -> id
   in
   let reveal_ax_node id = apply_actions (Ui.scroll_show ui store (ax_rect_node id)) in
-  let press_ax_node ?(link = false) id =
+  let press_ax_node ?(link = false) ?(bounds = shifted_rect) id =
     reveal_ax_node id;
     populate_rects ();
-    let r = shifted_rect id in
+    let r = bounds id in
     let x = r.x +. r.w /. 2. and y = r.y +. r.h /. 2. in
     let path = hit_path ~spatial:(spatial_index ()) store rects ~x ~y in
     let target =
@@ -3337,6 +3337,9 @@ let () =
     end;
     Hashtbl.find_opt linux_ax_frames id
   in
+  let linux_press_rect id =
+    Option.value (linux_ax_rect id) ~default:Rects.zero
+  in
   let linux_block_edit_target (node : Lui_a11y.node_a11y) =
     match node.name with
     | Some name when String.trim name <> "" && name <> "\u{200b}" ->
@@ -3384,7 +3387,7 @@ let () =
       ~dispatch:(fun event -> apply_action (Dispatch event))
       ~pressable:(fun node -> Option.is_some (linux_block_edit_target node))
       ~press:(fun (node : Lui_a11y.node_a11y) ->
-        if node.role = Link then press_ax_node ~link:true node.id
+        if node.role = Link then press_ax_node ~link:true ~bounds:linux_press_rect node.id
         else linux_enter_block_editor linux_block_edit_target node)
       ~edit_link:(fun (node : Lui_a11y.node_a11y) ->
         linux_link_is_editable node.id && linux_enter_block_editor ax_link_edit_target node)
