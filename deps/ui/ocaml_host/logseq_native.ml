@@ -2672,7 +2672,11 @@ let () =
             | _ -> false)
       | _ -> false in
   let handle_input input =
-    if handle_windowed_input input then (on_component_input (); []) else handle_input input
+    match input with
+    | Input.Wheel_mods (_, dy, mods) when mods.ctrl && Asset_dom.zoom_lightbox_by_wheel dy ->
+        on_component_input (); []
+    | _ when handle_windowed_input input -> on_component_input (); []
+    | _ -> handle_input input
   in
   let e = Sdl.Event.create () in
   (* Scripted-input channel: LOGSEQ_NATIVE_INPUT_FIFO=<path> reads one

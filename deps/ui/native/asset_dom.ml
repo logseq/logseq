@@ -222,12 +222,22 @@ let preview_images (_items : Wire.t list) : unit = ()
 let lightbox_key = "native-asset-lightbox"
 
 let lightbox_pinch_handler = ref None
+let lightbox_wheel_handler = ref None
 let lightbox_natural_size_handler = ref None
 
-let close_image_lightbox () =
+let clear_lightbox_handlers () =
   lightbox_pinch_handler := None;
-  lightbox_natural_size_handler := None;
+  lightbox_wheel_handler := None;
+  lightbox_natural_size_handler := None
+
+let close_image_lightbox () =
+  clear_lightbox_handlers ();
   Properties_state.remove_view_overlay lightbox_key
+
+let zoom_lightbox_by_wheel delta =
+  match !lightbox_wheel_handler with
+  | Some zoom when delta <> 0. -> zoom delta; true
+  | _ -> false
 
 (* Modal surfaces are positioned by the native host, so the generic
    viewport_cover adapter's fixed/inset properties are invalid on a
@@ -240,12 +250,12 @@ let viewport_modal_cover (elem : Lui_elements.t) : Lui_elements.t =
   Lui_ui.height_viewport context node 1.;
   node
 
-(* Collect the document's asset image sources in document order, the
-   native twin of web's query of ".asset-container img": the snapshot
-   exposes typed images as img with a src attr. *)
-let lightbox_sources () : string array =
+(* The native DOM snapshot exposes each mounted image and its source. *)
+let lightbox_images () =
   Dom_ext.doc_query_selector_all ".asset-container img"
-  |> List.filter_map (fun el -> Dom_ext.get_attribute el "src")
+  |> List.filter_map (fun el ->
+      Option.map (fun src -> Dom_ext.node_id_of el, src)
+        (Dom_ext.get_attribute el "src"))
   |> Array.of_list
 
 (* Native retained-overlay approximation of the web PhotoSwipe surface.
@@ -400,6 +410,12 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
     | 1 when scale > 0. -> set_zoom (Runtime.signal_get zoom_scale *. scale)
     | 2 when Runtime.signal_get zoom_scale < 1.05 -> set_zoom 1.
     | _ -> ());
+  let wheel_handler = Some (fun delta ->
+    (* SDL wheel units are lines, with positive values scrolling up. *)
+    set_zoom (Runtime.signal_get zoom_scale *. (2. ** (delta *. 0.05)))) in
+  lightbox_wheel_handler := wheel_handler;
+  Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
+    if !lightbox_wheel_handler == wheel_handler then clear_lightbox_handlers ());
   lightbox_natural_size_handler := Some (fun () ->
     measure_natural_size
       (if Runtime.signal_get zoomed then "native-lightbox-zoomed-image"
@@ -487,27 +503,20 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
                        ~on_press:(fun _ -> close ()) [] ] ] ] ] ])
     context parent
 
-let open_image_lightbox ~source ~alt =
-  let collected = lightbox_sources () in
-  let rec find i =
-    if i >= Array.length collected then -1
-    else if collected.(i) = source then i
-    else find (i + 1)
-  in
-  (* a clicked image outside .asset-container — a PDF area capture —
-     is not part of the document sequence; show it alone rather than
-     the first collected image *)
-  let sources, start =
-    match find 0 with
-    | -1 -> [| source |], 0
-    | i -> collected, i
-  in
+let show_image_lightbox ~sources ~start ~alt =
   ignore
     (Properties_state.push_view_overlay_ctxfree ~key:lightbox_key
        ~view:(image_lightbox_view ~sources ~start ~alt)
-       ~on_escape:(fun () ->
-         lightbox_pinch_handler := None;
-         lightbox_natural_size_handler := None))
+       ~on_escape:clear_lightbox_handlers)
+
+let open_image_lightbox ~source ~alt =
+  show_image_lightbox ~sources:[| source |] ~start:0 ~alt
+
+let open_asset_lightbox ~clicked ~source ~alt =
+  let images = lightbox_images () in
+  match Array.find_index (fun (id, _) -> id = Some clicked) images with
+  | Some start -> show_image_lightbox ~sources:(Array.map snd images) ~start ~alt
+  | None -> open_image_lightbox ~source ~alt
 
 (* minimal asset render — the asset extension tag carries the block
    uuid + stored file path so the Swift renderer can resolve it *)
@@ -546,18 +555,24 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
            | Some url when url <> "" -> url
            | _ -> asset_source file
          in
-         if image_extension ext then
+         if image_extension ext then begin
+           let clicked = ref None in
+           let open_ () = Option.iter (fun node ->
+               open_asset_lightbox ~clicked:node ~source ~alt:file) !clicked in
            Ui_parts.pressable
-             ~on_press:(fun _ -> open_image_lightbox ~source ~alt:file)
+             ~on_press:(fun _ -> open_ ())
              (Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
                 ~container_relative_frame:`horizontal
                 ~on_navigation_key:(fun nav ->
                   match nav.Lui_elements.key with
-                  | "Enter" | " " ->
-                      open_image_lightbox ~source ~alt:file
+                  | "Enter" | " " -> open_ ()
                   | _ -> ())
-                [ Lui_elements.image ~url:source
-                    ~alt:file ~container_relative_frame:`horizontal [] ])
+                [ (fun context parent ->
+                    let node = Lui_elements.image ~url:source
+                        ~alt:file ~container_relative_frame:`horizontal [] context parent in
+                    clicked := Some node;
+                    node) ])
+         end
          else if audio_extension ext then
            Logseq_el.el ~key:("au-" ^ uuid) ~tag:"audio"
              ~ext_props:(( "src", Lui_protocol.StringValue source ) :: media_props b false)
