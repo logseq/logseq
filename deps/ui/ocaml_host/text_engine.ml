@@ -387,10 +387,10 @@ let slot_of t run_font gid sub shade scale scene =
 let emit_glyph t scene ~scale ~pen ~baseline ~font ~gid ~g_y ~fg =
   let ix = Float.floor pen in
   let n = Lui_text.subpixel_positions ~scale font in
-  let sub =
-    if n <= 1 then 0
-    else min (n - 1) (int_of_float ((pen -. ix) *. float n +. 0.5))
-  in
+  (* The closest phase can be the first slot of the next pixel.
+     Clamping to this pixel's last slot shifts those glyphs left. *)
+  let slot = int_of_float ((pen -. ix) *. float n +. 0.5) in
+  let ix = ix +. float (slot / n) and sub = slot mod n in
   match slot_of t font gid sub (shade_of fg) scale scene with
   | None -> false
   | Some s ->
