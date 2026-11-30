@@ -327,6 +327,10 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
     Ui_services.viewport_height_signal ~scheduler:context.Lui_ui.ui_scheduler
       ~scope:context.Lui_ui.ui_scope
   in
+  let zoom_viewport_width w =
+    let inset = if count > 1 then 176. else 64. in
+    max 320 (int_of_float (w -. inset))
+  in
   let rec measure_natural_size identifier attempts =
     let retry () =
       if attempts > 1 then
@@ -366,9 +370,7 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
     Ui_parts.pressable ~on_press:(fun _ -> press_image ())
       (Lui_elements.column ~key:"lb-zoom-hit-column"
          [ Ui_parts.int_prop Lui_protocol.WidthValue
-             ~value_signal:(reactive
-                            (fun w -> max 320 (int_of_float (w -. 176.)))
-                            viewport_width)
+             ~value_signal:(reactive zoom_viewport_width viewport_width)
              (Ui_parts.int_prop Lui_protocol.HeightValue
                 ~value_signal:(reactive
                                (fun h -> max 240 (int_of_float (h -. 64.)))
@@ -380,7 +382,7 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
                            ~value_signal:(reactive
                                           (fun w h natural_w natural_h scale ->
                                             let available_w =
-                                              float (max 320 (int_of_float (w -. 176.)))
+                                              float (zoom_viewport_width w)
                                             in
                                             let available_h =
                                               float (max 240 (int_of_float (h -. 64.)))
