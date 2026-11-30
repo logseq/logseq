@@ -96,7 +96,20 @@ let write_file_exclusive path contents =
       output_string oc contents;
       close_out oc)
 
-let rename src dst = wrap (fun () -> Unix.rename src dst)
+let rename src dst =
+  wrap (fun () ->
+      let start = Time.monotonic_now () in
+      let rec replace () =
+        try Unix.rename src dst with
+        | Unix.Unix_error (Unix.EACCES, _, _)
+          when Sys.win32
+               && Time.diff_monotonic_ms start (Time.monotonic_now ()) < 250. ->
+            (* Windows can deny replacement while another process reads the
+               destination. Give that reader time to close its handle. *)
+            Unix.sleepf 0.01;
+            replace ()
+      in
+      replace ())
 let is_directory path = wrap (fun () -> Sys.is_directory path)
 let is_file path =
   wrap (fun () -> (Unix.stat path).Unix.st_kind = Unix.S_REG)
