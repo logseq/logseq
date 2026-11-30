@@ -522,10 +522,40 @@ let test_shifted_pill_click ~env () =
   eqs "pill click preserves source" "xab\n[[Page]]" (ed h).M.source;
   check "pill click reveals current reference" (cls_nodes h "ed-raw" <> [])
 
+let test_canonical_tag_pill ~env () =
+  let repo = "editor-canonical-tag-test" in
+  let uuid = "cf8930ea-8c00-40d0-a000-000000000124" in
+  let token = "#[[" ^ uuid ^ "]]" in
+  let previous_model = !Runtime.read_model in
+  let cache = Render_inline.repo_cache repo in
+  Hashtbl.replace cache.c_uuid_meta uuid
+    (Render_inline.plain_ref_meta "[QA]" true false);
+  Runtime.read_model := (fun () -> { (previous_model ()) with Model.repo = Some repo });
+  Fun.protect
+    ~finally:(fun () ->
+      Runtime.read_model := previous_model;
+      Hashtbl.remove cache.c_uuid_meta uuid)
+    (fun () ->
+      let h = mount_editor ~env token in
+      let pill =
+        match cls_nodes h "ed-pill" with
+        | [pill] -> pill
+        | _ -> failwith "expected one canonical tag pill"
+      in
+      check "canonical tag pill displays the tag name"
+        (DM.string_prop pill "text" = Some "#[QA]");
+      S.press h.s pill.DM.id;
+      check "clicking a canonical tag never reveals the reference ID"
+        (cls_nodes h "ed-raw" = []);
+      send h (In (E.Insert " suffix"));
+      eqs "typing beside a canonical tag preserves the reference"
+        (token ^ " suffix") (ed h).M.source)
+
 (* scenarios portable across both runtimes — compiled under
    Melange (test_main.js) and under the native test entry *)
 let run ~env =
   test_emit_structure ~env ();
+  test_canonical_tag_pill ~env ();
   test_incremental ();
   test_shape_gated ~env ();
   test_overlay ~env ();

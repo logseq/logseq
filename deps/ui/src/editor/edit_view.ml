@@ -71,7 +71,9 @@ let frag_tag = function
 
 let frag_key f =
   let identity =
-    if List.mem "ed-block-ref" (String.split_on_char ' ' f.cls) then f.display
+    if Edit_model.is_uuid_tag f.cls
+       || List.mem "ed-block-ref" (String.split_on_char ' ' f.cls)
+    then f.display
     else ""
   in
   (f.idx, frag_tag f.kind, f.cls, identity)
@@ -468,6 +470,25 @@ let frag_view ~on_input ~start_off_of (frag_s : frag Signal.signal) : t =
         ; Ui_components.Prop.cursor `pointer ]
         (row ~style_class:("ed-r ed-pill" ^ cls_suffix f)
            [ Render_inline.page_ref ~refs:[] ~self:"" f.display ])
+  | Frag_pill when Edit_model.is_uuid_tag (Signal.sample frag_s).cls ->
+      fun context parent ->
+        let f = Signal.sample frag_s in
+        let st =
+          Render_inline.uuid_meta_state context f.display
+            ~fallback:(Render_inline.plain_ref_meta "" false false) ()
+        in
+        let meta = Signal.value st in
+        (Ui_components.with_props
+           (frag_binds f.cls @ [ Ui_components.Prop.cursor `pointer ])
+           (text
+              ~value:(reactive (fun m -> "#" ^ m.Render_inline.title) meta)
+              ~style_class:("ed-r ed-pill" ^ cls_suffix f)
+              ~on_press:(fun _ ->
+                let live = Signal.sample frag_s in
+                let stop = start_off_of live.idx + String.length live.text in
+                on_input (Edit_input.Pointer (stop, false)))
+              []))
+          context parent
   | Frag_pill ->
       (* click reveals the raw source: dropping the caret inside the
          atomic's strict interior expands it via the model *)
