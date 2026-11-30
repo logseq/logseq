@@ -7286,6 +7286,9 @@
                                                :build/children [{:block/title "grandchild"}]}]}]}]})
           client-ops-conn (new-client-ops-db)
           server-conn (d/conn-from-db @conn)
+          server-sql (make-storage-sql)
+          ;; The server's tx journal, which other clients pull.
+          _ (#'sync-storage/listen-db-updates! server-sql server-conn)
           conn-b (d/conn-from-db @conn)
           uuid-of #(:block/uuid (db-test/find-block-by-content @conn %))
           [prev merged moved grandchild] (map uuid-of ["prev" "merged" "moved" "grandchild"])
@@ -7295,8 +7298,7 @@
                   :grandchild-parent (-> (d/entity db [:block/uuid grandchild]) :block/parent :block/uuid)})
           expected {:merged false
                     :moved-parent prev
-                    :grandchild-parent moved}
-          *uploaded (atom nil)]
+                    :grandchild-parent moved}]
       (with-datascript-conns conn client-ops-conn
         (fn []
           ;; The ops and label the editor uses for Backspace at the start of `merged`.
@@ -7305,16 +7307,19 @@
                        [:delete-blocks [[merged] {}]]]
                       (assoc local-tx-meta :outliner-op :delete-blocks))
           (is (= expected (tree @conn)))
-          (reset! *uploaded (:tx-entries (sync-apply/prepare-upload-tx-entries
-                                          conn (sync-apply/pending-txs test-repo))))
-          (is (= [:delete-blocks] (mapv :outliner-op @*uploaded)))
+          (is (= [:delete-blocks] (mapv :outliner-op (sync-apply/pending-txs test-repo))))
           (upload-pending-and-assert-converged! conn server-conn)))
       (is (= expected (tree @server-conn)))
       (with-datascript-conns conn-b nil
         (fn []
           (#'sync-apply/apply-remote-txs!
            test-repo nil
-           (mapv #(select-keys % [:tx-data :outliner-op]) @*uploaded))))
+           (mapv (fn [{:keys [t tx outliner-op]}]
+                   {:t t
+                    :outliner-op outliner-op
+                    :tx-data (sqlite-util/read-transit-str tx)})
+                 (sync-storage/fetch-tx-since server-sql 0)))))
+      (.close server-sql)
       (is (= expected (tree @conn-b)))
       (is (= (sync-checksum/recompute-checksum @conn)
              (sync-checksum/recompute-checksum @conn-b))))))
