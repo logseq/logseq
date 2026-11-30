@@ -2139,6 +2139,57 @@
       (is (nil? (d/entity @conn [:block/uuid child-uuid])))
       (is (nil? (d/entity @conn [:block/uuid property-value-uuid]))))))
 
+(deftest tx-batch-delete-blocks-keeps-children-moved-out-of-deleted-block-test
+  (testing "merging a block into its previous sibling moves its children there and must not delete them"
+    (let [sql (test-sql/make-sql)
+          conn (storage/open-conn sql)
+          self #js {:sql sql
+                    :conn conn
+                    :schema-ready true}
+          page-uuid (random-uuid)
+          prev-uuid (random-uuid)
+          merged-uuid (random-uuid)
+          moved-uuid (random-uuid)
+          grandchild-uuid (random-uuid)
+          concurrent-child-uuid (random-uuid)
+          now 1783043128375
+          block (fn [uuid parent-uuid order]
+                  {:block/uuid uuid
+                   :block/title (str uuid)
+                   :block/parent [:block/uuid parent-uuid]
+                   :block/page [:block/uuid page-uuid]
+                   :block/order order
+                   :block/created-at now
+                   :block/updated-at now})
+          _ (d/transact! conn [{:block/uuid page-uuid
+                                :block/name "merge-into-prev-page"
+                                :block/title "merge-into-prev-page"
+                                :block/created-at now
+                                :block/updated-at now}
+                               (block prev-uuid page-uuid "a0")
+                               (block merged-uuid page-uuid "a1")
+                               (block moved-uuid merged-uuid "a0")
+                               (block grandchild-uuid moved-uuid "a0")
+                               ;; Attached on the server only, unknown to the deleting client.
+                               (block concurrent-child-uuid merged-uuid "a1")])
+          t-before (storage/get-t sql)
+          ;; Same shape as the editor's merge-into-previous-block delete:
+          ;; move the deleted block's children, then retract it, in one entry.
+          tx-entry {:tx (protocol/tx->transit
+                         [[:db/retract [:block/uuid page-uuid] :block/updated-at now 537866038]
+                          [:db/add [:block/uuid page-uuid] :block/updated-at (inc now) 537866038]
+                          [:db/add [:block/uuid moved-uuid] :block/parent [:block/uuid prev-uuid] 537866038]
+                          [:db/retractEntity [:block/uuid merged-uuid]]])
+                    :outliner-op :delete-blocks}
+          response (with-redefs [ws/broadcast! (fn [& _] nil)]
+                     (sync-handler/handle-tx-batch! self nil [tx-entry] t-before))]
+      (is (= "tx/batch/ok" (:type response)))
+      (is (nil? (d/entity @conn [:block/uuid merged-uuid])))
+      (is (nil? (d/entity @conn [:block/uuid concurrent-child-uuid])))
+      (is (= prev-uuid (-> (d/entity @conn [:block/uuid moved-uuid]) :block/parent :block/uuid)))
+      (is (= page-uuid (-> (d/entity @conn [:block/uuid moved-uuid]) :block/page :block/uuid)))
+      (is (= moved-uuid (-> (d/entity @conn [:block/uuid grandchild-uuid]) :block/parent :block/uuid))))))
+
 (deftest tx-batch-keeps-created-by-ref-lookup-payload-test
   (testing "created-by lookup payload is preserved for save-block tx"
     (let [sql (test-sql/make-sql)

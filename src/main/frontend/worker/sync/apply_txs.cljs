@@ -23,6 +23,7 @@
    [logseq.db :as ldb]
    [logseq.db-sync.order :as sync-order]
    [logseq.db-sync.tx-sanitize :as tx-sanitize]
+   [logseq.db.common.delete-blocks :as delete-blocks]
    [logseq.db.common.entity-plus :as entity-plus]
    [logseq.db.common.normalize :as db-normalize]
    [logseq.db.sqlite.util :as sqlite-util]
@@ -1109,7 +1110,12 @@
                                        (when (and (retract-entity-op? item)
                                                   (block-ref? (second item)))
                                          (some-> (block-entity db (second item)) :db/id))))
-                               set)]
+                               set)
+        detached (->> explicit-retracts
+                      (mapcat #(block-descendants (d/entity db %)))
+                      (map :db/id)
+                      (delete-blocks/detached-ids db tx-data)
+                      set)]
     (mapcat
      (fn [item]
        (if (and (retract-entity-op? item)
@@ -1117,6 +1123,7 @@
                 (block-entity db (second item)))
          (let [root (block-entity db (second item))]
            (concat (->> (block-descendants root)
+                        (filter #(contains? detached (:db/id %)))
                         (remove #(contains? explicit-retracts (:db/id %)))
                         (map (fn [entity]
                                [:db/retractEntity (block-entity-ref entity)])))
