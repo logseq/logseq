@@ -102,6 +102,7 @@ let heading_typography_props tag =
     else []
 
 let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
+    ?(video_macros = [])
     ?(wrap_attrs = []) ?(prefix : t option = None) ?highlight s : t =
   let plain_text s =
     match highlight with
@@ -112,75 +113,30 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
     (* cljs uses div.block-title-wrap.has-video-embed for video titles —
        video-inline-segments-cp wraps leading text in .video-inline-text
        and each video macro in .video-embed-block *)
-    let children =
-      match plain_text s with
-      | Some v -> [ D.txt v ]
-      | None ->
-          let names = [ "video"; "youtube"; "vimeo"; "bilibili"; "loom" ] in
-          let n = String.length s in
-          let is_video_at j =
-            List.exists
-              (fun name ->
-                let nl = String.length name in
-                j + nl <= n
-                && Str_util.starts_with_ci (String.sub s j nl) name
-                && (j + nl = n
-                    || s.[j + nl] = ' '
-                    || s.[j + nl] = '}'))
-              names
-          in
-          let occurrences = Hashtbl.create 4 in
-          let rec go i acc_text segs =
-            match Render_inline.find_sub s i "{{" with
-            | k when k >= 0 && is_video_at (k + 2) -> (
-                match Render_inline.find_sub s (k + 2) "}}" with
-                | j when j > k + 2 ->
-                    let before = String.sub s i (k - i) in
-                    let body = String.sub s (k + 2) (j - k - 2) in
-                    let name, arg_str = Render_inline.macro_args body in
-                    let arguments = Render_inline.macro_arguments arg_str in
-                    let first = match arguments with x :: _ -> x | [] -> "" in
-                    let occurrence_key = name ^ "\n" ^ first in
-                    let occurrence =
-                      Option.value
-                        (Hashtbl.find_opt occurrences occurrence_key)
-                        ~default:0
-                    in
-                    Hashtbl.replace occurrences occurrence_key (occurrence + 1);
-                    let segs =
-                      if String.trim before = "" then segs
-                      else
-                        D.el ~tag:"div" ~style_class:"video-inline-text"
-                          (Render_inline.parse ~self ?highlight before)
-                        :: segs
-                    in
-                    let segs =
-                      Render_inline.macro_el ~refs:[] ~self
-                        ~video_occurrence:occurrence body
-                      :: segs
-                    in
-                    go (j + 2) "" segs
-                | _ ->
-                    let rest = String.sub s i (n - i) in
-                    if rest = "" && acc_text = "" then List.rev segs
-                    else
-                      List.rev
-                        (D.el ~tag:"div" ~style_class:"video-inline-text"
-                           (Render_inline.parse ~self ?highlight
-                              (acc_text ^ rest))
-                         :: segs))
-            | _ ->
-                let rest = String.sub s i (n - i) in
-                if rest = "" && acc_text = "" then List.rev segs
-                else
-                  List.rev
-                    (D.el ~tag:"div" ~style_class:"video-inline-text"
-                       (Render_inline.parse ~self ?highlight
-                          (acc_text ^ rest))
-                     :: segs)
-          in
-          go 0 "" []
+    let occurrences = Hashtbl.create 4 in
+    let add_text start stop children =
+      let before = Render_inline.sub s start (stop - start) in
+      if String.trim before = "" then children
+      else
+        D.el ~tag:"div" ~style_class:"video-inline-text"
+          (Render_inline.parse ~self ?highlight before) :: children
     in
+    let rec segments start children = function
+      | [] -> List.rev (add_text start (String.length s) children)
+      | (macro : Render_inline.video_macro) :: rest ->
+          let occurrence_key =
+            (macro.name, List.nth_opt macro.arguments 0)
+          in
+          let occurrence =
+            Option.value (Hashtbl.find_opt occurrences occurrence_key) ~default:0
+          in
+          Hashtbl.replace occurrences occurrence_key (occurrence + 1);
+          let children = add_text start macro.start children in
+          let embed = Render_inline.macro_el ~refs:[] ~self
+              ~video_occurrence:occurrence macro.body in
+          segments macro.stop (embed :: children) rest
+    in
+    let children = segments 0 [] video_macros in
     D.el ~key:("btw-d-" ^ tag) ~tag ~style_class:cls ~attrs:wrap_attrs
       ((match prefix with Some p -> [ p ] | None -> []) @ children)
   else if tag <> "span" then
@@ -303,84 +259,21 @@ let src_block_with_save s =
     in
     save_source
   in
-  if String.length s >= 3 && String.sub s 0 3 = "```" then (
-    let rest = String.sub s 3 (String.length s - 3) in
-    match String.index_opt rest '\n' with
-    | None -> None
-    | Some nl ->
-        let lang = String.trim (String.sub rest 0 nl) in
-        let body_start = 3 + nl + 1 in
-        let body =
-          String.sub rest (nl + 1) (String.length rest - nl - 1)
-        in
-        let body, trailing =
-          let n = String.length body in
-          let closing_line_start =
-            let rec find line =
-              if line >= n then None
-              else
-                let rec skip_indent i =
-                  if i < n && (body.[i] = ' ' || body.[i] = '\t') then
-                    skip_indent (i + 1)
-                  else i
-                in
-                let ticks_start = skip_indent line in
-                if ticks_start + 2 < n && body.[ticks_start] = '`'
-                   && body.[ticks_start + 1] = '`'
-                   && body.[ticks_start + 2] = '`'
-                then Some line
-                else
-                  match String.index_from_opt body line '\n' with
-                  | Some newline -> find (newline + 1)
-                  | None -> None
-            in
-            find 0
-          in
-          match closing_line_start with
-          | None -> body, ""
-          | Some line_start ->
-              let trailing =
-                match String.index_from_opt body line_start '\n' with
-                | Some newline ->
-                    String.sub body (newline + 1) (n - newline - 1)
-                | None -> ""
-              in
-              let source_end =
-                if line_start >= 2 && body.[line_start - 2] = '\r'
-                   && body.[line_start - 1] = '\n' then line_start - 2
-                else if line_start > 0 && body.[line_start - 1] = '\n' then
-                  line_start - 1
-                else line_start
-              in
-              String.sub body 0 source_end, trailing
-        in
-        Some (lang, body, finish true body_start body s, trailing))
-  else
-    let prefix = "#+begin_src" in
-    if Str_util.starts_with_ci s prefix then (
-      let rest =
-        String.sub s (String.length prefix)
-          (String.length s - String.length prefix)
+  match Str_util.source_fence_at s 0 with
+  | None -> None
+  | Some fence ->
+      let { Str_util.marker_end; body_start; body_end; stop; markdown } = fence in
+      let lang = String.trim (Render_inline.sub s marker_end (body_start - marker_end - 1)) in
+      let n = String.length s in
+      let source_end =
+        if markdown && body_end < n && body_end > body_start && s.[body_end - 1] = '\n' then
+          if body_end - 1 > body_start && s.[body_end - 2] = '\r'
+          then body_end - 2 else body_end - 1
+        else body_end
       in
-      match String.index_opt rest '\n' with
-      | None -> None
-      | Some nl ->
-          let lang = String.trim (String.sub rest 0 nl) in
-          let body_start = String.length prefix + nl + 1 in
-          let body =
-            String.sub s body_start (String.length s - body_start)
-          in
-          let body =
-            let suffix = "#+end_src" in
-            let n = String.length body and m = String.length suffix in
-            if n >= m
-               && String.lowercase_ascii (String.sub body (n - m) m)
-                  = suffix
-            then String.sub body 0 (n - m)
-            else body
-          in
-          Some (lang, body, finish false body_start body s, ""))
-    else None
+      let body = Render_inline.sub s body_start (source_end - body_start) in
+      let trailing = Render_inline.sub s stop (n - stop) in
+      Some (lang, body, finish markdown body_start body s, trailing)
 
 let src_block s =
   match src_block_with_save s with
@@ -560,33 +453,6 @@ let query_below_el uuid =
         ]
     ]
 
-(* cljs block-video/contains-video-macro? — a video-macro occurrence
-   (video, youtube, vimeo, bilibili, loom — loom added since it renders
-   the same shell) in the raw title. The name must end at '}' or ' '
-   like the macro-name boundary in mldoc *)
-let contains_video_macro s =
-  let names = [ "video"; "youtube"; "vimeo"; "bilibili"; "loom" ] in
-  let n = String.length s in
-  let rec go j =
-    match Render_inline.find_sub s j "{{" with
-    | k when k >= 0 ->
-        let st = k + 2 in
-        if
-          List.exists
-            (fun name ->
-              let nl = String.length name in
-              st + nl <= n
-              && Str_util.starts_with_ci (String.sub s st nl) name
-              && (st + nl = n
-                  || s.[st + nl] = ' '
-                  || s.[st + nl] = '}'))
-            names
-        then true
-        else go (k + 2)
-    | _ -> false
-  in
-  go 0
-
 (* consecutive lines starting with '>' form a mldoc Quote — cljs
    [:blockquote.ls-blockquote (markup-elements-cp config l)] *)
 let quote_line_body l =
@@ -733,7 +599,8 @@ let content ?(heading : int option) ?(self = "") ?(wrap_attrs = [])
         | Some (lvl, rest) -> (rest, Some lvl)
         | None -> (s, None))
   in
-  if contains_video_macro rest then
+  let video_macros = Render_inline.video_macros rest in
+  if video_macros <> [] then
     (* cljs: video titles render div.block-title-wrap.has-video-embed
        (.as-heading keeps the heading styling); segments wrap each
        video macro in .video-embed-block *)
@@ -741,7 +608,7 @@ let content ?(heading : int option) ?(self = "") ?(wrap_attrs = [])
       ~cls:
         ("block-title-wrap has-video-embed"
          ^ match lvl with Some _ -> " as-heading" | None -> "")
-      ~self ~wrap_attrs ~prefix ?highlight rest
+      ~self ~wrap_attrs ~prefix ~video_macros ?highlight rest
   else
     match lvl with
     | Some lvl ->
@@ -925,24 +792,33 @@ let footnote_parts source =
           Some (String.sub line 2 (stop - 2),
                 String.trim (String.sub line (stop + 2) (String.length line - stop - 2)))
       | _ -> None in
-  let rec continuation body = function
+  let next offset line = offset + String.length line + 1 in
+  let rec continuation offset body = function
     | line :: rest when Str_util.starts_with line "    " ->
-        continuation (String.sub line 4 (String.length line - 4) :: body) rest
+        continuation (next offset line) (String.sub line 4 (String.length line - 4) :: body) rest
     | line :: rest when Str_util.starts_with line "\t" ->
-        continuation (String.sub line 1 (String.length line - 1) :: body) rest
-    | rest -> String.concat "\n" (List.rev body), rest in
+        continuation (next offset line) (String.sub line 1 (String.length line - 1) :: body) rest
+    | rest -> String.concat "\n" (List.rev body), offset, rest in
   let rec trim_tail = function
     | line :: rest when String.trim line = "" -> trim_tail rest
     | lines -> lines in
-  let rec collect body definitions = function
+  let rec collect offset body definitions = function
     | [] -> String.concat "\n" (List.rev (trim_tail body)), List.rev definitions
-    | line :: rest ->
-        match definition line with
-        | Some (name, first) ->
-            let value, rest = continuation [first] rest in
-            collect body ((name, value) :: definitions) rest
-        | None -> collect (line :: body) definitions rest in
-  if String.contains source '^' then collect [] [] (String.split_on_char '\n' source)
+    | line :: rest as lines ->
+        match Str_util.source_fence_at source offset with
+        | Some fence -> copy_fence fence.stop offset body definitions lines
+        | None ->
+            let offset = next offset line in
+            match definition line with
+            | Some (name, first) ->
+                let value, offset, rest = continuation offset [first] rest in
+                collect offset body ((name, value) :: definitions) rest
+            | None -> collect offset (line :: body) definitions rest
+  and copy_fence stop offset body definitions = function
+    | line :: rest when offset < stop ->
+        copy_fence stop (next offset line) (line :: body) definitions rest
+    | rest -> collect offset body definitions rest in
+  if String.contains source '^' then collect 0 [] [] (String.split_on_char '\n' source)
   else source, []
 
 (* cljs block-title picks the .block-head-wrap carrier by
@@ -982,7 +858,11 @@ let rec title ?heading ?(is_cards = false)
         else footnote_parts s in
       if notes <> [] then
         (if body = "" then [] else
-           title ?heading ~card_eid ~self ~wrap_attrs ~prefix ~editable body)
+         if src_block body <> None then
+           (* Footnote extraction changed the editor's source. Render the
+              fence as a preview so edits use the original full title. *)
+           [ content ?heading ~self ~wrap_attrs ~prefix ?highlight body ]
+         else title ?heading ~card_eid ~self ~wrap_attrs ~prefix ?highlight ~editable body)
         @ List.mapi (fun index (name, definition) ->
             row ~key:("footnote-" ^ string_of_int index) ~display:`block
               ~data_attrs:["data-footnote-definition", name]
