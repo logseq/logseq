@@ -1283,6 +1283,16 @@ let test_master_boundary_parity (h : host) =
     (op_names () = ["remove-block-property"]
      && (editing_now ()).S.uuid = "ordered-last"
      && (editing_now ()).S.model.EM.caret = 0);
+  let lettered = {(Test_check.block "lettered-root" "") with
+    Model.block_order_list = Some "letter"} in
+  stage [lettered] ~uuid:"lettered-root" ~buffer:"" ~caret:0;
+  check "An empty lettered root does not take the optimistic split path"
+    (not (A.can_split_optimistically "lettered-root"));
+  key "lettered-root" "Enter";
+  let* () = settle h 40 in
+  check "Enter clears an empty lettered root and keeps focus in it"
+    (op_names () = ["remove-block-property"]
+     && (editing_now ()).S.uuid = "lettered-root");
   stage [Test_check.block ~children:[Test_check.block "folded-child" "child"]
            "folded-current" "left"; Test_check.block "folded-next" "right"]
     ~uuid:"folded-current" ~buffer:"left" ~caret:4;
@@ -1323,6 +1333,18 @@ let test_master_boundary_parity (h : host) =
      && current_titles () = ["";"item"]
      && (editing_now ()).S.uuid = "ordered-current"
      && (editing_now ()).S.model.EM.caret = 0);
+  stage [numbered] ~uuid:"ordered-current" ~buffer:"item" ~caret:0;
+  key "ordered-current" "Backspace";
+  let* () = settle h 40 in
+  check "Backspace at the first nonempty item preserves its numbering"
+    (op_names () = [] && (editing_now ()).S.uuid = "ordered-current");
+  stage [{numbered with Model.block_title = ""}] ~uuid:"ordered-current" ~buffer:"" ~caret:0;
+  key "ordered-current" "Backspace";
+  let* () = settle h 40 in
+  check "Backspace clears numbering at the first empty item on a regular page"
+    (op_names () = ["save-block"; "remove-block-property"]
+     && (editing_now ()).S.uuid = "ordered-current"
+     && (editing_now ()).S.model.EM.caret = 0);
   let asset = {(Test_check.block "asset-previous" "") with
     Model.block_asset_type = Some "image"} in
   stage [asset; Test_check.block "asset-current" "caption"]
@@ -1338,6 +1360,31 @@ let test_master_boundary_parity (h : host) =
             W.get opts "retract-attributes?" = Some (W.Bool false)
         | _ -> false);
   reset_editor ();
+  Js.Promise.resolve ()
+
+let test_backspace_crosses_journal_boundary (h : host) =
+  let* () = settle h 40 in
+  let saved = h.snapshot () and previous_worker = !Runtime.worker in
+  let day uuid date blocks =
+    {(Test_check.page blocks) with Model.page_uuid = Some uuid; page_journal_day = Some date} in
+  let first = day "backspace-day-one" 20261005
+    [Test_check.block "earlier" "Earlier"; Test_check.block "previous-blank" ""] in
+  let second = day "backspace-day-two" 20261004
+    [Test_check.block "current-note" "Plan"; Test_check.block "later" "Later"] in
+  Runtime.send (Action.Navigate_to Model.Journals);
+  Runtime.send (Action.Journals_loaded [first; second]);
+  set_editing ~uuid:"current-note" ~buffer:"Plan" ~base:"Plan" ~caret:0;
+  install_worker ~repo:h.repo h;
+  Editor_keys.apply_input "current-note" (EI.Key (EM.key_ev "Backspace", false));
+  let* () = settle h 40 in
+  check "Backspace moves the current root into the previous journal before deleting its blank"
+    (!ops = [Ops.move_blocks ["current-note"] "previous-blank" ~sibling:true;
+             Ops.delete_blocks ["previous-blank"]]);
+  check "Backspace keeps the current editor focused across journals"
+    ((editing_now ()).S.uuid = "current-note" && (editing_now ()).S.model.EM.caret = 0);
+  reset_editor ();
+  Runtime.worker := previous_worker;
+  h.restore saved;
   Js.Promise.resolve ()
 
 let test_indent_outdent (h : host) =
@@ -4030,6 +4077,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_continuous_delete_xfail h in
   let* () = test_backspace_merge_prev h in
   let* () = test_master_boundary_parity h in
+  let* () = test_backspace_crosses_journal_boundary h in
   let* () = test_indent_outdent h in
   let* () = test_indent_undo_key_dispatch h in
   let* () = test_indent_type_double_undo_caret h in
