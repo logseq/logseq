@@ -2844,9 +2844,6 @@ let () =
          | _ -> ());
         dbg "sdl event window=%d" event.window_id;
         metrics.event_count <- metrics.event_count + 1;
-        let webview_handled = event.window_id = Sdl.get_window_id !win
-          && Host_webviews.forward_sdl_event webviews e event in
-        if not webview_handled then begin
         let backing_changed = match event.kind with
           | Sdl.Event.Window (Moved, _, _) -> incr window_position_epoch; true
           | Sdl.Event.Window ((Pixel_size_changed | Display_scale_changed | Display_changed), _, _) -> true
@@ -2867,6 +2864,9 @@ let () =
               Some (Input.Text_input "")
             | converted, _ -> converted
         in
+        let webview_handled = event.window_id = Sdl.get_window_id !win
+          && Host_webviews.forward_sdl_event webviews e event in
+        if not webview_handled then begin
         (match event.kind with
          | Sdl.Event.Window ((Restored | Exposed | Shown | Focus_gained), _, _)
            when !always_on_top ->
