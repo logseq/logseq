@@ -258,26 +258,28 @@ let lines_of_source s =
   in
   go 0 []
 
-let immutable_ref (r : E.run) =
+let is_uuid_tag cls = List.mem "ed-tag-ref" (String.split_on_char ' ' cls)
+
+let is_block_ref (r : E.run) =
   r.kind = E.Atomic && List.mem "ed-block-ref" (String.split_on_char ' ' r.cls)
 
-let interior_ref (r : E.run) off =
-  immutable_ref r && r.start_off < off && off < r.end_off
+let interior_block_ref (r : E.run) off =
+  is_block_ref r && r.start_off < off && off < r.end_off
 
 let snap_ref_strict m off ~forward =
   let rec find = function
     | [] -> off
     | (r : E.run) :: rest ->
         if r.start_off >= off then off
-        else if off < r.end_off && immutable_ref r then
+        else if off < r.end_off && (is_block_ref r || is_uuid_tag r.cls) then
           if forward then r.end_off else r.start_off
         else find rest
   in
   find m.runs
 
 let snap_ref m off ~forward =
-  match List.find_opt (fun r -> interior_ref r m.caret) m.runs with
-  | Some r when interior_ref r off -> off
+  match List.find_opt (fun r -> interior_block_ref r m.caret) m.runs with
+  | Some r when interior_block_ref r off -> off
   | _ -> snap_ref_strict m off ~forward
 
 let rebuild m source ~caret ~anchor ~dirty =
@@ -288,7 +290,7 @@ let rebuild m source ~caret ~anchor ~dirty =
   in
   let next_caret =
     match dirty with
-    | Some _ when List.exists (fun r -> interior_ref r caret) next.runs -> caret
+    | Some _ when List.exists (fun r -> interior_block_ref r caret) next.runs -> caret
     | _ -> snap_ref_strict next caret ~forward:true
   in
   { next with
@@ -388,7 +390,8 @@ let delim_shown m (r : E.run) = r.kind = E.Delim && in_reveal m r.reveal
 
 let atomic_expanded m (r : E.run) =
   r.kind = E.Atomic
-  && (if immutable_ref r then interior_ref r m.caret else in_reveal m r.reveal)
+  && not (is_uuid_tag r.cls)
+  && (if is_block_ref r then interior_block_ref r m.caret else in_reveal m r.reveal)
 
 let revealed_delims m =
   List.filter (delim_shown m) m.runs
