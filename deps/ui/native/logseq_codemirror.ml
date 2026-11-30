@@ -325,6 +325,26 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
           ignore (View.dispatch_specs view [State.Transaction.spec ~effects ()]);
           true
   in
+  let move_across_display key (mods : Input.mods) =
+    let snapshot = Textarea.snapshot editor in
+    match folding ~node snapshot.text with
+    | None -> false
+    | Some folded ->
+        let shown = Native_code_folding.text folded in
+        let offset = Native_code_folding.to_display folded snapshot.head in
+        let dest =
+          if mods.ctrl || mods.meta then
+            let first, last = Lui_query.line_bounds shown offset in
+            if key = Input.Arrow_left then first else last
+          else if key = Input.Arrow_left then Lui_query.word_left shown offset
+          else Lui_query.word_right shown offset
+        in
+        let head = Native_code_folding.to_source folded dest in
+        let anchor = if mods.shift then snapshot.anchor else head in
+        ignore (Textarea.propose editor ~revision:snapshot.revision
+            ~previous_text:snapshot.text ~anchor ~head ());
+        true
+  in
   let controller : Ui.textarea_controller =
     { snapshot = (fun () ->
         let snapshot = Textarea.snapshot editor in
@@ -355,6 +375,8 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
             let outcome = key_down ~repeat mods base (if mods.shift then shifted else base) in
             if outcome.prevent_default then keep_caret_visible ();
             outcome.prevent_default
+        | (Input.Arrow_left | Input.Arrow_right) when mods.ctrl || mods.meta || mods.alt ->
+            move_across_display key mods
         | (Input.Backspace | Input.Delete) when not read_only ->
             unfold_at_delete_boundary key
         | _ -> false)

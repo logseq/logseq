@@ -304,6 +304,7 @@
    lui.scene
    lui.store
    lui.window
+   lui.input
    codemirror-ml.native
    codemirror-ml.state
    codemirror-ml.view

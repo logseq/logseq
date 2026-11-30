@@ -12877,6 +12877,11 @@ let () = with_test_entry (fun () ->
   let module W = Lui_window in
   let store = Lui_store.create () in
   let ui = W.Ui.create () and rects = W.Rects.create () in
+  let engine =
+    Text_engine.create ~scene:(fun () -> failwith "Unexpected paint")
+      ~scale:(fun () -> 1.) ~store:(fun () -> store)
+  in
+  Text_engine.bind_input engine ui;
   let backend = { backend_profile = profile LinuxOS GenericHost
                 ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
   let registry = Lui_extension.registry () in
@@ -12899,17 +12904,35 @@ let () = with_test_entry (fun () ->
     W.Ui.set_focused ui store node;
     let key key mods = ignore (W.Ui.handle ui store rects (W.Input.Key_down (key, mods, false))) in
     let plain = W.Input.mods_none in
+    let fold () = key (W.Input.Other 47) { plain with ctrl = true; shift = true } in
     key W.Input.Home plain;
-    key (W.Input.Other 47) { plain with ctrl = true; shift = true };
+    fold ();
     let folded = Option.get (Logseq_codemirror.folding ~node source) in
     check "Native JSON fold hides the multiline value"
       (Native_code_folding.text folded = "{…}");
+    let last = String.length source in
+    key W.Input.End plain;
+    key W.Input.Arrow_left { plain with meta = true; shift = true };
+    check "Shift-Cmd-Left selects the whole projected line"
+      (W.Ui.caret ui = 0 && W.Ui.sel_anchor ui = last);
+    key W.Input.Home plain;
+    key W.Input.Arrow_right { plain with ctrl = true; shift = true };
+    check "Shift-Ctrl-Right selects the whole projected line"
+      (W.Ui.caret ui = last && W.Ui.sel_anchor ui = 0);
+    key W.Input.Home plain;
     (* Delete at the leading edge of the placeholder. *)
     key W.Input.Arrow_right plain;
     let caret = W.Ui.caret ui in
     key W.Input.Delete plain;
     check "Deleting toward a native fold reveals the hidden text"
       (caret = 1 && W.Ui.caret ui = caret && W.Ui.shadow ui = source
+       && Logseq_codemirror.folding ~node source = None);
+    fold ();
+    key W.Input.Arrow_right plain;
+    let caret = W.Ui.caret ui in
+    key W.Input.Backspace plain;
+    check "Backspace after crossing a native fold reveals the hidden text"
+      (caret = last - 1 && W.Ui.caret ui = caret && W.Ui.shadow ui = source
        && Logseq_codemirror.folding ~node source = None));
   print_endline "native code-fold deletion boundary: OK")
 
