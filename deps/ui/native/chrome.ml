@@ -503,8 +503,9 @@ let help_menu_popup ~open_handbook () : t =
 let help_area (ms : Model.t Signal.signal) : t =
   Handbook.host ~controls:(fun open_handbook close_handbook -> Logseq_el.fragment
     [ Ui_components.with_props
-            [Ui_components.Prop.position `absolute;Ui_components.Prop.inset_right 32.;
-             Ui_components.Prop.inset_bottom (float_of_int (16+performance_bar_height))]
+            [Ui_components.Prop.position `fixed;Ui_components.Prop.inset_right 32.;
+             Ui_components.Prop.inset_bottom (float_of_int (16+performance_bar_height));
+             Ui_components.Prop.z_index 999]
             (Right_sidebar_view.help_trigger ~on_press:(fun () ->
                close_handbook ();Runtime.send Action.Help_toggle;Runtime.flush ()) ())
     ; reactive ~equal:(fun (a : Model.t) (b : Model.t) -> a.help_open = b.help_open) (fun (m : Model.t) ->

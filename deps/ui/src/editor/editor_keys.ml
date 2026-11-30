@@ -1136,6 +1136,10 @@ let on_normal_key ev =
          the help menu popup *)
       ev.Ui_services.prevent_default ();
       Runtime.send Action.Help_toggle
+  | "/" when shift ->
+      (* Native hosts keep `key` unshifted and expose `?` as keyChar. *)
+      ev.Ui_services.prevent_default ();
+      Runtime.send Action.Help_toggle
   | _ -> (
       match shortcut_key ev with
       | "a" when mods ev && shift ->
