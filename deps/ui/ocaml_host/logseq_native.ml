@@ -3039,9 +3039,41 @@ let () =
   Text_engine.bind_input text_engine ui;
   Ui.set_content_rect ui engine_rect;
   let a11y = Lui_a11y.of_store store in
+  let ax_geometry_epoch () =
+    metrics.layout_count, !hit_epoch, Ui.scroll_epoch ui,
+    Ui.open_menu ui, !win_w, !win_h, !scale_cell
+  in
+  let collect_visible_ax_frames frames =
+    Hashtbl.reset frames;
+    (* Share clipping and popup placement with the paint walk. *)
+    let s = !scale_cell in
+    let viewport = Lui_scene.rect 0. 0. (float !win_w *. s) (float !win_h *. s) in
+    Lui_paint.walk ~scale:s ~viewport store
+      ~layout:(fun id ->
+        let r = shifted_rect id in
+        { Lui_paint.p_rect = r; p_override = Some r })
+      ~enter:(fun visible (frame : Lui_paint.frame) ->
+        let visible = visible && not (Ui.hidden ui store frame.f_id) in
+        let clipped = Lui_scene.rect_intersect frame.f_clipped viewport in
+        if visible && not (Lui_scene.rect_empty clipped) then
+          Hashtbl.replace frames frame.f_id clipped;
+        { Lui_paint.b_emit = false; b_down = visible; b_ctx = visible })
+      ~ghost_enter:(fun visible _ _ -> visible)
+      ~leave:(fun _ _ -> ()) true
+  in
+  let linux_ax_frames = Hashtbl.create 64 and linux_ax_epoch = ref None in
+  let linux_ax_rect id =
+    let epoch = ax_geometry_epoch (), Lui_store.revision store in
+    if !linux_ax_epoch <> Some epoch then begin
+      collect_visible_ax_frames linux_ax_frames;
+      linux_ax_epoch := Some epoch
+    end;
+    Hashtbl.find_opt linux_ax_frames id
+  in
   let linux_a11y =
-    Host_platform.Accessibility.start ~ui ~store ~tree:a11y ~dispatch:(fun event ->
-      apply_action (Dispatch event))
+    Host_platform.Accessibility.start ~ui ~store ~tree:a11y ~rect:linux_ax_rect
+      ~scale:(fun () -> !scale_cell) ~window:(fun () -> !win)
+      ~dispatch:(fun event -> apply_action (Dispatch event))
       ~focus:(fun id ->
         if !window_has_focus then begin
           Ui.set_focused ~kbd:true ui store id;
@@ -3087,33 +3119,16 @@ let () =
     | None -> ()
     | Some (bridge, view_rect) ->
       let changed = publish_accessibility (fun () -> Lui_ax.sync bridge) in
-      let geometry = metrics.layout_count, !hit_epoch, Ui.scroll_epoch ui,
-        !window_position_epoch, Ui.open_menu ui, !win_w, !win_h, !scale_cell in
+      let geometry = ax_geometry_epoch (), !window_position_epoch in
       if !ax_geometry <> Some geometry || changed <> [] then begin
         ax_geometry := Some geometry;
-        Hashtbl.reset ax_frames;
-        (* Use the paint walk's clipping and popup placement rules. Unpainted
-           nodes receive an empty frame so they cannot retain a stale hit box. *)
-        let s = !scale_cell in
+        collect_visible_ax_frames ax_frames;
         let merge_bounds (a : Lui_scene.rect) (b : Lui_scene.rect) =
           let x = min a.x b.x and y = min a.y b.y in
           let right = max (a.x +. a.w) (b.x +. b.w) in
           let bottom = max (a.y +. a.h) (b.y +. b.h) in
           Lui_scene.rect x y (right -. x) (bottom -. y)
         in
-        let viewport = Lui_scene.rect 0. 0. (float !win_w *. s) (float !win_h *. s) in
-        Lui_paint.walk ~scale:s ~viewport store
-          ~layout:(fun id ->
-            let r = shifted_rect id in
-            { Lui_paint.p_rect = r; p_override = Some r })
-          ~enter:(fun visible (frame : Lui_paint.frame) ->
-            let visible = visible && not (Ui.hidden ui store frame.f_id) in
-            let clipped = Lui_scene.rect_intersect frame.f_clipped viewport in
-            if visible && not (Lui_scene.rect_empty clipped) then
-              Hashtbl.replace ax_frames frame.f_id clipped;
-            { Lui_paint.b_emit = false; b_down = visible; b_ctx = visible })
-          ~ghost_enter:(fun visible _ _ -> visible)
-          ~leave:(fun _ _ -> ()) true;
         (* AppKit hit-tests through the semantic parents. Derive anonymous
            groups' bounds from their children so layout-only wrappers, such
            as the full-window overlay layer, do not cover the controls. *)
