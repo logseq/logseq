@@ -1084,6 +1084,30 @@ let () =
   check "Line ranges must describe every visual line"
     (List.length (String.split_on_char ';' (Host_requests.line_ranges env ctx))
        = Array.length layout.Lui_text.lay_lines);
+  (* A fragment layout can include hidden runs whose layout frame is empty. *)
+  let source = "**é🧪**" in
+  List.iter (Lui_store.apply_op store)
+    [CreateNode (3, Text); SetProp (3, TextValue, StringValue "**");
+     SetProp (3, DisplayValue, StringValue "none");
+     CreateNode (4, Text); SetProp (4, TextValue, StringValue "é🧪");
+     CreateNode (5, Text); SetProp (5, TextValue, StringValue "**");
+     SetProp (5, DisplayValue, StringValue "none")];
+  let fragment_rect id = if id = 4 then rect else Lui_scene.rect 0. 0. 0. 0. in
+  let fallback = {env with rect_of=fragment_rect;
+    text_layout=(fun id s -> Text_engine.text_layout engine id (fragment_rect id) s)} in
+  let fragments = {ctx with runs=[|0,2; 2,8; 8,10|]; kinds=[|"d";"p";"d"|];
+    nodes=[|3;4;5|]; groups=[||]} in
+  let _,glyph_y,glyph_height = Host_requests.caret_rect fallback fragments 2 in
+  let clip = Lui_scene.rect rect.x (rect.y +. glyph_y) rect.w (glyph_height /. 2.) in
+  let glyphs = Host_requests.accessibility_bounds fallback fragments ~clip ~caret:2
+    |> List.filter_map (fun (first,last,(bounds : Lui_scene.rect)) ->
+      if first = last then None else Some (first,last,bounds))
+    |> List.sort compare in
+  check "AX geometry keeps one visible row and clipped bounds for complete Unicode spans"
+    (Host_requests.accessibility_line_starts fallback fragments source = [0]
+     && List.map (fun (first,last,_) -> first,last) glyphs = [2,4; 4,8]
+     && List.for_all (fun (_,_,(bounds : Lui_scene.rect)) ->
+       bounds.y = clip.y && abs_float (bounds.h -. clip.h) < 0.01) glyphs);
   let pending,_,_ = Text_engine.text_layout engine 1 (Lui_scene.rect 0. 0. 0. 0.) text in
   check "Pending layout wraps each character into its own visual line"
     (Array.length pending.Lui_text.lay_lines = 1);
