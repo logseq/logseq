@@ -674,11 +674,14 @@ let cloze_el answer cue : t =
  fun context parent ->
   let open_ = Signal.state context.Lui_ui.ui_scheduler !cloze_reveal_all in
   let revealed = Signal.value open_ in
+  let native = Lui_ui.host context = Lui_protocol.GenericHost in
+  let activate () = Runtime.signal_set open_ (not (Runtime.signal_get open_)) in
   let hidden_text = match cue with Some c -> "(" ^ c ^ ")" | None -> "[...]" in
   let node =
     Ui_parts.class_signal revealed
       (fun is_open -> if is_open then "cloze cloze-revealed" else "cloze")
       (text
+         ?on_press:(if native then Some activate else None)
          ~data_attrs:
            (reactive
               (fun is_open ->
@@ -694,17 +697,17 @@ let cloze_el answer cue : t =
   in
   let id = "cloze-" ^ string_of_int node in
   Lui_ui.string_property context node Lui_protocol.AccessibilityIdentifier id;
-  (* Keep the same click target when switching between the cue and answer.
-     Inner controls, including the pressable PDF text, keep their activation. *)
-  Ui_services.dom_subscribe_activation ~scope:context.Lui_ui.ui_scope
-    ~accepts:(fun target ->
-      match target.Ui_services.closest ".cloze" with
-      | Some cloze when cloze.id () = id ->
-          not
-            (Option.fold ~none:false ~some:cloze.contains
-               (target.closest "a, button, .is-pdf"))
-      | _ -> false)
-    (fun () -> Runtime.signal_set open_ (not (Runtime.signal_get open_)));
+  (* Web capture keeps delegated activation separate from inner controls. *)
+  if not native then
+    Ui_services.dom_subscribe_activation ~scope:context.Lui_ui.ui_scope
+      ~accepts:(fun target ->
+        match target.Ui_services.closest ".cloze" with
+        | Some cloze when cloze.id () = id ->
+            not
+              (Option.fold ~none:false ~some:cloze.contains
+                 (target.closest "a, button, .is-pdf"))
+        | _ -> false)
+      activate;
   node
 
 (* ---------- macros ---------- *)
