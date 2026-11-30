@@ -12934,6 +12934,11 @@ let () = with_test_entry (fun () ->
 let () = with_test_entry (fun () ->
   let module W = Lui_window in
   let uuid = "code-autosave-caret" in
+  let save_source =
+    match Render.src_block_with_save "```\ninitial\n```" with
+    | Some (_, _, save_source, _) -> save_source
+    | None -> failwith "Expected a Markdown code fence"
+  in
   let store = Lui_store.create () in
   let ui = W.Ui.create () and rects = W.Rects.create () in
   let backend = { backend_profile = profile LinuxOS GenericHost
@@ -12949,13 +12954,14 @@ let () = with_test_entry (fun () ->
             [ Logseq_codemirror.cm ~key:"code" ~uuid ~value
                 ~on_event:(fun ~name ~value ~key:_ ->
                   match name, value with
-                  | "input", Some next -> ignore (Outliner_ops.accept_save uuid next)
+                  | "input", Some next ->
+                      ignore (Outliner_ops.accept_save uuid (save_source next))
                   | _ -> ())
                 ()
             ; Logseq_codemirror.cm ~key:"duplicate" ~uuid ~value () ]) source]) in
   let connect () =
     Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
-      ~is_pending_autosave:Outliner_ops.is_pending_autosave
+      ~pending_autosave_revision:Outliner_ops.pending_autosave_revision
       ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ())
   in
   Fun.protect ~finally:(fun () ->
