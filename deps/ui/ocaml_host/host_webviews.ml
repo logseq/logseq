@@ -494,6 +494,12 @@ let forward_sdl_event t ~hit_path raw (event : Lui_sdl3.Event.event) =
 
 let has_keyboard_focus t = Option.is_some t.focused
 
+let text_input_area t =
+  match t.focused with
+  | Some { view = Some view; _ } when t.window_focused ->
+    Lui_webview.text_input_area view
+  | _ -> None
+
 let solid_black r =
   Lui_paint.fill r (0., 0., 0., 0.) ~paint:Solid ~c1:(color 0 0 0 255)
     ~c2:(color 0 0 0 255) ~grad:(0., 0., 0., 0.) ~border:(0., 0., 0., 0.)

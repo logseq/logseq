@@ -531,6 +531,20 @@ let env_css_animations () = (get ()).env.css_animations ()
 let dom_on_document_event ?capture name f = (get ()).dom.on_document_event ?capture name f
 let dom_subscribe_document_event ~scope ?capture name f =
   Signal.on_dispose scope ((get ()).dom.subscribe_document_event ?capture name f)
+let dom_subscribe_activation ~scope ~accepts activate =
+  let accepts_event event =
+    Option.fold ~none:false ~some:accepts event.target
+  in
+  dom_subscribe_document_event ~scope ~capture:true "click" (fun event ->
+    if event.button = 0 && accepts_event event then activate ());
+  dom_subscribe_document_event ~scope ~capture:true "keydown" (fun event ->
+    if not event.composing then
+      match event.key with
+      | Some ("Enter" | " " | "Space" | "Spacebar") when accepts_event event ->
+          event.prevent_default ();
+          event.stop_propagation ();
+          if not event.repeat then activate ()
+      | _ -> ())
 let dom_on_window_event name f = (get ()).dom.on_window_event name f
 
 let viewport_width_signal ~scheduler ~scope =

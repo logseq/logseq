@@ -54,8 +54,13 @@ the same CodeMirror state. The optional `logseq-native-modes` package
 supplies the Logseq catalog, including names, aliases, extensions, file
 names and MIME types. Its README lists gaps relative to Logseq master.
 Modes without a native provider use plain text with line numbers. Caret
-reveal uses the containing LUI scroll area. Folds and other CodeMirror
-view decorations still require a native renderer.
+reveal uses the containing LUI scroll area. For languages with fold ranges,
+place the caret on the opening line and press Cmd-Option-[ (macOS) or
+Ctrl-Shift-[ to fold it. The matching ] shortcut unfolds it. Ctrl-Alt-[
+and Ctrl-Alt-] fold or unfold all top-level ranges. Folded text appears as
+an ellipsis, and the gutter keeps the original line numbers. Copy and save
+use the full source. Fold state lasts for the mounted editor. Other
+CodeMirror view decorations still require native rendering support.
 
 ## Build
 
