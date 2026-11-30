@@ -2,6 +2,7 @@
   (:require [clojure.set :as set]
             [datascript.core :as d]
             [logseq.db :as ldb]
+            [logseq.db.common.delete-blocks :as delete-blocks]
             [logseq.db.frontend.kv-entity :as kv-entity]))
 
 (def ^:private retract-entity-ops
@@ -301,6 +302,8 @@
          preserved-eids (cond-> retract-eids
                           (not retract-touched-descendants?)
                           (set/union touched-eids))
-         missing-retract-eids (sort (set/difference descendant-retract-eids preserved-eids))
+         missing-retract-eids (-> (set (delete-blocks/detached-ids db tx-data* descendant-retract-eids))
+                                  (set/difference preserved-eids)
+                                  sort)
          tx-data* (into tx-data* (map (fn [eid] [:db/retractEntity eid]) missing-retract-eids))]
      (into tx-data* (derive-block-page-fixups db tx-data*)))))

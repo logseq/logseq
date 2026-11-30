@@ -7246,6 +7246,79 @@
       (is (contains? sync-retracted-ids (:db/id property-value)))
       (is (contains? sync-retracted-ids (:db/id nested-child))))))
 
+(deftest rebase-delete-expansion-keeps-children-moved-out-in-same-tx-test
+  (testing "replaying a merge keeps the children it moves out of the retracted block"
+    (let [conn (db-test/create-conn-with-blocks
+                {:pages-and-blocks
+                 [{:page {:block/title "page 1"}
+                   :blocks [{:block/title "prev"}
+                            {:block/title "merged"
+                             :build/children [{:block/title "moved"
+                                               :build/children [{:block/title "grandchild"}]}
+                                              {:block/title "left behind"}]}]}]})
+          uuid-of #(:block/uuid (db-test/find-block-by-content @conn %))
+          [prev merged moved grandchild left-behind]
+          (map uuid-of ["prev" "merged" "moved" "grandchild" "left behind"])
+          tx-data [[:db/add [:block/uuid moved] :block/parent [:block/uuid prev]]
+                   [:db/retractEntity [:block/uuid merged]]]
+          expanded (#'sync-apply/expand-block-retracts-to-descendants @conn tx-data)
+          retracted (->> expanded
+                         (keep (fn [[op ref]]
+                                 (when (= :db/retractEntity op)
+                                   (second ref))))
+                         set)]
+      (is (= #{merged left-behind} retracted))
+      (ldb/transact! conn expanded {:outliner-op :rebase
+                                    :skip-validate-db? true})
+      (is (nil? (d/entity @conn [:block/uuid merged])))
+      (is (nil? (d/entity @conn [:block/uuid left-behind])))
+      (is (= prev (-> (d/entity @conn [:block/uuid moved]) :block/parent :block/uuid)))
+      (is (= moved (-> (d/entity @conn [:block/uuid grandchild]) :block/parent :block/uuid))))))
+
+(deftest merge-delete-keeps-moved-children-on-server-and-other-clients-test
+  (testing "merging a block into the previous one keeps the children it moves there everywhere"
+    (let [conn (db-test/create-conn-with-blocks
+                {:pages-and-blocks
+                 [{:page {:block/title "page 1"}
+                   :blocks [{:block/title "prev"}
+                            {:block/title "merged"
+                             :build/children [{:block/title "moved"
+                                               :build/children [{:block/title "grandchild"}]}]}]}]})
+          client-ops-conn (new-client-ops-db)
+          server-conn (d/conn-from-db @conn)
+          conn-b (d/conn-from-db @conn)
+          uuid-of #(:block/uuid (db-test/find-block-by-content @conn %))
+          [prev merged moved grandchild] (map uuid-of ["prev" "merged" "moved" "grandchild"])
+          tree (fn [db]
+                 {:merged (some? (d/entity db [:block/uuid merged]))
+                  :moved-parent (-> (d/entity db [:block/uuid moved]) :block/parent :block/uuid)
+                  :grandchild-parent (-> (d/entity db [:block/uuid grandchild]) :block/parent :block/uuid)})
+          expected {:merged false
+                    :moved-parent prev
+                    :grandchild-parent moved}
+          *uploaded (atom nil)]
+      (with-datascript-conns conn client-ops-conn
+        (fn []
+          ;; The ops and label the editor uses for Backspace at the start of `merged`.
+          (apply-ops! conn
+                      [[:move-blocks [[moved] prev {:sibling? false}]]
+                       [:delete-blocks [[merged] {}]]]
+                      (assoc local-tx-meta :outliner-op :delete-blocks))
+          (is (= expected (tree @conn)))
+          (reset! *uploaded (:tx-entries (sync-apply/prepare-upload-tx-entries
+                                          conn (sync-apply/pending-txs test-repo))))
+          (is (= [:delete-blocks] (mapv :outliner-op @*uploaded)))
+          (upload-pending-and-assert-converged! conn server-conn)))
+      (is (= expected (tree @server-conn)))
+      (with-datascript-conns conn-b nil
+        (fn []
+          (#'sync-apply/apply-remote-txs!
+           test-repo nil
+           (mapv #(select-keys % [:tx-data :outliner-op]) @*uploaded))))
+      (is (= expected (tree @conn-b)))
+      (is (= (sync-checksum/recompute-checksum @conn)
+             (sync-checksum/recompute-checksum @conn-b))))))
+
 (deftest apply-remote-txs-computes-remote-deletes-once-per-batch-test
   (testing "a large remote batch keeps delete filtering without repeatedly rescanning the pull"
     (let [{:keys [conn parent child2]} (setup-parent-child)
