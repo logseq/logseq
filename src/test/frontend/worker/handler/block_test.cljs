@@ -1331,3 +1331,54 @@
         "Default children omit property-value blocks")
     (is (= #{"child" "value"} (titles included))
         "include-property-block? true returns property-value children used by cut/copy")))
+
+(deftest canonical-block-has-children-ignores-property-value-children-test
+  (when-let [canonical-block (canonical-block-api)]
+    (let [conn (db-test/create-conn-with-blocks
+                {:properties {:text {:logseq.property/type :default}
+                              :check {:logseq.property/type :checkbox}}
+                 :pages-and-blocks
+                 [{:page {:block/title "page"}
+                   :blocks [{:block/title "text only"
+                             :build/properties {:text "hello"}}
+                            {:block/title "checkbox only"
+                             :build/properties {:check true}}
+                            {:block/title "query only"
+                             :build/tags [:logseq.class/Query]
+                             :build/properties
+                             {:logseq.property/query
+                              {:build/property-value :block
+                               :block/title "(task TODO)"}}}
+                            {:block/title "text plus child"
+                             :build/properties {:text "hello"}
+                             :build/children [{:block/title "kid"}]}
+                            {:block/title "plain parent"
+                             :build/children [{:block/title "plain child"}]}]}]})
+          block-by-title #(db-test/find-block-by-content @conn %)
+          has-children? (fn [title]
+                          (:block.temp/has-children?
+                           (canonical-block @conn (block-by-title title))))
+          parented? (fn [title]
+                      (seq (d/datoms @conn :avet :block/parent (:db/id (block-by-title title)))))]
+      (d/transact! conn (mapv (fn [title]
+                                {:db/id (:db/id (block-by-title title)) :block/tx-id 1})
+                              ["checkbox only" "text only" "query only"
+                               "text plus child" "plain parent" "kid" "plain child"]))
+      (is (seq (parented? "text only"))
+          "Text values are stored as parented property-value blocks")
+      (is (seq (parented? "query only"))
+          "Query source is stored as a parented property-value block")
+      (is (empty? (parented? "checkbox only"))
+          "Checkbox values are not stored as parented child blocks")
+      (is (false? (has-children? "text only")))
+      (is (false? (has-children? "checkbox only")))
+      (is (false? (has-children? "query only")))
+      (is (true? (has-children? "text plus child")))
+      (is (true? (has-children? "plain parent")))
+      (is (false? (has-children? "kid")))
+      (is (false? (has-children? "plain child")))
+      (is (false? (:block.temp/has-children?
+                   (:block (block-handler/get-block-and-children
+                            @conn (:block/uuid (block-by-title "text only"))
+                            {:children? false}))))
+          "get-block-and-children uses the same outline-child filter"))))
