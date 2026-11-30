@@ -218,7 +218,9 @@ let () =
         Lui_elements.column
           (Render_inline.parse
              {|before {{img https://example.invalid/hiccup.png, 120, 60, unitless}}
-               {{img https://example.invalid/hiccup.png, "120px", "60px", pixels}} after|}))
+               {{img https://example.invalid/hiccup.png, "120px", "60px", pixels}}
+               [:img.fallback {:src "https://example.invalid/hiccup.png" :width 120
+                               :height 60 :style {:width 0 :height 90}}] after|}))
   in
   Fun.protect
     ~finally:(fun () ->
@@ -246,7 +248,9 @@ let () =
               check ("Native img macro dimensions for " ^ cls)
                 (Lui_store.int_prop store id "width" = width
                  && Lui_store.int_prop store id "height" = height))
-        [ "unitless", None, None; "pixels", Some 120, Some 60 ]);
+        [ "unitless", None, None;
+          "pixels", Some 120, Some 60;
+          "fallback", Some 0, Some 60 ]);
   print_endline "native img macro typed image dimensions: OK"
 
 
