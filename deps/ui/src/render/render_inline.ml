@@ -1648,14 +1648,18 @@ let css_dimension style name =
                   (String.sub part (i + 1)
                      (String.length part - i - 1))
               in
+              let pixels =
+                String.ends_with ~suffix:"px" (String.lowercase_ascii raw_value)
+              in
               let dimension_value =
-                if String.length raw_value > 2
-                   && String.lowercase_ascii (String.sub raw_value (String.length raw_value - 2) 2) = "px"
+                if pixels
                 then String.sub raw_value 0 (String.length raw_value - 2)
                 else raw_value
               in
               (match float_of_string_opt dimension_value with
-               | Some f when f >= 0. -> Some (int_of_float (Float.round f))
+               (* CSS only accepts a unitless length when it is zero. *)
+               | Some f when Float.is_finite f && f >= 0. && (pixels || f = 0.) ->
+                   Some (int_of_float (Float.round f))
                | _ -> None)
       in
       (match parsed with Some _ -> parsed | None -> found))
