@@ -13007,6 +13007,56 @@ let () = with_test_entry (fun () ->
   let module W = Lui_window in
   let store = Lui_store.create () in
   let ui = W.Ui.create () and rects = W.Rects.create () in
+  let backend = { backend_profile = profile LinuxOS GenericHost
+                ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+  let registry = Lui_extension.registry () in
+  Logseq_codemirror.register registry;
+  let source = "[\"😀\" ]" in
+  let app = Lui_app.create_with_extensions backend registry ()
+      (fun () _ -> ())
+      (fun _ _ _ -> Lui_elements.row
+        [Logseq_codemirror.cm ~uuid:"bracket-ink" ~lang:"Clojure" ~value:source ()]) in
+  Fun.protect ~finally:(fun () ->
+    Logseq_codemirror.dispose_mounted ();
+    ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    let window_focused = ref true in
+    Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+      ~window_focused:(fun () -> !window_focused) ~with_entry:(fun run -> run ());
+    let node = List.find (fun id -> Lui_store.kind store id = "textarea")
+        (Lui_store.preorder store) in
+    let color_of = Theme_vars.color_of in
+    let foreground = Option.get (color_of "foreground") in
+    let inks () =
+      Option.get (Text_engine.code_ink ~color_of ~node ~foreground ~folding:None source) in
+    let original_ink = inks () in
+    W.Ui.set_focused ui store node;
+    let left () =
+      ignore (W.Ui.handle ui store rects
+        (W.Input.Key_down (W.Input.Arrow_left, W.Input.mods_none, false)))
+    in
+    left ();
+    let focused_ink = inks () in
+    let close = String.length source - 1 in
+    check "Both bracket glyphs use the matching ink next to the closing bracket"
+      (focused_ink 0 <> original_ink 0 && focused_ink 0 = focused_ink close);
+    window_focused := false;
+    Logseq_codemirror.sync_window_focus ();
+    check "Window blur clears bracket ink" (inks () 0 = original_ink 0);
+    window_focused := true;
+    Logseq_codemirror.sync_window_focus ();
+    left ();
+    left ();
+    left ();
+    check "The opening quote of a balanced string retains its syntax ink"
+      (W.Ui.caret ui = 2 && inks () 1 = original_ink 1));
+  print_endline "native Lisp bracket ink: OK")
+
+let () = with_test_entry (fun () ->
+  let module W = Lui_window in
+  let store = Lui_store.create () in
+  let ui = W.Ui.create () and rects = W.Rects.create () in
   let engine =
     Text_engine.create ~scene:(fun () -> failwith "Unexpected paint")
       ~scale:(fun () -> 1.) ~store:(fun () -> store)
