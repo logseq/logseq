@@ -301,6 +301,19 @@
  (libraries
    lui
    lui.plugin_fetch
+   lui.scene
+   lui.store
+   lui.window
+   codemirror-ml.native
+   codemirror-ml.state
+   codemirror-ml.view
+   codemirror-ml.commands
+   codemirror-ml.language
+   codemirror-ml.language_data.builtin
+   logseq-native-modes
+   codemirror-ml.lezer_common
+   codemirror-ml.lezer_highlight
+   codemirror-ml.regexp.native
    logseq_ui_contracts
    logseq_ui_native_services
    logseq_ui_shared
@@ -315,6 +328,6 @@
    uri
    unix
    threads.posix
-   digestif str markup)
+   digestif str markup mtime.clock.os)
  (preprocess
   (pps lui.ppx)))
