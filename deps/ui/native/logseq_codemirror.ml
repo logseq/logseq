@@ -67,6 +67,7 @@ module Native = Codemirror_ml_native
 module State = Codemirror_ml_state
 module View = Codemirror_ml_view.Editor_view
 module Commands = Codemirror_ml_commands
+module Close_brackets = Codemirror_ml_autocomplete.Closebrackets
 module Language = Codemirror_ml_language.Language
 module Editor_fold = Codemirror_ml_language.Editor_fold
 module Fold = Codemirror_ml_language.Fold
@@ -240,10 +241,12 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
   let extensions = State.Extension.group
       [ State.Facet.of_ State.Editor_state.read_only_facet read_only
       ; Commands.History.history ()
+      ; Close_brackets.close_brackets ()
       ; State.Compartment.of_ language (Native_code_highlight.extension mount.lang)
       ; State.Facet.of_ View.update_listener update
       ; State.Facet.of_ View.keymap
-          (Commands.Command_view.history_keymap @ Editor_fold.fold_keymap) ]
+          (Commands.Command_view.history_keymap @ Editor_fold.fold_keymap
+           @ Close_brackets.close_brackets_keymap) ]
   in
   let editor = Textarea.create ~clock ~doc ~selection ~extensions
       ~keyboard_platform:(keyboard_platform os)
@@ -281,14 +284,17 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
       let source = storage_text mount editor next in
       with_entry (fun () -> mount.publish source)
     end in
-  let key_down ~repeat (mods : Input.mods) base character =
-    let utf16_key text = Native.Input.Character (State.Utf16.of_utf8 text) in
+  let key_down ~repeat (mods : Input.mods) ?base_key key =
     Textarea.key_down editor
-      { key = utf16_key character; base_key = Some (utf16_key base)
+      { key; base_key
       ; shifted_key = None; physical_key = None; legacy_code = None
       ; modifiers = { alt = mods.alt; ctrl = mods.ctrl; meta = mods.meta;
                       shift = mods.shift }
       ; is_modifier = false; repeat; composing = None }
+  in
+  let character_key_down ~repeat mods base character =
+    let utf16_key text = Native.Input.Character (State.Utf16.of_utf8 text) in
+    key_down ~repeat mods ~base_key:(utf16_key base) (utf16_key character)
   in
   let keep_caret_visible () =
     let state = state () in
@@ -365,20 +371,28 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
           let character = if scancode = 28 then "y" else "z" in
           let shifted = if mods.shift then String.uppercase_ascii character else character in
           let previous = (Textarea.snapshot editor).text in
-          let outcome = key_down ~repeat mods character shifted in
+          let outcome = character_key_down ~repeat mods character shifted in
           publish_change previous;
           outcome.prevent_default
         | Input.Other (47 | 48 as scancode) when mods.ctrl || mods.meta ->
           if repeat then false
           else
             let base, shifted = if scancode = 47 then "[", "{" else "]", "}" in
-            let outcome = key_down ~repeat mods base (if mods.shift then shifted else base) in
+            let outcome =
+              character_key_down ~repeat mods base (if mods.shift then shifted else base)
+            in
             if outcome.prevent_default then keep_caret_visible ();
             outcome.prevent_default
         | (Input.Arrow_left | Input.Arrow_right) when mods.ctrl || mods.meta || mods.alt ->
             move_across_display key mods
         | (Input.Backspace | Input.Delete) when not read_only ->
-            unfold_at_delete_boundary key
+            if unfold_at_delete_boundary key then true
+            else if key = Input.Backspace then begin
+              let previous = (Textarea.snapshot editor).text in
+              let outcome = key_down ~repeat mods (Native.Input.Named "Backspace") in
+              publish_change previous;
+              outcome.prevent_default
+            end else false
         | _ -> false)
     }
   in

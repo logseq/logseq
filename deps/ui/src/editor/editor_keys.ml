@@ -27,7 +27,7 @@ let block_edit_exclusions =
    sup.fn, [contenteditable=true], .cloze, \
    .cloze-revealed, .query-table, .image-resize, \
    .view-action-type, .ui-fenced-code-editor, \
-   .block-editor, .prefix-link, .asset-container, \
+   .block-editor, .prefix-link, .asset-container, .is-pdf, \
    .video-embed-shell, .video-embed-frame, \
    .video-embed-resize-handle, .ls-comment-row, \
    [data-pressable]"

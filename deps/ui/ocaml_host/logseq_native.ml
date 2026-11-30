@@ -3188,6 +3188,68 @@ let () =
     | Some _ -> Option.value (Lui_store.parent store id) ~default:id
     | None -> id
   in
+  let layout_key () =
+    Lui_store.layout_rev store, Lui_host.invalidation_count host, Ui.scroll_epoch ui in
+  let linux_editor_layout = ref None in
+  let linux_editor_snapshot id (model : Edit_model.t) =
+    let line_starts, bounds = match !linux_editor_layout with
+      | Some (sink, source, layout, lines, bounds)
+        when sink = id && source = model.source && layout = layout_key () -> lines, bounds
+      | _ -> [], [] in
+    Lui_ax_linux.{ text = model.source;
+                   anchor = Option.value model.anchor ~default:model.caret;
+                   caret = model.caret; editable = model.composition = None;
+                   line_starts; bounds }
+  in
+  let linux_editor_target id =
+    if !window_has_focus && Ui.focused ui = id
+       && not (Host_webviews.has_keyboard_focus webviews)
+       && not (Keyboard_capture.active ())
+       && Lui_window.Ui.accepts_accessibility_input ui store id
+    then editor_block id else None
+  in
+  let linux_editor_model id =
+    Option.bind (linux_editor_target id) Native_embed.editor_model in
+  let linux_edit id ~source request =
+    Option.bind (linux_editor_target id) (fun bid ->
+      let accepted = ref false in
+      let accepts (model : Edit_model.t) =
+        model.source = source && model.composition = None in
+      let copy lo hi = Lui_shell.clipboard_write (String.sub source lo (hi - lo)) in
+      let select_exact model anchor caret =
+        let selected = Edit_model.select model ~anchor ~focus:caret in
+        if selected.anchor = Some anchor && selected.caret = caret then Some selected
+        else None in
+      let replace model lo hi text =
+        Option.map (fun _ -> Edit_model.splice model lo hi text)
+          (select_exact model lo hi) in
+      (match (request : Lui_ax_linux.text_edit) with
+       | Copy (lo, hi) ->
+         accepted := Option.fold ~none:false ~some:(fun model ->
+           accepts model && copy lo hi) (Native_embed.editor_model bid)
+       | _ ->
+         apply_patches (Native_embed.update_editor_model ~typing:false bid (fun model ->
+           if not (accepts model) then model
+           else
+             let next = match request with
+               | Select (anchor, caret) -> select_exact model anchor caret
+               | Replace (lo, hi, text) -> replace model lo hi text
+               | Cut (lo, hi) ->
+                 (match replace model lo hi "" with
+                  | Some next when lo < hi && copy lo hi -> Some next
+                  | _ -> None)
+               | Paste pos ->
+                 (match Lui_shell.clipboard_read () with
+                  | Some text when String.is_valid_utf_8 text && not (String.contains text '\000') ->
+                    replace model pos pos text
+                  | _ -> None)
+               | Copy _ -> assert false in
+             accepted := Option.is_some next;
+             Option.value ~default:model next)));
+      if !accepted then
+        Option.map (linux_editor_snapshot id) (Native_embed.editor_model bid)
+      else None)
+  in
   let ax_scale = ref (1., 1.) in
   let update_ax_scale () =
     let w, h = Sdl.get_window_size !win in
@@ -3255,7 +3317,8 @@ let () =
     | _ -> None
   in
   let linux_a11y =
-    Host_platform.Accessibility.start ~ui ~store ~tree:a11y ~rect:linux_ax_rect
+    Host_platform.Accessibility.start ~ui ~store ~tree:a11y
+      ~rect:(fun id -> linux_ax_rect (ax_rect_node id)) ~edit:linux_edit
       ~scale:(fun () -> !scale_cell) ~window:(fun () -> !win)
       ~dispatch:(fun event -> apply_action (Dispatch event))
       ~pressable:(fun node -> Option.is_some (linux_block_edit_target node))
@@ -3635,8 +3698,6 @@ let () =
   let last_render = ref (perf_s ()) in
   let memory_replay_started = perf_s () in
   let allocation_started = perf_s () in
-  let layout_key () =
-    Lui_store.layout_rev store, Lui_host.invalidation_count host, Ui.scroll_epoch ui in
   let paint_frame () =
     host_req_repaint := false;
     (* Traffic lights: AppKit re-lays out the titlebar each frame. *)
@@ -3681,7 +3742,32 @@ let () =
     then apply_actions (Ui.reveal_textarea_caret ui store);
     Host_requests.flush_pending_focus ();
     let a11y_started = perf_s () in
-    sync_accessibility ~layout_current:(painted_layout = layout_key ());
+    let layout_current = painted_layout = layout_key () in
+    if Host_platform.Accessibility.active linux_a11y then begin
+      let id = Ui.focused ui in
+      linux_editor_layout :=
+        (if layout_current then
+           Option.bind (linux_editor_target id) (fun block_id ->
+             Option.bind (Native_embed.editor_model block_id) (fun model ->
+               if model.composition <> None then None
+               else
+                 Option.map (fun (e, ctx) ->
+                   let bounds = match linux_ax_rect (ax_rect_node id) with
+                     | None -> []
+                     | Some clip ->
+                       let pixel p = int_of_float (Float.round (p /. !scale_cell)) in
+                       Host_requests.accessibility_bounds e ctx ~clip ~caret:model.caret
+                       |> List.map (fun (a, b, (r : Lui_scene.rect)) ->
+                         let x = pixel r.x and y = pixel r.y in
+                         a, b, { Lui_ax_linux.x; y;
+                                 width = pixel (r.x +. r.w) - x;
+                                 height = pixel (r.y +. r.h) - y }) in
+                   id, model.source, painted_layout,
+                   Host_requests.accessibility_line_starts e ctx model.source, bounds)
+                   (Host_requests.accessibility_editor ~sink:id ~block_id ~source:model.source)))
+         else None)
+    end;
+    sync_accessibility ~layout_current;
     Renderer_metrics.record_phase metrics Accessibility ((perf_s () -. a11y_started) *. 1000.);
     incr frame;
     if Daemon_client.boot_trace then
@@ -4021,7 +4107,10 @@ let () =
     let a11y_started = perf_s () in
     let accessible_focus =
       if !window_has_focus && not webview_focused then Ui.focused ui else 0 in
-    Host_platform.Accessibility.pump linux_a11y ~focused:accessible_focus;
+    Host_platform.Accessibility.pump linux_a11y ~focused:accessible_focus
+      ~editor:(fun () ->
+        Option.map (fun model -> accessible_focus, linux_editor_snapshot accessible_focus model)
+          (linux_editor_model accessible_focus));
     Renderer_metrics.record_phase metrics Accessibility ((perf_s () -. a11y_started) *. 1000.);
     if drain_accessibility_actions () then last_busy := t0;
     let input_change = Text_engine.tick_input text_engine ui ~now:(perf_s ()) in
