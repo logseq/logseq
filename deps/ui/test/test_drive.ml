@@ -960,6 +960,8 @@ let test_render_libs_dom () =
           ; block "bi" "inline $x^2$ math"
           ; block "bt" "at {{youtube-timestamp 1:23}} mark"
           ; block "by" "{{youtube https://youtu.be/7xTGNNLPyMI?t=30}}"
+          ; block "byn"
+              "{{youtube https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?start=30}}"
           ; { (block "bc" "(+ 1 2)") with
               Model.block_display_type = Some "code"
             ; block_code_lang = Some "clojure" }
@@ -1032,6 +1034,9 @@ let test_embed_parity () =
   let iframe_src s =
     find_where (fun n -> attr_val n "src" = Some s) <> []
   in
+  check "privacy-enhanced YouTube initial offset"
+    (iframe_src
+       "https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?enablejsapi=1&origin=http%3A%2F%2Flocalhost&start=30");
   check "vimeo iframe src"
     (iframe_src "https://player.vimeo.com/video/76979871");
   check "bilibili iframe src"

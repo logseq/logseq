@@ -972,6 +972,9 @@ let input_video input hint =
   let start = youtube_start input in
   match get_matched_video input with
   | Some ((Vp_youtube | Vp_nocookie) as provider, id) ->
+      let start =
+        match start with Some _ -> start | None -> query_digits input "start"
+      in
       Some (Ve_youtube { id; start; privacy_enhanced = provider = Vp_nocookie })
   | Some (Vp_bilibili page, id) ->
       Some
