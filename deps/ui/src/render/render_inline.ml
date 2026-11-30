@@ -856,39 +856,33 @@ let host_path_of_url url =
 let host_is subs host domain =
   host = domain || List.exists (fun sub -> host = sub ^ "." ^ domain) subs
 
-(* '?p=12' or '&p=12' — cljs bilibili-regex (\?p=(\d+)) *)
-let query_digits url name =
-  let digits_after j =
-    let k = j + String.length name + 2 in
-    let n = String.length url in
-    let rec stop i =
-      if i < n && is_digit (String.unsafe_get url i) then stop (i + 1)
-      else i
-    in
-    match stop k - k with
-    | len when len > 0 -> Some (sub url k len)
-    | _ -> None
-  in
-  match find_sub url 0 ("?" ^ name ^ "=") with
-  | j when j >= 0 -> digits_after j
-  | _ -> (
-      match find_sub url 0 ("&" ^ name ^ "=") with
-      | j when j >= 0 -> digits_after j
-      | _ -> None)
-
-(* cljs video-start: [?&]t=(\d+) *)
-let youtube_start url =
-  match find_sub url 0 "t=" with
-  | j when j > 0 && (url.[j - 1] = '?' || url.[j - 1] = '&') -> (
-      let k = j + 2 in
-      let n = String.length url in
-      let rec stop i =
-        if i < n && is_digit url.[i] then stop (i + 1) else i
+let video_query_param url name =
+  match String.index_opt url '?' with
+  | None -> None
+  | Some start ->
+      let stop =
+        Option.value (String.index_opt url '#') ~default:(String.length url)
       in
-      match stop k - k with
-      | len when len > 0 -> Some (sub url k len)
+      if stop <= start then None
+      else
+        let key = name ^ "=" in
+        let key_len = String.length key in
+        sub url (start + 1) (stop - start - 1)
+        |> String.split_on_char '&'
+        |> List.find_map (fun part ->
+               if Str_util.starts_with part key then
+                 Some (sub part key_len (String.length part - key_len))
+               else None)
+
+let query_digits url name =
+  Option.bind (video_query_param url name) (fun value ->
+      let n = String.length value in
+      let rec stop i =
+        if i < n && is_digit value.[i] then stop (i + 1) else i
+      in
+      match stop 0 with
+      | len when len > 0 -> Some (sub value 0 len)
       | _ -> None)
-  | _ -> None
 
 type video_provider =
   | Vp_youtube
@@ -920,6 +914,9 @@ let get_matched_video url =
     let id =
       match List.find_map id_after [ "/shorts/"; "/embed/"; "/v/" ] with
       | Some id -> Some id
+      | None when path = "/watch" || Str_util.starts_with path "/watch?"
+               || Str_util.starts_with path "/watch#" ->
+          Option.bind (video_query_param path "v") (fun value -> word_id_at value 0)
       | None -> (
           match path_seg_id () with
           | Some seg -> (
@@ -973,7 +970,7 @@ type video_embed =
    fallbacks (youtube bare 11-char, bilibili ≤15 chars, vimeo digits;
    loom gets the same bare-id treatment) *)
 let input_video input hint =
-  let start = youtube_start input in
+  let start = query_digits input "t" in
   match get_matched_video input with
   | Some ((Vp_youtube | Vp_nocookie) as provider, id) ->
       let start =
