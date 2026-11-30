@@ -2866,7 +2866,16 @@ let () =
         in
         let webview_handled = event.window_id = Sdl.get_window_id !win
           && Host_webviews.forward_sdl_event webviews e event in
-        if not webview_handled then begin
+        if webview_handled then begin
+          match input with
+          | Some (Input.Button_down (x, y, button, clicks, mods)) ->
+            (* Let document listeners commit an outside editor without arming
+               a Logseq pointer gesture owned by the embedded page. *)
+            emit_dom "mousedown" (dom_hit ~x ~y)
+              (pointer_fields ~x ~y ~button:(Input.button_to_int button)
+                 ~buttons:0 ~mods ~extra:[("detail", string_of_int clicks)])
+          | _ -> ()
+        end else begin
         (match event.kind with
          | Sdl.Event.Window ((Restored | Exposed | Shown | Focus_gained), _, _)
            when !always_on_top ->
