@@ -3368,7 +3368,9 @@ let () =
              let bounds =
                match Hashtbl.find_opt ax_frames (ax_rect_node sink) with
                | None -> []
-               | Some clip -> Host_requests.accessibility_bounds e ctx ~clip ~caret:model.caret in
+               | Some clip ->
+                 Host_requests.accessibility_bounds ~visual_order:Sys.win32 e ctx
+                   ~clip ~caret:model.caret in
              Host_requests.accessibility_line_starts e ctx model.source, bounds
            | None -> [], [])
         | _ -> [], [] in

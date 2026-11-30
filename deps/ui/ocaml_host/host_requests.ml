@@ -557,13 +557,15 @@ let selection_rects_with_views e ctx views (first,last) =
 let selection_rects e ctx range =
   selection_rects_with_views e ctx (paragraph_views e ctx) range
 
-let accessibility_bounds e ctx ~clip ~caret =
+let accessibility_bounds ?(visual_order = false) e ctx ~clip ~caret =
   let bounds = ref [] in
   let scale = e.scale () in
-  let add first last rect =
+  let add first last rect rtl =
     let rect = Lui_scene.rect_intersect clip rect in
-    if not (Lui_scene.rect_empty rect) then
-      bounds := (first, last, rect) :: !bounds in
+    if not (Lui_scene.rect_empty rect) then begin
+      let first, last = if visual_order && rtl then last, first else first, last in
+      bounds := (first, last, rect) :: !bounds
+    end in
   (* These are the same indivisible shaped units and line boxes used by
      selection_rects. Walk them once instead of selecting each character
      independently, which would repeatedly scan the entire layout. *)
@@ -574,7 +576,7 @@ let accessibility_bounds e ctx ~clip ~caret =
         Array.iter (fun (unit : Lui_text.cunit) ->
           let rect = Lui_scene.rect (x +. unit.cx0 *. scale) top
             ((unit.cx1 -. unit.cx0) *. scale) h in
-          emit unit.cs unit.ce rect)
+          emit unit.cs unit.ce rect unit.crtl)
           line.ll_units)
       layout.lay_lines in
   let fragment index =
@@ -583,15 +585,15 @@ let accessibility_bounds e ctx ~clip ~caret =
     let rect = e.rect_of node in
     if first < last && not (Lui_scene.rect_empty (Lui_scene.rect_intersect clip rect))
        && Lui_store.string_prop e.store node "display" <> Some "none" then
-      if ctx.kinds.(index) = "a" then add first last rect
+      if ctx.kinds.(index) = "a" then add first last rect false
       else
         match Lui_store.string_prop e.store node "text" with
         | None -> ()
         | Some text ->
           let layout, x, y = e.text_layout node text in
-          units layout x y (fun lo hi rect ->
+          units layout x y (fun lo hi rect rtl ->
             let lo = first + lo and hi = min last (first + hi) in
-            if lo < hi then add lo hi rect) in
+            if lo < hi then add lo hi rect rtl) in
   (match paragraph_views e ctx with
    | None -> Array.iteri (fun index _ -> fragment index) ctx.nodes
    | Some views ->
@@ -609,24 +611,24 @@ let accessibility_bounds e ctx ~clip ~caret =
              else Some (range.content_lo, range.content_hi, first, last, ctx.kinds.(index) = "a"))
            |> List.sort (fun (a, _, _, _, _) (b, _, _, _, _) -> Int.compare a b)
            |> ref in
-         let rec emit lo hi rect = function
+         let rec emit lo hi rect rtl = function
            | (start, stop, first, last, atomic) :: rest when start < hi ->
              if lo < stop then begin
                let a, b = if atomic then first, last
                  else first + max 0 (lo - start), min last (first + hi - start) in
-               if a < b then add a b rect
+               if a < b then add a b rect rtl
              end;
-             emit lo hi rect rest
+             emit lo hi rect rtl rest
            | _ -> () in
          let rec discard_before lo = function
            | (_, stop, _, _, _) :: rest when stop <= lo -> discard_before lo rest
            | remaining -> remaining in
-         units surface.surface_layout surface.surface_x surface.surface_y (fun lo hi rect ->
+         units surface.surface_layout surface.surface_x surface.surface_y (fun lo hi rect rtl ->
            ranges := discard_before lo !ranges;
-           emit lo hi rect !ranges))
+           emit lo hi rect rtl !ranges))
        views);
   let x, y, h = caret_rect e ctx caret in
-  add caret caret (Lui_scene.rect (ctx.ox +. x) (ctx.oy +. y) scale h);
+  add caret caret (Lui_scene.rect (ctx.ox +. x) (ctx.oy +. y) scale h) false;
   !bounds
 
 (* ---------- ref resolution (domops.rs twin) ----------
