@@ -39,6 +39,7 @@ external native_register_fonts : string -> unit
   = "logseq_native_register_fonts"
 
 external native_menu_theme : bool -> unit = "logseq_native_menu_theme"
+external native_window_always_on_top : int -> bool -> unit = "logseq_native_window_always_on_top"
 
 (* ocaml_host_stubs.c: installs the real NSMenu main menu. Every item
    carries a command tag forwarded to the "ocaml_host_menu_command"
@@ -2399,6 +2400,9 @@ let () =
     push_menu_key ~down:true ~scancode ~keymod;
     push_menu_key ~down:false ~scancode ~keymod:(Sdl.get_mod_state ())
   in
+  let always_on_top = ref false in
+  let always_on_top_dirty = ref false in
+  let always_on_top_applied = ref false in
   let menu_command tag =
     dbg "menu-command %d" tag;
     match tag with
@@ -2428,6 +2432,9 @@ let () =
            [| "open"; "https://docs.logseq.com" |]
            Unix.stdin Unix.stdout Unix.stderr)
     | 19 -> Native_embed.platform_event "menu-new-window\n{}"
+    | 20 ->
+      always_on_top := not !always_on_top;
+      always_on_top_dirty := true
     | _ -> ()
   in
   Callback.register "ocaml_host_menu_command" menu_command;
@@ -2629,6 +2636,13 @@ let () =
               Some (Input.Text_input "")
             | converted, _ -> converted
         in
+        (match event.kind with
+         | Sdl.Event.Window ((Restored | Exposed | Shown | Focus_gained), _, _)
+           when !always_on_top ->
+           (* Fullscreen transitions can reset the Cocoa window level even
+              though the menu-owned pinned state remains enabled. *)
+           always_on_top_dirty := true
+         | _ -> ());
         (if match event.kind with Sdl.Event.Window (Focus_lost, _, _) -> true | _ -> false
          then begin
            Host_requests.reset_editor_pointer editor_pointer;
@@ -3119,6 +3133,11 @@ let () =
     drain_fifo_lines ();
     Host_webviews.pump webviews;
     if drain_events () > 0 then last_busy := t0;
+    if !always_on_top_dirty || !always_on_top_applied <> !always_on_top then begin
+      always_on_top_dirty := false;
+      always_on_top_applied := !always_on_top;
+      native_window_always_on_top (Sdl.get_window_id !win) !always_on_top_applied
+    end;
     metrics.event_ms <- (perf_s () -. events_started) *. 1000.;
     let had_events = metrics.event_count > events_before in
     if had_events then Renderer_metrics.record_phase metrics Events metrics.event_ms;
