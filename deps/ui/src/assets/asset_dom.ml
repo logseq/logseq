@@ -510,6 +510,21 @@ let asset_img uuid (b : Model.block) file : t =
     ~on_load:(fun _ -> measure_on_load uuid b)
     []
 
+let lightbox_trigger uuid b file : t =
+ fun context parent ->
+  let node = row ~key:("asset-press-" ^ uuid) [asset_img uuid b file]
+      context parent in
+  let attr = "data-asset-lightbox-trigger" in
+  let occurrence = string_of_int node in
+  let on_press _ =
+    Option.iter open_lightbox
+      (B.query_selector ("[" ^ attr ^ "='" ^ occurrence ^ "'] .lui-image-pixels")) in
+  Lui_ui.string_property context node Lui_protocol.DataAttrs
+    (Lui_protocol.data_attrs_encode [attr, occurrence]);
+  enable context node Lui_protocol.PressEnabled;
+  register_press context node on_press;
+  node
+
 let asset_placeholder : t =
   box ~key:"acph" ~style_class:"asset-container" ~width:250 []
 
@@ -548,12 +563,7 @@ let asset_container uuid (b : Model.block) : t =
                  ~style_class:"ls-resize-image"
                  ~on_pointer_enter:(fun _ -> hover true)
                  ~on_pointer_leave:(fun _ -> hover false)
-                 (Ui_parts.pressable
-                    ~on_press:(fun _ ->
-                      match B.query_selector ("#asset-img-" ^ uuid ^ " .lui-image-pixels") with
-                      | Some img -> open_lightbox img
-                      | None -> ())
-                    (row ~key:("asset-press-" ^ uuid) [asset_img uuid b file])
+                 (lightbox_trigger uuid b file
                   :: if Ui_services.env_publishing () then [] else
                     let height = max 30 (Option.fold ~none:30 ~some:(fun h -> h * 15 / 100) h) in
                     List.map (resize_handle ~scope:context.ui_scope
