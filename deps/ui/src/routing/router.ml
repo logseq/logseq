@@ -684,7 +684,8 @@ let navigate requested =
            | _ -> ());
           publish_views ();
           Option.iter (fun action -> ignore (Runtime.dispatch_action action)) result);
-        if route <> origin_route then Plugin_host.fire_route_changed route;
+        if requested <> origin_route || route <> origin_route then
+          Plugin_host.fire_route_changed requested;
         if route <> Model.Settings then Settings_state.deactivate ();
         Option.iter jump_to_anchor (route_anchor ());
         (match route, result with
