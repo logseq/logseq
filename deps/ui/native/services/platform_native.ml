@@ -21,6 +21,20 @@ let native_system =
 
 let is_mac () = native_system = "Darwin"
 
+external read_online : unit -> bool option = "logseq_native_network_online"
+
+let last_known_online = Atomic.make true
+
+let sample_online () =
+  let state = read_online () in
+  Option.iter (Atomic.set last_known_online) state;
+  state
+
+let online () =
+  match sample_online () with
+  | Some online -> online
+  | None -> Atomic.get last_known_online
+
 let asset_path path =
   if not (Filename.is_relative path) then path
   else
@@ -830,7 +844,7 @@ let install_ui_services ~paints_caret ~assert_owner ~request_flush ~dom ~timers 
               match query_param "rtc-test" with
               | Some "true" -> true
               | _ -> false)
-        ; online = (fun () -> true)
+        ; online
         ; is_mac
         ; user_agent = (fun () -> "Logseq Native/" ^ Sys.ocaml_version ^ " (" ^ native_system ^ ")")
         ; language = preferred_lang
