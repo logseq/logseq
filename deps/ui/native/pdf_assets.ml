@@ -101,18 +101,31 @@ let open_pdf_path path =
   in
   show_pdf local_path
 
-let open_inline_pdf ~src =
-  let uri = Uri.of_string src in
+let inline_pdf_reference ~windows src =
+  let uri =
+    (* Windows also writes a drive directly after the two scheme slashes. *)
+    if windows && String.length src > 7
+       && String.lowercase_ascii (String.sub src 0 7) = "file://"
+       && windows_drive_file_path (String.sub src 6 (String.length src - 6))
+    then Uri.of_string ("file:///" ^ String.sub src 7 (String.length src - 7))
+    else Uri.of_string src
+  in
+  let path = Uri.path uri in
   match Uri.scheme uri, Uri.host uri with
   | Some "file", (None | Some "" | Some "localhost")
     when Uri.userinfo uri = None && Uri.port uri = None
-         && String.starts_with ~prefix:"/" (Uri.path uri) ->
+         && (if windows then windows_drive_file_path path
+             else String.starts_with ~prefix:"/" path) ->
+      `Local_file uri
+  | None, None -> `Graph_asset path
+  | _ -> `Unsupported
+
+let open_inline_pdf ~src =
+  match inline_pdf_reference ~windows:Sys.win32 src with
+  | `Local_file uri ->
       let path = Platform_native.file_uri_path uri in
-      if not (Filename.is_relative path || String.contains path '\000'
-              || (Sys.win32 && String.starts_with ~prefix:"\\\\" path))
-      then show_pdf path
-  | None, None ->
-      let path = Uri.path uri in
+      if not (String.contains path '\000') then show_pdf path
+  | `Graph_asset path ->
       let name =
         match Str_util.index_of path "/assets/" with
         | Some i -> String.sub path (i + 8) (String.length path - i - 8)
@@ -126,7 +139,7 @@ let open_inline_pdf ~src =
         with Invalid_argument _ -> None
       in
       Option.iter show_pdf path
-  | _ -> ()
+  | `Unsupported -> ()
 
 let open_pdf_file_in_new_window_hook = ref None
 

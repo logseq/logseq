@@ -59,7 +59,22 @@ let () =
     ; "file:relative.pdf", None
     ; "file:///tmp/invalid%00.pdf", None
     ];
-  Pdf_state.set_current None
+  Pdf_state.set_current None;
+  List.iter
+    (fun (src, expected) ->
+      let resolved =
+        match Pdf_assets.inline_pdf_reference ~windows:true src with
+        | `Local_file uri -> Some (Uri.path uri)
+        | `Graph_asset _ | `Unsupported -> None
+      in
+      check ("Windows inline PDF requires an explicit local drive: " ^ src)
+        (resolved = expected))
+    [ "file:///C:/docs/sample.pdf", Some "/C:/docs/sample.pdf"
+    ; "file://C:/docs/sample.pdf", Some "/C:/docs/sample.pdf"
+    ; "file:///docs/sample.pdf", None
+    ; "file://localhost/docs/sample.pdf", None
+    ; "file:////server/share/sample.pdf", None
+    ]
 
 let () =
   ignore (Bridge.take_requests ());
