@@ -724,6 +724,9 @@ let rect_pending (el : element) : bool =
    reply with a "node-natural-size" event; callers read the pushed
    value on their next attempt. *)
 let natural_store : (int, Js.Json.t) Hashtbl.t = Hashtbl.create 8
+let natural_size_observers : (unit -> unit) list ref = ref []
+let add_natural_size_observer f =
+  natural_size_observers := f :: !natural_size_observers
 
 let prune_nodes alive =
   let keep id value = if alive id then Some value else None in
@@ -740,15 +743,29 @@ let prune_nodes alive =
 
 let note_node_natural_size (j : Js.Json.t) : unit =
   match Option.map int_of_float (num_prop "nodeId" j) with
-  | Some id -> Hashtbl.replace natural_store id j
+  | Some id ->
+    Hashtbl.replace natural_store id j;
+    List.iter (fun f -> f ()) !natural_size_observers
   | None -> ()
 
-let natural_size_fetch (el : element) (name : string) : float =
+let natural_size_fetch ?url (el : element) (name : string) : float =
   let cached =
     match Option.map int_of_float (num_prop "node-id" el) with
     | Some id -> (
         match Hashtbl.find_opt natural_store id with
-        | Some j -> num_prop name j
+        | Some j ->
+          let matches_url =
+            match url, str_prop "url" j with
+            | Some expected, Some actual -> expected = actual
+            | Some _, None -> false
+            | None, _ -> true
+          in
+          if matches_url then num_prop name j
+          else begin
+            Host.dom_op "natural-size"
+              (Js.Json.stringify (Js.Json.JObject [ ("ref", el) ]));
+            None
+          end
         | None ->
             Host.dom_op "natural-size"
               (Js.Json.stringify (Js.Json.JObject [ ("ref", el) ]));

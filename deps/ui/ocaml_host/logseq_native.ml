@@ -39,6 +39,7 @@ external native_register_fonts : string -> unit
   = "logseq_native_register_fonts"
 
 external native_menu_theme : bool -> unit = "logseq_native_menu_theme"
+external native_push_pinch : int -> int -> float -> unit = "logseq_native_push_pinch"
 external native_window_always_on_top : int -> bool -> unit = "logseq_native_window_always_on_top"
 
 (* ocaml_host_stubs.c: installs the real NSMenu main menu. Every item
@@ -913,10 +914,22 @@ let () =
   let host_cell = ref None in
   let host_req_repaint = ref false in
   let image_visible = ref (fun _ -> false) in
+  let images_cell = ref None in
   let images=Host_images.create ~visible:(fun id -> !image_visible id) ~on_change:(fun id ->
+    (match !images_cell with
+     | Some images -> (
+       match Host_images.image_of images id with
+       | Some image ->
+         let url = Option.value (Host_images.owner_url images id) ~default:"" in
+         Native_embed.platform_event
+           (Printf.sprintf "node-natural-size\n{\"nodeId\":%d,\"width\":%d,\"height\":%d,\"url\":%s}"
+              id image.Lui_scene.iw image.Lui_scene.ih (Yojson.Safe.to_string (`String url)))
+       | None -> ())
+     | None -> ());
     let host=Option.get !host_cell in
     Lui_host.invalidate_layout host;Lui_host.note_paint host id;
     host_req_repaint:=true) () in
+  images_cell := Some images;
   let rects = Rects.create () in
   let ui = Ui.create () in
   Ui.set_scale ui scale;
@@ -2438,6 +2451,12 @@ let () =
     | _ -> ()
   in
   Callback.register "ocaml_host_menu_command" menu_command;
+  let emit_pinch phase scale =
+    Native_embed.platform_event
+      (Printf.sprintf "image-lightbox-pinch\n{\"phase\":%d,\"scale\":%.6f}"
+         phase scale)
+  in
+  Callback.register "logseq_host_pinch" emit_pinch;
   (* PageUp/PageDown with focus off a list used to no-op (control_key
      ignores them; list_key only pages a pointer-armed list scope) and,
      with text input armed, the keyup blocked in XIM. When nothing
@@ -2562,6 +2581,9 @@ let () =
         if String.get line 1 = 'u' then step (`bup (x, y, b))
         else step (`bdown (x, y, b, 1))
     | "wheel" :: [dx; dy] -> step (`wheel (float_of_string dx, float_of_string dy))
+    | "pinch" :: [phase; scale] ->
+      native_push_pinch (Sdl.get_window_id !win)
+        (int_of_string phase) (float_of_string scale)
     | _ -> ()
   in
   (* The reader domain only enqueues parsed lines — OCaml strings and
@@ -2847,6 +2869,10 @@ let () =
       rect_of = shifted_rect;
       scale = (fun () -> !scale_cell);
       measure = (fun id s -> Text_engine.measure_text text_engine id s);
+      image_size_of = (fun id ->
+        match Host_images.image_of images id, Host_images.owner_url images id with
+        | Some image, Some url -> Some (image.Lui_scene.iw, image.Lui_scene.ih, url)
+        | _ -> None);
       text_layout = (fun id s -> Text_engine.text_layout text_engine id (shifted_rect id) s);
       text_flow = (fun id -> Text_engine.flow_surface text_engine id (shifted_rect id));
       apply_batch = (fun b -> apply_batch b);

@@ -221,7 +221,12 @@ let preview_images (_items : Wire.t list) : unit = ()
 
 let lightbox_key = "native-asset-lightbox"
 
+let lightbox_pinch_handler = ref None
+let lightbox_natural_size_handler = ref None
+
 let close_image_lightbox () =
+  lightbox_pinch_handler := None;
+  lightbox_natural_size_handler := None;
   Properties_state.remove_view_overlay lightbox_key
 
 (* Modal surfaces are positioned by the native host, so the generic
@@ -247,23 +252,36 @@ let lightbox_sources () : string array =
    Multi-image navigation follows the web semantics: the lightbox opens
    on the clicked asset and previous/next step through the document's
    images with wrap-around. Double-clicking or pressing the zoom control
-   switches into a scrollable 2x view; pinch gestures and sharing chrome
-   remain documented parity gaps. *)
+   switches into a scrollable 2x view; host pinch gestures continuously
+   adjust zoom between 1x and 4x around the centered image. Sharing
+   chrome remains a documented non-gap because web disables it. *)
 let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
  fun context parent ->
   let count = Array.length sources in
   let index = Signal.state context.Lui_ui.ui_scheduler start in
   let zoomed = Signal.state context.Lui_ui.ui_scheduler false in
+  let zoom_scale = Signal.state context.Lui_ui.ui_scheduler 1. in
+  let natural_width = Signal.state context.Lui_ui.ui_scheduler 0. in
+  let natural_height = Signal.state context.Lui_ui.ui_scheduler 0. in
+  let set_zoom scale =
+    let scale = Float.max 1. (Float.min 4. scale) in
+    Runtime.signal_set zoom_scale scale;
+    Runtime.signal_set zoomed (scale > 1.01)
+  in
   let close () = close_image_lightbox () in
   let step d =
     if count > 0 then begin
       let i = Runtime.signal_get index in
       Runtime.signal_set index ((i + d + count) mod count);
-      if count > 1 then Runtime.signal_set zoomed false
+      if count > 1 then begin
+        set_zoom 1.;
+        Runtime.signal_set natural_width 0.;
+        Runtime.signal_set natural_height 0.
+      end
     end
   in
   let toggle_zoom () =
-    Runtime.signal_set zoomed (not (Runtime.signal_get zoomed))
+    set_zoom (if Runtime.signal_get zoomed then 1. else 2.)
   in
   (* A single click on the image is inert (it only prevents backdrop
      dismissal), so detect PhotoSwipe's double-click zoom with the typed
@@ -299,11 +317,34 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
     Ui_services.viewport_height_signal ~scheduler:context.Lui_ui.ui_scheduler
       ~scope:context.Lui_ui.ui_scope
   in
+  let rec measure_natural_size identifier attempts =
+    let retry () =
+      if attempts > 1 then
+        Dom_ext.set_timeout
+          (fun () -> measure_natural_size identifier (attempts - 1))
+          16
+    in
+    match Dom_ext.doc_query_selector ("#" ^ identifier) with
+    | Some el ->
+      let url =
+        if count = 0 then "" else sources.(Runtime.signal_get index)
+      in
+      let width = Dom_ext.natural_size_fetch ~url el "width" in
+      let height = Dom_ext.natural_size_fetch ~url el "height" in
+      if width > 0. && height > 0. then begin
+        Runtime.signal_set natural_width width;
+        Runtime.signal_set natural_height height
+      end
+      else retry ()
+    | None -> retry ()
+  in
   let current_image key identifier =
     Lui_elements.image ~key ~accessibility_identifier:identifier
       ~url:(reactive
             (fun i -> if count = 0 then "" else sources.(i))
             (Signal.value index))
+      ~on_appear:(fun _ -> measure_natural_size identifier 20)
+      ~on_load:(fun _ -> measure_natural_size identifier 20)
       ~alt []
   in
   let unzoomed_image () =
@@ -327,12 +368,43 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
                        ~cross:`center
                        [ Ui_parts.int_prop Lui_protocol.WidthValue
                            ~value_signal:(reactive
-                                          (fun w ->
-                                            2 * max 320 (int_of_float (w -. 176.)))
-                                          viewport_width)
+                                          (fun w h natural_w natural_h scale ->
+                                            let available_w =
+                                              float (max 320 (int_of_float (w -. 176.)))
+                                            in
+                                            let available_h =
+                                              float (max 240 (int_of_float (h -. 64.)))
+                                            in
+                                            let fitted =
+                                              if natural_w > 0. && natural_h > 0. then
+                                                let fit_scale =
+                                                  Float.min 1.
+                                                    (Float.min
+                                                       (available_w /. natural_w)
+                                                       (available_h /. natural_h))
+                                                in
+                                                natural_w *. fit_scale
+                                              else available_w
+                                            in
+                                            int_of_float (fitted *. scale))
+                                          viewport_width viewport_height
+                                          (Signal.value natural_width)
+                                          (Signal.value natural_height)
+                                          (Signal.value zoom_scale))
                            (current_image "lb-zoomed-image"
                               "native-lightbox-zoomed-image") ] ])) ])
   in
+  lightbox_pinch_handler := Some (fun payload ->
+    let scale = Ui_dom_native.jnum "scale" payload in
+    match int_of_float (Ui_dom_native.jnum "phase" payload) with
+    | 1 when scale > 0. -> set_zoom (Runtime.signal_get zoom_scale *. scale)
+    | 2 when Runtime.signal_get zoom_scale < 1.05 -> set_zoom 1.
+    | _ -> ());
+  lightbox_natural_size_handler := Some (fun () ->
+    measure_natural_size
+      (if Runtime.signal_get zoomed then "native-lightbox-zoomed-image"
+       else "native-lightbox-image")
+      1);
   (* web parity: PhotoSwipe steps slides on ArrowLeft/ArrowRight.
      Native keydown bubbles up the node ancestor chain, so a listener on
      the lightbox container sees keys from whatever control inside holds
@@ -433,7 +505,9 @@ let open_image_lightbox ~source ~alt =
   ignore
     (Properties_state.push_view_overlay_ctxfree ~key:lightbox_key
        ~view:(image_lightbox_view ~sources ~start ~alt)
-       ~on_escape:(fun () -> ()))
+       ~on_escape:(fun () ->
+         lightbox_pinch_handler := None;
+         lightbox_natural_size_handler := None))
 
 (* minimal asset render — the asset extension tag carries the block
    uuid + stored file path so the Swift renderer can resolve it *)
@@ -497,23 +571,36 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
 
 let content_view = block_view
 
+let installed = ref false
+
 let install () =
-  Render_inline.inline_asset_renderer := Some block_view;
-  (* "upload" is dispatched by the shared editor command dispatcher —
-     Editor_cmds calls pick_files through the installed host *)
-  (* window-level file drop — the native host posts
-     platform_event "file-drop" {"paths": [...]} when files are dropped
-     on the window *)
-  Platform.add_event_listener "file-drop" (fun payload ->
-      match payload with
-      | Js.Json.JObject kvs -> (
-          match List.assoc_opt "paths" kvs with
-          | Some (Js.Json.JArray items) ->
-              upload_paths
-                (List.filter_map Js.Json.decodeString
-                   (Array.to_list items))
-          | _ -> ())
-      | _ -> ())
+  if not !installed then begin
+    installed := true;
+    Render_inline.inline_asset_renderer := Some block_view;
+    (* "upload" is dispatched by the shared editor command dispatcher —
+       Editor_cmds calls pick_files through the installed host *)
+    (* window-level file drop — the native host posts
+       platform_event "file-drop" {"paths": [...]} when files are dropped
+       on the window *)
+    Dom_ext.add_natural_size_observer (fun () ->
+        match !lightbox_natural_size_handler with
+        | Some handler -> handler ()
+        | None -> ());
+    Platform.add_event_listener "image-lightbox-pinch" (fun payload ->
+        match !lightbox_pinch_handler with
+        | Some handler -> handler payload
+        | None -> ());
+    Platform.add_event_listener "file-drop" (fun payload ->
+        match payload with
+        | Js.Json.JObject kvs -> (
+            match List.assoc_opt "paths" kvs with
+            | Some (Js.Json.JArray items) ->
+                upload_paths
+                  (List.filter_map Js.Json.decodeString
+                     (Array.to_list items))
+            | _ -> ())
+        | _ -> ())
+  end
 
 let delete_asset uuid =
   let ext =

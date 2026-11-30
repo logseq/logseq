@@ -1064,6 +1064,7 @@ let () =
   let env : Host_requests.env =
     { store; ui; rects=Lui_window.Rects.create (); rect_of=(fun _ -> rect);
       scale=(fun () -> 2.); measure=(Text_engine.measure_text engine);
+      image_size_of = (fun _ -> None);
       text_flow=(fun _ -> None);text_layout=(fun id s -> Text_engine.text_layout engine id rect s);
       apply_batch=(fun _ -> ()); apply_actions=(fun _ -> ());
       set_ime_rect=(fun _ -> ()); focused_text_input=(fun _ -> ());
@@ -1175,6 +1176,7 @@ let () =
       rect_of = Lui_window.Rects.get rects;
       scale = (fun () -> 1.);
       measure = (fun _ _ -> (0., 0.));
+      image_size_of = (fun _ -> None);
       text_flow=(fun _ -> None);text_layout = (fun _ _ -> failwith "Unexpected text layout");
       apply_batch = (fun _ -> ());
       apply_actions = (fun _ -> ());
@@ -1459,7 +1461,8 @@ let () = with_test_entry (fun () ->
   Hashtbl.replace rects 9101 (Lui_scene.rect 640. 480. 416. 40.);
   let env : Host_requests.env = {
     store;ui;rects;rect_of=Lui_window.Rects.get rects;scale=(fun () -> 2.);
-    measure=(fun _ _ -> 0.,0.);text_flow=(fun _ -> None);text_layout=(fun _ _ -> failwith "Unexpected text layout");
+    measure=(fun _ _ -> 0.,0.);
+    image_size_of=(fun _ -> None);text_flow=(fun _ -> None);text_layout=(fun _ _ -> failwith "Unexpected text layout");
     apply_batch=(fun _ -> ());apply_actions=(fun _ -> ());set_ime_rect=(fun _ -> ());
     focused_text_input=(fun _ -> ());toggle_native_performance=(fun () -> ());
     repaint=(fun () -> ())} in
@@ -2262,6 +2265,7 @@ let () = with_test_entry (fun () ->
     let env : Host_requests.env =
       {store; ui=Lui_window.Ui.create (); rects=Lui_window.Rects.create (); rect_of;
        scale=(fun () -> !current_scale); measure=Text_engine.measure_text engine;
+       image_size_of = (fun _ -> None);
        text_flow=(fun _ -> None);text_layout=(fun id text -> Text_engine.text_layout engine id (rect_of id) text);
        apply_batch=(fun _ -> ()); apply_actions=(fun _ -> ()); set_ime_rect=(fun _ -> ());
        focused_text_input=(fun _ -> ()); repaint=(fun () -> ());
@@ -5034,6 +5038,7 @@ let () =
                   scale = (fun () -> 2.);
                   measure =
                     (fun _ _ -> failwith "Unexpected keymap measurement request");
+                  image_size_of = (fun _ -> None);
                   text_flow=(fun _ -> None);text_layout =
                     (fun _ _ -> failwith "Unexpected keymap text-layout request");
                   apply_batch = (fun _ -> failwith "Unexpected keymap batch request");
@@ -6766,6 +6771,7 @@ let () =
                   let env : Host_requests.env = {
                     store;ui;rects=A.rects surface;rect_of=W.Rects.get (A.rects surface);
                     scale=(fun () -> scale);measure=(fun _ _ -> 0.,0.);
+                    image_size_of = (fun _ -> None);
                     text_flow=(fun _ -> None);text_layout=(fun _ _ -> failwith "Unexpected date picker text layout");
                     apply_batch=(fun _ -> ());apply_actions=(fun _ -> ());set_ime_rect=(fun _ -> ());
                     focused_text_input=(fun _ -> ());toggle_native_performance=(fun () -> ());
@@ -7321,6 +7327,7 @@ let () =
     store = Lui_store.create (); ui = Lui_window.Ui.create (); rects;
     rect_of = Lui_window.Rects.get rects; scale = (fun () -> 1.);
     measure = (fun _ _ -> failwith "Unexpected theme measurement");
+    image_size_of = (fun _ -> None);
     text_flow=(fun _ -> None);text_layout = (fun _ _ -> failwith "Unexpected theme text layout");
     apply_batch = (fun _ -> failwith "Unexpected theme batch");
     apply_actions = (fun _ -> failwith "Unexpected theme input");
@@ -11078,6 +11085,7 @@ let () = with_test_entry (fun () ->
          && bold.h<=30.*.scale);
       let env:Host_requests.env={store;ui=Lui_window.Ui.create ();rects=Lui_window.Rects.create ();
         rect_of=rect;scale=(fun () -> scale);measure=Text_engine.measure_text (Lazy.force engine);
+        image_size_of = (fun _ -> None);
         text_layout=(fun id text -> Text_engine.text_layout (Lazy.force engine) id (rect id) text);
         text_flow=(fun id -> Text_engine.flow_surface (Lazy.force engine) id (rect id));
         apply_batch=(fun _ -> ());apply_actions=(fun _ -> ());set_ime_rect=(fun _ -> ());
@@ -11530,6 +11538,7 @@ let () =
     store; ui; rects;
     rect_of = Lui_window.Rects.get rects; scale = (fun () -> 1.);
     measure = (fun _ _ -> 0., 0.);
+    image_size_of = (fun _ -> None);
     text_flow = (fun _ -> None);
     text_layout = (fun _ _ -> failwith "Unexpected selection text layout");
     apply_batch = (fun _ -> ());
