@@ -149,7 +149,16 @@ let bracket_marks ~node text =
       if not (View.has_focus view) || text <> (Textarea.snapshot current.editor).text then []
       else
         let state = View.state view in
-        let length = State.Text.length (State.Editor_state.doc state) in
+        let doc = State.Editor_state.doc state in
+        let length = State.Text.length doc in
+        (* The web matchBrackets option only marks structural bracket glyphs. *)
+        let is_bracket first last =
+          last = first + 1 && first < length
+          && (let offset, chunk = State.Text.chunk_at doc first in
+              match State.Utf16.get chunk (first - offset) with
+              | 0x28 | 0x29 | 0x5b | 0x5d | 0x7b | 0x7d -> true
+              | _ -> false)
+        in
         List.concat_map (fun source ->
           let set = match source with
             | View.Static set -> set
@@ -158,11 +167,13 @@ let bracket_marks ~node text =
           let marks = ref [] in
           State.Range_set.between (Decoration.indexed_ranges set) ~from:0 ~to_:length
             (fun first last value ->
-              let attrs = Decoration.attributes (State.Range_value.payload value) in
-              (match List.assoc_opt "class" attrs with
-               | Some "cm-matchingBracket" -> marks := (first, last, true) :: !marks
-               | Some "cm-nonmatchingBracket" -> marks := (first, last, false) :: !marks
-               | _ -> ());
+              if is_bracket first last then begin
+                let attrs = Decoration.attributes (State.Range_value.payload value) in
+                match List.assoc_opt "class" attrs with
+                | Some "cm-matchingBracket" -> marks := (first, last, true) :: !marks
+                | Some "cm-nonmatchingBracket" -> marks := (first, last, false) :: !marks
+                | _ -> ()
+              end;
               true);
           !marks) (State.Editor_state.facet state View.decorations)
 
