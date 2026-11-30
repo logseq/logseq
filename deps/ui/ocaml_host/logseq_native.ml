@@ -1371,6 +1371,7 @@ let () =
       contrast = 0.;
       subpixel_contrast = 0. };
   let store = Lui_host.store host in
+  let code_editor_window_focused = ref true in
   Lui_host.set_anchor_shift host (Ui.anchor_shift ui store);
   Dom_ext.export_png_hook :=
     (fun target ~transparent ->
@@ -1444,6 +1445,11 @@ let () =
            metrics.patch_ops <- metrics.patch_ops + List.length b.Lui_protocol.ops;
            apply_batch ?event b)
         batches;
+      Option.iter (fun app ->
+        Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+          ~with_entry:Native_embed.with_entry_lock
+          ~window_focused:(fun () -> !code_editor_window_focused))
+        !Native_embed.current_app;
       (* a set-input-focus request may have queued waiting on a sink
          that this batch just mounted *)
       Host_requests.flush_pending_focus ();
@@ -2666,6 +2672,12 @@ let () =
         incr n;
         component_input := false;
         let event = Sdl.Event.value e in
+        (match event.kind with
+         | Sdl.Event.Window ((Focus_gained | Focus_lost as focus), _, _)
+           when event.window_id = Sdl.get_window_id !win ->
+           code_editor_window_focused := (focus = Focus_gained);
+           Logseq_codemirror.sync_window_focus ()
+         | _ -> ());
         dbg "sdl event window=%d" event.window_id;
         metrics.event_count <- metrics.event_count + 1;
         let backing_changed = match event.kind with
@@ -3005,6 +3017,9 @@ let () =
     (* Re-assert after AppKit's end-of-frame titlebar layout. *)
     push_titlebar_insets ();
     Ui.frame_done ui;
+    if Logseq_codemirror.layout ~rect_of:engine_rect ~scale:!scale_cell
+         ~viewport_size:(content_width (), float !win_h) ~focused:(Ui.focused ui)
+    then apply_actions (Ui.reveal_textarea_caret ui store);
     Host_requests.flush_pending_focus ();
     incr frame;
     if Daemon_client.boot_trace then
@@ -3537,6 +3552,7 @@ let () =
   Option.iter close_out metrics_log;
   Native_window.dispose !win;
   Option.iter Lui_raster.Tile_renderer.release cocoa_tiles;
+  Logseq_codemirror.dispose_mounted ();
   ignore (Native_embed.dispose ());
   (match !gctx_cell with
    | Some c -> Sdl.gl_delete_context c

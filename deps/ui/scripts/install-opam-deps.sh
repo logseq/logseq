@@ -30,8 +30,9 @@ pin_git() {
 if [ -n "${LUI_SOURCE:-}" ]; then
   opam pin add --kind=git -y -n lui "$LUI_SOURCE"
 else
-  opam pin add -y -n lui git+https://github.com/logseq/lui.git#fbc737c4464084aa764af75728197d6bf3e2898e
+  opam pin add -y -n lui git+https://github.com/logseq/lui.git#12f9fab2d8333a4e45f69b7e9f5ca86a86eb9030
 fi
+pin_git codemirror-ml git+https://github.com/logseq/codemirror-ml.git#a2d5df65b76c70ff89a823e7aaded45ba623a184
 opam pin add -y -n ocaml-signal git+https://github.com/logseq/ocaml-signal.git#02e18cdc5e0ad672aa223f638eaa3ba52fc9421e
 pin_git rrbvec git+https://github.com/logseq/rrbvec.git#main
 pin_git melange-transit-core git+https://github.com/logseq/melange-transit.git#main
@@ -42,7 +43,7 @@ pin_git melange-edn-melange git+https://github.com/logseq/melange-edn.git#main
 pin_git melange-edn-native git+https://github.com/logseq/melange-edn.git#main
 opam update lui ocaml-signal rrbvec melange-transit-core melange-transit-melange melange-transit-native melange-edn-core melange-edn-melange melange-edn-native
 opam upgrade -y lui ocaml-signal rrbvec melange-transit-core melange-transit-melange melange-transit-native melange-edn-core melange-edn-melange melange-edn-native
-opam install -y lui ocaml-signal rrbvec melange-webapi melange-fetch \
+opam install -y lui codemirror-ml ocaml-signal rrbvec melange-webapi melange-fetch \
   melange-transit-core melange-transit-melange melange-transit-native \
   melange-edn-core melange-edn-melange melange-edn-native \
   yojson ptime uri digestif mtime markup
