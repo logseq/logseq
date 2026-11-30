@@ -1203,8 +1203,11 @@ let close st =
      action; move mode is outside the default context. A command-palette
      session (persist = false) must not overwrite the last real search
      with its forced Commands filter. Embedded searches intentionally
-     never write the modal's saved query, including committed actions. *)
-  if v.persist && not v.move_mode && not v.sidebar then save_last_search st.svs v;
+     never write the modal's saved query, including committed actions. A
+     command dispatched while the modal is already closed must not rewrite
+     that saved query either. *)
+  if v.open_ && v.persist && not v.move_mode && not v.sidebar then
+    save_last_search st.svs v;
   set_in st (fun v -> { v with open_ = v.sidebar; persist = not v.sidebar })
 
 let clear_filter st =
