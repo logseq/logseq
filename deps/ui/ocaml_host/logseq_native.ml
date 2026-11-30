@@ -1364,6 +1364,8 @@ let () =
         end;
         let scale_now = text_engine.scale () in
         let w = Host_interaction.measure_width w in
+        let text = Option.value ~default:text (Logseq_codemirror.projected_text id) in
+        let text = Text_engine.folded_text id text in
         let key = (id, text, w, scale_now) in
         match Hashtbl.find_opt measure_memo key with
         | Some r -> r
@@ -1461,6 +1463,10 @@ let () =
       Option.iter (fun app ->
         Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
           ~invalidate:(fun node ->
+            Lui_host.note_paint host node;
+            host_req_repaint := true)
+          ~invalidate_layout:(fun node ->
+            Lui_host.invalidate_layout host;
             Lui_host.note_paint host node;
             host_req_repaint := true)
           ~with_entry:Native_embed.with_entry_lock
