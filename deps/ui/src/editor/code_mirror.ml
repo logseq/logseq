@@ -697,7 +697,7 @@ let open_lang_picker uuid =
           Views_popup.show_code_language_picker ~anchor:button
             ~languages:(List.filter_map (fun info -> json_string info "name")
               (Array.to_list (mode_infos (cm ()))))
-            ~on_choose:(pick_lang uuid) ()
+            ~on_choose:(pick_lang uuid)
       | None -> ());
      Js.Promise.resolve ())
 

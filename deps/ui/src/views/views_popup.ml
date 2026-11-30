@@ -581,13 +581,16 @@ let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
   in
   if not toggled_closed then ignore (push ~anchor:anchor_target view)
 
-let show_code_language_picker ?prefer_exact_match ~anchor ~languages ~on_choose () =
+let show_code_language_picker_with ~prefer_exact_match ~anchor ~languages ~on_choose =
   let items = List.map (fun name ->
     {si_label = name; si_value = name; si_extra = None}) languages in
-  show_select ?prefer_exact_match ~anchor ~items:(fixed_items items)
+  show_select ~prefer_exact_match ~anchor ~items:(fixed_items items)
     ~placeholder:(I.t "editor/code-language-placeholder")
     ~wrap_cls:"ls-code-lang-picker"
     ~on_chosen:(fun item _ _ -> on_choose item.si_value) ()
+
+let show_code_language_picker = show_code_language_picker_with ~prefer_exact_match:false
+let show_native_code_language_picker = show_code_language_picker_with ~prefer_exact_match:true
 
 (* ---------- confirm dialog ---------- *)
 
