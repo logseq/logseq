@@ -86,6 +86,9 @@ currently reports credential storage as unsupported instead of leaving promises 
 
 Linux needs the development packages listed in the workflow, including
 Pango, Cairo, Fontconfig, SDL3, OpenGL, SQLite, libjpeg, libffi, and GMP.
+For hosted YouTube playback, install the system GStreamer libav plugin
+(`gstreamer1.0-libav` on Debian and Ubuntu). The Linux bundle includes
+[these runtime instructions](README-linux.md) as its top-level README.
 Linux native text uses grayscale antialiasing by default. Set
 `LUI_TEXT_ANTIALIAS=rgb` before launch to use horizontal RGB subpixel
 antialiasing on a matching panel.
