@@ -1030,7 +1030,7 @@ let input_fill color region =
     }
 
 let code_color = function
-  | "header" -> Some "var(--lx-gray-03, #586e75)"
+  | "header" -> Some "var(--lx-gray-11, #586e75)"
   | "keyword" | "bracket" -> Some "var(--rx-orange-11, #cb4b16)"
   | "atom" | "number" | "builtin" -> Some "var(--rx-pink-11, #d33682)"
   | "def" | "property" | "attribute" -> Some "var(--rx-sky-11, #2aa198)"
