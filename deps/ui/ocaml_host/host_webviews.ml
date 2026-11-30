@@ -370,7 +370,7 @@ let ensure t state source sandbox ~frame ~clipped =
       (try
          let host = t.env.host_window () in
          let view =
-           Lui_webview.create host clipped
+           Lui_webview.create ~composited:true host clipped
              (Lui_webview.opts (Lui_webview.Html (wrapper_html ?sandbox source, base_url)))
          in
          state.view <- Some view;
