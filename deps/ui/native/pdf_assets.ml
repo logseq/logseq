@@ -98,6 +98,26 @@ let open_pdf_path path =
   Pdf_state.set_current
     (Some (inflate ~uuid:None ~db_id:None ~external_url:None ~path:local_path))
 
+let open_inline_pdf ~src =
+  let uri = Uri.of_string src in
+  match Uri.scheme uri, Uri.host uri with
+  | None, None ->
+      let path = Uri.path uri in
+      let name =
+        match Str_util.index_of path "/assets/" with
+        | Some i -> String.sub path (i + 8) (String.length path - i - 8)
+        | None when String.starts_with ~prefix:"assets/" path ->
+            String.sub path 7 (String.length path - 7)
+        | None -> path
+      in
+      let name = Uri.pct_decode name in
+      let path =
+        try Some (Asset_store.asset_path (repo ()) name)
+        with Invalid_argument _ -> None
+      in
+      Option.iter open_pdf_path path
+  | _ -> ()
+
 let open_pdf_file_in_new_window_hook = ref None
 
 let set_open_pdf_file_in_new_window_hook hook =

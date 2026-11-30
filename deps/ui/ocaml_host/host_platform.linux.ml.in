@@ -21,7 +21,7 @@ end
 module Accessibility = struct
   type t = Lui_ax_linux.t option
 
-  let start ~ui ~store ~tree ~dispatch ~focus ~pressable ~press ~rect ~scale ~window : t =
+  let start ~ui ~store ~tree ~dispatch ~focus ~pressable ~press ~edit ~rect ~scale ~window : t =
     let bridge = Lui_ax_linux.create ~toolkit_name:"Logseq" ~pressable () in
     let transport = Lui_ax_linux.connect bridge in
     match transport, Lui_ax_linux.desktop_ref bridge with
@@ -54,6 +54,8 @@ module Accessibility = struct
                    | None -> false));
         Lui_ax_linux.on_focus_request_checked bridge (fun id ->
           accepts_input id && focus id);
+        Lui_ax_linux.on_text_edit_request bridge (fun id ~source request ->
+          if accepts_input id then edit id ~source request else None);
         Lui_ax_linux.on_value_request bridge (fun id value ->
           accepts_input id
           && match Lui_linux.a11y_event_of_value store id value with
@@ -64,9 +66,12 @@ module Accessibility = struct
         Lui_ax_linux.destroy bridge;
         None
 
-  let pump connection ~focused =
+  let active = Option.is_some
+
+  let pump connection ~focused ~editor =
     Option.iter (fun bridge ->
       Lui_ax_linux.sync bridge;
+      Lui_ax_linux.set_text_editor bridge (editor ());
       let current = Lui_ax_linux.focused bridge in
       if focused = 0 then begin
         if Option.is_some current then Lui_ax_linux.clear_focus bridge
