@@ -261,39 +261,60 @@ let highlight_page fields =
   | Some (`Float page) -> int_of_float page
   | _ -> 0
 
+let highlight_rect_values fields =
+  match List.assoc_opt "rects" fields with
+  | Some (`List (_ :: _ as rects)) -> rects
+  | _ -> Option.to_list (List.assoc_opt "bounding" fields)
+
+let highlight_rect page value =
+  Option.map
+    (fun raw ->
+      let x1, y1, x2, y2 = normalized raw in
+      rect (page.x +. x1 *. page.w) (page.y +. y1 *. page.h)
+        (Float.max 1. ((x2 -. x1) *. page.w))
+        (Float.max 1. ((y2 -. y1) *. page.h)))
+    (rect_of_json value)
+
 let apply_highlight_jump state attrs geom =
   match attrs.ref_hl_request, attrs.hls_json with
   | Some request, `List highlights
     when state.last_jump <> Some request && attrs.ref_hl <> ""
       && geom.content.w > 0. && geom.content.h > 0.
       && geom.page_rect.w > 0. && geom.page_rect.h > 0. ->
-      let bounds =
+      let page = geom.page_rect in
+      let viewport = geom.content in
+      let target =
         List.find_map
           (function
             | `Assoc fields
               when List.assoc_opt "id" fields = Some (`String attrs.ref_hl)
                 && highlight_page fields = attrs.page ->
-                Option.bind (List.assoc_opt "bounding" fields) rect_of_json
+                let rects =
+                  highlight_rect_values fields
+                  |> List.filter_map (highlight_rect page)
+                  |> List.filter (fun r ->
+                         Float.is_finite r.x && Float.is_finite r.y
+                         && Float.is_finite r.w && Float.is_finite r.h)
+                in
+                (* A multi-line selection can span blank space. Prefer a painted
+                   rectangle already in the horizontal viewport. *)
+                let fits r =
+                  r.x -. state.scroll_x >= viewport.x
+                  && r.x +. r.w -. state.scroll_x <= viewport.x +. viewport.w
+                in
+                (match List.find_opt fits rects with
+                 | Some r -> Some (r, true)
+                 | None -> Option.map (fun r -> r, false) (List.nth_opt rects 0))
             | _ -> None)
           highlights
       in
       Option.iter
-        (fun bounds ->
-          let left, top, right, bottom = normalized bounds in
-          let page = geom.page_rect in
-          let viewport = geom.content in
-          let left = page.x +. left *. page.w in
-          let right = page.x +. right *. page.w in
-          let center_y = page.y +. (top +. bottom) /. 2. *. page.h in
-          if Float.is_finite left && Float.is_finite right && Float.is_finite center_y
-          then begin
-            if left -. state.scroll_x < viewport.x
-               || right -. state.scroll_x > viewport.x +. viewport.w
-            then state.scroll_x <- (left +. right) /. 2. -. (viewport.x +. viewport.w /. 2.);
-            state.scroll_y <- center_y -. (viewport.y +. viewport.h /. 2.);
-            state.last_jump <- Some request
-          end)
-        bounds
+        (fun (r, fits_horizontally) ->
+          if not fits_horizontally then
+            state.scroll_x <- r.x +. r.w /. 2. -. (viewport.x +. viewport.w /. 2.);
+          state.scroll_y <- r.y +. r.h /. 2. -. (viewport.y +. viewport.h /. 2.);
+          state.last_jump <- Some request)
+        target
   | _ -> ()
 
 let highlight_ops attrs geom alpha =
@@ -310,25 +331,10 @@ let highlight_ops attrs geom alpha =
                   | Some (`String name) -> highlight_color name
                   | _ -> highlight_color "yellow"
                 in
-                let rect_values =
-                  match List.assoc_opt "rects" fields with
-                  | Some (`List (_ :: _ as rects)) -> rects
-                  | _ -> (match List.assoc_opt "bounding" fields with Some value -> [ value ] | None -> [])
-                in
-                (match rect_values with
-                | rects ->
-                    List.filter_map
-                      (fun value ->
-                        match rect_of_json value with
-                        | None -> None
-                        | Some raw ->
-                            let x1, y1, x2, y2 = normalized raw in
-                            let x = geom.page_rect.x +. (x1 *. geom.page_rect.w) in
-                            let y = geom.page_rect.y +. (y1 *. geom.page_rect.h) in
-                            let w = Float.max 1. ((x2 -. x1) *. geom.page_rect.w) in
-                            let h = Float.max 1. ((y2 -. y1) *. geom.page_rect.h) in
-                            Some (solid_fill tint (rect x y w h) alpha))
-                      rects))
+                highlight_rect_values fields
+                |> List.filter_map (fun value ->
+                       Option.map (fun r -> solid_fill tint r alpha)
+                         (highlight_rect geom.page_rect value)))
           | _ -> [])
         items
   | _ -> []
@@ -381,12 +387,7 @@ let highlight_at attrs geom x y =
                     let rh = (y2 -. y1) *. geom.page_rect.h in
                     x >= rx && x <= rx +. rw && y >= ry && y <= ry +. rh
               in
-              let rect_values =
-                match List.assoc_opt "rects" fields with
-                | Some (`List (_ :: _ as rects)) -> rects
-                | _ -> (match List.assoc_opt "bounding" fields with Some value -> [ value ] | None -> [])
-              in
-              let hit = List.exists hit_rect rect_values in
+              let hit = List.exists hit_rect (highlight_rect_values fields) in
               if hit then
                 match List.assoc_opt "id" fields with
                 | Some (`String id) -> Some id
