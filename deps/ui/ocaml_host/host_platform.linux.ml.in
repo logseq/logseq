@@ -21,7 +21,10 @@ end
 module Accessibility = struct
   type t = Lui_ax_linux.t option
 
-  let start ~ui ~store ~tree ~dispatch ~focus ~pressable ~press ~edit ~rect ~scale ~window : t =
+  let edit_block_action = "edit-block"
+
+  let start ~ui ~store ~tree ~dispatch ~focus ~pressable ~press ~edit_link ~edit
+      ~rect ~scale ~window : t =
     let bridge = Lui_ax_linux.create ~toolkit_name:"Logseq" ~pressable () in
     let transport = Lui_ax_linux.connect bridge in
     match transport, Lui_ax_linux.desktop_ref bridge with
@@ -47,11 +50,16 @@ module Accessibility = struct
           && (match action, Lui_a11y.find tree id with
               | "press", Some ({ role = (Static_text | Heading); _ } as node) ->
                 press node
-              | _ ->
+              | action, Some node when action = edit_block_action ->
+                edit_link node
+              | _, node ->
                 (action = "press" && Lui_window.Ui.open_accessible_menu ui store id)
                 || match Lui_linux.a11y_event_of_action store id action with
                    | Some event -> dispatch event; true
-                   | None -> false));
+                   | None ->
+                     (match action, node with
+                      | "press", Some ({ role = Link; _ } as link) -> press link
+                      | _ -> false)));
         Lui_ax_linux.on_focus_request_checked bridge (fun id ->
           accepts_input id && focus id);
         Lui_ax_linux.on_text_edit_request bridge (fun id ~source request ->
@@ -68,9 +76,15 @@ module Accessibility = struct
 
   let active = Option.is_some
 
-  let pump connection ~focused ~editor =
+  let pump connection ~focused ~editor ~link_actions =
     Option.iter (fun bridge ->
       Lui_ax_linux.sync bridge;
+      Option.iter (fun (label, ids) ->
+        let action : Lui_ax_linux.custom_action =
+          { action = { name = edit_block_action; description = label }; localized_name = label }
+        in
+        Lui_ax_linux.set_custom_actions bridge (List.map (fun id -> id, [action]) ids))
+        (link_actions ());
       Lui_ax_linux.set_text_editor bridge (editor ());
       let current = Lui_ax_linux.focused bridge in
       if focused = 0 then begin
