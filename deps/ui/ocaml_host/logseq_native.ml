@@ -3545,6 +3545,14 @@ let () =
               if model.composition = None then update model else model)))
           (editor_block id)
     in
+    let delegated_page_ref id =
+      Lui_store.kind store id = "link"
+      && Lui_store.string_prop store id "url" = Some "#"
+      && not (Lui_store.bool_prop store id "press-enabled")
+      && Option.exists
+           (fun target -> Dom_ext.has_class target "page-ref" || Dom_ext.has_class target "tag")
+           (!Platform.event_target_of id)
+    in
     let perform (id, action) =
       let rec visible id =
         not (Ui.hidden ui store id)
@@ -3569,6 +3577,14 @@ let () =
              reveal id;
              List.iter (function `Dispatch event -> apply_action (Dispatch event))
                (Lui_query.primary_press store id)
+           end
+         | Lui_ax.Press when Host_platform.is_macos && node.role = Link
+             && delegated_page_ref id ->
+           (* A hover preview can cover the link's center. Deliver the
+              click to the AX target so the document handles navigation. *)
+           if !dom_buttons = 0 && not (Keyboard_capture.active ()) then begin
+             reveal id;
+             emit_dom "click" id [ ("button", "0"); ("detail", "0") ]
            end
          | Lui_ax.Press when Sys.win32
              && (match node.role with
