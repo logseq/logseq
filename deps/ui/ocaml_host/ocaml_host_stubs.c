@@ -4686,6 +4686,28 @@ CAMLprim value logseq_native_clipboard_write_png(value bytes_v) {
 }
 
 #if defined(_WIN32)
+static WICBitmapTransformOptions logseq_jpeg_orientation(IWICBitmapFrameDecode *frame) {
+  IWICMetadataQueryReader *reader = NULL;
+  if (FAILED(IWICBitmapFrameDecode_GetMetadataQueryReader(frame, &reader)))
+    return WICBitmapTransformRotate0;
+  PROPVARIANT value = {0};
+  HRESULT status = IWICMetadataQueryReader_GetMetadataByName(
+      reader, L"/app1/ifd/{ushort=274}", &value);
+  UINT orientation = SUCCEEDED(status) && value.vt == VT_UI2 ? value.uiVal : 1;
+  PropVariantClear(&value);
+  IWICMetadataQueryReader_Release(reader);
+  switch (orientation) {
+    case 2: return WICBitmapTransformFlipHorizontal;
+    case 3: return WICBitmapTransformRotate180;
+    case 4: return WICBitmapTransformFlipVertical;
+    case 5: return WICBitmapTransformRotate90 | WICBitmapTransformFlipHorizontal;
+    case 6: return WICBitmapTransformRotate90;
+    case 7: return WICBitmapTransformRotate270 | WICBitmapTransformFlipHorizontal;
+    case 8: return WICBitmapTransformRotate270;
+    default: return WICBitmapTransformRotate0;
+  }
+}
+
 static HRESULT logseq_decode_wic(BYTE *encoded, DWORD length, BYTE **pixels,
                                  UINT *width, UINT *height, UINT *size) {
   HRESULT init = CoInitializeEx(NULL, COINIT_MULTITHREADED);
@@ -4695,6 +4717,7 @@ static HRESULT logseq_decode_wic(BYTE *encoded, DWORD length, BYTE **pixels,
   IWICBitmapDecoder *decoder = NULL;
   IWICBitmapFrameDecode *frame = NULL;
   IWICBitmapScaler *scaler = NULL;
+  IWICBitmapFlipRotator *rotator = NULL;
   IWICFormatConverter *converter = NULL;
   HRESULT status = CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
                                    &IID_IWICImagingFactory, (void **)&factory);
@@ -4717,6 +4740,16 @@ static HRESULT logseq_decode_wic(BYTE *encoded, DWORD length, BYTE **pixels,
         scaler, source, *width, *height, WICBitmapInterpolationModeFant);
     source = (IWICBitmapSource *)scaler;
   }
+  if (SUCCEEDED(status)) {
+    WICBitmapTransformOptions orientation = logseq_jpeg_orientation(frame);
+    if (orientation != WICBitmapTransformRotate0) {
+      status = IWICImagingFactory_CreateBitmapFlipRotator(factory, &rotator);
+      if (SUCCEEDED(status)) status = IWICBitmapFlipRotator_Initialize(
+          rotator, source, orientation);
+      if (SUCCEEDED(status)) status = IWICBitmapFlipRotator_GetSize(rotator, width, height);
+      source = (IWICBitmapSource *)rotator;
+    }
+  }
   if (SUCCEEDED(status)) status = IWICImagingFactory_CreateFormatConverter(factory, &converter);
   if (SUCCEEDED(status)) status = IWICFormatConverter_Initialize(
       converter, source, &GUID_WICPixelFormat32bppPRGBA, WICBitmapDitherTypeNone,
@@ -4730,6 +4763,7 @@ static HRESULT logseq_decode_wic(BYTE *encoded, DWORD length, BYTE **pixels,
       : E_OUTOFMEMORY;
   }
   if (converter) IWICFormatConverter_Release(converter);
+  if (rotator) IWICBitmapFlipRotator_Release(rotator);
   if (scaler) IWICBitmapScaler_Release(scaler);
   if (frame) IWICBitmapFrameDecode_Release(frame);
   if (decoder) IWICBitmapDecoder_Release(decoder);
