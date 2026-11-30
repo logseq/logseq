@@ -22,8 +22,8 @@ let readonly_block_target target =
   | Some row -> row.Ui_services.attr "data-editable" = Some "false"
   | None -> false
 
-let block_edit_exclusions =
-  "button, a, input, audio, video, details, summary, \
+let block_edit_exclusions_except_links =
+  "button, input, audio, video, details, summary, \
    sup.fn, [contenteditable=true], .cloze, \
    .cloze-revealed, .query-table, .image-resize, \
    .view-action-type, .ui-fenced-code-editor, \
@@ -31,6 +31,8 @@ let block_edit_exclusions =
    .video-embed-shell, .video-embed-frame, \
    .video-embed-resize-handle, .ls-comment-row, \
    [data-pressable]"
+
+let block_edit_exclusions = "a, " ^ block_edit_exclusions_except_links
 
 let ( let* ) p f = Js.Promise.then_ f p
 

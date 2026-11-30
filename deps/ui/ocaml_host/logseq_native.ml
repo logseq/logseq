@@ -3174,6 +3174,13 @@ let () =
       | Some block when sole_ax_link block = Some node.id -> ax_block_edit_data block.id
       | _ -> None
   in
+  let ax_pure_link_ids () =
+    Lui_a11y.flatten a11y |> List.filter_map (fun (node : Lui_a11y.node_a11y) ->
+      if is_ax_block_content node.id && not node.state.focusable
+         && Option.is_some (ax_block_edit_data node.id)
+      then sole_ax_link node
+      else None)
+  in
   let ax_pressable node = Option.is_some (ax_edit_target node) in
   let ax_frames = Hashtbl.create 64 in
   let ax_frame id = Option.value (Hashtbl.find_opt ax_frames id) ~default:Rects.zero in
@@ -3187,6 +3194,34 @@ let () =
     match editor_block id with
     | Some _ -> Option.value (Lui_store.parent store id) ~default:id
     | None -> id
+  in
+  let reveal_ax_node id = apply_actions (Ui.scroll_show ui store (ax_rect_node id)) in
+  let press_ax_node ?(link = false) id =
+    reveal_ax_node id;
+    populate_rects ();
+    let r = shifted_rect id in
+    let x = r.x +. r.w /. 2. and y = r.y +. r.h /. 2. in
+    let path = hit_path ~spatial:(spatial_index ()) store rects ~x ~y in
+    let target =
+      if link && Lui_store.kind store id = "link" then
+        (* Document-delegated link clicks need not have a LUI press handler. *)
+        List.find_opt (fun hit -> Lui_store.kind store hit = "link") path
+      else Lui_query.press_target store path in
+    (* Reuse both pointer paths only if the click still belongs to
+       this element. A queued action can outlive a popup or a row. *)
+    if not (Lui_scene.rect_empty r) && !dom_buttons = 0
+       && target = Some id then begin
+      let x = x /. !scale_cell and y = y /. !scale_cell in
+      let mods = Native_window.mods_of_keymod 0 in
+      component_input := false;
+      Native_window.hold_pointer text_input true;
+      apply_actions (handle_input (Input.Button_down (x, y, Input.Left, 1, mods)));
+      if not !component_input then on_dom_button_down ~x ~y ~btn:Input.Left ~clicks:1 ~mods;
+      Native_window.hold_pointer text_input false;
+      apply_actions (handle_input (Input.Button_up (x, y, Input.Left, mods)));
+      if not !component_input then on_dom_button_up ~x ~y ~btn:Input.Left ~mods;
+      true
+    end else false
   in
   let layout_key () =
     Lui_store.layout_rev store, Lui_host.invalidation_count host, Ui.scroll_epoch ui in
@@ -3316,19 +3351,43 @@ let () =
         | None -> None)
     | _ -> None
   in
+  let linux_link_is_editable id =
+    match !Platform.event_target_of id with
+    | Some target ->
+      let target = Ui_dom_native.el_of target in
+      not (Editor_keys.readonly_block_target (Some target))
+      && target.Ui_services.closest Editor_keys.block_edit_exclusions_except_links = None
+    | None -> false
+  in
+  let linux_enter_block_editor target (node : Lui_a11y.node_a11y) =
+    match target node with
+    | Some (scope, uuid) when !dom_buttons = 0 && not (Keyboard_capture.active ()) ->
+      apply_actions (Ui.scroll_show ui store node.id);
+      apply_patches (Native_embed.enter_block_editor ~scope uuid);
+      true
+    | _ -> false
+  in
+  let linux_link_actions_key = ref None in
+  let linux_link_actions () =
+    let label = I18n.t "editor/edit-block" in
+    let key = Lui_store.revision store, label in
+    if !linux_link_actions_key = Some key then None
+    else begin
+      linux_link_actions_key := Some key;
+      Some (label, List.filter linux_link_is_editable (ax_pure_link_ids ()))
+    end
+  in
   let linux_a11y =
     Host_platform.Accessibility.start ~ui ~store ~tree:a11y
       ~rect:(fun id -> linux_ax_rect (ax_rect_node id)) ~edit:linux_edit
       ~scale:(fun () -> !scale_cell) ~window:(fun () -> !win)
       ~dispatch:(fun event -> apply_action (Dispatch event))
       ~pressable:(fun node -> Option.is_some (linux_block_edit_target node))
-      ~press:(fun node ->
-        match linux_block_edit_target node with
-        | Some (scope, uuid) when !dom_buttons = 0 && not (Keyboard_capture.active ()) ->
-          apply_actions (Ui.scroll_show ui store node.id);
-          apply_patches (Native_embed.enter_block_editor ~scope uuid);
-          true
-        | _ -> false)
+      ~press:(fun (node : Lui_a11y.node_a11y) ->
+        if node.role = Link then press_ax_node ~link:true node.id
+        else linux_enter_block_editor linux_block_edit_target node)
+      ~edit_link:(fun (node : Lui_a11y.node_a11y) ->
+        linux_link_is_editable node.id && linux_enter_block_editor ax_link_edit_target node)
       ~focus:(fun id ->
         if !window_has_focus then begin
           Ui.set_focused ~kbd:true ui store id;
@@ -3408,12 +3467,7 @@ let () =
            retained AX records. Refresh on store updates as well. *)
         if changed <> [] || !ax_edit_action_key <> Some key then begin
           ax_edit_action_key := Some key;
-          let actions = Lui_a11y.flatten a11y |> List.filter_map
-            (fun (node : Lui_a11y.node_a11y) ->
-              if is_ax_block_content node.id && not node.state.focusable
-                 && Option.is_some (ax_block_edit_data node.id)
-              then Option.map (fun id -> id, name) (sole_ax_link node)
-              else None) in
+          let actions = List.map (fun id -> id, name) (ax_pure_link_ids ()) in
           publish_accessibility (fun () -> Lui_ax.set_custom_actions bridge actions)
         end) edit_action;
       let focus =
@@ -3467,7 +3521,7 @@ let () =
         apply_action (Focus_changed id)
       end
     in
-    let reveal id = apply_actions (Ui.scroll_show ui store (ax_rect_node id)) in
+    let reveal = reveal_ax_node in
     let enter_editor id (scope, uuid) =
       if !dom_buttons = 0 && not (Keyboard_capture.active ()) then begin
         reveal id;
@@ -3481,31 +3535,6 @@ let () =
             (fun (model : Edit_model.t) ->
               if model.composition = None then update model else model)))
           (editor_block id)
-    in
-    let press ?(link = false) id =
-      reveal id;
-      populate_rects ();
-      let r = shifted_rect id in
-      let x = r.x +. r.w /. 2. and y = r.y +. r.h /. 2. in
-      let path = hit_path ~spatial:(spatial_index ()) store rects ~x ~y in
-      let target =
-        if link && Lui_store.kind store id = "link" then
-          (* Document-delegated link clicks need not have a LUI press handler. *)
-          List.find_opt (fun hit -> Lui_store.kind store hit = "link") path
-        else Lui_query.press_target store path in
-      (* Reuse both pointer paths only if the click still belongs to
-         this element. A queued action can outlive a popup or a row. *)
-      if not (Lui_scene.rect_empty r) && !dom_buttons = 0
-         && target = Some id then begin
-        let x = x /. !scale_cell and y = y /. !scale_cell in
-        component_input := false;
-        Native_window.hold_pointer text_input true;
-        apply_actions (handle_input (Input.Button_down (x, y, Input.Left, 1, mods)));
-        if not !component_input then on_dom_button_down ~x ~y ~btn:Input.Left ~clicks:1 ~mods;
-        Native_window.hold_pointer text_input false;
-        apply_actions (handle_input (Input.Button_up (x, y, Input.Left, mods)));
-        if not !component_input then on_dom_button_up ~x ~y ~btn:Input.Left ~mods
-      end
     in
     let perform (id, action) =
       let rec visible id =
@@ -3535,8 +3564,8 @@ let () =
          | Lui_ax.Press when Host_platform.is_macos || Sys.win32 ->
            (match ax_edit_target node with
             | Some target -> enter_editor id target
-            | None -> press ~link:(Host_platform.is_macos && node.role = Link) id)
-         | Lui_ax.Press -> press id
+            | None -> ignore (press_ax_node ~link:(Host_platform.is_macos && node.role = Link) id))
+         | Lui_ax.Press -> ignore (press_ax_node id)
          | Scroll_to_visible -> reveal id
          | Focus when node.state.focusable || Option.is_some (editor_block id) ->
            reveal id; focus id
@@ -4105,6 +4134,7 @@ let () =
     let accessible_focus =
       if !window_has_focus && not webview_focused then Ui.focused ui else 0 in
     Host_platform.Accessibility.pump linux_a11y ~focused:accessible_focus
+      ~link_actions:linux_link_actions
       ~editor:(fun () ->
         Option.map (fun model -> accessible_focus, linux_editor_snapshot accessible_focus model)
           (linux_editor_model accessible_focus));
