@@ -695,12 +695,14 @@ let cloze_el answer cue : t =
   let id = "cloze-" ^ string_of_int node in
   Lui_ui.string_property context node Lui_protocol.AccessibilityIdentifier id;
   (* Keep the same click target when switching between the cue and answer.
-     An inner link takes precedence over the surrounding cloze. *)
+     Inner controls, including the pressable PDF text, keep their activation. *)
   Ui_services.dom_subscribe_activation ~scope:context.Lui_ui.ui_scope
     ~accepts:(fun target ->
       match target.Ui_services.closest ".cloze" with
       | Some cloze when cloze.id () = id ->
-          not (Option.fold ~none:false ~some:cloze.contains (target.closest "a"))
+          not
+            (Option.fold ~none:false ~some:cloze.contains
+               (target.closest "a, button, .is-pdf"))
       | _ -> false)
     (fun () -> Runtime.signal_set open_ (not (Runtime.signal_get open_)));
   node
