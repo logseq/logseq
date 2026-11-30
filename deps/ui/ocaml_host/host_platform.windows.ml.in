@@ -9,9 +9,14 @@ module Shell = struct
 
   external set_app_name : string -> unit = "logseq_windows_set_app_name"
   external set_window_title : string -> bool = "logseq_windows_set_window_title"
-  external write_formats : (string * string) array -> bool = "logseq_windows_write_formats"
+  external write_block_formats : string -> string -> string -> bool =
+    "logseq_windows_write_block_formats"
 
-  let clipboard_write_formats formats = write_formats (Array.of_list formats)
+  let clipboard_write_formats formats =
+    match List.assoc_opt "text/plain" formats, List.assoc_opt "text/html" formats,
+          List.assoc_opt "application/logseq" formats with
+    | Some text, Some html, Some logseq -> write_block_formats text html logseq
+    | _ -> invalid_arg "Incomplete block clipboard formats"
   let clipboard_read_format name = Option.map Bytes.to_string (Lui_shell_windows.clipboard_read_format name)
   let pump () = ignore (Lui_shell_windows.pump_pending ())
 end

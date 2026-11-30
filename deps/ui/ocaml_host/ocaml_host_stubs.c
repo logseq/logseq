@@ -3392,69 +3392,88 @@ CAMLprim value logseq_windows_set_window_title(value title) {
   return Val_bool(success);
 }
 
-struct logseq_clipboard_entry {
-  char *mime, *data;
-  size_t size;
-};
-
-struct logseq_clipboard {
-  size_t count;
-  struct logseq_clipboard_entry entries[];
-};
-
-static void SDLCALL logseq_clipboard_cleanup(void *data) {
-  struct logseq_clipboard *clipboard = data;
-  for (size_t i = 0; i < clipboard->count; ++i) {
-    free(clipboard->entries[i].mime);
-    free(clipboard->entries[i].data);
+static HGLOBAL logseq_clipboard_copy(const void *bytes, size_t size) {
+  HGLOBAL handle = GlobalAlloc(GMEM_MOVEABLE, size ? size : 1);
+  if (!handle) return NULL;
+  void *destination = GlobalLock(handle);
+  if (!destination) {
+    GlobalFree(handle);
+    return NULL;
   }
-  free(clipboard);
+  memcpy(destination, bytes, size);
+  if (!size) *(char *)destination = '\0';
+  GlobalUnlock(handle);
+  return handle;
 }
 
-static const void *SDLCALL logseq_clipboard_provide(void *data, const char *mime, size_t *size) {
-  const struct logseq_clipboard *clipboard = data;
-  if (mime) {
-    for (size_t i = 0; i < clipboard->count; ++i) {
-      const struct logseq_clipboard_entry *entry = &clipboard->entries[i];
-      if (!strcmp(mime, entry->mime)) {
-        *size = entry->size;
-        return entry->data;
-      }
-    }
+static HGLOBAL logseq_clipboard_html(value html) {
+  const char header[] =
+    "Version:1.0\r\nStartHTML:%010llu\r\nEndHTML:%010llu\r\n"
+    "StartFragment:%010llu\r\nEndFragment:%010llu\r\n";
+  const char prefix[] = "<html><body><!--StartFragment-->";
+  const char suffix[] = "<!--EndFragment--></body></html>";
+  const size_t length = caml_string_length(html);
+  char offsets[128];
+  const int header_size = snprintf(offsets, sizeof offsets, header, 0ULL, 0ULL, 0ULL, 0ULL);
+  if (header_size < 0 || (size_t)header_size >= sizeof offsets) return NULL;
+  const size_t start = (size_t)header_size;
+  const size_t fragment = start + sizeof prefix - 1;
+  const size_t end_fragment = fragment + length;
+  const size_t end = end_fragment + sizeof suffix - 1;
+  if (end > 9999999999ULL) return NULL;
+  if (snprintf(offsets, sizeof offsets, header, (unsigned long long)start,
+               (unsigned long long)end, (unsigned long long)fragment,
+               (unsigned long long)end_fragment) != header_size) return NULL;
+
+  HGLOBAL handle = GlobalAlloc(GMEM_MOVEABLE, end + 1);
+  if (!handle) return NULL;
+  char *destination = GlobalLock(handle);
+  if (!destination) {
+    GlobalFree(handle);
+    return NULL;
   }
-  *size = 0;
-  return NULL;
+  memcpy(destination, offsets, start);
+  memcpy(destination + start, prefix, sizeof prefix - 1);
+  memcpy(destination + fragment, String_val(html), length);
+  memcpy(destination + end_fragment, suffix, sizeof suffix);
+  GlobalUnlock(handle);
+  return handle;
 }
 
-CAMLprim value logseq_windows_write_formats(value formats) {
-  size_t count = Wosize_val(formats);
-  if (!count || !SDL_WasInit(SDL_INIT_VIDEO)) return Val_false;
-  const char **mimes = calloc(count, sizeof(*mimes));
-  struct logseq_clipboard *clipboard =
-    calloc(1, sizeof(*clipboard) + count * sizeof(*clipboard->entries));
-  if (mimes && clipboard) {
-    clipboard->count = count;
-    for (size_t i = 0; i < count; ++i) {
-      value pair = Field(formats, i);
-      value content = Field(pair, 1);
-      struct logseq_clipboard_entry *entry = &clipboard->entries[i];
-      entry->size = caml_string_length(content);
-      entry->mime = _strdup(String_val(Field(pair, 0)));
-      entry->data = malloc(entry->size + 1);
-      if (!entry->mime || !entry->data) break;
-      memcpy(entry->data, String_val(content), entry->size + 1);
-      mimes[i] = entry->mime;
+CAMLprim value logseq_windows_write_block_formats(value text, value html, value logseq) {
+  SDL_Window **windows = SDL_GetWindows(NULL);
+  HWND hwnd = windows && windows[0]
+    ? SDL_GetPointerProperty(SDL_GetWindowProperties(windows[0]),
+                             SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL) : NULL;
+  SDL_free(windows);
+  if (!hwnd) return Val_false;
+
+  const UINT formats[] = {CF_UNICODETEXT, RegisterClipboardFormatW(L"HTML Format"),
+                          RegisterClipboardFormatW(L"application/logseq")};
+  if (!formats[1] || !formats[2]) return Val_false;
+  char *wide = SDL_iconv_string("UTF-16LE", "UTF-8", String_val(text),
+                                caml_string_length(text) + 1);
+  if (!wide) return Val_false;
+  const WCHAR *text_utf16 = (const WCHAR *)wide;
+  HGLOBAL data[] = {
+    logseq_clipboard_copy(text_utf16, (wcslen(text_utf16) + 1) * sizeof(WCHAR)),
+    logseq_clipboard_html(html),
+    logseq_clipboard_copy(String_val(logseq), caml_string_length(logseq)),
+  };
+  SDL_free(wide);
+
+  bool ok = false;
+  if (data[0] && data[1] && data[2] && OpenClipboard(hwnd)) {
+    ok = EmptyClipboard();
+    for (size_t i = 0; ok && i < 3; i++) {
+      ok = SetClipboardData(formats[i], data[i]) != NULL;
+      if (ok) data[i] = NULL;
     }
-    if (mimes[count - 1]) {
-      bool ok = SDL_SetClipboardData(logseq_clipboard_provide, logseq_clipboard_cleanup,
-                                     clipboard, mimes, count);
-      free(mimes);
-      return Val_bool(ok);
-    }
+    CloseClipboard();
   }
-  if (clipboard) logseq_clipboard_cleanup(clipboard);
-  free(mimes);
-  caml_raise_out_of_memory();
+  for (size_t i = 0; i < 3; i++)
+    if (data[i]) GlobalFree(data[i]);
+  return Val_bool(ok);
 }
 #endif
 
