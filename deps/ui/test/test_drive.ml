@@ -975,6 +975,7 @@ let test_render_libs_dom () =
               "{{video https://www.youtube.com/watch?list=PLexample&v=jNQXAC9IVRw&t=42}}"
           ; block "bh" "[:iframe {:src \"https://example.com/frame\"}]"
           ; block "bu" "{{not-a-real-macro x}}"
+          ; block "bcloze" "{{cloze **Study** [[Reference Target]]\\\\hint}}"
           ]));
   check "math-block shell"
     (find_where (fun n -> has_tok n "math-block") <> []);
@@ -1032,6 +1033,23 @@ let test_render_libs_dom () =
 (* embed/macro parity with the cljs renderer — provider-mapped iframe
    srcs, .video-embed-shell geometry + w=N width, tweet id extraction,
    hiccup iframes, unknown-macro warning *)
+let test_cloze_inline_answer () =
+  match find_where (fun n -> has_tok n "cloze") with
+  | cloze :: _ ->
+      let target = Stub_dom.make_element "span" in
+      let set_attr : string -> string -> unit = Stub_dom.get_field target "setAttribute" in
+      set_attr "class" (cls_of cloze);
+      set_attr "id" (Option.value ~default:"" (attr_val cloze "id"));
+      Stub_dom.fire_on target "click";
+      flush ();
+      check "revealed cloze keeps inline emphasis and page link"
+        (match find_where (fun n -> has_tok n "cloze-revealed") with
+         | revealed :: _ ->
+             subtree_contains revealed (fun n -> attr_val n "data-ref" = Some "reference target")
+             && subtree_contains revealed (fun n -> n.M.kind = "extension:lui-dom-b")
+         | [] -> false)
+  | [] -> check "cloze can be revealed" false
+
 let test_embed_parity () =
   let iframe_src s =
     find_where (fun n -> attr_val n "src" = Some s) <> []
@@ -2588,6 +2606,7 @@ let run ~finish =
   test_pending_page_navigation ();
   test_views_table ();
   test_render_libs_dom ();
+  test_cloze_inline_answer ();
   test_embed_parity ();
   test_virtualizer_lifecycle ();
   test_signal_rows_modes ();

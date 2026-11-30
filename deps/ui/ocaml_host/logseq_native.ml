@@ -1364,6 +1364,8 @@ let () =
         end;
         let scale_now = text_engine.scale () in
         let w = Host_interaction.measure_width w in
+        let text = Option.value ~default:text (Logseq_codemirror.projected_text id) in
+        let text = Text_engine.folded_text id text in
         let key = (id, text, w, scale_now) in
         match Hashtbl.find_opt measure_memo key with
         | Some r -> r
@@ -1461,6 +1463,10 @@ let () =
       Option.iter (fun app ->
         Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
           ~invalidate:(fun node ->
+            Lui_host.note_paint host node;
+            host_req_repaint := true)
+          ~invalidate_layout:(fun node ->
+            Lui_host.invalidate_layout host;
             Lui_host.note_paint host node;
             host_req_repaint := true)
           ~with_entry:Native_embed.with_entry_lock
@@ -3106,85 +3112,6 @@ let () =
   Text_engine.bind_input text_engine ui;
   Ui.set_content_rect ui engine_rect;
   let a11y = Lui_a11y.of_store store in
-  let ax_frames = Hashtbl.create 64 in
-  let ax_frame id = Option.value (Hashtbl.find_opt ax_frames id) ~default:Rects.zero in
-  let ax_scale = ref (1., 1.) in
-  let update_ax_scale () =
-    let w, h = Sdl.get_window_size !win in
-    let pw, ph = Sdl.get_window_size_in_pixels !win in
-    ax_scale :=
-      (float pw /. (float (max 1 w) *. !scale_cell),
-       float ph /. (float (max 1 h) *. !scale_cell))
-  in
-  let ax_window =
-    if Sys.win32 then begin
-      update_ax_scale ();
-      let frame_of id =
-        let frame = ax_frame id in
-        let sx, sy = !ax_scale in
-        Some { Lui_ax_windows.x = frame.x *. sx; y = frame.y *. sy;
-               w = frame.w *. sx; h = frame.h *. sy }
-      in
-      Some (Lui_ax_windows.attach ~frame_of a11y (native_ax_window (Sdl.get_window_id !win)))
-    end else None
-  in
-  let ax_geometry_epoch () =
-    metrics.layout_count, !hit_epoch, Ui.scroll_epoch ui,
-    Ui.open_menu ui, !win_w, !win_h, !scale_cell
-  in
-  let collect_visible_ax_frames frames =
-    Hashtbl.reset frames;
-    (* Share clipping and popup placement with the paint walk. *)
-    let s = !scale_cell in
-    let viewport = Lui_scene.rect 0. 0. (float !win_w *. s) (float !win_h *. s) in
-    Lui_paint.walk ~scale:s ~viewport store
-      ~layout:(fun id ->
-        let r = shifted_rect id in
-        { Lui_paint.p_rect = r; p_override = Some r })
-      ~enter:(fun visible (frame : Lui_paint.frame) ->
-        let visible = visible && not (Ui.hidden ui store frame.f_id) in
-        let clipped = Lui_scene.rect_intersect frame.f_clipped viewport in
-        if visible && not (Lui_scene.rect_empty clipped) then
-          Hashtbl.replace frames frame.f_id clipped;
-        { Lui_paint.b_emit = false; b_down = visible; b_ctx = visible })
-      ~ghost_enter:(fun visible _ _ -> visible)
-      ~leave:(fun _ _ -> ()) true
-  in
-  let linux_ax_frames = Hashtbl.create 64 and linux_ax_epoch = ref None in
-  let linux_ax_rect id =
-    let epoch = ax_geometry_epoch (), Lui_store.revision store in
-    if !linux_ax_epoch <> Some epoch then begin
-      collect_visible_ax_frames linux_ax_frames;
-      linux_ax_epoch := Some epoch
-    end;
-    Hashtbl.find_opt linux_ax_frames id
-  in
-  let linux_a11y =
-    Host_platform.Accessibility.start ~ui ~store ~tree:a11y ~rect:linux_ax_rect
-      ~scale:(fun () -> !scale_cell) ~window:(fun () -> !win)
-      ~dispatch:(fun event -> apply_action (Dispatch event))
-      ~focus:(fun id ->
-        if !window_has_focus then begin
-          Ui.set_focused ~kbd:true ui store id;
-          apply_action (Focus_changed id);
-          true
-        end else false)
-  in
-  let publish_accessibility f =
-    Native_window.accessibility_publishing true;
-    Fun.protect f ~finally:(fun () -> Native_window.accessibility_publishing false)
-  in
-  let editor_block id =
-    if id <> 0 && Lui_store.mem store id
-       && Lui_store.kind store id = "extension:logseq-editor"
-    then Lui_store.string_prop store id "block-id"
-    else None
-  in
-  let ax_rect_node id =
-    match editor_block id with
-    | Some _ -> Option.value (Lui_store.parent store id) ~default:id
-    | None -> id
-  in
   let is_ax_block_content id =
     Option.fold ~none:false ~some:(String.starts_with ~prefix:"block-content-")
       (Lui_store.string_prop store id "accessibility-identifier")
@@ -3247,6 +3174,87 @@ let () =
       | Some block when sole_ax_link block = Some node.id -> ax_block_edit_data block.id
       | _ -> None
   in
+  let ax_pressable node = Option.is_some (ax_edit_target node) in
+  let ax_frames = Hashtbl.create 64 in
+  let ax_frame id = Option.value (Hashtbl.find_opt ax_frames id) ~default:Rects.zero in
+  let editor_block id =
+    if id <> 0 && Lui_store.mem store id
+       && Lui_store.kind store id = "extension:logseq-editor"
+    then Lui_store.string_prop store id "block-id"
+    else None
+  in
+  let ax_rect_node id =
+    match editor_block id with
+    | Some _ -> Option.value (Lui_store.parent store id) ~default:id
+    | None -> id
+  in
+  let ax_scale = ref (1., 1.) in
+  let update_ax_scale () =
+    let w, h = Sdl.get_window_size !win in
+    let pw, ph = Sdl.get_window_size_in_pixels !win in
+    ax_scale :=
+      (float pw /. (float (max 1 w) *. !scale_cell),
+       float ph /. (float (max 1 h) *. !scale_cell))
+  in
+  let ax_window =
+    if Sys.win32 then begin
+      update_ax_scale ();
+      let frame_of id =
+        let frame = ax_frame (ax_rect_node id) in
+        let sx, sy = !ax_scale in
+        Some { Lui_ax_windows.x = frame.x *. sx; y = frame.y *. sy;
+               w = frame.w *. sx; h = frame.h *. sy }
+      in
+      Some (Lui_ax_windows.attach ~frame_of ~pressable:ax_pressable a11y
+        (native_ax_window (Sdl.get_window_id !win)))
+    end else None
+  in
+  let ax_geometry_epoch () =
+    metrics.layout_count, !hit_epoch, Ui.scroll_epoch ui,
+    Ui.open_menu ui, !win_w, !win_h, !scale_cell
+  in
+  let collect_visible_ax_frames frames =
+    Hashtbl.reset frames;
+    (* Share clipping and popup placement with the paint walk. *)
+    let s = !scale_cell in
+    let viewport = Lui_scene.rect 0. 0. (float !win_w *. s) (float !win_h *. s) in
+    Lui_paint.walk ~scale:s ~viewport store
+      ~layout:(fun id ->
+        let r = shifted_rect id in
+        { Lui_paint.p_rect = r; p_override = Some r })
+      ~enter:(fun visible (frame : Lui_paint.frame) ->
+        let visible = visible && not (Ui.hidden ui store frame.f_id) in
+        let clipped = Lui_scene.rect_intersect frame.f_clipped viewport in
+        if visible && not (Lui_scene.rect_empty clipped) then
+          Hashtbl.replace frames frame.f_id clipped;
+        { Lui_paint.b_emit = false; b_down = visible; b_ctx = visible })
+      ~ghost_enter:(fun visible _ _ -> visible)
+      ~leave:(fun _ _ -> ()) true
+  in
+  let linux_ax_frames = Hashtbl.create 64 and linux_ax_epoch = ref None in
+  let linux_ax_rect id =
+    let epoch = ax_geometry_epoch (), Lui_store.revision store in
+    if !linux_ax_epoch <> Some epoch then begin
+      collect_visible_ax_frames linux_ax_frames;
+      linux_ax_epoch := Some epoch
+    end;
+    Hashtbl.find_opt linux_ax_frames id
+  in
+  let linux_a11y =
+    Host_platform.Accessibility.start ~ui ~store ~tree:a11y ~rect:linux_ax_rect
+      ~scale:(fun () -> !scale_cell) ~window:(fun () -> !win)
+      ~dispatch:(fun event -> apply_action (Dispatch event))
+      ~focus:(fun id ->
+        if !window_has_focus then begin
+          Ui.set_focused ~kbd:true ui store id;
+          apply_action (Focus_changed id);
+          true
+        end else false)
+  in
+  let publish_accessibility f =
+    Native_window.accessibility_publishing true;
+    Fun.protect f ~finally:(fun () -> Native_window.accessibility_publishing false)
+  in
   let ax_bridge =
     if Host_platform.is_macos then begin
       let view, flipped = Native_window.install_accessibility (Sdl.get_window_id !win) in
@@ -3259,8 +3267,7 @@ let () =
         Some (view_rect (ax_frame (ax_rect_node id)))
       in
       let bridge = publish_accessibility (fun () ->
-        Lui_ax.attach ~frame_of
-          ~pressable:(fun node -> Option.is_some (ax_edit_target node)) a11y view) in
+        Lui_ax.attach ~frame_of ~pressable:ax_pressable a11y view) in
       Some (bridge, view_rect)
     end else None
   in
@@ -3328,14 +3335,14 @@ let () =
         let id = Ui.focused ui in
         if id <> 0 && Option.is_some (Lui_a11y.find a11y id) then Some id else None
       in
-      Option.iter (fun (bridge, view_rect) ->
       let editor = Option.bind focus (fun id ->
         Option.bind (editor_block id) (fun bid ->
-          Option.map (fun (model : Edit_model.t) ->
-            let anchor = Option.value model.anchor ~default:model.caret in
-            id, bid, Lui_ax.{ text = model.source; anchor; caret = model.caret;
-                             editable = model.composition = None })
-            (Native_embed.editor_model bid))) in
+          Option.map (fun model -> id, bid, model) (Native_embed.editor_model bid))) in
+      Option.iter (fun (bridge, view_rect) ->
+      let editor = Option.map (fun (id, bid, (model : Edit_model.t)) ->
+        let anchor = Option.value model.anchor ~default:model.caret in
+        id, bid, Lui_ax.{ text = model.source; anchor; caret = model.caret;
+                         editable = model.composition = None }) editor in
       let line_starts, bounds =
         match editor with
         | Some (sink, block_id, editor) when layout_current && editor.editable ->
@@ -3357,8 +3364,12 @@ let () =
           match focus with
           | Some id -> Lui_ax.set_focused bridge id
           | None -> Lui_ax.clear_focused bridge)) ax_bridge;
-      if focus <> Lui_a11y.focused a11y then
-        Option.iter (fun bridge ->
+      Option.iter (fun bridge ->
+        Lui_ax_windows.set_text_editor bridge
+          (Option.map (fun (id, _, (model : Edit_model.t)) ->
+             id, Lui_ax_windows.{ text = model.source;
+                                  editable = model.composition = None }) editor);
+        if focus <> Lui_a11y.focused a11y then
           match focus with
           | Some id -> Lui_ax_windows.set_focused bridge id
           | None -> Lui_ax_windows.clear_focused bridge) ax_window
@@ -3425,10 +3436,6 @@ let () =
               | modal::_ -> Lui_query.in_scope store ~scope:modal id
               | [] -> true) ->
         (match action with
-         | Lui_ax.Press when Host_platform.is_macos ->
-           (match ax_edit_target node with
-            | Some target -> enter_editor id target
-            | None -> press ~link:(node.role = Link) id)
          | Lui_ax.Custom_action ->
            Option.iter (enter_editor id) (ax_link_edit_target node)
          | Lui_ax.Press when Sys.win32
@@ -3440,6 +3447,10 @@ let () =
            reveal id;
            List.iter (function `Dispatch event -> apply_action (Dispatch event))
              (Lui_query.primary_press store id)
+         | Lui_ax.Press when Host_platform.is_macos || Sys.win32 ->
+           (match ax_edit_target node with
+            | Some target -> enter_editor id target
+            | None -> press ~link:(Host_platform.is_macos && node.role = Link) id)
          | Lui_ax.Press -> press id
          | Scroll_to_visible -> reveal id
          | Focus when node.state.focusable || Option.is_some (editor_block id) ->
