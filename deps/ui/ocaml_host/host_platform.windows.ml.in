@@ -31,8 +31,9 @@ module Shell = struct
 end
 
 module Accessibility = struct
-  let start ~ui:_ ~store:_ ~tree:_ ~dispatch:_ ~focus:_ ~pressable:_ ~press:_ ~edit:_ ~rect:_ ~scale:_ ~window:_ = ()
+  let start ~ui:_ ~store:_ ~tree:_ ~dispatch:_ ~focus:_ ~pressable:_ ~press:_
+      ~edit_link:_ ~edit:_ ~rect:_ ~scale:_ ~window:_ = ()
   let active () = false
-  let pump () ~focused:_ ~editor:_ = ()
+  let pump () ~focused:_ ~editor:_ ~link_actions:_ = ()
   let dispose _ = ()
 end
