@@ -222,9 +222,11 @@ let preview_images (_items : Wire.t list) : unit = ()
 let lightbox_key = "native-asset-lightbox"
 
 let lightbox_pinch_handler = ref None
+let lightbox_natural_size_handler = ref None
 
 let close_image_lightbox () =
   lightbox_pinch_handler := None;
+  lightbox_natural_size_handler := None;
   Properties_state.remove_view_overlay lightbox_key
 
 (* Modal surfaces are positioned by the native host, so the generic
@@ -398,6 +400,11 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
     | 1 when scale > 0. -> set_zoom (Runtime.signal_get zoom_scale *. scale)
     | 2 when Runtime.signal_get zoom_scale < 1.05 -> set_zoom 1.
     | _ -> ());
+  lightbox_natural_size_handler := Some (fun () ->
+    measure_natural_size
+      (if Runtime.signal_get zoomed then "native-lightbox-zoomed-image"
+       else "native-lightbox-image")
+      1);
   (* web parity: PhotoSwipe steps slides on ArrowLeft/ArrowRight.
      Native keydown bubbles up the node ancestor chain, so a listener on
      the lightbox container sees keys from whatever control inside holds
@@ -498,7 +505,9 @@ let open_image_lightbox ~source ~alt =
   ignore
     (Properties_state.push_view_overlay_ctxfree ~key:lightbox_key
        ~view:(image_lightbox_view ~sources ~start ~alt)
-       ~on_escape:(fun () -> lightbox_pinch_handler := None))
+       ~on_escape:(fun () ->
+         lightbox_pinch_handler := None;
+         lightbox_natural_size_handler := None))
 
 (* minimal asset render — the asset extension tag carries the block
    uuid + stored file path so the Swift renderer can resolve it *)
@@ -573,6 +582,10 @@ let install () =
     (* window-level file drop — the native host posts
        platform_event "file-drop" {"paths": [...]} when files are dropped
        on the window *)
+    Dom_ext.add_natural_size_observer (fun () ->
+        match !lightbox_natural_size_handler with
+        | Some handler -> handler ()
+        | None -> ());
     Platform.add_event_listener "image-lightbox-pinch" (fun payload ->
         match !lightbox_pinch_handler with
         | Some handler -> handler payload
