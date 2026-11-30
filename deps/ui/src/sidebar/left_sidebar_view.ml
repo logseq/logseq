@@ -570,11 +570,10 @@ let nav_group ms st =
                        ~on_click:(fun () ->
                          ignore
                            (Js.Promise.then_
-                              (fun (h, _) ->
+                              (fun h ->
                                 Ui_services.nav_set_hash
                                   (Runtime.nav_hash h);
                                 Ui_services.dom_dispatch "ls:navigate";
-                                Router.scroll_to_top ();
                                 Js.Promise.resolve ())
                               (Router.go_to_journals_target ())))
                        ())

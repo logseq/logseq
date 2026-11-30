@@ -1084,6 +1084,30 @@ let () =
   check "Line ranges must describe every visual line"
     (List.length (String.split_on_char ';' (Host_requests.line_ranges env ctx))
        = Array.length layout.Lui_text.lay_lines);
+  (* A fragment layout can include hidden runs whose layout frame is empty. *)
+  let source = "**é🧪**" in
+  List.iter (Lui_store.apply_op store)
+    [CreateNode (3, Text); SetProp (3, TextValue, StringValue "**");
+     SetProp (3, DisplayValue, StringValue "none");
+     CreateNode (4, Text); SetProp (4, TextValue, StringValue "é🧪");
+     CreateNode (5, Text); SetProp (5, TextValue, StringValue "**");
+     SetProp (5, DisplayValue, StringValue "none")];
+  let fragment_rect id = if id = 4 then rect else Lui_scene.rect 0. 0. 0. 0. in
+  let fallback = {env with rect_of=fragment_rect;
+    text_layout=(fun id s -> Text_engine.text_layout engine id (fragment_rect id) s)} in
+  let fragments = {ctx with runs=[|0,2; 2,8; 8,10|]; kinds=[|"d";"p";"d"|];
+    nodes=[|3;4;5|]; groups=[||]} in
+  let _,glyph_y,glyph_height = Host_requests.caret_rect fallback fragments 2 in
+  let clip = Lui_scene.rect rect.x (rect.y +. glyph_y) rect.w (glyph_height /. 2.) in
+  let glyphs = Host_requests.accessibility_bounds fallback fragments ~clip ~caret:2
+    |> List.filter_map (fun (first,last,(bounds : Lui_scene.rect)) ->
+      if first = last then None else Some (first,last,bounds))
+    |> List.sort compare in
+  check "AX geometry keeps one visible row and clipped bounds for complete Unicode spans"
+    (Host_requests.accessibility_line_starts fallback fragments source = [0]
+     && List.map (fun (first,last,_) -> first,last) glyphs = [2,4; 4,8]
+     && List.for_all (fun (_,_,(bounds : Lui_scene.rect)) ->
+       bounds.y = clip.y && abs_float (bounds.h -. clip.h) < 0.01) glyphs);
   let pending,_,_ = Text_engine.text_layout engine 1 (Lui_scene.rect 0. 0. 0. 0.) text in
   check "Pending layout wraps each character into its own visual line"
     (Array.length pending.Lui_text.lay_lines = 1);
@@ -1150,7 +1174,45 @@ let () =
     request.Editor_state.focus_click <- None;
     check "Resolving the initial click must restore the native caret"
       (Host_requests.editor_caret_key ()=Some ("block",10)));
-  print_endline "native editor wrapped geometry and initial click caret: OK"
+  List.iter (Lui_store.apply_op store)
+    [CreateNode (30, Scroll); CreateNode (31, Scroll); CreateNode (32, Column);
+     CreateNode (33, Row); CreateExtension (34, "logseq-editor", "caret-scroll");
+     CreateNode (35, Text); SetProp (33, StyleClass, StringValue "ed-line");
+     SetProp (35, StyleClass, StringValue "ed-r"); SetProp (35, TextValue, StringValue "a");
+     InsertChild (30,31,0); InsertChild (31,32,0); InsertChild (32,34,0);
+     InsertChild (32,33,1); InsertChild (33,35,0);
+     SetExtensionProp (34,"block-id",StringValue "caret-scroll");
+     SetExtensionProp (34,"runs",StringValue "0,1,p");
+     SetExtensionProp (34,"caret",IntValue 0)];
+  Lui_window.Ui.set_focused ui store 34;
+  let outer = Lui_scene.rect 0. 80. 400. 500.
+  and inner = Lui_scene.rect 0. 60. 400. 300. in
+  let shift = ref 0. in
+  let rect_of = function
+    | 30 -> outer
+    | 31 -> inner
+    | _ -> {rect with y = rect.y -. !shift}
+  in
+  let color = Lui_scene.color 0 0 0 255 in
+  let old_env = !Host_requests.env in
+  Fun.protect ~finally:(fun () -> Host_requests.env := old_env) (fun () ->
+    Host_requests.install {env with rect_of;
+      text_layout=(fun id text -> Text_engine.text_layout engine id (rect_of id) text)};
+    match Host_requests.editor_caret_ops ~color with
+    | [Lui_scene.Fill {frect=visible; _}] ->
+      shift := visible.y -. outer.y +. visible.h /. 2.;
+      let clipped = {visible with y=outer.y; h=visible.h /. 2.} in
+      check "The native caret must stop at the outer scroll edge"
+        (match Host_requests.editor_caret_ops ~color with
+         | [Lui_scene.Fill {frect=r; _}] ->
+           r.x = clipped.x && r.y = clipped.y && r.w = clipped.w
+           && abs_float (r.h -. clipped.h) < 0.01
+         | _ -> false);
+      shift := visible.y -. (inner.y +. inner.h +. 1.);
+      check "The native caret must not paint below the inner scroll edge"
+        (Host_requests.editor_caret_ops ~color = [])
+    | _ -> failwith "Expected one visible native caret");
+  print_endline "native editor wrapped geometry, initial click and scroll clipping: OK"
 
 let () =
   let store = Lui_store.create () and ui = Lui_window.Ui.create () in
@@ -10542,6 +10604,43 @@ let () =
        Some "nowrap",None,true;None,None,false]) [1.;2.];
   print_endline "native inherited white-space measure and paint: OK"
 
+let () =
+  List.iter (fun scale ->
+    let open Lui_protocol in
+    let store = Lui_store.create () in
+    let title = "Lab Notes" in
+    List.iter (Lui_store.apply_op store)
+      [CreateNode (1, Text); SetProp (1, TextValue, StringValue title);
+       SetProp (1, FontSize, StringValue "14px");
+       SetProp (1, WhiteSpace, StringValue "nowrap");
+       SetProp (1, TextOverflow, StringValue "ellipsis")];
+    let scene = Lui_scene.create
+      ~mask_atlas:(Lui_scene.Atlas.create ~bpp:1 ~w:64 ~h:64)
+      ~color_atlas:(Lui_scene.Atlas.create ~bpp:4 ~w:64 ~h:64) in
+    let engine = Text_engine.create ~scene:(fun () -> scene)
+      ~scale:(fun () -> scale) ~store:(fun () -> store) in
+    let ink = Lui_scene.color 0 0 0 255 in
+    let rect width = Lui_scene.rect 0. 0. width (20. *. scale) in
+    let natural, _ = Text_engine.measure_text engine 1 title in
+    let plain width =
+      scene.Lui_scene.glyphs <- [];
+      ignore (Text_engine.text_ops engine 1 (rect width) ink title);
+      scene.Lui_scene.glyphs in
+    let full = plain (natural +. 1.) in
+    check "Native fitting labels keep their glyphs after pixel snapping"
+      (full <> [] && plain (natural -. 0.75) = full);
+    check "Native overflowing labels still truncate"
+      (plain (natural *. 0.6) <> full);
+    Lui_store.apply_op store (SetProp (1, LineClamp, IntValue 1));
+    let clamped width =
+      let _, layout, _ = Option.get (Text_engine.shaped_flow_in_rect engine 1 (rect width)) in
+      layout.Host_platform.Text.lay_text in
+    check "Native fitting clamped labels keep their title after pixel snapping"
+      (clamped (natural -. 0.75) = title);
+    check "Native overflowing clamped labels still truncate"
+      (clamped (natural *. 0.6) <> title)) [1.; 2.];
+  print_endline "native fitting short titles: OK"
+
 let () = with_test_entry (fun () ->
   let module W = Lui_window in
   let previous_read = !Runtime.read_model and previous_send = !Runtime.app_send
@@ -12664,25 +12763,45 @@ let () =
 
 let () = with_test_entry (fun () ->
   let store = Lui_store.create () and errors = ref [] in
+  let module W = Lui_window in
+  let ui = W.Ui.create () and rects = W.Rects.create () in
   let expect message condition = if not condition then errors := message :: !errors in
   let backend = { backend_profile = profile LinuxOS GenericHost
                 ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
   let registry = Lui_extension.registry () in
   Logseq_codemirror.register registry;
   let events = ref [] in
-  let app = Lui_app.create_with_extensions backend registry Model.initial
-      (fun model _ -> model)
-      (fun _context _ _ ->
-         Lui_elements.row
-           [ Logseq_codemirror.cm ~uuid:"calc-key" ~lang:"calc"
-               ~value:"1+1" ~source_role:"block"
-               ~on_event:(fun ~name ~value ~key ->
-                 events := (name, value, key) :: !events)
-               () ])
+  let read_fence markdown =
+    match Render.src_block_with_save markdown with
+    | Some (_, source, save_source, _) -> source, save_source
+    | None -> failwith "Could not parse a Markdown CRLF code fence"
   in
-  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+  let initial = "```calc\r\n1+1\r\n```" in
+  let app = Lui_app.create_with_extensions backend registry initial
+      (fun _ value -> value)
+      (fun _context markdown _ ->
+         let open Lui_elements in
+         row
+           [ reactive
+               (fun markdown ->
+                 let value, _ = read_fence markdown in
+                 Logseq_codemirror.cm ~uuid:"calc-key" ~lang:"calc"
+                   ~value ~source_role:"block"
+                   ~on_event:(fun ~name ~value ~key ->
+                     events := (name, value, key) :: !events)
+                   ())
+               markdown ])
+  in
+  Fun.protect ~finally:(fun () ->
+    Logseq_codemirror.dispose_mounted ();
+    ignore (Lui_app.dispose app)) (fun () ->
     ignore (Lui_app.start app);
     ignore (Lui_app.flush app);
+    let connect () =
+      Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+        ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ())
+    in
+    connect ();
     let textarea =
       List.find_opt
         (fun id -> Lui_store.kind store id = "textarea")
@@ -12691,14 +12810,45 @@ let () = with_test_entry (fun () ->
     expect "Native Shift-Enter test did not mount a textarea" (textarea <> None);
     (match textarea with
      | Some textarea ->
-         ignore
-           (Lui_app.dispatch_event app
-              (TextChanged (textarea, "1+1\n2+3")));
-         ignore (Lui_app.flush app);
-         ignore
-           (Lui_app.dispatch_event app
-              (NavigationKey (textarea, "Enter", true)));
-         ignore (Lui_app.flush app)
+         let input event =
+           let previous_events = !events in
+           W.Ui.handle ui store rects event
+           |> List.iter (function
+               | W.Dispatch event -> ignore (Lui_app.dispatch_event app event)
+               | _ -> ());
+           match !events with
+           | ("input", Some source, _) :: _ when !events != previous_events ->
+               let caret = W.Ui.caret ui and anchor = W.Ui.sel_anchor ui in
+               let _, save_source = read_fence (Lui_app.model app) in
+               let markdown = save_source source in
+               ignore (Lui_app.send app markdown);
+               ignore (Lui_app.flush app);
+               let saved_source, _ = read_fence markdown in
+               expect "The mounted textarea receives the saved code source"
+                 (Lui_store.string_prop store textarea "text" = Some saved_source);
+               connect ();
+               expect "Code source model update preserves the native selection"
+                 (W.Ui.caret ui = caret && W.Ui.sel_anchor ui = anchor)
+           | _ -> ignore (Lui_app.flush app)
+         in
+         let ctrl = { W.Input.mods_none with ctrl = true } in
+         let shifted_ctrl = { ctrl with shift = true } in
+         W.Ui.set_focused ui store textarea;
+         expect "The closing CRLF is outside the Markdown code source"
+           (W.Ui.shadow ui = "1+1");
+         input (W.Input.Paste "\n2+3");
+         expect "Adding a line to a one-line CRLF fence preserves CRLF"
+           (Lui_app.model app = "```calc\r\n1+1\r\n2+3\r\n```");
+         input (W.Input.Paste "\n4");
+         input (W.Input.Key_down (W.Input.Other 29, ctrl, false));
+         expect "Undo removes the last paste" (W.Ui.shadow ui = "1+1\n2+3");
+         input (W.Input.Key_down (W.Input.Other 29, shifted_ctrl, false));
+         expect "Shift-Ctrl-Z redoes the paste with older undo history remaining"
+           (W.Ui.shadow ui = "1+1\n2+3\n4");
+         expect "Native input exports the original CRLF line separator"
+           (List.nth_opt !events 0 = Some ("input", Some "1+1\r\n2+3\r\n4", None));
+         input (W.Input.Key_down
+           (W.Input.Return, { W.Input.mods_none with shift = true }, false))
      | None -> ());
     let shift_enter_events =
       List.filter
@@ -12709,7 +12859,7 @@ let () = with_test_entry (fun () ->
         !events
     in
     expect "Native textarea Shift-Enter did not emit exactly one cm key event"
-      (shift_enter_events = [ "key", Some "1+1\n2+3", Some "Shift-Enter" ]);
+      (shift_enter_events = [ "key", Some "1+1\r\n2+3\r\n4", Some "Shift-Enter" ]);
     List.iter prerr_endline (List.rev !errors);
     check "Native Shift-Enter cm-event mapping" (!errors = []));
   print_endline "native Shift-Enter cm-event mapping: OK")

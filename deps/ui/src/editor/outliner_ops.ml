@@ -178,9 +178,12 @@ let strip_markdown_heading s lvl =
   let after = i + lvl + 1 in
   String.sub s 0 i ^ String.sub s after (String.length s - after)
 
+let is_source_block (b : Model.block) =
+  List.mem b.block_display_type [Some "code"; Some "math"]
+
 let source_block uuid =
   match S.find uuid with
-  | Some b -> List.mem b.Model.block_display_type [ Some "code"; Some "math" ]
+  | Some b -> is_source_block b
   | None -> false
 
 (* Prose is trimmed at editing boundaries, never during autosave. *)
@@ -879,7 +882,9 @@ let prefetch_anchor_refs repo blocks =
    fill → collapse application → library view filter → tag-title resolution.
    ~plain skips the collapse/embed/view shaping — sidebar items only need
    decoded + tag-resolved blocks and must not touch editor collapse state. *)
-let blocks_of_tree_wire_for ~current ?(plain = false) repo (p : Model.page) blocks_w =
+let blocks_of_tree_wire_for ~current ?(plain = false)
+    ?(publish_collapsed = fun ~current collapsed -> set_collapsed ~current collapsed)
+    repo (p : Model.page) blocks_w =
   check_loader_result blocks_w;
   if plain then resolve_block_tags_for (Some repo) (Decode.blocks_of_wire blocks_w)
   else
@@ -890,7 +895,7 @@ let blocks_of_tree_wire_for ~current ?(plain = false) repo (p : Model.page) bloc
     let* blocks =
       fill_embed_children repo (ancestors_of p) collapsed decoded
     in
-    if current () then set_collapsed ~current !collapsed;
+    if current () then publish_collapsed ~current !collapsed;
     resolve_block_tags_for (Some repo)
       (Decode.view_blocks ~library:p.Model.page_is_library blocks)
 
@@ -898,14 +903,14 @@ let blocks_of_tree_wire ?plain repo p blocks_w =
   let context = Runtime.model () in
   blocks_of_tree_wire_for ~current:(fun () -> context_current context) ?plain repo p blocks_w
 
-let fetch_page_blocks_for ~current ?(plain = false) repo (p : Model.page) =
+let fetch_page_blocks_for ~current ?(plain = false) ?publish_collapsed repo (p : Model.page) =
   let* v =
     Runtime.invoke3 "thread-api/get-page-blocks-tree" (Wire.String repo)
       (Wire.page_ref
          (Option.value p.Model.page_uuid ~default:p.Model.page_title))
       Wire.Nil
   in
-  let* blocks = blocks_of_tree_wire_for ~current ~plain repo p v in
+  let* blocks = blocks_of_tree_wire_for ~current ~plain ?publish_collapsed repo p v in
   Js.Promise.resolve (Model.page_outliner_blocks p blocks)
 
 let fetch_page_blocks ?plain repo p =
@@ -1931,11 +1936,23 @@ let title_for_edit (title : string) : string Js.Promise.t =
               match Hashtbl.find_opt tbl u with
               | None -> ()
               | Some t ->
-                  Buffer.add_substring b title !cursor
-                    ((if has_hash then i - 1 else i) - !cursor);
-                  Buffer.add_string b
-                    (if has_hash then "#" ^ t else "[[" ^ t ^ "]]");
-                  cursor := e)
+                  let bare_tag =
+                    has_hash && not (String.exists Title_refs.is_name_end t)
+                  in
+                  let bracketed_end = t ^ "]]" in
+                  (* Keep the UUID if the label would close the ref early. *)
+                  if bare_tag
+                     || (t = String.trim t
+                         && Title_refs.find_close bracketed_end 0
+                            = Some (String.length t))
+                  then begin
+                    Buffer.add_substring b title !cursor
+                      ((if has_hash then i - 1 else i) - !cursor);
+                    if has_hash then Buffer.add_char b '#';
+                    Buffer.add_string b
+                      (if bare_tag then t else "[[" ^ bracketed_end);
+                    cursor := e
+                  end)
             toks;
           Buffer.add_substring b title !cursor (n - !cursor);
           Js.Promise.resolve (Buffer.contents b))
@@ -1967,6 +1984,33 @@ let apply_and_refresh_result ?opts ops =
 
 
 
+let block_for_editor_resync (context : Model.t) (e : S.editing) =
+  match e.scope, context.repo with
+  | "quick-add", Some repo ->
+      (* The dialog keeps its own block snapshot. It can still contain
+         the pre-save title when autosave advances the editor's base. *)
+      let* result = Runtime.invoke2 "thread-api/get-blocks" (Wire.String repo)
+        (Wire.Array [Wire.Map
+          [Wire.kw "id", Wire.Uuid e.uuid;
+           Wire.kw "opts", Wire.Map [Wire.kw "children?", Wire.Bool false]]])
+      in
+      check_loader_result result;
+      Js.Promise.resolve
+        (List.find_map (fun pair ->
+           match Wire.block_of_pair pair with
+           | Some (Wire.Map _ as block)
+             when Wire.map_get_uuid block "block/uuid" = Some e.uuid ->
+               Some (Decode.block_of_wire block)
+           | _ -> None) (Wire.elems result))
+  | _ ->
+      (* External editors can outlive their debounced property data. *)
+      let* () =
+        if S.find_in (S.page_blocks ()) e.uuid = None then
+          Subs_state.promise_of_task (Runtime.hooks.refresh_property_areas ())
+        else Js.Promise.resolve ()
+      in
+      Js.Promise.resolve (S.find e.uuid)
+
 (* undo/redo writes datoms straight into the db — resync the open
    editor's model so a stale buffer does not mask the restored title.
    Returns the promise so callers that move editing afterwards (paste)
@@ -1977,20 +2021,16 @@ let resync_open_editor ?(force = false) () : unit Js.Promise.t =
   match S.editing () with
   | None -> Js.Promise.resolve ()
   | Some e when S.is_draft e -> Js.Promise.resolve ()
+  | Some e when e.scope = "quick-add" && not force && e.buffer <> e.base ->
+      Js.Promise.resolve ()
   | Some e -> (
-      (* External editors can outlive their debounced property data.
-         Never resync a newly saved buffer from that older snapshot. *)
-      let* () =
-        if S.find_in (S.page_blocks ()) e.S.uuid = None then
-          Subs_state.promise_of_task (Runtime.hooks.refresh_property_areas ())
-        else Js.Promise.resolve ()
-      in
+      let* block = block_for_editor_resync context e in
       if not (context_current context)
          || not (match S.editing () with
            | Some live -> live.S.epoch == e.S.epoch
            | None -> false)
       then Js.Promise.resolve () else
-      match S.find e.uuid with
+      match block with
       | Some b ->
           (* compare against the displayed title: committed edits carry a
              display override while the store catches up, and reading the
@@ -1999,7 +2039,7 @@ let resync_open_editor ?(force = false) () : unit Js.Promise.t =
           let raw_title = b.Model.block_title in
           let override = Hashtbl.find_opt S.display_overrides e.uuid in
           let chosen_title = S.title_for e.uuid raw_title in
-          let source = source_block e.uuid in
+          let source = is_source_block b in
           let* title =
             if source then Js.Promise.resolve chosen_title
             else title_for_edit chosen_title

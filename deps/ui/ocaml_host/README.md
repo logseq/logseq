@@ -26,6 +26,27 @@ owns the caret. Hosts using the shared measured overlay must pass `false` instea
 Neither the platform nor `GenericHost` implies caret ownership. Empty startup
 payloads are invalid; rebuild the launcher and OCaml entry together.
 
+## Native code blocks
+
+The SDL host mounts a CodeMirror ML editor for each retained block-role code
+textarea. CodeMirror owns the document, directed selection, and undo history.
+LUI supplies text shaping, caret and selection paint, clipboard, IME, and
+accessibility. Logseq receives accepted input through its existing save path.
+Shift-Enter still inserts a sibling, and calc output follows accepted edits.
+CodeMirror treats LF, CRLF, and CR as logical line breaks. Source events use
+the mounted block's first line separator throughout, defaulting to LF for
+a block with no line breaks. This preserves the separator of uniform
+sources and normalizes mixed separators after the first edit.
+
+The textarea paints left-side line numbers and syntax colors from native
+Lezer grammars and OCaml stream modes. Parser updates and editing use
+the same CodeMirror state. The optional `logseq-native-modes` package
+supplies the Logseq catalog, including names, aliases, extensions, file
+names and MIME types. Its README lists gaps relative to Logseq master.
+Modes without a native provider use plain text with line numbers. Caret
+reveal uses the containing LUI scroll area. Folds and other CodeMirror
+view decorations still require a native renderer.
+
 ## Build
 
 Use OCaml 5.5.2 and the LUI revision pinned by the repository installer.
@@ -50,6 +71,9 @@ currently reports credential storage as unsupported instead of leaving promises 
 
 Linux needs the development packages listed in the workflow, including
 Pango, Cairo, Fontconfig, SDL3, OpenGL, SQLite, libjpeg, libffi, and GMP.
+Linux native text uses grayscale antialiasing by default. Set
+`LUI_TEXT_ANTIALIAS=rgb` before launch to use horizontal RGB subpixel
+antialiasing on a matching panel.
 Still-WebP decoding and its tests also need the runtime libwebp shared library, which the host loads dynamically.
 AVIF/HEIC decoding and its tests also need the runtime libheif shared library, which the host loads dynamically. On plugin-split distributions such as Ubuntu 24.04, HEIC decoding also needs the libde265 plugin package.
 On macOS, install `pkg-config sqlite3 sdl3 libffi gmp` with Homebrew.
@@ -95,9 +119,17 @@ The SDL content view exposes the retained LUI accessibility tree to AppKit
 through `lui.ax`. Control frames follow layout, clipping, scrolling, and window
 geometry. Accessibility focus and actions use the host's focus, control
 dispatch, and text-input paths. Standard editable fields support whole-value
-replacement through AXValue. The custom block editor exposes rendered text
-and a generic focus element. It still needs an editable text role and value,
-character navigation, and text selection ranges.
+replacement through AXValue. An active custom block editor exposes an
+`AXTextArea` with its source text, caret, and selection. AppKit clients can
+read composed-character ranges and set the caret or selection in UTF-16
+units. The editor reports wrapped visual lines from the painted layout and
+uses logical lines while the layout is unavailable or marked text is active.
+Range bounds use visible shaped text and the current caret, clipped to
+the editor's viewport. During marked-text composition or layout updates,
+range bounds are unavailable. Hidden markup has no independent bounds.
+
+The painted caret follows the editor's ancestor scroll clips. It disappears
+when scrolled fully out of view while the editor retains focus.
 
 To smoke-test the Metal host, launch a local app bundle with fresh
 `LOGSEQ_ROOT_DIR` and `LOGSEQ_UI_STATE_DIR` directories, the explicit native
@@ -108,12 +140,24 @@ To smoke-test the Metal host, launch a local app bundle with fresh
 2. Point to Search and verify the inspector identifies the button. Activate
    Search through VoiceOver or the inspector and verify that focus moves to the
    search field. Type a query and confirm the field's reported value follows it.
-3. In the isolated journal, click a block, type and edit some text, then click
-   away and reopen it. Check that the rendered block text updates in the tree.
+3. In the isolated journal, click a block and type text containing an emoji.
+   Check the focused `AXTextArea`, its value and `AXSelectedTextRange`. Query
+   the emoji with `AXRangeForIndex` and `AXStringForRange`, select it through
+   `AXSelectedTextRange`, and replace it by typing. Click away and reopen the
+   app to check that the edited block was saved.
 4. Scroll the journal and move and resize the window. Verify the inspector
    follows the new locations and stops hitting clipped content at old locations.
+   On a wrapped block, compare `AXRangeForLine` with `AXLineForIndex`.
+   Query a visible character with `AXBoundsForRange` and repeat after moving
+   or narrowing the window. A fully clipped range reports zero bounds. Scroll
+   the focused editor fully above the journal and check that its caret
+   disappears without painting over the title bar. Scroll back to see it again.
+5. On a wrapped block, start an IME composition and check that AX still
+   reports the committed text, logical line ranges, and empty range bounds.
+   Cancel the composition and check that the original visual lines and
+   screen bounds return.
 
-Linux AT-SPI and Windows UI Automation require their own host integrations.
+Linux AT-SPI is attached by the Linux host. Windows UI Automation requires its own host integration.
 
 ## Packaging
 

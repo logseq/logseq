@@ -36,7 +36,8 @@
  (name logseq_ocaml_host_platform)
  (wrapped false)
  (modules host_platform)
- (libraries lui.text lui.text_pango lui.shell lui.shell_linux unix)
+ (libraries lui.text lui.text_pango lui.shell lui.shell_linux lui.a11y
+   lui.ax_linux lui.window_linux unix)
  (enabled_if (or (= %{system} macosx) (= %{system} linux))))
 
 (test

@@ -1489,14 +1489,6 @@ let journal_day ?(uuid = "jd1") blocks : Model.page =
   ; page_journal_day = Some 20261004
   ; page_title = "Oct 4th, 2026" }
 
-let track_virtualizer_timers : unit -> (unit -> int) * (unit -> unit) =
-  [%mel.raw "function(){
-    const set=window.setTimeout,clear=window.clearTimeout,pending=new Set();
-    window.setTimeout=(f,ms)=>{const id=set(()=>{pending.delete(id);f()},ms);pending.add(id);return id};
-    window.clearTimeout=id=>{pending.delete(id);clear(id)};
-    return [()=>pending.size,()=>{for(const id of pending)clear(id);window.setTimeout=set;window.clearTimeout=clear}];
-  }"]
-
 let virtualizer_test_dom : string -> string -> (unit -> unit) =
   [%mel.raw "function(listId,scrollId){
     const lookup=document.getElementById,view=document.defaultView;
@@ -1511,16 +1503,31 @@ let virtualizer_test_dom : string -> string -> (unit -> unit) =
     return ()=>{document.getElementById=lookup;document.defaultView=view};
   }"]
 
-let test_virtualizer_lifecycle () =
-  let pending,restore_timers=track_virtualizer_timers () in
-  Fun.protect ~finally:restore_timers (fun () ->
+let test_virtualizer_first_window () =
+  let run ~dispose =
+    let scroll_id = "virtualizer-first-window-scroll" in
     let session=S.mount ~registry:(Views_drive.registry ()) ~profile:Logseq_el.web_profile
       ~initial:() ~reducer:(fun () () -> ())
-      ~view:(fun _ _ _ -> Virt_list.list ~key_of:Fun.id
+      ~view:(fun _ _ _ -> Virt_list.list ~scroll_parent_id:scroll_id ~key_of:Fun.id
         ~render:(fun value -> Lui_elements.text ~value []) [|"row"|]) () in
-    check "a live virtual list has one deferred attachment" (pending ()=1);
-    ignore (Lui_app.dispose session.S.app);
-    check "disposing a virtual list cancels its pending attachment" (pending ()=0));
+    let list_id = M.all_nodes session.S.tree
+      |> List.find_map (fun node -> M.string_prop node "accessibility-identifier")
+      |> Option.get in
+    let restore_dom = virtualizer_test_dom list_id scroll_id in
+    if dispose then ignore (Lui_app.dispose session.S.app);
+    Js.Promise.(resolve () |> then_ (fun () ->
+      let attached = Logseq_virt.instance_of list_id <> None in
+      ignore (Lui_app.dispose session.S.app);
+      restore_dom ();
+      check
+        (if dispose then "a disposed virtual list skips its pending attachment"
+         else "a live virtual list attaches before the next browser task")
+        (attached <> dispose);
+      resolve ()))
+  in
+  Js.Promise.then_ (fun () -> run ~dispose:true) (run ~dispose:false)
+
+let test_virtualizer_lifecycle () =
   List.iter (fun dispose_during_publish ->
     let previous_flush= !Runtime.app_flush and context=ref None and source=ref None in
     let session=S.mount ~registry:(Views_drive.registry ()) ~profile:Logseq_el.web_profile
@@ -2630,5 +2637,7 @@ let run ~finish =
                                (fun () -> finish (); Js.Promise.resolve ())
                                (Js.Promise.then_
                                   (fun () -> test_title_refs_class_identity ())
-                                  (test_readonly_block_interaction ())))
+                                  (Js.Promise.then_
+                                     (fun () -> test_readonly_block_interaction ())
+                                     (test_virtualizer_first_window ()))))
                            settled)))))))
