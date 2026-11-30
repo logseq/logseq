@@ -6,6 +6,17 @@ let repo = Runtime.repo
 
 let reload () = Router.resolve ()
 
+let active_title_commit : (unit -> unit Js.Promise.t) option ref = ref None
+
+let register_title_commit ~scope commit =
+  active_title_commit := Some commit;
+  Signal.on_dispose scope (fun () ->
+    match !active_title_commit with
+    | Some active when active == commit -> active_title_commit := None
+    | _ -> ())
+
+let commit_title_edit () = Option.map (fun commit -> commit ()) !active_title_commit
+
 let copy_url uuid =
   match uuid with
   | None -> Toast.warning (I18n.t "page/no-page-found-to-copy")
@@ -34,7 +45,8 @@ let set_public uuid value =
 let rename uuid new_title =
   if String.trim new_title = "" then Js.Promise.resolve ()
   else
-    let graph = repo () and route = Runtime.route () in
+    let graph = repo () and route = Runtime.route ()
+    and hash = Ui_services.nav_hash () in
     let current_page = match (Runtime.model ()).Model.route_page with
       | Some page -> page.Model.page_uuid = Some uuid
       | None -> false in
@@ -42,7 +54,8 @@ let rename uuid new_title =
       Sdk_util.apply_op "rename-page"
         [ Wire.Uuid uuid; Wire.String new_title ]
     in
-    if repo () <> graph || Runtime.route () <> route then Js.Promise.resolve ()
+    if repo () <> graph || Runtime.route () <> route || Ui_services.nav_hash () <> hash
+    then Js.Promise.resolve ()
     else begin
       (* Master after-page-renamed!: when the current page was renamed,
          replace-state to its uuid so the route stays resolvable. Reloading

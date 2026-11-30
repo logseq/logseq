@@ -90,6 +90,8 @@ let ext_shallow_snapshot (rt : Lui_runtime.application) node : Js.Json.t =
   let kind = Hashtbl.find_opt rt.Lui_runtime.mounted_nodes node in
   let tag =
     match Hashtbl.find_opt rt.Lui_runtime.runtime_extension_nodes node with
+    (* Match the web editor sink so document shortcuts leave its keys alone. *)
+    | Some "logseq-editor" -> "textarea"
     | Some ident ->
         if String.starts_with ~prefix:"logseq-" ident
         then
