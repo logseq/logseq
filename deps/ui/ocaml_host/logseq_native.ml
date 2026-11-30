@@ -1760,8 +1760,7 @@ let () =
         (match press with
          | Some (_, _, ((node, (first, _)) as target))
            when not dragging && fold_at ~x ~y = Some target ->
-             if Logseq_codemirror.unfold_placeholder ~node ~first then
-               on_component_input ()
+             Logseq_codemirror.unfold_placeholder ~node ~first
          | _ -> ());
         actions
       | Input.Move (x, y) ->

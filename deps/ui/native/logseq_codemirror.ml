@@ -266,7 +266,7 @@ let unfold_effects folds ~from ~to_ should_unfold =
 
 let unfold_placeholder ~node ~first =
   match Hashtbl.find_opt mounted_editors node with
-  | None -> false
+  | None -> ()
   | Some current ->
       let source = (Textarea.snapshot current.editor).text in
       let from =
@@ -278,11 +278,9 @@ let unfold_placeholder ~node ~first =
       State.Range_set.between folds ~from ~to_:from (fun a b _ ->
         if a = from then stop := max !stop b;
         true);
-      if !stop = from then false
-      else begin
+      if !stop > from then begin
         let unfold = State.State_effect.of_ Fold.unfold_effect { from; to_ = !stop } in
-        ignore (View.dispatch_specs view [State.Transaction.spec ~effects:[unfold] ()]);
-        true
+        ignore (View.dispatch_specs view [State.Transaction.spec ~effects:[unfold] ()])
       end
 
 let line_count node =
