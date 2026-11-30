@@ -209,8 +209,6 @@ let import_terminal result =
   then Import_warning
   else Import_failure
 
-let importing_file_graphs = Hashtbl.create 4
-
 let run_file_graph_import repo files =
   let previous_repo = (Runtime.model ()).Model.repo in
   let attaching = ref false in
@@ -282,9 +280,12 @@ let run_file_graph_import repo files =
                    | Some validation -> status validation | None -> "missing"));
              import_error "Directory import did not complete");
         attaching := false;
+        (* A persisted graph must be visible even if navigation is interrupted. *)
+        stage := "publish imported graph";
+        let* _ = Runtime.invoke1 "ui/finish-file-graph-import" (Wire.String repo) in
+        let* _ = Graphs_ops.refresh () in
         stage := "restore imported graph";
         let* () = Graphs_ops.navigate_journal repo in
-        let* _ = Graphs_ops.refresh () in
         Js.Promise.resolve (not !partial)
     | _ ->
         Toast.error (T.t "import/logseq-config-missing");
@@ -296,7 +297,8 @@ let run_file_graph_import repo files =
       else Toast.error (T.t "import/import-error");
       let cleanup =
         if !attaching then
-          Runtime.invoke1 "thread-api/unsafe-unlink-db" (Wire.String repo)
+          Runtime.invoke2 "thread-api/unsafe-unlink-db" (Wire.String repo)
+            (Wire.Map [ Wire.kw "background?", Wire.Bool true ])
           |> Js.Promise.catch (fun cleanup_error ->
                  Ui_services.log_error ("directory import cleanup failed", cleanup_error);
                  Js.Promise.resolve Wire.Nil)
@@ -315,6 +317,7 @@ let run_file_graph_import repo files =
       else Js.Promise.resolve false)
 
 let import_file_graph repo files =
+  let importing_file_graphs = Graphs_ops.importing_file_graphs in
   if Hashtbl.mem importing_file_graphs repo then begin
     Toast.error (T.already_exists (Graphs_ops.short_name repo));
     Js.Promise.resolve false

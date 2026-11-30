@@ -54,8 +54,11 @@ let short_name repo =
     String.sub repo lp (String.length repo - lp)
   else repo
 
+let importing_file_graphs : (string, unit) Hashtbl.t = Hashtbl.create 4
+
 let already_exists name =
-  List.mem (Graph.full_graph_name name) (repos ())
+  let repo = Graph.full_graph_name name in
+  Hashtbl.mem importing_file_graphs repo || List.mem repo (repos ())
 
 (* remote graphs known to the sync server:
    (name-without-prefix, uuid, e2ee?, role) — role is the caller's
