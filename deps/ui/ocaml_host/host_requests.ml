@@ -305,34 +305,42 @@ let fragment_offset_at e ctx x y =
       (Lui_text.hit_test layout ((wx -. x0) /. scale, (wy -. y0) /. scale))
   end
 
-let iter_fragment_line_ranges e ctx emit =
+let iter_fragment_line_ranges ~skip_hidden e ctx emit =
   let n = Array.length ctx.nodes in
   if n > 0 && Array.length ctx.runs > 0 then begin
     (* group consecutive runs sharing a baseline y into visual
        lines; each line's range unions its run spans. *)
     let cur_y = ref Float.nan and lo = ref max_int and hi = ref 0 in
+    let first = ref true in
     let flush () =
-      if !lo < !hi then emit !lo !hi
+      if !lo < !hi then begin
+        (* Concealed leading delimiters still belong to the first row. *)
+        let start = if skip_hidden && !first then fst ctx.runs.(0) else !lo in
+        first := false;
+        emit start !hi
+      end
     in
     for i = 0 to n - 1 do
       let id = ctx.nodes.(i) in
-      let base, stop = run_at ctx i in
-      let text = Option.value ~default:"" (Lui_store.string_prop e.store id "text") in
-      let layout, _, y0 = e.text_layout id text in
-      Array.iter (fun (line : Lui_text.line_layout) ->
-        let y = y0 +. line.ll_top *. e.scale () in
-        let slo = base + line.ll_line.start in
-        let shi = min stop (base + line.ll_line.stop) in
-        if Float.is_nan !cur_y || abs_float (y -. !cur_y) < 1. then begin
-          cur_y := y;
-          lo := min !lo slo;
-          hi := max !hi shi
-        end else begin
-          flush ();
-          cur_y := y;
-          lo := slo;
-          hi := shi
-        end) layout.lay_lines
+      if not skip_hidden || Lui_store.string_prop e.store id "display" <> Some "none" then begin
+        let base, stop = run_at ctx i in
+        let text = Option.value ~default:"" (Lui_store.string_prop e.store id "text") in
+        let layout, _, y0 = e.text_layout id text in
+        Array.iter (fun (line : Lui_text.line_layout) ->
+          let y = y0 +. line.ll_top *. e.scale () in
+          let slo = base + line.ll_line.start in
+          let shi = min stop (base + line.ll_line.stop) in
+          if Float.is_nan !cur_y || abs_float (y -. !cur_y) < 1. then begin
+            cur_y := y;
+            lo := min !lo slo;
+            hi := max !hi shi
+          end else begin
+            flush ();
+            cur_y := y;
+            lo := slo;
+            hi := shi
+          end) layout.lay_lines
+      end
     done;
     flush ()
   end
@@ -429,14 +437,14 @@ let offset_at e ctx x y =
       ((wx-.surface.surface_x)/.scale,(wy-.surface.surface_y)/.scale) in
     source_offset ctx group surface ~bias:`Hit offset
 
-let iter_line_ranges e ctx emit =
+let iter_line_ranges ?(skip_hidden = false) e ctx emit =
   match paragraph_views e ctx with
-  | None -> iter_fragment_line_ranges e ctx emit
+  | None -> iter_fragment_line_ranges ~skip_hidden e ctx emit
   | Some views ->
     Array.iter (fun (group,surface) ->
       match surface with
       | None ->
-        iter_fragment_line_ranges e (group_context ctx group) emit
+        iter_fragment_line_ranges ~skip_hidden e (group_context ctx group) emit
       | Some surface ->
       Array.iteri (fun index (line:Lui_text.line_layout) ->
         let first=source_offset ctx group surface ~bias:(if index=0 then `Before else `After) line.ll_line.start
@@ -461,7 +469,7 @@ let accessibility_editor ~sink ~block_id ~source =
 
 let accessibility_line_starts e ctx source =
   let starts = ref [0] in
-  iter_line_ranges e ctx (fun first _ -> starts := first :: !starts);
+  iter_line_ranges ~skip_hidden:true e ctx (fun first _ -> starts := first :: !starts);
   (* The fragment measurement omits blank rows. Restore hard line starts,
      including the empty final line after a trailing newline. *)
   String.iteri (fun i c -> if c = '\n' then starts := (i + 1) :: !starts) source;
