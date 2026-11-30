@@ -648,7 +648,9 @@ let () =
      the init patches are applied. *)
   let init_d =
     Domain.spawn
-      (fun () -> Native_embed.initialize Host_platform.platform_code 0 {|{"paintsCaret":true}|})
+      (fun () ->
+        Virt_list.enable_table_windows ();
+        Native_embed.initialize Host_platform.platform_code 0 {|{"paintsCaret":true}|})
   in
   sdl_ok (Sdl.init Sdl.Init.(video + events));
   Daemon_client.boot_mark "sdl init";
@@ -1056,6 +1058,13 @@ let () =
     let bounds = Host_interaction.content_bounds ~store:(store_of ()) ~rect_of:engine_rect id in
     Hashtbl.replace content_bounds id bounds; bounds
   in
+  let window_thumb = ref None in
+  let window_thumb_offset store id =
+    match !window_thumb with
+    | Some (list, scroll, offset) when id = scroll
+        && Lui_store.find_identifier store "all-pages-window" = Some list ->
+        offset *. !scale_cell
+    | _ -> Ui.scroll_offset ui id in
   let rec hooks =
     Lui_paint.
       { color_of = Theme_vars.color_of;
@@ -1077,14 +1086,18 @@ let () =
         scroll_of =
           (fun id ->
              let cap = Ui.scroll_cap ui id in
-             if cap <= 0.001 || not (Ui.scrollbar_visible ui id) then None
+             let store = store_of () in
+             let windowed =
+               Lui_store.find_identifier store "main-content-container" = Some id
+               && Lui_store.find_identifier store "all-pages-window" <> None in
+             if cap <= 0.001 || not (windowed || Ui.scrollbar_visible ui id) then None
              else
                let cr = engine_rect id in
                let _, top, _, bot = content_box id in
                let content = Float.max (bot -. top) 0.001 in
                Some
                  Lui_paint.
-                   { sm_offset = Ui.scroll_offset ui id /. cap;
+                   { sm_offset = min 1. (window_thumb_offset store id /. cap);
                      sm_extent =
                        Float.min 1. (cr.Lui_scene.h /. content) });
         text_flow = Text_engine.text_flow text_engine;
@@ -1605,6 +1618,7 @@ let () =
   let spatial_index () = Host_interaction.hit_index hit_cache
     ~store ~rects ~epoch:!hit_epoch in
   let component_input = ref false in
+  let window_position_epoch = ref 0 in
   let on_component_input () = component_input := true in
   let editor_pointer = Host_requests.editor_pointer () in
   let handle_input input =
@@ -2545,6 +2559,132 @@ let () =
         main_scroller := 0;
         0
   in
+  let windowed_nodes () =
+    match Lui_store.find_identifier store "all-pages-window",
+          Lui_store.find_identifier store "main-content-container" with
+    | Some list, Some scroll -> Some (list, scroll)
+    | _ -> None in
+  let window_target = ref None and window_drag = ref None in
+  let window_request = ref None and window_geometry = ref None in
+  let painted_window = ref None in
+  let set_window_thumb scroll state =
+    if !window_thumb <> state then begin
+      window_thumb := state;
+      Lui_host.note_paint host scroll;
+      host_req_repaint := true
+    end in
+  let emit_window_request (list, scroll) offset =
+    let viewport = engine_rect scroll in
+    if viewport.Lui_scene.h > 0. then begin
+      let origin = ((engine_rect list).Lui_scene.y -. viewport.y) /. !scale_cell in
+      let height = viewport.h /. !scale_cell in
+      let geometry = list, origin, height in
+      if offset <> None || !window_geometry <> Some geometry then begin
+        window_geometry := Some geometry;
+        let fields =
+          [ "nodeId", `Int list; "origin", `Float origin; "height", `Float height ]
+          @ (match offset with Some value -> [ "offset", `Float value ] | None -> []) in
+        Native_embed.platform_event ("virt-window\n" ^ Yojson.Safe.to_string (`Assoc fields))
+      end
+    end in
+  let sync_windowed_scroll () =
+    (* The offset lives on the same patch as the rows. Apply it before
+       painting the new row positions and scrollbar. *)
+    Option.bind (windowed_nodes ()) (fun (list, scroll) ->
+      Option.map (fun offset ->
+        let pixel = offset *. !scale_cell in
+        if abs_float (Ui.scroll_offset ui scroll -. pixel) >= 0.5 then
+          apply_actions (Ui.scroll_to ui store scroll pixel);
+        (match !window_thumb with
+         | Some (id, _, goal) when id = list && abs_float (goal -. offset) < 0.5 ->
+             window_thumb := None
+         | _ -> ());
+        list, offset)
+        (Option.bind (Lui_query.data_attr store list "data-window-offset") float_of_string_opt)) in
+  let handle_windowed_input input =
+    match windowed_nodes () with
+    | None -> window_target := None; window_drag := None; false
+    | Some (list, scroll) ->
+      let cap = Ui.scroll_cap ui scroll in
+      let target = match !window_target with
+        | Some (id, offset) when id = list -> min cap (offset *. !scale_cell)
+        | _ -> Ui.scroll_offset ui scroll in
+      let request ?(thumb = false) pixel =
+        let pixel = Float.max 0. (Float.min cap pixel) in
+        let offset = pixel /. !scale_cell in
+        window_target := Some (list, offset);
+        window_request := Some (list, offset);
+        (* A held thumb reflects input immediately. The scroll transform
+           stays at the populated viewport until the requested rows arrive. *)
+        set_window_thumb scroll (if thumb then Some (list, scroll, offset) else None);
+        true in
+      let on_scroll x y =
+        List.mem scroll
+          (hit_path ~spatial:(spatial_index ()) store rects
+             ~x:(x *. !scale_cell) ~y:(y *. !scale_cell)) in
+      let track () =
+        let r = shifted_rect scroll in
+        let _, top, _, bottom = content_box scroll in
+        let fraction = min 1. (r.Lui_scene.h /. max 0.001 (bottom -. top)) in
+        let thumb = max (Lui_theme.scrollbar_min_thumb *. !scale_cell) (r.h *. fraction) in
+        r, thumb in
+      let drag grab y =
+        let r, thumb = track () in
+        request ~thumb:true ((y *. !scale_cell -. r.y -. grab) *. cap /. max 1. (r.h -. thumb)) in
+      let wheel dx dy =
+        let x, y = Ui.pointer ui in
+        if dy = 0. || not (on_scroll x y) then false
+        else begin
+          if dx <> 0. then apply_actions (handle_input (Input.Wheel (dx, 0.)));
+          request (target -. dy *. 44. *. !scale_cell)
+        end in
+      match input with
+      | Input.Move (_, y) when !window_drag <> None ->
+          (match !window_drag with
+           | Some (id, grab) when id = list -> drag grab y
+           | _ -> window_drag := None; false)
+      | Input.Button_up (_, y, Input.Left, _) when !window_drag <> None ->
+          let state = !window_drag in
+          window_drag := None;
+          (match state with Some (id, grab) when id = list -> drag grab y | _ -> false)
+      | Input.Button_down (x, y, Input.Left, _, _) when cap > 0. && on_scroll x y ->
+          let r, thumb = track () in
+          let x = x *. !scale_cell and dy = y *. !scale_cell -. r.y in
+          let gutter = (Lui_theme.scrollbar_width +. Lui_theme.scrollbar_margin) *. !scale_cell in
+          if x < r.x +. r.w -. gutter then false
+          else begin
+            let top = (r.h -. thumb) *. min cap (window_thumb_offset store scroll) /. cap in
+            let grab = if dy >= top && dy <= top +. thumb then dy -. top else thumb /. 2. in
+            window_drag := Some (list, grab);
+            drag grab y
+          end
+      | Input.Wheel (dx, dy) -> wheel dx dy
+      | Input.Wheel_mods (dx, dy, mods) when not (mods.shift || mods.ctrl) -> wheel dx dy
+      | Input.Key_down (key, mods, _)
+        when not (mods.ctrl || mods.alt || mods.meta || mods.shift)
+             && not (Keyboard_capture.active ())
+             && Ui.open_menu ui = 0 && Ui.overlay_top ui = 0 ->
+          let focused = Ui.focused ui in
+          let rec pages_link id =
+            Option.exists (fun url ->
+              url = "#/all-pages" || String.starts_with ~prefix:"#/all-pages?" url)
+              (Lui_store.string_prop store id "url")
+            || Option.fold ~none:false ~some:pages_link (Lui_store.parent store id) in
+          let focus_on_table =
+            focused = 0 || ((focused = scroll || Lui_query.is_desc store focused scroll)
+                             && not (text_entry (Lui_store.kind store focused)))
+            || pages_link focused in
+          if not focus_on_table then false
+          else (match key with
+            | Input.Home -> request 0.
+            | Input.End -> request cap
+            | Input.Page_down -> request (target +. 0.9 *. (engine_rect scroll).Lui_scene.h)
+            | Input.Page_up -> request (target -. 0.9 *. (engine_rect scroll).Lui_scene.h)
+            | _ -> false)
+      | _ -> false in
+  let handle_input input =
+    if handle_windowed_input input then (on_component_input (); []) else handle_input input
+  in
   let e = Sdl.Event.create () in
   (* Scripted-input channel: LOGSEQ_NATIVE_INPUT_FIFO=<path> reads one
      command per line and replays it as synthetic SDL events so test
@@ -2714,7 +2854,8 @@ let () =
         dbg "sdl event window=%d" event.window_id;
         metrics.event_count <- metrics.event_count + 1;
         let backing_changed = match event.kind with
-          | Sdl.Event.Window ((Pixel_size_changed | Display_scale_changed | Display_changed | Moved), _, _) -> true
+          | Sdl.Event.Window (Moved, _, _) -> incr window_position_epoch; true
+          | Sdl.Event.Window ((Pixel_size_changed | Display_scale_changed | Display_changed), _, _) -> true
           | _ -> false in
         let input =
           if backing_changed then
@@ -2741,6 +2882,8 @@ let () =
          | _ -> ());
         (if match event.kind with Sdl.Event.Window (Focus_lost, _, _) -> true | _ -> false
          then begin
+           window_drag := None;
+           Option.iter (fun (_, scroll, _) -> set_window_thumb scroll None) !window_thumb;
            Host_requests.reset_editor_pointer editor_pointer;
            (* A button-up outside the window never reaches us — release
               the text-input hold or wanted stays ignored forever. Window
@@ -2935,6 +3078,233 @@ let () =
   Text_engine.bind_input text_engine ui;
   Ui.set_content_rect ui engine_rect;
   let a11y = Lui_a11y.of_store store in
+  let publish_accessibility f =
+    Native_window.accessibility_publishing true;
+    Fun.protect f ~finally:(fun () -> Native_window.accessibility_publishing false)
+  in
+  let ax_frames = Hashtbl.create 64 in
+  let editor_block id =
+    if id <> 0 && Lui_store.mem store id
+       && Lui_store.kind store id = "extension:logseq-editor"
+    then Lui_store.string_prop store id "block-id"
+    else None
+  in
+  let ax_rect_node id =
+    match editor_block id with
+    | Some _ -> Option.value (Lui_store.parent store id) ~default:id
+    | None -> id
+  in
+  let ax_bridge =
+    if Host_platform.is_macos then begin
+      let view, flipped = Native_window.install_accessibility (Sdl.get_window_id !win) in
+      let view_rect (r : Lui_scene.rect) =
+        let s = !scale_cell in
+        let r = Lui_ax.{ x = r.x /. s; y = r.y /. s; w = r.w /. s; h = r.h /. s } in
+        if flipped then r else Lui_ax.y_flip ~container_height:(float !win_h) r
+      in
+      let frame_of id =
+        let r = Option.value (Hashtbl.find_opt ax_frames (ax_rect_node id)) ~default:Rects.zero in
+        Some (view_rect r)
+      in
+      let bridge = publish_accessibility (fun () -> Lui_ax.attach ~frame_of a11y view) in
+      Some (bridge, view_rect)
+    end else None
+  in
+  let ax_geometry = ref None in
+  let sync_accessibility ~layout_current =
+    match ax_bridge with
+    | None -> ignore (Lui_a11y.sync a11y)
+    | Some (bridge, view_rect) ->
+      let changed = publish_accessibility (fun () -> Lui_ax.sync bridge) in
+      let geometry = metrics.layout_count, !hit_epoch, Ui.scroll_epoch ui,
+        !window_position_epoch, Ui.open_menu ui, !win_w, !win_h, !scale_cell in
+      if !ax_geometry <> Some geometry || changed <> [] then begin
+        ax_geometry := Some geometry;
+        Hashtbl.reset ax_frames;
+        (* Use the paint walk's clipping and popup placement rules. Unpainted
+           nodes receive an empty frame so they cannot retain a stale hit box. *)
+        let s = !scale_cell in
+        let merge_bounds (a : Lui_scene.rect) (b : Lui_scene.rect) =
+          let x = min a.x b.x and y = min a.y b.y in
+          let right = max (a.x +. a.w) (b.x +. b.w) in
+          let bottom = max (a.y +. a.h) (b.y +. b.h) in
+          Lui_scene.rect x y (right -. x) (bottom -. y)
+        in
+        let viewport = Lui_scene.rect 0. 0. (float !win_w *. s) (float !win_h *. s) in
+        Lui_paint.walk ~scale:s ~viewport store
+          ~layout:(fun id ->
+            let r = shifted_rect id in
+            { Lui_paint.p_rect = r; p_override = Some r })
+          ~enter:(fun visible (frame : Lui_paint.frame) ->
+            let visible = visible && not (Ui.hidden ui store frame.f_id) in
+            let clipped = Lui_scene.rect_intersect frame.f_clipped viewport in
+            if visible && not (Lui_scene.rect_empty clipped) then
+              Hashtbl.replace ax_frames frame.f_id clipped;
+            { Lui_paint.b_emit = false; b_down = visible; b_ctx = visible })
+          ~ghost_enter:(fun visible _ _ -> visible)
+          ~leave:(fun _ _ -> ()) true;
+        (* AppKit hit-tests through the semantic parents. Derive anonymous
+           groups' bounds from their children so layout-only wrappers, such
+           as the full-window overlay layer, do not cover the controls. *)
+        let rec set_bounds (node : Lui_a11y.node_a11y) =
+          let own =
+            if node.role = Group && node.name = None
+               && node.description = None && not node.state.focusable
+            then None
+            else Hashtbl.find_opt ax_frames node.id in
+          let bounds = List.fold_left (fun bounds id ->
+            match Option.bind (Lui_a11y.find a11y id) set_bounds, bounds with
+            | None, _ -> bounds
+            | child, None -> child
+            | Some child, Some own -> Some (merge_bounds own child))
+            own node.children in
+          (match bounds with
+           | Some r -> Hashtbl.replace ax_frames node.id r
+           | None -> Hashtbl.remove ax_frames node.id);
+          bounds
+        in
+        List.iter (fun node -> ignore (set_bounds node)) (Lui_a11y.roots a11y);
+        Lui_ax.refresh_frames bridge
+      end;
+      let focus =
+        let id = Ui.focused ui in
+        if id <> 0 && Option.is_some (Lui_a11y.find a11y id) then Some id else None
+      in
+      let editor = Option.bind focus (fun id ->
+        Option.bind (editor_block id) (fun bid ->
+          Option.map (fun (model : Edit_model.t) ->
+            let anchor = Option.value model.anchor ~default:model.caret in
+            id, bid, Lui_ax.{ text = model.source; anchor; caret = model.caret;
+                             editable = model.composition = None })
+            (Native_embed.editor_model bid))) in
+      let line_starts, bounds =
+        match editor with
+        | Some (sink, block_id, editor) when layout_current && editor.editable ->
+          (match Host_requests.accessibility_editor ~sink ~block_id ~source:editor.text with
+           | Some (e, ctx) ->
+             let bounds =
+               match Hashtbl.find_opt ax_frames (ax_rect_node sink) with
+               | None -> []
+               | Some clip ->
+                 Host_requests.accessibility_bounds e ctx ~clip ~caret:editor.caret
+                 |> List.map (fun (a, b, rect) -> a, b, view_rect rect) in
+             Host_requests.accessibility_line_starts e ctx editor.text, bounds
+           | None -> [], [])
+        | _ -> [], [] in
+      publish_accessibility (fun () ->
+        Lui_ax.set_text_editor ~line_starts ~bounds bridge
+          (Option.map (fun (id, _, editor) -> id, editor) editor);
+        if focus <> Lui_a11y.focused a11y then
+          match focus with
+          | Some id -> Lui_ax.set_focused bridge id
+          | None -> Lui_ax.clear_focused bridge)
+  in
+  let drain_accessibility_actions () =
+    let mods = Native_window.mods_of_keymod 0 in
+    let focus id =
+      if Ui.focused ui <> id then begin
+        Ui.set_focused ~kbd:true ui store id;
+        apply_action (Focus_changed id)
+      end
+    in
+    let reveal id = apply_actions (Ui.scroll_show ui store (ax_rect_node id)) in
+    let edit_block id update =
+      if Ui.focused ui = id && not (Keyboard_capture.active ()) then
+        Option.iter (fun bid ->
+          apply_patches (Native_embed.update_editor_model bid
+            (fun (model : Edit_model.t) ->
+              if model.composition = None then update model else model)))
+          (editor_block id)
+    in
+    let press id =
+      reveal id;
+      populate_rects ();
+      let r = shifted_rect id in
+      let x = r.x +. r.w /. 2. and y = r.y +. r.h /. 2. in
+      let path = hit_path ~spatial:(spatial_index ()) store rects ~x ~y in
+      (* Reuse both pointer paths only if the click still belongs to
+         this element. A queued action can outlive a popup or a row. *)
+      if not (Lui_scene.rect_empty r) && !dom_buttons = 0
+         && Lui_query.press_target store path = Some id then begin
+        let x = x /. !scale_cell and y = y /. !scale_cell in
+        component_input := false;
+        Native_window.hold_pointer text_input true;
+        apply_actions (handle_input (Input.Button_down (x, y, Input.Left, 1, mods)));
+        if not !component_input then on_dom_button_down ~x ~y ~btn:Input.Left ~clicks:1 ~mods;
+        Native_window.hold_pointer text_input false;
+        apply_actions (handle_input (Input.Button_up (x, y, Input.Left, mods)));
+        if not !component_input then on_dom_button_up ~x ~y ~btn:Input.Left ~mods
+      end
+    in
+    let perform (id, action) =
+      let rec visible id =
+        not (Ui.hidden ui store id)
+        && Option.fold ~none:true ~some:visible (Lui_store.parent store id)
+      in
+      let modal_ids, _ = presented_overlay_state () in
+      match Lui_a11y.find a11y id with
+      | Some node when Lui_store.mem store id
+          && Lui_focus.chain_visible store id && Lui_query.chain_enabled store id
+          && not (Lui_store.inert_in_chain store id) && visible id
+          && (match modal_ids with
+              | modal::_ -> id = modal || Lui_query.is_desc store id modal
+              | [] -> true) ->
+        (match action with
+         | Lui_ax.Press -> press id
+         | Scroll_to_visible -> reveal id
+         | Focus when node.state.focusable || Option.is_some (editor_block id) ->
+           reveal id; focus id
+         | Increment | Decrement ->
+           let direction = if action = Lui_ax.Increment then 1. else -1. in
+           List.iter (function `Dispatch event -> apply_action (Dispatch event))
+             (Lui_gesture.step_value store id direction)
+         | Expand | Collapse ->
+           let expanded = action = Lui_ax.Expand in
+           let event = Lui_protocol.ToggleChanged (id, expanded) in
+           if node.state.expanded = Some (not expanded)
+              && Lui_query.event_supported store id event then
+             apply_action (Dispatch event)
+         | Set_value value when Option.is_some (editor_block id) ->
+           edit_block id (fun model ->
+             if model.source = value then model
+             else Edit_model.insert_text (Edit_model.select_all model) value)
+         | Set_text_selection { source; location; length } ->
+           edit_block id (fun model ->
+             if source <> model.source then model
+             else match Lui_ax.utf8_offset_of_utf16 source location,
+                        Lui_ax.utf8_offset_of_utf16 source (location + length) with
+               | Some anchor, Some focus -> Edit_model.select model ~anchor ~focus
+               | _ -> model)
+         | Replace_text_selection replacement ->
+           edit_block id (fun model ->
+             let anchor = Option.value model.Edit_model.anchor ~default:model.Edit_model.caret in
+             let lo = min anchor model.Edit_model.caret
+             and hi = max anchor model.Edit_model.caret in
+             Edit_model.splice model lo hi replacement)
+         | Set_value value when not node.state.read_only
+                                && Lui_text_input.editable store id
+                                && (Ui.ime ui).Lui_ime.marked_text = ""
+                                && not (Keyboard_capture.active ()) ->
+           reveal id;
+           focus id;
+           if Ui.focused ui = id && Ui.shadow ui <> value then begin
+             let select_all = Input.Key_down (Input.Other Sdl.Scancode.a, {mods with meta = true}, false) in
+             apply_actions (handle_input select_all);
+             if Ui.focused ui = id
+                && abs (Ui.caret ui - Ui.sel_anchor ui) = String.length (Ui.shadow ui) then
+               apply_actions (handle_input (if value = "" then
+                 Input.Key_down (Input.Backspace, mods, false) else Input.Paste value))
+           end
+         | Focus | Set_value _ -> ())
+      | _ -> ()
+    in
+    match ax_bridge with
+    | None -> false
+    | Some (bridge, _) ->
+      let actions = Lui_ax.drain_actions bridge in
+      List.iter perform actions;
+      actions <> []
+  in
   (* Host_requests env: the dom-op/platform-request sink. *)
   native_menu_theme (!Theme_vars.mode = Lui_theme.Dark);
   let theme_gen_seen = ref !Theme_vars.generation in
@@ -3019,17 +3389,27 @@ let () =
   let last_render = ref (perf_s ()) in
   let memory_replay_started = perf_s () in
   let allocation_started = perf_s () in
+  let layout_key () =
+    Lui_store.layout_rev store, Lui_host.invalidation_count host, Ui.scroll_epoch ui in
   let paint_frame () =
     host_req_repaint := false;
     (* Traffic lights: AppKit re-lays out the titlebar each frame. *)
     push_titlebar_insets ();
     let paint_started = perf_s () in
     let layout_before = metrics.layout_count in
+    let windowed = sync_windowed_scroll () in
     Host_interaction.prepare_paint ui host;
     incr webview_overlay_epoch;
     List.iter (Lui_host.note_paint host) (Host_webviews.ids webviews);
     Host_webviews.begin_frame webviews;
     ignore (Lui_host.repaint host);
+    (if Daemon_client.boot_trace && !painted_window <> windowed then begin
+       painted_window := windowed;
+       Option.iter (fun (_, offset) -> Daemon_client.boot_mark
+         (Printf.sprintf "all-pages paint offset=%.1f work-ms=%.1f"
+           offset ((perf_s () -. paint_started) *. 1000.))) windowed
+     end);
+    let painted_layout = layout_key () in
     Host_webviews.end_frame webviews store;
     metrics.paint_ms <- (perf_s () -. paint_started) *. 1000.;
     let layout_ms = if metrics.layout_count > layout_before then metrics.layout_ms else 0. in
@@ -3037,15 +3417,15 @@ let () =
       (max 0. (metrics.paint_ms -. layout_ms -. metrics.render_ms));
     let populate_started = perf_s () in
     populate_rects ();
+    (match windowed_nodes () with
+     | Some nodes -> emit_window_request nodes None
+     | None -> window_geometry := None);
     Host_requests.flush_pending_scroll_tops ();
     Host_images.sync_visible images store;
     fire_viewport_events ();
     refresh_cursor ();
     metrics.populate_ms <- (perf_s () -. populate_started) *. 1000.;
     Renderer_metrics.record_phase metrics Geometry metrics.populate_ms;
-    let a11y_started = perf_s () in
-    ignore (Lui_a11y.sync a11y);
-    Renderer_metrics.record_phase metrics Accessibility ((perf_s () -. a11y_started) *. 1000.);
     if !gl_live_cell then Sdl.gl_swap_window !win;
     (* Re-assert after AppKit's end-of-frame titlebar layout. *)
     push_titlebar_insets ();
@@ -3054,6 +3434,9 @@ let () =
          ~viewport_size:(content_width (), float !win_h) ~focused:(Ui.focused ui)
     then apply_actions (Ui.reveal_textarea_caret ui store);
     Host_requests.flush_pending_focus ();
+    let a11y_started = perf_s () in
+    sync_accessibility ~layout_current:(painted_layout = layout_key ());
+    Renderer_metrics.record_phase metrics Accessibility ((perf_s () -. a11y_started) *. 1000.);
     incr frame;
     if Daemon_client.boot_trace then
       Native_embed.with_entry_lock (fun () ->
@@ -3193,7 +3576,11 @@ let () =
           ]
       ]);
   Daemon_client.boot_mark "loop";
-  Fun.protect ~finally:finish_diagnostics (fun () ->
+  Fun.protect ~finally:(fun () ->
+    Option.iter (fun (bridge, _) ->
+      Lui_ax.detach bridge;
+      Native_window.remove_accessibility (Lui_ax.view bridge)) ax_bridge;
+    finish_diagnostics ()) (fun () ->
   while not !quit do
     (match !live_resize_error with
      | Some exn -> raise exn
@@ -3236,6 +3623,11 @@ let () =
     drain_fifo_lines ();
     Host_webviews.pump webviews;
     if drain_events () > 0 then last_busy := t0;
+    (match !window_request, windowed_nodes () with
+     | Some (list, offset), Some ((id, _) as nodes) when id = list ->
+         emit_window_request nodes (Some offset)
+     | _ -> ());
+    window_request := None;
     if !always_on_top_dirty || !always_on_top_applied <> !always_on_top then begin
       always_on_top_dirty := false;
       always_on_top_applied := !always_on_top;
@@ -3374,6 +3766,7 @@ let () =
     (* store_changed's dead-focus cleanup may have cleared Ui.focused
        for a remounted ed-sink with no batch pending to re-arm it *)
     if not (Keyboard_capture.active ()) then Host_requests.ensure_ed_focus ();
+    if drain_accessibility_actions () then last_busy := t0;
     let input_change = Text_engine.tick_input text_engine ui ~now:(perf_s ()) in
     (* Caret geometry is text-entry only, and only when the anchor
        moved. A non-editable focus must not run this every frame. *)
@@ -3556,7 +3949,9 @@ let () =
            cadence; an open metrics panel refreshes four times a second. *)
         let timeout =
           if not Host_platform.is_macos || (can_present && presentation.pending) then 16
-          else if metrics.panel_open then 250
+          (* Lui_ax queues AppKit actions for this loop. AppKit may deliver
+             them inside SDL's wait without returning an SDL event. *)
+          else if Option.is_some ax_bridge then min timeout 100
           else timeout in
         let timeout = match Text_engine.input_deadline text_engine with
           | None -> timeout

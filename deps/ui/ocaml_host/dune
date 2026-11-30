@@ -59,6 +59,7 @@
    lui.shell
    lui.shell_linux
    lui.a11y
+   lui.ax
    lui.ime
    lui.text
    lui.text_pango
@@ -110,7 +111,7 @@
  (wrapped false)
  (modules native_embed bridge native_window)
  (library_flags (:include host_link_flags.sexp))
- (libraries logseq_ui_native logseq_native_interaction lui.sdl3)
+ (libraries logseq_ui_native logseq_native_interaction lui.sdl3 lui.ax)
  (foreign_stubs
   (language c)
   (names ocaml_host_stubs host_pdf_stubs)

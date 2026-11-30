@@ -508,7 +508,7 @@ let initialize_unlocked platform_code host_code (payload : string) =
   Runtime.app_send :=
     (fun action ->
       let changed = Lui_app.send app action in
-      flush_app ();
+      if not (Runtime.flush_is_deferred ()) then flush_app ();
       changed);
   Runtime.read_model := (fun () -> Lui_app.model app);
   Runtime.app_flush := flush_app;
@@ -688,6 +688,30 @@ let extension_event node identifier name values =
       perf_mark "ext.take" t3;
       perf_mark "ext.total" t0;
       out)
+
+let editor_model block_id =
+  with_entry_lock (fun () -> Editor_actions.edit_model block_id)
+
+let update_editor_model block_id update =
+  with_entry_lock (fun () ->
+      Option.iter (fun app ->
+        let before_model = Editor_actions.edit_model block_id in
+        let before = Option.map (fun (model : Edit_model.t) -> model.Edit_model.source)
+            before_model in
+        Editor_actions.update_model block_id update;
+        (match before, Editor_state.editing () with
+         | Some before, Some editing
+           when editing.Editor_state.uuid = block_id
+             && editing.Editor_state.buffer <> before
+             && not (Editor_state.is_draft editing) ->
+           Outliner_ops.schedule_save block_id editing.Editor_state.buffer;
+           Popups_state.on_model_input ?before:before_model ~deleted:false block_id
+         | _ -> ());
+        ignore (Lui_app.flush app);
+        ignore (Editor_actions.refresh_overlay block_id);
+        Editor_actions.focus_pending ();
+        ignore (Lui_app.flush app)) !current_app;
+      take_patches_dbg "editor")
 
 (* drain the Host mailbox on the app thread; called via the wakeup the
    OCaml side fired when async work completed *)

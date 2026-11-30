@@ -177,17 +177,19 @@ let main root =
         Interaction_perf.time (fun () -> Lui_app.send app action)
       in
       Interaction_perf.note_send sms;
-      let _, fms =
-        Interaction_perf.time (fun () ->
-            Platform.perf_time "flush" (fun () ->
-                ignore (flush ())))
-      in
-      Interaction_perf.note_flush fms
-        (Lui_runtime.diagnostics (Lui_app.runtime app));
-      let _, vms =
-        Interaction_perf.time (fun () -> Logseq_virt.sync ())
-      in
-      Interaction_perf.note_virt vms;
+      if not (Runtime.flush_is_deferred ()) then begin
+        let _, fms =
+          Interaction_perf.time (fun () ->
+              Platform.perf_time "flush" (fun () ->
+                  ignore (flush ())))
+        in
+        Interaction_perf.note_flush fms
+          (Lui_runtime.diagnostics (Lui_app.runtime app));
+        let _, vms =
+          Interaction_perf.time (fun () -> Logseq_virt.sync ())
+        in
+        Interaction_perf.note_virt vms
+      end;
       finish_sample ();
       changed);
   Runtime.app_flush :=

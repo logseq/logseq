@@ -1358,7 +1358,9 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
           match on_activate with
           | Some activate -> activate ()
           | None -> (match D.ref_uuid r with
-            | Some u -> Runtime.send (Action.Navigate_to (Model.Page u))
+            | Some u ->
+                Runtime.mark_nav ();
+                Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ u))
             | None -> ()) in
         Some (if plain then
           let is_tag = D.row_ident row = Some "block/tags" in

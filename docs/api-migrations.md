@@ -1,5 +1,34 @@
 # Plugin API Migrations
 
+## LUI route publication
+
+`App.onRouteChanged` for page, journal and All Pages navigation runs after
+the destination and its initial view data are published. When a route opens
+by name or UUID, use the callback to read the committed destination. For
+example, call `logseq.Editor.getCurrentPage()` inside the callback when
+handling page navigation. The callback payload is unchanged.
+
+## All Pages table snapshots
+
+Send `:all-pages-table? true` in the context for a flat `:view-data`
+resource with feature type `:all-pages` to receive `:table-rows` in sort
+order. Each row is an array containing the UUID string, entity ID, page
+name, title, backlink count, tags, creation time, and update time, in
+that order. An unavailable cell value is `nil`.
+Pass `:initial-row-count` (1–1,000) and optionally `:row-offset` to
+request a window of cells. The response's `:count` is the total.
+
+For example, request `[:view-data view-uuid {:feature-type :all-pages
+:all-pages-table? true :initial-row-count 64 :row-offset 100}]` for up to
+64 rows starting at index 100. Size the scroll range from `:count`.
+The option applies to ungrouped views only.
+
+The virtualized All Pages table on Web and the SDL desktop host keeps the
+current viewport visible during a window request and moves to the requested
+offset when its rows arrive. Wheel, Home, End, and scrollbar dragging all
+request windows by position. On both hosts, the thumb shows the requested
+position during a drag.
+
 ## Closed property choice labels
 
 The properties UI displays an untitled closed choice using its typed
@@ -27,6 +56,12 @@ translation; selecting it still emits a property clause without a value argument
 No downstream call-site migration is required.
 
 ## Experimental native interaction corrections
+
+The experimental SDL host on macOS exposes the retained LUI tree through
+AppKit accessibility. For example, an accessibility client can perform
+`AXPress` on the Search button, then query the application's
+`AXFocusedUIElement` for the search field. These actions use the existing
+LUI control events and require no downstream call-site changes.
 
 The experimental macOS host disables automatic titlebar movement before input
 delivery. A stationary header press leaves the window in place; dragging a blank
