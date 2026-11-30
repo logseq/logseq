@@ -171,7 +171,7 @@ let root_body root : t =
           ~background:Ui_components.block_bullet_color []
   in
   row ~key:("rb-" ^ uuid) ~style_class:"ls-block" ~cross:`center ~gap:8
-    ~opacity:0.7 ~transition:Ui_components.block_transition
+    ~padding_vertical:2 ~opacity:0.7 ~transition:Ui_components.block_transition
     [ icon
     ; text ~key:("rbt-" ^ uuid) ~style_class:"block-title-wrap"
         ~value:(title_of root)
