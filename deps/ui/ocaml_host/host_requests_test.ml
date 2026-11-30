@@ -10542,6 +10542,43 @@ let () =
        Some "nowrap",None,true;None,None,false]) [1.;2.];
   print_endline "native inherited white-space measure and paint: OK"
 
+let () =
+  List.iter (fun scale ->
+    let open Lui_protocol in
+    let store = Lui_store.create () in
+    let title = "Lab Notes" in
+    List.iter (Lui_store.apply_op store)
+      [CreateNode (1, Text); SetProp (1, TextValue, StringValue title);
+       SetProp (1, FontSize, StringValue "14px");
+       SetProp (1, WhiteSpace, StringValue "nowrap");
+       SetProp (1, TextOverflow, StringValue "ellipsis")];
+    let scene = Lui_scene.create
+      ~mask_atlas:(Lui_scene.Atlas.create ~bpp:1 ~w:64 ~h:64)
+      ~color_atlas:(Lui_scene.Atlas.create ~bpp:4 ~w:64 ~h:64) in
+    let engine = Text_engine.create ~scene:(fun () -> scene)
+      ~scale:(fun () -> scale) ~store:(fun () -> store) in
+    let ink = Lui_scene.color 0 0 0 255 in
+    let rect width = Lui_scene.rect 0. 0. width (20. *. scale) in
+    let natural, _ = Text_engine.measure_text engine 1 title in
+    let plain width =
+      scene.Lui_scene.glyphs <- [];
+      ignore (Text_engine.text_ops engine 1 (rect width) ink title);
+      scene.Lui_scene.glyphs in
+    let full = plain (natural +. 1.) in
+    check "Native fitting labels keep their glyphs after pixel snapping"
+      (full <> [] && plain (natural -. 0.75) = full);
+    check "Native overflowing labels still truncate"
+      (plain (natural *. 0.6) <> full);
+    Lui_store.apply_op store (SetProp (1, LineClamp, IntValue 1));
+    let clamped width =
+      let _, layout, _ = Option.get (Text_engine.shaped_flow_in_rect engine 1 (rect width)) in
+      layout.Host_platform.Text.lay_text in
+    check "Native fitting clamped labels keep their title after pixel snapping"
+      (clamped (natural -. 0.75) = title);
+    check "Native overflowing clamped labels still truncate"
+      (clamped (natural *. 0.6) <> title)) [1.; 2.];
+  print_endline "native fitting short titles: OK"
+
 let () = with_test_entry (fun () ->
   let module W = Lui_window in
   let previous_read = !Runtime.read_model and previous_send = !Runtime.app_send
