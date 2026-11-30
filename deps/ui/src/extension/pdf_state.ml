@@ -21,35 +21,43 @@ let open_request : (Model.pdf_asset option -> unit) ref =
 let create_today_journal : (unit -> unit Js.Promise.t) ref =
   ref (fun () -> Js.Promise.resolve ())
 
+(* A block reference arms a scroll target for the next or current viewer. *)
+let ref_hl : Model.hl option ref = ref None
+
+let same_pdf (opened : Model.pdf_asset) (requested : Model.pdf_asset) =
+  opened.pdf_key = requested.pdf_key
+  && opened.pdf_block_uuid = requested.pdf_block_uuid
+  && (requested.pdf_block_db_id = None
+      || opened.pdf_block_db_id = requested.pdf_block_db_id)
+
 (* cljs set-current-pdf!: same identity is a no-op; a different pdf
    settles through nil (unmount) first — imperative teardown handles the
    swap inline so the 16ms defer isn't needed *)
-let set_current (a : Model.pdf_asset option) =
+let set_current ?highlight (a : Model.pdf_asset option) =
   let same =
     match !current, a with
-    | Some c, Some n -> c.Model.pdf_identity = n.Model.pdf_identity
+    | Some c, Some n -> same_pdf c n
     | None, None -> true
     | _ -> false
   in
   if not same then begin
+    ref_hl := highlight;
     current := a;
     !open_request a
   end
-
-(* block ref click armed a scroll target for the next/current viewer *)
-let ref_hl : Model.hl option ref = ref None
 
 let highlight_request : (Model.hl -> unit) ref = ref (fun _ -> ())
 
 let open_highlight (asset : Model.pdf_asset) (hl : Model.hl) =
   let already_open =
     match !current with
-    | Some a -> a.Model.pdf_identity = asset.pdf_identity
+    | Some a -> same_pdf a asset
     | None -> false
   in
-  ref_hl := Some hl;
-  set_current (Some asset);
-  if already_open then !highlight_request hl
+  if already_open then begin
+    ref_hl := Some hl;
+    !highlight_request hl
+  end else set_current ~highlight:hl (Some asset)
 
 (* the live pdfjs viewer (cljs window.lsActivePdfViewer mirrors this) *)
 let active_viewer : viewer option ref = ref None

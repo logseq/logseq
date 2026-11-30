@@ -27,11 +27,20 @@ type view =
   ; image_paths : (string * string) list (* hl id -> area png path *)
   ; page : int
   ; scale : string
-  ; ref_hl : string option
+  ; ref_hl : (string * int) option
   ; rev : int (* bump to force an attrs re-publish *)
   }
 
 let view_sig : view option Signal.state option ref = ref None
+
+let highlight_jump_serial = ref 0
+
+let highlight_jump hl =
+  Option.map
+    (fun id ->
+      incr highlight_jump_serial;
+      id, !highlight_jump_serial)
+    hl.Model.hl_id
 
 let get_view () =
   match !view_sig with
@@ -263,7 +272,8 @@ let attrs_of_view (v : view) : (string * string) list =
     J.stringify (J.array (Array.of_list (List.map (hl_json v.image_paths) v.hls)))
   ; "page", string_of_int v.page
   ; "scale", v.scale
-  ; "ref_hl", Option.value v.ref_hl ~default:""
+  ; "ref_hl", Option.fold ~none:"" ~some:fst v.ref_hl
+  ; "ref_hl_request", Option.fold ~none:"" ~some:(fun (_, n) -> string_of_int n) v.ref_hl
   ; "theme", Pdf_state.viewer_theme ()
   ; "dashed", bool_str (Pdf_state.area_dashed ())
   ; "colored", bool_str (Pdf_state.hl_colored ())
@@ -610,14 +620,12 @@ let load_view (a : Model.pdf_asset) =
      in
      if current () then (
      Pdf_state.set_hls hls;
-     let ref_hl =
-       match !Pdf_state.ref_hl with
-       | Some hl -> hl.hl_id
-       | None -> None
-     in
+     let highlight = !Pdf_state.ref_hl in
+     Pdf_state.ref_hl := None;
+     let ref_hl = Option.bind highlight highlight_jump in
      let launch_page = popout_page () in
      let page =
-       match !Pdf_state.ref_hl with
+       match highlight with
        | Some hl -> hl.hl_page
        | None -> (
            match launch_page with
@@ -702,7 +710,8 @@ let install () =
   Pdf_state.highlight_request :=
     (fun hl ->
       update_view (fun v ->
-          { v with page = hl.Model.hl_page; ref_hl = hl.hl_id
+          Pdf_state.ref_hl := None;
+          { v with page = hl.Model.hl_page; ref_hl = highlight_jump hl
           ; rev = v.rev + 1 }));
   Pdf_state.open_request :=
     (fun a ->
