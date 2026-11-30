@@ -38,6 +38,25 @@ let () =
      = "file:///C:/Zotero/%C3%A9%20%23.pdf")
 
 let () =
+  check "Hours that overflow seconds produce no timestamp"
+    (Render_inline.parse_timestamp
+       (string_of_int (max_int / 3600 + 1) ^ ":00:00") = None);
+  check "Hours outside the integer range produce no timestamp"
+    (Render_inline.parse_timestamp "999999999999999999999:00:00" = None);
+  let clock_at_limit offset =
+    let remainder = max_int mod 3600 + offset in
+    Printf.sprintf "%d:%02d:%02d" (max_int / 3600) (remainder / 60) (remainder mod 60)
+  in
+  check "The largest representable clock timestamp is accepted"
+    (Render_inline.parse_timestamp (clock_at_limit 0) = Some max_int);
+  check "A clock timestamp with overflowing minutes and seconds is rejected"
+    (Render_inline.parse_timestamp (clock_at_limit 1) = None);
+  check "Clock timestamp fields still reject out-of-range minutes"
+    (Render_inline.parse_timestamp "01:60:00" = None);
+  check "Clock timestamps still convert to seconds"
+    (Render_inline.parse_timestamp "01:02:03" = Some 3723)
+
+let () =
   List.iter (fun (email,expected) ->
     check ("email masking preserves complete Unicode graphemes: " ^ email)
       (Page_menu.mask_email email=expected))
@@ -2464,21 +2483,17 @@ let ci f args = Views_builder.CItem (f, args)
 
 let test_views_builder () =
   let open Views_builder in
-  (* to_dsl / simplify *)
+  (* to_dsl / tree_to_dsl *)
   let task = CItem ("task", [ barg "\"TODO\"" "TODO" ]) in
   eqs "to_dsl op" "(and (task \"TODO\"))" (to_dsl (COp ("and", [ task ])));
   eqs "to_dsl page-ref" "[[b]]" (to_dsl (CItem ("page-ref", [ barg "[[b]]" "b" ])));
   eqs "to_dsl no args" "(f)" (to_dsl (CItem ("f", [])));
   eqs "to_dsl text" "\"hi\"" (to_dsl (CText "hi"));
-  check "simplify single and" (simplify (COp ("and", [ task ])) = Some task);
-  check "simplify empty" (simplify (COp ("and", [])) = None);
-  check "simplify not kept"
-    (simplify (COp ("not", [ task; COp ("or", []) ]))
-     = Some (COp ("not", [ task; COp ("or", []) ])));
-  check "simplify nested collapse"
-    (simplify (COp ("and", [ COp ("or", [ task ]) ])) = Some task);
   eqs "tree_to_dsl collapse" "(task \"TODO\")" (tree_to_dsl (COp ("and", [ task ])));
   eqs "tree_to_dsl empty" "" (tree_to_dsl (COp ("and", [])));
+  let mixed = COp ("and", [ COp ("or", [ task ]); CText "Gamma" ]) in
+  check "Reopened mixed query keeps the single-clause OR insertion scope"
+    (tree_of_src (tree_to_dsl mixed) = mixed);
   (* unwrap / strip_ref *)
   eqs "unwrap quoted" "x" (unwrap "\"x\"");
   eqs "unwrap bare" "x" (unwrap "x");

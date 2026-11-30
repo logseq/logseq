@@ -21,6 +21,8 @@ let native_system =
 
 let is_mac () = native_system = "Darwin"
 
+external process_id : int -> int = "logseq_native_process_id"
+
 external read_online : unit -> bool option = "logseq_native_network_online"
 
 let last_known_online = Atomic.make true
@@ -52,8 +54,25 @@ let resource_url path =
   let absolute_path =
     if Filename.is_relative resource_path then Filename.concat (Sys.getcwd ()) resource_path
     else resource_path in
+  let absolute_path =
+    if Sys.win32 then
+      let path = String.map (function '\\' -> '/' | c -> c) absolute_path in
+      if String.starts_with ~prefix:"/" path then path else "/" ^ path
+    else absolute_path
+  in
   let encoded = Uri.pct_encode ~component:(`Custom (`Path, "/", "")) absolute_path in
   Uri.to_string (Uri.make ~scheme:"file" ~host:"" ~path:encoded ())
+
+let file_uri_path uri =
+  let path = Uri.pct_decode (Uri.path uri) in
+  if not Sys.win32 then path
+  else
+    let path =
+      if String.length path > 3 && path.[0] = '/' && path.[2] = ':' && path.[3] = '/'
+      then String.sub path 1 (String.length path - 1)
+      else path
+    in
+    String.map (function '/' -> '\\' | c -> c) path
 
 (* ---------- host request channel ---------- *)
 
@@ -105,6 +124,7 @@ let app_support_dir =
               Filename.concat (Unix.getenv "HOME") ".local/state"
         in
         Filename.concat state_home "logseq"
+    | None when Sys.win32 -> Filename.concat (Unix.getenv "LOCALAPPDATA") "Logseq"
     | None ->
         Filename.concat
           (Filename.concat (Unix.getenv "HOME") "Library")
@@ -164,7 +184,9 @@ let legacy_auth_tokens () =
   else if state_exists () then []
   else
     read_legacy_auth_file
-      (Filename.concat (Filename.concat (Unix.getenv "HOME") "logseq") "auth.json")
+      (Filename.concat
+         (Filename.concat (Unix.getenv (if Sys.win32 then "USERPROFILE" else "HOME")) "logseq")
+         "auth.json")
 
 let rec mkdir_p path =
   if path <> "" && path <> "/" && not (Sys.file_exists path) then begin

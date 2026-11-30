@@ -1,11 +1,9 @@
 (* Embedded iframe webviews for the self-drawn host.
 
    LUI renders iframe elements as retained `logseq-iframe` extension nodes,
-   but OS webviews are not scene objects: they are native subviews layered
-   over the host window. This module owns their node-keyed lifecycle. Paint
-   marks the visible node and places its overlay; end_frame hides overlays
-   whose nodes were not painted and destroys overlays whose nodes left the
-   store. *)
+   and this module owns their node-keyed lifetime. On Wayland, the scene
+   draws WPE frames and the host routes SDL input. Other platforms use
+   native subviews over the scene. *)
 
 open Lui_scene
 
@@ -20,6 +18,9 @@ type state = {
   mutable source : string;
   mutable sandbox : string option;
   mutable view : Lui_webview.t option;
+  mutable composited : bool;
+  mutable input_frame : (Lui_webview.rect * int) option;
+  mutable image : image option;
   mutable error : string;
   mutable painted_frame : int;
   mutable player_ready : bool;
@@ -38,12 +39,19 @@ type t = {
   mutable backend_error : string;
   mutable passive_paints : int;
   mutable input_capture : bool;
+  mutable painted : state list;
+  mutable focused : state option;
+  mutable window_focused : bool;
+  mutable pressed : (state option * int list) option;
+  mutable pointer : float * float;
 }
 
 let create env =
   { env; states = Hashtbl.create 8; pending_seeks = Hashtbl.create 4
   ; frame_index = 0; backend_error = ""; passive_paints = 0
-  ; input_capture = false }
+  ; input_capture = false; painted = []; focused = None; window_focused = true
+  ; pressed = None
+  ; pointer = (0., 0.) }
 
 let with_passive_paints t f =
   t.passive_paints <- t.passive_paints + 1;
@@ -65,7 +73,9 @@ let count t = Hashtbl.length t.states
 
 let ids t = Hashtbl.fold (fun id _ acc -> id :: acc) t.states []
 
-let begin_frame t = t.frame_index <- t.frame_index + 1
+let begin_frame t =
+  t.frame_index <- t.frame_index + 1;
+  t.painted <- []
 
 let url_host source =
   let rest =
@@ -111,6 +121,28 @@ let youtube_source source =
       || domain_or_subdomain host "youtube-nocookie.com"
   | None -> false
 
+let hosted_youtube source sandbox =
+  (* Navigate the app's YouTube embeds to the wrapper used by Logseq mobile.
+     An inline WebView2 document has no HTTP origin to send as Referer.
+     Iframes with custom parameters or a sandbox retain their own wrapper. *)
+  if sandbox <> None then None
+  else
+    let uri = Uri.of_string source in
+    match Uri.scheme uri, Uri.host uri, String.split_on_char '/' (Uri.path uri) with
+    | Some "https", Some ("www.youtube.com" | "www.youtube-nocookie.com"),
+      [ ""; "embed"; id ]
+      when String.length id = 11
+           && String.for_all
+                (function 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '_' -> true
+                        | _ -> false) id
+           && Uri.get_query_param uri "enablejsapi" = Some "1"
+           && List.for_all (fun (key, _) -> key = "enablejsapi" || key = "start")
+                (Uri.query uri) ->
+        let start = Option.bind (Uri.get_query_param uri "start") int_of_string_opt in
+        let url = "https://logseq.com/youtube.html?v=" ^ id ^ "&enablejsapi=1" in
+        Some (url, start)
+    | _ -> None
+
 let player_poll_interval = 0.5
 
 let reset_player state =
@@ -124,7 +156,7 @@ let reset_player state =
 let perform_seek view seconds =
   let js =
     Printf.sprintf
-      "(function(){var sec=%d;var frame=document.getElementById('logseq-embed-player');if(window.logseqPlayer&&window.logseqPlayer.seekTo){window.logseqPlayer.seekTo(sec,true);return}if(frame&&frame.contentWindow){frame.contentWindow.postMessage(JSON.stringify({event:'command',func:'seekTo',args:[sec,true]}),'*')}})()"
+      "(function(){var sec=%d;var frame=document.getElementById('logseq-embed-player')||window.logseqPlayerFrame;if(window.logseqPlayer&&window.logseqPlayer.seekTo){window.logseqPlayer.seekTo(sec,true);return}if(frame&&frame.contentWindow){frame.contentWindow.postMessage(JSON.stringify({event:'command',func:'seekTo',args:[sec,true]}),'*')}})()"
       (max 0 seconds)
   in
   try Lui_webview.eval view js
@@ -186,17 +218,6 @@ let poll_player t state view =
     end
   end
 
-let pump t =
-  if Hashtbl.length t.states > 0 then begin
-    Hashtbl.iter
-      (fun _ state ->
-        match state.view with
-        | Some view -> poll_player t state view
-        | None -> ())
-      t.states;
-    Lui_webview.pump ()
-  end
-
 let escape_html s =
   let b = Buffer.create (String.length s + 16) in
   String.iter
@@ -215,25 +236,31 @@ let http_source s =
   (String.length s > 8 && String.sub s 0 8 = "https://")
   || (String.length s > 7 && String.sub s 0 7 = "http://")
 
-(* Load the original iframe inside a minimal wrapper rather than loading
-   the provider URL as the webview's top-level document. YouTube rejects a
-   top-level embed with Error 153 because there is no embedding referrer;
-   the wrapper gives the real iframe the same document structure it has on
-   the web and its base URL supplies the referrer. *)
-let youtube_driver_script source =
-  if not (youtube_source source) then ""
-  else
-    "<script>(function(){\
+let youtube_driver frame_id start =
+  let start_script =
+    match start with
+    | Some seconds ->
+        (* The hosted wrapper does not forward the start parameter yet. *)
+        Printf.sprintf
+          "var src=new URL(frame.src);src.searchParams.set('start',%d);frame.src=src.href;"
+          seconds
+    | None -> ""
+  in
+  Printf.sprintf
+    "(function(){\
+     var frame=document.getElementById('%s');\
+     if(!frame||window.logseqPlayerFrame)return;\
+     window.logseqPlayerFrame=frame;%s\
      window.logseqPlayerReady=false;window.logseqPlayer=null;\
      window.onYouTubeIframeAPIReady=function(){\
-     var frame=document.getElementById('logseq-embed-player');\
      if(frame&&window.YT&&YT.Player){\
      window.logseqPlayer=new YT.Player(frame,{events:{onReady:function(){window.logseqPlayerReady=true}}});\
      }};\
      var tag=document.createElement('script');\
      tag.src='https://www.youtube.com/iframe_api';\
      document.head.appendChild(tag);\
-     })();</script>"
+     })();"
+    frame_id start_script
 
 let wrapper_html ?sandbox source =
   let sandbox_attr =
@@ -249,7 +276,9 @@ let wrapper_html ?sandbox source =
   ^ "\""
   ^ sandbox_attr
   ^ " allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" allowfullscreen referrerpolicy=\"strict-origin-when-cross-origin\"></iframe>"
-  ^ youtube_driver_script source
+  ^ (if youtube_source source then
+       "<script>" ^ youtube_driver "logseq-embed-player" None ^ "</script>"
+     else "")
   ^ "</body></html>"
 
 let base_url = "https://logseq.com/"
@@ -305,7 +334,8 @@ let permanent_backend_error message =
     [ "cannot load "; "missing symbol "; "gtk_init_check failed"
     ; "SDL3 window is not "; "SDL3 window is NULL"
     ; "built without SDL3"; "host is not "; "host window has no contentView"
-    ; "no webview backend"; "WebView2Loader.dll not found" ]
+    ; "no webview backend"; "WebView2Loader.dll not found"
+    ; "cannot initialize the WPE shared-memory backend" ]
 
 let logical_rect scale (r : rect) =
   Lui_webview.rect (r.x /. scale) (r.y /. scale) (r.w /. scale) (r.h /. scale)
@@ -317,21 +347,27 @@ let close_view state =
     (try Lui_webview.destroy view with _ -> ())
   | None -> ()
 
-let load view source sandbox =
-  Lui_webview.load_html view ~base_url (wrapper_html ?sandbox source)
+let webview_source source sandbox =
+  match hosted_youtube source sandbox with
+  | Some (url, _) -> Lui_webview.Url url
+  | None -> Lui_webview.Html (wrapper_html ?sandbox source, base_url)
 
-let ensure t state source sandbox frame =
+let ensure t state source sandbox ~frame ~clipped =
   match state.view with
   | Some view ->
     if state.source <> source || state.sandbox <> sandbox then begin
-      load view source sandbox;
+      (match webview_source source sandbox with
+       | Lui_webview.Url url -> Lui_webview.load_url view url
+       | Lui_webview.Html (html, base_url) -> Lui_webview.load_html view ~base_url html
+       | Lui_webview.File _ | Lui_webview.Empty -> assert false);
       state.source <- source;
       state.sandbox <- sandbox;
       state.error <- "";
+      state.image <- None;
       reset_player state;
       log "webview reload id=%d src=%s" state.id source
     end;
-    Lui_webview.layout_webview view frame;
+    Lui_webview.layout_webview view (if state.composited then frame else clipped);
     Lui_webview.set_visible view true;
     if Lazy.force debug then begin
       let placed = Lui_webview.frame view in
@@ -347,10 +383,12 @@ let ensure t state source sandbox frame =
       (try
          let host = t.env.host_window () in
          let view =
-           Lui_webview.create host frame
-             (Lui_webview.opts (Lui_webview.Html (wrapper_html ?sandbox source, base_url)))
+           Lui_webview.create ~composited:true host clipped
+             (Lui_webview.opts (webview_source source sandbox))
          in
          state.view <- Some view;
+         state.composited <- Lui_webview.is_composited view;
+         if state.composited then Lui_webview.layout_webview view frame;
          state.source <- source;
          state.sandbox <- sandbox;
          state.error <- "";
@@ -367,7 +405,24 @@ let ensure t state source sandbox frame =
          state.error <- message;
          if permanent_backend_error message then t.backend_error <- message)
 
-let hide state =
+let apply_focus target focused =
+  Option.iter (fun state ->
+    Option.iter (fun view -> Lui_webview.set_focus view focused) state.view) target
+
+let set_focus t target =
+  let key = Option.map (fun state -> state.id) in
+  if key t.focused <> key target then begin
+    if t.window_focused then apply_focus t.focused false;
+    t.focused <- target;
+    if t.window_focused then apply_focus target true
+  end
+
+let hide t state =
+  state.input_frame <- None;
+  (match t.focused with Some focused when focused == state -> set_focus t None | _ -> ());
+  (match t.pressed with
+   | Some (Some owner, _) when owner == state -> t.pressed <- None
+   | _ -> ());
   log "webview hide id=%d" state.id;
   match state.view with
   | Some view -> Lui_webview.set_visible view false
@@ -376,8 +431,68 @@ let hide state =
 let set_input_capture t capture =
   if t.input_capture <> capture then begin
     t.input_capture <- capture;
-    if capture then Hashtbl.iter (fun _ state -> hide state) t.states
+    if capture then Hashtbl.iter (fun _ state -> hide t state) t.states
   end
+
+let forward_sdl_event t ~hit_path raw (event : Lui_sdl3.Event.event) =
+  let hit (x, y) =
+    if t.painted = [] then None
+    else
+      let path = hit_path ~x ~y in
+      List.find_opt (fun state ->
+        match state.input_frame with
+        | Some (f, hit_id) -> List.mem hit_id path
+                    && x >= f.x && y >= f.y && x < f.x +. f.w && y < f.y +. f.h
+        | None -> false) t.painted
+  in
+  let send = function
+    | Some { view = Some view; _ } ->
+      let handled = Lui_webview.dispatch_sdl_event view (Lui_sdl3.Event.unsafe_ptr raw) in
+      ignore (Sys.opaque_identity raw);
+      handled
+    | _ -> false
+  in
+  match event.kind with
+  | Window ((Focus_lost | Hidden | Minimized), _, _) ->
+    t.window_focused <- false;
+    apply_focus t.focused false;
+    t.pressed <- None;
+    false
+  | Window (Focus_gained, _, _) ->
+    t.window_focused <- true;
+    apply_focus t.focused true;
+    false
+  | Mouse_motion motion ->
+    t.pointer <- (motion.x, motion.y);
+    (match t.pressed with
+     | Some (owner, _) -> send owner
+     | None -> send (hit t.pointer))
+  | Mouse_button_down button ->
+    t.pointer <- (button.x, button.y);
+    let target, buttons =
+      match t.pressed with
+      | Some (owner, buttons) -> owner, buttons
+      | None -> hit t.pointer, []
+    in
+    set_focus t target;
+    t.pressed <- Some (target, button.button :: buttons);
+    send target
+  | Mouse_button_up button ->
+    t.pointer <- (button.x, button.y);
+    (match t.pressed with
+     | Some (owner, buttons) when List.mem button.button buttons ->
+       let remaining = List.filter ((<>) button.button) buttons in
+       t.pressed <- (if remaining = [] then None else Some (owner, remaining));
+       send owner
+     | _ -> false)
+  | Mouse_wheel _ -> send (hit t.pointer)
+  | Key_down _ | Key_up _ | Text_input _ | Text_editing _ ->
+    (match t.focused with
+     | Some _ -> ignore (send t.focused); true
+     | None -> false)
+  | _ -> false
+
+let has_keyboard_focus t = Option.is_some t.focused
 
 let solid_black r =
   Lui_paint.fill r (0., 0., 0., 0.) ~paint:Solid ~c1:(color 0 0 0 255)
@@ -394,7 +509,8 @@ let paint t (ctx : Lui_paint.ctx) store node frame =
       | Some state -> state
       | None ->
         let state =
-          { id; source = ""; sandbox = None; view = None; error = ""; painted_frame = 0
+          { id; source = ""; sandbox = None; view = None; composited = false
+        ; input_frame = None; image = None; error = ""; painted_frame = 0
         ; player_ready = false; playback_seconds = 0.; playback_state = -1; playback_rate = 1.; playback_wall_at = 0.; player_poll_at = 0. }
         in
         Hashtbl.replace t.states id state;
@@ -406,8 +522,8 @@ let paint t (ctx : Lui_paint.ctx) store node frame =
        parent on the web. Native layout does not interpret that stylesheet,
        so the raw iframe can measure 560x0 while the typed parent carries
        the real 560x315 rect. Reuse the parent only for missing axes. *)
-    let frame =
-      if frame.w > 1. && frame.h > 1. then frame
+    let frame, hit_id =
+      if frame.w > 1. && frame.h > 1. then frame, id
       else
         match Lui_store.parent store id with
         | Some parent ->
@@ -421,23 +537,41 @@ let paint t (ctx : Lui_paint.ctx) store node frame =
             (if frame.w > 1. then frame.x else parent_rect.x)
             (if frame.h > 1. then frame.y else parent_rect.y)
             (if frame.w > 1. then frame.w else parent_rect.w)
-            (if frame.h > 1. then frame.h else parent_rect.h)
-        | None -> frame
+            (if frame.h > 1. then frame.h else parent_rect.h), parent
+        | None -> frame, id
     in
     let clipped = rect_intersect (t.env.clip_of id frame) ctx.viewport in
     let logical = logical_rect ctx.scale clipped in
     let occluded = t.input_capture || t.env.occluded id clipped in
     if passive then ()
-    else if rect_empty clipped || logical.w < 1. || logical.h < 1. then hide state
-    else if occluded then hide state
-    else ensure t state source (sandbox_of store id) logical;
+    else if rect_empty clipped || logical.w < 1. || logical.h < 1. || occluded then hide t state
+    else begin
+      ensure t state source (sandbox_of store id)
+        ~frame:(logical_rect ctx.scale frame) ~clipped:logical;
+      if state.composited then begin
+        state.input_frame <- Some (logical, hit_id);
+        t.painted <- state :: t.painted
+      end
+    end;
     (* The black backing exists only behind a live overlay; when occlusion
        hides that overlay, leave the page background visible instead. Input
        capture is different: the embed disappears only while the resize drag
        owns the pointer, so keep its backing rect visible. *)
     let base =
       if occluded && not t.input_capture && not passive then []
-      else [ solid_black frame ]
+      else
+        let backing = solid_black (if state.composited then clipped else frame) in
+        match state.image with
+        | Some image
+          when (passive || Option.is_some state.input_frame) && not (rect_empty clipped) ->
+          let sx = float image.iw /. frame.w and sy = float image.ih /. frame.h in
+          let source = rect ((clipped.x -. frame.x) *. sx)
+              ((clipped.y -. frame.y) *. sy) (clipped.w *. sx) (clipped.h *. sy) in
+          [ backing
+          ; Image { irect2 = clipped; iradii = (0., 0., 0., 0.)
+                  ; icontinuous = false; iimage = image
+                  ; isrc = source; igrayscale = false; iopacity = 1. } ]
+        | _ -> [ backing ]
     in
     if state.error = "" then base
     else
@@ -482,12 +616,47 @@ let drain_state state =
           state.error <- message;
           log "webview load error id=%d url=%s error=%s" state.id url message
         | Lui_webview.Did_finish url ->
-          log "webview finish id=%d url=%s" state.id url
+          log "webview finish id=%d url=%s" state.id url;
+          (match hosted_youtube state.source state.sandbox with
+           | Some (url, start) ->
+               let expected_url = Yojson.Safe.to_string (`String url) in
+               (* WebView2 does not include the URL in Did_finish. Check it
+                  inside the view before installing the driver. *)
+               (try
+                  Lui_webview.eval view
+                    ("if(window.location.href===" ^ expected_url ^ "){"
+                     ^ youtube_driver "player" start ^ "}")
+                with exn ->
+                  log "youtube driver install failed: %s" (Printexc.to_string exn))
+           | None -> ())
         | Lui_webview.Did_navigate _ | Lui_webview.Did_commit _
         | Lui_webview.Script_message _ ->
           ())
       (Lui_webview.drain view)
   | None -> ()
+
+let pump t =
+  if Hashtbl.length t.states = 0 then []
+  else begin
+    Lui_webview.pump ();
+    Hashtbl.fold
+      (fun id state changed ->
+        drain_state state;
+        match state.view with
+        | None -> changed
+        | Some view ->
+          poll_player t state view;
+          match Lui_webview.take_rgba_frame view with
+          | None -> changed
+          | Some (w, h, pixels) ->
+            (match state.image with
+             | Some image when image.iw = w && image.ih = h ->
+               Bytes.blit pixels 0 image.ipix 0 (Bytes.length pixels);
+               image_changed image
+             | _ -> state.image <- Some (new_image ~w ~h pixels));
+            id :: changed)
+      t.states []
+  end
 
 let end_frame t store =
   Hashtbl.filter_map_inplace
@@ -498,15 +667,15 @@ let end_frame t store =
     (fun id state ->
       if not (Lui_store.mem store id) then begin
         log "webview destroy detached id=%d src=%s" id state.source;
+        hide t state;
         close_view state;
         Hashtbl.remove t.pending_seeks id;
         None
       end else begin
         if state.painted_frame <> t.frame_index then begin
           log "webview frame mismatch id=%d painted=%d frame=%d" id state.painted_frame t.frame_index;
-          hide state
+          hide t state
         end;
-        drain_state state;
         Some state
       end)
     t.states

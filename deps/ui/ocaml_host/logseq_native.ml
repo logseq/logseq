@@ -42,6 +42,8 @@ external native_menu_theme : bool -> unit = "logseq_native_menu_theme"
 external native_push_pinch : int -> int -> float -> unit = "logseq_native_push_pinch"
 external native_window_always_on_top : int -> bool -> unit = "logseq_native_window_always_on_top"
 
+external native_ax_window : int -> nativeint = "logseq_native_ax_window"
+
 (* ocaml_host_stubs.c: installs the real NSMenu main menu. Every item
    carries a command tag forwarded to the "ocaml_host_menu_command"
    named value registered below. *)
@@ -145,7 +147,7 @@ module Host_media = struct
 
   let media_file_path source =
     if String.length source > 7 && String.sub source 0 7 = "file://" then
-      try Uri.pct_decode (Uri.path (Uri.of_string source)) with _ -> source
+      try Platform_native.file_uri_path (Uri.of_string source) with _ -> source
     else source
 
   let local_media_source source =
@@ -597,7 +599,7 @@ let () =
     let log_path =
       match Sys.getenv_opt "LOGSEQ_NATIVE_DEBUG_LOG" with
       | Some p when p <> "" -> p
-      | _ -> "/tmp/logseq_native_host.log"
+      | _ -> Filename.concat (Filename.get_temp_dir_name ()) "logseq_native_host.log"
     in
     match open_out_gen [Open_creat; Open_append] 0o644 log_path with
     | oc -> log_oc := Some oc
@@ -616,7 +618,7 @@ let () =
   in
   let env = match Sys.getenv_opt "LUI_GPU" with
     | Some value -> value
-    | None -> if Host_platform.is_macos then "metal" else "" in
+    | None -> if Host_platform.is_macos then "metal" else if Sys.win32 then "cpu" else "" in
   let use_cocoa = env = "cocoa" in
   if use_cocoa && not Host_platform.is_macos then
     failwith "The CoreGraphics renderer requires macOS";
@@ -723,9 +725,10 @@ let () =
     ; Filename.concat exe_dir "../../../assets/fonts"
     ; Filename.concat (Sys.getcwd ()) "deps/ui/assets/fonts" ]
   in
-  List.iter
-    (fun d -> if Sys.file_exists d then native_register_fonts d)
-    font_dirs;
+  if not Sys.win32 then
+    List.iter
+      (fun d -> if Sys.file_exists d then native_register_fonts d)
+      font_dirs;
   if Host_platform.is_macos then native_install_menus ();
   let drawable () =
     if software_window then Sdl.get_window_size !win
@@ -1990,11 +1993,12 @@ let () =
     | id :: _ -> id
     | [] -> 0
   in
-  let dom_hit ~x ~y =
+  let dom_hit_path ~x ~y =
     let s = !scale_cell in
-    let path = hit_path ~spatial:(spatial_index ()) store rects
-      ~x:(x *. s) ~y:(y *. s) in
-    match path with
+    hit_path ~spatial:(spatial_index ()) store rects ~x:(x *. s) ~y:(y *. s)
+  in
+  let dom_hit ~x ~y =
+    match dom_hit_path ~x ~y with
     | id :: _ -> id
     | [] -> dom_root ()
   in
@@ -2672,7 +2676,11 @@ let () =
             | _ -> false)
       | _ -> false in
   let handle_input input =
-    if handle_windowed_input input then (on_component_input (); []) else handle_input input
+    match input with
+    | Input.Wheel_mods (_, dy, mods) when mods.ctrl && Asset_dom.zoom_lightbox_by_wheel dy ->
+        on_component_input (); []
+    | _ when handle_windowed_input input -> on_component_input (); []
+    | _ -> handle_input input
   in
   let e = Sdl.Event.create () in
   (* Scripted-input channel: LOGSEQ_NATIVE_INPUT_FIFO=<path> reads one
@@ -2864,6 +2872,18 @@ let () =
               Some (Input.Text_input "")
             | converted, _ -> converted
         in
+        let webview_handled = event.window_id = Sdl.get_window_id !win
+          && Host_webviews.forward_sdl_event webviews ~hit_path:dom_hit_path e event in
+        if webview_handled then begin
+          match input with
+          | Some (Input.Button_down (x, y, button, clicks, mods)) ->
+            (* Let document listeners commit an outside editor without arming
+               a Logseq pointer gesture owned by the embedded page. *)
+            emit_dom "mousedown" (dom_hit ~x ~y)
+              (pointer_fields ~x ~y ~button:(Input.button_to_int button)
+                 ~buttons:0 ~mods ~extra:[("detail", string_of_int clicks)])
+          | _ -> ()
+        end else begin
         (match event.kind with
          | Sdl.Event.Window ((Restored | Exposed | Shown | Focus_gained), _, _)
            when !always_on_top ->
@@ -3041,6 +3061,7 @@ let () =
             | _ -> ())
          | None -> ());
         if not !component_input && not key_pre_dispatched then emit_dom_event e
+        end
       end
       else go := false
     done;
@@ -3069,6 +3090,28 @@ let () =
   Text_engine.bind_input text_engine ui;
   Ui.set_content_rect ui engine_rect;
   let a11y = Lui_a11y.of_store store in
+  let ax_frames = Hashtbl.create 64 in
+  let ax_frame id = Option.value (Hashtbl.find_opt ax_frames id) ~default:Rects.zero in
+  let ax_scale = ref (1., 1.) in
+  let update_ax_scale () =
+    let w, h = Sdl.get_window_size !win in
+    let pw, ph = Sdl.get_window_size_in_pixels !win in
+    ax_scale :=
+      (float pw /. (float (max 1 w) *. !scale_cell),
+       float ph /. (float (max 1 h) *. !scale_cell))
+  in
+  let ax_window =
+    if Sys.win32 then begin
+      update_ax_scale ();
+      let frame_of id =
+        let frame = ax_frame id in
+        let sx, sy = !ax_scale in
+        Some { Lui_ax_windows.x = frame.x *. sx; y = frame.y *. sy;
+               w = frame.w *. sx; h = frame.h *. sy }
+      in
+      Some (Lui_ax_windows.attach ~frame_of a11y (native_ax_window (Sdl.get_window_id !win)))
+    end else None
+  in
   let ax_geometry_epoch () =
     metrics.layout_count, !hit_epoch, Ui.scroll_epoch ui,
     Ui.open_menu ui, !win_w, !win_h, !scale_cell
@@ -3115,7 +3158,6 @@ let () =
     Native_window.accessibility_publishing true;
     Fun.protect f ~finally:(fun () -> Native_window.accessibility_publishing false)
   in
-  let ax_frames = Hashtbl.create 64 in
   let editor_block id =
     if id <> 0 && Lui_store.mem store id
        && Lui_store.kind store id = "extension:logseq-editor"
@@ -3136,8 +3178,7 @@ let () =
         if flipped then r else Lui_ax.y_flip ~container_height:(float !win_h) r
       in
       let frame_of id =
-        let r = Option.value (Hashtbl.find_opt ax_frames (ax_rect_node id)) ~default:Rects.zero in
-        Some (view_rect r)
+        Some (view_rect (ax_frame (ax_rect_node id)))
       in
       let bridge = publish_accessibility (fun () -> Lui_ax.attach ~frame_of a11y view) in
       Some (bridge, view_rect)
@@ -3145,11 +3186,15 @@ let () =
   in
   let ax_geometry = ref None in
   let sync_accessibility ~layout_current =
-    match ax_bridge with
-    | None -> ()
-    | Some (bridge, view_rect) ->
-      let changed = publish_accessibility (fun () -> Lui_ax.sync bridge) in
-      let geometry = ax_geometry_epoch (), !window_position_epoch in
+    match ax_bridge, ax_window with
+    | None, None -> ()
+    | _ ->
+      let changed = match ax_bridge, ax_window with
+        | Some (bridge, _), _ -> publish_accessibility (fun () -> Lui_ax.sync bridge)
+        | None, Some bridge -> Lui_ax_windows.sync bridge
+        | None, None -> [] in
+      if Sys.win32 then update_ax_scale ();
+      let geometry = ax_geometry_epoch (), !window_position_epoch, !ax_scale in
       if !ax_geometry <> Some geometry || changed <> [] then begin
         ax_geometry := Some geometry;
         collect_visible_ax_frames ax_frames;
@@ -3159,7 +3204,7 @@ let () =
           let bottom = max (a.y +. a.h) (b.y +. b.h) in
           Lui_scene.rect x y (right -. x) (bottom -. y)
         in
-        (* AppKit hit-tests through the semantic parents. Derive anonymous
+        (* Accessibility hit-testing follows semantic parents. Derive anonymous
            groups' bounds from their children so layout-only wrappers, such
            as the full-window overlay layer, do not cover the controls. *)
         let rec set_bounds (node : Lui_a11y.node_a11y) =
@@ -3180,12 +3225,14 @@ let () =
           bounds
         in
         List.iter (fun node -> ignore (set_bounds node)) (Lui_a11y.roots a11y);
-        Lui_ax.refresh_frames bridge
+        Option.iter (fun (bridge, _) -> Lui_ax.refresh_frames bridge) ax_bridge;
+        Option.iter Lui_ax_windows.refresh_frames ax_window
       end;
       let focus =
         let id = Ui.focused ui in
         if id <> 0 && Option.is_some (Lui_a11y.find a11y id) then Some id else None
       in
+      Option.iter (fun (bridge, view_rect) ->
       let editor = Option.bind focus (fun id ->
         Option.bind (editor_block id) (fun bid ->
           Option.map (fun (model : Edit_model.t) ->
@@ -3213,7 +3260,12 @@ let () =
         if focus <> Lui_a11y.focused a11y then
           match focus with
           | Some id -> Lui_ax.set_focused bridge id
-          | None -> Lui_ax.clear_focused bridge)
+          | None -> Lui_ax.clear_focused bridge)) ax_bridge;
+      if focus <> Lui_a11y.focused a11y then
+        Option.iter (fun bridge ->
+          match focus with
+          | Some id -> Lui_ax_windows.set_focused bridge id
+          | None -> Lui_ax_windows.clear_focused bridge) ax_window
   in
   let drain_accessibility_actions () =
     let mods = Native_window.mods_of_keymod 0 in
@@ -3266,6 +3318,15 @@ let () =
               | modal::_ -> Lui_query.in_scope store ~scope:modal id
               | [] -> true) ->
         (match action with
+         | Lui_ax.Press when Sys.win32
+             && (match node.role with
+                 | Lui_a11y.Check_box | Switch | Toggle_button -> true
+                 | _ -> false) ->
+           (* UIA Toggle targets the control even when a surrounding row
+              owns pointer presses. Use the control's normal toggle action. *)
+           reveal id;
+           List.iter (function `Dispatch event -> apply_action (Dispatch event))
+             (Lui_query.primary_press store id)
          | Lui_ax.Press -> press id
          | Scroll_to_visible -> reveal id
          | Focus when node.state.focusable || Option.is_some (editor_block id) ->
@@ -3304,22 +3365,42 @@ let () =
            reveal id;
            focus id;
            if Ui.focused ui = id && Ui.shadow ui <> value then begin
-             let select_all = Input.Key_down (Input.Other Sdl.Scancode.a, {mods with meta = true}, false) in
+             let primary =
+               if Host_platform.is_macos then {mods with meta = true}
+               else {mods with ctrl = true} in
+             let select_all = Input.Key_down (Input.Other Sdl.Scancode.a, primary, false) in
              apply_actions (handle_input select_all);
              if Ui.focused ui = id
                 && abs (Ui.caret ui - Ui.sel_anchor ui) = String.length (Ui.shadow ui) then
                apply_actions (handle_input (if value = "" then
                  Input.Key_down (Input.Backspace, mods, false) else Input.Paste value))
            end
+         | Set_value value when Sys.win32 && not node.state.read_only ->
+           (match float_of_string_opt value with
+            | Some number ->
+              let event = Lui_protocol.ValueChanged (id, number) in
+              if Lui_query.event_supported store id event then apply_action (Dispatch event)
+            | None -> ())
          | Focus | Set_value _ -> ())
       | _ -> ()
     in
-    match ax_bridge with
-    | None -> false
-    | Some (bridge, _) ->
-      let actions = Lui_ax.drain_actions bridge in
-      List.iter perform actions;
-      actions <> []
+    let actions = match ax_bridge, ax_window with
+      | Some (bridge, _), _ -> Lui_ax.drain_actions bridge
+      | None, Some bridge ->
+        Lui_ax_windows.drain_actions bridge |> List.map (fun (id, action) ->
+          let action : Lui_ax.action = match action with
+            | Lui_ax_windows.Press -> Press
+            | Increment -> Increment
+            | Decrement -> Decrement
+            | Focus -> Focus
+            | Set_value value -> Set_value value
+            | Scroll_to_visible -> Scroll_to_visible
+            | Expand -> Expand
+            | Collapse -> Collapse in
+          id, action)
+      | None, None -> [] in
+    List.iter perform actions;
+    actions <> []
   in
   (* Host_requests env: the dom-op/platform-request sink. *)
   native_menu_theme (!Theme_vars.mode = Lui_theme.Dark);
@@ -3596,6 +3677,7 @@ let () =
     Option.iter (fun (bridge, _) ->
       Lui_ax.detach bridge;
       Native_window.remove_accessibility (Lui_ax.view bridge)) ax_bridge;
+    Option.iter Lui_ax_windows.detach ax_window;
     finish_diagnostics ()) (fun () ->
   while not !quit do
     (match !live_resize_error with
@@ -3637,7 +3719,11 @@ let () =
     let events_before = metrics.event_count in
     let events_started = perf_s () in
     drain_fifo_lines ();
-    Host_webviews.pump webviews;
+    (match Host_webviews.pump webviews with
+     | [] -> ()
+     | ids ->
+       List.iter (Lui_host.note_paint host) ids;
+       host_req_repaint := true);
     if drain_events () > 0 then last_busy := t0;
     (match !window_request, windowed_nodes () with
      | Some (list, offset), Some ((id, _) as nodes) when id = list ->
@@ -3781,19 +3867,22 @@ let () =
     apply_actions sync_acts;
     (* store_changed's dead-focus cleanup may have cleared Ui.focused
        for a remounted ed-sink with no batch pending to re-arm it *)
-    if not (Keyboard_capture.active ()) then Host_requests.ensure_ed_focus ();
+    let webview_focused = Host_webviews.has_keyboard_focus webviews in
+    if not webview_focused && not (Keyboard_capture.active ()) then Host_requests.ensure_ed_focus ();
     let a11y_started = perf_s () in
-    let accessible_focus = if !window_has_focus then Ui.focused ui else 0 in
+    let accessible_focus =
+      if !window_has_focus && not webview_focused then Ui.focused ui else 0 in
     Host_platform.Accessibility.pump linux_a11y ~focused:accessible_focus;
     Renderer_metrics.record_phase metrics Accessibility ((perf_s () -. a11y_started) *. 1000.);
     if drain_accessibility_actions () then last_busy := t0;
     let input_change = Text_engine.tick_input text_engine ui ~now:(perf_s ()) in
     (* Caret geometry is text-entry only, and only when the anchor
        moved. A non-editable focus must not run this every frame. *)
-    let fid = Ui.focused ui in
+    let fid = if webview_focused then 0 else Ui.focused ui in
     Native_window.request_text_input text_input
-      (Ui.menu_input_active ui store
-       || (fid <> 0 && text_entry (Lui_store.kind store fid)));
+      (not webview_focused
+       && (Ui.menu_input_active ui store
+           || (fid <> 0 && text_entry (Lui_store.kind store fid))));
     if fid = 0 || not (text_entry (Lui_store.kind store fid)) then
       caret_key := None
     else begin
@@ -3971,7 +4060,7 @@ let () =
           if not Host_platform.is_macos || (can_present && presentation.pending) then 16
           (* Lui_ax queues AppKit actions for this loop. AppKit may deliver
              them inside SDL's wait without returning an SDL event. *)
-          else if Option.is_some ax_bridge then min timeout 100
+          else if Option.is_some ax_bridge || Option.is_some ax_window then min timeout 100
           else timeout in
         let timeout = match Text_engine.input_deadline text_engine with
           | None -> timeout
@@ -4003,6 +4092,8 @@ let () =
   Option.iter Lui_raster.Tile_renderer.release cocoa_tiles;
   Logseq_codemirror.dispose_mounted ();
   ignore (Native_embed.dispose ());
+  (* Join the timer thread before SDL and process socket cleanup. *)
+  Host.stop_timers ();
   (match !gctx_cell with
    | Some c -> Sdl.gl_delete_context c
    | None -> ());

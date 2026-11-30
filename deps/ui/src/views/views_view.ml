@@ -1421,7 +1421,8 @@ let query_title_el ~block_uuid ~(title : t option) : t =
   row ~key:"query-title" ~cross:`center ~gap:4 ~min_width:0
     [ (match title with
        | Some t -> t
-       | None -> reactive ~equal:body_eq
+       | None -> reactive ~equal:(fun a b ->
+           a.V.query_builder_revision = b.V.query_builder_revision && body_eq a b)
            (query_builder_el inst ~active)
            (sig_of inst))
     ; reactive ~equal:body_eq (query_settings_el inst) (sig_of inst)

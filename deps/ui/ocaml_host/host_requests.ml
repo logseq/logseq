@@ -20,6 +20,18 @@ module Lui_shell = Host_platform.Shell
 
 let log fmt = Printf.eprintf (fmt ^^ "\n%!")
 
+let open_native_window_windows executable args =
+  try
+    let null = Unix.openfile "NUL" [Unix.O_RDWR; Unix.O_CLOEXEC] 0 in
+    let process =
+      Fun.protect ~finally:(fun () -> Unix.close null) (fun () ->
+        Unix.create_process executable (Array.of_list (executable :: args))
+          null null null)
+    in
+    ignore (Thread.create (fun () -> ignore (Unix.waitpid [] process)) ())
+  with Unix.Unix_error (error, operation, _) ->
+    log "open native window failed: %s: %s" operation (Unix.error_message error)
+
 (* Bundle launches have no reachable stderr — mirror a diagnostic line
    into the shared host log the same way logseq_native.filelog does. *)
 let filelog fmt =
@@ -1045,6 +1057,10 @@ let root_relative root path fallback =
       String.sub path (String.length root)
         (String.length path - String.length root)
     in
+    let rest =
+      if Sys.win32 then String.map (function '\\' -> '/' | c -> c) rest
+      else rest
+    in
     if String.length rest > 0 && rest.[0] = '/' then
       String.sub rest 1 (String.length rest - 1)
     else rest
@@ -1622,14 +1638,17 @@ let handle (envelope : string) =
                  hash instead of handing the fragment to the system
                  browser. *)
               let executable = Sys.executable_name in
-              let command =
-                Printf.sprintf "%s --initial-hash %s >/dev/null 2>&1 &"
-                  (Filename.quote executable) (Filename.quote url)
-              in
-              match Sys.command command with
-              | 0 -> ()
-              | code ->
-                filelog "open native window failed: exit=%d hash=%s" code url
+              if Sys.win32 then open_native_window_windows executable ["--initial-hash"; url]
+              else begin
+                let command =
+                  Printf.sprintf "%s --initial-hash %s >/dev/null 2>&1 &"
+                    (Filename.quote executable) (Filename.quote url)
+                in
+                match Sys.command command with
+                | 0 -> ()
+                | code ->
+                  filelog "open native window failed: exit=%d hash=%s" code url
+              end
             end
             else ignore (Lui_shell.open_url url)
           | "ui-state" ->
@@ -1674,22 +1693,26 @@ let handle (envelope : string) =
                   let executable = Sys.executable_name in
                   let optional name value =
                     match value with
-                    | Some value when value <> "" ->
-                      " " ^ name ^ " " ^ Filename.quote value
-                    | _ -> ""
+                    | Some value when value <> "" -> [name; value]
+                    | _ -> []
                   in
-                  let command =
-                    Printf.sprintf "%s --initial-hash %s --pdf-open %s%s%s%s%s >/dev/null 2>&1 &"
-                      (Filename.quote executable) (Filename.quote hash)
-                      (Filename.quote uuid)
-                      (optional "--pdf-dbid" (jstr_opt "dbid" j))
-                      (optional "--pdf-page" (jstr_opt "page" j))
-                      (optional "--pdf-external-url" (jstr_opt "external_url" j))
-                      (optional "--pdf-path" (jstr_opt "path" j))
+                  let args =
+                    ["--initial-hash"; hash; "--pdf-open"; uuid]
+                    @ optional "--pdf-dbid" (jstr_opt "dbid" j)
+                    @ optional "--pdf-page" (jstr_opt "page" j)
+                    @ optional "--pdf-external-url" (jstr_opt "external_url" j)
+                    @ optional "--pdf-path" (jstr_opt "path" j)
                   in
-                  (match Sys.command command with
-                   | 0 -> ()
-                   | code -> filelog "pdf popout failed: exit=%d uuid=%s" code uuid)
+                  if Sys.win32 then open_native_window_windows executable args
+                  else begin
+                    let command =
+                      String.concat " " (List.map Filename.quote (executable :: args))
+                      ^ " >/dev/null 2>&1 &"
+                    in
+                    match Sys.command command with
+                    | 0 -> ()
+                    | code -> filelog "pdf popout failed: exit=%d uuid=%s" code uuid
+                  end
                 | _ -> ())
              | _ -> ())
           | "window-close" -> Lui_sdl3.push_quit_event ()

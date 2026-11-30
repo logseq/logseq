@@ -2,6 +2,12 @@
 # Minimal OCaml dependencies for the Web UI and native application library.
 # Run after deps/db-worker/scripts/install-opam-deps.sh in the selected switch.
 set -eu
+# The Windows LUI WebView backend needs SDL3 headers at SDK build time.
+if [ "${OS:-}" = Windows_NT ] && [ -n "${SDL3_DIR:-}" ]; then
+  sdl_pkg_config_path=$(python3 ocaml_host/build.py --windows-sdl-pkg-config-path)
+  export PKG_CONFIG_PATH="$sdl_pkg_config_path${PKG_CONFIG_PATH:+;$PKG_CONFIG_PATH}"
+  pkg-config --exists sdl3
+fi
 # CI can provide OPAM_PIN_LOCK with "repo ref sha" lines so the cache key
 # and the pins installed in the switch describe the same upstream revisions.
 pin_git() {
@@ -31,7 +37,7 @@ pin_git() {
 if [ -n "${LUI_SOURCE:-}" ]; then
   opam pin add --kind=git -y -n lui "$LUI_SOURCE"
 else
-  opam pin add -y -n lui git+https://github.com/logseq/lui.git#efb3e8f7e797c6b566c4dceff792a378109e7a52
+  opam pin add -y -n lui git+https://github.com/logseq/lui.git#b3a4840a9fea0b326aa344c9e8e0e437deae0b39
 fi
 codemirror_source=git+https://github.com/logseq/codemirror-ml.git#dcd5dbe7915676a130f481e2ffe098ae718438a6
 pin_git codemirror-ml "$codemirror_source"

@@ -719,7 +719,7 @@ let remove_entries (root : string) (removed : entry list) : unit =
                    Printf.sprintf "%d %d\n" e.entry_pid e.entry_port)
                 retained));
         close_out oc;
-        Unix.rename tmp file
+        sync (File_sys.rename tmp file)
       with exn -> remove_file tmp; raise exn)
    with exn -> remove_file lock_file; raise exn);
   (match read_json lock_file with

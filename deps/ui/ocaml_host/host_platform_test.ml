@@ -7,7 +7,8 @@ let check name condition =
 
 let () =
   check "native platform identity"
-    (Host_platform.platform_code = if Host_platform.is_macos then 1 else 4);
+    (Host_platform.platform_code =
+     if Host_platform.is_macos then 1 else if Sys.win32 then 5 else 4);
   let font = Text.system ~size:16. () in
   let width, height = Text.measure font "Logseq" in
   check "text measurement" (width > 0. && height > 0.);
