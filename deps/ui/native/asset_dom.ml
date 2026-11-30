@@ -251,8 +251,8 @@ let viewport_modal_cover (elem : Lui_elements.t) : Lui_elements.t =
   node
 
 (* The native DOM snapshot exposes each mounted image and its source. *)
-let lightbox_images () =
-  Dom_ext.doc_query_selector_all ".asset-container img"
+let lightbox_images selector =
+  Dom_ext.doc_query_selector_all selector
   |> List.filter_map (fun el ->
       Option.map (fun src -> Dom_ext.node_id_of el, src)
         (Dom_ext.get_attribute el "src"))
@@ -511,14 +511,12 @@ let show_image_lightbox ~sources ~start ~alt =
        ~view:(image_lightbox_view ~sources ~start ~alt)
        ~on_escape:clear_lightbox_handlers)
 
-let open_image_lightbox ~source ~alt =
-  show_image_lightbox ~sources:[| source |] ~start:0 ~alt
-
-let open_asset_lightbox ~clicked ~source ~alt =
-  let images = lightbox_images () in
-  match Array.find_index (fun (id, _) -> id = Some clicked) images with
+let open_image_lightbox ~selector ~clicked ~source ~alt =
+  let images = lightbox_images selector in
+  match Option.bind clicked (fun clicked ->
+      Array.find_index (fun (id, _) -> id = Some clicked) images) with
   | Some start -> show_image_lightbox ~sources:(Array.map snd images) ~start ~alt
-  | None -> open_image_lightbox ~source ~alt
+  | None -> show_image_lightbox ~sources:[| source |] ~start:0 ~alt
 
 (* minimal asset render — the asset extension tag carries the block
    uuid + stored file path so the Swift renderer can resolve it *)
@@ -559,8 +557,9 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
          in
          if image_extension ext then begin
            let clicked = ref None in
-           let open_ () = Option.iter (fun node ->
-               open_asset_lightbox ~clicked:node ~source ~alt:file) !clicked in
+           let open_ () =
+             open_image_lightbox ~selector:".asset-container img"
+               ~clicked:!clicked ~source ~alt:file in
            Ui_parts.pressable
              ~on_press:(fun _ -> open_ ())
              (Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
