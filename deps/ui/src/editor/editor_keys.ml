@@ -763,6 +763,15 @@ let rec is_prefix xs ys =
   | x :: xt, y :: yt -> x = y && is_prefix xt yt
   | _ -> false
 
+let binding_known stroke =
+  let table, _ = current_chords () in
+  List.exists
+    (fun (sequence, _) ->
+       match sequence with
+       | first :: _ -> first = stroke
+       | [] -> false)
+    table
+
 (* cljs shortcut/core code->key-name-map — KeyboardEvent.code fallback
    when a modifier is held (Closure/macOS Option corruption, Ctrl+[ →
    Escape on some hosts). *)
@@ -813,28 +822,11 @@ let stroke_of ev =
         | "!" | "@" | "#" | "$" | "%" | "^" | "&" | "*" | "(" | ")" -> true
         | _ -> false
       in
-      let recovery_key =
-        match raw_key with
-        | "" | "dead" | "unidentified" | "escape" | "esc" -> true
-        | _ -> false
-      in
       let mods_held = ev.Ui_services.ctrl || ev.Ui_services.meta
         || ev.Ui_services.alt || shift_held ev in
       let physical_key =
         if mods_held && not layout_key then
-          match Option.bind (ev.Ui_services.detail "code") code_key_name with
-          | Some name ->
-              let physical_alnum =
-                String.length name = 1 && ascii_alnum name.[0]
-              in
-              (* Character bindings win for punctuation. Physical codes recover
-                 letters/digits on non-US layouts and legacy non-printable
-                 corruption, but must not turn AZERTY semicolon into comma. *)
-              if recovery_key
-                 || (physical_alnum && ((not ascii_symbol) || shifted_digit_symbol))
-              then Some name
-              else None
-          | None -> None
+          Option.bind (ev.Ui_services.detail "code") code_key_name
         else None in
       let from_key =
         match shortcut_key ev with
@@ -848,17 +840,14 @@ let stroke_of ev =
         | k -> k
       in
       let key =
-          match physical_key with
-          | Some name -> name
-          | None ->
-              (* terminal legacy: Ctrl/Meta+[ arrives as Escape with no
-                 code on some hosts — only remap when the mod key that
-                 owns go/backward is held *)
-              if (from_key = "escape" || from_key = "esc")
-                 && (ev.Ui_services.ctrl || ev.Ui_services.meta)
-                 && not ev.Ui_services.alt && not (shift_held ev)
-              then "open-square-bracket"
-              else from_key
+        (* terminal legacy: Ctrl/Meta+[ arrives as Escape with no code on
+           some hosts — only remap when the mod key that owns go/backward
+           is held *)
+        if (from_key = "escape" || from_key = "esc")
+           && (ev.Ui_services.ctrl || ev.Ui_services.meta)
+           && not ev.Ui_services.alt && not (shift_held ev)
+        then "open-square-bracket"
+        else from_key
       in
       let ms =
         (if shift_held ev then [ "shift" ] else [])
@@ -866,7 +855,29 @@ let stroke_of ev =
         @ (if ev.Ui_services.ctrl then [ "ctrl" ] else [])
         @ (if ev.Ui_services.meta then [ "mod" ] else [])
       in
-      Some (String.concat "+" (List.sort compare (fold_ctrl_to_mod ms) @ [ key ]))
+      let stroke_for key =
+        String.concat "+" (List.sort compare (fold_ctrl_to_mod ms) @ [ key ])
+      in
+      let semantic = stroke_for key in
+      match physical_key with
+      | None -> Some semantic
+      | Some physical when physical = key -> Some semantic
+      | Some physical ->
+          let physical_stroke = stroke_for physical in
+          let physical_alnum =
+            String.length physical = 1 && ascii_alnum physical.[0]
+          in
+          let direct_layout_recovery =
+            physical_alnum && ((not ascii_symbol) || shifted_digit_symbol)
+          in
+          (* Letters and shifted number-row symbols use layout-independent
+             recovery. Punctuation is character-first when that character
+             has a binding; otherwise the physical key can expose an
+             otherwise unreachable binding (for example Russian Ctrl+[). *)
+          if direct_layout_recovery then Some physical_stroke
+          else if binding_known semantic then Some semantic
+          else if binding_known physical_stroke then Some physical_stroke
+          else Some semantic
 
 (* gate per cljs category: editor/* ids are owned by the per-mode key
    paths (on_editor_key / on_normal_key) — the chord layer only needs
