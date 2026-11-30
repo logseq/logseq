@@ -4,6 +4,12 @@ let platform_code = 4
 
 module Text = struct
   include Lui_text_pango
+
+  (* The presented surface may be scaled or viewed on a different display.
+     Default to neutral coverage unless RGB antialiasing is requested. *)
+  let () =
+    if Sys.getenv_opt "LUI_TEXT_ANTIALIAS" = None then
+      Unix.putenv "LUI_TEXT_ANTIALIAS" "gray"
 end
 
 module Shell = struct

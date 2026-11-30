@@ -267,6 +267,10 @@ let fragment_caret_rect e ctx off =
     end
   end
 
+let tag_boundary e id ~x lo hi =
+  let r = e.rect_of id in
+  if x < r.Lui_scene.x +. r.w /. 2. then lo else hi
+
 let fragment_offset_at e ctx x y =
   let wx, wy = ctx.ox +. float x, ctx.oy +. float y in
   let n = Array.length ctx.nodes in
@@ -296,13 +300,15 @@ let fragment_offset_at e ctx x y =
     let i = !best in
     let lo, hi = run_at ctx i in
     let id = ctx.nodes.(i) in
-    let text =
-      Option.value ~default:"" (Lui_store.string_prop e.store id "text")
-    in
-    let layout, x0, y0 = e.text_layout id text in
-    let scale = e.scale () in
-    lo + min (hi - lo)
-      (Lui_text.hit_test layout ((wx -. x0) /. scale, (wy -. y0) /. scale))
+    if cls_has e id "ed-tag-ref" then tag_boundary e id ~x:wx lo hi
+    else
+      let text =
+        Option.value ~default:"" (Lui_store.string_prop e.store id "text")
+      in
+      let layout, x0, y0 = e.text_layout id text in
+      let scale = e.scale () in
+      lo + min (hi - lo)
+        (Lui_text.hit_test layout ((wx -. x0) /. scale, (wy -. y0) /. scale))
   end
 
 let iter_fragment_line_ranges ~skip_hidden e ctx emit =
@@ -379,7 +385,7 @@ let display_offset ctx surface index off =
   if off<=first then a else if off>=last then b
   else if ctx.kinds.(index)="a" then a else min b (a+off-first)
 
-let source_offset ctx group surface ~bias offset =
+let source_offset ?tag_hit ctx group surface ~bias offset =
   let bias=if bias=`Hit && offset=String.length surface.Text_engine.surface_layout.lay_text
     then `After else bias in
   let result=ref None in
@@ -388,8 +394,13 @@ let source_offset ctx group surface ~bias offset =
     let range=Hashtbl.find surface.Text_engine.surface_ranges ctx.nodes.(index) in
     let a,b=range.content_lo,range.content_hi in
     if range.flow_lo<=offset && offset<=range.flow_hi then begin
-      let candidate=if offset<=a then first else if offset>=b then last
-        else if ctx.kinds.(index)="a" then first+1 else min last (first+offset-a) in
+      let candidate =
+        if offset <= a then first else if offset >= b then last
+        else if ctx.kinds.(index) = "a" then
+          Option.value ~default:(first + 1)
+            (Option.bind tag_hit (fun hit -> hit ctx.nodes.(index) first last))
+        else min last (first + offset - a)
+      in
       let candidate=if range.flow_lo=range.flow_hi && bias=`After then last else candidate in
       match !result,bias with
       | None,_ -> result:=Some candidate
@@ -435,7 +446,11 @@ let offset_at e ctx x y =
     | Some surface ->
     let offset=Lui_text.hit_test surface.surface_layout
       ((wx-.surface.surface_x)/.scale,(wy-.surface.surface_y)/.scale) in
-    source_offset ctx group surface ~bias:`Hit offset
+    let tag_hit id first last =
+      if cls_has e id "ed-tag-ref" then Some (tag_boundary e id ~x:wx first last)
+      else None
+    in
+    source_offset ~tag_hit ctx group surface ~bias:`Hit offset
 
 let iter_line_ranges ?(skip_hidden = false) e ctx emit =
   match paragraph_views e ctx with
