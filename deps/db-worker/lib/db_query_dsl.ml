@@ -578,6 +578,13 @@ let wrapped_by_quotes s =
   let n = String.length s in
   n >= 2 && s.[0] = '"' && s.[n - 1] = '"'
 
+let rec closing_quote s i =
+  if i >= String.length s then None
+  else match s.[i] with
+    | '\\' -> closing_quote s (i + 2)
+    | '"' -> Some i
+    | _ -> closing_quote s (i + 1)
+
 (* Step 1: #"\"(?:\\.|[^\"\\])*\"|\[\[(.*?)\]\]" — walk s; keep
    double-quoted spans verbatim (with escapes); rewrite each [[inner]]
    to a quoted "[[" inner-with-placeholder "]]". *)
@@ -588,24 +595,11 @@ let quote_page_refs (s : string) : string =
     if i < n then
       if s.[i] = '"' then begin
         (* copy the string literal including escapes *)
-        Buffer.add_char b '"';
-        let rec str j =
-          if j >= n then n
-          else if s.[j] = '\\' && j + 1 < n then begin
-            Buffer.add_char b s.[j];
-            Buffer.add_char b s.[j + 1];
-            str (j + 2)
-          end
-          else if s.[j] = '"' then begin
-            Buffer.add_char b '"';
-            j + 1
-          end
-          else begin
-            Buffer.add_char b s.[j];
-            str (j + 1)
-          end
-        in
-        loop (str (i + 1))
+        let stop = match closing_quote s (i + 1) with
+          | Some j -> j + 1
+          | None -> n in
+        Buffer.add_substring b s i (stop - i);
+        loop stop
       end
       else if i + 1 < n && s.[i] = '[' && s.[i + 1] = '[' then
         (* non-greedy inner: earliest "]]" *)
@@ -679,17 +673,15 @@ let between_rewrite (s : string) : string =
   loop 0;
   Buffer.contents b
 
-(* Step 3: #"..."#-spans — replace # with placeholder inside
-   quoted strings (simple, no escapes — matching cljs). *)
+(* Step 3: protect # inside string literals from the tag rewrite. *)
 let placeholder_hashes_in_strings (s : string) : string =
   let n = String.length s in
   let b = Buffer.create n in
   let rec loop i =
     if i < n then
       if s.[i] = '"' then begin
-        let j = try Some (String.index_from s (i + 1) '"') with Not_found -> None in
-        match j with
-        | Some j when j > i + 1 ->
+        match closing_quote s (i + 1) with
+        | Some j ->
             Buffer.add_char b '"';
             for k = i + 1 to j - 1 do
               if s.[k] = '#' then Buffer.add_string b tag_placeholder
