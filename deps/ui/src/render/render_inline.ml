@@ -962,7 +962,7 @@ type provider_hint =
   [ `youtube | `bilibili | `vimeo | `loom ]
 
 type video_embed =
-  | Ve_youtube of string * string option (* id, start seconds *)
+  | Ve_youtube of { id : string; start : string option; privacy_enhanced : bool }
   | Ve_iframe of string (* src *)
 
 (* cljs video/matched-video-embed + input-video provider-hint id
@@ -971,13 +971,8 @@ type video_embed =
 let input_video input hint =
   let start = youtube_start input in
   match get_matched_video input with
-  | Some (Vp_youtube, id) -> Some (Ve_youtube (id, start))
-  | Some (Vp_nocookie, id) ->
-      Some
-        (Ve_iframe
-           ("https://www.youtube-nocookie.com/embed/" ^ id
-            ^ "?enablejsapi=1"
-            ^ match start with Some s -> "&t=" ^ s | None -> ""))
+  | Some ((Vp_youtube | Vp_nocookie) as provider, id) ->
+      Some (Ve_youtube { id; start; privacy_enhanced = provider = Vp_nocookie })
   | Some (Vp_bilibili page, id) ->
       Some
         (Ve_iframe
@@ -992,7 +987,7 @@ let input_video input hint =
   | None -> (
       match hint with
       | Some `youtube when String.length input = 11 ->
-          Some (Ve_youtube (input, start))
+          Some (Ve_youtube { id = input; start; privacy_enhanced = false })
       | Some `bilibili when String.length input <= 15 ->
           Some
             (Ve_iframe
@@ -1144,7 +1139,7 @@ let update_video_macro_width_in_content content ~name ~arguments ~occurrence wid
 
 (* cljs youtube-video iframe + attrs; enablejsapi=1 is required for the
    timestamp seek postMessage *)
-let youtube_iframe id start =
+let youtube_iframe ~privacy_enhanced id start =
   (* the iframe-API driver behind Runtime.video_timestamp registers from
      the document scan — an embed alone must install it *)
   Render_libs.ensure ();
@@ -1155,8 +1150,11 @@ let youtube_iframe id start =
     then "&origin=" ^ Ui_services.uri_encode_component origin
     else ""
   in
+  let host =
+    if privacy_enhanced then "www.youtube-nocookie.com" else "www.youtube.com"
+  in
   let src =
-    "https://www.youtube.com/embed/" ^ Ui_services.uri_encode_component id
+    "https://" ^ host ^ "/embed/" ^ Ui_services.uri_encode_component id
     ^ "?enablejsapi=1" ^ origin_param
     ^ (match start with Some s -> "&start=" ^ s | None -> "")
   in
@@ -1382,9 +1380,9 @@ let macro_video_el ~uuid ~occurrence name arguments hint =
       if hint <> None || looks_like_url url_or_id then
         let width = video_width arguments in
         match input_video url_or_id hint with
-        | Some (Ve_youtube (id, start)) ->
+        | Some (Ve_youtube { id; start; privacy_enhanced }) ->
             video_embed_shell ~macro_name:name ~macro_id:url_or_id ~uuid
-              ~arguments ~occurrence ?width (youtube_iframe id start)
+              ~arguments ~occurrence ?width (youtube_iframe ~privacy_enhanced id start)
         | Some (Ve_iframe src) ->
             video_embed_shell ~macro_name:name ~macro_id:url_or_id ~uuid
               ~arguments ~occurrence ?width (provider_iframe src)

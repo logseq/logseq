@@ -119,7 +119,8 @@ let hosted_youtube source sandbox =
   else
     let uri = Uri.of_string source in
     match Uri.scheme uri, Uri.host uri, String.split_on_char '/' (Uri.path uri) with
-    | Some "https", Some "www.youtube.com", [ ""; "embed"; id ]
+    | Some "https", Some ("www.youtube.com" | "www.youtube-nocookie.com"),
+      [ ""; "embed"; id ]
       when String.length id = 11
            && String.for_all
                 (function 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '_' -> true
