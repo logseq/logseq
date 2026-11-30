@@ -623,6 +623,8 @@ type rect_request = {
   reject_rect : exn -> unit;
 }
 let rect_requests : (int, rect_request) Hashtbl.t = Hashtbl.create 4
+let pending_node_rects : (int, unit) Hashtbl.t = Hashtbl.create 32
+let pending_ref_rects : (string, unit) Hashtbl.t = Hashtbl.create 32
 let next_rect_request = ref 0
 
 let measure_rect identifier =
@@ -636,6 +638,12 @@ let measure_rect identifier =
                                   ("measurement-id", Js.Json.number (float_of_int id))])])) )
 
 let note_node_rect (j : Js.Json.t) : bool =
+  Option.iter (Hashtbl.remove pending_node_rects)
+    (Option.map int_of_float (num_prop "nodeId" j));
+  (match prop "ref" j with
+   | Js.Json.JObject _ as ref_ ->
+       Option.iter (Hashtbl.remove pending_ref_rects) (ref_key_of ref_)
+   | _ -> ());
   (match num_prop "measurement-id" (prop "ref" j) with
    | None -> ()
    | Some number ->
@@ -679,8 +687,24 @@ let note_node_rect (j : Js.Json.t) : bool =
   node_changed || ref_changed
 
 let request_measure (el : element) : unit =
-  Host.dom_op "measure-node"
-    (Js.Json.stringify (Js.Json.JObject [("ref", el)]))
+  let already_pending =
+    match num_prop "node-id" el, ref_key_of el with
+    | Some id, _ ->
+        let id = int_of_float id in
+        if Hashtbl.mem pending_node_rects id then true
+        else (
+          Hashtbl.replace pending_node_rects id ();
+          false)
+    | None, Some key ->
+        if Hashtbl.mem pending_ref_rects key then true
+        else (
+          Hashtbl.replace pending_ref_rects key ();
+          false)
+    | None, None -> true
+  in
+  if not already_pending then
+    Host.dom_op "measure-node"
+      (Js.Json.stringify (Js.Json.JObject [("ref", el)]))
 
 let bounding_rect (el : element) : rect =
   match prop "rect" el with
@@ -703,21 +727,24 @@ let bounding_rect (el : element) : rect =
                 ~default:(Js.Json.JObject [])
           | None -> Js.Json.JObject []))
 
-(* A resolvable element (node-id or "#ref"/"ref-id" handle) whose rect
-   hasn't landed in the stores yet is pending — [bounding_rect] fires
-   the measure-node request, so polling this flips to false once the
-   host replies. Elements the host can't resolve never go pending: an
-   empty rect from them is a real zero, not "unmeasured". *)
+(* A resolvable element (node-id or "#ref"/"ref-id" handle) is pending
+   until the measurement that [bounding_rect] just requested lands. A
+   cached rect may belong to an earlier scroll position, so it must not
+   satisfy a later measurement request. Elements the host can't resolve
+   never go pending: an empty rect from them is a real zero, not
+   "unmeasured". *)
 let rect_pending (el : element) : bool =
   match prop "rect" el with
   | Js.Json.JObject (_ :: _) -> false
   | _ -> (
       match num_prop "node-id" el, ref_key_of el with
       | None, None -> false
-      | _ -> (
-          match bounding_rect el with
-          | Js.Json.JObject [] -> true
-          | _ -> false))
+      | Some id, _ ->
+          ignore (bounding_rect el);
+          Hashtbl.mem pending_node_rects (int_of_float id)
+      | None, Some key ->
+          ignore (bounding_rect el);
+          Hashtbl.mem pending_ref_rects key)
 
 (* <img> natural size — same fire-and-poll convention as rects: the
    "natural-size" dom-op makes the host measure the decoded image and
