@@ -4,10 +4,11 @@ Keep the bundle together and launch it with `./bin/LogseqNative`.
 
 ## Embedded video
 
-Web embeds use the system's WebKitGTK runtime on X11 or WPE WebKit on
-Wayland. For hosted YouTube playback on Debian and Ubuntu, install the
-GStreamer libav plugin through the system package manager before launching
-Logseq.
+Web embeds require the system WebKitGTK runtime on X11. On Wayland, install
+both the WPE WebKit runtime and the WPEBackend-fdo runtime.
+
+For hosted YouTube playback on Debian and Ubuntu, also install the GStreamer
+libav plugin through the system package manager.
 
 ```sh
 sudo apt install gstreamer1.0-libav
