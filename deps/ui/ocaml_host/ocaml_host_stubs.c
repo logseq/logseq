@@ -552,10 +552,9 @@ static bool logseq_menu_key_equivalent(id sender, id event) {
 static void logseq_menu_dispatch(id sender, id event) {
   long tag = ((long (*)(id, SEL))objc_msgSend)(sender,
                                                sel_registerName("tag"));
-  /* SDL already receives physical Edit and Settings shortcuts. Only
-     direct menu actions need a synthetic key; reinjecting an equivalent
-     executes the in-app binding and the menu command together. */
-  if (((tag >= kMenuUndo && tag <= kMenuSelectAll) || tag == kMenuSettings) &&
+  /* SDL already receives physical Edit shortcuts. Only direct menu
+     actions need a synthetic key; reinjecting an equivalent executes twice. */
+  if (tag >= kMenuUndo && tag <= kMenuSelectAll &&
       logseq_menu_key_equivalent(sender, event)) return;
   /* AppKit also dispatches menus inside SDL's unlocked event wait. */
   bool acquire = Caml_state_opt == NULL;

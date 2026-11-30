@@ -7,7 +7,9 @@ let install () =
     Platform.add_event_listener name (fun _ -> Runtime.send action)
   in
   route "menu-toggle-left-sidebar" Action.Toggle_left_sidebar;
-  route "menu-toggle-right-sidebar" Action.Toggle_right_sidebar;
+  Platform.add_event_listener "menu-toggle-right-sidebar" (fun _ ->
+      Runtime.send Action.Toggle_right_sidebar;
+      Option.iter Sidebar_state.ensure_contents !Sidebar_state.st_ref);
   Platform.add_event_listener "menu-reload" (fun _ -> Router.reload ());
   Platform.add_event_listener "menu-new-window" (fun _ ->
       match !(Runtime.current_graph_uuid) with
@@ -38,4 +40,7 @@ let install () =
           if already_open then (
             Settings_state.set_tab t;
             Settings_state.clear_pending_tab ())
-      | None -> Dialogs_state.open_ "settings"))
+      | None ->
+          Settings_state.note_menu_open ();
+          Dialogs_state.open_ "settings";
+          if Settings_state.ready () then Settings_state.set_tab "general"))

@@ -1154,9 +1154,10 @@ let on_normal_key ev =
              (editor/zoom-out's mod+, is block-editing-only) — toggles the
              settings dialog like the cmdk dispatch *)
           ev.Ui_services.prevent_default ();
-          if Dialogs_state.is_open "settings" then
-            Dialogs_state.close_named "settings"
-          else Dialogs_state.open_ "settings"
+          if not (Settings_state.consume_menu_open_shortcut ()) then
+            if Dialogs_state.is_open "settings" then
+              Dialogs_state.close_named "settings"
+            else Dialogs_state.open_ "settings"
       | "z" when mods ev ->
           ev.Ui_services.prevent_default ();
           if shift then A.redo () else A.undo ()
@@ -1643,7 +1644,8 @@ let dispatch_command cid =
   | Some editing, ("editor/follow-link" | "editor/open-link-in-sidebar") ->
       follow_link editing.S.model ~sidebar:(cid = "editor/open-link-in-sidebar")
   | Some editing, "editor/zoom-in" -> A.zoom_to editing.S.uuid
-  | _, "editor/zoom-out" -> A.zoom_out ()
+  | _, "editor/zoom-out" ->
+      if not (Settings_state.consume_menu_open_shortcut ()) then A.zoom_out ()
   | Some editing, "editor/copy-embed" ->
       Ui_services.clipboard_copy (Printf.sprintf "{{embed ((%s))}}" editing.S.uuid)
   | Some editing, "editor/paste-text-in-one-block-at-point" -> paste_text_at_caret editing.S.uuid

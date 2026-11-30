@@ -72,6 +72,19 @@ let open_at tab = pending_tab := Some tab
 
 let clear_pending_tab () = pending_tab := None
 
+(* The macOS menu owns Cmd+comma, while SDL can deliver the same physical
+   key to the in-app keymap immediately afterwards. Remember only a very
+   recent menu open so that duplicate key delivery can be suppressed
+   without affecting direct menu clicks or later shortcuts. *)
+let menu_opened_at = ref (-1.)
+
+let note_menu_open () = menu_opened_at := Js.Date.now ()
+
+let consume_menu_open_shortcut () =
+  let recent = !menu_opened_at >= 0. && Js.Date.now () -. !menu_opened_at < 500. in
+  menu_opened_at := -1.;
+  recent
+
 (* common-util/page-name-sanity-lc approximation: lowercase + strip boundary
    slashes (path normalization is not needed for the settings lookups) *)
 let page_name_lc s =
