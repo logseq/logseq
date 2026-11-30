@@ -472,3 +472,10 @@ Quick Add's composed submit button supplies the localized "Add to today"
 accessibility label. The web retained store requires a nonempty text or label
 even when a button contains labeled children; without it the entire dialog batch
 is rejected. Keyboard and command-palette entry points remain unchanged.
+
+## Windows SDL editor IME composition
+
+The Windows SDL host defaults to `SDL_IME_IMPLEMENTED_UI=composition`.
+SDL sends preedit events for Logseq to draw inline. Windows displays the
+candidate list. Launchers that explicitly set the SDL hint keep their
+configured value.
