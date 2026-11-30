@@ -827,6 +827,9 @@ let editor_el inst ~tree : t =
         @ [ add_filter_btn inst ~tree ~loc:[ 0 ] ~with_label:true ] )
     ]
 
+(* Per-instance clause drafts are re-parsed when source changes externally. *)
+let trees : (int, clause ref * string * string) Hashtbl.t = Hashtbl.create 8
+
 (* Views and query value blocks share the editor; only ownership and
    persistence differ. No synthetic Views instance is needed. *)
 let editor_of_inst inst ~active =
@@ -847,18 +850,21 @@ let editor_of_inst inst ~active =
         Hashtbl.replace refs uuid title;
         V.update inst (fun s -> { s with V.ref_titles = refs }))
     ; save = (fun tree ->
+        let state = V.get inst in
         let qsrc = tree_to_dsl tree in
-        V.update inst (fun s -> { s with V.qsrc });
-        Views_query.save_src ~after:(fun () -> refresh inst) inst qsrc)
+        (* The saved DSL drops single-child AND/OR groups. Keep the
+           editor draft so a second clause can still be added to them. *)
+        Hashtbl.replace trees inst.V.id (ref tree, qsrc, state.V.query_block_uuid);
+        V.update inst (fun s ->
+            { s with V.qsrc; query_builder_revision = s.V.query_builder_revision + 1 });
+        if qsrc <> state.V.qsrc then
+          Views_query.save_src ~after:(fun () -> refresh inst) inst qsrc)
     }
 
 let builder_el inst ~tree ~active : t =
   editor_el
     (editor_of_inst inst ~active)
     ~tree
-
-(* per-inst clause trees, re-parsed when the query source changed *)
-let trees : (int, clause ref * string * string) Hashtbl.t = Hashtbl.create 8
 
 let tree_for inst =
   let state = V.get inst in
