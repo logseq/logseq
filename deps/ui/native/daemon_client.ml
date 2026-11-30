@@ -902,7 +902,7 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
         let db_path =
           Filename.concat (Filename.concat (graphs_dir ()) (encode_graph repo)) "db.sqlite"
         in
-        if repo = t.repo || Hashtbl.mem t.opening repo || Hashtbl.mem t.importing repo
+        if Hashtbl.mem t.opening repo || Hashtbl.mem t.importing repo
            || Sys.file_exists db_path
         then Js.Promise.reject (Failure ("Import target is already in use: " ^ repo))
         else begin
