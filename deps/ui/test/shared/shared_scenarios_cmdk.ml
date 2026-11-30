@@ -296,18 +296,18 @@ let command_palette_filter_does_not_stick
   h.H.check "command palette opens on commands"
     (search_only () && H.exists_class h "cp__cmdk__modal");
   close_palette h;
+  let saved_search = h.storage_get "ls-cmdk-last-search" in
   h.H.check "command palette does not overwrite the last search"
-    (match h.storage_get "ls-cmdk-last-search" with
+    (match saved_search with
      | Some s ->
          contains "\"seeded-pages\"" s && not (contains "\"commands\"" s)
      | None -> false);
-  h.command "editor/toggle-number-list";
-  h.flush ();
-  h.H.check "a closed-palette command does not overwrite the last search"
-    (match h.storage_get "ls-cmdk-last-search" with
-     | Some s ->
-         contains "\"seeded-pages\"" s && not (contains "\"commands\"" s)
-     | None -> false);
+  List.iter (fun command ->
+    h.command command;
+    h.flush ();
+    h.H.check "a closed-palette command preserves the last search"
+      (h.storage_get "ls-cmdk-last-search" = saved_search))
+    ["editor/toggle-number-list"; "editor/new-block"];
   open_palette h;
   h.H.check "cmd-k searches everything after the command palette"
     (H.exists_class h "cp__cmdk__modal" && not (search_only ()));

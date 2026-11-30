@@ -5406,6 +5406,49 @@ let test_delta_merge_sibling_order () =
     ["sorted", [old_c; deleted; removed; a; d; z];
      "unsorted", [d; old_c; z; deleted; a; removed]]
 
+let test_coalesced_root_insertions () =
+  let module D = Page_delta in
+  let pair uuid order = Wire.Array [Wire.Uuid uuid; Wire.String order] in
+  let block_wire uuid order =
+    Wire.Map [Wire.kw "block/uuid", Wire.Uuid uuid;
+              Wire.kw "block/title", Wire.String uuid;
+              Wire.kw "block/order", Wire.String order] in
+  let delta ?(root = "journal") ?(remove = []) base rev uuid order =
+    Wire.Map [Wire.kw "rev", Wire.Int rev; Wire.kw "deleted", Wire.Map [];
+      Wire.kw "blocks", Wire.Map [Wire.Uuid root, block_wire root "a0";
+                                   Wire.Uuid uuid, block_wire uuid order];
+      Wire.kw "children", Wire.Map [Wire.Uuid root, Wire.Map
+        [Wire.kw "base-rev", Wire.Int base; Wire.kw "remove", Wire.Array remove;
+         Wire.kw "upsert", Wire.Array [pair uuid order]]]] in
+  let apply old wire =
+    let p = Option.get (D.parse wire) in
+    let env : D.env = {p; idx_nodes = Hashtbl.create 8; canon_nodes = Hashtbl.create 8;
+      consumed = Hashtbl.create 8; failed = false} in
+    List.iter (fun (b : Model.block) -> Hashtbl.add env.idx_nodes (Option.get b.block_uuid) b) old;
+    D.SMap.iter (fun uuid wire -> Hashtbl.add env.canon_nodes uuid (Decode.block_of_wire wire)) p.canon;
+    let rows = D.renumber_tree (D.splice_children env (Some "journal") old 1) in
+    check "Membership splice remains valid" (not env.failed);
+    rows in
+  let first = delta 1_201 1_203 "new-1" "b0" in
+  let second = delta 1_203 1_205 "new-2" "b1" in
+  let initial = [ {(block "start" "Start") with Model.block_order = Some "a0"};
+    block "new-1" ""; block "new-2" "";
+    {(block "end" "End") with Model.block_order = Some "c0";
+       block_children = [block "nested" "Nested"]} ] in
+  (match D.coalesce_root_insertions ~is_root:(String.equal "journal") [first; second; second] with
+  | Some (combined, revs) ->
+      check "Duplicate confirmation is counted once" (revs = [1_203; 1_205]);
+      check "Combined and sequential canonical rows agree"
+        (apply initial combined = List.fold_left apply initial [first; second])
+  | None -> check "Consecutive root insertions combine" false);
+  List.iter (fun incompatible ->
+    check "Non-composable confirmation sequence stays separate"
+      (D.coalesce_root_insertions ~is_root:(String.equal "journal") [first; incompatible] = None))
+    [delta 1_204 1_205 "new-2" "b1";
+     delta ~root:"other" 1_203 1_205 "new-2" "b1";
+     delta ~remove:[pair "start" "a0"] 1_203 1_205 "new-2" "b1";
+     delta 1_203 1_205 "new-1" "b1"]
+
 let test_delta_preserves_embed_children () =
   let module D = Page_delta in
   List.iter (fun membership ->
@@ -5475,6 +5518,7 @@ let test_delta_recursive_embed () =
 
 let () =
   test_delta_merge_sibling_order ();
+  test_coalesced_root_insertions ();
   test_delta_preserves_embed_children ();
   test_delta_recursive_embed ();
   test_pure_helpers ();

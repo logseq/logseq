@@ -1520,6 +1520,17 @@ let () =
          (int_of_float (content_width ())) !win_h)
   in
   let published_performance = ref None in
+  (* Unchanged scene submissions can occupy the drawable an input frame needs.
+     On slower displays, give the previous frame a refresh interval first. *)
+  let replay_interval = ref 0. in
+  let update_replay_interval () =
+    if Option.is_some metal then
+      replay_interval :=
+        match Result.bind (Sdl.get_window_display_id !win) Sdl.display_refresh_rate with
+        | Ok hz when hz > 0. && hz < Renderer_metrics.target_fps -> 1. /. hz
+        | _ -> 0.
+  in
+  update_replay_interval ();
   let last_presentation_input = ref Float.neg_infinity in
   let note_interaction ~now ~at =
     last_presentation_input := now;
@@ -2968,6 +2979,10 @@ let () =
          | _ -> ());
         dbg "sdl event window=%d" event.window_id;
         metrics.event_count <- metrics.event_count + 1;
+        (match event.kind with
+         | Sdl.Event.Display_changed | Sdl.Event.Window (Display_changed, _, _) ->
+             update_replay_interval ()
+         | _ -> ());
         let backing_changed = match event.kind with
           | Sdl.Event.Window (Moved, _, _) -> incr window_position_epoch; true
           | Sdl.Event.Window ((Pixel_size_changed | Display_scale_changed | Display_changed), _, _) -> true
@@ -4365,10 +4380,11 @@ let () =
       ~backing:use_cocoa ~dirty:(Ui.want_frame ui host || !host_req_repaint || media_dirty) in
     let retry = Host_interaction.presentation_due presentation in
     let retry_input = can_present && pending_input_presentation () in
+    let render_at = perf_s () in
     let frame_due = Renderer_metrics.frame_due ~vsync
-      ~deadline:!frame_deadline ~now:(perf_s ()) in
+      ~deadline:!frame_deadline ~now:render_at in
     let present_interaction = Option.is_some metal && can_present
-      && perf_s () -. !last_presentation_input < 0.75 in
+      && render_at -. !last_presentation_input < 0.75 in
     let input_frame_due = dirty && (frame_due || Option.is_some metrics.input_at) in
     let trace_frame = trace_frames && input_frame_due && metrics.key_downs > keys_before in
     let before_paint = if trace_frame then perf_s () else 0. in
@@ -4386,7 +4402,7 @@ let () =
     else if not dirty && (frame_due || retry_input)
         && Host_interaction.can_render ~replay:replay_mode ~visible:can_present
           ~backing:use_cocoa
-        && (present_interaction || retry
+        && ((present_interaction && render_at -. !last_render >= !replay_interval) || retry
             || Renderer_metrics.panel_due metrics ~now:(perf_s ()) ~last_render:!last_render)
         && (match metal with Some m -> Lui_metal.ready m | None -> true) then begin
       (* Reuse the retained scene between input updates. A fresh scene

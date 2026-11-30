@@ -1715,7 +1715,17 @@ let splice_journals_for ?owner ?(strict = false) ~props (deltas : Wire.t list) :
                      | `Applied -> fold rest
                      | `Unmatched -> Ui_task.resolve false)
                in
-               let* ok = fold deltas in
+               let is_root uuid = Array.exists (fun (page : Model.page) ->
+                 page.page_uuid = Some uuid) arr in
+               let* ok =
+                 match Page_delta.coalesce_root_insertions ~is_root deltas with
+                 | Some (wire, revs) ->
+                     let* ok = fold [wire] in
+                     if ok && Page_delta.checkpoint_current checkpoint
+                        && Page_delta.delta_already_applied wire then
+                       List.iter Page_delta.note_applied revs;
+                     Ui_task.resolve ok
+                 | None -> fold deltas in
                (* Membership-only changes can include the journal's own
                   entity in every delta. Fetch its current fields once
                   after all block changes have been folded. *)

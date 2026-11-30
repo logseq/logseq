@@ -1905,7 +1905,7 @@ and run_command st repo (cid : string) =
       (match shortcut_action cid with
        | Some f -> f ()
        | None -> ());
-      close st (* no local equivalent / editing-context commands *))
+      if (get st).open_ then close st)
 
 
 (* cljs hook-lifecycle-fn! — before/after-command-invoked:<cid> wraps

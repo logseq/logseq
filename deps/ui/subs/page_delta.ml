@@ -533,6 +533,64 @@ let delta_keys (delta : Wire.t) : string list =
            (SSet.fold (fun u acc -> u :: acc) p.deleted []))
   | None -> []
 
+(* Combine adjacent root insert acknowledgements with independent children.
+   The normal splice still applies the resulting membership and canonical rows. *)
+let coalesce_root_insertions ~is_root deltas =
+  let insertion root previous seen parsed =
+    match parsed with
+    | Some p when not (already_applied p.rev)
+                  && SSet.is_empty p.deleted && SMap.cardinal p.canon = 2 ->
+        (match SMap.bindings p.patches with
+         | [parent, {base_rev; remove; upsert=[uuid, order]}]
+           when is_root parent && (root = None || root = Some parent)
+                && (previous = None || previous = Some base_rev)
+                && p.rev > base_rev && SSet.is_empty remove
+                && not (SSet.mem uuid seen) ->
+             (match SMap.find_opt uuid p.canon, SMap.find_opt parent p.canon with
+              | Some canon, Some _ when uuid <> parent && Decode.renderable_child canon ->
+                  let block = Decode.block_of_wire canon in
+                  if block.Model.block_order = Some order && block.block_link = None
+                     && block.block_children = [] && not block.block_is_page
+                  then Some (parent, uuid, order, base_rev, p)
+                  else None
+              | _ -> None)
+         | _ -> None)
+    | _ -> None in
+  let rec collect root first_base last_rev seen canon upserts revs = function
+    | [] ->
+        let revs = List.rev revs in
+        let entries = List.rev_map (fun (uuid, order) ->
+          Wire.Array [Wire.Uuid uuid; Wire.String order]) upserts in
+        let wire = Wire.Map
+          [ Wire.kw "rev", Wire.Int last_rev
+          ; Wire.kw "blocks", Wire.Map (SMap.bindings canon |> List.map (fun (uuid, block) -> Wire.Uuid uuid, block))
+          ; Wire.kw "deleted", Wire.Map []
+          ; Wire.kw "children", Wire.Map [Wire.Uuid root, Wire.Map
+              [ Wire.kw "base-rev", Wire.Int first_base
+              ; Wire.kw "remove", Wire.Array []
+              ; Wire.kw "upsert", Wire.Array entries ]] ] in
+        Some (wire, revs)
+    | d :: remaining ->
+        (match parse d with
+         | Some p when p.rev = last_rev ->
+             (* The request reply can repeat the final deferred broadcast. *)
+             collect root first_base last_rev seen canon upserts revs remaining
+         | parsed ->
+           match insertion (Some root) (Some last_rev) seen parsed with
+           | Some (_, uuid, order, _, p) ->
+             let canon = SMap.fold SMap.add p.canon canon in
+             collect root first_base p.rev (SSet.add uuid seen) canon
+               ((uuid, order) :: upserts) (p.rev :: revs) remaining
+         | None -> None) in
+  match deltas with
+  | d :: (_ :: _ as rest) ->
+      (match insertion None None SSet.empty (parse d) with
+       | Some (root, uuid, order, first_base, p) ->
+           collect root first_base p.rev (SSet.singleton uuid) p.canon
+             [uuid, order] [p.rev] rest
+       | None -> None)
+  | _ -> None
+
 (* apply [delta] to [page]:
    [Unchanged] — delta already applied or irrelevant to this tree (the
    caller must not publish, refetch, or refresh anything);
