@@ -128,9 +128,8 @@ Range bounds use visible shaped text and the current caret, clipped to
 the editor's viewport. During marked-text composition or layout updates,
 range bounds are unavailable. Hidden markup has no independent bounds.
 
-Known rendering gap: when the focused block scrolls above the viewport,
-the painted caret can appear in the title bar. This also affects builds
-before AX range geometry. AppKit reports empty bounds for the clipped caret.
+The painted caret follows the editor's ancestor scroll clips. It disappears
+when scrolled fully out of view while the editor retains focus.
 
 To smoke-test the Metal host, launch a local app bundle with fresh
 `LOGSEQ_ROOT_DIR` and `LOGSEQ_UI_STATE_DIR` directories, the explicit native
@@ -150,7 +149,9 @@ To smoke-test the Metal host, launch a local app bundle with fresh
    follows the new locations and stops hitting clipped content at old locations.
    On a wrapped block, compare `AXRangeForLine` with `AXLineForIndex`.
    Query a visible character with `AXBoundsForRange` and repeat after moving
-   or narrowing the window. A fully clipped range reports zero bounds.
+   or narrowing the window. A fully clipped range reports zero bounds. Scroll
+   the focused editor fully above the journal and check that its caret
+   disappears without painting over the title bar. Scroll back to see it again.
 5. On a wrapped block, start an IME composition and check that AX still
    reports the committed text, logical line ranges, and empty range bounds.
    Cancel the composition and check that the original visual lines and
