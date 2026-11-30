@@ -1674,6 +1674,11 @@ a.page-title {
 .ls-block h2,
 .editor-inner .h2.uniline-block,
 .block-editor.uniline-block.h2 {
+  font-size: 1.5rem;
+  min-height: 1.5em;
+  line-height: 1.38em;
+}
+
 .ls-block {
   flex: 1;
   position: relative;
@@ -1687,11 +1692,6 @@ a.page-title {
   &.selected {
     border-radius: 4px;
   }
-}
-
-  font-size: 1.5rem;
-  min-height: 1.5em;
-  line-height: 1.38em;
 }
 
 .ls-block h3,
