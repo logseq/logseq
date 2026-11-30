@@ -431,10 +431,16 @@ let ac_popover (st : S.t) : t =
              (fun (v : S.view) ->
                match v.S.ac with
                | Some a ->
-                   At ( Option.value a.S.flipx ~default:a.S.x
-                   , (match a.S.flip with
-                      | Some (top', _) -> top'
-                      | None -> a.S.y +. popup_anchor_dy) )
+                   let x = Option.value a.S.flipx ~default:a.S.x in
+                   let y =
+                     match a.S.flip with
+                     | Some (top', _) -> top'
+                     | None -> a.S.y +. popup_anchor_dy
+                   in
+                   (match a.S.editor with
+                    | Some { Editor_state.scope = "quick-add"; _ } ->
+                        At_target { x; y; owner = "quick-add" }
+                    | _ -> At (x, y))
                | None -> At (0., 0.))
              vs)
      ~available_height:(reactive
