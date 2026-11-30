@@ -113,7 +113,9 @@ let () =
   let path = Filename.temp_file "native image café 中文 # %20 " ".png" in
   Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
     Out_channel.with_open_bin path (fun output -> output_bytes output (png ()));
-    let encoded = String.split_on_char '/' path |> List.map Uri.pct_encode |> String.concat "/" in
+    let canonical = Platform_native.resource_url path in
+    let canonical_uri = Uri.of_string canonical in
+    let encoded = Uri.path canonical_uri in
     let url = Uri.to_string (Uri.make ~scheme:"file" ~path:encoded ()) in
     let executor,pump = Lui_resource.executor_queued () and changes = ref [] in
     let images = Host_images.create ~executor ~on_change:(fun id -> changes := id :: !changes) () in
@@ -121,8 +123,7 @@ let () =
       let store = Lui_store.create () in
       let apply ops = let patch=batch ops in
         Lui_store.apply_batch store patch;Host_images.sync_batch images store patch in
-      let canonical = Platform_native.resource_url path in
-      let decoded = Uri.pct_decode (Uri.path (Uri.of_string canonical)) in
+      let decoded = Platform_native.file_uri_path canonical_uri in
       check (Printf.sprintf "Resource URL must preserve the path: %S -> %S, expected %S" canonical decoded path)
         (decoded = path);
       let local = Uri.to_string (Uri.make ~scheme:"file" ~host:"localhost" ~path:encoded ()) in
@@ -251,7 +252,10 @@ let () = begin
       ignore (pump ());Host.drain ();
       expect "Truncated and malformed JPEG reject without a bitmap" (Host_images.image_of images 1=None)))
     (let without_end_marker encoded = Bytes.sub encoded 0 (Bytes.length encoded - 2) in
-     let strict_truncation = if Host_platform.is_macos then [] else [without_end_marker (jpeg_baseline ())] in
+     (* Image I/O and WIC can recover a complete scan without the end marker. *)
+     let strict_truncation =
+       if Host_platform.is_macos || Sys.win32 then []
+       else [without_end_marker (jpeg_baseline ())] in
      [Bytes.sub (jpeg_baseline ()) 0 200] @ strict_truncation @
      [bytes_of_hex "ffd8ffe000104a46494600"]);
   let path=Filename.temp_file "native-jpeg-file" ".jpg" in
@@ -260,25 +264,28 @@ let () = begin
     let local=try Some (Host_icons.file_image path) with _ -> None in
     expect "Local file images use the same JPEG decoder"
       (match local with Some image -> image.Lui_scene.iw=16 && image.ih=8 | None -> false));
-  let webp=bytes_of_hex "52494646220000005745425056503820160000003001009d012a010001000ec0fe25a400037000000000" in
-  expect "platform decoder handles WebP outside the bundled codec set"
-    (match Host_image.decode webp with
-     | Ok image -> image.Lui_scene.iw=1 && image.ih=1 && Bytes.length image.ipix=4
-     | Error _ -> false);
-  expect "truncated WebP rejects without a bitmap"
-    (match Host_image.decode (Bytes.sub webp 0 (Bytes.length webp - 2)) with
-     | Ok _ -> false
-     | Error _ -> true);
   let oriented_webp=bytes_of_hex "524946465200000057454250565038580a000000080000000100000000005650384c110000002f010000000fb0fff31ff31f1532a2ff0100455849461a00000049492a0008000000010012010300010000000600000000000000" in
-  expect "WebP EXIF orientation rotates dimensions and pixels"
-    (match Host_image.decode oriented_webp with
-     | Ok image ->
-       let pixel offset channel = Bytes.get_uint8 image.Lui_scene.ipix (offset + channel) in
-       image.Lui_scene.iw=1 && image.ih=2 &&
-       pixel 0 0 > 200 && pixel 0 1 < 80 &&
-       pixel 4 1 > 200 && pixel 4 0 < 80
-     | Error _ -> false);
-  if not Host_platform.is_macos then begin
+  (* Base Windows installations do not guarantee a WIC WebP codec. *)
+  if not Sys.win32 then begin
+    let webp=bytes_of_hex "52494646220000005745425056503820160000003001009d012a010001000ec0fe25a400037000000000" in
+    expect "platform decoder handles WebP outside the bundled codec set"
+      (match Host_image.decode webp with
+       | Ok image -> image.Lui_scene.iw=1 && image.ih=1 && Bytes.length image.ipix=4
+       | Error _ -> false);
+    expect "truncated WebP rejects without a bitmap"
+      (match Host_image.decode (Bytes.sub webp 0 (Bytes.length webp - 2)) with
+       | Ok _ -> false
+       | Error _ -> true);
+    expect "WebP EXIF orientation rotates dimensions and pixels"
+      (match Host_image.decode oriented_webp with
+       | Ok image ->
+         let pixel offset channel = Bytes.get_uint8 image.Lui_scene.ipix (offset + channel) in
+         image.Lui_scene.iw=1 && image.ih=2 &&
+         pixel 0 0 > 200 && pixel 0 1 < 80 &&
+         pixel 4 1 > 200 && pixel 4 0 < 80
+       | Error _ -> false)
+  end;
+  if not Host_platform.is_macos && not Sys.win32 then begin
     let without_exif_flag = Bytes.copy oriented_webp in
     Bytes.set without_exif_flag 20 '\000';
     expect "Linux WebP ignores EXIF without the VP8X feature flag"

@@ -1,4 +1,5 @@
 #include <caml/alloc.h>
+#include <caml/fail.h>
 #include <caml/mlvalues.h>
 
 #if defined(_WIN32)
@@ -27,6 +28,17 @@ static bool has_usable_address(const struct sockaddr *address) {
   return false;
 }
 #endif
+
+CAMLprim value logseq_native_process_id(value process) {
+#if defined(_WIN32)
+  /* OCaml's Windows create_process returns a HANDLE for waitpid. */
+  DWORD pid = GetProcessId((HANDLE)Long_val(process));
+  if (pid == 0) caml_failwith("Could not read the db-worker process ID");
+  return Val_long(pid);
+#else
+  return process;
+#endif
+}
 
 CAMLprim value logseq_native_network_online(value unit) {
   (void)unit;

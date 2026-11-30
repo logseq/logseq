@@ -10,8 +10,9 @@ as experimental. Only the native SQLite database worker is shipped; SQLite WASM
 and zvec binaries are rejected by the builder. Platform-specific source and
 stub builds do not establish runtime acceptance on another operating system.
 
-The SDL host has build targets for macOS and Linux. It uses LUI's CoreText/AppKit
-backends on macOS and Pango/Fontconfig plus `lui.shell_linux` on Linux.
+The SDL host has build targets for macOS, Linux, and Windows. It uses LUI's
+CoreText/AppKit backends on macOS, Pango/Fontconfig and `lui.shell_linux` on Linux,
+and DirectWrite and `lui.shell_windows` on Windows.
 macOS uses Metal by default and measures FPS from drawable presentation
 feedback. `LUI_GPU=cocoa` selects Core Animation presentation of rasterized
 IOSurface bands, using four raster workers by default. Linux uses OpenGL.
@@ -19,6 +20,8 @@ In-app menus use AppKit on macOS and the shared LUI overlay on Linux.
 On Linux, `LUI_GPU=cpu` selects LUI's software rasterizer and SDL presentation
 without requesting an OpenGL window or context. Linux graphics failures
 are reported rather than silently switching to an invisible renderer.
+Windows uses LUI's software rasterizer and exposes semantic controls through
+Windows UI Automation.
 
 The native entry requires an explicit JSON caret capability before mounting
 views. This host passes `{"paintsCaret":true}` because its glyph-layout painter
@@ -85,6 +88,30 @@ runtimes. Set `DEVELOPER_DIR` to the selected Xcode's `Contents/Developer`
 directory and check `xcodebuild -version` and
 `xcrun --sdk macosx --show-sdk-version`.
 
+Windows x64 requires a native OCaml/MinGW opam switch, Node.js with the
+repository's JavaScript dependencies installed, Python 3, Git Bash, and
+`pkg-config` on `PATH`. Set `SDL3_DIR` to the SDL3 MinGW x64 SDK directory
+that contains `bin/SDL3.dll`. Keep Git Bash ahead of the WSL Bash shim on
+`PATH` for the Dune rules. The pinned LUI SDK includes the Windows UI
+Automation, DirectWrite, and WebView2 fixes from
+[LUI #446](https://github.com/logseq/lui/pull/446),
+[LUI #447](https://github.com/logseq/lui/pull/447), and
+[LUI #445](https://github.com/logseq/lui/pull/445). Set `SDL3_DIR` before
+running the opam dependency script below so LUI compiles with SDL3 support.
+If LUI was already built without SDL3, use a fresh switch or pass a checkout
+of the pinned revision with `--lui-source`. Use a short build path to stay
+within toolchain path limits:
+
+```powershell
+python deps/ui/ocaml_host/build.py --build-root ../native-build
+```
+
+The Windows package starts from `logseq-native/bin/LogseqNative.exe`. Keep
+the worker and DLLs in `bin` and the assets in the sibling `Resources`
+directory. WebView2 overlays require the Microsoft Edge WebView2 Runtime.
+Windows image decoding uses WIC. WebP, AVIF, and HEIC availability depends
+on the WIC codecs installed on the system.
+
 From the repository root, with the OCaml switch selected:
 
 ```sh
@@ -112,6 +139,8 @@ Linux stores UI state under `$XDG_STATE_HOME/logseq`, or
 Application Support location and LaunchAgent behavior. Linux does not
 install a LaunchAgent. Automatic Linux desktop appearance detection is
 not wired yet; the app's theme preference remains available.
+Windows stores UI state under `%LOCALAPPDATA%\Logseq` and also accepts
+`LOGSEQ_UI_STATE_DIR`.
 
 ## macOS accessibility
 
@@ -157,7 +186,10 @@ To smoke-test the Metal host, launch a local app bundle with fresh
    Cancel the composition and check that the original visual lines and
    screen bounds return.
 
-Linux AT-SPI is attached by the Linux host. Windows UI Automation requires its own host integration.
+Linux exposes the semantic tree through AT-SPI.
+Windows publishes the same semantic tree through UI Automation. Inspect
+the SDL window with a UI Automation client and repeat the control,
+editor, and geometry checks above.
 
 ## Packaging
 
