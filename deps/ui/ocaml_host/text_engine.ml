@@ -582,10 +582,19 @@ let text_flow t id offered =
     {Lui_paint.flow_width=layout.lay_width*.scale;flow_height=layout.lay_height*.scale;
       flow_rects=rects}) (shaped_flow t id offered)
 
+(* Layout snaps both edges independently, so the paint rectangle can be
+   up to one device pixel narrower than the width used for measurement. *)
+let text_fit_width width =
+  if width > 0. then width +. 1. else width
+
 let shaped_flow_in_rect t id rect =
   Option.bind (flow_body t id) (fun _ ->
-    let rect=Lui_paint.text_flow_content_rect ~scale:(t.scale ()) (t.store ()) id rect in
-    Option.map (fun (body,layout) -> body,layout,rect) (shaped_flow t id rect.w))
+    let store = t.store () in
+    let rect = Lui_paint.text_flow_content_rect ~scale:(t.scale ()) store id rect in
+    let width =
+      if num_prop store id "line-clamp" = Some 1. then text_fit_width rect.w
+      else rect.w in
+    Option.map (fun (body,layout) -> body,layout,rect) (shaped_flow t id width))
 
 let flow_surface t id rect =
   Option.map (fun (body,layout,(rect:Lui_scene.rect)) ->
@@ -613,12 +622,7 @@ let text_layout t id (r : Lui_scene.rect) s =
     else match Lui_store.kind store id with
     | "text" | "label" | "paragraph" | "heading" | "dialog" | "sheet" | "drawer"
     | "popover" | "alert" ->
-      (* LUI's pixel-snapping contract edge-rounds every exported rect,
-         which can trim up to 1 device px off a box layout sized to its
-         fractional intrinsic width (0.5 px per edge). Wrapping at the
-         snapped width then broke shrink-wrapped single lines ("Oct
-         13th, / 2026", "Secon-d"). Give the wrap that 1 px back. *)
-      (w' +. 1.) /. scale
+      text_fit_width w' /. scale
     | _ -> 0.
   in
   let layout = Lui_text.Cache.layout (layout_cache t id) font s ~width:wrap_w
@@ -690,7 +694,7 @@ let text_ops t id r fg s =
   let w' = Float.max 0. (r.w -. ((tp.tp_pad_left +. tp.tp_pad_right) *. scale)) in
   let lines =
     if Lui_store.string_prop store id "text-overflow" = Some "ellipsis"
-       && layout.lay_width *. scale > w' then
+       && layout.lay_width *. scale > text_fit_width w' then
       match Lui_text.truncate ~width:(w' /. scale) layout.lay_base s with
       | Some line -> [|line,layout.lay_lines.(0).ll_baseline|]
       | None -> [||]

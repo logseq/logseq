@@ -206,12 +206,18 @@ let slot_value (rk : W.t) : W.t option =
   | W.Array (W.Keyword "views" :: _ :: _) ->
       Some
         (W.Array (List.map (fun (u, _, _) -> W.Uuid u) !views_list))
-  | W.Array [W.Keyword "view-data";W.Uuid vu;ctx] when flag_view vu "windowed-refs" ->
+  | W.Array [W.Keyword "view-data";W.Uuid vu;ctx]
+    when flag_view vu "windowed-refs" || flag_view vu "windowed-objects" ->
       let rows = Hashtbl.find view_rows vu in
       let limit = Option.get (W.map_get_int ctx "initial-row-count") in
-      Some (W.Map [kw "count",W.Int (List.length rows);
-        kw "rows",W.Array (List.filteri (fun i _ -> i<limit) rows |> List.map (fun (u,_) -> W.Uuid u));
-        kw "properties",W.Array [kw "block/title"]])
+      let offset = Option.value (W.map_get_int ctx "row-offset") ~default:0 in
+      if limit > 1000 then
+        Some (W.Map [kw "error", W.Map [kw "message", W.String "Invalid view resource context"]])
+      else
+        Some (W.Map [kw "count",W.Int (List.length rows);
+          kw "rows",W.Array (List.filteri (fun i _ -> i >= offset && i - offset < limit) rows
+            |> List.map (fun (u,_) -> W.Uuid u));
+          kw "properties",W.Array [kw "block/title"]])
   | W.Array (W.Keyword "view-data" :: W.Uuid vu :: _) ->
       Some (view_data_value vu)
   | W.Array (W.Keyword "query" :: spec :: _) -> Some (query_value spec)
@@ -965,8 +971,8 @@ let configured_journal_queries (h : (_, _) Shared_scenarios_views.host) ~before_
     =Some ("ls-block-" ^ uuid)) (M.all_nodes mounted.S.tree) in
   h.after 30 (fun () ->
     S.flush mounted;
-    check "Initial configured query counts arrive before held view data"
-      (header mounted<>None && List.mem "thread-api/get-view-data" (h.pending ()));
+    check "Initial configured query results wait for their view data"
+      (header mounted=None && List.mem "thread-api/get-view-data" (h.pending ()));
     ignore (Lui_app.send mounted.S.app (Action.Journals_loaded [page]));
     S.flush mounted;
     h.release "thread-api/get-view-data";
@@ -1173,6 +1179,40 @@ let short_page_spacing ~finish =
                 (value ()=0.);
               ignore (Lui_app.dispose mounted.S.app); Runtime.app_flush := previous_flush; finish ()))))))
 
+let class_objects_beyond_worker_limit (h : (_, _) Shared_scenarios_views.host) ~finish =
+  let previous_worker = !Runtime.worker in
+  let view = "class-objects-window" in
+  let rows = List.init 1001 (fun i -> "window-page-" ^ string_of_int i) in
+  let last = List.nth rows 1000 in
+  install_worker ();
+  Hashtbl.replace view_flags view ["windowed-objects"];
+  Hashtbl.replace view_rows view (List.map (fun uuid -> uuid, uuid) rows);
+  let inst = Views_state.make ~sched:(Signal.scheduler ())
+      ~kind:(Views_state.KTagPage "window-class") ~feature:"class-objects"
+      ~owner:(W.Uuid "window-class") in
+  Views_state.update inst (fun state -> { state with view_uuid = view });
+  let loaded () =
+    let state = Views_state.get inst in
+    Views_view.row_uuids_of state.data, state.view_error, Hashtbl.mem state.blocks last
+  in
+  Views_view.load_view_data ~fetch_limit:1000 inst;
+  h.after 30 (fun () ->
+    let prefix = loaded () in
+    Views_view.load_more_rows inst;
+    let pending = loaded () in
+    h.after 30 (fun () ->
+      let paginated = loaded () in
+      Views_view.refresh inst;
+      h.after 30 (fun () ->
+        check "Class objects retain their rows while loading and refreshing past the worker window limit"
+          (let initial, error, _ = prefix in
+           List.length initial = 1000 && error = None && pending = prefix
+           && paginated = (rows, None, true) && loaded () = paginated);
+        Hashtbl.remove view_flags view;
+        Hashtbl.remove view_rows view;
+        Runtime.worker := previous_worker;
+        finish ())))
+
 let run ~session ~finish =
   query_result_replacement ();
   let h = host () in
@@ -1180,4 +1220,5 @@ let run ~session ~finish =
     ~before_worker_restore:(fun finish -> configured_journal_reload h ~mounted:session ~finish)
     ~finish:(fun () -> short_page_spacing ~finish:(fun () ->
     grouped_entity_headers h ~finish:(fun () ->
-      Shared_scenarios_views.run h ~finish))))))
+      Shared_scenarios_views.run h ~finish:(fun () ->
+        class_objects_beyond_worker_limit h ~finish)))))))

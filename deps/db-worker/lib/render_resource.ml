@@ -1997,7 +1997,11 @@ let view_feature_types =
 
 let view_context_keys =
   [ "feature-type"; "sorting"; "filters"; "input"; "group-by-property-ident"
-  ; "initial-row-count"; "row-offset"; "query-row-uuids" ]
+  ; "initial-row-count"; "row-offset"; "query-row-uuids"; "all-pages-table?" ]
+
+let all_pages_table_columns =
+  [ "block/uuid"; "block/name"; "block/title"; "block/tags"; "block/created-at"
+  ; "block/updated-at" ]
 
 let view_owner db (owner_lookup : Wire.t) : entity =
   match owner_lookup with
@@ -2113,6 +2117,14 @@ let require_view_context (context : Wire.t) : (Wire.t * Wire.t) list =
         && (match List.assoc_opt (Wire.keyword "row-offset") kvs with
             | Some (Wire.Int n) ->
                 List.mem_assoc (Wire.keyword "initial-row-count") kvs && n >= 0
+            | None -> true
+            | _ -> false)
+        && (match List.assoc_opt (Wire.keyword "all-pages-table?") kvs with
+            | Some (Wire.Bool true) ->
+                List.assoc_opt (Wire.keyword "feature-type") kvs
+                  = Some (Wire.keyword "all-pages")
+                && List.mem "initial-row-count" keys
+                && not (List.mem "group-by-property-ident" keys)
             | None -> true
             | _ -> false)
         && (match List.assoc_opt (Wire.keyword "query-row-uuids") kvs with
@@ -2418,7 +2430,73 @@ let query_property_maps db (idents : Wire.t) : Wire.t =
          | _ -> None)
        items)
 
-let normalize_view_data db (result : Wire.t) (grouped : bool) : Wire.t =
+(* A small reverse index is cheaper to read once than to seek for every
+   page. Bound the scan so dense graphs keep the per-target index lookup. *)
+let table_reverse_ids db ~limit attr =
+  let sources = Hashtbl.create 32 in
+  let rec collect remaining seq =
+    match seq () with
+    | Seq.Nil ->
+        (fun id ->
+          match Hashtbl.find_opt sources id with
+          | Some ids -> List.to_seq ids
+          | None -> Seq.empty)
+    | Seq.Cons _ when remaining = 0 -> Render_snapshot.reverse_ids db attr
+    | Seq.Cons (({ e; v = Ref target; _ } : datom), tail) ->
+        let ids = Option.value (Hashtbl.find_opt sources target) ~default:[] in
+        Hashtbl.replace sources target (e :: ids);
+        collect (remaining - 1) tail
+    | Seq.Cons (_, tail) -> collect (remaining - 1) tail
+  in
+  collect limit (datoms db Avet ~a:attr ())
+
+(* A flat All Pages table needs every scroll position to be addressable.
+   Emit ordered cells without repeating the field names on the wire. *)
+let all_pages_table_rows db rows =
+  let cache = Render_snapshot.new_batch_cache () in
+  let limit = min 2048 (List.length rows) in
+  let refs = table_reverse_ids db ~limit "block/refs" in
+  let aliases = table_reverse_ids db ~limit "block/alias" in
+  let lookup_reverse attr = if attr = "block/refs" then refs else aliases in
+  let tag_values = Hashtbl.create 32 in
+  let project_tag id =
+    match Hashtbl.find_opt tag_values id with
+    | Some wire -> wire
+    | None ->
+        let wire = Plain_value.attribute_value_to_plain db "block/tags" (Ref id) in
+        Hashtbl.replace tag_values id wire;
+        wire
+  in
+  List.map (function
+    | Wire.Int id ->
+        let uuid = ref Wire.Nil and name = ref Wire.Nil and title = ref None in
+        let created = ref Wire.Nil and updated = ref Wire.Nil in
+        let tags = ref [] and alias_ids = ref [] and ident = ref None in
+        fold_datoms (fun () (d : datom) ->
+          match d.a, d.v with
+          | "block/uuid", Uuid u -> uuid := Wire.String u
+          | "block/name", v -> name := Ds_wire.transit_of_value v
+          | "block/title", v -> title := Some v
+          | "block/tags", Ref tag -> tags := tag :: !tags
+          | "block/alias", Ref alias -> alias_ids := alias :: !alias_ids
+          | "db/ident", v -> ident := Some v
+          | "block/created-at", v -> created := Ds_wire.transit_of_value v
+          | "block/updated-at", v -> updated := Ds_wire.transit_of_value v
+          | _ -> ()) () db Eavt ~e:id ();
+        let title =
+          match Render_snapshot.renderer_display_title db !title id with
+          | Some text -> Wire.String text
+          | None -> Wire.Nil
+        in
+        let count = Render_snapshot.block_refs_count ~cache db ~lookup_reverse
+            ~tag_ids:!tags ~ident_v:!ident ~alias_ids:!alias_ids id in
+        Wire.Array
+          [ !uuid; Wire.Int id; !name; title
+          ; (match count with Some n -> Wire.Int n | None -> Wire.Nil)
+          ; Wire.Array (List.rev_map project_tag !tags); !created; !updated ]
+    | row -> fail "Invalid All Pages table row" [(Wire.keyword "row", row)]) rows
+
+let normalize_view_data ?(all_pages_table = false) db (result : Wire.t) (grouped : bool) : Wire.t =
   match result with
   | Wire.Map kvs ->
       let data = Option.value (Plain_value.map_get "data" kvs) ~default:(Wire.Array []) in
@@ -2428,6 +2506,9 @@ let normalize_view_data db (result : Wire.t) (grouped : bool) : Wire.t =
           normalize_grouped_list_view_data db count data
         else if grouped then
           normalize_grouped_view_data db count data
+        else if all_pages_table then
+          [ (Wire.keyword "partition", Wire.keyword "flat"); (Wire.keyword "count", count)
+          ; (Wire.keyword "table-rows", Wire.Array (all_pages_table_rows db (wire_rows data))) ]
         else
           [ (Wire.keyword "partition", Wire.keyword "flat"); (Wire.keyword "count", count)
           ; (Wire.keyword "rows", normalize_view_rows db (wire_rows data)) ]
@@ -2501,6 +2582,7 @@ let render_view_data db key _runtime =
   let view_uuid = require_uuid "view-uuid" (List.nth key 1) in
   let ctx = require_view_context (List.nth key 2) in
   let get k = List.assoc_opt (Wire.keyword k) ctx in
+  let all_pages_table = get "all-pages-table?" = Some (Wire.Bool true) in
   let feature_type =
     match get "feature-type" with
     | Some (Wire.Keyword f) -> f
@@ -2575,7 +2657,7 @@ let render_view_data db key _runtime =
           (fun (k, _) ->
             match k with
             | Wire.Keyword ("feature-type" | "query-row-uuids" | "initial-row-count"
-                          | "row-offset") -> false
+                          | "row-offset" | "all-pages-table?") -> false
             | _ -> true)
           ctx
         @ [ (Wire.keyword "view-feature-type", Wire.keyword feature_type) ]
@@ -2594,7 +2676,7 @@ let render_view_data db key _runtime =
       in
       let result = Db_view.get_view_data db (Some view.id) (Wire.Map opt_pairs) in
       let value =
-        normalize_view_data db result (Option.is_some config.vc_group_by)
+        normalize_view_data ~all_pages_table db result (Option.is_some config.vc_group_by)
       in
       let include_row_previews =
         Option.is_some (get "initial-row-count")
@@ -2630,7 +2712,9 @@ let render_view_data db key _runtime =
                @ (match query_block with
                   | Some qb -> [ watch_entity (uuid_of qb) ]
                   | None -> [])
-               @ (if include_row_previews then [ watch_attr "block/title" ] else []))
+               @ (if all_pages_table then
+                    List.map watch_attr ("block/refs" :: "block/alias" :: all_pages_table_columns)
+                  else if include_row_previews then [ watch_attr "block/title" ] else []))
       in
       (watch, value)
 
