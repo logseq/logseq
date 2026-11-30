@@ -442,10 +442,10 @@ and node ~model () : t =
                                            with_selection_anchor ~scope:owner_scope
                                              ~trigger:"sb-mor" sel (fun (x, y, w, h) ->
                                                Option.iter (fun st ->
-                                                 let can_cut = can_cut sel eligibility in
+                                                 let allow_cut = can_cut sel eligibility in
                                                  Popups_state.open_cm
                                                    ~scope:(Editor_state.selection_scope ())
-                                                   ~allow_cut:can_cut ~allow_delete:can_cut st
+                                                   ~allow_cut ~allow_delete:allow_cut st
                                                    ~ax:(x +. w /. 2.) ~atop:y ~abot:(y +. h)
                                                    ~block_id:first ~multi:true)
                                                  !Popups_state.active))
