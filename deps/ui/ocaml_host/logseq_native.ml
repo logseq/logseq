@@ -39,6 +39,7 @@ external native_register_fonts : string -> unit
   = "logseq_native_register_fonts"
 
 external native_menu_theme : bool -> unit = "logseq_native_menu_theme"
+external native_window_always_on_top : int -> bool -> unit = "logseq_native_window_always_on_top"
 
 (* ocaml_host_stubs.c: installs the real NSMenu main menu. Every item
    carries a command tag forwarded to the "ocaml_host_menu_command"
@@ -2399,6 +2400,7 @@ let () =
     push_menu_key ~down:true ~scancode ~keymod;
     push_menu_key ~down:false ~scancode ~keymod:(Sdl.get_mod_state ())
   in
+  let always_on_top = ref false in
   let menu_command tag =
     dbg "menu-command %d" tag;
     match tag with
@@ -2428,6 +2430,9 @@ let () =
            [| "open"; "https://docs.logseq.com" |]
            Unix.stdin Unix.stdout Unix.stderr)
     | 19 -> Native_embed.platform_event "menu-new-window\n{}"
+    | 20 ->
+      always_on_top := not !always_on_top;
+      native_window_always_on_top (Sdl.get_window_id !win) !always_on_top
     | _ -> ()
   in
   Callback.register "ocaml_host_menu_command" menu_command;

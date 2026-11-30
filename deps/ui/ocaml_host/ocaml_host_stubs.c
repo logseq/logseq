@@ -370,6 +370,21 @@ CAMLprim value loadIconNames(value arg) {
   return Val_unit;
 }
 
+static void logseq_set_window_always_on_top(SDL_Window *window, bool enabled);
+
+CAMLprim value logseq_native_window_always_on_top(value id_v, value enabled_v) {
+  SDL_Window *window = SDL_GetWindowFromID(Int_val(id_v));
+  if (!window) caml_invalid_argument("Always-on-top requires a live window");
+  logseq_set_window_always_on_top(window, Bool_val(enabled_v));
+  return Val_unit;
+}
+
+#if !defined(__APPLE__)
+static void logseq_set_window_always_on_top(SDL_Window *window, bool enabled) {
+  if (!SDL_SetWindowAlwaysOnTop(window, enabled)) caml_failwith(SDL_GetError());
+}
+#endif
+
 #if defined(__APPLE__)
 #include <objc/objc.h>
 #include <objc/message.h>
@@ -381,6 +396,15 @@ CAMLprim value loadIconNames(value arg) {
 #include <math.h>
 #include <sys/resource.h>
 #include <unistd.h>
+
+/* Keep the level change in AppKit: routing the same operation through
+   SDL was observed to terminate the host shortly after menu activation. */
+static void logseq_set_window_always_on_top(SDL_Window *window, bool enabled) {
+  id native_window = (id)logseq_cocoa_window(window);
+  if (!native_window) caml_failwith("Always-on-top requires a Cocoa window");
+  ((void (*)(id, SEL, long))objc_msgSend)(
+      native_window, sel_registerName("setLevel:"), enabled ? 3L : 0L);
+}
 
 CAMLprim value logseq_native_memory_usage(value unit_v) {
   CAMLparam1(unit_v);
@@ -459,7 +483,8 @@ enum {
   kMenuZoom,
   kMenuClose,
   kMenuHelp,
-  kMenuNewWindow
+  kMenuNewWindow,
+  kMenuAlwaysOnTop
 };
 
 static id logseq_menu_target = nil;
@@ -496,6 +521,12 @@ static void logseq_menu_dispatch(id sender, id event) {
     (void)Is_exception_result(res);
   }
   if (acquire) caml_release_runtime_system();
+  if (tag == kMenuAlwaysOnTop) {
+    long state = ((long (*)(id, SEL))objc_msgSend)(
+        sender, sel_registerName("state"));
+    ((void (*)(id, SEL, long))objc_msgSend)(
+        sender, sel_registerName("setState:"), state == 0 ? 1 : 0);
+  }
 }
 
 static void logseq_menu_action(id self, SEL _cmd, id sender) {
@@ -625,6 +656,8 @@ CAMLprim void logseq_native_install_menus(void) {
     menu_add_item(winm, "Zoom", "", 0, kMenuZoom);
     menu_add_sep(winm);
     menu_add_item(winm, "Close", "w", modCmd, kMenuClose);
+    menu_add_sep(winm);
+    menu_add_item(winm, "Always on Top", "", 0, kMenuAlwaysOnTop);
     ((void (*)(id, SEL, id))objc_msgSend)(
         app, sel_registerName("setWindowsMenu:"), winm);
 
