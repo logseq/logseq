@@ -445,13 +445,13 @@ let ctx_of ?state inst : W.t =
     match inst.feature, s.group_by with
     | "all-pages", None
       when s.display_type = "table" && s.view_uuid <> ""
-           && not (Ui_services.env_native_block_controls ()) ->
+           && Virt_list.table_windows_supported () ->
         let n =
           Ui_services.dom_viewport_height () /. 33.
           |> max 0. |> ceil |> int_of_float
         in
         base @ [ W.kw "all-pages-table?", W.Bool true
-               ; W.kw "initial-row-count", W.Int (min Views_wire.max_row_window (max 32 (n + 12))) ]
+               ; W.kw "initial-row-count", W.Int (min Views_wire.max_row_window (max 32 (n + 4))) ]
     | ("all-pages" | "class-objects"), None ->
         let n =
           Ui_services.dom_viewport_height () /. 33.

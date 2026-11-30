@@ -23,10 +23,11 @@ For example, request `[:view-data view-uuid {:feature-type :all-pages
 64 rows starting at index 100. Size the scroll range from `:count`.
 The option applies to ungrouped views only.
 
-The virtualized Web All Pages table keeps the current viewport visible during
-a window request and moves to the requested offset when its rows arrive.
-The scrollbar thumb reflects the requested offset. Wheel, Home, and End use
-the same scroll behavior.
+The virtualized All Pages table on Web and the SDL desktop host keeps the
+current viewport visible during a window request and moves to the requested
+offset when its rows arrive. Wheel, Home, End, and scrollbar dragging all
+request windows by position. On both hosts, the thumb shows the requested
+position during a drag.
 
 ## Closed property choice labels
 

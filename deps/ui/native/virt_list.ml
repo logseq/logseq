@@ -214,11 +214,64 @@ let list ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
    must not re-emit the whole stream). *)
 type 'a window = { first : int; count : int; items : 'a array }
 
-let windowed ~label:_ ~entry_href:_ ~row_height ~source ~load_window:_ ~key_of ~render : Lui_elements.t =
-  list ~estimate_size:(fun _ -> row_height) ~key_of ~render
-    ~data_sig:(fun ctx ->
-      Some (Signal.own_signal ctx.Lui_ui.ui_scope (Signal.map (fun w -> w.items) source)))
-    (Signal.get source).items
+let table_windows = ref false
+let enable_table_windows () = table_windows := true
+let table_windows_supported () = !table_windows
+let table_window_overscan = 2
+
+let windowed ~label:_ ~entry_href:_ ~row_height ~rows ~count ~offset ~request
+    ~on_viewport ~key_of:_ ~render:_ ~render_live : t =
+ fun ctx parent ->
+  let height n = int_of_float (float n *. row_height) in
+  let previous = ref [] and next_slot = ref 0 in
+  let slots = Signal.own_signal ctx.ui_scope (Signal.map (fun rows ->
+    (* Keep overlapping rows in their slots and reuse departing slots for
+       arrivals. A distant scroll can retain all the row and cell nodes. *)
+    let positions = Hashtbl.create (List.length rows) in
+    List.iter (fun (index, _) -> Hashtbl.add positions index ()) rows;
+    let retained = Hashtbl.create (List.length rows) in
+    let free = List.filter_map (fun (index, slot) ->
+      if Hashtbl.mem positions index then (Hashtbl.add retained index slot; None)
+      else Some slot) !previous |> ref in
+    let pick index = match Hashtbl.find_opt retained index with
+      | Some slot -> slot
+      | None ->
+          (match !free with
+           | slot :: rest -> free := rest; slot
+           | [] -> let slot = !next_slot in incr next_slot; slot) in
+    let result = List.map (fun (index, item) -> index, pick index, item) rows in
+    previous := List.map (fun (index, slot, _) -> index, slot) result;
+    result) rows) in
+  let node =
+    (column ~accessibility_identifier:"all-pages-window" ~shrink:0.
+       ~data_attrs:(reactive (fun offset ->
+         [ "data-window-offset", string_of_float offset ]) offset)
+       [ Ui_parts.int_prop Lui_protocol.HeightValue
+           ~value:(reactive (function
+             | (first, _) :: _ -> height first
+             | [] -> 0) rows) (box ~shrink:0. [])
+       ; keyed ~source:slots ~cmp:Int.compare ~key:(fun (_, slot, _) -> slot)
+           ~mount:(fun slot ctx parent ->
+             let item = Signal.own_signal ctx.ui_scope (Signal.map (fun (_, _, item) -> item) slot) in
+             render_live item ctx parent)
+       ; Ui_parts.int_prop Lui_protocol.HeightValue
+           ~value:(reactive (fun rows count ->
+             let stop = List.fold_left (fun _ (i, _) -> i + 1) 0 rows in
+             height (max 0 (count - stop))) rows count) (box ~shrink:0. [])
+       ]) ctx parent in
+  let geometry = ref None in
+  Platform.register_dom_handler node ~events:"virt-window" (fun _ payload ->
+    let open Js.Json in
+    let fields = Option.get (decodeObject (parseExn (Option.get payload))) in
+    let number key = Option.get (Option.bind (Js.Dict.get fields key) decodeNumber) in
+    let top, height = number "origin", number "height" in
+    if !geometry <> Some (top, height) then begin
+      geometry := Some (top, height);
+      on_viewport top height ignore
+    end;
+    Option.iter request (Option.bind (Js.Dict.get fields "offset") decodeNumber));
+  Signal.on_dispose ctx.ui_scope (fun () -> Platform.unregister_dom_handlers node);
+  node
 
 let rows_sig ~key ~cmp ~mount ?(on_end = fun () -> ())
     ?(initial_rows = -1) ?overscan
