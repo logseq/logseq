@@ -136,30 +136,31 @@ let restore_bar uuids =
     if uuids <> [] && selection_matches snapshot uuids && S.editing () = None
     then Editor_actions.show_action_bar ()
 
-(* The toolbar disappears while its child picker is open. Keep the trigger's
+(* The toolbar disappears while its child popup is open. Keep the trigger's
    rectangle so collision handling does not depend on a disposed button. *)
-let property_anchor_requests = Ui_effect.request ()
+let selection_anchor_requests = Ui_effect.request ()
 
-let with_property_anchor ~scope ~trigger uuids open_picker =
+let with_selection_anchor ~scope ~trigger uuids open_popup =
   let snapshot = selection_context (Runtime.model ()) uuids in
-  let ticket = Ui_effect.issue property_anchor_requests in
-  let anchor_scope = Signal.child_scope "selection-property-anchor" scope in
+  let ticket = Ui_effect.issue selection_anchor_requests in
+  let anchor_scope = Signal.child_scope "selection-action-anchor" scope in
   let measurement = Ui_services.dom_measure_rect trigger in
   Ui_effect.task ~scope:anchor_scope measurement
     ~ok:(fun ((_,_,width,height) as rect) ->
-      let current = Ui_effect.is_current property_anchor_requests ticket
+      let current = Ui_effect.is_current selection_anchor_requests ticket
         && selection_matches snapshot uuids && width > 0. && height > 0. in
       Signal.dispose_scope anchor_scope;
-      if current then open_picker (Properties_dialog.Anchor_rect rect))
+      if current then open_popup rect)
     ~error:(fun error ->
       Signal.dispose_scope anchor_scope;
-      Ui_services.log_error ("selection property anchor failed", error))
+      Ui_services.log_error ("selection action anchor failed", error))
 
 let open_prop_dlg ~scope ~trigger ~remove uuids =
   match uuids with
   | uuid :: _ ->
       let db_id = Option.bind (S.find uuid) (fun b -> b.Model.block_db_id) in
-      with_property_anchor ~scope ~trigger uuids (fun placement ->
+      with_selection_anchor ~scope ~trigger uuids (fun rect ->
+        let placement = Properties_dialog.Anchor_rect rect in
         Properties_dialog.open_at ~on_close:(restore_bar uuids) ~remove
           ~phase:Properties_dialog.Prop_select placement
           { Properties_dialog.uuid; uuids; db_id; is_tag = false; title = "" })
@@ -175,7 +176,8 @@ let open_tags ~scope ~trigger = function
         | Ready _ -> Some model.context_revision
         | Pending | Invalid _ | Unsupported_scope _ -> None
       in
-      with_property_anchor ~scope ~trigger uuids (fun placement ->
+      with_selection_anchor ~scope ~trigger uuids (fun rect ->
+        let placement = Properties_dialog.Anchor_rect rect in
         Properties_dialog.open_for_block_with_property ~scope ~context_revision
           ~placement ~on_close:(restore_bar uuids) ~uuids uuid ~ident:"block/tags")
   | [] -> ()
@@ -437,28 +439,16 @@ and node ~model () : t =
                                          ~label:(I18n.t "ui/show-more")
                                          ~icon:"dots"
                                          ~on_press:(fun _ ->
-                                           (* cljs: the bar's dots menu is a dropdown
-                                  anchored to the trigger button — the last
-                                  .lui-button in the capsule *)
-                                           match
-                                             ( !Popups_state.active,
-                                               Ui_services.dom_query
-                                                 ".selection-action-bar \
-                                                  .lui-button:last-child" )
-                                           with
-                                           | Some st, Some btn ->
-                                               let ax, atop, abot =
-                                                 Popups_state.anchor_of_el btn
-                                               in
-                                               Popups_state.open_cm
-                                                 ~scope:(Editor_state.selection_scope ())
-                                                 ~allow_cut:
-                                                   (can_cut sel eligibility)
-                                                 ~allow_delete:
-                                                   (can_cut sel eligibility) st
-                                                 ~ax ~atop ~abot ~block_id:first
-                                                 ~multi:true
-                                           | _ -> ())
+                                           with_selection_anchor ~scope:owner_scope
+                                             ~trigger:"sb-mor" sel (fun (x, y, w, h) ->
+                                               Option.iter (fun st ->
+                                                 let can_cut = can_cut sel eligibility in
+                                                 Popups_state.open_cm
+                                                   ~scope:(Editor_state.selection_scope ())
+                                                   ~allow_cut:can_cut ~allow_delete:can_cut st
+                                                   ~ax:(x +. w /. 2.) ~atop:y ~abot:(y +. h)
+                                                   ~block_id:first ~multi:true)
+                                                 !Popups_state.active))
                                          ();
                                      ]
                                  in
