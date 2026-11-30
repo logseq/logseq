@@ -743,12 +743,19 @@ let note_node_natural_size (j : Js.Json.t) : unit =
   | Some id -> Hashtbl.replace natural_store id j
   | None -> ()
 
-let natural_size_fetch (el : element) (name : string) : float =
+let natural_size_fetch ?url (el : element) (name : string) : float =
   let cached =
     match Option.map int_of_float (num_prop "node-id" el) with
     | Some id -> (
         match Hashtbl.find_opt natural_store id with
-        | Some j -> num_prop name j
+        | Some j ->
+          let matches_url =
+            match url, str_prop "url" j with
+            | Some expected, Some actual -> expected = actual
+            | Some _, None -> false
+            | None, _ -> true
+          in
+          if matches_url then num_prop name j else None
         | None ->
             Host.dom_op "natural-size"
               (Js.Json.stringify (Js.Json.JObject [ ("ref", el) ]));

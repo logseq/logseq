@@ -47,6 +47,7 @@ type env = {
   rect_of : int -> Lui_scene.rect;
   scale : unit -> float;
   measure : int -> string -> float * float;
+  image_size_of : int -> (int * int * string) option;
   text_layout : int -> string -> Lui_text.layout * float * float;
   text_flow : int -> Text_engine.flow_surface option;
   apply_batch : patch_batch -> unit;
@@ -1087,9 +1088,13 @@ let dom_op (e : env) (op : string) (body : string) =
   | "natural-size" ->
     (match target with
      | Some id ->
-       reply "node-natural-size"
-         (`Assoc
-            [ ("nodeId", `Int id); ("width", `Int 0); ("height", `Int 0) ])
+       (match e.image_size_of id with
+        | Some (width, height, url) ->
+          reply "node-natural-size"
+            (`Assoc
+               [ ("nodeId", `Int id); ("width", `Int width); ("height", `Int height)
+               ; ("url", `String url) ])
+        | None -> ())
      | None -> ())
   | "scroll-into-view" | "scroll-to-node" ->
     (match target with

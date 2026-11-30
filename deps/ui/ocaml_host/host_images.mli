@@ -5,6 +5,7 @@ val sync_batch : t -> Lui_store.t -> Lui_protocol.patch_batch -> unit
 val sync_visible : t -> Lui_store.t -> unit
 val refresh_math : t -> Lui_store.t -> unit
 val image_of : t -> int -> Lui_scene.image option
+val owner_url : t -> int -> string option
 val owner_count : t -> int
 val resource_count : t -> int
 val dispose : t -> unit

@@ -914,10 +914,22 @@ let () =
   let host_cell = ref None in
   let host_req_repaint = ref false in
   let image_visible = ref (fun _ -> false) in
+  let images_cell = ref None in
   let images=Host_images.create ~visible:(fun id -> !image_visible id) ~on_change:(fun id ->
+    (match !images_cell with
+     | Some images -> (
+       match Host_images.image_of images id with
+       | Some image ->
+         let url = Option.value (Host_images.owner_url images id) ~default:"" in
+         Native_embed.platform_event
+           (Printf.sprintf "node-natural-size\n{\"nodeId\":%d,\"width\":%d,\"height\":%d,\"url\":%s}"
+              id image.Lui_scene.iw image.Lui_scene.ih (Yojson.Safe.to_string (`String url)))
+       | None -> ())
+     | None -> ());
     let host=Option.get !host_cell in
     Lui_host.invalidate_layout host;Lui_host.note_paint host id;
     host_req_repaint:=true) () in
+  images_cell := Some images;
   let rects = Rects.create () in
   let ui = Ui.create () in
   Ui.set_scale ui scale;
@@ -2857,6 +2869,10 @@ let () =
       rect_of = shifted_rect;
       scale = (fun () -> !scale_cell);
       measure = (fun id s -> Text_engine.measure_text text_engine id s);
+      image_size_of = (fun id ->
+        match Host_images.image_of images id, Host_images.owner_url images id with
+        | Some image, Some url -> Some (image.Lui_scene.iw, image.Lui_scene.ih, url)
+        | _ -> None);
       text_layout = (fun id s -> Text_engine.text_layout text_engine id (shifted_rect id) s);
       text_flow = (fun id -> Text_engine.flow_surface text_engine id (shifted_rect id));
       apply_batch = (fun b -> apply_batch b);

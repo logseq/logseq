@@ -150,6 +150,11 @@ let refresh_math t store =
 let image_of t id = match Hashtbl.find_opt t.owners id with
   | Some owner -> (match Resource.state owner.entry with Ready image -> Some image | _ -> None)
   | None -> None
+
+let owner_url t id =
+  match Hashtbl.find_opt t.owners id with
+  | Some owner -> Some owner.url
+  | None -> None
 let owner_count t=Hashtbl.length t.owners
 let resource_count t=Resource.length t.cache
 
