@@ -661,30 +661,29 @@ let navigate requested =
         loading_route := None;
         loaded_route := None;
         arm_route route;
-        if route <> origin_route then begin
-          (* The retained source can receive new edits while navigation loads. *)
-          Editor_actions.flush_edit ();
-          ignore (Runtime.dispatch_action (Action.Navigate_to route))
-        end;
         let owns_route () = repo () = source_repo && Runtime.route () = route in
-        (match result with
-         | Some (Action.Page_loaded page) ->
-             loaded_route := Some route;
-             Editor_state.clear_overrides ();
-             (Ui_services.dom_body ()).Ui_services.set_attr "data-page" page.Model.page_title;
-             Ui_services.perf_mark "router:page-loaded";
-             (match route with
-              | Model.Block_zoom uuid -> Editor_state.expand_root ~scope:("zoom-" ^ uuid) uuid
-              | _ -> Outliner_ops.set_collapsed ~current:owns_route !collapsed)
-         | Some (Action.Journals_loaded pages) ->
-             Outliner_ops.set_collapsed ~current:owns_route !collapsed;
-             journals_has_more := List.length pages >= journals_initial;
-             journals_loading_more := false;
-             journals_loading_origin := None
-         | _ -> ());
-        publish_views ();
-        Option.iter (fun action -> ignore (Runtime.dispatch_action action)) result;
-        Runtime.flush_now ();
+        (* The retained source can receive new edits while navigation loads. *)
+        if route <> origin_route then Editor_actions.flush_edit ();
+        Runtime.publish_together (fun () ->
+          if route <> origin_route then
+            ignore (Runtime.dispatch_action (Action.Navigate_to route));
+          (match result with
+           | Some (Action.Page_loaded page) ->
+               loaded_route := Some route;
+               Editor_state.clear_overrides ();
+               (Ui_services.dom_body ()).Ui_services.set_attr "data-page" page.Model.page_title;
+               Ui_services.perf_mark "router:page-loaded";
+               (match route with
+                | Model.Block_zoom uuid -> Editor_state.expand_root ~scope:("zoom-" ^ uuid) uuid
+                | _ -> Outliner_ops.set_collapsed ~current:owns_route !collapsed)
+           | Some (Action.Journals_loaded pages) ->
+               Outliner_ops.set_collapsed ~current:owns_route !collapsed;
+               journals_has_more := List.length pages >= journals_initial;
+               journals_loading_more := false;
+               journals_loading_origin := None
+           | _ -> ());
+          publish_views ();
+          Option.iter (fun action -> ignore (Runtime.dispatch_action action)) result);
         if route <> origin_route then Plugin_host.fire_route_changed route;
         if route <> Model.Settings then Settings_state.deactivate ();
         Option.iter jump_to_anchor (route_anchor ());

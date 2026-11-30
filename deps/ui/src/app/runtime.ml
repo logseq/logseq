@@ -206,12 +206,25 @@ let on_page_loaded = Subs_state.on_page_loaded
 let schedule_flush : ((unit -> unit) -> unit) ref =
   ref (fun cb -> cb ())
 
-let flush_now () = !app_flush ()
+let defer_flush = ref false
+let flush_is_deferred () = !defer_flush
+let flush_now () = if not (flush_is_deferred ()) then !app_flush ()
+
+let publish_together f =
+  if flush_is_deferred () then f ()
+  else begin
+    defer_flush := true;
+    let result = try Ok (f ()) with error -> Error error in
+    defer_flush := false;
+    match result with
+    | Ok value -> flush_now (); value
+    | Error error -> raise error
+  end
 
 let flush_pending = ref false
 
 let flush () =
-  if not !flush_pending then begin
+  if not (flush_is_deferred ()) && not !flush_pending then begin
     flush_pending := true;
     !schedule_flush (fun () ->
         flush_pending := false;

@@ -508,7 +508,7 @@ let initialize_unlocked platform_code host_code (payload : string) =
   Runtime.app_send :=
     (fun action ->
       let changed = Lui_app.send app action in
-      flush_app ();
+      if not (Runtime.flush_is_deferred ()) then flush_app ();
       changed);
   Runtime.read_model := (fun () -> Lui_app.model app);
   Runtime.app_flush := flush_app;
