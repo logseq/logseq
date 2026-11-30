@@ -960,6 +960,8 @@ let test_render_libs_dom () =
           ; block "bi" "inline $x^2$ math"
           ; block "bt" "at {{youtube-timestamp 1:23}} mark"
           ; block "by" "{{youtube https://youtu.be/7xTGNNLPyMI?t=30}}"
+          ; block "byn"
+              "{{youtube https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?start=30}}"
           ; { (block "bc" "(+ 1 2)") with
               Model.block_display_type = Some "code"
             ; block_code_lang = Some "clojure" }
@@ -1007,10 +1009,9 @@ let test_render_libs_dom () =
    with
    | f :: _ ->
        attr_eq "yt iframe src" f "src"
-         "https://www.youtube.com/embed/7xTGNNLPyMI?enablejsapi=1&start=30";
-       attr_eq "yt iframe allow-full-screen" f "allow-full-screen"
-         "allowfullscreen";
-       attr_eq "yt iframe referrer-policy" f "referrer-policy"
+         "https://www.youtube.com/embed/7xTGNNLPyMI?enablejsapi=1&origin=http%3A%2F%2Flocalhost&start=30";
+       attr_eq "yt iframe allowfullscreen" f "allowfullscreen" "";
+       attr_eq "yt iframe referrer policy" f "referrerpolicy"
          "strict-origin-when-cross-origin"
    | [] -> check "youtube iframe node" false);
   (* display-mode code block = .extensions__code > .code-editor >
@@ -1033,6 +1034,9 @@ let test_embed_parity () =
   let iframe_src s =
     find_where (fun n -> attr_val n "src" = Some s) <> []
   in
+  check "privacy-enhanced YouTube initial offset"
+    (iframe_src
+       "https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?enablejsapi=1&origin=http%3A%2F%2Flocalhost&start=30");
   check "vimeo iframe src"
     (iframe_src "https://player.vimeo.com/video/76979871");
   check "bilibili iframe src"
@@ -1052,7 +1056,7 @@ let test_embed_parity () =
    with
    | f :: _ ->
        attr_eq "video iframe src" f "src"
-         "https://www.youtube.com/embed/dQw4w9WgXcQ?enablejsapi=1"
+         "https://www.youtube.com/embed/dQw4w9WgXcQ?enablejsapi=1&origin=http%3A%2F%2Flocalhost"
    | [] -> check "video iframe node" false);
   check "w=300 frame style"
     (find_where (fun n ->

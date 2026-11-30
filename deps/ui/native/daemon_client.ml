@@ -12,9 +12,10 @@ open Promise_ext
 (* ---------- paths ---------- *)
 
 let home () =
-  match Sys.getenv_opt "HOME" with
+  let variable = if Sys.win32 then "USERPROFILE" else "HOME" in
+  match Sys.getenv_opt variable with
   | Some h -> h
-  | None -> failwith "HOME not set"
+  | None -> failwith (variable ^ " not set")
 
 let root_dir () =
   match Sys.getenv_opt "LOGSEQ_ROOT_DIR" with
@@ -52,7 +53,7 @@ let daemon_bin () =
      | Some p -> [ p ]
      | None -> [])
     @ [ Filename.concat (Filename.dirname Sys.executable_name)
-          "logseq-db-worker"
+          (if Sys.win32 then "logseq-db-worker.exe" else "logseq-db-worker")
       ; Filename.concat (Filename.dirname Sys.executable_name)
           "../Resources/logseq-db-worker"
       (* in-tree dune build: <root>/deps/ui/_build/default/ocaml_host/
@@ -144,23 +145,6 @@ let lifecycle_dir () =
     (Filename.concat (Filename.dirname graphs) ".graph-lifecycle")
     store_id
 
-let new_uuid () =
-  let ic = open_in_bin "/dev/urandom" in
-  let b = really_input_string ic 16 in
-  close_in ic;
-  let b = Bytes.of_string b in
-  Bytes.set b 6 (Char.chr ((Char.code (Bytes.get b 6) land 0x0f) lor 0x40));
-  Bytes.set b 8 (Char.chr ((Char.code (Bytes.get b 8) land 0x3f) lor 0x80));
-  let hex =
-    let buf = Buffer.create 32 in
-    Bytes.iter
-      (fun c -> Buffer.add_string buf (Printf.sprintf "%02x" (Char.code c)))
-      b;
-    Buffer.contents buf
-  in
-  String.sub hex 0 8 ^ "-" ^ String.sub hex 8 4 ^ "-" ^ String.sub hex 12 4
-  ^ "-" ^ String.sub hex 16 4 ^ "-" ^ String.sub hex 20 12
-
 let jobj (kvs : (string * Js.Json.t) list) : Js.Json.t =
   Js.Json.JObject kvs
 
@@ -195,7 +179,7 @@ let ensure_graph_created (repo : string) : unit =
     in
     let next =
       `Assoc
-        [ "generation", `String (new_uuid ())
+        [ "generation", `String (Host.random_uuid ())
         ; "phase", `String "available"
         ; "workers", `List []
         ; "owner", owner ]
@@ -245,8 +229,8 @@ let spawn_daemon (repo : string) : int * int * string =
     Unix.openfile log_path [ Unix.O_CREAT; Unix.O_WRONLY; Unix.O_APPEND ]
       0o644
   in
-  let devnull = Unix.openfile "/dev/null" [ Unix.O_RDONLY ] 0 in
-  let pid =
+  let devnull = Unix.openfile (if Sys.win32 then "NUL" else "/dev/null") [ Unix.O_RDONLY ] 0 in
+  let process =
     Unix.create_process bin
       [| bin
        ; "--root-dir"
@@ -262,13 +246,14 @@ let spawn_daemon (repo : string) : int * int * string =
   in
   Unix.close devnull;
   Unix.close log_fd;
+  let pid = Platform_native.process_id process in
   (* Reap daemon children that exit while this host is still running;
      the waiter does not otherwise affect the daemon's intentional
      independent lifetime. *)
   ignore
     (Thread.create
        (fun () ->
-          try ignore (Unix.waitpid [] pid)
+          try ignore (Unix.waitpid [] process)
           with Unix.Unix_error _ -> ())
        ());
   (* poll server-list for our pid *)

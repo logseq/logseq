@@ -216,15 +216,8 @@ let string_contains text needle =
   needle_len = 0 || scan 0
 
 let hash_with_graph_id hash =
-  if not (String.starts_with ~prefix:"#/" hash)
-     || string_contains hash "graph-id="
-  then hash
-  else
-    match !Runtime.current_graph_uuid with
-    | Some uuid when uuid <> "" ->
-        hash ^ (if String.index_opt hash '?' = None then "?" else "&")
-        ^ "graph-id=" ^ uuid
-    | _ -> hash
+  let hash = if String.starts_with ~prefix:"#/" hash then hash else "#/" in
+  if string_contains hash "graph-id=" then hash else Runtime.nav_hash hash
 
 
 let request_popout ~uuid ?dbid ?page ?external_url ?path () =

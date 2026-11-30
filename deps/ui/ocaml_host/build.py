@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 import urllib.parse
 import urllib.request
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -22,46 +23,51 @@ PDFIUM_RELEASE = "chromium/8179"
 PDFIUM_LINUX_ARCHIVES = {
     "x86_64": ("pdfium-linux-x64.tgz", "b4766a6bf2856efbcc6c3cc7d6ae9022bdc6bb36ddc1acdd92d1f1873f773f4b"),
 }
+PDFIUM_WINDOWS_ARCHIVES = {
+    "amd64": ("pdfium-win-x64.tgz", "836a77c9053f624839c66010cddea7b675628a36b8831d2330178bb169d241b6"),
+}
+WEBVIEW2_SDK = "1.0.3405.78"
+WEBVIEW2_SHA256 = "d035807b2aaba871e8c014759626f566e96934e6ce6f0587056ee81d5228c373"
 
 
 def run(*arguments, **kwargs):
     return subprocess.run([str(value) for value in arguments], check=True, **kwargs)
 
 
-def verify_pdfium_archive(path, digest):
-    actual = hashlib.sha256(path.read_bytes()).hexdigest()
-    if actual != digest:
-        raise ValueError(f"PDFium archive checksum mismatch for {path}: {actual}")
-
-
-def pdfium_linux_archive():
-    machine = platform.machine()
-    if machine not in PDFIUM_LINUX_ARCHIVES:
-        raise ValueError(f"No pinned PDFium {PDFIUM_RELEASE} archive for Linux {machine}")
-    name, digest = PDFIUM_LINUX_ARCHIVES[machine]
-    archive = HERE.parent / "_build/pdfium" / PDFIUM_RELEASE.replace("/", "-") / name
-    if archive.is_file():
-        verify_pdfium_archive(archive, digest)
-        return archive
-    archive.parent.mkdir(parents=True, exist_ok=True)
-    url = ("https://github.com/bblanchon/pdfium-binaries/releases/download/"
-           + urllib.parse.quote(PDFIUM_RELEASE, safe="") + "/" + name)
-    partial = archive.with_suffix(".partial")
-    with urllib.request.urlopen(url) as response, partial.open("wb") as file:
-        shutil.copyfileobj(response, file)
-    verify_pdfium_archive(partial, digest)
-    partial.replace(archive)
+def download_archive(url, archive, digest):
+    if not archive.is_file():
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        partial = archive.with_suffix(".partial")
+        with urllib.request.urlopen(url) as response, partial.open("wb") as file:
+            shutil.copyfileobj(response, file)
+        if hashlib.sha256(partial.read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Archive checksum mismatch for {partial}")
+        partial.replace(archive)
+    elif hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
+        raise ValueError(f"Archive checksum mismatch for {archive}")
     return archive
 
 
-def bundle_pdfium_linux(staged, resources):
+def pdfium_archive(archives):
+    machine = platform.machine().lower()
+    if machine not in archives:
+        raise ValueError(f"No pinned PDFium {PDFIUM_RELEASE} archive for {sys.platform} {machine}")
+    name, digest = archives[machine]
+    archive = HERE.parent / "_build/pdfium" / PDFIUM_RELEASE.replace("/", "-") / name
+    url = ("https://github.com/bblanchon/pdfium-binaries/releases/download/"
+           + urllib.parse.quote(PDFIUM_RELEASE, safe="") + "/" + name)
+    return download_archive(url, archive, digest)
+
+
+def bundle_pdfium(archives, runtime, binary_directory, resources):
     licenses = resources / "licenses/pdfium"
-    (staged / "lib").mkdir()
+    binary_directory.mkdir(exist_ok=True)
     licenses.mkdir(parents=True)
-    with tarfile.open(pdfium_linux_archive()) as archive:
+    binary = binary_directory / Path(runtime).name
+    with tarfile.open(pdfium_archive(archives)) as archive:
         for member in archive.getmembers():
-            if member.name == "lib/libpdfium.so":
-                target = staged / "lib/libpdfium.so"
+            if member.name == runtime:
+                target = binary
             elif member.name == "LICENSE":
                 target = licenses / "LICENSE"
             elif member.name.startswith("licenses/") and member.isfile():
@@ -70,25 +76,82 @@ def bundle_pdfium_linux(staged, resources):
                 continue
             with archive.extractfile(member) as source, target.open("wb") as file:
                 shutil.copyfileobj(source, file)
-    if not (staged / "lib/libpdfium.so").is_file():
-        raise ValueError("The PDFium archive does not contain lib/libpdfium.so")
+    if not binary.is_file():
+        raise ValueError(f"The PDFium archive does not contain {runtime}")
 
 
-def build(output, lui_source=None):
-    if sys.platform not in {"darwin", "linux"}:
-        raise ValueError("The experimental application host supports macOS and Linux")
+def bundle_webview2_loader(binaries, resources):
+    package = f"microsoft.web.webview2.{WEBVIEW2_SDK}.nupkg"
+    url = f"https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/{WEBVIEW2_SDK}/{package}"
+    archive = download_archive(url, HERE.parent / "_build/webview2" / package, WEBVIEW2_SHA256)
+    licenses = resources / "licenses/webview2"
+    licenses.mkdir(parents=True)
+    with zipfile.ZipFile(archive) as sdk:
+        (binaries / "WebView2Loader.dll").write_bytes(sdk.read("build/native/x64/WebView2Loader.dll"))
+        for name in ("LICENSE.txt", "NOTICE.txt"):
+            (licenses / name).write_bytes(sdk.read(name))
+
+
+def windows_sdl_dir():
+    if "SDL3_DIR" not in os.environ:
+        raise ValueError("Set SDL3_DIR to the SDL3 MinGW development directory")
+    sdl_dir = Path(os.environ["SDL3_DIR"]).resolve()
+    if not (sdl_dir / "bin/SDL3.dll").is_file():
+        raise ValueError("SDL3_DIR must point to the SDL3 MinGW development directory")
+    return sdl_dir
+
+
+def windows_sdl_pkg_config(sdl_dir):
+    source = sdl_dir / "lib/pkgconfig/sdl3.pc"
+    config_path = HERE.parent / "_build/windows-sdl3-pkgconfig"
+    config_path.mkdir(parents=True, exist_ok=True)
+    # The SDL SDK adds a GUI subsystem flag which FlexDLL does not accept.
+    lines = []
+    for line in source.read_text(encoding="utf-8").splitlines():
+        if line.startswith("prefix="):
+            line = f"prefix={sdl_dir.as_posix()}"
+        if line.startswith("Libs:"):
+            line = line.replace(" -mwindows", "")
+        lines.append(line)
+    (config_path / source.name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return config_path
+
+
+def dune_build(project, target, environment, build_dir):
+    arguments = ["opam", "exec", "--", "dune", "build", "--profile", "release"]
+    if build_dir is not None:
+        arguments.extend(["--build-dir", build_dir])
+    run(*arguments, target, cwd=project, env=environment)
+    return project / "_build" if build_dir is None else build_dir
+
+
+def build(output, lui_source=None, build_root=None):
+    if sys.platform not in {"darwin", "linux", "win32"}:
+        raise ValueError("The experimental application host supports macOS, Linux and Windows")
+    windows = sys.platform == "win32"
+    if build_root is not None:
+        build_root = build_root.resolve()
+        build_root.mkdir(parents=True, exist_ok=True)
     build_environment = os.environ.copy()
+    sdl_dir = None
+    if windows:
+        sdl_dir = windows_sdl_dir()
+        pkg_config = windows_sdl_pkg_config(sdl_dir)
+        build_environment["PKG_CONFIG_PATH"] = str(pkg_config) + (
+            os.pathsep + build_environment["PKG_CONFIG_PATH"]
+            if build_environment.get("PKG_CONFIG_PATH") else "")
     if lui_source is not None:
         lui_source = lui_source.resolve()
-        run("opam", "exec", "--", "dune", "build", "--profile", "release", "lui.install", cwd=lui_source)
-        libraries = lui_source / "_build/install/default/lib"
+        lui_build = dune_build(lui_source, "lui.install", build_environment,
+                               build_root / "lui" if build_root is not None else None)
+        libraries = lui_build / "install/default/lib"
         build_environment["OCAMLPATH"] = str(libraries) + (
             os.pathsep + build_environment["OCAMLPATH"] if build_environment.get("OCAMLPATH") else "")
     run("opam", "exec", "--", "ocamlfind", "query", "lui.host", env=build_environment)
-    run("opam", "exec", "--", "dune", "build", "--profile", "release", "bin/main.exe",
-        cwd=ROOT / "deps/db-worker", env=build_environment)
-    run("opam", "exec", "--", "dune", "build", "--profile", "release", "ocaml_host/logseq_native.exe",
-        cwd=HERE.parent, env=build_environment)
+    worker_build = dune_build(ROOT / "deps/db-worker", "bin/main.exe", build_environment,
+                              build_root / "db" if build_root is not None else None)
+    host_build = dune_build(HERE.parent, "ocaml_host/logseq_native.exe", build_environment,
+                            build_root / "ui" if build_root is not None else None)
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     destination = output / ("LogseqNative.app" if sys.platform == "darwin" else "logseq-native")
@@ -104,10 +167,20 @@ def build(output, lui_source=None):
         resources = contents / "Resources"
         binaries.mkdir(parents=True)
         resources.mkdir()
-        host = binaries / "LogseqNative"
-        worker = resources / "logseq-db-worker"
-        shutil.copy2(HERE.parent / "_build/default/ocaml_host/logseq_native.exe", host)
-        shutil.copy2(ROOT / "deps/db-worker/_build/default/bin/main.exe", worker)
+        host = binaries / ("LogseqNative.exe" if windows else "LogseqNative")
+        worker = binaries / "logseq-db-worker.exe" if windows else resources / "logseq-db-worker"
+        # Dune outputs can be read-only, which prevents replacing a Windows package.
+        copy_executable = shutil.copyfile if windows else shutil.copy2
+        copy_executable(host_build / "default/ocaml_host/logseq_native.exe", host)
+        copy_executable(worker_build / "default/bin/main.exe", worker)
+        if sdl_dir is not None:
+            shutil.copy2(sdl_dir / "bin/SDL3.dll", binaries)
+            shutil.copy2(sdl_dir / "share/licenses/SDL3/LICENSE.txt", resources / "SDL3-LICENSE.txt")
+            opam_root = Path(subprocess.check_output(
+                ["opam", "var", "root"], text=True, env=build_environment).strip())
+            mingw_bin = opam_root / ".cygwin/root/usr/x86_64-w64-mingw32/sys-root/mingw/bin"
+            for library in ("libffi-6.dll", "libgmp-10.dll", "libsqlite3-0.dll"):
+                shutil.copy2(mingw_bin / library, binaries)
         for path in (HERE.parent / "assets").glob("*.json"):
             shutil.copy2(path, resources / path.name)
         for source, name in [(HERE.parent / "assets/fonts", "fonts"),
@@ -117,13 +190,18 @@ def build(output, lui_source=None):
                 "database": "native-sqlite",
                 "window_runtime": "SDL3",
                 "window_runtime_version": subprocess.check_output(
-                    ["pkg-config", "--modversion", "sdl3"], text=True).strip(),
+                    ["pkg-config", "--modversion", "sdl3"], text=True, env=build_environment).strip(),
                 "logseq_revision": subprocess.check_output(
                     ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                 "logseq_dirty": bool(subprocess.check_output(
                     ["git", "status", "--porcelain"], cwd=ROOT, text=True))}
         if sys.platform == "linux":
-            bundle_pdfium_linux(staged, resources)
+            bundle_pdfium(PDFIUM_LINUX_ARCHIVES, "lib/libpdfium.so", staged / "lib", resources)
+        elif windows:
+            bundle_pdfium(PDFIUM_WINDOWS_ARCHIVES, "bin/pdfium.dll", binaries, resources)
+            bundle_webview2_loader(binaries, resources)
+            info["webview2_sdk_version"] = WEBVIEW2_SDK
+        if sys.platform in {"linux", "win32"}:
             info["pdf_runtime"] = "PDFium"
             info["pdf_runtime_version"] = PDFIUM_RELEASE
         if lui_source is not None:
@@ -175,9 +253,15 @@ def build(output, lui_source=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lui-source", type=Path, help="Build an isolated local LUI SDK without changing opam pins")
+    parser.add_argument("--build-root", type=Path, help="Place the Dune build directories under this path")
     parser.add_argument("--output", type=Path, default=HERE.parent / "_build/native-experimental")
+    parser.add_argument("--windows-sdl-pkg-config-path", action="store_true",
+                        help="Generate the Windows SDL3 pkg-config file and print its directory")
     options = parser.parse_args()
-    build(options.output, options.lui_source)
+    if options.windows_sdl_pkg_config_path:
+        print(windows_sdl_pkg_config(windows_sdl_dir()).as_posix(), end="")
+        return
+    build(options.output, options.lui_source, options.build_root)
 
 
 if __name__ == "__main__":

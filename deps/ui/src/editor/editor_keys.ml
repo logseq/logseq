@@ -763,6 +763,31 @@ let rec is_prefix xs ys =
   | x :: xt, y :: yt -> x = y && is_prefix xt yt
   | _ -> false
 
+let binding_has_stroke stroke binding =
+  List.exists (( = ) stroke)
+    (List.map canonical_binding (String.split_on_char ' ' binding))
+
+let binding_known stroke =
+  let table, _ = current_chords () in
+  List.exists
+    (fun (sequence, _) -> List.exists (( = ) stroke) sequence)
+    table
+
+let default_binding_known stroke =
+  let shortcuts =
+    if Ui_services.env_is_mac () then Keymap_data.default_shortcuts
+    else Keymap_data.non_mac_default_shortcuts
+  in
+  Keymap_data.Command_map.fold
+    (fun _ binding found ->
+       found
+       ||
+       match binding with
+       | Keymap_data.Binds bindings ->
+           List.exists (binding_has_stroke stroke) bindings
+       | Keymap_data.Unbound | Keymap_data.Disabled -> false)
+    shortcuts false
+
 (* cljs shortcut/core code->key-name-map — KeyboardEvent.code fallback
    when a modifier is held (Closure/macOS Option corruption, Ctrl+[ →
    Escape on some hosts). *)
@@ -775,20 +800,20 @@ let code_key_name code =
   | "Tab" -> Some "tab"
   | "Backspace" -> Some "backspace"
   | "Delete" -> Some "delete"
-  | "Escape" -> Some "esc"
+  | "Escape" -> Some "escape"
   | "ArrowUp" -> Some "up"
   | "ArrowDown" -> Some "down"
   | "ArrowLeft" -> Some "left"
   | "ArrowRight" -> Some "right"
-  | "Semicolon" -> Some "semicolon"
-  | "Equal" -> Some "equals"
-  | "Minus" -> Some "dash"
-  | "Quote" -> Some "single-quote"
-  | "Backquote" -> Some "grave-accent"
-  | "Backslash" -> Some "backslash"
-  | "Comma" -> Some "comma"
-  | "Period" -> Some "period"
-  | "Slash" -> Some "slash"
+  | "Semicolon" -> Some ";"
+  | "Equal" -> Some "="
+  | "Minus" -> Some "-"
+  | "Quote" -> Some "'"
+  | "Backquote" -> Some "`"
+  | "Backslash" -> Some "\\"
+  | "Comma" -> Some ","
+  | "Period" -> Some "."
+  | "Slash" -> Some "/"
   | c when String.length c = 4 && String.starts_with ~prefix:"Key" c ->
       Some (String.lowercase_ascii (String.sub c 3 1))
   | c when String.length c = 6 && String.starts_with ~prefix:"Digit" c ->
@@ -802,9 +827,17 @@ let stroke_of ev =
   | "Control" | "Meta" | "Alt" | "Shift" | "CapsLock" | "Dead" -> None
   | _ ->
       let raw_key = String.lowercase_ascii (ev_key ev) in
-      let layout_key = String.length raw_key = 1
-        && (let c = raw_key.[0] in
-            (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) in
+      let ascii_alnum c = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') in
+      let layout_key = String.length raw_key = 1 && ascii_alnum raw_key.[0] in
+      let ascii_symbol =
+        String.length raw_key = 1
+        && (let c = raw_key.[0] in c >= ' ' && c <= '~' && not (ascii_alnum c))
+      in
+      let shifted_digit_symbol =
+        match raw_key with
+        | "!" | "@" | "#" | "$" | "%" | "^" | "&" | "*" | "(" | ")" -> true
+        | _ -> false
+      in
       let mods_held = ev.Ui_services.ctrl || ev.Ui_services.meta
         || ev.Ui_services.alt || shift_held ev in
       let physical_key =
@@ -823,17 +856,20 @@ let stroke_of ev =
         | k -> k
       in
       let key =
-          match physical_key with
-          | Some name -> name
-          | None ->
-              (* terminal legacy: Ctrl/Meta+[ arrives as Escape with no
-                 code on some hosts — only remap when the mod key that
-                 owns go/backward is held *)
-              if (from_key = "escape" || from_key = "esc")
-                 && (ev.Ui_services.ctrl || ev.Ui_services.meta)
-                 && not ev.Ui_services.alt && not (shift_held ev)
-              then "open-square-bracket"
-              else from_key
+        (* terminal legacy: Ctrl/Meta+[ arrives as Escape with no code on
+           some hosts — only remap when the mod key that owns go/backward
+           is held. A real Escape key keeps its physical Escape code. *)
+        let missing_code =
+          match ev.Ui_services.detail "code" with
+          | None | Some "" -> true
+          | Some _ -> false
+        in
+        if (from_key = "escape" || from_key = "esc")
+           && missing_code
+           && (ev.Ui_services.ctrl || ev.Ui_services.meta)
+           && not ev.Ui_services.alt && not (shift_held ev)
+        then "open-square-bracket"
+        else from_key
       in
       let ms =
         (if shift_held ev then [ "shift" ] else [])
@@ -841,7 +877,30 @@ let stroke_of ev =
         @ (if ev.Ui_services.ctrl then [ "ctrl" ] else [])
         @ (if ev.Ui_services.meta then [ "mod" ] else [])
       in
-      Some (String.concat "+" (List.sort compare (fold_ctrl_to_mod ms) @ [ key ]))
+      let stroke_for key =
+        String.concat "+" (List.sort compare (fold_ctrl_to_mod ms) @ [ key ])
+      in
+      let semantic = stroke_for key in
+      match physical_key with
+      | None -> Some semantic
+      | Some physical when physical = key -> Some semantic
+      | Some physical ->
+          let physical_stroke = stroke_for physical in
+          let physical_alnum =
+            String.length physical = 1 && ascii_alnum physical.[0]
+          in
+          let direct_layout_recovery =
+            physical_alnum && ((not ascii_symbol) || shifted_digit_symbol)
+          in
+          (* Letters and shifted number-row symbols use layout-independent
+             recovery. Punctuation is character-first when that character
+             has a binding; otherwise the physical key can expose an
+             otherwise unreachable binding (for example Russian Ctrl+[). *)
+          if direct_layout_recovery then Some physical_stroke
+          else if binding_known semantic || default_binding_known semantic
+          then Some semantic
+          else if binding_known physical_stroke then Some physical_stroke
+          else Some semantic
 
 (* gate per cljs category: editor/* ids are owned by the per-mode key
    paths (on_editor_key / on_normal_key) — the chord layer only needs
@@ -1126,9 +1185,10 @@ let on_normal_key ev =
           if selected () then (
               ev.Ui_services.prevent_default ();
               A.open_selected_block ~at_end:true ())))
-  | "Escape" ->
+  | "Escape" when not (mods ev) && not alt && not shift ->
       (* cljs: first Escape closes the action-bar popover, the next one
-         clears the selection *)
+         clears the selection. Modified Escape is a distinct chord (or a
+         corrupted host report for one), not the unmodified binding. *)
       if S.ready () && (S.value ()).S.action_bar then A.hide_action_bar ()
       else A.clear_selection ()
   | "?" | "/" when shift ->

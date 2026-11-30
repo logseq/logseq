@@ -2464,21 +2464,17 @@ let ci f args = Views_builder.CItem (f, args)
 
 let test_views_builder () =
   let open Views_builder in
-  (* to_dsl / simplify *)
+  (* to_dsl / tree_to_dsl *)
   let task = CItem ("task", [ barg "\"TODO\"" "TODO" ]) in
   eqs "to_dsl op" "(and (task \"TODO\"))" (to_dsl (COp ("and", [ task ])));
   eqs "to_dsl page-ref" "[[b]]" (to_dsl (CItem ("page-ref", [ barg "[[b]]" "b" ])));
   eqs "to_dsl no args" "(f)" (to_dsl (CItem ("f", [])));
   eqs "to_dsl text" "\"hi\"" (to_dsl (CText "hi"));
-  check "simplify single and" (simplify (COp ("and", [ task ])) = Some task);
-  check "simplify empty" (simplify (COp ("and", [])) = None);
-  check "simplify not kept"
-    (simplify (COp ("not", [ task; COp ("or", []) ]))
-     = Some (COp ("not", [ task; COp ("or", []) ])));
-  check "simplify nested collapse"
-    (simplify (COp ("and", [ COp ("or", [ task ]) ])) = Some task);
   eqs "tree_to_dsl collapse" "(task \"TODO\")" (tree_to_dsl (COp ("and", [ task ])));
   eqs "tree_to_dsl empty" "" (tree_to_dsl (COp ("and", [])));
+  let mixed = COp ("and", [ COp ("or", [ task ]); CText "Gamma" ]) in
+  check "Reopened mixed query keeps the single-clause OR insertion scope"
+    (tree_of_src (tree_to_dsl mixed) = mixed);
   (* unwrap / strip_ref *)
   eqs "unwrap quoted" "x" (unwrap "\"x\"");
   eqs "unwrap bare" "x" (unwrap "x");

@@ -63,19 +63,12 @@ let rec to_dsl = function
   | COp (op, xs) ->
       "(" ^ op ^ " " ^ String.concat " " (List.map to_dsl xs) ^ ")"
 
-(* Keep untouched operator branches; an empty root is the blank query. *)
-let rec simplify = function
-  | COp ("and", []) -> None
-  | COp (op, children) ->
-      let children = List.map (fun child ->
-          Option.value (simplify child) ~default:child) children in
-      (match op, children with
-       | ("and" | "or"), [ child ] -> Some child
-       | _ -> Some (COp (op, children)))
-  | c -> Some c
-
-let tree_to_dsl (t : clause) : string =
-  match simplify t with None -> "" | Some c -> to_dsl c
+(* The worker simplifies the query for execution. Keep editable group
+   boundaries in the saved source, omitting only the implicit AND wrapper. *)
+let tree_to_dsl = function
+  | COp ("and", []) -> ""
+  | COp ("and", [ ((CItem _ | CText _) as clause) ]) -> to_dsl clause
+  | tree -> to_dsl tree
 
 (* ---------- dsl parse (edn -> clause tree) ---------- *)
 
@@ -827,6 +820,9 @@ let editor_el inst ~tree : t =
         @ [ add_filter_btn inst ~tree ~loc:[ 0 ] ~with_label:true ] )
     ]
 
+(* Per-instance clause drafts are re-parsed when source changes externally. *)
+let trees : (int, clause ref * string * string) Hashtbl.t = Hashtbl.create 8
+
 (* Views and query value blocks share the editor; only ownership and
    persistence differ. No synthetic Views instance is needed. *)
 let editor_of_inst inst ~active =
@@ -847,9 +843,13 @@ let editor_of_inst inst ~active =
         Hashtbl.replace refs uuid title;
         V.update inst (fun s -> { s with V.ref_titles = refs }))
     ; save = (fun tree ->
+        let state = V.get inst in
         let qsrc = tree_to_dsl tree in
-        V.update inst (fun s -> { s with V.qsrc });
-        Views_query.save_src ~after:(fun () -> refresh inst) inst qsrc)
+        Hashtbl.replace trees inst.V.id (ref tree, qsrc, state.V.query_block_uuid);
+        V.update inst (fun s ->
+            { s with V.qsrc; query_builder_revision = s.V.query_builder_revision + 1 });
+        if qsrc <> state.V.qsrc then
+          Views_query.save_src ~after:(fun () -> refresh inst) inst qsrc)
     }
 
 let builder_el inst ~tree ~active : t =
@@ -857,15 +857,22 @@ let builder_el inst ~tree ~active : t =
     (editor_of_inst inst ~active)
     ~tree
 
-(* per-inst clause trees, re-parsed when the query source changed *)
-let trees : (int, clause ref * string * string) Hashtbl.t = Hashtbl.create 8
-
 let tree_for inst =
   let state = V.get inst in
   let qsrc = state.V.qsrc and block_uuid = state.V.query_block_uuid in
+  let refs = lazy (Hashtbl.fold (fun uuid name acc ->
+      (name, uuid) :: acc) state.V.ref_titles []) in
+  let normalized_source src =
+    Title_refs.rewrite_page_refs src (Lazy.force refs)
+  in
   match Hashtbl.find_opt trees inst.V.id with
-  | Some (r, src, previous_block) when src = qsrc ->
-      if previous_block <> block_uuid then
+  | Some (r, src, previous_block)
+    when (previous_block = "" || previous_block = block_uuid)
+         && (src = qsrc || normalized_source src = qsrc) ->
+      (* The saved source is authoritative for resolved refs and escaped text.
+         Keep the draft cell so open controls still see the current tree. *)
+      if src <> qsrc then r := tree_of_src qsrc;
+      if previous_block <> block_uuid || src <> qsrc then
         Hashtbl.replace trees inst.V.id (r, qsrc, block_uuid);
       r
   | Some (r, "", "") when block_uuid <> "" ->
