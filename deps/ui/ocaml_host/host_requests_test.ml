@@ -12933,6 +12933,78 @@ let () = with_test_entry (fun () ->
 
 let () = with_test_entry (fun () ->
   let module W = Lui_window in
+  let uuid = "code-autosave-caret" in
+  let save_source =
+    match Render.src_block_with_save "```\ninitial\n```" with
+    | Some (_, _, save_source, _) -> save_source
+    | None -> failwith "Expected a Markdown code fence"
+  in
+  let store = Lui_store.create () in
+  let ui = W.Ui.create () and rects = W.Rects.create () in
+  let backend = { backend_profile = profile LinuxOS GenericHost
+                ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+  let registry = Lui_extension.registry () in
+  Logseq_codemirror.register registry;
+  let app = Lui_app.create_with_extensions backend registry ""
+      (fun _ source -> source)
+      (fun _ source _ ->
+        let open Lui_elements in
+        row [reactive (fun value ->
+          row
+            [ Logseq_codemirror.cm ~key:"code" ~uuid ~value
+                ~on_event:(fun ~name ~value ~key:_ ->
+                  match name, value with
+                  | "input", Some next ->
+                      ignore (Outliner_ops.accept_save uuid (save_source next))
+                  | _ -> ())
+                ()
+            ; Logseq_codemirror.cm ~key:"duplicate" ~uuid ~value () ]) source]) in
+  let connect () =
+    Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+      ~pending_autosave_revision:Outliner_ops.pending_autosave_revision
+      ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ())
+  in
+  Fun.protect ~finally:(fun () ->
+    Outliner_ops.invalidate_autosave uuid;
+    Logseq_codemirror.dispose_mounted ();
+    ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    connect ();
+    let node, duplicate =
+      match List.filter (fun id -> Lui_store.kind store id = "textarea")
+              (Lui_store.preorder store) with
+      | [node; duplicate] -> node, duplicate
+      | _ -> failwith "Expected two native code textareas"
+    in
+    W.Ui.set_focused ui store node;
+    let input event = ignore (W.Ui.handle ui store rects event) in
+    let publish_saved source =
+      ignore (Lui_app.send app source);
+      ignore (Lui_app.flush app);
+      connect ()
+    in
+    let prefix = "root\n    value = " in
+    input (W.Input.Paste (prefix ^ "x"));
+    input (W.Input.Key_down (W.Input.Backspace, W.Input.mods_none, false));
+    input (W.Input.Text_input "[");
+    publish_saved (prefix ^ "x");
+    check "A duplicate code editor must receive the saved update while another pane is editing"
+      (Logseq_codemirror.projected_text duplicate = Some (prefix ^ "x"));
+    Outliner_ops.invalidate_autosave uuid;
+    publish_saved (prefix ^ "[]");
+    input (W.Input.Text_input "z");
+    check "An older code autosave must preserve the caret inside a newer pair"
+      (W.Ui.shadow ui = prefix ^ "[z]"
+       && W.Ui.caret ui = String.length prefix + 2);
+    Outliner_ops.invalidate_autosave uuid;
+    publish_saved (prefix ^ "[external]");
+    check "A model change after autosave must reach the editor"
+      (W.Ui.shadow ui = prefix ^ "[external]"));
+  print_endline "native code caret across autosave: OK")
+
+let () = with_test_entry (fun () ->
+  let module W = Lui_window in
   let store = Lui_store.create () in
   let ui = W.Ui.create () and rects = W.Rects.create () in
   let engine =

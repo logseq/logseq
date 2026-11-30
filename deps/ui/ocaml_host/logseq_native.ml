@@ -1462,6 +1462,7 @@ let () =
         batches;
       Option.iter (fun app ->
         Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+          ~pending_autosave_revision:Outliner_ops.pending_autosave_revision
           ~invalidate:(fun node ->
             Lui_host.note_paint host node;
             host_req_repaint := true)

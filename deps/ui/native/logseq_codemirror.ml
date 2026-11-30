@@ -98,6 +98,7 @@ type mounted = {
   sync_focus : unit -> unit;
   dispose : unit -> unit;
   binding : mount ref;
+  autosave_revision : int option ref;
   mutable size : float * float;
   mutable revealed : (int * int * int * (float * float) * (float * float)) option;
   mutable highlighting : (Lezer_common.Tree.t * Native_code_highlight.span array) option;
@@ -237,7 +238,7 @@ let storage_text (mount : mount) editor text =
     State.Utf16.to_utf8 (State.Text.slice_string (editor_doc editor) ~line_separator ())
 
 let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_entry
-    ~invalidate ~invalidate_layout =
+    ~invalidate ~invalidate_layout ~pending_autosave_revision =
   let { os; value; read_only; _ } = mount in
   let doc = document value in
   let selection = State.Editor_selection.single (State.Text.length doc) in
@@ -270,6 +271,7 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
       ~keyboard_platform:(keyboard_platform os)
       ~bounds:{ left = 0.; top = 0.; right = 1.; bottom = 1. } () in
   let revision = ref 0 in
+  let autosave_revision = ref None in
   let binding = ref mount in
   let content_focused = ref false in
   let view = Textarea.editor editor in
@@ -300,7 +302,11 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
     if previous <> next then begin
       let mount = !binding in
       let source = storage_text mount editor next in
-      with_entry (fun () -> mount.publish source)
+      with_entry (fun () ->
+        let before = pending_autosave_revision mount.uuid in
+        mount.publish source;
+        let after = pending_autosave_revision mount.uuid in
+        autosave_revision := if before = after then None else after)
     end in
   let key_down ~repeat (mods : Input.mods) ?base_key key =
     Textarea.key_down editor
@@ -425,7 +431,7 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
     cancel ();
     ignore (Textarea.destroy editor)
   in
-  { node; leaf; editor; language; sync_focus; dispose; binding;
+  { node; leaf; editor; language; sync_focus; dispose; binding; autosave_revision;
     size = (1., 1.); revealed = None; highlighting = None; folding = None }
 
 let sync_model_text ui store (current : mounted) value =
@@ -442,6 +448,7 @@ let sync_model_text ui store (current : mounted) value =
   end
 
 let connect_mounted ?(invalidate = fun _ -> ()) ?(invalidate_layout = fun _ -> ())
+    ?(pending_autosave_revision = fun _ -> None)
     ~application ui store ~window_focused ~with_entry =
   let desired = Hashtbl.create 16 in
   List.iter (fun mount ->
@@ -463,7 +470,7 @@ let connect_mounted ?(invalidate = fun _ -> ()) ?(invalidate_layout = fun _ -> (
     match Hashtbl.find_opt mounted_editors node with
     | None -> Hashtbl.add mounted_editors node
         (connect_editor mount ui store ~node ~leaf ~window_focused ~with_entry
-           ~invalidate ~invalidate_layout)
+           ~invalidate ~invalidate_layout ~pending_autosave_revision)
     | Some current ->
       let previous = !(current.binding) in
       if previous != mount then begin
@@ -482,9 +489,26 @@ let connect_mounted ?(invalidate = fun _ -> ()) ?(invalidate_layout = fun _ -> (
         end;
         let snapshot = Textarea.snapshot current.editor in
         let text = storage_text mount current.editor snapshot.text in
-        if mount.value <> text then
-          if previous.value <> mount.value then sync_model_text ui store current mount.value
-          else with_entry (fun () -> mount.mirror_source text; Host.enqueue (fun () -> ()))
+        if mount.value <> text then begin
+          (* Only the pane that queued the pending save has newer local input.
+             Fenced blocks persist a wrapped title, so use the save revision. *)
+          let has_pending_local_edit () =
+            match !(current.autosave_revision) with
+            | None -> false
+            | Some revision ->
+                let pending = ref false in
+                with_entry (fun () ->
+                  pending := pending_autosave_revision mount.uuid = Some revision);
+                !pending
+          in
+          if previous.value <> mount.value
+             && not (has_pending_local_edit ())
+          then sync_model_text ui store current mount.value
+          else begin
+            Ui.sync_textarea ui store ~node;
+            with_entry (fun () -> mount.mirror_source text; Host.enqueue (fun () -> ()))
+          end
+        end
       end) desired
 
 let mount_editor context node ~uuid ~lang ~value ~read_only ~publish ~mirror_source =
