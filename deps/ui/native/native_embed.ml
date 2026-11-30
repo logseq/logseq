@@ -689,6 +689,18 @@ let extension_event node identifier name values =
       perf_mark "ext.total" t0;
       out)
 
+let editor_model block_id =
+  with_entry_lock (fun () -> Editor_actions.edit_model block_id)
+
+let update_editor_model block_id update =
+  with_entry_lock (fun () ->
+      Option.iter (fun app ->
+        Editor_actions.update_model block_id update;
+        ignore (Lui_app.flush app);
+        Editor_actions.focus_pending ();
+        ignore (Lui_app.flush app)) !current_app;
+      take_patches_dbg "editor")
+
 (* drain the Host mailbox on the app thread; called via the wakeup the
    OCaml side fired when async work completed *)
 let pump () =

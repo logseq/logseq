@@ -95,9 +95,11 @@ The SDL content view exposes the retained LUI accessibility tree to AppKit
 through `lui.ax`. Control frames follow layout, clipping, scrolling, and window
 geometry. Accessibility focus and actions use the host's focus, control
 dispatch, and text-input paths. Standard editable fields support whole-value
-replacement through AXValue. The custom block editor exposes rendered text
-and a generic focus element. It still needs an editable text role and value,
-character navigation, and text selection ranges.
+replacement through AXValue. An active custom block editor exposes an
+`AXTextArea` with its source text, caret, and selection. AppKit clients can
+read composed-character ranges and set the caret or selection in UTF-16
+units. The editor reports source lines and the editor's frame for range
+geometry. Wrapped visual-line ranges and per-character bounds are pending.
 
 To smoke-test the Metal host, launch a local app bundle with fresh
 `LOGSEQ_ROOT_DIR` and `LOGSEQ_UI_STATE_DIR` directories, the explicit native
@@ -108,8 +110,11 @@ To smoke-test the Metal host, launch a local app bundle with fresh
 2. Point to Search and verify the inspector identifies the button. Activate
    Search through VoiceOver or the inspector and verify that focus moves to the
    search field. Type a query and confirm the field's reported value follows it.
-3. In the isolated journal, click a block, type and edit some text, then click
-   away and reopen it. Check that the rendered block text updates in the tree.
+3. In the isolated journal, click a block and type text containing an emoji.
+   Check the focused `AXTextArea`, its value and `AXSelectedTextRange`. Query
+   the emoji with `AXRangeForIndex` and `AXStringForRange`, select it through
+   `AXSelectedTextRange`, and replace it by typing. Click away and reopen the
+   app to check that the edited block was saved.
 4. Scroll the journal and move and resize the window. Verify the inspector
    follows the new locations and stops hitting clipped content at old locations.
 
