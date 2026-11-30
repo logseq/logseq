@@ -27,6 +27,7 @@ type geometry = {
   toolbar_h : float;
   content : rect;
   page_rect : rect;
+  page_margin : float;
   pdf_scale : float;
   page_width : float;
   page_height : float;
@@ -50,6 +51,7 @@ type menu = {
 let last_pointer = ref (0., 0.)
 
 type viewer_state = {
+  mutable scroll_x : float;
   mutable scroll_y : float;
   mutable drag : drag option;
   mutable menu : menu option;
@@ -129,8 +131,15 @@ let state_for id attrs =
   | state_opt ->
       let state =
         match state_opt with
-        | Some state -> state.key <- key; state.scroll_y <- 0.; state.drag <- None; state.menu <- None; state
-        | None -> { scroll_y = 0.; drag = None; menu = None; key; last_jump = None }
+        | Some state ->
+            state.key <- key;
+            state.scroll_x <- 0.;
+            state.scroll_y <- 0.;
+            state.drag <- None;
+            state.menu <- None;
+            state
+        | None ->
+            { scroll_x = 0.; scroll_y = 0.; drag = None; menu = None; key; last_jump = None }
       in
       Hashtbl.replace states id state;
       state
@@ -165,21 +174,31 @@ let geometry ctx attrs r =
     toolbar_h;
     content;
     page_rect = rect x y width height;
+    page_margin = margin;
     pdf_scale;
     page_width;
     page_height;
   }
 
 let clamp_scroll state geom =
-  let visible = Float.max 0. (geom.content.h -. (12. *. 2.)) in
-  let maximum = Float.max 0. (geom.page_rect.h -. visible) in
-  state.scroll_y <- Float.min maximum (Float.max 0. state.scroll_y)
+  let clamp offset page_size viewport_size =
+    let visible = Float.max 0. (viewport_size -. (2. *. geom.page_margin)) in
+    let maximum = Float.max 0. (page_size -. visible) in
+    Float.min maximum (Float.max 0. offset)
+  in
+  state.scroll_x <- clamp state.scroll_x geom.page_rect.w geom.content.w;
+  state.scroll_y <- clamp state.scroll_y geom.page_rect.h geom.content.h
+
+let visible_page_rect state geom =
+  { geom.page_rect with
+    x = geom.page_rect.x -. state.scroll_x;
+    y = geom.page_rect.y -. state.scroll_y }
 
 let clamp01 value = Float.min 1. (Float.max 0. value)
 
 let pdf_point_scrolled state geom ~x ~y =
-  ( clamp01 ((x -. geom.page_rect.x) /. geom.page_rect.w)
-  , clamp01 ((y -. geom.page_rect.y +. state.scroll_y) /. geom.page_rect.h) )
+  let page = visible_page_rect state geom in
+  (clamp01 ((x -. page.x) /. page.w), clamp01 ((y -. page.y) /. page.h))
 
 let inside rect x y =
   x >= rect.x && x <= rect.x +. rect.w && y >= rect.y && y <= rect.y +. rect.h
@@ -246,7 +265,8 @@ let apply_highlight_jump state attrs geom =
   match attrs.ref_hl_request, attrs.hls_json with
   | Some request, `List highlights
     when state.last_jump <> Some request && attrs.ref_hl <> ""
-      && geom.content.h > 0. && geom.page_rect.h > 0. ->
+      && geom.content.w > 0. && geom.content.h > 0.
+      && geom.page_rect.w > 0. && geom.page_rect.h > 0. ->
       let bounds =
         List.find_map
           (function
@@ -259,11 +279,18 @@ let apply_highlight_jump state attrs geom =
       in
       Option.iter
         (fun bounds ->
-          let _, top, _, bottom = normalized bounds in
-          let center = ((top +. bottom) /. 2.) *. geom.page_rect.h in
-          if Float.is_finite center then begin
-            state.scroll_y <- geom.page_rect.y +. center
-                              -. (geom.content.y +. geom.content.h /. 2.);
+          let left, top, right, bottom = normalized bounds in
+          let page = geom.page_rect in
+          let viewport = geom.content in
+          let left = page.x +. left *. page.w in
+          let right = page.x +. right *. page.w in
+          let center_y = page.y +. (top +. bottom) /. 2. *. page.h in
+          if Float.is_finite left && Float.is_finite right && Float.is_finite center_y
+          then begin
+            if left -. state.scroll_x < viewport.x
+               || right -. state.scroll_x > viewport.x +. viewport.w
+            then state.scroll_x <- (left +. right) /. 2. -. (viewport.x +. viewport.w /. 2.);
+            state.scroll_y <- center_y -. (viewport.y +. viewport.h /. 2.);
             state.last_jump <- Some request
           end)
         bounds
@@ -457,11 +484,7 @@ let paint ctx store node frame =
       let fg = if dark then color 228 228 231 255 else color 63 63 70 255 in
       let page_shadow = if dark then color 0 0 0 120 else color 0 0 0 42 in
       let alpha = 1. in
-      let page_dst =
-        rect geom.page_rect.x
-          (geom.page_rect.y -. state.scroll_y)
-          geom.page_rect.w geom.page_rect.h
-      in
+      let page_dst = visible_page_rect state geom in
       let base =
         [ solid_fill surface frame alpha;
           solid_fill toolbar_bg (rect frame.x frame.y frame.w geom.toolbar_h) alpha ]
@@ -486,12 +509,7 @@ let paint ctx store node frame =
             [ solid_fill (color 255 255 255 255) page_dst alpha ]
             @ label_ops ctx id page_dst "PDF unavailable" fg alpha
       in
-      let highlight_ops =
-        let shifted =
-          rect geom.page_rect.x (geom.page_rect.y -. state.scroll_y) geom.page_rect.w geom.page_rect.h
-        in
-        highlight_ops attrs { geom with page_rect = shifted } alpha
-      in
+      let highlight_ops = highlight_ops attrs { geom with page_rect = page_dst } alpha in
       let drag_ops =
         match state.drag with
         | None -> []
@@ -784,10 +802,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
               let state = state_for id attrs in
               let frame = rect_of id in
               let geom = geometry { Lui_paint.hooks = Lui_paint.default_hooks; scale; viewport = frame; deferred = Queue.create () } attrs frame in
-              let shifted =
-                rect geom.page_rect.x (geom.page_rect.y -. state.scroll_y)
-                  geom.page_rect.w geom.page_rect.h
-              in
+              let shifted = visible_page_rect state geom in
               let hit =
                 highlight_at attrs { geom with page_rect = shifted }
                   (x *. scale) (y *. scale)
@@ -853,10 +868,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                      | Some ("prev", _) when attrs.page > 1 -> emit store id "pdf-page" [ "\"page\":" ^ string_of_int (attrs.page - 1) ]
                      | _ -> ())
                    else begin
-                     let visible_page =
-                       rect geom.page_rect.x (geom.page_rect.y -. state.scroll_y)
-                         geom.page_rect.w geom.page_rect.h
-                     in
+                     let visible_page = visible_page_rect state geom in
                      if inside visible_page drag.x0 drag.y0 then begin
                        if attrs.area_mode then begin
                          match area_png attrs geom state drag.x0 drag.y0 dx dy with
@@ -895,7 +907,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
           )
         states;
       !result)
-  | Lui_window.Input.Wheel (_dx, dy) | Lui_window.Input.Wheel_mods (_dx, dy, _) -> (
+  | Lui_window.Input.Wheel (dx, dy) | Lui_window.Input.Wheel_mods (dx, dy, _) -> (
       let x, y = !last_pointer in
       match find_pdf x y with
       | None -> false
@@ -906,6 +918,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
               let state = state_for id attrs in
               let frame = rect_of id in
               let geom = geometry { Lui_paint.hooks = Lui_paint.default_hooks; scale; viewport = frame; deferred = Queue.create () } attrs frame in
+              state.scroll_x <- state.scroll_x -. (dx *. scale);
               state.scroll_y <- state.scroll_y -. (dy *. scale);
               clamp_scroll state geom;
               true))
