@@ -12682,23 +12682,30 @@ let () = with_test_entry (fun () ->
   let registry = Lui_extension.registry () in
   Logseq_codemirror.register registry;
   let events = ref [] in
-  let app = Lui_app.create_with_extensions backend registry Model.initial
-      (fun model _ -> model)
-      (fun _context _ _ ->
-         Lui_elements.row
-           [ Logseq_codemirror.cm ~uuid:"calc-key" ~lang:"calc"
-               ~value:"1+1\r\n2+" ~source_role:"block"
-               ~on_event:(fun ~name ~value ~key ->
-                 events := (name, value, key) :: !events)
-               () ])
+  let app = Lui_app.create_with_extensions backend registry "1+1\r\n2+"
+      (fun _ value -> value)
+      (fun _context value _ ->
+         let open Lui_elements in
+         row
+           [ reactive
+               (fun value ->
+                 Logseq_codemirror.cm ~uuid:"calc-key" ~lang:"calc"
+                   ~value ~source_role:"block"
+                   ~on_event:(fun ~name ~value ~key ->
+                     events := (name, value, key) :: !events)
+                   ())
+               value ])
   in
   Fun.protect ~finally:(fun () ->
     Logseq_codemirror.dispose_mounted ();
     ignore (Lui_app.dispose app)) (fun () ->
     ignore (Lui_app.start app);
     ignore (Lui_app.flush app);
-    Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
-      ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ());
+    let connect () =
+      Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+        ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ())
+    in
+    connect ();
     let textarea =
       List.find_opt
         (fun id -> Lui_store.kind store id = "textarea")
@@ -12708,11 +12715,22 @@ let () = with_test_entry (fun () ->
     (match textarea with
      | Some textarea ->
          let input event =
+           let previous_events = !events in
            W.Ui.handle ui store rects event
            |> List.iter (function
                | W.Dispatch event -> ignore (Lui_app.dispatch_event app event)
                | _ -> ());
-           ignore (Lui_app.flush app)
+           match !events with
+           | ("input", Some source, _) :: _ when !events != previous_events ->
+               let caret = W.Ui.caret ui and anchor = W.Ui.sel_anchor ui in
+               ignore (Lui_app.send app source);
+               ignore (Lui_app.flush app);
+               expect "The mounted textarea receives the saved code source"
+                 (Lui_store.string_prop store textarea "text" = Some source);
+               connect ();
+               expect "Code source model update preserves the native selection"
+                 (W.Ui.caret ui = caret && W.Ui.sel_anchor ui = anchor)
+           | _ -> ignore (Lui_app.flush app)
          in
          let ctrl = { W.Input.mods_none with ctrl = true } in
          let shifted_ctrl = { ctrl with shift = true } in
