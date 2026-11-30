@@ -12882,11 +12882,16 @@ let () = with_test_entry (fun () ->
                 ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
   let registry = Lui_extension.registry () in
   Logseq_codemirror.register registry;
+  let published = ref [] in
   let app = Lui_app.create_with_extensions backend registry ()
       (fun () _ -> ())
       (fun _ _ _ -> Lui_elements.row
         [Logseq_codemirror.cm ~uuid:"bracket-pairs" ~lang:"JavaScript"
-           ~value:"" ~source_role:"block" ()]) in
+           ~value:"" ~source_role:"block"
+           ~on_event:(fun ~name ~value ~key:_ ->
+             if name = "input" then Option.iter (fun source ->
+               published := source :: !published) value)
+           ()]) in
   Fun.protect ~finally:(fun () ->
     Logseq_codemirror.dispose_mounted ();
     ignore (Lui_app.dispose app)) (fun () ->
@@ -12910,7 +12915,9 @@ let () = with_test_entry (fun () ->
     input (W.Input.Text_input "[");
     input (W.Input.Key_down (W.Input.Backspace, W.Input.mods_none, false));
     check "Backspace between a bracket pair removes both brackets"
-      (W.Ui.shadow ui = paired && W.Ui.caret ui = String.length paired));
+      (W.Ui.shadow ui = paired && W.Ui.caret ui = String.length paired);
+    check "Bracket edits publish the resulting source, while closer skips do not"
+      (List.rev !published = [prefix; paired; paired ^ "[]"; paired]));
   print_endline "native code bracket pairing: OK")
 
 let () = with_test_entry (fun () ->
