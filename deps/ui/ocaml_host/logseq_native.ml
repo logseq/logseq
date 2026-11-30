@@ -3197,10 +3197,32 @@ let () =
     end;
     Hashtbl.find_opt linux_ax_frames id
   in
+  let linux_block_edit_target (node : Lui_a11y.node_a11y) =
+    match node.name with
+    | Some name when String.trim name <> "" && name <> "\u{200b}" ->
+      Option.bind (ax_edit_target node) (fun block ->
+        match !Platform.event_target_of node.id with
+        | Some target ->
+          let target = Ui_dom_native.el_of target in
+          if Editor_keys.readonly_block_target (Some target)
+             || target.Ui_services.closest Editor_keys.block_edit_exclusions <> None
+          then None
+          else Some block
+        | None -> None)
+    | _ -> None
+  in
   let linux_a11y =
     Host_platform.Accessibility.start ~ui ~store ~tree:a11y ~rect:linux_ax_rect
       ~scale:(fun () -> !scale_cell) ~window:(fun () -> !win)
       ~dispatch:(fun event -> apply_action (Dispatch event))
+      ~pressable:(fun node -> Option.is_some (linux_block_edit_target node))
+      ~press:(fun node ->
+        match linux_block_edit_target node with
+        | Some (scope, uuid) when !dom_buttons = 0 && not (Keyboard_capture.active ()) ->
+          apply_actions (Ui.scroll_show ui store node.id);
+          apply_patches (Native_embed.enter_block_editor ~scope uuid);
+          true
+        | _ -> false)
       ~focus:(fun id ->
         if !window_has_focus then begin
           Ui.set_focused ~kbd:true ui store id;
