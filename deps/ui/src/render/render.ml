@@ -858,7 +858,9 @@ let rec title ?heading ?(is_cards = false)
         else footnote_parts s in
       if notes <> [] then
         (if body = "" then [] else
-           title ?heading ~card_eid ~self ~wrap_attrs ~prefix ~editable body)
+           (* The display body omits the footnotes. Source edits must
+              start from the original block title to preserve them. *)
+           title ?heading ~card_eid ~self ~wrap_attrs ~prefix ~editable:false body)
         @ List.mapi (fun index (name, definition) ->
             row ~key:("footnote-" ^ string_of_int index) ~display:`block
               ~data_attrs:["data-footnote-definition", name]
