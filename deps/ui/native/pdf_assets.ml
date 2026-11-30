@@ -82,6 +82,10 @@ let windows_drive_file_path path =
    ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))
    && path.[2] = ':' && path.[3] = '/')
 
+let show_pdf path =
+  Pdf_state.set_current
+    (Some (inflate ~uuid:None ~db_id:None ~external_url:None ~path))
+
 let open_pdf_path path =
   let local_path =
     if Str_util.starts_with path "file://" then
@@ -95,14 +99,33 @@ let open_pdf_path path =
         ~pat:"/" ~rep:"\\"
     else local_path
   in
-  Pdf_state.set_current
-    (Some (inflate ~uuid:None ~db_id:None ~external_url:None ~path:local_path))
+  show_pdf local_path
+
+let inline_pdf_reference ~windows src =
+  let uri =
+    (* Windows also writes a drive directly after the two scheme slashes. *)
+    if windows && String.length src > 7
+       && String.lowercase_ascii (String.sub src 0 7) = "file://"
+       && windows_drive_file_path (String.sub src 6 (String.length src - 6))
+    then Uri.of_string ("file:///" ^ String.sub src 7 (String.length src - 7))
+    else Uri.of_string src
+  in
+  let path = Uri.path uri in
+  match Uri.scheme uri, Uri.host uri with
+  | Some "file", (None | Some "" | Some "localhost")
+    when Uri.userinfo uri = None && Uri.port uri = None
+         && (if windows then windows_drive_file_path path
+             else String.starts_with ~prefix:"/" path) ->
+      `Local_file uri
+  | None, None -> `Graph_asset path
+  | _ -> `Unsupported
 
 let open_inline_pdf ~src =
-  let uri = Uri.of_string src in
-  match Uri.scheme uri, Uri.host uri with
-  | None, None ->
-      let path = Uri.path uri in
+  match inline_pdf_reference ~windows:Sys.win32 src with
+  | `Local_file uri ->
+      let path = Platform_native.file_uri_path uri in
+      if not (String.contains path '\000') then show_pdf path
+  | `Graph_asset path ->
       let name =
         match Str_util.index_of path "/assets/" with
         | Some i -> String.sub path (i + 8) (String.length path - i - 8)
@@ -115,8 +138,8 @@ let open_inline_pdf ~src =
         try Some (Asset_store.asset_path (repo ()) name)
         with Invalid_argument _ -> None
       in
-      Option.iter open_pdf_path path
-  | _ -> ()
+      Option.iter show_pdf path
+  | `Unsupported -> ()
 
 let open_pdf_file_in_new_window_hook = ref None
 

@@ -12,6 +12,7 @@ type attrs = {
   page : int;
   scale_text : string;
   hls_json : Yojson.Safe.t;
+  can_annotate : bool;
   highlight_mode : bool;
   area_mode : bool;
   colored : bool;
@@ -97,6 +98,7 @@ let attrs_of store id =
               | Some (`List _ as value) -> value
               | _ -> `List [])
         in
+        let can_annotate = bool_string (string_member json "can_annotate") in
         Some
           {
             path;
@@ -106,8 +108,9 @@ let attrs_of store id =
             page = max 1 (try int_of_string (string_member json "page") with _ -> 1);
             scale_text = string_member json "scale";
             hls_json;
-            highlight_mode = bool_string (string_member json "hl_mode");
-            area_mode = bool_string (string_member json "area_mode");
+            can_annotate;
+            highlight_mode = can_annotate && bool_string (string_member json "hl_mode");
+            area_mode = can_annotate && bool_string (string_member json "area_mode");
             colored = bool_string (string_member json "colored");
             dashed = bool_string (string_member json "dashed");
             popout = bool_string (string_member json "popout");
@@ -339,24 +342,22 @@ let highlight_at attrs geom x y =
   | `List items -> first (List.rev items)
   | _ -> None
 
-let button_rects ctx r =
+let button_rects ctx attrs r =
   let s = ctx.Lui_paint.scale in
   let fit = Float.min 1. (r.w /. (342. *. s)) in
   let size = 28. *. s *. fit in
   let gap = 6. *. s *. fit in
   let y = r.y +. ((40. *. s -. size) /. 2.) in
   let right = r.x +. r.w -. (8. *. s *. fit) in
-  let close = rect (right -. size) y size size in
-  let popout = rect (close.x -. gap -. size) y size size in
-  let ann = rect (popout.x -. gap -. size) y size size in
-  let area = rect (ann.x -. gap -. size) y size size in
-  let highlight = rect (area.x -. gap -. size) y size size in
-  let zoom_in = rect (highlight.x -. gap -. size) y size size in
-  let zoom_out = rect (zoom_in.x -. gap -. size) y size size in
-  let next = rect (zoom_out.x -. gap -. size) y size size in
-  let prev = rect (next.x -. gap -. size) y size size in
-  [ ("close", close); ("popout", popout); ("annots", ann); ("area", area); ("highlight", highlight);
-    ("zoom-in", zoom_in); ("zoom-out", zoom_out); ("next", next); ("prev", prev) ]
+  let names =
+    [ "close"; "popout" ]
+    @ (if attrs.can_annotate then [ "annots"; "area"; "highlight" ] else [])
+    @ [ "zoom-in"; "zoom-out"; "next"; "prev" ]
+  in
+  List.mapi
+    (fun index name ->
+      name, rect (right -. size -. (float_of_int index *. (size +. gap))) y size size)
+    names
 
 let button_label = function
   | "close" -> "×"
@@ -484,7 +485,7 @@ let paint ctx store node frame =
             :: label_ops ctx id br
                  (if name = "popout" && attrs.popout then "↙" else button_label name)
                  fg alpha)
-          (button_rects ctx frame)
+          (button_rects ctx attrs frame)
       in
       let page_label = Printf.sprintf "%d" attrs.page in
       let overlay_ops =
@@ -540,8 +541,8 @@ let run_menu_action store node_id action hl_id =
         [ "\"color\":\"" ^ action ^ "\"" ]
   | _ -> ()
 
-let hit_button ctx frame x y =
-  List.find_opt (fun (_name, rect) -> inside rect x y) (button_rects ctx frame)
+let hit_button ctx attrs frame x y =
+  List.find_opt (fun (_name, rect) -> inside rect x y) (button_rects ctx attrs frame)
 
 let change_scale attrs current_fit delta =
   let current = Option.value (numeric_scale attrs.scale_text) ~default:current_fit in
@@ -800,7 +801,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                      in
                      if menu_handled then ()
                      else
-                     let hit = hit_button host_ctx frame dx dy in
+                     let hit = hit_button host_ctx attrs frame dx dy in
                      match hit with
                      | Some ("close", _) -> emit store id "pdf-close" []
                      | Some ("popout", _) -> emit store id "pdf-popout" []
