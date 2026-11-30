@@ -1911,22 +1911,22 @@ let avet_take_eids ~(scan_attr : attr) (ds : datom Seq.t)
     Hashtbl.replace index_scans scan_attr
       (1 + Option.value ~default:0 (Hashtbl.find_opt index_scans scan_attr))
   in
-  let rec go ds off acc =
+  let rec go ds off taken acc =
     match row_limit with
-    | Some l when List.length acc >= l -> List.rev acc
+    | Some l when taken >= l -> List.rev acc
     | _ ->
         (match Seq.uncons ds with
          | None -> List.rev acc
          | Some (d, tl) ->
              count ();
-             if Hashtbl.mem seen d.e || not (match_ d.e) then go tl off acc
+             if Hashtbl.mem seen d.e || not (match_ d.e) then go tl off taken acc
              else begin
                Hashtbl.replace seen d.e ();
-               if off > 0 then go tl (off - 1) acc
-               else go tl off (d.e :: acc)
+               if off > 0 then go tl (off - 1) taken acc
+               else go tl off (taken + 1) (d.e :: acc)
              end)
   in
-  go ds row_offset []
+  go ds row_offset 0 []
 
 (* view/sort-eids-from-avet — returns None when the fast path doesn't
    apply or can't fill the window *)
@@ -1939,19 +1939,16 @@ let sort_eids_from_avet db (match_ : entity_id -> bool) (sorting : sorting_item 
   match sorts with
   | [ { s_id; s_asc } ] when List.mem s_id avet_first_window_sort_attrs ->
       let offset = Option.value ~default:0 row_offset in
+      let ds =
+        if s_asc then datoms db Avet ~a:s_id ()
+        else Seq.take_while (fun (d : datom) -> d.a = s_id)
+            (rseek_datoms db Avet ~a:s_id ())
+      in
       (match row_limit with
        | Some limit ->
-           let ds =
-             if s_asc then datoms db Avet ~a:s_id ()
-             else rseek_datoms db Avet ~a:s_id ()
-           in
            let matched = avet_take_eids ~scan_attr:s_id ds match_ (Some limit) offset in
            if List.length matched < limit then None else Some matched
        | None ->
-           let ds =
-             if s_asc then datoms db Avet ~a:s_id ()
-             else rseek_datoms db Avet ~a:s_id ()
-           in
            let matched = avet_take_eids ~scan_attr:s_id ds match_ None offset in
            (match leftover with
             | None -> Some matched
@@ -2148,7 +2145,7 @@ let get_all_page_ids db : entity_id list =
    so keep the last computed list per db snapshot — same shape as the
    exclude-ids memo above. *)
 let all_pages_sorted_memo :
-    (Datascript.db * sorting_item list * entity_id list) option ref =
+    (Datascript.db * sorting_item list * entity_id array) option ref =
   ref None
 
 (* view/first-window-feature-row-data *)
@@ -2158,45 +2155,42 @@ let first_window_feature_row_data db (feat_type : string) (class_id : entity_id 
   match feat_type with
   | "all-pages" ->
       let count, pages = page_eids_tbl db (exclude_tbl (get_exclude_page_ids db)) in
-      (* A window the page set can't fill makes the sort-attr walk scan
-         the whole index for nothing (on storage-backed indexes that
-         means decoding every datom of the sort attr); fall back to
-         sorting the page eids directly, as take_sorted_eids does. *)
+      let offset = min count (Option.value ~default:0 row_offset) in
+      let length = min (count - offset) (Option.value ~default:count row_limit) in
+      let match_page e = Hashtbl.mem pages e in
+      let window eids = List.init length (fun i -> eids.(offset + i)) in
       let use_avet =
         match row_limit with
         | Some l -> l < count
         | None -> count > unlimited_eid_sort_max
       in
-      let data =
-        match
-          (if use_avet then
-             sort_eids_from_avet db
-               (fun e -> Hashtbl.mem pages e)
-               sorting row_limit None row_offset
-           else None)
-        with
-        | Some d -> d
-        | None ->
-            let sorted =
-              match !all_pages_sorted_memo with
-              | Some (cached_db, cached_sorting, eids)
-                when cached_db == db && cached_sorting = sorting -> eids
-              | _ ->
-                  let eids =
-                    Hashtbl.fold (fun e () acc -> e :: acc) pages []
-                    |> fun eids -> sort_eids_by_sorting db eids sorting
-                  in
-                  all_pages_sorted_memo := Some (db, sorting, eids);
-                  eids
-            in
-            (match row_limit, row_offset with
-             | Some l, _ ->
-                 sorted
-                 |> list_drop (Option.value ~default:0 row_offset)
-                 |> list_take l
-             | None, Some o when o > 0 -> list_drop o sorted
-             | None, _ -> sorted)
-      in
+      let data = match !all_pages_sorted_memo with
+        | _ when length = 0 -> []
+        | Some (cached_db, cached_sorting, eids)
+            when cached_db == db && cached_sorting = sorting -> window eids
+        | _ ->
+            (* At the tail, a bounded index walk may miss pages whose sort
+               value is nil. Finish that index walk once, append the nil
+               values in tie-break order, and reuse the ranks on later seeks. *)
+            let indexed =
+              if use_avet && offset + length < count then
+                sort_eids_from_avet db match_page sorting (Some length) None (Some offset)
+              else None in
+            match indexed with
+            | Some rows -> rows
+            | None ->
+                let eids = Hashtbl.fold (fun e () acc -> e :: acc) pages [] in
+                let sorted =
+                  let indexed =
+                    if use_avet then sort_eids_from_avet db match_page sorting None (Some eids) None
+                    else None in
+                  match indexed with
+                  | Some rows -> rows
+                  | None -> sort_eids_by_sorting db eids sorting
+                in
+                let sorted = Array.of_list sorted in
+                all_pages_sorted_memo := Some (db, sorting, sorted);
+                window sorted in
       Some (count, data)
   | "class-objects" ->
       (match class_id with

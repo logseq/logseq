@@ -288,6 +288,111 @@ let list ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
     ]
     ctx parent
 
+type 'a window = { first : int; count : int; items : 'a array }
+
+let windowed ~label ~entry_href ~row_height ~source ~load_window ~key_of ~render : t =
+ fun ctx parent ->
+  let list_id = Logseq_virt.fresh_id () in
+  let initial = Signal.get source in
+  let rows = Signal.state ctx.ui_scheduler [] in
+  let height = Signal.state ctx.ui_scheduler (FloatValue (float initial.count *. row_height)) in
+  let origin = ref 0. and viewport = ref 0. in
+  let target = ref 0. and commit_offset = ref (fun _ -> ()) in
+  let overscan = 5 in
+  let span window offset =
+    let row f px = min window.count (max 0 (int_of_float (f (px /. row_height)))) in
+    row floor (offset -. !origin), row ceil (offset +. !viewport -. !origin)
+  in
+  let covers window offset =
+    let first, stop = span window offset in
+    first >= window.first && stop <= window.first + Array.length window.items
+  in
+  let visible_rows window offset =
+    let first, stop = span window offset in
+    let start = max window.first (first - overscan) in
+    let stop = min (window.first + Array.length window.items) (stop + overscan) in
+    List.init (max 0 (stop - start))
+      (fun i -> let index = start + i in index, window.items.(index - window.first))
+  in
+  let current = ref initial in
+  let displayed = ref 0. in
+  let show ?(publish = fun () -> ()) window offset =
+    Runtime.publish_together (fun () ->
+      publish ();
+      Signal.set height (FloatValue (float window.count *. row_height));
+      Signal.set rows (visible_rows window offset));
+    displayed := offset;
+    !commit_offset offset
+  in
+  let active = ref true and in_flight = ref false in
+  let rec move () =
+    let window = !current in
+    if covers window !target then show window !target
+    else if !active && not !in_flight then begin
+      let requested = !target in
+      let first, stop = span window requested in
+      let visible = max 1 (stop - first) in
+      let limit = min Views_wire.max_row_window (max 32 (2 * visible + 2 * overscan)) in
+      let offset = max 0 (min (first - visible / 2) (window.count - limit)) in
+      in_flight := true;
+      load_window ~offset ~limit ~first ~stop (fun result ->
+        in_flight := false;
+        if !active then
+          match result with
+          | Some (next, publish) when !current == window ->
+              let next_offset =
+                if covers next !target then Some !target
+                else if covers next requested
+                        && (requested -. !displayed) *. (!target -. requested) > 0.
+                then Some requested
+                else None in
+              Option.iter (fun offset ->
+                current := next;
+                show ~publish next offset) next_offset;
+              if not (covers !current !target) && !target <> requested then move ()
+          | _ when !current != window -> move ()
+          | _ -> ())
+    end
+  in
+  let subscription = Signal.subscribe ~emit_initial:false source (fun window ->
+    let changed = window.first <> !current.first || window.count <> !current.count
+                  || window.items <> !current.items in
+    if changed then begin
+      current := window;
+      (* Keep the displayed offset through a refresh as long as its
+         replacement rows cover the viewport. *)
+      let max_offset = max 0. (!origin +. float window.count *. row_height -. !viewport) in
+      let offset = min !displayed max_offset in
+      if covers window offset then show window offset
+      else if covers window 0. then show window 0.;
+      target := min !target max_offset;
+      if !target <> !displayed || not (covers window !displayed) then move ()
+    end) in
+  Signal.on_dispose ctx.ui_scope (fun () ->
+    active := false;
+    Signal.dispose_subscription subscription);
+  Outline_viewport_state.after_attachment ctx (fun () ->
+    Logseq_virt.attach_window ctx ~list_id ~label ~entry_href ~row_height
+      ~request:(fun offset -> target := offset; move ())
+      ~on_viewport:(fun top size commit ->
+        origin := top;
+        viewport := size;
+        commit_offset := commit;
+        move ()));
+  Logseq_virt.container ~key:("vl-" ^ list_id) ~id:list_id []
+    ctx parent
+  |> fun list ->
+  ignore (Logseq_virt.spacer ~key:("vs-" ^ list_id) ~height_s:(Signal.value height)
+    [ keyed ~source:(Signal.value rows) ~cmp:String.compare
+        ~key:(fun (_, item) -> key_of item ^ "|" ^ string_of_int (Hashtbl.hash item))
+        ~mount:(fun item_s ->
+          let _, item = Signal.get item_s in
+          Logseq_virt.row ~key:("vr-" ^ key_of item)
+            ~index_s:(Signal.map (fun (i, _) -> IntValue i) item_s)
+            ~offset_s:(Signal.map (fun (i, _) -> FloatValue (float i *. row_height)) item_s)
+            [ render item ]) ] ctx (Some list));
+  list
+
 (* Signal-driven row stream: feeds the items signal into [list]'s
    data_sig splice path so a delta republishes only the touched rows
    instead of remounting the whole list — mirrors the native twin's

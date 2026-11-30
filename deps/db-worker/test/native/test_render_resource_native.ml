@@ -2611,18 +2611,27 @@ let test_all_pages_table_has_cells_at_every_scroll_position () =
   in
   let baseline = call_resource db (key []) in
   let projected =
-    call_resource db (key [kw "all-pages-table?", Wire.Bool true]) in
+    call_resource db (key [ kw "all-pages-table?", Wire.Bool true
+                          ; kw "initial-row-count", Wire.Int 1
+                          ; kw "row-offset", Wire.Int 1 ]) in
   let cells =
     match slot_get (kw "table-rows") projected.value with
-    | Some (Wire.Array (_ :: _ :: _ as rows)) -> rows
-    | _ -> Alcotest.fail "Expected multiple table rows"
+    | Some (Wire.Array ([_] as rows)) -> rows
+    | _ -> Alcotest.fail "Expected one table row at the offset"
   in
-  check "complete ordered projection"
-    (Some (Wire.Array (List.filter_map (slot_get (kw "block/uuid")) cells))
-       = slot_get (kw "rows") baseline.value
-     && List.for_all (fun row ->
-       Option.is_some (slot_get (kw "block/title") row)
-       && Option.is_some (slot_get (kw "block.temp/refs-count") row)) cells)
+  let row_uuid = function
+    | Wire.Array (Wire.String uuid :: _) -> Some (Wire.Uuid uuid)
+    | _ -> None
+  in
+  check "bounded projection preserves total and order"
+    (slot_get (kw "count") projected.value = slot_get (kw "count") baseline.value
+     && (match slot_get (kw "rows") baseline.value with
+         | Some (Wire.Array (_ :: row :: _)) -> List.filter_map row_uuid cells = [row]
+         | _ -> false)
+     && List.for_all (function
+       | Wire.Array [ _; Wire.Int _; _; Wire.String _;
+                      (Wire.Int _ | Wire.Nil); Wire.Array _; _; _ ] -> true
+       | _ -> false) cells)
 
 (* class-objects-view-data-returns-the-first-window-ids-without-row-snapshots-test *)
 let test_class_objects_view_data_returns_first_window_ids () =

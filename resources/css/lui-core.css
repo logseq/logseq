@@ -307,6 +307,12 @@ blockquote {
   scrollbar-width: none;
 }
 
+#main-content-container[data-windowed-scroll] {
+  overflow-y: hidden;
+  overflow-anchor: none;
+  touch-action: pan-x pinch-zoom;
+}
+
 [data-virtual-scrollbar]:has(> .ls-virt-scrollbar) {
   position: relative;
 }

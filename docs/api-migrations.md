@@ -11,21 +11,22 @@ handling page navigation. The callback payload is unchanged.
 ## All Pages table snapshots
 
 Send `:all-pages-table? true` in the context for a flat `:view-data`
-resource with feature type `:all-pages` to receive `:table-rows`, an array
-of compact row maps in sort order. Each map contains the UUID and values
-used by the All Pages columns.
-Use this mode to size a virtualized table before its first render.
+resource with feature type `:all-pages` to receive `:table-rows` in sort
+order. Each row is an array containing the UUID string, entity ID, page
+name, title, backlink count, tags, creation time, and update time, in
+that order. An unavailable cell value is `nil`.
+Pass `:initial-row-count` (1–1,000) and optionally `:row-offset` to
+request a window of cells. The response's `:count` is the total.
 
 For example, request `[:view-data view-uuid {:feature-type :all-pages
-:all-pages-table? true}]`, then size the scroll range from `:count` and
-look up cell values at the corresponding index in `:table-rows`. The option
-is mutually exclusive with `:initial-row-count`, `:row-offset` and
-`:group-by-property-ident`. Existing callers can keep using windowed snapshots.
+:all-pages-table? true :initial-row-count 64 :row-offset 100}]` for up to
+64 rows starting at index 100. Size the scroll range from `:count`.
+The option applies to ungrouped views only.
 
-The virtualized Web All Pages table presents a vertical scrollbar that commits
-the scroll offset and visible rows within each drag input event. For example,
-dragging the thumb halfway down addresses the middle of the sorted snapshot.
-The containing element continues to support wheel scrolling and Home and End.
+The virtualized Web All Pages table keeps the current viewport visible during
+a window request and moves to the requested offset when its rows arrive.
+The scrollbar thumb reflects the requested offset. Wheel, Home, and End use
+the same scroll behavior.
 
 ## Closed property choice labels
 

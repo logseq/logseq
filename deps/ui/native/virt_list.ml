@@ -212,6 +212,14 @@ let list ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
    on this backend every row is a real child anyway, so diffing per row
    is what keeps outliner ops cheap on huge pages (a single-block edit
    must not re-emit the whole stream). *)
+type 'a window = { first : int; count : int; items : 'a array }
+
+let windowed ~label:_ ~entry_href:_ ~row_height ~source ~load_window:_ ~key_of ~render : Lui_elements.t =
+  list ~estimate_size:(fun _ -> row_height) ~key_of ~render
+    ~data_sig:(fun ctx ->
+      Some (Signal.own_signal ctx.Lui_ui.ui_scope (Signal.map (fun w -> w.items) source)))
+    (Signal.get source).items
+
 let rows_sig ~key ~cmp ~mount ?(on_end = fun () -> ())
     ?(initial_rows = -1) ?overscan
     ?(on_projection_measure = fun (_ : string) (_ : string) (_ : string) (_ : float) -> ())

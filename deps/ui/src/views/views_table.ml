@@ -654,8 +654,10 @@ let selected_row_uuids (s : V.vstate) =
   List.filter (V.table_row_selected s) (all_row_uuids s)
 
 let selected_row_count (s : V.vstate) =
-  match s.V.table_select_all, s.V.data with
-  | true, Wr.VFlat { count; _ } ->
+  match s.V.table_offset, s.V.table_select_all, s.V.data with
+  | Some _, true, Wr.VFlat { count; _ } -> max 0 (count - V.Sset.cardinal s.V.table_excluded)
+  | Some _, false, _ -> V.Sset.cardinal s.V.selected
+  | None, true, Wr.VFlat { count; _ } ->
       max 0 (count - List.length (List.filter
         (fun uuid -> V.Sset.mem uuid s.V.table_excluded) (all_row_uuids s)))
   | _ -> List.length (selected_row_uuids s)
@@ -1331,6 +1333,71 @@ let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false)
       (if clip_rows then [ Ui_components.Prop.overflow `hidden ] else [])
       (row_el inst cols ~row_uuid:u ~blk)
   in
+  if (V.get inst).V.table_offset <> None && inst.V.virtualize then begin
+    let as_window state =
+      let first = Option.value state.V.table_offset ~default:0 in
+      match state.V.data with
+      | Wr.VFlat { rows; count; _ } ->
+          Virt_list.{ first; count; items = Array.of_list (List.map (row_item_of state) rows) }
+      | _ -> Virt_list.{ first = 0; count = 0; items = [||] }
+    in
+    let state = Logseq_el.own ctx
+      (Signal.cutoff (fun (a : V.vstate) b ->
+         a.data == b.data && a.blocks == b.blocks && a.table_offset = b.table_offset)
+        (sig_of inst)) in
+    let source = Logseq_el.own ctx (Signal.map as_window state) in
+    let initial = V.get inst in
+    let cached_gen = ref !(inst.V.data_gen) in
+    let top = ref (if initial.V.table_offset = Some 0 then Some initial.V.data else None) in
+    let recent = ref [] in
+    let load_window ~offset ~limit ~first ~stop finish =
+      let before = V.get inst in
+      let current = V.current_view inst in
+      let gen = !(inst.V.data_gen) in
+      let fresh () = Ui_effect.alive ctx.Lui_ui.ui_scope && current ()
+        && V.fetch_fresh inst gen && (V.get inst).V.data == before.V.data in
+      let key =
+        let fields = match V.ctx_of ~state:before inst with
+          | W.Map fields -> fields
+          | _ -> invalid_arg "View context must be a map" in
+        Views_db.key_view_data before.V.view_uuid (W.Map
+          ((W.kw "row-offset", W.Int offset)
+          :: (W.kw "initial-row-count", W.Int limit)
+          :: List.remove_assoc (W.kw "initial-row-count") fields))
+      in
+      if !cached_gen <> gen then begin
+        cached_gen := gen;
+        top := (if before.V.table_offset = Some 0 then Some before.V.data else None);
+        recent := []
+      end;
+      let loaded offset = function
+        | Wr.VFlat { previews; count; _ } as data when fresh () ->
+            if offset = 0 then top := Some data
+            else recent := (offset, data) :: List.take 2 (List.remove_assoc offset !recent);
+            let install state = { state with V.data; blocks = previews
+              ; table_offset = Some offset; items_count = count } in
+            finish (Some (as_window (install before), fun () -> V.update inst install))
+        | _ -> finish None in
+      let candidates = match !top with
+        | Some data -> (0, data) :: !recent
+        | None -> !recent in
+      let covers (start, data) = match data with
+        | Wr.VFlat { rows; _ } -> start <= first && stop <= start + List.length rows
+        | _ -> false in
+      match List.find_opt covers candidates with
+      | Some (start, data) -> loaded start data
+      | None ->
+          Views_db.snapshots ~on_error:(fun () -> finish None) [Views_db.res key]
+            ~f:(fun snapshot ->
+              match Views_db.snapshot_value snapshot key with
+              | Some value when fresh () && W.get value "table-rows" <> None ->
+                  loaded offset (Wr.decode_view_data value)
+              | _ -> finish None)
+    in
+    Virt_list.windowed ~label:(I.t "nav.all-pages/label") ~entry_href:(Runtime.nav_hash "#/all-pages")
+      ~row_height:(float table_row_height) ~source ~load_window ~key_of:fst ~render:render_row
+      ctx parent
+  end else
   let items_sig =
     let row_state =
       Logseq_el.own ctx
@@ -1360,8 +1427,6 @@ let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false)
   then
     Virt_list.list ~key_of:fst
       ~estimate_size:(fun _ -> float_of_int table_row_height)
-      ~list_attrs:(if live_rows && inst.V.kind = V.KAllPages then
-        [ "data-scrollbar-label", I.t "nav.all-pages/label" ] else [])
       ~data_sig:(fun dctx ->
         Some (Signal.map Array.of_list items_sig
               |> Signal.own_signal dctx.Lui_ui.ui_scope))
