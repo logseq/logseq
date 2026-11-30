@@ -2644,6 +2644,7 @@ let () =
     Mutex.unlock input_fifo_lock
   in
   let pending_composition_cancel = ref None in
+  let window_has_focus = ref false in
   let drain_events () =
     let n = ref 0 in
     let go = ref true in
@@ -2652,6 +2653,11 @@ let () =
         incr n;
         component_input := false;
         let event = Sdl.Event.value e in
+        if event.window_id = Sdl.get_window_id !win then
+          (match event.kind with
+           | Sdl.Event.Window (Focus_gained, _, _) -> window_has_focus := true
+           | Sdl.Event.Window (Focus_lost, _, _) -> window_has_focus := false
+           | _ -> ());
         dbg "sdl event window=%d" event.window_id;
         metrics.event_count <- metrics.event_count + 1;
         let backing_changed = match event.kind with
@@ -3315,7 +3321,8 @@ let () =
        for a remounted ed-sink with no batch pending to re-arm it *)
     if not (Keyboard_capture.active ()) then Host_requests.ensure_ed_focus ();
     let a11y_started = perf_s () in
-    Host_platform.Accessibility.pump a11y ~focused:(Ui.focused ui);
+    let accessible_focus = if !window_has_focus then Ui.focused ui else 0 in
+    Host_platform.Accessibility.pump a11y ~focused:accessible_focus;
     Renderer_metrics.record_phase metrics Accessibility ((perf_s () -. a11y_started) *. 1000.);
     let input_change = Text_engine.tick_input text_engine ui ~now:(perf_s ()) in
     (* Caret geometry is text-entry only, and only when the anchor
