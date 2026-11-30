@@ -68,6 +68,8 @@ module State = Codemirror_ml_state
 module View = Codemirror_ml_view.Editor_view
 module Commands = Codemirror_ml_commands
 module Language = Codemirror_ml_language.Language
+module Editor_fold = Codemirror_ml_language.Editor_fold
+module Fold = Codemirror_ml_language.Fold
 module Parse_worker = Language.Parse_worker
 module Update = Codemirror_ml_view.View_update
 module Textarea = Native.Textarea_host
@@ -98,6 +100,7 @@ type mounted = {
   mutable size : float * float;
   mutable revealed : (int * int * int * (float * float) * (float * float)) option;
   mutable highlighting : (Lezer_common.Tree.t * Native_code_highlight.span array) option;
+  mutable folding : (string * unit State.Range_set.t * Native_code_folding.t option) option;
 }
 
 let mounts = ref []
@@ -106,6 +109,22 @@ let mounted_editors = Hashtbl.create 16
 let projected_text node =
   Option.map (fun current -> (Textarea.snapshot current.editor).text)
     (Hashtbl.find_opt mounted_editors node)
+
+let folding ~node text =
+  match Hashtbl.find_opt mounted_editors node with
+  | None -> None
+  | Some current ->
+      let source = (Textarea.snapshot current.editor).text in
+      if source <> text then None
+      else
+        let folds = Fold.folded_ranges (View.state (Textarea.editor current.editor)) in
+        match current.folding with
+        | Some (cached_source, cached_folds, result)
+          when cached_source == source && cached_folds == folds -> result
+        | _ ->
+            let result = Native_code_folding.project source folds in
+            current.folding <- Some (source, folds, result);
+            result
 
 let highlighting ~node text =
   match Hashtbl.find_opt mounted_editors node with
@@ -179,6 +198,15 @@ let line_separator value =
 
 let editor_doc editor = State.Editor_state.doc (View.state (Textarea.editor editor))
 
+let unfold_effects folds ~from ~to_ should_unfold =
+  let effects = ref [] in
+  State.Range_set.between folds ~from ~to_ (fun first last _ ->
+    if should_unfold first last then
+      effects := State.State_effect.of_ Fold.unfold_effect { from = first; to_ = last }
+        :: !effects;
+    true);
+  !effects
+
 let line_count node =
   Option.map (fun current -> State.Text.lines (editor_doc current.editor))
     (Hashtbl.find_opt mounted_editors node)
@@ -189,7 +217,8 @@ let storage_text (mount : mount) editor text =
     let line_separator = State.Utf16.of_utf8 mount.line_separator in
     State.Utf16.to_utf8 (State.Text.slice_string (editor_doc editor) ~line_separator ())
 
-let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_entry ~invalidate =
+let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_entry
+    ~invalidate ~invalidate_layout =
   let { os; value; read_only; _ } = mount in
   let doc = document value in
   let selection = State.Editor_selection.single (State.Text.length doc) in
@@ -197,6 +226,11 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
   let worker = ref None in
   let update change =
     let before = Update.start_state change and after = Update.state change in
+    if Fold.folded_ranges before != Fold.folded_ranges after then begin
+      Option.iter (fun current -> current.revealed <- None)
+        (Hashtbl.find_opt mounted_editors node);
+      invalidate_layout node
+    end;
     if Language.syntax_tree before != Language.syntax_tree after then invalidate node;
     Option.iter (fun worker ->
       Parse_worker.update worker ~doc_changed:(Update.doc_changed change)
@@ -208,7 +242,8 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
       ; Commands.History.history ()
       ; State.Compartment.of_ language (Native_code_highlight.extension mount.lang)
       ; State.Facet.of_ View.update_listener update
-      ; State.Facet.of_ View.keymap Commands.Command_view.history_keymap ]
+      ; State.Facet.of_ View.keymap
+          (Commands.Command_view.history_keymap @ Editor_fold.fold_keymap) ]
   in
   let editor = Textarea.create ~clock ~doc ~selection ~extensions
       ~keyboard_platform:(keyboard_platform os)
@@ -246,6 +281,50 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
       let source = storage_text mount editor next in
       with_entry (fun () -> mount.publish source)
     end in
+  let key_down ~repeat (mods : Input.mods) base character =
+    let utf16_key text = Native.Input.Character (State.Utf16.of_utf8 text) in
+    Textarea.key_down editor
+      { key = utf16_key character; base_key = Some (utf16_key base)
+      ; shifted_key = None; physical_key = None; legacy_code = None
+      ; modifiers = { alt = mods.alt; ctrl = mods.ctrl; meta = mods.meta;
+                      shift = mods.shift }
+      ; is_modifier = false; repeat; composing = None }
+  in
+  let keep_caret_visible () =
+    let state = state () in
+    let selection = State.Editor_selection.main (State.Editor_state.selection state) in
+    let anchor = State.Selection_range.anchor selection in
+    let head = State.Selection_range.head selection in
+    let folds = Fold.folded_ranges state in
+    let move_out offset =
+      let start = ref offset in
+      State.Range_set.between folds ~from:offset ~to_:offset
+        (fun first last _ ->
+          if first < offset && offset < last then start := min first !start;
+          true);
+      !start
+    in
+    let next_head = move_out head and next_anchor = move_out anchor in
+    if next_head <> head || next_anchor <> anchor then begin
+      let selection = State.Editor_selection.single ~head:next_head next_anchor in
+      ignore (View.dispatch_specs view
+          [State.Transaction.spec ~selection ()])
+    end
+  in
+  let unfold_at_delete_boundary key =
+    let state = state () in
+    let selection = State.Editor_selection.main (State.Editor_state.selection state) in
+    let head = State.Selection_range.head selection in
+    if head <> State.Selection_range.anchor selection then false
+    else
+      let effects = unfold_effects (Fold.folded_ranges state) ~from:head ~to_:head
+          (fun first last -> if key = Input.Backspace then last = head else first = head) in
+      match effects with
+      | [] -> false
+      | effects ->
+          ignore (View.dispatch_specs view [State.Transaction.spec ~effects ()]);
+          true
+  in
   let controller : Ui.textarea_controller =
     { snapshot = (fun () ->
         let snapshot = Textarea.snapshot editor in
@@ -264,21 +343,20 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
         match key with
         | Input.Other (28 | 29 as scancode) when mods.ctrl || mods.meta ->
           let character = if scancode = 28 then "y" else "z" in
-          let base_key = Native.Input.Character (State.Utf16.of_utf8 character) in
-          let key =
-            if mods.shift then
-              Native.Input.Character (State.Utf16.of_utf8 (String.uppercase_ascii character))
-            else base_key
-          in
+          let shifted = if mods.shift then String.uppercase_ascii character else character in
           let previous = (Textarea.snapshot editor).text in
-          let outcome = Textarea.key_down editor
-              { key; base_key = Some base_key; shifted_key = None; physical_key = None
-              ; legacy_code = None
-              ; modifiers = { alt = mods.alt; ctrl = mods.ctrl;
-                              meta = mods.meta; shift = mods.shift }
-              ; is_modifier = false; repeat; composing = None } in
+          let outcome = key_down ~repeat mods character shifted in
           publish_change previous;
           outcome.prevent_default
+        | Input.Other (47 | 48 as scancode) when mods.ctrl || mods.meta ->
+          if repeat then false
+          else
+            let base, shifted = if scancode = 47 then "[", "{" else "]", "}" in
+            let outcome = key_down ~repeat mods base (if mods.shift then shifted else base) in
+            if outcome.prevent_default then keep_caret_visible ();
+            outcome.prevent_default
+        | (Input.Backspace | Input.Delete) when not read_only ->
+            unfold_at_delete_boundary key
         | _ -> false)
     }
   in
@@ -289,7 +367,7 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
     ignore (Textarea.destroy editor)
   in
   { node; leaf; editor; language; sync_focus; dispose; binding;
-    size = (1., 1.); revealed = None; highlighting = None }
+    size = (1., 1.); revealed = None; highlighting = None; folding = None }
 
 let sync_model_text ui store (current : mounted) value =
   let view = Textarea.editor current.editor in
@@ -304,7 +382,8 @@ let sync_model_text ui store (current : mounted) value =
     | Error _ -> failwith "Could not synchronize the mounted CodeMirror document"
   end
 
-let connect_mounted ?(invalidate = fun _ -> ()) ~application ui store ~window_focused ~with_entry =
+let connect_mounted ?(invalidate = fun _ -> ()) ?(invalidate_layout = fun _ -> ())
+    ~application ui store ~window_focused ~with_entry =
   let desired = Hashtbl.create 16 in
   List.iter (fun mount ->
     if mount.application == application then begin
@@ -324,7 +403,8 @@ let connect_mounted ?(invalidate = fun _ -> ()) ~application ui store ~window_fo
   Hashtbl.iter (fun node (mount, leaf) ->
     match Hashtbl.find_opt mounted_editors node with
     | None -> Hashtbl.add mounted_editors node
-        (connect_editor mount ui store ~node ~leaf ~window_focused ~with_entry ~invalidate)
+        (connect_editor mount ui store ~node ~leaf ~window_focused ~with_entry
+           ~invalidate ~invalidate_layout)
     | Some current ->
       let previous = !(current.binding) in
       if previous != mount then begin
@@ -333,7 +413,11 @@ let connect_mounted ?(invalidate = fun _ -> ()) ~application ui store ~window_fo
           let reconfigure = State.Compartment.reconfigure current.language
               (Native_code_highlight.extension mount.lang) in
           let view = Textarea.editor current.editor in
-          match View.dispatch_specs view [State.Transaction.spec ~effects:[reconfigure] ()] with
+          let folds = Fold.folded_ranges (View.state view) in
+          let unfold = unfold_effects folds ~from:0 ~to_:(State.Range_set.length folds)
+              (fun _ _ -> true) in
+          match View.dispatch_specs view
+              [State.Transaction.spec ~effects:(reconfigure :: unfold) ()] with
           | Ok () -> ()
           | Error _ -> failwith "Could not change the native CodeMirror language"
         end;

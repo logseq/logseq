@@ -12874,6 +12874,46 @@ let () = with_test_entry (fun () ->
   print_endline "native Shift-Enter cm-event mapping: OK")
 
 let () = with_test_entry (fun () ->
+  let module W = Lui_window in
+  let store = Lui_store.create () in
+  let ui = W.Ui.create () and rects = W.Rects.create () in
+  let backend = { backend_profile = profile LinuxOS GenericHost
+                ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+  let registry = Lui_extension.registry () in
+  Logseq_codemirror.register registry;
+  let source = "{\n  \"café 😀\": 1\n}" in
+  let app = Lui_app.create_with_extensions backend registry ()
+      (fun () _ -> ())
+      (fun _ _ _ -> Lui_elements.row
+        [Logseq_codemirror.cm ~uuid:"fold-boundary" ~lang:"JSON"
+           ~value:source ~source_role:"block" ()]) in
+  Fun.protect ~finally:(fun () ->
+    Logseq_codemirror.dispose_mounted ();
+    ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+      ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ());
+    let node = List.find (fun id -> Lui_store.kind store id = "textarea")
+        (Lui_store.preorder store) in
+    W.Ui.set_focused ui store node;
+    let key key mods = ignore (W.Ui.handle ui store rects (W.Input.Key_down (key, mods, false))) in
+    let plain = W.Input.mods_none in
+    key W.Input.Home plain;
+    key (W.Input.Other 47) { plain with ctrl = true; shift = true };
+    let folded = Option.get (Logseq_codemirror.folding ~node source) in
+    check "Native JSON fold hides the multiline value"
+      (Native_code_folding.text folded = "{…}");
+    (* Delete at the leading edge of the placeholder. *)
+    key W.Input.Arrow_right plain;
+    let caret = W.Ui.caret ui in
+    key W.Input.Delete plain;
+    check "Deleting toward a native fold reveals the hidden text"
+      (caret = 1 && W.Ui.caret ui = caret && W.Ui.shadow ui = source
+       && Logseq_codemirror.folding ~node source = None));
+  print_endline "native code-fold deletion boundary: OK")
+
+let () = with_test_entry (fun () ->
   let store = Lui_store.create () and errors = ref [] in
   let expect message condition = if not condition then errors := message :: !errors in
   let backend = { backend_profile = profile LinuxOS GenericHost
