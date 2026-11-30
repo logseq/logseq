@@ -28,7 +28,7 @@ let source_of_url url =
   else
     let uri = Uri.of_string url in
     match Uri.scheme uri, Uri.host uri with
-    | Some "file", (None | Some "" | Some "localhost") -> Loaders.Path (Uri.pct_decode (Uri.path uri))
+    | Some "file", (None | Some "" | Some "localhost") -> Loaders.Path (Platform_native.file_uri_path uri)
     | _ -> Loaders.url url
 
 let create ?(executor=Resource.executor_domain) ?(source=source_of_url) ?(visible=fun _ -> true) ~on_change () =
