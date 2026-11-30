@@ -100,7 +100,9 @@ replacement through AXValue. An active custom block editor exposes an
 read composed-character ranges and set the caret or selection in UTF-16
 units. The editor reports wrapped visual lines from the painted layout and
 uses logical lines while the layout is unavailable or marked text is active.
-Range bounds currently return the editor's frame.
+Range bounds use visible shaped text and the current caret, clipped to
+the editor's viewport. During marked-text composition or layout updates,
+range bounds are unavailable. Hidden markup has no independent bounds.
 
 To smoke-test the Metal host, launch a local app bundle with fresh
 `LOGSEQ_ROOT_DIR` and `LOGSEQ_UI_STATE_DIR` directories, the explicit native
@@ -118,6 +120,9 @@ To smoke-test the Metal host, launch a local app bundle with fresh
    app to check that the edited block was saved.
 4. Scroll the journal and move and resize the window. Verify the inspector
    follows the new locations and stops hitting clipped content at old locations.
+   On a wrapped block, compare `AXRangeForLine` with `AXLineForIndex`.
+   Query a visible character with `AXBoundsForRange` and repeat after moving
+   or narrowing the window. A fully clipped range reports zero bounds.
 
 Linux AT-SPI and Windows UI Automation require their own host integrations.
 

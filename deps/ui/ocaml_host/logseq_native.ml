@@ -2911,20 +2911,24 @@ let () =
   let ax_bridge =
     if Host_platform.is_macos then begin
       let view, flipped = Native_window.install_accessibility (Sdl.get_window_id !win) in
-      let frame_of id =
-        let r = Option.value (Hashtbl.find_opt ax_frames (ax_rect_node id)) ~default:Rects.zero in
+      let view_rect (r : Lui_scene.rect) =
         let s = !scale_cell in
         let r = Lui_ax.{ x = r.x /. s; y = r.y /. s; w = r.w /. s; h = r.h /. s } in
-        Some (if flipped then r else Lui_ax.y_flip ~container_height:(float !win_h) r)
+        if flipped then r else Lui_ax.y_flip ~container_height:(float !win_h) r
       in
-      Some (publish_accessibility (fun () -> Lui_ax.attach ~frame_of a11y view))
+      let frame_of id =
+        let r = Option.value (Hashtbl.find_opt ax_frames (ax_rect_node id)) ~default:Rects.zero in
+        Some (view_rect r)
+      in
+      let bridge = publish_accessibility (fun () -> Lui_ax.attach ~frame_of a11y view) in
+      Some (bridge, view_rect)
     end else None
   in
   let ax_geometry = ref None in
   let sync_accessibility ~layout_current =
     match ax_bridge with
     | None -> ignore (Lui_a11y.sync a11y)
-    | Some bridge ->
+    | Some (bridge, view_rect) ->
       let changed = publish_accessibility (fun () -> Lui_ax.sync bridge) in
       let geometry = metrics.layout_count, !hit_epoch, Ui.scroll_epoch ui,
         !window_position_epoch, Ui.open_menu ui, !win_w, !win_h, !scale_cell in
@@ -2987,15 +2991,22 @@ let () =
             id, bid, Lui_ax.{ text = model.source; anchor; caret = model.caret;
                              editable = model.composition = None })
             (Native_embed.editor_model bid))) in
-      let line_starts =
+      let line_starts, bounds =
         match editor with
         | Some (sink, block_id, editor) when layout_current && editor.editable ->
           (match Host_requests.accessibility_editor ~sink ~block_id ~source:editor.text with
-           | Some (e, ctx) -> Host_requests.accessibility_line_starts e ctx editor.text
-           | None -> [])
-        | _ -> [] in
+           | Some (e, ctx) ->
+             let bounds =
+               match Hashtbl.find_opt ax_frames (ax_rect_node sink) with
+               | None -> []
+               | Some clip ->
+                 Host_requests.accessibility_bounds e ctx ~clip ~caret:editor.caret
+                 |> List.map (fun (a, b, rect) -> a, b, view_rect rect) in
+             Host_requests.accessibility_line_starts e ctx editor.text, bounds
+           | None -> [], [])
+        | _ -> [], [] in
       publish_accessibility (fun () ->
-        Lui_ax.set_text_editor ~line_starts bridge
+        Lui_ax.set_text_editor ~line_starts ~bounds bridge
           (Option.map (fun (id, _, editor) -> id, editor) editor);
         if focus <> Lui_a11y.focused a11y then
           match focus with
@@ -3097,7 +3108,7 @@ let () =
     in
     match ax_bridge with
     | None -> false
-    | Some bridge ->
+    | Some (bridge, _) ->
       let actions = Lui_ax.drain_actions bridge in
       List.iter perform actions;
       actions <> []
@@ -3187,7 +3198,7 @@ let () =
   let memory_replay_started = perf_s () in
   let allocation_started = perf_s () in
   let layout_key () =
-    Lui_store.layout_rev store, Lui_host.invalidation_count host in
+    Lui_store.layout_rev store, Lui_host.invalidation_count host, Ui.scroll_epoch ui in
   let paint_frame () =
     host_req_repaint := false;
     (* Traffic lights: AppKit re-lays out the titlebar each frame. *)
@@ -3361,7 +3372,7 @@ let () =
       ]);
   Daemon_client.boot_mark "loop";
   Fun.protect ~finally:(fun () ->
-    Option.iter (fun bridge ->
+    Option.iter (fun (bridge, _) ->
       Lui_ax.detach bridge;
       Native_window.remove_accessibility (Lui_ax.view bridge)) ax_bridge;
     finish_diagnostics ()) (fun () ->
