@@ -1492,7 +1492,9 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                     | Some r -> r
                     | None -> tuuid
                   in
-                  let ax, atop, abot = S.anchor_of_ev ev el in
+                  let ax, atop, abot =
+                    S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
+                  in
                   S.open_cm_tag st ~scope ~ax ~atop ~abot ~block_id:bid
                     ~tag_uuid:tuuid ~tag_id:tid ~tag_title:title
                     ~priv:(priv = Some "true")
@@ -1508,7 +1510,9 @@ let handle_contextmenu st (ev : Ui_services.ev) =
         | Some page ->
             ev.Ui_services.prevent_default ();
             ev.Ui_services.stop_propagation ();
-            let ax, atop, abot = S.anchor_of_ev ev el in
+            let ax, atop, abot =
+              S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
+            in
             Runtime.send (Action.Page_menu_set
               (Some (ax, atop, abot, false, page.page_uuid)));
             Runtime.flush ()
@@ -1541,10 +1545,11 @@ let handle_contextmenu st (ev : Ui_services.ev) =
               if bullet_target || Editor_state.selection_scope () <> scope
                  || not (Editor_state.is_selected id) then
                 Editor_actions.select_single_in ~scope id;
-              (* cljs popup-show! re-anchors the menu to the event
-                 target element (centered, dropping from its bottom
-                 edge), not the raw pointer *)
-              let ax, atop, abot = S.anchor_of_ev ev el in
+              (* cljs popup-show! receives the contextmenu event itself,
+                 whose virtual anchor is the raw client point. *)
+              let ax, atop, abot =
+                S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
+              in
               S.open_cm st ~scope ~ax ~atop ~abot ~block_id:id
                 ~multi:(List.length (selected ()) >= 2)
           | None -> ())
@@ -1594,7 +1599,9 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                 when List.exists (fun u -> u = id) sel ->
                   ev.Ui_services.prevent_default ();
                   ev.Ui_services.stop_propagation ();
-                  let ax, atop, abot = S.anchor_of_ev ev el in
+                  let ax, atop, abot =
+                    S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
+                  in
                   S.open_cm st ~scope ~ax ~atop ~abot ~block_id:first
                     ~multi:(List.length sel >= 2)
               | Some id, _
@@ -1607,7 +1614,9 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                      live, and a block select would hide it) *)
                   ev.Ui_services.prevent_default ();
                   ev.Ui_services.stop_propagation ();
-                  let ax, atop, abot = S.anchor_of_ev ev el in
+                  let ax, atop, abot =
+                    S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
+                  in
                   S.open_cm st ~scope ~ax ~atop ~abot ~block_id:id ~multi:false
               | Some id, _
                 when Ui_services.env_native_block_controls ()
@@ -1617,7 +1626,9 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                   if Editor_state.selection_scope () <> scope
                      || not (Editor_state.is_selected id) then
                     Editor_actions.select_single_in ~scope id;
-                  let ax, atop, abot = S.anchor_of_ev ev el in
+                  let ax, atop, abot =
+                    S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
+                  in
                   S.open_cm st ~scope ~ax ~atop ~abot ~block_id:id ~multi:false
               | _ -> ())
           | None -> ()))
