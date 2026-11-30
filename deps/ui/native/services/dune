@@ -2,6 +2,9 @@
  (name logseq_ui_native_services)
  (wrapped false)
  (modes byte native)
+ (foreign_stubs
+  (language c)
+  (names platform_native_stubs))
  (libraries logseq_ui_contracts logseq_ui_shared threads.posix unix yojson uri ptime mtime.clock.os re re.pcre))
 
 (rule
