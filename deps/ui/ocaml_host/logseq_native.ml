@@ -1740,15 +1740,17 @@ let () =
     | _ -> false
   in
   let set_ime_rect (r : Lui_scene.rect) =
-    let s = !scale_cell in
-    Sdl.set_text_input_area !win
-      (Some
-         (Sdl.Rect.create
-            ~x:(int_of_float (r.Lui_scene.x /. s))
-            ~y:(int_of_float (r.Lui_scene.y /. s))
-            ~w:(max 1 (int_of_float (r.Lui_scene.w /. s)))
-            ~h:(max 1 (int_of_float (r.Lui_scene.h /. s)))))
-      ~cursor:0
+    if not (Host_webviews.has_keyboard_focus webviews) then begin
+      let s = !scale_cell in
+      Sdl.set_text_input_area !win
+        (Some
+           (Sdl.Rect.create
+              ~x:(int_of_float (r.Lui_scene.x /. s))
+              ~y:(int_of_float (r.Lui_scene.y /. s))
+              ~w:(max 1 (int_of_float (r.Lui_scene.w /. s)))
+              ~h:(max 1 (int_of_float (r.Lui_scene.h /. s)))))
+        ~cursor:0
+    end
   in
   let caret_rect () =
     let id = Ui.focused ui in
@@ -1775,11 +1777,25 @@ let () =
     end
   in
   let text_input = Native_window.text_input !win in
+  let webview_ime_area = ref None in
+  let request_text_input ~host_enabled =
+    match Host_webviews.text_input_area webviews with
+    | Some ((x, y, w, h) as area, secure) ->
+      if !webview_ime_area <> Some area then begin
+        Sdl.set_text_input_area !win (Some (Sdl.Rect.create ~x ~y ~w ~h)) ~cursor:0;
+        webview_ime_area := Some area
+      end;
+      Native_window.request_text_input ~secure text_input true
+    | None ->
+      webview_ime_area := None;
+      Native_window.request_text_input text_input
+        (host_enabled && not (Host_webviews.has_keyboard_focus webviews))
+  in
   let focused_text_input id =
     let editable = id <> 0 && Lui_store.mem store id
                    && text_entry (Lui_store.kind store id) in
     let on = editable || Ui.menu_input_active ui store in
-    Native_window.request_text_input text_input on;
+    request_text_input ~host_enabled:on;
     if editable then set_ime_rect (Rects.get rects id)
   in
   let quit = ref false in
@@ -3879,10 +3895,8 @@ let () =
     (* Caret geometry is text-entry only, and only when the anchor
        moved. A non-editable focus must not run this every frame. *)
     let fid = if webview_focused then 0 else Ui.focused ui in
-    Native_window.request_text_input text_input
-      (not webview_focused
-       && (Ui.menu_input_active ui store
-           || (fid <> 0 && text_entry (Lui_store.kind store fid))));
+    request_text_input ~host_enabled:(Ui.menu_input_active ui store
+      || (fid <> 0 && text_entry (Lui_store.kind store fid)));
     if fid = 0 || not (text_entry (Lui_store.kind store fid)) then
       caret_key := None
     else begin

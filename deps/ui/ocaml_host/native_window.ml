@@ -16,16 +16,28 @@ external install_accessibility : int -> nativeint * bool = "logseq_native_instal
 external remove_accessibility : nativeint -> unit = "logseq_native_remove_accessibility"
 external accessibility_publishing : bool -> unit = "logseq_native_accessibility_publishing"
 
-type text_input = { window : Lui_sdl3.window; mutable held : bool; mutable wanted : bool; mutable active : bool }
+type text_input = {
+  window : Lui_sdl3.window;
+  mutable held : bool;
+  mutable wanted : bool option;
+  mutable active : bool option;
+}
+
 let text_input window =
-  let active = Lui_sdl3.is_text_input_active window in
+  let active = if Lui_sdl3.is_text_input_active window then Some false else None in
   {window; held=false; wanted=active; active}
+
 let sync_text_input input =
   if not input.held && input.active <> input.wanted then begin
-    if input.wanted then Lui_sdl3.start_text_input input.window else Lui_sdl3.stop_text_input input.window;
+    if Option.is_some input.active then Lui_sdl3.stop_text_input input.window;
+    Option.iter (fun secure -> Lui_sdl3.start_text_input ~secure input.window) input.wanted;
     input.active <- input.wanted
   end
-let request_text_input input enabled = input.wanted <- enabled; sync_text_input input
+
+let request_text_input ?(secure = false) input enabled =
+  input.wanted <- (if enabled then Some secure else None);
+  sync_text_input input
+
 let hold_pointer input held = input.held <- held; sync_text_input input
 
 let drag_regions ~store ~rect_of ~scale ~blocked =
