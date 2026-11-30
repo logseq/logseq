@@ -17,7 +17,7 @@ module Shell = struct
 end
 
 module Accessibility = struct
-  let start ~ui:_ ~store ~dispatch:_ ~focus:_ = Lui_a11y.of_store store
-  let pump tree ~focused:_ = ignore (Lui_a11y.sync tree)
+  let start ~ui:_ ~store:_ ~tree:_ ~dispatch:_ ~focus:_ = ()
+  let pump () ~focused:_ = ()
   let dispose _ = ()
 end

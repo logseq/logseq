@@ -89,6 +89,32 @@ Application Support location and LaunchAgent behavior. Linux does not
 install a LaunchAgent. Automatic Linux desktop appearance detection is
 not wired yet; the app's theme preference remains available.
 
+## macOS accessibility
+
+The SDL content view exposes the retained LUI accessibility tree to AppKit
+through `lui.ax`. Control frames follow layout, clipping, scrolling, and window
+geometry. Accessibility focus and actions use the host's focus, control
+dispatch, and text-input paths. Standard editable fields support whole-value
+replacement through AXValue. The custom block editor exposes rendered text
+and a generic focus element. It still needs an editable text role and value,
+character navigation, and text selection ranges.
+
+To smoke-test the Metal host, launch a local app bundle with fresh
+`LOGSEQ_ROOT_DIR` and `LOGSEQ_UI_STATE_DIR` directories, the explicit native
+`LOGSEQ_DB_WORKER_BIN` path, and `LOGSEQ_NO_LOGIN_DAEMON=1`.
+
+1. In Accessibility Inspector, select the experimental Logseq process. Inspect
+   the main window for Search, the sidebar controls, and journal content.
+2. Point to Search and verify the inspector identifies the button. Activate
+   Search through VoiceOver or the inspector and verify that focus moves to the
+   search field. Type a query and confirm the field's reported value follows it.
+3. In the isolated journal, click a block, type and edit some text, then click
+   away and reopen it. Check that the rendered block text updates in the tree.
+4. Scroll the journal and move and resize the window. Verify the inspector
+   follows the new locations and stops hitting clipped content at old locations.
+
+Linux AT-SPI and Windows UI Automation require their own host integrations.
+
 ## Packaging
 
 LUI already provides `lui package --exe PATH --no-build`, including
