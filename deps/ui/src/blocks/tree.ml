@@ -839,7 +839,7 @@ let comments_row ?depth_signal ?(flat = false) ~scope ~depth ~editable ~library
           bs (S.selection_sig ()) (S.drag_sig ()))
         (column ~key:("ls-" ^ scope ^ "-" ^ key)
           ~accessibility_identifier:("ls-block-" ^ key) ~corner_radius:4
-          ?padding_vertical:(if Ui_services.env_native_block_controls () then Some 2 else None)
+          ~padding_vertical:2
           ~background:(reactive (fun selection ->
               if S.is_selected_in_view ~scope uuid selection then "var(--ls-block-highlight-color)"
               else "transparent") (S.selection_sig ()))
@@ -1000,7 +1000,7 @@ and row_el ?extras ~depth ~editable ~virtualize scope ~(library : bool)
     (Ui_components.with_props [ Ui_components.Prop.position `relative ]
     (column ~key:("ls-" ^ scope ^ "-" ^ key)
        ~accessibility_identifier:("ls-block-" ^ key)
-       ?padding_vertical:(if Ui_services.env_native_block_controls () then Some 2 else None)
+       ~padding_vertical:2
        ~transition:Ui_components.block_transition
        (* .ls-block.selected paints --ls-block-highlight-color on web
           (lui-core.css) — classes don't paint on native so the fill
@@ -1069,7 +1069,7 @@ and row_sig ?extras ?depth_signal ?(flat = false) ~depth ~editable ~library ~vir
     (Ui_components.with_props [ Ui_components.Prop.position `relative ]
     (column ~key:("ls-" ^ scope ^ "-" ^ key)
        ~accessibility_identifier:("ls-block-" ^ key)
-       ?padding_vertical:(if Ui_services.env_native_block_controls () then Some 2 else None)
+       ~padding_vertical:2
        ~transition:Ui_components.block_transition
        ~corner_radius:4
        ~data_attrs:(reactive (fun (b : Model.block) collapse depth ->
@@ -1276,7 +1276,7 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = []) ?highlight
       ~value:(reactive (row_class_str ~scope:collapse_scope b uuid) (S.selection_sig ()) (S.drag_sig ()))
     (column ~key:("rfs-" ^ key)
        ~accessibility_identifier:("ls-block-" ^ key)
-       ?padding_vertical:(if Ui_services.env_native_block_controls () then Some 2 else None)
+       ~padding_vertical:2
        ~transition:Ui_components.block_transition
        ~data_attrs:(reactive (fun view -> ("data-cid",collapse_scope) ::
          row_attrs_of ~scope:collapse_scope ~depth ~editable uuid b view) (S.collapse_sig ()))
