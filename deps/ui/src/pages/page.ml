@@ -884,13 +884,13 @@ let foldable_content key inner : t =
    filter-cog/sort/filter/search/display-type/menu actions, the body
    renders the grouped-by-page list *)
 
-let references_view ?(virtualize = true) ~page_uuid ~has_refs () : t =
+let references_view ~page_uuid ~has_refs () : t =
   (* Views owns loading, settled-empty and live worker refreshes. *)
   if not has_refs then Logseq_el.nothing
   else
     column ~key:"refs" ~style_class:"references"
       [ box ~key:"rvw" ~grow:1.
-          [ Views_view.route_view ~virtualize ~kind:Views_state.KLinkedRefs
+          [ Views_view.route_view ~virtualize:false ~kind:Views_state.KLinkedRefs
               ~owner:(Wire.Uuid page_uuid) ] ]
 
 (* Journals share the page reference view, including filters, grouping,
@@ -898,7 +898,7 @@ let references_view ?(virtualize = true) ~page_uuid ~has_refs () : t =
 let journal_references_view (p : Model.page) : t =
   match p.Model.page_uuid with
   | None -> Logseq_el.nothing
-  | Some uuid -> references_view ~virtualize:false ~page_uuid:uuid ~has_refs:true ()
+  | Some uuid -> references_view ~page_uuid:uuid ~has_refs:true ()
 
 let () =
   Router.prepare_views := (fun ~current route pages ->
@@ -995,7 +995,7 @@ let unlinked_references_view (m : Model.t) : t =
                     [ column ~key:"uv3"
                         [ (if m.unlinked_open
                            then
-                             Views_view.route_view ~virtualize:true ~kind ~owner
+                             Views_view.route_view ~virtualize:false ~kind ~owner
                            else
                              foldable_title "urefs-t" ~collapsed:true
                                ~on_click:open_refs
@@ -1514,7 +1514,7 @@ let object_tabs_el ?(view = Views_view.view) ~key_prefix (page : Model.page) : t
 let page_tabs_el (m : Model.t) : t =
   match m.Model.route_page with
   | Some page when page.Model.page_is_tag || page.Model.page_is_property ->
-      object_tabs_el ~view:(Views_view.route_view ~virtualize:true) ~key_prefix:"ptabs" page
+      object_tabs_el ~view:(Views_view.route_view ~virtualize:false) ~key_prefix:"ptabs" page
   | _ -> Logseq_el.nothing
 
 (* cljs page.cljs recycled? branch — soft-delete keeps the route and
