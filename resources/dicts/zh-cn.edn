@@ -505,6 +505,7 @@
  :editor/cycle-todo "切换当前事项的待办状态"
  :editor/delete-selection "删除选定块"
  :editor/display-tag-inline-hint "以内联显示此标签，而不是放在此节点末尾。"
+ :editor/edit-block "编辑块"
  :editor/expand-block-children "展开所有子块"
  :editor/heading "标题 {1}"
  :editor/moving-blocks-count "正在移动 {1} 个块"
