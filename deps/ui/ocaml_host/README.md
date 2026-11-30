@@ -64,14 +64,21 @@ runtimes. Set `DEVELOPER_DIR` to the selected Xcode's `Contents/Developer`
 directory and check `xcodebuild -version` and
 `xcrun --sdk macosx --show-sdk-version`.
 
-Windows x64 requires a native OCaml/MinGW opam switch, Python 3, Git Bash, and
+Windows x64 requires a native OCaml/MinGW opam switch, Node.js with the
+repository's JavaScript dependencies installed, Python 3, Git Bash, and
 `pkg-config` on `PATH`. Set `SDL3_DIR` to the SDL3 MinGW x64 SDK directory
 that contains `bin/SDL3.dll`. Keep Git Bash ahead of the WSL Bash shim on
-`PATH` for the Dune rules. Run the packager with a short build path to stay
-within toolchain path limits:
+`PATH` for the Dune rules. For Windows, the LUI checkout needs the Windows
+UI Automation, DirectWrite, and WebView2 fixes from
+[LUI #446](https://github.com/logseq/lui/pull/446),
+[LUI #447](https://github.com/logseq/lui/pull/447), and
+[LUI #445](https://github.com/logseq/lui/pull/445). The Windows validation
+combined LUI revisions `647c8dd2`, `f8287e26`, and `4bc19b12` over the
+repository pin. Pass a checkout containing these changes and use a short
+build path to stay within toolchain path limits:
 
 ```powershell
-python deps/ui/ocaml_host/build.py --build-root ../native-build
+python deps/ui/ocaml_host/build.py --lui-source ../lui --build-root ../native-build
 ```
 
 The Windows package starts from `logseq-native/bin/LogseqNative.exe`. Keep
@@ -132,7 +139,9 @@ To smoke-test the Metal host, launch a local app bundle with fresh
 4. Scroll the journal and move and resize the window. Verify the inspector
    follows the new locations and stops hitting clipped content at old locations.
 
-Linux AT-SPI and Windows UI Automation require their own host integrations.
+Windows publishes the same semantic tree through UI Automation. Inspect
+the SDL window with a UI Automation client and repeat the control,
+editor, and geometry checks above.
 
 ## Packaging
 
