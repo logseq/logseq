@@ -951,7 +951,7 @@ let cm_popover (st : S.t) : t =
   let vs = (Signal.value (st.S.vs)) in
   (Ui_parts.class_signal vs
      (fun (v : S.view) ->
-       "ui__dropdown-menu-content ls-context-menu-content ls-anchor-cx"
+       "ui__dropdown-menu-content ls-context-menu-content"
        ^
        (match v.S.cm with
         | Some m ->
@@ -977,15 +977,17 @@ let cm_popover (st : S.t) : t =
                 (fun (v : S.view) ->
                   match v.S.cm with
                   | Some m ->
-                      (* the positioner translates back half its width
-                         (ls-anchor-cx): clamp the anchor center so the
-                         menu stays inside the viewport *)
+                      (* cljs popup-show! centers the menu on the pointer's
+                         client x. LUI's At target is the positioner's left
+                         edge, so translate the fixed menu width here rather
+                         than relying on the web-only ls-anchor-cx transform. *)
                       let w = if m.S.tag <> None then 240. else 280. in
-                      At ( Float.max ((w /. 2.) +. 5.)
-                          (Float.min m.S.cx
-                             (Ui_services.dom_viewport_width ()
-                              -. (w /. 2.) -. 5.))
-                      , m.S.cy )
+                      let left =
+                        Float.max 5.
+                          (Float.min (m.S.cx -. (w /. 2.))
+                             (Ui_services.dom_viewport_width () -. w -. 5.))
+                      in
+                      At (left, m.S.cy)
                   | None -> At (0., 0.))
                 vs)
         ~available_height_signal:
