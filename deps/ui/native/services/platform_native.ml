@@ -21,6 +21,8 @@ let native_system =
 
 let is_mac () = native_system = "Darwin"
 
+external online : unit -> bool = "logseq_native_network_online"
+
 let asset_path path =
   if not (Filename.is_relative path) then path
   else
@@ -830,7 +832,7 @@ let install_ui_services ~paints_caret ~assert_owner ~request_flush ~dom ~timers 
               match query_param "rtc-test" with
               | Some "true" -> true
               | _ -> false)
-        ; online = (fun () -> true)
+        ; online
         ; is_mac
         ; user_agent = (fun () -> "Logseq Native/" ^ Sys.ocaml_version ^ " (" ^ native_system ^ ")")
         ; language = preferred_lang

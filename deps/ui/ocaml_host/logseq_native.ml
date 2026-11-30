@@ -1738,6 +1738,20 @@ let () =
     if editable then set_ime_rect (Rects.get rects id)
   in
   let quit = ref false in
+  let last_online = ref None in
+  let next_network_check = ref 0. in
+  let poll_network now =
+    if not Host_platform.is_macos && now >= !next_network_check then begin
+      next_network_check := now +. 1.;
+      let online = Platform.online () in
+      if !last_online <> Some online then begin
+        dbg "network online=%b\n" online;
+        Option.iter (fun _ -> Native_embed.platform_event
+          (if online then "online\n{}" else "offline\n{}")) !last_online;
+        last_online := Some online
+      end
+    end
+  in
   let rec apply_action = function
     | Dispatch ev ->
       let name =
@@ -3153,6 +3167,7 @@ let () =
      | None -> ());
     previous_loop := Some t0;
     Lui_shell.pump ();
+    poll_network t0;
     (* See the raise_window note above: re-raise briefly after boot so a
        racing frontmost app cannot permanently steal input routing. *)
     (* First raise_window call blocks ~70ms on macOS; defer the
