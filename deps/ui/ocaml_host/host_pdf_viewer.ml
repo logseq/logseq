@@ -12,6 +12,8 @@ type attrs = {
   page : int;
   scale_text : string;
   hls_json : Yojson.Safe.t;
+  ref_hl : string;
+  ref_hl_request : int option;
   can_annotate : bool;
   highlight_mode : bool;
   area_mode : bool;
@@ -51,7 +53,8 @@ type viewer_state = {
   mutable scroll_y : float;
   mutable drag : drag option;
   mutable menu : menu option;
-  mutable key : string;
+  mutable key : string * string * int * string;
+  mutable last_jump : int option;
 }
 
 let states : (int, viewer_state) Hashtbl.t = Hashtbl.create 4
@@ -108,6 +111,8 @@ let attrs_of store id =
             page = max 1 (try int_of_string (string_member json "page") with _ -> 1);
             scale_text = string_member json "scale";
             hls_json;
+            ref_hl = string_member json "ref_hl";
+            ref_hl_request = int_of_string_opt (string_member json "ref_hl_request");
             can_annotate;
             highlight_mode = can_annotate && bool_string (string_member json "hl_mode");
             area_mode = can_annotate && bool_string (string_member json "area_mode");
@@ -118,16 +123,14 @@ let attrs_of store id =
           }
 
 let state_for id attrs =
-  let key =
-    Printf.sprintf "%s:%d:%s" attrs.path attrs.page attrs.scale_text
-  in
+  let key = (attrs.instance, attrs.path, attrs.page, attrs.scale_text) in
   match Hashtbl.find_opt states id with
   | Some state when state.key = key -> state
   | state_opt ->
       let state =
         match state_opt with
         | Some state -> state.key <- key; state.scroll_y <- 0.; state.drag <- None; state.menu <- None; state
-        | None -> { scroll_y = 0.; drag = None; menu = None; key }
+        | None -> { scroll_y = 0.; drag = None; menu = None; key; last_jump = None }
       in
       Hashtbl.replace states id state;
       state
@@ -233,6 +236,39 @@ let normalized (x1, y1, x2, y2, w, h) =
   if w > 1.5 && h > 1.5 then (x1 /. w, y1 /. h, x2 /. w, y2 /. h)
   else (x1, y1, x2, y2)
 
+let highlight_page fields =
+  match List.assoc_opt "page" fields with
+  | Some (`Int page) -> page
+  | Some (`Float page) -> int_of_float page
+  | _ -> 0
+
+let apply_highlight_jump state attrs geom =
+  match attrs.ref_hl_request, attrs.hls_json with
+  | Some request, `List highlights
+    when state.last_jump <> Some request && attrs.ref_hl <> ""
+      && geom.content.h > 0. && geom.page_rect.h > 0. ->
+      let bounds =
+        List.find_map
+          (function
+            | `Assoc fields
+              when List.assoc_opt "id" fields = Some (`String attrs.ref_hl)
+                && highlight_page fields = attrs.page ->
+                Option.bind (List.assoc_opt "bounding" fields) rect_of_json
+            | _ -> None)
+          highlights
+      in
+      Option.iter
+        (fun bounds ->
+          let _, top, _, bottom = normalized bounds in
+          let center = ((top +. bottom) /. 2.) *. geom.page_rect.h in
+          if Float.is_finite center then begin
+            state.scroll_y <- geom.page_rect.y +. center
+                              -. (geom.content.y +. geom.content.h /. 2.);
+            state.last_jump <- Some request
+          end)
+        bounds
+  | _ -> ()
+
 let highlight_ops attrs geom alpha =
   match attrs.hls_json with
   | `List items ->
@@ -240,13 +276,7 @@ let highlight_ops attrs geom alpha =
         (fun item ->
           match item with
           | `Assoc fields -> (
-              let page =
-                match List.assoc_opt "page" fields with
-                | Some (`Float n) -> int_of_float n
-                | Some (`Int n) -> n
-                | _ -> 0
-              in
-              if page <> attrs.page then []
+              if highlight_page fields <> attrs.page then []
               else
                 let tint =
                   match List.assoc_opt "color" fields with
@@ -419,6 +449,7 @@ let paint ctx store node frame =
   | Some attrs ->
       let state = state_for id attrs in
       let geom = geometry ctx attrs frame in
+      apply_highlight_jump state attrs geom;
       clamp_scroll state geom;
       let dark = Theme_vars.current_dark () in
       let surface = if dark then color 24 24 27 255 else color 244 244 245 255 in
