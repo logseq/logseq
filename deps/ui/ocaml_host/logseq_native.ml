@@ -3913,14 +3913,16 @@ let () =
        && (Ui.menu_input_active ui store
            || (fid <> 0 && text_entry (Lui_store.kind store fid))));
     if fid = 0 || not (text_entry (Lui_store.kind store fid)) then
-      caret_key := None
+      (if !caret_key <> None && Host_platform.is_macos then
+         Native_window.set_ime_character_rects (Sdl.get_window_id !win) [||];
+       caret_key := None)
     else begin
       let c = Ui.caret ui in
       let sh = Ui.shadow ui in
       let r = Rects.get rects fid in
       let ime = Ui.ime ui in
       let key = Some (fid, c, sh, ime.Lui_ime.marked_text, ime.cursor, ime.sel_len,
-        r, !scale_cell, Lui_store.layout_rev store, Lui_host.invalidation_count host) in
+        r, !scale_cell, layout_key (), metrics.layout_count) in
       if key <> !caret_key then begin
         caret_key := key;
         let caret = caret_rect () in
@@ -3931,6 +3933,9 @@ let () =
         if caret.Lui_scene.x <> 0. || caret.Lui_scene.y <> 0.
            || caret.Lui_scene.w <> 0. || caret.Lui_scene.h <> 0.
         then set_ime_rect caret;
+        if Host_platform.is_macos then
+          Native_window.set_ime_character_rects (Sdl.get_window_id !win)
+            (Host_requests.editor_ime_rects ());
         apply_actions (handle_input (Input.Caret caret))
       end
     end;

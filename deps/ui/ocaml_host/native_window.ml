@@ -15,6 +15,7 @@ external software_dispose : int -> unit = "logseq_native_software_dispose"
 external install_accessibility : int -> nativeint * bool = "logseq_native_install_accessibility"
 external remove_accessibility : nativeint -> unit = "logseq_native_remove_accessibility"
 external accessibility_publishing : bool -> unit = "logseq_native_accessibility_publishing"
+external set_ime_character_rects : int -> float array -> unit = "logseq_native_set_ime_character_rects"
 
 type text_input = { window : Lui_sdl3.window; mutable held : bool; mutable wanted : bool; mutable active : bool }
 let text_input window =
