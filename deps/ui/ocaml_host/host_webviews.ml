@@ -367,7 +367,7 @@ let ensure t state source sandbox ~frame ~clipped =
       reset_player state;
       log "webview reload id=%d src=%s" state.id source
     end;
-    Lui_webview.layout_webview view (if state.composited then frame else clipped);
+    Lui_webview.layout_webview_clipped view ~frame ~clip:clipped;
     Lui_webview.set_visible view true;
     if Lazy.force debug then begin
       let placed = Lui_webview.frame view in
@@ -388,7 +388,7 @@ let ensure t state source sandbox ~frame ~clipped =
          in
          state.view <- Some view;
          state.composited <- Lui_webview.is_composited view;
-         if state.composited then Lui_webview.layout_webview view frame;
+         Lui_webview.layout_webview_clipped view ~frame ~clip:clipped;
          state.source <- source;
          state.sandbox <- sandbox;
          state.error <- "";
