@@ -515,7 +515,7 @@ let scroll_height e ctx =
       first:=min !first top;last:=max !last bottom) views;
     !last-. !first
 
-let selection_rects e ctx (first,last) =
+let selection_rects_with_views e ctx views (first,last) =
   if Array.length ctx.nodes<>Array.length ctx.runs then [] else
   let fragment index =
     let lo,hi=ctx.runs.(index) in
@@ -533,7 +533,7 @@ let selection_rects e ctx (first,last) =
          w=rect.rw*.e.scale ();h=rect.rh*.e.scale ()})
         (Lui_text.selection_rects layout (a-lo,b-lo)) in
   let fragments indices=Array.to_list indices |> List.concat_map fragment in
-  match paragraph_views e ctx with
+  match views with
   | None -> fragments (Array.init (Array.length ctx.nodes) Fun.id)
   | Some views -> Array.to_list views |> List.concat_map (fun (group,surface) ->
     match surface with
@@ -553,6 +553,9 @@ let selection_rects e ctx (first,last) =
          y=surface.surface_y+.rect.ry*.e.scale ()-.ctx.oy;
          w=rect.rw*.e.scale ();h=rect.rh*.e.scale ()})
         (Lui_text.selection_rects surface.surface_layout (!lo,!hi)))
+
+let selection_rects e ctx range =
+  selection_rects_with_views e ctx (paragraph_views e ctx) range
 
 let accessibility_bounds e ctx ~clip ~caret =
   let bounds = ref [] in
@@ -948,23 +951,42 @@ let editor_ime_rects () =
       (match ed_ctx e bid with
        | Some ctx when ctx.sink = sink && Array.length ctx.nodes = Array.length ctx.runs ->
          let scale = e.scale () in
-         let rects = Array.make (3 * (Lui_ax.utf16_length marked + 1)) 0. in
+         let rects = Array.make (4 * (Lui_ax.utf16_length marked + 1)) 0. in
          let views = paragraph_views e ctx in
-         let rec fill byte slot =
-           let x, y, h = caret_rect_with_views e ctx views (first + byte) in
+         let caret byte = caret_rect_with_views e ctx views (first + byte) in
+         let rec fill byte slot (x, y, h) =
+           let is_end = byte = String.length marked in
+           let next = if is_end then byte else Lui_query.utf8_next marked byte in
+           let (_, next_y, _ as next_caret) = if is_end then x, y, h else caret next in
+           let wrap_edge =
+             if y = next_y then x
+             else
+               (* The next caret belongs to the new line. Use the drawn
+                  character's trailing edge on this line for range bounds. *)
+               selection_rects_with_views e ctx views (first + byte, first + next)
+               |> List.fold_left (fun edge (r : Lui_scene.rect) ->
+                    if r.y <> y then edge
+                    else
+                      let right = r.x +. r.w in
+                      let far = if abs_float (r.x -. x) > abs_float (right -. x)
+                        then r.x else right in
+                      if abs_float (far -. x) > abs_float (edge -. x) then far else edge)
+                    x in
            let set index =
              rects.(index) <- (ctx.ox +. x) /. scale;
              rects.(index + 1) <- (ctx.oy +. y) /. scale;
-             rects.(index + 2) <- h /. scale in
+             rects.(index + 2) <- h /. scale;
+             rects.(index + 3) <- (ctx.ox +. wrap_edge) /. scale in
            set slot;
-           if byte < String.length marked then begin
-             let next = Lui_query.utf8_next marked byte in
+           if not is_end then begin
              (* AppKit can address either UTF-16 unit of a surrogate pair.
                 Both positions use the same UTF-8 glyph boundary. *)
-             if next - byte = 4 then begin set (slot + 3); fill next (slot + 6) end
-             else fill next (slot + 3)
+             if next - byte = 4 then begin
+               set (slot + 4);
+               fill next (slot + 8) next_caret
+             end else fill next (slot + 4) next_caret
            end in
-         fill 0 0;
+         fill 0 0 (caret 0);
          rects
        | _ -> [||])
     | _ -> [||]

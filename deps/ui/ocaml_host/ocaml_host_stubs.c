@@ -489,7 +489,7 @@ CAMLprim value logseq_native_set_ime_character_rects(value id_v, value rects_v) 
 #include <CoreGraphics/CoreGraphics.h>
 
 typedef struct { unsigned long location, length; } LogseqImeRange;
-typedef struct { double x, y, h; } LogseqImeCaret;
+typedef struct { double x, y, h, wrap_edge; } LogseqImeCaret;
 static CGRect (*ime_first_rect_parent)(id, SEL, LogseqImeRange, LogseqImeRange *);
 static const char ime_carets_key;
 
@@ -512,6 +512,9 @@ static CGRect logseq_ime_first_rect(id responder, SEL selector, LogseqImeRange r
   for (size_t i = 1; i <= covered; i++) {
     const LogseqImeCaret caret = carets[first + i];
     if (caret.y != y || caret.h <= 0.) {
+      const double edge = carets[first + i - 1].wrap_edge;
+      if (edge < left) left = edge;
+      if (edge > right) right = edge;
       covered = i;
       break;
     }
@@ -544,7 +547,7 @@ CAMLprim value logseq_native_set_ime_character_rects(value id_v, value rects_v) 
      responders and SDL versions without this class use the SDL area. */
   if (!responder || strcmp(object_getClassName(responder), "SDL3TranslatorResponder"))
     return Val_unit;
-  size_t count = Wosize_val(rects_v) / (3 * Double_wosize);
+  size_t count = Wosize_val(rects_v) / (4 * Double_wosize);
   if (!count) {
     objc_setAssociatedObject(responder, &ime_carets_key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return Val_unit;
@@ -560,9 +563,10 @@ CAMLprim value logseq_native_set_ime_character_rects(value id_v, value rects_v) 
   CFDataSetLength(data, (CFIndex)(count * sizeof(LogseqImeCaret)));
   LogseqImeCaret *items = (LogseqImeCaret *)CFDataGetMutableBytePtr(data);
   for (size_t i = 0; i < count; i++) {
-    items[i] = (LogseqImeCaret){Double_field(rects_v, 3 * i),
-                              Double_field(rects_v, 3 * i + 1),
-                              Double_field(rects_v, 3 * i + 2)};
+    items[i] = (LogseqImeCaret){Double_field(rects_v, 4 * i),
+                              Double_field(rects_v, 4 * i + 1),
+                              Double_field(rects_v, 4 * i + 2),
+                              Double_field(rects_v, 4 * i + 3)};
   }
   objc_setAssociatedObject(responder, &ime_carets_key, (id)data, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   CFRelease(data);
