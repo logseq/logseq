@@ -43,25 +43,23 @@ let request_text_input ?(secure = false) input enabled =
 
 let hold_pointer input held = input.held <- held; sync_text_input input
 
-let drag_regions ~store ~rect_of ~scale ~blocked =
+let drag_regions ~candidates ~store ~rect_of ~scale ~blocked =
   let headers = ref [] and controls = ref blocked in
-  List.iter (fun id ->
+  Host_interaction.Node_ids.iter (fun id ->
     let rect = rect_of id in
-    if rect.Lui_scene.w > 0. && rect.h > 0. then begin
-      let header=Host_interaction.has_attribute
-        (Option.value (Lui_store.string_prop store id "data-attrs") ~default:"")
-        "data-window-titlebar" in
-      let control=Lui_store.kind store id = "button"
-        || Lui_store.bool_prop store id "press-enabled" in
-      if (header || control) && not (Lui_store.inert_in_chain store id) then begin
-        if header then headers := rect :: !headers;
-        if control then controls := rect :: !controls
-      end
-    end) (Lui_store.preorder store);
+    if rect.Lui_scene.w > 0. && rect.h > 0. && not (Lui_store.inert_in_chain store id) then begin
+      if Host_interaction.titlebar_node store id then headers := rect :: !headers;
+      if Host_interaction.window_control store id then controls := rect :: !controls
+    end) candidates;
+  let intersects (a : Lui_scene.rect) (b : Lui_scene.rect) =
+    a.x < b.x +. b.w && b.x < a.x +. a.w && a.y < b.y +. b.h && b.y < a.y +. a.h in
   let encode draggable (rect : Lui_scene.rect) =
     [draggable; rect.x /. scale; rect.y /. scale; rect.w /. scale; rect.h /. scale]
   in
-  Array.of_list (List.concat_map (encode 0.) !controls
+  (* Only overlap with a draggable region can make a control relevant to
+     native window hit testing. Body controls otherwise follow SDL's default. *)
+  let blockers = List.filter (fun rect -> List.exists (intersects rect) !headers) !controls in
+  Array.of_list (List.concat_map (encode 0.) blockers
     @ List.concat_map (encode 1.) !headers)
 
 let install window repaint =

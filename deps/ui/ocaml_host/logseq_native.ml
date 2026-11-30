@@ -648,6 +648,7 @@ let () =
      touches no SDL/Metal state. Run it on a spare domain while this
      thread does window + renderer setup; joined below right before
      the init patches are applied. *)
+  Lazy_children.enable_windowed_rows ();
   let init_d =
     Domain.spawn
       (fun () ->
@@ -797,6 +798,8 @@ let () =
   metrics.panel_open <- Sys.getenv_opt "LOGSEQ_NATIVE_METRICS_PANEL" = Some "1";
   let presentation = Host_interaction.presentation () in
   let input_present_retry = ref false in
+  let pending_input_presentation () =
+    !input_present_retry && presentation.pending && Option.is_some metrics.input_at in
   let renderer, gl_live, blit =
     match metal with
     | Some m ->
@@ -1063,6 +1066,19 @@ let () =
         && Lui_store.find_identifier store "all-pages-window" = Some list ->
         offset *. !scale_cell
     | _ -> Ui.scroll_offset ui id in
+  let paint_states = Hashtbl.create 512 in
+  let painting = ref false in
+  let interaction_state id =
+    let read () = match !host_cell with
+      | Some host -> Ui.state_of ui (Lui_host.store host) id
+      | None -> Lui_paint.state_neutral in
+    if not !painting then read ()
+    else match Hashtbl.find_opt paint_states id with
+      | Some state -> state
+      | None ->
+          let state = read () in
+          Hashtbl.add paint_states id state;
+          state in
   let rec hooks =
     Lui_paint.
       { color_of = Theme_vars.color_of;
@@ -1076,11 +1092,7 @@ let () =
              | None -> None);
         layout =
           (fun id -> Lui_paint.placement_of_rect (shifted_rect id));
-        state_of =
-          (fun id ->
-             match !host_cell with
-             | Some h -> Ui.state_of ui (Lui_host.store h) id
-             | None -> Lui_paint.state_neutral);
+        state_of = interaction_state;
         scroll_of =
           (fun id ->
              let cap = Ui.scroll_cap ui id in
@@ -1318,8 +1330,14 @@ let () =
   let measure_rev = ref (-1, -1) in
   let layout_capture_path = Sys.getenv_opt "LOGSEQ_NATIVE_LAYOUT_CAPTURE" in
   let layout_trace = Option.map open_out_bin (Sys.getenv_opt "LOGSEQ_NATIVE_LAYOUT_TRACE") in
+  let layout_moves = ref None and layout_rebuilt = ref false in
   let module Timed_layout = struct
     include Lui_layout
+    let take_rect_changes t =
+      let moved = Lui_layout.take_rect_changes t in
+      layout_moves := Some moved;
+      moved
+
     let sync ?scale ?measure ?text_flow ?image_measure ?hidden ?ctx_anchor ?vport ?anchor_shift ~width ~height t store =
       Option.iter (fun channel ->
         let hidden_ids = List.filter
@@ -1328,11 +1346,12 @@ let () =
         Marshal.to_channel channel
           (store,width,height,Option.value scale ~default:1.,hidden_ids,ctx_anchor) [];
         flush channel) layout_trace;
-      let started = perf_s () and before = stat_syncs t in
+      let started = perf_s () and before = stat_syncs t and before_steps = stat_steps t in
       sync ?scale ?measure ?text_flow ?image_measure ?hidden ?ctx_anchor ?vport ?anchor_shift ~width ~height t store;
       Asset_dom.apply_lightbox_wheel_anchor ();
       metrics.layout_ms <- (perf_s () -. started) *. 1000.;
       let runs = stat_syncs t - before in
+      if runs > 0 && stat_steps t = before_steps then layout_rebuilt := true;
       (match layout_capture_path with
        | Some path when runs > 0 && metrics.layout_ms >= 50. ->
          let hidden_ids = List.filter
@@ -1449,14 +1468,18 @@ let () =
   in
   Lui_host.set_vport host vport_of;
   let lazy_fired : (int, unit) Hashtbl.t = Hashtbl.create 64 in
+  let geometry_nodes = Host_interaction.geometry_nodes () in
+  let rect_edits = Hashtbl.create 32 in
   let apply_batch ?event b =
+    Host_interaction.note_rect_edits rect_edits store b;
     let applied = match event with
       | Some event -> Host_interaction.apply_event_batch host event b
       | None -> Lui_host.apply_batch host b in
     if applied then begin
+      Host_interaction.update_geometry_nodes geometry_nodes store b;
       Host_interaction.rearm_viewport_rows lazy_fired b;
       Host_images.sync_batch images store b;
-      Host_requests.claim_autofocus b
+      Host_requests.claim_autofocus geometry_nodes.autofocus_fields b
     end
   in
   let apply_patches ?event batches =
@@ -1596,23 +1619,48 @@ let () =
      renderer overlay already have their own caches. *)
   paint_metrics := draw_metrics;
   let populate_revision = ref (-1, -1, -1) in
+  let scroll_transforms = Hashtbl.create 256 in
+  let previous_drag_regions = ref None in
   let hit_cache = Host_interaction.hit_cache () in
   let hit_epoch = ref 0 in
   let populate_rects () =
-    let revision = Lui_store.layout_rev store, Lui_host.invalidation_count host,
-      Ui.scroll_epoch ui in
-    if !populate_revision <> revision then begin
+    let layout = Lui_store.layout_rev store and invalidations = Lui_host.invalidation_count host in
+    let old_layout, old_invalidations, old_scroll = !populate_revision in
+    if old_layout <> layout || old_invalidations <> invalidations then begin
+      Host_interaction.Node_ids.iter (fun id ->
+        let cr = engine_rect id in
+        let _, _, right, bottom = content_box id in
+        let x,y = Host_interaction.scroll_extent cr ~right ~bottom in
+        Ui.set_scroll_cap ui id y;
+        Ui.set_scroll_cap_x ui id x) geometry_nodes.scrollables;
+      let drag_regions = Native_window.drag_regions ~candidates:geometry_nodes.drag_candidates
+        ~store ~rect_of:engine_rect
+        ~scale:!scale_cell ~blocked:[] in
+      if !previous_drag_regions <> Some drag_regions then begin
+        Native_window.set_drag_regions (Sdl.get_window_id !win) drag_regions;
+        previous_drag_regions := Some drag_regions
+      end
+    end;
+    let scroll = Ui.scroll_epoch ui in
+    let revision = layout, invalidations, scroll in
+    let moved = !layout_moves and rebuilt = !layout_rebuilt in
+    layout_moves := None;
+    layout_rebuilt := false;
+    if !populate_revision <> revision || rebuilt || Hashtbl.length rect_edits > 0
+       || Option.fold ~none:false ~some:(fun table -> Hashtbl.length table > 0) moved then begin
       populate_revision := revision;
-      Host_interaction.refresh_rects ~store ~base:engine_rect
-        ~scroll_x:(Ui.scroll_offset_x ui) ~scroll_y:(Ui.scroll_offset ui)
-        rects;
+      (match moved with
+       | Some moved when not rebuilt && old_scroll = scroll ->
+           Host_interaction.refresh_changed_rects ~moved ~touched:rect_edits
+             ~store ~base:engine_rect ~shift:scroll_shift_of rects
+       | _ ->
+           Host_interaction.refresh_rects ~transforms:scroll_transforms ~store ~base:engine_rect
+             ~scroll_x:(Ui.scroll_offset_x ui) ~scroll_y:(Ui.scroll_offset ui) rects);
+      Hashtbl.clear rect_edits;
       incr hit_epoch;
       Lui_store.iter_preorder store (fun id ->
         if Ui.scrollable store id then update_scroll_caps id);
       Ui.notify_layout ui
-      ; Native_window.set_drag_regions (Sdl.get_window_id !win)
-          (Native_window.drag_regions ~store ~rect_of:engine_rect ~scale:!scale_cell
-             ~blocked:[])
     end
   in
   let spatial_index () = Host_interaction.hit_index hit_cache
@@ -1702,7 +1750,6 @@ let () =
      same dom-events for spacers inside the viewport band (overscan
      margin below the edge) — rows mount in place, pagination works. *)
   let virt_end_fired : (int, float) Hashtbl.t = Hashtbl.create 8 in
-  let viewport_cache = Host_interaction.viewport_cache () in
   let emit_dom_event name id =
     if !debug then warn "  dom-event %s id=%d" name id;
     let body = if name="lazy-unmount" then
@@ -1711,16 +1758,21 @@ let () =
       else Printf.sprintf "{\"nodeId\":%d}" id in
     Native_embed.platform_event (name ^ "\n" ^ body)
   in
-  let fire_viewport_events () =
+  let viewport_pins () =
     let pinned = Hashtbl.create 16 in
     let rec pin id = if id<>0 then begin
       Hashtbl.replace pinned id ();
       Option.iter pin (Lui_store.parent store id)
     end in
     pin (Ui.focused ui); pin (Ui.pressed ui); pin (Ui.open_menu ui);
+    pinned
+  in
+  let fire_viewport_events ~pinned =
     let entering = ref [] in
-    Host_interaction.viewport_events ~pinned:(Hashtbl.mem pinned)
-      viewport_cache ~store ~rect_of:shifted_rect
+    let _, _, rect_scroll_epoch = !populate_revision in
+    let rect_of = if rect_scroll_epoch = Ui.scroll_epoch ui then Rects.get rects else shifted_rect in
+    Host_interaction.viewport_events ~pinned
+      geometry_nodes.viewport ~store ~rect_of
       ~height:(float !win_h *. !scale_cell) ~lazy_fired ~virt_end_fired
       ~emit:(fun name id -> if name="lazy-mount" then entering := id :: !entering
         else emit_dom_event name id);
@@ -2017,12 +2069,13 @@ let () =
     | id :: _ -> id
     | [] -> 0
   in
-  let dom_hit_path ~x ~y =
+  let dom_hit_path ?spatial ~x ~y () =
     let s = !scale_cell in
-    hit_path ~spatial:(spatial_index ()) store rects ~x:(x *. s) ~y:(y *. s)
+    let spatial = match spatial with Some index -> index | None -> spatial_index () in
+    hit_path ~spatial store rects ~x:(x *. s) ~y:(y *. s)
   in
-  let dom_hit ~x ~y =
-    match dom_hit_path ~x ~y with
+  let dom_hit ?spatial ~x ~y () =
+    match dom_hit_path ?spatial ~x ~y () with
     | id :: _ -> id
     | [] -> dom_root ()
   in
@@ -2057,7 +2110,7 @@ let () =
     @ mods_fields mods @ extra
   in
   let on_dom_button_down ~x ~y ~btn ~clicks ~mods =
-    let node = dom_hit ~x ~y in
+    let node = dom_hit ~x ~y () in
     dom_down_node := node;
     dom_down_clicks := clicks;
     dom_buttons := !dom_buttons lor dom_button_bit btn;
@@ -2070,7 +2123,7 @@ let () =
          ~extra:[ ("detail", "0") ])
   in
   let on_dom_button_up ~x ~y ~btn ~mods =
-    let node = dom_hit ~x ~y in
+    let node = dom_hit ~x ~y () in
     dom_buttons := !dom_buttons land lnot (dom_button_bit btn);
     let button = Input.button_to_int btn in
     let fields ~detail =
@@ -2146,14 +2199,23 @@ let () =
      closes under a still pointer otherwise leaves the I-beam stuck
      until the mouse moves. Re-hit after each layout. *)
   let last_ptr : (float * float) option ref = ref None in
+  let previous_cursor_query = ref None in
   let refresh_cursor () =
     match !last_ptr with
-    | Some (x, y) -> update_cursor (dom_hit ~x ~y)
+    | Some (x, y) ->
+      let query = x, y, !scale_cell, !hit_epoch, Lui_store.revision store,
+        Ui.resizing_split ui in
+      if !previous_cursor_query <> Some query then begin
+        previous_cursor_query := Some query;
+        let spatial = Host_interaction.point_hit_index ~store ~rects
+          ~x:(x *. !scale_cell) ~y:(y *. !scale_cell) in
+        update_cursor (dom_hit ~spatial ~x ~y ())
+      end
     | None -> ()
   in
   let on_dom_motion ~x ~y ~rx ~ry ~mods =
     last_ptr := Some (x, y);
-    let node = dom_hit ~x ~y in
+    let node = dom_hit ~x ~y () in
     update_cursor node;
     let now = Unix.gettimeofday () in
     let last_node, last_t = !last_move_emit in
@@ -2869,9 +2931,7 @@ let () =
                       dbg "[fifo] got: %s" line;
                       Mutex.lock input_fifo_lock;
                       Queue.add line input_fifo_queue;
-                      Mutex.unlock input_fifo_lock;
-                      (* promote the queued string to the shared heap *)
-                      Gc.minor ()
+                      Mutex.unlock input_fifo_lock
                     done
                   with End_of_file -> ());
                  close_in_noerr ic
@@ -2929,13 +2989,13 @@ let () =
             | converted, _ -> converted
         in
         let webview_handled = event.window_id = Sdl.get_window_id !win
-          && Host_webviews.forward_sdl_event webviews ~hit_path:dom_hit_path e event in
+          && Host_webviews.forward_sdl_event webviews ~hit_path:(fun ~x ~y -> dom_hit_path ~x ~y ()) e event in
         if webview_handled then begin
           match input with
           | Some (Input.Button_down (x, y, button, clicks, mods)) ->
             (* Let document listeners commit an outside editor without arming
                a Logseq pointer gesture owned by the embedded page. *)
-            emit_dom "mousedown" (dom_hit ~x ~y)
+            emit_dom "mousedown" (dom_hit ~x ~y ())
               (pointer_fields ~x ~y ~button:(Input.button_to_int button)
                  ~buttons:0 ~mods ~extra:[("detail", string_of_int clicks)])
           | _ -> ()
@@ -3796,6 +3856,7 @@ let () =
   let last_render = ref (perf_s ()) in
   let memory_replay_started = perf_s () in
   let allocation_started = perf_s () in
+  let trace_frames = Sys.getenv_opt "LOGSEQ_NATIVE_FRAME_TRACE" = Some "1" in
   let paint_frame () =
     host_req_repaint := false;
     (* Traffic lights: AppKit re-lays out the titlebar each frame. *)
@@ -3807,7 +3868,13 @@ let () =
     incr webview_overlay_epoch;
     List.iter (Lui_host.note_paint host) (Host_webviews.ids webviews);
     Host_webviews.begin_frame webviews;
-    ignore (Lui_host.repaint host);
+    (* Foreground inheritance visits the same ancestors repeatedly. Focus,
+       pointer and selection state stay fixed for this synchronous paint. *)
+    painting := true;
+    Fun.protect ~finally:(fun () ->
+      painting := false;
+      Hashtbl.clear paint_states)
+      (fun () -> ignore (Lui_host.repaint host));
     (if Daemon_client.boot_trace && !painted_window <> windowed then begin
        painted_window := windowed;
        Option.iter (fun (_, offset) -> Daemon_client.boot_mark
@@ -3827,7 +3894,17 @@ let () =
      | None -> window_geometry := None);
     Host_requests.flush_pending_scroll_tops ();
     Host_images.sync_visible images store;
-    fire_viewport_events ();
+    let pinned = Hashtbl.mem (viewport_pins ()) in
+    fire_viewport_events ~pinned;
+    let reveal_actions = ref [] in
+    Native_embed.with_entry_lock (fun () ->
+      Lazy_children.update_windows ~height:(float !win_h) ~pinned
+        ~rect_of:(fun id -> Option.map (fun (r : Lui_scene.rect) ->
+          r.y /. !scale_cell, r.w /. !scale_cell, r.h /. !scale_cell)
+          (shifted_layout_rect id))
+        ~reveal:(fun id ->
+          reveal_actions := List.rev_append (Ui.scroll_show ui store id) !reveal_actions));
+    apply_actions (List.rev !reveal_actions);
     refresh_cursor ();
     metrics.populate_ms <- (perf_s () -. populate_started) *. 1000.;
     Renderer_metrics.record_phase metrics Geometry metrics.populate_ms;
@@ -4050,6 +4127,7 @@ let () =
     Host_interaction.advance_frame ui host ~now:(perf_s ())
       ~reduced_motion:(Native_window.reduced_motion ());
     let events_before = metrics.event_count in
+    let keys_before = metrics.key_downs in
     let events_started = perf_s () in
     drain_fifo_lines ();
     (match Host_webviews.pump webviews with
@@ -4069,7 +4147,7 @@ let () =
       native_window_always_on_top (Sdl.get_window_id !win) !always_on_top_applied
     end;
     metrics.event_ms <- (perf_s () -. events_started) *. 1000.;
-    let had_events = metrics.event_count > events_before in
+    let had_events = metrics.event_count > events_before || metrics.key_downs > keys_before in
     if had_events then Renderer_metrics.record_phase metrics Events metrics.event_ms;
     if !frame < 3 then Daemon_client.boot_mark "events drained";
     (* LOGSEQ_NATIVE_TREEDUMP=1: SIGUSR1 dumps the retained tree
@@ -4216,19 +4294,23 @@ let () =
     (* Caret geometry is text-entry only, and only when the anchor
        moved. A non-editable focus must not run this every frame. *)
     let fid = if webview_focused then 0 else Ui.focused ui in
+    let focused_kind = Lui_store.kind store fid in
     request_text_input ~host_enabled:(Ui.menu_input_active ui store
-      || (fid <> 0 && text_entry (Lui_store.kind store fid)));
-    if fid = 0 || not (text_entry (Lui_store.kind store fid)) then
+      || (fid <> 0 && text_entry focused_kind));
+    if fid = 0 || not (text_entry focused_kind) then
       (if !caret_key <> None && Host_platform.is_macos then
          Native_window.set_ime_character_rects (Sdl.get_window_id !win) "" [||];
        caret_key := None)
     else begin
       let c = Ui.caret ui in
       let sh = Ui.shadow ui in
-      let r = Rects.get rects fid in
+      let layout_box =
+        if focused_kind = "extension:logseq-editor" then
+          Option.fold ~none:Rects.zero ~some:(Rects.get rects) (Lui_store.parent store fid)
+        else Rects.get rects fid in
       let ime = Ui.ime ui in
       let key = Some (fid, c, sh, ime.Lui_ime.marked_text, ime.cursor, ime.sel_len,
-        r, !scale_cell, layout_key (), metrics.layout_count) in
+        layout_box, !scale_cell, layout_key (), metrics.layout_count) in
       if key <> !caret_key then begin
         caret_key := key;
         let caret = caret_rect () in
@@ -4282,11 +4364,14 @@ let () =
     let dirty = Host_interaction.should_paint ~replay:replay_mode ~visible:can_present
       ~backing:use_cocoa ~dirty:(Ui.want_frame ui host || !host_req_repaint || media_dirty) in
     let retry = Host_interaction.presentation_due presentation in
+    let retry_input = can_present && pending_input_presentation () in
     let frame_due = Renderer_metrics.frame_due ~vsync
       ~deadline:!frame_deadline ~now:(perf_s ()) in
     let present_interaction = Option.is_some metal && can_present
       && perf_s () -. !last_presentation_input < 0.75 in
     let input_frame_due = dirty && (frame_due || Option.is_some metrics.input_at) in
+    let trace_frame = trace_frames && input_frame_due && metrics.key_downs > keys_before in
+    let before_paint = if trace_frame then perf_s () else 0. in
     if input_frame_due then begin
       if media_dirty then List.iter (Lui_host.note_paint host) media_ids;
       paint_frame ();
@@ -4298,7 +4383,7 @@ let () =
         dbg "frame %d ops=%d" !frame
           (List.length (Lui_host.scene host).Lui_scene.ops);
     end
-    else if not dirty && frame_due
+    else if not dirty && (frame_due || retry_input)
         && Host_interaction.can_render ~replay:replay_mode ~visible:can_present
           ~backing:use_cocoa
         && (present_interaction || retry
@@ -4323,6 +4408,11 @@ let () =
         if previous <> metrics.fps then publish_native_performance ()
       end) metal;
     let work_ms = (perf_s () -. t0) *. 1000. in
+    if trace_frame then
+      Printf.eprintf
+        "[frame-perf] time=%.6f key=%d enter=%d total=%.3f events=%.3f mailbox=%.3f before_paint=%.3f paint=%.3f geometry=%.3f\n%!"
+        t0 metrics.key_downs metrics.enter_downs work_ms metrics.event_ms metrics.pump_ms
+        ((before_paint -. t0) *. 1000.) metrics.paint_ms metrics.populate_ms;
     if input_frame_due || (retry && not presentation.pending)
     then Renderer_metrics.record_phase metrics Active_frame work_ms;
     let retry_presented_input =
@@ -4418,9 +4508,14 @@ let () =
         let remaining = !frame_deadline -. now in
         (* Process mailbox and input wakeups immediately, retaining the current
            display deadline so bursts coalesce into one layout and paint. *)
-        if remaining > 0. then
-          ignore (wait_event_timeout
-            (max 1 (int_of_float (ceil (remaining *. 1000.)))))
+        if remaining > 0. then begin
+          (* A rendered input frame may have missed a busy Metal submission.
+             Retry it promptly once the backend can accept the scene. *)
+          let timeout =
+            if can_present && pending_input_presentation () then 1
+            else max 1 (int_of_float (ceil (remaining *. 1000.))) in
+          ignore (wait_event_timeout timeout)
+        end
     | None when not dirty -> Sdl.delay 1
     | None -> ()
 

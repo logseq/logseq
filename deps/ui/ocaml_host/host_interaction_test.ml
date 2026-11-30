@@ -2,6 +2,14 @@ open Lui_protocol
 
 let check message condition = if not condition then failwith message
 
+let tracked_viewport store =
+  let nodes = Host_interaction.geometry_nodes () in
+  let apply ops =
+    let batch = { generation=1; ops } in
+    Lui_store.apply_batch store batch;
+    Host_interaction.update_geometry_nodes nodes store batch in
+  nodes.viewport, apply
+
 let pointer_layout () =
   let store = Lui_store.create () in
   Lui_store.apply_op store (CreateNode (1, Column));
@@ -31,9 +39,13 @@ let idle_editor_scan () =
   let allocated = (Gc.quick_stat ()).Gc.minor_words -. before in
   check "Idle focus checks allocated full store walks" (allocated < 10000.);
   Lui_store.apply_op store (SetExtensionProp (1000, "block-id", StringValue "block"));
+  check "A plain node with a block id must not claim editor focus"
+    (Host_interaction.editor_candidate cache store = None);
+  Lui_store.apply_op store (CreateExtension (1001, "logseq-editor", "test-editor"));
+  Lui_store.apply_op store (SetExtensionProp (1001, "block-id", StringValue "block"));
   check "Newly mounted editor was not discovered"
     (Host_interaction.editor_candidate cache store = Some "block");
-  Lui_store.apply_op store (DropNode 1000);
+  Lui_store.apply_op store (DropNode 1001);
   check "Removed editor remained cached"
     (Host_interaction.editor_candidate cache store = None)
 
@@ -108,26 +120,52 @@ let attribute_scan_allocation () =
 
 let viewport_cold_scan_allocation () =
   let store = Lui_store.create () in
+  let viewport, apply = tracked_viewport store in
   for id = 1 to 6000 do
-    Lui_store.apply_op store (CreateNode (id, Column));
-    Lui_store.apply_op store
-      (SetExtensionProp (id,"attrs",StringValue {|{"data-testid":"row"}|}))
+    apply [CreateNode (id, Column);
+      SetExtensionProp (id, "attrs", StringValue {|{"data-testid":"row"}|})]
   done;
-  Lui_store.apply_op store
-    (SetExtensionProp (10,"attrs",StringValue {|{"data-lazy-mount":"true"}|}));
-  Lui_store.apply_op store
-    (SetExtensionProp (20,"data-attrs",StringValue {|{"data-virt-count":"100"}|}));
-  let cache = Host_interaction.viewport_cache () in
-  let traversal_before = Gc.allocated_bytes () in
-  Lui_store.iter_preorder store ignore;
-  let traversal_allocated = Gc.allocated_bytes () -. traversal_before in
+  apply [SetExtensionProp (10, "attrs", StringValue "data-virt-count")];
+  ignore (Host_interaction.viewport_candidates viewport store);
   let before = Gc.allocated_bytes () in
-  let ids = Host_interaction.viewport_candidates cache store in
-  let allocated = Gc.allocated_bytes () -. before -. traversal_allocated in
-  Printf.printf "6000-node viewport attribute overhead allocated %.0f bytes\n%!" allocated;
-  check "Cold viewport discovery lost attribute markers" (ids=[10;20]);
-  check (Printf.sprintf "Cold viewport attribute matching allocates %.0f bytes beyond traversal" allocated)
-    (allocated < 524288.)
+  apply [CreateNode (6001, Column); InsertChild (12, 6001, 0)];
+  let ids = Host_interaction.viewport_candidates viewport store in
+  let allocated = Gc.allocated_bytes () -. before in
+  check "An unrelated subtree edit lost the pagination marker"
+    (ids = [10, Host_interaction.Pagination]);
+  check (Printf.sprintf "An unrelated viewport edit allocated %.0f bytes" allocated)
+    (allocated < 4096.)
+
+let () =
+  let store = Lui_store.create () in
+  let nodes = Host_interaction.geometry_nodes () in
+  let scan predicate = List.filter (predicate store) (Lui_store.preorder store)
+    |> List.sort Int.compare in
+  let apply ops =
+    let batch = { generation=1; ops } in
+    Lui_store.apply_batch store batch;
+    Host_interaction.update_geometry_nodes nodes store batch;
+    let matches ids predicate = Host_interaction.Node_ids.elements ids = scan predicate in
+    check "Scroll geometry index disagrees with the store"
+      (matches nodes.scrollables Lui_window.Ui.scrollable);
+    check "Window drag index disagrees with the store"
+      (matches nodes.drag_candidates (fun store id ->
+        Host_interaction.titlebar_node store id || Host_interaction.window_control store id));
+    check "Autofocus index disagrees with the store"
+      (matches nodes.autofocus_fields (fun store id -> Lui_store.bool_prop store id "autofocus"))
+  in
+  apply [CreateNode (1, Scroll); CreateNode (2, Button); CreateNode (3, Popover);
+    CreateNode (4, TextField); CreateExtension (5, "logseq-div", "test");
+    SetProp (3, RoleValue, StringValue "menu"); SetProp (4, Autofocus, BoolValue true);
+    SetExtensionProp (5, "overflow", StringValue "scroll");
+    InsertChild (1, 2, 0); InsertChild (1, 3, 1); InsertChild (3, 4, 0); InsertChild (1, 5, 2)];
+  apply [RemoveProp (3, RoleValue); RemoveExtensionProp (5, "overflow");
+    SetExtensionProp (5, "press-enabled", BoolValue true); MoveChild (1, 5, 0)];
+  apply [DetachSubtree 1; CreateNode (1, Column); CreateNode (2, Popover);
+    SetProp (1, Overflow, StringValue "auto"); SetProp (2, RoleValue, StringValue "menu");
+    InsertChild (1, 2, 0)];
+  apply [CreateNode (1, Column); CreateNode (3, TextField);
+    SetProp (3, Autofocus, BoolValue true); RemoveProp (3, Autofocus)]
 
 let geometry_refresh () =
   let store = Lui_store.create () in
@@ -199,6 +237,44 @@ let nested_geometry_refresh () =
   check "A new scroll frame must replace the previous inherited transform"
     (Lui_window.Rects.get rects 3=Lui_scene.rect 65. 73. 400. 500.)
 
+let incremental_geometry_refresh () =
+  let store = Lui_store.create () in
+  let apply ops = Lui_store.apply_batch store {generation=1; ops} in
+  apply [CreateNode (1,Scroll); CreateNode (2,Scroll); CreateNode (3,Column);
+    CreateNode (4,Column); CreateNode (5,Column); CreateNode (6,Column);
+    CreateNode (7,Column); CreateNode (8,Column);
+    InsertChild (1,2,0); InsertChild (2,3,0); InsertChild (3,4,0);
+    InsertChild (2,5,1); InsertChild (5,6,0); InsertChild (1,7,1);
+    InsertChild (7,8,0)];
+  let scroll_x _ = 0. and scroll_y id = if id=1 then 11. else if id=2 then 19. else 0. in
+  let shift = Host_interaction.scroll_shifts ~store:(fun () -> store)
+    ~scroll_epoch:(fun () -> 0) ~scroll_x ~scroll_y in
+  let moved = Hashtbl.create 4 and touched = Hashtbl.create 8 in
+  let expect = Lui_window.Rects.create () and rects = Lui_window.Rects.create () in
+  let position = ref 28. in
+  let base = function
+    | 4 | 9 -> Lui_window.Rects.zero
+    | 7 -> Lui_scene.rect 0. !position 200. 200.
+    | id -> Lui_scene.rect 0. (float (id * 10)) 200. 200. in
+  let full output = Host_interaction.refresh_rects ~store ~base ~scroll_x ~scroll_y output in
+  full rects;
+  let ops = [RemoveChild (2,3); InsertChild (1,3,0); DropNode 5;
+    CreateNode (9,Column); InsertChild (3,9,1)] in
+  Host_interaction.note_rect_edits touched store {generation=1; ops};
+  apply ops;
+  position := 41.;
+  Hashtbl.replace moved 7 ();
+  let reads = ref [] in
+  Host_interaction.refresh_changed_rects ~moved ~touched ~store
+    ~base:(fun id -> reads := id :: !reads; base id) ~shift rects;
+  full expect;
+  check "Hit geometry deltas must cover moved, unboxed, created and disposed descendants"
+    (Hashtbl.length rects = Hashtbl.length expect
+     && Hashtbl.fold (fun id box matches -> matches && Hashtbl.find_opt expect id=Some box)
+          rects true);
+  check "Unchanged branches must retain their existing geometry"
+    (List.sort Int.compare !reads = [3;4;7;9])
+
 let overlay_glyphs () =
   let atlas = Lui_scene.Atlas.create ~bpp:1 ~w:16 ~h:16 in
   let scene = Lui_scene.create ~mask_atlas:atlas ~color_atlas:(Lui_scene.Atlas.create ~bpp:4 ~w:16 ~h:16) in
@@ -228,27 +304,26 @@ let scroll_end () =
 
 let viewport_candidate_allocation () =
   let store = Lui_store.create () in
-  for id = 1 to 6000 do Lui_store.apply_op store (CreateNode (id, Column)) done;
-  Lui_store.apply_op store (SetExtensionProp (10, "attrs", StringValue "data-lazy-mount"));
-  Lui_store.apply_op store (SetExtensionProp (20, "attrs", StringValue "data-virt-count"));
-  let cache = Host_interaction.viewport_cache () in
+  let viewport, apply = tracked_viewport store in
+  for id = 1 to 6000 do apply [CreateNode (id, Column)] done;
+  apply [SetExtensionProp (10, "attrs", StringValue "data-lazy-mount");
+    SetExtensionProp (20, "data-attrs", StringValue "data-virt-count");
+    InsertChild (1, 10, 0); InsertChild (1, 20, 1)];
+  let candidates () = Host_interaction.viewport_candidates viewport store in
   check "Viewport candidates must include lazy mounts and pagination markers"
-    (Host_interaction.viewport_candidates cache store = [10;20]);
+    (candidates () = [10, Host_interaction.Lazy_row; 20, Host_interaction.Pagination]);
+  apply [MoveChild (1, 20, 0)];
+  check "Viewport marker order must follow sibling order"
+    (candidates () = [20, Host_interaction.Pagination; 10, Host_interaction.Lazy_row]);
   let before = Gc.allocated_bytes () in
-  for _ = 1 to 100 do ignore (Host_interaction.viewport_candidates cache store) done;
+  for _ = 1 to 100 do ignore (candidates ()) done;
   let allocated = (Gc.allocated_bytes () -. before) /. 100. in
   check (Printf.sprintf "Scroll viewport checks allocate %.0f bytes/frame" allocated)
     (allocated < 8192.);
-  Lui_store.apply_op store (SetExtensionProp (30, "attrs", StringValue "data-lazy-mount"));
-  Lui_store.apply_op store (RemoveExtensionProp (10, "attrs"));
-  Lui_store.apply_op store (DropNode 20);
-  check "Viewport markers must follow attributes and removed nodes"
-    (Host_interaction.viewport_candidates cache store = [30]);
-  let other = Lui_store.create () in
-  Lui_store.apply_op other (CreateNode (40, Column));
-  Lui_store.apply_op other (SetExtensionProp (40, "data-attrs", StringValue "data-lazy-mount"));
-  check "Viewport candidate cache must not retain a previous graph's nodes"
-    (Host_interaction.viewport_candidates cache other = [40])
+  apply [SetExtensionProp (30, "attrs", StringValue "data-lazy-mount");
+    RemoveExtensionProp (10, "attrs"); DetachSubtree 1];
+  check "Viewport markers must follow attributes and entire removed subtrees"
+    (candidates () = [30, Host_interaction.Lazy_row])
 
 let pointer_hit_allocations () =
   let store = Lui_store.create () in
@@ -321,6 +396,32 @@ let pointer_hit_invalidation () =
   check "A replacement store reused a foreign index"
     (Lui_window.hit_path ~spatial replacement rects ~x:10. ~y:10. = [1])
 
+let stationary_pointer_hit () =
+  let store = Lui_store.create () in
+  Lui_store.apply_batch store {generation=1; ops=[
+    CreateNode (1, Column); CreateNode (2, Scroll); CreateNode (3, Box);
+    CreateNode (4, Button); CreateNode (5, Popover); CreateNode (6, Button);
+    CreateNode (7, Button); InsertChild (1,2,0); InsertChild (2,3,0);
+    InsertChild (3,4,0); InsertChild (2,5,1); InsertChild (5,6,0);
+    InsertChild (1,7,1); SetProp (3, DisplayValue, StringValue "contents");
+    SetProp (7, ZIndex, IntValue 1)]};
+  let rects = Lui_window.Rects.create () in
+  List.iter (fun (id, x, y, w, h) ->
+    Hashtbl.add rects id (Lui_scene.rect x y w h))
+    [1,0.,0.,220.,140.; 2,0.,0.,80.,50.; 4,69.6,5.,33.8,30.;
+     5,110.,5.,50.,35.; 6,115.,8.,30.,24.; 7,74.,15.,20.,30.];
+  for id = 8 to 105 do
+    Lui_store.apply_op store (CreateNode (id, Button));
+    Lui_store.apply_op store (InsertChild (2, id, id - 6));
+    Hashtbl.add rects id (Lui_scene.rect 0. (float id *. 40.) 70. 25.)
+  done;
+  List.iter (fun (x, y) ->
+    let spatial = Host_interaction.point_hit_index ~store ~rects ~x ~y in
+    let expected = Lui_window.hit_path store rects ~x ~y in
+    check "Stationary pointer culling differs from the shared hit walk"
+      (Lui_window.hit_path ~spatial store rects ~x ~y = expected))
+    [69.8,8.; 70.,8.; 76.,16.; 80.,8.; 120.,10.; 150.,15.; 200.,100.; 10.,350.]
+
 let () =
   let failures = ref [] in
   List.iter (fun (name, test) ->
@@ -335,27 +436,29 @@ let () =
       "cold viewport allocation", viewport_cold_scan_allocation;
       "hit geometry", geometry_refresh;
       "geometry allocation", geometry_refresh_allocation;
-      "nested hit geometry", nested_geometry_refresh; "overlay text", overlay_glyphs;
+      "nested hit geometry", nested_geometry_refresh;
+      "incremental hit geometry", incremental_geometry_refresh;
+      "overlay text", overlay_glyphs;
       "unconstrained measure", unconstrained_measure; "scroll end", scroll_end ];
   List.iter (fun test ->
     try test () with Failure message -> failures := message :: !failures;
       Printf.eprintf "pointer hit: FAIL: %s\n%!" message)
-    [pointer_hit_allocations; pointer_hit_invalidation];
+    [pointer_hit_allocations; pointer_hit_invalidation; stationary_pointer_hit];
   if !failures <> [] then exit 1
 
 let () = viewport_candidate_allocation (); print_endline "viewport allocation: OK"
 
 let () =
   let store = Lui_store.create () in
-  Lui_store.apply_batch store {generation=1;ops=[CreateNode (1, Column); CreateNode (2, Column);
+  let viewport, apply = tracked_viewport store in
+  apply [CreateNode (1, Column); CreateNode (2, Column);
     SetExtensionProp (1,"attrs",StringValue "data-lazy-mount");
-    SetExtensionProp (2,"data-attrs",StringValue "data-virt-count") ]};
-  let cache = Host_interaction.viewport_cache () in
+    SetExtensionProp (2,"data-attrs",StringValue "data-virt-count") ];
   let lazy_fired = Hashtbl.create 2 and virt_end_fired = Hashtbl.create 2 in
   let emitted = ref [] and bottom = ref 300. in
   let check_events expected =
     emitted := [];
-    Host_interaction.viewport_events cache ~store ~height:600.
+    Host_interaction.viewport_events viewport ~store ~height:600.
       ~rect_of:(fun id -> if id=1 then Lui_scene.rect 0. 2000. 100. 100.
         else Lui_scene.rect 0. 0. 100. !bottom)
       ~lazy_fired ~virt_end_fired ~emit:(fun name id -> emitted := (name,id)::!emitted);
@@ -366,8 +469,7 @@ let () =
   bottom := 800.; check_events ["virt-end",2];
   bottom := 2000.; check_events [];
   Hashtbl.replace lazy_fired 1 ();
-  Lui_store.apply_op store (DropNode 2);
-  Lui_store.apply_op store (RemoveExtensionProp (1,"attrs"));
+  apply [DropNode 2; RemoveExtensionProp (1,"attrs")];
   check_events [];
   check "Removed viewport markers must not retain per-node state"
     (Hashtbl.length lazy_fired=0 && Hashtbl.length virt_end_fired=0);
@@ -375,14 +477,14 @@ let () =
 
 let () =
   let store = Lui_store.create () in
-  Lui_store.apply_batch store {generation=1;ops=[CreateNode (1, Column);
-    SetExtensionProp (1,"attrs",StringValue "data-lazy-mount") ]};
-  let cache = Host_interaction.viewport_cache () in
+  let viewport, apply = tracked_viewport store in
+  apply [CreateNode (1, Column);
+    SetExtensionProp (1,"attrs",StringValue "data-lazy-mount") ];
   let lazy_fired = Hashtbl.create 1 and virt_end_fired = Hashtbl.create 1 in
   let y = ref 100. and emitted = ref [] in
   let step expected =
     emitted := [];
-    Host_interaction.viewport_events cache ~store ~height:600.
+    Host_interaction.viewport_events viewport ~store ~height:600.
       ~rect_of:(fun _ -> Lui_scene.rect 0. !y 100. 40.)
       ~lazy_fired ~virt_end_fired ~emit:(fun name id -> emitted := (name,id)::!emitted);
     check "Lazy viewport window must enter, leave, and reenter without duplicate events"
@@ -394,15 +496,15 @@ let () =
 
 let () =
   let store = Lui_store.create () in
-  Lui_store.apply_batch store {generation=1;ops=[CreateNode (1, Column);
+  let viewport, apply = tracked_viewport store in
+  apply [CreateNode (1, Column);
     SetExtensionProp (1,"attrs",StringValue "data-lazy-mount");
-    SetExtensionProp (1,"height",StringValue "auto")]};
-  let cache = Host_interaction.viewport_cache () in
+    SetExtensionProp (1,"height",StringValue "auto")];
   let lazy_fired = Hashtbl.create 1 and virt_end_fired = Hashtbl.create 1 in
   let pinned = ref true and emitted = ref [] in
   let step expected =
     emitted := [];
-    Host_interaction.viewport_events cache ~store ~height:600.
+    Host_interaction.viewport_events viewport ~store ~height:600.
       ~pinned:(fun _ -> !pinned)
       ~rect_of:(fun _ -> Lui_scene.rect 0. 2000. 100. 40.)
       ~lazy_fired ~virt_end_fired ~emit:(fun name id -> emitted := (name,id)::!emitted);
@@ -411,19 +513,19 @@ let () =
   step [];
   pinned := false;
   step ["lazy-unmount",1];
-  Lui_store.apply_op store (SetExtensionProp (1,"height",StringValue "40."));
+  apply [SetExtensionProp (1,"height",StringValue "40.")];
   step [];
   print_endline "warmup viewport disposal: OK"
 
 let () =
   let store = Lui_store.create () in
-  Lui_store.apply_batch store {generation=1;ops=[CreateNode (1, Column);
-    SetExtensionProp (1,"attrs",StringValue "data-lazy-mount") ]};
-  let cache = Host_interaction.viewport_cache () in
+  let viewport, apply = tracked_viewport store in
+  apply [CreateNode (1, Column);
+    SetExtensionProp (1,"attrs",StringValue "data-lazy-mount") ];
   let lazy_fired = Hashtbl.create 1 and virt_end_fired = Hashtbl.create 1 in
   Hashtbl.add lazy_fired 1 ();
   let emitted = ref [] in
-  Host_interaction.viewport_events ~pinned:(fun id -> id=1) cache ~store ~height:600.
+  Host_interaction.viewport_events ~pinned:(fun id -> id=1) viewport ~store ~height:600.
     ~rect_of:(fun _ -> Lui_scene.rect 0. 2000. 100. 40.)
     ~lazy_fired ~virt_end_fired ~emit:(fun name id -> emitted := (name,id)::!emitted);
   check "Focused editor ancestors must stay mounted outside the viewport"
@@ -626,6 +728,18 @@ let () =
   let l,t,r,b = Host_interaction.content_bounds ~store ~rect_of 6 in
   check "An empty content region changed its sentinel bounds"
     (l=Float.max_float && t=Float.max_float && r = -.Float.max_float && b = -.Float.max_float);
+  let bounds () =
+    Host_interaction.content_bounds ~store
+      ~rect_of:(fun id -> if id=4 then outside else rect_of id) 1 in
+  Lui_store.apply_op store (SetProp (3,Overflow,StringValue "hidden"));
+  check "A clipped descendant contributes its own box to scroll bounds"
+    (bounds () = (-10.,-5.,50.,15.));
+  Lui_store.apply_op store (SetProp (3,DisplayValue,StringValue "contents"));
+  check "Display contents passes descendant bounds through its own overflow"
+    (bounds () = (-10.,-5.,19998.,19998.));
+  Lui_store.apply_op store (SetProp (3,Visible,BoolValue false));
+  check "A hidden branch contributes no scroll bounds"
+    (bounds () = (-10.,-5.,-6.,5.));
   let large = Lui_store.create () in
   Lui_store.apply_op large (CreateNode (1,Column));
   for id=2 to 1001 do

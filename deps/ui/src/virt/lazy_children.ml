@@ -213,3 +213,10 @@ let lazy_rows ?on_end:(_ : (unit -> unit) option) ?initial_rows:(_ : int option)
     ~estimate_height:_ source : t =
   ignore active_key;
   Lui_elements.keyed ~source ~key ~cmp ~mount
+
+let main_rows ~mount ~estimate_height ~estimate_block_height:_ ~active_key ~on_scroll_target
+    ~on_window_target:_ ~on_end source =
+ fun ctx parent ->
+  let rows = Logseq_el.own ctx (Signal.map Outliner_projection.rows source) in
+  lazy_rows ~key:Outliner_projection.key ~cmp:String.compare ~mount ~active_key:(Some active_key)
+    ~estimate_height ~on_scroll_target ~on_end rows ctx parent

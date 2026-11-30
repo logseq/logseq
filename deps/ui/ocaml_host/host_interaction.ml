@@ -24,18 +24,48 @@ let hit_index cache ~store ~rects ~epoch =
       hit_revision=revision;hit_epoch=epoch;hit_index=index};
     index
 
+let point_hit_index ~store ~rects ~x ~y =
+  let candidates = Hashtbl.create 32 in
+  let rec retain id =
+    if not (Hashtbl.mem candidates id) then begin
+      Hashtbl.add candidates id ();
+      Option.iter retain (Lui_store.parent store id)
+    end in
+  Hashtbl.iter (fun id (r : Lui_scene.rect) ->
+    (* The hit walk rounds each edge to the nearest device pixel. *)
+    if x >= r.x -. 0.5 && y >= r.y -. 0.5
+       && x < r.x +. r.w +. 0.5 && y < r.y +. r.h +. 0.5
+       && Lui_scene.rect_contains (Lui_scene.rect_snap r) x y
+    then retain id) rects;
+  let env = Lui_paint.spatial_env in
+  (* Retain the full ancestry, including nodes that clip descendants and
+     parents of popups that escape a clip. The shared walk decides the hit. *)
+  Lui_spatial.build
+    { env with shown = (fun store id -> Hashtbl.mem candidates id && env.shown store id) }
+    store ~rect_of:(fun id -> Lui_scene.rect_snap (Lui_window.Rects.get rects id))
+
 type editor_cache = {
   mutable store : Lui_store.t option;
   mutable revision : int;
   mutable candidate : string option;
 }
+
+let find_editor store matches =
+  let exception Found of int in
+  try
+    Lui_store.iter_preorder store (fun id ->
+      if Lui_store.kind store id = "extension:logseq-editor" && matches id then raise (Found id));
+    None
+  with Found id -> Some id
+
 let editor_cache () = { store = None; revision = -1; candidate = None }
 let editor_candidate cache store =
   let same_store = match cache.store with Some previous -> previous == store | None -> false in
   let revision = Lui_store.revision store in
   if not same_store || cache.revision <> revision then begin
-    cache.candidate <- List.find_map
-      (fun id -> Lui_store.string_prop store id "block-id") (Lui_store.preorder store);
+    cache.candidate <- Option.bind
+      (find_editor store (fun id -> Option.is_some (Lui_store.string_prop store id "block-id")))
+      (fun id -> Lui_store.string_prop store id "block-id");
     cache.store <- Some store;
     cache.revision <- revision
   end;
@@ -90,10 +120,101 @@ let prop_has_attribute store id name prop =
 let node_has_attribute store id name =
   prop_has_attribute store id name "attrs" || prop_has_attribute store id name "data-attrs"
 
-let refresh_rects ~store ~base ~scroll_x ~scroll_y rects =
-  let transforms = Hashtbl.create (Lui_store.node_count store) in
+let titlebar_node store id =
+  prop_has_attribute store id "data-window-titlebar" "data-attrs"
+
+let window_control store id =
+  Lui_store.kind store id = "button" || Lui_store.bool_prop store id "press-enabled"
+
+module Node_ids = Set.Make (Int)
+module Node_map = Map.Make (Int)
+
+type viewport_marker = Lazy_row | Pagination
+
+type viewport_markers = {
+  mutable markers : viewport_marker Node_map.t;
+  mutable in_order : (int * viewport_marker) list option;
+}
+
+type geometry_nodes = {
+  mutable scrollables : Node_ids.t;
+  mutable drag_candidates : Node_ids.t;
+  mutable autofocus_fields : Node_ids.t;
+  viewport : viewport_markers;
+}
+
+let geometry_nodes () =
+  { scrollables = Node_ids.empty
+  ; drag_candidates = Node_ids.empty
+  ; autofocus_fields = Node_ids.empty
+  ; viewport = { markers = Node_map.empty; in_order = Some [] } }
+
+(* The store already reflects the entire batch. Reclassify only nodes whose
+   kind or relevant props were touched. A detach or replacement can remove
+   descendants without listing each of them in the patch. *)
+let update_geometry_nodes nodes store (batch : Lui_protocol.patch_batch) =
+  let classify_scroll id =
+    nodes.scrollables <-
+      if Lui_window.Ui.scrollable store id then Node_ids.add id nodes.scrollables
+      else Node_ids.remove id nodes.scrollables in
+  let classify_drag id =
+    nodes.drag_candidates <-
+      if titlebar_node store id || window_control store id then Node_ids.add id nodes.drag_candidates
+      else Node_ids.remove id nodes.drag_candidates in
+  let classify_autofocus id =
+    nodes.autofocus_fields <-
+      if Lui_store.bool_prop store id "autofocus" then Node_ids.add id nodes.autofocus_fields
+      else Node_ids.remove id nodes.autofocus_fields in
+  let classify_viewport id =
+    let marker =
+      if node_has_attribute store id "data-lazy-mount" then Some Lazy_row
+      else if node_has_attribute store id "data-virt-count" then Some Pagination
+      else None in
+    nodes.viewport.markers <- match marker with
+      | Some value -> Node_map.add id value nodes.viewport.markers
+      | None -> Node_map.remove id nodes.viewport.markers in
+  let viewport_before = nodes.viewport.markers in
+  let structural = ref false in
+  let order_changed = ref false in
+  List.iter (function
+    | Lui_protocol.CreateNode (id, _) | CreateExtension (id, _, _) ->
+        structural := true;
+        classify_scroll id;
+        classify_drag id;
+        classify_autofocus id;
+        classify_viewport id
+    | DropNode _ | DetachSubtree _ -> structural := true
+    | SetProp (id, (Overflow | RoleValue), _) | RemoveProp (id, (Overflow | RoleValue))
+    | SetExtensionProp (id, ("overflow" | "role"), _)
+    | RemoveExtensionProp (id, ("overflow" | "role")) -> classify_scroll id
+    | SetProp (id, DataAttrs, _) | RemoveProp (id, DataAttrs)
+    | SetExtensionProp (id, "data-attrs", _) | RemoveExtensionProp (id, "data-attrs") ->
+        classify_drag id; classify_viewport id
+    | SetExtensionProp (id, "attrs", _) | RemoveExtensionProp (id, "attrs") -> classify_viewport id
+    | SetProp (id, PressEnabled, _) | RemoveProp (id, PressEnabled)
+    | SetExtensionProp (id, "press-enabled", _) | RemoveExtensionProp (id, "press-enabled") ->
+        classify_drag id
+    | SetProp (id, Autofocus, _) | RemoveProp (id, Autofocus)
+    | SetExtensionProp (id, "autofocus", _) | RemoveExtensionProp (id, "autofocus") ->
+        classify_autofocus id
+    | InsertChild _ | MoveChild _ | RemoveChild _ -> order_changed := true
+    | _ -> ()) batch.ops;
+  if !structural then begin
+    nodes.scrollables <- Node_ids.filter (Lui_store.mem store) nodes.scrollables;
+    nodes.drag_candidates <- Node_ids.filter (Lui_store.mem store) nodes.drag_candidates;
+    nodes.autofocus_fields <- Node_ids.filter (Lui_store.mem store) nodes.autofocus_fields;
+    nodes.viewport.markers <- Node_map.filter (fun id _ -> Lui_store.mem store id) nodes.viewport.markers
+  end;
+  if !structural || !order_changed || viewport_before != nodes.viewport.markers then
+    nodes.viewport.in_order <- None
+
+let shifted_box (box : Lui_scene.rect) (x,y) =
+  if x=0. && y=0. then box else {box with x=box.x-.x; y=box.y-.y}
+
+let refresh_rects ?(transforms=Hashtbl.create 256) ~store ~base ~scroll_x ~scroll_y rects =
   let unshifted = 0.,0. in
-  Hashtbl.reset rects;
+  Hashtbl.clear transforms;
+  Hashtbl.clear rects;
   Lui_store.iter_preorder store (fun id ->
     let inherited =
       match Lui_store.parent store id with
@@ -101,12 +222,9 @@ let refresh_rects ~store ~base ~scroll_x ~scroll_y rects =
       | Some parent -> Hashtbl.find transforms parent
     in
     let offset_x,offset_y = inherited in
-    let r : Lui_scene.rect = base id in
-    let shifted = if offset_x=0. && offset_y=0. then r
-      else {r with x=r.x-.offset_x; y=r.y-.offset_y} in
     (* The shared hit walk owns clipping and promoted-popup escape.
        Baking ancestor clips into these boxes loses popup hit regions. *)
-    Hashtbl.replace rects id shifted;
+    Hashtbl.replace rects id (shifted_box (base id) inherited);
     (* Resolve the children's transform once per parent. Ordinary wrappers
        share the inherited value rather than allocating identical tuples. *)
     if Lui_store.child_count store id>0 then begin
@@ -115,6 +233,28 @@ let refresh_rects ~store ~base ~scroll_x ~scroll_y rects =
         else child_x,child_y in
       Hashtbl.replace transforms id children
     end)
+
+(* Record raw node lifetime and inherited-scroll changes before the
+   batch mutates the tree. The layout journal covers nodes with boxes. *)
+let note_rect_edits touched store (batch : Lui_protocol.patch_batch) =
+  let touch id = Hashtbl.replace touched id () in
+  let touch_subtree id = Lui_store.iter_preorder ~root:id store touch in
+  List.iter (function
+    | Lui_protocol.CreateNode (id, _) | CreateExtension (id, _, _) ->
+        touch id;
+        if Lui_store.mem store id then touch_subtree id
+    | DropNode id | DetachSubtree id | RemoveChild (_,id) -> touch_subtree id
+    | InsertChild (parent,id,_) | MoveChild (parent,id,_) ->
+        if Lui_store.parent store id <> Some parent then touch_subtree id
+    | _ -> ()) batch.ops
+
+let refresh_changed_rects ~moved ~touched ~store ~base ~shift rects =
+  let refresh id =
+    if Lui_store.mem store id then
+      Hashtbl.replace rects id (shifted_box (base id) (shift id))
+    else Hashtbl.remove rects id in
+  Hashtbl.iter (fun id () -> refresh id) moved;
+  Hashtbl.iter (fun id () -> if not (Hashtbl.mem moved id) then refresh id) touched
 
 let seal_overlay (scene : Lui_scene.t) = scene.glyphs <- List.rev scene.glyphs
 
@@ -169,15 +309,6 @@ let rect_approaches_viewport ~width ~height (r : Lui_scene.rect) =
   r.x <= width +. 256. && r.x +. r.w >= -256.
   && r.y <= height +. 768. && r.y +. r.h >= -256.
 
-type viewport_cache = {
-  mutable viewport_store : Lui_store.t option;
-  mutable viewport_revision : int;
-  mutable viewport_ids : int list;
-  viewport_members : (int,unit) Hashtbl.t;
-}
-let viewport_cache () = {viewport_store=None; viewport_revision=(-1); viewport_ids=[];
-  viewport_members=Hashtbl.create 16}
-
 (* A mount and retained-scope reset can both apply between viewport sweeps. *)
 let rearm_viewport_rows lazy_fired batch =
   List.iter (function
@@ -185,53 +316,53 @@ let rearm_viewport_rows lazy_fired batch =
       Hashtbl.remove lazy_fired id
     | _ -> ()) batch.Lui_protocol.ops
 
-let viewport_candidates cache store =
-  let same_store = match cache.viewport_store with
-    | Some previous -> previous == store | None -> false in
-  let revision = Lui_store.revision store in
-  if not same_store || cache.viewport_revision <> revision then begin
-    let ids = ref [] in
-    Hashtbl.reset cache.viewport_members;
-    Lui_store.iter_preorder store (fun id ->
-      if node_has_attribute store id "data-lazy-mount"
-          || node_has_attribute store id "data-virt-count" then begin
-        Hashtbl.add cache.viewport_members id (); ids := id :: !ids
-      end);
-    cache.viewport_ids <- List.rev !ids;
-    cache.viewport_store <- Some store;
-    cache.viewport_revision <- revision
-  end;
-  cache.viewport_ids
+let viewport_candidates viewport store =
+  match viewport.in_order with
+  | Some ids -> ids
+  | None ->
+    let ids = match Node_map.min_binding_opt viewport.markers with
+      | None -> []
+      | Some ((first, _) as entry) when first = fst (Node_map.max_binding viewport.markers) ->
+          [entry]
+      | Some _ ->
+          let reversed = ref [] in
+          (* Mount and unmount events keep their original tree order. *)
+          Lui_store.iter_preorder store (fun id ->
+            match Node_map.find_opt id viewport.markers with
+            | Some marker -> reversed := (id, marker) :: !reversed
+            | None -> ());
+          List.rev !reversed in
+    viewport.in_order <- Some ids;
+    ids
 
-let viewport_events ?(pinned=fun _ -> false) cache ~store ~rect_of ~height ~lazy_fired ~virt_end_fired ~emit =
-  let previous_revision = cache.viewport_revision and previous_store = cache.viewport_store in
-  let ids = viewport_candidates cache store in
-  if previous_revision <> cache.viewport_revision || previous_store != cache.viewport_store then begin
-    let keep id value = if Hashtbl.mem cache.viewport_members id then Some value else None in
+let viewport_events ?(pinned=fun _ -> false) viewport ~store ~rect_of ~height ~lazy_fired ~virt_end_fired ~emit =
+  if viewport.in_order = None then begin
+    let keep id value = if Node_map.mem id viewport.markers then Some value else None in
     Hashtbl.filter_map_inplace keep lazy_fired;
     Hashtbl.filter_map_inplace keep virt_end_fired
   end;
+  let ids = viewport_candidates viewport store in
   let edge = height +. 768. in
-  let attrs_has id name = node_has_attribute store id name in
-  List.iter (fun id ->
+  List.iter (fun (id, marker) ->
     let r : Lui_scene.rect = rect_of id in
-    if attrs_has id "data-lazy-mount" then begin
+    match marker with
+    | Lazy_row ->
       let visible = r.y < edge && r.y +. r.h > -256. in
       (* Warmup content can already be mounted before the first entry
          event. Its automatic height identifies that mounted state. *)
       if not (Hashtbl.mem lazy_fired id) && visible then begin
         Hashtbl.replace lazy_fired id (); emit "lazy-mount" id
-      end else if not visible && not (pinned id)
-          && (Hashtbl.mem lazy_fired id || Lui_store.string_prop store id "height"=Some "auto") then begin
+      end else if not visible
+          && (Hashtbl.mem lazy_fired id || Lui_store.string_prop store id "height"=Some "auto")
+          && not (pinned id) then begin
         Hashtbl.remove lazy_fired id; emit "lazy-unmount" id
       end
-    end else if attrs_has id "data-virt-count" then begin
+    | Pagination ->
       let bottom = r.y +. r.h in
       let previous = Option.value (Hashtbl.find_opt virt_end_fired id) ~default:(-1.) in
       if bottom < edge && bottom > previous then begin
         Hashtbl.replace virt_end_fired id bottom; emit "virt-end" id
-      end
-    end) ids
+      end) ids
 
 let lazy_mount_groups store ids =
   let target id =

@@ -1191,12 +1191,13 @@ let test_editor_state () =
     Model.block_ref_count = 1} in
   let linking = {(block "linking" "") with Model.block_link = Some 9;
     block_embed_children = [linked]} in
-  let project blocks = P.create ~expanded:(fun ~scope:_ _ -> true)
+  let project ?previous ?repository ?reuse_roots blocks =
+    P.create ?previous ?reuse_roots ~expanded:(fun ~scope:_ _ -> true)
       ~children_of:Editor_state.children_of
-      [{P.section_key = "host"; repository = None; scope = "main";
+      [{P.section_key = "host"; repository; scope = "main";
         page = page blocks; is_last = true}] in
   let rows projection = List.filter_map (function P.Block row -> Some row | _ -> None)
-      projection.P.rows in
+      (P.rows projection) in
   let projected = rows (project [linking]) in
   check "Embed projection retains linked reference count"
     ((List.hd projected).P.block.Model.block_ref_count = 1);
@@ -1216,6 +1217,91 @@ let test_editor_state () =
   check "Malformed embed projection fails fast"
     (try ignore (project [{linking with block_embed_children = [linked; linked]}]); false
      with Invalid_argument _ -> true);
+  let first = block "stable-key" "Before" and sibling = block "unchanged-row" "" in
+  let before = project [first; sibling] in
+  let changed = {first with Model.block_title = "After"} in
+  let after = project ~previous:before [changed; sibling] in
+  let a = List.hd (rows before) and b = List.hd (rows after) in
+  check "Editing a projected block preserves its key object"
+    (a.P.row_key == b.P.row_key && b.P.block == changed);
+  check "An unchanged sibling preserves its projected row"
+    (List.nth (rows before) 1 == List.nth (rows after) 1);
+  let other = project ~previous:after ~repository:"another-graph" [changed] in
+  check "A repository change gives the same block UUID a separate projection key"
+    ((List.hd (rows other)).P.row_key <> b.P.row_key);
+  let inserted = block "new-row" "New" in
+  let reordered = project ~previous:after [sibling; inserted; changed] in
+  check "A mixed splice retains projected rows in the new order"
+    (match rows reordered with
+     | [first; middle; last] ->
+         first == List.nth (rows after) 1 && middle.P.block == inserted && last == b
+     | _ -> false);
+  check "Reusing an occurrence still rejects a duplicate key"
+    (try ignore (project ~previous:after [sibling; sibling]); false
+     with Invalid_argument _ -> true);
+  let linked_tail = [linking; sibling] in
+  let base = project (first :: linked_tail) in
+  let added = project ~previous:base ~reuse_roots:true (first :: inserted :: linked_tail) in
+  let present = Option.get (P.key_for_uuid added ~scope:"main" ~uuid:"new-row") in
+  check "Root insertion adds one row and keeps its linked suffix"
+    (added.P.row_count = base.P.row_count + 1
+     && added.embedded_sources == base.embedded_sources
+     && List.tl (List.tl (rows added)) = List.tl (rows base)
+     && not (P.contains base present));
+  let removed = project ~previous:added ~reuse_roots:true (first :: linked_tail) in
+  check "Root removal preserves the old snapshot's occurrence and navigation order"
+    (removed.P.row_count = base.P.row_count
+     && P.contains added present && not (P.contains removed present)
+     && rows removed = rows base);
+  let initial = Option.get (P.key_for_uuid base ~scope:"main" ~uuid:"stable-key") in
+  let removed_initial = project ~previous:base ~reuse_roots:true linked_tail in
+  check "Deleting an indexed root clears it only in the new snapshot"
+    (P.contains base initial && not (P.contains removed_initial initial)
+     && P.find_block removed_initial ~scope:"main" ~uuid:"stable-key" = None);
+  let added_blocks = List.init 70 (fun index ->
+    block (Printf.sprintf "compact-index-%d" index) "") in
+  let _, compacted = List.fold_left (fun (blocks, previous) inserted ->
+    let blocks = inserted :: blocks in
+    blocks, project ~previous ~reuse_roots:true blocks)
+      (linked_tail, removed_initial) added_blocks in
+  check "Compacting the splice index retains the projected rows"
+    (compacted.P.row_count = removed_initial.P.row_count + List.length added_blocks
+     && compacted.embedded_sources == removed_initial.embedded_sources);
+  check "Compacting the splice index keeps earlier snapshots intact"
+    (P.contains base initial && not (P.contains compacted initial));
+  check "Compacting the splice index keeps new roots addressable"
+    (List.for_all (fun (block : Model.block) ->
+       let uuid = Option.get block.block_uuid in
+       P.key_for_uuid compacted ~scope:"main" ~uuid <> None
+       && P.key_for_uuid removed_initial ~scope:"main" ~uuid = None) added_blocks);
+  check "Structural fallback preserves descendants when a whole root is removed"
+    (let remaining = project ~previous:base ~reuse_roots:true [first; sibling] in
+     remaining.P.embedded_sources = [] && List.length (rows remaining) = 2);
+  let expanded = block ~children:(List.init 80 (fun i ->
+      block (Printf.sprintf "chunk-child-%d" i) "")) "chunk-parent" "" in
+  let tail = List.init 160 (fun i -> block (Printf.sprintf "chunk-sibling-%d" i) "") in
+  let original = project (expanded :: tail) in
+  let roots, spliced = List.fold_left (fun (roots, previous) i ->
+    let roots = block (Printf.sprintf "chunk-insert-%d" i) "" :: roots in
+    roots, project ~previous ~reuse_roots:true (expanded :: roots))
+    (tail, original) (List.init 140 Fun.id) in
+  let removed = project ~previous:spliced ~reuse_roots:true (expanded :: List.tl roots) in
+  let chunk_index_matches projection =
+    List.for_all (fun (section : P.projected_section) ->
+      List.for_all (fun (chunk : P.body_chunk) ->
+        Array.for_all (fun row ->
+          match P.indexed_row projection (P.key row) with
+          | Some entry -> entry.row == row && entry.chunk = Some chunk.id
+          | None -> false) chunk.entries) section.body) projection.P.sections in
+  check "Projected chunks preserve the key index across splits and deletion"
+    (List.for_all chunk_index_matches [original; spliced; removed]
+     && spliced.row_count = original.row_count + 140
+     && removed.row_count = spliced.row_count - 1
+     && P.key_for_uuid spliced ~scope:"main" ~uuid:"chunk-insert-139" <> None
+     && P.key_for_uuid removed ~scope:"main" ~uuid:"chunk-insert-139" = None);
+  check "A root splice across expanded descendants matches the full projection"
+    (rows removed = rows (project (expanded :: List.tl roots))
+     && List.hd (rows removed) == List.hd (rows original));
   let grandchild = block "g" "gc" in
   let child = block ~children:[ grandchild ] "c" "child" in
   let embed =
@@ -1296,6 +1382,22 @@ let test_editor_state_rt () =
   set_journals [ page [ block "j" "j" ] ];
   eqi "page_blocks journals fallback" 1
     (List.length (Editor_state.page_blocks ()));
+  let parent = block ~children:[t1; gc] "journal-parent" "" in
+  let linked = {gc with Model.block_original = Some ("original", "embed")} in
+  set_journals [page [parent; linked]; page []; page [t1; t2]];
+  check "Journal parent lookup prefers a root in another journal to a nested occurrence"
+    (Editor_state.find_parent_in_scope ~scope:"main" "t1" = Some (None, 2));
+  check "Journal sibling bounds include the adjacent journal's roots"
+    (Editor_state.has_siblings_on_both_sides ~scope:"main" "t1"
+     && not (Editor_state.has_siblings_on_both_sides ~scope:"main" "t2"));
+  check "Journal owner lookup preserves the first depth-first occurrence"
+    (Editor_state.original_owner_in_scope ~scope:"main" "g" = ("g", "main"));
+  set_journals [page [t1; coll]; page []; page [t2]];
+  check "Visible neighbors cross empty journals without entering collapsed blocks"
+    (Editor_state.next_visible "c" = Some t2
+     && Editor_state.prev_visible "t2" = Some coll
+     && Editor_state.prev_visible "t1" = None
+     && Editor_state.next_visible "t2" = None);
   model_stub := saved_model
 
 (* ---- Outliner_ops pure op builders ---- *)
@@ -1958,6 +2060,28 @@ let uus bs =
   List.map
     (fun (b : Model.block) -> Option.value b.Model.block_uuid ~default:"?")
     bs
+
+let test_model_delete () =
+  let first = block "first" "first" in
+  let child_tail = [block "keep" "keep"] in
+  let parent = {(block "parent" "parent") with
+    Model.block_children = block "remove" "" :: child_tail} in
+  let tail = [block "tail" "tail"] in
+  let p = page (first :: parent :: tail) in
+  check "Backspace recognizes adjacent children without changing the page"
+    (Option.is_some (Model.block_followed_by p ~before:"keep" "remove"));
+  check "Backspace checks adjacency within one sibling list"
+    (Model.block_followed_by p ~before:"tail" "remove" = None
+     && Model.block_followed_by p ~before:"keep" "missing" = None);
+  check "Delete must not cross a sibling boundary"
+    (Model.delete_block ~before:"tail" p "remove" = None);
+  check "Delete must report a missing row"
+    (Model.delete_block p "missing" = None);
+  let result = Option.get (Model.delete_block ~before:"keep" p "remove") in
+  check "Deleting a child must retain other block records and the untouched tails"
+    (match result.Model.page_blocks with
+     | a :: parent :: rest -> a == first && parent.Model.block_children == child_tail && rest == tail
+     | _ -> false)
 
 let test_model_indent () =
   let p = page [ block "a" "A"; block "b" "B"; block "c" "C" ] in
@@ -3486,7 +3610,7 @@ let test_editor_actions () =
          ; block ~children:[ block "gc" "GC" ] "p1" "P1"
          ; block ~children:[ block "gc2" "GC2" ] "p2" "P2"
          ; { (block "top" "T") with
-             Model.block_order_list = Some "1." } ]));
+             Model.block_order_list = Some "number" } ]));
   check "is_descendant"
     (Editor_actions.is_descendant "gc" "p1"
     && not (Editor_actions.is_descendant "gc" "p2")
@@ -3496,15 +3620,21 @@ let test_editor_actions () =
     && Editor_actions.same_parent "gc" "gc2" = false
     && Editor_actions.same_parent "gc" "top" = false
     && Editor_actions.same_parent "a" "top" = true);
+  let target uuid = Option.get (Editor_state.find uuid) in
   check "boundary_merge allowed same top-level"
     (Editor_actions.boundary_merge_allowed
-       (block ~children:[ block "x" "X" ] "a" "A") "top");
+       (block ~children:[ block "x" "X" ] "a" "A") (target "top"));
   check "boundary_merge blocked cross-parent"
     (not
        (Editor_actions.boundary_merge_allowed
-          (block ~children:[ block "x" "X" ] "a" "A") "gc"));
+          (block ~children:[ block "x" "X" ] "a" "A") (target "gc")));
   check "boundary_merge childless always ok"
-    (Editor_actions.boundary_merge_allowed (block "a" "A") "gc");
+    (Editor_actions.boundary_merge_allowed (block "a" "A") (target "gc"));
+  let comment = {(block "comment" "Comment") with Model.block_is_comment = true} in
+  let comments_area = {(block "area" "") with Model.block_is_comments_area = true} in
+  check "Boundary merges must preserve Comments and Comment blocks"
+    (not (Editor_actions.boundary_merge_allowed comment (target "gc"))
+     && not (Editor_actions.boundary_merge_allowed (target "a") comments_area));
   let sel = Editor_state.String_set.of_list [ "p1"; "gc"; "top" ] in
   check "has_selected_ancestor"
     (Editor_actions.has_selected_ancestor sel "gc"
@@ -3516,14 +3646,17 @@ let test_editor_actions () =
     (Editor_actions.range_between "top" "gc" = [ "gc"; "p2"; "gc2"; "top" ]);
   check "flat_uuids"
     (Editor_actions.flat_uuids () = [ "a"; "ca"; "p1"; "gc"; "p2"; "gc2"; "top" ]);
+  let ordered = Option.get (Editor_state.find "top") in
+  let unordered = Option.get (Editor_state.find "p1") in
+  let top_level = lazy (Some (None, 0)) in
   check "drop_own_order_list ok"
-    (Editor_actions.drop_own_order_list "top" "  " false);
+    (Editor_actions.drop_own_order_list ordered "  " top_level);
   check "drop_own_order_list parent ordered"
-    (not (Editor_actions.drop_own_order_list "top" "  " true));
+    (not (Editor_actions.drop_own_order_list ordered "  " (lazy (Some (Some ordered, 0)))));
   check "drop_own_order_list nonempty"
-    (not (Editor_actions.drop_own_order_list "top" "text" false));
+    (not (Editor_actions.drop_own_order_list ordered "text" top_level));
   check "drop_own_order_list no prop"
-    (not (Editor_actions.drop_own_order_list "p1" "  " false));
+    (not (Editor_actions.drop_own_order_list unordered "  " top_level));
   check "library_context false" (not (Editor_actions.library_context ()));
   set_page
     (Some { (page []) with Model.page_is_library = true });
@@ -4234,6 +4367,20 @@ let test_scoped_keyboard_selection () =
           ["main"; "first-embed"; "second-embed"; "nested-embed"]);
       check "Independent sidebar containers retain independent root presentation"
         (not (S.collapsed_in ~scope:"sidebar" collapsed "linked"));
+      let revealed = S.expand_occurrence_transform ~scope:"first-embed" "linked" collapsed in
+      let collapse_view (state : S.t) : S.collapse_view =
+        { cv_collapsed = state.collapsed; cv_expanded = state.expanded;
+          cv_collapsed_ui = state.collapsed_ui; cv_expanded_ui = state.expanded_ui } in
+      check "An occurrence expansion overrides owner collapse and the view default"
+        (not (S.effective_collapsed_in_view ~scope:"first-embed" "linked" true
+                (collapse_view revealed))
+         && S.effective_collapsed_in_view ~scope:"second-embed" "linked" false
+              (collapse_view revealed));
+      let globally_expanded = {revealed with S.expanded = S.String_set.singleton "linked"} in
+      check "Global expansion overrides the render default and owner collapse"
+        (not (S.effective_collapsed_in_view ~scope:"second-embed" "linked" true
+                (collapse_view globally_expanded))
+         && S.collapsed_in ~scope:"second-embed" globally_expanded "linked");
       let expanded = S.collapsed_ui_transform ~scope:"second-embed" "linked" false collapsed in
       check "Expanding another occurrence synchronizes without a worker refresh"
         (List.for_all (fun scope -> not (S.collapsed_in ~scope expanded "linked"))
@@ -5235,6 +5382,30 @@ let test_pure_helpers () =
   check "version app set" (String.length Version.app > 0);
   ()
 
+let test_delta_merge_sibling_order () =
+  let module D = Page_delta in
+  let child uuid order = { (block uuid uuid) with Model.block_order = Some order } in
+  let a = child "a" "a1" and d = child "d" "a1" and z = child "z" "z1" in
+  let deleted = child "deleted" "a0" and removed = child "removed" "a0" in
+  let old_c = child "c" "a0" and new_c = child "c" "z9" in
+  let p : D.parsed =
+    { rev = 1; canon = D.SMap.empty; deleted = D.SSet.singleton "deleted";
+      affected = []; patches = D.SMap.singleton "page"
+        { D.base_rev = 0; remove = D.SSet.singleton "removed"; upsert = ["c", "a1"] } } in
+  let canon_nodes = Hashtbl.create 1 and idx_nodes = Hashtbl.create 1 in
+  Hashtbl.add canon_nodes "c" new_c;
+  Hashtbl.add idx_nodes "c" old_c;
+  List.iter (fun (label, children) ->
+    let env : D.env =
+      { p; canon_nodes; idx_nodes; consumed = Hashtbl.create 1; failed = false } in
+    let updated = D.splice_children env (Some "page") children 1 in
+    check ("delta merges " ^ label ^ " siblings by patch order and UUID")
+      (not env.failed && Hashtbl.mem env.consumed "page"
+       && List.map (fun (block : Model.block) -> block.block_uuid, block.block_order) updated
+          = [Some "a", Some "a1"; Some "c", Some "z9"; Some "d", Some "a1"; Some "z", Some "z1"]))
+    ["sorted", [old_c; deleted; removed; a; d; z];
+     "unsorted", [d; old_c; z; deleted; a; removed]]
+
 let test_delta_preserves_embed_children () =
   let module D = Page_delta in
   List.iter (fun membership ->
@@ -5303,6 +5474,7 @@ let test_delta_recursive_embed () =
      "missing", ["missing","a1"], true]
 
 let () =
+  test_delta_merge_sibling_order ();
   test_delta_preserves_embed_children ();
   test_delta_recursive_embed ();
   test_pure_helpers ();
@@ -5342,6 +5514,7 @@ let () =
   test_cmdk_rows ();
   test_cmdk_view ();
   test_cmdk_groups ();
+  test_model_delete ();
   test_model_indent ();
   test_model_outdent ();
   test_editor_wire_runs ();

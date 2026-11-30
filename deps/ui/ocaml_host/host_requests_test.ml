@@ -1088,6 +1088,24 @@ let () =
   let wide,_ = Host_platform.Text.measure mono "WWWW" in
   check "Code font tokens fall back to proportional text"
     (abs_float (narrow -. wide) < 0.1);
+  List.iter (Lui_store.apply_op store)
+    [ CreateNode (2, Column); CreateNode (3, Column)
+    ; RemoveProp (1, FontSize)
+    ; SetProp (2, FontSize, StringValue "var(--font-alias, 14px)")
+    ; SetProp (3, FontSize, StringValue "12px")
+    ; InsertChild (2, 1, 0) ];
+  let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Text measurement must not require a scene") in
+  let height () = snd (Text_engine.measure_text engine 1 "Text") in
+  let initial_height = height () in
+  Theme_vars.install_snapshot (Yojson.Safe.to_string (`Assoc
+    ["mode",`String "light";
+     "vars",`Assoc ["--font-alias",`String "32px"; "--font-code",`String "monospace"]]));
+  check "Text measurement reused the previous theme's inherited font"
+    (height () > initial_height);
+  Lui_store.apply_op store (InsertChild (3, 1, 0));
+  check "Text measurement reused the previous parent's inherited font"
+    (height () < initial_height);
   Theme_vars.install_snapshot (Yojson.Safe.to_string (`Assoc
     ["mode",`String "light";
      "vars",`Assoc (List.map (fun (key,value) -> key,`String value) snapshot.Ui_theme.vars)]));
@@ -2936,14 +2954,17 @@ let () = with_test_entry (fun () ->
   Logseq_el.register_all registry;Logseq_katex.register registry; Logseq_codemirror.register registry;
   let key id = "viewport-batch-" ^ string_of_int id in
   let active_key = ref None in
+  let rows = ref None in
   let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
     (fun context _ _ ->
       let active = Signal.state context.Lui_ui.ui_scheduler None in
+      let items = Signal.state context.Lui_ui.ui_scheduler (List.init 20 Fun.id) in
       active_key := Some active;
+      rows := Some items;
       Lazy_children.lazy_rows ~active_key:(Some (Signal.value active)) ~key ~cmp:String.compare
         ~initial_rows:3 ~on_end:(fun () -> incr paginated) ~estimate_height:(fun _ -> 40.)
         ~mount:(fun _ context parent -> incr mounted; Lui_elements.column ~height:40 [] context parent)
-        (Signal.constant context.Lui_ui.ui_scheduler (List.init 20 Fun.id))) in
+        (Signal.value items)) in
   ignore (Lui_app.start app); ignore (Lui_app.flush app);
   check "Only warmup rows should mount before viewport feedback" (!mounted=3);
   let markers = List.filter (fun id -> match Lui_store.string_prop store id "attrs" with
@@ -2979,8 +3000,111 @@ let () = with_test_entry (fun () ->
   Platform.emit_event "virt-end" (Js.Json.JObject ["nodeId",Js.Json.JNumber (float parent)]);
   ignore (Lui_app.flush app);
   check "The same viewport region must handle pagination" (!paginated=1);
+  let marker = Lui_store.string_prop store parent "attrs" in
+  let updated_rows = 0 :: 20 :: List.init 19 (fun id -> id + 1) in
+  Signal.set (Option.get !rows) updated_rows;
+  ignore (Lui_app.flush app);
+  check "A row insertion must keep the viewport's pagination marker stable"
+    (Host_interaction.node_has_attribute store parent "data-virt-count"
+     && Lui_store.string_prop store parent "attrs" = marker);
+  let second = Lui_store.child_id_at store parent 1 in
+  check "A row insertion must preserve all existing spacer and content nodes"
+    (Lui_store.child_ids store parent = List.hd markers :: second :: List.tl markers
+     && Lui_store.string_prop store second "attrs" =
+       Some (Yojson.Safe.to_string (`Assoc ["data-lazy-mount", `String (key 20)]))
+     && !mounted = 21);
+  Signal.set (Option.get !rows) (List.tl updated_rows);
+  ignore (Lui_app.flush app);
+  check "Deleting a row must keep the other spacers in their existing order"
+    (Lui_store.child_ids store parent = second :: List.tl markers);
   ignore (Lui_app.dispose app);
   print_endline "native viewport mount batching: OK")
+
+let () = with_test_entry (fun () ->
+  let store = Lui_store.create () in
+  let backend = {backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry;
+  Logseq_katex.register registry; Logseq_codemirror.register registry; Logseq_editor.register registry;
+  let module P = Outliner_projection in
+  let uuid id = "window-row-" ^ string_of_int id in
+  let summary = Option.get (Decode.page_of_summary
+    (Wire.Map [Wire.Keyword "block/uuid", Wire.Uuid "outline";
+               Wire.Keyword "block/title", Wire.String "outline"])) in
+  let page = {summary with Model.page_blocks = List.init 560 (fun id ->
+    Model.empty_block ~uuid:(uuid id) ~title:"" ~is_page:false)} in
+  let project ?previous page =
+    P.create ?previous ~reuse_roots:true ~expanded:(fun ~scope:_ _ -> true)
+      ~children_of:Editor_state.children_of
+      [{P.section_key="outline"; repository=Some "test"; scope="main"; page; is_last=true}] in
+  let projection = project page in
+  let key id = Option.value (P.key_for_uuid projection ~scope:"main" ~uuid:(uuid id))
+    ~default:(uuid id) in
+  let source = ref None and request = ref None in
+  let registrations = List.length !Lazy_children.windows in
+  let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
+    (fun ctx _ _ ->
+      let items = Signal.state ctx.Lui_ui.ui_scheduler projection in
+      source := Some items;
+      Lazy_children.window_rows ~estimate_height:(fun _ -> 32.) ~estimate_block_height:32.
+        ~active_key:(Signal.constant ctx.ui_scheduler None)
+        ~on_window_target:(fun _ reveal -> request := Some reveal)
+        ~on_end:(fun () -> ())
+        ~mount:(fun row ->
+          Lui_elements.column ~key:(P.key (Signal.get row)) ~height:24 [])
+        (Signal.value items)) in
+  let previous_flush = !Runtime.app_flush in
+  let previous_schedule = !Runtime.schedule_flush in
+  let flush () = ignore (Lui_app.flush app) in
+  Fun.protect ~finally:(fun () ->
+    Runtime.app_flush := previous_flush;
+    Runtime.schedule_flush := previous_schedule;
+    ignore (Lui_app.dispose app))
+    (fun () ->
+      Runtime.app_flush := flush;
+      Runtime.schedule_flush := (fun cb -> cb ());
+      ignore (Lui_app.start app); flush ();
+      let keys = (Lui_app.runtime app).Lui_runtime.runtime_reload_keys in
+      let row id = List.find_opt (fun node ->
+        Hashtbl.find_opt keys node = Some (key id)) (Lui_store.preorder store) in
+      check "Cold rows should be represented by a bounded number of native nodes"
+        (Lui_store.node_count store < 85 && row 500 = None);
+      let layout = Lui_layout.create () in
+      let offset = ref 0. and reveals = ref 0 and keep = ref None in
+      let update () =
+        Lui_layout.sync ~width:600. ~height:420. layout store;
+        Lazy_children.update_windows ~height:420. ~pinned:(fun id -> !keep = Some id)
+          ~rect_of:(fun id -> Option.map (fun (r : Lui_scene.rect) ->
+            r.y -. !offset, r.w, r.h) (Lui_layout.rect layout id))
+          ~reveal:(fun id ->
+            incr reveals;
+            offset := (Option.get (Lui_layout.rect layout id)).Lui_scene.y) in
+      update (); update ();
+      keep := row 2;
+      let pinned = Option.get !keep in
+      let reveal = Option.get !request in
+      check "The outline must reject a reveal for a missing key" (not (reveal (key 600)));
+      check "A cold row must accept a reveal before it has a native node" (reveal (key 500));
+      check "A pending reveal must materialize its row without scrolling before layout"
+        (row 500 <> None && !reveals = 0);
+      update (); update ();
+      check "A cold reveal must complete once and retain any physically pinned row"
+        (!reveals = 1 && !offset > 10000. && row 500 <> None && row 2 = Some pinned);
+      keep := None;
+      update ();
+      check "The previous viewport should retire after scrolling away"
+        (row 2 = None && row 500 <> None && Lui_store.node_count store < 105);
+      let survivor = row 500 in
+      let items = Option.get !source in
+      let page = Option.get (Model.delete_block page (uuid 499)) in
+      Signal.set items (project ~previous:projection page);
+      flush (); update ();
+      check "Deleting a neighboring row must retain the revealed row identity"
+        (survivor <> None && row 500 = survivor));
+  check "Disposing the outline must release its viewport registration"
+    (List.length !Lazy_children.windows = registrations);
+  print_endline "native sparse outline, cold reveal and pinned row lifetime: OK")
 
 let () = with_test_entry (fun () ->
   let store = Lui_store.create () in
@@ -11278,6 +11402,18 @@ let () = with_test_entry (fun () ->
         focused_text_input=(fun _ -> ());repaint=(fun () -> ());
         toggle_native_performance=(fun () -> failwith "Unexpected performance toggle")} in
       let context=Option.get (Host_requests.ed_ctx env "rich-editor-flow") in
+      let caret_env = {env with ui=Lui_window.Ui.create ()} in
+      ignore (Lui_window.Ui.set_focused caret_env.ui store context.sink);
+      let editor = Option.get (Lui_store.parent store context.sink) in
+      let unplaced = {caret_env with
+        rect_of=(fun id -> if id=editor then Lui_window.Rects.zero else rect id);
+        text_flow=(fun _ -> failwith "Shaped a caret before the editor had layout")} in
+      expect "The native IME anchor must wait for the editor box"
+        (Host_requests.laid_out_editor_caret unplaced = None);
+      expect "The native IME anchor must resolve after layout"
+        (match Host_requests.laid_out_editor_caret caret_env with
+         | Some box -> box.h > 0.
+         | None -> false);
       let actual_x,actual_y,_=Host_requests.caret_rect env context 17 in
       expect "A rich-text continuation must use the remaining first-line width across style boundaries"
         (abs_float ((actual_x+.context.ox-.line.x)/.scale-.expected.rx)<1.
@@ -13205,3 +13341,41 @@ let () = with_test_entry (fun () ->
     List.iter prerr_endline (List.rev !errors);
     check "Native live calc results" (!errors = []));
   print_endline "native live calc results: OK")
+
+let () = with_test_entry (fun () ->
+  let module S = Editor_state in
+  check "The native fixture must declare its caret painter" (Ui_services.env_paints_caret ());
+  let previous_sink = !Editor_sink.current and previous_frame = !S.active_frame
+  and previous_focus = !S.pending_focus in
+  Fun.protect ~finally:(fun () ->
+    Editor_sink.current := previous_sink;
+    S.active_frame := previous_frame;
+    S.pending_focus := previous_focus) (fun () ->
+    S.pending_focus := None;
+    let scheduler = Signal.scheduler () in
+    let uuid = "host-painted-caret" in
+    let editing = S.mk_editing ~uuid ~buffer:"text" ~scope:"main" ~base:"text" () in
+    let caret = {Edit_input.x=8; y=0; w=0; h=18} in
+    let selection = {caret with Edit_input.w=12} in
+    let overlay = {Edit_input.caret=Some caret; selection=[selection]} in
+    let frame = Signal.state scheduler overlay in
+    S.active_frame := Some frame;
+    S.st := Some (Signal.state scheduler {S.initial with editing=Some editing});
+    let measurements = ref 0 in
+    let conduit = {Edit_input.no_conduit with
+      caret_rect=(fun _ -> incr measurements; Some caret);
+      selection_rects=(fun _ -> incr measurements; [selection])} in
+    Editor_sink.current := {Editor_sink.no_impl with
+      conduit=(fun _ -> Some conduit)};
+    Editor_actions.update_model uuid Fun.id;
+    check "A read-only editor event scheduled a model update"
+      (Signal.state_pending (S.state ()) = None);
+    check "The host-painted collapsed caret still needs a shared overlay"
+      (Editor_actions.refresh_overlay ~frame ~flush:false uuid
+       && !measurements=0 && Signal.state_pending frame=Some Edit_input.empty_frame);
+    let model = Edit_model.select editing.model ~anchor:0 ~focus:2 in
+    S.set_silent (fun state -> {state with editing=Some (S.with_model editing model)});
+    check "The native caret optimization must still measure text selection"
+      (Editor_actions.refresh_overlay ~frame ~flush:false uuid
+       && !measurements=2 && Signal.state_pending frame=Some overlay));
+  print_endline "native caret-only input skips shared overlay measurements: OK")

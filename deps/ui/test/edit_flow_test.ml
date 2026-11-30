@@ -1150,8 +1150,20 @@ let test_enter_split (h : host) =
    | Some request when request.S.focus_caret = 0 ->
        check "enter re-targets focus" (request.S.focus_uuid = e.S.uuid)
    | _ -> check "enter re-targets focus" false);
+  Editor_keys.apply_input "b1" (EI.Key (EM.key_ev "Enter", false));
+  Editor_keys.apply_input e.S.uuid (EI.Key (EM.key_ev "Enter", false));
+  check "Enter during an unconfirmed insertion leaves exactly one new block"
+    (current_titles () = ["ab"; "cd"] && (editing_now ()).S.uuid = e.S.uuid);
+  Editor_keys.apply_input "b1" (EI.Key (EM.key_ev "Backspace", false));
+  check "Backspace in the old sink preserves an untouched pending insertion"
+    (current_titles () = ["ab"; "cd"] && (editing_now ()).S.uuid = e.S.uuid);
+  Editor_keys.apply_input "b1" (EI.Insert "x");
+  Editor_keys.apply_input "b1" (EI.Key (EM.key_ev "Backspace", false));
+  check "Backspace in the old sink can still erase text typed during an insertion"
+    ((editing_now ()).S.buffer = "cd" && (editing_now ()).S.model.EM.caret = 0);
   let* () = settle h 40 in
-  check "enter emitted insert-blocks" (List.mem "insert-blocks" (op_names ()));
+  check "enter emitted exactly one insert"
+    (List.filter ((=) "insert-blocks") (op_names ()) = ["insert-blocks"]);
   h.sync_page ();
   check "enter ordering survives refresh"
     (current_titles () = [ "ab"; "cd" ]);
@@ -1250,6 +1262,81 @@ let test_backspace_merge_prev (h : host) =
   check "merge emitted delete-blocks"
     (List.mem "delete-blocks" (op_names ()));
   h.sync_page ();
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_master_boundary_parity (h : host) =
+  let stage blocks ~uuid ~buffer ~caret =
+    reset_editor ();
+    stage_page h blocks;
+    set_editing ~uuid ~buffer ~caret ~base:buffer;
+    install_worker ~repo:h.repo h in
+  let key uuid name = Editor_keys.apply_input uuid (EI.Key (EM.key_ev name, false)) in
+  let* () = settle h 40 in
+  let numbered = {(Test_check.block "ordered-last" "") with
+    Model.block_order_list = Some "number"} in
+  stage [Test_check.block ~children:[numbered] "ordered-parent" "parent"]
+    ~uuid:"ordered-last" ~buffer:"" ~caret:0;
+  key "ordered-last" "Enter";
+  let* () = settle h 40 in
+  check "Enter removes the standalone number before considering outdent"
+    (op_names () = ["remove-block-property"]
+     && (editing_now ()).S.uuid = "ordered-last"
+     && (editing_now ()).S.model.EM.caret = 0);
+  stage [Test_check.block ~children:[Test_check.block "folded-child" "child"]
+           "folded-current" "left"; Test_check.block "folded-next" "right"]
+    ~uuid:"folded-current" ~buffer:"left" ~caret:4;
+  S.set_collapsed ~scope:"main" "folded-current" true;
+  key "folded-current" "Delete";
+  let* () = settle h 40 in
+  check "Delete at the end of a collapsed block preserves the next block and caret"
+    (op_names () = [] && current_titles () = ["left";"right"]
+     && (editing_now ()).S.uuid = "folded-current"
+     && (editing_now ()).S.model.EM.caret = 4);
+  S.set_collapsed ~scope:"main" "folded-current" false;
+  let comment = {(Test_check.block "protected-previous" "") with
+    Model.block_is_comment = true} in
+  stage [comment; Test_check.block "protected-current" "next"]
+    ~uuid:"protected-current" ~buffer:"next" ~caret:0;
+  key "protected-current" "Backspace";
+  let* () = settle h 40 in
+  check "Backspace preserves a protected previous block"
+    (op_names () = [] && Option.is_some (S.find "protected-previous")
+     && (editing_now ()).S.uuid = "protected-current"
+     && (editing_now ()).S.model.EM.caret = 0);
+  stage [Test_check.block "blank-previous" ""; Test_check.block "blank-current" "next"]
+    ~uuid:"blank-current" ~buffer:"next" ~caret:0;
+  key "blank-current" "Backspace";
+  let* () = settle h 40 in
+  check "Backspace removes a blank sibling and keeps the current editor at the start"
+    (op_names () = ["delete-blocks"] && current_titles () = ["next"]
+     && (editing_now ()).S.uuid = "blank-current"
+     && (editing_now ()).S.model.EM.caret = 0);
+  let numbered = {(Test_check.block "ordered-current" "item") with
+    Model.block_order_list = Some "number"} in
+  stage [Test_check.block "ordered-previous" ""; numbered]
+    ~uuid:"ordered-current" ~buffer:"item" ~caret:0;
+  key "ordered-current" "Backspace";
+  let* () = settle h 40 in
+  check "Backspace removes the current number and preserves adjacent blocks"
+    (op_names () = ["save-block";"remove-block-property"]
+     && current_titles () = ["";"item"]
+     && (editing_now ()).S.uuid = "ordered-current"
+     && (editing_now ()).S.model.EM.caret = 0);
+  let asset = {(Test_check.block "asset-previous" "") with
+    Model.block_asset_type = Some "image"} in
+  stage [asset; Test_check.block "asset-current" "caption"]
+    ~uuid:"asset-current" ~buffer:"caption" ~caret:0;
+  key "asset-current" "Backspace";
+  let* () = settle h 40 in
+  check "Backspace into a blank asset keeps the asset and its attributes"
+    (Option.is_some (S.find "asset-previous") && S.find "asset-current" = None
+     && (editing_now ()).S.uuid = "asset-previous"
+     && (editing_now ()).S.buffer = "caption"
+     && match save_ops () with
+        | [W.Array [W.Keyword "save-block"; W.Array [_;opts]]] ->
+            W.get opts "retract-attributes?" = Some (W.Bool false)
+        | _ -> false);
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -2770,6 +2857,46 @@ let test_page_icon_refresh (h : host) =
   run [!response, Some (Node_icon.emoji "100");
        Error (), Some (Node_icon.emoji "100"); Ok None, None]
 
+let test_journal_batch_page_fields (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  let saved = h.snapshot () and previous_worker = !Runtime.worker in
+  let uuid = "journal-batch-page" in
+  let note = "journal-batch-note" in
+  let day =
+    { (Test_check.page [Test_check.block note "Initial"]) with
+      Model.page_uuid = Some uuid; page_journal_day = Some 20261004 } in
+  Runtime.send (Action.Navigate_to Model.Journals);
+  Runtime.send (Action.Journals_loaded [day]);
+  let field_reads = ref 0 in
+  let icon = W.Map [W.String "type", W.String "emoji"; W.String "id", W.String "100"] in
+  Runtime.worker := Some
+    { Worker_client.invoke_fn = (fun name args ->
+        match name, args with
+        | "thread-api/get-case-page", [_; W.Uuid page] when page = uuid ->
+            incr field_reads;
+            Js.Promise.resolve (W.Map [W.kw "logseq.property/icon", icon])
+        | "thread-api/get-page-route-info", [_; W.Uuid page] when page = uuid ->
+            Js.Promise.resolve (W.Map [W.kw "recycled?", W.Bool false])
+        | _ -> Js.Promise.resolve (h.base_handler name args))
+    ; on_message = (fun _ _ -> ())
+    ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  let canon id title =
+    W.Uuid id, W.Map [W.kw "block/uuid", W.Uuid id; W.kw "block/title", W.String title] in
+  let delta rev title =
+    W.Map [W.kw "rev", W.Int rev; W.kw "blocks", W.Map [canon uuid "Journal"; canon note title];
+      W.kw "deleted", W.Map []; W.kw "children", W.Map []] in
+  let* applied = Ops.splice_journals [delta 1 "First"; delta 2 "Second"] in
+  let journals = (h.snapshot ()).Model.journals in
+  Runtime.worker := previous_worker;
+  h.restore saved;
+  eqi "A journal delta batch reads its page fields once" 1 !field_reads;
+  check "A journal delta batch publishes the final block content and page fields"
+    (applied && match List.find_opt (fun page -> page.Model.page_uuid = Some uuid) journals with
+     | Some page -> Test_check.titles page = ["Second"] && page.page_icon = Some (Node_icon.emoji "100")
+     | None -> false);
+  Js.Promise.resolve ()
+
 let test_selection_direction (h : host) =
   stage_page h
     [ Test_check.block "b1" "first"; Test_check.block "b2" "anchor";
@@ -3902,6 +4029,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_modified_delete_boundary h in
   let* () = test_continuous_delete_xfail h in
   let* () = test_backspace_merge_prev h in
+  let* () = test_master_boundary_parity h in
   let* () = test_indent_outdent h in
   let* () = test_indent_undo_key_dispatch h in
   let* () = test_indent_type_double_undo_caret h in
@@ -3920,6 +4048,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_delete_selection_history h in
   let* () = test_property_command_refresh h in
   let* () = test_page_icon_refresh h in
+  let* () = test_journal_batch_page_fields h in
   test_selection_direction h;
   let* () = test_selected_open h in
   let* () = test_scoped_collapse_commands h in

@@ -37,35 +37,36 @@ let edit_model uuid =
    editing_sig. Guards uuid so ops that swapped the editing block
    mid-event aren't clobbered by a stale publish *)
 let update_model uuid f =
-  let moved = ref false in
-  let changed = ref None in
-  S.set (fun st ->
-      match st.S.editing with
-      | Some e when e.S.uuid = uuid ->
-          let nm = f e.S.model in
-          moved := nm.Edit_model.source = e.S.model.Edit_model.source
-                   && nm.Edit_model.caret <> e.S.model.Edit_model.caret;
-          if nm.Edit_model.source <> e.S.model.Edit_model.source then begin
-            (match e.S.owner with
-             | S.Persisted -> S.record_history_start e
-             | S.Explicit_draft owner -> changed := Some (e, owner, nm.source));
-            Editor_sink.invalidate uuid
-          end
-          else if nm.Edit_model.caret <> e.S.model.Edit_model.caret then
-            (* Master updates :editor/start-pos on Arrow movement. *)
-            S.note_editor_start_pos_from_arrow nm.Edit_model.caret;
-          { st with S.editing = Some (S.with_model e nm) }
-      | _ -> st);
-  (match !changed, S.editing () with
-   | Some (before, owner, source), Some live
-     when live.S.epoch == before.S.epoch && owner#current -> owner#changed source
-   | _ -> ());
-  if !moved then !(S.caret_changed) uuid
+  match (S.value ()).S.editing with
+  | Some e when e.S.uuid = uuid ->
+      let model = f e.S.model in
+      if model != e.S.model then begin
+        let source_changed = model.Edit_model.source <> e.S.model.Edit_model.source in
+        let caret_moved = model.Edit_model.caret <> e.S.model.Edit_model.caret in
+        if source_changed then begin
+          (match e.S.owner with
+           | S.Persisted -> S.record_history_start e
+           | S.Explicit_draft _ -> ());
+          Editor_sink.invalidate uuid
+        end else if caret_moved then
+          S.note_editor_start_pos_from_arrow model.Edit_model.caret;
+        S.set (fun st -> {st with S.editing = Some (S.with_model e model)});
+        (match e.S.owner, S.editing () with
+         | S.Explicit_draft owner, Some live
+           when source_changed && live.S.epoch == e.S.epoch && owner#current ->
+             owner#changed model.source
+         | _ -> ());
+        if caret_moved && not source_changed then !(S.caret_changed) uuid
+      end
+  | _ -> ()
 
 let caret_of uuid =
   match edit_model uuid with
   | Some m -> m.Edit_model.caret
   | None -> 0
+
+let needs_measured_overlay model =
+  not (Ui_services.env_paints_caret ()) || Edit_model.has_selection model
 
 (* ordered selection span — collapsed caret gives (c, c) *)
 let sel_span_of (m : Edit_model.t) =
@@ -293,7 +294,7 @@ let rec apply_focus () =
                    | _ -> ())
                  (if attempt = 0 then 0 else 40))
           in
-          retry_measure 0;
+          if needs_measured_overlay editing.S.model then retry_measure 0;
           drain_pending_focus_actions ()
           end)
         else if !S.pending_focus = None then ()
@@ -364,21 +365,26 @@ and drain_pending_focus_actions () =
 and refresh_overlay ?frame ?model ?(flush = true) uuid =
   if flush && initial_click_pending uuid then apply_focus ();
   let frame = match frame with Some _ -> frame | None -> !S.active_frame in
-  match (frame, !S.active_frame, Editor_sink.conduit uuid, S.editing ()) with
-  | Some fr, Some active, Some conduit, Some e when fr == active && e.S.uuid = uuid ->
+  match frame, !S.active_frame, S.editing () with
+  | Some fr, Some active, Some e when fr == active && e.S.uuid = uuid ->
+      let model = Option.value model ~default:e.S.model in
       let waiting = initial_click_pending uuid in
+      let host_caret_only = not (needs_measured_overlay model) in
       let measured =
-        if waiting then Edit_input.empty_frame
-        else Edit_input.measure conduit (Option.value model ~default:e.S.model)
+        if waiting || host_caret_only then Edit_input.empty_frame
+        else match Editor_sink.conduit uuid with
+          | Some conduit -> Edit_input.measure conduit model
+          | None -> Edit_input.empty_frame
       in
       let current =
         match Signal.state_pending fr with Some v -> v | None -> Signal.get_state fr
       in
-      if (waiting || Option.is_some measured.Edit_input.caret) && measured <> current then begin
+      if (waiting || host_caret_only || Option.is_some measured.Edit_input.caret)
+         && measured <> current then begin
         Signal.update fr (fun _ -> measured);
         if flush then Runtime.flush ()
       end;
-      Option.is_some measured.Edit_input.caret
+      not waiting && (host_caret_only || Option.is_some measured.Edit_input.caret)
   | _ -> false
 
 and set_caret uuid pos =
@@ -443,18 +449,22 @@ let draft_contains_target target =
       area.Ui_services.id () = "area-" ^ owner#asset_target
   | _ -> false
 
+let split_reconcile_delay_ms = 125
+
 type split_commit =
   { persist : context:Model.t -> current:(unit -> bool) -> Wire.t option Js.Promise.t
   ; save : Ops.queued_save option
   ; context : Model.t
   ; restore : S.editing
   ; replay_after : int
+  ; reconcile_delay_ms : int
   }
 
 type split_batch =
   { owner : Ops.refresh_owner
   ; commits : split_commit Queue.t
   ; mutable running : bool
+  ; mutable awaiting_insert : bool
   ; mutable wake_reconcile : (unit -> unit) option
   ; mutable committed : int
   ; mutable restore : S.editing option
@@ -472,6 +482,11 @@ let split_owned batch =
 let split_current batch =
   if not (split_owned batch) then (batch.owner.cursor <- None; false)
   else Ops.refresh_current ~owner:batch.owner (Runtime.model ())
+
+let awaiting_insert () =
+  match !active_split_batch with
+  | Some batch -> batch.awaiting_insert && split_current batch
+  | None -> false
 
 let wake_split_reconciliation batch =
   Option.iter (fun wake -> wake ()) batch.wake_reconcile
@@ -862,7 +877,8 @@ let flush_edit () =
               Queue.add
                 { persist = (fun ~context:_ ~current:_ -> Js.Promise.resolve None)
                 ; save = Some save; context = save.Ops.context; restore = e
-                ; replay_after = !S.optimistic_input_seq }
+                ; replay_after = !S.optimistic_input_seq
+                ; reconcile_delay_ms = split_reconcile_delay_ms }
                 batch.commits
           | _ -> ignore (Ops.save_pending save)) save
 
@@ -998,13 +1014,14 @@ let schedule_blur_commit ?(keep = fun () -> false) () =
 
 (* ---- structure ops ---- *)
 
-(* Enter on an empty ordered-list block just removes its list marker
-   (cljs remove-block-own-order-list-type!); the block keeps editing *)
-let drop_own_order_list uuid buf parent_ordered =
-  String.trim buf = "" && not parent_ordered
-  && (match S.find uuid with
-      | Some b -> b.Model.block_order_list <> None
-      | None -> false)
+let ordered_block (block : Model.block) = block.block_order_list = Some "number"
+
+(* Enter on a standalone empty ordered item removes its list marker. *)
+let drop_own_order_list (block : Model.block) buffer parent =
+  ordered_block block && String.trim buffer = ""
+  && match Lazy.force parent with
+  | Some (Some parent, _) -> not (ordered_block parent)
+  | _ -> true
 
 (* cljs insert-as-sibling?: every insert on the Library page lands as a
    sibling *page* — library children are always page-typed *)
@@ -1074,15 +1091,16 @@ let apply_indent_outdent ?parent_original uuids indent =
 
 (* cljs keydown-new-block: Enter on an empty last child outdents it
    instead of inserting a sibling (when no right sibling exists) *)
-let outdent_empty_last_child uuid e b =
-  let _ = (e, b) in
-  if String.trim (live_buffer uuid) <> ""
-     || not (within_focused_root ~outdent:true uuid) then false
+let outdent_empty_last_child uuid e parent =
+  if String.trim (live_buffer uuid) <> "" then false
   else
-    match S.find_parent uuid with
+    match Lazy.force parent with
     | Some (Some parent, idx) ->
-        let last = List.length parent.Model.block_children - 1 in
-        if idx < last then false
+        let within_root = match Runtime.route () with
+          | Model.Block_zoom root ->
+              uuid <> root && not (Model.block_has_uuid root parent)
+          | _ -> true in
+        if not within_root || idx < List.length parent.Model.block_children - 1 then false
         else (
           with_focus_after ~restore:(Some e) uuid e.S.model.Edit_model.caret
             (apply_indent_outdent [ uuid ] false);
@@ -1101,9 +1119,9 @@ let ltrim s =
   in
   String.sub s (go 0) (n - go 0)
 
-(* Keep Enter's optimistic rows mounted until the ordered commit batch
-   catches up. Publishing each intermediate delta would replace future
-   placeholders and move the active sink underneath rapid typing. *)
+(* Keep optimistic row changes until the ordered commit batch catches up.
+   Intermediate deltas could replace future placeholders or remount the
+   active editor during repeated keys. *)
 let split_batch_for () =
   match !active_split_batch with
   | Some batch when split_current batch && !S.optimistic_split_ready -> batch
@@ -1112,14 +1130,16 @@ let split_batch_for () =
       Option.iter retire_split previous;
       let batch =
         { owner = Ops.refresh_owner entry; commits = Queue.create (); running = false
+        ; awaiting_insert = false
         ; wake_reconcile = None; committed = 0
         ; restore = None; replay_after = 0; last_response = None }
       in
       active_split_batch := Some batch;
       batch
 
-let enqueue_split batch ~context ~save ~restore persist =
-  Queue.add { persist; save; context; restore; replay_after = !S.optimistic_input_seq }
+let enqueue_split batch ~context ~save ~restore ~reconcile_delay_ms persist =
+  Queue.add { persist; save; context; restore; replay_after = !S.optimistic_input_seq;
+              reconcile_delay_ms }
     batch.commits;
   if batch.running then wake_split_reconciliation batch
   else (
@@ -1147,7 +1167,7 @@ let enqueue_split batch ~context ~save ~restore persist =
         let* () = Ops.refresh_via_delta ~owner:batch.owner batch.last_response in
         Ops.require_refresh_success batch.owner)
     in
-    let rec drain () =
+    let rec drain reconcile_delay_ms =
       ignore (current ());
       if Queue.is_empty batch.commits then (
         if not (current ()) || not (Ui_services.env_paints_caret ())
@@ -1158,11 +1178,11 @@ let enqueue_split batch ~context ~save ~restore persist =
              commits immediately and merge their canonical rows together. *)
           let* () = Js.Promise.make (fun ~resolve ~reject:_ ->
             let resume value = batch.wake_reconcile <- None; resolve value [@u] in
-            let timer = Ui_services.timers_timeout resume 125 in
+            let timer = Ui_services.timers_timeout resume reconcile_delay_ms in
             batch.wake_reconcile <- Some (fun () ->
               Ui_services.timers_clear_timeout timer;
               resume ())) in
-          if Queue.is_empty batch.commits then reconcile () else drain ())
+          if Queue.is_empty batch.commits then reconcile () else drain reconcile_delay_ms)
       else (
         let job = Queue.take batch.commits in
         batch.restore <- Some job.restore;
@@ -1171,7 +1191,7 @@ let enqueue_split batch ~context ~save ~restore persist =
          let* response = job.persist ~context:job.context ~current in
          batch.committed <- batch.committed + 1;
          if current () then batch.last_response <- response;
-         drain () in
+         drain job.reconcile_delay_ms in
         operation |> Js.Promise.catch (fun _ ->
             let* () = drain_saves () |> Js.Promise.catch (fun later ->
                 Ui_services.log_error ("split origin save failed", later);
@@ -1206,7 +1226,7 @@ let enqueue_split batch ~context ~save ~restore persist =
       ; structure_finish = (fun () -> retire_split batch)
       }
     in
-    let p = drain () in
+    let p = drain reconcile_delay_ms in
     run_structure ~recover ~current_guard ~restore:(Some restore) p (fun () ->
         S.optimistic_input_replay := [];
         match S.editing () with
@@ -1216,23 +1236,20 @@ let enqueue_split batch ~context ~save ~restore persist =
 let can_split_optimistically uuid =
   match S.editing (), S.find uuid with
   | Some e, Some b when e.S.uuid = uuid ->
-      let empty = String.trim e.S.buffer = "" in
-      let parent_ordered, last_child = match S.find_parent uuid with
-        | Some (Some parent, idx) ->
-            parent.Model.block_order_list <> None,
-            idx = List.length parent.Model.block_children - 1
-        | _ -> false, false in
-      not (empty && last_child)
-      && not (empty && not parent_ordered && b.Model.block_order_list <> None)
+      String.trim e.S.buffer <> "" ||
+      (match S.find_parent uuid with
+       | Some (Some parent, idx) ->
+           idx <> List.length parent.Model.block_children - 1
+           && (ordered_block parent || not (ordered_block b))
+       | _ -> not (ordered_block b))
   | _ -> false
 
 let split_at_cursor uuid =
   match (S.editing (), S.find uuid) with
-  | Some e, Some b when e.uuid = uuid && outdent_empty_last_child uuid e b ->
-      ()
-  | Some e, Some b when e.uuid = uuid ->
+  | Some e, Some b when e.uuid = uuid && not (awaiting_insert ()) ->
+      let parent = lazy (S.find_parent uuid) in
       let perf = Sys.getenv_opt "LOGSEQ_PERF" <> None in
-      let t_last = ref (Ui_services.time_now ()) in
+      let t_last = ref (if perf then Ui_services.time_now () else 0.) in
       let mark name =
         if perf then (
           let now = Ui_services.time_now () in
@@ -1243,17 +1260,13 @@ let split_at_cursor uuid =
       mark "entry";
       let buf = e.S.buffer
       and pos, selection_end = sel_span_of e.S.model in
-      let parent_ordered =
-        match S.find_parent uuid with
-        | Some (Some p, _) -> p.Model.block_order_list <> None
-        | _ -> false
-      in
-      if drop_own_order_list uuid buf parent_ordered then (
+      if drop_own_order_list b buf parent then (
         ignore
           (Ops.apply_and_refresh
              [ Ops.remove_block_property uuid
                  "logseq.property/order-list-type" ]);
         request_focus uuid 0)
+      else if outdent_empty_last_child uuid e parent then ()
       else
         let pos = max 0 (min pos (String.length buf)) in
         let prefix = String.sub buf 0 pos in
@@ -1261,20 +1274,17 @@ let split_at_cursor uuid =
         let focused_root = Runtime.route () = Model.Block_zoom uuid in
         let above = not focused_root && String.trim prefix = ""
                     && String.trim suffix <> "" in
-        let before =
-          Ops.trim_title uuid
-            (if above then (if selection_end <> pos then suffix else buf)
-             else prefix) in
+        let source = Ops.is_source_block b in
+        let head = if above then (if selection_end <> pos then suffix else buf) else prefix in
+        let before = if source then head else String.trim head in
         let after = if above then "" else suffix in
         let new_uuid = Ui_services.env_random_uuid () in
         let library = library_context () in
-        let sibling =
-          not focused_root
-          && (above || library || S.is_collapsed_in ~scope:e.S.scope uuid
-              || b.Model.block_children = [])
-        in
+        let collapsed_or_leaf =
+          b.Model.block_children = [] || S.is_collapsed_in ~scope:e.S.scope uuid in
+        let sibling = not focused_root && (above || library || collapsed_or_leaf) in
         let insert_target, insert_scope =
-          if S.is_collapsed_in ~scope:e.S.scope uuid || b.Model.block_children = []
+          if collapsed_or_leaf
           then S.original_owner_in_scope ~scope:e.S.scope uuid
           else uuid, e.S.scope in
         mark "prelude";
@@ -1285,8 +1295,8 @@ let split_at_cursor uuid =
         (* Capture this block's debounce now, before the next editor can
            schedule a save for a UUID the worker has not inserted yet. *)
         let context = Runtime.model () in
-        let source = Ops.source_block uuid in
         let batch = split_batch_for () in
+        batch.awaiting_insert <- true;
         let save = Ops.take_pending_save () in
         (* An untouched optimistic blank was inserted by the preceding
            commit. Extending that run only needs to insert the next row. *)
@@ -1304,9 +1314,11 @@ let split_at_cursor uuid =
               Js.Promise.resolve [Ops.op "save-block" [block; Wire.Map []]] in
           let* source_ops = prepare_source in
           let* next = prepare_next in
-          Ops.submit_result ~current context opts
+          let* response = Ops.submit_result ~current context opts
             (source_ops @ [Ops.insert_blocks [next] insert_target ~sibling]
-            @ if above then [ Ops.move_blocks [ insert_target ] new_uuid ~sibling:true ] else [])
+            @ if above then [ Ops.move_blocks [ insert_target ] new_uuid ~sibling:true ] else []) in
+          batch.awaiting_insert <- false;
+          Js.Promise.resolve response
         in
         mark "ops";
         let editing = S.mk_editing ~uuid:new_uuid ~buffer:after ~scope:insert_scope
@@ -1337,7 +1349,8 @@ let split_at_cursor uuid =
           S.click_point := None;
           request_focus new_uuid 0;
         end;
-        enqueue_split batch ~context ~save ~restore:e persist;
+        enqueue_split batch ~context ~save ~restore:e
+          ~reconcile_delay_ms:split_reconcile_delay_ms persist;
         mark "focus-arm"
   | _ -> ()
 
@@ -1423,12 +1436,19 @@ let same_parent a_uuid b_uuid =
       | _ -> false)
   | _ -> false
 
-(* cljs boundary-merge-allowed?: a block with children cannot merge
-   across a parent boundary *)
-let boundary_merge_allowed source target_uuid =
-  source.Model.block_children = [] || same_parent
-    (Option.value source.Model.block_uuid ~default:"")
-    target_uuid
+let protected_comment (block : Model.block) =
+  Comments_ops.is_comments_area block || block.block_is_comment
+
+let preserve_empty_title (block : Model.block) =
+  protected_comment block || block.block_asset_type <> None
+
+(* A block with children can merge only within its sibling list. *)
+let boundary_merge_allowed (source : Model.block) (target : Model.block) =
+  not (protected_comment source || protected_comment target)
+  && (source.block_children = [] ||
+      match source.block_uuid, target.block_uuid with
+      | Some source, Some target -> same_parent source target
+      | _ -> false)
 
 let merge_source left right =
   let whitespace = function ' ' | '\t' | '\r' | '\n' -> true | _ -> false in
@@ -1447,6 +1467,38 @@ let merge_source left right =
   let prefix = left ^ (if separator then " " else "") in
   prefix ^ right, String.length prefix
 
+let with_empty_previous editing (previous : Model.block) previous_uuid f =
+  let uuid = editing.S.uuid in
+  let route_scope = match Runtime.route () with
+    | Model.Block_zoom id -> "zoom-" ^ id
+    | _ -> "main" in
+  if Ui_services.env_paints_caret () && editing.S.scope = route_scope
+     && previous.block_children = [] && previous.block_link = None
+     && not (preserve_empty_title previous)
+     && String.trim (S.title_for previous_uuid previous.block_title) = "" then
+    let apply page = f page ~before:uuid previous_uuid in
+    match !Runtime.current_page with
+    | Some page -> apply page
+    | None -> List.find_map apply (Runtime.model ()).Model.journals
+  else None
+
+let empty_previous_splice editing previous previous_uuid =
+  with_empty_previous editing previous previous_uuid (fun page ~before uuid ->
+    Option.map (fun updated -> page, updated) (Model.delete_block ~before page uuid))
+
+let can_backspace_optimistically uuid =
+  match S.editing () with
+  | Some editing when editing.S.uuid = uuid && Ui_services.env_paints_caret () ->
+      (match S.prev_visible ~scope:editing.S.scope uuid with
+       | Some ({Model.block_uuid = Some previous_uuid; _} as previous) ->
+           Option.is_some (with_empty_previous editing previous previous_uuid
+             (fun page ~before uuid ->
+               match Model.block_followed_by page ~before uuid with
+               | Some next when not (ordered_block next || preserve_empty_title next) -> Some ()
+               | _ -> None))
+       | _ -> false)
+  | _ -> false
+
 (* Backspace at caret 0: merge current into previous visible block *)
 let merge_prev uuid =
   match
@@ -1459,19 +1511,40 @@ let merge_prev uuid =
       | None -> ()
       | Some prev_uuid ->
           let buf = live_buffer uuid in
-          if not (boundary_merge_allowed b prev_uuid) then ()
-          else if
+          if preserve_empty_title b then ()
+          else if ordered_block b then
+            with_focus_after ~restore:(Some e) uuid 0
+              (Ops.apply_parsed_and_refresh
+                 ~rest:[Ops.remove_block_property uuid "logseq.property/order-list-type"]
+                 [uuid, buf])
+          else if not (boundary_merge_allowed b prev) then ()
+          else match empty_previous_splice e prev prev_uuid with
+          | Some (page, updated) ->
+            let context = Runtime.model () in
+            let batch = split_batch_for () in
+            let save = Ops.take_pending_save () in
+            let opts = Ops.history_opts ~opts:(Ops.op_opts "delete-blocks")
+              ~before:(S.consume_history_before_editing e) ~after:(S.history_cursor ()) () in
+            optimistic_edit ~owner:batch.owner (fun candidate ->
+              if candidate == page then Some updated else None);
+            (* Reconcile a confirmed blank deletion before the next slower repeat. *)
+            enqueue_split batch ~context ~save ~restore:e ~reconcile_delay_ms:16
+              (fun ~context ~current ->
+                Ops.submit_result ~current context opts [Ops.delete_blocks [prev_uuid]])
+          | None when
             String.trim prev.Model.block_title = ""
+            && not (preserve_empty_title prev)
             && not (is_parent_of prev uuid)
-          then (
+          -> (
             (* empty prev: current moves after it, prev dies *)
             let ops =
-              [ Ops.move_blocks [ uuid ] prev_uuid ~sibling:true
-              ; Ops.delete_blocks [ prev_uuid ]
-              ]
+              (if same_parent uuid prev_uuid then []
+               else [ Ops.move_blocks [ uuid ] prev_uuid ~sibling:true ])
+              @ [ Ops.delete_blocks [ prev_uuid ] ]
             in
             optimistic_edit (fun p -> Model.delete_block p prev_uuid);
-            S.set (fun st ->
+            if buf <> e.S.model.Edit_model.source then
+              S.set (fun st ->
                 { st with
                   S.editing =
                     Some
@@ -1481,7 +1554,7 @@ let merge_prev uuid =
               (Ops.apply_and_refresh
                  ~opts:(Ops.history_opts ~opts:(Ops.op_opts "delete-blocks")
                    ~before:(S.consume_history_before_editing e) ~after:(S.history_cursor ()) ()) ops))
-          else (
+          | None -> (
             (* title_for (override ?? model): prev's commit may still be
                in flight — the debounced save's delta only lands with
                this op, and the model title would drop typed text *)
@@ -1491,7 +1564,8 @@ let merge_prev uuid =
             S.override_title uuid (Ops.normalized_title uuid buf);
             let context = Runtime.repo (), Runtime.route () in
             let p = (let* sop =
-                 Ops.save_block_parsed prev_uuid (fst (merge_source ptitle buf))
+                 Ops.save_block_parsed ~retract_attributes:(not (preserve_empty_title prev))
+                   prev_uuid (fst (merge_source ptitle buf))
                in
                let ops =
                  move_children_ops b prev_uuid
@@ -1543,8 +1617,10 @@ let merge_next_now uuid =
           (* cljs boundary-merge-allowed?(next-block, current-block): a
              next-block with children cannot merge/delete across a parent
              boundary — gates both the empty-delete and the merge path *)
-          if not (boundary_merge_allowed next uuid) then ()
-          else if String.trim buf = "" then (
+          if S.effective_collapsed ~scope:e.scope b
+             || b.Model.block_is_page <> next.Model.block_is_page
+             || not (boundary_merge_allowed next b) then ()
+          else if String.trim buf = "" && not (preserve_empty_title b) then (
             (* cljs input-empty + delete-concat: the empty current block
                is deleted, its children reparented to next, next is
                edited at caret 0 *)
@@ -1603,6 +1679,7 @@ let merge_next_now uuid =
               Ops.apply_parsed_and_refresh
                    ~opts:(Ops.history_opts ~opts:(Ops.op_opts "delete-blocks")
                      ~before:(S.consume_history_before_editing e) ~after:(S.history_cursor ()) ())
+                   ~retract_attributes:(not (preserve_empty_title b))
                    ~rest:ops [ (uuid, merged) ])) in
             run_structure ~restore:(Some e) p (fun () ->
               if S.editing_uuid () = Some uuid then request_focus uuid (caret_of uuid))))
@@ -1648,7 +1725,7 @@ let selection_projection ~scope =
   let projection = Outliner_projection.create ~children_of:S.children_of
       ~expanded:(fun ~scope block -> not (S.effective_collapsed ~scope block)) sections in
   Some (List.filter_map (function Outliner_projection.Block row -> Some row | _ -> None)
-      projection.rows)
+      (Outliner_projection.rows projection))
 
 let flat_uuids () =
   let scope = S.interaction_scope () in
@@ -1854,7 +1931,7 @@ let extend_selection up =
                 (match selection_projection ~scope:(S.selection_scope ()) with
                  | Some rows ->
                      Option.iter (fun row -> S.set (fun st ->
-                       {st with S.selected_footer = row.Outliner_projection.section.page.Model.page_uuid}))
+                       {st with S.selected_footer = row.Outliner_projection.page_uuid}))
                        (List.find_opt (fun row -> row.Outliner_projection.block.Model.block_uuid = Some h) rows)
                  | None -> ());
               (* head is the topmost flat block: cljs

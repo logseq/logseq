@@ -626,13 +626,25 @@ let () =
       (status = Unix.WEXITED 0)
   end;
   let store = Lui_store.create () in
-  List.iter (Lui_store.apply_op store)
+  let nodes = Host_interaction.geometry_nodes () in
+  let apply ops =
+    let batch = { generation=1; ops } in
+    Lui_store.apply_batch store batch;
+    Host_interaction.update_geometry_nodes nodes store batch in
+  let drag_regions rect_of =
+    Native_window.drag_regions ~candidates:nodes.drag_candidates
+      ~store ~rect_of ~scale:2. ~blocked:[] in
+  apply
     [CreateNode (1, Row); SetProp (1, DataAttrs, StringValue {|{"data-window-titlebar":"true"}|});
      CreateNode (2, Button); InsertChild (1,2,0)];
   let rect_of = function
     | 1 -> Lui_scene.rect 0. 0. 800. 96.
+    | 5 -> Lui_scene.rect 16. 160. 64. 64.
     | _ -> Lui_scene.rect 16. 16. 64. 64. in
-  let regions = Native_window.drag_regions ~store ~rect_of ~scale:2. ~blocked:[] in
+  let regions = drag_regions rect_of in
+  apply [CreateNode (5,Button);InsertChild (1,5,1)];
+  check "An outliner button below the header must not update native drag regions"
+    (drag_regions rect_of = regions);
   let draggable regions x y =
     let rec find i =
       if i = Array.length regions then false
@@ -643,14 +655,14 @@ let () =
   check "Header button became a window drag area" (not (draggable regions 20. 20.));
   check "Header blank space cannot drag the window" (draggable regions 200. 20.);
   check "Document content became a window drag area" (not (draggable regions 200. 100.));
-  List.iter (Lui_store.apply_op store)
+  apply
     [CreateNode (3,Box);InsertChild (1,3,1);CreateNode (4,Box);InsertChild (3,4,0);
      SetProp (4,PressEnabled,BoolValue true)];
   let overlay_rect id=if id=3 || id=4 then Lui_scene.rect 0. 0. 800. 600. else rect_of id in
-  let active=Native_window.drag_regions ~store ~rect_of:overlay_rect ~scale:2. ~blocked:[] in
+  let active = drag_regions overlay_rect in
   check "An active shade lets its covered titlebar drag the window" (not (draggable active 200. 20.));
-  Lui_store.apply_op store (SetProp (3,Inert,BoolValue true));
-  let inactive=Native_window.drag_regions ~store ~rect_of:overlay_rect ~scale:2. ~blocked:[] in
+  apply [SetProp (3,Inert,BoolValue true)];
+  let inactive = drag_regions overlay_rect in
   check "An inert retained shade blocks titlebar dragging" (draggable inactive 200. 20.);
   let sdl_ok = function Ok x -> x | Error (`Msg message) -> failwith message in
   sdl_ok (Lui_sdl3.init Lui_sdl3.Init.video);

@@ -352,7 +352,8 @@ let has_selection m = Option.is_some (selection_range m)
 
 (* wrapped ranges replace the line table wholesale — no dirty span to
    preserve, the view falls back to a full pass *)
-let set_lines m lines = { m with lines; dirty = None }
+let set_lines m lines =
+  if m.dirty = None && m.lines = lines then m else { m with lines; dirty = None }
 
 (* a caret on a line's end offset belongs to that line — the offset
    sits before the terminating '\n' (or at end of source) *)

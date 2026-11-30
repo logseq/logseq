@@ -186,11 +186,36 @@ let test_ordinary_sibling_ignores_stale_order_datoms () =
      | Some e -> e.id = c1.id
      | None -> false)
 
+let test_ordinary_sibling_preserves_parent_and_tie_order () =
+  let datom = Datascript.datom in
+  let sibling e parent order =
+    [ datom ~e ~a:"block/parent" ~v:(Ref parent) ();
+      datom ~e ~a:"block/order" ~v:(String order) () ] in
+  let property_child e order =
+    datom ~e ~a:"logseq.property/created-from-property" ~v:(Ref 90) ()
+    :: sibling e 1 order in
+  List.iter (fun (label, other_siblings) ->
+    let db = db_of (Datascript.conn_from_datoms ~schema:(Db_test_util.schema ())
+      ([ datom ~e:1 ~a:"block/title" ~v:(String "Page") ();
+         datom ~e:2 ~a:"block/title" ~v:(String "Other page") () ]
+       @ sibling 10 1 "a2" @ sibling 11 1 "a2" @ property_child 12 "a2V"
+       @ sibling 20 1 "a3" @ property_child 21 "a3V"
+       @ sibling 30 1 "a4" @ sibling 31 1 "a4"
+       @ sibling 40 2 "a2W" @ sibling 41 2 "a3W"
+       @ List.concat (List.init other_siblings (fun i -> sibling (100 + i) 2 "a3")))) in
+    let block = Option.get (Ldb.ent_of_id db 20) in
+    let id = Option.map (fun (e : entity) -> e.id) in
+    check (label ^ " left sibling") (id (Ldb.get_left_sibling block) = Some 10);
+    check (label ^ " right sibling") (id (Ldb.get_right_sibling block) = Some 30);
+    let first = Option.get (Ldb.ent_of_id db 10) in
+    check (label ^ " first block has no left sibling") (Ldb.get_left_sibling first = None))
+    ["nearby orders", 0; "crowded keys in another page", 70]
+
 (* order-list-index propagation: emitted markers per sibling list and the
    shifted-eid diff that augments delta.blocks. Root children cover
    untyped/letter/number runs, an equal-order pair and a typed nested
    parent; e30/e31 exercise the descendant representation flip. *)
-let create_order_list_delta_conn () =
+let create_order_list_delta_conn ?(other_list_size = 0) () =
   let datom = Datascript.datom in
   let uuid n = Uuid (Printf.sprintf "00000000-0000-4000-8000-%012d" n) in
   let lt = "logseq.property/order-list-type" in
@@ -219,7 +244,13 @@ let create_order_list_delta_conn () =
      @ child 23 20 "a2" (Some "number") 23
      @ child 30 1 "a8" (Some "number") 30
      @ child 31 30 "a0" (Some "number") 31
-     @ child 32 1 "a9" (Some "number") 32)
+     @ child 32 1 "a9" (Some "number") 32
+     @ (if other_list_size = 0 then [] else
+          [ datom ~e:99 ~a:"block/title" ~v:(String "Another page") ();
+            datom ~e:99 ~a:"block/uuid" ~v:(uuid 99) () ]
+          @ List.concat (List.init other_list_size (fun i ->
+                let eid = 100 + i in
+                child eid 99 (Printf.sprintf "a%02d" i) (Some "number") eid))))
 
 (* sibling_index_markers must agree with the per-child
    order_list_index/emitted value on every child *)
@@ -241,21 +272,25 @@ let test_order_list_index_markers_match_per_child () =
 (* a same-parent reorder shifts the emitted index of siblings whose own
    datoms did not change *)
 let test_order_list_shifted_uuids_reports_displaced_sibling () =
-  let conn = create_order_list_delta_conn () in
-  let r =
-    Datascript.transact_conn conn
-      [ Datascript.Retract (Entity_id 12, "block/order", Some (String "a3"));
-        Datascript.Add (Entity_id 12, "block/order", String "az") ]
-  in
-  let shifted = Render_delta.order_list_shifted_uuids r in
-  check "shifted includes displaced D"
-    (List.mem "00000000-0000-4000-8000-000000000013" shifted);
-  check "shifted includes moved C"
-    (List.mem "00000000-0000-4000-8000-000000000012" shifted);
-  check "shifted excludes unchanged A"
-    (not (List.mem "00000000-0000-4000-8000-000000000010" shifted));
-  check "shifted excludes unchanged B"
-    (not (List.mem "00000000-0000-4000-8000-000000000011" shifted))
+  List.iter (fun (label, other_list_size) ->
+    let conn = create_order_list_delta_conn ~other_list_size () in
+    let r =
+      Datascript.transact_conn conn
+        [ Datascript.Retract (Entity_id 12, "block/order", Some (String "a3"));
+          Datascript.Add (Entity_id 12, "block/order", String "az") ]
+    in
+    let shifted = Render_delta.order_list_shifted_uuids r in
+    check (label ^ " includes displaced D")
+      (List.mem "00000000-0000-4000-8000-000000000013" shifted);
+    check (label ^ " includes moved C")
+      (List.mem "00000000-0000-4000-8000-000000000012" shifted);
+    check (label ^ " excludes unchanged A")
+      (not (List.mem "00000000-0000-4000-8000-000000000010" shifted));
+    check (label ^ " excludes unchanged B")
+      (not (List.mem "00000000-0000-4000-8000-000000000011" shifted));
+    check (label ^ " excludes the other page")
+      (not (List.mem "00000000-0000-4000-8000-000000000100" shifted)))
+    ["short numbered lists", 0; "long numbered lists", 40]
 
 (* reparenting a typed block flips the representation of its typed
    descendants (ancestor count mod 3) — they are shifted even though
@@ -3902,6 +3937,7 @@ let db_test_cases : unit Alcotest.test_case list =
     Alcotest.test_case "ordinary-sibling-skips-created-from-property-children" `Quick test_ordinary_sibling_skips_created_from_property_children;
     Alcotest.test_case "ordinary-sibling-skips-closed-value-property-children" `Quick test_ordinary_sibling_skips_closed_value_property_children;
     Alcotest.test_case "ordinary-sibling-ignores-stale-order-datoms" `Quick test_ordinary_sibling_ignores_stale_order_datoms;
+    Alcotest.test_case "ordinary-sibling-preserves-parent-and-tie-order" `Quick test_ordinary_sibling_preserves_parent_and_tie_order;
     Alcotest.test_case "order-list-index-markers-match-per-child" `Quick test_order_list_index_markers_match_per_child;
     Alcotest.test_case "order-list-shifted-uuids-reports-displaced-sibling" `Quick test_order_list_shifted_uuids_reports_displaced_sibling;
     Alcotest.test_case "order-list-shifted-uuids-covers-descendants" `Quick test_order_list_shifted_uuids_covers_descendants;

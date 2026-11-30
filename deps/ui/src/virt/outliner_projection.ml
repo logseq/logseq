@@ -11,10 +11,14 @@ type section =
 
 type ancestor = { ancestor_block : Model.block; ancestor_scope : string }
 
+(* Keep page identity here. A retained block row must not hold an old copy
+   of the page's sibling list after a structural edit. *)
 type block_row =
   { block : Model.block
   ; scope : string
-  ; section : section
+  ; row_key : string
+  ; header_key : string
+  ; page_uuid : string option
   ; depth : int
   ; ancestors : ancestor list
   }
@@ -26,13 +30,48 @@ type projection_source =
   ; source_blocks : Model.block list
   }
 
+module Key_map = Map.Make (String)
+
+type body_chunk = { id : int; entries : row array }
+
+type indexed_row = { row : row; chunk : int option }
+
+type projected_section =
+  { section : section
+  ; heading : row
+  ; body : body_chunk list
+  ; footer : row
+  }
+
 type t =
-  { rows : row list
+  { sections : projected_section list
+  ; all_rows : row list Lazy.t
+  ; row_count : int
+  ; base_index : (string, indexed_row) Hashtbl.t
+  ; index_changes : indexed_row option Key_map.t
   ; embedded_sources : projection_source list
   }
 
-let scoped_key scope identity =
-  string_of_int (String.length scope) ^ ":" ^ scope ^ ":" ^ identity
+let rows projection = Lazy.force projection.all_rows
+
+let indexed_row projection key =
+  match Key_map.find_opt key projection.index_changes with
+  | Some row -> row
+  | None -> Hashtbl.find_opt projection.base_index key
+
+let row_for_key projection key = Option.map (fun entry -> entry.row) (indexed_row projection key)
+let contains projection key = Option.is_some (indexed_row projection key)
+
+let make sections row_count base_index index_changes embedded_sources =
+  let all_rows = lazy (
+    List.fold_left (fun rows section ->
+      let body = List.fold_right (fun chunk tail ->
+        Array.fold_right List.cons chunk.entries tail) section.body (section.footer :: rows) in
+      section.heading :: body) [] (List.rev sections)) in
+  {sections; all_rows; row_count; base_index; index_changes; embedded_sources}
+
+let scope_prefix scope = string_of_int (String.length scope) ^ ":" ^ scope ^ ":"
+let scoped_key scope identity = scope_prefix scope ^ identity
 
 let block_identity (block : Model.block) =
   match block.block_uuid, block.block_db_id with
@@ -40,14 +79,35 @@ let block_identity (block : Model.block) =
   | None, Some id -> "db:" ^ string_of_int id
   | None, None -> invalid_arg "Projected block has no stable identity"
 
-let repository_key section identity =
+let repository_prefix section =
   let repository = match section.repository with None -> "0" | Some repo -> "1" ^ repo in
-  scoped_key repository identity
+  scope_prefix repository
+
+let repository_key section identity = repository_prefix section ^ identity
+
+let header_key section =
+  "header:" ^ repository_key section (scoped_key section.scope section.section_key)
 
 let key = function
-  | Header section -> "header:" ^ repository_key section (scoped_key section.scope section.section_key)
+  | Header section -> header_key section
   | Footer section -> "footer:" ^ repository_key section (scoped_key section.scope section.section_key)
-  | Block row -> "block:" ^ repository_key row.section (scoped_key row.scope (block_identity row.block))
+  | Block row -> row.row_key
+
+let same_ancestors a b =
+  a == b || List.equal (fun a b ->
+    a.ancestor_scope = b.ancestor_scope && a.ancestor_block == b.ancestor_block)
+    a b
+
+let same_block_row a b =
+  a == b || (
+    a.block == b.block && a.scope = b.scope && a.depth = b.depth
+    && a.row_key = b.row_key && a.header_key = b.header_key && a.page_uuid = b.page_uuid
+    && same_ancestors a.ancestors b.ancestors)
+
+let same_row a b = match a, b with
+  | Block a, Block b -> same_block_row a b
+  | Header a, Header b | Footer a, Footer b -> a.page == b.page && a.is_last = b.is_last
+  | _ -> false
 
 let embedded_scope ~scope block =
   "embed:" ^ scoped_key scope (block_identity block)
@@ -82,52 +142,271 @@ let find_path ~children_of ~scope ~uuid (sections : section list) =
      in a later journal section. Fall back only when that scope has none. *)
   match search ~exact:true with Some _ as found -> found | None -> search ~exact:false
 
-let create ~expanded ~children_of (sections : section list) =
-  let keys = Hashtbl.create 128 in
-  let embedded_sources = ref [] in
-  let push row reversed =
-    let row_key = key row in
-    if Hashtbl.mem keys row_key then
-      invalid_arg ("Duplicate projected occurrence: " ^ row_key);
-    Hashtbl.add keys row_key ();
-    row :: reversed
+(* A window can skip a whole chunk by its height without visiting its rows.
+   Its id stays stable across splices that fit in the same chunk. *)
+let chunk_size = 64
+let next_chunk_id = ref 0
+
+let new_chunk entries =
+  incr next_chunk_id;
+  {id = !next_chunk_id; entries}
+
+let chunk_body register reversed =
+  let rec take count rows = function
+    | [] -> rows, []
+    | rest when count = 0 -> rows, rest
+    | row :: rest -> take (count - 1) (row :: rows) rest
   in
-    let rec blocks ~section ~scope ~depth ~ancestors reversed = function
-    | [] -> reversed
-    | (block : Model.block) :: rest ->
-        let row_scope, block = match block.block_link with
+  let rec pack chunks = function
+    | [] -> chunks
+    | remaining ->
+        let rows, rest = take chunk_size [] remaining in
+        let chunk = new_chunk (Array.of_list rows) in
+        let id = Some chunk.id in
+        Array.iter (fun row -> register {row; chunk = id}) chunk.entries;
+        pack (chunk :: chunks) rest
+  in
+  pack [] reversed
+
+let create_full ?previous ~expanded ~children_of (sections : section list) =
+  let rows_by_key = Hashtbl.create (match previous with
+    | Some projection -> projection.row_count
+    | None -> 128) in
+  let previous_row =
+    match previous with
+    | Some projection -> row_for_key projection
+    | None -> fun _ -> None in
+  let previous_rows = ref (match previous with Some projection -> rows projection | None -> []) in
+  (* A local splice usually leaves the next occurrence where it was, or
+     removes the one immediately before it. The index handles other edits. *)
+  let take_previous matches =
+    match !previous_rows with
+    | row :: rest when matches row -> previous_rows := rest; Some row
+    | _ :: row :: rest when matches row -> previous_rows := rest; Some row
+    | _ -> None in
+  let embedded_sources = ref [] in
+  let register entry =
+    let row_key = key entry.row in
+    if Hashtbl.mem rows_by_key row_key then
+      invalid_arg ("Duplicate projected occurrence: " ^ row_key);
+    Hashtbl.add rows_by_key row_key entry
+  in
+  let project_boundary row =
+    let row_key = key row in
+    let previous = match take_previous (function
+        | Block _ -> false
+        | previous -> String.equal row_key (key previous)) with
+      | Some _ as found -> found
+      | None -> previous_row row_key in
+    let row = match previous with
+      | Some old when same_row old row -> old
+      | _ -> row in
+    register {row; chunk=None};
+    row
+  in
+  let project_section (section : section) =
+    let header_key = header_key section in
+    let page_uuid = section.page.Model.page_uuid in
+    let block_prefix = "block:" ^ repository_prefix section in
+    let matches_row block scope depth ancestors row =
+      row.block == block && row.depth = depth && row.scope = scope
+      && row.header_key = header_key && row.page_uuid = page_uuid
+      && same_ancestors row.ancestors ancestors in
+    let rec blocks ~prefix ~scope ~depth ~ancestors reversed = function
+      | [] -> reversed
+      | (block : Model.block) :: rest ->
+        let row_scope, row_prefix, block = match block.block_link with
           | Some _ ->
               let source_scope = embedded_scope ~scope block in
               let displayed = Editor_state.rendered_block ~scope block in
               embedded_sources := {source_scope; source_blocks = [displayed]} :: !embedded_sources;
-              source_scope, displayed
-          | None -> scope, block in
-          let reversed = push (Block {block; scope = row_scope; section; depth; ancestors}) reversed in
-        let reversed =
-          if not (expanded ~scope:row_scope block) then reversed
-          else
-            let children = children_of block in
-            let child_scope = row_scope in
-              blocks ~section ~scope:child_scope ~depth:(depth + 1)
-                     ~ancestors:({ancestor_block = block; ancestor_scope = row_scope} :: ancestors)
-                     reversed children
+              let row_prefix = block_prefix ^ scope_prefix source_scope in
+              source_scope, row_prefix, displayed
+          | None -> scope, prefix, block in
+        let row = match !previous_rows with
+          | (Block row as previous) :: rest
+            when matches_row block row_scope depth ancestors row ->
+              previous_rows := rest;
+              previous
+          | _ :: (Block row as previous) :: rest
+            when matches_row block row_scope depth ancestors row ->
+              previous_rows := rest;
+              previous
+          | _ ->
+              let row_key = row_prefix ^ block_identity block in
+              let previous = match take_previous (function
+                  | Block row -> String.equal row_key row.row_key | _ -> false) with
+                | Some _ as found -> found
+                | None -> previous_row row_key in
+              match previous with
+              | Some (Block previous as row)
+                when matches_row block row_scope depth ancestors previous -> row
+              | Some (Block previous) ->
+                  Block {block; scope=row_scope; row_key=previous.row_key; header_key; page_uuid; depth; ancestors}
+              | _ -> Block {block; scope=row_scope; row_key; header_key; page_uuid; depth; ancestors} in
+        let reversed = row :: reversed in
+        let reversed = match children_of block with
+          | _ :: _ as children when expanded ~scope:row_scope block ->
+            blocks ~prefix:row_prefix ~scope:row_scope ~depth:(depth + 1)
+              ~ancestors:({ancestor_block = block; ancestor_scope = row_scope} :: ancestors)
+              reversed children
+          | _ -> reversed
         in
-          blocks ~section ~scope ~depth ~ancestors reversed rest
+        blocks ~prefix ~scope ~depth ~ancestors reversed rest
+    in
+    let heading = project_boundary (Header section) in
+    let prefix = block_prefix ^ scope_prefix section.scope in
+    let body = chunk_body register (blocks ~prefix ~scope:section.scope
+      ~depth:0 ~ancestors:[] [] section.page.Model.page_blocks) in
+    let footer = project_boundary (Footer section) in
+    {section; heading; body; footer}
   in
-  let reversed = List.fold_left (fun reversed (section : section) ->
-    let reversed = push (Header section) reversed in
-        let reversed = blocks ~section ~scope:section.scope
-      ~depth:0 ~ancestors:[] reversed section.page.Model.page_blocks in
-    push (Footer section) reversed) [] sections in
-  {rows = List.rev reversed; embedded_sources = List.rev !embedded_sources}
+  let sections = List.map project_section sections in
+  make sections (Hashtbl.length rows_by_key) rows_by_key Key_map.empty (List.rev !embedded_sources)
+
+let same_section a b =
+  a.section_key = b.section_key && a.repository = b.repository
+  && a.scope = b.scope && a.is_last = b.is_last
+  && a.page.Model.page_uuid = b.page.Model.page_uuid
+
+let splice_root previous ~children_of old_section section =
+  let leaf (block : Model.block) = block.block_link = None && children_of block = [] in
+  let insert kept cursor chunks row =
+    match chunks with
+    | [] ->
+        let chunk = new_chunk [|row|] in
+        List.rev (chunk :: kept), [{row; chunk=Some chunk.id}]
+    | current :: rest ->
+        let size = Array.length current.entries + 1 in
+        let entry i =
+          if i = cursor then row
+          else current.entries.(if i < cursor then i else i - 1)
+        in
+        if size <= chunk_size * 2 then
+          let chunk = {current with entries=Array.init size entry} in
+          List.rev_append kept (chunk :: rest), [{row; chunk=Some chunk.id}]
+        else
+          let first = {current with entries=Array.init chunk_size entry} in
+          let second = new_chunk (Array.init (size - chunk_size) (fun i -> entry (i + chunk_size))) in
+          let second_id = Some second.id in
+          let slots = Array.fold_right (fun row tail -> {row; chunk=second_id} :: tail) second.entries [] in
+          let slots = if cursor < chunk_size then {row; chunk=Some first.id} :: slots else slots in
+          List.rev_append kept (first :: second :: rest), slots
+  in
+  let delete kept cursor chunk rest =
+    let size = Array.length chunk.entries - 1 in
+    let rest =
+      if size = 0 then rest
+      else
+        let entries = Array.init size (fun i -> chunk.entries.(if i < cursor then i else i + 1)) in
+        {chunk with entries} :: rest
+    in
+    List.rev_append kept rest
+  in
+  (* The unchanged Model suffix proves that the remaining rows can be
+     shared. The cursor walks expanded descendants, even across chunks. *)
+  let rec splice kept cursor chunks old_roots new_roots =
+    match chunks with
+    | chunk :: rest when cursor = Array.length chunk.entries && rest <> [] ->
+        splice (chunk :: kept) 0 rest old_roots new_roots
+    | _ ->
+        match old_roots, new_roots, chunks with
+        | old :: old_rest, fresh :: new_rest, chunk :: _
+          when old == fresh && cursor < Array.length chunk.entries ->
+            after_descendants kept (cursor + 1) chunks old_rest new_rest
+        | _, block :: rest, _ when old_roots == rest && leaf block ->
+            let row_key = "block:" ^ repository_key section (scoped_key section.scope (block_identity block)) in
+            if contains previous row_key then invalid_arg ("Duplicate projected occurrence: " ^ row_key);
+            let row = Block {block; scope=section.scope; row_key; header_key=key old_section.heading;
+              page_uuid=section.page.Model.page_uuid; depth=0; ancestors=[]} in
+            let body, slots = insert kept cursor chunks row in
+            Some (body, None, slots, 1)
+        | block :: rest, _, chunk :: next
+          when rest == new_roots && cursor < Array.length chunk.entries && leaf block ->
+            (match chunk.entries.(cursor) with
+             | Block row when row.depth = 0 && row.block == block ->
+                 Some (delete kept cursor chunk next, Some row.row_key, [], -1)
+             | _ -> None)
+        | _ -> None
+  and after_descendants kept cursor chunks old_roots new_roots =
+    match chunks with
+    | chunk :: rest when cursor = Array.length chunk.entries && rest <> [] ->
+        after_descendants (chunk :: kept) 0 rest old_roots new_roots
+    | chunk :: _ when cursor < Array.length chunk.entries ->
+        (match chunk.entries.(cursor) with
+         | Block row when row.depth > 0 ->
+             after_descendants kept (cursor + 1) chunks old_roots new_roots
+         | _ -> splice kept cursor chunks old_roots new_roots)
+    | _ -> splice kept cursor chunks old_roots new_roots
+  in
+  splice [] 0 old_section.body old_section.section.page.Model.page_blocks section.page.Model.page_blocks
+
+(* Fold the bounded overlay into a new index without regenerating the
+   projected rows or mutating an earlier snapshot. *)
+let compact_index base_index index_changes =
+  if Key_map.cardinal index_changes < 64 then base_index, index_changes
+  else
+    let index = Hashtbl.copy base_index in
+    Key_map.iter (fun key -> function
+      | Some row -> Hashtbl.replace index key row
+      | None -> Hashtbl.remove index key) index_changes;
+    index, Key_map.empty
+
+let reuse_root_splice previous ~children_of sections =
+  let same_unchanged old fresh = same_section old.section fresh && old.section.page == fresh.page in
+  let rec unchanged old fresh = match old, fresh with
+    | [], [] -> true
+    | prior :: rest, section :: next -> same_unchanged prior section && unchanged rest next
+    | _ -> false in
+  let rec find kept old fresh = match old, fresh with
+    | prior :: rest, section :: next when same_unchanged prior section ->
+        find (prior :: kept) rest next
+    | prior :: rest, section :: next when same_section prior.section section && unchanged rest next ->
+        Option.map (fun (body, removed, slots, count_change) ->
+          let heading = Header section and footer = Footer section in
+          let index_changes = match removed with
+            | Some id when Hashtbl.mem previous.base_index id ->
+                Key_map.add id None previous.index_changes
+            | Some id -> Key_map.remove id previous.index_changes
+            | None -> previous.index_changes in
+          let update index entry = Key_map.add (key entry.row) (Some entry) index in
+          let index_changes = List.fold_left update index_changes slots
+            |> fun index -> update (update index {row=heading; chunk=None}) {row=footer; chunk=None} in
+          let base_index, index_changes = compact_index previous.base_index index_changes in
+          make (List.rev_append kept ({section; heading; body; footer} :: rest))
+            (previous.row_count + count_change) base_index index_changes
+            previous.embedded_sources)
+          (splice_root previous ~children_of prior section)
+    | _ -> None
+  in
+  find [] previous.sections sections
+
+(* Reuse requires the same expansion state and child resolver as the
+   previous projection. The viewport checks its collapse signal. *)
+let create ?previous ?(reuse_roots = false) ~expanded ~children_of sections =
+  let reused = if reuse_roots then
+      Option.bind previous (fun previous -> reuse_root_splice previous ~children_of sections)
+    else None in
+  match reused with
+  | Some projection -> projection
+  | None -> create_full ?previous ~expanded ~children_of sections
 
 (* Lookup runs for an explicit navigation intent, before DOM polling. Its
    index counts all logical rows, including section boundaries. *)
 let find_block projection ~scope ~uuid =
   let rec find index = function
     | [] -> None
-    | Block row :: _ when row.scope = scope && row.block.Model.block_uuid = Some uuid ->
+    | Block row :: _ when row.scope = scope && Model.block_has_uuid uuid row.block ->
         Some (index, row)
     | _ :: rest -> find (index + 1) rest
   in
-  find 0 projection.rows
+  find 0 (rows projection)
+
+let key_for_uuid projection ~scope ~uuid =
+  let identity = scoped_key scope uuid in
+  List.find_map (fun section ->
+    let row_key = "block:" ^ repository_key section.section identity in
+    match row_for_key projection row_key with
+    | Some (Block row) when row.header_key = key section.heading
+        && Model.block_has_uuid uuid row.block -> Some row.row_key
+    | _ -> None) projection.sections

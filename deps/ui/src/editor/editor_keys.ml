@@ -1025,13 +1025,16 @@ let on_global_key ev =
           let seq =
             if now -. !chord_ms > chord_window_ms then [] else !chord_seq
           in
-          let cand = seq @ [ stroke ] in
+          let single = [ stroke ] in
+          let cand = seq @ single in
           let editing =
             is_editable_target (ev.Ui_services.target)
             || S.editing () <> None
           in
           let control = control_target ev in
-          let tbl = List.filter (fun (_, cid) -> chord_may_run ~target:ev.Ui_services.target ~control editing cid) tbl in
+          let tbl = List.filter (fun (binding, cid) ->
+            (is_prefix cand binding || is_prefix single binding)
+            && chord_may_run ~target:ev.Ui_services.target ~control editing cid) tbl in
           let tbl = if palette_open () then
               List.filter (fun (_, cid) -> cid = "go/search" || cid = "command-palette/toggle") tbl
             else tbl in
@@ -1082,7 +1085,7 @@ let on_global_key ev =
                 chord_seq := [];
                 (* the dead sequence's last stroke may itself complete or
                    start a binding ("t" then "x" — "x" alone could bind) *)
-                match List.find_opt (fun (s, _) -> s = [ stroke ]) tbl with
+                match List.find_opt (fun (s, _) -> s = single) tbl with
                 | Some (_, cid) -> dispatch cid
                 | None ->
                     if
@@ -1090,7 +1093,7 @@ let on_global_key ev =
                         (fun (s, _) -> List.hd s = stroke && List.length s > 1)
                         tbl
                     then begin
-                      chord_seq := [ stroke ];
+                      chord_seq := single;
                       chord_ms := now
                     end
               end
@@ -1099,7 +1102,7 @@ let on_global_key ev =
 (* -- normal-mode keys (block selection) -- *)
 
 let blocked_default ~control ev =
-  if control || input_composing ev || ac_popup_open () then false
+  if not (Keymap_data.has_custom_shortcuts ()) || control || input_composing ev || ac_popup_open () then false
   else match stroke_of ev with
   | None -> false
   | Some stroke ->
@@ -1113,9 +1116,9 @@ let blocked_default ~control ev =
                     List.map canonical_binding (String.split_on_char ' ' binding) = [stroke]) bindings
             | _ -> false
           in
-          chord_may_run ~target:ev.Ui_services.target ~control editing cid
-          && contains (Keymap_data.default_shortcut cid)
-          && not (contains (Keymap_data.effective_shortcut cid)))
+          Keymap_data.custom row && contains (Keymap_data.default_shortcut cid)
+          && not (contains (Keymap_data.effective_shortcut cid))
+          && chord_may_run ~target:ev.Ui_services.target ~control editing cid)
 
 let on_normal_key ev =
   let key = ev_key ev in
@@ -1286,9 +1289,9 @@ let is_other_block_editor uuid target =
       | None -> false)
   | _ -> false
 
-(* Only operations on the already mounted buffer may bypass an optimistic
-   split commit. Cross-block navigation, history and other structure edits
-   retain their ordered replay path. *)
+(* Keep editing the mounted buffer during an optimistic splice. Only
+   structural operations that join the same commit queue can bypass its
+   ordered replay path. *)
 let local_input_during_split uuid ev =
   match S.editing () with
   | Some e when e.S.uuid = uuid ->
@@ -1304,6 +1307,7 @@ let local_input_during_split uuid ev =
                          && (k.shift || A.can_split_optimistically uuid)
             | "Home" | "End" -> true
             | "Backspace" -> lo > 0 || hi > lo
+                || (not (k.meta || k.ctrl || k.alt || k.shift) && A.can_backspace_optimistically uuid)
             | "Delete" -> hi < len || hi > lo
             | "ArrowLeft" -> lo > 0 || hi > lo || k.shift || k.meta || k.ctrl || k.alt
             | "ArrowRight" -> hi < len || hi > lo || k.shift || k.meta || k.ctrl || k.alt
@@ -1311,6 +1315,16 @@ let local_input_during_split uuid ev =
             | "b" | "i" when (k.meta || k.ctrl) && not k.shift -> true
             | key -> String.length key = 1 && not (k.meta || k.ctrl || k.alt))
        | Edit_input.Focus | Edit_input.Blur | Edit_input.Menu _ -> false)
+  | _ -> false
+
+let ignore_pending_insert_key uuid = function
+  | Edit_input.Key ({Edit_model.key = "Enter"; meta = false; ctrl = false; alt = false; shift}, _)
+    when shift = Settings_state.doc_mode_newline () -> A.awaiting_insert ()
+  | Edit_input.Key ({Edit_model.key = "Backspace"; meta = false; ctrl = false; alt = false; _}, _)
+    when A.awaiting_insert () ->
+      (match S.editing () with
+       | Some editing -> editing.S.uuid <> uuid && editing.S.buffer = editing.S.base
+       | None -> false)
   | _ -> false
 
 (* native conduits answer caret-rect/offset-at asynchronously — a
@@ -1368,6 +1382,10 @@ and apply_input ?frame uuid ev =
       | Edit_input.Key (key, _) -> ac_popup_open () && ac_owned_key key.Edit_model.key
       | _ -> false)
   then ()
+  else
+  (* An unconfirmed insert owns Enter. Backspace from its old sink may
+     still erase buffered typing, but cannot merge the untouched row. *)
+  if ignore_pending_insert_key uuid ev then ()
   else
   if (match S.editing () with
       | Some e when S.is_draft e -> e.S.uuid <> uuid
@@ -1596,8 +1614,18 @@ and apply_input ?frame uuid ev =
           (match ev with Edit_input.Delete _ | Edit_input.Key ({key = "Backspace"; _}, _) -> true | _ -> false)
           uuid
       end;
-      match frame with
-      | Some fr when Ui_services.env_edit_units () = `Bytes -> (
+      match frame, S.editing () with
+      | Some fr, Some live
+        when Ui_services.env_paints_caret () && live.S.epoch == e.S.epoch
+             && live.S.scope = e.S.scope && live.S.uuid = uuid
+             && not (A.needs_measured_overlay live.S.model) ->
+          (* Host caret geometry follows the emitted model props. Clear any
+             previous selection overlay without a measurement round trip. *)
+          ignore (A.refresh_overlay ~frame:fr uuid)
+      | Some fr, Some live
+        when Ui_services.env_edit_units () = `Bytes
+             && live.S.epoch == e.S.epoch && live.S.scope = e.S.scope
+             && live.S.uuid = uuid -> (
           (* State publication schedules a flush. Apply the content and
              run spans before reading geometry, then paint the overlay
              in this same input task. *)

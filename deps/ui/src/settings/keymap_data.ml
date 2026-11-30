@@ -95,6 +95,7 @@ let default_shortcut id =
     (if Ui_services.env_is_mac () then default_shortcuts
      else non_mac_default_shortcuts)
 let user_shortcuts = ref Command_map.empty
+let has_custom_shortcuts () = not (Command_map.is_empty !user_shortcuts)
 let shortcut_revision = ref 0
 let revision () = !shortcut_revision
 
@@ -388,10 +389,20 @@ let global_handler = function
   | "global-prevent-default" | "misc" -> true
   | _ -> false
 
+let cached_handlers = ref None
+
 let command_handler id =
-  dispatch_items () |> unique_rows
-  |> List.find_opt (fun row -> command_id row.title = id)
-  |> Option.map handler
+  let items = current_items () in
+  let handlers = match !cached_handlers with
+    | Some (source, handlers) when source == items -> handlers
+    | _ ->
+        let handlers = Hashtbl.create 128 in
+        dispatch_items () |> unique_rows |> List.iter (fun row ->
+          let id = command_id row.title in
+          if not (Hashtbl.mem handlers id) then Hashtbl.add handlers id (handler row));
+        cached_handlers := Some (items, handlers);
+        handlers in
+  Hashtbl.find_opt handlers id
 
 let coactive a b =
   let editing = function "editor-global" | "block-editing-only" -> true | _ -> false in

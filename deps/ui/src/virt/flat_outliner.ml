@@ -26,26 +26,17 @@ let block_attrs row =
     | _ -> None in
   [ "data-projection-owner", row.scope
   ; "data-projection-key", P.key (P.Block row)
-  ; "data-projection-section", P.key (P.Header row.section)
+  ; "data-projection-section", row.header_key
   ; "data-projection-depth", string_of_int row.depth
   ; "data-projection-parent", Option.value parent ~default:""
-  ] @ (match row.section.page.Model.page_uuid with
+  ] @ (match row.page_uuid with
        | Some uuid -> ["data-pu", uuid]
        | None -> [])
 
 let block_row ~state ~library ~source : t =
  fun ctx parent ->
   let own signal = Signal.own_signal ctx.Lui_ui.ui_scope signal in
-  let same_ancestor (a : P.ancestor) (b : P.ancestor) =
-    a.ancestor_scope = b.ancestor_scope && a.ancestor_block == b.ancestor_block in
-  let same_row a b =
-    let a = block_of_row a and b = block_of_row b in
-    a.block == b.block && a.depth = b.depth && a.scope = b.scope
-    && a.section.section_key = b.section.section_key
-    && a.section.scope = b.section.scope
-    && a.section.page.Model.page_uuid = b.section.page.Model.page_uuid
-    && List.equal same_ancestor a.ancestors b.ancestors in
-  let source = own (Signal.cutoff same_row source) in
+  let source = own (Signal.cutoff P.same_row source) in
   let initial = block_of_row (Signal.get source) in
   let block_source =
     own (Signal.cutoff ( == )
@@ -214,7 +205,7 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
           | Range {last; _}
             when Signal.get state.row_count > 0 && last >= Signal.get state.row_count - 1 -> on_end ()
           | _ -> ())
-        [ virtual_rows ~source:state.rows ~key:P.key ~scroll_key:P.key
+        [ virtual_rows ~source:(Lazy.force state.rows) ~key:P.key ~scroll_key:P.key
             ~cmp:String.compare ~mount () ]) context parent in
       mounted_node := Some node;
       node)
@@ -222,14 +213,15 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
       let active = Logseq_el.own ctx (Signal.cutoff ( = )
         (Logseq_el.own ctx (Signal.map (function "" -> None | key -> Some key)
           state.editing_target))) in
+      let estimate_block_height = 32. in
       let estimate_height = function
         | P.Header _ -> 64.
         | P.Footer _ when Option.is_some section_minimum_height -> 200.
-        | P.Block _ | P.Footer _ -> 32. in
-      Lazy_children.lazy_rows ~key:P.key ~cmp:String.compare ~mount ~initial_rows:16
-        ~active_key:(Some active) ~estimate_height
+        | P.Block _ | P.Footer _ -> estimate_block_height in
+      Lazy_children.main_rows ~mount ~active_key:active ~estimate_height ~estimate_block_height
         ~on_scroll_target:(Outline_viewport_state.register_scroll_target state)
-        ~on_end:(fun () -> if Signal.get state.row_count > 0 then on_end ()) state.rows
+        ~on_window_target:(Outline_viewport_state.register_window_target state)
+        ~on_end:(fun () -> if Signal.get state.row_count > 0 then on_end ()) state.projection
   | None ->
       let windowed count = Virt_list.enabled ~virtualize:true count in
       let eager_rows : t = fun rows_ctx rows_parent ->
@@ -239,7 +231,7 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
             Option.iter (fun measured -> measured.Virt_list.observe_eager rows_ctx ~root_id)
               body_measurements)
           measurements;
-        keyed ~source:state.rows ~key:P.key ~cmp:String.compare ~mount
+        keyed ~source:(Lazy.force state.rows) ~key:P.key ~cmp:String.compare ~mount
           rows_ctx rows_parent
       in
       reactive ~equal:(fun a b -> windowed a = windowed b)
@@ -259,7 +251,7 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
                      section_measurements.Virt_list.on_width_change width;
                      Option.iter (fun measured -> measured.Virt_list.on_width_change width) body_measurements)
                    measurements)
-              ~estimate_size:(fun _ -> 32.) ~on_end state.rows
+              ~estimate_size:(fun _ -> 32.) ~on_end (Lazy.force state.rows)
           else eager_rows)
         state.row_count
   in

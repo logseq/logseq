@@ -251,9 +251,15 @@ let hidden_tag_ident (ident : string) : bool =
        ; "logseq.class/Code-block"; "logseq.class/Quote-block"
        ; "logseq.class/Math-block"; "logseq.class/Pdf-annotation" ]
 
+let editing_occurrence ctx ~scope uuid =
+  let own signal = Signal.own_signal ctx.Lui_ui.ui_scope signal in
+  let target = Some (uuid, scope) in
+  own (Signal.cutoff Bool.equal
+    (own (Signal.map ((=) target) (S.editing_target_sig ()))))
+
 (* cljs block-control-icon-size: heading chrome sizes differ, collapsed
    bullets shrink *)
-let control_wrap ?on_toggle ?siblings ?hover ~scope ~collapse_scope ~library uuid
+let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~library uuid
     (b : Model.block) : t =
  fun ctx parent ->
   Settings_state.ensure ctx;
@@ -272,16 +278,7 @@ let control_wrap ?on_toggle ?siblings ?hover ~scope ~collapse_scope ~library uui
         (match List.find_index (fun b -> b.Model.block_uuid = Some uuid) siblings with
          | Some i -> i > 0 && i < List.length siblings - 1
          | None -> false)
-    | None ->
-        (match S.find_parent_in_scope ~scope uuid with
-         | Some (parent, i) ->
-             let siblings =
-               match parent with
-               | Some p -> S.children_of p
-               | None -> S.blocks_in_scope scope
-             in
-             i > 0 && i < List.length siblings - 1
-         | None -> false)
+    | None -> S.has_siblings_on_both_sides ~scope uuid
   in
   let heading_attrs =
     ( "data-has-children"
@@ -291,6 +288,9 @@ let control_wrap ?on_toggle ?siblings ?hover ~scope ~collapse_scope ~library uui
     | Some lvl -> [ ("data-heading", string_of_int lvl) ]
     | None -> [])
   in
+  let editing = match editing with
+    | Some signal -> signal
+    | None -> editing_occurrence ctx ~scope uuid in
   (* one derived signal for all collapse-driven classes in this row —
      a fresh map per class_signal triples the subscriptions on every
      S.set publish. Owned into the row's scope so the collapse_sig
@@ -404,16 +404,11 @@ let control_wrap ?on_toggle ?siblings ?hover ~scope ~collapse_scope ~library uui
                  else "transparent") cs)
                ~data_attrs:
                  (reactive
-                    (fun e ->
-                      let editing =
-                        match e with
-                        | Some e -> e.S.uuid = uuid && e.S.scope = scope
-                        | None -> false
-                      in
+                    (fun editing ->
                       [ ("data-blockid", uuid)
                       ; ("draggable", string_of_bool (not (Ui_services.env_publishing ())))
                       ; ("data-empty-bullet", string_of_bool (empty_bullet && not editing)) ])
-                    (S.editing_sig ()))
+                    editing)
                [ (match node_icon ~library b with
                   | Some icon -> icon_el uuid icon
                   | None when order_list ->
@@ -571,13 +566,12 @@ let content_wrapper ?highlight ~scope ~editable uuid (b : Model.block) : t =
     ; row ~key:("bic-" ^ uuid) ~cross:`center []
     ]
 
-let content_or_editor ?highlight ~editable uuid scope (b : Model.block) : t =
- fun ctx parent ->
+let content_or_editor ?highlight ~editable ~editing uuid scope (b : Model.block) : t =
   (* cljs unmounts .block-content while editing and removes the editor
      entirely in normal mode — .block-title-wrap must be absent for the
      edited block or e2e counts a stale title *)
 
-  (reactive
+  reactive
     (fun editing ->
       match b.Model.block_asset_type with
       | Some _ ->
@@ -609,17 +603,7 @@ let content_or_editor ?highlight ~editable uuid scope (b : Model.block) : t =
                 in
                 editor_el ~cls uuid scope
               else content_wrapper ?highlight ~scope ~editable uuid b))
-    (* the derivation outlives the mount unless it's owned into the
-       row's scope — editing_sig is shared *)
-    (Logseq_el.own ctx
-       (Signal.map
-          (fun e ->
-            match e with
-            | Some e -> e.S.uuid = uuid && e.S.scope = scope
-
-            | None -> false)
-          (S.editing_sig ()))))
-    ctx parent
+    editing
 
 (* -- tags chips (components/block.cljs tags-cp): sibling of the content
    wrapper so they stay visible while the block is being edited. Tags that
@@ -895,15 +879,76 @@ let rec block_row
 
 (* The title/editor row; properties, query results and children follow
    in the block shell. *)
-and row_main ?extras ?bottom_expanded_state ~editable ~library scope (b : Model.block) : t =
+and row_main ?extras ?bottom_expanded_state ?(flat = false) ~editable ~library scope (b : Model.block) : t =
  fun ctx parent ->
   let uuid = Option.value b.block_uuid ~default:"" in
+  let editing = editing_occurrence ctx ~scope uuid in
   let key = block_key b in
   let row_hover =
     if Ui_services.env_native_block_controls () then
       Some (Signal.state (Signal.signal_owner (S.collapse_sig ())) false)
     else None
   in
+  let content =
+    [ content_wrap key b
+        [ Ui_components.with_props
+            [ Ui_components.Prop.padding_right 4 ]
+            (column ~key:("cei-" ^ key)
+            ~style_class:"block-content-or-editor-inner"
+            ~grow:1. ~min_width:0
+            [ row ~key:("row-" ^ key)
+                ~style_class:"block-row"
+                ~grow:1. ~gap:4 ~cross:`center
+                ~min_width:0
+                ([ Properties_area.block_left_chips ~scope ~uuid ~page_title:false
+                ; (if Comments.is_comments_area b then
+                     Comments.area_view uuid b
+                   else
+                     content_or_editor ~editable ~editing uuid
+                       scope b)
+                ] @ (match extras with None -> []
+                     | Some extras -> Option.to_list (extras.right_of_block b))
+                @ [ row ~key:("br-" ^ key)
+                    ~style_class:"ls-block-right"
+                    ~gap:4 ~cross:`center
+                    ~data_attrs:
+                      [ ( "style"
+                        , "flex-shrink:0;\
+                           position:relative;\
+                           align-self:flex-start" )
+                      ]
+                    [ (* cljs .ls-block-right order:
+                         positioned-properties
+                         :block-right (priority pill)
+                         then tag chips *)
+                      Properties_area.block_right_chips ~scope
+                        ~uuid
+                    ; (* a comments area's tag chips stay
+                         hidden — the area view already
+                         announces itself *)
+                      if Comments.is_comments_area b then
+                        spacer ~key:("tags-" ^ uuid) []
+                      else tags_el uuid b
+                    ]
+                ])
+            ])
+        ]
+    ; (* cljs .flex.flex-col.w-full inner column:
+         .positioned-properties.block-below pills sit
+         below the content-or-editor cell, before the
+         reactions and the .ls-block-content-indent
+         properties area *)
+      Properties_area.block_below_pills ?expanded_state:bottom_expanded_state ~scope ~uuid
+    ] in
+  let content =
+    (* The flat native outliner lays these siblings out in its content column. *)
+    if flat && Ui_services.env_paints_caret () then content
+    else [column ~key:("col2-" ^ key) ~min_width:0
+      [row ~key:("bmc-" ^ key) ~gap:8
+        [column ~key:("col3-" ^ key) ~grow:1. ~min_width:0 content]]] in
+  let reactions = match b.Model.block_db_id with
+    | None -> Logseq_el.nothing
+    | Some _ -> Comments_view.reactions_el uuid in
   (* data-has-heading feeds block.css selectors — rides ~data_attrs *)
   (row ~key:("main-" ^ key)
       ~style_class:"block-main-container" ~gap:4 ~min_height:24
@@ -917,68 +962,9 @@ and row_main ?extras ?bottom_expanded_state ~editable ~library scope (b : Model.
           ((match block_heading_lvl b with
             | Some lvl -> [ ("data-has-heading", string_of_int lvl) ]
             | None -> []))
-        [ control_wrap ?hover:row_hover ~scope ~collapse_scope:scope ~library uuid b
+        [ control_wrap ?hover:row_hover ~editing ~scope ~collapse_scope:scope ~library uuid b
         ; column ~key:("col-" ^ key) ~grow:1. ~min_width:0
-            [ column ~key:("col2-" ^ key) ~min_width:0
-                [ row ~key:("bmc-" ^ key)
-                     ~gap:8
-                    [ column ~key:("col3-" ^ key) ~grow:1. ~min_width:0
-                        [ content_wrap key b
-                            [ Ui_components.with_props
-                                [ Ui_components.Prop.padding_right 4 ]
-                                (column ~key:("cei-" ^ key)
-                                ~style_class:"block-content-or-editor-inner"
-                                ~grow:1. ~min_width:0
-                                [ row ~key:("row-" ^ key)
-                                    ~style_class:"block-row"
-                                    ~grow:1. ~gap:4 ~cross:`center
-                                    ~min_width:0
-                                    ([ Properties_area.block_left_chips ~scope ~uuid ~page_title:false
-                                    ; (if Comments.is_comments_area b then
-                                         Comments.area_view uuid b
-                                       else
-                                         content_or_editor ~editable uuid
-                                           scope b)
-                                    ] @ (match extras with None -> []
-                                         | Some extras -> Option.to_list (extras.right_of_block b))
-                                    @ [ row ~key:("br-" ^ key)
-                                        ~style_class:"ls-block-right"
-                                        ~gap:4 ~cross:`center
-                                        ~data_attrs:
-                                          [ ( "style"
-                                            , "flex-shrink:0;\
-                                               position:relative;\
-                                               align-self:flex-start" )
-                                          ]
-                                        [ (* cljs .ls-block-right order:
-                                             positioned-properties
-                                             :block-right (priority pill)
-                                             then tag chips *)
-                                          Properties_area.block_right_chips ~scope
-                                            ~uuid
-                                        ; (* a comments area's tag chips stay
-                                             hidden — the area view already
-                                             announces itself *)
-                                          if Comments.is_comments_area b then
-                                            spacer ~key:("tags-" ^ uuid) []
-                                          else tags_el uuid b
-                                        ]
-                                    ])
-                                ])
-                            ]
-                        ; (* cljs .flex.flex-col.w-full inner column:
-                             .positioned-properties.block-below pills sit
-                             below the content-or-editor cell, before the
-                             reactions and the .ls-block-content-indent
-                             properties area *)
-                          Properties_area.block_below_pills ?expanded_state:bottom_expanded_state ~scope ~uuid
-                        ]
-                    ]
-                ]
-            ; (match b.Model.block_db_id with
-               | None -> Logseq_el.nothing
-               | Some _ -> Comments_view.reactions_el uuid)
-            ]
+            (content @ [reactions])
         ])
     ctx parent
 
@@ -1048,19 +1034,23 @@ and row_sig ?extras ?depth_signal ?(flat = false) ~depth ~editable ~library ~vir
      last paint — per-uuid gens compare [ia]@[ib] so re-touching a
      previously invalidated entity still remounts *)
   let gen_bumped (b : Model.block) ia ib =
+    let module Gens = Render_inline.Uuid_gens in
     let uuid = Option.value b.Model.block_uuid ~default:"" in
     (* the painted title — committed-buffer overrides paint before the
        worker's canon row lands, so the stored block_title can be "" *)
     let title = S.title_for uuid b.Model.block_title in
-    Render_inline.Uuid_gens.exists
-      (fun u g ->
-        match Render_inline.Uuid_gens.find_opt u ia with
-        | Some g' when g' = g -> false
-        | _ ->
-            List.mem u b.Model.block_tag_uuids
-            || contains_sub title ("[[" ^ u ^ "]]")
-            || contains_sub title ("((" ^ u ^ "))"))
-      ib
+    List.exists (fun u ->
+      match Gens.find_opt u ib with
+      | Some _ as current -> Gens.find_opt u ia <> current
+      | None -> false)
+      b.Model.block_tag_uuids
+    || ((String.contains title '[' || String.contains title '(')
+        && Gens.exists
+          (fun u g ->
+            Gens.find_opt u ia <> Some g
+            && (contains_sub title ("[[" ^ u ^ "]]")
+                || contains_sub title ("((" ^ u ^ "))")))
+          ib)
   in
   (track_mounted_row ~scope b0
     (with_editor_font
@@ -1084,7 +1074,7 @@ and row_sig ?extras ?depth_signal ?(flat = false) ~depth ~editable ~library ~vir
           (fun ((a : Model.block), ga, ia) ((b : Model.block), gb, ib) ->
           a == b && ga = gb && not (gen_bumped a ia ib))
         (fun ((b : Model.block), _g, _i) ->
-          row_main ?extras ~bottom_expanded_state ~editable ~library scope b)
+          row_main ?extras ~bottom_expanded_state ~flat ~editable ~library scope b)
         (Logseq_el.own ctx
            (Signal.map2
               (fun (b : Model.block) (_tick : int) ->
@@ -1255,6 +1245,7 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = []) ?highlight
      exist before the per-row signals below *)
   S.ensure ctx;
   (let uuid = Option.value b.block_uuid ~default:"" in
+  let editing = editing_occurrence ctx ~scope:collapse_scope uuid in
   let editable = not (Ui_services.env_publishing ()) in
   if depth = 0 && editable then begin
     let remove = S.register_block_source ~scope:collapse_scope ~kind:S.Outliner (fun () -> [b]) in
@@ -1291,7 +1282,7 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = []) ?highlight
           Signal.set hover false;
           Runtime.flush ()) row_hover)
         ~data_attrs:(heading_attrs b)
-        [ control_wrap ?hover:row_hover ~on_toggle ~siblings ~scope:collapse_scope ~collapse_scope ~library uuid b
+        [ control_wrap ?hover:row_hover ~editing ~on_toggle ~siblings ~scope:collapse_scope ~collapse_scope ~library uuid b
         ; column ~key:("col-" ^ key) ~grow:1.
             [ column ~key:("col2-" ^ key)
                 [ row ~key:("bmc-" ^ key)
@@ -1305,7 +1296,7 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = []) ?highlight
                                     ~style_class:"block-row"
                                     ~grow:1. ~gap:4 ~cross:`center
                                     [ Properties_area.block_left_chips ~scope:"reference" ~uuid
-                                    ; content_or_editor ?highlight ~editable uuid collapse_scope b
+                                    ; content_or_editor ?highlight ~editable ~editing uuid collapse_scope b
                                     ; row ~key:("br-" ^ key)
                                         ~style_class:"ls-block-right"
                                         ~gap:4 ~cross:`center

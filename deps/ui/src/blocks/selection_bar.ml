@@ -283,14 +283,19 @@ let install_listeners () =
                      | None -> ())
                  0)))
 
+let bar_hidden (state : S.t) popup cmdk dialog =
+  popup || cmdk || Option.is_some dialog || Option.is_some state.S.editing
+  || not state.S.action_bar || S.String_set.is_empty state.S.selected
+
 let same_bar_state (left, lp, lc, ld, lm) (right, rp, rc, rd, rm) =
-  S.String_set.equal left.S.selected right.S.selected
-  && left.S.selection_scope = right.S.selection_scope
-  && left.S.action_bar = right.S.action_bar
-  && left.S.editing = None = (right.S.editing = None)
-  && lp = rp && lc = rc
-  && ld = None = (rd = None)
-  && lm.Model.context_revision = rm.Model.context_revision
+  let left_hidden = bar_hidden left lp lc ld in
+  let right_hidden = bar_hidden right rp rc rd in
+  (* An edit advances the context revision even while this branch is empty. *)
+  if left_hidden || right_hidden then left_hidden = right_hidden
+  else
+    S.String_set.equal left.S.selected right.S.selected
+    && left.S.selection_scope = right.S.selection_scope
+    && lm.Model.context_revision = rm.Model.context_revision
 
 let rec view ~model () : t =
  (* mount-order independent: ensure creates the editor state on first
@@ -317,10 +322,7 @@ and node ~model () : t =
    let dialog = Properties_dialog.state_signal ctx.Lui_ui.ui_scheduler in
    reactive ~equal:same_bar_state
      (fun (state : S.t) popup cmdk dialog (model : Model.t) ->
-       if
-         popup || cmdk || dialog <> None || state.S.editing <> None
-         || not state.S.action_bar
-       then Logseq_el.nothing
+       if bar_hidden state popup cmdk dialog then Logseq_el.nothing
        else
          let sel = Editor_actions.selected_uuids () in
          match

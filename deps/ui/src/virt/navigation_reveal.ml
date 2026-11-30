@@ -51,7 +51,7 @@ let locate state uuid =
         | P.Header section :: _ when section.page.Model.page_uuid = Some uuid ->
             Some {key = P.key (P.Header section); scope = "main"; index}
         | _ :: rest -> header (index + 1) rest in
-      header 0 projection.P.rows
+      header 0 (P.rows projection)
   | Some path ->
     (* Comments and other ordinary content may belong to a projected ancestor.
        The exact descendant must still be verified inside that same row. *)

@@ -188,9 +188,25 @@ let test_emit_structure ~env () =
 
 let test_empty_line_pad ~env () =
   let h = mount_editor ~env "" in
-  (* an empty buffer still emits a pad so the caret has somewhere to
-     land *)
-  check "pad on empty buffer" (cls_nodes h "ed-pad" <> [])
+  let pads = cls_ids h "ed-pad" in
+  eqi "pad on empty buffer" 1 (List.length pads);
+  check "empty caret span" (DM.string_prop (sink_node h) "runs" = Some "0,0,z");
+  send h (In (E.Insert "x"));
+  let line = List.hd (cls_nodes h "ed-line") in
+  let children = DM.children (tree h) line.DM.id in
+  check "Typing keeps the same pad after the text"
+    (match children with
+     | [run; pad] -> DM.string_prop run "text" = Some "x" && pads = [pad.DM.id]
+     | _ -> false);
+  check "The sink spans match the text and the pad"
+    (DM.string_prop (sink_node h) "runs" = Some "0,1,p;1,1,z");
+  send h (In (E.Insert "\ny"));
+  eqi "A newline mounts a second line" 2 (List.length (cls_nodes h "ed-line"));
+  check "Adding a line keeps the first line and pad"
+    (List.mem line.DM.id (cls_ids h "ed-line")
+     && List.for_all (fun id -> List.mem id (cls_ids h "ed-pad")) pads);
+  check "The sink includes each line's caret pad in document order"
+    (DM.string_prop (sink_node h) "runs" = Some "0,1,p;1,1,z;2,3,p;3,3,z")
 
 (* ---------- shape-gated rebuild ---------- *)
 
@@ -561,6 +577,7 @@ let test_canonical_tag_pill ~env () =
 let run ~env =
   test_emit_structure ~env ();
   test_canonical_tag_pill ~env ();
+  test_empty_line_pad ~env ();
   test_incremental ();
   test_shape_gated ~env ();
   test_overlay ~env ();
@@ -573,9 +590,6 @@ let run ~env =
    mount_editor ~units:M.U16 — under native byte semantics a U16 model
    would mis-step over multi-byte text, so they do not run natively *)
 let run_web ~env =
-  (* the empty-line pad exists only on the U16 surface: at Bytes the
-     pad count differs, so this scenario stays web-side *)
-  test_empty_line_pad ~env ();
   test_u16 ();
   test_offset_shift_work ~env ();
   test_web_flow ~env ();

@@ -25,7 +25,8 @@ type section_measurements =
   ; observe_eager : Lui_ui.ui_context -> root_id:string -> unit
   }
 
-let section_spacings ?(blocks_only = false) ctx ~minimum ~(rows : P.row list Signal.signal) =
+let section_spacings ?(blocks_only = false) ctx ~minimum ~rows =
+  let rows = Lazy.force rows in
   let epsilon = 0.25 in
   let row_info : (string, string * string) Hashtbl.t = Hashtbl.create 256 in
   let extents : (string, float) Hashtbl.t = Hashtbl.create 256 in
@@ -93,7 +94,7 @@ let section_spacings ?(blocks_only = false) ctx ~minimum ~(rows : P.row list Sig
     | P.Footer section ->
         P.key (P.Footer section), P.key (P.Header section), "footer"
     | P.Block row ->
-        P.key (P.Block row), P.key (P.Header row.section), "block"
+        row.row_key, row.header_key, "block"
   in
   let rebuild current =
     rows_now := current;

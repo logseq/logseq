@@ -423,6 +423,28 @@ let map_list_where (here : block -> bool) (f : block list -> block list)
   in
   map_list blocks
 
+let block_has_uuid uuid block =
+  match block.block_uuid with
+  | Some id -> String.equal id uuid
+  | None -> false
+
+let starts_with_block uuid = function
+  | first :: _ -> block_has_uuid uuid first
+  | [] -> false
+
+let block_followed_by page ~before uuid =
+  let rec after_block = function
+    | block :: rest when block_has_uuid uuid block -> Some rest
+    | _ :: rest -> after_block rest
+    | [] -> None in
+  let rec find blocks =
+    match after_block blocks with
+    | Some _ as found -> found
+    | None -> List.find_map (fun block -> find block.block_children) blocks in
+  match find page.page_blocks with
+  | Some (next :: _) when block_has_uuid before next -> Some next
+  | _ -> None
+
 (* optimistic Enter: retitle the split block and insert the new block as
    its next sibling (or first child when the op expands into children).
    The worker delta stays authoritative — it lands ~100ms later with the
@@ -431,7 +453,7 @@ let split_insert ?(above = false) (page : page) ~uuid ~before ~(new_block : bloc
     : page option =
   let[@tail_mod_cons] rec edit = function
     | [] -> []
-    | block :: rest when block.block_uuid = Some uuid ->
+    | block :: rest when block_has_uuid uuid block ->
         let block =
           if block.block_title = before then block
           else {block with block_title = before} in
@@ -442,27 +464,26 @@ let split_insert ?(above = false) (page : page) ~uuid ~before ~(new_block : bloc
   in
   Option.map
     (fun blocks' -> { page with page_blocks = blocks' })
-    (map_list_where
-       (fun b -> b.block_uuid = Some uuid)
-       edit page.page_blocks)
+    (map_list_where (block_has_uuid uuid) edit page.page_blocks)
 
-(* optimistic indent: move the selected run under its previous sibling so
-   the reparent repaints synchronously (the async worker refresh then
-   reconciles an identical structure instead of remounting the editing
-   textarea mid-flight — e2e boundingBox races that remount). Returns None
-   when nothing moves; worker refresh stays authoritative. *)
-let delete_block (page : page) uuid : page option =
-  let changed = ref false in
-  let rec remove blocks =
-    List.filter_map
-      (fun b ->
-        if b.block_uuid = Some uuid then (changed := true; None)
-        else Some { b with block_children = remove b.block_children })
-      blocks
+(* Remove the row from its sibling list and leave unrelated rows intact. *)
+let delete_block ?before (page : page) uuid : page option =
+  let matches = block_has_uuid uuid in
+  let removed = ref false in
+  let[@tail_mod_cons] rec remove = function
+    | [] -> []
+    | (b :: rest as blocks) when matches b ->
+        let adjacent = match before with
+          | None -> true
+          | Some next -> starts_with_block next rest in
+        if adjacent then (removed := true; rest) else blocks
+    | b :: rest -> b :: remove rest
   in
-  let blocks = remove page.page_blocks in
-  if !changed then Some { page with page_blocks = blocks } else None
+  match map_list_where matches remove page.page_blocks with
+  | Some blocks when !removed -> Some {page with page_blocks = blocks}
+  | _ -> None
 
+(* Move the selected run beneath its previous sibling before worker refresh. *)
 let indent_blocks (page : page) (uuids : string list) : page option =
   let sel = List.sort_uniq compare uuids in
   let is_sel b =
