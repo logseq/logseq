@@ -75,7 +75,11 @@ let rec simplify = function
   | c -> Some c
 
 let tree_to_dsl (t : clause) : string =
-  match simplify t with None -> "" | Some c -> to_dsl c
+  (* Keep an explicit child group distinct from the top-level Filter. *)
+  match t with
+  | COp (("and" | "or"), [ COp _ ]) -> to_dsl t
+  | _ ->
+      match simplify t with None -> "" | Some c -> to_dsl c
 
 (* ---------- dsl parse (edn -> clause tree) ---------- *)
 
