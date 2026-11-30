@@ -1,6 +1,7 @@
 (ns logseq.db-sync.worker.auth
   (:require [clojure.string :as string]
             [logseq.common.authorization :as authorization]
+            [lambdaisland.glogi :as log]
             [logseq.db-sync.common :as common]
             [logseq.db-sync.index :as index]
             [promesa.core :as p]))
@@ -68,7 +69,7 @@
       (and (number? exp)
            (<= exp now-s)))))
 
-(defn auth-claims [request env]
+(defn- verified-auth-claims [request env]
   (let [token (token-from-request request)]
     (if (string? token)
       (if (expired-token? token)
@@ -85,6 +86,43 @@
                          :else
                          (p/rejected error))))))
       (p/resolved nil))))
+
+;; Owner allowlist (DB_SYNC_ALLOWED_USER_IDS)
+
+(defn- allowed-user-ids
+  "Set of Cognito subject ids from DB_SYNC_ALLOWED_USER_IDS (comma or whitespace
+  separated), or nil when the variable is unset or blank (no allowlist)."
+  [env]
+  (let [v (some-> env (aget "DB_SYNC_ALLOWED_USER_IDS"))]
+    (when (and (string? v) (not (string/blank? v)))
+      (->> (string/split v #"[\s,]+")
+           (remove string/blank?)
+           set
+           not-empty))))
+
+(defn- enforce-allowlist
+  [env claims]
+  (if-let [allowed (allowed-user-ids env)]
+    (let [sub (some-> claims (aget "sub"))]
+      (if (and (string? sub) (contains? allowed sub))
+        claims
+        (do
+          (when claims
+            (log/warn :db-sync/user-not-allowed {:sub sub}))
+          nil)))
+    claims))
+
+(defn allowlisted-user?
+  "True only when an owner allowlist is configured and contains user-id. The
+  owner of a self-hosted server does not need the Logseq sync-group check."
+  [env user-id]
+  (boolean
+   (when-let [allowed (allowed-user-ids env)]
+     (and (string? user-id) (contains? allowed user-id)))))
+
+(defn auth-claims [request env]
+  (p/let [claims (verified-auth-claims request env)]
+    (enforce-allowlist env claims)))
 
 (defn personal-access-token?
   [token]
@@ -108,7 +146,7 @@
     "both" "logseq/read logseq/write"
     nil))
 
-(defn semantic-auth-claims
+(defn- semantic-auth-claims*
   [request env]
   (let [token (token-from-request request)]
     (if (personal-access-token? token)
@@ -125,3 +163,8 @@
                  "pat_graph_id" (:graph-id pat)}))
         (p/resolved nil))
       (auth-claims request env))))
+
+(defn semantic-auth-claims
+  [request env]
+  (p/let [claims (semantic-auth-claims* request env)]
+    (enforce-allowlist env claims)))

@@ -792,3 +792,42 @@
                (p/catch (fn [error]
                           (is false (str error))
                           (done)))))))
+
+(defn- <pat-create-with-jwt-claims
+  "POST a PAT with a login JWT whose claims carry no cognito:groups (so the
+  sync-group check would call the upstream user_info endpoint). Returns
+  {:status .. :fetch-calls ..}."
+  [env sub]
+  (let [fetch-calls (atom [])
+        request (pat-management-request
+                 "POST" "/api/v1/personal-access-tokens"
+                 {:graph-id "graph-1" :permission "read"})
+        original-fetch js/fetch]
+    (set! js/fetch (fn [url & _]
+                     (swap! fetch-calls conj (str url))
+                     (p/resolved #js {:ok false})))
+    (-> (p/with-redefs [authorization/verify-jwt (fn [_ _] (p/resolved #js {"sub" sub}))
+                        index/<semantic-graph-get (fn [_ _ graph-id] (p/resolved {:graph-id graph-id}))
+                        common/<d1-run (fn [& _] (p/resolved #js {:success true}))]
+          (p/let [response (dispatch/handle-worker-fetch request env)]
+            {:status (.-status response) :fetch-calls @fetch-calls}))
+        (p/finally (fn [] (set! js/fetch original-fetch))))))
+
+(deftest pat-create-owner-allowlist-skips-sync-group-check-test
+  (async done
+         (-> (p/let [owner (<pat-create-with-jwt-claims
+                            #js {"DB" #js {} "DB_SYNC_ALLOWED_USER_IDS" "owner-1"} "owner-1")
+                     other (<pat-create-with-jwt-claims
+                            #js {"DB" #js {} "DB_SYNC_ALLOWED_USER_IDS" "owner-1"} "someone-else")
+                     no-allowlist (<pat-create-with-jwt-claims #js {"DB" #js {}} "owner-1")]
+               (is (= 201 (:status owner)))
+               (is (empty? (:fetch-calls owner)))
+               (is (= 401 (:status other)))
+               (is (empty? (:fetch-calls other)))
+               ;; unchanged behaviour: without an allowlist the group check runs
+               (is (= 403 (:status no-allowlist)))
+               (is (= 1 (count (:fetch-calls no-allowlist)))))
+             (p/then (fn [] (done)))
+             (p/catch (fn [error]
+                        (is false (str error))
+                        (done))))))

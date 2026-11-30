@@ -133,7 +133,9 @@
         user-id (aget claims "sub")]
     (if-not (string? user-id)
       (http/unauthorized)
-      (p/let [rtc-user? (<rtc-user? request claims)]
+      (p/let [rtc-user? (if (auth/allowlisted-user? env user-id)
+                          true
+                          (<rtc-user? request claims))]
         (cond
           (not rtc-user?)
           (http/forbidden)

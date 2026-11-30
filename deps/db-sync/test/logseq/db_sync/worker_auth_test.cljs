@@ -1,6 +1,8 @@
 (ns logseq.db-sync.worker-auth-test
   (:require [cljs.test :refer [async deftest is]]
             [logseq.common.authorization :as authorization]
+            [logseq.db-sync.common :as common]
+            [logseq.db-sync.index :as index]
             [logseq.db-sync.worker.auth :as auth]
             [promesa.core :as p]))
 
@@ -101,6 +103,113 @@
                  (p/let [claims (auth/auth-claims request #js {})]
                    (is (nil? claims))
                    (is (false? @verify-called?))))
+               (p/then (fn [] (done)))
+               (p/catch (fn [error]
+                          (is false (str error))
+                          (done)))))))
+
+(defn- bearer-request [path token]
+  (js/Request. (str "http://localhost" path)
+               #js {:headers #js {"authorization" (str "Bearer " token)}}))
+
+(defn- claims-for-token [token _env]
+  (js/Promise.resolve #js {"sub" token}))
+
+(defn- <claims-sub
+  [f request env]
+  (p/let [claims (f request env)]
+    (some-> claims (aget "sub"))))
+
+(deftest auth-claims-without-allowlist-is-unchanged-test
+  (async done
+         (-> (p/with-redefs [authorization/verify-jwt claims-for-token]
+               (p/let [unset (<claims-sub auth/auth-claims (bearer-request "/graphs" "user-a") #js {})
+                       blank (<claims-sub auth/auth-claims (bearer-request "/graphs" "user-a")
+                                          #js {"DB_SYNC_ALLOWED_USER_IDS" " , "})]
+                 (is (= "user-a" unset))
+                 (is (= "user-a" blank))))
+             (p/then (fn [] (done)))
+             (p/catch (fn [error]
+                        (is false (str error))
+                        (done))))))
+
+(deftest auth-claims-owner-allowlist-test
+  (async done
+         (let [env #js {"DB_SYNC_ALLOWED_USER_IDS" "user-a, user-b  user-c"}]
+           (-> (p/with-redefs [authorization/verify-jwt claims-for-token]
+                 (p/let [a (<claims-sub auth/auth-claims (bearer-request "/graphs" "user-a") env)
+                         c (<claims-sub auth/auth-claims (bearer-request "/graphs" "user-c") env)
+                         other (<claims-sub auth/auth-claims (bearer-request "/graphs" "user-x") env)
+                         no-token (<claims-sub auth/auth-claims (js/Request. "http://localhost/graphs") env)]
+                   (is (= "user-a" a))
+                   (is (= "user-c" c))
+                   (is (nil? other))
+                   (is (nil? no-token))))
+               (p/then (fn [] (done)))
+               (p/catch (fn [error]
+                          (is false (str error))
+                          (done)))))))
+
+(deftest auth-claims-allowlist-does-not-swallow-verification-errors-test
+  (async done
+         (-> (p/with-redefs [authorization/verify-jwt
+                             (fn [_ _] (p/rejected (ex-info "jwks" {})))]
+               (p/let [result (-> (auth/auth-claims (bearer-request "/graphs" "user-a")
+                                                    #js {"DB_SYNC_ALLOWED_USER_IDS" "user-a"})
+                                  (p/then (fn [_] :resolved))
+                                  (p/catch (fn [error] (ex-message error))))]
+                 (is (= "jwks" result))))
+             (p/then (fn [] (done)))
+             (p/catch (fn [error]
+                        (is false (str error))
+                        (done))))))
+
+(deftest allowlisted-user-test
+  (is (false? (auth/allowlisted-user? #js {} "user-a")))
+  (is (false? (auth/allowlisted-user? #js {"DB_SYNC_ALLOWED_USER_IDS" ""} "user-a")))
+  (is (true? (auth/allowlisted-user? #js {"DB_SYNC_ALLOWED_USER_IDS" "user-a,user-b"} "user-b")))
+  (is (false? (auth/allowlisted-user? #js {"DB_SYNC_ALLOWED_USER_IDS" "user-a"} "user-b")))
+  (is (false? (auth/allowlisted-user? #js {"DB_SYNC_ALLOWED_USER_IDS" "user-a"} nil))))
+
+(defn- pat-env [allowed]
+  (let [env #js {"DB" #js {}}]
+    (when allowed
+      (aset env "DB_SYNC_ALLOWED_USER_IDS" allowed))
+    env))
+
+(defn- <semantic-pat-sub
+  [env]
+  (let [request (bearer-request "/semantic/pages" "logseq_pat_abc")]
+    (p/with-redefs [index/<personal-access-token-by-hash
+                    (fn [_ _]
+                      (p/resolved {:id "pat-1"
+                                   :user-id "user-a"
+                                   :graph-id "graph-1"
+                                   :permission "both"
+                                   :expires-at (+ (common/now-ms) 100000)}))]
+      (<claims-sub auth/semantic-auth-claims request env))))
+
+(deftest semantic-auth-claims-pat-owner-allowlist-test
+  (async done
+         (-> (p/let [unset (<semantic-pat-sub (pat-env nil))
+                     allowed (<semantic-pat-sub (pat-env "user-a"))
+                     other (<semantic-pat-sub (pat-env "user-b"))]
+               (is (= "user-a" unset))
+               (is (= "user-a" allowed))
+               (is (nil? other)))
+             (p/then (fn [] (done)))
+             (p/catch (fn [error]
+                        (is false (str error))
+                        (done))))))
+
+(deftest semantic-auth-claims-jwt-owner-allowlist-test
+  (async done
+         (let [env #js {"DB_SYNC_ALLOWED_USER_IDS" "user-a"}]
+           (-> (p/with-redefs [authorization/verify-jwt claims-for-token]
+                 (p/let [a (<claims-sub auth/semantic-auth-claims (bearer-request "/semantic/pages" "user-a") env)
+                         x (<claims-sub auth/semantic-auth-claims (bearer-request "/semantic/pages" "user-x") env)]
+                   (is (= "user-a" a))
+                   (is (nil? x))))
                (p/then (fn [] (done)))
                (p/catch (fn [error]
                           (is false (str error))
