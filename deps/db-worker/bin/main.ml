@@ -73,9 +73,16 @@ let () =
        | args -> "db-worker-node" :: "db-worker-node" :: args);
   Db_worker_node.remote_invoke_fn :=
     (fun method_str args_transit ->
-       serialize
-         (fun (m, a) -> Worker_core.invoke m a)
-         (method_str, args_transit));
+       match method_str with
+       | "thread-api/resolve-ui-request"
+       | "thread-api/reject-ui-request"
+       | "thread-api/cancel-ui-requests" ->
+           (* The invocation holding the gate may be waiting for this reply. *)
+           Worker_core.invoke method_str args_transit
+       | _ ->
+           serialize
+             (fun (m, a) -> Worker_core.invoke m a)
+             (method_str, args_transit));
   Db_worker_node.remote_invoke_binary_fn :=
     (fun method_str repo payload ->
        serialize

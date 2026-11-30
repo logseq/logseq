@@ -222,21 +222,28 @@ let db_sync_config () = !db_sync_config_ref
 (* ui-request deferreds — cljs *ui-requests-in-flight entries carry
    {:action :deferred ...}; action rides along so cancel/reject/timeout
    errors report the request's own action. *)
-let ui_requests :
-    (string, (Wire.t, Wire.t) result Db_worker_effect.resolver * Wire.t)
-    Hashtbl.t =
-  Hashtbl.create 17
+module Ui_request_map = Map.Make (String)
 
-let ui_request_put id r action = Hashtbl.replace ui_requests id (r, action)
+(* Native replies and timers may claim a request on different threads. *)
+let ui_requests = Atomic.make Ui_request_map.empty
 
-let ui_request_take id =
-  match Hashtbl.find_opt ui_requests id with
-  | Some r ->
-      Hashtbl.remove ui_requests id;
-      Some r
+let rec ui_request_put id resolver action =
+  let requests = Atomic.get ui_requests in
+  let updated = Ui_request_map.add id (resolver, action) requests in
+  if not (Atomic.compare_and_set ui_requests requests updated) then
+    ui_request_put id resolver action
+
+let rec ui_request_take id =
+  let requests = Atomic.get ui_requests in
+  match Ui_request_map.find_opt id requests with
   | None -> None
+  | Some _ as request ->
+      let updated = Ui_request_map.remove id requests in
+      if Atomic.compare_and_set ui_requests requests updated then request
+      else ui_request_take id
 
-let ui_request_ids () = Hashtbl.fold (fun k _ acc -> k :: acc) ui_requests []
+let ui_request_ids () =
+  Ui_request_map.fold (fun id _ ids -> id :: ids) (Atomic.get ui_requests) []
 
 (* deleted block uuid -> db-id *)
 let deleted_blocks : (string, int) Hashtbl.t = Hashtbl.create 17
