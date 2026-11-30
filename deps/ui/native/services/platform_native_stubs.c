@@ -2,11 +2,11 @@
 #include <caml/fail.h>
 #include <caml/mlvalues.h>
 
-#ifdef _WIN32
+#if defined(_WIN32)
+#define COBJMACROS
 #include <windows.h>
-#endif
-
-#if defined(__linux__) || defined(__APPLE__)
+#include <netlistmgr.h>
+#elif defined(__linux__) || defined(__APPLE__)
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -42,7 +42,22 @@ CAMLprim value logseq_native_process_id(value process) {
 
 CAMLprim value logseq_native_network_online(value unit) {
   (void)unit;
-#if defined(__linux__) || defined(__APPLE__)
+#if defined(_WIN32)
+  HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+  if (FAILED(init) && init != RPC_E_CHANGED_MODE) return Val_none;
+  VARIANT_BOOL connected = VARIANT_FALSE;
+  INetworkListManager *manager = NULL;
+  HRESULT status = CoCreateInstance(&CLSID_NetworkListManager, NULL, CLSCTX_ALL,
+                                    &IID_INetworkListManager, (void **)&manager);
+  if (SUCCEEDED(status)) {
+    // A connection to a local network is enough for navigator.onLine.
+    status = INetworkListManager_IsConnected(manager, &connected);
+    INetworkListManager_Release(manager);
+  }
+  if (SUCCEEDED(init)) CoUninitialize();
+  if (FAILED(status)) return Val_none;
+  return caml_alloc_some(Val_bool(connected != VARIANT_FALSE));
+#elif defined(__linux__) || defined(__APPLE__)
   struct ifaddrs *interfaces;
   if (getifaddrs(&interfaces) != 0) return Val_none;
 
