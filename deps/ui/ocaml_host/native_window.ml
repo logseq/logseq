@@ -28,9 +28,11 @@ let text_input window =
   {window; held=false; wanted=active; active}
 
 let sync_text_input input =
-  if not input.held && input.active <> input.wanted then begin
-    if Option.is_some input.active then Lui_sdl3.stop_text_input input.window;
-    Option.iter (fun secure -> Lui_sdl3.start_text_input ~secure input.window) input.wanted;
+  if not input.held then begin
+    let active = Lui_sdl3.is_text_input_active input.window in
+    if active && input.active <> input.wanted then Lui_sdl3.stop_text_input input.window;
+    if not active || input.active <> input.wanted then
+      Option.iter (fun secure -> Lui_sdl3.start_text_input ~secure input.window) input.wanted;
     input.active <- input.wanted
   end
 
