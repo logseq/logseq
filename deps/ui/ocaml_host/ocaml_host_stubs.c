@@ -474,6 +474,13 @@ CAMLprim value logseq_native_accessibility_publishing(value enabled_v) {
   (void)enabled_v;
   caml_failwith("Cocoa accessibility requires macOS");
 }
+
+CAMLprim value logseq_native_set_ime_character_rects(value id_v, value marked_v, value rects_v) {
+  (void)id_v;
+  (void)marked_v;
+  (void)rects_v;
+  return Val_unit;
+}
 #endif
 
 #if defined(__APPLE__)
@@ -481,6 +488,117 @@ CAMLprim value logseq_native_accessibility_publishing(value enabled_v) {
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <CoreGraphics/CoreGraphics.h>
+
+typedef struct { unsigned long location, length; } LogseqImeRange;
+typedef struct { double x, y, h, wrap_edge; } LogseqImeCaret;
+static CGRect (*ime_first_rect_parent)(id, SEL, LogseqImeRange, LogseqImeRange *);
+static Ivar ime_marked_text;
+static const char ime_snapshot_key;
+
+/* Cocoa can ask for the next conversion segment before SDL queues its
+   selection event. Answer from the shaped marked-text snapshot, using the
+   requested UTF-16 range instead of SDL's last selection rectangle. */
+static CGRect logseq_ime_first_rect(id responder, SEL selector, LogseqImeRange range,
+                                   LogseqImeRange *actual) {
+  CFArrayRef snapshot = (CFArrayRef)objc_getAssociatedObject(responder, &ime_snapshot_key);
+  if (!snapshot) return ime_first_rect_parent(responder, selector, range, actual);
+  /* SDL exposes the text through an event and returns nil from
+     attributedSubstringForProposedRange:. Check the Cocoa responder's
+     current text so a replacement or unmark cannot reuse old geometry. */
+  id marked = object_getIvar(responder, ime_marked_text);
+  if (!marked || !CFEqual((CFTypeRef)marked, CFArrayGetValueAtIndex(snapshot, 0)))
+    return ime_first_rect_parent(responder, selector, range, actual);
+  CFDataRef data = (CFDataRef)CFArrayGetValueAtIndex(snapshot, 1);
+  size_t count = (size_t)CFDataGetLength(data) / sizeof(LogseqImeCaret);
+  const LogseqImeCaret *carets = (const LogseqImeCaret *)CFDataGetBytePtr(data);
+  size_t first = range.location;
+  if (first >= count || carets[first].h <= 0.)
+    return ime_first_rect_parent(responder, selector, range, actual);
+  size_t max_length = count - first - 1;
+  size_t covered = range.length < max_length ? range.length : max_length;
+  double left = carets[first].x, right = left;
+  const double y = carets[first].y, height = carets[first].h;
+  for (size_t i = 1; i <= covered; i++) {
+    const LogseqImeCaret caret = carets[first + i];
+    if (caret.y != y || caret.h <= 0.) {
+      const double edge = carets[first + i - 1].wrap_edge;
+      if (edge < left) left = edge;
+      if (edge > right) right = edge;
+      covered = i;
+      break;
+    }
+    if (caret.x < left) left = caret.x;
+    if (caret.x > right) right = caret.x;
+  }
+
+  id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+  id window = send(responder, sel_registerName("window"));
+  id view = send(window, sel_registerName("contentView"));
+#if defined(__x86_64__)
+  CGRect (*send_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend_stret;
+  CGRect (*convert)(id, SEL, CGRect) = (CGRect (*)(id, SEL, CGRect))objc_msgSend_stret;
+#else
+  CGRect (*send_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend;
+  CGRect (*convert)(id, SEL, CGRect) = (CGRect (*)(id, SEL, CGRect))objc_msgSend;
+#endif
+  CGRect bounds = send_rect(view, sel_registerName("bounds"));
+  CGRect rect = CGRectMake(left, bounds.size.height - y - height,
+                          right > left ? right - left : 1., height);
+  if (actual) *actual = (LogseqImeRange){first, covered};
+  return convert(window, sel_registerName("convertRectToScreen:"), rect);
+}
+
+CAMLprim value logseq_native_set_ime_character_rects(value id_v, value marked_v, value rects_v) {
+  id window = (id)logseq_cocoa_window(SDL_GetWindowFromID(Int_val(id_v)));
+  id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+  id responder = send(window, sel_registerName("firstResponder"));
+  /* The hook is specific to the SDL Cocoa input view. Other first
+     responders and SDL versions without this class use the SDL area. */
+  if (!responder || strcmp(object_getClassName(responder), "SDL3TranslatorResponder"))
+    return Val_unit;
+  size_t count = Wosize_val(rects_v) / (4 * Double_wosize);
+  if (!count) {
+    objc_setAssociatedObject(responder, &ime_snapshot_key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return Val_unit;
+  }
+  if (!ime_first_rect_parent) {
+    Class cls = object_getClass(responder);
+    Ivar marked_text = class_getInstanceVariable(cls, "_markedText");
+    Method method = class_getInstanceMethod(cls,
+        sel_registerName("firstRectForCharacterRange:actualRange:"));
+    if (!method || !marked_text || ivar_getTypeEncoding(marked_text)[0] != '@')
+      return Val_unit;
+    ime_marked_text = marked_text;
+    ime_first_rect_parent = (void *)method_setImplementation(method, (IMP)logseq_ime_first_rect);
+  }
+  CFStringRef marked = CFStringCreateWithBytes(NULL, (const UInt8 *)String_val(marked_v),
+    caml_string_length(marked_v), kCFStringEncodingUTF8, false);
+  if (!marked) {
+    objc_setAssociatedObject(responder, &ime_snapshot_key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return Val_unit;
+  }
+  CFMutableDataRef data = CFDataCreateMutable(NULL, 0);
+  if (!data) {
+    CFRelease(marked);
+    caml_raise_out_of_memory();
+  }
+  CFDataSetLength(data, (CFIndex)(count * sizeof(LogseqImeCaret)));
+  LogseqImeCaret *items = (LogseqImeCaret *)CFDataGetMutableBytePtr(data);
+  for (size_t i = 0; i < count; i++) {
+    items[i] = (LogseqImeCaret){Double_field(rects_v, 4 * i),
+                              Double_field(rects_v, 4 * i + 1),
+                              Double_field(rects_v, 4 * i + 2),
+                              Double_field(rects_v, 4 * i + 3)};
+  }
+  const void *pieces[] = {marked, data};
+  CFArrayRef snapshot = CFArrayCreate(NULL, pieces, 2, &kCFTypeArrayCallBacks);
+  CFRelease(marked);
+  CFRelease(data);
+  if (!snapshot) caml_raise_out_of_memory();
+  objc_setAssociatedObject(responder, &ime_snapshot_key, (id)snapshot, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  CFRelease(snapshot);
+  return Val_unit;
+}
 #include <ImageIO/ImageIO.h>
 #include <IOSurface/IOSurface.h>
 #include <libproc.h>

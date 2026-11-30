@@ -425,8 +425,8 @@ let source_offset ?tag_hit ctx group surface ~bias offset =
   | Some source -> source
   | None -> invalid_arg "A shaped editor offset must belong to a source span"
 
-let caret_rect e ctx off =
-  match paragraph_views e ctx with
+let caret_rect_with_views e ctx views off =
+  match views with
   | None -> fragment_caret_rect e ctx off
   | Some views ->
     let index=run_of_off ctx off in
@@ -440,6 +440,9 @@ let caret_rect e ctx off =
     let scale=e.scale () in
     surface.surface_x+.caret.rx*.scale-.ctx.ox,
     surface.surface_y+.caret.ry*.scale-.ctx.oy,caret.rh*.scale
+
+let caret_rect e ctx off =
+  caret_rect_with_views e ctx (paragraph_views e ctx) off
 
 let offset_at e ctx x y =
   match paragraph_views e ctx with
@@ -512,7 +515,7 @@ let scroll_height e ctx =
       first:=min !first top;last:=max !last bottom) views;
     !last-. !first
 
-let selection_rects e ctx (first,last) =
+let selection_rects_with_views e ctx views (first,last) =
   if Array.length ctx.nodes<>Array.length ctx.runs then [] else
   let fragment index =
     let lo,hi=ctx.runs.(index) in
@@ -530,7 +533,7 @@ let selection_rects e ctx (first,last) =
          w=rect.rw*.e.scale ();h=rect.rh*.e.scale ()})
         (Lui_text.selection_rects layout (a-lo,b-lo)) in
   let fragments indices=Array.to_list indices |> List.concat_map fragment in
-  match paragraph_views e ctx with
+  match views with
   | None -> fragments (Array.init (Array.length ctx.nodes) Fun.id)
   | Some views -> Array.to_list views |> List.concat_map (fun (group,surface) ->
     match surface with
@@ -550,6 +553,9 @@ let selection_rects e ctx (first,last) =
          y=surface.surface_y+.rect.ry*.e.scale ()-.ctx.oy;
          w=rect.rw*.e.scale ();h=rect.rh*.e.scale ()})
         (Lui_text.selection_rects surface.surface_layout (!lo,!hi)))
+
+let selection_rects e ctx range =
+  selection_rects_with_views e ctx (paragraph_views e ctx) range
 
 let accessibility_bounds e ctx ~clip ~caret =
   let bounds = ref [] in
@@ -889,8 +895,28 @@ let editor_caret_key () =
      | Some bid, Some off when off >= 0 && not (Editor_actions.initial_click_pending bid) -> Some (bid, off)
      | _ -> None)
 
-(* Window-space device-pixel rect of the model caret. The editor sink
-   itself is zero-height; the shaped text runs carry the real geometry. *)
+let editor_ime_preview e sink =
+  let ime = Ui.ime e.ui in
+  let marked = ime.Lui_ime.marked_text in
+  if not Host_platform.is_macos || marked = "" then None
+  else
+    match Lui_store.string_prop e.store sink "source",
+          Lui_store.string_prop e.store sink "composition" with
+    | Some preview, Some range ->
+      (match String.split_on_char ',' range with
+       | [ raw_first; raw_last ] ->
+         (match int_of_string_opt raw_first, int_of_string_opt raw_last with
+          | Some first, Some last
+            when first >= 0 && last >= first && last <= String.length preview
+                 && last - first = String.length marked
+                 && String.sub preview first (last - first) = marked ->
+            Some (first, marked)
+          | _ -> None)
+       | _ -> None)
+    | _ -> None
+
+(* Window-space device-pixel rect for SDL's IME anchor. The editor
+   sink itself is zero-height; the shaped text runs carry the geometry. *)
 let editor_caret_window_rect () =
   match !env with
   | None -> None
@@ -901,10 +927,69 @@ let editor_caret_window_rect () =
      | Some bid, Some off when off >= 0 && not (Editor_actions.initial_click_pending bid) ->
        (match ed_ctx e bid with
         | None -> None
-        | Some ctx ->
-          let x, y, h = caret_rect e ctx off in
-          Some (Lui_scene.rect (ctx.ox +. x) (ctx.oy +. y) (e.scale ()) h))
+        | Some ctx when ctx.sink = sink && Array.length ctx.nodes = Array.length ctx.runs ->
+          let anchor =
+            match editor_ime_preview e sink with
+            | Some (first, marked) ->
+              let ime = Ui.ime e.ui in
+              (* SDL Cocoa reports the AppKit selection as code points. *)
+              first + Text_engine.utf8_cursor marked ime.cursor
+            | None -> off in
+          let x, y, h = caret_rect e ctx anchor in
+          if h <= 0. then None
+          else Some (Lui_scene.rect (ctx.ox +. x) (ctx.oy +. y) (e.scale ()) h)
+        | Some _ -> None)
      | _ -> None)
+
+let editor_ime_rects () =
+  match !env with
+  | None -> "", [||]
+  | Some e ->
+    let sink = Ui.focused e.ui in
+    match Lui_store.string_prop e.store sink "block-id", editor_ime_preview e sink with
+    | Some bid, Some (first, marked) ->
+      (match ed_ctx e bid with
+       | Some ctx when ctx.sink = sink && Array.length ctx.nodes = Array.length ctx.runs ->
+         let scale = e.scale () in
+         let rects = Array.make (4 * (Lui_ax.utf16_length marked + 1)) 0. in
+         let views = paragraph_views e ctx in
+         let caret byte = caret_rect_with_views e ctx views (first + byte) in
+         let rec fill byte slot (x, y, h) =
+           let is_end = byte = String.length marked in
+           let next = if is_end then byte else Lui_query.utf8_next marked byte in
+           let (_, next_y, _ as next_caret) = if is_end then x, y, h else caret next in
+           let wrap_edge =
+             if y = next_y then x
+             else
+               (* The next caret belongs to the new line. Use the drawn
+                  character's trailing edge on this line for range bounds. *)
+               selection_rects_with_views e ctx views (first + byte, first + next)
+               |> List.fold_left (fun edge (r : Lui_scene.rect) ->
+                    if r.y <> y then edge
+                    else
+                      let right = r.x +. r.w in
+                      let far = if abs_float (r.x -. x) > abs_float (right -. x)
+                        then r.x else right in
+                      if abs_float (far -. x) > abs_float (edge -. x) then far else edge)
+                    x in
+           let set index =
+             rects.(index) <- (ctx.ox +. x) /. scale;
+             rects.(index + 1) <- (ctx.oy +. y) /. scale;
+             rects.(index + 2) <- h /. scale;
+             rects.(index + 3) <- (ctx.ox +. wrap_edge) /. scale in
+           set slot;
+           if not is_end then begin
+             (* AppKit can address either UTF-16 unit of a surrogate pair.
+                Both positions use the same UTF-8 glyph boundary. *)
+             if next - byte = 4 then begin
+               set (slot + 4);
+               fill next (slot + 8) next_caret
+             end else fill next (slot + 4) next_caret
+           end in
+         fill 0 0 (caret 0);
+         marked, rects
+       | _ -> "", [||])
+    | _ -> "", [||]
 
 (* Draw the model caret using the same current glyph geometry used by
    caret-rect replies. The overlay is appended after the scene's clip

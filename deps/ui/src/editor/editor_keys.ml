@@ -22,6 +22,16 @@ let readonly_block_target target =
   | Some row -> row.Ui_services.attr "data-editable" = Some "false"
   | None -> false
 
+let block_edit_exclusions =
+  "button, a, input, audio, video, details, summary, \
+   sup.fn, [contenteditable=true], .cloze, \
+   .cloze-revealed, .query-table, .image-resize, \
+   .view-action-type, .ui-fenced-code-editor, \
+   .block-editor, .prefix-link, .asset-container, \
+   .video-embed-shell, .video-embed-frame, \
+   .video-embed-resize-handle, .ls-comment-row, \
+   [data-pressable]"
+
 let ( let* ) p f = Js.Promise.then_ f p
 
 let mods ev = ev.Ui_services.ctrl || ev.Ui_services.meta
@@ -2283,16 +2293,7 @@ let on_click ev =
                        elsewhere in .block-content the click opens the
                        title editor like cljs *)
                     match
-                      closest
-                        "button, a, input, audio, video, details, summary, \
-                         sup.fn, [contenteditable=true], .cloze, \
-                         .cloze-revealed, .query-table, .image-resize, \
-                         .view-action-type, .ui-fenced-code-editor, \
-                         .block-editor, .prefix-link, .asset-container, \
-                         .video-embed-shell, .video-embed-frame, \
-                         .video-embed-resize-handle, .ls-comment-row, \
-                         [data-pressable]"
-                        target
+                      closest block_edit_exclusions target
                     with
                     | Some _ -> ()
                     | None when readonly_block_target target -> ()

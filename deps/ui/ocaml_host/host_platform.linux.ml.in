@@ -21,8 +21,8 @@ end
 module Accessibility = struct
   type t = Lui_ax_linux.t option
 
-  let start ~ui ~store ~tree ~dispatch ~focus ~rect ~scale ~window : t =
-    let bridge = Lui_ax_linux.create ~toolkit_name:"Logseq" () in
+  let start ~ui ~store ~tree ~dispatch ~focus ~pressable ~press ~rect ~scale ~window : t =
+    let bridge = Lui_ax_linux.create ~toolkit_name:"Logseq" ~pressable () in
     let transport = Lui_ax_linux.connect bridge in
     match transport, Lui_ax_linux.desktop_ref bridge with
     | A11y_bus, Some _ ->
@@ -44,10 +44,14 @@ module Accessibility = struct
         let accepts_input = Lui_window.Ui.accepts_accessibility_input ui store in
         Lui_ax_linux.on_action_request bridge (fun id action ->
           accepts_input id
-          && ((action = "press" && Lui_window.Ui.open_accessible_menu ui store id)
-              || match Lui_linux.a11y_event_of_action store id action with
-                 | Some event -> dispatch event; true
-                 | None -> false));
+          && (match action, Lui_a11y.find tree id with
+              | "press", Some ({ role = (Static_text | Heading); _ } as node) ->
+                press node
+              | _ ->
+                (action = "press" && Lui_window.Ui.open_accessible_menu ui store id)
+                || match Lui_linux.a11y_event_of_action store id action with
+                   | Some event -> dispatch event; true
+                   | None -> false));
         Lui_ax_linux.on_focus_request_checked bridge (fun id ->
           accepts_input id && focus id);
         Lui_ax_linux.on_value_request bridge (fun id value ->
