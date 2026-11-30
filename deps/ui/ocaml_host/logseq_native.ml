@@ -1743,13 +1743,13 @@ let () =
   let poll_network now =
     if not Host_platform.is_macos && now >= !next_network_check then begin
       next_network_check := now +. 1.;
-      let online = Platform.online () in
-      if !last_online <> Some online then begin
-        dbg "network online=%b\n" online;
-        Option.iter (fun _ -> Native_embed.platform_event
-          (if online then "online\n{}" else "offline\n{}")) !last_online;
-        last_online := Some online
-      end
+      match Platform.sample_online () with
+      | Some online when !last_online <> Some online ->
+          dbg "network online=%b\n" online;
+          Option.iter (fun _ -> Native_embed.platform_event
+            (if online then "online\n{}" else "offline\n{}")) !last_online;
+          last_online := Some online
+      | _ -> ()
     end
   in
   let rec apply_action = function

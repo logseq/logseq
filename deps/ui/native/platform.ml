@@ -411,6 +411,7 @@ let decode_utf8_bytes s = s (* OCaml strings are already UTF-8 bytes *)
 
 let desktop_os () = true
 let is_mac = Platform_native.is_mac
+let sample_online = Platform_native.sample_online
 let online = Platform_native.online
 let document_visible () = true
 let dev_build = true

@@ -1,3 +1,4 @@
+#include <caml/alloc.h>
 #include <caml/mlvalues.h>
 
 #if defined(__linux__)
@@ -26,7 +27,7 @@ CAMLprim value logseq_native_network_online(value unit) {
   (void)unit;
 #if defined(__linux__)
   struct ifaddrs *interfaces;
-  if (getifaddrs(&interfaces) != 0) return Val_false;
+  if (getifaddrs(&interfaces) != 0) return Val_none;
 
   // Like navigator.onLine, an active local network is enough. This does
   // not probe DNS or require a route to the Internet.
@@ -40,8 +41,8 @@ CAMLprim value logseq_native_network_online(value unit) {
     }
   }
   freeifaddrs(interfaces);
-  return Val_bool(online);
+  return caml_alloc_some(Val_bool(online));
 #else
-  return Val_true;
+  return caml_alloc_some(Val_true);
 #endif
 }
