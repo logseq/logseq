@@ -199,9 +199,10 @@ let run () =
      "y", "KeyZ", true, false, false, Some "ctrl+y";
      "a", "KeyQ", true, false, false, Some "ctrl+a";
      "&", "Digit6", false, false, true, Some "shift+6";
-     "/", "Digit7", false, false, true, Some "shift+7";
+     "/", "Digit7", false, false, true, Some "shift+/";
      "Escape", "BracketLeft", true, false, false, Some "ctrl+open-square-bracket";
-     "_", "Slash", false, false, true, Some "shift+/";
+     "_", "Slash", false, false, true, Some "shift+-";
+     ";", "Comma", true, false, false, Some "ctrl+;";
      "<", "Comma", true, false, true, Some "ctrl+shift+,";
      ">", "Period", true, false, true, Some "ctrl+shift+.";
      "å", "KeyA", false, true, false, Some "alt+a";

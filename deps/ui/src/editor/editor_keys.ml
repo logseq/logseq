@@ -802,14 +802,39 @@ let stroke_of ev =
   | "Control" | "Meta" | "Alt" | "Shift" | "CapsLock" | "Dead" -> None
   | _ ->
       let raw_key = String.lowercase_ascii (ev_key ev) in
-      let layout_key = String.length raw_key = 1
-        && (let c = raw_key.[0] in
-            (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) in
+      let ascii_alnum c = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') in
+      let layout_key = String.length raw_key = 1 && ascii_alnum raw_key.[0] in
+      let ascii_symbol =
+        String.length raw_key = 1
+        && (let c = raw_key.[0] in c >= ' ' && c <= '~' && not (ascii_alnum c))
+      in
+      let shifted_digit_symbol =
+        match raw_key with
+        | "!" | "@" | "#" | "$" | "%" | "^" | "&" | "*" | "(" | ")" -> true
+        | _ -> false
+      in
+      let recovery_key =
+        match raw_key with
+        | "" | "dead" | "unidentified" | "escape" | "esc" -> true
+        | _ -> false
+      in
       let mods_held = ev.Ui_services.ctrl || ev.Ui_services.meta
         || ev.Ui_services.alt || shift_held ev in
       let physical_key =
         if mods_held && not layout_key then
-          Option.bind (ev.Ui_services.detail "code") code_key_name
+          match Option.bind (ev.Ui_services.detail "code") code_key_name with
+          | Some name ->
+              let physical_alnum =
+                String.length name = 1 && ascii_alnum name.[0]
+              in
+              (* Character bindings win for punctuation. Physical codes recover
+                 letters/digits on non-US layouts and legacy non-printable
+                 corruption, but must not turn AZERTY semicolon into comma. *)
+              if recovery_key
+                 || (physical_alnum && ((not ascii_symbol) || shifted_digit_symbol))
+              then Some name
+              else None
+          | None -> None
         else None in
       let from_key =
         match shortcut_key ev with
