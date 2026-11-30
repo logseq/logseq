@@ -442,6 +442,7 @@ let sync_model_text ui store (current : mounted) value =
   end
 
 let connect_mounted ?(invalidate = fun _ -> ()) ?(invalidate_layout = fun _ -> ())
+    ?(has_pending_autosave = fun _ -> false)
     ~application ui store ~window_focused ~with_entry =
   let desired = Hashtbl.create 16 in
   List.iter (fun mount ->
@@ -482,9 +483,18 @@ let connect_mounted ?(invalidate = fun _ -> ()) ?(invalidate_layout = fun _ -> (
         end;
         let snapshot = Textarea.snapshot current.editor in
         let text = storage_text mount current.editor snapshot.text in
-        if mount.value <> text then
-          if previous.value <> mount.value then sync_model_text ui store current mount.value
-          else with_entry (fun () -> mount.mirror_source text; Host.enqueue (fun () -> ()))
+        if mount.value <> text then begin
+          (* A worker refresh can publish an earlier save while newer local
+             input is still queued or being saved. Keep CodeMirror's selection
+             and document through that intermediate publication. *)
+          if previous.value <> mount.value
+             && (mount.read_only || not (has_pending_autosave mount.uuid))
+          then sync_model_text ui store current mount.value
+          else begin
+            Ui.sync_textarea ui store ~node;
+            with_entry (fun () -> mount.mirror_source text; Host.enqueue (fun () -> ()))
+          end
+        end
       end) desired
 
 let mount_editor context node ~uuid ~lang ~value ~read_only ~publish ~mirror_source =

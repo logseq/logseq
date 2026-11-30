@@ -196,6 +196,9 @@ let autosave_revision = ref 0
 let save_waiters : (string, (unit -> unit) list) Hashtbl.t = Hashtbl.create 4
 let active_saves : (string, int) Hashtbl.t = Hashtbl.create 4
 
+let has_pending_autosave uuid =
+  Hashtbl.mem autosave_revisions ((Runtime.model ()).Model.repo, uuid)
+
 let saves_in_flight repo =
   Option.value (Hashtbl.find_opt active_saves repo) ~default:0 > 0
   || Hashtbl.fold (fun (source, _) _ pending -> pending || source = Some repo)

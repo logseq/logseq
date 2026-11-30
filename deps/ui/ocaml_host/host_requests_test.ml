@@ -12933,6 +12933,60 @@ let () = with_test_entry (fun () ->
 
 let () = with_test_entry (fun () ->
   let module W = Lui_window in
+  let uuid = "code-autosave-caret" in
+  let store = Lui_store.create () in
+  let ui = W.Ui.create () and rects = W.Rects.create () in
+  let backend = { backend_profile = profile LinuxOS GenericHost
+                ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+  let registry = Lui_extension.registry () in
+  Logseq_codemirror.register registry;
+  let app = Lui_app.create_with_extensions backend registry ""
+      (fun _ source -> source)
+      (fun _ source _ ->
+        let open Lui_elements in
+        row [reactive (fun value ->
+          Logseq_codemirror.cm ~key:"code" ~uuid ~value
+            ~on_event:(fun ~name ~value ~key:_ ->
+              match name, value with
+              | "input", Some next -> ignore (Outliner_ops.accept_save uuid next)
+              | _ -> ())
+            ()) source]) in
+  let connect () =
+    Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+      ~has_pending_autosave:Outliner_ops.has_pending_autosave
+      ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ())
+  in
+  Fun.protect ~finally:(fun () ->
+    Outliner_ops.invalidate_autosave uuid;
+    Logseq_codemirror.dispose_mounted ();
+    ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    connect ();
+    let node = List.find (fun id -> Lui_store.kind store id = "textarea")
+        (Lui_store.preorder store) in
+    W.Ui.set_focused ui store node;
+    let input event = ignore (W.Ui.handle ui store rects event) in
+    let publish_saved source =
+      ignore (Lui_app.send app source);
+      ignore (Lui_app.flush app);
+      connect ()
+    in
+    let prefix = "root\n    value = " in
+    input (W.Input.Paste (prefix ^ "x"));
+    input (W.Input.Key_down (W.Input.Backspace, W.Input.mods_none, false));
+    input (W.Input.Text_input "[");
+    publish_saved (prefix ^ "x");
+    Outliner_ops.invalidate_autosave uuid;
+    publish_saved (prefix ^ "[]");
+    input (W.Input.Text_input "z");
+    check "An older code autosave must preserve the caret inside a newer pair"
+      (W.Ui.shadow ui = prefix ^ "[z]"
+       && W.Ui.caret ui = String.length prefix + 2));
+  print_endline "native code caret across autosave: OK")
+
+let () = with_test_entry (fun () ->
+  let module W = Lui_window in
   let store = Lui_store.create () in
   let ui = W.Ui.create () and rects = W.Rects.create () in
   let engine =
