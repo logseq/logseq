@@ -29,10 +29,7 @@ module Accessibility = struct
                  | Some event -> dispatch event; true
                  | None -> false));
         Lui_ax_linux.on_focus_request_checked bridge (fun id ->
-          if accepts_input id then begin
-            focus id;
-            true
-          end else false);
+          accepts_input id && focus id);
         Lui_ax_linux.on_value_request bridge (fun id value ->
           accepts_input id
           && match Lui_linux.a11y_event_of_value store id value with

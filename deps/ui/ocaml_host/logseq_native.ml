@@ -2885,8 +2885,11 @@ let () =
     Host_platform.Accessibility.start ~ui ~store ~dispatch:(fun event ->
       apply_action (Dispatch event))
       ~focus:(fun id ->
-        Ui.set_focused ~kbd:true ui store id;
-        apply_action (Focus_changed id))
+        if !window_has_focus then begin
+          Ui.set_focused ~kbd:true ui store id;
+          apply_action (Focus_changed id);
+          true
+        end else false)
   in
   (* Host_requests env: the dom-op/platform-request sink. *)
   native_menu_theme (!Theme_vars.mode = Lui_theme.Dark);
