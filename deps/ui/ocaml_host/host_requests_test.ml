@@ -12662,16 +12662,6 @@ let () =
     check "Readable directory import enumeration has no errors" (!errors = []));
   print_endline "native directory import path filtering: OK"
 
-let () =
-  match Render.src_block_with_save "```ocaml\r\nlet a = 1\r\n```" with
-  | Some (_, source, save_source, _) ->
-      check "The closing CRLF is outside the Markdown code source"
-        (source = "let a = 1");
-      check "Adding a line to a one-line CRLF fence preserves CRLF"
-        (save_source "let a = 1\nlet b = 2"
-         = "```ocaml\r\nlet a = 1\r\nlet b = 2\r\n```")
-  | None -> failwith "Could not parse a Markdown CRLF code fence"
-
 let () = with_test_entry (fun () ->
   let store = Lui_store.create () and errors = ref [] in
   let module W = Lui_window in
@@ -12682,19 +12672,26 @@ let () = with_test_entry (fun () ->
   let registry = Lui_extension.registry () in
   Logseq_codemirror.register registry;
   let events = ref [] in
-  let app = Lui_app.create_with_extensions backend registry "1+1\r\n2+"
+  let read_fence markdown =
+    match Render.src_block_with_save markdown with
+    | Some (_, source, save_source, _) -> source, save_source
+    | None -> failwith "Could not parse a Markdown CRLF code fence"
+  in
+  let initial = "```calc\r\n1+1\r\n```" in
+  let app = Lui_app.create_with_extensions backend registry initial
       (fun _ value -> value)
-      (fun _context value _ ->
+      (fun _context markdown _ ->
          let open Lui_elements in
          row
            [ reactive
-               (fun value ->
+               (fun markdown ->
+                 let value, _ = read_fence markdown in
                  Logseq_codemirror.cm ~uuid:"calc-key" ~lang:"calc"
                    ~value ~source_role:"block"
                    ~on_event:(fun ~name ~value ~key ->
                      events := (name, value, key) :: !events)
                    ())
-               value ])
+               markdown ])
   in
   Fun.protect ~finally:(fun () ->
     Logseq_codemirror.dispose_mounted ();
@@ -12723,10 +12720,13 @@ let () = with_test_entry (fun () ->
            match !events with
            | ("input", Some source, _) :: _ when !events != previous_events ->
                let caret = W.Ui.caret ui and anchor = W.Ui.sel_anchor ui in
-               ignore (Lui_app.send app source);
+               let _, save_source = read_fence (Lui_app.model app) in
+               let markdown = save_source source in
+               ignore (Lui_app.send app markdown);
                ignore (Lui_app.flush app);
+               let saved_source, _ = read_fence markdown in
                expect "The mounted textarea receives the saved code source"
-                 (Lui_store.string_prop store textarea "text" = Some source);
+                 (Lui_store.string_prop store textarea "text" = Some saved_source);
                connect ();
                expect "Code source model update preserves the native selection"
                  (W.Ui.caret ui = caret && W.Ui.sel_anchor ui = anchor)
@@ -12735,7 +12735,11 @@ let () = with_test_entry (fun () ->
          let ctrl = { W.Input.mods_none with ctrl = true } in
          let shifted_ctrl = { ctrl with shift = true } in
          W.Ui.set_focused ui store textarea;
-         input (W.Input.Paste "3");
+         expect "The closing CRLF is outside the Markdown code source"
+           (W.Ui.shadow ui = "1+1");
+         input (W.Input.Paste "\n2+3");
+         expect "Adding a line to a one-line CRLF fence preserves CRLF"
+           (Lui_app.model app = "```calc\r\n1+1\r\n2+3\r\n```");
          input (W.Input.Paste "\n4");
          input (W.Input.Key_down (W.Input.Other 29, ctrl, false));
          expect "Undo removes the last paste" (W.Ui.shadow ui = "1+1\n2+3");
