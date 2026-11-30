@@ -81,7 +81,7 @@ let build_search_index repo =
          Js.Promise.resolve ())
   |> ignore
 
-let create_graph ?(remote = false) name =
+let create_graph ?(remote = false) ?(background = false) name =
   Editor_actions.after_pending_input (fun () ->
   let repo = full_graph_name name in
   let* _ =
@@ -93,7 +93,8 @@ let create_graph ?(remote = false) name =
          (* cljs repo-handler/new-db! passes {:creating-remote-graph? true}
             when the graph will sync — the worker seeds client-ops local-tx
             on that flag, which db-sync-start requires *)
-         @ if remote then
+          @ (if background then [ (Wire.kw "background?", Wire.Bool true) ] else [])
+          @ if remote then
              [ (Wire.kw "creating-remote-graph?", Wire.Bool true) ]
            else []))
   in

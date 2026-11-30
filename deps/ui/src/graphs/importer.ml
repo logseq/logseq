@@ -209,7 +209,9 @@ let import_terminal result =
   then Import_warning
   else Import_failure
 
-let import_file_graph repo files =
+let importing_file_graphs = Hashtbl.create 4
+
+let run_file_graph_import repo files =
   let previous_repo = (Runtime.model ()).Model.repo in
   let attaching = ref false in
   let invalid_config = ref false in
@@ -254,7 +256,7 @@ let import_file_graph repo files =
         if List.mem repo repos then import_error "Target graph already exists";
         stage := "create graph";
         attaching := true;
-        let* _ = Graph.create_graph (Graphs_ops.short_name repo) in
+        let* _ = Graph.create_graph ~background:true (Graphs_ops.short_name repo) in
         stage := "import worker files";
         let* result =
           Runtime.invoke "thread-api/import-file-graph"
@@ -281,8 +283,8 @@ let import_file_graph repo files =
              import_error "Directory import did not complete");
         attaching := false;
         stage := "restore imported graph";
-        let* _ = Graphs_ops.refresh () in
         let* () = Graphs_ops.navigate_journal repo in
+        let* _ = Graphs_ops.refresh () in
         Js.Promise.resolve (not !partial)
     | _ ->
         Toast.error (T.t "import/logseq-config-missing");
@@ -303,14 +305,29 @@ let import_file_graph repo files =
       let* _ = cleanup in
       if !attaching then
         match previous_repo with
-        | Some previous ->
+        | Some previous when (Runtime.model ()).Model.repo = previous_repo ->
             Editor_actions.after_pending_input (fun () ->
             let* config = Graph.open_graph previous in
             Editor_actions.after_pending_input (fun () ->
             Runtime.send (Action.Boot_graph_ready (previous, config));
             Js.Promise.resolve false))
-        | None -> Js.Promise.resolve false
+        | _ -> Js.Promise.resolve false
       else Js.Promise.resolve false)
+
+let import_file_graph repo files =
+  if Hashtbl.mem importing_file_graphs repo then begin
+    Toast.error (T.already_exists (Graphs_ops.short_name repo));
+    Js.Promise.resolve false
+  end else begin
+    Hashtbl.add importing_file_graphs repo ();
+    let release () = Hashtbl.remove importing_file_graphs repo in
+    (let* result = run_file_graph_import repo files in
+     release ();
+     Js.Promise.resolve result)
+    |> Js.Promise.catch (fun error ->
+           release ();
+           Js.Promise.reject error)
+  end
 
 (* cljs import.cljs zip helpers: entry names lowercase with "+" as "/";
    the db is the shortest path ending in "db.sqlite", assets are any
