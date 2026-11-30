@@ -92,6 +92,15 @@ def bundle_webview2_loader(binaries, resources):
             (licenses / name).write_bytes(sdk.read(name))
 
 
+def windows_sdl_dir():
+    if "SDL3_DIR" not in os.environ:
+        raise ValueError("Set SDL3_DIR to the SDL3 MinGW development directory")
+    sdl_dir = Path(os.environ["SDL3_DIR"]).resolve()
+    if not (sdl_dir / "bin/SDL3.dll").is_file():
+        raise ValueError("SDL3_DIR must point to the SDL3 MinGW development directory")
+    return sdl_dir
+
+
 def windows_sdl_pkg_config(sdl_dir):
     source = sdl_dir / "lib/pkgconfig/sdl3.pc"
     config_path = HERE.parent / "_build/windows-sdl3-pkgconfig"
@@ -126,11 +135,7 @@ def build(output, lui_source=None, build_root=None):
     build_environment = os.environ.copy()
     sdl_dir = None
     if windows:
-        if "SDL3_DIR" not in build_environment:
-            raise ValueError("Set SDL3_DIR to the SDL3 MinGW development directory")
-        sdl_dir = Path(build_environment["SDL3_DIR"]).resolve()
-        if not (sdl_dir / "bin/SDL3.dll").is_file():
-            raise ValueError("SDL3_DIR must point to the SDL3 MinGW development directory")
+        sdl_dir = windows_sdl_dir()
         pkg_config = windows_sdl_pkg_config(sdl_dir)
         build_environment["PKG_CONFIG_PATH"] = str(pkg_config) + (
             os.pathsep + build_environment["PKG_CONFIG_PATH"]
@@ -250,7 +255,12 @@ def main():
     parser.add_argument("--lui-source", type=Path, help="Build an isolated local LUI SDK without changing opam pins")
     parser.add_argument("--build-root", type=Path, help="Place the Dune build directories under this path")
     parser.add_argument("--output", type=Path, default=HERE.parent / "_build/native-experimental")
+    parser.add_argument("--windows-sdl-pkg-config-path", action="store_true",
+                        help="Generate the Windows SDL3 pkg-config file and print its directory")
     options = parser.parse_args()
+    if options.windows_sdl_pkg_config_path:
+        print(windows_sdl_pkg_config(windows_sdl_dir()).as_posix(), end="")
+        return
     build(options.output, options.lui_source, options.build_root)
 
 

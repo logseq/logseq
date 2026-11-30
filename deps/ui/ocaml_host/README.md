@@ -72,9 +72,11 @@ that contains `bin/SDL3.dll`. Keep Git Bash ahead of the WSL Bash shim on
 Automation, DirectWrite, and WebView2 fixes from
 [LUI #446](https://github.com/logseq/lui/pull/446),
 [LUI #447](https://github.com/logseq/lui/pull/447), and
-[LUI #445](https://github.com/logseq/lui/pull/445). Install the pinned SDK
-with the opam dependency script below. Use a short build path to stay within
-toolchain path limits:
+[LUI #445](https://github.com/logseq/lui/pull/445). Set `SDL3_DIR` before
+running the opam dependency script below so LUI compiles with SDL3 support.
+If LUI was already built without SDL3, use a fresh switch or pass a checkout
+of the pinned revision with `--lui-source`. Use a short build path to stay
+within toolchain path limits:
 
 ```powershell
 python deps/ui/ocaml_host/build.py --build-root ../native-build
