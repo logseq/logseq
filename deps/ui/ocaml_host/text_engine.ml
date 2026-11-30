@@ -1070,7 +1070,18 @@ let code_color = function
 
 let code_ink ~color_of ~node ~foreground ~folding text =
   let spans = Logseq_codemirror.highlighting ~node text in
-  if Array.length spans = 0 && Option.is_none folding then None
+  let bracket_ink =
+    Logseq_codemirror.bracket_marks ~node text
+    |> List.filter_map (fun (first, last, matched) ->
+         let token =
+           if matched then "var(--rx-grass-11, #859900)"
+           else "var(--rx-red-11, #dc322f)"
+         in
+         Option.map (fun color ->
+           (Lui_text.byte_of_utf16 text first, Lui_text.byte_of_utf16 text last, color))
+           (color_of token))
+  in
+  if Array.length spans = 0 && Option.is_none folding && bracket_ink = [] then None
   else
     let colors = Hashtbl.create 16 in
     let colored =
@@ -1100,13 +1111,19 @@ let code_ink ~color_of ~node ~foreground ~folding text =
         else if byte >= span.last then at byte (mid + 1) hi
         else color
     in
+    let source_ink byte =
+      match List.find_map (fun (first, last, color) ->
+        if first <= byte && byte < last then Some color else None) bracket_ink with
+      | Some color -> color
+      | None -> at byte 0 (Array.length colored)
+    in
     let placeholder = Option.value ~default:foreground
       (color_of "var(--lx-gray-11, #586e75)") in
     Some (fun byte ->
       match folding with
       | Some folded when Native_code_folding.is_placeholder folded byte -> placeholder
-      | Some folded -> at (Native_code_folding.to_source folded byte) 0 (Array.length colored)
-      | None -> at byte 0 (Array.length colored))
+      | Some folded -> source_ink (Native_code_folding.to_source folded byte)
+      | None -> source_ink byte)
 
 let gutter_ops t ~color_of ~foreground ~folding region g source =
   let scene = t.scene () and scale = t.scale () in

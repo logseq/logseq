@@ -38,7 +38,13 @@ let extension lang =
     | None -> built_in_language lang
   in
   match language with
-  | Some language -> Language.extension language
+  | Some language ->
+      let parser = Language.extension language in
+      (match Language.name language with
+       | "clojure" | "commonlisp" | "scheme" ->
+           State.Extension.group
+             [ parser; Codemirror_ml_language.Editor_highlight.bracket_matching () ]
+       | _ -> parser)
   | None -> State.Extension.group []
 
 (* Map Lezer tags to the palette used by the web code editor. *)

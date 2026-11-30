@@ -66,6 +66,7 @@ let string_of_wire = function StringValue s -> s | _ -> ""
 module Native = Codemirror_ml_native
 module State = Codemirror_ml_state
 module View = Codemirror_ml_view.Editor_view
+module Decoration = Codemirror_ml_view.Decoration
 module Commands = Codemirror_ml_commands
 module Close_brackets = Codemirror_ml_autocomplete.Closebrackets
 module Language = Codemirror_ml_language.Language
@@ -139,6 +140,31 @@ let highlighting ~node text =
           let spans = Native_code_highlight.spans tree text in
           current.highlighting <- Some (tree, spans);
           spans
+
+let bracket_marks ~node text =
+  match Hashtbl.find_opt mounted_editors node with
+  | None -> []
+  | Some current ->
+      let view = Textarea.editor current.editor in
+      if not (View.has_focus view) || text <> (Textarea.snapshot current.editor).text then []
+      else
+        let state = View.state view in
+        let length = State.Text.length (State.Editor_state.doc state) in
+        List.concat_map (fun source ->
+          let set = match source with
+            | View.Static set -> set
+            | View.Dynamic get -> get view
+          in
+          let marks = ref [] in
+          State.Range_set.between (Decoration.indexed_ranges set) ~from:0 ~to_:length
+            (fun first last value ->
+              let attrs = Decoration.attributes (State.Range_value.payload value) in
+              (match List.assoc_opt "class" attrs with
+               | Some "cm-matchingBracket" -> marks := (first, last, true) :: !marks
+               | Some "cm-nonmatchingBracket" -> marks := (first, last, false) :: !marks
+               | _ -> ());
+              true);
+          !marks) (State.Editor_state.facet state View.decorations)
 
 let sync_window_focus () =
   Hashtbl.iter (fun _ editor -> editor.sync_focus ()) mounted_editors
@@ -250,7 +276,10 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
         (Hashtbl.find_opt mounted_editors node);
       invalidate_layout node
     end;
-    if Language.syntax_tree before != Language.syntax_tree after then invalidate node;
+    if Language.syntax_tree before != Language.syntax_tree after
+       || ((Update.selection_set change || Update.focus_changed change)
+           && State.Editor_state.facet after View.decorations <> [])
+    then invalidate node;
     Option.iter (fun worker ->
       Parse_worker.update worker ~doc_changed:(Update.doc_changed change)
         ~selection_set:(Update.selection_set change);
