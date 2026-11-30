@@ -201,6 +201,9 @@ let run () =
      "&", "Digit6", false, false, true, Some "shift+6";
      "/", "Digit7", false, false, true, Some "shift+7";
      "Escape", "BracketLeft", true, false, false, Some "ctrl+open-square-bracket";
+     "_", "Slash", false, false, true, Some "shift+/";
+     "<", "Comma", true, false, true, Some "ctrl+shift+,";
+     ">", "Period", true, false, true, Some "ctrl+shift+.";
      "å", "KeyA", false, true, false, Some "alt+a";
      "z", "", true, false, false, Some "ctrl+z";
      "Control", "ControlLeft", true, false, false, None];
