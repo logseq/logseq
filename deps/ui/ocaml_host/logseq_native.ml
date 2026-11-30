@@ -1364,6 +1364,8 @@ let () =
         end;
         let scale_now = text_engine.scale () in
         let w = Host_interaction.measure_width w in
+        let text = Option.value ~default:text (Logseq_codemirror.projected_text id) in
+        let text = Text_engine.folded_text id text in
         let key = (id, text, w, scale_now) in
         match Hashtbl.find_opt measure_memo key with
         | Some r -> r
@@ -1461,6 +1463,10 @@ let () =
       Option.iter (fun app ->
         Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
           ~invalidate:(fun node ->
+            Lui_host.note_paint host node;
+            host_req_repaint := true)
+          ~invalidate_layout:(fun node ->
+            Lui_host.invalidate_layout host;
             Lui_host.note_paint host node;
             host_req_repaint := true)
           ~with_entry:Native_embed.with_entry_lock
@@ -3106,8 +3112,39 @@ let () =
   Text_engine.bind_input text_engine ui;
   Ui.set_content_rect ui engine_rect;
   let a11y = Lui_a11y.of_store store in
+  let ax_edit_target (node : Lui_a11y.node_a11y) =
+    let rec find_content id =
+      match Lui_a11y.find a11y id with
+      | Some parent when not parent.state.focusable ->
+        (match Lui_store.string_prop store id "accessibility-identifier" with
+         | Some ident when String.starts_with ~prefix:"block-content-" ident ->
+           Option.bind (Lui_store.string_prop store id "data-attrs") (fun raw ->
+             let attrs = Lui_protocol.data_attrs_decode raw in
+             match List.assoc_opt "data-edit-scope" attrs, List.assoc_opt "data-blockid" attrs with
+             | Some scope, Some uuid -> Some (scope, uuid)
+             | _ -> None)
+         | _ -> Option.bind parent.parent find_content)
+      | _ -> None
+    in
+    match node.role with
+    | Static_text | Heading when not node.state.focusable ->
+      Option.bind node.parent find_content
+    | _ -> None
+  in
+  let ax_pressable node = Option.is_some (ax_edit_target node) in
   let ax_frames = Hashtbl.create 64 in
   let ax_frame id = Option.value (Hashtbl.find_opt ax_frames id) ~default:Rects.zero in
+  let editor_block id =
+    if id <> 0 && Lui_store.mem store id
+       && Lui_store.kind store id = "extension:logseq-editor"
+    then Lui_store.string_prop store id "block-id"
+    else None
+  in
+  let ax_rect_node id =
+    match editor_block id with
+    | Some _ -> Option.value (Lui_store.parent store id) ~default:id
+    | None -> id
+  in
   let ax_scale = ref (1., 1.) in
   let update_ax_scale () =
     let w, h = Sdl.get_window_size !win in
@@ -3120,12 +3157,13 @@ let () =
     if Sys.win32 then begin
       update_ax_scale ();
       let frame_of id =
-        let frame = ax_frame id in
+        let frame = ax_frame (ax_rect_node id) in
         let sx, sy = !ax_scale in
         Some { Lui_ax_windows.x = frame.x *. sx; y = frame.y *. sy;
                w = frame.w *. sx; h = frame.h *. sy }
       in
-      Some (Lui_ax_windows.attach ~frame_of a11y (native_ax_window (Sdl.get_window_id !win)))
+      Some (Lui_ax_windows.attach ~frame_of ~pressable:ax_pressable a11y
+        (native_ax_window (Sdl.get_window_id !win)))
     end else None
   in
   let ax_geometry_epoch () =
@@ -3162,36 +3200,6 @@ let () =
   let publish_accessibility f =
     Native_window.accessibility_publishing true;
     Fun.protect f ~finally:(fun () -> Native_window.accessibility_publishing false)
-  in
-  let editor_block id =
-    if id <> 0 && Lui_store.mem store id
-       && Lui_store.kind store id = "extension:logseq-editor"
-    then Lui_store.string_prop store id "block-id"
-    else None
-  in
-  let ax_rect_node id =
-    match editor_block id with
-    | Some _ -> Option.value (Lui_store.parent store id) ~default:id
-    | None -> id
-  in
-  let ax_edit_target (node : Lui_a11y.node_a11y) =
-    let rec find_content id =
-      match Lui_a11y.find a11y id with
-      | Some parent when not parent.state.focusable ->
-        (match Lui_store.string_prop store id "accessibility-identifier" with
-         | Some ident when String.starts_with ~prefix:"block-content-" ident ->
-           Option.bind (Lui_store.string_prop store id "data-attrs") (fun raw ->
-             let attrs = Lui_protocol.data_attrs_decode raw in
-             match List.assoc_opt "data-edit-scope" attrs, List.assoc_opt "data-blockid" attrs with
-             | Some scope, Some uuid -> Some (scope, uuid)
-             | _ -> None)
-         | _ -> Option.bind parent.parent find_content)
-      | _ -> None
-    in
-    match node.role with
-    | Static_text | Heading when not node.state.focusable ->
-      Option.bind node.parent find_content
-    | _ -> None
   in
   let linux_block_edit_target (node : Lui_a11y.node_a11y) =
     match node.name with
@@ -3238,8 +3246,7 @@ let () =
         Some (view_rect (ax_frame (ax_rect_node id)))
       in
       let bridge = publish_accessibility (fun () ->
-        Lui_ax.attach ~frame_of
-          ~pressable:(fun node -> Option.is_some (ax_edit_target node)) a11y view) in
+        Lui_ax.attach ~frame_of ~pressable:ax_pressable a11y view) in
       Some (bridge, view_rect)
     end else None
   in
@@ -3291,14 +3298,14 @@ let () =
         let id = Ui.focused ui in
         if id <> 0 && Option.is_some (Lui_a11y.find a11y id) then Some id else None
       in
-      Option.iter (fun (bridge, view_rect) ->
       let editor = Option.bind focus (fun id ->
         Option.bind (editor_block id) (fun bid ->
-          Option.map (fun (model : Edit_model.t) ->
-            let anchor = Option.value model.anchor ~default:model.caret in
-            id, bid, Lui_ax.{ text = model.source; anchor; caret = model.caret;
-                             editable = model.composition = None })
-            (Native_embed.editor_model bid))) in
+          Option.map (fun model -> id, bid, model) (Native_embed.editor_model bid))) in
+      Option.iter (fun (bridge, view_rect) ->
+      let editor = Option.map (fun (id, bid, (model : Edit_model.t)) ->
+        let anchor = Option.value model.anchor ~default:model.caret in
+        id, bid, Lui_ax.{ text = model.source; anchor; caret = model.caret;
+                         editable = model.composition = None }) editor in
       let line_starts, bounds =
         match editor with
         | Some (sink, block_id, editor) when layout_current && editor.editable ->
@@ -3320,8 +3327,12 @@ let () =
           match focus with
           | Some id -> Lui_ax.set_focused bridge id
           | None -> Lui_ax.clear_focused bridge)) ax_bridge;
-      if focus <> Lui_a11y.focused a11y then
-        Option.iter (fun bridge ->
+      Option.iter (fun bridge ->
+        Lui_ax_windows.set_text_editor bridge
+          (Option.map (fun (id, _, (model : Edit_model.t)) ->
+             id, Lui_ax_windows.{ text = model.source;
+                                  editable = model.composition = None }) editor);
+        if focus <> Lui_a11y.focused a11y then
           match focus with
           | Some id -> Lui_ax_windows.set_focused bridge id
           | None -> Lui_ax_windows.clear_focused bridge) ax_window
@@ -3377,14 +3388,6 @@ let () =
               | modal::_ -> Lui_query.in_scope store ~scope:modal id
               | [] -> true) ->
         (match action with
-         | Lui_ax.Press when Host_platform.is_macos ->
-           (match ax_edit_target node with
-            | Some (scope, uuid) ->
-              if !dom_buttons = 0 && not (Keyboard_capture.active ()) then begin
-                reveal id;
-                apply_patches (Native_embed.enter_block_editor ~scope uuid)
-              end
-            | None -> press id)
          | Lui_ax.Press when Sys.win32
              && (match node.role with
                  | Lui_a11y.Check_box | Switch | Toggle_button -> true
@@ -3394,6 +3397,14 @@ let () =
            reveal id;
            List.iter (function `Dispatch event -> apply_action (Dispatch event))
              (Lui_query.primary_press store id)
+         | Lui_ax.Press when Host_platform.is_macos || Sys.win32 ->
+           (match ax_edit_target node with
+            | Some (scope, uuid) ->
+              if !dom_buttons = 0 && not (Keyboard_capture.active ()) then begin
+                reveal id;
+                apply_patches (Native_embed.enter_block_editor ~scope uuid)
+              end
+            | None -> press id)
          | Lui_ax.Press -> press id
          | Scroll_to_visible -> reveal id
          | Focus when node.state.focusable || Option.is_some (editor_block id) ->

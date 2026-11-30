@@ -813,6 +813,11 @@ let measure_text ?(width = 0.) t id s =
       ?line_height:(line_height_of store id) (font_of store id) s in
     (w *. scale, h *. scale)
 
+let folded_text id source =
+  match Logseq_codemirror.folding ~node:id source with
+  | Some folded -> Native_code_folding.text folded
+  | None -> source
+
 (* Native input and paint use the same shaped text, including password masks. *)
 let ordinary_input store id =
   Lui_store.is_editable_text_kind (Lui_store.kind store id)
@@ -834,10 +839,21 @@ type input_layout = {
   from_shown : int -> int;
 }
 
-let input_layout t id r text =
+let input_layout ?folding t id r text =
   let store = t.store () and scale = t.scale () in
   let secure = Lui_store.kind store id = "secure-field" in
-  let shown = if secure then Lui_paint.secure_mask text else text in
+  let shown, to_shown, from_shown =
+    match folding with
+    | Some folded ->
+        Native_code_folding.text folded,
+        Native_code_folding.to_display folded,
+        Native_code_folding.to_source folded
+    | None when secure ->
+        Lui_paint.secure_mask text,
+        Lui_paint.secure_masked_of_byte text,
+        Lui_paint.secure_byte_of_masked text
+    | None -> text, Fun.id, Fun.id
+  in
   let shaped, origin_x, origin_y = text_layout t id r shown in
   let p = text_placement_of store id in
   let inner =
@@ -853,9 +869,8 @@ let input_layout t id r text =
     origin_y;
     inner;
     alignment = p.tp_align;
-    to_shown = (if secure then Lui_paint.secure_masked_of_byte text else Fun.id);
-    from_shown =
-      (if secure then Lui_paint.secure_byte_of_masked text else Fun.id);
+    to_shown;
+    from_shown;
   }
 
 let input_line_offset g y scale =
@@ -894,11 +909,12 @@ let bind_input t ui =
       let text =
         if Lui_store.kind store id = "secure-field" then
           Lui_paint.secure_mask text
-        else text
+        else folded_text id text
       in
       measure_text t id text);
   Lui_window.Ui.set_caret_ops ui (fun _store id text ~lw ~lh ->
-      let g = input_layout t id (rect 0. 0. lw lh) text in
+      let folding = Logseq_codemirror.folding ~node:id text in
+      let g = input_layout ?folding t id (rect 0. 0. lw lh) text in
       let map move offset = g.from_shown (move g.shaped (g.to_shown offset)) in
       {
         Lui_window.Ui.c_before = map Lui_text.caret_before;
@@ -911,7 +927,8 @@ let bind_input t ui =
             (r.x -. input_offset t id, r.y, r.h));
       });
   Lui_window.Ui.set_hit_text ui (fun _store id text ~lx ~ly ~lw ~lh ->
-      let g = input_layout t id (rect 0. 0. lw lh) text in
+      let folding = Logseq_codemirror.folding ~node:id text in
+      let g = input_layout ?folding t id (rect 0. 0. lw lh) text in
       let scale = t.scale () in
       let y = (ly -. g.origin_y) /. scale in
       let x =
@@ -979,12 +996,13 @@ let utf8_cursor text count =
   in
   loop 0 count
 
-let input_display ui =
+let input_display ui id =
   let text = Lui_window.Ui.shadow ui in
+  let folding = Logseq_codemirror.folding ~node:id text in
   let caret = Lui_window.Ui.caret ui and anchor = Lui_window.Ui.sel_anchor ui in
   let first = min caret anchor and last = max caret anchor in
   let marked = Lui_window.Ui.marked ui in
-  if marked = "" then (text, caret, first, last, None)
+  if marked = "" then (text, caret, first, last, None, folding)
   else
     let display =
       String.sub text 0 first ^ marked
@@ -993,7 +1011,10 @@ let input_display ui =
     let ime = Lui_window.Ui.ime ui in
     let offset = first + utf8_cursor marked ime.Lui_ime.cursor in
     let stop = first + utf8_cursor marked (ime.cursor + ime.sel_len) in
-    (display, offset, offset, stop, Some (first, first + String.length marked))
+    let inserted = String.length marked in
+    let folding = Option.bind folding (fun folded ->
+      Native_code_folding.compose folded display ~first ~last ~inserted) in
+    (display, offset, offset, stop, Some (first, first + inserted), folding)
 
 let pan_input t g caret =
   let scale = t.scale () in
@@ -1010,8 +1031,8 @@ let pan_input t g caret =
   t.input_pan <- Float.max 0. (Float.min maximum pan)
 
 let input_caret_rect t ui id r =
-  let text, offset, _, _, _ = input_display ui in
-  let g = input_layout t id r text in
+  let text, offset, _, _, _, folding = input_display ui id in
+  let g = input_layout ?folding t id r text in
   let caret = input_caret t g offset in
   pan_input t g caret;
   { caret with x = caret.x -. t.input_pan; w = t.scale () }
@@ -1047,9 +1068,9 @@ let code_color = function
   | "string" | "meta" -> Some "var(--rx-grass-11, #859900)"
   | _ -> None
 
-let code_ink ~color_of ~node ~foreground text =
+let code_ink ~color_of ~node ~foreground ~folding text =
   let spans = Logseq_codemirror.highlighting ~node text in
-  if Array.length spans = 0 then None
+  if Array.length spans = 0 && Option.is_none folding then None
   else
     let colors = Hashtbl.create 16 in
     let colored =
@@ -1079,9 +1100,15 @@ let code_ink ~color_of ~node ~foreground text =
         else if byte >= span.last then at byte (mid + 1) hi
         else color
     in
-    Some (fun byte -> at byte 0 (Array.length colored))
+    let placeholder = Option.value ~default:foreground
+      (color_of "var(--lx-gray-11, #586e75)") in
+    Some (fun byte ->
+      match folding with
+      | Some folded when Native_code_folding.is_placeholder folded byte -> placeholder
+      | Some folded -> at (Native_code_folding.to_source folded byte) 0 (Array.length colored)
+      | None -> at byte 0 (Array.length colored))
 
-let gutter_ops t ~color_of ~foreground region g =
+let gutter_ops t ~color_of ~foreground ~folding region g source =
   let scene = t.scene () and scale = t.scale () in
   let face = Option.value ~default:(color 232 233 235 255)
       (color_of "var(--lx-gray-03, #e8e9eb)") in
@@ -1093,12 +1120,20 @@ let gutter_ops t ~color_of ~foreground region g =
   if rect_empty gutter then []
   else
     let gstart = List.length scene.glyphs in
-    let source = g.shaped.lay_text in
-    let number = ref 0 in
+    let displayed = g.shaped.lay_text in
+    let number = ref 0 and source_byte = ref 0 in
     Array.iter (fun (line : Lui_text.line_layout) ->
       let start = line.ll_line.start in
-      if start = 0 || (start <= String.length source && source.[start - 1] = '\n') then begin
-        incr number;
+      if start = 0 || (start <= String.length displayed && displayed.[start - 1] = '\n') then begin
+        (match folding with
+         | None -> incr number
+         | Some folded ->
+             if start = 0 then incr number;
+             let stop = Native_code_folding.to_source folded start in
+             while !source_byte < stop do
+               if source.[!source_byte] = '\n' then incr number;
+               incr source_byte
+             done);
         (* Retained paint can be translated by a later scroll. Its ancestor
            clip determines visibility when the scene is rendered. *)
         let baseline = Lui_text.baseline (g.origin_y +. (line.ll_baseline *. scale)) in
@@ -1120,23 +1155,27 @@ let gutter_ops t ~color_of ~foreground region g =
 let control_text_ops t ~ui ~color_of id region foreground text =
   let store = t.store () in
   let code = is_code_editor store id in
-  let paint_text region text =
-    let ink_at = if code then code_ink ~color_of ~node:id ~foreground text
+  let paint_text ?folding region text =
+    let ink_at = if code then code_ink ~color_of ~node:id ~foreground ~folding text
       else None in
-    text_ops ?ink_at t id region foreground text
+    let shown = match folding with
+      | None -> text
+      | Some folded -> Native_code_folding.text folded in
+    text_ops ?ink_at t id region foreground shown
   in
-  let paint_gutter layout =
-    if code then gutter_ops t ~color_of ~foreground region layout else []
+  let paint_gutter ~folding layout source =
+    if code then gutter_ops t ~color_of ~foreground ~folding region layout source else []
   in
   if not (active_input store ui id) then
     if not code then paint_text region text
     else
         let text = Option.value ~default:text (Logseq_codemirror.projected_text id) in
-        let layout = input_layout t id region text in
-        let gutter = paint_gutter layout in
+        let folding = Logseq_codemirror.folding ~node:id text in
+        let layout = input_layout ?folding t id region text in
+        let gutter = paint_gutter ~folding layout text in
         gutter @ (Push_clip
           { crect = layout.inner; cradii = (0., 0., 0., 0.); ccontinuous = false }
-          :: (paint_text region text @ [ Pop_clip ]))
+          :: (paint_text ?folding region text @ [ Pop_clip ]))
   else
     let hooks =
       {
@@ -1155,8 +1194,8 @@ let control_text_ops t ~ui ~color_of id region foreground text =
     and selection_color =
       Option.get (color_of "var(--ls-selection-background-color)")
     in
-    let display, offset, first, last, marked = input_display ui in
-    let g = input_layout t id region display in
+    let display, offset, first, last, marked, folding = input_display ui id in
+    let g = input_layout ?folding t id region display in
     let caret = input_caret t g offset in
     pan_input t g caret;
     let shift (r : Lui_scene.rect) = { r with x = r.x -. t.input_pan } in
@@ -1180,9 +1219,9 @@ let control_text_ops t ~ui ~color_of id region foreground text =
         Lui_paint.secure_mask display
       else display
     in
-    let gutter = paint_gutter g in
+    let gutter = paint_gutter ~folding g display in
     let glyphs =
-      paint_text { region with x = region.x -. t.input_pan } ink
+      paint_text ?folding { region with x = region.x -. t.input_pan } ink
     in
     (* Reuse glyph masks with constant selection ink. Clipping preserves
        partial ligatures and bidi gaps without reshaping the selected text. *)
