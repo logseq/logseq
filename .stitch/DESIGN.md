@@ -241,6 +241,8 @@ Describe a dense, calm, keyboard-friendly notebook with a continuous writing sur
 
 For light mode, start with Paper White `#fcfcfc`, Pale Gray `#f8f8f8`, Ink Black `#171717`, and Lake Blue `#1b6898`. For dark mode, use Deep Petroleum `#002b36`, Harbor Teal `#023643`, Cool Mist `#a4b5b6`, and Pale Teal `#9bd3d4`. Keep Logseq Blue `#037dba` for primary actions and focus in either theme.
 
+On Paper White, the source's resting primary and destructive button labels have approximately 3.86:1 and 3.24:1 contrast. In generated screens, darken the light-mode button fills as needed to give normal-sized labels at least 4.5:1 contrast in each enabled state. [WCAG minimum contrast](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html)
+
 ### Component Prompts
 
 - Create a Logseq journal workspace. Put a sticky utility bar above a pale left navigation rail and a centered, left-aligned writing column. Start with a 36px date title, then show nested notes, a checked task, a page reference, and one selected block in soft blue.
