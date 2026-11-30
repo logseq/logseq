@@ -86,8 +86,9 @@ let jump_to_anchor = Navigation_reveal.jump
 let fetch_blocks ?(source_repo = repo ())
     ?(current =
         let context = Runtime.model () in
-        fun () -> Outliner_ops.context_current context) (p : Model.page) =
-  let* blocks = Outliner_ops.fetch_page_blocks_for ~current source_repo p in
+        fun () -> Outliner_ops.context_current context)
+    ?publish_collapsed (p : Model.page) =
+  let* blocks = Outliner_ops.fetch_page_blocks_for ~current ?publish_collapsed source_repo p in
   Js.Promise.resolve
     { p with
       Model.page_blocks = Model.merge_blocks p.Model.page_blocks blocks
@@ -111,34 +112,6 @@ let fetch_refs_blocks ?(source_repo = repo ()) (p : Model.page) : Model.block li
       in
       Js.Promise.resolve blocks
   | None -> Js.Promise.resolve []
-
-(* cljs [:block-ref-count page-uuid] resource — the unfiltered refs
-   total that gates .references; fetches resolve after the page load
-   committed so a stale in-flight fetch can't overwrite the route *)
-let fetch_ref_count ~stale:(is_stale : unit -> bool) (p : Model.page) =
-  match p.Model.page_uuid with
-  | Some uuid ->
-      let rk =
-        Wire.Array [ Wire.Keyword "block-ref-count"; Wire.Uuid uuid ]
-      in
-      (let* w =
-         Runtime.invoke2 "thread-api/get-render-snapshots"
-           (Wire.String (repo ()))
-           (Wire.Map
-              [ (Wire.Keyword "blocks", Wire.Array [])
-              ; (Wire.Keyword "children", Wire.Array [])
-              ; (Wire.Keyword "resources", Wire.Array [ rk ]) ])
-       in
-       Js.Promise.resolve
-         (match Views_wire.snapshot_slot_value w rk with
-          | Some (Wire.Int n) when not (is_stale ()) ->
-              Runtime.send (Action.Ref_count_loaded n)
-          | _ -> ()))
-      |> Js.Promise.catch (fun e ->
-             Ui_services.log_error ("block-ref-count failed", e);
-             Js.Promise.resolve ())
-      |> ignore
-  | None -> ()
 
 (* ref-count + unlinked-exists ride on the same snapshot fetch — the
    nav path always wants both, so one get-render-snapshots round-trip
@@ -188,6 +161,12 @@ let journals_has_more = ref true
 let journals_loading_more = ref false
 let journals_loading_origin : Runtime.reload_origin option ref = ref None
 
+(* The page renderer prepares its view windows without a router dependency
+   on the views implementation. *)
+let prepare_views =
+  ref (fun ~current:_ (_ : Model.route) (_ : Model.page list) ->
+    Js.Promise.resolve (fun () -> ()))
+
 type journal_request =
   { origin : Runtime.reload_origin
   ; generation : int
@@ -219,16 +198,16 @@ let journal_call request invoke =
     journal_wire request (invoke ())
   with error -> Js.Promise.reject error
 
+let hydrate_journal ~source_repo ~current ?publish_collapsed p =
+  let* p' = fetch_blocks ~source_repo ~current ?publish_collapsed p in
+  (* title-tag chips need tag uuids/id for their context menu *)
+  Outliner_ops.resolve_page_tags source_repo p'
+
 let collect_journal request p =
   check_journal request;
-  let source_repo = request.origin.Runtime.reload_repo in
-  let current () = journal_current request in
-  let* p' = journal_await request (fetch_blocks ~source_repo ~current p) in
-  let* refs = journal_await request (fetch_refs_blocks ~source_repo p') in
-  (* title-tag chips need tag uuids/id for their context menu *)
   journal_await request
-    (Outliner_ops.resolve_page_tags source_repo
-       { p' with Model.page_linked_refs = refs })
+    (hydrate_journal ~source_repo:request.origin.Runtime.reload_repo
+       ~current:(fun () -> journal_current request) p)
 
 let journal_summaries w =
   match w with
@@ -386,12 +365,6 @@ let load_more_journals () : unit Js.Promise.t =
            (Wire.Int (List.length !Runtime.current_journals)))
      in
      let pages = journal_summaries w in
-     let* arr = journal_await request
-       (Js.Promise.all (Array.of_list (List.map (collect_journal request) pages)))
-     in
-     journals_has_more := List.length pages >= journals_chunk;
-     journals_loading_more := false;
-     journals_loading_origin := None;
      let known =
        List.fold_left
          (fun s (p : Model.page) ->
@@ -401,14 +374,22 @@ let load_more_journals () : unit Js.Promise.t =
          SSet.empty !Runtime.current_journals
      in
      let fresh =
-       Array.to_list arr
-       |> List.filter (fun (p : Model.page) ->
+       List.filter (fun (p : Model.page) ->
               match p.Model.page_uuid with
               | Some u -> not (SSet.mem u known)
-              | None -> true)
+              | None -> true) pages
      in
+     let views = !prepare_views ~current:(fun () -> journal_current request)
+         origin.Runtime.reload_route fresh in
+     let* arr = journal_await request
+       (Js.Promise.all (Array.of_list (List.map (collect_journal request) fresh))) in
+     let* publish_views = journal_await request views in
+     journals_has_more := List.length pages >= journals_chunk;
+     journals_loading_more := false;
+     journals_loading_origin := None;
      if fresh <> [] then begin
-       let result = publish_journals request (!Runtime.current_journals @ fresh) in
+       publish_views ();
+       let result = publish_journals request (!Runtime.current_journals @ Array.to_list arr) in
        if Runtime.reload_result_current result then
          maybe_fill_journals ~current:(fun () -> Runtime.reload_result_current result) ()
      end;
@@ -425,7 +406,7 @@ let load_more_journals () : unit Js.Promise.t =
 (* cljs go-to-journals!: a configured :default-home page takes over the
    home route, so the Journals nav lands on #/all-journals there and on
    #/ otherwise *)
-let go_to_journals_target () : (string * Model.route) Js.Promise.t =
+let go_to_journals_target () =
   let* cfg = Sdk_config.read_config (repo ()) in
   Js.Promise.resolve
     (match
@@ -433,8 +414,8 @@ let go_to_journals_target () : (string * Model.route) Js.Promise.t =
        | Some dh -> Wire.map_get_string dh "page"
        | None -> None
      with
-     | Some _ -> ("#/all-journals", Model.Journals)
-     | None -> ("#/", Model.Home))
+     | Some _ -> "#/all-journals"
+     | None -> "#/")
 
 (* fetches for the same route can resolve out of order — only the
    latest-initiated load may commit, otherwise an older response lands
@@ -462,6 +443,18 @@ let stale_page (p : Model.page) () =
   | Some c -> c.Model.page_uuid <> p.Model.page_uuid
   | None -> true
 
+let hydrate_page ~source_repo ~current ?publish_collapsed summary =
+  let* page = fetch_blocks ~source_repo ~current ?publish_collapsed summary in
+  Ui_services.perf_mark "nav:blocks";
+  let tags = Outliner_ops.resolve_page_tags source_repo page in
+  let parents = match page.Model.page_uuid with
+    | Some uuid -> Outliner_ops.fetch_page_parents source_repo uuid
+    | None -> Js.Promise.resolve [] in
+  let* page = tags in
+  let* page_parents = parents in
+  Ui_services.perf_mark "nav:tags";
+  Js.Promise.resolve { page with Model.page_parents }
+
 (* get-page-route-info resolves name/uuid/lookup-ref -> summary *)
 let rec load_page_ref ?(accept_missing = false) for_route ref_v =
   if accept_missing then loaded_route := None;
@@ -488,20 +481,8 @@ let rec load_page_ref ?(accept_missing = false) for_route ref_v =
   | _ -> (
   match Decode.page_of_summary info with
   | Some p ->
-      let* p' = fetch_blocks p in
-      Ui_services.perf_mark "nav:blocks";
-      let* p'' = Outliner_ops.resolve_page_tags (repo ()) p' in
-      (* cljs page-inner renders the :block/parent namespace chain as a
-         breadcrumb above the title — same parents endpoint the
-         block-zoom load uses, keyed by the page uuid *)
-      let* p'' =
-        match p''.Model.page_uuid with
-        | Some u ->
-            (let* page_parents = Outliner_ops.fetch_page_parents (repo ()) u in
-             Js.Promise.resolve { p'' with Model.page_parents })
-        | None -> Js.Promise.resolve p''
-      in
-      Ui_services.perf_mark "nav:tags";
+      let* p'' = hydrate_page ~source_repo:(repo ())
+          ~current:(fun () -> not (is_stale ())) p in
       if not (is_stale ()) then (
         (* a fresh page snapshot is authoritative —
            drop pending committed-buffer title paints *)
@@ -545,301 +526,310 @@ let rec load_page_ref ?(accept_missing = false) for_route ref_v =
            Runtime.send Action.Page_load_failed;
          Js.Promise.resolve ())
 
-(* Home: default-home config page when set & resolvable, else today's
-   journal page (no config) or the journals list (config set but the
-   page is missing). *)
-let load_home () =
-  let repo = repo () in
-  let origin = Runtime.capture_reload_origin () in
-  let current () = match origin with
-    | Some origin -> Runtime.reload_origin_current origin
-    | None -> false in
-  (let* cfg = Sdk_config.read_config repo in
-  if not (current ()) then Js.Promise.resolve () else
-  let page_name =
-    match Wire.get cfg "default-home" with
-    | Some dh -> Wire.map_get_string dh "page"
-    | None -> None
+
+let fetch_block_zoom ~source_repo uuid =
+  let* wire =
+    Runtime.invoke2 "thread-api/get-blocks" (Wire.String source_repo)
+      (Wire.Array [Wire.Map
+        [ Wire.String "id", Wire.Uuid uuid
+        ; Wire.String "opts", Wire.Map
+            [ Wire.Keyword "children?", Wire.Bool true
+            ; Wire.Keyword "include-collapsed-children?", Wire.Bool true ] ] ])
   in
-  match page_name with
-  | Some name ->
-      (let* info =
-        Runtime.invoke2 "thread-api/get-page-route-info"
-          (Wire.String repo) (Wire.String name)
-      in
-      match Decode.page_of_summary info, (not (current ()) || stale Model.Home) with
-      | Some p, false ->
-          Runtime.send (Action.Navigate_to (Model.Page name));
-          let* p' = fetch_blocks ~source_repo:repo p in
-          let* p'' = Outliner_ops.resolve_page_tags repo p' in
-          if not (stale (Model.Page name)) then (
-            Editor_state.clear_overrides ();
-            loaded_route := Some (Model.Page name);
-            (Ui_services.perf_mark "router:page-loaded"; Runtime.send (Action.Page_loaded p''));
-            fetch_ref_count
-              ~stale:(fun () ->
-                stale (Model.Page name))
-              p'');
-          Js.Promise.resolve ()
-      | None, false ->
-          Runtime.send (Action.Navigate_to Model.Journals);
-          load_journals ()
-      | _ -> Js.Promise.resolve ())
-  (* cljs home renders the journals list (all-journals >
-     journal-item), not today's journal as a standalone page *)
-  | None ->
-      Runtime.reload_current_view := load_journals;
-      Runtime.journals_load_more := load_more_journals;
-      load_journals ())
-  |> Js.Promise.catch (fun e ->
-         Ui_services.log_error ("load_home failed", e);
-         if current () then Runtime.send Action.Page_load_failed;
-         Js.Promise.resolve ())
+  Outliner_ops.check_loader_result wire;
+  let block = match Wire.elems wire with
+    | [pair] -> (match Decode.nest_get_blocks pair with
+        | Some _ as nested -> nested
+        | None -> Wire.block_of_pair pair)
+    | _ -> None in
+  match block with
+  | Some (Wire.Map _ as wire) ->
+      let b = Decode.block_of_wire wire in
+      let parents = Outliner_ops.fetch_page_parents source_repo uuid in
+      let ancestors = Option.to_list b.Model.block_db_id in
+      let collapsed = ref Editor_state.String_set.empty in
+      let* blocks = Outliner_ops.fill_embed_children source_repo ancestors collapsed [b] in
+      let* page_blocks = Outliner_ops.resolve_block_tags_for (Some source_repo) blocks in
+      let* page_parents = parents in
+      Js.Promise.resolve (Some
+        { Model.page_title = b.block_title
+        ; page_uuid = b.block_uuid
+        ; page_db_id = b.block_db_id
+        ; page_is_tag = false
+        ; page_is_property = false
+        ; page_icon = None
+        ; page_journal_day = None
+        ; page_is_library = false
+        ; page_internal = false
+        ; page_built_in = false
+        ; page_add_object = false
+        ; page_tags = b.block_tags
+        ; page_tag_idents = b.block_tag_idents
+        ; page_tag_uuids = b.block_tag_uuids
+        ; page_tag_db_ids = b.block_tag_db_ids
+        ; page_tag_icons = b.block_tag_icons
+        ; page_blocks
+        ; page_linked_refs = []
+        ; page_parents
+        ; page_db_collapsable = b.block_db_collapsable
+        ; page_recycled = false })
+  | _ -> Js.Promise.resolve None
+
+let finish_zoom_edit ~scope (page : Model.page) =
+  match Editor_actions.consume_pending_zoom () with
+  | Some uuid when Editor_state.ready () ->
+      let title = if page.page_uuid = Some uuid then Some page.page_title
+        else Option.map (fun b -> b.Model.block_title) (Editor_state.find uuid) in
+      Option.iter (fun title -> Editor_actions.enter_edit ~scope uuid (String.length title)) title
+  | _ -> ()
 
 let load_block_zoom uuid =
   incr Runtime.load_gen;
-  let gen = !Runtime.load_gen in
-  (let* w =
-    Runtime.invoke2 "thread-api/get-blocks" (Wire.String (repo ()))
-      (Wire.Array
-         [ Wire.Map
-             [ (Wire.String "id", Wire.Uuid uuid)
-             ; ( Wire.String "opts"
-               , Wire.Map
-                   [ (Wire.Keyword "children?", Wire.Bool true)
-                   ; (* the zoomed block is the container's root — its
-                        children render even when the block is collapsed in
-                        the page *)
-                     ( Wire.Keyword "include-collapsed-children?"
-                     , Wire.Bool true )
-                   ] )
-             ]
-         ])
+  let route = Model.Block_zoom uuid and source_repo = repo () and gen = !Runtime.load_gen in
+  let current () = not (stale route) && repo () = source_repo && gen = !Runtime.load_gen in
+  let missing () =
+    if current () && !loaded_route <> Some route then Runtime.send Action.Page_load_failed
   in
-  Js.Promise.resolve
-    (match Wire.elems w with
-     | [ pair ] -> (
-         let blk =
-           (* the pair's flat `children` carry the full maps;
-              splice them into block/children before decoding *)
-           match Decode.nest_get_blocks pair with
-           | Some w -> Some w
-           | None -> Wire.block_of_pair pair
-         in
-         match blk with
-         | Some (Wire.Map _ as blk) -> (
-             let b = Decode.block_of_wire blk in
-             (match b.Model.block_uuid with
-              | Some u ->
-                  Editor_state.expand_root
-                    ~scope:("zoom-" ^ u) u
-              | None -> ());
-             (* cljs block-route-root renders the zoomed block itself
-                as the root row (children nested under it) *)
-             let ancestors =
-               match b.Model.block_db_id with
-               | Some id -> [ id ]
-               | None -> []
-             in
-             let collapsed = ref Editor_state.String_set.empty in
-             ignore
-               ((let* page_parents = Outliner_ops.fetch_page_parents (repo ()) uuid in
-                let* bs0 = Outliner_ops.fill_embed_children (repo ()) ancestors collapsed [ b ] in
-                let* bs = Outliner_ops.resolve_block_tags bs0 in
-                (* drop the late result when the
-                   zoom target is no longer routed *)
-                if
-                  gen = !Runtime.load_gen
-                  && Runtime.route ()
-                     = Model.Block_zoom uuid
-                then (
-                  Editor_state.clear_overrides ();
-                  loaded_route
-                  := Some (Model.Block_zoom uuid);
-                  (Ui_services.perf_mark "router:page-loaded";
-                  Runtime.send
-                    (Action.Page_loaded
-                       { Model.page_title =
-                           b.Model.block_title
-                       ; page_uuid = b.block_uuid
-                       ; page_db_id = b.block_db_id
-                       ; page_is_tag = false
-                       ; page_is_property = false
-                       ; page_icon = None
-                       ; page_journal_day = None
-                       ; page_is_library = false
-                       ; page_internal = false
-                       ; page_built_in = false
-                       ; page_add_object = false
-                       ; page_tags = b.Model.block_tags
-                       ; page_tag_idents =
-                           b.Model.block_tag_idents
-                       ; page_tag_uuids =
-                           b.Model.block_tag_uuids
-                       ; page_tag_db_ids =
-                           b.Model.block_tag_db_ids
-                       ; page_tag_icons = b.Model.block_tag_icons
-                       ; page_blocks =
-                           (match (Runtime.model ()).Model.route_page with
-                            | Some old ->
-                                Model.merge_blocks old.Model.page_blocks bs
-                            | None -> bs)
-                       ; page_linked_refs = []
-                       ; page_parents
-                       ; page_db_collapsable =
-                           b.Model
-                             .block_db_collapsable
-                       ; page_recycled = false
-                       })));
-                (match
-                   Editor_actions.consume_pending_zoom ()
-                 with
-                 | Some u when Editor_state.ready () ->
-                     Editor_actions.enter_edit
-                       ~scope:("zoom-" ^ uuid)
-                       u
-                       (String.length b.Model.block_title)
-                 | _ -> ());
-                Js.Promise.resolve ())
-                      |> Js.Promise.catch (fun e ->
-                             Ui_services.log_error
-                               ("load_block_zoom parents failed", e);
-                             if
-                               gen = !Runtime.load_gen
-                               && Runtime.route ()
-                                  = Model.Block_zoom uuid
-                             then (
-                               if
-                                 !loaded_route
-                                 <> Some (Model.Block_zoom uuid)
-                               then
-                                 Runtime.send
-                                   Action.Page_load_failed);
-                             Js.Promise.resolve ())))
-         | _ ->
-             if
-               (not (stale (Model.Block_zoom uuid)))
-               && !loaded_route <> Some (Model.Block_zoom uuid)
-             then Runtime.send Action.Page_load_failed)
-     | _ ->
-         if
-           (not (stale (Model.Block_zoom uuid)))
-           && !loaded_route <> Some (Model.Block_zoom uuid)
-         then Runtime.send Action.Page_load_failed))
-  |> Js.Promise.catch (fun e ->
-         Ui_services.log_error ("load_block_zoom failed", e);
-         if
-           (not (stale (Model.Block_zoom uuid)))
-           && !loaded_route <> Some (Model.Block_zoom uuid)
-         then Runtime.send Action.Page_load_failed;
-         Js.Promise.resolve ())
+  (let* page = fetch_block_zoom ~source_repo uuid in
+   if current () then
+     (match page with
+      | None -> missing ()
+      | Some page ->
+          let page_blocks = match (Runtime.model ()).Model.route_page with
+            | Some old -> Model.merge_blocks old.Model.page_blocks page.Model.page_blocks
+            | None -> page.Model.page_blocks in
+          let scope = "zoom-" ^ uuid in
+          Editor_state.expand_root ~scope uuid;
+          Editor_state.clear_overrides ();
+          loaded_route := Some route;
+          Ui_services.perf_mark "router:page-loaded";
+          Runtime.send (Action.Page_loaded { page with Model.page_blocks });
+          finish_zoom_edit ~scope page);
+   Js.Promise.resolve ())
+  |> Js.Promise.catch (fun error ->
+      if current () then Ui_services.log_error ("load_block_zoom failed", error);
+      missing ();
+      Js.Promise.resolve ())
 
-let load_route (route : Model.route) =
-  loading_route := Some route;
-  (* the non-page refresh hook belongs to the route that assigned it —
-     re-arm it per route so callers (page-icon writes, the refresh
-     fallback) reload *this* view instead of whatever route last set it *)
-  (match route with
-   | Model.Journals | Model.Home ->
-       Runtime.reload_current_view := load_journals;
-       Runtime.journals_load_more := load_more_journals
-   | Model.Page s ->
-       Runtime.reload_current_view :=
-         (fun () -> load_page_ref route (Wire.page_ref s));
-       Runtime.journals_load_more := (fun () -> Js.Promise.resolve ())
-   | Model.Block_zoom uuid ->
-       Runtime.reload_current_view := (fun () -> load_block_zoom uuid);
-       Runtime.journals_load_more := (fun () -> Js.Promise.resolve ())
-   | Model.Library ->
-       Runtime.reload_current_view :=
-         (fun () -> load_page_ref route (Wire.String "Library"));
-       Runtime.journals_load_more := (fun () -> Js.Promise.resolve ())
-   | Model.All_pages | Model.All_graphs | Model.Import
-   | Model.Bug_report | Model.Bug_report_clipboard
-   | Model.File _ | Model.Not_found _ | Model.Settings | Model.Plugins | Model.Login ->
-       Runtime.reload_current_view := (fun () -> Js.Promise.resolve ());
-       Runtime.journals_load_more := (fun () -> Js.Promise.resolve ()));
+let arm_route route =
+  Runtime.journals_load_more :=
+    (match route with
+     | Model.Journals | Model.Home -> load_more_journals
+     | _ -> fun () -> Js.Promise.resolve ());
+  Runtime.reload_current_view :=
+    (match route with
+     | Model.Journals | Model.Home -> load_journals
+     | Model.Page name -> fun () -> load_page_ref route (Wire.page_ref name)
+     | Model.Block_zoom uuid -> fun () -> load_block_zoom uuid
+     | Model.Library -> fun () -> load_page_ref route (Wire.String "Library")
+     | _ -> fun () -> Js.Promise.resolve ())
+
+let load_route route =
+  arm_route route;
   match route with
-  | Model.Home -> ignore (load_home ())
-  | Model.Page s -> (
-      (* cljs: the page route accepts a block uuid in :name and renders
-         route-block (zoom) for it. get-block-page-info returns the
-         CONTAINING page — a different uuid means the ref is a block *)
-      match Wire.page_ref s with
-      | Wire.Uuid u ->
-          ignore
-            (let* bp =
-               Runtime.invoke2 "thread-api/get-block-page-info"
-                 (Wire.String (repo ())) (Wire.Uuid u)
-             in
-             (match Wire.map_get_uuid bp "block/uuid" with
-              | Some pu when pu <> u ->
-                  if not (stale route) then (
-                    Runtime.send (Action.Navigate_to (Model.Block_zoom u));
-                    ignore (load_block_zoom u))
-              | _ -> ignore (load_page_ref route (Wire.Uuid u)));
-             Js.Promise.resolve ())
-      | ref_v -> ignore (load_page_ref route ref_v))
-  | Model.Block_zoom uuid -> ignore (load_block_zoom uuid)
-  | Model.Journals -> ignore (load_journals ())
-  | Model.Library ->
-      ignore (load_page_ref route (Wire.String "Library"))
-  | Model.All_pages | Model.All_graphs | Model.Import
-   | Model.Bug_report | Model.Bug_report_clipboard
-  | Model.File _ | Model.Not_found _ | Model.Settings | Model.Plugins | Model.Login ->
-      ()
+  | Model.Home | Model.Journals | Model.Page _ | Model.Block_zoom _ | Model.Library ->
+      loading_route := Some route;
+      ignore (!Runtime.reload_current_view ())
+  | _ -> ()
+
+(* Hash events can repeat for the same pending request. A page hash can
+   also resolve to a zoomed block, and Home can resolve to a configured page. *)
+let pending_navigation = ref None
+let resolved_hash = ref None
+
+let navigate requested =
+  let source_repo = repo () and origin_route = Runtime.route () in
+  let ticket = ref () in
+  pending_navigation := Some (source_repo, requested, ticket);
+  let current () =
+    repo () = source_repo && Runtime.route () = origin_route
+    && parse_hash () = requested
+    && match !pending_navigation with
+       | Some (_, _, active) -> active == ticket
+       | None -> false
+  in
+  let collapsed = ref Editor_state.String_set.empty in
+  let publish_collapsed ~current:_ flags =
+    collapsed := Editor_state.String_set.union !collapsed flags
+  in
+  let commit route result publish_views =
+    let publish () =
+      if current () then begin
+        pending_navigation := None;
+        resolved_hash :=
+          (if route = requested then None else Some (source_repo, requested, route));
+        loading_route := None;
+        loaded_route := None;
+        arm_route route;
+        let owns_route () = repo () = source_repo && Runtime.route () = route in
+        (* The retained source can receive new edits while navigation loads. *)
+        if route <> origin_route then Editor_actions.flush_edit ();
+        Runtime.publish_together (fun () ->
+          if route <> origin_route then
+            ignore (Runtime.dispatch_action (Action.Navigate_to route));
+          (match result with
+           | Some (Action.Page_loaded page) ->
+               loaded_route := Some route;
+               Editor_state.clear_overrides ();
+               (Ui_services.dom_body ()).Ui_services.set_attr "data-page" page.Model.page_title;
+               Ui_services.perf_mark "router:page-loaded";
+               (match route with
+                | Model.Block_zoom uuid -> Editor_state.expand_root ~scope:("zoom-" ^ uuid) uuid
+                | _ -> Outliner_ops.set_collapsed ~current:owns_route !collapsed)
+           | Some (Action.Journals_loaded pages) ->
+               Outliner_ops.set_collapsed ~current:owns_route !collapsed;
+               journals_has_more := List.length pages >= journals_initial;
+               journals_loading_more := false;
+               journals_loading_origin := None
+           | _ -> ());
+          publish_views ();
+          Option.iter (fun action -> ignore (Runtime.dispatch_action action)) result);
+        if requested <> origin_route || route <> origin_route then
+          Plugin_host.fire_route_changed requested;
+        if route <> Model.Settings then Settings_state.deactivate ();
+        Option.iter jump_to_anchor (route_anchor ());
+        (match route, result with
+         | (Model.Home | Model.Journals), Some (Action.Journals_loaded _) ->
+             scroll_main_top ~current:owns_route ();
+             maybe_fill_journals ~current:owns_route ()
+         | Model.Block_zoom uuid, Some (Action.Page_loaded page) ->
+             finish_zoom_edit ~scope:("zoom-" ^ uuid) page
+         | _, Some (Action.Page_loaded page) -> finish_zoom_edit ~scope:"main" page
+         | _ -> ())
+      end;
+      Js.Promise.resolve () in
+    if !Editor_state.structure_pending || !Editor_state.pending_focus_actions <> [] then
+      Editor_actions.after_pending_input publish
+    else publish ()
+  in
+  let commit_static route result =
+    if route = Model.All_pages && result = None then
+      let* publish_views = !prepare_views ~current route [] in
+      commit route result publish_views
+    else commit route result (fun () -> ()) in
+  let missing route = commit_static route (Some Action.Page_load_failed) in
+  let page route summary =
+    let views = !prepare_views ~current route [summary] in
+    let* page = hydrate_page ~current ~source_repo ~publish_collapsed summary in
+    let* publish_views = views in
+    commit route (Some (Action.Page_loaded page)) publish_views
+  in
+  let page_info ref_v =
+    let* info = Runtime.invoke2 "thread-api/get-page-route-info" (Wire.String source_repo) ref_v in
+    Outliner_ops.check_loader_result info;
+    Ui_services.perf_mark "nav:route-info";
+    Js.Promise.resolve info
+  in
+  let rec load_page route ref_v =
+    let* info = page_info ref_v in
+    if not (current ()) then Js.Promise.resolve () else
+    match Wire.map_get_uuid info "alias-source-uuid", Wire.as_uuid ref_v with
+    | Some uuid, u when u <> Some uuid ->
+        pending_navigation := None;
+        Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ uuid));
+        Js.Promise.resolve ()
+    | _ -> (
+        match Decode.page_of_summary info, ref_v with
+        | Some summary, _ -> page route summary
+        | None, Wire.String name when
+            Dates.is_journal_title name && not (Ui_services.env_publishing ()) ->
+            let* _ = Outliner_ops.apply_create_page name in
+            if current () then load_page route ref_v else Js.Promise.resolve ()
+        | None, _ -> missing route)
+  in
+  let zoom uuid =
+    let route = Model.Block_zoom uuid in
+    let* result = fetch_block_zoom ~source_repo uuid in
+    match result with
+    | Some page when current () ->
+        let* publish_views = !prepare_views ~current route [page] in
+        commit route (Some (Action.Page_loaded page)) publish_views
+    | Some _ -> Js.Promise.resolve ()
+    | None -> missing route
+  in
+  let journals route =
+    Ui_services.perf_mark "nav:journals";
+    let* wire = Runtime.invoke2 "thread-api/get-latest-journals"
+        (Wire.String source_repo) (Wire.Int journals_initial) in
+    Outliner_ops.check_loader_result wire;
+    if not (current ()) then Js.Promise.resolve () else
+    let summaries = journal_summaries wire in
+    let views = !prepare_views ~current route summaries in
+    let* pages = Js.Promise.all (Array.of_list
+        (List.map (hydrate_journal ~source_repo ~current ~publish_collapsed) summaries)) in
+    let* publish_views = views in
+    commit route (Some (Action.Journals_loaded (Array.to_list pages))) publish_views
+  in
+  (match requested with
+   | Model.Page name -> (
+       match Wire.page_ref name with
+       | Wire.Uuid uuid when
+           (match origin_route with Model.Page title -> title <> "Recycle" | _ -> false)
+           && Option.exists (fun page -> page.Model.page_uuid = Some uuid)
+                (Runtime.model ()).Model.route_page ->
+           (* A rename can replace a title hash with the displayed page's UUID. *)
+           let page = Option.get (Runtime.model ()).Model.route_page in
+           collapsed := (Editor_state.read ()).Editor_state.collapsed;
+           let* () = commit_static requested (Some (Action.Page_loaded page)) in
+           if repo () = source_repo && Runtime.route () = requested then load_route requested;
+           Js.Promise.resolve ()
+       | Wire.Uuid uuid as ref_v ->
+           let* info = Runtime.invoke2 "thread-api/get-block-page-info"
+                        (Wire.String source_repo) ref_v in
+           if not (current ()) then Js.Promise.resolve () else
+           (match Wire.map_get_uuid info "block/uuid" with
+            | Some page_uuid when page_uuid <> uuid -> zoom uuid
+            | _ -> load_page requested ref_v)
+       | ref_v -> load_page requested ref_v)
+   | Model.Library -> load_page requested (Wire.String "Library")
+   | Model.Block_zoom uuid -> zoom uuid
+   | Model.Journals -> journals requested
+   | Model.Home ->
+       let* config = Sdk_config.read_config source_repo in
+       if not (current ()) then Js.Promise.resolve () else
+       (match Option.bind (Wire.get config "default-home") (fun home -> Wire.map_get_string home "page") with
+        | None -> journals requested
+        | Some name ->
+            let* info = page_info (Wire.String name) in
+            if not (current ()) then Js.Promise.resolve () else
+            match Decode.page_of_summary info with
+            | Some summary -> page (Model.Page name) summary
+            | None -> journals Model.Journals)
+   | _ -> commit_static requested None)
+  |> Js.Promise.catch (fun error ->
+      if current () then Ui_services.log_error ("Navigation load failed", error);
+      missing requested)
 
 let rec resolve () =
-  Navigation_reveal.cancel ();
   Ui_services.perf_mark "router:resolve";
-  let route = parse_hash () in
-  (match Runtime.route () with
-  | r when r = route ->
-      (* our own set_location_hash (or a repeat hashchange) for the route
-         already shown — Navigate_to would blank route_page
-         while the same data refetches; just refresh in place. A load
-         for this same route already in flight (the push's second
-         resolve) is skipped entirely — the dedupe clears on commit *)
-      if !loading_route <> Some route then load_route route;
+  let route = parse_hash () and source_repo = repo () in
+  let displayed = Runtime.route () in
+  if Option.fold ~none:false
+      ~some:(fun (repo, requested, _) -> repo = source_repo && requested = route)
+      !pending_navigation
+  then ()
+  else begin
+    Navigation_reveal.cancel ();
+    pending_navigation := None;
+    let remapped = !resolved_hash = Some (source_repo, route, displayed) in
+    if not remapped then resolved_hash := None;
+    if remapped || (displayed = route &&
+        (route <> Model.Home || (Runtime.model ()).Model.journals_status <> Model.Journal_pending))
+    then begin
+      if not remapped && !loading_route <> Some route then load_route route;
       Option.iter jump_to_anchor (route_anchor ())
-  | _ when !Editor_state.structure_pending || !Editor_state.pending_focus_actions <> [] ->
+    end
+    else if !Editor_state.structure_pending || !Editor_state.pending_focus_actions <> [] then
       ignore (Editor_actions.after_pending_input (fun () ->
           if route = parse_hash () then resolve ();
           Js.Promise.resolve ()))
-  | _ ->
-      (* commit and close any in-progress edit before the route swaps
-         (cljs exits editing on navigation) *)
+    else begin
       Editor_actions.flush_edit ();
-      Editor_actions.History_ui.record_navigation ~before:(Runtime.route ()) ~after:route;
-      (* cljs unmounts its modal stack on route change *)
+      Editor_actions.History_ui.record_navigation ~before:displayed ~after:route;
       if Dialogs_state.ready () then Dialogs_state.close_all ();
-      (* Page fetches start before the commit — the
-         Navigate_to flush tears the old page down synchronously, and
-         the route-info/tree invokes ride the worker during that span
-         instead of queuing behind it. The load's continuations only
-         run after the send, so their staleness checks still see the
-         committed route. Journal ownership starts after Navigate_to,
-         against the committed context rather than the route we left. *)
-      (match route with
-       | Model.Journals | Model.Home ->
-           Runtime.send (Action.Navigate_to route);
-           load_route route
-       | _ ->
-           load_route route;
-           Runtime.send (Action.Navigate_to route));
-      (* cljs events.cljs router/route-changed → plugin route hook *)
-      Plugin_host.fire_route_changed route;
-      (* the new route hasn't loaded yet — a lookup miss must be allowed
-         to render :page/not-found *)
-      loaded_route := None;
-      (* cljs settings-effect cleanup: data-settings-tab only while the
-         settings route/dialog is active *)
-      if route <> Model.Settings then Settings_state.deactivate ();
-      Option.iter jump_to_anchor (route_anchor ());
-      Runtime.flush ();
-      match route with
-      | Model.Journals | Model.Home -> scroll_main_top ()
-      | _ -> ())
+      ignore (navigate route)
+    end
+  end
 
 (* worker sync-db-changes broadcast: reload the current route's data
    without Navigate_to (keeps route_page until the fresh one lands, so

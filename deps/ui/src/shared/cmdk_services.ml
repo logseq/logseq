@@ -65,12 +65,6 @@ type icon_choice =
   | Icon_emoji of string
   | Icon_tabler of string * string option
 
-type nav_target =
-  | Nav_home
-  | Nav_journals
-  | Nav_all_graphs
-  | Nav_all_pages
-
 type t =
   {
     (* -- host facts -------------------------------------------------- *)
@@ -104,10 +98,8 @@ type t =
   ; mark_nav : unit -> unit
   ; nav_hash : string -> string
   ; on_page_loaded : string -> (unit -> unit) -> unit
-  ; journals_target : unit -> (string * nav_target) Ui_task.t
-  ; send_navigate : nav_target -> unit
+  ; journals_target : unit -> string Ui_task.t
   ; resolve_route : unit -> unit
-  ; scroll_to_top : unit -> unit
   ; jump_to_anchor : string -> unit
     (* -- document ------------------------------------------------------ *)
   ; set_input_value : string -> unit (* .cp__cmdk-search-input *)

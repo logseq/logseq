@@ -431,10 +431,16 @@ let ac_popover (st : S.t) : t =
              (fun (v : S.view) ->
                match v.S.ac with
                | Some a ->
-                   At ( Option.value a.S.flipx ~default:a.S.x
-                   , (match a.S.flip with
-                      | Some (top', _) -> top'
-                      | None -> a.S.y +. popup_anchor_dy) )
+                   let x = Option.value a.S.flipx ~default:a.S.x in
+                   let y =
+                     match a.S.flip with
+                     | Some (top', _) -> top'
+                     | None -> a.S.y +. popup_anchor_dy
+                   in
+                   (match a.S.editor with
+                    | Some { Editor_state.scope = "quick-add"; _ } ->
+                        At_target { x; y; owner = "quick-add" }
+                    | _ -> At (x, y))
                | None -> At (0., 0.))
              vs)
      ~available_height:(reactive
@@ -951,7 +957,7 @@ let cm_popover (st : S.t) : t =
   let vs = (Signal.value (st.S.vs)) in
   (Ui_parts.class_signal vs
      (fun (v : S.view) ->
-       "ui__dropdown-menu-content ls-context-menu-content ls-anchor-cx"
+       "ui__dropdown-menu-content ls-context-menu-content"
        ^
        (match v.S.cm with
         | Some m ->
@@ -977,15 +983,17 @@ let cm_popover (st : S.t) : t =
                 (fun (v : S.view) ->
                   match v.S.cm with
                   | Some m ->
-                      (* the positioner translates back half its width
-                         (ls-anchor-cx): clamp the anchor center so the
-                         menu stays inside the viewport *)
+                      (* cljs popup-show! centers the menu on the pointer's
+                         client x. LUI's At target is the positioner's left
+                         edge, so translate the fixed menu width here rather
+                         than relying on the web-only ls-anchor-cx transform. *)
                       let w = if m.S.tag <> None then 240. else 280. in
-                      At ( Float.max ((w /. 2.) +. 5.)
-                          (Float.min m.S.cx
-                             (Ui_services.dom_viewport_width ()
-                              -. (w /. 2.) -. 5.))
-                      , m.S.cy )
+                      let left =
+                        Float.max 5.
+                          (Float.min (m.S.cx -. (w /. 2.))
+                             (Ui_services.dom_viewport_width () -. w -. 5.))
+                      in
+                      At (left, m.S.cy)
                   | None -> At (0., 0.))
                 vs)
         ~available_height_signal:
@@ -1492,7 +1500,9 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                     | Some r -> r
                     | None -> tuuid
                   in
-                  let ax, atop, abot = S.anchor_of_ev ev el in
+                  let ax, atop, abot =
+                    S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
+                  in
                   S.open_cm_tag st ~scope ~ax ~atop ~abot ~block_id:bid
                     ~tag_uuid:tuuid ~tag_id:tid ~tag_title:title
                     ~priv:(priv = Some "true")
@@ -1508,7 +1518,9 @@ let handle_contextmenu st (ev : Ui_services.ev) =
         | Some page ->
             ev.Ui_services.prevent_default ();
             ev.Ui_services.stop_propagation ();
-            let ax, atop, abot = S.anchor_of_ev ev el in
+            let ax, atop, abot =
+              S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
+            in
             Runtime.send (Action.Page_menu_set
               (Some (ax, atop, abot, false, page.page_uuid)));
             Runtime.flush ()
@@ -1541,10 +1553,11 @@ let handle_contextmenu st (ev : Ui_services.ev) =
               if bullet_target || Editor_state.selection_scope () <> scope
                  || not (Editor_state.is_selected id) then
                 Editor_actions.select_single_in ~scope id;
-              (* cljs popup-show! re-anchors the menu to the event
-                 target element (centered, dropping from its bottom
-                 edge), not the raw pointer *)
-              let ax, atop, abot = S.anchor_of_ev ev el in
+              (* cljs popup-show! receives the contextmenu event itself,
+                 whose virtual anchor is the raw client point. *)
+              let ax, atop, abot =
+                S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
+              in
               S.open_cm st ~scope ~ax ~atop ~abot ~block_id:id
                 ~multi:(List.length (selected ()) >= 2)
           | None -> ())
@@ -1594,7 +1607,9 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                 when List.exists (fun u -> u = id) sel ->
                   ev.Ui_services.prevent_default ();
                   ev.Ui_services.stop_propagation ();
-                  let ax, atop, abot = S.anchor_of_ev ev el in
+                  let ax, atop, abot =
+                    S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
+                  in
                   S.open_cm st ~scope ~ax ~atop ~abot ~block_id:first
                     ~multi:(List.length sel >= 2)
               | Some id, _
@@ -1607,7 +1622,9 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                      live, and a block select would hide it) *)
                   ev.Ui_services.prevent_default ();
                   ev.Ui_services.stop_propagation ();
-                  let ax, atop, abot = S.anchor_of_ev ev el in
+                  let ax, atop, abot =
+                    S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
+                  in
                   S.open_cm st ~scope ~ax ~atop ~abot ~block_id:id ~multi:false
               | Some id, _
                 when Ui_services.env_native_block_controls ()
@@ -1617,7 +1634,9 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                   if Editor_state.selection_scope () <> scope
                      || not (Editor_state.is_selected id) then
                     Editor_actions.select_single_in ~scope id;
-                  let ax, atop, abot = S.anchor_of_ev ev el in
+                  let ax, atop, abot =
+                    S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
+                  in
                   S.open_cm st ~scope ~ax ~atop ~abot ~block_id:id ~multi:false
               | _ -> ())
           | None -> ()))

@@ -139,15 +139,16 @@ let spec_of ?page_title ?(built_in=false) cfg block_uuid = function
 
 (* -- run the query resource, decode rows into inst -- *)
 
-let set_query_error inst message =
-  V.update inst (fun s ->
-      { s with V.query_error = Some message; query_rows = [];
-        query_scalar_rows = []; query_view = W.Nil;
-        data = Wr.VEmpty; items_count = 0; query_idents = [] })
+let query_error message (s : V.vstate) =
+  { s with V.query_error = Some message; query_rows = [];
+    query_scalar_rows = []; query_view = W.Nil;
+    data = Wr.VEmpty; items_count = 0; query_idents = [] }
 
-let decode_result inst (v : W.t) =
+let set_query_error inst message = V.update inst (query_error message)
+
+let decode_state (v : W.t) (s : V.vstate) =
   match W.get v "error" with
-  | Some e -> set_query_error inst (Option.get (W.map_get_string e "message"))
+  | Some e -> query_error (Option.get (W.map_get_string e "message")) s
   | None -> (
       let items =
         match W.get v "rows" with
@@ -156,15 +157,13 @@ let decode_result inst (v : W.t) =
       in
       let uuids = List.filter_map W.as_uuid items in
       if items <> [] && List.length uuids = List.length items then
-        V.update inst (fun s ->
             { s with
               V.query_error = None
             ; query_rows = uuids
             ; query_scalar_rows = []
             ; query_view = Option.value (W.get v "view") ~default:W.Nil
-            })
+            }
       else
-        V.update inst (fun s ->
             { s with
               V.query_error = None
             ; query_rows = []
@@ -173,7 +172,9 @@ let decode_result inst (v : W.t) =
             ; data = Wr.VEmpty
             ; items_count = 0
             ; query_idents = []
-            }))
+            })
+
+let decode_result inst v = V.update inst (decode_state v)
 
 (* uuids inside the :view hiccup hydrate to titles via inst blocks *)
 let rec collect_uuids w acc =
@@ -185,23 +186,18 @@ let rec collect_uuids w acc =
       List.fold_left (fun a (k, v) -> collect_uuids v (collect_uuids k a)) acc kvs
   | _ -> acc
 
-let run ?page_title ?(built_in=false) inst (f : unit -> unit) =
+let run ?page_title ?(built_in=false) ?source inst f =
   match inst.V.kind with
   | V.KQuery { block_uuid } -> (
-      let src = (V.get inst).V.qsrc in
+      let src = Option.value source ~default:(V.get inst).V.qsrc in
       let gen = V.new_fetch inst in
       let fail () =
-        if V.fetch_fresh inst gen then begin
-          set_query_error inst "";
-          f ()
-        end
+        if V.fetch_fresh inst gen then f (query_error "")
       in
       match parse_src_result src with
-      | Error message ->
-          set_query_error inst message;
-          f ()
+      | Error message -> f (query_error message)
       | Ok QBlank ->
-          V.update inst (fun s ->
+          f (fun s ->
               { s with
                 V.query_error = None
               ; query_rows = []
@@ -210,43 +206,21 @@ let run ?page_title ?(built_in=false) inst (f : unit -> unit) =
               ; data = Wr.VEmpty
               ; items_count = 0
               ; query_idents = []
-              });
-          f ()
+              })
       | Ok src_kind ->
           let run_with_cfg cfg =
             if not (V.fetch_fresh inst gen) then ()
             else match spec_of ?page_title ~built_in cfg block_uuid src_kind with
-            | Error msg ->
-                set_query_error inst msg;
-                f ()
+            | Error msg -> f (query_error msg)
             | Ok spec ->
                 let key = Db.key_query spec in
                 Db.snapshots
                   ~on_error:fail
                   ~f:(fun snap ->
-                    if V.fetch_fresh inst gen then begin
-                      (match Db.snapshot_value snap key with
-                       | Some v -> decode_result inst v
-                       | None -> set_query_error inst (I.t "query/error"));
-                      (match (V.get inst).V.query_view with
-                       | W.Nil -> f ()
-                       | view ->
-                           let uuids = collect_uuids view [] in
-                           Db.get_blocks uuids ~metadata:true ~on_error:fail (fun ents ->
-                             if V.fetch_fresh inst gen then begin
-                               V.update inst (fun s ->
-                                   let blocks = Hashtbl.copy s.V.blocks in
-                                   List.iter
-                                     (fun b ->
-                                       match W.map_get_uuid b "block/uuid" with
-                                       | Some u ->
-                                           Hashtbl.replace blocks u b
-                                       | None -> ())
-                                     ents;
-                                   { s with V.blocks });
-                               f ()
-                             end))
-                    end)
+                    if V.fetch_fresh inst gen then
+                      match Db.snapshot_value snap key with
+                      | Some v -> f (decode_state v)
+                      | None -> f (query_error (I.t "query/error")))
                   [ Db.resource_query spec ]
           in
           if needs_config src_kind then
@@ -257,7 +231,7 @@ let run ?page_title ?(built_in=false) inst (f : unit -> unit) =
             |> Db.catch_quiet ~on_error:fail
             |> ignore
           else run_with_cfg (W.Map []))
-  | _ -> f ()
+  | _ -> f Fun.id
 
 (* the hidden value block created by create-property-text-block for
    logseq.property/query — the parent's property ref carries its
@@ -310,7 +284,7 @@ let refresh_block inst f =
                       (* while the source editor is open the in-flight text
                          is authoritative — don't clobber qsrc with the
                          last-saved title, which lags the keystrokes *)
-                      if (V.get inst).V.query_editor_open then
+                      if (V.get inst).V.query_editor_open || !(inst.V.pending_query_source) <> None then
                         (V.get inst).V.qsrc
                       else
                         Option.value (W.map_get_string vb "block/title")
@@ -355,7 +329,8 @@ let refresh_block inst f =
                           V.query_block_uuid = ""
                         ; query_has_settings
                         ; qsrc =
-                            (if s.V.query_editor_open then s.V.qsrc else "")
+                            (if s.V.query_editor_open || !(inst.V.pending_query_source) <> None
+                             then s.V.qsrc else "")
                         ; is_advanced = false
                         }));
                (match Wr.decode_view_ent b with
@@ -440,7 +415,7 @@ let cm_host inst : Lui_elements.t =
                  tx broadcast re-renders the shell anyway. The eval
                  already ran on input — only re-run it if the text
                  changed since, and always persist the final source. *)
-              if src <> (V.get inst).V.qsrc then
+              if src <> Option.value !(inst.V.pending_query_source) ~default:(V.get inst).V.qsrc then
                 (V.ops ()).V.o_refresh_src inst src;
               save_src inst src
           | _ -> ())
