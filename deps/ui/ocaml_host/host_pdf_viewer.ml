@@ -919,7 +919,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
               let state = state_for id attrs in
               let frame = rect_of id in
               let geom = geometry { Lui_paint.hooks = Lui_paint.default_hooks; scale; viewport = frame; deferred = Queue.create () } attrs frame in
-              state.scroll_x <- state.scroll_x -. (dx *. scale);
+              state.scroll_x <- state.scroll_x +. (dx *. scale);
               state.scroll_y <- state.scroll_y -. (dy *. scale);
               clamp_scroll state geom;
               true))
