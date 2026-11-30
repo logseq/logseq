@@ -150,7 +150,7 @@
   transform: translateX(-50%);
 }
 
-.lui-popup-positioner:has(> .ls-anchor-cx.ls-anchor-top) {
+.lui-popup-positioner:has(> .ls-anchor-top) {
   transform: translateX(-50%) translateY(-100%);
 }
 

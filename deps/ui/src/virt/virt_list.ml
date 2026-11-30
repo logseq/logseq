@@ -273,13 +273,10 @@ let list ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
          else box ~key:("vrx-" ^ row.v_key) [])
       ]
   in
-  let attach_timer=Logseq_virt.set_timeout_id
-    (fun () ->
-      Logseq_virt.attach ctx st margin list_id scroll_parent_id data
-        versions key_of overscan estimate_size pin_key pin_sig data_sig
-        ~on_projection_measure ~on_projection_width same_item on_end)
-    0 in
-  Signal.on_dispose ctx.ui_scope (fun () -> Logseq_virt.clear_timeout attach_timer);
+  Outline_viewport_state.after_attachment ctx (fun () ->
+    Logseq_virt.attach ctx st margin list_id scroll_parent_id data
+      versions key_of overscan estimate_size pin_key pin_sig data_sig
+      ~on_projection_measure ~on_projection_width same_item on_end);
   Logseq_virt.container ~key:("vl-" ^ list_id) ~id:list_id
     ~style_class:list_class ~data_attrs:list_attrs
     [ Logseq_virt.spacer ~key:("vs-" ^ list_id) ~height_s
@@ -290,6 +287,33 @@ let list ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
         ]
     ]
     ctx parent
+
+type 'a window = { first : int; count : int; items : 'a array }
+
+let table_windows_supported () = true
+let table_window_overscan = 5
+
+let windowed ~label ~entry_href ~row_height ~rows ~count ~offset:_ ~request
+    ~on_viewport ~key_of ~render ~render_live:_ : t =
+ fun ctx parent ->
+  let list_id = Logseq_virt.fresh_id () in
+  let height = Signal.own_signal ctx.ui_scope
+      (Signal.map (fun count -> FloatValue (float count *. row_height)) count) in
+  Outline_viewport_state.after_attachment ctx (fun () ->
+    Logseq_virt.attach_window ctx ~list_id ~label ~entry_href ~row_height ~request ~on_viewport);
+  Logseq_virt.container ~key:("vl-" ^ list_id) ~id:list_id []
+    ctx parent
+  |> fun list ->
+  ignore (Logseq_virt.spacer ~key:("vs-" ^ list_id) ~height_s:height
+    [ keyed ~source:rows ~cmp:String.compare
+        ~key:(fun (_, item) -> key_of item ^ "|" ^ string_of_int (Hashtbl.hash item))
+        ~mount:(fun item_s ->
+          let _, item = Signal.get item_s in
+          Logseq_virt.row ~key:("vr-" ^ key_of item)
+            ~index_s:(Signal.map (fun (i, _) -> IntValue i) item_s)
+            ~offset_s:(Signal.map (fun (i, _) -> FloatValue (float i *. row_height)) item_s)
+            [ render item ]) ] ctx (Some list));
+  list
 
 (* Signal-driven row stream: feeds the items signal into [list]'s
    data_sig splice path so a delta republishes only the touched rows

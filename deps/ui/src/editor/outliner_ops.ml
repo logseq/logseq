@@ -879,7 +879,9 @@ let prefetch_anchor_refs repo blocks =
    fill → collapse application → library view filter → tag-title resolution.
    ~plain skips the collapse/embed/view shaping — sidebar items only need
    decoded + tag-resolved blocks and must not touch editor collapse state. *)
-let blocks_of_tree_wire_for ~current ?(plain = false) repo (p : Model.page) blocks_w =
+let blocks_of_tree_wire_for ~current ?(plain = false)
+    ?(publish_collapsed = fun ~current collapsed -> set_collapsed ~current collapsed)
+    repo (p : Model.page) blocks_w =
   check_loader_result blocks_w;
   if plain then resolve_block_tags_for (Some repo) (Decode.blocks_of_wire blocks_w)
   else
@@ -890,7 +892,7 @@ let blocks_of_tree_wire_for ~current ?(plain = false) repo (p : Model.page) bloc
     let* blocks =
       fill_embed_children repo (ancestors_of p) collapsed decoded
     in
-    if current () then set_collapsed ~current !collapsed;
+    if current () then publish_collapsed ~current !collapsed;
     resolve_block_tags_for (Some repo)
       (Decode.view_blocks ~library:p.Model.page_is_library blocks)
 
@@ -898,14 +900,14 @@ let blocks_of_tree_wire ?plain repo p blocks_w =
   let context = Runtime.model () in
   blocks_of_tree_wire_for ~current:(fun () -> context_current context) ?plain repo p blocks_w
 
-let fetch_page_blocks_for ~current ?(plain = false) repo (p : Model.page) =
+let fetch_page_blocks_for ~current ?(plain = false) ?publish_collapsed repo (p : Model.page) =
   let* v =
     Runtime.invoke3 "thread-api/get-page-blocks-tree" (Wire.String repo)
       (Wire.page_ref
          (Option.value p.Model.page_uuid ~default:p.Model.page_title))
       Wire.Nil
   in
-  let* blocks = blocks_of_tree_wire_for ~current ~plain repo p v in
+  let* blocks = blocks_of_tree_wire_for ~current ~plain ?publish_collapsed repo p v in
   Js.Promise.resolve (Model.page_outliner_blocks p blocks)
 
 let fetch_page_blocks ?plain repo p =
