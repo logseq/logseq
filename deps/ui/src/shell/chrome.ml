@@ -744,6 +744,19 @@ let document_mode_button : t = fun ctx parent ->
          I18n.tf "editor.document-mode/toggle-desc" [Keymap_data.tooltip_keys "ui/toggle-document-mode"]]]
       ~on_press:(fun _ -> Settings_state.toggle_document_mode ()) [])) ctx parent
 
+let header_breadcrumb_items (m : Model.t) =
+  (* Only UUID-routed namespace pages have a breadcrumb in the header. *)
+  match m.route, m.route_page with
+  | Model.Page name, Some page
+    when Wire.is_uuid_string name && page.page_parents <> []
+         && not (Page.is_block_route page) ->
+      let href uuid = "#/block/" ^ Option.value uuid ~default:"" in
+      List.mapi (fun i (block : Model.block) ->
+        (string_of_int i, block.block_title, href block.block_uuid))
+        page.page_parents
+      @ [ "leaf", page.page_title, href page.page_uuid ]
+  | _ -> []
+
 let header (ms : Model.t Signal.signal) =
   if Ui_services.env_publishing () then
     row ~accessibility_identifier:"head" ~style_class:"cp__header"
@@ -769,52 +782,12 @@ let header (ms : Model.t Signal.signal) =
         [ Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
           (row ~key:"head-crumb" ~grow:1. ~min_width:0
             [ reactive
-                ~equal:(fun (a : Model.t) (b : Model.t) ->
-                  (* only the zoomed-block trail renders here *)
-                  Option.map
-                    (fun (p : Model.page) ->
-                      List.map
-                        (fun (pb : Model.block) -> pb.Model.block_uuid)
-                        p.Model.page_parents)
-                    a.Model.route_page
-                  = Option.map
-                      (fun (p : Model.page) ->
-                        List.map
-                          (fun (pb : Model.block) -> pb.Model.block_uuid)
-                          p.Model.page_parents)
-                      b.Model.route_page)
-                (fun (m : Model.t) ->
-                  (* cljs header.cljs ready-block-breadcrumb: the header
-                     trail only renders for a uuid-routed PAGE entity
-                     with a :block/parent — name routes, zoomed blocks
-                     and block (object) routes render nothing *)
-                  match m.Model.route, m.Model.route_page with
-                  | Model.Page name, Some p
-                    when Wire.is_uuid_string name
-                         && p.Model.page_parents <> []
-                         && not (Page.is_block_route p) ->
-                      let item key ~href ~text =
-                        link ~key ~style_class:"breadcrumb-item"
-                          ~url:href ~target:`self_ ~text []
-                      in
-                      row ~key:"head-bc" ~style_class:"breadcrumb" ~cross:`center ~min_width:0
-                        (List.mapi
-                           (fun i (pb : Model.block) ->
-                             item
-                               ("hbc-" ^ string_of_int i)
-                               ~href:
-                                 ("#/block/"
-                                 ^ Option.value pb.Model.block_uuid
-                                     ~default:"")
-                               ~text:pb.Model.block_title)
-                           p.Model.page_parents
-                        @ [ item "hbc-cur"
-                              ~href:
-                                ("#/block/"
-                                ^ Option.value p.Model.page_uuid
-                                    ~default:"")
-                              ~text:p.Model.page_title ])
-                  | _ -> spacer ~key:"head-bc-empty" [])
+                ~equal:(fun a b ->
+                  (a.Model.route = b.Model.route && a.route_page == b.route_page)
+                  || header_breadcrumb_items a = header_breadcrumb_items b)
+                (fun m ->
+                  row ~key:"head-bc" ~grow:1. ~min_width:0 ~cross:`center
+                    (Page.breadcrumb_row ~padding_vertical:0 (header_breadcrumb_items m)))
                 ms ])
         ; row ~key:"head-acts" ~cross:`center
             [ recent_slider ms; document_mode_button
