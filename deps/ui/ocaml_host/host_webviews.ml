@@ -207,17 +207,6 @@ let poll_player t state view =
     end
   end
 
-let pump t =
-  if Hashtbl.length t.states > 0 then begin
-    Hashtbl.iter
-      (fun _ state ->
-        match state.view with
-        | Some view -> poll_player t state view
-        | None -> ())
-      t.states;
-    Lui_webview.pump ()
-  end
-
 let escape_html s =
   let b = Buffer.create (String.length s + 16) in
   String.iter
@@ -535,6 +524,18 @@ let drain_state state =
       (Lui_webview.drain view)
   | None -> ()
 
+let pump t =
+  if Hashtbl.length t.states > 0 then begin
+    Lui_webview.pump ();
+    Hashtbl.iter
+      (fun _ state ->
+        drain_state state;
+        match state.view with
+        | Some view -> poll_player t state view
+        | None -> ())
+      t.states
+  end
+
 let end_frame t store =
   Hashtbl.filter_map_inplace
     (fun id seconds ->
@@ -552,7 +553,6 @@ let end_frame t store =
           log "webview frame mismatch id=%d painted=%d frame=%d" id state.painted_frame t.frame_index;
           hide state
         end;
-        drain_state state;
         Some state
       end)
     t.states
