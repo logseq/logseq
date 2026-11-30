@@ -5,7 +5,18 @@
  (foreign_stubs
   (language c)
   (names platform_native_stubs))
+ (c_library_flags (:standard (:include network_link_flags.sexp)))
  (libraries logseq_ui_contracts logseq_ui_shared threads.posix unix yojson uri ptime mtime.clock.os re re.pcre))
+
+(rule
+ (target network_link_flags.sexp)
+ (enabled_if (= %{os_type} Win32))
+ (action (write-file %{target} "(-lole32 -luuid)")))
+
+(rule
+ (target network_link_flags.sexp)
+ (enabled_if (<> %{os_type} Win32))
+ (action (write-file %{target} "()")))
 
 (rule
  (target icon_data_gen.ml)
