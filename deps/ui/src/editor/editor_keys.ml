@@ -780,15 +780,15 @@ let code_key_name code =
   | "ArrowDown" -> Some "down"
   | "ArrowLeft" -> Some "left"
   | "ArrowRight" -> Some "right"
-  | "Semicolon" -> Some "semicolon"
-  | "Equal" -> Some "equals"
-  | "Minus" -> Some "dash"
-  | "Quote" -> Some "single-quote"
-  | "Backquote" -> Some "grave-accent"
-  | "Backslash" -> Some "backslash"
-  | "Comma" -> Some "comma"
-  | "Period" -> Some "period"
-  | "Slash" -> Some "slash"
+  | "Semicolon" -> Some ";"
+  | "Equal" -> Some "="
+  | "Minus" -> Some "-"
+  | "Quote" -> Some "'"
+  | "Backquote" -> Some "`"
+  | "Backslash" -> Some "\\"
+  | "Comma" -> Some ","
+  | "Period" -> Some "."
+  | "Slash" -> Some "/"
   | c when String.length c = 4 && String.starts_with ~prefix:"Key" c ->
       Some (String.lowercase_ascii (String.sub c 3 1))
   | c when String.length c = 6 && String.starts_with ~prefix:"Digit" c ->
@@ -1131,24 +1131,6 @@ let on_normal_key ev =
          clears the selection *)
       if S.ready () && (S.value ()).S.action_bar then A.hide_action_bar ()
       else A.clear_selection ()
-  | "?"
-  | "/" when shift ->
-      (* cljs shift+/ (:ui/toggle-help, global-non-editing-only) toggles
-         the help menu popup. Native hosts keep `key` unshifted and
-         expose `?` as keyChar. Respect removal of the default binding. *)
-      let default_enabled =
-        match Keymap_data.effective_shortcut "ui/toggle-help" with
-        | Commands_data.Binds bindings ->
-            List.exists
-              (fun binding ->
-                List.map canonical_binding (String.split_on_char ' ' binding) = [ "shift+/" ])
-              bindings
-        | _ -> false
-      in
-      if default_enabled then begin
-        ev.Ui_services.prevent_default ();
-        Runtime.send Action.Help_toggle
-      end
   | _ -> (
       match shortcut_key ev with
       | "a" when mods ev && shift ->
