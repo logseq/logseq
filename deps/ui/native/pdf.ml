@@ -706,6 +706,7 @@ let install () =
           Runtime.signal_set s a;
           if unchanged then Option.iter load_view a
       | None -> ());
+  Render_inline.pdf_link_press := Pdf_assets.open_inline_pdf;
   Render_inline.zotero_pdf_press :=
     (fun ~path -> Pdf_assets.open_pdf_path path);
   Pdf_state.create_today_journal :=
