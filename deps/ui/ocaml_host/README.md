@@ -104,6 +104,10 @@ Range bounds use visible shaped text and the current caret, clipped to
 the editor's viewport. During marked-text composition or layout updates,
 range bounds are unavailable. Hidden markup has no independent bounds.
 
+Known rendering gap: when the focused block scrolls above the viewport,
+the painted caret can appear in the title bar. This also affects builds
+before AX range geometry. AppKit reports empty bounds for the clipped caret.
+
 To smoke-test the Metal host, launch a local app bundle with fresh
 `LOGSEQ_ROOT_DIR` and `LOGSEQ_UI_STATE_DIR` directories, the explicit native
 `LOGSEQ_DB_WORKER_BIN` path, and `LOGSEQ_NO_LOGIN_DAEMON=1`.
@@ -123,6 +127,10 @@ To smoke-test the Metal host, launch a local app bundle with fresh
    On a wrapped block, compare `AXRangeForLine` with `AXLineForIndex`.
    Query a visible character with `AXBoundsForRange` and repeat after moving
    or narrowing the window. A fully clipped range reports zero bounds.
+5. On a wrapped block, start an IME composition and check that AX still
+   reports the committed text, logical line ranges, and empty range bounds.
+   Cancel the composition and check that the original visual lines and
+   screen bounds return.
 
 Linux AT-SPI and Windows UI Automation require their own host integrations.
 

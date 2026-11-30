@@ -3089,16 +3089,12 @@ let () =
                         Lui_ax.utf8_offset_of_utf16 source (location + length) with
                | Some anchor, Some focus -> Edit_model.select model ~anchor ~focus
                | _ -> model)
-         | Replace_text_selection { replacement; location; length } ->
+         | Replace_text_selection replacement ->
            edit_block id (fun model ->
-             match Lui_ax.utf8_offset_of_utf16 model.Edit_model.source location,
-                   Lui_ax.utf8_offset_of_utf16 model.Edit_model.source (location + length) with
-               | Some lo, Some hi ->
-                 let anchor = Option.value model.Edit_model.anchor ~default:model.Edit_model.caret in
-                 let sel_lo = min anchor model.Edit_model.caret
-                 and sel_hi = max anchor model.Edit_model.caret in
-                 if sel_lo = lo && sel_hi = hi then Edit_model.splice model lo hi replacement else model
-               | _ -> model)
+             let anchor = Option.value model.Edit_model.anchor ~default:model.Edit_model.caret in
+             let lo = min anchor model.Edit_model.caret
+             and hi = max anchor model.Edit_model.caret in
+             Edit_model.splice model lo hi replacement)
          | Set_value value when not node.state.read_only
                                 && Lui_text_input.editable store id
                                 && (Ui.ime ui).Lui_ime.marked_text = ""
