@@ -3112,6 +3112,17 @@ let () =
   let ax_pressable node = Option.is_some (ax_edit_target node) in
   let ax_frames = Hashtbl.create 64 in
   let ax_frame id = Option.value (Hashtbl.find_opt ax_frames id) ~default:Rects.zero in
+  let editor_block id =
+    if id <> 0 && Lui_store.mem store id
+       && Lui_store.kind store id = "extension:logseq-editor"
+    then Lui_store.string_prop store id "block-id"
+    else None
+  in
+  let ax_rect_node id =
+    match editor_block id with
+    | Some _ -> Option.value (Lui_store.parent store id) ~default:id
+    | None -> id
+  in
   let ax_scale = ref (1., 1.) in
   let update_ax_scale () =
     let w, h = Sdl.get_window_size !win in
@@ -3124,7 +3135,7 @@ let () =
     if Sys.win32 then begin
       update_ax_scale ();
       let frame_of id =
-        let frame = ax_frame id in
+        let frame = ax_frame (ax_rect_node id) in
         let sx, sy = !ax_scale in
         Some { Lui_ax_windows.x = frame.x *. sx; y = frame.y *. sy;
                w = frame.w *. sx; h = frame.h *. sy }
@@ -3178,17 +3189,6 @@ let () =
   let publish_accessibility f =
     Native_window.accessibility_publishing true;
     Fun.protect f ~finally:(fun () -> Native_window.accessibility_publishing false)
-  in
-  let editor_block id =
-    if id <> 0 && Lui_store.mem store id
-       && Lui_store.kind store id = "extension:logseq-editor"
-    then Lui_store.string_prop store id "block-id"
-    else None
-  in
-  let ax_rect_node id =
-    match editor_block id with
-    | Some _ -> Option.value (Lui_store.parent store id) ~default:id
-    | None -> id
   in
   let ax_bridge =
     if Host_platform.is_macos then begin
@@ -3254,14 +3254,14 @@ let () =
         let id = Ui.focused ui in
         if id <> 0 && Option.is_some (Lui_a11y.find a11y id) then Some id else None
       in
-      Option.iter (fun (bridge, view_rect) ->
       let editor = Option.bind focus (fun id ->
         Option.bind (editor_block id) (fun bid ->
-          Option.map (fun (model : Edit_model.t) ->
-            let anchor = Option.value model.anchor ~default:model.caret in
-            id, bid, Lui_ax.{ text = model.source; anchor; caret = model.caret;
-                             editable = model.composition = None })
-            (Native_embed.editor_model bid))) in
+          Option.map (fun model -> id, bid, model) (Native_embed.editor_model bid))) in
+      Option.iter (fun (bridge, view_rect) ->
+      let editor = Option.map (fun (id, bid, (model : Edit_model.t)) ->
+        let anchor = Option.value model.anchor ~default:model.caret in
+        id, bid, Lui_ax.{ text = model.source; anchor; caret = model.caret;
+                         editable = model.composition = None }) editor in
       let line_starts, bounds =
         match editor with
         | Some (sink, block_id, editor) when layout_current && editor.editable ->
@@ -3283,8 +3283,12 @@ let () =
           match focus with
           | Some id -> Lui_ax.set_focused bridge id
           | None -> Lui_ax.clear_focused bridge)) ax_bridge;
-      if focus <> Lui_a11y.focused a11y then
-        Option.iter (fun bridge ->
+      Option.iter (fun bridge ->
+        Lui_ax_windows.set_text_editor bridge
+          (Option.map (fun (id, _, (model : Edit_model.t)) ->
+             id, Lui_ax_windows.{ text = model.source;
+                                  editable = model.composition = None }) editor);
+        if focus <> Lui_a11y.focused a11y then
           match focus with
           | Some id -> Lui_ax_windows.set_focused bridge id
           | None -> Lui_ax_windows.clear_focused bridge) ax_window
