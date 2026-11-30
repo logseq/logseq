@@ -156,7 +156,7 @@ To smoke-test the Metal host, launch a local app bundle with fresh
    Cancel the composition and check that the original visual lines and
    screen bounds return.
 
-Linux AT-SPI and Windows UI Automation require their own host integrations.
+Linux AT-SPI is attached by the Linux host. Windows UI Automation requires its own host integration.
 
 ## Packaging
 
