@@ -38,11 +38,14 @@ the mounted block's first line separator throughout, defaulting to LF for
 a block with no line breaks. This preserves the separator of uniform
 sources and normalizes mixed separators after the first edit.
 
-The textarea paints left-side line numbers and syntax colors from CodeMirror
-ML's native Lezer parsers. Parser updates and editing use the same editor
-state. Modes outside the native language catalog currently use plain text
-with line numbers. Caret reveal uses the containing LUI scroll area. Folds and
-other CodeMirror view decorations still require a native renderer.
+The textarea paints left-side line numbers and syntax colors from native
+Lezer grammars and OCaml stream modes. Parser updates and editing use
+the same CodeMirror state. The optional `logseq-native-modes` package
+supplies the Logseq catalog, including names, aliases, extensions, file
+names and MIME types. Its README lists gaps relative to Logseq master.
+Modes without a native provider use plain text with line numbers. Caret
+reveal uses the containing LUI scroll area. Folds and other CodeMirror
+view decorations still require a native renderer.
 
 ## Build
 

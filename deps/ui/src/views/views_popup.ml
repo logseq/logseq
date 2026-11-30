@@ -406,7 +406,8 @@ let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
     ?(width = 224) ?(fit_results = false)
     ?on_apply ?(extra : (unit -> t option) option)
     ?(wrap_cls = "") ?(align_end = false) ?(footer = [])
-    ?(custom_content = fun _ -> None) ?(toggle = false) ~on_chosen () =
+    ?(custom_content = fun _ -> None) ?(toggle = false)
+    ?(prefer_exact_match = false) ~on_chosen () =
   let anchor_target = anchor_identifier anchor in
   let toggled_closed = toggle && close_if_anchor_open anchor_target in
   if not toggled_closed then close_all ();
@@ -422,7 +423,14 @@ let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
     and ssig = (Signal.value (sel_values)) in
     let filter q choices =
       if q = "" then choices
-      else List.filter (fun it -> Fuzzy.score q it.si_label > 0.) choices
+      else
+        let matches = List.filter (fun it -> Fuzzy.score q it.si_label > 0.) choices in
+        if prefer_exact_match then
+          let query = String.lowercase_ascii q in
+          let exact, others = List.partition
+              (fun it -> String.lowercase_ascii it.si_label = query) matches in
+          exact @ others
+        else matches
     in
     let filtered = Logseq_el.own context (Signal.map2 filter qsig source) in
     let bounded count picked = max 0 (min picked (count - 1)) in
@@ -573,10 +581,10 @@ let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
   in
   if not toggled_closed then ignore (push ~anchor:anchor_target view)
 
-let show_code_language_picker ~anchor ~languages ~on_choose =
+let show_code_language_picker ?prefer_exact_match ~anchor ~languages ~on_choose () =
   let items = List.map (fun name ->
     {si_label = name; si_value = name; si_extra = None}) languages in
-  show_select ~anchor ~items:(fixed_items items)
+  show_select ?prefer_exact_match ~anchor ~items:(fixed_items items)
     ~placeholder:(I.t "editor/code-language-placeholder")
     ~wrap_cls:"ls-code-lang-picker"
     ~on_chosen:(fun item _ _ -> on_choose item.si_value) ()

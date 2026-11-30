@@ -15,9 +15,10 @@ type span = { first : int; last : int; style : string }
 let catalog : unit Catalog.Catalog.description list = Catalog.languages ()
 
 let languages () =
-  List.map (fun entry -> State.Utf16.to_utf8 (Description.name entry)) catalog
+  Logseq_native_modes.names ()
+  @ List.map (fun entry -> State.Utf16.to_utf8 (Description.name entry)) catalog
 
-let extension lang =
+let built_in_language lang =
   let lang = String.trim lang in
   let name = State.Utf16.of_utf8 lang in
   let entry =
@@ -27,8 +28,18 @@ let extension lang =
         (State.Utf16.of_utf8 ("code." ^ String.lowercase_ascii lang))
   in
   match Option.map Description.load entry with
-  | Some (Ok support) -> Language.extension (Language.Support.language support)
-  | _ -> State.Extension.group []
+  | Some (Ok support) -> Some (Language.Support.language support)
+  | _ -> None
+
+let extension lang =
+  let language =
+    match Logseq_native_modes.find lang with
+    | Some _ as language -> language
+    | None -> built_in_language lang
+  in
+  match language with
+  | Some language -> Language.extension language
+  | None -> State.Extension.group []
 
 (* Map Lezer tags to the palette used by the web code editor. *)
 let highlighter =

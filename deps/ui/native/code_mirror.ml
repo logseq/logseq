@@ -82,8 +82,8 @@ let open_lang_picker uuid =
     Ui_services.dom_query ("#ls-block-" ^ uuid ^ " .select-language")
   with
   | Some anchor ->
-      Views_popup.show_code_language_picker ~anchor
-        ~languages ~on_choose:(pick_lang uuid)
+      Views_popup.show_code_language_picker ~anchor ~prefer_exact_match:true
+        ~languages ~on_choose:(pick_lang uuid) ()
   | None -> ()
 
 (* file route: no native CodeMirror — the plain textarea stays the editor

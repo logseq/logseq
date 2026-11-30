@@ -310,6 +310,7 @@
    codemirror-ml.commands
    codemirror-ml.language
    codemirror-ml.language_data.builtin
+   logseq-native-modes
    codemirror-ml.lezer_common
    codemirror-ml.lezer_highlight
    codemirror-ml.regexp.native
