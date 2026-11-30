@@ -870,19 +870,32 @@ let builder_el inst ~tree ~active : t =
     (editor_of_inst inst ~active)
     ~tree
 
+let rec rewrite_draft_refs rewrite = function
+  | COp (op, clauses) -> COp (op, List.map (rewrite_draft_refs rewrite) clauses)
+  | CItem (kind, args) ->
+      let args = List.map (fun arg ->
+          let a_dsl = rewrite arg.a_dsl in
+          if a_dsl = arg.a_dsl then arg
+          else { a_dsl; a_disp = if is_ref a_dsl then a_dsl else rewrite arg.a_disp })
+          args in
+      CItem (kind, args)
+  | CText text -> CText (rewrite text)
+  | CInvalid _ as invalid -> invalid
+
 let tree_for inst =
   let state = V.get inst in
   let qsrc = state.V.qsrc and block_uuid = state.V.query_block_uuid in
+  let refs = lazy (Hashtbl.fold (fun uuid name acc ->
+      (name, uuid) :: acc) state.V.ref_titles []) in
   let normalized_source src =
-    let refs = Hashtbl.fold (fun uuid name acc ->
-        (name, uuid) :: acc) state.V.ref_titles [] in
-    Title_refs.rewrite_page_refs src refs
+    Title_refs.rewrite_page_refs src (Lazy.force refs)
   in
   match Hashtbl.find_opt trees inst.V.id with
   | Some (r, src, previous_block)
     when (previous_block = "" || previous_block = block_uuid)
          && (src = qsrc || normalized_source src = qsrc) ->
-      (* Saving a page filter replaces its page name with a UUID. *)
+      (* Keep saved page filters bound to their UUID through later renames. *)
+      if src <> qsrc then r := rewrite_draft_refs normalized_source !r;
       if previous_block <> block_uuid || src <> qsrc then
         Hashtbl.replace trees inst.V.id (r, qsrc, block_uuid);
       r
