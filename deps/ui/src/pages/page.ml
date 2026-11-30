@@ -27,7 +27,8 @@ let page_hash name = "#/page/" ^ Ui_services.uri_encode_component name
    .breadcrumb.block-parents.breadcrumb--block-page.my-2 with
    link > .breadcrumb__segment > .breadcrumb__label ancestors (root first)
    joined by "/" separators (opacity-50 px-1), each navigating to its route *)
-let breadcrumb_row (items : (string * string * string) list) : t list =
+let breadcrumb_row ?(padding_vertical = 8)
+    (items : (string * string * string) list) : t list =
   let rec interleave = function
     | [] -> []
     | [ (key_id, label, hash) ] -> [ crumb key_id label hash ]
@@ -53,7 +54,7 @@ let breadcrumb_row (items : (string * string * string) list) : t list =
       (* Typed layout only — raw style attrs would not reach native hosts. *)
       [ Ui_components.with_props
           [ Ui_components.Prop.overflow `hidden ]
-          (row ~key:"bc" ~min_width:0 ~grow:1. ~padding_vertical:8 ~gap:0
+          (row ~key:"bc" ~min_width:0 ~grow:1. ~padding_vertical ~gap:0
              ~cross:`center
              ~style_class:"breadcrumb block-parents breadcrumb--block-page"
              (interleave items)) ]

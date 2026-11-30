@@ -388,6 +388,14 @@ let open_row_sidebar row_uuid =
   Ui_services.dom_dispatch_json "ls:open-right-sidebar"
     (Json.Object [ ("uuid", Json.String row_uuid) ])
 
+let page_title_cell anchor =
+  inner_cell
+    [ Ui_components.with_props
+        [ Ui_components.Prop.white_space `nowrap
+        ; Ui_components.Prop.overflow `hidden
+        ; Ui_components.Prop.text_overflow `ellipsis ]
+        anchor ]
+
 let title_cell inst ~row_uuid ~blk (c : V.column) : t =
   let title = Wr.prop_text (cell_value blk c) in
   match inst.V.kind, W.get blk "block/name" with
@@ -400,18 +408,14 @@ let title_cell inst ~row_uuid ~blk (c : V.column) : t =
         else if name <> "" then name
         else title
       in
-      inner_cell
-        [ row ~cross:`center ~grow:1.
-            [ Ui_components.with_props
-                [Ui_components.Prop.white_space `nowrap;Ui_components.Prop.text_overflow `ellipsis]
-              (link ~style_class:"page-ref" ~text:title
-                ~data_attrs:
-                  ([ ("data-ref", String.lowercase_ascii page_name)
-                   ; ("tabindex", "0"); ("draggable", "true") ]
-                   @ if row_uuid <> "" then [ ("data-uuid", row_uuid) ]
-                     else [])
-                []) ]
-        ]
+      page_title_cell
+        (link ~min_width:0 ~style_class:"page-ref" ~text:title
+          ~data_attrs:
+            ([ ("data-ref", String.lowercase_ascii page_name)
+             ; ("tabindex", "0"); ("draggable", "true") ]
+             @ if row_uuid <> "" then [ ("data-uuid", row_uuid) ]
+               else [])
+          [])
   | _ ->
       fun context parent ->
       let hovered = Signal.state context.Lui_ui.ui_scheduler false in
@@ -659,17 +663,13 @@ let item_cell ~reuse inst item (c : V.column) : t =
     else match c.V.c_id with
       | "select" -> select_row_control inst item
       | "block/title" ->
-          inner_cell
-            [ row ~cross:`center ~grow:1.
-                [ Ui_components.with_props
-                    [ Ui_components.Prop.white_space `nowrap
-                    ; Ui_components.Prop.text_overflow `ellipsis ]
-                    (link ~style_class:"page-ref"
-                       ~text:(reactive (fun (_, blk) ->
-                         Wr.prop_text (cell_value blk c)) item)
-                       ~data_attrs:(reactive (fun (uuid, _) ->
-                         [ "data-ref", String.lowercase_ascii uuid; "data-uuid", uuid
-                         ; "tabindex", "0"; "draggable", "true" ]) item) []) ] ]
+          page_title_cell
+            (link ~min_width:0 ~style_class:"page-ref"
+               ~text:(reactive (fun (_, blk) ->
+                 Wr.prop_text (cell_value blk c)) item)
+               ~data_attrs:(reactive (fun (uuid, _) ->
+                 [ "data-ref", String.lowercase_ascii uuid; "data-uuid", uuid
+                 ; "tabindex", "0"; "draggable", "true" ]) item) [])
       | ("block.temp/refs-count" | "block/created-at" | "block/updated-at")
         when c.V.c_prop = None ->
           inner_cell [ text ~value:(reactive (fun (_, blk) ->
