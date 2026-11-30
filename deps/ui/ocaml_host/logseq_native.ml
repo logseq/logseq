@@ -1101,7 +1101,15 @@ let () =
                      sm_extent =
                        Float.min 1. (cr.Lui_scene.h /. content) });
         text_flow = Text_engine.text_flow text_engine;
-        text_flow_ops = Text_engine.text_flow_ops text_engine;
+        text_flow_ops =
+          (fun ctx id r fg ->
+             let store = text_engine.store () in
+             if Text_engine.is_code_editor store id then
+                 (* The gutter also paints for an empty, unfocused code block. *)
+                 let text = Option.value ~default:"" (Lui_store.string_prop store id "text") in
+                 Some (Text_engine.control_text_ops text_engine ~ui
+                   ~color_of:Theme_vars.color_of id r fg text)
+             else Text_engine.text_flow_ops text_engine ctx id r fg);
         text_ops =
           (fun id r fg s ->
              let ops = Text_engine.control_text_ops text_engine ~ui
@@ -1384,6 +1392,7 @@ let () =
       contrast = 0.;
       subpixel_contrast = 0. };
   let store = Lui_host.store host in
+  let code_editor_window_focused = ref true in
   Lui_host.set_anchor_shift host (Ui.anchor_shift ui store);
   Dom_ext.export_png_hook :=
     (fun target ~transparent ->
@@ -1457,6 +1466,14 @@ let () =
            metrics.patch_ops <- metrics.patch_ops + List.length b.Lui_protocol.ops;
            apply_batch ?event b)
         batches;
+      Option.iter (fun app ->
+        Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+          ~invalidate:(fun node ->
+            Lui_host.note_paint host node;
+            host_req_repaint := true)
+          ~with_entry:Native_embed.with_entry_lock
+          ~window_focused:(fun () -> !code_editor_window_focused))
+        !Native_embed.current_app;
       (* a set-input-focus request may have queued waiting on a sink
          that this batch just mounted *)
       Host_requests.flush_pending_focus ();
@@ -1655,6 +1672,28 @@ let () =
       | Input.Move _ | Input.Button_down _ | Input.Button_up _
       | Input.Wheel _ | Input.Wheel_mods _ ->
         Ui.handle ~spatial:(spatial_index ()) ~on_component_input ui store rects input
+      | Input.Key_down (key, mods, _) ->
+        let code_key =
+          Text_engine.is_code_editor store (Ui.focused ui)
+          && match key with
+             | Input.Return -> not (mods.Input.ctrl || mods.Input.meta || mods.Input.alt)
+             | Input.Backspace | Input.Delete
+             | Input.Arrow_left | Input.Arrow_right
+             | Input.Arrow_up | Input.Arrow_down | Input.Home | Input.End -> true
+             | Input.Other (4 | 6 | 25 | 27 | 28 | 29) ->
+                 (mods.Input.ctrl || mods.Input.meta) && not mods.Input.alt
+             | _ -> false
+        in
+        let actions = Ui.handle ~on_component_input ui store rects input in
+        (* The focused textarea has already handled these editing keys.
+           Return can also restore focus from a submit before DOM key dispatch. *)
+        if code_key
+           || (key = Input.Return &&
+               List.exists
+                 (function Dispatch (Lui_protocol.Submit _) -> true | _ -> false)
+                 actions)
+        then on_component_input ();
+        actions
       | _ -> Ui.handle ~on_component_input ui store rects input
   in
   (* Swift spine contract stand-in: the Swift host fires "lazy-mount"
@@ -2807,11 +2846,13 @@ let () =
         incr n;
         component_input := false;
         let event = Sdl.Event.value e in
-        if event.window_id = Sdl.get_window_id !win then
-          (match event.kind with
-           | Sdl.Event.Window (Focus_gained, _, _) -> window_has_focus := true
-           | Sdl.Event.Window (Focus_lost, _, _) -> window_has_focus := false
-           | _ -> ());
+        (match event.kind with
+         | Sdl.Event.Window ((Focus_gained | Focus_lost as focus), _, _)
+           when event.window_id = Sdl.get_window_id !win ->
+           window_has_focus := (focus = Focus_gained);
+           code_editor_window_focused := (focus = Focus_gained);
+           Logseq_codemirror.sync_window_focus ()
+         | _ -> ());
         dbg "sdl event window=%d" event.window_id;
         metrics.event_count <- metrics.event_count + 1;
         let backing_changed = match event.kind with
@@ -3416,6 +3457,9 @@ let () =
     (* Re-assert after AppKit's end-of-frame titlebar layout. *)
     push_titlebar_insets ();
     Ui.frame_done ui;
+    if Logseq_codemirror.layout ~rect_of:engine_rect ~scale:!scale_cell
+         ~viewport_size:(content_width (), float !win_h) ~focused:(Ui.focused ui)
+    then apply_actions (Ui.reveal_textarea_caret ui store);
     Host_requests.flush_pending_focus ();
     let a11y_started = perf_s () in
     sync_accessibility ~layout_current:(painted_layout = layout_key ());
@@ -3968,6 +4012,7 @@ let () =
   Option.iter close_out metrics_log;
   Native_window.dispose !win;
   Option.iter Lui_raster.Tile_renderer.release cocoa_tiles;
+  Logseq_codemirror.dispose_mounted ();
   ignore (Native_embed.dispose ());
   (match !gctx_cell with
    | Some c -> Sdl.gl_delete_context c

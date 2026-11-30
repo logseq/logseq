@@ -266,16 +266,34 @@ let src_block_with_save s =
     let suffix =
       String.sub s suffix_start (String.length s - suffix_start)
     in
-    let suffix =
-      if String.length suffix > 0 && suffix.[0] = '\n' then
-        String.sub suffix 1 (String.length suffix - 1)
-      else suffix
+    let drop_prefix n = String.sub suffix n (String.length suffix - n) in
+    let line_separator, suffix =
+      if markdown_fence && String.starts_with ~prefix:"\r\n" suffix then
+        "\r\n", drop_prefix 2
+      else if String.starts_with ~prefix:"\n" suffix then
+        "\n", drop_prefix 1
+      else if markdown_fence && String.ends_with ~suffix:"\r\n" prefix then
+        "\r\n", suffix
+      else "\n", suffix
     in
     let save_source value =
+      let value =
+        (* A one-line source has no separator of its own. Use the
+           enclosing Markdown fence's separator for newly added lines. *)
+        if line_separator = "\r\n" && not (String.contains body '\n')
+           && String.contains value '\n' then begin
+          let buffer = Buffer.create (String.length value) in
+          String.iteri (fun i c ->
+            if c = '\n' && (i = 0 || value.[i - 1] <> '\r') then
+              Buffer.add_char buffer '\r';
+            Buffer.add_char buffer c) value;
+          Buffer.contents buffer
+        end else value
+      in
       let blank = String.trim value = "" in
       let separator =
         if blank then ""
-        else if suffix <> "" && markdown_fence then "\n"
+        else if suffix <> "" && markdown_fence then line_separator
         else if suffix = ""
              || (String.length value > 0 && value.[String.length value - 1] = '\n')
         then ""
@@ -327,13 +345,14 @@ let src_block_with_save s =
                     String.sub body (newline + 1) (n - newline - 1)
                 | None -> ""
               in
-              let b = String.sub body 0 line_start in
-              let b =
-                if String.length b > 0 && b.[String.length b - 1] = '\n' then
-                  String.sub b 0 (String.length b - 1)
-                else b
+              let source_end =
+                if line_start >= 2 && body.[line_start - 2] = '\r'
+                   && body.[line_start - 1] = '\n' then line_start - 2
+                else if line_start > 0 && body.[line_start - 1] = '\n' then
+                  line_start - 1
+                else line_start
               in
-              b, trailing
+              String.sub body 0 source_end, trailing
         in
         Some (lang, body, finish true body_start body s, trailing))
   else
@@ -413,7 +432,7 @@ let code_block_actions ~self lang =
    DOM structure matches cljs so both display and edit look identical.
    ~extra appends inside .extensions__code (the src-eval .results div). *)
 let code_block ?(self = "") ?(extra = []) ?(editable = true)
-    ?(save_source = Fun.id) lang code =
+    ?(save_source = Fun.id) lang code context parent =
   let lang =
     (* cljs src-cp aliases the fence's stored lang to clojure *)
     match lang with
@@ -421,12 +440,13 @@ let code_block ?(self = "") ?(extra = []) ?(editable = true)
     | l -> l
   in
   let calc = lang = "calc" in
-  row ~key:("fcb-" ^ self) ~grow:1.0
+  let native = Lui_ui.host context = Lui_protocol.GenericHost in
+  (row ~key:("fcb-" ^ self) ~grow:1.0
     ~style_class:"ui-fenced-code-editor"
     [ box ~key:"wrap" ~grow:1.0 ~style_class:"ls-code-editor-wrap"
         [ code_block_actions ~self lang
         ; row ~key:"ec" ~grow:1.0 ~style_class:"extensions__code"
-            ([ (if lang <> "" && not calc then
+            ([ (if (not native) && lang <> "" && not calc then
                  text ~key:"lang"
                    ~style_class:"extensions__code-lang"
                    ~value:(String.lowercase_ascii lang) []
@@ -451,7 +471,7 @@ let code_block ?(self = "") ?(extra = []) ?(editable = true)
              ]
             @ extra)
         ]
-    ]
+    ]) context parent
 
 let has_sub hay needle =
   let n = String.length hay and m = String.length needle in
