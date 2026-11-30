@@ -1903,53 +1903,45 @@ let index_scans_reset () = Hashtbl.reset index_scans
 (* view/avet-take-eids — map :e → filter → distinct → drop → take.
    Consumes the index seq lazily so a small window does not scan the
    whole index (cljs laziness). *)
-let avet_take_eids ~(scan_attr : attr) (ds : datom Seq.t)
-    (match_ : entity_id -> bool) (row_limit : int option)
-    (row_offset : int) : entity_id list =
+let avet_matching_eids ~(scan_attr : attr) (ds : datom Seq.t)
+    (match_ : entity_id -> bool) : entity_id Seq.t =
   let seen = Hashtbl.create 31 in
-  let count () =
+  Seq.filter_map (fun d ->
     Hashtbl.replace index_scans scan_attr
-      (1 + Option.value ~default:0 (Hashtbl.find_opt index_scans scan_attr))
-  in
-  let rec go ds off taken acc =
-    match row_limit with
-    | Some l when taken >= l -> List.rev acc
-    | _ ->
-        (match Seq.uncons ds with
-         | None -> List.rev acc
-         | Some (d, tl) ->
-             count ();
-             if Hashtbl.mem seen d.e || not (match_ d.e) then go tl off taken acc
-             else begin
-               Hashtbl.replace seen d.e ();
-               if off > 0 then go tl (off - 1) taken acc
-               else go tl off (taken + 1) (d.e :: acc)
-             end)
-  in
-  go ds row_offset 0 []
+      (1 + Option.value ~default:0 (Hashtbl.find_opt index_scans scan_attr));
+    if Hashtbl.mem seen d.e || not (match_ d.e) then None
+    else begin
+      Hashtbl.replace seen d.e ();
+      Some d.e
+    end) ds
 
-(* view/sort-eids-from-avet — returns None when the fast path doesn't
-   apply or can't fill the window *)
-let sort_eids_from_avet db (match_ : entity_id -> bool) (sorting : sorting_item list)
-    (row_limit : int option) (leftover : entity_id list option) (row_offset : int option)
-    : entity_id list option =
+let avet_sorted_eids db match_ sorting =
   let sorts =
     match sorting with [] -> [ { s_id = "block/updated-at"; s_asc = false } ] | s -> s
   in
   match sorts with
   | [ { s_id; s_asc } ] when List.mem s_id avet_first_window_sort_attrs ->
-      let offset = Option.value ~default:0 row_offset in
       let ds =
         if s_asc then datoms db Avet ~a:s_id ()
         else Seq.take_while (fun (d : datom) -> d.a = s_id)
             (rseek_datoms db Avet ~a:s_id ())
       in
+      Some (s_asc, avet_matching_eids ~scan_attr:s_id ds match_)
+  | _ -> None
+
+(* view/sort-eids-from-avet — returns None when the fast path doesn't
+   apply or can't fill the window *)
+let sort_eids_from_avet db match_ sorting row_limit leftover row_offset =
+  match avet_sorted_eids db match_ sorting with
+  | None -> None
+  | Some (s_asc, eids) ->
+      let eids = Seq.drop (Option.value ~default:0 row_offset) eids in
       (match row_limit with
        | Some limit ->
-           let matched = avet_take_eids ~scan_attr:s_id ds match_ (Some limit) offset in
+           let matched = List.of_seq (Seq.take limit eids) in
            if List.length matched < limit then None else Some matched
        | None ->
-           let matched = avet_take_eids ~scan_attr:s_id ds match_ None offset in
+           let matched = List.of_seq eids in
            (match leftover with
             | None -> Some matched
             | Some ids ->
@@ -1963,7 +1955,6 @@ let sort_eids_from_avet db (match_ : entity_id -> bool) (sorting : sorting_item 
                   |> List.sort (fun a b -> if s_asc then compare a b else compare b a)
                 in
                 Some (matched @ rest)))
-  | _ -> None
 
 (* view/sort-eids-by-sorting *)
 let sort_eids_by_sorting db (eids : entity_id list) (sorting : sorting_item list) :
@@ -2148,6 +2139,40 @@ let all_pages_sorted_memo :
     (Datascript.db * sorting_item list * entity_id array) option ref =
   ref None
 
+(* Cache only the ranks reached by viewport requests. A distant seek grows
+   this prefix once; subsequent windows inside it don't repeat the AVET walk. *)
+let all_pages_rank_memo :
+    (Datascript.db * sorting_item list
+     * entity_id Dynarray.t * entity_id Seq.t ref) option ref =
+  ref None
+
+let all_pages_indexed_window db match_page sorting offset length =
+  let cursor =
+    match !all_pages_rank_memo with
+    | Some (cached_db, cached_sorting, ranks, pending)
+        when cached_db == db && cached_sorting = sorting -> Some (ranks, pending)
+    | _ ->
+        let cursor = Option.map (fun (_, eids) -> Dynarray.create (), ref eids)
+            (avet_sorted_eids db match_page sorting) in
+        all_pages_rank_memo := Option.map (fun (ranks, pending) ->
+            db, sorting, ranks, pending) cursor;
+        cursor
+  in
+  Option.bind cursor (fun (ranks, pending) ->
+    let stop = offset + length in
+    let rec fill () =
+      if Dynarray.length ranks >= stop then
+        Some (List.init length (fun i -> Dynarray.get ranks (offset + i)))
+      else
+        match !pending () with
+        | Seq.Nil -> None
+        | Seq.Cons (id, rest) ->
+            Dynarray.add_last ranks id;
+            pending := rest;
+            fill ()
+    in
+    fill ())
+
 (* view/first-window-feature-row-data *)
 let first_window_feature_row_data db (feat_type : string) (class_id : entity_id option)
     (sorting : sorting_item list) (row_limit : int option) (row_offset : int option) :
@@ -2169,16 +2194,14 @@ let first_window_feature_row_data db (feat_type : string) (class_id : entity_id 
         | Some (cached_db, cached_sorting, eids)
             when cached_db == db && cached_sorting = sorting -> window eids
         | _ ->
-            (* At the tail, a bounded index walk may miss pages whose sort
-               value is nil. Finish that index walk once, append the nil
-               values in tie-break order, and reuse the ranks on later seeks. *)
             let indexed =
-              if use_avet && offset + length < count then
-                sort_eids_from_avet db match_page sorting (Some length) None (Some offset)
+              if use_avet then all_pages_indexed_window db match_page sorting offset length
               else None in
             match indexed with
             | Some rows -> rows
             | None ->
+                (* A sort key may be absent. The full sort includes pages
+                   with nil keys in the same tie-break order. *)
                 let eids = Hashtbl.fold (fun e () acc -> e :: acc) pages [] in
                 let sorted =
                   let indexed =
@@ -2189,6 +2212,7 @@ let first_window_feature_row_data db (feat_type : string) (class_id : entity_id 
                   | None -> sort_eids_by_sorting db eids sorting
                 in
                 let sorted = Array.of_list sorted in
+                all_pages_rank_memo := None;
                 all_pages_sorted_memo := Some (db, sorting, sorted);
                 window sorted in
       Some (count, data)

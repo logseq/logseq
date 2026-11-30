@@ -374,7 +374,7 @@ let emit_event name payload =
                       DOM gesture. A child row must never mount, unmount, or
                       paginate an enclosing virtual list. *)
                    match name, !dom_parent_of id with
-                   | ("lazy-mount" | "lazy-unmount" | "virt-end"), _ -> ()
+                   | ("lazy-mount" | "lazy-unmount" | "virt-end" | "virt-window"), _ -> ()
                    | _, Some parent -> bubble parent (depth + 1)
                    | _, None -> ()
                  end

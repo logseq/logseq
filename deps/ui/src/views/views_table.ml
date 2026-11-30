@@ -328,31 +328,47 @@ let select_row inst ~uuid ~checked ~shift =
 
 (* The selection target is 32 points; its centered 16-point chrome
    appears while hovered or checked. *)
-let checkbox_el ?(mixed = fun _ -> false) inst ~jtrigger ~id ~aria_label ~shown ~on_toggle : t =
+let checkbox_control ~jtrigger ~id ~aria_label ~shown ~mixed ~on_toggle : t =
   Ui_parts.float_prop L.Opacity
-    ~value:(reactive (fun s -> if shown s || mixed s then 1. else 0.) (sig_of inst))
+    ~value:(reactive (fun shown mixed -> if shown || mixed then 1. else 0.) shown mixed)
     (Ui_components.with_props
        [Ui_components.Prop.hover_opacity 1.
        ;Ui_components.Prop.indicator_border_color "var(--lx-checkbox-border)"
        ;Ui_components.Prop.checked_indicator_border_color "hsl(var(--border))"]
-      (Lui_elements.checkbox ~accessibility_identifier:id ~label:aria_label
+      (Lui_elements.checkbox ~accessibility_identifier_signal:id ~label:aria_label
         ~width:32 ~height:32 ~gap:0 ~main:`center ~cross:`center
         ~border_color:"hsl(var(--primary))"
         ~transition:"opacity 150ms"
         ~style_class:(if jtrigger then "jtrigger" else "")
-        ~checked:(reactive shown (sig_of inst))
-        ~indeterminate:(reactive mixed (sig_of inst))
+        ~checked_signal:shown
+        ~indeterminate_signal:mixed
         ~on_toggle_detail:(fun {checked; modifiers} ->
           on_toggle checked (modifiers land 2 <> 0))
         []))
 
 (* cljs row-checkbox: label.jtrigger > shui checkbox *)
-let select_cell inst ~row_uuid ~blk : t =
-  let dbid =
-    match W.map_get_int blk "db/id" with
-    | Some n -> string_of_int n
-    | None -> row_uuid
-  in
+let checkbox_el ?(mixed = fun _ -> false) inst ~jtrigger ~id ~aria_label ~shown ~on_toggle : t =
+ fun ctx parent ->
+  let source = sig_of inst in
+  checkbox_control ~jtrigger ~id:(Signal.constant ctx.ui_scheduler id) ~aria_label
+    ~shown:(Logseq_el.own ctx (Signal.map shown source))
+    ~mixed:(Logseq_el.own ctx (Signal.map mixed source)) ~on_toggle ctx parent
+
+let select_row_control inst item : t =
+ fun ctx parent ->
+  let id = Logseq_el.own ctx (Signal.map (fun (uuid, blk) ->
+    let dbid = match W.map_get_int blk "db/id" with
+      | Some n -> string_of_int n
+      | None -> uuid in
+    dbid ^ "-checkbox") item) in
+  let shown = Logseq_el.own ctx (Signal.map2
+    (fun (uuid, _) s -> V.table_row_selected s uuid) item (sig_of inst)) in
+  let checkbox =
+    checkbox_control ~jtrigger:true ~id ~aria_label:(I.t "view.table/select-row")
+      ~shown ~mixed:(Signal.constant ctx.ui_scheduler false)
+      ~on_toggle:(fun checked shift ->
+        select_row inst ~uuid:(fst (Signal.get item)) ~checked ~shift) in
+  (
   row ~cross:`center
     [ (* cljs label.jtrigger[data-table-row-select] — e2e clicks it
          through row.locator("[data-table-row-select]") *)
@@ -361,12 +377,12 @@ let select_cell inst ~row_uuid ~blk : t =
         ~min_width:0 ~grow:1.
         ~style_class:"jtrigger"
         ~data_attrs:[ ("data-table-row-select", "true") ]
-        [ checkbox_el inst ~jtrigger:true ~id:(dbid ^ "-checkbox")
-            ~aria_label:(I.t "view.table/select-row")
-            ~shown:(fun (s : V.vstate) -> V.table_row_selected s row_uuid)
-            ~on_toggle:(fun checked shift ->
-              select_row inst ~uuid:row_uuid ~checked ~shift) ])
-    ]
+        [ checkbox ])
+    ]) ctx parent
+
+let select_cell inst ~row_uuid ~blk : t =
+ fun ctx parent ->
+  select_row_control inst (Signal.constant ctx.ui_scheduler (row_uuid, blk)) ctx parent
 
 let open_row_sidebar row_uuid =
   Ui_services.dom_dispatch_json "ls:open-right-sidebar"
@@ -563,21 +579,8 @@ let table_cell_navigation inst ~row_uuid ~column = function
        | _ -> ())
   | _ -> ()
 
-let cell_el inst ~row_uuid ~blk (c : V.column) : t =
-  with_column_width inst c
-  (Ui_components.with_props
-     ([ Ui_components.Prop.overflow `hidden ]
-      @ (if c.V.c_id = "select" then []
-         else
-           [ Ui_components.Prop.shadow "inset -1px 0 0 hsl(var(--border))"
-           ; Ui_components.Prop.padding_right 1 ]))
-  (Ui_parts.class_signal (sig_of inst)
-     (fun s -> "ls-table-cell" ^
-       if s.V.table_cell_focus = Some (row_uuid, c.V.c_id) then " selected" else "")
-  (box ~height:32 ~accessibility_identifier:(cell_id inst row_uuid c.V.c_id)
-    ~data_attrs:["tabindex", "-1"]
-    ~on_navigation_key:(table_cell_navigation inst ~row_uuid ~column:c.V.c_id)
-    [ (match c.V.c_id with
+let cell_content inst ~row_uuid ~blk (c : V.column) : t =
+  match c.V.c_id with
        | "select" -> select_cell inst ~row_uuid ~blk
        | "block/title" -> title_cell inst ~row_uuid ~blk c
        | "file" -> Asset_dom.file_cell_el blk
@@ -646,7 +649,54 @@ let cell_el inst ~row_uuid ~blk (c : V.column) : t =
                          (row ~grow:1. ~min_width:0 ~height:(if values = [] then 24 else 20) ~cross:`center
                             ~corner_radius:4 ~transition:"background-color 300ms"
                             ~style_class:"property-value-inner" [ value_view ]) ]
-               | _ -> prop_cell ~blk c))) ])))
+               | _ -> prop_cell ~blk c))
+
+let item_cell ~reuse inst item (c : V.column) : t =
+ fun ctx parent ->
+  let content_of (row_uuid, blk) = cell_content inst ~row_uuid ~blk c in
+  let content =
+    if not reuse then content_of (Signal.get item)
+    else match c.V.c_id with
+      | "select" -> select_row_control inst item
+      | "block/title" ->
+          inner_cell
+            [ row ~cross:`center ~grow:1.
+                [ Ui_components.with_props
+                    [ Ui_components.Prop.white_space `nowrap
+                    ; Ui_components.Prop.text_overflow `ellipsis ]
+                    (link ~style_class:"page-ref"
+                       ~text:(reactive (fun (_, blk) ->
+                         Wr.prop_text (cell_value blk c)) item)
+                       ~data_attrs:(reactive (fun (uuid, _) ->
+                         [ "data-ref", String.lowercase_ascii uuid; "data-uuid", uuid
+                         ; "tabindex", "0"; "draggable", "true" ]) item) []) ] ]
+      | ("block.temp/refs-count" | "block/created-at" | "block/updated-at")
+        when c.V.c_prop = None ->
+          inner_cell [ text ~value:(reactive (fun (_, blk) ->
+            fmt_cell_value c (cell_value blk c)) item) [] ]
+      | _ -> reactive content_of item in
+  let focus = Logseq_el.own ctx (Signal.map2 (fun (uuid, _) s ->
+    s.V.table_cell_focus = Some (uuid, c.V.c_id)) item (sig_of inst)) in
+  (with_column_width inst c
+    (Ui_components.with_props
+       ([ Ui_components.Prop.overflow `hidden ]
+        @ (if c.V.c_id = "select" then []
+           else
+             [ Ui_components.Prop.shadow "inset -1px 0 0 hsl(var(--border))"
+             ; Ui_components.Prop.padding_right 1 ]))
+       (Ui_parts.class_signal focus
+          (fun selected -> if selected then "ls-table-cell selected" else "ls-table-cell")
+          (box ~height:32
+             ~accessibility_identifier:(reactive (fun (uuid, _) -> cell_id inst uuid c.V.c_id) item)
+             ~data_attrs:["tabindex", "-1"]
+             ~on_navigation_key:(fun event ->
+               table_cell_navigation inst ~row_uuid:(fst (Signal.get item))
+                 ~column:c.V.c_id event)
+             [ content ])))) ctx parent
+
+let cell_el inst ~row_uuid ~blk c : t =
+ fun ctx parent ->
+  item_cell ~reuse:false inst (Signal.constant ctx.ui_scheduler (row_uuid, blk)) c ctx parent
 
 (* ---------- header ---------- *)
 
@@ -1254,9 +1304,13 @@ let table_row_navigation inst ~row_uuid ~columns = function
    outline rows use). *)
 let table_row_height = 33
 
-let row_el inst (cols : V.column list) ~row_uuid ~blk : t =
+let row_el ?(reuse = false) inst (cols : V.column list) item : t =
  fun ctx parent ->
-  let cell_wrap c = box ~height:(table_row_height - 1) [ cell_el inst ~row_uuid ~blk c ] in
+  let row_uuid, blk = Signal.get item in
+  let cell c =
+    if reuse then item_cell ~reuse inst item c
+    else cell_el inst ~row_uuid ~blk c in
+  let cell_wrap c = box ~height:(table_row_height - 1) [ cell c ] in
   let row_background selected =
     if selected then "hsl(var(--muted))"
     else
@@ -1278,9 +1332,9 @@ let row_el inst (cols : V.column list) ~row_uuid ~blk : t =
   in
   let sel_sig =
     Logseq_el.own ctx
-      (Signal.map
-         (fun (s : V.vstate) -> V.table_row_selected s row_uuid)
-         (sig_of inst))
+      (Signal.map2
+         (fun (uuid, _) (s : V.vstate) -> V.table_row_selected s uuid)
+         item (sig_of inst))
   in
   (Ui_parts.class_signal sel_sig
         (fun sel ->
@@ -1292,14 +1346,16 @@ let row_el inst (cols : V.column list) ~row_uuid ~blk : t =
                  ~background:(reactive (fun selected -> row_background selected) sel_sig)
                  ~hover_background:
                    (reactive (fun selected -> row_hover_background selected) sel_sig)
-              (row ~key:("ls-tr-" ^ row_uuid) ~cross:`stretch
+              (row ?key:(if reuse then None else Some ("ls-tr-" ^ row_uuid)) ~cross:`stretch
                  ~height:table_row_height ~min_height:table_row_height
-                 ~on_navigation_key:(table_row_navigation inst ~row_uuid ~columns:(pinned @ free))
+                 ~on_navigation_key:(fun event ->
+                   table_row_navigation inst ~row_uuid:(fst (Signal.get item))
+                     ~columns:(pinned @ free) event)
                  ~max_height:table_row_height ~transition:"background-color 150ms"
-                 ~accessibility_identifier:("ls-block-" ^ row_uuid)
-                 ~data_attrs:
+                 ~accessibility_identifier:(reactive (fun (uuid, _) -> "ls-block-" ^ uuid) item)
+                 ~data_attrs:(reactive (fun (row_uuid, _) ->
                    [ ("data-blockid", row_uuid); ("data-id", row_uuid)
-                   ; ("tabindex", "0") ]
+                   ; ("tabindex", "0") ]) item)
                  [ (* cljs: .sticky-columns holds pinned cells, sibling
                       row holds the unpinned ones *)
                    Ui_components.with_props
@@ -1328,10 +1384,12 @@ let row_el inst (cols : V.column list) ~row_uuid ~blk : t =
 let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false)
     inst cols uuids : t =
  fun ctx parent ->
-  let render_row (u, blk) =
+  let render_item ?reuse item =
     Ui_components.with_props
       (if clip_rows then [ Ui_components.Prop.overflow `hidden ] else [])
-      (row_el inst cols ~row_uuid:u ~blk)
+      (row_el ?reuse inst cols item) in
+  let render_row item : t =
+    fun ctx parent -> render_item (Signal.constant ctx.ui_scheduler item) ctx parent
   in
   if (V.get inst).V.table_offset <> None && inst.V.virtualize then begin
     let as_window state =
@@ -1387,15 +1445,105 @@ let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false)
       match List.find_opt covers candidates with
       | Some (start, data) -> loaded start data
       | None ->
+          Ui_services.perf_mark "all-pages.window.request";
           Views_db.snapshots ~on_error:(fun () -> finish None) [Views_db.res key]
             ~f:(fun snapshot ->
+              Ui_services.perf_mark "all-pages.window.response";
               match Views_db.snapshot_value snapshot key with
               | Some value when fresh () && W.get value "table-rows" <> None ->
                   loaded offset (Wr.decode_view_data value)
               | _ -> finish None)
     in
+    let current = ref (Signal.get source) in
+    let scheduler = ctx.Lui_ui.ui_scheduler in
+    let rows = Signal.state scheduler
+        (Array.to_list (Array.mapi (fun i item -> !current.first + i, item) !current.items)) in
+    let count = Signal.state scheduler !current.count in
+    let displayed = Signal.state scheduler 0. in
+    let origin = ref 0. and viewport = ref 0. in
+    let target = ref 0. and commit_offset = ref ignore in
+    let active = ref true and in_flight = ref false in
+    let row_height = float table_row_height and overscan = 5 in
+    let span (window : _ Virt_list.window) offset =
+      let row round px =
+        min window.count (max 0 (int_of_float (round (px /. row_height)))) in
+      row floor (offset -. !origin), row ceil (offset +. !viewport -. !origin)
+    in
+    let covers (window : _ Virt_list.window) offset =
+      let first, stop = span window offset in
+      first >= window.first && stop <= window.first + Array.length window.items
+    in
+    let show ?(publish = ignore) (window : _ Virt_list.window) offset =
+      let first, stop = span window offset in
+      let mount_margin = Virt_list.table_window_overscan in
+      let start = max window.first (first - mount_margin) in
+      let stop = min (window.first + Array.length window.items) (stop + mount_margin) in
+      Runtime.publish_together (fun () ->
+        publish ();
+        Signal.set count window.count;
+        Signal.set displayed offset;
+        Signal.set rows (List.init (max 0 (stop - start))
+          (fun i -> let index = start + i in index, window.items.(index - window.first))));
+      !commit_offset offset
+    in
+    let rec move () =
+      let window = !current in
+      if covers window !target then show window !target
+      else if !active && not !in_flight then begin
+        let requested = !target in
+        let first, stop = span window requested in
+        let visible = max 1 (stop - first) in
+        let displayed_first, _ = span window (Signal.get (Signal.value displayed)) in
+        let margin =
+          if abs (first - displayed_first) > visible then overscan else visible / 2 + overscan in
+        let limit = min Views_wire.max_row_window (visible + 2 * margin) in
+        let offset = max 0 (min (first - margin) (window.count - limit)) in
+        in_flight := true;
+        load_window ~offset ~limit ~first ~stop (fun result ->
+          in_flight := false;
+          if !active then
+            match result with
+            | Some (next, publish) when !current == window ->
+                let next_offset =
+                  if covers next !target then Some !target
+                  else if covers next requested
+                          && (requested -. Signal.get (Signal.value displayed))
+                             *. (!target -. requested) > 0.
+                  then Some requested
+                  else None in
+                Option.iter (fun offset ->
+                  current := next;
+                  show ~publish next offset) next_offset;
+                if not (covers !current !target) && !target <> requested then move ()
+            | _ when !current != window -> move ()
+            | _ -> ())
+      end
+    in
+    let subscription = Signal.subscribe ~emit_initial:false source (fun window ->
+      if window <> !current then begin
+        current := window;
+        let max_offset = max 0. (!origin +. float window.count *. row_height -. !viewport) in
+        let old_offset = Signal.get (Signal.value displayed) in
+        let offset = min old_offset max_offset in
+        if covers window offset then show window offset
+        else if covers window 0. then show window 0.;
+        target := min !target max_offset;
+        let offset = Signal.get (Signal.value displayed) in
+        if !target <> offset || not (covers window offset) then move ()
+      end) in
+    Signal.on_dispose ctx.ui_scope (fun () ->
+      active := false;
+      Signal.dispose_subscription subscription);
     Virt_list.windowed ~label:(I.t "nav.all-pages/label") ~entry_href:(Runtime.nav_hash "#/all-pages")
-      ~row_height:(float table_row_height) ~source ~load_window ~key_of:fst ~render:render_row
+      ~row_height ~rows:(Signal.value rows) ~count:(Signal.value count)
+      ~offset:(Signal.value displayed) ~key_of:fst ~render:render_row
+      ~render_live:(render_item ~reuse:true)
+      ~request:(fun offset -> target := offset; move ())
+      ~on_viewport:(fun top size commit ->
+        origin := top;
+        viewport := size;
+        commit_offset := commit;
+        move ())
       ctx parent
   end else
   let items_sig =
