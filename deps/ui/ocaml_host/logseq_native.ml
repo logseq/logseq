@@ -3195,15 +3195,26 @@ let () =
     | _ -> None
   in
   let sole_ax_link (block : Lui_a11y.node_a11y) =
+    let rec contains_link id =
+      match Lui_a11y.find a11y id with
+      | Some { role = Link; _ } -> true
+      | Some node -> List.exists contains_link node.children
+      | None -> false
+    in
     let link = ref None in
     let rec scan id =
       match Lui_a11y.find a11y id with
-      | Some { role = Link; state = { disabled = false; _ }; _ }
-        when !link = None ->
-        link := Some id;
-        true
+      | Some { role = Link; state = { disabled = false; _ }; children; _ }
+        when !link = None && not (List.exists contains_link children) ->
+          link := Some id;
+          true
       | Some { role = Group; state = { focusable = false; _ }; children; _ }
-      | Some { role = Extension; ext_id = Some "logseq-span";
+      | Some { role = Extension;
+               ext_id = Some ("logseq-span" | "logseq-h1" | "logseq-h2"
+                 | "logseq-h3" | "logseq-h4" | "logseq-h5" | "logseq-h6"
+                 | "logseq-b" | "logseq-strong" | "logseq-i" | "logseq-em"
+                 | "logseq-u" | "logseq-ins" | "logseq-del" | "logseq-s"
+                 | "logseq-mark" | "logseq-sub" | "logseq-sup");
                state = { focusable = false; _ }; children; _ } ->
         List.for_all scan children
       | Some { role = Static_text; name; children = []; _ } ->
@@ -3238,7 +3249,7 @@ let () =
     end else None
   in
   let ax_geometry = ref None in
-  let ax_edit_action_name = ref "" in
+  let ax_edit_action_key = ref None in
   let sync_accessibility ~layout_current =
     match ax_bridge, ax_window with
     | None, None -> ()
@@ -3250,13 +3261,10 @@ let () =
       if Sys.win32 then update_ax_scale ();
       let geometry = ax_geometry_epoch (), !window_position_epoch, !ax_scale in
       let edit_action = Option.map (fun (bridge, _) ->
-        bridge, I18n.t "editor/edit-block") ax_bridge in
-      let update_edit_actions = Option.exists (fun (_, name) ->
-        changed <> [] || !ax_geometry = None || name <> !ax_edit_action_name) edit_action in
-      if !ax_geometry <> Some geometry || changed <> [] || update_edit_actions then begin
+        bridge, (Lui_store.revision store, I18n.t "editor/edit-block")) ax_bridge in
+      if !ax_geometry <> Some geometry || changed <> [] then begin
         ax_geometry := Some geometry;
         collect_visible_ax_frames ax_frames;
-        let editable_links = ref [] in
         let merge_bounds (a : Lui_scene.rect) (b : Lui_scene.rect) =
           let x = min a.x b.x and y = min a.y b.y in
           let right = max (a.x +. a.w) (b.x +. b.w) in
@@ -3267,10 +3275,6 @@ let () =
            groups' bounds from their children so layout-only wrappers, such
            as the full-window overlay layer, do not cover the controls. *)
         let rec set_bounds (node : Lui_a11y.node_a11y) =
-          if update_edit_actions && is_ax_block_content node.id
-             && not node.state.focusable && Option.is_some (ax_block_edit_data node.id) then
-            Option.iter (fun id -> editable_links := id :: !editable_links)
-              (sole_ax_link node);
           let own =
             if node.role = Group && node.name = None
                && node.description = None && not node.state.focusable
@@ -3288,15 +3292,22 @@ let () =
           bounds
         in
         List.iter (fun node -> ignore (set_bounds node)) (Lui_a11y.roots a11y);
-        if update_edit_actions then
-          Option.iter (fun (bridge, name) ->
-            ax_edit_action_name := name;
-            publish_accessibility (fun () ->
-              Lui_ax.set_custom_actions bridge (List.map (fun id -> id, name) !editable_links)))
-            edit_action;
         Option.iter (fun (bridge, _) -> Lui_ax.refresh_frames bridge) ax_bridge;
         Option.iter Lui_ax_windows.refresh_frames ax_window
       end;
+      Option.iter (fun (bridge, ((_, name) as key)) ->
+        (* Edit scope and formatting props can change without changing the
+           retained AX records. Refresh on store updates as well. *)
+        if changed <> [] || !ax_edit_action_key <> Some key then begin
+          ax_edit_action_key := Some key;
+          let actions = Lui_a11y.flatten a11y |> List.filter_map
+            (fun (node : Lui_a11y.node_a11y) ->
+              if is_ax_block_content node.id && not node.state.focusable
+                 && Option.is_some (ax_block_edit_data node.id)
+              then Option.map (fun id -> id, name) (sole_ax_link node)
+              else None) in
+          publish_accessibility (fun () -> Lui_ax.set_custom_actions bridge actions)
+        end) edit_action;
       let focus =
         let id = Ui.focused ui in
         if id <> 0 && Option.is_some (Lui_a11y.find a11y id) then Some id else None
