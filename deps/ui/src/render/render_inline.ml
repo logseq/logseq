@@ -1148,18 +1148,25 @@ let youtube_iframe id start =
   (* the iframe-API driver behind Runtime.video_timestamp registers from
      the document scan — an embed alone must install it *)
   Render_libs.ensure ();
+  let origin = Ui_services.nav_origin () in
+  let origin_param =
+    if (String.starts_with ~prefix:"https://" origin && String.length origin > 8)
+       || (String.starts_with ~prefix:"http://" origin && String.length origin > 7)
+    then "&origin=" ^ Ui_services.uri_encode_component origin
+    else ""
+  in
   let src =
-    "https://www.youtube.com/embed/" ^ id ^ "?enablejsapi=1"
-    ^ match start with Some s -> "&start=" ^ s | None -> ""
+    "https://www.youtube.com/embed/" ^ Ui_services.uri_encode_component id
+    ^ "?enablejsapi=1" ^ origin_param
+    ^ (match start with Some s -> "&start=" ^ s | None -> "")
   in
   D.el ~tag:"iframe"
     ~attrs:
       [ ("id", "youtube-player-" ^ id)
-      ; ("allow-full-screen", "allowfullscreen")
+      ; ("allowfullscreen", "")
       ; ( "allow"
         , "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" )
-      ; ("referrer-policy", "strict-origin-when-cross-origin")
-      ; ("referer", "https://logseq.com")
+      ; ("referrerpolicy", "strict-origin-when-cross-origin")
       ; ("frame-border", "0")
       ; ("src", src) ]
     []

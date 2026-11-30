@@ -1008,9 +1008,8 @@ let test_render_libs_dom () =
    | f :: _ ->
        attr_eq "yt iframe src" f "src"
          "https://www.youtube.com/embed/7xTGNNLPyMI?enablejsapi=1&start=30";
-       attr_eq "yt iframe allow-full-screen" f "allow-full-screen"
-         "allowfullscreen";
-       attr_eq "yt iframe referrer-policy" f "referrer-policy"
+       attr_eq "yt iframe allowfullscreen" f "allowfullscreen" "";
+       attr_eq "yt iframe referrer policy" f "referrerpolicy"
          "strict-origin-when-cross-origin"
    | [] -> check "youtube iframe node" false);
   (* display-mode code block = .extensions__code > .code-editor >
