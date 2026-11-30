@@ -1472,6 +1472,8 @@ let on_doc_contextmenu st ev =
       | None -> ())
 ;;
 
+let page_ref_target ev = click_target "a.page-ref, a.tag" ev
+
 let on_doc_click st ev =
   (* in-app anchors all render href="#" (page-ref, tag, link-item,
      timestamps) and navigate through their own handlers — without
@@ -1481,7 +1483,7 @@ let on_doc_click st ev =
   (match click_target "a[href='#']" ev with
    | Some _ -> prevent_default ev
    | None -> ());
-  match click_target "a.page-ref, a.tag" ev with
+  match page_ref_target ev with
   | Some el -> (
       prevent_default ev;
       match
@@ -1545,6 +1547,12 @@ let on_doc_keydown st (ev : Ui_services.ev) =
   match ev.Ui_services.key with
   | Some k -> (
       match k with
+      | "Enter"
+        when Ui_services.env_native_block_controls ()
+             && not (ev.composing || ev.default_prevented || ev.ctrl || ev.meta || ev.alt)
+             && Option.is_some (page_ref_target ev) ->
+          (* The SDL host delivers keydown without the browser's anchor click. *)
+          if ev.repeat then prevent_default ev else on_doc_click st ev
       (* mod+shift+f = :page/toggle-favorite (cljs shortcut config) *)
       | "f" | "F"
         when jbool "shiftKey" ev && (jbool "metaKey" ev || jbool "ctrlKey" ev) ->
