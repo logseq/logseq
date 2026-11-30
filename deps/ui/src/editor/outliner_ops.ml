@@ -191,13 +191,16 @@ let trim_title uuid title = if source_block uuid then title else String.trim tit
 
 (* Explicit saves and newer input supersede preparation only within the
    same origin repo. Navigation retires UI actions, not committed text. *)
-let autosave_revisions : (string option * string, int) Hashtbl.t = Hashtbl.create 4
+let autosave_revisions : (string option * string, int * string) Hashtbl.t =
+  Hashtbl.create 4
 let autosave_revision = ref 0
 let save_waiters : (string, (unit -> unit) list) Hashtbl.t = Hashtbl.create 4
 let active_saves : (string, int) Hashtbl.t = Hashtbl.create 4
 
-let has_pending_autosave uuid =
-  Hashtbl.mem autosave_revisions ((Runtime.model ()).Model.repo, uuid)
+let is_pending_autosave uuid title =
+  match Hashtbl.find_opt autosave_revisions ((Runtime.model ()).Model.repo, uuid) with
+  | Some (_, pending_title) -> pending_title = title
+  | None -> false
 
 let saves_in_flight repo =
   Option.value (Hashtbl.find_opt active_saves repo) ~default:0 > 0
@@ -1210,7 +1213,7 @@ let accept_save ?opts uuid title =
   let save =
     { context; origin; uuid; title; source; opts; revision = !autosave_revision; editor }
   in
-  Hashtbl.replace autosave_revisions (context.repo, uuid) save.revision;
+  Hashtbl.replace autosave_revisions (context.repo, uuid) (save.revision, title);
   save
 
 let save_editor_matches save =
@@ -1223,8 +1226,9 @@ let save_editor_current save =
   context_current save.context && save_editor_matches save
 
 let save_current save =
-  Hashtbl.find_opt autosave_revisions (save.context.repo, save.uuid)
-  = Some save.revision
+  match Hashtbl.find_opt autosave_revisions (save.context.repo, save.uuid) with
+  | Some (revision, _) -> revision = save.revision
+  | None -> false
 
 let release_save save =
   if save_current save then

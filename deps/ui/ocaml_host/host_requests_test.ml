@@ -12945,15 +12945,17 @@ let () = with_test_entry (fun () ->
       (fun _ source _ ->
         let open Lui_elements in
         row [reactive (fun value ->
-          Logseq_codemirror.cm ~key:"code" ~uuid ~value
-            ~on_event:(fun ~name ~value ~key:_ ->
-              match name, value with
-              | "input", Some next -> ignore (Outliner_ops.accept_save uuid next)
-              | _ -> ())
-            ()) source]) in
+          row
+            [ Logseq_codemirror.cm ~key:"code" ~uuid ~value
+                ~on_event:(fun ~name ~value ~key:_ ->
+                  match name, value with
+                  | "input", Some next -> ignore (Outliner_ops.accept_save uuid next)
+                  | _ -> ())
+                ()
+            ; Logseq_codemirror.cm ~key:"duplicate" ~uuid ~value () ]) source]) in
   let connect () =
     Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
-      ~has_pending_autosave:Outliner_ops.has_pending_autosave
+      ~is_pending_autosave:Outliner_ops.is_pending_autosave
       ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ())
   in
   Fun.protect ~finally:(fun () ->
@@ -12963,8 +12965,12 @@ let () = with_test_entry (fun () ->
     ignore (Lui_app.start app);
     ignore (Lui_app.flush app);
     connect ();
-    let node = List.find (fun id -> Lui_store.kind store id = "textarea")
-        (Lui_store.preorder store) in
+    let node, duplicate =
+      match List.filter (fun id -> Lui_store.kind store id = "textarea")
+              (Lui_store.preorder store) with
+      | [node; duplicate] -> node, duplicate
+      | _ -> failwith "Expected two native code textareas"
+    in
     W.Ui.set_focused ui store node;
     let input event = ignore (W.Ui.handle ui store rects event) in
     let publish_saved source =
@@ -12977,6 +12983,8 @@ let () = with_test_entry (fun () ->
     input (W.Input.Key_down (W.Input.Backspace, W.Input.mods_none, false));
     input (W.Input.Text_input "[");
     publish_saved (prefix ^ "x");
+    check "A duplicate code editor must receive the saved update while another pane is editing"
+      (Logseq_codemirror.projected_text duplicate = Some (prefix ^ "x"));
     Outliner_ops.invalidate_autosave uuid;
     publish_saved (prefix ^ "[]");
     input (W.Input.Text_input "z");

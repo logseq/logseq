@@ -1462,8 +1462,8 @@ let () =
         batches;
       Option.iter (fun app ->
         Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
-          ~has_pending_autosave:(fun uuid ->
-            Native_embed.with_entry_lock (fun () -> Outliner_ops.has_pending_autosave uuid))
+          ~is_pending_autosave:(fun uuid source ->
+            Native_embed.with_entry_lock (fun () -> Outliner_ops.is_pending_autosave uuid source))
           ~invalidate:(fun node ->
             Lui_host.note_paint host node;
             host_req_repaint := true)
