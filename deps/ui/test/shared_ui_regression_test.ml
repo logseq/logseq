@@ -1541,16 +1541,17 @@ let run_views ~registry ~profile ~finish =
       let test kind display group data should_group =
         writes:=[];
         let inst = Views_state.make ~sched:(Signal.scheduler ()) ~kind ~feature:"query-result" ~owner:(Wire.Uuid uuid) in
-        Views_state.set inst {(Views_state.empty_vstate ()) with
-          view_uuid=uuid; display_type=display; group_by=group; data};
-        Views_state.persist_display_type inst;
+        let previous = {(Views_state.empty_vstate ()) with
+          view_uuid=uuid; group_by=group; data} in
+        let next = Views_state.configure_display_type inst display previous in
+        Views_state.persist_display_type ~current:(fun () -> true) ~previous next ignore;
         let group_op = Outliner_ops.op "set-block-property"
           [Wire.Uuid uuid;Wire.Keyword "logseq.property.view/group-by-property";Wire.Keyword "block/page"] in
         let grouped = List.exists (function Wire.Array ops -> List.mem group_op ops | _ -> false) !writes in
         check "Query List selection atomically persists page grouping without overriding explicit groups"
           (grouped=should_group && List.length !writes=1);
         check "Query page grouping remains available when returning to Table or Gallery"
-          ((Views_state.get inst).group_by = (if should_group then Some "block/page" else group))
+          (next.group_by = (if should_group then Some "block/page" else group))
       in
       test (Views_state.KQuery {block_uuid=uuid}) "list" None (Views_wire.VFlat {rows=["a";"b";"c"];count=3;previews=Hashtbl.create 0;qprops=[]}) true;
       test (Views_state.KQuery {block_uuid=uuid}) "list" None Views_wire.VEmpty true;

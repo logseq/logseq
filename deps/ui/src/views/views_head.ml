@@ -616,7 +616,9 @@ let rec show_more_menu inst =
                                      (V.ops ()).V.o_reconfigure inst
                                        (fun s -> { s with
                                          V.group_by = if checked then Some c.V.c_id else None })
-                                       (fun () -> V.persist_group_by inst) ))
+                                       (fun ~current ~previous:_ next after ->
+                                         V.persist_group_by ~current ~view_uuid:next.V.view_uuid
+                                           next.V.group_by after) ))
                              gcs ) ])
               ; (* cljs group-by-page?: sort-groups shows whenever
                    block/page is a groupable column, regardless of the
@@ -687,8 +689,7 @@ let display_type_el inst : toolbar_el =
       | Some anchor ->
           let set dt =
             (V.ops ()).V.o_reconfigure inst
-              (fun s -> { s with V.display_type = dt })
-              (fun () -> V.persist_display_type inst)
+              (V.configure_display_type inst dt) V.persist_display_type
           in
           ignore
             (P.show_select ~anchor ~surface:`popover ~toggle:true

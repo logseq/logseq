@@ -1234,10 +1234,19 @@ let install_ops () =
     { V.o_refresh = refresh
     ; o_select_view = select_view
     ; o_reconfigure =
-        (fun inst configure after ->
-          match inst.V.kind with
-          | V.KQuery _ -> load_query_results ~after inst configure
-          | _ -> load_view_data ~configure ~after inst)
+        (fun inst configure persist ->
+          let ticket = Ui_effect.issue inst.V.reconfigure_request in
+          let same_view = V.current_view inst in
+          let current () =
+            same_view () && Ui_effect.is_current inst.V.reconfigure_request ticket
+            && not (Option.exists (V.fetch_fresh inst) !(inst.V.pending_selection))
+          in
+          let previous = V.get inst in
+          persist ~current ~previous (configure previous) (fun () ->
+            if current () then
+              match inst.V.kind with
+              | V.KQuery _ -> run_query ~configure inst
+              | _ -> load_view_data ~configure inst))
     ; o_refresh_src =
         (fun inst src ->
           inst.V.pending_query_source := Some src;

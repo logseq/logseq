@@ -129,6 +129,7 @@ type inst =
   ; pending_data : int option ref
   ; pending_selection : int option ref
   ; pending_query_source : string option ref
+  ; reconfigure_request : Ui_effect.request
         (* bumped at every data fetch issue — a response resolving
            under an older generation is stale (the view already moved
            to a newer context) and must not paint *)
@@ -211,6 +212,7 @@ let make_with_state ?staging_current ~sched ~kind ~feature ~owner state : inst =
   ; pending_data = ref None
   ; pending_selection = ref None
   ; pending_query_source = ref None
+  ; reconfigure_request = Ui_effect.request ()
   ; data_context_revision = ref (Runtime.model ()).Model.context_revision
   ; gallery_display_request = Ui_effect.request ()
   ; gallery_asset_request = Ui_effect.request ()
@@ -542,23 +544,20 @@ let resolve_name_id name_lc f =
 let owner_uuid (inst : inst) : string option =
   match inst.owner with W.Uuid u -> Some u | _ -> None
 
-let persist_group_by inst =
-  let s = get inst in
-  let view_current = current_view inst in
-  let current () = view_current () && (get inst).group_by = s.group_by in
-  match s.group_by with
+let persist_group_by ~current ~view_uuid group_by after =
+  match group_by with
   | Some g ->
       resolve_property_id g (fun id ->
         if current () then
           match id with
           | Some id ->
-              Views_db.set_view_property ~current s.view_uuid
+              Views_db.set_view_property ~current view_uuid
                 "logseq.property.view/group-by-property" (W.Int id)
-                (fun () -> ())
+                after
           | None -> ())
   | None ->
-      Views_db.remove_view_property ~current s.view_uuid
-        "logseq.property.view/group-by-property" (fun () -> ())
+      Views_db.remove_view_property ~current view_uuid
+        "logseq.property.view/group-by-property" after
 
 let persist_hidden inst =
   let s = get inst in
@@ -575,22 +574,23 @@ let persist_sized inst =
       (Smap.bindings s.sized)))
     (fun () -> ())
 
-let persist_display_type inst =
-  let s = get inst in
-  let group_query = (match inst.kind with KQuery _ -> true | _ -> false) && s.display_type = "list"
+let configure_display_type inst display_type s =
+  let group_query = (match inst.kind with KQuery _ -> true | _ -> false) && display_type = "list"
     && (match s.view_ent with Some view -> view.vgroup_by = None | None -> s.group_by = None) in
+  { s with display_type; group_by = if group_query then Some "block/page" else s.group_by }
+
+let persist_display_type ~current ~previous s after =
   let ops =
     [Outliner_ops.op "set-block-property"
       [W.Uuid s.view_uuid; W.Keyword "logseq.property.view/type";
        W.Keyword ("logseq.property.view/type." ^ s.display_type)]]
-    @ if group_query then
+    @ if s.group_by = Some "block/page" && previous.group_by <> s.group_by then
       [Outliner_ops.op "set-block-property"
         [W.Uuid s.view_uuid; W.Keyword "logseq.property.view/group-by-property";
          W.Keyword "block/page"]]
     else []
   in
-  if group_query then update inst (fun s -> {s with group_by = Some "block/page"});
-  Views_db.apply_ops ops (fun () -> ())
+  Views_db.apply_ops ~current ops after
 
 let persist_group_sort_by ?current inst v =
   let s = get inst in
@@ -624,7 +624,8 @@ let persist_group_sort_by_ident inst ident f =
 type ops =
   { o_refresh : inst -> unit
   ; o_select_view : inst -> Views_wire.view_ent -> unit
-  ; o_reconfigure : inst -> (vstate -> vstate) -> (unit -> unit) -> unit
+  ; o_reconfigure : inst -> (vstate -> vstate) ->
+      (current:(unit -> bool) -> previous:vstate -> vstate -> (unit -> unit) -> unit) -> unit
   ; o_refresh_src : inst -> string -> unit
   ; o_create_view : inst -> unit
   ; o_rename_box : inst -> Views_wire.view_ent -> Lui_elements.t
