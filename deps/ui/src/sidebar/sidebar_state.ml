@@ -1474,6 +1474,24 @@ let on_doc_contextmenu st ev =
 
 let page_ref_target ev = click_target "a.page-ref, a.tag" ev
 
+let page_ref_destination el =
+  (* UUID refs carry data-uuid since their resolved titles can change.
+     Tag chips keep the UUID on the .block-tag wrapper. *)
+  match el.Ui_services.attr "data-uuid" with
+  | Some u when u <> "" -> Some u
+  | _ ->
+      match
+        Option.bind (closest el ".block-tag[data-tag-uuid]")
+          (fun chip -> chip.Ui_services.attr "data-tag-uuid")
+      with
+      | Some u when u <> "" -> Some u
+      | _ -> el.Ui_services.attr "data-ref"
+
+let activate_page_ref st ev ref_ =
+  (* cljs open-page-ref: Shift opens in the sidebar. *)
+  if ev.Ui_services.shift then open_ref st ref_
+  else navigate_to_page ref_
+
 let on_doc_click st ev =
   (* in-app anchors all render href="#" (page-ref, tag, link-item,
      timestamps) and navigate through their own handlers — without
@@ -1484,28 +1502,9 @@ let on_doc_click st ev =
    | Some _ -> prevent_default ev
    | None -> ());
   match page_ref_target ev with
-  | Some el -> (
+  | Some el ->
       prevent_default ev;
-      match
-        (* uuid refs ([[uuid]]/((uuid))) carry data-uuid; data-ref holds the
-           resolved title, which drifts out of sync on rename. tag chips
-           keep the uuid on the .block-tag wrapper *)
-        (match el.Ui_services.attr "data-uuid" with
-         | Some u when u <> "" -> Some u
-         | _ -> (
-             match
-               Option.bind (closest el ".block-tag[data-tag-uuid]")
-                 (fun chip -> chip.Ui_services.attr "data-tag-uuid")
-             with
-             | Some u when u <> "" -> Some u
-             | _ -> el.Ui_services.attr "data-ref"))
-      with
-      | Some ref_ ->
-          (* cljs open-page-ref: shift+click opens in the sidebar, any other
-             click (mod included) navigates *)
-          if jbool "shiftKey" ev then open_ref st ref_
-          else navigate_to_page ref_
-      | None -> ())
+      Option.iter (activate_page_ref st ev) (page_ref_destination el)
   | None ->
       (* cljs left_sidebar.cljs: below the sm breakpoint a tap on a
          navigation target inside the open sidebar closes it *)
@@ -1549,10 +1548,12 @@ let on_doc_keydown st (ev : Ui_services.ev) =
       match k with
       | "Enter"
         when Ui_services.env_native_block_controls ()
-             && not (ev.composing || ev.default_prevented || ev.ctrl || ev.meta || ev.alt)
-             && Option.is_some (page_ref_target ev) ->
+             && not (ev.composing || ev.default_prevented || ev.ctrl || ev.meta || ev.alt) ->
           (* The SDL host delivers keydown without the browser's anchor click. *)
-          if ev.repeat then prevent_default ev else on_doc_click st ev
+          Option.iter (fun ref_ ->
+            prevent_default ev;
+            if not ev.repeat then activate_page_ref st ev ref_)
+            (Option.bind (page_ref_target ev) page_ref_destination)
       (* mod+shift+f = :page/toggle-favorite (cljs shortcut config) *)
       | "f" | "F"
         when jbool "shiftKey" ev && (jbool "metaKey" ev || jbool "ctrlKey" ev) ->
