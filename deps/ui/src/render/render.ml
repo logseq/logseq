@@ -38,21 +38,50 @@ let h_element_tag tag =
 (* Browser heading typography currently comes from stylesheet rules that
    style-less hosts cannot consume. Keep the same values as typed props so
    headings have master's size/weight on every backend. *)
-let heading_typography_props tag =
-  let font_size =
-    match tag with
-    | "h1" -> "2rem"
-    | "h2" -> "1.5rem"
-    | "h3" -> "1.2rem"
-    | "h4" -> "1rem"
-    | "h5" -> "0.83rem"
-    | "h6" -> "0.75rem"
-    | _ -> invalid_arg ("wrap: not a heading tag: " ^ tag)
+let heading_font_size tag =
+  match tag with
+  | "h1" -> "2rem"
+  | "h2" -> "1.5rem"
+  | "h3" -> "1.2rem"
+  | "h4" -> "1rem"
+  | "h5" -> "0.83rem"
+  | "h6" -> "0.75rem"
+  | _ -> invalid_arg ("wrap: not a heading tag: " ^ tag)
+
+let heading_line_height tag =
+  match tag with "h1" | "h2" -> "1.38em" | "h3" -> "1.15em" | _ -> "1.5"
+
+let heading_font_size_px tag =
+  match tag with
+  | "h1" -> 32.
+  | "h2" -> 24.
+  | "h3" -> 19.2
+  | "h4" -> 16.
+  | "h5" -> 13.28
+  | "h6" -> 12.
+  | _ -> invalid_arg ("wrap: not a heading tag: " ^ tag)
+
+let heading_ext_props tag =
+  let size = heading_font_size_px tag in
+  let line_height =
+    size *. (match tag with "h1" | "h2" -> 1.38 | "h3" -> 1.15 | _ -> 1.5)
   in
+  [ ("font-size", Lui_protocol.FloatValue size)
+  ; ("font-weight", Lui_protocol.IntValue 600)
+  ; ("line-height", Lui_protocol.FloatValue line_height)
+  ; ("orientation", Lui_protocol.StringValue "horizontal")
+  ; ("flex-wrap", Lui_protocol.StringValue "wrap") ]
+  @ if tag = "h1" || tag = "h2" then
+      [ ("margin-top", Lui_protocol.StringValue "4")
+      ; ("margin-bottom", Lui_protocol.StringValue "8")
+      ; ("padding-bottom", Lui_protocol.StringValue "4") ]
+    else []
+
+let heading_typography_props tag =
+  let font_size = heading_font_size tag in
   [ Ui_components.Prop.font_size font_size
   ; Ui_components.Prop.font_weight 600
-  ; Ui_components.Prop.line_height
-      (match tag with "h1" | "h2" -> "1.38em" | "h3" -> "1.15em" | _ -> "1.5")
+  ; Ui_components.Prop.line_height (heading_line_height tag)
   ; Ui_components.Prop.margin_top (if tag = "h1" || tag = "h2" then 4 else 0)
   ; Ui_components.Prop.margin_bottom (if tag = "h1" || tag = "h2" then 8 else 0)
   ; Ui_components.Prop.padding_bottom (if tag = "h1" || tag = "h2" then 4 else 0) ]
@@ -154,10 +183,12 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
            accept children (heading is a leaf; text ~as_ only covers
            phrasing tags) *)
         D.el ~key:("btw-a-" ^ tag) ~tag ~style_class:cls ~attrs:wrap_attrs
+          ~ext_props:(heading_ext_props tag)
           [ p; D.txt text ]
     | None, _ ->
         (* TODO(component): same heading-children gap as btw-a *)
         D.el ~key:("btw-c-" ^ tag) ~tag ~style_class:cls ~attrs:wrap_attrs
+          ~ext_props:(heading_ext_props tag)
           ((match prefix with Some p -> [ p ] | None -> [])
            @ Render_inline.parse ~self ?highlight s)
   else

@@ -110,7 +110,7 @@ let schema_of tag =
          inline CSS and ignores native-only property signals *)
       Lui_extension.property "font-size" Lui_extension.FloatScalar false
         None
-    ; Lui_extension.property "font-weight" Lui_extension.FloatScalar false
+    ; Lui_extension.property "font-weight" Lui_extension.IntScalar false
         None
     ; Lui_extension.property "line-height" Lui_extension.FloatScalar false
         None

@@ -171,8 +171,14 @@ let css_of_ext_prop (name, (v : Lui_protocol.wire_value)) =
       Option.map (fun x -> name ^ ":" ^ x) (num v)
   | "corner-radius", _ ->
       Option.map (fun x -> "border-radius:" ^ x) (num v)
-  | "padding", StringValue s -> Some ("padding:" ^ pad s)
-  | "padding", _ -> Option.map (fun x -> "padding:" ^ x) (num v)
+  | ("padding" | "padding-top" | "padding-right" | "padding-bottom"
+    | "padding-left" | "margin" | "margin-top" | "margin-right"
+    | "margin-bottom" | "margin-left"), StringValue s ->
+      Some (name ^ ":" ^ pad s)
+  | ("padding" | "padding-top" | "padding-right" | "padding-bottom"
+    | "padding-left" | "margin" | "margin-top" | "margin-right"
+    | "margin-bottom" | "margin-left"), _ ->
+      Option.map (fun x -> name ^ ":" ^ x) (num v)
   | "main", StringValue m ->
       Some ("display:flex;justify-content:" ^ m)
   | "cross", StringValue c -> Some ("display:flex;align-items:" ^ c)
