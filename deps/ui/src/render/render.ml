@@ -102,6 +102,7 @@ let heading_typography_props tag =
     else []
 
 let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
+    ?(video_macros = [])
     ?(wrap_attrs = []) ?(prefix : t option = None) ?highlight s : t =
   let plain_text s =
     match highlight with
@@ -112,75 +113,30 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
     (* cljs uses div.block-title-wrap.has-video-embed for video titles —
        video-inline-segments-cp wraps leading text in .video-inline-text
        and each video macro in .video-embed-block *)
-    let children =
-      match plain_text s with
-      | Some v -> [ D.txt v ]
-      | None ->
-          let names = [ "video"; "youtube"; "vimeo"; "bilibili"; "loom" ] in
-          let n = String.length s in
-          let is_video_at j =
-            List.exists
-              (fun name ->
-                let nl = String.length name in
-                j + nl <= n
-                && Str_util.starts_with_ci (String.sub s j nl) name
-                && (j + nl = n
-                    || s.[j + nl] = ' '
-                    || s.[j + nl] = '}'))
-              names
-          in
-          let occurrences = Hashtbl.create 4 in
-          let rec go i acc_text segs =
-            match Render_inline.find_sub s i "{{" with
-            | k when k >= 0 && is_video_at (k + 2) -> (
-                match Render_inline.find_sub s (k + 2) "}}" with
-                | j when j > k + 2 ->
-                    let before = String.sub s i (k - i) in
-                    let body = String.sub s (k + 2) (j - k - 2) in
-                    let name, arg_str = Render_inline.macro_args body in
-                    let arguments = Render_inline.macro_arguments arg_str in
-                    let first = match arguments with x :: _ -> x | [] -> "" in
-                    let occurrence_key = name ^ "\n" ^ first in
-                    let occurrence =
-                      Option.value
-                        (Hashtbl.find_opt occurrences occurrence_key)
-                        ~default:0
-                    in
-                    Hashtbl.replace occurrences occurrence_key (occurrence + 1);
-                    let segs =
-                      if String.trim before = "" then segs
-                      else
-                        D.el ~tag:"div" ~style_class:"video-inline-text"
-                          (Render_inline.parse ~self ?highlight before)
-                        :: segs
-                    in
-                    let segs =
-                      Render_inline.macro_el ~refs:[] ~self
-                        ~video_occurrence:occurrence body
-                      :: segs
-                    in
-                    go (j + 2) "" segs
-                | _ ->
-                    let rest = String.sub s i (n - i) in
-                    if rest = "" && acc_text = "" then List.rev segs
-                    else
-                      List.rev
-                        (D.el ~tag:"div" ~style_class:"video-inline-text"
-                           (Render_inline.parse ~self ?highlight
-                              (acc_text ^ rest))
-                         :: segs))
-            | _ ->
-                let rest = String.sub s i (n - i) in
-                if rest = "" && acc_text = "" then List.rev segs
-                else
-                  List.rev
-                    (D.el ~tag:"div" ~style_class:"video-inline-text"
-                       (Render_inline.parse ~self ?highlight
-                          (acc_text ^ rest))
-                     :: segs)
-          in
-          go 0 "" []
+    let occurrences = Hashtbl.create 4 in
+    let add_text start stop children =
+      let before = Render_inline.sub s start (stop - start) in
+      if String.trim before = "" then children
+      else
+        D.el ~tag:"div" ~style_class:"video-inline-text"
+          (Render_inline.parse ~self ?highlight before) :: children
     in
+    let rec segments start children = function
+      | [] -> List.rev (add_text start (String.length s) children)
+      | (macro : Render_inline.video_macro) :: rest ->
+          let occurrence_key =
+            (macro.name, List.nth_opt macro.arguments 0)
+          in
+          let occurrence =
+            Option.value (Hashtbl.find_opt occurrences occurrence_key) ~default:0
+          in
+          Hashtbl.replace occurrences occurrence_key (occurrence + 1);
+          let children = add_text start macro.start children in
+          let embed = Render_inline.macro_el ~refs:[] ~self
+              ~video_occurrence:occurrence macro.body in
+          segments macro.stop (embed :: children) rest
+    in
+    let children = segments 0 [] video_macros in
     D.el ~key:("btw-d-" ^ tag) ~tag ~style_class:cls ~attrs:wrap_attrs
       ((match prefix with Some p -> [ p ] | None -> []) @ children)
   else if tag <> "span" then
@@ -560,33 +516,6 @@ let query_below_el uuid =
         ]
     ]
 
-(* cljs block-video/contains-video-macro? — a video-macro occurrence
-   (video, youtube, vimeo, bilibili, loom — loom added since it renders
-   the same shell) in the raw title. The name must end at '}' or ' '
-   like the macro-name boundary in mldoc *)
-let contains_video_macro s =
-  let names = [ "video"; "youtube"; "vimeo"; "bilibili"; "loom" ] in
-  let n = String.length s in
-  let rec go j =
-    match Render_inline.find_sub s j "{{" with
-    | k when k >= 0 ->
-        let st = k + 2 in
-        if
-          List.exists
-            (fun name ->
-              let nl = String.length name in
-              st + nl <= n
-              && Str_util.starts_with_ci (String.sub s st nl) name
-              && (st + nl = n
-                  || s.[st + nl] = ' '
-                  || s.[st + nl] = '}'))
-            names
-        then true
-        else go (k + 2)
-    | _ -> false
-  in
-  go 0
-
 (* consecutive lines starting with '>' form a mldoc Quote — cljs
    [:blockquote.ls-blockquote (markup-elements-cp config l)] *)
 let quote_line_body l =
@@ -733,7 +662,8 @@ let content ?(heading : int option) ?(self = "") ?(wrap_attrs = [])
         | Some (lvl, rest) -> (rest, Some lvl)
         | None -> (s, None))
   in
-  if contains_video_macro rest then
+  let video_macros = Render_inline.video_macros rest in
+  if video_macros <> [] then
     (* cljs: video titles render div.block-title-wrap.has-video-embed
        (.as-heading keeps the heading styling); segments wrap each
        video macro in .video-embed-block *)
@@ -741,7 +671,7 @@ let content ?(heading : int option) ?(self = "") ?(wrap_attrs = [])
       ~cls:
         ("block-title-wrap has-video-embed"
          ^ match lvl with Some _ -> " as-heading" | None -> "")
-      ~self ~wrap_attrs ~prefix ?highlight rest
+      ~self ~wrap_attrs ~prefix ~video_macros ?highlight rest
   else
     match lvl with
     | Some lvl ->
