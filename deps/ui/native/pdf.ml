@@ -246,6 +246,10 @@ let open_pdf_file_in_new_window ~uuid ~ext:_ ~(b : Model.block) =
     ?external_url:b.Model.block_asset_url ()
 
 
+(* Annotation blocks belong to a PDF asset in the graph. *)
+let can_annotate (asset : Model.pdf_asset) =
+  Option.is_some asset.pdf_block_uuid && Option.is_some asset.pdf_block_db_id
+
 let attrs_of_view (v : view) : (string * string) list =
   [ "path", v.asset.Model.pdf_url
   ; "identity", v.asset.Model.pdf_identity
@@ -253,6 +257,7 @@ let attrs_of_view (v : view) : (string * string) list =
   ; "repo", v.repo
   ; "instance", string_of_int v.instance
   ; "block_uuid", Option.value v.asset.Model.pdf_block_uuid ~default:""
+  ; "can_annotate", bool_str (can_annotate v.asset)
   ; "filename", v.asset.Model.pdf_filename
   ; "hls",
     J.stringify (J.array (Array.of_list (List.map (hl_json v.image_paths) v.hls)))
@@ -369,14 +374,14 @@ let copy_hl_ref accepted hl =
 
 let add_hl hl =
   match get_view () with
-  | Some accepted ->
+  | Some accepted when can_annotate accepted.asset ->
       update_hls (fun hls -> hls @ [ hl ]);
       copy_hl_ref accepted hl
-  | None -> ()
+  | _ -> ()
 
 let add_area_hl (j : J.t) =
   match get_view (), jstr j "png" with
-  | Some accepted, Some b64 ->
+  | Some accepted, Some b64 when can_annotate accepted.asset ->
       let context =
         Pdf_assets.capture_write_context ~current:(view_current accepted) ()
       in
@@ -559,7 +564,10 @@ let on_dom_event name payload =
       | _ -> ())
   | "pdf-mode" -> (
       match jstr j "name", jstr j "on" with
-      | Some n, Some v -> set_mode n (v = "true")
+      | Some n, Some value ->
+          (match get_view () with
+           | Some v when can_annotate v.asset -> set_mode n (value = "true")
+           | _ -> ())
       | _ -> ())
   | _ -> ()
 
