@@ -20,12 +20,12 @@ module Lui_shell = Host_platform.Shell
 
 let log fmt = Printf.eprintf (fmt ^^ "\n%!")
 
-let open_native_window_windows executable hash =
+let open_native_window_windows executable args =
   try
     let null = Unix.openfile "NUL" [Unix.O_RDWR; Unix.O_CLOEXEC] 0 in
     let process =
       Fun.protect ~finally:(fun () -> Unix.close null) (fun () ->
-        Unix.create_process executable [| executable; "--initial-hash"; hash |]
+        Unix.create_process executable (Array.of_list (executable :: args))
           null null null)
     in
     ignore (Thread.create (fun () -> ignore (Unix.waitpid [] process)) ())
@@ -1526,7 +1526,7 @@ let handle (envelope : string) =
                  hash instead of handing the fragment to the system
                  browser. *)
               let executable = Sys.executable_name in
-              if Sys.win32 then open_native_window_windows executable url
+              if Sys.win32 then open_native_window_windows executable ["--initial-hash"; url]
               else begin
                 let command =
                   Printf.sprintf "%s --initial-hash %s >/dev/null 2>&1 &"
@@ -1581,22 +1581,26 @@ let handle (envelope : string) =
                   let executable = Sys.executable_name in
                   let optional name value =
                     match value with
-                    | Some value when value <> "" ->
-                      " " ^ name ^ " " ^ Filename.quote value
-                    | _ -> ""
+                    | Some value when value <> "" -> [name; value]
+                    | _ -> []
                   in
-                  let command =
-                    Printf.sprintf "%s --initial-hash %s --pdf-open %s%s%s%s%s >/dev/null 2>&1 &"
-                      (Filename.quote executable) (Filename.quote hash)
-                      (Filename.quote uuid)
-                      (optional "--pdf-dbid" (jstr_opt "dbid" j))
-                      (optional "--pdf-page" (jstr_opt "page" j))
-                      (optional "--pdf-external-url" (jstr_opt "external_url" j))
-                      (optional "--pdf-path" (jstr_opt "path" j))
+                  let args =
+                    ["--initial-hash"; hash; "--pdf-open"; uuid]
+                    @ optional "--pdf-dbid" (jstr_opt "dbid" j)
+                    @ optional "--pdf-page" (jstr_opt "page" j)
+                    @ optional "--pdf-external-url" (jstr_opt "external_url" j)
+                    @ optional "--pdf-path" (jstr_opt "path" j)
                   in
-                  (match Sys.command command with
-                   | 0 -> ()
-                   | code -> filelog "pdf popout failed: exit=%d uuid=%s" code uuid)
+                  if Sys.win32 then open_native_window_windows executable args
+                  else begin
+                    let command =
+                      String.concat " " (List.map Filename.quote (executable :: args))
+                      ^ " >/dev/null 2>&1 &"
+                    in
+                    match Sys.command command with
+                    | 0 -> ()
+                    | code -> filelog "pdf popout failed: exit=%d uuid=%s" code uuid
+                  end
                 | _ -> ())
              | _ -> ())
           | "window-close" -> Lui_sdl3.push_quit_event ()
