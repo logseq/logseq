@@ -326,7 +326,8 @@ let import_file_graph repo files =
      Js.Promise.resolve result)
     |> Js.Promise.catch (fun error ->
            release ();
-           Js.Promise.reject error)
+           Ui_services.log_error ("Directory import recovery failed", error);
+           Js.Promise.resolve false)
   end
 
 (* cljs import.cljs zip helpers: entry names lowercase with "+" as "/";
