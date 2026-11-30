@@ -3294,15 +3294,15 @@ let () =
       (float pw /. (float (max 1 w) *. !scale_cell),
        float ph /. (float (max 1 h) *. !scale_cell))
   in
+  let windows_ax_rect (frame : Lui_scene.rect) =
+    let sx, sy = !ax_scale in
+    Lui_ax_windows.{ x = frame.x *. sx; y = frame.y *. sy;
+                     w = frame.w *. sx; h = frame.h *. sy }
+  in
   let ax_window =
     if Sys.win32 then begin
       update_ax_scale ();
-      let frame_of id =
-        let frame = ax_frame (ax_rect_node id) in
-        let sx, sy = !ax_scale in
-        Some { Lui_ax_windows.x = frame.x *. sx; y = frame.y *. sy;
-               w = frame.w *. sx; h = frame.h *. sy }
-      in
+      let frame_of id = Some (windows_ax_rect (ax_frame (ax_rect_node id))) in
       Some (Lui_ax_windows.attach ~frame_of ~pressable:ax_pressable a11y
         (native_ax_window (Sdl.get_window_id !win)))
     end else None
@@ -3481,36 +3481,37 @@ let () =
       let editor = Option.bind focus (fun id ->
         Option.bind (editor_block id) (fun bid ->
           Option.map (fun model -> id, bid, model) (Native_embed.editor_model bid))) in
-      Option.iter (fun (bridge, view_rect) ->
-      let editor = Option.map (fun (id, bid, (model : Edit_model.t)) ->
-        let anchor = Option.value model.anchor ~default:model.caret in
-        id, bid, Lui_ax.{ text = model.source; anchor; caret = model.caret;
-                         editable = model.composition = None }) editor in
       let line_starts, bounds =
         match editor with
-        | Some (sink, block_id, editor) when layout_current && editor.editable ->
-          (match Host_requests.accessibility_editor ~sink ~block_id ~source:editor.text with
+        | Some (sink, block_id, model) when layout_current && model.composition = None ->
+          (match Host_requests.accessibility_editor ~sink ~block_id ~source:model.source with
            | Some (e, ctx) ->
              let bounds =
                match Hashtbl.find_opt ax_frames (ax_rect_node sink) with
                | None -> []
                | Some clip ->
-                 Host_requests.accessibility_bounds e ctx ~clip ~caret:editor.caret
-                 |> List.map (fun (a, b, rect) -> a, b, view_rect rect) in
-             Host_requests.accessibility_line_starts e ctx editor.text, bounds
+                 Host_requests.accessibility_bounds ~visual_order:Sys.win32 e ctx
+                   ~clip ~caret:model.caret in
+             Host_requests.accessibility_line_starts e ctx model.source, bounds
            | None -> [], [])
         | _ -> [], [] in
-      publish_accessibility (fun () ->
-        Lui_ax.set_text_editor ~line_starts ~bounds bridge
-          (Option.map (fun (id, _, editor) -> id, editor) editor);
-        if focus <> Lui_a11y.focused a11y then
-          match focus with
-          | Some id -> Lui_ax.set_focused bridge id
-          | None -> Lui_ax.clear_focused bridge)) ax_bridge;
+      let map_bounds convert = List.map (fun (a, b, rect) -> a, b, convert rect) bounds in
+      Option.iter (fun (bridge, view_rect) ->
+        publish_accessibility (fun () ->
+          Lui_ax.set_text_editor ~line_starts ~bounds:(map_bounds view_rect) bridge
+            (Option.map (fun (id, _, (model : Edit_model.t)) ->
+               let anchor = Option.value model.anchor ~default:model.caret in
+               id, Lui_ax.{ text = model.source; anchor; caret = model.caret;
+                            editable = model.composition = None }) editor);
+          if focus <> Lui_a11y.focused a11y then
+            match focus with
+            | Some id -> Lui_ax.set_focused bridge id
+            | None -> Lui_ax.clear_focused bridge)) ax_bridge;
       Option.iter (fun bridge ->
-        Lui_ax_windows.set_text_editor bridge
+        Lui_ax_windows.set_text_editor ~line_starts ~bounds:(map_bounds windows_ax_rect) bridge
           (Option.map (fun (id, _, (model : Edit_model.t)) ->
-             id, Lui_ax_windows.{ text = model.source;
+             let anchor = Option.value model.anchor ~default:model.caret in
+             id, Lui_ax_windows.{ text = model.source; anchor; caret = model.caret;
                                   editable = model.composition = None }) editor);
         if focus <> Lui_a11y.focused a11y then
           match focus with
@@ -3646,7 +3647,9 @@ let () =
             | Set_value value -> Set_value value
             | Scroll_to_visible -> Scroll_to_visible
             | Expand -> Expand
-            | Collapse -> Collapse in
+            | Collapse -> Collapse
+            | Set_text_selection { source; location; length } ->
+              Set_text_selection { source; location; length } in
           id, action)
       | None, None -> [] in
     List.iter perform actions;
