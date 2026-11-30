@@ -544,12 +544,17 @@ let test_canonical_tag_pill ~env () =
       in
       check "canonical tag pill displays the tag name"
         (DM.string_prop pill "text" = Some "#[QA]");
-      S.press h.s pill.DM.id;
-      check "clicking a canonical tag never reveals the reference ID"
-        (cls_nodes h "ed-raw" = []);
+      ext_event h "pointer"
+        [ "offset", IntValue (String.length token) ];
       send h (In (E.Insert " suffix"));
       eqs "typing beside a canonical tag preserves the reference"
-        (token ^ " suffix") (ed h).M.source)
+        (token ^ " suffix") (ed h).M.source;
+      ext_event h "pointer" [ "offset", IntValue 1; "extend", BoolValue true ];
+      S.press h.s pill.DM.id;
+      check "shift-clicking a canonical tag never reveals the reference ID"
+        (cls_nodes h "ed-raw" = []);
+      check "shift-clicking a canonical tag preserves the extended selection"
+        (M.selection_range (ed h) = Some (0, String.length (token ^ " suffix"))))
 
 (* scenarios portable across both runtimes — compiled under
    Melange (test_main.js) and under the native test entry *)

@@ -479,14 +479,10 @@ let frag_view ~on_input ~start_off_of (frag_s : frag Signal.signal) : t =
         in
         let meta = Signal.value st in
         (Ui_components.with_props
-           (frag_binds f.cls @ [ Ui_components.Prop.cursor `pointer ])
+           (frag_binds f.cls)
            (text
               ~value:(reactive (fun m -> "#" ^ m.Render_inline.title) meta)
               ~style_class:("ed-r ed-pill" ^ cls_suffix f)
-              ~on_press:(fun _ ->
-                let live = Signal.sample frag_s in
-                let stop = start_off_of live.idx + String.length live.text in
-                on_input (Edit_input.Pointer (stop, false)))
               []))
           context parent
   | Frag_pill ->
