@@ -505,6 +505,7 @@
  :editor/cycle-todo "Rotate the TODO state"
  :editor/delete-selection "Delete selected blocks"
  :editor/display-tag-inline-hint "to display this tag inline instead of at the end of this node."
+ :editor/edit-block "Edit block"
  :editor/expand-block-children "Expand all"
  :editor/heading "Heading {1}"
  :editor/moving-blocks-count (fn [n] (str "Moving " n (if (> n 1) " blocks" " block")))
