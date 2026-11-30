@@ -12996,7 +12996,11 @@ let () = with_test_entry (fun () ->
     input (W.Input.Text_input "z");
     check "An older code autosave must preserve the caret inside a newer pair"
       (W.Ui.shadow ui = prefix ^ "[z]"
-       && W.Ui.caret ui = String.length prefix + 2));
+       && W.Ui.caret ui = String.length prefix + 2);
+    Outliner_ops.invalidate_autosave uuid;
+    publish_saved (prefix ^ "[external]");
+    check "A model change after autosave must reach the editor"
+      (W.Ui.shadow ui = prefix ^ "[external]"));
   print_endline "native code caret across autosave: OK")
 
 let () = with_test_entry (fun () ->
