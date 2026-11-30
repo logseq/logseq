@@ -234,6 +234,30 @@ let () =
     (string_contains msg "snapshot request")
 
 let () =
+  let tag_uuid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" in
+  let token = "[[" ^ tag_uuid ^ "]]" in
+  ignore
+    (Datascript.transact_conn_string conn
+       (Printf.sprintf
+          "[{:db/id -1 :db/ident :logseq.class/Tag}
+            {:block/uuid #uuid %S :block/title \"[QA]\" :block/tags [-1]}
+            {:block/uuid #uuid %S :block/title %S
+             :block/refs [[:block/uuid #uuid %S]]}]"
+          tag_uuid uuid_b2 ("#" ^ token ^ " and " ^ token) tag_uuid));
+  let snapshot =
+    Render_snapshot.canonical_blocks (Datascript.db conn) [ Wire.Uuid uuid_b2 ]
+  in
+  let title =
+    match wire_get "blocks" snapshot with
+    | Some (Wire.Map blocks) ->
+        Option.bind (List.assoc_opt (Wire.Uuid uuid_b2) blocks)
+          (wire_get "block/title")
+    | _ -> None
+  in
+  check "render snapshot preserves bracketed tag identity and page ref display"
+    (title = Some (Wire.String ("#" ^ token ^ " and [[[QA]]]")))
+
+let () =
   if !failures > 0 then begin
     Printf.printf "%d failures\n%!" !failures;
     exit 1
