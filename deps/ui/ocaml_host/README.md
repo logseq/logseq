@@ -26,6 +26,27 @@ owns the caret. Hosts using the shared measured overlay must pass `false` instea
 Neither the platform nor `GenericHost` implies caret ownership. Empty startup
 payloads are invalid; rebuild the launcher and OCaml entry together.
 
+## Native code blocks
+
+The SDL host mounts a CodeMirror ML editor for each retained block-role code
+textarea. CodeMirror owns the document, directed selection, and undo history.
+LUI supplies text shaping, caret and selection paint, clipboard, IME, and
+accessibility. Logseq receives accepted input through its existing save path.
+Shift-Enter still inserts a sibling, and calc output follows accepted edits.
+CodeMirror treats LF, CRLF, and CR as logical line breaks. Source events use
+the mounted block's first line separator throughout, defaulting to LF for
+a block with no line breaks. This preserves the separator of uniform
+sources and normalizes mixed separators after the first edit.
+
+The textarea paints left-side line numbers and syntax colors from native
+Lezer grammars and OCaml stream modes. Parser updates and editing use
+the same CodeMirror state. The optional `logseq-native-modes` package
+supplies the Logseq catalog, including names, aliases, extensions, file
+names and MIME types. Its README lists gaps relative to Logseq master.
+Modes without a native provider use plain text with line numbers. Caret
+reveal uses the containing LUI scroll area. Folds and other CodeMirror
+view decorations still require a native renderer.
+
 ## Build
 
 Use OCaml 5.5.2 and the LUI revision pinned by the repository installer.

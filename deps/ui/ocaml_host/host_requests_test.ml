@@ -12725,25 +12725,45 @@ let () =
 
 let () = with_test_entry (fun () ->
   let store = Lui_store.create () and errors = ref [] in
+  let module W = Lui_window in
+  let ui = W.Ui.create () and rects = W.Rects.create () in
   let expect message condition = if not condition then errors := message :: !errors in
   let backend = { backend_profile = profile LinuxOS GenericHost
                 ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
   let registry = Lui_extension.registry () in
   Logseq_codemirror.register registry;
   let events = ref [] in
-  let app = Lui_app.create_with_extensions backend registry Model.initial
-      (fun model _ -> model)
-      (fun _context _ _ ->
-         Lui_elements.row
-           [ Logseq_codemirror.cm ~uuid:"calc-key" ~lang:"calc"
-               ~value:"1+1" ~source_role:"block"
-               ~on_event:(fun ~name ~value ~key ->
-                 events := (name, value, key) :: !events)
-               () ])
+  let read_fence markdown =
+    match Render.src_block_with_save markdown with
+    | Some (_, source, save_source, _) -> source, save_source
+    | None -> failwith "Could not parse a Markdown CRLF code fence"
   in
-  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+  let initial = "```calc\r\n1+1\r\n```" in
+  let app = Lui_app.create_with_extensions backend registry initial
+      (fun _ value -> value)
+      (fun _context markdown _ ->
+         let open Lui_elements in
+         row
+           [ reactive
+               (fun markdown ->
+                 let value, _ = read_fence markdown in
+                 Logseq_codemirror.cm ~uuid:"calc-key" ~lang:"calc"
+                   ~value ~source_role:"block"
+                   ~on_event:(fun ~name ~value ~key ->
+                     events := (name, value, key) :: !events)
+                   ())
+               markdown ])
+  in
+  Fun.protect ~finally:(fun () ->
+    Logseq_codemirror.dispose_mounted ();
+    ignore (Lui_app.dispose app)) (fun () ->
     ignore (Lui_app.start app);
     ignore (Lui_app.flush app);
+    let connect () =
+      Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+        ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ())
+    in
+    connect ();
     let textarea =
       List.find_opt
         (fun id -> Lui_store.kind store id = "textarea")
@@ -12752,14 +12772,45 @@ let () = with_test_entry (fun () ->
     expect "Native Shift-Enter test did not mount a textarea" (textarea <> None);
     (match textarea with
      | Some textarea ->
-         ignore
-           (Lui_app.dispatch_event app
-              (TextChanged (textarea, "1+1\n2+3")));
-         ignore (Lui_app.flush app);
-         ignore
-           (Lui_app.dispatch_event app
-              (NavigationKey (textarea, "Enter", true)));
-         ignore (Lui_app.flush app)
+         let input event =
+           let previous_events = !events in
+           W.Ui.handle ui store rects event
+           |> List.iter (function
+               | W.Dispatch event -> ignore (Lui_app.dispatch_event app event)
+               | _ -> ());
+           match !events with
+           | ("input", Some source, _) :: _ when !events != previous_events ->
+               let caret = W.Ui.caret ui and anchor = W.Ui.sel_anchor ui in
+               let _, save_source = read_fence (Lui_app.model app) in
+               let markdown = save_source source in
+               ignore (Lui_app.send app markdown);
+               ignore (Lui_app.flush app);
+               let saved_source, _ = read_fence markdown in
+               expect "The mounted textarea receives the saved code source"
+                 (Lui_store.string_prop store textarea "text" = Some saved_source);
+               connect ();
+               expect "Code source model update preserves the native selection"
+                 (W.Ui.caret ui = caret && W.Ui.sel_anchor ui = anchor)
+           | _ -> ignore (Lui_app.flush app)
+         in
+         let ctrl = { W.Input.mods_none with ctrl = true } in
+         let shifted_ctrl = { ctrl with shift = true } in
+         W.Ui.set_focused ui store textarea;
+         expect "The closing CRLF is outside the Markdown code source"
+           (W.Ui.shadow ui = "1+1");
+         input (W.Input.Paste "\n2+3");
+         expect "Adding a line to a one-line CRLF fence preserves CRLF"
+           (Lui_app.model app = "```calc\r\n1+1\r\n2+3\r\n```");
+         input (W.Input.Paste "\n4");
+         input (W.Input.Key_down (W.Input.Other 29, ctrl, false));
+         expect "Undo removes the last paste" (W.Ui.shadow ui = "1+1\n2+3");
+         input (W.Input.Key_down (W.Input.Other 29, shifted_ctrl, false));
+         expect "Shift-Ctrl-Z redoes the paste with older undo history remaining"
+           (W.Ui.shadow ui = "1+1\n2+3\n4");
+         expect "Native input exports the original CRLF line separator"
+           (List.nth_opt !events 0 = Some ("input", Some "1+1\r\n2+3\r\n4", None));
+         input (W.Input.Key_down
+           (W.Input.Return, { W.Input.mods_none with shift = true }, false))
      | None -> ());
     let shift_enter_events =
       List.filter
@@ -12770,7 +12821,7 @@ let () = with_test_entry (fun () ->
         !events
     in
     expect "Native textarea Shift-Enter did not emit exactly one cm key event"
-      (shift_enter_events = [ "key", Some "1+1\n2+3", Some "Shift-Enter" ]);
+      (shift_enter_events = [ "key", Some "1+1\r\n2+3\r\n4", Some "Shift-Enter" ]);
     List.iter prerr_endline (List.rev !errors);
     check "Native Shift-Enter cm-event mapping" (!errors = []));
   print_endline "native Shift-Enter cm-event mapping: OK")

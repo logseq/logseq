@@ -15,3 +15,9 @@ module Shell = struct
          Unix.stdin Unix.stdout Unix.stderr);
     true
 end
+
+module Accessibility = struct
+  let start ~ui:_ ~store:_ ~tree:_ ~dispatch:_ ~focus:_ ~rect:_ ~scale:_ ~window:_ = ()
+  let pump () ~focused:_ = ()
+  let dispose _ = ()
+end
