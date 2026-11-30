@@ -12664,6 +12664,8 @@ let () =
 
 let () = with_test_entry (fun () ->
   let store = Lui_store.create () and errors = ref [] in
+  let module W = Lui_window in
+  let ui = W.Ui.create () and rects = W.Rects.create () in
   let expect message condition = if not condition then errors := message :: !errors in
   let backend = { backend_profile = profile LinuxOS GenericHost
                 ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
@@ -12680,9 +12682,13 @@ let () = with_test_entry (fun () ->
                  events := (name, value, key) :: !events)
                () ])
   in
-  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+  Fun.protect ~finally:(fun () ->
+    Logseq_codemirror.dispose_mounted ();
+    ignore (Lui_app.dispose app)) (fun () ->
     ignore (Lui_app.start app);
     ignore (Lui_app.flush app);
+    Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+      ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ());
     let textarea =
       List.find_opt
         (fun id -> Lui_store.kind store id = "textarea")
@@ -12691,14 +12697,25 @@ let () = with_test_entry (fun () ->
     expect "Native Shift-Enter test did not mount a textarea" (textarea <> None);
     (match textarea with
      | Some textarea ->
-         ignore
-           (Lui_app.dispatch_event app
-              (TextChanged (textarea, "1+1\n2+3")));
-         ignore (Lui_app.flush app);
-         ignore
-           (Lui_app.dispatch_event app
-              (NavigationKey (textarea, "Enter", true)));
-         ignore (Lui_app.flush app)
+         let input event =
+           W.Ui.handle ui store rects event
+           |> List.iter (function
+               | W.Dispatch event -> ignore (Lui_app.dispatch_event app event)
+               | _ -> ());
+           ignore (Lui_app.flush app)
+         in
+         let ctrl = { W.Input.mods_none with ctrl = true } in
+         let shifted_ctrl = { ctrl with shift = true } in
+         W.Ui.set_focused ui store textarea;
+         input (W.Input.Paste "\n2+");
+         input (W.Input.Paste "3");
+         input (W.Input.Key_down (W.Input.Other 29, ctrl, false));
+         expect "Undo removes the last paste" (W.Ui.shadow ui = "1+1\n2+");
+         input (W.Input.Key_down (W.Input.Other 29, shifted_ctrl, false));
+         expect "Shift-Ctrl-Z redoes the paste with older undo history remaining"
+           (W.Ui.shadow ui = "1+1\n2+3");
+         input (W.Input.Key_down
+           (W.Input.Return, { W.Input.mods_none with shift = true }, false))
      | None -> ());
     let shift_enter_events =
       List.filter

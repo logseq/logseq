@@ -183,10 +183,15 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
         match key with
         | Input.Other (28 | 29 as scancode) when mods.ctrl || mods.meta ->
           let character = if scancode = 28 then "y" else "z" in
+          let base_key = Native.Input.Character (State.Utf16.of_utf8 character) in
+          let key =
+            if mods.shift then
+              Native.Input.Character (State.Utf16.of_utf8 (String.uppercase_ascii character))
+            else base_key
+          in
           let previous = (Textarea.snapshot editor).text in
           let outcome = Textarea.key_down editor
-              { key = Character (State.Utf16.of_utf8 character)
-              ; base_key = None; shifted_key = None; physical_key = None
+              { key; base_key = Some base_key; shifted_key = None; physical_key = None
               ; legacy_code = None
               ; modifiers = { alt = mods.alt; ctrl = mods.ctrl;
                               meta = mods.meta; shift = mods.shift }
