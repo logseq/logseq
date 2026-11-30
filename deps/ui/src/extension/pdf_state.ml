@@ -24,13 +24,18 @@ let create_today_journal : (unit -> unit Js.Promise.t) ref =
 (* A block reference arms a scroll target for the next or current viewer. *)
 let ref_hl : Model.hl option ref = ref None
 
+let same_pdf (left : Model.pdf_asset) (right : Model.pdf_asset) =
+  left.pdf_key = right.pdf_key
+  && left.pdf_block_uuid = right.pdf_block_uuid
+  && left.pdf_block_db_id = right.pdf_block_db_id
+
 (* cljs set-current-pdf!: same identity is a no-op; a different pdf
    settles through nil (unmount) first — imperative teardown handles the
    swap inline so the 16ms defer isn't needed *)
 let set_current ?highlight (a : Model.pdf_asset option) =
   let same =
     match !current, a with
-    | Some c, Some n -> c.Model.pdf_identity = n.Model.pdf_identity
+    | Some c, Some n -> same_pdf c n
     | None, None -> true
     | _ -> false
   in
@@ -45,7 +50,7 @@ let highlight_request : (Model.hl -> unit) ref = ref (fun _ -> ())
 let open_highlight (asset : Model.pdf_asset) (hl : Model.hl) =
   let already_open =
     match !current with
-    | Some a -> a.Model.pdf_identity = asset.pdf_identity
+    | Some a -> same_pdf a asset
     | None -> false
   in
   if already_open then begin
