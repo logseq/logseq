@@ -179,6 +179,9 @@ let jump anchor =
                   && Option.fold ~none:false ~some:(fun now ->
                     now.key = target.key && now.scope = target.scope) (locate state uuid) in
                 let ready = match state.V.native with
+                  | None when state.V.native_windowed ->
+                      if not !web_requested then web_requested := V.scroll_placeholder state target.key;
+                      true
                   | None ->
                       if not !web_requested then begin
                         (* The existing Web registry resolves the scoped logical key

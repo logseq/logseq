@@ -3217,7 +3217,7 @@ let run_views ~registry ~profile ~finish =
     let page = Test_check.page [block] in
     let model = {Model.initial with repo=Some "ordinary-references";route_page=Some page} in
     Runtime.read_model := (fun () -> model);
-    let count = ref 1 and failed = ref false in
+    let count = ref 1 and failed = ref false and count_reads = ref 0 in
     Runtime.worker := Some {Worker_client.invoke_fn=(fun name args ->
       if name="thread-api/get-render-snapshots" && !failed then
         Js.Promise.make (fun ~resolve:_ ~reject -> reject (Failure "reference count rejected") [@u])
@@ -3226,25 +3226,36 @@ let run_views ~registry ~profile ~finish =
             let resources=Option.value (Wire.get request "resources") ~default:Wire.Nil in
             Wire.Map [Wire.kw "slots",Wire.Map (List.map (fun key ->
               let value=match Wire.elems key with
-                | [Wire.Keyword "block-ref-count";_] -> Wire.Int !count
+                | [Wire.Keyword "block-ref-count";_] -> incr count_reads; Wire.Int !count
                 | _ -> Wire.Array [] in
               Wire.Array [Wire.kw "resource";key],Wire.Map [Wire.kw "value",value]) (Wire.elems resources))]
         | "thread-api/get-file-content", _ -> Wire.String "{}"
         | _ -> Wire.Nil));on_message=(fun _ _ -> ());
       dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+    let row_source = ref None in
     let mounted=mount (fun _ context parent ->
       let ms=Signal.constant context.Lui_ui.ui_scheduler model in
       let state=Outline_viewport_state.ensure context ms in
       let section : Outliner_projection.section = {section_key="ordinary";repository=model.repo;
         scope="main";page;is_last=true} in
-      let source=Signal.constant context.ui_scheduler (Outliner_projection.Block
+      let source=Signal.state context.ui_scheduler (Outliner_projection.Block
         {block;scope="main";section;depth=0;ancestors=[]}) in
-      Flat_outliner.block_row ~state ~library:false ~source context parent) in
+      row_source := Some source;
+      Flat_outliner.block_row ~state ~library:false ~source:(Signal.value source) context parent) in
     let visible () = S.flush mounted;
       List.exists (fun node -> class_has node "block-refs-count") (nodes mounted) in
     let changed () = Subs_state.run_sync_subs [Wire.Array [Wire.kw "refs";Wire.Uuid "ordinary-reference-target"]] in
     ignore (Js.Global.setTimeout ~f:(fun () ->
       check "Ordinary rows expose their incoming reference count" (visible ());
+      let source = Option.get !row_source in
+      let row = Flat_outliner.block_of_row (Signal.get_state source) in
+      let reads = !count_reads in
+      let inserted = Test_check.block "ordinary-reference-sibling" "New sibling" in
+      let next = {row with section = {row.section with
+        page = {page with Model.page_blocks = inserted :: page.page_blocks}}} in
+      Signal.set source (Outliner_projection.Block next);
+      check "An unrelated outline splice retains the row's loaded reference count" (visible ());
+      check "An unrelated outline splice does not fetch the row's reference count" (!count_reads = reads);
       let counter = List.find (fun node -> class_has node "block-refs-count") (nodes mounted) in
       let references_visible () = List.exists (fun node ->
         Hashtbl.find_opt node.M.props "margin-left"=Some (P.IntValue 42)

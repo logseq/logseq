@@ -455,6 +455,8 @@ type split_batch =
   { owner : Ops.refresh_owner
   ; commits : split_commit Queue.t
   ; mutable running : bool
+  ; mutable wake_reconcile : (unit -> unit) option
+  ; mutable committed : int
   ; mutable restore : S.editing option
   ; mutable replay_after : int
   ; mutable last_response : Wire.t option
@@ -471,13 +473,21 @@ let split_current batch =
   if not (split_owned batch) then (batch.owner.cursor <- None; false)
   else Ops.refresh_current ~owner:batch.owner (Runtime.model ())
 
+let wake_split_reconciliation batch =
+  Option.iter (fun wake -> wake ()) batch.wake_reconcile
+
+let enqueue_after_structure action =
+  S.enqueue_edit_action ~real:true action;
+  Option.iter wake_split_reconciliation !active_split_batch
+
 let retire_split batch =
   batch.owner.cursor <- None;
   if split_owned batch then begin
     active_split_batch := None;
     S.optimistic_split_ready := false;
     S.optimistic_input_replay := []
-  end
+  end;
+  wake_split_reconciliation batch
 
 type structure_guard =
   { structure_current : unit -> bool
@@ -673,7 +683,7 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
       (fun () -> if context = (Runtime.repo (), Runtime.route ()) then enter ())
       :: !S.pending_focus_actions
   else if !S.structure_pending then
-    S.enqueue_edit_action ~real:true (fun () ->
+    enqueue_after_structure (fun () ->
       if context = (Runtime.repo (), Runtime.route ()) then
         enter ())
   else (
@@ -750,7 +760,7 @@ let last_edit_uuid : string option ref = ref None
 let rec exit_edit ~select =
   let before = S.editing () in
   if !S.structure_pending then
-    S.enqueue_edit_action ~real:true (fun () ->
+    enqueue_after_structure (fun () ->
       if S.replay_current before (S.editing ()) then exit_edit ~select)
   else if S.ready () then
     match S.editing () with
@@ -1007,11 +1017,13 @@ let library_context () =
    the standalone page route, or the day page inside current_journals.
    The worker delta stays authoritative and splices the real record over
    these placeholders when it lands *)
-let optimistic_edit ?owner (f : Model.page -> Model.page option) =
+let optimistic_edit ?owner ?(before_publish = fun () -> ())
+    (f : Model.page -> Model.page option) =
   match !Runtime.current_page with
   | Some page -> (
       match f page with
       | Some page' ->
+          before_publish ();
           Page_delta.mark_own_commit page';
           (let _ = Ui_services.perf_mark "optimistic:page-loaded" in
            Ops.send_refresh ?owner (Action.Page_loaded page'))
@@ -1022,6 +1034,7 @@ let optimistic_edit ?owner (f : Model.page -> Model.page option) =
         | (p : Model.page) :: rest -> (
             match f p with
             | Some p' ->
+                before_publish ();
                 Ops.send_refresh ?owner
                   (Action.Journals_spliced
                      (List.rev_append acc (p' :: rest)))
@@ -1099,6 +1112,7 @@ let split_batch_for () =
       Option.iter retire_split previous;
       let batch =
         { owner = Ops.refresh_owner entry; commits = Queue.create (); running = false
+        ; wake_reconcile = None; committed = 0
         ; restore = None; replay_after = 0; last_response = None }
       in
       active_split_batch := Some batch;
@@ -1107,7 +1121,8 @@ let split_batch_for () =
 let enqueue_split batch ~context ~save ~restore persist =
   Queue.add { persist; save; context; restore; replay_after = !S.optimistic_input_seq }
     batch.commits;
-  if not batch.running then (
+  if batch.running then wake_split_reconciliation batch
+  else (
     batch.running <- true;
     if split_current batch then S.optimistic_split_ready := true;
     let current () = split_current batch in
@@ -1126,19 +1141,35 @@ let enqueue_split batch ~context ~save ~restore persist =
               Js.Promise.resolve ()) in
           operation)
     in
+    let reconcile () =
+      if not (current ()) then Js.Promise.resolve () else (
+        S.optimistic_split_ready := false;
+        let* () = Ops.refresh_via_delta ~owner:batch.owner batch.last_response in
+        Ops.require_refresh_success batch.owner)
+    in
     let rec drain () =
       ignore (current ());
       if Queue.is_empty batch.commits then (
-        if not (current ()) then Js.Promise.resolve () else (
-          S.optimistic_split_ready := false;
-          let* () = Ops.refresh_via_delta ~owner:batch.owner batch.last_response in
-          Ops.require_refresh_success batch.owner))
+        if not (current ()) || not (Ui_services.env_paints_caret ())
+           || !S.pending_edit_real > 0 || batch.committed >= 64 then
+          reconcile ()
+        else
+          (* Keep fast repeats in the same optimistic view. Persist new
+             commits immediately and merge their canonical rows together. *)
+          let* () = Js.Promise.make (fun ~resolve ~reject:_ ->
+            let resume value = batch.wake_reconcile <- None; resolve value [@u] in
+            let timer = Ui_services.timers_timeout resume 125 in
+            batch.wake_reconcile <- Some (fun () ->
+              Ui_services.timers_clear_timeout timer;
+              resume ())) in
+          if Queue.is_empty batch.commits then reconcile () else drain ())
       else (
         let job = Queue.take batch.commits in
         batch.restore <- Some job.restore;
         batch.replay_after <- job.replay_after;
         let operation = let* () = persist_save job in
          let* response = job.persist ~context:job.context ~current in
+         batch.committed <- batch.committed + 1;
          if current () then batch.last_response <- response;
          drain () in
         operation |> Js.Promise.catch (fun _ ->
@@ -1257,23 +1288,40 @@ let split_at_cursor uuid =
         let source = Ops.source_block uuid in
         let batch = split_batch_for () in
         let save = Ops.take_pending_save () in
+        (* An untouched optimistic blank was inserted by the preceding
+           commit. Extending that run only needs to insert the next row. *)
+        let native_editor = Ui_services.env_paints_caret () in
+        let insert_only = native_editor && save = None && not source && not library && b.block_db_id = None
+          && b.block_title = "" && e.S.base = "" && buf = "" in
         let persist ~context ~current =
           (* UI ownership may expire, but accepted edits retain their origin. *)
           let origin_repo = Option.get context.Model.repo in
-          let* a = Js.Promise.all
-              [| Ops.block_map_parsed_source ~origin_repo ~source uuid before
-               ; Ops.block_map_parsed_source ~page:library ~origin_repo
-                   ~source:false new_uuid after |] in
+          let prepare_next = Ops.block_map_parsed_source ~page:library ~origin_repo
+              ~source:false new_uuid after in
+          let prepare_source =
+            if insert_only then Js.Promise.resolve [] else
+              let* block = Ops.block_map_parsed_source ~origin_repo ~source uuid before in
+              Js.Promise.resolve [Ops.op "save-block" [block; Wire.Map []]] in
+          let* source_ops = prepare_source in
+          let* next = prepare_next in
           Ops.submit_result ~current context opts
-            ([ Ops.op "save-block" [ a.(0); Wire.Map [] ]
-            ; Ops.insert_blocks [ a.(1) ] insert_target ~sibling ]
+            (source_ops @ [Ops.insert_blocks [next] insert_target ~sibling]
             @ if above then [ Ops.move_blocks [ insert_target ] new_uuid ~sibling:true ] else [])
         in
         mark "ops";
-        (* optimistic insert: mount the new row and retitle the split
-           block synchronously — the worker delta splices the real
-           record over the placeholder when it lands *)
-        optimistic_edit ~owner:batch.owner (fun p ->
+        let editing = S.mk_editing ~uuid:new_uuid ~buffer:after ~scope:insert_scope
+            ~base:after () in
+        let set_editor set =
+          (* Paint the saved title during the handoff to the new editor. *)
+          S.override_title uuid (Ops.normalized_title uuid before);
+          set (fun st -> {st with S.editing = Some editing}) in
+        let staged = ref false in
+        (* Publish the row splice and its editor handoff in one signal flush. *)
+        optimistic_edit ~owner:batch.owner ~before_publish:(fun () ->
+            if native_editor && split_current batch then begin
+              staged := true;
+              set_editor S.set_silent
+            end) (fun p ->
             Model.split_insert ~above p ~uuid:insert_target
               ~before:(if insert_target = uuid then before else
                 (Option.get (S.find insert_target)).Model.block_title)
@@ -1283,23 +1331,11 @@ let split_at_cursor uuid =
               ~sibling);
         mark "splice";
         if split_current batch then begin
-        (* the exit-edit repaint lands before the worker delta — pin the
-           saved title so the row doesn't flash the pre-split text *)
-        S.override_title uuid (Ops.normalized_title uuid before);
-        mark "title";
-        (* S.set (not silent): the old sink must unmount before the
-           next keypress, or keystrokes keep landing in the stale editor *)
-        (if Lazy.force perf_keys then
-           Printf.eprintf "PERF editing-set src=split uuid=%s\n%!" new_uuid);
-        S.set (fun st ->
-            { st with
-              S.editing =
-                Some
-                  (S.mk_editing ~uuid:new_uuid ~buffer:after ~scope:insert_scope
-                     ~base:after ()) });
-        mark "editing";
-        S.click_point := None;
-        request_focus new_uuid 0;
+          if not !staged then set_editor S.set;
+          if Lazy.force perf_keys then
+            Printf.eprintf "PERF editing-set src=split uuid=%s\n%!" new_uuid;
+          S.click_point := None;
+          request_focus new_uuid 0;
         end;
         enqueue_split batch ~context ~save ~restore:e persist;
         mark "focus-arm"
@@ -3387,7 +3423,7 @@ let run_history operation =
   let rec run () =
     if context <> (Runtime.repo (), Runtime.route ()) then ()
     else if !S.structure_pending then
-      S.enqueue_edit_action ~real:true run
+      enqueue_after_structure run
     else begin
       let current = Runtime.model () in
       let owner =

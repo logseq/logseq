@@ -4,7 +4,9 @@ type storage = {
   remove : string -> unit;
 }
 
-type native_performance_sample = { fps : float option; panel_open : bool }
+type presentation_rate = Unavailable | Idle | Measuring | Measured of float
+
+type native_performance_sample = { fps : presentation_rate; panel_open : bool }
 
 type native_performance = {
   current : unit -> native_performance_sample;

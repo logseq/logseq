@@ -12,10 +12,10 @@ stub builds do not establish runtime acceptance on another operating system.
 
 The SDL host has build targets for macOS and Linux. It uses LUI's CoreText/AppKit
 backends on macOS and Pango/Fontconfig plus `lui.shell_linux` on Linux.
-macOS rasterizes changed bands and presents immutable IOSurfaces through
-Core Animation, using four raster workers by default. `LUI_GPU=metal` explicitly
-selects Metal. Linux uses OpenGL. In-app menus use AppKit on macOS and the
-shared LUI overlay on Linux.
+macOS uses Metal by default and measures FPS from drawable presentation
+feedback. `LUI_GPU=cocoa` selects Core Animation presentation of rasterized
+IOSurface bands, using four raster workers by default. Linux uses OpenGL.
+In-app menus use AppKit on macOS and the shared LUI overlay on Linux.
 On Linux, `LUI_GPU=cpu` selects LUI's software rasterizer and SDL presentation
 without requesting an OpenGL window or context. Linux graphics failures
 are reported rather than silently switching to an invisible renderer.
@@ -143,9 +143,11 @@ reclaimable pages can remain resident until the system needs them.
 
 ## Interaction metrics and acceptance
 
-The FPS overlay counts actual Metal drawable presentations when Metal is
-selected. Core Animation presentation timing is not yet measured; its displayed
-FPS is not an acceptance result. The dialog button opens a live metrics split.
+The FPS overlay uses display feedback from Metal drawable presentations
+during interaction. The host presents the retained scene on frame deadlines
+between input updates, and rebuilds it when content changes. The overlay
+shows Idle between interactions and reports when a renderer cannot measure
+FPS. The dialog button opens a live metrics split.
 Scrollbars start hidden, appear during scrolling, and hide after 800 ms without movement.
 
 On macOS, automatic titlebar dragging is disabled before mouse input arrives.

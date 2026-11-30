@@ -819,7 +819,7 @@
  :graph/node-count (fn [n] (str n " " (if (= 1 n) "node" "nodes")))
  :graph/open-folder-action "Open graph folder"
  :graph/open-in-another-tab-action "Open in another tab"
-:graph/open-in-new-window-action "Open in new window"
+ :graph/open-in-new-window-action "Open in new window"
  :graph/open-selected-node "Open {1}"
  :graph/preparing "Preparing"
  :graph/refresh-remote-graphs "Refresh remote graphs"
@@ -1462,7 +1462,9 @@
  :profiler/input-fn-placeholder "input fn name here"
  :profiler/unregister "Unregister"
 
+ :profiler.native/fps-idle-label "Idle"
  :profiler.native/fps-label "{1} FPS"
+ :profiler.native/fps-measuring-label "Measuring FPS…"
  :profiler.native/fps-unavailable-label "n/a FPS"
  :profiler.native/metrics-dialog-label "dialog"
 

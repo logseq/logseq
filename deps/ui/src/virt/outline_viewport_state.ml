@@ -32,6 +32,7 @@ let editor_node mounted ~uuid ~scope ~key = match mounted with
 
 type t =
   { native : native option
+  ; native_windowed : bool
   ; model : Model.t Signal.signal
   ; projection : Outliner_projection.t Signal.signal
   ; rows : Outliner_projection.row list Signal.signal
@@ -43,6 +44,7 @@ type t =
   ; scroll_target : string Signal.signal
   ; scroll_completed : (int * string) option Signal.state
   ; row_roots : (int, unit) Hashtbl.t
+  ; scroll_targets : (string, unit -> unit) Hashtbl.t
   ; occurrences : (int, string) Hashtbl.t
   ; mounted_editor : mounted_editor option Signal.state
   ; alive : bool ref
@@ -111,7 +113,12 @@ let create ctx (model : Model.t Signal.signal) =
     Option.iter (fun cancel -> cancel ()) !cancel_navigation;
     cancel_navigation := None);
   let own signal = Signal.own_signal ctx.Lui_ui.ui_scope signal in
-  let projection = own (Signal.map2 (fun model collapse ->
+  let same_section (a : Outliner_projection.section) (b : Outliner_projection.section) =
+    a.page == b.page && a.section_key = b.section_key && a.repository = b.repository
+    && a.scope = b.scope && a.is_last = b.is_last in
+  let sections = own (Signal.cutoff (List.equal same_section)
+    (own (Signal.map sections model))) in
+  let projection = own (Signal.map2 (fun sections collapse ->
     Outliner_projection.create ~children_of:S.children_of
       ~expanded:(fun ~scope (block : Model.block) ->
         not (Comments_ops.is_comments_area block)
@@ -119,7 +126,7 @@ let create ctx (model : Model.t Signal.signal) =
           | Some uuid -> S.effective_collapsed_in_view ~scope uuid
               block.block_default_collapsed collapse
           | None -> block.block_default_collapsed))
-      (sections model)) model (S.collapse_sig ())) in
+      sections) sections (S.collapse_sig ())) in
   let rows = own (Signal.map (fun projection -> projection.Outliner_projection.rows) projection) in
   let row_count = own (Signal.map List.length rows) in
   let mounted_editor = Signal.state ctx.Lui_ui.ui_scheduler None in
@@ -257,8 +264,10 @@ let create ctx (model : Model.t Signal.signal) =
         if supersedes_navigation then
           Option.iter (fun cancel -> cancel ()) !cancel_navigation) in
     ignore (Signal.own ctx.Lui_ui.ui_scope subscription)) native;
-  {native; model; projection; rows; row_count; editing_target; navigation_target; scroll_token; request_scroll;
+  {native; native_windowed = Lui_ui.host ctx = Lui_protocol.GenericHost;
+   model; projection; rows; row_count; editing_target; navigation_target; scroll_token; request_scroll;
    scroll_target; scroll_completed; row_roots = Hashtbl.create 1;
+   scroll_targets = Hashtbl.create 16;
    occurrences = Hashtbl.create 32; mounted_editor; alive; cancel_navigation}
 
 let owner state = Option.map (fun native -> native.owner) state.native
@@ -268,6 +277,18 @@ let owner state = Option.map (fun native -> native.owner) state.native
 let applications : (Lui_runtime.application * t) list ref = ref []
 
 let previous_scroller : (string -> unit) option ref = ref None
+
+let register_scroll_target state ctx key scroll =
+  Hashtbl.replace state.scroll_targets key scroll;
+  Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
+    match Hashtbl.find_opt state.scroll_targets key with
+    | Some current when current == scroll -> Hashtbl.remove state.scroll_targets key
+    | _ -> ())
+
+let scroll_placeholder state key =
+  match Hashtbl.find_opt state.scroll_targets key with
+  | Some scroll -> scroll (); true
+  | None -> false
 
 let install_editor_scroller () =
   match !previous_scroller with
@@ -292,10 +313,9 @@ let install_editor_scroller () =
         | None -> previous uuid
         | Some (state, key) ->
             match state.native with
+            | None when state.native_windowed -> ignore (scroll_placeholder state key)
             | None ->
                 previous key;
-                (* Small outlines use ordinary keyed rows rather than a Web
-                   window. Correct only an already mounted exact occurrence. *)
                 List.iter (fun (element : Ui_services.el) ->
                   let same_scope = element.attr "data-cid" = Some scope
                     || (scope = "main" && element.attr "data-cid" = None) in

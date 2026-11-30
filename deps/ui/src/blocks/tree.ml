@@ -1194,9 +1194,9 @@ and child_list ?extras ~depth ~editable ~library ~virtualize uuid scope
                | Some (uuid, target_scope) when target_scope=scope -> Some uuid
                | _ -> None) (S.editing_target_sig ()))))
            ~estimate_height:(fun block -> 32. +. estimate_children_height block)
-           ~source:(Logseq_el.own ctx (Signal.map S.children_of bs))
            ~mount:(block_row_sig ?extras ~depth:(depth + 1) ~scope ~editable
-                     ~library ~virtualize) ]
+                     ~library ~virtualize)
+           (Logseq_el.own ctx (Signal.map S.children_of bs)) ]
      else if virtualize && List.length kids >= 64 then
        [ Virt_list.list ~key_of:block_key ~estimate_size:(fun _ -> 32.)
            ~initial_rows:48

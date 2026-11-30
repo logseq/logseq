@@ -21,7 +21,7 @@ let publish () =
 let toggle () =
   current := { !current with panel_open = not !current.panel_open };
   Platform.update_native_performance
-    { Ui_services.fps = None; panel_open = !current.panel_open };
+    { Ui_services.fps = Unavailable; panel_open = !current.panel_open };
   publish ()
 
 let panel () : t = fun context parent ->

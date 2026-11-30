@@ -223,6 +223,8 @@ let performance_bar () =
      Ui_components.native_performance
        ~label:(I18n.t "profiler.native/metrics-dialog-label")
        ~unavailable:(I18n.t "profiler.native/fps-unavailable-label")
+       ~idle:(I18n.t "profiler.native/fps-idle-label")
+       ~measuring:(I18n.t "profiler.native/fps-measuring-label")
        ~format_fps:(I18n.t1 "profiler.native/fps-label") ()]
 
 (* components/rtc/indicator.cljs — cloud status button + hidden rtc-tx

@@ -283,10 +283,16 @@ let toggle_panel t =
 
 let panel_width t width = if t.panel_open then min 440. (width *. 0.35) else 0.
 let content_width t width = width -. panel_width t width
+let reset_display_count t ~now ~presented =
+  t.fps <- None;
+  t.presented <- presented;
+  t.started <- now
+
 let record_display_count t ~now ~presented =
   let elapsed = now -. t.started in
   if elapsed >= 1. then begin
-    t.fps <- Some (float (presented - t.presented) /. elapsed);
+    if presented > 0 then
+      t.fps <- Some (float (presented - t.presented) /. elapsed);
     t.presented <- presented;
     t.started <- now
   end

@@ -35,13 +35,27 @@ let block_attrs row =
 
 let block_row ~state ~library ~source : t =
  fun ctx parent ->
+  let own signal = Signal.own_signal ctx.Lui_ui.ui_scope signal in
+  let same_ancestor (a : P.ancestor) (b : P.ancestor) =
+    a.ancestor_scope = b.ancestor_scope && a.ancestor_block == b.ancestor_block in
+  let same_row a b =
+    let a = block_of_row a and b = block_of_row b in
+    a.block == b.block && a.depth = b.depth && a.scope = b.scope
+    && a.section.section_key = b.section.section_key
+    && a.section.scope = b.section.scope
+    && a.section.page.Model.page_uuid = b.section.page.Model.page_uuid
+    && List.equal same_ancestor a.ancestors b.ancestors in
+  let source = own (Signal.cutoff same_row source) in
   let initial = block_of_row (Signal.get source) in
+  let block_source =
+    own (Signal.cutoff ( == )
+      (own (Signal.map (fun row -> (block_of_row row).block) source))) in
   let expanded = Signal.state ctx.Lui_ui.ui_scheduler false in
   let count = Signal.state ctx.ui_scheduler initial.block.Model.block_ref_count in
   let repo = Runtime.repo () in
   let alive = ref true and generation = ref 0 in
   let load () =
-    let block = (block_of_row (Signal.get source)).block in
+    let block = Signal.get block_source in
     match block.Model.block_uuid, block.block_db_id with
     | Some uuid, Some _ when !alive && Runtime.repo () = repo ->
         incr generation;
@@ -58,11 +72,15 @@ let block_row ~state ~library ~source : t =
       w_keys=(match initial.block.block_uuid with
         | Some uuid -> [Subs_state.watch_key_uuid "refs" uuid] | None -> [])}
     (fun _ -> load ()) in
+  let reference_basis =
+    own (Signal.cutoff ( = ) (own (Signal.map
+      (fun (block : Model.block) -> block.block_db_id, block.block_ref_count)
+      block_source))) in
   ignore (Signal.own ctx.ui_scope
-    (Signal.subscribe ~emit_initial:false source (fun row ->
-      let block = (block_of_row row).block in
-      Runtime.signal_set count block.Model.block_ref_count;
-      load ())));
+    (Signal.subscribe ~emit_initial:false reference_basis (fun (_, refs) ->
+      incr generation;
+      if Runtime.signal_get count <> refs then Runtime.signal_set count refs;
+      if refs = 0 then load ())));
   Signal.on_dispose ctx.ui_scope (fun () -> alive := false; Runtime.off_sync subscription);
   if initial.block.block_ref_count = 0 then load ();
   let extras : Tree.row_extras =
@@ -127,9 +145,10 @@ let block_row ~state ~library ~source : t =
                           ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" [])) ]))))
       ; Tree.projected_block_row ~extras ~scope:initial.scope ~library
                 ~depth:(reactive (fun row -> (block_of_row row).depth) source)
-                ~source:(reactive (fun row count ->
-                  {(block_of_row row).block with Model.block_ref_count=count})
-                  source (Signal.value count)) ])))
+                ~source:(reactive (fun (block : Model.block) count ->
+                  if block.block_ref_count = count then block
+                  else {block with block_ref_count=count})
+                  block_source (Signal.value count)) ])))
     ctx parent
 
 let view ~state ~library ~header ~footer ?section_minimum_height ?(section_blocks_only = false)
@@ -199,6 +218,18 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
             ~cmp:String.compare ~mount () ]) context parent in
       mounted_node := Some node;
       node)
+  | None when state.native_windowed ->
+      let active = Logseq_el.own ctx (Signal.cutoff ( = )
+        (Logseq_el.own ctx (Signal.map (function "" -> None | key -> Some key)
+          state.editing_target))) in
+      let estimate_height = function
+        | P.Header _ -> 64.
+        | P.Footer _ when Option.is_some section_minimum_height -> 200.
+        | P.Block _ | P.Footer _ -> 32. in
+      Lazy_children.lazy_rows ~key:P.key ~cmp:String.compare ~mount ~initial_rows:16
+        ~active_key:(Some active) ~estimate_height
+        ~on_scroll_target:(Outline_viewport_state.register_scroll_target state)
+        ~on_end:(fun () -> if Signal.get state.row_count > 0 then on_end ()) state.rows
   | None ->
       let windowed count = Virt_list.enabled ~virtualize:true count in
       let eager_rows : t = fun rows_ctx rows_parent ->

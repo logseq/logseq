@@ -24,6 +24,15 @@ let () =
   Renderer_metrics.record_display_count metrics ~now:2. ~presented:60;
   check "A measured interval without new frames must report zero FPS"
     (contains (Renderer_metrics.snapshot metrics ~now:2.) "\"fps\":0.00,");
+  let no_feedback = Renderer_metrics.create ~now:0. in
+  Renderer_metrics.record_display_count no_feedback ~now:1. ~presented:0;
+  check "A renderer that has never reported a presentation has no measured FPS"
+    (contains (Renderer_metrics.snapshot no_feedback ~now:1.) "\"fps\":null");
+  Renderer_metrics.reset_display_count metrics ~now:5. ~presented:62;
+  check "A new interaction must not retain the idle interval's rate"
+    (metrics.fps = None);
+  Renderer_metrics.record_display_count metrics ~now:6. ~presented:122;
+  check "A new interaction counts only its own presentations" (metrics.fps = Some 60.);
   print_endline "native measured and unavailable display rates: OK"
 
 let () =

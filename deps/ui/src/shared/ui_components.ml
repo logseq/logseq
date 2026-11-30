@@ -263,7 +263,7 @@ let leading_toolbar ?safe_area_signal ?(padding_horizontal = 8) ~key ~in_sidebar
              ~margin_left:safe_area ~padding_horizontal (controls ()))
       else spacer ~key:(key ^ "-empty") []) state
 
-let native_performance ~label ~unavailable ~format_fps () : t =
+let native_performance ~label ~unavailable ~idle ~measuring ~format_fps () : t =
  fun ctx parent ->
   match Ui_services.native_performance () with
   | None -> box ~display:`contents [] ctx parent
@@ -279,8 +279,10 @@ let native_performance ~label ~unavailable ~format_fps () : t =
           ~font_size:"0.875rem" ~line_height:"1.25rem" ~white_space:`nowrap
           ~value:(reactive (fun (value : Ui_services.native_performance_sample) ->
             match value.fps with
-            | None -> unavailable
-            | Some fps -> format_fps (Printf.sprintf "%.0f" fps)) source) []
+            | Unavailable -> unavailable
+            | Idle -> idle
+            | Measuring -> measuring
+            | Measured fps -> format_fps (Printf.sprintf "%.0f" fps)) source) []
       ; button ~key:"dialog" ~variant:`ghost ~size:`sm ~label ~text:label
           ~accessibility_identifier:"native-performance-toggle"
           ~selected:(reactive (fun (value : Ui_services.native_performance_sample) -> value.panel_open) source)

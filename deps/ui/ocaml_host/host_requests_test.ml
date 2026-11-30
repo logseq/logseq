@@ -1995,7 +1995,7 @@ let () = with_test_entry (fun () ->
     let json = Yojson.Safe.from_string sample in
     let open Yojson.Safe.Util in
     Platform.update_native_performance
-      {Ui_services.fps=Some (json |> member "fps" |> to_number);
+      {Ui_services.fps=Measured (json |> member "fps" |> to_number);
        panel_open=json |> member "panel_open" |> to_bool};
     Host.drain () in
   Fun.protect ~finally:(fun () -> cancel (); Platform.update_native_performance saved) (fun () ->
@@ -2009,7 +2009,7 @@ let () = with_test_entry (fun () ->
     check "The native metrics service must retain the latest panel state" (service.current ()).panel_open;
     List.iter (fun fps ->
       let invalid = try
-        Platform.update_native_performance {fps=Some fps;panel_open=false}; false
+        Platform.update_native_performance {fps=Measured fps;panel_open=false}; false
       with Invalid_argument _ -> true in
       check "Invalid native presentation rates must fail fast" invalid) [-1.;nan;infinity]);
   print_endline "native metrics service publication and disposal: OK")
@@ -2129,21 +2129,26 @@ let () = with_test_entry (fun () ->
         (match diagnostics with
          | [toggle] ->
            let publish fps panel_open =
-             Platform.update_native_performance
-               {Ui_services.fps=(if fps="null" then None else Some (float_of_string fps)); panel_open};
+             Platform.update_native_performance {Ui_services.fps; panel_open};
              Host.drain (); refresh () in
-           publish "120" false;
+           publish (Measured 120.) false;
            let fps_node = List.find_opt (fun id ->
              Lui_store.string_prop store id "text" = Some "120 FPS")
              (Lui_store.preorder store) in
            expect "Native performance sample must update its shared text" (Option.is_some fps_node);
-           publish "60" true;
+           publish (Measured 60.) true;
            expect "Native performance toggle must retain identity on a sample"
              (Lui_store.string_prop store toggle "accessibility-label" = Some "dialog");
            expect "Native performance toggle must reflect the open split panel"
              (Lui_store.bool_prop store toggle "selected");
            Option.iter (fun id -> expect "FPS text must update without remount"
              (Lui_store.string_prop store id "text" = Some "60 FPS")) fps_node;
+           publish Idle true;
+           Option.iter (fun id -> expect "Idle presentation must replace the numeric rate"
+             (Lui_store.string_prop store id "text" = Some "Idle")) fps_node;
+           publish Measuring true;
+           Option.iter (fun id -> expect "Active sampling must not retain an old rate"
+             (Lui_store.string_prop store id "text" = Some "Measuring FPS…")) fps_node;
            let previous_request = !Platform.host_request and requests = ref [] in
            Fun.protect ~finally:(fun () -> Platform.host_request := previous_request) (fun () ->
              Platform.host_request := (fun request -> requests := request :: !requests);
@@ -2158,7 +2163,7 @@ let () = with_test_entry (fun () ->
              apply (A.handle surface (W.Input.Move (fst !viewport-.20.,600.)));
              apply (A.handle surface (W.Input.Button_up (fst !viewport-.20.,600.,W.Input.Left,W.Input.mods_none)));
              expect "Dragging off the native metrics button must cancel its press" (!requests=[]));
-           publish "null" false;
+           publish Unavailable false;
            expect "A missing presentation sample must remain explicitly unavailable"
              (List.exists (fun id -> Lui_store.string_prop store id "text"=Some "n/a FPS")
                 (Lui_store.preorder store))
@@ -2491,7 +2496,7 @@ let lazy_row_extent mode = Native_embed.with_entry_lock (fun () ->
       if mode=2 then Lazy_children.lazy_rows ~active_key:None
         ~key:(fun id -> "extent-row-" ^ string_of_int id) ~cmp:String.compare
         ~mount:(fun _ -> render 0) ~estimate_height:(fun _ -> 64.)
-        ~source:(Signal.constant context.Lui_ui.ui_scheduler (List.init 10 Fun.id))
+        (Signal.constant context.Lui_ui.ui_scheduler (List.init 10 Fun.id))
       else if mode=3 then Lui_elements.column (List.init 10 (fun id ->
         Lazy_children.lazy_children ~key:(string_of_int id)
           ~uuid:("extent-children-" ^ string_of_int id) ~min_height:64.
@@ -2608,7 +2613,7 @@ let () = with_test_entry (fun () ->
         Lazy_children.lazy_rows ~active_key:None ~key:(fun id -> "dispose-row-" ^ string_of_int id)
           ~cmp:String.compare ~estimate_height:(fun _ -> 64.)
           ~mount:(fun _ -> Lui_elements.column ~height:40 [])
-          ~source:(Signal.constant context.Lui_ui.ui_scheduler [1;2])) in
+          (Signal.constant context.Lui_ui.ui_scheduler [1;2])) in
     ignore (Lui_app.start app); ignore (Lui_app.flush app);
     check "Mounted lazy rows must retain their scheduler" (Weak.check weak 0);
     ignore (Lui_app.dispose app); weak in
@@ -2818,19 +2823,44 @@ let () = List.iter warmup_row_disposal [0;1];
 
 let () = with_test_entry (fun () ->
   let store = Lui_store.create () and mounted = ref 0 in
+  let paginated = ref 0 in
   let backend = {backend_profile=profile MacOS GenericHost;
     apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
   let registry = Lui_extension.registry () in
   Logseq_el.register_all registry;Logseq_katex.register registry; Logseq_codemirror.register registry;
   let key id = "viewport-batch-" ^ string_of_int id in
+  let active_key = ref None in
   let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
-    (fun context _ _ -> Lazy_children.lazy_rows ~active_key:None ~key ~cmp:String.compare
-      ~estimate_height:(fun _ -> 40.) ~source:(Signal.constant context.Lui_ui.ui_scheduler (List.init 20 Fun.id))
-      ~mount:(fun _ context parent -> incr mounted; Lui_elements.column ~height:40 [] context parent)) in
+    (fun context _ _ ->
+      let active = Signal.state context.Lui_ui.ui_scheduler None in
+      active_key := Some active;
+      Lazy_children.lazy_rows ~active_key:(Some (Signal.value active)) ~key ~cmp:String.compare
+        ~initial_rows:3 ~on_end:(fun () -> incr paginated) ~estimate_height:(fun _ -> 40.)
+        ~mount:(fun _ context parent -> incr mounted; Lui_elements.column ~height:40 [] context parent)
+        (Signal.constant context.Lui_ui.ui_scheduler (List.init 20 Fun.id))) in
   ignore (Lui_app.start app); ignore (Lui_app.flush app);
+  check "Only warmup rows should mount before viewport feedback" (!mounted=3);
   let markers = List.filter (fun id -> match Lui_store.string_prop store id "attrs" with
     | Some attrs -> Host_interaction.has_attribute attrs "data-lazy-mount" | None -> false)
     (Lui_store.preorder store) in
+  let last = List.nth markers 19 in
+  Signal.set (Option.get !active_key) (Some (key 19));
+  ignore (Lui_app.flush app);
+  check "An active offscreen editor must mount before the next viewport pass"
+    (!mounted=4 && Lui_store.string_prop store last "height"=Some "auto");
+  let leave_viewport () =
+    Platform.emit_event "lazy-unmount" (Js.Json.JObject
+      ["nodeId",Js.Json.JNumber (float last);"height",Js.Json.JNumber 53.]);
+    ignore (Lui_app.flush app) in
+  leave_viewport ();
+  check "A focused row must survive viewport exit" (Lui_store.string_prop store last "height"=Some "auto");
+  Signal.set (Option.get !active_key) None;
+  ignore (Lui_app.flush app);
+  leave_viewport ();
+  let layout = Lui_layout.create () in
+  Lui_layout.sync ~width:800. ~height:600. layout store;
+  check "An unfocused row must keep its measured spacer height"
+    ((Option.get (Lui_layout.rect layout last)).h=53.);
   let groups = Host_interaction.lazy_mount_groups store markers in
   check "One visible journal region must publish its row latches in one event" (List.length groups=1);
   let parent,children = List.hd groups in
@@ -2839,7 +2869,10 @@ let () = with_test_entry (fun () ->
     ["nodeId",Js.Json.JNumber (float parent);
      "uuids",Js.Json.JArray (Array.init 20 (fun id -> Js.Json.JString (key id)))]);
   ignore (Lui_app.flush app);
-  check "Batched viewport entry must mount every intended row exactly once" (!mounted=20);
+  check "Batched viewport entry must only mount rows that are currently unmounted" (!mounted=21);
+  Platform.emit_event "virt-end" (Js.Json.JObject ["nodeId",Js.Json.JNumber (float parent)]);
+  ignore (Lui_app.flush app);
+  check "The same viewport region must handle pagination" (!paginated=1);
   ignore (Lui_app.dispose app);
   print_endline "native viewport mount batching: OK")
 

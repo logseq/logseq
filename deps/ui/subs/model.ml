@@ -429,19 +429,16 @@ let map_list_where (here : block -> bool) (f : block list -> block list)
    same uuid and splices the real record over this placeholder *)
 let split_insert ?(above = false) (page : page) ~uuid ~before ~(new_block : block) ~sibling
     : page option =
-  let edit blocks =
-    List.concat_map
-      (fun b ->
-        if b.block_uuid = Some uuid then
-          if above then [ new_block; { b with block_title = before } ]
-          else if sibling then [ { b with block_title = before }; new_block ]
-          else
-            [ { b with
-                block_title = before
-              ; block_children = new_block :: b.block_children
-              } ]
-        else [ b ])
-      blocks
+  let[@tail_mod_cons] rec edit = function
+    | [] -> []
+    | block :: rest when block.block_uuid = Some uuid ->
+        let block =
+          if block.block_title = before then block
+          else {block with block_title = before} in
+        if above then new_block :: block :: rest
+        else if sibling then block :: new_block :: rest
+        else {block with block_children = new_block :: block.block_children} :: rest
+    | block :: rest -> block :: edit rest
   in
   Option.map
     (fun blocks' -> { page with page_blocks = blocks' })

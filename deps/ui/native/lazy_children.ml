@@ -128,54 +128,60 @@ let uuids_of_payload payload =
         | None -> []
       with _ -> [])
 
-(* Journal-day rows mount through a plain keyed collection (no
-   virtualizer container), so on the native host each row is gated by the
-   same near-viewport contract: a childless `.ls-virt-row` div with a
-   min-height until the native spine reports it near the viewport. The
-   container listens for one batched "lazy-mount" event carrying every
-   near row's uuid — a single publish round lifts all their latches.
-   Other hosts keep the eager mount — the native backend already windows the
-   journals page and the web gate lives in the outer list. *)
-let lazy_rows ~active_key ~key ~cmp ~mount ~estimate_height ~source : t =
+(* SDL keeps the row spacer and its measured extent when content leaves the
+   viewport. Nearby rows can enter through a single batched mount event. *)
+let lazy_rows ?on_end ?(on_scroll_target = fun _ _ _ -> ()) ?(initial_rows = 0)
+    ~active_key ~key ~cmp ~mount ~estimate_height source : t =
  fun ctx parent ->
   if Lui_ui.host ctx <> Lui_protocol.GenericHost then
     (Lui_elements.keyed ~source ~key ~cmp ~mount) ctx parent
   else begin
     let sched = ctx.Lui_ui.ui_scheduler in
+    let warmup = ref (Virt_list.clamp_initial_rows ctx initial_rows) in
     (* Latches belong to this mounted list. A global table would keep
        every disposed list's signals and scheduler reachable. *)
     let near_states : (string,bool Signal.state) Hashtbl.t = Hashtbl.create 16 in
     Signal.on_dispose ctx.Lui_ui.ui_scope (fun () -> Hashtbl.clear near_states);
-    let near_of uuid =
-      match Hashtbl.find_opt near_states uuid with
-      | Some s -> s
-      | None ->
-          let s = Signal.state sched (Hashtbl.mem forced uuid) in
-          Hashtbl.replace near_states uuid s;
-          s
-    in
-    (Logseq_el.el  ~events:"lazy-mount"
+    let attrs_signal_v = Option.map (fun _ ->
+      let count = Logseq_el.own ctx (Signal.map List.length source) in
+      Logseq_el.attrs_signal count (fun n -> ["data-virt-count", string_of_int n])) on_end in
+    let events = if Option.is_some on_end then "lazy-mount virt-end" else "lazy-mount" in
+    (Logseq_el.el ~events ?attrs_signal_v
        ~on_dom_event:(fun name payload ->
-         if name = "lazy-mount" then
+         if name = "virt-end" then Option.iter (fun load -> load ()) on_end
+         else if name = "lazy-mount" then
            List.iter
-             (fun uuid -> Signal.set (near_of uuid) true)
+             (fun uuid -> Option.iter (fun near -> Signal.set near true)
+                 (Hashtbl.find_opt near_states uuid))
              (uuids_of_payload payload))
        [ Lui_elements.keyed ~source ~key ~cmp
            ~mount:(fun bs row_ctx row_parent ->
              let b = Signal.get bs in
              let uuid = key b in
-             let near = near_of uuid in
-             let near_sig = Signal.value near in
+             let eager = !warmup > 0 in
+             if eager then decr warmup;
+             let near = Signal.state sched (eager || Hashtbl.mem forced uuid) in
+             Hashtbl.replace near_states uuid near;
+             Signal.on_dispose row_ctx.Lui_ui.ui_scope (fun () ->
+               match Hashtbl.find_opt near_states uuid with
+               | Some current when current == near -> Hashtbl.remove near_states uuid
+               | _ -> ());
+             let near_sig = Logseq_el.own row_ctx (Signal.value near) in
              (* Editor activation can precede the viewport event for a new row.
                 Keep the latch raised until the host measures and releases it. *)
              Option.iter (fun source ->
                ignore (Signal.own row_ctx.Lui_ui.ui_scope
                  (Signal.subscribe ~emit_initial:true source (fun active ->
                    if active=Some uuid then Signal.set near true)))) active_key;
-             Virt_list.lazy_row ~key:uuid ~estimate_size:(fun _ -> estimate_height b)
+             let node = Virt_list.lazy_row ~node_key:uuid ~key:uuid ~estimate_size:(fun _ -> estimate_height b)
                ~pinned:(fun () -> match active_key with
                  | Some source -> Signal.get source=Some uuid
                  | None -> false)
-               near near_sig (mount bs) row_ctx row_parent) ])
+               near near_sig (mount bs) row_ctx row_parent in
+             on_scroll_target row_ctx uuid (fun () ->
+               let node = Lui_runtime.canonical_node row_ctx.Lui_ui.ui_application node in
+               Dom_ext.el_scroll_into_view
+                 (Js.Json.JObject ["node-id", Js.Json.JNumber (float node)]));
+             node) ])
       ctx parent
   end

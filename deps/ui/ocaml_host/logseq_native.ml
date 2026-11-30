@@ -616,7 +616,7 @@ let () =
   in
   let env = match Sys.getenv_opt "LUI_GPU" with
     | Some value -> value
-    | None -> if Host_platform.is_macos then "cocoa" else "" in
+    | None -> if Host_platform.is_macos then "metal" else "" in
   let use_cocoa = env = "cocoa" in
   if use_cocoa && not Host_platform.is_macos then
     failwith "The CoreGraphics renderer requires macOS";
@@ -742,7 +742,6 @@ let () =
     else failwith
         (message ^ "; verify the graphics driver or select LUI_GPU=cpu")
   in
-  let software_presented = ref 0 in
   let cpu_renderer b =
     let rr = Lui_raster.Renderer.create () in
     { Lui_host.name = "lui_raster+blit";
@@ -763,7 +762,6 @@ let () =
                        ~stride))
                dirty;
            Lui_blit.present b;
-           incr software_presented;
            img.Lui_raster.Image.pix) }
   in
   let cocoa_tiles = if use_cocoa then Some (Lui_raster.Tile_renderer.create ()) else None in
@@ -771,10 +769,6 @@ let () =
     | Some tiles -> Lui_raster.Tile_renderer.background_domains tiles
     | None -> 0 in
   let metrics = Renderer_metrics.create ~now:(perf_s ()) in
-  (* Metal can report zero presentedTime on macOS even when frames reach the
-     screen. Count non-skipped submitted presentations as the fallback. *)
-  let metal_presented_fallback = ref 0 in
-  let metal_feedback_offset = ref None in
   let cocoa_renderer tiles =
     let id = Sdl.get_window_id !win in
     { Lui_host.name = "lui_raster+iosurface";
@@ -790,7 +784,6 @@ let () =
           upload_seconds := !upload_seconds +. (perf_s () -. before_upload));
         let raster_done = perf_s () in
         Native_window.software_present id;
-        incr software_presented;
         let presented = perf_s () in
         Renderer_metrics.record_phase metrics Raster ((raster_done -. started -. !upload_seconds) *. 1000.);
         Renderer_metrics.record_phase metrics Surface_upload (!upload_seconds *. 1000.);
@@ -817,8 +810,7 @@ let () =
                  Renderer_metrics.record_phase metrics Gpu_submit metrics.gpu_submit_ms;
                  metrics.gpu_submitted <- metrics.gpu_submitted + 1;
                  Lui_metal.present_async m) s in
-               if submitted then incr metal_presented_fallback
-               else metrics.gpu_busy_skips <- metrics.gpu_busy_skips + 1;
+               if not submitted then metrics.gpu_busy_skips <- metrics.gpu_busy_skips + 1;
                Bytes.empty) }
       , false, None )
     | None -> (
@@ -1469,13 +1461,23 @@ let () =
          (int_of_float (content_width ())) !win_h)
   in
   let published_performance = ref None in
+  let last_presentation_input = ref Float.neg_infinity in
+  let note_interaction ~now ~at =
+    last_presentation_input := now;
+    metrics.input_at <- Some (match metrics.input_at with None -> at | Some old -> min old at)
+  in
+  let sampling_presentation = ref false in
+  let presentation_rate () : Ui_services.presentation_rate =
+    match metal, metrics.fps with
+    | None, _ -> Unavailable
+    | Some _, _ when not !sampling_presentation -> Idle
+    | Some _, None -> Measuring
+    | Some _, Some fps -> Measured fps in
   let publish_native_performance () =
-    let sample = metrics.fps, metrics.panel_open in
+    let sample = Ui_services.{fps = presentation_rate (); panel_open = metrics.panel_open} in
     if !published_performance <> Some sample then begin
       published_performance := Some sample;
-      Native_embed.with_entry_lock (fun () ->
-        Platform.update_native_performance
-          {Ui_services.fps=metrics.fps; panel_open=metrics.panel_open})
+      Native_embed.with_entry_lock (fun () -> Platform.update_native_performance sample)
     end
   in
   let toggle_native_performance () =
@@ -1520,15 +1522,15 @@ let () =
         let gc = Gc.quick_stat () in
         [ "Native performance (Dev)"
         ; Printf.sprintf "FPS: %s / %.0f"
-            (match metrics.fps with None -> "unavailable" | Some fps -> Printf.sprintf "%.1f" fps)
+            (match presentation_rate () with
+             | Unavailable -> "unavailable" | Idle -> "idle" | Measuring -> "measuring"
+             | Measured fps -> Printf.sprintf "%.1f" fps)
             Renderer_metrics.target_fps
         ; Printf.sprintf "Frame budget: %.2f ms" Renderer_metrics.frame_budget_ms
         ; (let presented = Renderer_metrics.phase_summary metrics Presentation_interval in
            if presented.count = 0 then "Presented p50 / p95: unavailable"
            else Printf.sprintf "Presented p50 / p95: %.2f / %.2f ms" presented.p50 presented.p95)
-        ; Printf.sprintf "Work p50 / p95: %.2f / %.2f ms"
-            (Renderer_metrics.percentile metrics 0.5) (Renderer_metrics.percentile metrics 0.95)
-        ; Printf.sprintf "Interaction p50 / p95: %.2f / %.2f ms"
+        ; Printf.sprintf "Rendered frame work p50 / p95: %.2f / %.2f ms"
             (Renderer_metrics.phase_summary metrics Active_frame).p50
             (Renderer_metrics.phase_summary metrics Active_frame).p95
         ; Printf.sprintf "Over budget: %d frames" metrics.missed
@@ -2505,6 +2507,14 @@ let () =
     let btn_of_name = function "r" -> Input.Right | _ -> Input.Left in
     let step event =
       component_input := false;
+      (match event with
+       | `key (true, sc, _) -> Renderer_metrics.note_key metrics (dom_key sc)
+       | `text text -> Renderer_metrics.note_text metrics text
+       | _ -> ());
+      (match event with
+       | `key (false, _, _) -> ()
+       | `move _ -> last_presentation_input := perf_s ()
+       | _ -> let now = perf_s () in note_interaction ~now ~at:now);
       match event with
       | `key (down, sc, km) ->
           let key = Input.key_of_sdl_scancode sc in
@@ -2708,8 +2718,10 @@ let () =
          | Some (Input.Button_down _ | Input.Button_up _ | Input.Key_down _
                 | Input.Text_input _ | Input.Wheel _ | Input.Wheel_mods _) ->
            let age_ns = Int64.sub (Sdl.get_ticks_ns ()) event.timestamp_ns in
-           let at = perf_s () -. max 0. (Int64.to_float age_ns /. 1e9) in
-           metrics.input_at <- Some (match metrics.input_at with None -> at | Some old -> min old at)
+           let now = perf_s () in
+           let at = now -. max 0. (Int64.to_float age_ns /. 1e9) in
+           note_interaction ~now ~at
+         | Some (Input.Move _) -> last_presentation_input := perf_s ()
          | _ -> ());
         (match input with
          | Some (Input.Resize (w, h)) when backing_changed || w <> !win_w || h <> !win_h ->
@@ -2970,10 +2982,7 @@ let () =
     let a11y_started = perf_s () in
     ignore (Lui_a11y.sync a11y);
     Renderer_metrics.record_phase metrics Accessibility ((perf_s () -. a11y_started) *. 1000.);
-    if !gl_live_cell then begin
-      Sdl.gl_swap_window !win;
-      incr software_presented
-    end;
+    if !gl_live_cell then Sdl.gl_swap_window !win;
     (* Re-assert after AppKit's end-of-frame titlebar layout. *)
     push_titlebar_insets ();
     Ui.frame_done ui;
@@ -3361,9 +3370,11 @@ let () =
     if continuous_replay then Option.iter Lui_raster.Tile_renderer.invalidate cocoa_tiles;
     let dirty = Host_interaction.should_paint ~replay:replay_mode ~visible:can_present
       ~backing:use_cocoa ~dirty:(Ui.want_frame ui host || !host_req_repaint || media_dirty) in
-    let retry = presentation.Host_interaction.pending in
+    let retry = Host_interaction.presentation_due presentation in
     let frame_due = Renderer_metrics.frame_due ~vsync
       ~deadline:!frame_deadline ~now:(perf_s ()) in
+    let present_interaction = Option.is_some metal && can_present
+      && perf_s () -. !last_presentation_input < 0.75 in
     let input_frame_due = dirty && (frame_due || Option.is_some metrics.input_at) in
     if input_frame_due then begin
       if media_dirty then List.iter (Lui_host.note_paint host) media_ids;
@@ -3378,37 +3389,30 @@ let () =
     end
     else if not dirty && frame_due
         && Host_interaction.can_render ~replay:replay_mode ~visible:can_present
-        ~backing:use_cocoa && (Host_interaction.presentation_due presentation
-             || Renderer_metrics.panel_due metrics ~now:(perf_s ()) ~last_render:!last_render)
+          ~backing:use_cocoa
+        && (present_interaction || retry
+            || Renderer_metrics.panel_due metrics ~now:(perf_s ()) ~last_render:!last_render)
         && (match metal with Some m -> Lui_metal.ready m | None -> true) then begin
+      (* Reuse the retained scene between input updates. A fresh scene
+         still takes precedence whenever the app has visual changes. *)
       last_render := perf_s ();
       ignore (renderer_live.Lui_host.render (Lui_host.scene host));
-      if !gl_live_cell then begin
-        Sdl.gl_swap_window !win;
-        incr software_presented
-      end
+      if !gl_live_cell then Sdl.gl_swap_window !win
     end;
-    (match metal with
-     | Some m ->
-       let feedback = Lui_metal.presented_frames m in
-       let presented =
-         if feedback > 0 then begin
-           let offset = match !metal_feedback_offset with
-             | Some offset -> offset
-             | None ->
-               let offset = max 0 (!metal_presented_fallback - feedback) in
-               metal_feedback_offset := Some offset;
-               offset
-           in
-           feedback + offset
-         end
-         else !metal_presented_fallback
-       in
-       Renderer_metrics.record_display_count metrics ~now:(perf_s ()) ~presented
-     | None -> Renderer_metrics.record_display_count metrics ~now:(perf_s ())
-         ~presented:!software_presented);
+    Option.iter (fun m ->
+      let now = perf_s () in
+      let active = present_interaction || (can_present && continuous_replay) in
+      if active <> !sampling_presentation then begin
+        sampling_presentation := active;
+        Renderer_metrics.reset_display_count metrics ~now ~presented:(Lui_metal.presented_frames m);
+        publish_native_performance ()
+      end else if active then begin
+        let previous = metrics.fps in
+        Renderer_metrics.record_display_count metrics ~now ~presented:(Lui_metal.presented_frames m);
+        if previous <> metrics.fps then publish_native_performance ()
+      end) metal;
     let work_ms = (perf_s () -. t0) *. 1000. in
-    if dirty || had_events || had_mailbox || (retry && not presentation.pending)
+    if input_frame_due || (retry && not presentation.pending)
     then Renderer_metrics.record_phase metrics Active_frame work_ms;
     let retry_presented_input =
       !input_present_retry && not presentation.Host_interaction.pending
@@ -3426,7 +3430,6 @@ let () =
      | _ -> ());
     if now -. !last_metrics_export >= 1. then begin
       last_metrics_export := now;
-      publish_native_performance ();
       metrics.raster_background_domains <- raster_background_domains ();
       if Host_platform.is_macos && Option.is_some metrics_log then begin
         let footprint_bytes,rss_bytes,peak_footprint_bytes = Native_window.memory_usage () in
@@ -3477,7 +3480,7 @@ let () =
          (Bytes.length scene.mask_atlas.pix + Bytes.length scene.color_atlas.pix)
      end);
     let now = perf_s () in
-    match Renderer_metrics.idle_timeout ~dirty ~now ~last_busy:!last_busy with
+    match Renderer_metrics.idle_timeout ~dirty:(dirty || present_interaction) ~now ~last_busy:!last_busy with
     | Some timeout ->
         if not can_present || not presentation.pending then Option.iter Lui_metal.trim metal;
         (* SDL input and bridge notifications interrupt this wait. Keep the

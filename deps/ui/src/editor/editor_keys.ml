@@ -1365,7 +1365,7 @@ and apply_input ?frame uuid ev =
     if real then
       Ui_services.perf_mark (Printf.sprintf "editor:queued kind=%s block=%s depth=%d"
         kind uuid (!S.pending_edit_real + 1));
-    S.enqueue_edit_action ~real (fun () ->
+    let replay () =
         if real then
           Ui_services.perf_mark (Printf.sprintf "editor:replay kind=%s block=%s wait=%.1fms"
             kind uuid (Ui_services.time_now () -. queued_at));
@@ -1373,7 +1373,9 @@ and apply_input ?frame uuid ev =
           match S.editing () with
           | Some e when S.replay_current before (Some e) -> f e
           | Some _ -> ()
-          | None -> ())
+          | None -> () in
+    if real then A.enqueue_after_structure replay
+    else S.enqueue_edit_action ~real:false replay
   in
   (* Optimistic splits own their recovery log. Other in-flight edits
      retain the epoch shadow, which replays only onto a restored session. *)
@@ -2098,7 +2100,7 @@ let on_paste ev =
         ev.Ui_services.stop_immediate ();
         let context = Runtime.repo (), Runtime.route () in
         let before = S.editing () in
-        S.enqueue_edit_action ~real:true (fun () ->
+        A.enqueue_after_structure (fun () ->
             if context = (Runtime.repo (), Runtime.route ())
                && S.replay_current before (S.editing ()) then
               A.paste_from_clipboard ~cached saved))
