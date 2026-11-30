@@ -5,7 +5,7 @@
 #define COBJMACROS
 #include <windows.h>
 #include <netlistmgr.h>
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__APPLE__)
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -16,12 +16,13 @@ static bool has_usable_address(const struct sockaddr *address) {
   if (address->sa_family == AF_INET) {
     const struct sockaddr_in *in = (const struct sockaddr_in *)address;
     const uint32_t ip = ntohl(in->sin_addr.s_addr);
-    return ip != INADDR_ANY && (ip >> 24) != 127;
+    return ip != INADDR_ANY && (ip >> 24) != 127 && (ip >> 16) != 0xa9fe;
   }
   if (address->sa_family == AF_INET6) {
     const struct sockaddr_in6 *in = (const struct sockaddr_in6 *)address;
     return !IN6_IS_ADDR_UNSPECIFIED(&in->sin6_addr) &&
-           !IN6_IS_ADDR_LOOPBACK(&in->sin6_addr);
+           !IN6_IS_ADDR_LOOPBACK(&in->sin6_addr) &&
+           !IN6_IS_ADDR_LINKLOCAL(&in->sin6_addr);
   }
   return false;
 }
@@ -44,7 +45,7 @@ CAMLprim value logseq_native_network_online(value unit) {
   if (SUCCEEDED(init)) CoUninitialize();
   if (FAILED(status)) return Val_none;
   return caml_alloc_some(Val_bool(connected != VARIANT_FALSE));
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__APPLE__)
   struct ifaddrs *interfaces;
   if (getifaddrs(&interfaces) != 0) return Val_none;
 

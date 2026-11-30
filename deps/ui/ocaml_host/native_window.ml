@@ -12,6 +12,9 @@ external software_owned_bytes : int -> int = "logseq_native_software_owned_bytes
 external software_read : int -> bytes = "logseq_native_software_read"
 external software_hit : int -> bool = "logseq_native_software_hit"
 external software_dispose : int -> unit = "logseq_native_software_dispose"
+external install_accessibility : int -> nativeint * bool = "logseq_native_install_accessibility"
+external remove_accessibility : nativeint -> unit = "logseq_native_remove_accessibility"
+external accessibility_publishing : bool -> unit = "logseq_native_accessibility_publishing"
 
 type text_input = { window : Lui_sdl3.window; mutable held : bool; mutable wanted : bool; mutable active : bool }
 let text_input window =
