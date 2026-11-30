@@ -80,6 +80,7 @@ let area_display (b : Model.block) context : Lui_elements.t =
       match r with
       | None -> Lui_elements.spacer ~key:"hla-none" []
       | Some r ->
+          let clicked = ref None in
           D.el ~key:"hl-a" ~tag:"div" ~style_class:"hl-area"
               [ D.el ~key:"hl-ab" ~tag:"span"
                   ~style_class:"asset-action-bar"
@@ -102,16 +103,21 @@ let area_display (b : Model.block) context : Lui_elements.t =
                       ~data_attrs:[ ("tabindex", "-1") ]
                       ~icon:(`app "maximize")
                       ~on_press:(fun _ ->
-                        Asset_dom.open_image_lightbox ~source:r.src
+                        Asset_dom.open_image_lightbox ~selector:".hl-area img"
+                          ~clicked:!clicked ~source:r.src
                           ~alt:(r.asset_uuid ^ ".png"))
                       []
                   ]
-              ; Lui_elements.image ~key:"hl-img" ~url:r.src
-                  ?width:r.width ~alt:(r.asset_uuid ^ ".png")
-                  ~accessibility_identifier:
-                    ("hl-area-img-"
-                    ^ Option.value b.Model.block_uuid ~default:"")
-                  []
+              ; (fun context parent ->
+                  let node =
+                    Lui_elements.image ~key:"hl-img" ~url:r.src
+                      ?width:r.width ~alt:(r.asset_uuid ^ ".png")
+                      ~accessibility_identifier:
+                        ("hl-area-img-"
+                        ^ Option.value b.Model.block_uuid ~default:"")
+                      [] context parent in
+                  clicked := Some node;
+                  node)
               ]) (Signal.value (st))
 
 (* cljs hl-ref prefix-link — pointerdown opens the pdf at the hl

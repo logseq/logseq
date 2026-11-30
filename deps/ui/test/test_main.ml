@@ -38,6 +38,25 @@ let () =
      = "file:///C:/Zotero/%C3%A9%20%23.pdf")
 
 let () =
+  check "Hours that overflow seconds produce no timestamp"
+    (Render_inline.parse_timestamp
+       (string_of_int (max_int / 3600 + 1) ^ ":00:00") = None);
+  check "Hours outside the integer range produce no timestamp"
+    (Render_inline.parse_timestamp "999999999999999999999:00:00" = None);
+  let clock_at_limit offset =
+    let remainder = max_int mod 3600 + offset in
+    Printf.sprintf "%d:%02d:%02d" (max_int / 3600) (remainder / 60) (remainder mod 60)
+  in
+  check "The largest representable clock timestamp is accepted"
+    (Render_inline.parse_timestamp (clock_at_limit 0) = Some max_int);
+  check "A clock timestamp with overflowing minutes and seconds is rejected"
+    (Render_inline.parse_timestamp (clock_at_limit 1) = None);
+  check "Clock timestamp fields still reject out-of-range minutes"
+    (Render_inline.parse_timestamp "01:60:00" = None);
+  check "Clock timestamps still convert to seconds"
+    (Render_inline.parse_timestamp "01:02:03" = Some 3723)
+
+let () =
   List.iter (fun (email,expected) ->
     check ("email masking preserves complete Unicode graphemes: " ^ email)
       (Page_menu.mask_email email=expected))
