@@ -3292,7 +3292,7 @@ let () =
             | Some (scope, uuid) ->
               if !dom_buttons = 0 && not (Keyboard_capture.active ()) then begin
                 reveal id;
-                Editor_actions.enter_edit ~scope uuid (-1)
+                apply_patches (Native_embed.enter_block_editor ~scope uuid)
               end
             | None -> press id)
          | Scroll_to_visible -> reveal id
