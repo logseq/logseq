@@ -199,6 +199,24 @@ let line_separator value =
 
 let editor_doc editor = State.Editor_state.doc (View.state (Textarea.editor editor))
 
+let expand_empty_brackets =
+  (* The web close-brackets addon expands [] and {} on Enter. *)
+  let square = State.Utf16.of_utf8 "[]" in
+  let curly = State.Utf16.of_utf8 "{}" in
+  let command ~state ~dispatch =
+    let doc = State.Editor_state.doc state in
+    let inside_pair range =
+      State.Selection_range.is_empty range
+      && let pos = State.Selection_range.head range in
+         let pair = State.Text.slice_string doc ~from:(pos - 1) ~to_:(pos + 1) () in
+         State.Utf16.equal pair square || State.Utf16.equal pair curly
+    in
+    let ranges = State.Editor_selection.ranges (State.Editor_state.selection state) in
+    List.for_all inside_pair ranges
+    && Commands.Command_state.insert_newline_and_indent ~state ~dispatch
+  in
+  Commands.Command_view.of_state command
+
 let unfold_effects folds ~from ~to_ should_unfold =
   let effects = ref [] in
   State.Range_set.between folds ~from ~to_ (fun first last _ ->
@@ -385,6 +403,11 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
             outcome.prevent_default
         | (Input.Arrow_left | Input.Arrow_right) when mods.ctrl || mods.meta || mods.alt ->
             move_across_display key mods
+        | Input.Return when not (read_only || mods.shift || mods.ctrl || mods.meta || mods.alt) ->
+            let previous = (Textarea.snapshot editor).text in
+            let handled = expand_empty_brackets view in
+            if handled then publish_change previous;
+            handled
         | (Input.Backspace | Input.Delete) when not read_only ->
             if unfold_at_delete_boundary key then true
             else if key = Input.Backspace then begin

@@ -12919,7 +12919,16 @@ let () = with_test_entry (fun () ->
     check "Backspace between a bracket pair removes both brackets"
       (W.Ui.shadow ui = paired && W.Ui.caret ui = String.length paired);
     check "Bracket edits publish the resulting source, while closer skips do not"
-      (List.rev !published = [prefix; paired; paired ^ "[]"; paired]));
+      (List.rev !published = [prefix; paired; paired ^ "[]"; paired]);
+    let array = paired ^ ";\nconst items = [" in
+    input (W.Input.Paste ";\nconst items = ");
+    input (W.Input.Text_input "[");
+    input (W.Input.Key_down (W.Input.Return, W.Input.mods_none, false));
+    let expanded = array ^ "\n  \n]" in
+    check "Enter between square brackets opens an indented line and publishes it"
+      (W.Ui.shadow ui = expanded
+       && W.Ui.caret ui = String.length array + 3
+       && List.hd !published = expanded));
   print_endline "native code bracket pairing: OK")
 
 let () = with_test_entry (fun () ->
