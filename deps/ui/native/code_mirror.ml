@@ -35,7 +35,16 @@ let on_native_event uuid ~name ~value ~key =
 let calc_results_in_tree () = true
 
 let update_calc (_ : 'a) = ()
-let install () = ()
+
+let focus_block ~caret uuid =
+  match Ui_services.dom_query ("#edit-block-" ^ uuid) with
+  | Some el when Option.is_some (el.Ui_services.attr "data-lang") ->
+      el.Ui_services.focus ();
+      el.Ui_services.set_selection_range caret caret;
+      true
+  | _ -> false
+
+let install () = Editor_state.code_focus := focus_block
 
 (* -- copy button — block source is the stored block_title, no editor
    instance needed -- *)

@@ -122,7 +122,6 @@ Passed:
 Uncertain or caveated:
 
 - Property value commit/display feedback is confusing in both apps; the value eventually appeared, but the exact commit timing/gesture needs product-level UX review. Named property picker anchoring is fixed in this branch: native waits for asynchronous block measurement before choosing the picker position, so priority/status pickers open below the block like web instead of falling back to a centered modal. Real macOS validation passed for anchored priority selection and preserved the generic centered Add Property dialog.
-- Code-block hit testing/editing may be a UX issue beyond the known plain-text-vs-CodeMirror architecture difference.
 - Search palette footer text may differ because tips are randomized per mount; do not treat the original footer-text difference as a defect without a controlled comparison.
 - Page menu item differences (`Copy page URL`, publishing visibility) may be intentional host capability differences.
 - Quick-add focus/draft edge case after closing Help while quick add was open remains low-confidence and convoluted.
@@ -131,6 +130,7 @@ Uncertain or caveated:
 
 Follow-up runtime results:
 
+- Code-block slash-command focus is fixed in this branch: native now installs the textarea-backed code-editor focus provider, so choosing Code block focuses the mounted editor and immediate typing lands without an extra click. Real macOS validation also preserved ordinary editing focus, middle/blank hit testing, and Escape blur. The remaining plain-textarea-vs-CodeMirror richness difference is architectural.
 - Passed on Linux: WAV/MP3 playback, pause, seek, and live time/progress repaint render through native media controls in an isolated graph. MP4/H.264 continuous playback passes after slaving the pipeline to the system clock; the earlier stall was the frozen PulseAudio clock on the headless validation host, not a decoder problem. Remaining caveat: MP4 playback startup took about 2–3 seconds in the headless PulseAudio validation VM; the Windows platform backend remains unimplemented; macOS video plays visually through LUI media and its audio track is now routed through the merged AVPlayer-backed transport; physical audible output remains unverified on the headless validation host.
 - Failed: custom CSS text entry accepted `body { background: red !important; }`, but no visual change occurred.
 - Passed with caveat: block context-menu ArrowDown/Enter opened `Open in sidebar`. The later ArrowLeft/ArrowRight, Shift+Tab, and repeated-Tab failures in this bullet were historical pre-fix results; they are superseded by the fixed context-menu keyboard row above. Restoration of the previously focused element is fixed; deeper non-picker nested-list traversal is validated for the single level this surface exposes (see the context-menu keyboard row).
