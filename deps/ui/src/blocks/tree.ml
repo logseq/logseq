@@ -487,7 +487,7 @@ let block_bg_css = function
   | "gray" -> "var(--ls-highlight-color-gray, #e8e8e8)"
   | c -> c
 
-let content_el ?highlight ~editable uuid (b : Model.block) : t =
+let content_el ?highlight ~scope ~editable uuid (b : Model.block) : t =
   (* style width:100% — cljs parity (block.cljs): gives the inline element a
      nonzero box so empty blocks stay clickable. cursor:text in the style
      string is ignored by the native host; the cursor prop is what it
@@ -503,6 +503,7 @@ let content_el ?highlight ~editable uuid (b : Model.block) : t =
             cursor:text;max-width:100%" )
        ; ( "data-type"
          , Option.value b.Model.block_ls_type ~default:"default" ) ]
+       @ (if editable then [ ("data-edit-scope", scope) ] else [])
        @
        match b.Model.block_hl_color with
        | Some c -> [ ("data-hl-color", c) ]
@@ -565,7 +566,8 @@ let content_wrapper ?highlight ~scope ~editable uuid (b : Model.block) : t =
     ~data_attrs:[ ("style", "user-select:text;overflow-x:visible") ]
     [ Jump_state.target ~enabled:editable ~key:"content"
         ~owner:(Jump_state.owner ~scope ~container:uuid)
-        ~activate:(fun () -> Editor_actions.enter_edit ~scope uuid (-1)) (content_el ?highlight ~editable uuid b)
+        ~activate:(fun () -> Editor_actions.enter_edit ~scope uuid (-1))
+        (content_el ?highlight ~scope ~editable uuid b)
     ; row ~key:("bic-" ^ uuid) ~cross:`center []
     ]
 
