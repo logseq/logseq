@@ -12904,12 +12904,14 @@ let () = with_test_entry (fun () ->
     W.Ui.set_focused ui store node;
     let input event = ignore (W.Ui.handle ui store rects event) in
     let prefix = "// café 😀\n" in
+    let paired = prefix ^ "()" in
     input (W.Input.Paste prefix);
     input (W.Input.Text_input "(");
     check "Typing an opener pairs it with the caret inside the pair"
-      (W.Ui.shadow ui = prefix ^ "()" && W.Ui.caret ui = String.length prefix + 1);
+      (W.Ui.shadow ui = paired && W.Ui.caret ui = String.length prefix + 1);
+    check "Typing an opener publishes the paired source"
+      (!published = [paired; prefix]);
     input (W.Input.Text_input ")");
-    let paired = prefix ^ "()" in
     check "Typing a generated closer skips it"
       (W.Ui.shadow ui = paired && W.Ui.caret ui = String.length paired);
     input (W.Input.Text_input "[");
