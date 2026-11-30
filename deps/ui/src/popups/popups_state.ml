@@ -1641,9 +1641,9 @@ let on_buffer_change ?before t ~deleted uuid =
             else ()
 
 (* the event funnel in editor_keys calls through the live layer *)
-let on_model_input ?before ~deleted uuid =
+let on_model_input ?before ?(typing = true) ~deleted uuid =
   match !active with
-  | Some t -> on_buffer_change ?before t ~deleted uuid
+  | Some t -> if typing then on_buffer_change ?before t ~deleted uuid else close_ac t
   | None -> ()
 
 type page_ref_range = { start_off : int; end_off : int }
