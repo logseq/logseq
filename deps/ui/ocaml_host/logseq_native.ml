@@ -2450,6 +2450,11 @@ let () =
     | 20 ->
       always_on_top := not !always_on_top;
       always_on_top_dirty := true
+    | 21 -> Native_embed.platform_event "menu-open-settings\n{}"
+    | 22 -> Native_embed.platform_event "menu-toggle-right-sidebar\n{}"
+    | 23 -> Native_embed.platform_event "menu-toggle-wide-mode\n{}"
+    | 24 ->
+      Native_embed.platform_event "menu-open-settings\n{\"tab\":\"keymap\"}"
     | _ -> ()
   in
   Callback.register "ocaml_host_menu_command" menu_command;

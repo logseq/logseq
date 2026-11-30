@@ -28,12 +28,14 @@ let install () =
       in
       (match tab with
       | Some t ->
-          (* survives the mount-time activate which defaults the tab *)
+          let already_open = Dialogs_state.is_open "settings" in
+          (* A closed dialog consumes pending_tab in its mount-time
+             activate. Consuming it here instead lets that activation
+             overwrite the requested tab with the general default when
+             the platform event runs inside an outer flush. *)
           Settings_state.open_at t;
           Dialogs_state.open_ "settings";
-          if Settings_state.ready () then (
-            (* pane already mounted — switch live and drop the pending
-               request so the next open still defaults to general *)
+          if already_open then (
             Settings_state.set_tab t;
             Settings_state.clear_pending_tab ())
       | None -> Dialogs_state.open_ "settings"))

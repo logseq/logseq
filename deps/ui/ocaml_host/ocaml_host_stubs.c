@@ -524,7 +524,11 @@ enum {
   kMenuClose,
   kMenuHelp,
   kMenuNewWindow,
-  kMenuAlwaysOnTop
+  kMenuAlwaysOnTop,
+  kMenuSettings,
+  kMenuToggleRightSidebar,
+  kMenuToggleWideMode,
+  kMenuKeyboardShortcuts
 };
 
 static id logseq_menu_target = nil;
@@ -548,9 +552,10 @@ static bool logseq_menu_key_equivalent(id sender, id event) {
 static void logseq_menu_dispatch(id sender, id event) {
   long tag = ((long (*)(id, SEL))objc_msgSend)(sender,
                                                sel_registerName("tag"));
-  /* SDL already receives physical Edit shortcuts. Only direct menu
-     actions need a synthetic key; reinjecting an equivalent executes twice. */
-  if (tag >= kMenuUndo && tag <= kMenuSelectAll &&
+  /* SDL already receives physical Edit and Settings shortcuts. Only
+     direct menu actions need a synthetic key; reinjecting an equivalent
+     executes the in-app binding and the menu command together. */
+  if (((tag >= kMenuUndo && tag <= kMenuSelectAll) || tag == kMenuSettings) &&
       logseq_menu_key_equivalent(sender, event)) return;
   /* AppKit also dispatches menus inside SDL's unlocked event wait. */
   bool acquire = Caml_state_opt == NULL;
@@ -663,6 +668,8 @@ CAMLprim void logseq_native_install_menus(void) {
     id appm = menu_add_submenu(main, "Logseq");
     menu_add_item(appm, "About Logseq", "", 0, kMenuAbout);
     menu_add_sep(appm);
+    menu_add_item(appm, "Settings\xE2\x80\xA6", ",", modCmd, kMenuSettings);
+    menu_add_sep(appm);
     menu_add_item(appm, "Hide Logseq", "h", modCmd, kMenuHide);
     menu_add_item(appm, "Hide Others", "h", modCmd | modOpt,
                   kMenuHideOthers);
@@ -683,10 +690,12 @@ CAMLprim void logseq_native_install_menus(void) {
     /* AppKit injects its own stateful fullscreen item for fullscreen-capable
        windows. Adding another static item duplicates it and never changes to
        Exit Full Screen. */
-    /* No key equivalent: the app's own binding is the "t l" sequence,
-       which a single NSMenuItem accelerator cannot express. */
-    menu_add_item(view, "Toggle Left Sidebar", "", 0,
+    menu_add_item(view, "Toggle Left Sidebar", "l", modCmd | modShift,
                   kMenuToggleSidebar);
+    menu_add_item(view, "Toggle Right Sidebar", "r", modCmd | modShift,
+                  kMenuToggleRightSidebar);
+    menu_add_item(view, "Toggle Wide Mode", "", 0, kMenuToggleWideMode);
+    menu_add_sep(view);
     menu_add_item(view, "Reload Page", "r", modCmd, kMenuReload);
 
     id winm = menu_add_submenu(main, "Window");
@@ -702,6 +711,8 @@ CAMLprim void logseq_native_install_menus(void) {
         app, sel_registerName("setWindowsMenu:"), winm);
 
     id help = menu_add_submenu(main, "Help");
+    menu_add_item(help, "Keyboard Shortcuts", "", 0,
+                  kMenuKeyboardShortcuts);
     menu_add_item(help, "Logseq Documentation", "", 0, kMenuHelp);
     ((void (*)(id, SEL, id))objc_msgSend)(
         app, sel_registerName("setHelpMenu:"), help);
