@@ -3180,10 +3180,12 @@ let () =
   let linux_block_edit_target (node : Lui_a11y.node_a11y) =
     match node.role, node.name, !Platform.event_target_of node.id with
     | Static_text, Some name, Some target
-      when String.trim name <> "" && name <> "\u{200b}"
-           && not (Editor_keys.readonly_block_target target)
-           && Dom_ext.closest target Editor_keys.block_edit_exclusions = None ->
-      ax_edit_target node
+      when String.trim name <> "" && name <> "\u{200b}" ->
+      let target = Ui_dom_native.el_of target in
+      if Editor_keys.readonly_block_target (Some target)
+         || target.Ui_services.closest Editor_keys.block_edit_exclusions <> None
+      then None
+      else ax_edit_target node
     | _ -> None
   in
   let linux_a11y =
