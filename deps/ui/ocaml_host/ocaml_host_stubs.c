@@ -491,6 +491,12 @@ static void logseq_ax_set_label(id element, SEL selector, id label) {
     &super, selector, logseq_ax_secure_field(element) ? nil : label);
 }
 
+static void logseq_ax_set_character_count(id element, SEL selector, long count) {
+  struct objc_super super = {element, class_getSuperclass(objc_getClass("LuiAxElement"))};
+  ((void (*)(struct objc_super *, SEL, long))objc_msgSendSuper)(
+    &super, selector, logseq_ax_secure_field(element) ? 0 : count);
+}
+
 static void logseq_ax_set_disclosed(id element, SEL selector, BOOL disclosed) {
   if (logseq_ax_publishing) {
     struct objc_super super = {element, class_getSuperclass(objc_getClass("LuiAxElement"))};
@@ -624,14 +630,18 @@ CAMLprim value logseq_native_install_accessibility(value id_v) {
     Class element = objc_getClass("LuiAxElement");
     SEL set_value = sel_registerName("setAccessibilityValue:");
     SEL set_label = sel_registerName("setAccessibilityLabel:");
+    SEL set_character_count = sel_registerName("setAccessibilityNumberOfCharacters:");
     SEL set_disclosed = sel_registerName("setAccessibilityDisclosed:");
     Method value_method = element ? class_getInstanceMethod(element, set_value) : NULL;
     Method label_method = element ? class_getInstanceMethod(element, set_label) : NULL;
+    Method count_method = element ? class_getInstanceMethod(element, set_character_count) : NULL;
     Method disclosed_method = element ? class_getInstanceMethod(element, set_disclosed) : NULL;
-    if (!value_method || !label_method || !disclosed_method)
+    if (!value_method || !label_method || !count_method || !disclosed_method)
       caml_failwith("LUI accessibility setters are unavailable");
     class_replaceMethod(element, set_label, (IMP)logseq_ax_set_label,
                         method_getTypeEncoding(label_method));
+    class_replaceMethod(element, set_character_count, (IMP)logseq_ax_set_character_count,
+                        method_getTypeEncoding(count_method));
     logseq_ax_value_setter = method_setImplementation(value_method, (IMP)logseq_ax_set_value);
     logseq_ax_disclosed_setter =
       method_setImplementation(disclosed_method, (IMP)logseq_ax_set_disclosed);
