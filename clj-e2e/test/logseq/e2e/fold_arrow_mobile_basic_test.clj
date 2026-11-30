@@ -124,7 +124,9 @@
       (assert/assert-is-visible
        (loc/filter ".custom-query-results" :has-text "Live query (1)"))
       (select-list-view!)
-      (let [result-q (format ".custom-query-results #ls-block-%s" task-uuid)]
+      (let [query-q ".ls-page-blocks .ls-block:has(.custom-query-results)"
+            result-q (format ".custom-query-results #ls-block-%s" task-uuid)]
+        (assert-own-fold-arrow-visible query-q)
         (assert/assert-is-visible result-q)
         (is (= "false" (haschild result-q)))
         (assert-own-fold-arrow-hidden result-q))
@@ -133,7 +135,8 @@
       (assert/assert-is-visible task-q)
       (is (= "false" (haschild task-q)))
       (assert-own-fold-arrow-hidden task-q)
-      (is (not= "true" (.getAttribute (w/-query task-q) "data-collapsed"))))))
+      (assert/assert-is-hidden
+       (str task-q " > .block-main-container > .block-control-wrap .rotating-arrow.collapsed")))))
 
 (deftest text-vs-checkbox-and-nested-checkbox-fold-arrows-test
   (testing "Text and Checkbox property blocks, including a nested Checkbox, have no fold arrow"

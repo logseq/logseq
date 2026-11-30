@@ -1377,8 +1377,14 @@
       (is (true? (has-children? "plain parent")))
       (is (false? (has-children? "kid")))
       (is (false? (has-children? "plain child")))
-      (is (false? (:block.temp/has-children?
-                   (:block (block-handler/get-block-and-children
-                            @conn (:block/uuid (block-by-title "text only"))
-                            {:children? false}))))
-          "get-block-and-children uses the same outline-child filter"))))
+      (let [loaded (fn [title]
+                     (:block (block-handler/get-block-and-children
+                              @conn (:block/uuid (block-by-title title))
+                              {:children? false})))]
+        (is (false? (:block.temp/has-children? (loaded "text only")))
+            "get-block-and-children uses the same outline-child filter")
+        (is (true? (:block.temp/has-property-value-children? (loaded "text only")))
+            "Text values still flag property-value children for Backspace merge")
+        (is (true? (:block.temp/has-property-value-children? (loaded "query only"))))
+        (is (false? (:block.temp/has-property-value-children? (loaded "checkbox only"))))
+        (is (false? (:block.temp/has-property-value-children? (loaded "plain parent"))))))))

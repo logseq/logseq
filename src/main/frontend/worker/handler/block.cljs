@@ -105,6 +105,16 @@
            (not (hidden-membership-child? db e)))
          (d/datoms db :avet :block/parent block-id))))
 
+(defn- block-has-property-value-children?
+  "Parented property-value / closed-value blocks. Outline-only has-children?
+   ignores these, but Backspace merge still needs them so it does not drop
+   Text/URL/query values when joining across a parent boundary."
+  [db block-id]
+  (boolean
+   (some (fn [{:keys [e]}]
+           (hidden-membership-child? db e))
+         (d/datoms db :avet :block/parent block-id))))
+
 (defn- block-revision
   [db eid]
   (let [revision (eavt-scalar db eid :block/tx-id)]
@@ -630,7 +640,9 @@
                    (assoc :block.temp/refs-count (common-initial-data/get-block-refs-count db (:db/id block)))
                    (not include-property-block?)
                    (assoc :block.temp/has-children?
-                          (block-has-children? db (:db/id block))))]
+                          (block-has-children? db (:db/id block))
+                          :block.temp/has-property-value-children?
+                          (block-has-property-value-children? db (:db/id block))))]
       (cond-> {:block block'}
         children?
         (assoc :children children')))))
