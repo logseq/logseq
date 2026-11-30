@@ -1050,6 +1050,12 @@ let () =
     let bounds = Host_interaction.content_bounds ~store:(store_of ()) ~rect_of:engine_rect id in
     Hashtbl.replace content_bounds id bounds; bounds
   in
+  let update_scroll_caps id =
+    let _, _, right, bottom = content_box id in
+    let x, y = Host_interaction.scroll_extent (engine_rect id) ~right ~bottom in
+    Ui.set_scroll_cap ui id y;
+    Ui.set_scroll_cap_x ui id x
+  in
   let window_thumb = ref None in
   let window_thumb_offset store id =
     match !window_thumb with
@@ -1324,6 +1330,7 @@ let () =
         flush channel) layout_trace;
       let started = perf_s () and before = stat_syncs t in
       sync ?scale ?measure ?text_flow ?image_measure ?hidden ?ctx_anchor ?vport ?anchor_shift ~width ~height t store;
+      Asset_dom.apply_lightbox_wheel_anchor ();
       metrics.layout_ms <- (perf_s () -. started) *. 1000.;
       let runs = stat_syncs t - before in
       (match layout_capture_path with
@@ -1601,13 +1608,7 @@ let () =
         rects;
       incr hit_epoch;
       Lui_store.iter_preorder store (fun id ->
-        if Ui.scrollable store id then begin
-          let cr = engine_rect id in
-          let _, _, right, bottom = content_box id in
-          let x,y = Host_interaction.scroll_extent cr ~right ~bottom in
-          Ui.set_scroll_cap ui id y;
-          Ui.set_scroll_cap_x ui id x
-        end);
+        if Ui.scrollable store id then update_scroll_caps id);
       Ui.notify_layout ui
       ; Native_window.set_drag_regions (Sdl.get_window_id !win)
           (Native_window.drag_regions ~store ~rect_of:engine_rect ~scale:!scale_cell
@@ -2698,9 +2699,41 @@ let () =
             | Input.Page_up -> request (target -. 0.9 *. (engine_rect scroll).Lui_scene.h)
             | _ -> false)
       | _ -> false in
+  (* The fitted image and the scroll view have different geometry.
+     Capture the image-space point now and use the next layout to place it. *)
+  let capture_lightbox_wheel_anchor () =
+    let find = Lui_store.find_identifier store in
+    let image = match find Asset_dom.lightbox_zoomed_image_id with
+      | Some _ as zoomed -> zoomed
+      | None -> find Asset_dom.lightbox_image_id in
+    match Option.bind image shifted_layout_rect with
+    | Some before when not (Lui_scene.rect_empty before) ->
+        let x, y = Ui.pointer ui in
+        let x = x *. !scale_cell and y = y *. !scale_cell in
+        let u = (x -. before.x) /. before.w in
+        let v = (y -. before.y) /. before.h in
+        Some (fun () ->
+          match find Asset_dom.lightbox_scroll_id,
+                find Asset_dom.lightbox_zoomed_image_id with
+          | Some scroll, Some image ->
+              (* Use the new scroll limits before converting the image
+                 point into a device-pixel scroll adjustment. *)
+              Hashtbl.remove content_bounds scroll;
+              update_scroll_caps scroll;
+              (match shifted_layout_rect image with
+               | Some after when not (Lui_scene.rect_empty after) ->
+                   ignore (Ui.scroll_by ~axis:X ui store scroll (after.x +. u *. after.w -. x));
+                   ignore (Ui.scroll_by ui store scroll (after.y +. v *. after.h -. y));
+                   Host_interaction.prepare_paint ui host
+               | _ -> ())
+          | _ -> ())
+    | _ -> None
+  in
   let handle_input input =
     match input with
-    | Input.Wheel_mods (_, dy, mods) when mods.ctrl && Asset_dom.zoom_lightbox_by_wheel dy ->
+    | Input.Wheel_mods (_, dy, mods)
+      when mods.ctrl
+           && Asset_dom.zoom_lightbox_by_wheel ~capture_anchor:capture_lightbox_wheel_anchor dy ->
         on_component_input (); []
     | _ when handle_windowed_input input -> on_component_input (); []
     | _ -> handle_input input
