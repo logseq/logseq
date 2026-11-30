@@ -78,4 +78,11 @@ let rec show ~anchor ~column_width (block : Model.block) =
               (row ~width ~max_width:width ~padding_vertical:2
                 ~min_width:0 ~style_class:"ls-table-block"
                 [Editor_surface.mount uuid scope])]) ctx parent));
-      A.enter_edit ~scope ~submit_on_enter:true uuid (String.length block.Model.block_title)
+      (* Native press activation can run before the originating mousedown
+         reaches the document blur handler. Deferring edit activation lets
+         that gesture finish first; otherwise the same opening click is
+         treated as an outside click and immediately blur-commits the new
+         table editor. *)
+      ignore (Ui_services.timers_timeout (fun () ->
+        if owns session then
+          A.enter_edit ~scope ~submit_on_enter:true ~title:block.Model.block_title uuid (-1)) 0)
