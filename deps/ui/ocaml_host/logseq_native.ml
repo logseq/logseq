@@ -2876,13 +2876,11 @@ let () =
   Text_engine.bind_input text_engine ui;
   Ui.set_content_rect ui engine_rect;
   let a11y =
-    Host_platform.Accessibility.start ~store ~dispatch:(fun event ->
+    Host_platform.Accessibility.start ~ui ~store ~dispatch:(fun event ->
       apply_action (Dispatch event))
       ~focus:(fun id ->
-        if Lui_store.mem store id && Lui_window.node_enabled store id then begin
-          Ui.set_focused ui store id;
-          apply_action (Focus_changed id)
-        end)
+        Ui.set_focused ~kbd:true ui store id;
+        apply_action (Focus_changed id))
   in
   (* Host_requests env: the dom-op/platform-request sink. *)
   native_menu_theme (!Theme_vars.mode = Lui_theme.Dark);
