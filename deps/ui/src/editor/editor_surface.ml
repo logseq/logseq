@@ -19,7 +19,7 @@ open Lui_elements
 
 module S = Editor_state
 
-let mount ?(cls = "") ?owner uuid scope : t =
+let mount ?(cls = "") ?owner ?left_gutter uuid scope : t =
  fun ctx parent ->
   let accepts (e : S.editing) =
     e.S.uuid = uuid && e.S.scope = scope
@@ -81,9 +81,8 @@ let mount ?(cls = "") ?owner uuid scope : t =
                   Editor_sink.select_range uuid e.S.model.caret
                     e.S.model.caret)
           | _ -> ())));
-    (Ui_parts.editor_wrapper ~key:("ew-" ^ uuid)
-    ~id:("editor-edit-block-" ^ uuid)
-    [ Edit_view.view_with_scope ~scope:(Some scope) ~model:model_sig
+  let editor =
+    Edit_view.view_with_scope ~scope:(Some scope) ~model:model_sig
         ~frame:(Signal.value (frame)) ~block_id:uuid ~cls
         ~on_input:(fun input ->
           match owner, !epoch, S.editing () with
@@ -93,5 +92,15 @@ let mount ?(cls = "") ?owner uuid scope : t =
               && accepts live && mounted == live.S.epoch && owner#current ->
               !(S.surface_input) frame uuid input
           | _ -> ())
-    ])
-    ctx parent
+  in
+  let editor_with_gutter =
+    match left_gutter with
+    | None -> editor
+    | Some inset ->
+        (* Give the editor the surrounding gutter without moving its text. *)
+        Ui_components.with_props
+          [ Ui_components.Prop.margin_left (-inset)
+          ; Ui_components.Prop.padding_left inset ] editor
+  in
+  Ui_parts.editor_wrapper ~key:("ew-" ^ uuid)
+    ~id:("editor-edit-block-" ^ uuid) [editor_with_gutter] ctx parent

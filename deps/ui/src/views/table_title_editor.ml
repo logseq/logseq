@@ -61,14 +61,15 @@ let rec show ~anchor ~column_width (block : Model.block) =
       let width = max 160 column_width - 18 in
       (* The reference card adds four-point padding, a one-point border and
          six trailing points around its column-width-minus-eighteen content. *)
-      let card_inset = 5 in
+      let card_padding = 4 in
+      let card_inset = card_padding + 1 in
       ignore (P.push (fun ctx parent ->
         Signal.on_dispose ctx.Lui_ui.ui_scope (fun () -> close session);
         Ui_components.with_props [Ui_components.card_shadow;Ui_components.Prop.padding_right 10]
           (popover ~accessibility_identifier:"ls-table-block-editor"
             ~target:(Anchor { side = `below; source = Target anchor;
               align = `center; offset = (-.float_of_int (32 + card_inset)); align_offset = 0. })
-            ~width:(width + 16) ~max_width:(width + 16) ~padding:4
+            ~width:(width + 16) ~max_width:(width + 16) ~padding:card_padding
             ~background:"hsl(var(--popover))"
             ~foreground:"hsl(var(--popover-foreground))" ~border_width:1
             ~border_color:"hsl(var(--border))" ~corner_radius:6
@@ -77,7 +78,7 @@ let rec show ~anchor ~column_width (block : Model.block) =
             [Ui_components.with_props [Ui_components.Prop.padding_right 4]
               (row ~width ~max_width:width ~padding_vertical:2
                 ~min_width:0 ~style_class:"ls-table-block"
-                [Editor_surface.mount uuid scope])]) ctx parent));
+                [Editor_surface.mount ~left_gutter:card_padding uuid scope])]) ctx parent));
       (* Native press activation can run before the originating mousedown
          reaches the document blur handler. Deferring edit activation lets
          that gesture finish first; otherwise the same opening click is
