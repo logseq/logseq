@@ -1759,17 +1759,22 @@ let () =
         in
         (match press with
          | Some (_, _, ((node, (first, _)) as target))
-           when not dragging && fold_at ~x ~y = Some target ->
+           when not dragging && Ui.sel_anchor ui = Ui.caret ui
+                && fold_at ~x ~y = Some target ->
              Logseq_codemirror.unfold_placeholder ~node ~first
          | _ -> ());
         actions
       | Input.Move (x, y) ->
+        let actions =
+          Ui.handle ~spatial:(spatial_index ()) ~on_component_input ui store rects input
+        in
         (match !fold_press with
          | Some (start_x, start_y, _)
-           when abs_float (x -. start_x) > 4. || abs_float (y -. start_y) > 4. ->
+           when Ui.sel_anchor ui <> Ui.caret ui
+                || abs_float (x -. start_x) > 4. || abs_float (y -. start_y) > 4. ->
              fold_press := None
          | _ -> ());
-        Ui.handle ~spatial:(spatial_index ()) ~on_component_input ui store rects input
+        actions
       | Input.Button_down _ | Input.Button_up _
       | Input.Wheel _ | Input.Wheel_mods _ ->
         Ui.handle ~spatial:(spatial_index ()) ~on_component_input ui store rects input
