@@ -916,6 +916,23 @@ let open_for_block uuid =
    straight to the value-editing phase for the named property — a
    dedicated picker (date input, closed-value select, node select) —
    across the whole block selection *)
+(* Measure through the per-request DOM task instead of the element's
+   fire-and-poll rect cache. A dialog that closes before completion can
+   otherwise leave an unconsumed pre-scroll rect for the next opening. *)
+let measure_block_anchor uuid ~ok ~fallback =
+  ignore
+    (Ui_task.catch
+       (Ui_task.bind
+          (Ui_services.dom_measure_rect ("ls-block-" ^ uuid))
+          (fun ((rx, ry, rw, rh) as rect) ->
+            if rx <> 0. || ry <> 0. || rw <> 0. || rh <> 0. then ok rect
+            else fallback ();
+            Ui_task.resolve ()))
+       (fun error ->
+         Ui_services.log_error ("property block measurement failed", error);
+         fallback ();
+         Ui_task.resolve ()))
+
 let open_for_block_with_property ?context_revision ?scope ?view_parent ?on_close
     ?(placement=Centered) ~uuids uuid ~ident =
   retire_open ();
@@ -1005,10 +1022,7 @@ let open_for_block_with_property ?context_revision ?scope ?view_parent ?on_close
      Js.Promise.resolve (Ok (prop, closed)))
   in
   (* cljs :editor/new-property {:property-key _} anchors at the block;
-     Centered would show the "Add or change property" dialog title. The
-     native host answers rect() asynchronously, so wait for that
-     measurement instead of mistaking the first empty rect for a missing
-     anchor and opening a centered modal. *)
+     Centered would show the "Add or change property" dialog title. *)
   let open_value target p =
     let open_now placement =
       finish ();
@@ -1020,21 +1034,11 @@ let open_for_block_with_property ?context_revision ?scope ?view_parent ?on_close
           Ui_services.dom_query
             (".ls-block[data-blockid='" ^ uuid ^ "']")
         with
-        | Some blk ->
-            let rec open_measured tries_left =
-              if not (valid ()) then finish ()
-              else if tries_left > 0 && blk.Ui_services.rect_pending () then
-                ignore
-                  (Ui_services.timers_timeout
-                     (fun () -> open_measured (tries_left - 1)) 32)
-              else
-                let rx, ry, rw, rh = blk.Ui_services.rect () in
-                open_now
-                  (if rx <> 0. || ry <> 0. || rw <> 0. || rh <> 0. then
-                     Point (rx +. 24., ry +. rh +. 4.)
-                   else Centered)
-            in
-            open_measured 4
+        | Some _ ->
+            measure_block_anchor uuid
+              ~ok:(fun (rx, ry, _rw, rh) ->
+                if valid () then open_now (Point (rx +. 24., ry +. rh +. 4.)))
+              ~fallback:(fun () -> if valid () then open_now Centered)
         | None -> open_now Centered)
     | other -> open_now other
   in
@@ -1071,24 +1075,17 @@ let open_for_current () =
         | None -> None
       in
       (match anchor_el with
-       | Some blk ->
-           (* cljs anchors the picker at the block's content
-              left-bottom (cal_pos recipe: block x+24, bottom+4) — the
-              native host answers rect() asynchronously, so measure
-              with the same retry as open_for_anchor_el instead of
-              anchoring at the pending (0,0,0,0) read *)
-           let rec open_measured tries_left =
-             if tries_left > 0 && blk.Ui_services.rect_pending () then
-               ignore
-                 (Ui_services.timers_timeout
-                    (fun () -> open_measured (tries_left - 1))
-                    32)
-             else
-               let rx, ry, rw, rh = blk.Ui_services.rect () in
-               if rx <> 0. || ry <> 0. || rw <> 0. || rh <> 0. then
-                 open_dialog ~anchor:(rx +. 24., ry +. rh +. 4.) t
-               else open_dialog t
-           in
-           open_measured 4
+       | Some _ ->
+           (* cljs anchors the picker at the block's content left-bottom
+              (cal_pos recipe: block x+24, bottom+4). The lookup proves
+              the editor still names this block, while the per-request
+              measurement cannot be confused with a prior opening. *)
+           (match Editor_state.editing_uuid () with
+            | Some editing_uuid ->
+                measure_block_anchor editing_uuid
+                  ~ok:(fun (rx, ry, _rw, rh) ->
+                    open_dialog ~anchor:(rx +. 24., ry +. rh +. 4.) t)
+                  ~fallback:(fun () -> open_dialog t)
+            | None -> open_dialog t)
        | None -> open_dialog t)
   | None -> ()
