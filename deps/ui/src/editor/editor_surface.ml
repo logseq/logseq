@@ -93,7 +93,7 @@ let mount ?(cls = "") ?owner ?left_gutter uuid scope : t =
               !(S.surface_input) frame uuid input
           | _ -> ())
   in
-  let editor =
+  let editor_with_gutter =
     match left_gutter with
     | None -> editor
     | Some inset ->
@@ -103,4 +103,4 @@ let mount ?(cls = "") ?owner ?left_gutter uuid scope : t =
           ; Ui_components.Prop.padding_left inset ] editor
   in
   Ui_parts.editor_wrapper ~key:("ew-" ^ uuid)
-    ~id:("editor-edit-block-" ^ uuid) [editor] ctx parent
+    ~id:("editor-edit-block-" ^ uuid) [editor_with_gutter] ctx parent
