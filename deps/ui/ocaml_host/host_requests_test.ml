@@ -12662,6 +12662,16 @@ let () =
     check "Readable directory import enumeration has no errors" (!errors = []));
   print_endline "native directory import path filtering: OK"
 
+let () =
+  match Render.src_block_with_save "```ocaml\r\nlet a = 1\r\n```" with
+  | Some (_, source, save_source, _) ->
+      check "The closing CRLF is outside the Markdown code source"
+        (source = "let a = 1");
+      check "Adding a line to a one-line CRLF fence preserves CRLF"
+        (save_source "let a = 1\nlet b = 2"
+         = "```ocaml\r\nlet a = 1\r\nlet b = 2\r\n```")
+  | None -> failwith "Could not parse a Markdown CRLF code fence"
+
 let () = with_test_entry (fun () ->
   let store = Lui_store.create () and errors = ref [] in
   let module W = Lui_window in
