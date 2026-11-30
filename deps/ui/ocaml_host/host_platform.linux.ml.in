@@ -15,11 +15,24 @@ end
 module Accessibility = struct
   type t = Lui_ax_linux.t option
 
-  let start ~ui ~store ~dispatch ~focus : t =
+  let start ~ui ~store ~dispatch ~focus ~rect ~scale ~window : t =
     let bridge = Lui_ax_linux.create ~toolkit_name:"Logseq" () in
     let transport = Lui_ax_linux.connect bridge in
     match transport, Lui_ax_linux.desktop_ref bridge with
     | A11y_bus, Some _ ->
+        let bounds id =
+          Option.map (fun (r : Lui_scene.rect) ->
+            let scale = scale () in
+            let pixel v = int_of_float (Float.round (v /. scale)) in
+            let x = pixel r.x and y = pixel r.y in
+            { Lui_ax_linux.x; y;
+              width = pixel (r.x +. r.w) - x;
+              height = pixel (r.y +. r.h) - y })
+            (rect id)
+        in
+        Lui_ax_linux.on_component_geometry bridge ~bounds
+          ~window_origin:(fun () ->
+            Result.to_option (Lui_sdl3.get_window_position (window ())));
         Lui_ax_linux.attach bridge (Lui_a11y.of_store store);
         let accepts_input = Lui_window.Ui.accepts_accessibility_input ui store in
         Lui_ax_linux.on_action_request bridge (fun id action ->

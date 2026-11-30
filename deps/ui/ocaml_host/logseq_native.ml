@@ -2882,8 +2882,9 @@ let () =
   Text_engine.bind_input text_engine ui;
   Ui.set_content_rect ui engine_rect;
   let a11y =
-    Host_platform.Accessibility.start ~ui ~store ~dispatch:(fun event ->
-      apply_action (Dispatch event))
+    Host_platform.Accessibility.start ~ui ~store ~rect:shifted_layout_rect
+      ~scale:(fun () -> !scale_cell) ~window:(fun () -> !win)
+      ~dispatch:(fun event -> apply_action (Dispatch event))
       ~focus:(fun id ->
         if !window_has_focus then begin
           Ui.set_focused ~kbd:true ui store id;
