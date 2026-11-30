@@ -2895,6 +2895,8 @@ let () =
   Text_engine.bind_input text_engine ui;
   Ui.set_content_rect ui engine_rect;
   let a11y = Lui_a11y.of_store store in
+  let ax_frames = Hashtbl.create 64 in
+  let ax_frame id = Option.value (Hashtbl.find_opt ax_frames id) ~default:Rects.zero in
   let ax_scale = ref (1., 1.) in
   let update_ax_scale () =
     let w, h = Sdl.get_window_size !win in
@@ -2907,7 +2909,7 @@ let () =
     if Sys.win32 then begin
       update_ax_scale ();
       let frame_of id =
-        let frame = shifted_rect id |> clip_webview_frame id in
+        let frame = ax_frame id in
         let sx, sy = !ax_scale in
         Some { Lui_ax_windows.x = frame.x *. sx; y = frame.y *. sy;
                w = frame.w *. sx; h = frame.h *. sy }
@@ -2915,17 +2917,15 @@ let () =
       Some (Lui_ax_windows.attach ~frame_of a11y (native_ax_window (Sdl.get_window_id !win)))
     end else None
   in
-  let ax_focus = ref 0 in
   let publish_accessibility f =
     Native_window.accessibility_publishing true;
     Fun.protect f ~finally:(fun () -> Native_window.accessibility_publishing false)
   in
-  let ax_frames = Hashtbl.create 64 in
   let ax_bridge =
     if Host_platform.is_macos then begin
       let view, flipped = Native_window.install_accessibility (Sdl.get_window_id !win) in
       let frame_of id =
-        let r = Option.value (Hashtbl.find_opt ax_frames id) ~default:Rects.zero in
+        let r = ax_frame id in
         let s = !scale_cell in
         let r = Lui_ax.{ x = r.x /. s; y = r.y /. s; w = r.w /. s; h = r.h /. s } in
         Some (if flipped then r else Lui_ax.y_flip ~container_height:(float !win_h) r)
@@ -2937,20 +2937,14 @@ let () =
   let sync_accessibility () =
     match ax_bridge, ax_window with
     | None, None -> ignore (Lui_a11y.sync a11y)
-    | None, Some bridge ->
-      update_ax_scale ();
-      ignore (Lui_ax_windows.sync bridge);
-      Lui_ax_windows.refresh_frames bridge;
-      let focused = Ui.focused ui in
-      if focused <> !ax_focus then begin
-        ax_focus := focused;
-        if focused = 0 then Lui_ax_windows.clear_focused bridge
-        else Lui_ax_windows.set_focused bridge focused
-      end
-    | Some bridge, _ ->
-      let changed = publish_accessibility (fun () -> Lui_ax.sync bridge) in
+    | _ ->
+      let changed = match ax_bridge, ax_window with
+        | Some bridge, _ -> publish_accessibility (fun () -> Lui_ax.sync bridge)
+        | None, Some bridge -> Lui_ax_windows.sync bridge
+        | None, None -> [] in
+      if Sys.win32 then update_ax_scale ();
       let geometry = metrics.layout_count, !hit_epoch, Ui.scroll_epoch ui,
-        !window_position_epoch, Ui.open_menu ui, !win_w, !win_h, !scale_cell in
+        !window_position_epoch, Ui.open_menu ui, !win_w, !win_h, !scale_cell, !ax_scale in
       if !ax_geometry <> Some geometry || changed <> [] then begin
         ax_geometry := Some geometry;
         Hashtbl.reset ax_frames;
@@ -2976,7 +2970,7 @@ let () =
             { Lui_paint.b_emit = false; b_down = visible; b_ctx = visible })
           ~ghost_enter:(fun visible _ _ -> visible)
           ~leave:(fun _ _ -> ()) true;
-        (* AppKit hit-tests through the semantic parents. Derive anonymous
+        (* Accessibility hit-testing follows semantic parents. Derive anonymous
            groups' bounds from their children so layout-only wrappers, such
            as the full-window overlay layer, do not cover the controls. *)
         let rec set_bounds (node : Lui_a11y.node_a11y) =
@@ -2997,17 +2991,23 @@ let () =
           bounds
         in
         List.iter (fun node -> ignore (set_bounds node)) (Lui_a11y.roots a11y);
-        Lui_ax.refresh_frames bridge
+        Option.iter Lui_ax.refresh_frames ax_bridge;
+        Option.iter Lui_ax_windows.refresh_frames ax_window
       end;
       let focus =
         let id = Ui.focused ui in
         if id <> 0 && Option.is_some (Lui_a11y.find a11y id) then Some id else None
       in
-      if focus <> Lui_a11y.focused a11y then
-        publish_accessibility (fun () ->
+      if focus <> Lui_a11y.focused a11y then begin
+        Option.iter (fun bridge -> publish_accessibility (fun () ->
           match focus with
           | Some id -> Lui_ax.set_focused bridge id
-          | None -> Lui_ax.clear_focused bridge)
+          | None -> Lui_ax.clear_focused bridge)) ax_bridge;
+        Option.iter (fun bridge ->
+          match focus with
+          | Some id -> Lui_ax_windows.set_focused bridge id
+          | None -> Lui_ax_windows.clear_focused bridge) ax_window
+      end
   in
   let drain_accessibility_actions () =
     let mods = Native_window.mods_of_keymod 0 in
@@ -3072,22 +3072,42 @@ let () =
            reveal id;
            focus id;
            if Ui.focused ui = id && Ui.shadow ui <> value then begin
-             let select_all = Input.Key_down (Input.Other Sdl.Scancode.a, {mods with meta = true}, false) in
+             let primary =
+               if Host_platform.is_macos then {mods with meta = true}
+               else {mods with ctrl = true} in
+             let select_all = Input.Key_down (Input.Other Sdl.Scancode.a, primary, false) in
              apply_actions (handle_input select_all);
              if Ui.focused ui = id
                 && abs (Ui.caret ui - Ui.sel_anchor ui) = String.length (Ui.shadow ui) then
                apply_actions (handle_input (if value = "" then
                  Input.Key_down (Input.Backspace, mods, false) else Input.Paste value))
            end
+         | Set_value value when Sys.win32 && not node.state.read_only ->
+           (match float_of_string_opt value with
+            | Some number ->
+              let event = Lui_protocol.ValueChanged (id, number) in
+              if Lui_query.event_supported store id event then apply_action (Dispatch event)
+            | None -> ())
          | Focus | Set_value _ -> ())
       | _ -> ()
     in
-    match ax_bridge with
-    | None -> false
-    | Some bridge ->
-      let actions = Lui_ax.drain_actions bridge in
-      List.iter perform actions;
-      actions <> []
+    let actions = match ax_bridge, ax_window with
+      | Some bridge, _ -> Lui_ax.drain_actions bridge
+      | None, Some bridge ->
+        Lui_ax_windows.drain_actions bridge |> List.map (fun (id, action) ->
+          let action : Lui_ax.action = match action with
+            | Lui_ax_windows.Press -> Press
+            | Increment -> Increment
+            | Decrement -> Decrement
+            | Focus -> Focus
+            | Set_value value -> Set_value value
+            | Scroll_to_visible -> Scroll_to_visible
+            | Expand -> Expand
+            | Collapse -> Collapse in
+          id, action)
+      | None, None -> [] in
+    List.iter perform actions;
+    actions <> []
   in
   (* Host_requests env: the dom-op/platform-request sink. *)
   native_menu_theme (!Theme_vars.mode = Lui_theme.Dark);
@@ -3392,19 +3412,6 @@ let () =
     drain_fifo_lines ();
     Host_webviews.pump webviews;
     if drain_events () > 0 then last_busy := t0;
-    Option.iter (fun bridge ->
-      List.iter (fun (id, action) ->
-        if Lui_window.node_enabled store id then begin
-          last_busy := t0;
-          match action with
-          | Lui_ax_windows.Focus ->
-            Ui.set_focused ~kbd:true ui store id;
-            apply_action (Focus_changed id)
-          | Lui_ax_windows.Scroll_to_visible -> apply_actions (Ui.scroll_show ui store id)
-          | _ ->
-            Option.iter (fun event -> apply_action (Dispatch event))
-              (Lui_window_windows.a11y_event_of_action store id action)
-        end) (Lui_ax_windows.drain_actions bridge)) ax_window;
     if !always_on_top_dirty || !always_on_top_applied <> !always_on_top then begin
       always_on_top_dirty := false;
       always_on_top_applied := !always_on_top;
