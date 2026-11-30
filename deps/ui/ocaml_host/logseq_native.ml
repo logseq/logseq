@@ -3052,6 +3052,15 @@ let () =
               | modal::_ -> id = modal || Lui_query.is_desc store id modal
               | [] -> true) ->
         (match action with
+         | Lui_ax.Press when Sys.win32
+             && (match node.role with
+                 | Lui_a11y.Check_box | Switch | Toggle_button -> true
+                 | _ -> false) ->
+           (* UIA Toggle targets the control even when a surrounding row
+              owns pointer presses. Use the control's normal toggle action. *)
+           reveal id;
+           List.iter (function `Dispatch event -> apply_action (Dispatch event))
+             (Lui_query.primary_press store id)
          | Lui_ax.Press -> press id
          | Scroll_to_visible -> reveal id
          | Focus when node.state.focusable -> reveal id; focus id
