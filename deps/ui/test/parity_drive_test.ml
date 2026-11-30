@@ -1945,13 +1945,13 @@ let test_add_comment_blank_ctrl_space_scalar_tag () =
 
 (* G4 go-back-fwd-clean: mod+[ / mod+] use KeyboardEvent.code when the
    host reports Escape (or another corrupted key) under modifiers.
-   Use meta so the stroke folds to mod+ on every platform (ctrl only
-   folds on non-mac). *)
+   Meta keeps the portable cases folded to mod+ on every platform; the
+   Ctrl-only case covers the non-mac recovery path. *)
 let test_go_back_fwd_brackets () =
-  let fire ?(code = None) ?(ctrl = false) key =
+  let fire ?(code = None) ?(ctrl = false) ?(meta = true) key =
     let prevented = ref false in
     Editor_keys.on_global_key
-      { (key_event ~meta:true ~ctrl ~code key) with
+      { (key_event ~meta ~ctrl ~code key) with
         Ui_services.prevent_default = (fun () -> prevented := true)
       ; stop_immediate = (fun () -> prevented := true) };
     !prevented
@@ -1963,7 +1963,22 @@ let test_go_back_fwd_brackets () =
   check "mod+Escape without code still matches go/backward"
     (fire "Escape");
   check "Ctrl+Escape without code still matches go/backward on non-mac"
-    (Ui_services.env_is_mac () || fire ~ctrl:true ~code:None "Escape")
+    (Ui_services.env_is_mac () || fire ~ctrl:true ~code:None "Escape");
+  check "Ctrl-only Escape with BracketLeft code matches go/backward on non-mac"
+    (Ui_services.env_is_mac ()
+     || fire ~meta:false ~ctrl:true ~code:(Some "BracketLeft") "Escape")
+
+let test_modified_escape_preserves_selection () =
+  stage_main_session [ block "b1" "First" ];
+  Editor_state.set (fun state ->
+    { state with Editor_state.selection_scope = "main"
+    ; selected = Editor_state.String_set.singleton "b1"
+    ; anchor = Some "b1"; action_bar = false });
+  Editor_keys.on_keydown
+    (key_event ~meta:true ~code:(Some "BracketLeft") "Escape");
+  check "modified Escape does not clear the block selection"
+    (Editor_state.selected () = Editor_state.String_set.singleton "b1");
+  Editor_actions.clear_selection ()
 
 (* G4 select-theme-color: t i opens the classic themes-select dialog. *)
 let test_select_theme_color () =
@@ -2223,6 +2238,7 @@ let run ~finish =
   test_follow_link_sidebar ();
   test_add_comment_ctrl_space ();
   test_go_back_fwd_brackets ();
+  test_modified_escape_preserves_selection ();
   test_select_theme_color ();
   test_toggle_contents_and_clear ();
   test_editor_ac_tab st s;
