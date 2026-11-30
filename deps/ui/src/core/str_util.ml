@@ -89,8 +89,8 @@ type source_fence =
   ; markdown : bool
   }
 
-(* Match Mldoc's three-character Markdown delimiters. A closing
-   delimiter may carry trailing text, which belongs to the fence. *)
+(* Match three-character Markdown delimiters and annotated closing lines.
+   Keep different markers literal so example links stay out of metadata. *)
 let source_fence_at s i =
   let n = String.length s in
   if i >= n || (i > 0 && s.[i - 1] <> '\n') then None
@@ -100,7 +100,6 @@ let source_fence_at s i =
       if j < n && indent s.[j] then skip_indent (j + 1) else j
     in
     let line_end j = Option.value (String.index_from_opt s j '\n') ~default:n in
-    let markdown_at j = starts_at s j "```" || starts_at s j "~~~" in
     let org_at j token =
       let len = String.length token in
       let rec matches k =
@@ -111,29 +110,45 @@ let source_fence_at s i =
           match s.[j + len] with ' ' | '\t' | '\r' | '\n' -> true | _ -> false)
     in
     let first = skip_indent i in
+    let markdown marker = Some (first + 3, Some marker, fun j -> starts_at s j marker) in
     let opener =
-      if markdown_at first then Some (first + 3, true, markdown_at)
+      if starts_at s first "```" then markdown "```"
+      else if starts_at s first "~~~" then markdown "~~~"
       else if org_at first "#+begin_src" then
-        Some (first + String.length "#+begin_src", false,
+        Some (first + String.length "#+begin_src", None,
               fun j -> org_at j "#+end_src")
       else None
     in
     match opener with
     | None -> None
-    | Some (marker_end, markdown, closes) ->
+    | Some (marker_end, marker, closes) ->
         let header_end = line_end marker_end in
         if header_end = n then None
         else
           let body_start = header_end + 1 in
           let rec close line =
-            if line >= n then n, n
+            if line >= n then None
             else
               let ending = line_end line in
-              if closes (skip_indent line) then line, min n (ending + 1)
+              if closes (skip_indent line) then Some (line, min n (ending + 1))
               else close (ending + 1)
           in
-          let body_end, stop = close body_start in
-          Some { marker_end; body_start; body_end; stop; markdown }
+          let markdown = Option.is_some marker in
+          match close body_start with
+          | Some (body_end, stop) ->
+              Some { marker_end; body_start; body_end; stop; markdown }
+          | None ->
+              (* An inline span can also start a line with triple markers.
+                 An unterminated source header can still be edited. *)
+              let inline_span = match marker with
+                | None -> false
+                | Some marker ->
+                    match index_from s marker_end marker with
+                    | Some j -> j < header_end
+                    | None -> false
+              in
+              if inline_span then None
+              else Some { marker_end; body_start; body_end = n; stop = n; markdown }
 
 let replace_all s ~pat ~rep =
   let n = String.length s and m = String.length pat in
