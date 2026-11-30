@@ -475,13 +475,20 @@ static bool logseq_ax_secure_field(id element) {
    them back as user input. The model can use field contents as a label,
    so secure fields must suppress both the value and the computed label. */
 static void logseq_ax_set_value(id element, SEL selector, id value) {
-  bool secure = logseq_ax_secure_field(element);
-  if (!logseq_ax_publishing)
-    ((void (*)(id, SEL, id))logseq_ax_value_setter)(element, selector, value);
-  if (secure || logseq_ax_publishing) {
-    struct objc_super super = {element, class_getSuperclass(objc_getClass("LuiAxElement"))};
+  struct objc_super super = {element, class_getSuperclass(objc_getClass("LuiAxElement"))};
+  if (logseq_ax_publishing) {
     ((void (*)(struct objc_super *, SEL, id))objc_msgSendSuper)(
-      &super, selector, secure ? nil : value);
+      &super, selector, logseq_ax_secure_field(element) ? nil : value);
+  } else {
+    /* The bridge setter queues the request and also writes AppKit storage.
+       Preserve the published value until the host accepts the edit and
+       publishes it, including when the control is a non-editable picker. */
+    id published = ((id (*)(id, SEL))objc_msgSend)(
+      element, sel_registerName("accessibilityValue"));
+    ((id (*)(id, SEL))objc_msgSend)(published, sel_registerName("retain"));
+    ((void (*)(id, SEL, id))logseq_ax_value_setter)(element, selector, value);
+    ((void (*)(struct objc_super *, SEL, id))objc_msgSendSuper)(&super, selector, published);
+    ((void (*)(id, SEL))objc_msgSend)(published, sel_registerName("release"));
   }
 }
 
