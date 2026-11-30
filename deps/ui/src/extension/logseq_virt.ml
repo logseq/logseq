@@ -205,7 +205,27 @@ external resize_disconnect : resize_observer -> unit = "disconnect"
 external new_event : string -> D.ev = "Event" [@@mel.new]
 external wheel_delta_mode : D.ev -> int = "deltaMode" [@@mel.get]
 
-let mount_scrollbar ~label list_el scroll_el =
+type touch
+type touches
+type listener_options
+external event_touches : D.ev -> touches = "touches" [@@mel.get]
+external touch_count : touches -> int = "length" [@@mel.get]
+external touch_at : touches -> int -> touch = "item" [@@mel.send]
+external touch_y : touch -> float = "clientY" [@@mel.get]
+external listener_options : passive:bool -> listener_options = "" [@@mel.obj]
+external listen_with_options : element -> string -> (D.ev -> unit) -> listener_options -> unit
+  = "addEventListener" [@@mel.send]
+external remove_listener_capture : element -> string -> (D.ev -> unit) -> bool -> unit
+  = "removeEventListener" [@@mel.send]
+
+let wheel_scroll viewport event =
+  let unit_size = match wheel_delta_mode event with
+    | 1 -> 16.
+    | 2 -> viewport
+    | _ -> 1. in
+  unit_size *. D.ev_delta_y event
+
+let mount_scrollbar ?request ~label list_el scroll_el =
   let owner = Option.get (D.el_parent scroll_el) in
   let scrollbar = D.create_element "input" in
   let marker = "data-virtual-scrollbar" in
@@ -220,25 +240,28 @@ let mount_scrollbar ~label list_el scroll_el =
   D.el_set_attr scroll_el marker "";
   D.el_set_attr owner marker "";
   D.el_insert_adjacent scroll_el "afterend" scrollbar;
+  let requested_offset () =
+    match request with
+    | Some (offset, _) -> offset ()
+    | None -> scroll_top scroll_el
+  in
   let update_value () =
     D.el_set_value scrollbar
-      (string_of_int (int_of_float (Float.round (scroll_top scroll_el))))
+      (string_of_int (int_of_float (Float.round (requested_offset ()))))
   in
   let set_offset offset =
-    D.el_set_scroll_top scroll_el offset;
-    (* The stock scroll event arrives later. Notify the virtualizer
-       before this input task yields, so offset and rows paint together. *)
-    D.el_dispatch scroll_el (new_event "scroll")
+    match request with
+    | Some (_, set) -> set offset
+    | None ->
+        D.el_set_scroll_top scroll_el offset;
+        (* Notify the virtualizer before this task yields. *)
+        D.el_dispatch scroll_el (new_event "scroll")
   in
   D.el_on scrollbar "input" (fun _ ->
     set_offset (float_of_string (D.el_value scrollbar)));
   D.el_on scrollbar "wheel" (fun event ->
     D.ev_prevent_default event;
-    let unit_size = match wheel_delta_mode event with
-      | 1 -> 16.
-      | 2 -> D.el_client_height scroll_el
-      | _ -> 1. in
-    set_offset (scroll_top scroll_el +. unit_size *. D.ev_delta_y event));
+    set_offset (requested_offset () +. wheel_scroll (D.el_client_height scroll_el) event));
   let on_scroll _ = update_value () in
   D.el_on scroll_el "scroll" on_scroll;
   let resize = new_resize_observer (fun _ ->
@@ -562,9 +585,11 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
     ?on_projection_measure ?on_projection_width same_item on_end =
   match get_by_id list_id, get_by_id scroll_parent_id with
   | Some list_el, Some scroll_el ->
+      let scrollbar_label = get_attr list_el "data-scrollbar-label" in
+      let fixed_rows = Option.is_some scrollbar_label in
       let cleanup_scrollbar =
         Option.map (fun label -> mount_scrollbar ~label list_el scroll_el)
-          (get_attr list_el "data-scrollbar-label")
+          scrollbar_label
       in
       margin :=
         rect_top (bounding_rect list_el)
@@ -641,6 +666,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
            whole frames (white gaps); flush_now is re-entrancy-guarded
            so a publish fired mid-flush just marks the pass dirty *)
         Runtime.flush_now ();
+        if fixed_rows then sync ();
         (* the last data row rendered — ask the owner for the next page
            (journals scroll-back pagination; a no-op hook on fixed-size
            lists) *)
@@ -813,7 +839,9 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
          remeasure per burst *)
       let measure_timer = ref (-1) in
       let obs =
-        new_observer_records (fun recs ->
+        if fixed_rows then None
+        else
+          let obs = new_observer_records (fun recs ->
             let has_add =
               Array.exists
                 (fun r -> Array.length (nl_to_array (rec_added r)) > 0)
@@ -823,16 +851,17 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
             else (
               if !measure_timer >= 0 then clear_timeout !measure_timer;
               measure_timer :=
-                set_timeout_id (fun () -> measure_rows list_el v) 50))
+                set_timeout_id (fun () -> measure_rows list_el v) 50)) in
+          observe obs list_el (observe_opts ~childList:true ~subtree:true);
+          Some obs
       in
-      observe obs list_el (observe_opts ~childList:true ~subtree:true);
       Signal.on_dispose ctx.ui_scope (fun () ->
           phase:=`Disposed;
           if !width_measure_timer >= 0 then clear_timeout !width_measure_timer;
           if !measure_timer >= 0 then clear_timeout !measure_timer;
           Hashtbl.remove instances list_id;
           Hashtbl.remove key_scrollers list_id;
-          disconnect obs;
+          Option.iter disconnect obs;
           Option.iter (fun dispose -> dispose ()) cleanup_scrollbar;
           Option.iter resize_disconnect list_resize;
           Option.iter Signal.dispose_subscription pin_sub;
@@ -841,9 +870,106 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
       (* Initial observer notifications are synchronous. Complete ownership
          before publication can flush and dispose this list reentrantly. *)
       V.will_update v;
-      measure_rows list_el v;
+      if not fixed_rows then measure_rows list_el v;
       phase:=`Active;
       publish v
+  | _ -> ()
+
+(* Only publish a physical scroll position after its rows are mounted.
+   The thumb tracks the requested position while the worker loads it. *)
+let attach_window ctx ~list_id ~label ~entry_href ~row_height ~request ~on_viewport =
+  match get_by_id list_id, get_by_id "main-content-container" with
+  | Some list_el, Some scroll_el ->
+      let marker = "data-windowed-scroll" in
+      D.el_set_attr scroll_el marker "";
+      let origin () =
+        rect_top (bounding_rect list_el) -. rect_top (bounding_rect scroll_el)
+        +. scroll_top scroll_el in
+      let viewport () = D.el_client_height scroll_el in
+      let target = ref 0. and displayed = ref 0. in
+      let commit offset =
+        D.el_set_scroll_top scroll_el offset;
+        displayed := scroll_top scroll_el
+      in
+      let refresh () = on_viewport (origin ()) (viewport ()) commit in
+      let move offset =
+        let max_offset = Float.max 0. (D.el_scroll_height scroll_el -. viewport ()) in
+        target := Float.max 0. (Float.min max_offset offset);
+        request !target
+      in
+      let dispose_bar =
+        mount_scrollbar ~request:((fun () -> !target), move) ~label list_el scroll_el in
+      let wheel event =
+        let delta = wheel_scroll (viewport ()) event in
+        if delta <> 0. && not (D.ev_shift event || D.ev_ctrl event) then begin
+          D.ev_prevent_default event;
+          move (!target +. delta)
+        end
+      in
+      let last_touch = ref None in
+      let single_touch event =
+        let touches = event_touches event in
+        if touch_count touches = 1 then Some (touch_y (touch_at touches 0)) else None
+      in
+      let touch_start event = last_touch := single_touch event in
+      let touch_move event =
+        let next = single_touch event in
+        (match !last_touch, next with
+         | Some previous, Some y when y <> previous ->
+             D.ev_prevent_default event;
+             move (!target +. previous -. y)
+         | _ -> ());
+        last_touch := next
+      in
+      let keydown event =
+        let source = D.ev_target event in
+        let key = D.ev_key event in
+        let scroll_key_target el =
+          el == D.document_body || el == D.document_element || D.el_contains scroll_el el
+          || ((key = "Home" || key = "End") && D.is_element el
+              && D.el_get_attr el "href" = Some entry_href) in
+        if Option.exists scroll_key_target source
+           && not (D.ev_default_prevented event || D.is_editable_target source
+                || D.ev_alt event || D.ev_meta event || D.ev_ctrl event)
+        then
+          let next = match key with
+            | "Home" -> Some 0.
+            | "End" -> Some (D.el_scroll_height scroll_el)
+            | "PageUp" -> Some (!target -. viewport ())
+            | "PageDown" -> Some (!target +. viewport ())
+            | "ArrowUp" -> Some (!target -. row_height)
+            | "ArrowDown" -> Some (!target +. row_height)
+            | _ -> None in
+          Option.iter (fun offset ->
+            D.ev_prevent_default event;
+            D.ev_stop_propagation event;
+            move offset) next
+      in
+      let on_scroll _ =
+        let offset = scroll_top scroll_el in
+        if Float.abs (offset -. !displayed) > 1. then begin
+          D.el_set_scroll_top scroll_el !displayed;
+          move offset
+        end
+      in
+      let resize = new_resize_observer (fun _ -> refresh ()) in
+      resize_observe resize scroll_el;
+      D.el_on scroll_el "wheel" wheel;
+      D.el_on scroll_el "scroll" on_scroll;
+      D.el_on scroll_el "touchstart" touch_start;
+      listen_with_options scroll_el "touchmove" touch_move (listener_options ~passive:false);
+      (* Table cells register their own bubbling navigation handlers. *)
+      D.el_listen D.document_element "keydown" keydown true;
+      Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
+        resize_disconnect resize;
+        dispose_bar ();
+        D.el_remove_listener scroll_el "wheel" wheel;
+        D.el_remove_listener scroll_el "scroll" on_scroll;
+        D.el_remove_listener scroll_el "touchstart" touch_start;
+        D.el_remove_listener scroll_el "touchmove" touch_move;
+        remove_listener_capture D.document_element "keydown" keydown true;
+        D.el_remove_attr scroll_el marker);
+      refresh ()
   | _ -> ()
 
 (* -- web adapter --

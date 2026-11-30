@@ -76,6 +76,7 @@ type vstate =
   ; sized : int Smap.t
   ; columns : column list
   ; data : Views_wire.view_data
+  ; table_offset : int option
   ; view_error : string option
   ; blocks : (string, W.t) Hashtbl.t (* uuid -> block map *)
   ; loading : bool
@@ -165,6 +166,7 @@ let empty_vstate () : vstate =
   ; sized = Smap.empty
   ; columns = []
   ; data = Views_wire.VEmpty
+  ; table_offset = None
   ; view_error = None
   ; blocks = Hashtbl.create 64
   ; loading = true
@@ -444,7 +446,12 @@ let ctx_of ?state inst : W.t =
     | "all-pages", None
       when s.display_type = "table" && s.view_uuid <> ""
            && not (Ui_services.env_native_block_controls ()) ->
-        base @ [ W.kw "all-pages-table?", W.Bool true ]
+        let n =
+          Ui_services.dom_viewport_height () /. 33.
+          |> max 0. |> ceil |> int_of_float
+        in
+        base @ [ W.kw "all-pages-table?", W.Bool true
+               ; W.kw "initial-row-count", W.Int (min Views_wire.max_row_window (max 32 (n + 12))) ]
     | ("all-pages" | "class-objects"), None ->
         let n =
           Ui_services.dom_viewport_height () /. 33.

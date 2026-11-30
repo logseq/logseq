@@ -2123,8 +2123,8 @@ let require_view_context (context : Wire.t) : (Wire.t * Wire.t) list =
             | Some (Wire.Bool true) ->
                 List.assoc_opt (Wire.keyword "feature-type") kvs
                   = Some (Wire.keyword "all-pages")
-                && not (List.exists (fun k -> List.mem k keys)
-                    [ "initial-row-count"; "row-offset"; "group-by-property-ident" ])
+                && List.mem "initial-row-count" keys
+                && not (List.mem "group-by-property-ident" keys)
             | None -> true
             | _ -> false)
         && (match List.assoc_opt (Wire.keyword "query-row-uuids") kvs with
@@ -2430,10 +2430,34 @@ let query_property_maps db (idents : Wire.t) : Wire.t =
          | _ -> None)
        items)
 
+(* A small reverse index is cheaper to read once than to seek for every
+   page. Bound the scan so dense graphs keep the per-target index lookup. *)
+let table_reverse_ids db ~limit attr =
+  let sources = Hashtbl.create 32 in
+  let rec collect remaining seq =
+    match seq () with
+    | Seq.Nil ->
+        (fun id ->
+          match Hashtbl.find_opt sources id with
+          | Some ids -> List.to_seq ids
+          | None -> Seq.empty)
+    | Seq.Cons _ when remaining = 0 -> Render_snapshot.reverse_ids db attr
+    | Seq.Cons (({ e; v = Ref target; _ } : datom), tail) ->
+        let ids = Option.value (Hashtbl.find_opt sources target) ~default:[] in
+        Hashtbl.replace sources target (e :: ids);
+        collect (remaining - 1) tail
+    | Seq.Cons (_, tail) -> collect (remaining - 1) tail
+  in
+  collect limit (datoms db Avet ~a:attr ())
+
 (* A flat All Pages table needs every scroll position to be addressable.
-   Project its fixed set of cells without loading app-level block metadata. *)
+   Emit ordered cells without repeating the field names on the wire. *)
 let all_pages_table_rows db rows =
   let cache = Render_snapshot.new_batch_cache () in
+  let limit = min 2048 (List.length rows) in
+  let refs = table_reverse_ids db ~limit "block/refs" in
+  let aliases = table_reverse_ids db ~limit "block/alias" in
+  let lookup_reverse attr = if attr = "block/refs" then refs else aliases in
   let tag_values = Hashtbl.create 32 in
   let project_tag id =
     match Hashtbl.find_opt tag_values id with
@@ -2445,31 +2469,31 @@ let all_pages_table_rows db rows =
   in
   List.map (function
     | Wire.Int id ->
-        let fields, tags, aliases, ident =
-          Seq.fold_left (fun (fields, tags, aliases, ident) (d : datom) ->
-            match d.a, d.v with
-            | "block/tags", Ref tag -> fields, tag :: tags, aliases, ident
-            | "block/alias", Ref alias -> fields, tags, alias :: aliases, ident
-            | "db/ident", v -> fields, tags, aliases, Some v
-            | "block/title", v ->
-                let title = Render_snapshot.renderer_display_title db (Some v) id in
-                let fields = match title with
-                  | Some title -> (Wire.keyword d.a, Wire.String title) :: fields
-                  | None -> fields in
-                fields, tags, aliases, ident
-            | a, v when List.mem a all_pages_table_columns ->
-                (Wire.keyword a, Ds_wire.transit_of_value v) :: fields, tags, aliases, ident
-            | _ -> fields, tags, aliases, ident)
-            ([], [], [], None) (datoms db Eavt ~e:id ())
+        let uuid = ref Wire.Nil and name = ref Wire.Nil and title = ref None in
+        let created = ref Wire.Nil and updated = ref Wire.Nil in
+        let tags = ref [] and alias_ids = ref [] and ident = ref None in
+        fold_datoms (fun () (d : datom) ->
+          match d.a, d.v with
+          | "block/uuid", Uuid u -> uuid := Wire.String u
+          | "block/name", v -> name := Ds_wire.transit_of_value v
+          | "block/title", v -> title := Some v
+          | "block/tags", Ref tag -> tags := tag :: !tags
+          | "block/alias", Ref alias -> alias_ids := alias :: !alias_ids
+          | "db/ident", v -> ident := Some v
+          | "block/created-at", v -> created := Ds_wire.transit_of_value v
+          | "block/updated-at", v -> updated := Ds_wire.transit_of_value v
+          | _ -> ()) () db Eavt ~e:id ();
+        let title =
+          match Render_snapshot.renderer_display_title db !title id with
+          | Some text -> Wire.String text
+          | None -> Wire.Nil
         in
-        let count = Render_snapshot.block_refs_count ~cache db
-            ~tag_ids:tags ~ident_v:ident ~alias_ids:aliases id in
-        Wire.Map
-          ((Wire.keyword "db/id", Wire.Int id)
-           :: (Wire.keyword "block.temp/refs-count",
-               (match count with Some n -> Wire.Int n | None -> Wire.Nil))
-           :: (Wire.keyword "block/tags", Wire.Array (List.rev_map project_tag tags))
-           :: fields)
+        let count = Render_snapshot.block_refs_count ~cache db ~lookup_reverse
+            ~tag_ids:!tags ~ident_v:!ident ~alias_ids:!alias_ids id in
+        Wire.Array
+          [ !uuid; Wire.Int id; !name; title
+          ; (match count with Some n -> Wire.Int n | None -> Wire.Nil)
+          ; Wire.Array (List.rev_map project_tag !tags); !created; !updated ]
     | row -> fail "Invalid All Pages table row" [(Wire.keyword "row", row)]) rows
 
 let normalize_view_data ?(all_pages_table = false) db (result : Wire.t) (grouped : bool) : Wire.t =

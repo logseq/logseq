@@ -527,20 +527,30 @@ let fetch_column_properties inst ~fresh ~on_error all_props f =
 
 (* Fetch using the next configuration, then install it with the result. *)
 let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
-    ?on_ready ?(selecting=false)
+    ?on_ready ?(selecting=false) ?(reset_table_window=false)
     ?(configure = Fun.id) ?(after = fun () -> ()) inst =
   let gen = V.new_fetch inst in
   inst.V.pending_data := Some gen;
   if selecting then inst.V.pending_selection := Some gen;
-  let state = configure (V.get inst) in
+  let previous = V.get inst in
+  let state = configure previous in
+  let context = V.ctx_of ~state inst in
+  let table_offset =
+    match previous.V.table_offset with
+    | Some offset when not reset_table_window && previous.V.view_uuid = state.V.view_uuid
+                       && V.ctx_of ~state:previous inst = context -> offset
+    | _ -> 0
+  in
   let ctx =
-    let ctx = V.ctx_of ~state inst in
-    match ctx, fetch_limit > 0 && W.get ctx "all-pages-table?" = None with
-    | W.Map kvs, true ->
+    let table = W.get context "all-pages-table?" <> None in
+    match context with
+    | W.Map kvs when table_offset > 0 && table ->
+        W.Map ((W.kw "row-offset", W.Int table_offset) :: kvs)
+    | W.Map kvs when fetch_limit > 0 && not table ->
         W.Map
           ((W.kw "initial-row-count", W.Int fetch_limit)
           :: List.filter (fun (k, _) -> k <> W.kw "initial-row-count") kvs)
-    | ctx, _ -> ctx
+    | ctx -> ctx
   in
   let view_uuid = state.V.view_uuid in
   let key = Db.key_view_data view_uuid ctx in
@@ -594,6 +604,9 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
             (* Insertion or deletion may have moved the offset boundary.
                Rebuild the loaded prefix against the latest snapshot. *)
             load_view_data inst
+        | Some (Wr.VFlat { rows = []; count; _ })
+          when table_offset > 0 && count > 0 ->
+            load_view_data ~reset_table_window:true ~after ?on_ready inst
         | Some data ->
         let decoded = Wr.row_count data in
         let items_count = max decoded
@@ -609,13 +622,16 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
           else limit
         in
         let blocks_ready = ref None and columns_ready = ref None in
+        let table_rows = W.get v "table-rows" in
         let commit () =
           match !blocks_ready, !columns_ready with
           | Some (blocks, collapse), Some (all_props, asset_class, columns)
               ->
               finish (fun s ->
                 { s with V.data; blocks; columns; asset_class; all_props
-                ; props_loaded = true; loading = false; view_error = None
+                ; table_offset = Option.map (fun _ -> table_offset) table_rows
+                ; props_loaded = state.V.props_loaded || table_rows = None
+                ; loading = false; view_error = None
                 ; items_count; fetch_limit = limit; ref_pages_count; query_idents })
                 collapse
           | _ -> ()
@@ -629,8 +645,11 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
         let blocks_loaded blocks collapse =
           blocks_ready := Some (blocks, collapse);
           commit () in
-        (match data, W.get v "table-rows" with
+        (match data, table_rows with
          | Wr.VFlat { previews; _ }, Some (W.Array _) ->
+             (* All Pages columns are fixed and need no property schema. *)
+             columns_ready := Some (state.V.all_props, false,
+                                     Views_table.build_columns ~state inst []);
              blocks_loaded previews no_collapse
          | _ ->
              let row_uuids, uuids =
@@ -648,15 +667,15 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
                  rows, rows @ Views_query.collect_uuids state.V.query_view headers
              in
              fetch_blocks ~merge:(row_offset > 0) ~fresh ~on_error ~finally
-               state ~list_row_uuids:row_uuids uuids blocks_loaded);
-        let reload = match inst.V.kind with V.KPropertyPage _ -> true | _ -> false in
-        fetch_props state ~reload ~fresh ~on_error (fun all_props ->
-          fetch_column_properties inst ~fresh ~on_error all_props
-            (fun ~asset_class props ->
-              let state = { state with V.query_idents; all_props; asset_class } in
-              let columns = Views_table.build_columns ~state inst props in
-              columns_ready := Some (all_props, asset_class, columns);
-              commit ()))
+               state ~list_row_uuids:row_uuids uuids blocks_loaded;
+             let reload = match inst.V.kind with V.KPropertyPage _ -> true | _ -> false in
+             fetch_props state ~reload ~fresh ~on_error (fun all_props ->
+               fetch_column_properties inst ~fresh ~on_error all_props
+                 (fun ~asset_class props ->
+                   let state = { state with V.query_idents; all_props; asset_class } in
+                   let columns = Views_table.build_columns ~state inst props in
+                   columns_ready := Some (all_props, asset_class, columns);
+                   commit ())))
   in
   if built_in then begin
     let repo = Db.repo () in
@@ -1186,7 +1205,8 @@ let ensure_full_action_rows inst on_done =
     | W.Map fields ->
         W.Map
           (List.filter
-             (fun (key, _) -> key <> W.kw "initial-row-count") fields)
+             (fun (key, _) ->
+               key <> W.kw "initial-row-count" && key <> W.kw "all-pages-table?") fields)
     | _ -> invalid_arg "View context must be a map"
   in
   let ctx = full_ctx () in

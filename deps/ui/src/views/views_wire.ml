@@ -426,16 +426,24 @@ let decode_view_data (v : W.t) : view_data =
       let count = Option.value (W.map_get_int v "count") ~default:0 in
       match W.get v "partition", W.get v "table-rows" with
       | Some (W.Keyword "flat"), Some (W.Array cells) ->
-          let previews = Hashtbl.create count in
+          let previews = Hashtbl.create (List.length cells) in
           let rows =
-            List.map (fun cell ->
-              match W.get cell "block/uuid" with
-              | Some (W.Uuid uuid) ->
-                  Hashtbl.replace previews uuid cell;
+            List.map (function
+              | W.Array [ W.String uuid; (W.Int _ as id); name; title; refs
+                        ; (W.Array _ as tags); created; updated ] ->
+                  Hashtbl.replace previews uuid (W.Map
+                    [ W.kw "block/uuid", W.Uuid uuid
+                    ; W.kw "db/id", id
+                    ; W.kw "block/name", name
+                    ; W.kw "block/title", title
+                    ; W.kw "block.temp/refs-count", refs
+                    ; W.kw "block/tags", tags
+                    ; W.kw "block/created-at", created
+                    ; W.kw "block/updated-at", updated ]);
                   uuid
-              | _ -> invalid_arg "Missing All Pages table row UUID") cells
+              | _ -> invalid_arg "Invalid All Pages table row") cells
           in
-          if Hashtbl.length previews <> count then
+          if Hashtbl.length previews <> List.length cells || List.length cells > count then
             invalid_arg "Incomplete All Pages table snapshot";
           VFlat { rows; count; previews; qprops = [] }
       | Some (W.Keyword "grouped"), _ ->

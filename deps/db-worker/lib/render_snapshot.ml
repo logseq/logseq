@@ -478,14 +478,15 @@ let block_positioned_property_idents_by_position ~(cache : batch_cache)
 
 (* common-initial-data/get-block-refs-count with the cljs limit —
    None once the count would exceed the bound *)
-let block_refs_count_bounded ~(cache : batch_cache) (db : db)
+let reverse_ids db attr id =
+  Seq.map (fun (d : datom) -> d.e)
+    (datoms db Avet ~a:attr ~v:(Ref id) ())
+
+let block_refs_count_bounded ~(cache : batch_cache) (db : db) ~lookup_reverse
     ~(is_class : bool) ~(entity_ident : attr option)
     ~(forward_aliases : entity_id list)
     (id : entity_id) (limit : int) : int option =
-  let backward_aliases =
-    List.map (fun (d : datom) -> d.e)
-      (List.of_seq (datoms db Avet ~a:"block/alias" ~v:(Ref id) ()))
-  in
+  let backward_aliases = List.of_seq (lookup_reverse "block/alias" id) in
   let with_alias =
     List.sort_uniq compare (id :: forward_aliases @ backward_aliases)
   in
@@ -499,12 +500,12 @@ let block_refs_count_bounded ~(cache : batch_cache) (db : db)
       List.fold_left
         (fun total alias_id ->
           Seq.fold_left
-            (fun n (d : datom) ->
+            (fun n source_id ->
               if n > limit then raise Over_limit
-              else if hidden_ref (Some d.e) then n
+              else if hidden_ref (Some source_id) then n
               else n + 1)
             total
-            (datoms db Avet ~a:"block/refs" ~v:(Ref alias_id) ()))
+            (lookup_reverse "block/refs" alias_id))
         0 with_alias
     in
     if total > limit then None else Some total
@@ -513,6 +514,7 @@ let block_refs_count_bounded ~(cache : batch_cache) (db : db)
 let block_refs_count_scan_limit = 500
 
 let block_refs_count ~(cache : batch_cache) (db : db)
+    ?(lookup_reverse = reverse_ids db)
     ~(tag_ids : entity_id list) ~(ident_v : value option)
     ~(alias_ids : entity_id list)
     (block_id : entity_id) : int option =
@@ -522,13 +524,13 @@ let block_refs_count ~(cache : batch_cache) (db : db)
   if property_entity ~cache db tag_ids then Some 0
   else if class_entity ~cache db tag_ids then Some 0
   else if
-    Seq.is_empty (datoms db Avet ~a:"block/refs" ~v:(Ref block_id) ())
+    Seq.is_empty (lookup_reverse "block/refs" block_id)
     && alias_ids = []
-    && Seq.is_empty (datoms db Avet ~a:"block/alias" ~v:(Ref block_id) ())
+    && Seq.is_empty (lookup_reverse "block/alias" block_id)
   then Some 0
   else
     (* is_class=false: class entities already returned Some 0 above *)
-    block_refs_count_bounded ~cache db ~is_class:false ~entity_ident
+    block_refs_count_bounded ~cache db ~lookup_reverse ~is_class:false ~entity_ident
       ~forward_aliases:alias_ids block_id
       block_refs_count_scan_limit
 
