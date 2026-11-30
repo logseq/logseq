@@ -45,7 +45,7 @@ module Accessibility = struct
         Lui_ax_linux.on_action_request bridge (fun id action ->
           accepts_input id
           && (match action, Lui_a11y.find tree id with
-              | "press", Some ({ role = Static_text; _ } as node) ->
+              | "press", Some ({ role = (Static_text | Heading); _ } as node) ->
                 press node
               | _ ->
                 (action = "press" && Lui_window.Ui.open_accessible_menu ui store id)
