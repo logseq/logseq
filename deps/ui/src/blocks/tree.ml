@@ -253,7 +253,7 @@ let hidden_tag_ident (ident : string) : bool =
 
 (* cljs block-control-icon-size: heading chrome sizes differ, collapsed
    bullets shrink *)
-let control_wrap ?on_toggle ?siblings ~scope ~collapse_scope ~library uuid
+let control_wrap ?on_toggle ?siblings ?hover ~scope ~collapse_scope ~library uuid
     (b : Model.block) : t =
  fun ctx parent ->
   Settings_state.ensure ctx;
@@ -296,13 +296,19 @@ let control_wrap ?on_toggle ?siblings ~scope ~collapse_scope ~library uuid
      S.set publish. Owned into the row's scope so the collapse_sig
      subscription dies on unmount *)
   let cs = Logseq_el.own ctx (collapsed_sig ~scope:collapse_scope b) in
+  let hover =
+    lazy
+      (match hover with
+       | Some hover -> hover
+       | None -> invalid_arg "Native block controls require row hover state")
+  in
   let has_children = b.Model.block_children <> [] in
-  (* the web reveals the fold caret only on row hover (the lui-core.css
-     [data-has-children] rule); hover-less backends keep it visible at
-     rest whenever the block can fold *)
-  let caret_shown c =
+  (* the web reveals the fold caret only on row hover through the
+     lui-core.css [data-has-children] rule; style-less backends use the
+     row-wide hover signal for the same visibility contract *)
+  let caret_shown c hovered =
     (c && (order_list || Ui_services.env_publishing ()))
-    || (Ui_services.env_native_block_controls () && has_children)
+    || (Ui_services.env_native_block_controls () && has_children && hovered)
   in
   (* #dot-<uuid> + data-blockid/draggable on the bullet ride data_attrs
      and accessibility-identifier on the box (e2e target + imperative
@@ -310,6 +316,38 @@ let control_wrap ?on_toggle ?siblings ~scope ~collapse_scope ~library uuid
      --ls-block-icon-size lives in the lui-core.css [data-heading]
      rules *)
 
+  let arrow =
+    Ui_parts.class_signal cs
+      (fun c ->
+        "rotating-arrow"
+        ^ if c then " collapsed" else " not-collapsed")
+      (box ~key:("ra-" ^ uuid)
+         [ (* the web rotates .not-collapsed 90° — style-less
+              backends have no element transform, so they swap
+              in the pre-rotated svg *)
+           reactive
+             (fun c ->
+               if c || not (Ui_services.env_native_block_controls ())
+               then Ui_parts.rotating_arrow ("arw-" ^ uuid)
+               else
+                 icon ~key:("arw-" ^ uuid)
+                   ~name:(`app "rotating-arrow-down")
+                   ~point_size:16 ~margin_left:2 [])
+             cs ])
+  in
+  let control_shell =
+    if not (Ui_services.env_native_block_controls ()) then
+      box ~key:("ctrlspan-" ^ uuid) ~opacity:1. [ arrow ]
+    else
+      box ~key:("ctrlspan-" ^ uuid)
+        (* control-hide is a stylesheet display:none — the opacity
+           signal carries the same hide to style-less backends *)
+        ~opacity:(reactive (fun c hovered ->
+          if c then 1.0
+          else if caret_shown c hovered then 0.4
+          else 0.0) cs (Signal.value (Lazy.force hover)))
+        [ arrow ]
+  in
   let control_size = bullet_size ~library b in
   row ~key:("ctrlw-" ^ uuid) ~height:24 ~cross:`center
     ~style_class:"block-control-wrap"
@@ -340,32 +378,8 @@ let control_wrap ?on_toggle ?siblings ~scope ~collapse_scope ~library uuid
              @ if Option.is_some on_toggle then [ "data-collapse-owned", "true" ] else [])
         [ Ui_parts.class_signal cs
             (fun c ->
-              if caret_shown c then "" else "control-hide")
-            (box ~key:("ctrlspan-" ^ uuid)
-               (* control-hide is a stylesheet display:none — the opacity
-                  signal carries the same hide to style-less backends *)
-               ~opacity:(reactive (fun c ->
-                 if not (Ui_services.env_native_block_controls ()) || c then 1.0
-                 else if caret_shown c then 0.4
-                 else 0.0) cs)
-            [ Ui_parts.class_signal cs
-                (fun c ->
-                  "rotating-arrow"
-                  ^ if c then " collapsed" else " not-collapsed")
-                (box ~key:("ra-" ^ uuid)
-                   [ (* the web rotates .not-collapsed 90° — style-less
-                        backends have no element transform, so they swap
-                        in the pre-rotated svg *)
-                     reactive
-                       (fun c ->
-                         if c || not (Ui_services.env_native_block_controls ())
-                         then Ui_parts.rotating_arrow ("arw-" ^ uuid)
-                         else
-                           icon ~key:("arw-" ^ uuid)
-                             ~name:(`app "rotating-arrow-down")
-                             ~point_size:16 ~margin_left:2 [])
-                       cs ])
-            ])
+              if caret_shown c true then "" else "control-hide")
+            control_shell
         ])
     ; row ~key:("blw-" ^ uuid) ~style_class:"bullet-link-wrap" ~cross:`center
         ~margin_left:(if order_list then -3 else 0)
@@ -812,6 +826,11 @@ let comments_row ?depth_signal ?(flat = false) ~scope ~depth ~editable ~library
   let depth_signal = match depth_signal with
     | Some source -> source
     | None -> Signal.constant ctx.Lui_ui.ui_scheduler depth in
+  let row_hover =
+    if Ui_services.env_native_block_controls () then
+      Some (Signal.state (Signal.signal_owner (S.collapse_sig ())) false)
+    else None
+  in
   (track_mounted_row ~scope block
     (with_editor_font
       (Ui_parts.string_prop Lui_protocol.StyleClass
@@ -829,7 +848,13 @@ let comments_row ?depth_signal ?(flat = false) ~scope ~depth ~editable ~library
               if flat then ("data-cid", scope) :: attrs else attrs)
             bs (S.collapse_sig ()) depth_signal)
           [ row ~style_class:"block-main-container" ~gap:4 ~min_height:24
-              [ reactive (control_wrap ~scope ~collapse_scope:scope ~library uuid) bs
+              ?on_pointer_enter:(Option.map (fun hover -> fun _ ->
+                Signal.set hover true;
+                Runtime.flush ()) row_hover)
+              ?on_pointer_leave:(Option.map (fun hover -> fun _ ->
+                Signal.set hover false;
+                Runtime.flush ()) row_hover)
+              [ reactive (control_wrap ?hover:row_hover ~scope ~collapse_scope:scope ~library uuid) bs
               ; column ~grow:1. ~min_width:0 [Comments_view.area_el ~scope bs] ] ]))))
     ctx parent
 
@@ -868,16 +893,28 @@ let rec block_row
 (* The title/editor row; properties, query results and children follow
    in the block shell. *)
 and row_main ?extras ?bottom_expanded_state ~editable ~library scope (b : Model.block) : t =
+ fun ctx parent ->
   let uuid = Option.value b.block_uuid ~default:"" in
   let key = block_key b in
+  let row_hover =
+    if Ui_services.env_native_block_controls () then
+      Some (Signal.state (Signal.signal_owner (S.collapse_sig ())) false)
+    else None
+  in
   (* data-has-heading feeds block.css selectors — rides ~data_attrs *)
-  row ~key:("main-" ^ key)
+  (row ~key:("main-" ^ key)
       ~style_class:"block-main-container" ~gap:4 ~min_height:24
+        ?on_pointer_enter:(Option.map (fun hover -> fun _ ->
+          Signal.set hover true;
+          Runtime.flush ()) row_hover)
+        ?on_pointer_leave:(Option.map (fun hover -> fun _ ->
+          Signal.set hover false;
+          Runtime.flush ()) row_hover)
         ~data_attrs:
           ((match block_heading_lvl b with
             | Some lvl -> [ ("data-has-heading", string_of_int lvl) ]
             | None -> []))
-        [ control_wrap ~scope ~collapse_scope:scope ~library uuid b
+        [ control_wrap ?hover:row_hover ~scope ~collapse_scope:scope ~library uuid b
         ; column ~key:("col-" ^ key) ~grow:1. ~min_width:0
             [ column ~key:("col2-" ^ key) ~min_width:0
                 [ row ~key:("bmc-" ^ key)
@@ -939,7 +976,8 @@ and row_main ?extras ?bottom_expanded_state ~editable ~library scope (b : Model.
                | None -> Logseq_el.nothing
                | Some _ -> Comments_view.reactions_el uuid)
             ]
-        ]
+        ])
+    ctx parent
 
 and row_el ?extras ~depth ~editable ~virtualize scope ~(library : bool)
     (b : Model.block) : t =
@@ -1224,6 +1262,11 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = []) ?highlight
   in
   let key = block_key b in
   let has_children = b.block_children <> [] in
+  let row_hover =
+    if Ui_services.env_native_block_controls () then
+      Some (Signal.state (Signal.signal_owner (S.collapse_sig ())) false)
+    else None
+  in
   track_mounted_row ~scope:collapse_scope b
     (with_editor_font
     (Ui_parts.string_prop Lui_protocol.StyleClass
@@ -1235,8 +1278,14 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = []) ?highlight
          row_attrs_of ~scope:collapse_scope ~depth ~editable uuid b view) (S.collapse_sig ()))
     [ row ~key:("main-" ^ key)
         ~style_class:"block-main-container" ~gap:4
+        ?on_pointer_enter:(Option.map (fun hover -> fun _ ->
+          Signal.set hover true;
+          Runtime.flush ()) row_hover)
+        ?on_pointer_leave:(Option.map (fun hover -> fun _ ->
+          Signal.set hover false;
+          Runtime.flush ()) row_hover)
         ~data_attrs:(heading_attrs b)
-        [ control_wrap ~on_toggle ~siblings ~scope:collapse_scope ~collapse_scope ~library uuid b
+        [ control_wrap ?hover:row_hover ~on_toggle ~siblings ~scope:collapse_scope ~collapse_scope ~library uuid b
         ; column ~key:("col-" ^ key) ~grow:1.
             [ column ~key:("col2-" ^ key)
                 [ row ~key:("bmc-" ^ key)
