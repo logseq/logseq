@@ -101,7 +101,14 @@ let to_source projection offset =
   | Some r when offset < r.display_end -> r.source_start
   | Some r -> offset - r.display_end + r.source_end
 
-let is_placeholder projection offset =
+let placeholder_at projection offset =
   match preceding projection (fun r -> r.display_start) offset with
-  | Some r -> offset < r.display_end
-  | None -> false
+  | Some r as found when offset < r.display_end -> found
+  | _ -> None
+
+let is_placeholder projection offset =
+  Option.is_some (placeholder_at projection offset)
+
+let placeholder_range projection offset =
+  Option.map (fun r -> r.source_start, r.source_end)
+    (placeholder_at projection offset)

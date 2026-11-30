@@ -1684,6 +1684,18 @@ let () =
   let window_position_epoch = ref 0 in
   let on_component_input () = component_input := true in
   let editor_pointer = Host_requests.editor_pointer () in
+  let fold_press = ref None in
+  let fold_at ~x ~y =
+    let x = x *. !scale_cell and y = y *. !scale_cell in
+    match hit_path ~spatial:(spatial_index ()) store rects ~x ~y with
+    | node :: _
+      when Text_engine.is_code_editor store node
+           && Ui.accepts_accessibility_input ui store node ->
+        Option.map (fun range -> node, range)
+          (Text_engine.fold_placeholder_at text_engine ~ui node
+             (shifted_rect node) ~x ~y)
+    | _ -> None
+  in
   let handle_input input =
     let editor_actions=match input with
       | Input.Move _ when Option.is_none editor_pointer.drag -> None
@@ -1732,7 +1744,34 @@ let () =
       | Input.Key_down _ when Keyboard_capture.active () -> []
       | Input.Text_input _ when Keyboard_capture.active () ->
           component_input := true; []
-      | Input.Move _ | Input.Button_down _ | Input.Button_up _
+      | Input.Button_down (x, y, Input.Left, clicks, mods) ->
+        fold_press :=
+          (if clicks = 1 && not (mods.shift || mods.ctrl || mods.alt || mods.meta)
+           then Option.map (fun target -> x, y, target) (fold_at ~x ~y)
+           else None);
+        Ui.handle ~spatial:(spatial_index ()) ~on_component_input ui store rects input
+      | Input.Button_up (x, y, Input.Left, _) ->
+        let press = !fold_press in
+        fold_press := None;
+        let dragging = Ui.drag_active ui in
+        let actions =
+          Ui.handle ~spatial:(spatial_index ()) ~on_component_input ui store rects input
+        in
+        (match press with
+         | Some (_, _, ((node, (first, _)) as target))
+           when not dragging && fold_at ~x ~y = Some target ->
+             if Logseq_codemirror.unfold_placeholder ~node ~first then
+               on_component_input ()
+         | _ -> ());
+        actions
+      | Input.Move (x, y) ->
+        (match !fold_press with
+         | Some (start_x, start_y, _)
+           when abs_float (x -. start_x) > 4. || abs_float (y -. start_y) > 4. ->
+             fold_press := None
+         | _ -> ());
+        Ui.handle ~spatial:(spatial_index ()) ~on_component_input ui store rects input
+      | Input.Button_down _ | Input.Button_up _
       | Input.Wheel _ | Input.Wheel_mods _ ->
         Ui.handle ~spatial:(spatial_index ()) ~on_component_input ui store rects input
       | Input.Key_down (key, mods, _) ->
@@ -3031,6 +3070,7 @@ let () =
            window_drag := None;
            Option.iter (fun (_, scroll, _) -> set_window_thumb scroll None) !window_thumb;
            Host_requests.reset_editor_pointer editor_pointer;
+           fold_press := None;
            (* A button-up outside the window never reaches us — release
               the text-input hold or wanted stays ignored forever. Window
               listeners use the same DOM blur contract as the web host to

@@ -936,6 +936,12 @@ let input_selection t g first last =
 
 let input_offset t id = if t.input_node = id then t.input_pan else 0.
 
+let input_hit t g ~pan ~x ~y =
+  let scale = t.scale () in
+  let y = (y -. g.origin_y) /. scale in
+  let x = (x -. g.origin_x +. pan -. input_line_offset g y scale) /. scale in
+  Lui_text.hit_test g.shaped (x, y)
+
 let bind_input t ui =
   Lui_window.Ui.set_measure ui (fun store id text ->
       let text =
@@ -961,13 +967,29 @@ let bind_input t ui =
   Lui_window.Ui.set_hit_text ui (fun _store id text ~lx ~ly ~lw ~lh ->
       let folding = Logseq_codemirror.folding ~node:id text in
       let g = input_layout ?folding t id (rect 0. 0. lw lh) text in
-      let scale = t.scale () in
-      let y = (ly -. g.origin_y) /. scale in
-      let x =
-        (lx -. g.origin_x +. input_offset t id -. input_line_offset g y scale)
-        /. scale
-      in
-      g.from_shown (Lui_text.hit_test g.shaped (x, y)))
+      g.from_shown (input_hit t g ~pan:(input_offset t id) ~x:lx ~y:ly))
+
+let fold_placeholder_at t ~ui id region ~x ~y =
+  let active = active_input (t.store ()) ui id in
+  if active && Lui_window.Ui.marked ui <> "" then None
+  else
+    Option.bind (Logseq_codemirror.projected_text id) (fun source ->
+      Option.bind (Logseq_codemirror.folding ~node:id source) (fun folded ->
+        let g = input_layout ~folding:folded t id region source in
+        if not (rect_contains g.inner x y) then None
+        else
+          let pan = if active then input_offset t id else 0. in
+          let offset = input_hit t g ~pan ~x ~y in
+          let shown = Native_code_folding.text folded in
+          (* A caret hit can land at either end of the ellipsis. Confirm
+             the point lies within the glyph, including on wrapped lines. *)
+          List.find_map (fun byte ->
+            match Native_code_folding.placeholder_range folded byte with
+            | Some (first, last) as range
+              when List.exists (fun r -> rect_contains r (x +. pan) y)
+                     (input_selection t g first last) -> range
+            | _ -> None)
+            [offset; Lui_query.utf8_prev shown offset]))
 
 let tick_input t ui ~now =
   let id = Lui_window.Ui.focused ui in
@@ -1238,9 +1260,7 @@ let control_text_ops t ~ui ~color_of id region foreground text =
       | Some color -> color
       | None -> Option.get (color_of "foreground")
     in
-    let selection_foreground =
-      Option.get (color_of "var(--ls-primary-text-color)")
-    and selection_color =
+    let selection_color =
       Option.get (color_of "var(--ls-selection-background-color)")
     in
     let display, offset, first, last, marked, folding = input_display ui id in
@@ -1272,30 +1292,33 @@ let control_text_ops t ~ui ~color_of id region foreground text =
     let glyphs =
       paint_text ?folding { region with x = region.x -. t.input_pan } ink
     in
-    (* Reuse glyph masks with constant selection ink. Clipping preserves
-       partial ligatures and bidi gaps without reshaping the selected text. *)
-    let selected_glyphs =
-      List.map
-        (function
-          | Glyphs op ->
-              Glyphs
-                {
-                  op with
-                  gpaint = Linear;
-                  gcolor = selection_foreground;
-                  gcolor2 = selection_foreground;
-                  ggradient = (0., 0., 1., 0.);
-                }
-          | op -> op)
-        glyphs
-    in
     let selection_ink =
-      List.concat_map
-        (fun region ->
-          Push_clip
-            { crect = region; cradii = (0., 0., 0., 0.); ccontinuous = false }
-          :: (selected_glyphs @ [ Pop_clip ]))
-        selected_regions
+      if code || selected_regions = [] then []
+      else
+        let foreground = Option.get (color_of "var(--ls-primary-text-color)") in
+        (* Reuse glyph masks with constant selection ink. Clipping preserves
+           partial ligatures and bidi gaps without reshaping the selected text. *)
+        let selected_glyphs =
+          List.map
+            (function
+              | Glyphs op ->
+                  Glyphs
+                    {
+                      op with
+                      gpaint = Linear;
+                      gcolor = foreground;
+                      gcolor2 = foreground;
+                      ggradient = (0., 0., 1., 0.);
+                    }
+              | op -> op)
+            glyphs
+        in
+        List.concat_map
+          (fun region ->
+            Push_clip
+              { crect = region; cradii = (0., 0., 0., 0.); ccontinuous = false }
+            :: (selected_glyphs @ [ Pop_clip ]))
+          selected_regions
     in
     let underline =
       match marked with
