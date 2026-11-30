@@ -29,6 +29,27 @@ owns the caret. Hosts using the shared measured overlay must pass `false` instea
 Neither the platform nor `GenericHost` implies caret ownership. Empty startup
 payloads are invalid; rebuild the launcher and OCaml entry together.
 
+## Native code blocks
+
+The SDL host mounts a CodeMirror ML editor for each retained block-role code
+textarea. CodeMirror owns the document, directed selection, and undo history.
+LUI supplies text shaping, caret and selection paint, clipboard, IME, and
+accessibility. Logseq receives accepted input through its existing save path.
+Shift-Enter still inserts a sibling, and calc output follows accepted edits.
+CodeMirror treats LF, CRLF, and CR as logical line breaks. Source events use
+the mounted block's first line separator throughout, defaulting to LF for
+a block with no line breaks. This preserves the separator of uniform
+sources and normalizes mixed separators after the first edit.
+
+The textarea paints left-side line numbers and syntax colors from native
+Lezer grammars and OCaml stream modes. Parser updates and editing use
+the same CodeMirror state. The optional `logseq-native-modes` package
+supplies the Logseq catalog, including names, aliases, extensions, file
+names and MIME types. Its README lists gaps relative to Logseq master.
+Modes without a native provider use plain text with line numbers. Caret
+reveal uses the containing LUI scroll area. Folds and other CodeMirror
+view decorations still require a native renderer.
+
 ## Build
 
 Use OCaml 5.5.2 and the LUI revision pinned by the repository installer.
@@ -136,9 +157,8 @@ Range bounds use visible shaped text and the current caret, clipped to
 the editor's viewport. During marked-text composition or layout updates,
 range bounds are unavailable. Hidden markup has no independent bounds.
 
-Known rendering gap: when the focused block scrolls above the viewport,
-the painted caret can appear in the title bar. This also affects builds
-before AX range geometry. AppKit reports empty bounds for the clipped caret.
+The painted caret follows the editor's ancestor scroll clips. It disappears
+when scrolled fully out of view while the editor retains focus.
 
 To smoke-test the Metal host, launch a local app bundle with fresh
 `LOGSEQ_ROOT_DIR` and `LOGSEQ_UI_STATE_DIR` directories, the explicit native
@@ -158,12 +178,15 @@ To smoke-test the Metal host, launch a local app bundle with fresh
    follows the new locations and stops hitting clipped content at old locations.
    On a wrapped block, compare `AXRangeForLine` with `AXLineForIndex`.
    Query a visible character with `AXBoundsForRange` and repeat after moving
-   or narrowing the window. A fully clipped range reports zero bounds.
+   or narrowing the window. A fully clipped range reports zero bounds. Scroll
+   the focused editor fully above the journal and check that its caret
+   disappears without painting over the title bar. Scroll back to see it again.
 5. On a wrapped block, start an IME composition and check that AX still
    reports the committed text, logical line ranges, and empty range bounds.
    Cancel the composition and check that the original visual lines and
    screen bounds return.
 
+Linux exposes the semantic tree through AT-SPI.
 Windows publishes the same semantic tree through UI Automation. Inspect
 the SDL window with a UI Automation client and repeat the control,
 editor, and geometry checks above.

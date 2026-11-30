@@ -1131,11 +1131,23 @@ let on_normal_key ev =
          clears the selection *)
       if S.ready () && (S.value ()).S.action_bar then A.hide_action_bar ()
       else A.clear_selection ()
-  | "?" ->
+  | "?" | "/" when shift ->
       (* cljs shift+/ (:ui/toggle-help, global-non-editing-only) toggles
-         the help menu popup *)
-      ev.Ui_services.prevent_default ();
-      Runtime.send Action.Help_toggle
+         the help menu popup. Native hosts keep `key` unshifted and
+         expose `?` as keyChar. Respect removal of the default binding. *)
+      let default_enabled =
+        match Keymap_data.effective_shortcut "ui/toggle-help" with
+        | Commands_data.Binds bindings ->
+            List.exists
+              (fun binding ->
+                List.map canonical_binding (String.split_on_char ' ' binding) = [ "shift+/" ])
+              bindings
+        | _ -> false
+      in
+      if default_enabled then begin
+        ev.Ui_services.prevent_default ();
+        Runtime.send Action.Help_toggle
+      end
   | _ -> (
       match shortcut_key ev with
       | "a" when mods ev && shift ->

@@ -17,3 +17,58 @@ module Shell = struct
 
   let pump () = ignore (Lui_shell_linux.pump ())
 end
+
+module Accessibility = struct
+  type t = Lui_ax_linux.t option
+
+  let start ~ui ~store ~tree ~dispatch ~focus ~rect ~scale ~window : t =
+    let bridge = Lui_ax_linux.create ~toolkit_name:"Logseq" () in
+    let transport = Lui_ax_linux.connect bridge in
+    match transport, Lui_ax_linux.desktop_ref bridge with
+    | A11y_bus, Some _ ->
+        let bounds id =
+          Option.map (fun (r : Lui_scene.rect) ->
+            let scale = scale () in
+            let pixel v = int_of_float (Float.round (v /. scale)) in
+            let x = pixel r.x and y = pixel r.y in
+            { Lui_ax_linux.x; y;
+              width = pixel (r.x +. r.w) - x;
+              height = pixel (r.y +. r.h) - y })
+            (rect id)
+        in
+        Lui_ax_linux.on_component_geometry bridge ~bounds
+          ~window_origin:(fun () ->
+            Result.to_option (Lui_sdl3.get_window_position (window ())));
+        Lui_ax_linux.attach bridge tree;
+        let accepts_input = Lui_window.Ui.accepts_accessibility_input ui store in
+        Lui_ax_linux.on_action_request bridge (fun id action ->
+          accepts_input id
+          && ((action = "press" && Lui_window.Ui.open_accessible_menu ui store id)
+              || match Lui_linux.a11y_event_of_action store id action with
+                 | Some event -> dispatch event; true
+                 | None -> false));
+        Lui_ax_linux.on_focus_request_checked bridge (fun id ->
+          accepts_input id && focus id);
+        Lui_ax_linux.on_value_request bridge (fun id value ->
+          accepts_input id
+          && match Lui_linux.a11y_event_of_value store id value with
+             | Some event -> dispatch event; true
+             | None -> false);
+        Some bridge
+    | _ ->
+        Lui_ax_linux.destroy bridge;
+        None
+
+  let pump connection ~focused =
+    Option.iter (fun bridge ->
+      Lui_ax_linux.sync bridge;
+      let current = Lui_ax_linux.focused bridge in
+      if focused = 0 then begin
+        if Option.is_some current then Lui_ax_linux.clear_focus bridge
+      end else if current <> Some focused then
+        Lui_ax_linux.set_focus bridge focused;
+      ignore (Lui_ax_linux.dispatch bridge);
+      ignore (Lui_ax_linux.flush bridge)) connection
+
+  let dispose bridge = Option.iter Lui_ax_linux.destroy bridge
+end

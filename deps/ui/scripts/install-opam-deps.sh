@@ -13,6 +13,7 @@ fi
 pin_git() {
   package=$1
   pin=$2
+  shift 2
   repo_ref=${pin#git+https://github.com/}
   repo=${repo_ref%%#*}
   ref=${repo_ref##*#}
@@ -28,7 +29,7 @@ pin_git() {
       exit 1
     fi
   fi
-  opam pin add -y -n "$package" "git+https://github.com/$repo#${locked_ref:-$ref}"
+  opam pin add -y -n "$@" "$package" "git+https://github.com/$repo#${locked_ref:-$ref}"
 }
 # Set LUI_SOURCE to a local Git checkout when validating a LUI update.
 # Commit the source changes first. Git pinning excludes ignored build output;
@@ -36,8 +37,11 @@ pin_git() {
 if [ -n "${LUI_SOURCE:-}" ]; then
   opam pin add --kind=git -y -n lui "$LUI_SOURCE"
 else
-  opam pin add -y -n lui git+https://github.com/logseq/lui.git#8923a77c8f602da0a1732b5ed7d023d050f6c7e2
+  opam pin add -y -n lui git+https://github.com/logseq/lui.git#efb3e8f7e797c6b566c4dceff792a378109e7a52
 fi
+codemirror_source=git+https://github.com/logseq/codemirror-ml.git#dcd5dbe7915676a130f481e2ffe098ae718438a6
+pin_git codemirror-ml "$codemirror_source"
+pin_git logseq-native-modes "$codemirror_source" --subpath=integrations/logseq-native-modes
 opam pin add -y -n ocaml-signal git+https://github.com/logseq/ocaml-signal.git#02e18cdc5e0ad672aa223f638eaa3ba52fc9421e
 pin_git rrbvec git+https://github.com/logseq/rrbvec.git#main
 pin_git melange-transit-core git+https://github.com/logseq/melange-transit.git#main
@@ -48,7 +52,7 @@ pin_git melange-edn-melange git+https://github.com/logseq/melange-edn.git#main
 pin_git melange-edn-native git+https://github.com/logseq/melange-edn.git#main
 opam update lui ocaml-signal rrbvec melange-transit-core melange-transit-melange melange-transit-native melange-edn-core melange-edn-melange melange-edn-native
 opam upgrade -y lui ocaml-signal rrbvec melange-transit-core melange-transit-melange melange-transit-native melange-edn-core melange-edn-melange melange-edn-native
-opam install -y lui ocaml-signal rrbvec melange-webapi melange-fetch \
+opam install -y lui codemirror-ml logseq-native-modes ocaml-signal rrbvec melange-webapi melange-fetch \
   melange-transit-core melange-transit-melange melange-transit-native \
   melange-edn-core melange-edn-melange melange-edn-native \
   yojson ptime uri digestif mtime markup

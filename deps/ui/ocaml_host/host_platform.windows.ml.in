@@ -29,3 +29,9 @@ module Shell = struct
   let clipboard_read_format name = Option.map Bytes.to_string (Lui_shell_windows.clipboard_read_format name)
   let pump () = ignore (Lui_shell_windows.pump_pending ())
 end
+
+module Accessibility = struct
+  let start ~ui:_ ~store:_ ~tree:_ ~dispatch:_ ~focus:_ ~rect:_ ~scale:_ ~window:_ = ()
+  let pump () ~focused:_ = ()
+  let dispose _ = ()
+end

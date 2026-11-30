@@ -41,7 +41,9 @@
  (name logseq_ocaml_host_platform)
  (wrapped false)
  (modules host_platform)
- (libraries logseq_native_entry lui.text lui.text_pango lui.text_dwrite lui.shell lui.shell_linux lui.shell_windows unix)
+ (libraries logseq_native_entry lui.text lui.text_pango lui.text_dwrite
+   lui.shell lui.shell_linux lui.shell_windows lui.a11y lui.ax_linux
+   lui.window_linux unix)
  (enabled_if (or (= %{system} macosx) (= %{system} linux) (= %{os_type} Win32))))
 
 (test

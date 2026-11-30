@@ -41,11 +41,12 @@ let editor_candidate cache store =
   end;
   cache.candidate
 
-let caret_ops ~scale ~color (rect : Lui_scene.rect) =
-  if rect.h <= 0. then []
+let caret_ops ?(clip = Fun.id) ~scale ~color (rect : Lui_scene.rect) =
+  let rect = clip { rect with w = 2. *. scale } in
+  if Lui_scene.rect_empty rect then []
   else
     [ Lui_scene.Fill
-        { frect = { rect with w = 2. *. scale };
+        { frect = rect;
           fradii = (0., 0., 0., 0.); fcontinuous = false;
           fcolor = color; fpaint = Lui_scene.Solid; fcolor2 = color;
           fgradient = (0., 0., 0., 0.); fborder = (0., 0., 0., 0.);
@@ -141,6 +142,18 @@ let scroll_shifts ~store ~scroll_epoch ~scroll_x ~scroll_y =
       shift
   in
   read
+
+(* Both frames and ancestor viewports are in scroll-shifted device pixels. *)
+let rec clip_to_scroll_ancestors ~store ~rect_of id frame =
+  match Lui_store.parent store id with
+  | None -> frame
+  | Some parent ->
+    let frame =
+      if Lui_window.Ui.scrollable store parent then
+        Lui_scene.rect_intersect frame (rect_of parent)
+      else frame
+    in
+    clip_to_scroll_ancestors ~store ~rect_of parent frame
 
 let content_bounds = Lui_window.content_bounds
 

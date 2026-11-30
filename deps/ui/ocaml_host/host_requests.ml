@@ -53,7 +53,7 @@ type env = {
   store : Lui_store.t;
   ui : Ui.t;
   rects : Rects.t;
-  (* live element rect (scroll-shifted, ancestor-clipped) — the rects
+  (* Live element rect (scroll-shifted, before ancestor clipping) — the rects
      table only refills after each repaint, so a measure of a node
      mounted this frame reads 0 through it *)
   rect_of : int -> Lui_scene.rect;
@@ -907,7 +907,8 @@ let editor_caret_window_rect () =
      | _ -> None)
 
 (* Draw the model caret using the same current glyph geometry used by
-   caret-rect replies. The input sink itself has no visible bounds. *)
+   caret-rect replies. The overlay is appended after the scene's clip
+   stack has unwound, so apply the editor's scroll clips here. *)
 let editor_caret_ops ~color =
   match !env with
   | None -> []
@@ -920,7 +921,9 @@ let editor_caret_ops ~color =
        | None -> []
        | Some ctx ->
          let x, y, h = caret_rect e ctx off in
-         Host_interaction.caret_ops ~scale:(e.scale ()) ~color
+         let clip = Host_interaction.clip_to_scroll_ancestors
+           ~store:e.store ~rect_of:e.rect_of ctx.sink in
+         Host_interaction.caret_ops ~clip ~scale:(e.scale ()) ~color
            (Lui_scene.rect (ctx.ox +. x) (ctx.oy +. y) 0. h))
     | _ -> []
 

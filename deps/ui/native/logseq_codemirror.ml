@@ -63,14 +63,303 @@ let register registry =
 
 let string_of_wire = function StringValue s -> s | _ -> ""
 
+module Native = Codemirror_ml_native
+module State = Codemirror_ml_state
+module View = Codemirror_ml_view.Editor_view
+module Commands = Codemirror_ml_commands
+module Language = Codemirror_ml_language.Language
+module Parse_worker = Language.Parse_worker
+module Update = Codemirror_ml_view.View_update
+module Textarea = Native.Textarea_host
+module Ui = Lui_window.Ui
+module Input = Lui_window.Input
+
+type mount = {
+  application : Lui_runtime.application;
+  node : int;
+  os : operating_system;
+  uuid : string;
+  lang : string;
+  value : string;
+  line_separator : string;
+  read_only : bool;
+  publish : string -> unit;
+  mirror_source : string -> unit;
+}
+
+type mounted = {
+  node : int;
+  leaf : Lui_store.node;
+  editor : Textarea.t;
+  language : State.Compartment.t;
+  sync_focus : unit -> unit;
+  dispose : unit -> unit;
+  binding : mount ref;
+  mutable size : float * float;
+  mutable revealed : (int * int * int * (float * float) * (float * float)) option;
+  mutable highlighting : (Lezer_common.Tree.t * Native_code_highlight.span array) option;
+}
+
+let mounts = ref []
+let mounted_editors = Hashtbl.create 16
+
+let projected_text node =
+  Option.map (fun current -> (Textarea.snapshot current.editor).text)
+    (Hashtbl.find_opt mounted_editors node)
+
+let highlighting ~node text =
+  match Hashtbl.find_opt mounted_editors node with
+  | None -> [||]
+  | Some current when text <> (Textarea.snapshot current.editor).text -> [||]
+  | Some current ->
+      let tree = Language.syntax_tree (View.state (Textarea.editor current.editor)) in
+      match current.highlighting with
+      | Some (cached_tree, spans) when cached_tree == tree -> spans
+      | _ ->
+          let spans = Native_code_highlight.spans tree text in
+          current.highlighting <- Some (tree, spans);
+          spans
+
+let sync_window_focus () =
+  Hashtbl.iter (fun _ editor -> editor.sync_focus ()) mounted_editors
+
+let dispose_mounted () =
+  Hashtbl.iter (fun _ editor -> editor.dispose ()) mounted_editors;
+  Hashtbl.clear mounted_editors
+
+let layout ~rect_of ~scale ~viewport_size ~focused =
+  Hashtbl.fold (fun _ editor reveal ->
+      let rect : Lui_scene.rect = rect_of editor.node in
+      if rect.w <= 0. || rect.h <= 0. then reveal
+      else begin
+        let size = rect.w /. scale, rect.h /. scale in
+        if editor.size <> size then begin
+          let right, bottom = size in
+          editor.size <- size;
+          Textarea.resize editor.editor ~bounds:{ left = 0.; top = 0.; right; bottom }
+        end;
+        if editor.node <> focused then begin
+          editor.revealed <- None;
+          reveal
+        end else begin
+          let { Textarea.anchor; head; revision; _ } = Textarea.snapshot editor.editor in
+          (* A content-sized textarea can keep its dimensions while its
+             scroll viewport shrinks around the focused caret. *)
+          let key = Some (revision, anchor, head, size, viewport_size) in
+          let changed = key <> editor.revealed in
+          editor.revealed <- key;
+          reveal || changed
+        end
+      end) mounted_editors false
+
+let clock : Native.Clock.t =
+  let now_ms () = Int64.to_float (Mtime_clock.elapsed_ns ()) /. 1e6 in
+  let timeout delay_ms callback =
+    let id = Host.set_timeout callback (int_of_float (ceil delay_ms)) in
+    fun () -> Host.clear_timeout id
+  in
+  { now_ms;
+    request_frame = (fun callback -> timeout 16. (fun () -> callback (now_ms ())));
+    set_timeout = (fun ~delay_ms callback -> timeout delay_ms callback) }
+
+let keyboard_platform = function
+  | MacOS -> Codemirror_ml_view.Keymap.Mac
+  | WindowsOS -> Windows
+  | LinuxOS -> Linux
+  | _ -> Other
+
+let document value = State.Text.of_string (State.Utf16.of_utf8 value)
+
+let line_separator value =
+  match String.index_opt value '\r', String.index_opt value '\n' with
+  | Some cr, Some lf when lf = cr + 1 -> "\r\n"
+  | Some cr, Some lf when cr < lf -> "\r"
+  | Some _, None -> "\r"
+  | _ -> "\n"
+
+let editor_doc editor = State.Editor_state.doc (View.state (Textarea.editor editor))
+
+let line_count node =
+  Option.map (fun current -> State.Text.lines (editor_doc current.editor))
+    (Hashtbl.find_opt mounted_editors node)
+
+let storage_text (mount : mount) editor text =
+  if mount.line_separator = "\n" then text
+  else
+    let line_separator = State.Utf16.of_utf8 mount.line_separator in
+    State.Utf16.to_utf8 (State.Text.slice_string (editor_doc editor) ~line_separator ())
+
+let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_entry ~invalidate =
+  let { os; value; read_only; _ } = mount in
+  let doc = document value in
+  let selection = State.Editor_selection.single (State.Text.length doc) in
+  let language = State.Compartment.create () in
+  let worker = ref None in
+  let update change =
+    let before = Update.start_state change and after = Update.state change in
+    if Language.syntax_tree before != Language.syntax_tree after then invalidate node;
+    Option.iter (fun worker ->
+      Parse_worker.update worker ~doc_changed:(Update.doc_changed change)
+        ~selection_set:(Update.selection_set change);
+      if Update.focus_changed change then Parse_worker.focus worker) !worker
+  in
+  let extensions = State.Extension.group
+      [ State.Facet.of_ State.Editor_state.read_only_facet read_only
+      ; Commands.History.history ()
+      ; State.Compartment.of_ language (Native_code_highlight.extension mount.lang)
+      ; State.Facet.of_ View.update_listener update
+      ; State.Facet.of_ View.keymap Commands.Command_view.history_keymap ]
+  in
+  let editor = Textarea.create ~clock ~doc ~selection ~extensions
+      ~keyboard_platform:(keyboard_platform os)
+      ~bounds:{ left = 0.; top = 0.; right = 1.; bottom = 1. } () in
+  let revision = ref 0 in
+  let binding = ref mount in
+  let content_focused = ref false in
+  let view = Textarea.editor editor in
+  let state () = View.state view in
+  let parse_worker = Parse_worker.create
+      { state;
+        viewport = (fun () ->
+          Lezer_common.Range.make ~from:0 ~to_:(State.Text.length (State.Editor_state.doc (state ()))));
+        has_focus = (fun () -> !content_focused && window_focused ());
+        now_ms = clock.now_ms;
+        input_pending = None;
+        schedule_idle = (fun ~min_pause_ms ~max_pause_ms:_ callback ->
+          clock.set_timeout ~delay_ms:min_pause_ms
+            (fun () -> callback (Some { time_remaining_ms = (fun () -> 10.) })));
+        dispatch = (fun spec ->
+          match View.dispatch_specs view [spec] with
+          | Ok () -> ()
+          | Error _ -> failwith "Could not publish the native CodeMirror syntax tree");
+        report_error = (fun error ->
+          Printf.eprintf "CodeMirror parser: %s\n%!" (Printexc.to_string error)); }
+  in
+  worker := Some parse_worker;
+  let sync_focus () =
+    Textarea.set_focus editor ~content_focused:!content_focused
+      ~window_focused:(window_focused ()) in
+  let publish_change previous =
+    let next = (Textarea.snapshot editor).text in
+    if previous <> next then begin
+      let mount = !binding in
+      let source = storage_text mount editor next in
+      with_entry (fun () -> mount.publish source)
+    end in
+  let controller : Ui.textarea_controller =
+    { snapshot = (fun () ->
+        let snapshot = Textarea.snapshot editor in
+        revision := snapshot.revision;
+        { text = snapshot.text;
+          selection = { anchor = snapshot.anchor; head = snapshot.head } })
+    ; propose = (fun { previous_text; edit; selection = { anchor; head }; source } ->
+        let before = (Textarea.snapshot editor).text in
+        let edit = Option.map (fun { Ui.from_; to_; insert } ->
+            { Textarea.from = from_; to_; insert }) edit in
+        ignore (Textarea.propose editor ~revision:!revision ~previous_text
+            ?edit ~source ~anchor ~head ());
+        publish_change before)
+    ; focus_changed = (fun focused -> content_focused := focused; sync_focus ())
+    ; key_down = (fun key (mods : Input.mods) ~repeat ->
+        match key with
+        | Input.Other (28 | 29 as scancode) when mods.ctrl || mods.meta ->
+          let character = if scancode = 28 then "y" else "z" in
+          let base_key = Native.Input.Character (State.Utf16.of_utf8 character) in
+          let key =
+            if mods.shift then
+              Native.Input.Character (State.Utf16.of_utf8 (String.uppercase_ascii character))
+            else base_key
+          in
+          let previous = (Textarea.snapshot editor).text in
+          let outcome = Textarea.key_down editor
+              { key; base_key = Some base_key; shifted_key = None; physical_key = None
+              ; legacy_code = None
+              ; modifiers = { alt = mods.alt; ctrl = mods.ctrl;
+                              meta = mods.meta; shift = mods.shift }
+              ; is_modifier = false; repeat; composing = None } in
+          publish_change previous;
+          outcome.prevent_default
+        | _ -> false)
+    }
+  in
+  let cancel = Ui.register_textarea ui store ~node controller in
+  let dispose () =
+    Parse_worker.destroy parse_worker;
+    cancel ();
+    ignore (Textarea.destroy editor)
+  in
+  { node; leaf; editor; language; sync_focus; dispose; binding;
+    size = (1., 1.); revealed = None; highlighting = None }
+
+let sync_model_text ui store (current : mounted) value =
+  let view = Textarea.editor current.editor in
+  let doc = editor_doc current.editor and next = document value in
+  if not (State.Text.equal doc next) then begin
+    let changes = State.Change_set.Edit
+        { from = 0; to_ = Some (State.Text.length doc);
+          insert = Some (State.Change_set.Text next) } in
+    let annotations = [ State.Annotation.of_ State.Transaction.add_to_history false ] in
+    match View.dispatch_specs view [State.Transaction.spec ~changes ~annotations ()] with
+    | Ok () -> Ui.sync_textarea ui store ~node:current.node
+    | Error _ -> failwith "Could not synchronize the mounted CodeMirror document"
+  end
+
+let connect_mounted ?(invalidate = fun _ -> ()) ~application ui store ~window_focused ~with_entry =
+  let desired = Hashtbl.create 16 in
+  List.iter (fun mount ->
+    if mount.application == application then begin
+      let node = Lui_runtime.canonical_node application mount.node in
+      match Lui_store.find_opt store node with
+      | Some leaf when Lui_store.node_kind leaf = "textarea" ->
+        if not (Hashtbl.mem desired node) then Hashtbl.add desired node (mount, leaf)
+      | _ -> ()
+    end) !mounts;
+  Hashtbl.filter_map_inplace (fun node current ->
+    match Hashtbl.find_opt desired node with
+    | Some (mount, leaf)
+      when current.leaf == leaf &&
+           (!(current.binding)).uuid = mount.uuid &&
+           (!(current.binding)).read_only = mount.read_only -> Some current
+    | _ -> current.dispose (); None) mounted_editors;
+  Hashtbl.iter (fun node (mount, leaf) ->
+    match Hashtbl.find_opt mounted_editors node with
+    | None -> Hashtbl.add mounted_editors node
+        (connect_editor mount ui store ~node ~leaf ~window_focused ~with_entry ~invalidate)
+    | Some current ->
+      let previous = !(current.binding) in
+      if previous != mount then begin
+        current.binding := mount;
+        if mount.lang <> previous.lang then begin
+          let reconfigure = State.Compartment.reconfigure current.language
+              (Native_code_highlight.extension mount.lang) in
+          let view = Textarea.editor current.editor in
+          match View.dispatch_specs view [State.Transaction.spec ~effects:[reconfigure] ()] with
+          | Ok () -> ()
+          | Error _ -> failwith "Could not change the native CodeMirror language"
+        end;
+        let snapshot = Textarea.snapshot current.editor in
+        let text = storage_text mount current.editor snapshot.text in
+        if mount.value <> text then
+          if previous.value <> mount.value then sync_model_text ui store current mount.value
+          else with_entry (fun () -> mount.mirror_source text; Host.enqueue (fun () -> ()))
+      end) desired
+
+let mount_editor context node ~uuid ~lang ~value ~read_only ~publish ~mirror_source =
+  let application = context.Lui_ui.ui_application in
+  let os = context.Lui_ui.ui_profile.profile_os in
+  let mount =
+    { application; node; os; uuid; lang; value; line_separator = line_separator value;
+      read_only; publish; mirror_source } in
+  mounts := mount :: !mounts;
+  Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
+    mounts := List.filter (fun current -> current != mount) !mounts)
+
 (* [cm ~source_role ...] — source_role is "block" or "query". on_event
    receives the decoded cm-event fields: ~name, ~value, ~key.
 
-   The OCaml host has no vendored CodeMirror instance. Block sources use
-   the host's real multiline textarea primitive instead of an unimplemented
-   extension shell; calc output is a sibling in the same retained tree and
-   follows the textarea's local edit signal. Query sources keep the
-   extension contract for hosts that implement it. *)
+   The SDL host connects mounted block textareas to CodeMirror. Calc output
+   follows accepted editor revisions as a sibling in the retained tree.
+   Query sources use the extension contract. *)
 let extension_cm ?key ?(uuid = "") ?(lang = "") ?(value = "")
     ?(read_only = false) ?(source_role = "block") ?(id = "")
     ?(style_class = "") ?on_event () : Lui_elements.t =
@@ -117,6 +406,7 @@ let cm ?key ?(uuid = "") ?(lang = "") ?(value = "") ?(read_only = false)
     extension_cm ?key ~uuid ~lang ~value ~read_only ~source_role ~id
       ~style_class ?on_event () context parent
   else
+    let native = Lui_ui.host context = GenericHost in
     let source = Signal.state context.Lui_ui.ui_scheduler value in
     let accessibility_identifier =
       if id <> "" then Some id
@@ -124,16 +414,18 @@ let cm ?key ?(uuid = "") ?(lang = "") ?(value = "") ?(read_only = false)
       else None
     in
     let style_class = if style_class = "" then None else Some style_class in
+    let publish next =
+      Signal.set source next;
+      Option.iter (fun handler -> handler ~name:"input" ~value:(Some next) ~key:None)
+        on_event in
+    let data_attrs =
+      ("data-lang", lang) ::
+      (if native then [ ("data-native-code-editor", "true") ] else [])
+    in
     let editor =
       Lui_elements.textarea ?key ~grow:1.0 ~text:value ~read_only
         ?accessibility_identifier ?style_class
-        ~data_attrs:[ ("data-lang", lang) ]
-        ~on_input:(fun next ->
-          Signal.set source next;
-          match on_event with
-          | Some handler ->
-              handler ~name:"input" ~value:(Some next) ~key:None
-          | None -> ())
+        ~data_attrs ~on_input:publish
         ~on_navigation_key:(fun nav ->
           if nav.key = "Enter" && nav.shift then
             match on_event with
@@ -145,11 +437,25 @@ let cm ?key ?(uuid = "") ?(lang = "") ?(value = "") ?(read_only = false)
     in
     match parent with
     | Some p ->
-        ignore (editor context (Some p));
+        let node = editor context (Some p) in
+        if native then begin
+          Lui_ui.font_family context node "Fira Code, Monaco, Menlo, Consolas, monospace";
+          Lui_ui.font_size context node "14px";
+          Lui_ui.line_height context node "1.45";
+          mount_editor context node ~uuid ~lang ~value ~read_only
+            ~mirror_source:(fun next -> Signal.set source next)
+            ~publish:(fun next -> publish next; Host.enqueue (fun () -> ()))
+        end;
         if lang = "calc" then begin
           let output =
             reactive
-              (fun source -> Render_calc.output_el source)
+              (fun source ->
+                let source =
+                  if String.contains source '\r' then
+                    State.Utf16.to_utf8 (State.Text.to_string (document source))
+                  else source
+                in
+                Render_calc.output_el source)
               (Signal.value source)
           in
           ignore (output context (Some p))
