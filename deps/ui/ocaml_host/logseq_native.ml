@@ -3197,10 +3197,6 @@ let () =
     end;
     Hashtbl.find_opt linux_ax_frames id
   in
-  let publish_accessibility f =
-    Native_window.accessibility_publishing true;
-    Fun.protect f ~finally:(fun () -> Native_window.accessibility_publishing false)
-  in
   let linux_block_edit_target (node : Lui_a11y.node_a11y) =
     match node.name with
     | Some name when String.trim name <> "" && name <> "\u{200b}" ->
@@ -3233,6 +3229,10 @@ let () =
           apply_action (Focus_changed id);
           true
         end else false)
+  in
+  let publish_accessibility f =
+    Native_window.accessibility_publishing true;
+    Fun.protect f ~finally:(fun () -> Native_window.accessibility_publishing false)
   in
   let ax_bridge =
     if Host_platform.is_macos then begin
