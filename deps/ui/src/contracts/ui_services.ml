@@ -173,7 +173,8 @@ type env = {
   native_drag : unit -> bool;
   (* The host drives block drags itself (no HTML5 drag layer). *)
   native_block_controls : unit -> bool;
-  (* The host keeps fold controls visible without hover. *)
+  (* The host implements block-control behavior without relying on the
+     application stylesheet's control-visibility rules. *)
   css_transform_icons : unit -> bool;
   (* The stylesheet supplies disclosure-icon state transforms; without
      it views must swap the icon itself. *)
