@@ -654,6 +654,10 @@ let () =
         Virt_list.enable_table_windows ();
         Native_embed.initialize Host_platform.platform_code 0 {|{"paintsCaret":true}|})
   in
+  if Sys.win32 && Sys.getenv_opt "SDL_IME_IMPLEMENTED_UI" = None then
+    (* Request SDL preedit events for the self-drawn editor and let Windows
+       display its candidate list. SDL reads the hint during initialization. *)
+    sdl_ok (Sdl3.Sdl.Hint.set "SDL_IME_IMPLEMENTED_UI" "composition");
   sdl_ok (Sdl.init Sdl.Init.(video + events));
   Daemon_client.boot_mark "sdl init";
   sdl_ok (Sdl.gl_set_attribute Sdl.Gl.context_major_version 3);
