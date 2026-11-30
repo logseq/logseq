@@ -197,6 +197,7 @@ def build(output, lui_source=None, build_root=None):
                     ["git", "status", "--porcelain"], cwd=ROOT, text=True))}
         if sys.platform == "linux":
             bundle_pdfium(PDFIUM_LINUX_ARCHIVES, "lib/libpdfium.so", staged / "lib", resources)
+            shutil.copy2(HERE / "README-linux.md", staged / "README.md")
         elif windows:
             bundle_pdfium(PDFIUM_WINDOWS_ARCHIVES, "bin/pdfium.dll", binaries, resources)
             bundle_webview2_loader(binaries, resources)

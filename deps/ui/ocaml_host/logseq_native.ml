@@ -3371,7 +3371,7 @@ let () =
     end;
     Hashtbl.find_opt linux_ax_frames id
   in
-  let linux_press_rect id =
+  let visible_press_rect id =
     Option.value (linux_ax_rect id) ~default:Rects.zero
   in
   let linux_block_edit_target (node : Lui_a11y.node_a11y) =
@@ -3388,7 +3388,7 @@ let () =
         | None -> None)
     | _ -> None
   in
-  let linux_link_is_editable id =
+  let ax_link_is_editable id =
     match !Platform.event_target_of id with
     | Some target ->
       let target = Ui_dom_native.el_of target in
@@ -3411,7 +3411,7 @@ let () =
     if !linux_link_actions_key = Some key then None
     else begin
       linux_link_actions_key := Some key;
-      Some (label, List.filter linux_link_is_editable (ax_pure_link_ids ()))
+      Some (label, List.filter ax_link_is_editable (ax_pure_link_ids ()))
     end
   in
   let linux_a11y =
@@ -3421,10 +3421,10 @@ let () =
       ~dispatch:(fun event -> apply_action (Dispatch event))
       ~pressable:(fun node -> Option.is_some (linux_block_edit_target node))
       ~press:(fun (node : Lui_a11y.node_a11y) ->
-        if node.role = Link then press_ax_node ~link:true ~bounds:linux_press_rect node.id
+        if node.role = Link then press_ax_node ~link:true ~bounds:visible_press_rect node.id
         else linux_enter_block_editor linux_block_edit_target node)
       ~edit_link:(fun (node : Lui_a11y.node_a11y) ->
-        linux_link_is_editable node.id && linux_enter_block_editor ax_link_edit_target node)
+        ax_link_is_editable node.id && linux_enter_block_editor ax_link_edit_target node)
       ~focus:(fun id ->
         if !window_has_focus then begin
           Ui.set_focused ~kbd:true ui store id;
@@ -3464,8 +3464,8 @@ let () =
         | None, None -> [] in
       if Sys.win32 then update_ax_scale ();
       let geometry = ax_geometry_epoch (), !window_position_epoch, !ax_scale in
-      let edit_action = Option.map (fun (bridge, _) ->
-        bridge, (Lui_store.revision store, I18n.t "editor/edit-block")) ax_bridge in
+      let edit_label = I18n.t "editor/edit-block" in
+      let edit_action_key = Lui_store.revision store, edit_label in
       if !ax_geometry <> Some geometry || changed <> [] then begin
         ax_geometry := Some geometry;
         collect_visible_ax_frames ax_frames;
@@ -3499,14 +3499,18 @@ let () =
         Option.iter (fun (bridge, _) -> Lui_ax.refresh_frames bridge) ax_bridge;
         Option.iter Lui_ax_windows.refresh_frames ax_window
       end;
-      Option.iter (fun (bridge, ((_, name) as key)) ->
-        (* Edit scope and formatting props can change without changing the
-           retained AX records. Refresh on store updates as well. *)
-        if changed <> [] || !ax_edit_action_key <> Some key then begin
-          ax_edit_action_key := Some key;
-          let actions = List.map (fun id -> id, name) (ax_pure_link_ids ()) in
-          publish_accessibility (fun () -> Lui_ax.set_custom_actions bridge actions)
-        end) edit_action;
+      (* Edit scope and formatting props can change without changing the
+         retained AX records. Refresh on store updates as well. *)
+      if changed <> [] || !ax_edit_action_key <> Some edit_action_key then begin
+        ax_edit_action_key := Some edit_action_key;
+        let ids = ax_pure_link_ids () in
+        let actions = List.map (fun id -> id, edit_label) in
+        Option.iter (fun (bridge, _) ->
+          publish_accessibility (fun () -> Lui_ax.set_custom_actions bridge (actions ids))) ax_bridge;
+        Option.iter (fun bridge ->
+          Lui_ax_windows.set_custom_actions bridge (actions (List.filter ax_link_is_editable ids)))
+          ax_window
+      end;
       let focus =
         let id = Ui.focused ui in
         if id <> 0 && Option.is_some (Lui_a11y.find a11y id) then Some id else None
@@ -3574,6 +3578,14 @@ let () =
               if model.composition = None then update model else model)))
           (editor_block id)
     in
+    let delegated_page_ref id =
+      Lui_store.kind store id = "link"
+      && Lui_store.string_prop store id "url" = Some "#"
+      && not (Lui_store.bool_prop store id "press-enabled")
+      && Option.exists
+           (fun target -> Dom_ext.has_class target "page-ref" || Dom_ext.has_class target "tag")
+           (!Platform.event_target_of id)
+    in
     let perform (id, action) =
       let rec visible id =
         not (Ui.hidden ui store id)
@@ -3589,7 +3601,8 @@ let () =
               | [] -> true) ->
         (match action with
          | Lui_ax.Custom_action ->
-           Option.iter (enter_editor id) (ax_link_edit_target node)
+           if not Sys.win32 || ax_link_is_editable id then
+             Option.iter (enter_editor id) (ax_link_edit_target node)
          | Lui_ax.Press when Lui_query.pressable_text store id ->
            (* The inline control can contain another control at its
               center; activate the accessibility target directly. *)
@@ -3597,6 +3610,14 @@ let () =
              reveal id;
              List.iter (function `Dispatch event -> apply_action (Dispatch event))
                (Lui_query.primary_press store id)
+           end
+         | Lui_ax.Press when Host_platform.is_macos && node.role = Link
+             && delegated_page_ref id ->
+           (* A hover preview can cover the link's center. Deliver the
+              click to the AX target so the document handles navigation. *)
+           if !dom_buttons = 0 && not (Keyboard_capture.active ()) then begin
+             reveal id;
+             emit_dom "click" id [ ("button", "0"); ("detail", "0") ]
            end
          | Lui_ax.Press when Sys.win32
              && (match node.role with
@@ -3610,7 +3631,9 @@ let () =
          | Lui_ax.Press when Host_platform.is_macos || Sys.win32 ->
            (match ax_edit_target node with
             | Some target -> enter_editor id target
-            | None -> ignore (press_ax_node ~link:(Host_platform.is_macos && node.role = Link) id))
+            | None when Sys.win32 && node.role = Link ->
+              ignore (press_ax_node ~link:true ~bounds:visible_press_rect id)
+            | None -> ignore (press_ax_node ~link:(node.role = Link) id))
          | Lui_ax.Press -> ignore (press_ax_node id)
          | Scroll_to_visible -> reveal id
          | Focus when node.state.focusable || Option.is_some (editor_block id) ->
@@ -3674,6 +3697,7 @@ let () =
         Lui_ax_windows.drain_actions bridge |> List.map (fun (id, action) ->
           let action : Lui_ax.action = match action with
             | Lui_ax_windows.Press -> Press
+            | Custom_action -> Custom_action
             | Increment -> Increment
             | Decrement -> Decrement
             | Focus -> Focus
