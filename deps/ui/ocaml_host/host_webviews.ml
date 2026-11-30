@@ -41,6 +41,7 @@ type t = {
   mutable input_capture : bool;
   mutable painted : state list;
   mutable focused : state option;
+  mutable window_focused : bool;
   mutable pressed : (state option * int list) option;
   mutable pointer : float * float;
 }
@@ -48,7 +49,8 @@ type t = {
 let create env =
   { env; states = Hashtbl.create 8; pending_seeks = Hashtbl.create 4
   ; frame_index = 0; backend_error = ""; passive_paints = 0
-  ; input_capture = false; painted = []; focused = None; pressed = None
+  ; input_capture = false; painted = []; focused = None; window_focused = true
+  ; pressed = None
   ; pointer = (0., 0.) }
 
 let with_passive_paints t f =
@@ -390,14 +392,16 @@ let ensure t state source sandbox ~frame ~clipped =
          state.error <- message;
          if permanent_backend_error message then t.backend_error <- message)
 
+let apply_focus target focused =
+  Option.iter (fun state ->
+    Option.iter (fun view -> Lui_webview.set_focus view focused) state.view) target
+
 let set_focus t target =
   let key = Option.map (fun state -> state.id) in
   if key t.focused <> key target then begin
-    let update focused = Option.iter (fun state ->
-      Option.iter (fun view -> Lui_webview.set_focus view focused) state.view) in
-    update false t.focused;
+    if t.window_focused then apply_focus t.focused false;
     t.focused <- target;
-    update true target
+    if t.window_focused then apply_focus target true
   end
 
 let hide t state =
@@ -433,8 +437,13 @@ let forward_sdl_event t raw (event : Lui_sdl3.Event.event) =
   in
   match event.kind with
   | Window ((Focus_lost | Hidden | Minimized), _, _) ->
-    set_focus t None;
+    t.window_focused <- false;
+    apply_focus t.focused false;
     t.pressed <- None;
+    false
+  | Window (Focus_gained, _, _) ->
+    t.window_focused <- true;
+    apply_focus t.focused true;
     false
   | Mouse_motion motion ->
     t.pointer <- (motion.x, motion.y);
