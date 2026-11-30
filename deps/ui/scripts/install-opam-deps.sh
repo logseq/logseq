@@ -39,7 +39,7 @@ if [ -n "${LUI_SOURCE:-}" ]; then
 else
   opam pin add -y -n lui git+https://github.com/logseq/lui.git#c34ca2647a4769cf33aa7141a390acbc2d113161
 fi
-codemirror_source=git+https://github.com/logseq/codemirror-ml.git#dcd5dbe7915676a130f481e2ffe098ae718438a6
+codemirror_source=git+https://github.com/logseq/codemirror-ml.git#65d812a920fef5db077d687acc49ebceafd2cd18
 pin_git codemirror-ml "$codemirror_source"
 pin_git logseq-native-modes "$codemirror_source" --subpath=integrations/logseq-native-modes
 opam pin add -y -n ocaml-signal git+https://github.com/logseq/ocaml-signal.git#02e18cdc5e0ad672aa223f638eaa3ba52fc9421e
