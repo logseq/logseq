@@ -39,6 +39,7 @@ external native_register_fonts : string -> unit
   = "logseq_native_register_fonts"
 
 external native_menu_theme : bool -> unit = "logseq_native_menu_theme"
+external native_push_pinch : int -> int -> float -> unit = "logseq_native_push_pinch"
 external native_window_always_on_top : int -> bool -> unit = "logseq_native_window_always_on_top"
 
 (* ocaml_host_stubs.c: installs the real NSMenu main menu. Every item
@@ -2438,6 +2439,12 @@ let () =
     | _ -> ()
   in
   Callback.register "ocaml_host_menu_command" menu_command;
+  let emit_pinch phase scale =
+    Native_embed.platform_event
+      (Printf.sprintf "image-lightbox-pinch\n{\"phase\":%d,\"scale\":%.6f}"
+         phase scale)
+  in
+  Callback.register "logseq_host_pinch" emit_pinch;
   (* PageUp/PageDown with focus off a list used to no-op (control_key
      ignores them; list_key only pages a pointer-armed list scope) and,
      with text input armed, the keyup blocked in XIM. When nothing
@@ -2562,6 +2569,9 @@ let () =
         if String.get line 1 = 'u' then step (`bup (x, y, b))
         else step (`bdown (x, y, b, 1))
     | "wheel" :: [dx; dy] -> step (`wheel (float_of_string dx, float_of_string dy))
+    | "pinch" :: [phase; scale] ->
+      native_push_pinch (Sdl.get_window_id !win)
+        (int_of_string phase) (float_of_string scale)
     | _ -> ()
   in
   (* The reader domain only enqueues parsed lines — OCaml strings and
