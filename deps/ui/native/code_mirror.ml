@@ -38,11 +38,11 @@ let update_calc (_ : 'a) = ()
 
 let focus_block ~caret uuid =
   match Ui_services.dom_query ("#edit-block-" ^ uuid) with
-  | Some el ->
+  | Some el when Option.is_some (el.Ui_services.attr "data-lang") ->
       el.Ui_services.focus ();
       el.Ui_services.set_selection_range caret caret;
       true
-  | None -> false
+  | _ -> false
 
 let install () = Editor_state.code_focus := focus_block
 
