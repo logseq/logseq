@@ -68,17 +68,16 @@ Windows x64 requires a native OCaml/MinGW opam switch, Node.js with the
 repository's JavaScript dependencies installed, Python 3, Git Bash, and
 `pkg-config` on `PATH`. Set `SDL3_DIR` to the SDL3 MinGW x64 SDK directory
 that contains `bin/SDL3.dll`. Keep Git Bash ahead of the WSL Bash shim on
-`PATH` for the Dune rules. For Windows, the LUI checkout needs the Windows
-UI Automation, DirectWrite, and WebView2 fixes from
+`PATH` for the Dune rules. The pinned LUI SDK includes the Windows UI
+Automation, DirectWrite, and WebView2 fixes from
 [LUI #446](https://github.com/logseq/lui/pull/446),
 [LUI #447](https://github.com/logseq/lui/pull/447), and
-[LUI #445](https://github.com/logseq/lui/pull/445). The Windows validation
-combined LUI revisions `647c8dd2`, `f8287e26`, and `4bc19b12` over the
-repository pin. Pass a checkout containing these changes and use a short
-build path to stay within toolchain path limits:
+[LUI #445](https://github.com/logseq/lui/pull/445). Install the pinned SDK
+with the opam dependency script below. Use a short build path to stay within
+toolchain path limits:
 
 ```powershell
-python deps/ui/ocaml_host/build.py --lui-source ../lui --build-root ../native-build
+python deps/ui/ocaml_host/build.py --build-root ../native-build
 ```
 
 The Windows package starts from `logseq-native/bin/LogseqNative.exe`. Keep
