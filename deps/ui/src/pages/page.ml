@@ -172,6 +172,7 @@ let page_icon_picker (page : Model.page) (anchor : string) =
 
 let title_editor (page : Model.page) : t =
  fun ctx parent ->
+  let scope = ctx.Lui_ui.ui_scope in
   let uuid = Option.value page.page_uuid ~default:"" in
   (* the title's own model — block editing state lives in
      Editor_state.editing, the title editor keeps a per-mount model on
@@ -213,40 +214,40 @@ let title_editor (page : Model.page) : t =
      | _ -> ());
     Runtime.flush ()
   in
+  let saving = ref None in
   let commit ?(select = false) () =
-    let value =
-      String.trim
-        (Runtime.signal_get model_st).Edit_model.source
-    in
-    (* cljs save-block-aux! skips built-ins — Escape/commit must not
-       rename Library/Contents/etc. or the reject keeps the draft open *)
-    if page.page_built_in || value = page.page_title then discard ~select ()
-    else
-      match page.page_uuid with
-      | Some u ->
-          ignore
-            (Page_ops.rename u value
-             |> Js.Promise.then_ (fun () ->
-               Runtime.send Action.Title_edit_done;
-               if select then Editor_actions.select_single u;
-               Runtime.flush ();
-               Js.Promise.resolve ())
-             |> Js.Promise.catch (fun _ ->
-               (* rejected rename (e.g. "#" in the name): the worker
-                  notification toast already explains it; the editor
-                  stays open on the typed text like cljs *)
-               Js.Promise.resolve ()))
-      | None -> discard ~select ()
+    match !saving with
+    | Some write -> write
+    | None ->
+        let value = String.trim (Runtime.signal_get model_st).Edit_model.source in
+        match page.page_uuid with
+        | Some u when not page.page_built_in && value <> "" && value <> page.page_title ->
+            let write = Page_ops.rename u value in
+            saving := Some write;
+            ignore
+              (write
+               |> Js.Promise.then_ (fun () ->
+                 saving := None;
+                 if Ui_effect.alive scope then discard ~select ();
+                 Js.Promise.resolve ())
+               |> Js.Promise.catch (fun _ ->
+                 (* The worker reports rejected names. Keep the draft open. *)
+                 saving := None;
+                 Js.Promise.resolve ()));
+            write
+        | _ ->
+            discard ~select ();
+            Js.Promise.resolve ()
   in
   (* Enter/Escape both exit selecting the title block (cljs parity);
      built-in pages discard via [commit] without renaming. Blur exits
      without the selection. *)
   let route =
-    { Edit_input.split_block = (fun () -> commit ~select:true ())
+    { Edit_input.split_block = (fun () -> ignore (commit ~select:true ()))
     ; merge_prev = (fun () -> ())
     ; indent = (fun () -> ())
     ; outdent = (fun () -> ())
-    ; cancel = (fun () -> commit ~select:true ())
+    ; cancel = (fun () -> ignore (commit ~select:true ()))
     ; focused = (fun _ -> ())
     ; menu = (fun _ -> ()) }
   in
@@ -254,7 +255,7 @@ let title_editor (page : Model.page) : t =
     (match ev with Edit_input.Focus | Edit_input.Blur -> () | _ -> placing_click := false);
     let m = Runtime.signal_get model_st in
     match ev with
-    | Edit_input.Blur -> commit ()
+    | Edit_input.Blur -> ignore (commit ())
     | _ ->
         let conduit =
           Option.value (Editor_sink.conduit uuid)
@@ -283,7 +284,19 @@ let title_editor (page : Model.page) : t =
         end;
         Signal.update frame (fun _ -> Edit_input.measure conduit m2)
   in
-  (Ui_parts.editor_wrapper ~key:"pt-edit" ~id:("editor-edit-block-" ^ uuid)
+  let id = "editor-edit-block-" ^ uuid in
+  if Lui_ui.host ctx = Lui_protocol.GenericHost then begin
+    let commit () = commit () in
+    Page_ops.register_title_commit ~scope commit;
+    (* The retained editor has no browser blur on outside clicks. Start the
+       same commit before delegated click handlers can leave this page. *)
+    Ui_services.dom_subscribe_document_event ~scope ~capture:true "click" (fun ev ->
+      if ev.Ui_services.button = 0
+         && not (Option.exists (fun target ->
+           Option.is_some (target.Ui_services.closest ("#" ^ id))) ev.target)
+      then ignore (commit ()))
+  end;
+  (Ui_parts.editor_wrapper ~key:"pt-edit" ~id
      ~on_appear:(fun _ ->
        Editor_sink.focus_input uuid;
        List.iter (fun delay ->
