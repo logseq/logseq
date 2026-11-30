@@ -13,6 +13,11 @@
  (action (copy host_platform.linux.ml.in %{target})))
 
 (rule
+ (target host_platform.ml)
+ (enabled_if (= %{os_type} Win32))
+ (action (copy host_platform.windows.ml.in %{target})))
+
+(rule
  (target host_c_flags.sexp)
  (action
   (with-stdout-to %{target}
@@ -24,7 +29,7 @@
  (action
   (with-stdout-to %{target}
    (bash
-    "printf '('; case '%{system}' in macosx) printf ' -cclib -lobjc -cclib -framework -cclib CoreGraphics -cclib -framework -cclib CoreFoundation -cclib -framework -cclib Security -cclib -framework -cclib ImageIO -cclib -framework -cclib PDFKit -cclib -framework -cclib QuartzCore -cclib -framework -cclib IOSurface';; linux) flags=$(pkg-config --libs fontconfig) || exit; jpeg_flags=$(pkg-config --libs libjpeg) || exit; flags=\"$flags $jpeg_flags\"; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ' -cclib -ldl';; esac; flags=$(pkg-config --libs sdl3) || exit; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ')'"))))
+    "printf '('; case '%{system}' in macosx) printf ' -cclib -lobjc -cclib -framework -cclib CoreGraphics -cclib -framework -cclib CoreFoundation -cclib -framework -cclib Security -cclib -framework -cclib ImageIO -cclib -framework -cclib PDFKit -cclib -framework -cclib QuartzCore -cclib -framework -cclib IOSurface';; linux) flags=$(pkg-config --libs fontconfig) || exit; jpeg_flags=$(pkg-config --libs libjpeg) || exit; flags=\"$flags $jpeg_flags\"; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ' -cclib -ldl';; esac; if [ '%{os_type}' = Win32 ]; then flags=$(pkg-config --libs-only-L --libs-only-l sdl3) || exit; flags=\"$flags -lole32 -luuid -lcomctl32\"; else flags=$(pkg-config --libs sdl3) || exit; fi; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ')'"))))
 
 (rule
  (copy ../native/native_embed.ml native_embed.ml))
@@ -36,14 +41,14 @@
  (name logseq_ocaml_host_platform)
  (wrapped false)
  (modules host_platform)
- (libraries lui.text lui.text_pango lui.shell lui.shell_linux unix)
- (enabled_if (or (= %{system} macosx) (= %{system} linux))))
+ (libraries logseq_native_entry lui.text lui.text_pango lui.text_dwrite lui.shell lui.shell_linux lui.shell_windows unix)
+ (enabled_if (or (= %{system} macosx) (= %{system} linux) (= %{os_type} Win32))))
 
 (test
  (name host_platform_test)
  (modules host_platform_test)
  (libraries logseq_ocaml_host_platform)
- (enabled_if (or (= %{system} macosx) (= %{system} linux))))
+ (enabled_if (or (= %{system} macosx) (= %{system} linux) (= %{os_type} Win32))))
 
 (executable
  (name logseq_native)
@@ -60,6 +65,8 @@
    lui.shell_linux
    lui.a11y
    lui.ax
+   lui.ax_windows
+   lui.window_windows
    lui.ime
    lui.text
    lui.text_pango
@@ -75,7 +82,7 @@
    unix
    threads.posix)
  (modes native)
- (enabled_if (or (= %{system} macosx) (= %{system} linux))))
+ (enabled_if (or (= %{system} macosx) (= %{system} linux) (= %{os_type} Win32))))
 
 (library
  (name logseq_native_host_services)
@@ -111,7 +118,7 @@
  (wrapped false)
  (modules native_embed bridge native_window)
  (library_flags (:include host_link_flags.sexp))
- (libraries logseq_ui_native logseq_native_interaction lui.sdl3 lui.ax)
+ (libraries logseq_ui_native logseq_native_interaction lui.sdl3 lui.ax lui.ax_windows)
  (foreign_stubs
   (language c)
   (names ocaml_host_stubs host_pdf_stubs)

@@ -51,7 +51,10 @@ let timer_next = ref 0
 let timers : (int, timer) Hashtbl.t = Hashtbl.create 16
 let deadlines = ref Timer_deadlines.empty
 let timers_lock = Mutex.create ()
-let timer_read, timer_write = Unix.pipe ~cloexec:true ()
+(* Windows cannot make anonymous pipes nonblocking. *)
+let timer_read, timer_write =
+  if Sys.win32 then Unix.socketpair ~cloexec:true Unix.PF_UNIX Unix.SOCK_STREAM 0
+  else Unix.pipe ~cloexec:true ()
 let () = Unix.set_nonblock timer_read; Unix.set_nonblock timer_write
 let timer_signal = Bytes.make 1 't'
 let timer_time () = Int64.to_float (Mtime_clock.elapsed_ns ()) *. 1e-9
@@ -90,13 +93,13 @@ let clear_timeout id =
   Mutex.unlock timers_lock;
   if Option.is_some timer then notify_timers ()
 
-(* One sleeping worker serves every delayed timer. Its wake pipe interrupts
+(* One sleeping worker serves every delayed timer. Its wake socket interrupts
    the current deadline when a timer is inserted or cancelled. *)
 let timer_loop () =
   let signal_buffer = Bytes.create 64 in
   let rec drain_signal () =
     match Unix.read timer_read signal_buffer 0 (Bytes.length signal_buffer) with
-    | 0 -> failwith "Native timer wake pipe closed"
+    | 0 -> failwith "Native timer wake socket closed"
     | _ -> drain_signal ()
     | exception Unix.Unix_error ((Unix.EAGAIN | Unix.EWOULDBLOCK), _, _) -> ()
     | exception Unix.Unix_error (Unix.EINTR, _, _) -> drain_signal () in

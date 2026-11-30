@@ -1,0 +1,17 @@
+(* Selected by dune for the Win32 SDL host. *)
+let is_macos = false
+let platform_code = 5
+
+module Text = Lui_text_dwrite
+
+module Shell = struct
+  include Lui_shell_windows
+
+  external set_app_name : string -> unit = "logseq_windows_set_app_name"
+  external set_window_title : string -> bool = "logseq_windows_set_window_title"
+  external write_formats : (string * string) array -> bool = "logseq_windows_write_formats"
+
+  let clipboard_write_formats formats = write_formats (Array.of_list formats)
+  let clipboard_read_format name = Option.map Bytes.to_string (Lui_shell_windows.clipboard_read_format name)
+  let pump () = ignore (Lui_shell_windows.pump_pending ())
+end

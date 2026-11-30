@@ -42,6 +42,8 @@ external native_menu_theme : bool -> unit = "logseq_native_menu_theme"
 external native_push_pinch : int -> int -> float -> unit = "logseq_native_push_pinch"
 external native_window_always_on_top : int -> bool -> unit = "logseq_native_window_always_on_top"
 
+external native_ax_window : int -> nativeint = "logseq_native_ax_window"
+
 (* ocaml_host_stubs.c: installs the real NSMenu main menu. Every item
    carries a command tag forwarded to the "ocaml_host_menu_command"
    named value registered below. *)
@@ -145,7 +147,7 @@ module Host_media = struct
 
   let media_file_path source =
     if String.length source > 7 && String.sub source 0 7 = "file://" then
-      try Uri.pct_decode (Uri.path (Uri.of_string source)) with _ -> source
+      try Platform_native.file_uri_path (Uri.of_string source) with _ -> source
     else source
 
   let local_media_source source =
@@ -597,7 +599,7 @@ let () =
     let log_path =
       match Sys.getenv_opt "LOGSEQ_NATIVE_DEBUG_LOG" with
       | Some p when p <> "" -> p
-      | _ -> "/tmp/logseq_native_host.log"
+      | _ -> Filename.concat (Filename.get_temp_dir_name ()) "logseq_native_host.log"
     in
     match open_out_gen [Open_creat; Open_append] 0o644 log_path with
     | oc -> log_oc := Some oc
@@ -616,7 +618,7 @@ let () =
   in
   let env = match Sys.getenv_opt "LUI_GPU" with
     | Some value -> value
-    | None -> if Host_platform.is_macos then "metal" else "" in
+    | None -> if Host_platform.is_macos then "metal" else if Sys.win32 then "cpu" else "" in
   let use_cocoa = env = "cocoa" in
   if use_cocoa && not Host_platform.is_macos then
     failwith "The CoreGraphics renderer requires macOS";
@@ -721,9 +723,10 @@ let () =
     ; Filename.concat exe_dir "../../../assets/fonts"
     ; Filename.concat (Sys.getcwd ()) "deps/ui/assets/fonts" ]
   in
-  List.iter
-    (fun d -> if Sys.file_exists d then native_register_fonts d)
-    font_dirs;
+  if not Sys.win32 then
+    List.iter
+      (fun d -> if Sys.file_exists d then native_register_fonts d)
+      font_dirs;
   if Host_platform.is_macos then native_install_menus ();
   let drawable () =
     if software_window then Sdl.get_window_size !win
@@ -2892,6 +2895,27 @@ let () =
   Text_engine.bind_input text_engine ui;
   Ui.set_content_rect ui engine_rect;
   let a11y = Lui_a11y.of_store store in
+  let ax_scale = ref (1., 1.) in
+  let update_ax_scale () =
+    let w, h = Sdl.get_window_size !win in
+    let pw, ph = Sdl.get_window_size_in_pixels !win in
+    ax_scale :=
+      (float pw /. (float (max 1 w) *. !scale_cell),
+       float ph /. (float (max 1 h) *. !scale_cell))
+  in
+  let ax_window =
+    if Sys.win32 then begin
+      update_ax_scale ();
+      let frame_of id =
+        let frame = shifted_rect id |> clip_webview_frame id in
+        let sx, sy = !ax_scale in
+        Some { Lui_ax_windows.x = frame.x *. sx; y = frame.y *. sy;
+               w = frame.w *. sx; h = frame.h *. sy }
+      in
+      Some (Lui_ax_windows.attach ~frame_of a11y (native_ax_window (Sdl.get_window_id !win)))
+    end else None
+  in
+  let ax_focus = ref 0 in
   let publish_accessibility f =
     Native_window.accessibility_publishing true;
     Fun.protect f ~finally:(fun () -> Native_window.accessibility_publishing false)
@@ -2911,9 +2935,19 @@ let () =
   in
   let ax_geometry = ref None in
   let sync_accessibility () =
-    match ax_bridge with
-    | None -> ignore (Lui_a11y.sync a11y)
-    | Some bridge ->
+    match ax_bridge, ax_window with
+    | None, None -> ignore (Lui_a11y.sync a11y)
+    | None, Some bridge ->
+      update_ax_scale ();
+      ignore (Lui_ax_windows.sync bridge);
+      Lui_ax_windows.refresh_frames bridge;
+      let focused = Ui.focused ui in
+      if focused <> !ax_focus then begin
+        ax_focus := focused;
+        if focused = 0 then Lui_ax_windows.clear_focused bridge
+        else Lui_ax_windows.set_focused bridge focused
+      end
+    | Some bridge, _ ->
       let changed = publish_accessibility (fun () -> Lui_ax.sync bridge) in
       let geometry = metrics.layout_count, !hit_epoch, Ui.scroll_epoch ui,
         !window_position_epoch, Ui.open_menu ui, !win_w, !win_h, !scale_cell in
@@ -3314,6 +3348,7 @@ let () =
     Option.iter (fun bridge ->
       Lui_ax.detach bridge;
       Native_window.remove_accessibility (Lui_ax.view bridge)) ax_bridge;
+    Option.iter Lui_ax_windows.detach ax_window;
     finish_diagnostics ()) (fun () ->
   while not !quit do
     (match !live_resize_error with
@@ -3357,6 +3392,19 @@ let () =
     drain_fifo_lines ();
     Host_webviews.pump webviews;
     if drain_events () > 0 then last_busy := t0;
+    Option.iter (fun bridge ->
+      List.iter (fun (id, action) ->
+        if Lui_window.node_enabled store id then begin
+          last_busy := t0;
+          match action with
+          | Lui_ax_windows.Focus ->
+            Ui.set_focused ~kbd:true ui store id;
+            apply_action (Focus_changed id)
+          | Lui_ax_windows.Scroll_to_visible -> apply_actions (Ui.scroll_show ui store id)
+          | _ ->
+            Option.iter (fun event -> apply_action (Dispatch event))
+              (Lui_window_windows.a11y_event_of_action store id action)
+        end) (Lui_ax_windows.drain_actions bridge)) ax_window;
     if !always_on_top_dirty || !always_on_top_applied <> !always_on_top then begin
       always_on_top_dirty := false;
       always_on_top_applied := !always_on_top;
@@ -3680,7 +3728,7 @@ let () =
           if not Host_platform.is_macos || (can_present && presentation.pending) then 16
           (* Lui_ax queues AppKit actions for this loop. AppKit may deliver
              them inside SDL's wait without returning an SDL event. *)
-          else if Option.is_some ax_bridge then min timeout 100
+          else if Option.is_some ax_bridge || Option.is_some ax_window then min timeout 100
           else timeout in
         let timeout = match Text_engine.input_deadline text_engine with
           | None -> timeout

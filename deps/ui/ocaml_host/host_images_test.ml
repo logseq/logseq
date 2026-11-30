@@ -113,7 +113,9 @@ let () =
   let path = Filename.temp_file "native image café 中文 # %20 " ".png" in
   Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
     Out_channel.with_open_bin path (fun output -> output_bytes output (png ()));
-    let encoded = String.split_on_char '/' path |> List.map Uri.pct_encode |> String.concat "/" in
+    let canonical = Platform_native.resource_url path in
+    let canonical_uri = Uri.of_string canonical in
+    let encoded = Uri.path canonical_uri in
     let url = Uri.to_string (Uri.make ~scheme:"file" ~path:encoded ()) in
     let executor,pump = Lui_resource.executor_queued () and changes = ref [] in
     let images = Host_images.create ~executor ~on_change:(fun id -> changes := id :: !changes) () in
@@ -121,8 +123,7 @@ let () =
       let store = Lui_store.create () in
       let apply ops = let patch=batch ops in
         Lui_store.apply_batch store patch;Host_images.sync_batch images store patch in
-      let canonical = Platform_native.resource_url path in
-      let decoded = Uri.pct_decode (Uri.path (Uri.of_string canonical)) in
+      let decoded = Platform_native.file_uri_path canonical_uri in
       check (Printf.sprintf "Resource URL must preserve the path: %S -> %S, expected %S" canonical decoded path)
         (decoded = path);
       let local = Uri.to_string (Uri.make ~scheme:"file" ~host:"localhost" ~path:encoded ()) in

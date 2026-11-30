@@ -22,6 +22,12 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(_WIN32)
+#define COBJMACROS
+#include <windows.h>
+#include <commctrl.h>
+#include <wincodec.h>
+#endif
 #include <SDL3/SDL.h>
 #if defined(__linux__)
 #include <jpeglib.h>
@@ -124,6 +130,36 @@ CAMLprim value logseq_native_performance_time(value unit_v) {
   CAMLparam1(unit_v);
   CAMLreturn(caml_copy_double((double)SDL_GetPerformanceCounter() /
                              (double)SDL_GetPerformanceFrequency()));
+}
+
+#if defined(_WIN32)
+extern LRESULT lui_axw_return_provider(HWND hwnd, WPARAM wp, LPARAM lp);
+
+static LRESULT CALLBACK logseq_ax_wndproc(HWND hwnd, UINT message, WPARAM wp,
+                                        LPARAM lp, UINT_PTR subclass, DWORD_PTR data) {
+  (void)data;
+  if (message == WM_GETOBJECT) {
+    LRESULT result = lui_axw_return_provider(hwnd, wp, lp);
+    if (result) return result;
+  } else if (message == WM_NCDESTROY) {
+    RemoveWindowSubclass(hwnd, logseq_ax_wndproc, subclass);
+  }
+  return DefSubclassProc(hwnd, message, wp, lp);
+}
+#endif
+
+CAMLprim value logseq_native_ax_window(value id_v) {
+  CAMLparam1(id_v);
+#if defined(_WIN32)
+  SDL_Window *window = SDL_GetWindowFromID(Int_val(id_v));
+  HWND hwnd = window ? SDL_GetPointerProperty(SDL_GetWindowProperties(window),
+                                             SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL) : NULL;
+  if (!hwnd || !SetWindowSubclass(hwnd, logseq_ax_wndproc, 0, 0))
+    caml_failwith("Cannot install the Windows accessibility window procedure");
+  CAMLreturn(caml_copy_nativeint((intnat)(uintptr_t)hwnd));
+#else
+  CAMLreturn(caml_copy_nativeint(0));
+#endif
 }
 
 typedef struct {
@@ -3199,7 +3235,7 @@ CAMLprim value logseq_native_menu_popup(value spec_v) {
   CAMLreturn(Val_int(sel));
 }
 
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(_WIN32)
 
 CAMLprim value logseq_native_memory_usage(value unit_v) {
   (void)unit_v;
@@ -3248,9 +3284,11 @@ CAMLprim value logseq_native_software_dispose(value id) {
   (void)id; return Val_unit;
 }
 
+#if defined(__linux__)
 #include <fontconfig/fontconfig.h>
+#endif
 
-/* SDL and the window manager own activation and decorations on Linux.
+/* SDL and the window manager own activation and decorations on Linux and Windows.
    AppKit-only chrome has no corresponding work on this host. */
 CAMLprim value logseq_native_activate(value unit) {
   (void)unit;
@@ -3294,11 +3332,15 @@ CAMLprim void logseq_native_metal_noanim(value id_v) {
 
 CAMLprim value logseq_native_register_fonts(value directory) {
   CAMLparam1(directory);
+#if defined(__linux__)
   FcConfig *config = FcConfigGetCurrent();
   if (config == NULL ||
       !FcConfigAppFontAddDir(config, (const FcChar8 *)String_val(directory))) {
     caml_failwith("logseq_native: unable to register bundled fonts");
   }
+#else
+  caml_failwith("DirectWrite does not support bundled font registration");
+#endif
   CAMLreturn(Val_unit);
 }
 
@@ -3317,8 +3359,7 @@ CAMLprim value logseq_native_menu_theme(value dark) {
   return Val_unit;
 }
 
-/* Linux renders menus through LUI. These entry points must never be
-   reached when the host advertises its Linux capabilities. */
+/* Linux and Windows render menus through LUI. */
 CAMLprim value logseq_native_install_menus(value unit) {
   (void)unit;
   caml_failwith("logseq_native: AppKit menus require macOS");
@@ -3334,6 +3375,87 @@ CAMLprim value logseq_native_menu_popup(value spec) {
   caml_failwith("logseq_native: AppKit menu popups require macOS");
 }
 
+#endif
+
+#if defined(_WIN32)
+CAMLprim value logseq_windows_set_app_name(value title) {
+  if (!SDL_SetAppMetadata(String_val(title), NULL, "com.logseq.native.experimental"))
+    caml_failwith(SDL_GetError());
+  return Val_unit;
+}
+
+CAMLprim value logseq_windows_set_window_title(value title) {
+  int count;
+  SDL_Window **windows = SDL_GetWindows(&count);
+  bool success = windows && count > 0 && SDL_SetWindowTitle(windows[0], String_val(title));
+  SDL_free(windows);
+  return Val_bool(success);
+}
+
+struct logseq_clipboard_entry {
+  char *mime, *data;
+  size_t size;
+};
+
+struct logseq_clipboard {
+  size_t count;
+  struct logseq_clipboard_entry entries[];
+};
+
+static void SDLCALL logseq_clipboard_cleanup(void *data) {
+  struct logseq_clipboard *clipboard = data;
+  for (size_t i = 0; i < clipboard->count; ++i) {
+    free(clipboard->entries[i].mime);
+    free(clipboard->entries[i].data);
+  }
+  free(clipboard);
+}
+
+static const void *SDLCALL logseq_clipboard_provide(void *data, const char *mime, size_t *size) {
+  const struct logseq_clipboard *clipboard = data;
+  if (mime) {
+    for (size_t i = 0; i < clipboard->count; ++i) {
+      const struct logseq_clipboard_entry *entry = &clipboard->entries[i];
+      if (!strcmp(mime, entry->mime)) {
+        *size = entry->size;
+        return entry->data;
+      }
+    }
+  }
+  *size = 0;
+  return NULL;
+}
+
+CAMLprim value logseq_windows_write_formats(value formats) {
+  size_t count = Wosize_val(formats);
+  if (!count || !SDL_WasInit(SDL_INIT_VIDEO)) return Val_false;
+  const char **mimes = calloc(count, sizeof(*mimes));
+  struct logseq_clipboard *clipboard =
+    calloc(1, sizeof(*clipboard) + count * sizeof(*clipboard->entries));
+  if (mimes && clipboard) {
+    clipboard->count = count;
+    for (size_t i = 0; i < count; ++i) {
+      value pair = Field(formats, i);
+      value content = Field(pair, 1);
+      struct logseq_clipboard_entry *entry = &clipboard->entries[i];
+      entry->size = caml_string_length(content);
+      entry->mime = _strdup(String_val(Field(pair, 0)));
+      entry->data = malloc(entry->size + 1);
+      if (!entry->mime || !entry->data) break;
+      memcpy(entry->data, String_val(content), entry->size + 1);
+      mimes[i] = entry->mime;
+    }
+    if (mimes[count - 1]) {
+      bool ok = SDL_SetClipboardData(logseq_clipboard_provide, logseq_clipboard_cleanup,
+                                     clipboard, mimes, count);
+      free(mimes);
+      return Val_bool(ok);
+    }
+  }
+  if (clipboard) logseq_clipboard_cleanup(clipboard);
+  free(mimes);
+  caml_raise_out_of_memory();
+}
 #endif
 
 /* Exercise AppKit menu dispatch from both runtime states used by SDL. */
@@ -4544,6 +4666,61 @@ CAMLprim value logseq_native_clipboard_write_png(value bytes_v) {
   CAMLreturn(Val_bool(ok));
 }
 
+#if defined(_WIN32)
+static HRESULT logseq_decode_wic(BYTE *encoded, DWORD length, BYTE **pixels,
+                                 UINT *width, UINT *height, UINT *size) {
+  HRESULT init = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+  if (FAILED(init) && init != RPC_E_CHANGED_MODE) return init;
+  IWICImagingFactory *factory = NULL;
+  IWICStream *stream = NULL;
+  IWICBitmapDecoder *decoder = NULL;
+  IWICBitmapFrameDecode *frame = NULL;
+  IWICBitmapScaler *scaler = NULL;
+  IWICFormatConverter *converter = NULL;
+  HRESULT status = CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+                                   &IID_IWICImagingFactory, (void **)&factory);
+  if (SUCCEEDED(status)) status = IWICImagingFactory_CreateStream(factory, &stream);
+  if (SUCCEEDED(status)) status = IWICStream_InitializeFromMemory(stream, encoded, length);
+  if (SUCCEEDED(status)) status = IWICImagingFactory_CreateDecoderFromStream(
+      factory, (IStream *)stream, NULL, WICDecodeMetadataCacheOnDemand, &decoder);
+  if (SUCCEEDED(status)) status = IWICBitmapDecoder_GetFrame(decoder, 0, &frame);
+  if (SUCCEEDED(status)) status = IWICBitmapFrameDecode_GetSize(frame, width, height);
+  if (SUCCEEDED(status) && (!*width || !*height)) status = WINCODEC_ERR_BADIMAGE;
+  IWICBitmapSource *source = (IWICBitmapSource *)frame;
+  if (SUCCEEDED(status) && (*width > 16384 || *height > 16384)) {
+    UINT max_side = *width > *height ? *width : *height;
+    *width = (UINT)(((uint64_t)*width * 16384) / max_side);
+    *height = (UINT)(((uint64_t)*height * 16384) / max_side);
+    if (!*width) *width = 1;
+    if (!*height) *height = 1;
+    status = IWICImagingFactory_CreateBitmapScaler(factory, &scaler);
+    if (SUCCEEDED(status)) status = IWICBitmapScaler_Initialize(
+        scaler, source, *width, *height, WICBitmapInterpolationModeFant);
+    source = (IWICBitmapSource *)scaler;
+  }
+  if (SUCCEEDED(status)) status = IWICImagingFactory_CreateFormatConverter(factory, &converter);
+  if (SUCCEEDED(status)) status = IWICFormatConverter_Initialize(
+      converter, source, &GUID_WICPixelFormat32bppPRGBA, WICBitmapDitherTypeNone,
+      NULL, 0., WICBitmapPaletteTypeCustom);
+  if (SUCCEEDED(status)) {
+    UINT stride = *width * 4;
+    *size = stride * *height;
+    *pixels = malloc(*size);
+    status = *pixels
+      ? IWICFormatConverter_CopyPixels(converter, NULL, stride, *size, *pixels)
+      : E_OUTOFMEMORY;
+  }
+  if (converter) IWICFormatConverter_Release(converter);
+  if (scaler) IWICBitmapScaler_Release(scaler);
+  if (frame) IWICBitmapFrameDecode_Release(frame);
+  if (decoder) IWICBitmapDecoder_Release(decoder);
+  if (stream) IWICStream_Release(stream);
+  if (factory) IWICImagingFactory_Release(factory);
+  if (SUCCEEDED(init)) CoUninitialize();
+  return status;
+}
+#endif
+
 /* Image I/O owns its input and decoding objects entirely within the worker
    call. Only a tightly packed, top-left RGBA bitmap crosses into OCaml. */
 CAMLprim value logseq_native_decode_platform(value encoded_v) {
@@ -4650,6 +4827,34 @@ CAMLprim value logseq_native_decode_platform(value encoded_v) {
   caml_leave_blocking_section();
   free(encoded);
   if (status != 0) caml_failwith(error[0] ? error : "Cannot decode image");
+  pixels_v = caml_alloc_initialized_string(size, (const char *)pixels);
+  free(pixels);
+  result_v = caml_alloc_tuple(3);
+  Store_field(result_v, 0, Val_long(width));
+  Store_field(result_v, 1, Val_long(height));
+  Store_field(result_v, 2, pixels_v);
+  CAMLreturn(result_v);
+#elif defined(_WIN32)
+  size_t encoded_length = caml_string_length(encoded_v);
+  if (!encoded_length || encoded_length > UINT32_MAX) caml_failwith("Invalid encoded image size");
+  BYTE *encoded = malloc(encoded_length);
+  if (!encoded) caml_raise_out_of_memory();
+  memcpy(encoded, Bytes_val(encoded_v), encoded_length);
+  BYTE *pixels = NULL;
+  UINT width = 0, height = 0, size = 0;
+  caml_enter_blocking_section();
+  HRESULT status = logseq_decode_wic(encoded, (DWORD)encoded_length, &pixels,
+                                    &width, &height, &size);
+  caml_leave_blocking_section();
+  free(encoded);
+  if (FAILED(status)) {
+    free(pixels);
+    if (status == E_OUTOFMEMORY) caml_raise_out_of_memory();
+    char error[72];
+    snprintf(error, sizeof error, "Windows Imaging Component decode failed (0x%08lx)",
+             (unsigned long)status);
+    caml_failwith(error);
+  }
   pixels_v = caml_alloc_initialized_string(size, (const char *)pixels);
   free(pixels);
   result_v = caml_alloc_tuple(3);
