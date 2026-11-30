@@ -4067,6 +4067,8 @@ let () =
   Option.iter Lui_raster.Tile_renderer.release cocoa_tiles;
   Logseq_codemirror.dispose_mounted ();
   ignore (Native_embed.dispose ());
+  (* Join the timer thread before SDL and process socket cleanup. *)
+  Host.stop_timers ();
   (match !gctx_cell with
    | Some c -> Sdl.gl_delete_context c
    | None -> ());

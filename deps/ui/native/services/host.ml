@@ -51,6 +51,7 @@ let timer_next = ref 0
 let timers : (int, timer) Hashtbl.t = Hashtbl.create 16
 let deadlines = ref Timer_deadlines.empty
 let timers_lock = Mutex.create ()
+let timers_stopped = Atomic.make false
 (* Windows cannot make anonymous pipes nonblocking. *)
 let timer_read, timer_write =
   if Sys.win32 then Unix.socketpair ~cloexec:true Unix.PF_UNIX Unix.SOCK_STREAM 0
@@ -75,23 +76,30 @@ let run_timer id () =
 let set_timeout (f : unit -> unit) (ms : int) : int =
   if ms < 0 then invalid_arg "Native timer delay must be nonnegative";
   let deadline = timer_time () +. float_of_int ms /. 1000. in
-  Mutex.lock timers_lock;
-  incr timer_next;
-  let id = !timer_next in
-  Hashtbl.add timers id {deadline; callback=f};
-  if ms > 0 then deadlines := Timer_deadlines.add (deadline,id) !deadlines;
-  Mutex.unlock timers_lock;
-  if ms=0 then enqueue (run_timer id) else notify_timers ();
+  let id, queue_now =
+    Mutex.protect timers_lock (fun () ->
+      incr timer_next;
+      let id = !timer_next in
+      let running = not (Atomic.get timers_stopped) in
+      if running then begin
+        Hashtbl.add timers id {deadline; callback=f};
+        if ms > 0 then begin
+          deadlines := Timer_deadlines.add (deadline,id) !deadlines;
+          notify_timers ()
+        end
+      end;
+      id, running && ms = 0)
+  in
+  if queue_now then enqueue (run_timer id);
   id
 
 let clear_timeout id =
-  Mutex.lock timers_lock;
-  let timer = Hashtbl.find_opt timers id in
-  Option.iter (fun timer ->
-    Hashtbl.remove timers id;
-    deadlines := Timer_deadlines.remove (timer.deadline,id) !deadlines) timer;
-  Mutex.unlock timers_lock;
-  if Option.is_some timer then notify_timers ()
+  Mutex.protect timers_lock (fun () ->
+    Option.iter (fun timer ->
+      Hashtbl.remove timers id;
+      deadlines := Timer_deadlines.remove (timer.deadline,id) !deadlines;
+      notify_timers ())
+      (Hashtbl.find_opt timers id))
 
 (* One sleeping worker serves every delayed timer. Its wake socket interrupts
    the current deadline when a timer is inserted or cancelled. *)
@@ -103,7 +111,7 @@ let timer_loop () =
     | _ -> drain_signal ()
     | exception Unix.Unix_error ((Unix.EAGAIN | Unix.EWOULDBLOCK), _, _) -> ()
     | exception Unix.Unix_error (Unix.EINTR, _, _) -> drain_signal () in
-  while true do
+  while not (Atomic.get timers_stopped) do
     Mutex.lock timers_lock;
     let now = timer_time () in
     let rec take_due ready =
@@ -129,10 +137,27 @@ let timer_loop () =
     if readable <> [] then drain_signal ()
   done
 
-let _timer_worker = Thread.create (fun () ->
+let timer_worker = Thread.create (fun () ->
   try timer_loop () with error ->
     prerr_endline ("Native timer scheduler failed: " ^ Printexc.to_string error);
     exit 2) ()
+
+let stop_timers () =
+  let was_running =
+    Mutex.protect timers_lock (fun () ->
+      if Atomic.exchange timers_stopped true then false
+      else begin
+        Hashtbl.clear timers;
+        deadlines := Timer_deadlines.empty;
+        notify_timers ();
+        true
+      end)
+  in
+  if was_running then begin
+    Thread.join timer_worker;
+    Unix.close timer_read;
+    Unix.close timer_write
+  end
 
 (* ---------- uuid ---------- *)
 
