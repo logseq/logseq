@@ -23,6 +23,13 @@ are reported rather than silently switching to an invisible renderer.
 Windows uses LUI's software rasterizer and exposes semantic controls through
 Windows UI Automation.
 
+On Wayland, embedded web pages and providers use the WPE WebKit runtime
+and WPEBackend-fdo shared-memory backend. Install the distribution's WPE
+WebKit and WPEBackend-fdo runtime packages to use embeds in a native
+Wayland session. On X11, embeds use WebKitGTK 4.1 or 4.0.
+The Wayland webview accepts mouse, scroll and keyboard events. Input
+method composition inside embedded pages requires additional support.
+
 The native entry requires an explicit JSON caret capability before mounting
 views. This host passes `{"paintsCaret":true}` because its glyph-layout painter
 owns the caret. Hosts using the shared measured overlay must pass `false` instead.

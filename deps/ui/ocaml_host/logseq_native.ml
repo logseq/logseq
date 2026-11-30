@@ -1993,11 +1993,12 @@ let () =
     | id :: _ -> id
     | [] -> 0
   in
-  let dom_hit ~x ~y =
+  let dom_hit_path ~x ~y =
     let s = !scale_cell in
-    let path = hit_path ~spatial:(spatial_index ()) store rects
-      ~x:(x *. s) ~y:(y *. s) in
-    match path with
+    hit_path ~spatial:(spatial_index ()) store rects ~x:(x *. s) ~y:(y *. s)
+  in
+  let dom_hit ~x ~y =
+    match dom_hit_path ~x ~y with
     | id :: _ -> id
     | [] -> dom_root ()
   in
@@ -2871,6 +2872,18 @@ let () =
               Some (Input.Text_input "")
             | converted, _ -> converted
         in
+        let webview_handled = event.window_id = Sdl.get_window_id !win
+          && Host_webviews.forward_sdl_event webviews ~hit_path:dom_hit_path e event in
+        if webview_handled then begin
+          match input with
+          | Some (Input.Button_down (x, y, button, clicks, mods)) ->
+            (* Let document listeners commit an outside editor without arming
+               a Logseq pointer gesture owned by the embedded page. *)
+            emit_dom "mousedown" (dom_hit ~x ~y)
+              (pointer_fields ~x ~y ~button:(Input.button_to_int button)
+                 ~buttons:0 ~mods ~extra:[("detail", string_of_int clicks)])
+          | _ -> ()
+        end else begin
         (match event.kind with
          | Sdl.Event.Window ((Restored | Exposed | Shown | Focus_gained), _, _)
            when !always_on_top ->
@@ -3048,6 +3061,7 @@ let () =
             | _ -> ())
          | None -> ());
         if not !component_input && not key_pre_dispatched then emit_dom_event e
+        end
       end
       else go := false
     done;
@@ -3705,7 +3719,11 @@ let () =
     let events_before = metrics.event_count in
     let events_started = perf_s () in
     drain_fifo_lines ();
-    Host_webviews.pump webviews;
+    (match Host_webviews.pump webviews with
+     | [] -> ()
+     | ids ->
+       List.iter (Lui_host.note_paint host) ids;
+       host_req_repaint := true);
     if drain_events () > 0 then last_busy := t0;
     (match !window_request, windowed_nodes () with
      | Some (list, offset), Some ((id, _) as nodes) when id = list ->
@@ -3849,19 +3867,22 @@ let () =
     apply_actions sync_acts;
     (* store_changed's dead-focus cleanup may have cleared Ui.focused
        for a remounted ed-sink with no batch pending to re-arm it *)
-    if not (Keyboard_capture.active ()) then Host_requests.ensure_ed_focus ();
+    let webview_focused = Host_webviews.has_keyboard_focus webviews in
+    if not webview_focused && not (Keyboard_capture.active ()) then Host_requests.ensure_ed_focus ();
     let a11y_started = perf_s () in
-    let accessible_focus = if !window_has_focus then Ui.focused ui else 0 in
+    let accessible_focus =
+      if !window_has_focus && not webview_focused then Ui.focused ui else 0 in
     Host_platform.Accessibility.pump linux_a11y ~focused:accessible_focus;
     Renderer_metrics.record_phase metrics Accessibility ((perf_s () -. a11y_started) *. 1000.);
     if drain_accessibility_actions () then last_busy := t0;
     let input_change = Text_engine.tick_input text_engine ui ~now:(perf_s ()) in
     (* Caret geometry is text-entry only, and only when the anchor
        moved. A non-editable focus must not run this every frame. *)
-    let fid = Ui.focused ui in
+    let fid = if webview_focused then 0 else Ui.focused ui in
     Native_window.request_text_input text_input
-      (Ui.menu_input_active ui store
-       || (fid <> 0 && text_entry (Lui_store.kind store fid)));
+      (not webview_focused
+       && (Ui.menu_input_active ui store
+           || (fid <> 0 && text_entry (Lui_store.kind store fid))));
     if fid = 0 || not (text_entry (Lui_store.kind store fid)) then
       caret_key := None
     else begin
