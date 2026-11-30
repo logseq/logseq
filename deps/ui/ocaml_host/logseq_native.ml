@@ -3143,17 +3143,6 @@ let () =
     end;
     Hashtbl.find_opt linux_ax_frames id
   in
-  let linux_a11y =
-    Host_platform.Accessibility.start ~ui ~store ~tree:a11y ~rect:linux_ax_rect
-      ~scale:(fun () -> !scale_cell) ~window:(fun () -> !win)
-      ~dispatch:(fun event -> apply_action (Dispatch event))
-      ~focus:(fun id ->
-        if !window_has_focus then begin
-          Ui.set_focused ~kbd:true ui store id;
-          apply_action (Focus_changed id);
-          true
-        end else false)
-  in
   let publish_accessibility f =
     Native_window.accessibility_publishing true;
     Fun.protect f ~finally:(fun () -> Native_window.accessibility_publishing false)
@@ -3187,6 +3176,34 @@ let () =
     | Static_text | Heading when not node.state.focusable ->
       Option.bind node.parent find_content
     | _ -> None
+  in
+  let linux_block_edit_target (node : Lui_a11y.node_a11y) =
+    match node.role, node.name, !Platform.event_target_of node.id with
+    | Static_text, Some name, Some target
+      when String.trim name <> "" && name <> "\u{200b}"
+           && not (Editor_keys.readonly_block_target target)
+           && Dom_ext.closest target Editor_keys.block_edit_exclusions = None ->
+      ax_edit_target node
+    | _ -> None
+  in
+  let linux_a11y =
+    Host_platform.Accessibility.start ~ui ~store ~tree:a11y ~rect:linux_ax_rect
+      ~scale:(fun () -> !scale_cell) ~window:(fun () -> !win)
+      ~dispatch:(fun event -> apply_action (Dispatch event))
+      ~pressable:(fun node -> Option.is_some (linux_block_edit_target node))
+      ~press:(fun node ->
+        match linux_block_edit_target node with
+        | Some (scope, uuid) when !dom_buttons = 0 && not (Keyboard_capture.active ()) ->
+          apply_actions (Ui.scroll_show ui store node.id);
+          apply_patches (Native_embed.enter_block_editor ~scope uuid);
+          true
+        | _ -> false)
+      ~focus:(fun id ->
+        if !window_has_focus then begin
+          Ui.set_focused ~kbd:true ui store id;
+          apply_action (Focus_changed id);
+          true
+        end else false)
   in
   let ax_bridge =
     if Host_platform.is_macos then begin
