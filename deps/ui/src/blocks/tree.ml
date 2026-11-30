@@ -300,7 +300,7 @@ let control_wrap ?on_toggle ?siblings ?hover ~scope ~collapse_scope ~library uui
     lazy
       (match hover with
        | Some hover -> hover
-       | None -> Signal.state (Signal.signal_owner cs) true)
+       | None -> invalid_arg "Native block controls require row hover state")
   in
   let has_children = b.Model.block_children <> [] in
   (* the web reveals the fold caret only on row hover through the
