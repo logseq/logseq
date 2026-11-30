@@ -130,10 +130,9 @@ let rec hiccup_els inst (w : W.t) : t list =
 (* remount key for the body segment: row-relevant fields only — selection,
    collapsed groups, search input and popup state stay reactive inside a
    mounted body instead of rebuilding it *)
-let body_eq (a : V.vstate) (b : V.vstate) =
-  a.V.data = b.V.data
+let body_equal ~live_rows (a : V.vstate) (b : V.vstate) =
+  (live_rows || (a.V.data = b.V.data && a.V.blocks == b.V.blocks))
   && a.V.view_error = b.V.view_error
-  && a.V.blocks == b.V.blocks
   && a.V.display_type = b.V.display_type
   && a.V.columns = b.V.columns
   && a.V.hidden = b.V.hidden
@@ -155,6 +154,8 @@ let body_eq (a : V.vstate) (b : V.vstate) =
   && a.V.views = b.V.views
   && a.V.asset_class = b.V.asset_class
 
+let body_eq = body_equal ~live_rows:false
+
 (* Result refreshes must not retire the active filter editor's draft or focus. *)
 let body_el ?(equal=body_eq) inst : t =
   column ~gap:0 ~min_width:0 ~min_height:0 ~margin_top:4 ~style_class:"ls-view-body" ~grow:1.
@@ -170,7 +171,10 @@ let view_el inst : t =
      that prefix; without it in the equality the body keeps the empty
      first frame after the batch lands. Other features ignore it. *)
   let equal a b =
-    body_eq a b
+    let live_rows =
+      Views_table.retains_flat_table inst a && Views_table.retains_flat_table inst b
+    in
+    body_equal ~live_rows a b
     &&
     match inst.V.kind with
     | V.KLinkedRefs | V.KUnlinkedRefs ->
@@ -522,14 +526,16 @@ let fetch_column_properties inst ~fresh ~on_error all_props f =
   | _ -> apply false []
 
 (* Fetch using the next configuration, then install it with the result. *)
-let load_view_data ?(fetch_limit = 0) ?(built_in=false) ?on_ready ?(selecting=false)
+let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
+    ?on_ready ?(selecting=false)
     ?(configure = Fun.id) ?(after = fun () -> ()) inst =
   let gen = V.new_fetch inst in
   inst.V.pending_data := Some gen;
   if selecting then inst.V.pending_selection := Some gen;
   let state = configure (V.get inst) in
   let ctx =
-    match V.ctx_of ~state inst, fetch_limit > 0 with
+    let ctx = V.ctx_of ~state inst in
+    match ctx, fetch_limit > 0 && W.get ctx "all-pages-table?" = None with
     | W.Map kvs, true ->
         W.Map
           ((W.kw "initial-row-count", W.Int fetch_limit)
@@ -555,11 +561,15 @@ let load_view_data ?(fetch_limit = 0) ?(built_in=false) ?on_ready ?(selecting=fa
   in
   let no_collapse ~current:_ = () in
   let on_error () =
-    finish (fun s -> { s with V.loading = false; view_error = Some "" }) no_collapse
+    if row_offset > 0 then begin
+      if fresh () then inst.V.pending_data := None
+    end else
+      finish (fun s -> { s with V.loading = false; view_error = Some "" }) no_collapse
   in
-  let apply = function
+  let apply ?(windows = []) = function
     | _ when not (fresh ()) -> ()
     | None -> on_error ()
+    | Some v when row_offset > 0 && W.get v "error" <> None -> on_error ()
     | Some v when W.get v "error" <> None ->
         let error = Option.get (W.get v "error") in
         let message = Option.get (W.map_get_string error "message") in
@@ -567,7 +577,24 @@ let load_view_data ?(fetch_limit = 0) ?(built_in=false) ?on_ready ?(selecting=fa
             { s with V.data = Wr.VEmpty; view_error = Some message; loading = false })
           no_collapse
     | Some v ->
-        let data = Wr.decode_view_data v in
+        let window = Wr.join_flat_windows (Wr.decode_view_data v) windows in
+        let data =
+          if row_offset = 0 then Some window
+          else
+            match state.V.data, window with
+            | Wr.VFlat old, Wr.VFlat next when old.count = next.count && next.rows <> [] ->
+                let loaded = Hashtbl.create row_offset in
+                List.iter (fun uuid -> Hashtbl.replace loaded uuid ()) old.rows;
+                if List.exists (Hashtbl.mem loaded) next.rows then None
+                else Some (Wr.join_flat_windows state.V.data [window])
+            | _ -> None
+        in
+        match data with
+        | None ->
+            (* Insertion or deletion may have moved the offset boundary.
+               Rebuild the loaded prefix against the latest snapshot. *)
+            load_view_data inst
+        | Some data ->
         let decoded = Wr.row_count data in
         let items_count = max decoded
             (Option.value (W.map_get_int v "count") ~default:0) in
@@ -576,22 +603,10 @@ let load_view_data ?(fetch_limit = 0) ?(built_in=false) ?on_ready ?(selecting=fa
           | _ -> state.V.query_idents
         in
         let ref_pages_count = Wr.decode_ref_counts v in
-        let limit, row_uuids, uuids =
-          if ref_kind inst then
-            let limit = min decoded
-                (max Wr.ref_window (max state.V.fetch_limit fetch_limit)) in
-            let window = Wr.row_window data ~start:0 ~stop:limit in
-            (limit, window.Wr.rows, window.Wr.rows @ window.Wr.headers)
-          else
-            let rows = row_uuids_of data in
-            let headers = match data with
-              | Wr.VGrouped gs ->
-                  List.filter_map (fun g -> Wr.group_value_uuid g.Wr.gv) gs
-              | Wr.VGroupedList gs ->
-                  List.filter_map (fun g -> Wr.group_value_uuid g.Wr.glv) gs
-              | _ -> [] in
-            let uuids = Views_query.collect_uuids state.V.query_view headers in
-            (max state.V.fetch_limit fetch_limit, rows, rows @ uuids)
+        let limit =
+          let limit = max state.V.fetch_limit fetch_limit in
+          if ref_kind inst then min decoded (max Wr.ref_window limit)
+          else limit
         in
         let blocks_ready = ref None and columns_ready = ref None in
         let commit () =
@@ -611,10 +626,29 @@ let load_view_data ?(fetch_limit = 0) ?(built_in=false) ?on_ready ?(selecting=fa
             fun () -> ref_end inst ticket
           else fun () -> ()
         in
-        fetch_blocks ~fresh ~on_error ~finally state ~list_row_uuids:row_uuids uuids
-          (fun blocks collapse ->
-            blocks_ready := Some (blocks, collapse);
-            commit ());
+        let blocks_loaded blocks collapse =
+          blocks_ready := Some (blocks, collapse);
+          commit () in
+        (match data, W.get v "table-rows" with
+         | Wr.VFlat { previews; _ }, Some (W.Array _) ->
+             blocks_loaded previews no_collapse
+         | _ ->
+             let row_uuids, uuids =
+               if ref_kind inst then
+                 let window = Wr.row_window data ~start:0 ~stop:limit in
+                 window.Wr.rows, window.Wr.rows @ window.Wr.headers
+               else
+                 let rows = row_uuids_of window in
+                 let headers = match data with
+                   | Wr.VGrouped gs ->
+                       List.filter_map (fun g -> Wr.group_value_uuid g.Wr.gv) gs
+                   | Wr.VGroupedList gs ->
+                       List.filter_map (fun g -> Wr.group_value_uuid g.Wr.glv) gs
+                   | _ -> [] in
+                 rows, rows @ Views_query.collect_uuids state.V.query_view headers
+             in
+             fetch_blocks ~merge:(row_offset > 0) ~fresh ~on_error ~finally
+               state ~list_row_uuids:row_uuids uuids blocks_loaded);
         let reload = match inst.V.kind with V.KPropertyPage _ -> true | _ -> false in
         fetch_props state ~reload ~fresh ~on_error (fun all_props ->
           fetch_column_properties inst ~fresh ~on_error all_props
@@ -667,9 +701,48 @@ let load_view_data ?(fetch_limit = 0) ?(built_in=false) ?on_ready ?(selecting=fa
       Outliner_ops.check_loader_result data;
       apply (Some data);
       Js.Promise.resolve ()) |> Db.catch_quiet ~on_error)
-  else Db.snapshots ~on_error
-    ~f:(fun snap -> apply (Db.snapshot_value snap key))
-    [ Db.resource_view_data view_uuid ctx ]
+  else
+    match ctx with
+    | W.Map fields when V.windowed_objects inst
+        && (row_offset > 0
+            || Option.value (W.map_get_int ctx "initial-row-count") ~default:0
+               > Wr.max_row_window) ->
+        let stop = Option.get (W.map_get_int ctx "initial-row-count") in
+        let fields = List.filter (fun (k, _) -> k <> W.kw "initial-row-count") fields in
+        let rec fetch offset values =
+          let rec batch offset remaining keys =
+            if offset >= stop || remaining = 0 then offset, List.rev keys
+            else
+              let n = min Wr.max_row_window (stop - offset) in
+              let window =
+                W.Map ((W.kw "initial-row-count", W.Int n)
+                       :: (W.kw "row-offset", W.Int offset) :: fields)
+              in
+              batch (offset + n) (remaining - 1)
+                (Db.resource_view_data view_uuid window :: keys)
+          in
+          (* The worker accepts at most 25 resource slots per snapshot. *)
+          let next, keys = batch offset 25 [] in
+          Db.snapshots ~on_error keys ~f:(fun snap ->
+            if fresh () then begin
+              let values = List.rev_append (List.map (Db.snapshot_value snap) keys) values in
+              if next < stop then fetch next values
+              else
+                match List.rev values with
+                | first :: rest ->
+                    let windows = List.filter_map (fun value ->
+                      match value with
+                      | Some v when W.get v "error" = None -> Some (Wr.decode_view_data v)
+                      | _ -> None) rest in
+                    if List.length rest = List.length windows then apply ~windows first
+                    else on_error ()
+                | [] -> on_error ()
+            end)
+        in
+        fetch row_offset []
+    | _ -> Db.snapshots ~on_error
+        ~f:(fun snap -> apply (Db.snapshot_value snap key))
+        [ Db.resource_view_data view_uuid ctx ]
 
 let load_query_results ?(built_in=false) ?(after = fun () -> ()) inst configure =
   let state = configure (V.get inst) in
@@ -1084,20 +1157,20 @@ let load_more_refs inst =
     let stop = min total (s.V.fetch_limit + Wr.ref_window) in
     load_view_data ~fetch_limit:stop inst
 
-(* windowed view-data growth — the row stream's virt-end dom-event fires
-   when its last child nears the viewport; each bump doubles the fetched
-   window until it covers the full result count (cljs
-   offset-view-row-count). Reference features window the decoded uuids
-   instead of resending the snapshot. *)
+(* Append a bounded window when its last child nears the viewport.
+   Each request hydrates only the new rows. *)
 let load_more_rows inst =
   if Option.exists (V.fetch_fresh inst) !(inst.V.pending_data) then ()
   else if ref_kind inst then load_more_refs inst
   else
-    match (V.get inst).V.data with
-    | Wr.VFlat { rows; count; _ }
-      when List.length rows < count ->
-        let limit = min count (2 * List.length rows) in
-        load_view_data ~fetch_limit:limit inst
+    let state = V.get inst in
+    match state.V.data with
+    | Wr.VFlat { rows; count; _ } when V.more_object_rows inst state.V.data ->
+        let row_offset = List.length rows in
+        let limit = min count (row_offset + min row_offset Wr.max_row_window) in
+        if Ui_services.env_publishing () && state.V.view_uuid = "" then
+          load_view_data ~fetch_limit:limit inst
+        else load_view_data ~fetch_limit:limit ~row_offset inst
     | _ -> ()
 
 (* Fetch the unwindowed resource for destructive actions without replacing

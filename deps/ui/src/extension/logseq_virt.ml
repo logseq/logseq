@@ -30,6 +30,7 @@ open Lui_protocol
 open Lui_web_types
 module W = Webapi.Dom
 module V = Virtualizer
+module D = Web_dom
 
 let identifier = "logseq-virt"
 
@@ -200,6 +201,66 @@ external resize_unobserve : resize_observer -> element -> unit = "unobserve"
 
 external resize_disconnect : resize_observer -> unit = "disconnect"
   [@@mel.send]
+
+external new_event : string -> D.ev = "Event" [@@mel.new]
+external wheel_delta_mode : D.ev -> int = "deltaMode" [@@mel.get]
+
+let mount_scrollbar ~label list_el scroll_el =
+  let owner = Option.get (D.el_parent scroll_el) in
+  let scrollbar = D.create_element "input" in
+  let marker = "data-virtual-scrollbar" in
+  D.el_set_type scrollbar "range";
+  D.el_set_attr scrollbar "class" "ls-virt-scrollbar";
+  D.el_set_attr scrollbar "aria-label" label;
+  D.el_set_attr scrollbar "aria-orientation" "vertical";
+  D.el_set_attr scrollbar "aria-controls" (D.el_id scroll_el);
+  D.el_set_attr scrollbar "min" "0";
+  D.el_set_attr scrollbar "step" "1";
+  D.el_set_attr scrollbar "hidden" "";
+  D.el_set_attr scroll_el marker "";
+  D.el_set_attr owner marker "";
+  D.el_insert_adjacent scroll_el "afterend" scrollbar;
+  let update_value () =
+    D.el_set_value scrollbar
+      (string_of_int (int_of_float (Float.round (scroll_top scroll_el))))
+  in
+  let set_offset offset =
+    D.el_set_scroll_top scroll_el offset;
+    (* The stock scroll event arrives later. Notify the virtualizer
+       before this input task yields, so offset and rows paint together. *)
+    D.el_dispatch scroll_el (new_event "scroll")
+  in
+  D.el_on scrollbar "input" (fun _ ->
+    set_offset (float_of_string (D.el_value scrollbar)));
+  D.el_on scrollbar "wheel" (fun event ->
+    D.ev_prevent_default event;
+    let unit_size = match wheel_delta_mode event with
+      | 1 -> 16.
+      | 2 -> D.el_client_height scroll_el
+      | _ -> 1. in
+    set_offset (scroll_top scroll_el +. unit_size *. D.ev_delta_y event));
+  let on_scroll _ = update_value () in
+  D.el_on scroll_el "scroll" on_scroll;
+  let resize = new_resize_observer (fun _ ->
+    let viewport = D.el_client_height scroll_el in
+    let extent = D.el_scroll_height scroll_el in
+    if extent > viewport && viewport > 0. then begin
+      D.el_remove_attr scrollbar "hidden";
+      D.el_set_attr scrollbar "max" (string_of_int (int_of_float (extent -. viewport)));
+      D.el_style_set_property scrollbar "--ls-virt-thumb-height"
+        (Printf.sprintf "%.2fpx" (Float.min viewport (Float.max 24. (viewport *. viewport /. extent))));
+      update_value ()
+    end else
+      D.el_set_attr scrollbar "hidden" "")
+  in
+  resize_observe resize list_el;
+  resize_observe resize scroll_el;
+  fun () ->
+    resize_disconnect resize;
+    D.el_remove_listener scroll_el "scroll" on_scroll;
+    D.el_remove scrollbar;
+    D.el_remove_attr scroll_el marker;
+    D.el_remove_attr owner marker
 
 external set_timeout_id : (unit -> unit) -> int -> int = "setTimeout"
   [@@mel.scope "window"]
@@ -501,6 +562,10 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
     ?on_projection_measure ?on_projection_width same_item on_end =
   match get_by_id list_id, get_by_id scroll_parent_id with
   | Some list_el, Some scroll_el ->
+      let cleanup_scrollbar =
+        Option.map (fun label -> mount_scrollbar ~label list_el scroll_el)
+          (get_attr list_el "data-scrollbar-label")
+      in
       margin :=
         rect_top (bounding_rect list_el)
         -. rect_top (bounding_rect scroll_el)
@@ -768,6 +833,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
           Hashtbl.remove instances list_id;
           Hashtbl.remove key_scrollers list_id;
           disconnect obs;
+          Option.iter (fun dispose -> dispose ()) cleanup_scrollbar;
           Option.iter resize_disconnect list_resize;
           Option.iter Signal.dispose_subscription pin_sub;
           Option.iter Signal.dispose_subscription data_sub;

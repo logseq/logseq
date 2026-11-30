@@ -1250,9 +1250,11 @@ let table_row_navigation inst ~row_uuid ~columns = function
    block picker). `blockid` sits outside the ~data_attrs whitelist, so
    the row is a dom div carrying the raw attrs (same channel the
    outline rows use). *)
+let table_row_height = 33
+
 let row_el inst (cols : V.column list) ~row_uuid ~blk : t =
  fun ctx parent ->
-  let cell_wrap c = box ~height:32 [ cell_el inst ~row_uuid ~blk c ] in
+  let cell_wrap c = box ~height:(table_row_height - 1) [ cell_el inst ~row_uuid ~blk c ] in
   let row_background selected =
     if selected then "hsl(var(--muted))"
     else
@@ -1288,9 +1290,10 @@ let row_el inst (cols : V.column list) ~row_uuid ~blk : t =
                  ~background:(reactive (fun selected -> row_background selected) sel_sig)
                  ~hover_background:
                    (reactive (fun selected -> row_hover_background selected) sel_sig)
-              (row ~key:("ls-tr-" ^ row_uuid) ~cross:`stretch ~height:33 ~min_height:33
+              (row ~key:("ls-tr-" ^ row_uuid) ~cross:`stretch
+                 ~height:table_row_height ~min_height:table_row_height
                  ~on_navigation_key:(table_row_navigation inst ~row_uuid ~columns:(pinned @ free))
-                 ~max_height:33 ~transition:"background-color 150ms"
+                 ~max_height:table_row_height ~transition:"background-color 150ms"
                  ~accessibility_identifier:("ls-block-" ^ row_uuid)
                  ~data_attrs:
                    [ ("data-blockid", row_uuid); ("data-id", row_uuid)
@@ -1320,7 +1323,8 @@ let row_el inst (cols : V.column list) ~row_uuid ~blk : t =
    (group membership is fixed per rebuild); the item stream keeps block
    content live from the vstate. [~paginate] forces the virt-end
    listener for a reference window shorter than the 64-row threshold. *)
-let row_stream ?(paginate = false) ?(clip_rows = true) inst cols uuids : t =
+let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false)
+    inst cols uuids : t =
  fun ctx parent ->
   let render_row (u, blk) =
     Ui_components.with_props
@@ -1328,10 +1332,19 @@ let row_stream ?(paginate = false) ?(clip_rows = true) inst cols uuids : t =
       (row_el inst cols ~row_uuid:u ~blk)
   in
   let items_sig =
+    let row_state =
+      Logseq_el.own ctx
+        (Signal.cutoff (fun (a : V.vstate) b -> a.data == b.data && a.blocks == b.blocks)
+           (Signal.value inst.V.st))
+    in
     Logseq_el.own ctx
       (Signal.map
-         (fun (s : V.vstate) -> List.map (row_item_of s) uuids)
-         (Signal.value (inst.V.st)))
+         (fun (s : V.vstate) ->
+           let uuids = match live_rows, s.V.data with
+             | true, Wr.VFlat { rows; _ } -> rows
+             | _ -> uuids in
+           List.map (row_item_of s) uuids)
+         row_state)
   in
   let items = Signal.get items_sig in
   (* a windowed fetch that has more rows server-side still needs the
@@ -1346,13 +1359,12 @@ let row_stream ?(paginate = false) ?(clip_rows = true) inst cols uuids : t =
   if inst.V.virtualize && (more_rows || Virt_list.enabled ~virtualize:true (List.length items))
   then
     Virt_list.list ~key_of:fst
+      ~estimate_size:(fun _ -> float_of_int table_row_height)
+      ~list_attrs:(if live_rows && inst.V.kind = V.KAllPages then
+        [ "data-scrollbar-label", I.t "nav.all-pages/label" ] else [])
       ~data_sig:(fun dctx ->
-        Some
-          (Signal.map
-             (fun (s : V.vstate) ->
-               Array.of_list (List.map (row_item_of s) uuids))
-             (Signal.value (inst.V.st))
-           |> Signal.own_signal dctx.Lui_ui.ui_scope))
+        Some (Signal.map Array.of_list items_sig
+              |> Signal.own_signal dctx.Lui_ui.ui_scope))
       ~on_end:(fun () -> (V.ops ()).V.o_load_more inst)
       ~render:render_row
       (Array.of_list items)
@@ -1466,6 +1478,13 @@ let add_row_footer inst : t =
 
 (* cljs: shui/table > .ls-table-rows.content.overflow-x-auto
    .force-visible-scrollbar > .relative > [header; body rows] *)
+let retains_flat_table inst (s : V.vstate) =
+  s.V.display_type = "table" && inst.V.virtualize && V.windowed_objects inst
+  && match s.V.data with
+     | Wr.VFlat { rows; count; _ } ->
+         Virt_list.enabled ~virtualize:true count || List.length rows < count
+     | _ -> false
+
 let table_el ?(paginate = false) inst (s : V.vstate) : t =
   let cols = visible_columns s in
   box ~style_class:"ls-table" ~grow:1.
@@ -1477,7 +1496,8 @@ let table_el ?(paginate = false) inst (s : V.vstate) : t =
         ~style_class:"ls-table-rows content"
         [ Ui_components.with_props
             [ Ui_components.Prop.position `relative
-            ; Ui_components.Prop.padding_bottom 38 ]
+            ; Ui_components.Prop.padding_bottom
+                (if inst.V.kind = V.KAllPages then 0 else 38) ]
             (column
             [ (* cljs .table-action-bar.absolute.top-0.left-8 floats over
                  the header inside the same relative box — overlay carries
@@ -1494,7 +1514,8 @@ let table_el ?(paginate = false) inst (s : V.vstate) : t =
                         ~accessibility_identifier:"virtuoso-item-list"
                         ~data_attrs:
                           [ ("data-testid", "virtuoso-item-list") ]
-                        [ row_stream ~paginate inst cols (all_row_uuids s) ] ] ]
+                        [ row_stream ~paginate ~live_rows:(retains_flat_table inst s)
+                            inst cols (all_row_uuids s) ] ] ]
             ; add_row_footer inst ]) ]) ]
 
 (* cljs renders a full inner view-table per group — its own column
@@ -1714,6 +1735,9 @@ let ref_total (s : V.vstate) =
 
 let more_ref_rows inst (s : V.vstate) =
   ref_view inst && s.V.fetch_limit > 0 && s.V.fetch_limit < ref_total s
+
+let more_view_rows inst (s : V.vstate) =
+  more_ref_rows inst s || V.more_object_rows inst s.V.data
 
 (* rows for the list display: same (uuid, blk) stream, ls-block markup.
    [~paginate] is set only on the tail list of a reference window so
@@ -2132,7 +2156,7 @@ let render_gallery inst (s : V.vstate) : t =
           (List.map (gallery_card inst) cards))
       (rows [] [] 0 shown)
   in
-  let paginate = more_ref_rows inst s in
+  let paginate = more_view_rows inst s in
   let body ctx parent =
     let attrs =
       if paginate then ["data-virt-count", string_of_int (List.length row_els)] else [] in
@@ -2234,5 +2258,5 @@ let result_el inst (s : V.vstate) : t =
   else
     column ~key:"ordinary-view-content" ~min_width:0 ~gap:0
       [ result_body inst s
-      ; (if not s.loading && s.view_error = None && more_ref_rows inst s
+      ; (if not s.loading && s.view_error = None && more_view_rows inst s
          then pagination_tail inst s else Logseq_el.nothing) ]

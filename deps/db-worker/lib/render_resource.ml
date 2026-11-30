@@ -1997,7 +1997,11 @@ let view_feature_types =
 
 let view_context_keys =
   [ "feature-type"; "sorting"; "filters"; "input"; "group-by-property-ident"
-  ; "initial-row-count"; "row-offset"; "query-row-uuids" ]
+  ; "initial-row-count"; "row-offset"; "query-row-uuids"; "all-pages-table?" ]
+
+let all_pages_table_columns =
+  [ "block/uuid"; "block/name"; "block/title"; "block/tags"; "block/created-at"
+  ; "block/updated-at" ]
 
 let view_owner db (owner_lookup : Wire.t) : entity =
   match owner_lookup with
@@ -2113,6 +2117,14 @@ let require_view_context (context : Wire.t) : (Wire.t * Wire.t) list =
         && (match List.assoc_opt (Wire.keyword "row-offset") kvs with
             | Some (Wire.Int n) ->
                 List.mem_assoc (Wire.keyword "initial-row-count") kvs && n >= 0
+            | None -> true
+            | _ -> false)
+        && (match List.assoc_opt (Wire.keyword "all-pages-table?") kvs with
+            | Some (Wire.Bool true) ->
+                List.assoc_opt (Wire.keyword "feature-type") kvs
+                  = Some (Wire.keyword "all-pages")
+                && not (List.exists (fun k -> List.mem k keys)
+                    [ "initial-row-count"; "row-offset"; "group-by-property-ident" ])
             | None -> true
             | _ -> false)
         && (match List.assoc_opt (Wire.keyword "query-row-uuids") kvs with
@@ -2418,7 +2430,49 @@ let query_property_maps db (idents : Wire.t) : Wire.t =
          | _ -> None)
        items)
 
-let normalize_view_data db (result : Wire.t) (grouped : bool) : Wire.t =
+(* A flat All Pages table needs every scroll position to be addressable.
+   Project its fixed set of cells without loading app-level block metadata. *)
+let all_pages_table_rows db rows =
+  let cache = Render_snapshot.new_batch_cache () in
+  let tag_values = Hashtbl.create 32 in
+  let project_tag id =
+    match Hashtbl.find_opt tag_values id with
+    | Some wire -> wire
+    | None ->
+        let wire = Plain_value.attribute_value_to_plain db "block/tags" (Ref id) in
+        Hashtbl.replace tag_values id wire;
+        wire
+  in
+  List.map (function
+    | Wire.Int id ->
+        let fields, tags, aliases, ident =
+          Seq.fold_left (fun (fields, tags, aliases, ident) (d : datom) ->
+            match d.a, d.v with
+            | "block/tags", Ref tag -> fields, tag :: tags, aliases, ident
+            | "block/alias", Ref alias -> fields, tags, alias :: aliases, ident
+            | "db/ident", v -> fields, tags, aliases, Some v
+            | "block/title", v ->
+                let title = Render_snapshot.renderer_display_title db (Some v) id in
+                let fields = match title with
+                  | Some title -> (Wire.keyword d.a, Wire.String title) :: fields
+                  | None -> fields in
+                fields, tags, aliases, ident
+            | a, v when List.mem a all_pages_table_columns ->
+                (Wire.keyword a, Ds_wire.transit_of_value v) :: fields, tags, aliases, ident
+            | _ -> fields, tags, aliases, ident)
+            ([], [], [], None) (datoms db Eavt ~e:id ())
+        in
+        let count = Render_snapshot.block_refs_count ~cache db
+            ~tag_ids:tags ~ident_v:ident ~alias_ids:aliases id in
+        Wire.Map
+          ((Wire.keyword "db/id", Wire.Int id)
+           :: (Wire.keyword "block.temp/refs-count",
+               (match count with Some n -> Wire.Int n | None -> Wire.Nil))
+           :: (Wire.keyword "block/tags", Wire.Array (List.rev_map project_tag tags))
+           :: fields)
+    | row -> fail "Invalid All Pages table row" [(Wire.keyword "row", row)]) rows
+
+let normalize_view_data ?(all_pages_table = false) db (result : Wire.t) (grouped : bool) : Wire.t =
   match result with
   | Wire.Map kvs ->
       let data = Option.value (Plain_value.map_get "data" kvs) ~default:(Wire.Array []) in
@@ -2428,6 +2482,9 @@ let normalize_view_data db (result : Wire.t) (grouped : bool) : Wire.t =
           normalize_grouped_list_view_data db count data
         else if grouped then
           normalize_grouped_view_data db count data
+        else if all_pages_table then
+          [ (Wire.keyword "partition", Wire.keyword "flat"); (Wire.keyword "count", count)
+          ; (Wire.keyword "table-rows", Wire.Array (all_pages_table_rows db (wire_rows data))) ]
         else
           [ (Wire.keyword "partition", Wire.keyword "flat"); (Wire.keyword "count", count)
           ; (Wire.keyword "rows", normalize_view_rows db (wire_rows data)) ]
@@ -2501,6 +2558,7 @@ let render_view_data db key _runtime =
   let view_uuid = require_uuid "view-uuid" (List.nth key 1) in
   let ctx = require_view_context (List.nth key 2) in
   let get k = List.assoc_opt (Wire.keyword k) ctx in
+  let all_pages_table = get "all-pages-table?" = Some (Wire.Bool true) in
   let feature_type =
     match get "feature-type" with
     | Some (Wire.Keyword f) -> f
@@ -2575,7 +2633,7 @@ let render_view_data db key _runtime =
           (fun (k, _) ->
             match k with
             | Wire.Keyword ("feature-type" | "query-row-uuids" | "initial-row-count"
-                          | "row-offset") -> false
+                          | "row-offset" | "all-pages-table?") -> false
             | _ -> true)
           ctx
         @ [ (Wire.keyword "view-feature-type", Wire.keyword feature_type) ]
@@ -2594,7 +2652,7 @@ let render_view_data db key _runtime =
       in
       let result = Db_view.get_view_data db (Some view.id) (Wire.Map opt_pairs) in
       let value =
-        normalize_view_data db result (Option.is_some config.vc_group_by)
+        normalize_view_data ~all_pages_table db result (Option.is_some config.vc_group_by)
       in
       let include_row_previews =
         Option.is_some (get "initial-row-count")
@@ -2630,7 +2688,9 @@ let render_view_data db key _runtime =
                @ (match query_block with
                   | Some qb -> [ watch_entity (uuid_of qb) ]
                   | None -> [])
-               @ (if include_row_previews then [ watch_attr "block/title" ] else []))
+               @ (if all_pages_table then
+                    List.map watch_attr ("block/refs" :: "block/alias" :: all_pages_table_columns)
+                  else if include_row_previews then [ watch_attr "block/title" ] else []))
       in
       (watch, value)
 

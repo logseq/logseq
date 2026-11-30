@@ -8,6 +8,25 @@ by name or UUID, use the callback to read the committed destination. For
 example, call `logseq.Editor.getCurrentPage()` inside the callback when
 handling page navigation. The callback payload is unchanged.
 
+## All Pages table snapshots
+
+Send `:all-pages-table? true` in the context for a flat `:view-data`
+resource with feature type `:all-pages` to receive `:table-rows`, an array
+of compact row maps in sort order. Each map contains the UUID and values
+used by the All Pages columns.
+Use this mode to size a virtualized table before its first render.
+
+For example, request `[:view-data view-uuid {:feature-type :all-pages
+:all-pages-table? true}]`, then size the scroll range from `:count` and
+look up cell values at the corresponding index in `:table-rows`. The option
+is mutually exclusive with `:initial-row-count`, `:row-offset` and
+`:group-by-property-ident`. Existing callers can keep using windowed snapshots.
+
+The virtualized Web All Pages table presents a vertical scrollbar that commits
+the scroll offset and visible rows within each drag input event. For example,
+dragging the thumb halfway down addresses the middle of the sorted snapshot.
+The containing element continues to support wheel scrolling and Home and End.
+
 ## Closed property choice labels
 
 The properties UI displays an untitled closed choice using its typed

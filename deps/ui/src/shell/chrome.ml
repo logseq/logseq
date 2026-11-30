@@ -963,6 +963,10 @@ let right_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
 let main_content (ms : Model.t Signal.signal) : t =
  fun ctx parent ->
   let outline = Outline_viewport_state.ensure ctx ms in
+  let all_pages =
+    Signal.map (fun (m : Model.t) -> m.route = Model.All_pages) ms
+    |> Signal.own_signal ctx.Lui_ui.ui_scope
+  in
   (Ui_parts.class_signal ms
     (fun (m : Model.t) ->
       if m.left_sidebar_open then " is-left-sidebar-open" else "")
@@ -978,6 +982,8 @@ let main_content (ms : Model.t Signal.signal) : t =
                 ; (* cljs margin-less was the :graph route only, which
                      this app does not have *)
                   ("data-is-margin-less-pages", "false") ]
+              ~data_attrs_signal:(Signal.map (fun all_pages ->
+                [ "data-all-pages", string_of_bool all_pages ]) all_pages)
               [ (* cljs container.cljs: #main-content-container centers
                    the max-width column via flex justify-center — for
                    the grid-backed scroll kind the column's
@@ -1033,7 +1039,8 @@ let main_content (ms : Model.t Signal.signal) : t =
                          ; (* pb-24 scroll breathing room as a typed
                               spacer — keeps the host/backend-agnostic
                               bottom gap without a stylesheet rule *)
-                           box ~key:"cw-pad" ~height:96 []
+                           if_ ~test:(Signal.map not all_pages)
+                             (box ~key:"cw-pad" ~height:96 [])
                          ])
                   ]
            ]

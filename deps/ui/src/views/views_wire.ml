@@ -268,6 +268,27 @@ let group_value_uuid (v : W.t) : string option =
    rather than a Loading placeholder. *)
 let ref_window = 16
 
+(* Maximum initial-row-count accepted by a view-data resource. *)
+let max_row_window = 1000
+
+let join_flat_windows data windows =
+  match data, windows with
+  | _, [] -> data
+  | VFlat first, _ ->
+      let previews = Hashtbl.copy first.previews in
+      let rows =
+        List.fold_left
+          (fun acc -> function
+            | VFlat window when window.count = first.count ->
+                Hashtbl.iter (Hashtbl.replace previews) window.previews;
+                List.rev_append window.rows acc
+            | _ -> invalid_arg "Inconsistent flat view windows")
+          (List.rev first.rows) windows
+        |> List.rev
+      in
+      VFlat { first with rows; previews }
+  | _ -> data
+
 let row_count = function
   | VFlat { rows; count; _ } -> max count (List.length rows)
   | VGrouped gs ->
@@ -403,9 +424,21 @@ let decode_view_data (v : W.t) : view_data =
   match v with
   | W.Map _ -> (
       let count = Option.value (W.map_get_int v "count") ~default:0 in
-      match W.map_get_string v "partition" |> Option.map (fun s -> s),
-            W.get v "partition" with
-      | _, Some (W.Keyword "grouped") ->
+      match W.get v "partition", W.get v "table-rows" with
+      | Some (W.Keyword "flat"), Some (W.Array cells) ->
+          let previews = Hashtbl.create count in
+          let rows =
+            List.map (fun cell ->
+              match W.get cell "block/uuid" with
+              | Some (W.Uuid uuid) ->
+                  Hashtbl.replace previews uuid cell;
+                  uuid
+              | _ -> invalid_arg "Missing All Pages table row UUID") cells
+          in
+          if Hashtbl.length previews <> count then
+            invalid_arg "Incomplete All Pages table snapshot";
+          VFlat { rows; count; previews; qprops = [] }
+      | Some (W.Keyword "grouped"), _ ->
           let groups =
             W.elems (Option.value (W.get v "groups") ~default:W.Nil)
             |> List.map (fun g ->
@@ -416,7 +449,7 @@ let decode_view_data (v : W.t) : view_data =
                    })
           in
           VGrouped groups
-      | _, Some (W.Keyword "grouped-list") ->
+      | Some (W.Keyword "grouped-list"), _ ->
           let groups =
             W.elems (Option.value (W.get v "groups") ~default:W.Nil)
             |> List.map (fun g ->

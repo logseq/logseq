@@ -223,6 +223,10 @@ blockquote {
   @media (min-width: 640px) {
     padding: 2rem 1rem 2rem 2rem;
   }
+  /* All Pages ends at the last table row. */
+  &[data-all-pages='true'] {
+    padding-bottom: 0;
+  }
   scrollbar-color: var(--lx-gray-05, var(--ls-scrollbar-foreground-color))
     var(--ls-primary-background-color);
   /* cljs container.cljs: flex.justify-center.flex-row — centers the
@@ -293,6 +297,47 @@ blockquote {
      an explicit 100% restores the fill (capped by the column's max-width) */
   width: 100%;
   padding-bottom: 6rem;
+}
+
+#main-content-container[data-all-pages='true'] .cp__content-wrap {
+  padding-bottom: 0;
+}
+
+#main-content-container[data-virtual-scrollbar] {
+  scrollbar-width: none;
+}
+
+[data-virtual-scrollbar]:has(> .ls-virt-scrollbar) {
+  position: relative;
+}
+
+.ls-virt-scrollbar {
+  appearance: none;
+  writing-mode: vertical-lr;
+  direction: ltr;
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 10;
+  width: 10px;
+  margin: 0;
+  background-color: var(--ls-primary-background-color);
+  touch-action: none;
+
+  &::-webkit-slider-thumb {
+    appearance: none;
+    width: 10px;
+    height: var(--ls-virt-thumb-height, 24px);
+    border-radius: 5px;
+    background-color: var(--lx-gray-05, var(--ls-scrollbar-foreground-color, var(--rx-gray-05)));
+  }
+
+  &::-moz-range-thumb {
+    width: 10px;
+    height: var(--ls-virt-thumb-height, 24px);
+    border: 0;
+    border-radius: 5px;
+    background-color: var(--lx-gray-05, var(--ls-scrollbar-foreground-color, var(--rx-gray-05)));
+  }
 }
 
 /* ============================== Header =================================== */

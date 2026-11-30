@@ -243,6 +243,14 @@ let current_context () =
 
 let get inst : vstate = Runtime.signal_get inst.st
 
+let windowed_objects inst =
+  inst.feature = "all-pages" || inst.feature = "class-objects"
+
+let more_object_rows inst = function
+  | Views_wire.VFlat { rows; count; _ } when windowed_objects inst ->
+      rows <> [] && List.length rows < count
+  | _ -> false
+
 let current_view inst =
   let current = current_context () in
   let uuid = (get inst).view_uuid in
@@ -433,6 +441,10 @@ let ctx_of ?state inst : W.t =
        scan every referring block before the first rows paint.
        Unlinked has no server window. *)
     match inst.feature, s.group_by with
+    | "all-pages", None
+      when s.display_type = "table" && s.view_uuid <> ""
+           && not (Ui_services.env_native_block_controls ()) ->
+        base @ [ W.kw "all-pages-table?", W.Bool true ]
     | ("all-pages" | "class-objects"), None ->
         let n =
           Ui_services.dom_viewport_height () /. 33.
