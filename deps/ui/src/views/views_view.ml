@@ -827,6 +827,16 @@ let configured_query ~(page : Model.page) query : t =
      (column ~style_class:"custom-query" ~min_width:0 ~gap:0 ~margin_left:2
         [ header; results ])) ctx parent
 
+let run_query ?(configure = Fun.id) inst =
+  let pending = !(inst.V.pending_query_source) in
+  let source = Option.value pending ~default:(V.get inst).V.qsrc in
+  Views_query.run ~source inst (fun results ->
+    load_query_results inst
+      ~after:(fun () ->
+        if !(inst.V.pending_query_source) = pending then
+          inst.V.pending_query_source := None)
+      (fun s -> results { (configure s) with V.qsrc = source }))
+
 let refresh inst =
   match inst.V.kind with
   | V.KQuery _ ->
@@ -834,8 +844,7 @@ let refresh inst =
          spinner when there is nothing rendered yet *)
       if (V.get inst).V.query_rows = [] then
         V.update inst (fun s -> { s with V.loading = true });
-      Views_query.refresh_block inst (fun () ->
-          Views_query.run inst (load_query_results inst))
+      Views_query.refresh_block inst (fun () -> run_query inst)
   | _ ->
       V.update inst (fun s -> { s with V.loading = true });
       (match inst.V.kind with
@@ -848,9 +857,7 @@ let refresh inst =
 let select_view inst v =
   let configure s = V.table_clear_selection (V.apply_view_entity s v) in
   match inst.V.kind with
-  | V.KQuery _ ->
-      Views_query.run inst (fun results ->
-        load_query_results inst (fun s -> results (configure s)))
+  | V.KQuery _ -> run_query ~configure inst
   | _ -> load_view_data inst ~selecting:true ~configure
 
 let load_views ?(on_error = fun () -> ()) inst ~on_done =
@@ -1232,9 +1239,8 @@ let install_ops () =
           | _ -> load_view_data ~configure ~after inst)
     ; o_refresh_src =
         (fun inst src ->
-          (* The caller supplies the query source, so skip re-reading its block. *)
-          Views_query.run ~source:src inst (fun results ->
-            load_query_results inst (fun s -> results { s with V.qsrc = src })))
+          inst.V.pending_query_source := Some src;
+          run_query inst)
     ; o_create_view =
         (fun inst ->
           let uuid = Ui_services.env_random_uuid () in

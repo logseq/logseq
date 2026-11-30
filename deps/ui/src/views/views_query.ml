@@ -284,7 +284,7 @@ let refresh_block inst f =
                       (* while the source editor is open the in-flight text
                          is authoritative — don't clobber qsrc with the
                          last-saved title, which lags the keystrokes *)
-                      if (V.get inst).V.query_editor_open then
+                      if (V.get inst).V.query_editor_open || !(inst.V.pending_query_source) <> None then
                         (V.get inst).V.qsrc
                       else
                         Option.value (W.map_get_string vb "block/title")
@@ -329,7 +329,8 @@ let refresh_block inst f =
                           V.query_block_uuid = ""
                         ; query_has_settings
                         ; qsrc =
-                            (if s.V.query_editor_open then s.V.qsrc else "")
+                            (if s.V.query_editor_open || !(inst.V.pending_query_source) <> None
+                             then s.V.qsrc else "")
                         ; is_advanced = false
                         }));
                (match Wr.decode_view_ent b with
@@ -414,7 +415,7 @@ let cm_host inst : Lui_elements.t =
                  tx broadcast re-renders the shell anyway. The eval
                  already ran on input — only re-run it if the text
                  changed since, and always persist the final source. *)
-              if src <> (V.get inst).V.qsrc then
+              if src <> Option.value !(inst.V.pending_query_source) ~default:(V.get inst).V.qsrc then
                 (V.ops ()).V.o_refresh_src inst src;
               save_src inst src
           | _ -> ())

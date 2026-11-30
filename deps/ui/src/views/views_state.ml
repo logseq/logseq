@@ -128,6 +128,7 @@ type inst =
   ; data_gen : int ref
   ; pending_data : int option ref
   ; pending_selection : int option ref
+  ; pending_query_source : string option ref
         (* bumped at every data fetch issue — a response resolving
            under an older generation is stale (the view already moved
            to a newer context) and must not paint *)
@@ -209,6 +210,7 @@ let make_with_state ?staging_current ~sched ~kind ~feature ~owner state : inst =
   ; data_gen = ref 0
   ; pending_data = ref None
   ; pending_selection = ref None
+  ; pending_query_source = ref None
   ; data_context_revision = ref (Runtime.model ()).Model.context_revision
   ; gallery_display_request = Ui_effect.request ()
   ; gallery_asset_request = Ui_effect.request ()
