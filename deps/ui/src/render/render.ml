@@ -51,6 +51,16 @@ let heading_font_size tag =
 let heading_line_height tag =
   match tag with "h1" | "h2" -> "1.38em" | "h3" -> "1.15em" | _ -> "1.5"
 
+(* Web draws the h1/h2 rule as border-bottom from the stylesheet. Native
+   cannot consume that rule, so use the same inset-shadow hairline idiom
+   as the other shared one-pixel separators. The raw web twin does not
+   lower `shadow`; typed standard headings therefore opt in only on
+   native hosts below to avoid double-painting the web border. *)
+let heading_rule_shadow =
+  "inset 0 -1px 0 0 var(--lx-gray-06, var(--ls-border-color))"
+
+let heading_has_rule tag = tag = "h1" || tag = "h2"
+
 let heading_font_size_px tag =
   match tag with
   | "h1" -> 32.
@@ -71,10 +81,12 @@ let heading_ext_props tag =
   ; ("line-height", Lui_protocol.FloatValue line_height)
   ; ("orientation", Lui_protocol.StringValue "horizontal")
   ; ("flex-wrap", Lui_protocol.StringValue "wrap") ]
-  @ if tag = "h1" || tag = "h2" then
+  @ if heading_has_rule tag then
       [ ("margin-top", Lui_protocol.StringValue "4")
       ; ("margin-bottom", Lui_protocol.StringValue "8")
-      ; ("padding-bottom", Lui_protocol.StringValue "4") ]
+      ; ("padding-bottom", Lui_protocol.StringValue "4")
+      ; ("grow", Lui_protocol.FloatValue 1.)
+      ; ("shadow", Lui_protocol.StringValue heading_rule_shadow) ]
     else []
 
 let heading_typography_props tag =
@@ -82,9 +94,12 @@ let heading_typography_props tag =
   [ Ui_components.Prop.font_size font_size
   ; Ui_components.Prop.font_weight 600
   ; Ui_components.Prop.line_height (heading_line_height tag)
-  ; Ui_components.Prop.margin_top (if tag = "h1" || tag = "h2" then 4 else 0)
-  ; Ui_components.Prop.margin_bottom (if tag = "h1" || tag = "h2" then 8 else 0)
-  ; Ui_components.Prop.padding_bottom (if tag = "h1" || tag = "h2" then 4 else 0) ]
+  ; Ui_components.Prop.margin_top (if heading_has_rule tag then 4 else 0)
+  ; Ui_components.Prop.margin_bottom (if heading_has_rule tag then 8 else 0)
+  ; Ui_components.Prop.padding_bottom (if heading_has_rule tag then 4 else 0) ]
+  @ if heading_has_rule tag && Ui_services.env_native_block_controls () then
+      [ Ui_components.Prop.grow 1.; Ui_components.Prop.shadow heading_rule_shadow ]
+    else []
 
 let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
     ?(wrap_attrs = []) ?(prefix : t option = None) ?highlight s : t =
