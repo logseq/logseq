@@ -1021,6 +1021,34 @@ let test_resync_clean_dirty (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_quick_add_resync_preserves_saved_draft (h : host) =
+  let* () = settle h 40 in
+  let previous_quick_add = Quick_add_state.value () in
+  let previous_worker = !Runtime.worker in
+  let uuid = "quick-note" and title = "Saved Quick Add draft" in
+  Quick_add_state.set (fun _ ->
+    { page_uuid = Some "quick-page"; blocks = [Test_check.block uuid ""] });
+  S.set (fun st ->
+    { st with S.editing =
+        Some (S.mk_editing ~uuid ~buffer:title ~base:title
+          ~scope:"quick-add" ~caret:(String.length title) ()) });
+  let worker = Option.get previous_worker in
+  Runtime.worker := Some { worker with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/get-blocks", [_; W.Array [request]]
+      when W.get request "id" = Some (W.Uuid uuid) ->
+        Js.Promise.resolve (W.List [W.Map [W.kw "block", W.Map
+          [W.kw "block/uuid", W.Uuid uuid; W.kw "block/title", W.String title]]])
+    | _ -> worker.Worker_client.invoke_fn name args) };
+  let* () = Ops.resync_open_editor () in
+  let current = editing_now () in
+  Runtime.worker := previous_worker;
+  Quick_add_state.set (fun _ -> previous_quick_add);
+  reset_editor ();
+  check "Quick Add resync preserves the saved draft and caret"
+    (current.S.buffer = title && current.S.model.EM.caret = String.length title);
+  Js.Promise.resolve ()
+
 let test_undo_redo_resync (h : host) =
   let* () = settle h 40 in
   stage_page h [ Test_check.block "b1" "undone-title" ];
@@ -3849,6 +3877,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_queued_input h in
   let* () = test_failed_apply_keeps_base h in
   let* () = test_resync_clean_dirty h in
+  let* () = test_quick_add_resync_preserves_saved_draft h in
   let* () = test_undo_redo_resync h in
   let* () = test_enter_split h in
   let* () = test_delete_merge_next h in
