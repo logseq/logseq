@@ -1036,108 +1036,66 @@ let set_video_width_argument arguments width =
        | Some n when n > 0 -> ("w=" ^ string_of_int n) :: more
        | _ -> more)
 
-(* Code fence lines whose contents never render as inline macros. The
-   resize occurrence indexes visible embeds, so the source rewrite must
-   not count macro-looking text inside those fences. *)
-let video_code_fence_ranges content =
-  let n = String.length content in
-  let line_end pos =
-    match String.index_from_opt content pos '\n' with
-    | Some newline -> newline
-    | None -> n
-  in
-  let trim_left line_start stop =
-    let rec go i =
-      if i < stop && (content.[i] = ' ' || content.[i] = '\t') then go (i + 1)
-      else i
-    in
-    go line_start
-  in
-  let starts_at pos text ci =
-    let m = String.length text in
-    pos + m <= n
-    &&
-    let part = String.sub content pos m in
-    if ci then String.lowercase_ascii part = text else part = text
-  in
-  let rec scan line_start in_fence fence_start ranges =
-    if line_start >= n then ranges
+type video_macro =
+  { start : int
+  ; stop : int
+  ; body : string
+  ; name : string
+  ; arguments : string list
+  }
+
+let video_macros s =
+  let n = String.length s in
+  let find = substring_finder s in
+  let rec scan i acc =
+    if i >= n then List.rev acc
     else
-      let stop = line_end line_start in
-      let first = trim_left line_start stop in
-      let markdown = starts_at first "```" false in
-      let org_start = starts_at first "#+begin_src" true in
-      let org_end = starts_at first "#+end_src" true in
-      let next = if stop < n then stop + 1 else n in
-      match in_fence with
-      | None when markdown || org_start ->
-          scan next (Some (if markdown then `markdown else `org)) line_start ranges
-      | Some `markdown when markdown ->
-          scan next None 0 ((fence_start, next) :: ranges)
-      | Some `org when org_end ->
-          scan next None 0 ((fence_start, next) :: ranges)
-      | _ -> scan next in_fence fence_start ranges
+      match Str_util.source_fence_at s i with
+      | Some fence -> scan fence.stop acc
+      | None when s.[i] = '`' ->
+          let stop = find (i + 1) "`" in
+          let newline = find (i + 1) "\n" in
+          if stop > i + 1 && (newline < 0 || stop < newline) then scan (stop + 1) acc
+          else scan (i + 1) acc
+      | None when Str_util.starts_at s i "{{" ->
+          let finish = find (i + 2) "}}" in
+          if finish <= i + 2 then scan (i + 2) acc
+          else
+            let body = sub s (i + 2) (finish - i - 2) in
+            let name, arg_str = macro_args body in
+            let stop = finish + 2 in
+            let acc =
+              if List.mem name [ "video"; "youtube"; "vimeo"; "bilibili"; "loom" ]
+              then { start = i; stop; body; name; arguments = macro_arguments arg_str } :: acc
+              else acc
+            in
+            scan stop acc
+      | None -> scan (i + 1) acc
   in
-  (* Native extracts a source block only when the opening fence starts the
-     whole title. Fences later in inline content currently still render
-     macros inline, so counting them as resize occurrences keeps the
-     renderer and source rewrite indexes aligned there. *)
-  if starts_at 0 "```" false || starts_at 0 "#+begin_src" true then
-    scan 0 None 0 []
-  else []
+  scan 0 []
 
-let in_video_code_fence ranges pos =
-  List.exists (fun (start, stop) -> pos >= start && pos < stop) ranges
-
-(* cljs update-video-macro-width-in-content. Its regexp only recognizes
-   macros at content start or after whitespace, counts occurrences among
-   macros with the same name and first argument, and rewrites just the
-   requested occurrence. *)
+(* Rendering and source rewriting use the same occurrence order for
+   macros with the same name and first argument. *)
 let update_video_macro_width_in_content content ~name ~arguments ~occurrence width =
   match arguments with
   | [] -> content
+  | _ when occurrence < 0 -> content
   | target_url_or_id :: _ ->
-      if not (List.mem name [ "video"; "youtube"; "vimeo"; "bilibili"; "loom" ])
-      then content
-      else
-      let ws c = c = ' ' || c = '\t' || c = '\n' || c = '\r' || c = '\012' in
-      let n = String.length content in
-      let out = Buffer.create n in
-      let copied = ref 0 in
-      let seen = ref (-1) in
-      let code_ranges = video_code_fence_ranges content in
-      let rec scan pos =
-        match find_sub content pos "{{" with
-        | k when k >= 0 -> (
-            match find_sub content (k + 2) "}}" with
-            | j when j > k + 2 ->
-                let body = sub content (k + 2) (j - k - 2) in
-                let raw_name, raw_arg_str = macro_args body in
-                let raw_arguments = macro_arguments raw_arg_str in
-                let bounded = k = 0 || ws content.[k - 1] in
-                let matches =
-                  bounded
-                  && not (in_video_code_fence code_ranges k)
-                  && raw_name = name
-                  && (match raw_arguments with
-                      | first :: _ -> first = target_url_or_id
-                      | [] -> false)
-                in
-                if matches then incr seen;
-                if matches && !seen = occurrence then begin
-                  Buffer.add_substring out content !copied (k - !copied);
-                  Buffer.add_string out
-                    (macro_to_text raw_name
-                       (set_video_width_argument raw_arguments width));
-                  copied := j + 2
-                end;
-                scan (j + 2)
-            | _ -> scan (k + 2))
-        | _ -> ()
+      let matching =
+        List.filter
+          (fun macro ->
+            macro.name = name
+            && (match macro.arguments with
+                | first :: _ -> first = target_url_or_id
+                | [] -> false))
+          (video_macros content)
       in
-      scan 0;
-      Buffer.add_substring out content !copied (n - !copied);
-      Buffer.contents out
+      match List.nth_opt matching occurrence with
+      | None -> content
+      | Some macro ->
+          sub content 0 macro.start
+          ^ macro_to_text name (set_video_width_argument macro.arguments width)
+          ^ sub content macro.stop (String.length content - macro.stop)
 
 (* TODO(component): <iframe> embeds are imperative (youtube
    enablejsapi postMessage seek, plugin-loaded src) — no iframe kind *)
@@ -1921,6 +1879,11 @@ let rec parse ?(refs = []) ?(self = "") ?(table = false) ?highlight s =
   List.rev !els
 
 and try_match ~find ~refs ~self ~table s i : (t * int * run_spec) option =
+  match Str_util.source_fence_at s i with
+  | Some fence ->
+      let value = sub s fence.body_start (fence.body_end - fence.body_start) in
+      Some (text ~as_:`Pre ~style_class:"code" ~value [], fence.stop - i, Rs_plain)
+  | None ->
   match s.[i] with
   | '[' -> try_bracket ~find ~refs ~self ~table s i
   | '#' -> try_hash ~refs ~self s i
