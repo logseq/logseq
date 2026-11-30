@@ -259,84 +259,21 @@ let src_block_with_save s =
     in
     save_source
   in
-  if String.length s >= 3 && String.sub s 0 3 = "```" then (
-    let rest = String.sub s 3 (String.length s - 3) in
-    match String.index_opt rest '\n' with
-    | None -> None
-    | Some nl ->
-        let lang = String.trim (String.sub rest 0 nl) in
-        let body_start = 3 + nl + 1 in
-        let body =
-          String.sub rest (nl + 1) (String.length rest - nl - 1)
-        in
-        let body, trailing =
-          let n = String.length body in
-          let closing_line_start =
-            let rec find line =
-              if line >= n then None
-              else
-                let rec skip_indent i =
-                  if i < n && (body.[i] = ' ' || body.[i] = '\t') then
-                    skip_indent (i + 1)
-                  else i
-                in
-                let ticks_start = skip_indent line in
-                if ticks_start + 2 < n && body.[ticks_start] = '`'
-                   && body.[ticks_start + 1] = '`'
-                   && body.[ticks_start + 2] = '`'
-                then Some line
-                else
-                  match String.index_from_opt body line '\n' with
-                  | Some newline -> find (newline + 1)
-                  | None -> None
-            in
-            find 0
-          in
-          match closing_line_start with
-          | None -> body, ""
-          | Some line_start ->
-              let trailing =
-                match String.index_from_opt body line_start '\n' with
-                | Some newline ->
-                    String.sub body (newline + 1) (n - newline - 1)
-                | None -> ""
-              in
-              let source_end =
-                if line_start >= 2 && body.[line_start - 2] = '\r'
-                   && body.[line_start - 1] = '\n' then line_start - 2
-                else if line_start > 0 && body.[line_start - 1] = '\n' then
-                  line_start - 1
-                else line_start
-              in
-              String.sub body 0 source_end, trailing
-        in
-        Some (lang, body, finish true body_start body s, trailing))
-  else
-    let prefix = "#+begin_src" in
-    if Str_util.starts_with_ci s prefix then (
-      let rest =
-        String.sub s (String.length prefix)
-          (String.length s - String.length prefix)
+  match Render_inline.source_fence_at s 0 with
+  | None -> None
+  | Some fence ->
+      let { Render_inline.marker_end; body_start; body_end; stop; markdown } = fence in
+      let lang = String.trim (Render_inline.sub s marker_end (body_start - marker_end - 1)) in
+      let n = String.length s in
+      let source_end =
+        if markdown && body_end < n && body_end > body_start && s.[body_end - 1] = '\n' then
+          if body_end - 1 > body_start && s.[body_end - 2] = '\r'
+          then body_end - 2 else body_end - 1
+        else body_end
       in
-      match String.index_opt rest '\n' with
-      | None -> None
-      | Some nl ->
-          let lang = String.trim (String.sub rest 0 nl) in
-          let body_start = String.length prefix + nl + 1 in
-          let body =
-            String.sub s body_start (String.length s - body_start)
-          in
-          let body =
-            let suffix = "#+end_src" in
-            let n = String.length body and m = String.length suffix in
-            if n >= m
-               && String.lowercase_ascii (String.sub body (n - m) m)
-                  = suffix
-            then String.sub body 0 (n - m)
-            else body
-          in
-          Some (lang, body, finish false body_start body s, ""))
-    else None
+      let body = Render_inline.sub s body_start (source_end - body_start) in
+      let trailing = Render_inline.sub s stop (n - stop) in
+      Some (lang, body, finish markdown body_start body s, trailing)
 
 let src_block s =
   match src_block_with_save s with
@@ -855,24 +792,33 @@ let footnote_parts source =
           Some (String.sub line 2 (stop - 2),
                 String.trim (String.sub line (stop + 2) (String.length line - stop - 2)))
       | _ -> None in
-  let rec continuation body = function
+  let next offset line = offset + String.length line + 1 in
+  let rec continuation offset body = function
     | line :: rest when Str_util.starts_with line "    " ->
-        continuation (String.sub line 4 (String.length line - 4) :: body) rest
+        continuation (next offset line) (String.sub line 4 (String.length line - 4) :: body) rest
     | line :: rest when Str_util.starts_with line "\t" ->
-        continuation (String.sub line 1 (String.length line - 1) :: body) rest
-    | rest -> String.concat "\n" (List.rev body), rest in
+        continuation (next offset line) (String.sub line 1 (String.length line - 1) :: body) rest
+    | rest -> String.concat "\n" (List.rev body), offset, rest in
   let rec trim_tail = function
     | line :: rest when String.trim line = "" -> trim_tail rest
     | lines -> lines in
-  let rec collect body definitions = function
+  let rec collect offset body definitions = function
     | [] -> String.concat "\n" (List.rev (trim_tail body)), List.rev definitions
-    | line :: rest ->
-        match definition line with
-        | Some (name, first) ->
-            let value, rest = continuation [first] rest in
-            collect body ((name, value) :: definitions) rest
-        | None -> collect (line :: body) definitions rest in
-  if String.contains source '^' then collect [] [] (String.split_on_char '\n' source)
+    | line :: rest as lines ->
+        match Render_inline.source_fence_at source offset with
+        | Some fence -> copy_fence fence.stop offset body definitions lines
+        | None ->
+            let offset = next offset line in
+            match definition line with
+            | Some (name, first) ->
+                let value, offset, rest = continuation offset [first] rest in
+                collect offset body ((name, value) :: definitions) rest
+            | None -> collect offset (line :: body) definitions rest
+  and copy_fence stop offset body definitions = function
+    | line :: rest when offset < stop ->
+        copy_fence stop (next offset line) (line :: body) definitions rest
+    | rest -> collect offset body definitions rest in
+  if String.contains source '^' then collect 0 [] [] (String.split_on_char '\n' source)
   else source, []
 
 (* cljs block-title picks the .block-head-wrap carrier by
