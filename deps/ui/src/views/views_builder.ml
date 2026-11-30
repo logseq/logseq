@@ -869,9 +869,17 @@ let builder_el inst ~tree ~active : t =
 let tree_for inst =
   let state = V.get inst in
   let qsrc = state.V.qsrc and block_uuid = state.V.query_block_uuid in
+  let normalized_source src =
+    let refs = Hashtbl.fold (fun uuid name acc ->
+        (name, uuid) :: acc) state.V.ref_titles [] in
+    Title_refs.rewrite_page_refs src refs
+  in
   match Hashtbl.find_opt trees inst.V.id with
-  | Some (r, src, previous_block) when src = qsrc ->
-      if previous_block <> block_uuid then
+  | Some (r, src, previous_block)
+    when (previous_block = "" || previous_block = block_uuid)
+         && (src = qsrc || normalized_source src = qsrc) ->
+      (* Saving a page filter replaces its page name with a UUID. *)
+      if previous_block <> block_uuid || src <> qsrc then
         Hashtbl.replace trees inst.V.id (r, qsrc, block_uuid);
       r
   | Some (r, "", "") when block_uuid <> "" ->

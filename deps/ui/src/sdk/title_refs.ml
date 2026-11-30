@@ -331,16 +331,16 @@ let tag_name_at (s : string) i resolved =
       else best)
     None resolved
 
+let rewrite_page_refs title refs =
+  List.fold_left
+    (fun t (name, uuid) ->
+      replace_all_outside (source_ranges t) t
+        ~pat:("[[" ^ name ^ "]]") ~rep:("[[" ^ uuid ^ "]]"))
+    title refs
+
 let rewrite_title title resolved =
   (* [[name]] -> [[uuid]] first — also fixes #[[name]] -> #[[uuid]] *)
-  let title =
-    List.fold_left
-      (fun t r ->
-        replace_all_outside (source_ranges t) t
-          ~pat:("[[" ^ r.name ^ "]]")
-          ~rep:("[[" ^ r.uuid ^ "]]"))
-      title resolved
-  in
+  let title = rewrite_page_refs title (List.map (fun r -> r.name, r.uuid) resolved) in
   let ranges = source_ranges title in
   (* #[[name]] -> #[[uuid]] via the pass above; a bare #name at a
      boundary rewrites to #[[uuid]] the same way (cljs
