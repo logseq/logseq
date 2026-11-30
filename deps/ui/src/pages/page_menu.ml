@@ -286,7 +286,7 @@ let view (ax, atop, abot, with_app_items) (p : Model.page option) =
   let source =
     if with_app_items then Target "toolbar-dots-btn"
     else Rect {x = Float.max 148. (Float.min ax (inner_width -. 148.)); y = atop;
-      width = 1.; height = Float.max 1. (abot -. atop)}
+      width = 0.001; height = Float.max 0.001 (abot -. atop)}
   in
   (* More owns its trigger on both hosts; pointer menus keep a frozen
      target rectangle. Typed anchors handle centering and upward placement. *)
