@@ -555,7 +555,11 @@ let parse_timestamp s : int option =
     | [ m; sec ] when m_or_s m && m_or_s sec ->
         Some ((int_of_string m * 60) + int_of_string sec)
     | [ h; m; sec ] when digits h && m_or_s m && m_or_s sec ->
-        Some ((int_of_string h * 3600) + (int_of_string m * 60) + int_of_string sec)
+        let remainder = (int_of_string m * 60) + int_of_string sec in
+        (match int_of_string_opt h with
+         | Some hours when hours <= (max_int - remainder) / 3600 ->
+             Some ((hours * 3600) + remainder)
+         | _ -> None)
     | _ -> None
 
 (* cljs seconds->display: pad [h;m;s] to 2 digits, drop hours iff "00" *)
