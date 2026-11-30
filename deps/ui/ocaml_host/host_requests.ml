@@ -20,6 +20,18 @@ module Lui_shell = Host_platform.Shell
 
 let log fmt = Printf.eprintf (fmt ^^ "\n%!")
 
+let open_native_window_windows executable hash =
+  try
+    let null = Unix.openfile "NUL" [Unix.O_RDWR; Unix.O_CLOEXEC] 0 in
+    let process =
+      Fun.protect ~finally:(fun () -> Unix.close null) (fun () ->
+        Unix.create_process executable [| executable; "--initial-hash"; hash |]
+          null null null)
+    in
+    ignore (Thread.create (fun () -> ignore (Unix.waitpid [] process)) ())
+  with Unix.Unix_error (error, operation, _) ->
+    log "open native window failed: %s: %s" operation (Unix.error_message error)
+
 (* Bundle launches have no reachable stderr — mirror a diagnostic line
    into the shared host log the same way logseq_native.filelog does. *)
 let filelog fmt =
@@ -1514,14 +1526,17 @@ let handle (envelope : string) =
                  hash instead of handing the fragment to the system
                  browser. *)
               let executable = Sys.executable_name in
-              let command =
-                Printf.sprintf "%s --initial-hash %s >/dev/null 2>&1 &"
-                  (Filename.quote executable) (Filename.quote url)
-              in
-              match Sys.command command with
-              | 0 -> ()
-              | code ->
-                filelog "open native window failed: exit=%d hash=%s" code url
+              if Sys.win32 then open_native_window_windows executable url
+              else begin
+                let command =
+                  Printf.sprintf "%s --initial-hash %s >/dev/null 2>&1 &"
+                    (Filename.quote executable) (Filename.quote url)
+                in
+                match Sys.command command with
+                | 0 -> ()
+                | code ->
+                  filelog "open native window failed: exit=%d hash=%s" code url
+              end
             end
             else ignore (Lui_shell.open_url url)
           | "ui-state" ->
