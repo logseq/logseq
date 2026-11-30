@@ -34,6 +34,29 @@ let h_element_tag tag =
   | "h6" -> (`h6, `H6)
   | _ -> invalid_arg ("wrap: not a heading tag: " ^ tag)
 
+
+(* Browser heading typography currently comes from stylesheet rules that
+   style-less hosts cannot consume. Keep the same values as typed props so
+   headings have master's size/weight on every backend. *)
+let heading_typography_props tag =
+  let font_size =
+    match tag with
+    | "h1" -> "2rem"
+    | "h2" -> "1.5rem"
+    | "h3" -> "1.2rem"
+    | "h4" -> "1rem"
+    | "h5" -> "0.83rem"
+    | "h6" -> "0.75rem"
+    | _ -> invalid_arg ("wrap: not a heading tag: " ^ tag)
+  in
+  [ Ui_components.Prop.font_size font_size
+  ; Ui_components.Prop.font_weight 600
+  ; Ui_components.Prop.line_height
+      (match tag with "h1" | "h2" -> "1.38em" | "h3" -> "1.15em" | _ -> "1.5")
+  ; Ui_components.Prop.margin_top (if tag = "h1" || tag = "h2" then 4 else 0)
+  ; Ui_components.Prop.margin_bottom (if tag = "h1" || tag = "h2" then 8 else 0)
+  ; Ui_components.Prop.padding_bottom (if tag = "h1" || tag = "h2" then 4 else 0) ]
+
 let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
     ?(wrap_attrs = []) ?(prefix : t option = None) ?highlight s : t =
   let plain_text s =
@@ -121,8 +144,9 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
     match plain_text s, prefix with
     | Some text, None ->
         let level, as_tag = h_element_tag tag in
-        heading ~key:("btw-t-" ^ tag) ~level ~as_:as_tag ~style_class:cls
-          ~data_attrs:wrap_attrs ~value:text []
+        Ui_components.with_props (heading_typography_props tag)
+          (heading ~key:("btw-t-" ^ tag) ~level ~as_:as_tag ~style_class:cls
+             ~data_attrs:wrap_attrs ~value:text [])
     | Some text, Some p ->
         (* annotation blocks carry plain hl text — prefix-link sibling +
            raw text node (cljs puts the title children after .prefix-link).
