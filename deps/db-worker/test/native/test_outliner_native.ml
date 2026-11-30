@@ -804,6 +804,37 @@ let test_permanently_delete_recycled_block_removes_corresponding_view_history
 let apply_ops conn ops =
   ignore (Outliner_op.apply_ops conn (Wire.List ops) (Wire.Map []))
 
+let test_move_root_across_journals_then_delete_target () =
+  let blank = gen_uuid () in
+  let conn = create_conn_with_blocks ~pages_and_blocks:
+    [ { page = { default_page with pg_journal = Some 20261005 };
+        blocks = [ { default_block with b_title = Some "Earlier" };
+                   { default_block with b_title = Some ""; b_uuid = Some blank } ] }
+    ; { page = { default_page with pg_journal = Some 20261004 };
+        blocks = [ { default_block with b_title = Some "Plan" };
+                   { default_block with b_title = Some "Later" } ] } ] () in
+  let previous_page = Option.get (Ldb.ref_ent (entity_by_uuid_exn conn blank) "block/page") in
+  let current = Option.get (find_block_by_content (db_of conn) "Plan") in
+  let current_page = Option.get (Ldb.ref_ent current "block/page") in
+  let current_uuid = uuid_of current in
+  apply_ops conn
+    [ Wire.Array [Wire.Keyword "move-blocks"; Wire.Array
+        [Wire.List [Wire.Uuid current_uuid]; Wire.Uuid blank;
+         Wire.Map [Wire.Keyword "sibling?", Wire.Bool true]]]
+    ; Wire.Array [Wire.Keyword "delete-blocks"; Wire.Array
+        [Wire.List [Wire.Uuid blank]; Wire.Map []]] ];
+  let children page =
+    let page = Option.get (Ldb.ent_of_id (db_of conn) page.id) in
+    List.map ent_title (Ldb.sort_by_order (Ldb.ref_ents page "block/_parent")) in
+  check "The previous journal contains the moved root in place of the blank"
+    (children previous_page = [Some "Earlier"; Some "Plan"]);
+  check "The original journal keeps its other roots"
+    (children current_page = [Some "Later"]);
+  check "The moved root has the destination journal as its persisted page"
+    (match Ldb.ref_ent (entity_by_uuid_exn conn current_uuid) "block/page" with
+     | Some owner -> owner.id = previous_page.id
+     | None -> false)
+
 (* (deftest apply-ops-restore-recycled-page-removes-recycle-parent ...) *)
 let test_apply_ops_restore_recycled_page_removes_recycle_parent () =
   let conn =
@@ -3894,6 +3925,7 @@ let core_cases : unit Alcotest.test_case list =
     Alcotest.test_case "test-delete-page-with-outliner-core" `Quick test_delete_page_with_outliner_core;
     Alcotest.test_case "delete-blocks-page-ancestor-keeps-nested-root" `Quick test_delete_blocks_page_ancestor_keeps_nested_root;
     Alcotest.test_case "moves-keep-selected-descendants" `Quick test_moves_keep_selected_descendants_under_their_ancestor;
+    Alcotest.test_case "move-root-across-journals-then-delete-target" `Quick test_move_root_across_journals_then_delete_target;
     Alcotest.test_case "move-blocks-up-down-click-order" `Quick test_move_blocks_up_down_click_order;
     Alcotest.test_case "move-nested-pages-up-down-click-order" `Quick test_move_nested_pages_up_down_click_order;
     Alcotest.test_case "delete-blocks-hard-retracts-subtree" `Quick test_delete_blocks_hard_retracts_subtree;

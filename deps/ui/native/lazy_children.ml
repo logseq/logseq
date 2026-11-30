@@ -197,6 +197,7 @@ type window_bounds =
   { start : float
   ; stop : float
   ; visible_stop : float
+  ; width : float
   ; revision : int
   ; pinned : string list }
 
@@ -226,9 +227,10 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
   let mounted = Hashtbl.create 32 in
   let measured = Hashtbl.create 64 in
   let previous_row_count = ref 0 in
+  let last_page_bottom = ref (-1.) in
   let requested = Signal.state ctx.ui_scheduler None in
   let bounds = Signal.state ctx.ui_scheduler
-    {start=0.; stop=500.; visible_stop=500.; revision=0; pinned=[]} in
+    {start=0.; stop=500.; visible_stop=500.; width=0.; revision=0; pinned=[]} in
   let own signal = Signal.own_signal ctx.ui_scope signal in
   let layout ((projection : Outliner_projection.t), bounds) (active, target) =
     (* A deletion can pull a fresh block into the trailing preload band.
@@ -308,8 +310,7 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
     | Window_gap (a,x), Window_gap (b,y) -> a=b && x=y
     | _ -> false in
   let entries = own (Signal.cutoff (List.equal same_entry) (own (Signal.map2 layout rows pins))) in
-  let node = (Logseq_el.el ~events:"virt-end" ~attrs:["data-virt-count", ""]
-    ~on_dom_event:(fun event _ -> if event = "virt-end" then on_end ())
+  let node = (column
     [ (fun ctx parent ->
         let node = Option.get parent in
         let entry_key = function
@@ -358,8 +359,11 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
     if request_finished then Signal.set requested None;
     let bounds_changed = match rect_of (canonical node) with
       | None -> false
-      | Some (y,w,_) when w>0. ->
-          let changed = ref false and pinned_keys = ref [] in
+      | Some (y,width,list_height) when width > 0. ->
+          let previous = Signal.get_state bounds in
+          let width_changed = width <> previous.width in
+          if width_changed then Hashtbl.clear measured;
+          let changed = ref width_changed and pinned_keys = ref [] in
           Hashtbl.iter (fun id row ->
             let row = canonical row in
             if pinned row then pinned_keys := id :: !pinned_keys;
@@ -371,18 +375,23 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
                      Hashtbl.replace measured id h;
                      changed := true)
             | _ -> ()) mounted;
-          let previous = Signal.get_state bounds in
           (* Keep a preload band on both sides and ignore small shifts
              within that band. The frame reports logical coordinates. *)
           let start = max 0. (-. y -. 112.) and stop = max 0. (height -. y +. 176.) in
           let visible_stop = max 0. (height -. y) in
           let pinned = List.sort String.compare !pinned_keys in
-          if !changed || pinned <> previous.pinned
-              || abs_float (start -. previous.start) >= 4.
-              || abs_float (stop -. previous.stop) >= 4. then begin
-            Signal.set bounds {start; stop; visible_stop; pinned; revision=previous.revision + 1};
-            true
-          end else false
+          let bounds_changed =
+            !changed || pinned <> previous.pinned
+            || abs_float (start -. previous.start) >= 4.
+            || abs_float (stop -. previous.stop) >= 4. in
+          if bounds_changed then
+            Signal.set bounds {start; stop; visible_stop; width; pinned; revision=previous.revision + 1};
+          let bottom = y +. list_height in
+          if bottom < height +. 768. && bottom > !last_page_bottom then begin
+            last_page_bottom := bottom;
+            on_end ()
+          end;
+          bounds_changed
       | Some _ -> false in
     request_finished || bounds_changed in
   let view = {update} in
