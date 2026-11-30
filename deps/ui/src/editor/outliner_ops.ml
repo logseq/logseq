@@ -1936,8 +1936,11 @@ let title_for_edit (title : string) : string Js.Promise.t =
               | Some t ->
                   Buffer.add_substring b title !cursor
                     ((if has_hash then i - 1 else i) - !cursor);
+                  if has_hash then Buffer.add_char b '#';
                   Buffer.add_string b
-                    (if has_hash then "#" ^ t else "[[" ^ t ^ "]]");
+                    (if has_hash && not (String.exists Title_refs.is_name_end t)
+                     then t
+                     else "[[" ^ t ^ "]]");
                   cursor := e)
             toks;
           Buffer.add_substring b title !cursor (n - !cursor);
