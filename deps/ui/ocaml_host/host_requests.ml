@@ -901,8 +901,8 @@ let editor_ime_preview e sink =
           Lui_store.string_prop e.store sink "composition" with
     | Some preview, Some range ->
       (match String.split_on_char ',' range with
-       | [ first; last ] ->
-         (match int_of_string_opt first, int_of_string_opt last with
+       | [ raw_first; raw_last ] ->
+         (match int_of_string_opt raw_first, int_of_string_opt raw_last with
           | Some first, Some last
             when first >= 0 && last >= first && last <= String.length preview
                  && last - first = String.length marked
@@ -925,14 +925,14 @@ let editor_caret_window_rect () =
        (match ed_ctx e bid with
         | None -> None
         | Some ctx when ctx.sink = sink && Array.length ctx.nodes = Array.length ctx.runs ->
-          let off =
+          let anchor =
             match editor_ime_preview e sink with
             | Some (first, marked) ->
               let ime = Ui.ime e.ui in
               (* SDL Cocoa reports the AppKit selection as code points. *)
               first + Text_engine.utf8_cursor marked ime.cursor
             | None -> off in
-          let x, y, h = caret_rect e ctx off in
+          let x, y, h = caret_rect e ctx anchor in
           if h <= 0. then None
           else Some (Lui_scene.rect (ctx.ox +. x) (ctx.oy +. y) (e.scale ()) h)
         | Some _ -> None)
@@ -952,10 +952,10 @@ let editor_ime_rects () =
          let views = paragraph_views e ctx in
          let rec fill byte slot =
            let x, y, h = caret_rect_with_views e ctx views (first + byte) in
-           let set slot =
-             rects.(slot) <- (ctx.ox +. x) /. scale;
-             rects.(slot + 1) <- (ctx.oy +. y) /. scale;
-             rects.(slot + 2) <- h /. scale in
+           let set index =
+             rects.(index) <- (ctx.ox +. x) /. scale;
+             rects.(index + 1) <- (ctx.oy +. y) /. scale;
+             rects.(index + 2) <- h /. scale in
            set slot;
            if byte < String.length marked then begin
              let next = Lui_query.utf8_next marked byte in
