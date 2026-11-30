@@ -669,27 +669,41 @@ let cloze_answer_cue arg_str =
       (String.trim (sub arg_str 0 j), if cue = "" then None else Some cue)
   | _ -> (String.trim arg_str, None)
 
-(* {{cloze answer\\cue}} — click/Enter/Space toggles span.cloze ->
-   span.cloze-revealed showing the answer (cljs fsrs.cljs cloze-cp). *)
+(* {{cloze answer\\cue}} — activation toggles the cue and the inline answer. *)
 let cloze_el answer cue : t =
  fun context parent ->
   let open_ = Signal.state context.Lui_ui.ui_scheduler !cloze_reveal_all in
-  let sig_ = (Signal.value open_) in
+  let revealed = Signal.value open_ in
   let hidden_text = match cue with Some c -> "(" ^ c ^ ")" | None -> "[...]" in
-  (* keydown (Enter/Space) has no component equivalent — click toggles.
-     role/button+tabindex+aria-pressed have no kind props *)
-  (Ui_parts.pressable
-     ~on_press:(fun _ ->
-       Runtime.signal_set open_ (not (Runtime.signal_get open_)))
-     (Ui_parts.class_signal sig_
-        (fun o -> if o then "cloze cloze-revealed" else "cloze")
-        (text
-           ~value_signal:(Signal.map
-                (fun o ->
-                  if o then "[" ^ answer ^ "]" else hidden_text)
-                sig_)
-           [])))
-    context parent
+  let node =
+    Ui_parts.class_signal revealed
+      (fun is_open -> if is_open then "cloze cloze-revealed" else "cloze")
+      (text
+         ~data_attrs:
+           (reactive
+              (fun is_open ->
+                [ ("role", "button"); ("tabindex", "0")
+                ; ("aria-pressed", string_of_bool is_open) ])
+              revealed)
+         [ reactive
+             (fun is_open ->
+               if is_open then text (D.txt "[" :: answer @ [ D.txt "]" ])
+               else D.txt hidden_text)
+             revealed ])
+      context parent
+  in
+  let id = "cloze-" ^ string_of_int node in
+  Lui_ui.string_property context node Lui_protocol.AccessibilityIdentifier id;
+  (* Keep the same click target when switching between the cue and answer.
+     An inner link takes precedence over the surrounding cloze. *)
+  Ui_services.dom_subscribe_activation ~scope:context.Lui_ui.ui_scope
+    ~accepts:(fun target ->
+      match target.Ui_services.closest ".cloze" with
+      | Some cloze when cloze.id () = id ->
+          not (Option.fold ~none:false ~some:cloze.contains (target.closest "a"))
+      | _ -> false)
+    (fun () -> Runtime.signal_set open_ (not (Runtime.signal_get open_)));
+  node
 
 (* ---------- macros ---------- *)
 
@@ -2264,7 +2278,7 @@ and macro_el ~refs ~self ?(table = false) ?(video_occurrence = 0) body =
   match name with
   | "cloze" ->
       let answer, cue = cloze_answer_cue arg_str in
-      cloze_el answer cue
+      cloze_el (parse ~refs ~self ~table answer) cue
   | "query" -> macro_warning_el (U.t "block.macro/query-deprecated")
   | "namespace" ->
       macro_warning_el
