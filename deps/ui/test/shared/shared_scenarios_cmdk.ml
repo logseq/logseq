@@ -301,6 +301,13 @@ let command_palette_filter_does_not_stick
      | Some s ->
          contains "\"seeded-pages\"" s && not (contains "\"commands\"" s)
      | None -> false);
+  h.command "editor/toggle-number-list";
+  h.flush ();
+  h.H.check "a closed-palette command does not overwrite the last search"
+    (match h.storage_get "ls-cmdk-last-search" with
+     | Some s ->
+         contains "\"seeded-pages\"" s && not (contains "\"commands\"" s)
+     | None -> false);
   open_palette h;
   h.H.check "cmd-k searches everything after the command palette"
     (H.exists_class h "cp__cmdk__modal" && not (search_only ()));

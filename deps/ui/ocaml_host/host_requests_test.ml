@@ -11015,7 +11015,7 @@ let () = with_test_entry (fun () ->
            && not (Lui_app.model app).Model.right_sidebar_open);
         match sink () with
         | None -> ()
-        | Some _ ->
+        | Some sink_id ->
           ignore (Lui_host.repaint host);
           let rect id=Option.get (Lui_host.layout_rect host id) in
           let popup=rect (Option.get (find "ls-table-block-editor")) in
@@ -11029,6 +11029,15 @@ let () = with_test_entry (fun () ->
             (abs_float ((content.y-.anchor.y)/.scale)<0.6 && abs_float (content.w/.scale-.342.)<0.6
              && abs_float (editor.w/.scale-.338.)<0.6 && abs_float (popup.w/.scale-.358.)<0.6
              && abs_float ((popup.x+.popup.w/.2.-.anchor.x-.anchor.w/.2.)/.scale)<0.6);
+          if exit = "Enter" && not changed then begin
+            let rects = Lui_window.Rects.create () in
+            Lui_store.iter_preorder store (fun id ->
+              Option.iter (Hashtbl.replace rects id) (Lui_host.layout_rect host id));
+            let path = Lui_window.hit_path store rects
+              ~x:(popup.x +. 2. *. scale) ~y:(editor.y +. editor.h /. 2.) in
+            expect "The rich-text editor must own a drag starting in the table's left padding"
+              (List.mem (Option.get (Lui_store.parent store sink_id)) path)
+          end;
           expect "Inline editing must preserve Unicode and initially place the caret at the end"
             (match Editor_state.editing () with Some e ->
               e.buffer=title && e.model.caret=String.length title | None -> false);
