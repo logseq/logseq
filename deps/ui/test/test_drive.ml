@@ -1007,7 +1007,7 @@ let test_render_libs_dom () =
    with
    | f :: _ ->
        attr_eq "yt iframe src" f "src"
-         "https://www.youtube.com/embed/7xTGNNLPyMI?enablejsapi=1&start=30";
+         "https://www.youtube.com/embed/7xTGNNLPyMI?enablejsapi=1&origin=http%3A%2F%2Flocalhost&start=30";
        attr_eq "yt iframe allowfullscreen" f "allowfullscreen" "";
        attr_eq "yt iframe referrer policy" f "referrerpolicy"
          "strict-origin-when-cross-origin"
@@ -1051,7 +1051,7 @@ let test_embed_parity () =
    with
    | f :: _ ->
        attr_eq "video iframe src" f "src"
-         "https://www.youtube.com/embed/dQw4w9WgXcQ?enablejsapi=1"
+         "https://www.youtube.com/embed/dQw4w9WgXcQ?enablejsapi=1&origin=http%3A%2F%2Flocalhost"
    | [] -> check "video iframe node" false);
   check "w=300 frame style"
     (find_where (fun n ->
