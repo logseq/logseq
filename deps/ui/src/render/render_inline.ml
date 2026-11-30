@@ -1036,74 +1036,6 @@ let set_video_width_argument arguments width =
        | Some n when n > 0 -> ("w=" ^ string_of_int n) :: more
        | _ -> more)
 
-type source_fence =
-  { marker_end : int
-  ; body_start : int
-  ; body_end : int
-  ; stop : int
-  ; markdown : bool
-  }
-
-(* A Markdown closing fence uses the same marker and at least the same
-   length as the opener. Shorter runs remain part of the literal body. *)
-let source_fence_at s i =
-  let n = String.length s in
-  if i >= n || (i > 0 && s.[i - 1] <> '\n') then None
-  else
-    let indent c = c = ' ' || c = '\t' in
-    let rec skip_while predicate j =
-      if j < n && predicate s.[j] then skip_while predicate (j + 1)
-      else j
-    in
-    let line_end j = Option.value (String.index_from_opt s j '\n') ~default:n in
-    let starts_ci j token =
-      let len = String.length token in
-      j + len <= n && String.lowercase_ascii (sub s j len) = token
-    in
-    let line_space c = indent c || c = '\r' in
-    let first = skip_while indent i in
-    let header_end = line_end first in
-    let opener =
-      if first = n || header_end = n then None
-      else
-        match s.[first] with
-        | ('`' | '~') as mark ->
-            let marker_end = skip_while (( = ) mark) first in
-            if marker_end - first < 3
-               || (mark = '`' &&
-                   skip_while (fun c -> c <> '`' && c <> '\n') marker_end <> header_end)
-            then None
-            else
-              let closes start ending =
-                let close_end = skip_while (( = ) mark) start in
-                close_end - start >= marker_end - first
-                && skip_while line_space close_end = ending
-              in
-              Some (marker_end, true, closes)
-        | _ when starts_ci first "#+begin_src" ->
-            let marker_end = first + String.length "#+begin_src" in
-            if marker_end <> header_end && not (line_space s.[marker_end]) then None
-            else
-              let closes start ending =
-                starts_ci start "#+end_src"
-                && skip_while line_space (start + String.length "#+end_src") = ending
-              in
-              Some (marker_end, false, closes)
-        | _ -> None
-    in
-    Option.map (fun (marker_end, markdown, closes) ->
-        let body_start = header_end + 1 in
-        let rec close line =
-          if line >= n then n, n
-          else
-            let ending = line_end line in
-            if closes (skip_while indent line) ending then line, min n (ending + 1)
-            else close (ending + 1)
-        in
-        let body_end, stop = close body_start in
-        { marker_end; body_start; body_end; stop; markdown })
-      opener
-
 type video_macro =
   { start : int
   ; stop : int
@@ -1118,7 +1050,7 @@ let video_macros s =
   let rec scan i acc =
     if i >= n then List.rev acc
     else
-      match source_fence_at s i with
+      match Str_util.source_fence_at s i with
       | Some fence -> scan fence.stop acc
       | None when s.[i] = '`' ->
           let stop = find (i + 1) "`" in
@@ -1947,7 +1879,7 @@ let rec parse ?(refs = []) ?(self = "") ?(table = false) ?highlight s =
   List.rev !els
 
 and try_match ~find ~refs ~self ~table s i : (t * int * run_spec) option =
-  match source_fence_at s i with
+  match Str_util.source_fence_at s i with
   | Some fence ->
       let value = sub s fence.body_start (fence.body_end - fence.body_start) in
       Some (text ~as_:`Pre ~style_class:"code" ~value [], fence.stop - i, Rs_plain)

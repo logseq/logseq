@@ -259,10 +259,10 @@ let src_block_with_save s =
     in
     save_source
   in
-  match Render_inline.source_fence_at s 0 with
+  match Str_util.source_fence_at s 0 with
   | None -> None
   | Some fence ->
-      let { Render_inline.marker_end; body_start; body_end; stop; markdown } = fence in
+      let { Str_util.marker_end; body_start; body_end; stop; markdown } = fence in
       let lang = String.trim (Render_inline.sub s marker_end (body_start - marker_end - 1)) in
       let n = String.length s in
       let source_end =
@@ -805,7 +805,7 @@ let footnote_parts source =
   let rec collect offset body definitions = function
     | [] -> String.concat "\n" (List.rev (trim_tail body)), List.rev definitions
     | line :: rest as lines ->
-        match Render_inline.source_fence_at source offset with
+        match Str_util.source_fence_at source offset with
         | Some fence -> copy_fence fence.stop offset body definitions lines
         | None ->
             let offset = next offset line in

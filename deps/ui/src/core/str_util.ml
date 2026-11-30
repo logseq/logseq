@@ -81,6 +81,60 @@ let ltrim s =
    is a superset callers never relied on) *)
 let trim = String.trim
 
+type source_fence =
+  { marker_end : int
+  ; body_start : int
+  ; body_end : int
+  ; stop : int
+  ; markdown : bool
+  }
+
+(* Match Mldoc's three-character Markdown delimiters. A closing
+   delimiter may carry trailing text, which belongs to the fence. *)
+let source_fence_at s i =
+  let n = String.length s in
+  if i >= n || (i > 0 && s.[i - 1] <> '\n') then None
+  else
+    let indent c = c = ' ' || c = '\t' in
+    let rec skip_indent j =
+      if j < n && indent s.[j] then skip_indent (j + 1) else j
+    in
+    let line_end j = Option.value (String.index_from_opt s j '\n') ~default:n in
+    let markdown_at j = starts_at s j "```" || starts_at s j "~~~" in
+    let org_at j token =
+      let len = String.length token in
+      let rec matches k =
+        k = len || (Char.lowercase_ascii s.[j + k] = token.[k] && matches (k + 1))
+      in
+      j + len <= n && matches 0
+      && (j + len = n ||
+          match s.[j + len] with ' ' | '\t' | '\r' | '\n' -> true | _ -> false)
+    in
+    let first = skip_indent i in
+    let opener =
+      if markdown_at first then Some (first + 3, true, markdown_at)
+      else if org_at first "#+begin_src" then
+        Some (first + String.length "#+begin_src", false,
+              fun j -> org_at j "#+end_src")
+      else None
+    in
+    match opener with
+    | None -> None
+    | Some (marker_end, markdown, closes) ->
+        let header_end = line_end marker_end in
+        if header_end = n then None
+        else
+          let body_start = header_end + 1 in
+          let rec close line =
+            if line >= n then n, n
+            else
+              let ending = line_end line in
+              if closes (skip_indent line) then line, min n (ending + 1)
+              else close (ending + 1)
+          in
+          let body_end, stop = close body_start in
+          Some { marker_end; body_start; body_end; stop; markdown }
+
 let replace_all s ~pat ~rep =
   let n = String.length s and m = String.length pat in
   if m = 0 then s

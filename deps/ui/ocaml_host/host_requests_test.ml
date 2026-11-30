@@ -194,9 +194,9 @@ let () =
           ~name:"youtube" ~arguments:[ "abc" ] ~occurrence:0 (Some 320)
         = "```clj\n{{youtube abc}}\n```\n{{youtube abc, w=320}}"
      && Render_inline.update_video_macro_width_in_content
-          "fencefirst\n````\n```\n[^example]: {{youtube abc}}\n````\nfencemid {{youtube abc}} fencetail"
+          "fencefirst\n```\n[^example]: {{youtube abc}}\n``` trailing\nfencemid {{youtube abc}} fencetail"
           ~name:"youtube" ~arguments:[ "abc" ] ~occurrence:0 (Some 320)
-        = "fencefirst\n````\n```\n[^example]: {{youtube abc}}\n````\nfencemid {{youtube abc, w=320}} fencetail")
+        = "fencefirst\n```\n[^example]: {{youtube abc}}\n``` trailing\nfencemid {{youtube abc, w=320}} fencetail")
 
 let () =
   let store = Lui_store.create () in
