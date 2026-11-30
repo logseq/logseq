@@ -325,7 +325,18 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
           clock.set_timeout ~delay_ms:min_pause_ms
             (fun () -> callback (Some { time_remaining_ms = (fun () -> 10.) })));
         dispatch = (fun spec ->
-          match View.dispatch_specs view [spec] with
+          let state = state () in
+          let specs =
+            if State.Editor_state.facet state View.decorations = [] then [spec]
+            else
+              (* The pinned matcher recomputes on an explicit selection.
+                 Retain it while publishing the newly parsed tree. *)
+              let selection = State.Editor_state.selection state in
+              let annotations =
+                [State.Annotation.of_ State.Transaction.add_to_history false] in
+              [spec; State.Transaction.spec ~selection ~annotations ()]
+          in
+          match View.dispatch_specs view specs with
           | Ok () -> ()
           | Error _ -> failwith "Could not publish the native CodeMirror syntax tree");
         report_error = (fun error ->
