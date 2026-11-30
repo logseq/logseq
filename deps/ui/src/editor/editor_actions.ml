@@ -664,7 +664,7 @@ let scope_of_uuid uuid =
   | Some el -> scope_of_el el
   | None -> "main"
 
-let enter_edit ?scope ?title ?(submit_on_enter = false) uuid caret =
+let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
   if Ui_services.env_publishing () then () else
   let context = Runtime.repo (), Runtime.route () in
   let scope = match scope with Some sc -> sc | None -> scope_of_uuid uuid in
@@ -715,8 +715,7 @@ let enter_edit ?scope ?title ?(submit_on_enter = false) uuid caret =
             | _ -> click
           in
           let p =
-            (let* buffer = Ops.title_on_entry uuid
-                (match title with Some title -> title | None -> display_title uuid) in
+            (let* buffer = Ops.title_on_entry uuid (display_title uuid) in
             if current () then (
             (* Resolve the end position after title/reference conversion. *)
             let caret = if caret = -1 then String.length buffer else caret in

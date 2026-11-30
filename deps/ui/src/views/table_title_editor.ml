@@ -85,4 +85,4 @@ let rec show ~anchor ~column_width (block : Model.block) =
          table editor. *)
       ignore (Ui_services.timers_timeout (fun () ->
         if owns session then
-          A.enter_edit ~scope ~submit_on_enter:true ~title:block.Model.block_title uuid (-1)) 0)
+          A.enter_edit ~scope ~submit_on_enter:true uuid (-1)) 0)
