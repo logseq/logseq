@@ -38,10 +38,11 @@ the mounted block's first line separator throughout, defaulting to LF for
 a block with no line breaks. This preserves the separator of uniform
 sources and normalizes mixed separators after the first edit.
 
-The textarea paints plain text and one selection. Syntax highlighting, gutters,
-folds, and other CodeMirror decorations require custom painting. Caret reveal
-uses the containing LUI scroll area, and CodeMirror's reference geometry does
-not track that scroll area as an editor viewport.
+The textarea paints left-side line numbers and syntax colors from CodeMirror
+ML's native Lezer parsers. Parser updates and editing use the same editor
+state. Modes outside the native language catalog currently use plain text
+with line numbers. Caret reveal uses the containing LUI scroll area. Folds and
+other CodeMirror view decorations still require a native renderer.
 
 ## Build
 

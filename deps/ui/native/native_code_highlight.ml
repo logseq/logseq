@@ -1,0 +1,81 @@
+module State = Codemirror_ml_state
+module Language = Codemirror_ml_language.Language
+module Lezer = Codemirror_ml_lezer_highlight.Highlight
+
+module Catalog = Codemirror_ml_language_data_builtin.Make (struct
+  type 'a t = 'a
+  let return = Fun.id
+  let map f value = f value
+end)
+
+module Description = Catalog.Catalog.Description
+
+type span = { first : int; last : int; style : string }
+
+let catalog : unit Catalog.Catalog.description list = Catalog.languages ()
+
+let languages () =
+  List.map (fun entry -> State.Utf16.to_utf8 (Description.name entry)) catalog
+
+let extension lang =
+  let lang = String.trim lang in
+  let name = State.Utf16.of_utf8 lang in
+  let entry =
+    match Description.match_language_name ~fuzzy:false catalog name with
+    | Some _ as entry -> entry
+    | None -> Description.match_filename catalog
+        (State.Utf16.of_utf8 ("code." ^ String.lowercase_ascii lang))
+  in
+  match Option.map Description.load entry with
+  | Some (Ok support) -> Language.extension (Language.Support.language support)
+  | _ -> State.Extension.group []
+
+(* Map Lezer tags to the palette used by the web code editor. *)
+let highlighter =
+  let open Lezer.Tags in
+  Lezer.Highlighter.of_tags
+    [ [heading], "header"
+    ; [keyword], "keyword"
+    ; [bracket], "bracket"
+    ; [atom; bool; null], "atom"
+    ; [number], "number"
+    ; [standard variable_name], "builtin"
+    ; [definition name], "def"
+    ; [property_name], "property"
+    ; [attribute_name], "attribute"
+    ; [variable_name], "variable"
+    ; [type_name; class_name], "type"
+    ; [operator], "operator"
+    ; [comment], "comment"
+    ; [quote], "quote"
+    ; [tag_name], "tag"
+    ; [link; url], "link"
+    ; [invalid], "error"
+    ; [string; character; attribute_value], "string"
+    ; [regexp; escape], "string-2"
+    ; [meta], "meta"
+    ]
+
+let spans tree text =
+  let byte = ref 0 and unit = ref 0 in
+  let rec byte_at offset =
+    if !unit >= offset || !byte >= String.length text then !byte
+    else
+      let decode = String.get_utf_8_uchar text !byte in
+      let uchar = Uchar.utf_decode_uchar decode in
+      let width = if Uchar.to_int uchar > 0xffff then 2 else 1 in
+      if !unit + width > offset then !byte
+      else begin
+        byte := !byte + Uchar.utf_decode_length decode;
+        unit := !unit + width;
+        byte_at offset
+      end
+  in
+  let spans = ref [] in
+  let put_style first last style =
+    let first = byte_at first in
+    let last = byte_at last in
+    if first < last then spans := { first; last; style } :: !spans
+  in
+  Lezer.highlight_tree ~put_style tree [highlighter];
+  Array.of_list (List.rev !spans)

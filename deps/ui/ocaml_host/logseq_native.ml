@@ -1088,7 +1088,15 @@ let () =
                      sm_extent =
                        Float.min 1. (cr.Lui_scene.h /. content) });
         text_flow = Text_engine.text_flow text_engine;
-        text_flow_ops = Text_engine.text_flow_ops text_engine;
+        text_flow_ops =
+          (fun ctx id r fg ->
+             let store = text_engine.store () in
+             if Text_engine.is_code_editor store id then
+                 (* The gutter also paints for an empty, unfocused code block. *)
+                 let text = Option.value ~default:"" (Lui_store.string_prop store id "text") in
+                 Some (Text_engine.control_text_ops text_engine ~ui
+                   ~color_of:Theme_vars.color_of id r fg text)
+             else Text_engine.text_flow_ops text_engine ctx id r fg);
         text_ops =
           (fun id r fg s ->
              let ops = Text_engine.control_text_ops text_engine ~ui
@@ -1447,6 +1455,9 @@ let () =
         batches;
       Option.iter (fun app ->
         Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+          ~invalidate:(fun node ->
+            Lui_host.note_paint host node;
+            host_req_repaint := true)
           ~with_entry:Native_embed.with_entry_lock
           ~window_focused:(fun () -> !code_editor_window_focused))
         !Native_embed.current_app;
@@ -1647,6 +1658,28 @@ let () =
       | Input.Move _ | Input.Button_down _ | Input.Button_up _
       | Input.Wheel _ | Input.Wheel_mods _ ->
         Ui.handle ~spatial:(spatial_index ()) ~on_component_input ui store rects input
+      | Input.Key_down (key, mods, _) ->
+        let code_key =
+          Text_engine.is_code_editor store (Ui.focused ui)
+          && match key with
+             | Input.Return -> not (mods.Input.ctrl || mods.Input.meta || mods.Input.alt)
+             | Input.Backspace | Input.Delete
+             | Input.Arrow_left | Input.Arrow_right
+             | Input.Arrow_up | Input.Arrow_down | Input.Home | Input.End -> true
+             | Input.Other (4 | 6 | 25 | 27 | 28 | 29) ->
+                 (mods.Input.ctrl || mods.Input.meta) && not mods.Input.alt
+             | _ -> false
+        in
+        let actions = Ui.handle ~on_component_input ui store rects input in
+        (* The focused textarea has already handled these editing keys.
+           Return can also restore focus from a submit before DOM key dispatch. *)
+        if code_key
+           || (key = Input.Return &&
+               List.exists
+                 (function Dispatch (Lui_protocol.Submit _) -> true | _ -> false)
+                 actions)
+        then on_component_input ();
+        actions
       | _ -> Ui.handle ~on_component_input ui store rects input
   in
   (* Swift spine contract stand-in: the Swift host fires "lazy-mount"

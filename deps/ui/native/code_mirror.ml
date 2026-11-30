@@ -62,27 +62,28 @@ let copy_button uuid =
 
 (* -- language picker (.code-block-actions .select-language) -- *)
 
-(* Stored language names are resolved by the platform editor. Unsupported
-   modes keep their source and use the plain-text fallback. *)
-let languages =
-  [ "calc"; "clojure"; "css"; "csv"; "diff"; "go"; "graphql"; "haskell"
-  ; "html"; "java"; "javascript"; "json"; "julia"; "kotlin"; "latex"
-  ; "lua"; "markdown"; "ocaml"; "perl"; "php"; "python"; "r"; "ruby"
-  ; "rust"; "scala"; "shell"; "sql"; "swift"; "typescript"; "xml"
-  ; "yaml" ]
-
 let pick_lang uuid lang =
   ignore
     (Outliner_ops.apply_and_refresh
        [ Outliner_ops.set_block_property uuid
            "logseq.property.code/lang" (W.String lang) ])
 
+let languages =
+  [ "calc"; "clojure"; "csv"; "diff"; "graphql"; "haskell"
+  ; "html"; "java"; "javascript"; "json"; "julia"; "kotlin"; "latex"
+  ; "lua"; "markdown"; "ocaml"; "perl"; "php"; "python"; "r"; "ruby"
+  ; "rust"; "scala"; "shell"; "sql"; "swift"; "typescript"; "xml"
+  ; "yaml" ]
+  @ List.map String.lowercase_ascii (Native_code_highlight.languages ())
+  |> List.sort_uniq String.compare
+
 let open_lang_picker uuid =
   match
     Ui_services.dom_query ("#ls-block-" ^ uuid ^ " .select-language")
   with
   | Some anchor ->
-      Views_popup.show_code_language_picker ~anchor ~languages ~on_choose:(pick_lang uuid)
+      Views_popup.show_code_language_picker ~anchor
+        ~languages ~on_choose:(pick_lang uuid)
   | None -> ()
 
 (* file route: no native CodeMirror — the plain textarea stays the editor

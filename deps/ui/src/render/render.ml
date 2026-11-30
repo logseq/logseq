@@ -432,7 +432,7 @@ let code_block_actions ~self lang =
    DOM structure matches cljs so both display and edit look identical.
    ~extra appends inside .extensions__code (the src-eval .results div). *)
 let code_block ?(self = "") ?(extra = []) ?(editable = true)
-    ?(save_source = Fun.id) lang code =
+    ?(save_source = Fun.id) lang code context parent =
   let lang =
     (* cljs src-cp aliases the fence's stored lang to clojure *)
     match lang with
@@ -440,12 +440,13 @@ let code_block ?(self = "") ?(extra = []) ?(editable = true)
     | l -> l
   in
   let calc = lang = "calc" in
-  row ~key:("fcb-" ^ self) ~grow:1.0
+  let native = Lui_ui.host context = Lui_protocol.GenericHost in
+  (row ~key:("fcb-" ^ self) ~grow:1.0
     ~style_class:"ui-fenced-code-editor"
     [ box ~key:"wrap" ~grow:1.0 ~style_class:"ls-code-editor-wrap"
         [ code_block_actions ~self lang
         ; row ~key:"ec" ~grow:1.0 ~style_class:"extensions__code"
-            ([ (if lang <> "" && not calc then
+            ([ (if (not native) && lang <> "" && not calc then
                  text ~key:"lang"
                    ~style_class:"extensions__code-lang"
                    ~value:(String.lowercase_ascii lang) []
@@ -470,7 +471,7 @@ let code_block ?(self = "") ?(extra = []) ?(editable = true)
              ]
             @ extra)
         ]
-    ]
+    ]) context parent
 
 let has_sub hay needle =
   let n = String.length hay and m = String.length needle in

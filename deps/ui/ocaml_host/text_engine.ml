@@ -229,6 +229,34 @@ let inherited_str store id name =
 
 let logged_family = ref false
 
+let is_code_editor store id =
+  Lui_store.kind store id = "textarea"
+  && Lui_query.data_attr store id "data-native-code-editor" = Some "true"
+
+let gutter_inset store id =
+  if not (is_code_editor store id) then 0.
+  else
+      let lines =
+        match Logseq_codemirror.line_count id with
+        | Some lines -> lines
+        | None ->
+            let text = Option.value ~default:"" (Lui_store.string_prop store id "text") in
+            let lines = ref 1 in
+            String.iteri (fun i c ->
+              if c = '\n' || (c = '\r' &&
+                 (i + 1 = String.length text || text.[i + 1] <> '\n')) then incr lines)
+              text;
+            !lines
+      in
+      let digits = String.length (string_of_int lines) in
+      10. +. (9. *. float digits)
+
+let with_code_gutter store id (placement : Lui_paint.text_placement) =
+  { placement with tp_pad_left = placement.tp_pad_left +. gutter_inset store id }
+
+let text_placement_of store id =
+  with_code_gutter store id (Lui_paint.text_placement_of store id)
+
 let font_of store id =
   let size =
     match inherited_num store id "font-size" with
@@ -602,7 +630,7 @@ let text_layout t id (r : Lui_scene.rect) s =
   let font = font_of store id in
   (* Horizontal placement: the shared placement table decides the kind's
      alignment and content inset; props win over it. *)
-  let tp = Lui_paint.text_placement_of store id in
+  let tp = text_placement_of store id in
   let pad = tp.tp_pad_left *. scale in
   let x0 = r.x +. pad in
   let w' = Float.max 0. (r.w -. ((tp.tp_pad_left +. tp.tp_pad_right) *. scale)) in
@@ -681,11 +709,11 @@ let text_flow_ops t ctx id (rect:Lui_scene.rect) fg =
       [Glyphs {gstart=first;gend=last;gpaint=Solid;gcolor=fg;gcolor2=fg;
         ggradient=(0.,0.,0.,0.);gwide2=0;gopacity=1.}]) (shaped_flow_in_rect t id rect)
 
-let text_ops t id r fg s =
+let text_ops ?ink_at t id r fg s =
   let scene = t.scene () in
   let scale = t.scale () in
   let store = t.store () in
-  let tp = Lui_paint.text_placement_of store id in
+  let tp = text_placement_of store id in
   let layout, x0, y0 = text_layout t id r s in
   let w' = Float.max 0. (r.w -. ((tp.tp_pad_left +. tp.tp_pad_right) *. scale)) in
   let lines =
@@ -710,6 +738,10 @@ let text_ops t id r fg s =
          (fun (run : Lui_text.run) -> if not run.rinline then
             Array.iter
               (fun (g : Lui_text.glyph) ->
+                 let fg = match ink_at with
+                   | Some color -> color g.cluster
+                   | None -> fg
+                 in
                  ignore
                    (emit_glyph t scene ~scale
                       ~pen:(lx +. g.x *. scale)
@@ -737,7 +769,7 @@ let textish = function
   | _ -> false
 
 let pad_size store id ~scale (width, height) =
-  let placement = Lui_paint.text_measure_placement_of store id in
+  let placement = with_code_gutter store id (Lui_paint.text_measure_placement_of store id) in
   ( width +. ((placement.tp_pad_left +. placement.tp_pad_right) *. scale),
     height +. ((placement.tp_pad_top +. placement.tp_pad_bottom) *. scale) )
 
@@ -764,14 +796,15 @@ let measure store id ~scale =
    offered wrap width in device px (0/non-finite = no wrap, the
    single-line measure the caret paths rely on). *)
 let measure_text ?(width = 0.) t id s =
-  if s = "" then (0., 0.)
+  let store = t.store () in
+  let code = is_code_editor store id in
+  if s = "" && not code then (0., 0.)
   else
     let scale = t.scale () in
     let width =
-      if inherited_str (t.store ()) id "white-space" = Some "nowrap" then 0.
+      if code || inherited_str store id "white-space" = Some "nowrap" then 0.
       else if Float.is_finite width && width > 0. then width /. scale else 0.
     in
-    let store=t.store () in
     let w, h = Lui_text.Cache.measure (layout_cache t id) ~width
       ?line_height:(line_height_of store id) (font_of store id) s in
     (w *. scale, h *. scale)
@@ -802,7 +835,7 @@ let input_layout t id r text =
   let secure = Lui_store.kind store id = "secure-field" in
   let shown = if secure then Lui_paint.secure_mask text else text in
   let shaped, origin_x, origin_y = text_layout t id r shown in
-  let p = Lui_paint.text_placement_of store id in
+  let p = text_placement_of store id in
   let inner =
     rect
       (r.x +. (p.tp_pad_left *. scale))
@@ -996,11 +1029,111 @@ let input_fill color region =
       fopacity = 1.;
     }
 
-let control_text_ops t ~ui ~color_of id region foreground text =
-  if not (active_input (t.store ()) ui id) then
-    text_ops t id region foreground text
+let code_color = function
+  | "header" -> Some "var(--lx-gray-03, #586e75)"
+  | "keyword" | "bracket" -> Some "var(--rx-orange-11, #cb4b16)"
+  | "atom" | "number" | "builtin" -> Some "var(--rx-pink-11, #d33682)"
+  | "def" | "property" | "attribute" -> Some "var(--rx-sky-11, #2aa198)"
+  | "variable" -> Some "var(--lx-gray-12, #839496)"
+  | "variable-2" | "string-2" | "qualifier" -> Some "var(--rx-yellow-11, #b58900)"
+  | "variable-3" | "type" | "operator" | "special" ->
+      Some "var(--rx-purple-11, #6c71c4)"
+  | "comment" | "quote" | "tag" | "link" | "error" | "invalidchar" ->
+      Some "var(--lx-gray-10, #586e75)"
+  | "string" | "meta" -> Some "var(--rx-grass-11, #859900)"
+  | _ -> None
+
+let code_ink ~color_of ~node ~foreground text =
+  let spans = Logseq_codemirror.highlighting ~node text in
+  if Array.length spans = 0 then None
   else
-    let store = t.store () in
+    let colors = Hashtbl.create 16 in
+    let colored =
+      Array.map (fun (span : Native_code_highlight.span) ->
+        let color =
+          match Hashtbl.find_opt colors span.style with
+          | Some color -> color
+          | None ->
+              let color =
+                String.split_on_char ' ' span.style
+                |> List.fold_left (fun color name ->
+                     match Option.bind (code_color name) color_of with
+                     | Some color -> color
+                     | None -> color) foreground
+              in
+              Hashtbl.add colors span.style color;
+              color
+        in
+        span, color) spans
+    in
+    let rec at byte lo hi =
+      if lo >= hi then foreground
+      else
+        let mid = lo + ((hi - lo) / 2) in
+        let (span : Native_code_highlight.span), color = colored.(mid) in
+        if byte < span.first then at byte lo mid
+        else if byte >= span.last then at byte (mid + 1) hi
+        else color
+    in
+    Some (fun byte -> at byte 0 (Array.length colored))
+
+let gutter_ops t ~color_of ~foreground region g =
+  let scene = t.scene () and scale = t.scale () in
+  let face = Option.value ~default:(color 232 233 235 255)
+      (color_of "var(--lx-gray-03, #e8e9eb)") in
+  let ink = Option.value ~default:foreground
+      (color_of "var(--lx-gray-09, #839496)") in
+  let right = g.inner.x -. (5. *. scale) in
+  let gutter = rect (region.x +. scale) (region.y +. scale)
+      (max 0. (right -. region.x -. scale)) (max 0. (region.h -. (2. *. scale))) in
+  if rect_empty gutter then []
+  else
+    let gstart = List.length scene.glyphs in
+    let source = g.shaped.lay_text in
+    let number = ref 0 in
+    Array.iter (fun (line : Lui_text.line_layout) ->
+      let start = line.ll_line.start in
+      if start = 0 || (start <= String.length source && source.[start - 1] = '\n') then begin
+        incr number;
+        (* Retained paint can be translated by a later scroll. Its ancestor
+           clip determines visibility when the scene is rendered. *)
+        let baseline = Lui_text.baseline (g.origin_y +. (line.ll_baseline *. scale)) in
+        Array.iter (fun (digits : Lui_text.line) ->
+          let x = right -. ((5. +. digits.width) *. scale) in
+          Array.iter (fun (run : Lui_text.run) ->
+            Array.iter (fun (glyph : Lui_text.glyph) ->
+              ignore (emit_glyph t scene ~scale
+                ~pen:(x +. glyph.x *. scale) ~baseline ~font:run.font
+                ~gid:glyph.id ~g_y:glyph.y ~fg:ink)) run.glyphs)
+            digits.runs)
+          (Lui_text.shape g.shaped.lay_base (string_of_int !number))
+      end) g.shaped.lay_lines;
+    let gend = List.length scene.glyphs in
+    [ input_fill face gutter;
+      Glyphs { gstart; gend; gpaint = Solid; gcolor = ink; gcolor2 = ink;
+               ggradient = (0., 0., 0., 0.); gwide2 = 0; gopacity = 1. } ]
+
+let control_text_ops t ~ui ~color_of id region foreground text =
+  let store = t.store () in
+  let code = is_code_editor store id in
+  let paint_text region text =
+    let ink_at = if code then code_ink ~color_of ~node:id ~foreground text
+      else None in
+    text_ops ?ink_at t id region foreground text
+  in
+  let paint_gutter layout =
+    if code then gutter_ops t ~color_of ~foreground region layout else []
+  in
+  if not (active_input store ui id) then
+    if not code then paint_text region text
+    else
+        let text = Option.value ~default:text (Logseq_codemirror.projected_text id) in
+        let layout = input_layout t id region text in
+        let gutter = paint_gutter layout in
+        gutter @ (Push_clip
+          { crect = layout.inner; cradii = (0., 0., 0., 0.); ccontinuous = false }
+          :: (paint_text region text @ [ Pop_clip ]))
+  else
     let hooks =
       {
         Lui_paint.default_hooks with
@@ -1024,7 +1157,8 @@ let control_text_ops t ~ui ~color_of id region foreground text =
     pan_input t g caret;
     let shift (r : Lui_scene.rect) = { r with x = r.x -. t.input_pan } in
     let clip =
-      rect_intersect g.inner
+      if code then g.inner
+      else rect_intersect g.inner
         (rect 0. 0. (float (t.scene ()).width) (float (t.scene ()).height))
     in
     let selected_regions =
@@ -1036,13 +1170,15 @@ let control_text_ops t ~ui ~color_of id region foreground text =
     in
     let selected = List.map (input_fill selection_color) selected_regions in
     let ink =
-      if display = "" && marked = None then text
+      if code then display
+      else if display = "" && marked = None then text
       else if Lui_store.kind (t.store ()) id = "secure-field" then
         Lui_paint.secure_mask display
       else display
     in
+    let gutter = paint_gutter g in
     let glyphs =
-      text_ops t id { region with x = region.x -. t.input_pan } foreground ink
+      paint_text { region with x = region.x -. t.input_pan } ink
     in
     (* Reuse glyph masks with constant selection ink. Clipping preserves
        partial ligatures and bidi gaps without reshaping the selected text. *)
@@ -1085,6 +1221,15 @@ let control_text_ops t ~ui ~color_of id region foreground text =
         [ input_fill caret_color { (shift caret) with w = t.scale () } ]
       else []
     in
-    Push_clip
+    let active_line =
+      if code && first = last then
+        let ink =
+          if !Theme_vars.mode = Lui_theme.Dark then color 255 255 255 15
+          else color 0 0 0 15
+        in
+        [input_fill ink (rect g.inner.x caret.y g.inner.w caret.h)]
+      else []
+    in
+    gutter @ (Push_clip
       { crect = g.inner; cradii = (0., 0., 0., 0.); ccontinuous = false }
-    :: (selected @ glyphs @ selection_ink @ underline @ cursor @ [ Pop_clip ])
+      :: (active_line @ selected @ glyphs @ selection_ink @ underline @ cursor @ [ Pop_clip ]))
