@@ -133,6 +133,8 @@ let () =
       ("(and [[test #foo]] (or #foo))", "(and \"[[test #foo]]\" (or #tag foo))");
       ("\"for #clojure\"", "\"for #clojure\"");
       ("(and \"for #clojure\")", "(and \"for #clojure\")");
+      ( {|(or "search \" #clojure")|},
+        {|(or "search \" #clojure")|} );
       ("(and \"for #clojure\" #foo)", "(and \"for #clojure\" #tag foo)");
       ( "(and [[outside]] (property prop \"2 [[6a8ead3b-a450-4916-a7e2-d16d0d2b59fd]]\"))",
         "(and \"[[outside]]\" (property prop \"2 [[6a8ead3b-a450-4916-a7e2-d16d0d2b59fd]]\"))" );
