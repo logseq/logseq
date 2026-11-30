@@ -1526,8 +1526,9 @@ let merge_prev uuid =
          outside journals. There is no previous block to merge with. *)
       let buf = live_buffer uuid in
       (match Runtime.route (), !Runtime.current_page with
-       | Model.Page _, Some {Model.page_journal_day = None; _}
-         when String.trim buf = "" -> remove_number e buf
+       | Model.Page _, Some {Model.page_journal_day = None; page_blocks = first :: _; _}
+         when S.is_page_scope e.scope && Model.block_has_uuid uuid first
+              && String.trim buf = "" -> remove_number e buf
        | _ -> ())
   | Some e, Some b, Some prev when e.uuid = uuid -> (
       match prev.Model.block_uuid with
