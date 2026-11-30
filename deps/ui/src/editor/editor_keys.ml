@@ -763,14 +763,30 @@ let rec is_prefix xs ys =
   | x :: xt, y :: yt -> x = y && is_prefix xt yt
   | _ -> false
 
+let binding_has_stroke stroke binding =
+  List.exists (( = ) stroke)
+    (List.map canonical_binding (String.split_on_char ' ' binding))
+
 let binding_known stroke =
   let table, _ = current_chords () in
   List.exists
-    (fun (sequence, _) ->
-       match sequence with
-       | first :: _ -> first = stroke
-       | [] -> false)
+    (fun (sequence, _) -> List.exists (( = ) stroke) sequence)
     table
+
+let default_binding_known stroke =
+  let shortcuts =
+    if Ui_services.env_is_mac () then Keymap_data.default_shortcuts
+    else Keymap_data.non_mac_default_shortcuts
+  in
+  Keymap_data.Command_map.fold
+    (fun _ binding found ->
+       found
+       ||
+       match binding with
+       | Keymap_data.Binds bindings ->
+           List.exists (binding_has_stroke stroke) bindings
+       | Keymap_data.Unbound | Keymap_data.Disabled -> false)
+    shortcuts false
 
 (* cljs shortcut/core code->key-name-map — KeyboardEvent.code fallback
    when a modifier is held (Closure/macOS Option corruption, Ctrl+[ →
@@ -784,7 +800,7 @@ let code_key_name code =
   | "Tab" -> Some "tab"
   | "Backspace" -> Some "backspace"
   | "Delete" -> Some "delete"
-  | "Escape" -> Some "esc"
+  | "Escape" -> Some "escape"
   | "ArrowUp" -> Some "up"
   | "ArrowDown" -> Some "down"
   | "ArrowLeft" -> Some "left"
@@ -842,8 +858,14 @@ let stroke_of ev =
       let key =
         (* terminal legacy: Ctrl/Meta+[ arrives as Escape with no code on
            some hosts — only remap when the mod key that owns go/backward
-           is held *)
+           is held. A real Escape key keeps its physical Escape code. *)
+        let missing_code =
+          match ev.Ui_services.detail "code" with
+          | None | Some "" -> true
+          | Some _ -> false
+        in
         if (from_key = "escape" || from_key = "esc")
+           && missing_code
            && (ev.Ui_services.ctrl || ev.Ui_services.meta)
            && not ev.Ui_services.alt && not (shift_held ev)
         then "open-square-bracket"
@@ -875,7 +897,8 @@ let stroke_of ev =
              has a binding; otherwise the physical key can expose an
              otherwise unreachable binding (for example Russian Ctrl+[). *)
           if direct_layout_recovery then Some physical_stroke
-          else if binding_known semantic then Some semantic
+          else if binding_known semantic || default_binding_known semantic
+          then Some semantic
           else if binding_known physical_stroke then Some physical_stroke
           else Some semantic
 

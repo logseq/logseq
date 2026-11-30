@@ -200,7 +200,8 @@ let run () =
      "a", "KeyQ", true, false, false, false, Some "ctrl+a";
      "&", "Digit6", false, false, false, true, Some "shift+6";
      "/", "Digit7", false, false, false, true, Some "shift+/";
-     "Escape", "BracketLeft", true, false, false, false, Some "ctrl+open-square-bracket";
+     "Escape", "BracketLeft", false, true, false, false, Some "mod+open-square-bracket";
+     "Escape", "Escape", false, true, false, false, Some "mod+escape";
      "_", "Slash", false, false, false, true, Some "shift+/";
      ",", "Slash", false, false, false, true, Some "shift+/";
      ";", "Comma", false, true, false, false, Some "mod+;";
@@ -210,6 +211,25 @@ let run () =
      "å", "KeyA", false, false, true, false, Some "alt+a";
      "z", "", true, false, false, false, Some "ctrl+z";
      "Control", "ControlLeft", true, false, false, false, None];
+  let stroke_with key code ctrl meta alt shift =
+    let raw = Js.Json.object_ (Js.Dict.fromList
+      ["key", Js.Json.string key; "code", Js.Json.string code;
+       "ctrlKey", Js.Json.boolean ctrl; "metaKey", Js.Json.boolean meta;
+       "altKey", Js.Json.boolean alt; "shiftKey", Js.Json.boolean shift]) in
+    Editor_keys.stroke_of (Ui_dom_web.ev_of raw)
+  in
+  let previous_shortcuts = Ui_services.storage_get "ls-shortcuts" in
+  Ui_services.storage_set "ls-shortcuts"
+    "{:go/all-pages [\"g shift+-\"] :editor/toggle-block-children false}";
+  Keymap_data.reload_shortcuts ();
+  check "Physical punctuation fallback yields to a custom chord continuation"
+    (stroke_with "_" "Slash" false false false true = Some "shift+-");
+  check "Removing a character binding does not rebind it to its physical position"
+    (stroke_with ";" "Comma" false true false false = Some "mod+;");
+  (match previous_shortcuts with
+   | Some value -> Ui_services.storage_set "ls-shortcuts" value
+   | None -> Ui_services.storage_remove "ls-shortcuts");
+  Keymap_data.reload_shortcuts ();
   test_calc_output ();
   test_video_player ();
   let raw=clipboard_event () in
