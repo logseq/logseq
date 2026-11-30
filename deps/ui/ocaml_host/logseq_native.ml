@@ -2875,7 +2875,15 @@ let () =
   populate_rects ();
   Text_engine.bind_input text_engine ui;
   Ui.set_content_rect ui engine_rect;
-  let a11y = Lui_a11y.of_store store in
+  let a11y =
+    Host_platform.Accessibility.start ~store ~dispatch:(fun event ->
+      apply_action (Dispatch event))
+      ~focus:(fun id ->
+        if Lui_store.mem store id && Lui_window.node_enabled store id then begin
+          Ui.set_focused ui store id;
+          apply_action (Focus_changed id)
+        end)
+  in
   (* Host_requests env: the dom-op/platform-request sink. *)
   native_menu_theme (!Theme_vars.mode = Lui_theme.Dark);
   let theme_gen_seen = ref !Theme_vars.generation in
@@ -2984,9 +2992,6 @@ let () =
     refresh_cursor ();
     metrics.populate_ms <- (perf_s () -. populate_started) *. 1000.;
     Renderer_metrics.record_phase metrics Geometry metrics.populate_ms;
-    let a11y_started = perf_s () in
-    ignore (Lui_a11y.sync a11y);
-    Renderer_metrics.record_phase metrics Accessibility ((perf_s () -. a11y_started) *. 1000.);
     if !gl_live_cell then Sdl.gl_swap_window !win;
     (* Re-assert after AppKit's end-of-frame titlebar layout. *)
     push_titlebar_insets ();
@@ -3311,6 +3316,9 @@ let () =
     (* store_changed's dead-focus cleanup may have cleared Ui.focused
        for a remounted ed-sink with no batch pending to re-arm it *)
     if not (Keyboard_capture.active ()) then Host_requests.ensure_ed_focus ();
+    let a11y_started = perf_s () in
+    Host_platform.Accessibility.pump a11y ~focused:(Ui.focused ui);
+    Renderer_metrics.record_phase metrics Accessibility ((perf_s () -. a11y_started) *. 1000.);
     let input_change = Text_engine.tick_input text_engine ui ~now:(perf_s ()) in
     (* Caret geometry is text-entry only, and only when the anchor
        moved. A non-editable focus must not run this every frame. *)
@@ -3517,6 +3525,7 @@ let () =
     | None -> ()
 
   done);
+  Host_platform.Accessibility.dispose a11y;
   Host_webviews.destroy_all webviews;
   Host_images.dispose images;
   Option.iter close_out metrics_log;

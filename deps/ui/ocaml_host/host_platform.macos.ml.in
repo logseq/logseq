@@ -15,3 +15,9 @@ module Shell = struct
          Unix.stdin Unix.stdout Unix.stderr);
     true
 end
+
+module Accessibility = struct
+  let start ~store ~dispatch:_ ~focus:_ = Lui_a11y.of_store store
+  let pump tree ~focused:_ = ignore (Lui_a11y.sync tree)
+  let dispose _ = ()
+end
