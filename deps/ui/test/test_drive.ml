@@ -971,6 +971,8 @@ let test_render_libs_dom () =
           ; block "btw" "{{tweet https://twitter.com/logseq/status/1593969270893658112}}"
           ; block "bw"
               "{{video https://www.youtube.com/watch?v=dQw4w9WgXcQ, w=300}}"
+          ; block "bwp"
+              "{{video https://www.youtube.com/watch?list=PLexample&v=jNQXAC9IVRw&t=42}}"
           ; block "bh" "[:iframe {:src \"https://example.com/frame\"}]"
           ; block "bu" "{{not-a-real-macro x}}"
           ]));
@@ -1037,6 +1039,9 @@ let test_embed_parity () =
   check "privacy-enhanced YouTube initial offset"
     (iframe_src
        "https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?enablejsapi=1&origin=http%3A%2F%2Flocalhost&start=30");
+  check "YouTube watch video ID and offset after playlist parameter"
+    (iframe_src
+       "https://www.youtube.com/embed/jNQXAC9IVRw?enablejsapi=1&origin=http%3A%2F%2Flocalhost&start=42");
   check "vimeo iframe src"
     (iframe_src "https://player.vimeo.com/video/76979871");
   check "bilibili iframe src"
