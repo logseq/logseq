@@ -695,8 +695,18 @@ let editor_model block_id =
 let update_editor_model block_id update =
   with_entry_lock (fun () ->
       Option.iter (fun app ->
+        let before = Option.map (fun (model : Edit_model.t) -> model.Edit_model.source)
+            (Editor_actions.edit_model block_id) in
         Editor_actions.update_model block_id update;
+        (match before, Editor_state.editing () with
+         | Some before, Some editing
+           when editing.Editor_state.uuid = block_id
+             && editing.Editor_state.buffer <> before
+             && not (Editor_state.is_draft editing) ->
+           Outliner_ops.schedule_save block_id editing.Editor_state.buffer
+         | _ -> ());
         ignore (Lui_app.flush app);
+        ignore (Editor_actions.refresh_overlay block_id);
         Editor_actions.focus_pending ();
         ignore (Lui_app.flush app)) !current_app;
       take_patches_dbg "editor")
