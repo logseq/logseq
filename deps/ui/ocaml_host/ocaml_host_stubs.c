@@ -423,6 +423,21 @@ CAMLprim value logseq_native_window_always_on_top(value id_v, value enabled_v) {
 static void logseq_set_window_always_on_top(SDL_Window *window, bool enabled) {
   if (!SDL_SetWindowAlwaysOnTop(window, enabled)) caml_failwith(SDL_GetError());
 }
+
+CAMLprim value logseq_native_install_accessibility(value id_v) {
+  (void)id_v;
+  caml_failwith("Cocoa accessibility requires macOS");
+}
+
+CAMLprim value logseq_native_remove_accessibility(value view_v) {
+  (void)view_v;
+  caml_failwith("Cocoa accessibility requires macOS");
+}
+
+CAMLprim value logseq_native_accessibility_publishing(value enabled_v) {
+  (void)enabled_v;
+  caml_failwith("Cocoa accessibility requires macOS");
+}
 #endif
 
 #if defined(__APPLE__)
@@ -436,6 +451,209 @@ static void logseq_set_window_always_on_top(SDL_Window *window, bool enabled) {
 #include <math.h>
 #include <sys/resource.h>
 #include <unistd.h>
+
+/* Host-facing helpers from lui_ax.h. This file uses the Objective-C ABI
+   from C; NSPoint is CGPoint on macOS. */
+extern id LuiAxTopElements(id view);
+extern id LuiAxHitTest(id view, CGPoint point);
+extern id LuiAxFocusedElement(id view);
+
+static _Thread_local bool logseq_ax_publishing;
+static IMP logseq_ax_value_setter;
+static IMP logseq_ax_disclosed_setter;
+
+static bool logseq_ax_secure_field(id element) {
+  id subrole = ((id (*)(id, SEL))objc_msgSend)(
+    element, sel_registerName("accessibilitySubrole"));
+  const char *name = ((const char *(*)(id, SEL))objc_msgSend)(
+    subrole, sel_registerName("UTF8String"));
+  return name && strcmp(name, "AXSecureTextField") == 0;
+}
+
+/* The pinned bridge uses its public action setters when publishing model
+   updates. Call AppKit storage directly for those writes to avoid echoing
+   them back as user input. The model can use field contents as a label,
+   so secure fields must suppress both the value and the computed label. */
+static void logseq_ax_set_value(id element, SEL selector, id value) {
+  bool secure = logseq_ax_secure_field(element);
+  if (!logseq_ax_publishing)
+    ((void (*)(id, SEL, id))logseq_ax_value_setter)(element, selector, value);
+  if (secure || logseq_ax_publishing) {
+    struct objc_super super = {element, class_getSuperclass(objc_getClass("LuiAxElement"))};
+    ((void (*)(struct objc_super *, SEL, id))objc_msgSendSuper)(
+      &super, selector, secure ? nil : value);
+  }
+}
+
+static void logseq_ax_set_label(id element, SEL selector, id label) {
+  struct objc_super super = {element, class_getSuperclass(objc_getClass("LuiAxElement"))};
+  ((void (*)(struct objc_super *, SEL, id))objc_msgSendSuper)(
+    &super, selector, logseq_ax_secure_field(element) ? nil : label);
+}
+
+static void logseq_ax_set_disclosed(id element, SEL selector, BOOL disclosed) {
+  if (logseq_ax_publishing) {
+    struct objc_super super = {element, class_getSuperclass(objc_getClass("LuiAxElement"))};
+    ((void (*)(struct objc_super *, SEL, BOOL))objc_msgSendSuper)(&super, selector, disclosed);
+  } else {
+    ((void (*)(id, SEL, BOOL))logseq_ax_disclosed_setter)(element, selector, disclosed);
+  }
+}
+
+CAMLprim value logseq_native_accessibility_publishing(value enabled_v) {
+  logseq_ax_publishing = Bool_val(enabled_v);
+  return Val_unit;
+}
+
+static BOOL logseq_ax_is_element(id view, SEL selector) {
+  (void)view; (void)selector;
+  return NO;
+}
+
+static id logseq_ax_children(id view, SEL selector) {
+  /* Keep native subviews (such as embedded web views) in AppKit's tree. */
+  struct objc_super super = {view, class_getSuperclass(object_getClass(view))};
+  id native = ((id (*)(struct objc_super *, SEL))objc_msgSendSuper)(&super, selector);
+  id children = LuiAxTopElements(view);
+  return native ? ((id (*)(id, SEL, id))objc_msgSend)(
+    native, sel_registerName("arrayByAddingObjectsFromArray:"), children) : children;
+}
+
+static bool logseq_ax_layout_group(id element) {
+  id role = ((id (*)(id, SEL))objc_msgSend)(element, sel_registerName("accessibilityRole"));
+  const char *name = ((const char *(*)(id, SEL))objc_msgSend)(role, sel_registerName("UTF8String"));
+  return name && (strcmp(name, "AXGroup") == 0 || strcmp(name, "AXSplitGroup") == 0);
+}
+
+/* A split pane or overlay wrapper can overlap another branch's titlebar
+   controls. When the bridge hits such a group, look for a concrete element
+   in the overlapping branches before returning the group itself. */
+static id logseq_ax_hit_control(id children, CGPoint point) {
+  unsigned long count =
+    ((unsigned long (*)(id, SEL))objc_msgSend)(children, sel_registerName("count"));
+  while (count > 0) {
+    id child = ((id (*)(id, SEL, unsigned long))objc_msgSend)(
+      children, sel_registerName("objectAtIndex:"), --count);
+    SEL frame_selector = sel_registerName("accessibilityFrame");
+#if defined(__x86_64__)
+    CGRect frame = ((CGRect (*)(id, SEL))objc_msgSend_stret)(child, frame_selector);
+#else
+    CGRect frame = ((CGRect (*)(id, SEL))objc_msgSend)(child, frame_selector);
+#endif
+    if (!CGRectContainsPoint(frame, point)) continue;
+    id descendants = ((id (*)(id, SEL))objc_msgSend)(
+      child, sel_registerName("accessibilityChildren"));
+    id hit = logseq_ax_hit_control(descendants, point);
+    if (hit) return hit;
+    if (!logseq_ax_layout_group(child)) return child;
+  }
+  return nil;
+}
+
+static id logseq_ax_hit_test(id view, SEL selector, CGPoint point) {
+  struct objc_super super = {view, class_getSuperclass(object_getClass(view))};
+  id native = ((id (*)(struct objc_super *, SEL, CGPoint))objc_msgSendSuper)(
+    &super, selector, point);
+  id hit = LuiAxHitTest(view, point);
+  if (native && native != view && native != hit &&
+      !((BOOL (*)(id, SEL, Class))objc_msgSend)(
+        native, sel_registerName("isKindOfClass:"), objc_getClass("LuiAxElement")))
+    return native;
+  if (hit != view && logseq_ax_layout_group(hit)) {
+    id control = logseq_ax_hit_control(LuiAxTopElements(view), point);
+    if (control) return control;
+  }
+  return hit;
+}
+
+static id logseq_ax_focused(id view, SEL selector) {
+  (void)selector;
+  return LuiAxFocusedElement(view);
+}
+
+static IMP logseq_ax_window_focused_parent;
+
+static id logseq_ax_window_focused(id window, SEL selector) {
+  id view = ((id (*)(id, SEL))objc_msgSend)(window, sel_registerName("contentView"));
+  id focused = LuiAxFocusedElement(view);
+  if (focused && focused != view) return focused;
+  return ((id (*)(id, SEL))logseq_ax_window_focused_parent)(window, selector);
+}
+
+CAMLprim value logseq_native_install_accessibility(value id_v) {
+  CAMLparam1(id_v);
+  CAMLlocal2(result, pointer);
+  id window = (id)logseq_cocoa_window(SDL_GetWindowFromID(Int_val(id_v)));
+  id view = ((id (*)(id, SEL))objc_msgSend)(window, sel_registerName("contentView"));
+  if (!view) caml_failwith("Accessibility requires a Cocoa content view");
+
+  /* Subclass the existing SDL view instance to keep its rendering,
+     responder chain, and SDL input methods intact. */
+  Class original = object_getClass(view);
+  Class container = objc_getClass("LogseqAccessibilityContentView");
+  if (!container) {
+    container = objc_allocateClassPair(original, "LogseqAccessibilityContentView", 0);
+    if (!container) caml_failwith("Unable to allocate Cocoa accessibility container");
+    const struct { const char *selector; IMP implementation; } methods[] = {
+      {"isAccessibilityElement", (IMP)logseq_ax_is_element},
+      {"accessibilityChildren", (IMP)logseq_ax_children},
+      {"accessibilityHitTest:", (IMP)logseq_ax_hit_test},
+      {"accessibilityFocusedUIElement", (IMP)logseq_ax_focused}
+    };
+    for (size_t i = 0; i < sizeof(methods) / sizeof(*methods); i++) {
+      SEL selector = sel_registerName(methods[i].selector);
+      Method method = class_getInstanceMethod(original, selector);
+      if (!method || !class_addMethod(container, selector, methods[i].implementation,
+                                      method_getTypeEncoding(method))) {
+        objc_disposeClassPair(container);
+        caml_failwith("Unable to install Cocoa accessibility methods");
+      }
+    }
+    objc_registerClassPair(container);
+
+    /* AppKit's application-level focus query starts at NSWindow. SDL
+       observes that window with KVO, so leave its instance class intact. */
+    Class window_class = objc_getClass("SDL3Window");
+    SEL selector = sel_registerName("accessibilityFocusedUIElement");
+    Method method = window_class ? class_getInstanceMethod(window_class, selector) : NULL;
+    if (!method) caml_failwith("SDL Cocoa accessibility focus is unavailable");
+    logseq_ax_window_focused_parent = method_getImplementation(method);
+    class_replaceMethod(window_class, selector, (IMP)logseq_ax_window_focused,
+                        method_getTypeEncoding(method));
+
+    Class element = objc_getClass("LuiAxElement");
+    SEL set_value = sel_registerName("setAccessibilityValue:");
+    SEL set_label = sel_registerName("setAccessibilityLabel:");
+    SEL set_disclosed = sel_registerName("setAccessibilityDisclosed:");
+    Method value_method = element ? class_getInstanceMethod(element, set_value) : NULL;
+    Method label_method = element ? class_getInstanceMethod(element, set_label) : NULL;
+    Method disclosed_method = element ? class_getInstanceMethod(element, set_disclosed) : NULL;
+    if (!value_method || !label_method || !disclosed_method)
+      caml_failwith("LUI accessibility setters are unavailable");
+    class_replaceMethod(element, set_label, (IMP)logseq_ax_set_label,
+                        method_getTypeEncoding(label_method));
+    logseq_ax_value_setter = method_setImplementation(value_method, (IMP)logseq_ax_set_value);
+    logseq_ax_disclosed_setter =
+      method_setImplementation(disclosed_method, (IMP)logseq_ax_set_disclosed);
+  }
+  if (class_getSuperclass(container) != original)
+    caml_failwith("Unexpected SDL Cocoa content view class");
+  object_setClass(view, container);
+  BOOL flipped = ((BOOL (*)(id, SEL))objc_msgSend)(view, sel_registerName("isFlipped"));
+  pointer = caml_copy_nativeint((intnat)view);
+  result = caml_alloc_tuple(2);
+  Store_field(result, 0, pointer);
+  Store_field(result, 1, Val_bool(flipped));
+  CAMLreturn(result);
+}
+
+CAMLprim value logseq_native_remove_accessibility(value view_v) {
+  id view = (id)Nativeint_val(view_v);
+  Class container = object_getClass(view);
+  if (container == objc_getClass("LogseqAccessibilityContentView"))
+    object_setClass(view, class_getSuperclass(container));
+  return Val_unit;
+}
 
 /* Keep the level change in AppKit: routing the same operation through
    SDL was observed to terminate the host shortly after menu activation. */

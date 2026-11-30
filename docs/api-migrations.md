@@ -28,6 +28,12 @@ No downstream call-site migration is required.
 
 ## Experimental native interaction corrections
 
+The experimental SDL host on macOS exposes the retained LUI tree through
+AppKit accessibility. For example, an accessibility client can perform
+`AXPress` on the Search button, then query the application's
+`AXFocusedUIElement` for the search field. These actions use the existing
+LUI control events and require no downstream call-site changes.
+
 The experimental macOS host disables automatic titlebar movement before input
 delivery. A stationary header press leaves the window in place; dragging a blank
 header region starts native window dragging after four points of movement.
