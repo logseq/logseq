@@ -76,6 +76,7 @@ type vstate =
   ; sized : int Smap.t
   ; columns : column list
   ; data : Views_wire.view_data
+  ; table_offset : int option
   ; view_error : string option
   ; blocks : (string, W.t) Hashtbl.t (* uuid -> block map *)
   ; loading : bool
@@ -124,7 +125,12 @@ type inst =
   ; feature : feature
   ; owner : W.t (* [:views] resource owner lookup *)
   ; st : vstate Signal.state
+  ; staging_current : (unit -> bool) option
   ; data_gen : int ref
+  ; pending_data : int option ref
+  ; pending_selection : int option ref
+  ; pending_query_source : string option ref
+  ; reconfigure_request : Ui_effect.request
         (* bumped at every data fetch issue — a response resolving
            under an older generation is stale (the view already moved
            to a newer context) and must not paint *)
@@ -160,6 +166,7 @@ let empty_vstate () : vstate =
   ; sized = Smap.empty
   ; columns = []
   ; data = Views_wire.VEmpty
+  ; table_offset = None
   ; view_error = None
   ; blocks = Hashtbl.create 64
   ; loading = true
@@ -193,7 +200,7 @@ let fresh_collapse_scope () =
   incr next_collapse_scope_id;
   "views-list-" ^ string_of_int !next_collapse_scope_id
 
-let make ~sched ~kind ~feature ~owner : inst =
+let make_with_state ?staging_current ~sched ~kind ~feature ~owner state : inst =
   incr next_id;
   { id = !next_id
   ; collapse_scope = fresh_collapse_scope ()
@@ -201,12 +208,20 @@ let make ~sched ~kind ~feature ~owner : inst =
   ; kind
   ; feature
   ; owner
-  ; st = Signal.state sched (empty_vstate ())
+  ; st = Signal.state sched state
+  ; staging_current
   ; data_gen = ref 0
+  ; pending_data = ref None
+  ; pending_selection = ref None
+  ; pending_query_source = ref None
+  ; reconfigure_request = Ui_effect.request ()
   ; data_context_revision = ref (Runtime.model ()).Model.context_revision
   ; gallery_display_request = Ui_effect.request ()
   ; gallery_asset_request = Ui_effect.request ()
   }
+
+let make ~sched ~kind ~feature ~owner =
+  make_with_state ~sched ~kind ~feature ~owner (empty_vstate ())
 
 (* issue a new fetch generation — responses resolving under an older
    one are dropped *)
@@ -217,7 +232,9 @@ let new_fetch inst : int =
 
 let fetch_fresh inst gen =
   !(inst.data_gen) = gen
-  && (Runtime.model ()).Model.context_revision = !(inst.data_context_revision)
+  && match inst.staging_current with
+     | Some current -> current ()
+     | None -> (Runtime.model ()).Model.context_revision = !(inst.data_context_revision)
 
 let current_context () =
   let revision = (Runtime.model ()).Model.context_revision in
@@ -228,13 +245,24 @@ let current_context () =
 
 let get inst : vstate = Runtime.signal_get inst.st
 
+let windowed_objects inst =
+  inst.feature = "all-pages" || inst.feature = "class-objects"
+
+let more_object_rows inst = function
+  | Views_wire.VFlat { rows; count; _ } when windowed_objects inst ->
+      rows <> [] && List.length rows < count
+  | _ -> false
+
 let current_view inst =
   let current = current_context () in
   let uuid = (get inst).view_uuid in
   fun () -> current () && (get inst).view_uuid = uuid
 
 (* publish a new vstate — the only way view state changes *)
-let set inst (s : vstate) = Runtime.signal_set inst.st s
+let set inst (s : vstate) =
+  match inst.staging_current with
+  | Some _ -> Signal.set inst.st s
+  | None -> Runtime.signal_set inst.st s
 
 let update inst f = set inst (f (get inst))
 
@@ -381,8 +409,8 @@ let filters_to_wire filters or_ =
     ]
 
 (* view-data context for the [:view-data uuid ctx] resource *)
-let ctx_of inst : W.t =
-  let s = get inst in
+let ctx_of ?state inst : W.t =
+  let s = match state with Some state -> state | None -> get inst in
   let base =
     [ (W.kw "feature-type", W.Keyword inst.feature)
     ; (W.kw "sorting", sorting_to_wire s.sorting)
@@ -415,6 +443,15 @@ let ctx_of inst : W.t =
        scan every referring block before the first rows paint.
        Unlinked has no server window. *)
     match inst.feature, s.group_by with
+    | "all-pages", None
+      when s.display_type = "table" && s.view_uuid <> ""
+           && Virt_list.table_windows_supported () ->
+        let n =
+          Ui_services.dom_viewport_height () /. 33.
+          |> max 0. |> ceil |> int_of_float
+        in
+        base @ [ W.kw "all-pages-table?", W.Bool true
+               ; W.kw "initial-row-count", W.Int (min Views_wire.max_row_window (max 32 (n + 4))) ]
     | ("all-pages" | "class-objects"), None ->
         let n =
           Ui_services.dom_viewport_height () /. 33.
@@ -526,23 +563,20 @@ let resolve_name_id name_lc f =
 let owner_uuid (inst : inst) : string option =
   match inst.owner with W.Uuid u -> Some u | _ -> None
 
-let persist_group_by inst =
-  let s = get inst in
-  let view_current = current_view inst in
-  let current () = view_current () && (get inst).group_by = s.group_by in
-  match s.group_by with
+let persist_group_by ~current ~view_uuid group_by after =
+  match group_by with
   | Some g ->
       resolve_property_id g (fun id ->
         if current () then
           match id with
           | Some id ->
-              Views_db.set_view_property ~current s.view_uuid
+              Views_db.set_view_property ~current view_uuid
                 "logseq.property.view/group-by-property" (W.Int id)
-                (fun () -> ())
+                after
           | None -> ())
   | None ->
-      Views_db.remove_view_property ~current s.view_uuid
-        "logseq.property.view/group-by-property" (fun () -> ())
+      Views_db.remove_view_property ~current view_uuid
+        "logseq.property.view/group-by-property" after
 
 let persist_hidden inst =
   let s = get inst in
@@ -559,22 +593,23 @@ let persist_sized inst =
       (Smap.bindings s.sized)))
     (fun () -> ())
 
-let persist_display_type inst =
-  let s = get inst in
-  let group_query = (match inst.kind with KQuery _ -> true | _ -> false) && s.display_type = "list"
+let configure_display_type inst display_type s =
+  let group_query = (match inst.kind with KQuery _ -> true | _ -> false) && display_type = "list"
     && (match s.view_ent with Some view -> view.vgroup_by = None | None -> s.group_by = None) in
+  { s with display_type; group_by = if group_query then Some "block/page" else s.group_by }
+
+let persist_display_type ~current ~previous s after =
   let ops =
     [Outliner_ops.op "set-block-property"
       [W.Uuid s.view_uuid; W.Keyword "logseq.property.view/type";
        W.Keyword ("logseq.property.view/type." ^ s.display_type)]]
-    @ if group_query then
+    @ if s.group_by = Some "block/page" && previous.group_by <> s.group_by then
       [Outliner_ops.op "set-block-property"
         [W.Uuid s.view_uuid; W.Keyword "logseq.property.view/group-by-property";
          W.Keyword "block/page"]]
     else []
   in
-  if group_query then update inst (fun s -> {s with group_by = Some "block/page"});
-  Views_db.apply_ops ops (fun () -> ())
+  Views_db.apply_ops ~current ops after
 
 let persist_group_sort_by ?current inst v =
   let s = get inst in
@@ -607,6 +642,9 @@ let persist_group_sort_by_ident inst ident f =
    this record) *)
 type ops =
   { o_refresh : inst -> unit
+  ; o_select_view : inst -> Views_wire.view_ent -> unit
+  ; o_reconfigure : inst -> (vstate -> vstate) ->
+      (current:(unit -> bool) -> previous:vstate -> vstate -> (unit -> unit) -> unit) -> unit
   ; o_refresh_src : inst -> string -> unit
   ; o_create_view : inst -> unit
   ; o_rename_box : inst -> Views_wire.view_ent -> Lui_elements.t

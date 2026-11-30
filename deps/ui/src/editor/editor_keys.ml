@@ -1822,8 +1822,8 @@ let native_drag_target ev (src : S.drag_owner) =
     | Some hit, Some el -> (
         match el.Ui_services.attr "data-blockid" with
         | Some t when A.can_drop_dragged_block src.S.uuid t ->
-            let left, top, width, height = el.Ui_services.rect () in
             let pending = el.Ui_services.rect_pending () in
+            let left, top, width, height = el.Ui_services.rect () in
             if pending || width <= 0. || height <= 0.
             then None, pending
             else
