@@ -14,6 +14,7 @@
 #include <caml/fail.h>
 #include <caml/memory.h>
 #include <caml/mlvalues.h>
+#include <caml/printexc.h>
 #include <caml/threads.h>
 
 #include <stdlib.h>
@@ -231,7 +232,8 @@ static bool logseq_expose_watch(void *userdata, SDL_Event *event) {
   if ((event->type == SDL_EVENT_PINCH_BEGIN ||
        event->type == SDL_EVENT_PINCH_UPDATE ||
        event->type == SDL_EVENT_PINCH_END) &&
-      event->pinch.windowID == state->window_id) {
+      (event->pinch.windowID == state->window_id ||
+       event->pinch.windowID == 0)) {
     int phase = event->type == SDL_EVENT_PINCH_BEGIN ? 0 :
       event->type == SDL_EVENT_PINCH_UPDATE ? 1 : 2;
     bool acquire = Caml_state_opt == NULL;
@@ -240,7 +242,11 @@ static bool logseq_expose_watch(void *userdata, SDL_Event *event) {
     if (callback != NULL) {
       value result = caml_callback2_exn(*callback, Val_long(phase),
                                         caml_copy_double(event->pinch.scale));
-      (void)Is_exception_result(result);
+      if (Is_exception_result(result)) {
+        char *message = caml_format_exception(Extract_exception(result));
+        fprintf(stderr, "native pinch callback failed: %s\n", message);
+        caml_stat_free(message);
+      }
     }
     if (acquire) caml_release_runtime_system();
   }

@@ -346,11 +346,10 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
   in
   lightbox_pinch_handler := Some (fun payload ->
     let scale = Ui_dom_native.jnum "scale" payload in
-    if scale > 0. then
-      match int_of_float (Ui_dom_native.jnum "phase" payload) with
-      | 1 -> set_zoom (Runtime.signal_get zoom_scale *. scale)
-      | 2 when Runtime.signal_get zoom_scale < 1.05 -> set_zoom 1.
-      | _ -> ());
+    match int_of_float (Ui_dom_native.jnum "phase" payload) with
+    | 1 when scale > 0. -> set_zoom (Runtime.signal_get zoom_scale *. scale)
+    | 2 when Runtime.signal_get zoom_scale < 1.05 -> set_zoom 1.
+    | _ -> ());
   (* web parity: PhotoSwipe steps slides on ArrowLeft/ArrowRight.
      Native keydown bubbles up the node ancestor chain, so a listener on
      the lightbox container sees keys from whatever control inside holds
