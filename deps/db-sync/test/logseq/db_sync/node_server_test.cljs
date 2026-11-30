@@ -5,6 +5,7 @@
             [logseq.db-sync.node.server :as node-server]
             [logseq.db-sync.platform.node :as platform-node]
             [logseq.db-sync.worker.auth :as auth]
+            [logseq.db-sync.worker.handler.sync :as sync-handler]
             ["ws" :as ws]
             [promesa.core :as p]))
 
@@ -283,10 +284,14 @@
 (deftest node-server-owner-allowlist-refuses-ws-upgrade-test
   (async done
          (let [access-checks (atom [])]
+           ;; Graph access and readiness always succeed, so a refusal can
+           ;; only come from the allowlist.
            (-> (p/with-redefs [index/<user-has-access-to-graph?
                                (fn [_db _graph-id user-id]
                                  (swap! access-checks conj user-id)
-                                 (p/resolved false))]
+                                 (p/resolved true))
+                               sync-handler/<ready-for-sync?
+                               (fn [_ctx _graph-id] (p/resolved true))]
                  (<with-allowlist-server
                   "user-a"
                   (fn [{:keys [port]}]
@@ -295,8 +300,8 @@
                             ;; auth rejected the user before any graph access check
                             _ (is (empty? @access-checks))
                             owner (<ws-outcome port "user-a")]
-                      ;; the allowlisted owner gets past auth to the graph access check
-                      (is (= :refused owner))
+                      ;; the allowlisted owner is upgraded
+                      (is (= :open owner))
                       (is (= ["user-a"] @access-checks))))))
                (p/then (fn [] (done)))
                (p/catch (fn [error]

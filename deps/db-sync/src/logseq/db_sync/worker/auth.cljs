@@ -69,7 +69,7 @@
       (and (number? exp)
            (<= exp now-s)))))
 
-(defn- verified-auth-claims [request env]
+(defn- <verified-auth-claims [request env]
   (let [token (token-from-request request)]
     (if (string? token)
       (if (expired-token? token)
@@ -91,14 +91,15 @@
 
 (defn- allowed-user-ids
   "Set of Cognito subject ids from DB_SYNC_ALLOWED_USER_IDS (comma or whitespace
-  separated), or nil when the variable is unset or blank (no allowlist)."
+  separated), or nil when the variable is unset (no allowlist). A value that
+  is set but names no ids (blank, or only separators) yields an empty set, so
+  nobody is allowed: the allowlist fails closed, like COGNITO_CLIENT_IDS."
   [env]
   (let [v (some-> env (aget "DB_SYNC_ALLOWED_USER_IDS"))]
-    (when (and (string? v) (not (string/blank? v)))
+    (when (string? v)
       (->> (string/split v #"[\s,]+")
            (remove string/blank?)
-           set
-           not-empty))))
+           set))))
 
 (defn- enforce-allowlist
   [env claims]
@@ -121,7 +122,7 @@
      (and (string? user-id) (contains? allowed user-id)))))
 
 (defn auth-claims [request env]
-  (p/let [claims (verified-auth-claims request env)]
+  (p/let [claims (<verified-auth-claims request env)]
     (enforce-allowlist env claims)))
 
 (defn personal-access-token?
@@ -146,7 +147,7 @@
     "both" "logseq/read logseq/write"
     nil))
 
-(defn- semantic-auth-claims*
+(defn- <semantic-auth-claims*
   [request env]
   (let [token (token-from-request request)]
     (if (personal-access-token? token)
@@ -166,5 +167,5 @@
 
 (defn semantic-auth-claims
   [request env]
-  (p/let [claims (semantic-auth-claims* request env)]
+  (p/let [claims (<semantic-auth-claims* request env)]
     (enforce-allowlist env claims)))
