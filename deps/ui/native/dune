@@ -308,6 +308,7 @@
    codemirror-ml.state
    codemirror-ml.view
    codemirror-ml.commands
+   codemirror-ml.autocomplete
    codemirror-ml.language
    codemirror-ml.language_data.builtin
    logseq-native-modes
