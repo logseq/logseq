@@ -19,7 +19,7 @@ type state = {
   mutable sandbox : string option;
   mutable view : Lui_webview.t option;
   mutable composited : bool;
-  mutable input_frame : Lui_webview.rect option;
+  mutable input_frame : (Lui_webview.rect * int) option;
   mutable image : image option;
   mutable error : string;
   mutable painted_frame : int;
@@ -421,12 +421,16 @@ let set_input_capture t capture =
     if capture then Hashtbl.iter (fun _ state -> hide t state) t.states
   end
 
-let forward_sdl_event t raw (event : Lui_sdl3.Event.event) =
+let forward_sdl_event t ~hit_path raw (event : Lui_sdl3.Event.event) =
   let hit (x, y) =
-    List.find_opt (fun state ->
-      match state.input_frame with
-      | Some f -> x >= f.x && y >= f.y && x < f.x +. f.w && y < f.y +. f.h
-      | None -> false) t.painted
+    if t.painted = [] then None
+    else
+      let path = hit_path ~x ~y in
+      List.find_opt (fun state ->
+        match state.input_frame with
+        | Some (f, hit_id) -> List.mem hit_id path
+                    && x >= f.x && y >= f.y && x < f.x +. f.w && y < f.y +. f.h
+        | None -> false) t.painted
   in
   let send = function
     | Some { view = Some view; _ } ->
@@ -505,8 +509,8 @@ let paint t (ctx : Lui_paint.ctx) store node frame =
        parent on the web. Native layout does not interpret that stylesheet,
        so the raw iframe can measure 560x0 while the typed parent carries
        the real 560x315 rect. Reuse the parent only for missing axes. *)
-    let frame =
-      if frame.w > 1. && frame.h > 1. then frame
+    let frame, hit_id =
+      if frame.w > 1. && frame.h > 1. then frame, id
       else
         match Lui_store.parent store id with
         | Some parent ->
@@ -520,8 +524,8 @@ let paint t (ctx : Lui_paint.ctx) store node frame =
             (if frame.w > 1. then frame.x else parent_rect.x)
             (if frame.h > 1. then frame.y else parent_rect.y)
             (if frame.w > 1. then frame.w else parent_rect.w)
-            (if frame.h > 1. then frame.h else parent_rect.h)
-        | None -> frame
+            (if frame.h > 1. then frame.h else parent_rect.h), parent
+        | None -> frame, id
     in
     let clipped = rect_intersect (t.env.clip_of id frame) ctx.viewport in
     let logical = logical_rect ctx.scale clipped in
@@ -532,7 +536,7 @@ let paint t (ctx : Lui_paint.ctx) store node frame =
       ensure t state source (sandbox_of store id)
         ~frame:(logical_rect ctx.scale frame) ~clipped:logical;
       if state.composited then begin
-        state.input_frame <- Some logical;
+        state.input_frame <- Some (logical, hit_id);
         t.painted <- state :: t.painted
       end
     end;

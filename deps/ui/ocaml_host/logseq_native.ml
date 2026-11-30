@@ -1990,11 +1990,12 @@ let () =
     | id :: _ -> id
     | [] -> 0
   in
-  let dom_hit ~x ~y =
+  let dom_hit_path ~x ~y =
     let s = !scale_cell in
-    let path = hit_path ~spatial:(spatial_index ()) store rects
-      ~x:(x *. s) ~y:(y *. s) in
-    match path with
+    hit_path ~spatial:(spatial_index ()) store rects ~x:(x *. s) ~y:(y *. s)
+  in
+  let dom_hit ~x ~y =
+    match dom_hit_path ~x ~y with
     | id :: _ -> id
     | [] -> dom_root ()
   in
@@ -2865,7 +2866,7 @@ let () =
             | converted, _ -> converted
         in
         let webview_handled = event.window_id = Sdl.get_window_id !win
-          && Host_webviews.forward_sdl_event webviews e event in
+          && Host_webviews.forward_sdl_event webviews ~hit_path:dom_hit_path e event in
         if webview_handled then begin
           match input with
           | Some (Input.Button_down (x, y, button, clicks, mods)) ->
