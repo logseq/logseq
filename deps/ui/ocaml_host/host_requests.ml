@@ -949,6 +949,10 @@ let root_relative root path fallback =
       String.sub path (String.length root)
         (String.length path - String.length root)
     in
+    let rest =
+      if Sys.win32 then String.map (function '\\' -> '/' | c -> c) rest
+      else rest
+    in
     if String.length rest > 0 && rest.[0] = '/' then
       String.sub rest 1 (String.length rest - 1)
     else rest
