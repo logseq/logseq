@@ -28,71 +28,18 @@ let find_close (s : string) i =
   in
   go i
 
-(* Source fences are not prose: references and tags inside them are code,
-   not outgoing block metadata. This is a small line-oriented recognizer for
-   the fence forms rendered by Render.src_block, not a full Markdown parser. *)
-let markdown_source_end lower i =
-  if not (Str_util.starts_at lower i "```") then None
-  else
-    match Str_util.index_from lower (i + 3) "\n" with
-    | None -> None
-    | Some line_end ->
-        let n = String.length lower in
-        let closing_end line =
-          let rec skip_indent j =
-            if j < n && (lower.[j] = ' ' || lower.[j] = '\t') then
-              skip_indent (j + 1)
-            else j
-          in
-          let ticks_start = skip_indent line in
-          if Str_util.starts_at lower ticks_start "```" then
-            match Str_util.index_from lower ticks_start "\n" with
-            | Some newline -> Some (newline + 1)
-            | None -> Some n
-          else None
-        in
-        let rec find_close line =
-          if line >= n then None
-          else
-            match closing_end line with
-            | Some _ as finish -> finish
-            | None ->
-                (match Str_util.index_from lower line "\n" with
-                 | Some newline -> find_close (newline + 1)
-                 | None -> None)
-        in
-        (match find_close (line_end + 1) with
-         | Some _ as finish -> finish
-         | None -> Some n)
-
-let org_source_end lower i =
-  if not (Str_util.starts_at lower i "#+begin_src") then None
-  else
-    match Str_util.index_from lower (i + 1) "\n#+end_src" with
-    | Some close ->
-        let after = close + 10 in
-        Some
-          (if after < String.length lower && lower.[after] = '\n'
-           then after + 1
-           else after)
-    | None -> Some (String.length lower)
-
+(* Literal source does not contribute links or tags to block metadata. *)
 let source_ranges title =
   let n = String.length title in
-  let lower = String.lowercase_ascii title in
-  let source_end_at i =
-    if not (i = 0 || title.[i - 1] = '\n') then None
-    else
-      match markdown_source_end lower i with
-      | Some _ as finish -> finish
-      | None -> org_source_end lower i
-  in
   let rec go i ranges =
     if i >= n then List.rev ranges
     else
-      match source_end_at i with
-      | Some finish -> go finish ((i, finish) :: ranges)
-      | None -> go (i + 1) ranges
+      match Str_util.source_fence_at title i with
+      | Some fence -> go fence.stop ((i, fence.stop) :: ranges)
+      | None ->
+          match String.index_from_opt title i '\n' with
+          | Some newline -> go (newline + 1) ranges
+          | None -> List.rev ranges
   in
   go 0 []
 
