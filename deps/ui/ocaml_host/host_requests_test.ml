@@ -1208,8 +1208,8 @@ let () =
            r.x = clipped.x && r.y = clipped.y && r.w = clipped.w
            && abs_float (r.h -. clipped.h) < 0.01
          | _ -> false);
-      shift := visible.y -. outer.y +. visible.h +. 1.;
-      check "The native caret must not paint when scrolled fully out of view"
+      shift := visible.y -. (inner.y +. inner.h +. 1.);
+      check "The native caret must not paint below the inner scroll edge"
         (Host_requests.editor_caret_ops ~color = [])
     | _ -> failwith "Expected one visible native caret");
   print_endline "native editor wrapped geometry, initial click and scroll clipping: OK"
