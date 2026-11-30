@@ -959,19 +959,8 @@ let () =
   in
   let shifted_rect id = Option.value ~default:Rects.zero (shifted_layout_rect id) in
   let clip_webview_frame id frame =
-    let current_store = store_of () in
-    let rec walk node acc =
-      match Lui_store.parent current_store node with
-      | None -> acc
-      | Some parent ->
-        let acc =
-          if Ui.scrollable current_store parent then
-            Lui_scene.rect_intersect acc (shifted_rect parent)
-          else acc
-        in
-        walk parent acc
-    in
-    walk id frame
+    Host_interaction.clip_to_scroll_ancestors ~store:(store_of ())
+      ~rect_of:shifted_rect id frame
   in
   let win_w = ref width and win_h = ref height in
   let webview_overlay_epoch = ref 0 in

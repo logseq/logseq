@@ -1174,7 +1174,45 @@ let () =
     request.Editor_state.focus_click <- None;
     check "Resolving the initial click must restore the native caret"
       (Host_requests.editor_caret_key ()=Some ("block",10)));
-  print_endline "native editor wrapped geometry and initial click caret: OK"
+  List.iter (Lui_store.apply_op store)
+    [CreateNode (30, Scroll); CreateNode (31, Scroll); CreateNode (32, Column);
+     CreateNode (33, Row); CreateExtension (34, "logseq-editor", "caret-scroll");
+     CreateNode (35, Text); SetProp (33, StyleClass, StringValue "ed-line");
+     SetProp (35, StyleClass, StringValue "ed-r"); SetProp (35, TextValue, StringValue "a");
+     InsertChild (30,31,0); InsertChild (31,32,0); InsertChild (32,34,0);
+     InsertChild (32,33,1); InsertChild (33,35,0);
+     SetExtensionProp (34,"block-id",StringValue "caret-scroll");
+     SetExtensionProp (34,"runs",StringValue "0,1,p");
+     SetExtensionProp (34,"caret",IntValue 0)];
+  Lui_window.Ui.set_focused ui store 34;
+  let outer = Lui_scene.rect 0. 80. 400. 500.
+  and inner = Lui_scene.rect 0. 60. 400. 300. in
+  let shift = ref 0. in
+  let rect_of = function
+    | 30 -> outer
+    | 31 -> inner
+    | _ -> {rect with y = rect.y -. !shift}
+  in
+  let color = Lui_scene.color 0 0 0 255 in
+  let old_env = !Host_requests.env in
+  Fun.protect ~finally:(fun () -> Host_requests.env := old_env) (fun () ->
+    Host_requests.install {env with rect_of;
+      text_layout=(fun id text -> Text_engine.text_layout engine id (rect_of id) text)};
+    match Host_requests.editor_caret_ops ~color with
+    | [Lui_scene.Fill {frect=visible; _}] ->
+      shift := visible.y -. outer.y +. visible.h /. 2.;
+      let clipped = {visible with y=outer.y; h=visible.h /. 2.} in
+      check "The native caret must stop at the outer scroll edge"
+        (match Host_requests.editor_caret_ops ~color with
+         | [Lui_scene.Fill {frect=r; _}] ->
+           r.x = clipped.x && r.y = clipped.y && r.w = clipped.w
+           && abs_float (r.h -. clipped.h) < 0.01
+         | _ -> false);
+      shift := visible.y -. outer.y +. visible.h +. 1.;
+      check "The native caret must not paint when scrolled fully out of view"
+        (Host_requests.editor_caret_ops ~color = [])
+    | _ -> failwith "Expected one visible native caret");
+  print_endline "native editor wrapped geometry, initial click and scroll clipping: OK"
 
 let () =
   let store = Lui_store.create () and ui = Lui_window.Ui.create () in
