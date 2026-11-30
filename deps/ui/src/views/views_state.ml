@@ -124,7 +124,10 @@ type inst =
   ; feature : feature
   ; owner : W.t (* [:views] resource owner lookup *)
   ; st : vstate Signal.state
+  ; staging_current : (unit -> bool) option
   ; data_gen : int ref
+  ; pending_data : int option ref
+  ; pending_selection : int option ref
         (* bumped at every data fetch issue — a response resolving
            under an older generation is stale (the view already moved
            to a newer context) and must not paint *)
@@ -193,7 +196,7 @@ let fresh_collapse_scope () =
   incr next_collapse_scope_id;
   "views-list-" ^ string_of_int !next_collapse_scope_id
 
-let make ~sched ~kind ~feature ~owner : inst =
+let make_with_state ?staging_current ~sched ~kind ~feature ~owner state : inst =
   incr next_id;
   { id = !next_id
   ; collapse_scope = fresh_collapse_scope ()
@@ -201,12 +204,18 @@ let make ~sched ~kind ~feature ~owner : inst =
   ; kind
   ; feature
   ; owner
-  ; st = Signal.state sched (empty_vstate ())
+  ; st = Signal.state sched state
+  ; staging_current
   ; data_gen = ref 0
+  ; pending_data = ref None
+  ; pending_selection = ref None
   ; data_context_revision = ref (Runtime.model ()).Model.context_revision
   ; gallery_display_request = Ui_effect.request ()
   ; gallery_asset_request = Ui_effect.request ()
   }
+
+let make ~sched ~kind ~feature ~owner =
+  make_with_state ~sched ~kind ~feature ~owner (empty_vstate ())
 
 (* issue a new fetch generation — responses resolving under an older
    one are dropped *)
@@ -217,7 +226,9 @@ let new_fetch inst : int =
 
 let fetch_fresh inst gen =
   !(inst.data_gen) = gen
-  && (Runtime.model ()).Model.context_revision = !(inst.data_context_revision)
+  && match inst.staging_current with
+     | Some current -> current ()
+     | None -> (Runtime.model ()).Model.context_revision = !(inst.data_context_revision)
 
 let current_context () =
   let revision = (Runtime.model ()).Model.context_revision in
@@ -234,7 +245,10 @@ let current_view inst =
   fun () -> current () && (get inst).view_uuid = uuid
 
 (* publish a new vstate — the only way view state changes *)
-let set inst (s : vstate) = Runtime.signal_set inst.st s
+let set inst (s : vstate) =
+  match inst.staging_current with
+  | Some _ -> Signal.set inst.st s
+  | None -> Runtime.signal_set inst.st s
 
 let update inst f = set inst (f (get inst))
 
@@ -381,8 +395,8 @@ let filters_to_wire filters or_ =
     ]
 
 (* view-data context for the [:view-data uuid ctx] resource *)
-let ctx_of inst : W.t =
-  let s = get inst in
+let ctx_of ?state inst : W.t =
+  let s = match state with Some state -> state | None -> get inst in
   let base =
     [ (W.kw "feature-type", W.Keyword inst.feature)
     ; (W.kw "sorting", sorting_to_wire s.sorting)
@@ -607,6 +621,8 @@ let persist_group_sort_by_ident inst ident f =
    this record) *)
 type ops =
   { o_refresh : inst -> unit
+  ; o_select_view : inst -> Views_wire.view_ent -> unit
+  ; o_reconfigure : inst -> (vstate -> vstate) -> (unit -> unit) -> unit
   ; o_refresh_src : inst -> string -> unit
   ; o_create_view : inst -> unit
   ; o_rename_box : inst -> Views_wire.view_ent -> Lui_elements.t

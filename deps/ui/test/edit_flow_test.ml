@@ -1786,9 +1786,11 @@ let test_navigation_retires_dirty_editor (h : host) =
     ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
   Ui_services.nav_set_hash "#/page/navigation-target";
   Router.resolve ();
-  check "navigation begins with a legitimately empty destination page store"
-    ((Runtime.model ()).Model.route = Model.Page "navigation-target"
-     && (Runtime.model ()).Model.route_page = None);
+  check "navigation retains the source page while destination data is pending"
+    ((Runtime.model ()).Model.route <> Model.Page "navigation-target"
+     && Option.exists (fun page -> List.exists
+          (fun block -> block.Model.block_uuid = Some "b1") page.Model.page_blocks)
+          (Runtime.model ()).Model.route_page);
   check "navigation retires the source editor before its save resolves"
     (S.editing () = None);
   h.restore { (h.snapshot ()) with Model.repo = Some "navigation-other-graph";

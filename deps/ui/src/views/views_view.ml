@@ -143,7 +143,7 @@ let body_eq (a : V.vstate) (b : V.vstate) =
   && a.V.group_sort_by = b.V.group_sort_by
   && a.V.group_desc = b.V.group_desc
   && a.V.sorting = b.V.sorting
-  && a.V.loading = b.V.loading
+  && (a.V.data <> Wr.VEmpty || a.V.loading = b.V.loading)
   && a.V.query_rows = b.V.query_rows
   && a.V.query_scalar_rows = b.V.query_scalar_rows
   && a.V.query_view = b.V.query_view
@@ -367,6 +367,14 @@ let copy_blocks src =
   Hashtbl.iter (Hashtbl.add dst) src;
   dst
 
+let share_blocks old blocks =
+  if Hashtbl.length old = Hashtbl.length blocks
+     && Hashtbl.fold
+          (fun uuid block same -> same && Hashtbl.find_opt old uuid = Some block)
+          blocks true
+  then old
+  else blocks
+
 let fail_view inst gen () =
   if V.fetch_fresh inst gen then
     V.update inst (fun s -> { s with V.loading = false; view_error = Some "" })
@@ -402,57 +410,45 @@ let collapsed_updates_for_list_rows row_uuids blocks =
     blocks;
   !add, !rem
 
-(* [~merge] copies the previous table into a fresh one so [blocks ==]
-   changes and a refetch does not wipe rows already on screen.
-   [~set_limit] is published in that same update: the body must not
-   mount a wider prefix until those entities are in the table.
-   [~fresh] drops a response whose snapshot was superseded. [~finally]
-   runs on success and on worker failure so the batch ticket clears. *)
-let load_blocks ?(merge = false) ?set_limit ?(fresh = fun () -> true)
+(* Hydrate the requested window without publishing any intermediate state. *)
+let fetch_blocks ?(merge = false) ?(fresh = fun () -> true)
     ?(on_error = fun () -> ())
-    ?(finally = fun () -> ()) inst uuids f =
+    ?(finally = fun () -> ()) (state : V.vstate) ~list_row_uuids uuids f =
   let rec references acc = function
     | W.Uuid uuid -> uuid::acc
     | W.Array values | W.List values | W.Set values -> List.fold_left references acc values
     | _ -> acc in
   let filter_refs=List.fold_left (fun acc (clause:V.filter_clause) ->
-    match clause.c_val with Some value -> references acc value | None -> acc) [] (V.get inst).V.filters in
+    match clause.c_val with Some value -> references acc value | None -> acc) [] state.V.filters in
   let uuids=dedupe_uuids (uuids @ List.rev filter_refs) in
-  let state = V.get inst in
-  let list_row_uuids =
-    if state.V.display_type = "list" then row_uuids_of state.V.data else []
-  in
+  let list_row_uuids = if state.V.display_type = "list" then list_row_uuids else [] in
   let child_uuids = Hashtbl.create (max 1 (List.length list_row_uuids)) in
   List.iter
     (fun uuid -> Hashtbl.replace child_uuids uuid ())
     list_row_uuids;
   let apply ?loaded_wire blocks =
     Fun.protect ~finally (fun () ->
-        if fresh () then begin
-          Option.iter
-            (fun loaded_wire ->
-              if list_row_uuids <> [] then begin
-                let add, rem =
-                  collapsed_updates_for_list_rows list_row_uuids loaded_wire
-                in
-                Outliner_ops.merge_collapsed ~current:fresh add rem
-              end)
-            loaded_wire;
-          V.update inst (fun s ->
-              let s = { s with V.blocks } in
-              match set_limit with
-              | None -> s
-              | Some n -> { s with V.fetch_limit = n });
-          if fresh () then f ()
-        end)
+        if fresh () then
+          let apply_collapsed ~current =
+            Option.iter
+              (fun loaded_wire ->
+                if list_row_uuids <> [] then begin
+                  let add, rem =
+                    collapsed_updates_for_list_rows list_row_uuids loaded_wire
+                  in
+                  Outliner_ops.merge_collapsed ~current add rem
+                end)
+              loaded_wire
+          in
+          f (share_blocks state.V.blocks blocks) apply_collapsed)
   in
   if not (fresh ()) then finally ()
   else if uuids = [] then
     apply
-      (if merge then copy_blocks (V.get inst).V.blocks else Hashtbl.create 64)
+      (if merge then state.V.blocks else Hashtbl.create 0)
   else
     let blocks =
-      if merge then copy_blocks (V.get inst).V.blocks
+      if merge then copy_blocks state.V.blocks
       else Hashtbl.create (max 16 (List.length uuids))
     in
     Db.get_blocks uuids ~metadata:true
@@ -468,12 +464,20 @@ let load_blocks ?(merge = false) ?set_limit ?(fresh = fun () -> true)
           bs;
         apply ~loaded_wire:bs blocks)
 
-let load_props inst f =
-  let gen = !(inst.V.data_gen) in
-  if (V.get inst).V.props_loaded then f ()
+let load_blocks ?(merge = false) ?(fresh = fun () -> true)
+    ?(finally = fun () -> ()) ?fetch_limit ?(list_row_uuids = []) inst uuids f =
+  fetch_blocks ~merge ~fresh ~finally (V.get inst) ~list_row_uuids uuids
+    (fun blocks collapse ->
+      collapse ~current:fresh;
+      V.update inst (fun s ->
+        { s with V.blocks; fetch_limit = Option.value fetch_limit ~default:s.V.fetch_limit });
+      f ())
+
+let fetch_props (state : V.vstate) ~fresh ~on_error f =
+  if state.V.props_loaded then f state.V.all_props
   else
-    Db.get_all_properties ~on_error:(fail_view inst gen) (fun props ->
-      if V.fetch_fresh inst gen then begin
+    Db.get_all_properties ~on_error (fun props ->
+      if fresh () then begin
         let all_props = Hashtbl.create 17 in
         List.iter
           (fun p ->
@@ -484,23 +488,17 @@ let load_props inst f =
             | Some id -> Hashtbl.replace all_props id p
             | None -> ())
           props;
-        V.update inst (fun s -> { s with V.props_loaded = true; all_props });
-        if V.fetch_fresh inst gen then f () end)
+        f all_props
+      end)
 
-let build_columns inst =
-  let gen = !(inst.V.data_gen) in
-  let apply props =
-    if V.fetch_fresh inst gen then begin
-      let columns = Views_table.build_columns inst props in
-      V.update inst (fun s -> { s with V.columns })
-    end
-  in
+let fetch_column_properties inst ~fresh ~on_error all_props f =
+  let apply asset_class props = if fresh () then f ~asset_class props in
   match inst.V.kind with
   | V.KTagPage owner_uuid ->
       (* cljs objects.cljs build-class-object-columns: the Asset class
          gets an extra "File" column — detect it by the class ident *)
-      Db.get_blocks [ owner_uuid ] ~on_error:(fail_view inst gen) (fun ents ->
-        if V.fetch_fresh inst gen then begin
+      Db.get_blocks [ owner_uuid ] ~on_error (fun ents ->
+        if fresh () then begin
           let asset_class =
             match ents with
             | [ e ] ->
@@ -509,157 +507,128 @@ let build_columns inst =
                 = Some "logseq.class/Asset"
             | _ -> false
           in
-          V.update inst (fun s -> { s with V.asset_class });
           (* thread-api entity refs take lookup-refs, not bare uuids *)
           Db.get_class_properties
-            ~on_error:(fail_view inst gen)
+            ~on_error
             (W.List [ W.Keyword "block/uuid"; W.Uuid owner_uuid ])
-            apply end)
+            (apply asset_class) end)
   | V.KPropertyPage owner_uuid ->
       (* cljs build-property-object-columns: the property itself is the
          only property column *)
-      Db.get_all_properties ~on_error:(fail_view inst gen) (fun props ->
-          apply
-            (List.filter
-               (fun p -> W.map_get_uuid p "block/uuid" = Some owner_uuid)
-               props))
-  | _ -> apply []
+      let props = Hashtbl.fold (fun _ prop acc ->
+        if W.map_get_uuid prop "block/uuid" = Some owner_uuid then prop :: acc
+        else acc) all_props [] in
+      apply false props
+  | _ -> apply false []
 
-(* [fetch_limit] overrides the vstate's staged value — Signal.set is
-   pending until the next stabilize, so a same-tick [V.ctx_of] would
-   still read the old limit *)
-let load_view_data ?(fetch_limit = 0) ?(built_in=false) inst =
+(* Fetch using the next configuration, then install it with the result. *)
+let load_view_data ?(fetch_limit = 0) ?(built_in=false) ?on_ready ?(selecting=false)
+    ?(configure = Fun.id) ?(after = fun () -> ()) inst =
   let gen = V.new_fetch inst in
+  inst.V.pending_data := Some gen;
+  if selecting then inst.V.pending_selection := Some gen;
+  let state = configure (V.get inst) in
   let ctx =
-    match V.ctx_of inst, fetch_limit > 0 with
+    match V.ctx_of ~state inst, fetch_limit > 0 with
     | W.Map kvs, true ->
         W.Map
           ((W.kw "initial-row-count", W.Int fetch_limit)
           :: List.filter (fun (k, _) -> k <> W.kw "initial-row-count") kvs)
     | ctx, _ -> ctx
   in
-  let view_uuid = (V.get inst).V.view_uuid in
+  let view_uuid = state.V.view_uuid in
   let key = Db.key_view_data view_uuid ctx in
-  let apply = function
-      | _ when not (V.fetch_fresh inst gen) ->
-          (* stale response — a newer fetch (tab switch, filters,
-             refresh) already superseded this request *)
-          ()
+  let fresh () = V.fetch_fresh inst gen in
+  let finish update collapse =
+    if fresh () && !(inst.V.pending_data) = Some gen then begin
+      inst.V.pending_data := None;
+      inst.V.pending_selection := None;
+      let update s = update (configure s) in
+      match on_ready with
+      | Some ready -> ready (update (V.get inst), collapse)
       | None ->
-          fail_view inst gen ()
-      | Some v when W.get v "error" <> None ->
-          let error = Option.get (W.get v "error") in
-          let message = Option.get (W.map_get_string error "message") in
-          V.update inst (fun s ->
-              { s with V.data = Wr.VEmpty; view_error = Some message; loading = false })
-      | Some v ->
-          let d = Wr.decode_view_data v in
-          let continue () =
-            if V.fetch_fresh inst gen then
-              load_props inst (fun () ->
-                if V.fetch_fresh inst gen then build_columns inst)
-          in
-          if ref_kind inst then begin
-            (* The worker may return a prefix (linked refs send
-               initial-row-count) or the full uuid list. [items_count]
-               is the wire total so the header stays exact while
-               get-blocks only the staged window. fetch_limit stays 0
-               until the first entities land, so the body mounts no
-               rows and no Loading text. A growth keeps the prefix
-               already on screen. *)
-            let decoded = Wr.row_count d in
-            let wire_count =
-              Option.value (W.map_get_int v "count") ~default:0
-            in
-            let items_count =
-              if wire_count > 0 then wire_count else decoded
-            in
-            let staged =
-              if fetch_limit > 0 then fetch_limit else Wr.ref_window
-            in
-            let n = min staged decoded in
-            let first = Wr.row_window d ~start:0 ~stop:n in
-            let prev_limit = (V.get inst).V.fetch_limit in
-            let growing = fetch_limit > prev_limit && prev_limit > 0 in
-            let have =
-              n > 0
-              && List.for_all
-                   (fun u -> Hashtbl.mem (V.get inst).V.blocks u)
-                   first.Wr.rows
-            in
-            V.update inst (fun s ->
-                { s with
-                  V.data = d
-                ; view_error = None
-                ; loading = false
-                ; items_count
-                ; fetch_limit =
-                    (if have then n else if growing then s.V.fetch_limit else 0)
-                ; ref_pages_count = Wr.decode_ref_counts v
-                ; query_idents =
-                    (match d with
-                     | Wr.VFlat { qprops; _ } -> qprops
-                     | _ -> s.V.query_idents)
-                });
-            if n = 0 || have then begin
-              continue ();
-              kick_page_extras inst
-            end
-            else
-              let ticket = ref_begin inst in
-              let uuids = dedupe_uuids (first.Wr.rows @ first.Wr.headers) in
-              (* Kick only from the callback. Invoking the count at
-                 the same time as get-blocks races two HTTP threads,
-                 and the count was winning and delaying the rows. *)
-              load_blocks ~merge:growing ~set_limit:n
-                ~fresh:(fun () -> V.fetch_fresh inst gen)
-                ~on_error:(fail_view inst gen)
-                ~finally:(fun () -> ref_end inst ticket)
-                inst uuids (fun () ->
-                  continue ();
-                  kick_page_extras inst)
-          end
-          else begin
-            V.update inst (fun s ->
-                { s with
-                  V.data = d
-                ; view_error = None
-                ; loading = false
-                ; ref_pages_count = Wr.decode_ref_counts v
-                ; query_idents =
-                    (match d with
-                     | Wr.VFlat { qprops; _ } -> qprops
-                     | _ -> s.V.query_idents)
-                });
-            let uuids =
-              (* group-value entity uuids ride along — the group header
-                 titles resolve through inst.blocks like row titles *)
-              row_uuids_of d
-              @ (match d with
-                 | Wr.VGrouped gs ->
-                     List.filter_map
-                       (fun g -> Wr.group_value_uuid g.Wr.gv)
-                       gs
-                 | Wr.VGroupedList gs ->
-                     List.filter_map
-                       (fun g -> Wr.group_value_uuid g.Wr.glv)
-                       gs
-                 | _ -> [])
-              @ (match (V.get inst).V.query_view with
-                 | W.Nil -> []
-                 | v -> Views_query.collect_uuids v [])
-            in
-            load_blocks ~fresh:(fun () -> V.fetch_fresh inst gen)
-              ~on_error:(fail_view inst gen)
-              inst uuids continue
-          end
+          collapse ~current:fresh;
+          V.update inst update;
+          kick_page_extras inst;
+          after ()
+    end
+  in
+  let no_collapse ~current:_ = () in
+  let on_error () =
+    finish (fun s -> { s with V.loading = false; view_error = Some "" }) no_collapse
+  in
+  let apply = function
+    | _ when not (fresh ()) -> ()
+    | None -> on_error ()
+    | Some v when W.get v "error" <> None ->
+        let error = Option.get (W.get v "error") in
+        let message = Option.get (W.map_get_string error "message") in
+        finish (fun s ->
+            { s with V.data = Wr.VEmpty; view_error = Some message; loading = false })
+          no_collapse
+    | Some v ->
+        let data = Wr.decode_view_data v in
+        let decoded = Wr.row_count data in
+        let items_count = max decoded
+            (Option.value (W.map_get_int v "count") ~default:0) in
+        let query_idents = match data with
+          | Wr.VFlat { qprops; _ } -> qprops
+          | _ -> state.V.query_idents
+        in
+        let ref_pages_count = Wr.decode_ref_counts v in
+        let limit, row_uuids, uuids =
+          if ref_kind inst then
+            let limit = min decoded
+                (max Wr.ref_window (max state.V.fetch_limit fetch_limit)) in
+            let window = Wr.row_window data ~start:0 ~stop:limit in
+            (limit, window.Wr.rows, window.Wr.rows @ window.Wr.headers)
+          else
+            let rows = row_uuids_of data in
+            let headers = match data with
+              | Wr.VGrouped gs ->
+                  List.filter_map (fun g -> Wr.group_value_uuid g.Wr.gv) gs
+              | Wr.VGroupedList gs ->
+                  List.filter_map (fun g -> Wr.group_value_uuid g.Wr.glv) gs
+              | _ -> [] in
+            let uuids = Views_query.collect_uuids state.V.query_view headers in
+            (max state.V.fetch_limit fetch_limit, rows, rows @ uuids)
+        in
+        let blocks_ready = ref None and columns_ready = ref None in
+        let commit () =
+          match !blocks_ready, !columns_ready with
+          | Some (blocks, collapse), Some (all_props, asset_class, columns)
+              ->
+              finish (fun s ->
+                { s with V.data; blocks; columns; asset_class; all_props
+                ; props_loaded = true; loading = false; view_error = None
+                ; items_count; fetch_limit = limit; ref_pages_count; query_idents })
+                collapse
+          | _ -> ()
+        in
+        let finally =
+          if ref_kind inst then
+            let ticket = ref_begin inst in
+            fun () -> ref_end inst ticket
+          else fun () -> ()
+        in
+        fetch_blocks ~fresh ~on_error ~finally state ~list_row_uuids:row_uuids uuids
+          (fun blocks collapse ->
+            blocks_ready := Some (blocks, collapse);
+            commit ());
+        fetch_props state ~fresh ~on_error (fun all_props ->
+          fetch_column_properties inst ~fresh ~on_error all_props
+            (fun ~asset_class props ->
+              let state = { state with V.query_idents; all_props; asset_class } in
+              let columns = Views_table.build_columns ~state inst props in
+              columns_ready := Some (all_props, asset_class, columns);
+              commit ()))
   in
   if built_in then begin
     let repo = Db.repo () in
     ignore ((let* entities = Runtime.invoke3 "thread-api/pull-many"
         (W.String repo) (W.String "[:db/id]")
         (W.Array (List.map (fun uuid -> W.Array [W.kw "block/uuid"; W.Uuid uuid])
-          (V.get inst).V.query_rows)) in
+          state.V.query_rows)) in
       Outliner_ops.check_loader_result entities;
       if not (V.fetch_fresh inst gen) then Js.Promise.resolve () else
       let fields = match ctx with W.Map fields -> fields | _ -> assert false in
@@ -672,7 +641,7 @@ let load_view_data ?(fetch_limit = 0) ?(built_in=false) inst =
           W.Int (Option.get (W.map_get_int entity "db/id"))) (W.elems entities))) :: fields in
       let* data = Runtime.invoke3 "thread-api/get-view-data" (W.String repo) W.Nil (W.Map fields) in
       Outliner_ops.check_loader_result data;
-      apply (Some data); Js.Promise.resolve ()) |> Db.catch_quiet ~on_error:(fail_view inst gen))
+      apply (Some data); Js.Promise.resolve ()) |> Db.catch_quiet ~on_error)
   end else if Ui_services.env_publishing () && view_uuid = "" then
     let repo = Db.repo () in
     let owner_ref = match inst.V.owner with
@@ -696,17 +665,28 @@ let load_view_data ?(fetch_limit = 0) ?(built_in=false) inst =
           (W.String repo) W.Nil (W.Map fields) in
       Outliner_ops.check_loader_result data;
       apply (Some data);
-      Js.Promise.resolve ()) |> Db.catch_quiet ~on_error:(fail_view inst gen))
-  else Db.snapshots ~on_error:(fail_view inst gen)
+      Js.Promise.resolve ()) |> Db.catch_quiet ~on_error)
+  else Db.snapshots ~on_error
     ~f:(fun snap -> apply (Db.snapshot_value snap key))
     [ Db.resource_view_data view_uuid ctx ]
 
-let load_query_results ?(built_in=false) inst =
-  if (V.get inst).V.query_rows <> [] then load_view_data ~built_in inst
-  else begin
-    build_columns inst;
-    V.update inst (fun s -> { s with V.loading = false })
-  end
+let load_query_results ?(built_in=false) ?(after = fun () -> ()) inst configure =
+  let state = configure (V.get inst) in
+  if state.V.query_rows <> [] then load_view_data ~built_in ~configure ~after inst
+  else
+    let gen = !(inst.V.data_gen) in
+    let fresh () = V.fetch_fresh inst gen in
+    let columns = Views_table.build_columns ~state inst [] in
+    let uuids = Views_query.collect_uuids state.V.query_view [] in
+    let on_error () =
+      if fresh () then begin
+        V.update inst (fun s ->
+          { (Views_query.query_error "" (configure s)) with V.loading = false });
+        after ()
+      end in
+    fetch_blocks ~fresh ~on_error state ~list_row_uuids:[] uuids (fun blocks _ ->
+      V.update inst (fun s -> { (configure s) with V.blocks; columns; loading = false });
+      after ())
 
 let configured_query ~(page : Model.page) query : t =
  fun ctx parent ->
@@ -757,7 +737,7 @@ let configured_query ~(page : Model.page) query : t =
   let refresh () =
     if Ui_effect.alive ctx.Lui_ui.ui_scope then
       Views_query.run ~page_title:page.page_title ~built_in:true inst
-        (fun () -> load_query_results ~built_in:true inst) in
+        (load_query_results ~built_in:true inst) in
   let refresh_pending = ref false in
   let schedule_refresh () =
     if not !refresh_pending then begin
@@ -855,7 +835,7 @@ let refresh inst =
       if (V.get inst).V.query_rows = [] then
         V.update inst (fun s -> { s with V.loading = true });
       Views_query.refresh_block inst (fun () ->
-          Views_query.run inst (fun () -> load_query_results inst))
+          Views_query.run inst (load_query_results inst))
   | _ ->
       V.update inst (fun s -> { s with V.loading = true });
       (match inst.V.kind with
@@ -866,13 +846,20 @@ let refresh inst =
 (* ---------- view selection / CRUD ---------- *)
 
 let select_view inst v =
-  V.update inst (fun s ->
-      V.table_clear_selection (V.apply_view_entity s v));
-  refresh inst
+  let configure s = V.table_clear_selection (V.apply_view_entity s v) in
+  match inst.V.kind with
+  | V.KQuery _ ->
+      Views_query.run inst (fun results ->
+        load_query_results inst (fun s -> results (configure s)))
+  | _ -> load_view_data inst ~selecting:true ~configure
 
-let load_views inst ~on_done =
+let load_views ?(on_error = fun () -> ()) inst ~on_done =
   let gen = V.new_fetch inst in
-  let fail = fail_view inst gen in
+  let fail () =
+    if V.fetch_fresh inst gen then begin
+      fail_view inst gen ();
+      on_error ()
+    end in
   let key = Db.key_views inst.V.owner inst.V.feature in
   Db.snapshots
     ~on_error:fail
@@ -956,13 +943,31 @@ let create_view ~title ~uuid inst ~after =
 (* auto-create the default "All" view (cljs create-view! auto-triggered?);
    when the owner or $$$views page cannot be resolved the view settles
    into its empty state instead of staying on Loading *)
-let ensure_default_view inst =
+let ensure_default_view ?on_ready inst =
   let gen = !(inst.V.data_gen) in
   let current () = V.fetch_fresh inst gen in
-  let on_error = fail_view inst gen in
+  let settle f =
+    V.update inst f;
+    match on_ready with
+    | Some ready -> ready (V.get inst, (fun ~current:_ -> ()))
+    | None -> kick_page_extras inst
+  in
+  let on_error () =
+    if current () then
+      settle (fun s -> { s with V.loading = false; view_error = Some "" })
+  in
+  let load () =
+    match on_ready with
+    | Some ready -> load_view_data ~on_ready:ready inst
+    | None -> refresh inst
+  in
+  let select v =
+    V.update inst (fun s -> V.table_clear_selection (V.apply_view_entity s v));
+    load ()
+  in
   match (V.get inst).V.views with
-  | v :: _ -> select_view inst v
-  | [] when Ui_services.env_publishing () -> refresh inst
+  | v :: _ -> select v
+  | [] when Ui_services.env_publishing () -> load ()
   | [] ->
       owner_uuid inst ~on_error (function
         | _ when not (current ()) -> ()
@@ -978,15 +983,15 @@ let ensure_default_view inst =
                     ~uuid ~page_uuid:vpuuid
                     ~owner_uuid:ouuid ~feature_type:inst.V.feature
                     ~after:(fun () ->
-                      load_views inst ~on_done:(fun () ->
+                      load_views inst ~on_error:(fun () -> settle Fun.id) ~on_done:(fun () ->
                           match (V.get inst).V.views with
-                          | v :: _ -> select_view inst v
+                          | v :: _ -> select v
                           | [] ->
                               V.update inst
                                 (fun s -> { s with V.view_uuid = uuid });
-                              refresh inst)) ()
+                              load ())) ()
               | None ->
-                  V.update inst (fun s -> { s with V.loading = false }))
+                  settle (fun s -> { s with V.loading = false }))
             in
             if inst.V.kind = V.KLinkedRefs then
               let key = Db.key_ref_count ouuid in
@@ -995,12 +1000,11 @@ let ensure_default_view inst =
                   match Db.snapshot_value snap key with
                   | Some (W.Int count) when count > 0 -> create ()
                   | Some (W.Int 0) ->
-                      V.update inst (fun s -> {s with V.loading=false; items_count=0;
-                        data=Wr.VGroupedList []; view_error=None});
-                      kick_page_extras inst
+                      settle (fun s -> {s with V.loading=false; items_count=0;
+                        data=Wr.VGroupedList []; view_error=None})
                   | _ -> invalid_arg "Missing linked-reference count before default view creation")
             else create ()
-        | None -> V.update inst (fun s -> { s with V.loading = false }))
+        | None -> settle (fun s -> { s with V.loading = false }))
 
 (* ---------- actions ---------- *)
 
@@ -1065,10 +1069,9 @@ let load_more_refs inst =
       let ticket = ref_begin inst in
       let next = Wr.row_window s.V.data ~start:s.V.fetch_limit ~stop in
       let uuids = dedupe_uuids (next.Wr.rows @ next.Wr.headers) in
-      load_blocks ~merge:true ~set_limit:stop
-        ~fresh:(fun () -> V.fetch_fresh inst gen)
-        ~finally:(fun () -> ref_end inst ticket)
-        inst uuids (fun () -> ())
+      let fresh () = V.fetch_fresh inst gen in
+      load_blocks ~merge:true ~fresh ~list_row_uuids:next.Wr.rows ~fetch_limit:stop
+        ~finally:(fun () -> ref_end inst ticket) inst uuids ignore
   else
     let stop = min total (s.V.fetch_limit + Wr.ref_window) in
     load_view_data ~fetch_limit:stop inst
@@ -1079,13 +1082,13 @@ let load_more_refs inst =
    offset-view-row-count). Reference features window the decoded uuids
    instead of resending the snapshot. *)
 let load_more_rows inst =
-  if ref_kind inst then load_more_refs inst
+  if Option.exists (V.fetch_fresh inst) !(inst.V.pending_data) then ()
+  else if ref_kind inst then load_more_refs inst
   else
     match (V.get inst).V.data with
     | Wr.VFlat { rows; count; _ }
       when List.length rows < count ->
         let limit = min count (2 * List.length rows) in
-        V.update inst (fun s -> { s with V.fetch_limit = limit });
         load_view_data ~fetch_limit:limit inst
     | _ -> ()
 
@@ -1221,15 +1224,17 @@ let add_new_object inst =
 let install_ops () =
   V.install_ops
     { V.o_refresh = refresh
+    ; o_select_view = select_view
+    ; o_reconfigure =
+        (fun inst configure after ->
+          match inst.V.kind with
+          | V.KQuery _ -> load_query_results ~after inst configure
+          | _ -> load_view_data ~configure ~after inst)
     ; o_refresh_src =
         (fun inst src ->
-          (* the caller supplies the fresh query source — skip the
-             get_blocks re-read and evaluate immediately; the reactive repaints
-             as soon as rows land instead of waiting for the row-data
-             roundtrip *)
-          V.update inst
-            (fun s -> { s with V.qsrc = src; loading = false });
-          Views_query.run inst (fun () -> load_query_results inst))
+          (* The caller supplies the query source, so skip re-reading its block. *)
+          Views_query.run ~source:src inst (fun results ->
+            load_query_results inst (fun s -> results { s with V.qsrc = src })))
     ; o_create_view =
         (fun inst ->
           let uuid = Ui_services.env_random_uuid () in
@@ -1313,7 +1318,49 @@ let query_title_el ~block_uuid ~(title : t option) : t =
     ; reactive ~equal:body_eq (query_settings_el inst) (sig_of inst)
     ] ctx parent
 
-let view_with_virtualization ~virtualize ~kind ~owner : t =
+type prepared =
+  { kind : V.inst_kind
+  ; owner : W.t
+  ; state : V.vstate
+  ; collapse : current:(unit -> bool) -> unit
+  }
+
+let prepare ~current ~kind ~owner =
+  let inst = V.make_with_state ~staging_current:current ~sched:(Signal.scheduler ())
+      ~kind ~owner ~feature:(feature_of_kind kind) (V.empty_vstate ()) in
+  Js.Promise.make (fun ~resolve ~reject:_ ->
+    let settled = ref false in
+    let ready (state, collapse) =
+      if current () && not !settled then begin
+        settled := true;
+        resolve { kind; owner; state; collapse } [@u]
+      end
+    in
+    load_views inst
+      ~on_error:(fun () -> ready (V.get inst, fun ~current:_ -> ()))
+      ~on_done:(fun () -> ensure_default_view ~on_ready:ready inst))
+
+(* One handoff from the router to the destination's mounted view. *)
+let route_views = ref None
+
+let publish_prepared ~repo ~route views =
+  let current () =
+    Runtime.repo () = repo && Runtime.route () = route
+  in
+  List.iter (fun view -> view.collapse ~current) views;
+  route_views := Some (repo, route, views)
+
+let take_prepared ~kind ~owner =
+  let model = Runtime.model () in
+  match !route_views with
+  | Some (repo, route, views) when repo = Runtime.repo () && route = model.Model.route ->
+      let matches view = view.kind = kind && view.owner = owner in
+      let found = List.find_opt matches views in
+      route_views := Some (repo, route, List.filter (fun view -> not (matches view)) views);
+      found
+  | _ -> None
+
+let view_with_virtualization ~initial ~virtualize ~kind ~owner : t =
  fun ctx parent ->
   let sched = ctx.Lui_ui.ui_scheduler in
   let repo = Runtime.repo () in
@@ -1321,7 +1368,11 @@ let view_with_virtualization ~virtualize ~kind ~owner : t =
     match kind with
     | V.KQuery { block_uuid } -> query_inst ~sched ~kind ~owner block_uuid
     | _ ->
-        (V.make ~sched ~kind ~feature:(feature_of_kind kind) ~owner, true)
+        let state = match initial with
+          | Some prepared -> prepared.state
+          | None -> V.empty_vstate ()
+        in
+        (V.make_with_state ~sched ~kind ~feature:(feature_of_kind kind) ~owner state, true)
   in
   let inst =
     { inst with
@@ -1334,20 +1385,20 @@ let view_with_virtualization ~virtualize ~kind ~owner : t =
   (* defer to post-mount: refresh flushes signals, which must not run
      while the mount is still emitting ops (a microtask, so the current
      mount + its enclosing flush settle first) *)
-  ignore
-    Js.Promise.(
-      resolve ()
-      |> then_ (fun () ->
+  Outline_viewport_state.after_attachment ctx (fun () ->
           if Ui_effect.alive ctx.Lui_ui.ui_scope && Runtime.repo () = repo then
-          (match kind, fresh with
+          (match kind, initial with
            | V.KQuery _, _ -> refresh inst
-           | _, true ->
+           | V.KLinkedRefs, Some _ ->
+               Views_head.load_ref_filters inst;
+               kick_page_extras inst
+           | _, Some _ -> ()
+           | _, None ->
                load_views inst ~on_done:(fun () ->
-                   ensure_default_view inst)
-           | _ -> ());
-          resolve ()));
+                   ensure_default_view inst)));
   Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
       Hashtbl.remove live inst.V.id;
+      Hashtbl.remove extras_once inst.V.id;
       Editor_state.clear_collapse_scope ~descendants:true ~scope:inst.V.collapse_scope ();
       match inst.V.kind with
       | V.KQuery _ -> ()
@@ -1365,8 +1416,18 @@ let view ~kind ~owner : t =
   let anchor = box ~display:`contents [] ctx parent in
   Outline_viewport_state.after_attachment ctx (fun () ->
     let virtualize = not (Outline_viewport_state.inside_rows ctx (Some anchor)) in
-    ignore (view_with_virtualization ~virtualize ~kind ~owner ctx (Some anchor)));
+    ignore (view_with_virtualization ~initial:None ~virtualize ~kind ~owner ctx (Some anchor)));
   anchor
+
+(* Route placements know their row ownership before attachment. *)
+let route_view ~virtualize ~kind ~owner : t =
+ fun ctx parent ->
+  match take_prepared ~kind ~owner with
+  | None -> view ~kind ~owner ctx parent
+  | Some _ as initial ->
+      let anchor = box ~display:`contents [] ctx parent in
+      ignore (view_with_virtualization ~initial ~virtualize ~kind ~owner ctx (Some anchor));
+      anchor
 
 (* Toggle the raw-source editor of the cached query instance. *)
 let toggle_query_editor ~block_uuid =
@@ -1387,9 +1448,11 @@ let refresh_live_insts () =
           if Hashtbl.mem live inst.V.id then begin
             let s = V.get inst in
             match List.find_opt (fun v -> v.Wr.vu = s.V.view_uuid) s.V.views with
+            | Some v when s.V.view_ent = Some v -> refresh inst
             | Some v ->
-                V.update inst (fun s -> V.apply_view_entity s v);
-                refresh inst
+                (match inst.V.kind with
+                 | V.KQuery _ -> refresh inst
+                 | _ -> load_view_data inst ~configure:(fun s -> V.apply_view_entity s v))
             | None -> ensure_default_view inst
           end)) live)
 

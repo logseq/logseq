@@ -965,8 +965,8 @@ let configured_journal_queries (h : (_, _) Shared_scenarios_views.host) ~before_
     =Some ("ls-block-" ^ uuid)) (M.all_nodes mounted.S.tree) in
   h.after 30 (fun () ->
     S.flush mounted;
-    check "Initial configured query counts arrive before held view data"
-      (header mounted<>None && List.mem "thread-api/get-view-data" (h.pending ()));
+    check "Initial configured query results wait for their view data"
+      (header mounted=None && List.mem "thread-api/get-view-data" (h.pending ()));
     ignore (Lui_app.send mounted.S.app (Action.Journals_loaded [page]));
     S.flush mounted;
     h.release "thread-api/get-view-data";
