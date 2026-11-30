@@ -1,7 +1,7 @@
 #include <caml/alloc.h>
 #include <caml/mlvalues.h>
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -25,7 +25,7 @@ static bool has_usable_address(const struct sockaddr *address) {
 
 CAMLprim value logseq_native_network_online(value unit) {
   (void)unit;
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
   struct ifaddrs *interfaces;
   if (getifaddrs(&interfaces) != 0) return Val_none;
 
