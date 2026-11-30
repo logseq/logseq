@@ -42,7 +42,7 @@ let set_public uuid value =
   if repo () = graph then reload ();
   Js.Promise.resolve ()
 
-let rename uuid new_title =
+let rename ?(finish_title_edit = fun _ -> None) uuid new_title =
   if String.trim new_title = "" then Js.Promise.resolve ()
   else
     let graph = repo () and route = Runtime.route ()
@@ -50,10 +50,20 @@ let rename uuid new_title =
     let current_page = match (Runtime.model ()).Model.route_page with
       | Some page -> page.Model.page_uuid = Some uuid
       | None -> false in
-    let* _ =
-      Sdk_util.apply_op "rename-page"
-        [ Wire.Uuid uuid; Wire.String new_title ]
+    (* Finish the editor transaction before refreshing data or replacing
+       the route, either of which can unmount the title editor. *)
+    let rec write title =
+      let* _ =
+        Sdk_util.apply_ops_for_repo ~refresh:false graph
+          [ Wire.Array [ Wire.Keyword "rename-page"
+                       ; Wire.Array [ Wire.Uuid uuid; Wire.String title ] ] ]
+          (Wire.Map [])
+      in
+      match finish_title_edit title with
+      | Some newer_title -> write newer_title
+      | None -> Js.Promise.resolve ()
     in
+    let* () = write new_title in
     if repo () <> graph || Runtime.route () <> route || Ui_services.nav_hash () <> hash
     then Js.Promise.resolve ()
     else begin

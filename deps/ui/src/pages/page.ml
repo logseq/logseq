@@ -214,21 +214,36 @@ let title_editor (page : Model.page) : t =
      | _ -> ());
     Runtime.flush ()
   in
-  let saving = ref None in
+  let saving = ref None and select_on_save = ref false in
+  let saved_title = ref page.page_title in
+  let draft () = String.trim (Runtime.signal_get model_st).Edit_model.source in
+  let finish_title_edit saved =
+    saved_title := saved;
+    if not (Ui_effect.alive scope) then None
+    else
+      let value = draft () in
+      if value <> "" && value <> saved then Some value
+      else begin
+        discard ~select:!select_on_save ();
+        None
+      end
+  in
   let commit ?(select = false) () =
     match !saving with
-    | Some write -> write
+    | Some write ->
+        select_on_save := !select_on_save || select;
+        write
     | None ->
-        let value = String.trim (Runtime.signal_get model_st).Edit_model.source in
+        let value = draft () in
         match page.page_uuid with
-        | Some u when not page.page_built_in && value <> "" && value <> page.page_title ->
-            let write = Page_ops.rename u value in
+        | Some u when not page.page_built_in && value <> "" && value <> !saved_title ->
+            select_on_save := select;
+            let write = Page_ops.rename ~finish_title_edit u value in
             saving := Some write;
             ignore
               (write
                |> Js.Promise.then_ (fun () ->
                  saving := None;
-                 if Ui_effect.alive scope then discard ~select ();
                  Js.Promise.resolve ())
                |> Js.Promise.catch (fun _ ->
                  (* The worker reports rejected names. Keep the draft open. *)
@@ -286,15 +301,18 @@ let title_editor (page : Model.page) : t =
   in
   let id = "editor-edit-block-" ^ uuid in
   if Lui_ui.host ctx = Lui_protocol.GenericHost then begin
-    let commit () = commit () in
-    Page_ops.register_title_commit ~scope commit;
-    (* The retained editor has no browser blur on outside clicks. Start the
-       same commit before delegated click handlers can leave this page. *)
-    Ui_services.dom_subscribe_document_event ~scope ~capture:true "click" (fun ev ->
+    let commit_on_leave () = commit () in
+    Page_ops.register_title_commit ~scope commit_on_leave;
+    (* A retained button can navigate on press before the synthesized
+       document click. Start on mouse down and also handle AX clicks. *)
+    let commit_outside ev =
       if ev.Ui_services.button = 0
          && not (Option.exists (fun target ->
            Option.is_some (target.Ui_services.closest ("#" ^ id))) ev.target)
-      then ignore (commit ()))
+      then ignore (commit_on_leave ())
+    in
+    Ui_services.dom_subscribe_document_event ~scope ~capture:true "mousedown" commit_outside;
+    Ui_services.dom_subscribe_document_event ~scope ~capture:true "click" commit_outside
   end;
   (Ui_parts.editor_wrapper ~key:"pt-edit" ~id
      ~on_appear:(fun _ ->
