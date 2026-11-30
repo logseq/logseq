@@ -121,7 +121,7 @@ Passed:
 
 Uncertain or caveated:
 
-- Property value commit/display feedback is confusing; the value eventually appeared, but the exact commit timing/gesture needs product-level UX review.
+- Property value commit/display feedback is confusing in both apps; the value eventually appeared, but the exact commit timing/gesture needs product-level UX review. Named property picker anchoring is fixed in this branch: native waits for asynchronous block measurement before choosing the picker position, so priority/status pickers open below the block like web instead of falling back to a centered modal. Real macOS validation passed for anchored priority selection and preserved the generic centered Add Property dialog.
 - Code-block hit testing/editing may be a UX issue beyond the known plain-text-vs-CodeMirror architecture difference.
 - Search palette footer text may differ because tips are randomized per mount; do not treat the original footer-text difference as a defect without a controlled comparison.
 - Page menu item differences (`Copy page URL`, publishing visibility) may be intentional host capability differences.

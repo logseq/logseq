@@ -1005,8 +1005,15 @@ let open_for_block_with_property ?context_revision ?scope ?view_parent ?on_close
      Js.Promise.resolve (Ok (prop, closed)))
   in
   (* cljs :editor/new-property {:property-key _} anchors at the block;
-     Centered would show the "Add or change property" dialog title. *)
-  let placement_for_block () =
+     Centered would show the "Add or change property" dialog title. The
+     native host answers rect() asynchronously, so wait for that
+     measurement instead of mistaking the first empty rect for a missing
+     anchor and opening a centered modal. *)
+  let open_value target p =
+    let open_now placement =
+      finish ();
+      open_at ?on_close ~remove:false ~phase:(Value_edit p) placement target
+    in
     match placement with
     | Centered -> (
         match
@@ -1014,16 +1021,25 @@ let open_for_block_with_property ?context_revision ?scope ?view_parent ?on_close
             (".ls-block[data-blockid='" ^ uuid ^ "']")
         with
         | Some blk ->
-            let rx, ry, rw, rh = blk.Ui_services.rect () in
-            if rx <> 0. || ry <> 0. || rw <> 0. || rh <> 0. then
-              Point (rx +. 24., ry +. rh +. 4.)
-            else Centered
-        | None -> Centered)
-    | other -> other
+            let rec open_measured tries_left =
+              if not (valid ()) then finish ()
+              else if tries_left > 0 && blk.Ui_services.rect_pending () then
+                ignore
+                  (Ui_services.timers_timeout
+                     (fun () -> open_measured (tries_left - 1)) 32)
+              else
+                let rx, ry, rw, rh = blk.Ui_services.rect () in
+                open_now
+                  (if rx <> 0. || ry <> 0. || rw <> 0. || rh <> 0. then
+                     Point (rx +. 24., ry +. rh +. 4.)
+                   else Centered)
+            in
+            open_measured 4
+        | None -> open_now Centered)
+    | other -> open_now other
   in
   ignore (let* result = lookup in
     let active = valid () in
-    finish ();
     (match result with
      | Ok (prop, closed) when active ->
          (match D.untag prop with
@@ -1032,13 +1048,14 @@ let open_for_block_with_property ?context_revision ?scope ?view_parent ?on_close
                 W.Map
                   ((W.Keyword "property/closed-values", closed) :: fields)
               in
-              open_at ?on_close ~remove:false ~phase:(Value_edit p)
-                (placement_for_block ())
+              open_value
                 { uuid; uuids; db_id = None; is_tag = false; title = "" }
-          | _ -> ())
+                p
+          | _ -> finish ())
      | Error error when active ->
-         Ui_services.log_error ("property lookup failed", error)
-     | _ -> ());
+         Ui_services.log_error ("property lookup failed", error);
+         finish ()
+     | _ -> finish ());
     Js.Promise.resolve ())
 
 let open_for_current () =
