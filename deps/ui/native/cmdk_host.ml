@@ -36,18 +36,6 @@ let cmd_of (c : Commands_data.cmd) : Svs.cmd =
   ; sc = Commands_data.display c.Commands_data.sc
   ; dev = c.Commands_data.dev }
 
-(* go_to_journals_target only ever yields #/ (Home) or #/all-journals *)
-let nav_target = function
-  | Model.Home -> Svs.Nav_home
-  | Model.Journals -> Svs.Nav_journals
-  | _ -> invalid_arg "Cmdk_host: unexpected journals target"
-
-let route_of_target = function
-  | Svs.Nav_home -> Model.Home
-  | Svs.Nav_journals -> Model.Journals
-  | Svs.Nav_all_graphs -> Model.All_graphs
-  | Svs.Nav_all_pages -> Model.All_pages
-
 let route_page () =
   match Runtime.route () with
   | Model.Page p | Model.Block_zoom p -> Some p
@@ -114,16 +102,8 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; mark_nav = Runtime.mark_nav
   ; nav_hash = Runtime.nav_hash
   ; on_page_loaded = Runtime.on_page_loaded
-  ; journals_target =
-      (fun () ->
-        task_of
-          (Js.Promise.then_
-             (fun (h, r) -> Js.Promise.resolve (h, nav_target r))
-             (Router.go_to_journals_target ())))
-  ; send_navigate =
-      (fun target -> Runtime.send (Action.Navigate_to (route_of_target target)))
+  ; journals_target = (fun () -> task_of (Router.go_to_journals_target ()))
   ; resolve_route = Router.resolve
-  ; scroll_to_top = Router.scroll_to_top
   ; jump_to_anchor = Router.jump_to_anchor
   ; set_input_value =
       (fun v ->

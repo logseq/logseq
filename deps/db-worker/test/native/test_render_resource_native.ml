@@ -2600,6 +2600,39 @@ let test_all_pages_view_data_returns_first_window_ids () =
        wire_eq (Transit_codec.of_string (Transit_codec.to_string r.raw)) r.raw
      with _ -> false)
 
+let test_all_pages_table_has_cells_at_every_scroll_position () =
+  let conn, _ = render_resource_fixture () in
+  let view_uuid = add_view conn "all-pages" in
+  let db = db_of conn in
+  let key extra =
+    wkey [ kw "view-data"; wu view_uuid
+         ; Wire.Map ((kw "feature-type", kw "all-pages")
+           :: (kw "sorting", sorting_title_asc) :: extra) ]
+  in
+  let baseline = call_resource db (key []) in
+  let projected =
+    call_resource db (key [ kw "all-pages-table?", Wire.Bool true
+                          ; kw "initial-row-count", Wire.Int 1
+                          ; kw "row-offset", Wire.Int 1 ]) in
+  let cells =
+    match slot_get (kw "table-rows") projected.value with
+    | Some (Wire.Array ([_] as rows)) -> rows
+    | _ -> Alcotest.fail "Expected one table row at the offset"
+  in
+  let row_uuid = function
+    | Wire.Array (Wire.String uuid :: _) -> Some (Wire.Uuid uuid)
+    | _ -> None
+  in
+  check "bounded projection preserves total and order"
+    (slot_get (kw "count") projected.value = slot_get (kw "count") baseline.value
+     && (match slot_get (kw "rows") baseline.value with
+         | Some (Wire.Array (_ :: row :: _)) -> List.filter_map row_uuid cells = [row]
+         | _ -> false)
+     && List.for_all (function
+       | Wire.Array [ _; Wire.Int _; _; Wire.String _;
+                      (Wire.Int _ | Wire.Nil); Wire.Array _; _; _ ] -> true
+       | _ -> false) cells)
+
 (* class-objects-view-data-returns-the-first-window-ids-without-row-snapshots-test *)
 let test_class_objects_view_data_returns_first_window_ids () =
   let conn, u = render_resource_fixture () in
@@ -3582,6 +3615,8 @@ let cases : unit Alcotest.test_case list =
       test_view_data_tolerates_matchless_filter_clause
   ; Alcotest.test_case "all-pages-view-data-returns-the-first-window-ids-without-row-snapshots-test" `Quick
       test_all_pages_view_data_returns_first_window_ids
+  ; Alcotest.test_case "all-pages-table-has-cells-at-every-scroll-position-test" `Quick
+      test_all_pages_table_has_cells_at_every_scroll_position
   ; Alcotest.test_case "class-objects-view-data-returns-the-first-window-ids-without-row-snapshots-test" `Quick
       test_class_objects_view_data_returns_first_window_ids
   ; Alcotest.test_case "all-pages-view-data-row-offset-returns-the-scrolled-window-without-remaining-ids-test" `Quick
