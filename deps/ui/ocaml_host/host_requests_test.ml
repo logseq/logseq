@@ -217,7 +217,10 @@ let () =
         Runtime.model_source := Some ms;
         Lui_elements.column
           (Render_inline.parse
-             "before {{img https://example.invalid/hiccup.png, 120, 60, testcls}} after"))
+             {|before {{img https://example.invalid/hiccup.png, 120, 60, unitless}}
+               {{img https://example.invalid/hiccup.png, "120px", "60px", pixels}}
+               [:img.fallback {:src "https://example.invalid/hiccup.png" :width 120
+                               :height 60 :style {:width 0 :height 90}}] after|}))
   in
   Fun.protect
     ~finally:(fun () ->
@@ -227,22 +230,27 @@ let () =
       ignore (Lui_app.start app);
       ignore (Lui_app.flush app);
       ignore (Lui_app.flush app);
-      let image =
-        List.find_opt
-          (fun id -> Lui_store.kind store id = "image")
-          (Lui_store.preorder store)
-      in
-      match image with
-      | None -> check "Native img macro mounts a typed image" false
-      | Some id ->
-          check "Native img macro uses the expanded URL"
-            (Lui_store.string_prop store id "url"
-             = Some "https://example.invalid/hiccup.png");
-          check "Native img macro preserves the expansion class"
-            (Lui_store.string_prop store id "style-class" = Some "testcls");
-          check "Native img macro maps explicit dimensions"
-            (Lui_store.int_prop store id "width" = Some 120
-             && Lui_store.int_prop store id "height" = Some 60));
+      List.iter
+        (fun (cls, width, height) ->
+          let image =
+            List.find_opt
+              (fun id ->
+                Lui_store.kind store id = "image"
+                && Lui_store.string_prop store id "style-class" = Some cls)
+              (Lui_store.preorder store)
+          in
+          match image with
+          | None -> failwith ("Native img macro must mount a typed image for " ^ cls)
+          | Some id ->
+              check "Native img macro uses the expanded URL"
+                (Lui_store.string_prop store id "url"
+                 = Some "https://example.invalid/hiccup.png");
+              check ("Native img macro dimensions for " ^ cls)
+                (Lui_store.int_prop store id "width" = width
+                 && Lui_store.int_prop store id "height" = height))
+        [ "unitless", None, None;
+          "pixels", Some 120, Some 60;
+          "fallback", Some 0, Some 60 ]);
   print_endline "native img macro typed image dimensions: OK"
 
 
