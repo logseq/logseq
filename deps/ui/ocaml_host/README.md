@@ -98,8 +98,9 @@ dispatch, and text-input paths. Standard editable fields support whole-value
 replacement through AXValue. An active custom block editor exposes an
 `AXTextArea` with its source text, caret, and selection. AppKit clients can
 read composed-character ranges and set the caret or selection in UTF-16
-units. The editor reports source lines and the editor's frame for range
-geometry. Wrapped visual-line ranges and per-character bounds are pending.
+units. The editor reports wrapped visual lines from the painted layout and
+uses logical lines while the layout is unavailable or marked text is active.
+Range bounds currently return the editor's frame.
 
 To smoke-test the Metal host, launch a local app bundle with fresh
 `LOGSEQ_ROOT_DIR` and `LOGSEQ_UI_STATE_DIR` directories, the explicit native

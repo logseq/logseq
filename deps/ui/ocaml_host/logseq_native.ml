@@ -2921,7 +2921,7 @@ let () =
     end else None
   in
   let ax_geometry = ref None in
-  let sync_accessibility () =
+  let sync_accessibility ~layout_current =
     match ax_bridge with
     | None -> ignore (Lui_a11y.sync a11y)
     | Some bridge ->
@@ -2984,11 +2984,19 @@ let () =
         Option.bind (editor_block id) (fun bid ->
           Option.map (fun (model : Edit_model.t) ->
             let anchor = Option.value model.anchor ~default:model.caret in
-            id, Lui_ax.{ text = model.source; anchor; caret = model.caret;
-                        editable = model.composition = None })
+            id, bid, Lui_ax.{ text = model.source; anchor; caret = model.caret;
+                             editable = model.composition = None })
             (Native_embed.editor_model bid))) in
+      let line_starts =
+        match editor with
+        | Some (sink, block_id, editor) when layout_current && editor.editable ->
+          (match Host_requests.accessibility_editor ~sink ~block_id ~source:editor.text with
+           | Some (e, ctx) -> Host_requests.accessibility_line_starts e ctx editor.text
+           | None -> [])
+        | _ -> [] in
       publish_accessibility (fun () ->
-        Lui_ax.set_text_editor bridge editor;
+        Lui_ax.set_text_editor ~line_starts bridge
+          (Option.map (fun (id, _, editor) -> id, editor) editor);
         if focus <> Lui_a11y.focused a11y then
           match focus with
           | Some id -> Lui_ax.set_focused bridge id
@@ -3178,6 +3186,8 @@ let () =
   let last_render = ref (perf_s ()) in
   let memory_replay_started = perf_s () in
   let allocation_started = perf_s () in
+  let layout_key () =
+    Lui_store.layout_rev store, Lui_host.invalidation_count host in
   let paint_frame () =
     host_req_repaint := false;
     (* Traffic lights: AppKit re-lays out the titlebar each frame. *)
@@ -3189,6 +3199,7 @@ let () =
     List.iter (Lui_host.note_paint host) (Host_webviews.ids webviews);
     Host_webviews.begin_frame webviews;
     ignore (Lui_host.repaint host);
+    let painted_layout = layout_key () in
     Host_webviews.end_frame webviews store;
     metrics.paint_ms <- (perf_s () -. paint_started) *. 1000.;
     let layout_ms = if metrics.layout_count > layout_before then metrics.layout_ms else 0. in
@@ -3208,7 +3219,7 @@ let () =
     Ui.frame_done ui;
     Host_requests.flush_pending_focus ();
     let a11y_started = perf_s () in
-    sync_accessibility ();
+    sync_accessibility ~layout_current:(painted_layout = layout_key ());
     Renderer_metrics.record_phase metrics Accessibility ((perf_s () -. a11y_started) *. 1000.);
     incr frame;
     if Daemon_client.boot_trace then

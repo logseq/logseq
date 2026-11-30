@@ -305,19 +305,14 @@ let fragment_offset_at e ctx x y =
       (Lui_text.hit_test layout ((wx -. x0) /. scale, (wy -. y0) /. scale))
   end
 
-let fragment_line_ranges e ctx =
+let iter_fragment_line_ranges e ctx emit =
   let n = Array.length ctx.nodes in
-  if n = 0 || Array.length ctx.runs = 0 then ""
-  else begin
+  if n > 0 && Array.length ctx.runs > 0 then begin
     (* group consecutive runs sharing a baseline y into visual
        lines; each line's range unions its run spans. *)
-    let b = Buffer.create 128 in
     let cur_y = ref Float.nan and lo = ref max_int and hi = ref 0 in
     let flush () =
-      if !lo < !hi then begin
-        if Buffer.length b > 0 then Buffer.add_char b ';';
-        Buffer.add_string b (Printf.sprintf "%d,%d" !lo !hi)
-      end
+      if !lo < !hi then emit !lo !hi
     in
     for i = 0 to n - 1 do
       let id = ctx.nodes.(i) in
@@ -339,8 +334,7 @@ let fragment_line_ranges e ctx =
           hi := shi
         end) layout.lay_lines
     done;
-    flush ();
-    Buffer.contents b
+    flush ()
   end
 
 let fragment_scroll_height e ctx =
@@ -435,27 +429,43 @@ let offset_at e ctx x y =
       ((wx-.surface.surface_x)/.scale,(wy-.surface.surface_y)/.scale) in
     source_offset ctx group surface ~bias:`Hit offset
 
-let line_ranges e ctx =
+let iter_line_ranges e ctx emit =
   match paragraph_views e ctx with
-  | None -> fragment_line_ranges e ctx
+  | None -> iter_fragment_line_ranges e ctx emit
   | Some views ->
-    let buffer=Buffer.create 128 in
     Array.iter (fun (group,surface) ->
       match surface with
       | None ->
-        let ranges=fragment_line_ranges e (group_context ctx group) in
-        if ranges<>"" then begin
-          if Buffer.length buffer>0 then Buffer.add_char buffer ';';
-          Buffer.add_string buffer ranges
-        end
+        iter_fragment_line_ranges e (group_context ctx group) emit
       | Some surface ->
       Array.iteri (fun index (line:Lui_text.line_layout) ->
         let first=source_offset ctx group surface ~bias:(if index=0 then `Before else `After) line.ll_line.start
         and last=source_offset ctx group surface ~bias:`After line.ll_line.stop in
-        if Buffer.length buffer>0 then Buffer.add_char buffer ';';
-        Buffer.add_string buffer (Printf.sprintf "%d,%d" first last))
-        surface.Text_engine.surface_layout.lay_lines) views;
-    Buffer.contents buffer
+        emit first last)
+        surface.Text_engine.surface_layout.lay_lines) views
+
+let line_ranges e ctx =
+  let buffer = Buffer.create 128 in
+  iter_line_ranges e ctx (fun first last ->
+    if Buffer.length buffer > 0 then Buffer.add_char buffer ';';
+    Printf.bprintf buffer "%d,%d" first last);
+  Buffer.contents buffer
+
+let accessibility_editor ~sink ~block_id ~source =
+  Option.bind !env (fun e ->
+    if Lui_store.string_prop e.store sink "source" <> Some source then None
+    else match ed_ctx e block_id with
+      | Some ctx when ctx.sink = sink && Array.length ctx.nodes = Array.length ctx.runs ->
+        Some (e, ctx)
+      | _ -> None)
+
+let accessibility_line_starts e ctx source =
+  let starts = ref [0] in
+  iter_line_ranges e ctx (fun first _ -> starts := first :: !starts);
+  (* The fragment measurement omits blank rows. Restore hard line starts,
+     including the empty final line after a trailing newline. *)
+  String.iteri (fun i c -> if c = '\n' then starts := (i + 1) :: !starts) source;
+  List.sort_uniq Int.compare !starts
 
 let scroll_height e ctx =
   match paragraph_views e ctx with
