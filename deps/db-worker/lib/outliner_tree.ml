@@ -186,7 +186,9 @@ let rec expand_property_refs (db : db) (w : Wire.t) : Wire.t =
 
 (* cljs update-block-content: stored titles keep [[uuid]] id-refs and
    the UI resolves them through :block/refs when rendering — converted
-   here so the wire carries the title the UI displays. *)
+   here so the wire carries the title the UI displays. Keep titles
+   with bracket characters in ID form so the editor can resolve them
+   without confusing the label with reference delimiters. *)
 let wire_display_titles (db : db) (ws : Wire.t list) : Wire.t list =
   let convert (id : entity_id) (title : string) =
     if not (Regexp.test Db_content.id_ref_re title) then title
@@ -194,7 +196,7 @@ let wire_display_titles (db : db) (ws : Wire.t list) : Wire.t list =
       match Ldb.ent_of_id db id with
       | None -> title
       | Some e ->
-          Db_content.id_ref_to_title_ref title
+          Db_content.id_ref_to_title_ref ~preserve_bracketed_names:true title
             (Ldb.ref_ents e "block/refs")
   in
   let rec go (w : Wire.t) : Wire.t =

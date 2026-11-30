@@ -262,7 +262,7 @@ let renderer_display_title (db : db) (title_v : value option)
                 | _ -> None)
              else
                Some
-                 (Db_content.id_ref_to_title_ref s
+                 (Db_content.id_ref_to_title_ref ~preserve_bracketed_names:true s
                     (Ldb.ref_ents e "block/refs"))
          | None -> None)
       else Some s

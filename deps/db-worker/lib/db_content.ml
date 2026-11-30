@@ -77,14 +77,17 @@ let content_id_ref_to_page (content : string) (refs : entity list) : string =
 
 (* id-ref->title-ref — [[uuid]] -> [[title]] (and #[[uuid]] -> #title
    for single-word titles). Only page refs participate. *)
-let id_ref_to_title_ref (content : string) (refs : entity list) : string =
+let id_ref_to_title_ref ?(preserve_bracketed_names = false)
+    (content : string) (refs : entity list) : string =
   if not (Regexp.test id_ref_re content) then content
   else
     let page_refs = List.filter Ldb.is_page refs in
     List.fold_left
       (fun c (r : entity) ->
         match title_of r, uuid_of r with
-        | Some title, Some u ->
+        | Some title, Some u
+          when not (preserve_bracketed_names &&
+                    (String.contains title '[' || String.contains title ']')) ->
             let c =
               if not (contains_space title) then
                 replace_all c ~pattern:("#" ^ page_ref u)
@@ -510,4 +513,3 @@ let block_title (e : entity) : string option =
         if refs = [] then Some s else Some (id_ref_to_title_ref s refs)
     | Some (String s) -> Some s
     | _ -> None
-
