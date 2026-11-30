@@ -3247,7 +3247,7 @@ let () =
           && Lui_focus.chain_visible store id && Lui_query.chain_enabled store id
           && not (Lui_store.inert_in_chain store id) && visible id
           && (match modal_ids with
-              | modal::_ -> id = modal || Lui_query.is_desc store id modal
+              | modal::_ -> Lui_query.in_scope store ~scope:modal id
               | [] -> true) ->
         (match action with
          | Lui_ax.Press -> press id
