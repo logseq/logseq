@@ -35,7 +35,7 @@ type t =
   ; native_windowed : bool
   ; model : Model.t Signal.signal
   ; projection : Outliner_projection.t Signal.signal
-  ; rows : Outliner_projection.row list Signal.signal
+  ; rows : Outliner_projection.row list Signal.signal Lazy.t
   ; row_count : int Signal.signal
   ; editing_target : string Signal.signal
   ; navigation_target : string option Signal.state
@@ -45,6 +45,7 @@ type t =
   ; scroll_completed : (int * string) option Signal.state
   ; row_roots : (int, unit) Hashtbl.t
   ; scroll_targets : (string, unit -> unit) Hashtbl.t
+  ; window_target : (string -> bool) option ref
   ; occurrences : (int, string) Hashtbl.t
   ; mounted_editor : mounted_editor option Signal.state
   ; alive : bool ref
@@ -92,8 +93,7 @@ let sections (model : Model.t) =
   | _ -> []
 
 let key_for_block projection ~scope ~uuid =
-  Option.map (fun (_, row) -> Outliner_projection.key (Outliner_projection.Block row))
-    (Outliner_projection.find_block projection ~scope ~uuid)
+  Outliner_projection.key_for_uuid projection ~scope ~uuid
 
 let key_for_editor projection mounted ~scope ~uuid =
   match key_for_block projection ~scope ~uuid with
@@ -101,7 +101,7 @@ let key_for_editor projection mounted ~scope ~uuid =
   | None ->
       match mounted with
       | Some editor when editor.uuid = uuid && editor.scope = scope
-          && List.exists (fun row -> Outliner_projection.key row = editor.key) projection.Outliner_projection.rows ->
+          && Outliner_projection.contains projection editor.key ->
           Some editor.key
       | _ -> None
 
@@ -118,17 +118,25 @@ let create ctx (model : Model.t Signal.signal) =
     && a.scope = b.scope && a.is_last = b.is_last in
   let sections = own (Signal.cutoff (List.equal same_section)
     (own (Signal.map sections model))) in
+  let native_windowed = Lui_ui.host ctx = Lui_protocol.GenericHost in
+  let previous = ref None and previous_collapse = ref None in
   let projection = own (Signal.map2 (fun sections collapse ->
-    Outliner_projection.create ~children_of:S.children_of
+    let reuse_roots = native_windowed && match !previous_collapse with
+      | Some previous -> previous == collapse || S.equal_collapse_view previous collapse
+      | None -> false in
+    let refreshed = Outliner_projection.create ?previous:!previous ~reuse_roots ~children_of:S.children_of
       ~expanded:(fun ~scope (block : Model.block) ->
         not (Comments_ops.is_comments_area block)
         && not (match block.block_uuid with
           | Some uuid -> S.effective_collapsed_in_view ~scope uuid
               block.block_default_collapsed collapse
           | None -> block.block_default_collapsed))
-      sections) sections (S.collapse_sig ())) in
-  let rows = own (Signal.map (fun projection -> projection.Outliner_projection.rows) projection) in
-  let row_count = own (Signal.map List.length rows) in
+      sections in
+    previous := Some refreshed;
+    previous_collapse := Some collapse;
+    refreshed) sections (S.collapse_sig ())) in
+  let rows = lazy (own (Signal.map Outliner_projection.rows projection)) in
+  let row_count = own (Signal.map (fun projection -> projection.Outliner_projection.row_count) projection) in
   let mounted_editor = Signal.state ctx.Lui_ui.ui_scheduler None in
   let projected_editor = own (Signal.map2 (fun target projection -> target, projection)
     (S.editing_target_sig ()) projection) in
@@ -264,10 +272,11 @@ let create ctx (model : Model.t Signal.signal) =
         if supersedes_navigation then
           Option.iter (fun cancel -> cancel ()) !cancel_navigation) in
     ignore (Signal.own ctx.Lui_ui.ui_scope subscription)) native;
-  {native; native_windowed = Lui_ui.host ctx = Lui_protocol.GenericHost;
+  {native; native_windowed;
    model; projection; rows; row_count; editing_target; navigation_target; scroll_token; request_scroll;
    scroll_target; scroll_completed; row_roots = Hashtbl.create 1;
    scroll_targets = Hashtbl.create 16;
+   window_target = ref None;
    occurrences = Hashtbl.create 32; mounted_editor; alive; cancel_navigation}
 
 let owner state = Option.map (fun native -> native.owner) state.native
@@ -285,10 +294,20 @@ let register_scroll_target state ctx key scroll =
     | Some current when current == scroll -> Hashtbl.remove state.scroll_targets key
     | _ -> ())
 
+let register_window_target state ctx request =
+  state.window_target := Some request;
+  Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
+    match !(state.window_target) with
+    | Some current when current == request -> state.window_target := None
+    | _ -> ())
+
 let scroll_placeholder state key =
-  match Hashtbl.find_opt state.scroll_targets key with
-  | Some scroll -> scroll (); true
-  | None -> false
+  match !(state.window_target) with
+  | Some request -> request key
+  | None ->
+      match Hashtbl.find_opt state.scroll_targets key with
+      | Some scroll -> scroll (); true
+      | None -> false
 
 let install_editor_scroller () =
   match !previous_scroller with
@@ -397,8 +416,7 @@ let register_editor ctx ~node ~uuid ~scope =
            && Signal.get (S.editing_target_sig ()) = Some (uuid, scope) then begin
           let canonical = Lui_runtime.canonical_node application in
           let projection = Signal.get state.projection in
-          let current_key key = List.exists
-              (fun row -> Outliner_projection.key row = key) projection.Outliner_projection.rows in
+          let current_key key = Outliner_projection.contains projection key in
           let rec row node =
             let direct = Hashtbl.find_opt state.occurrences node in
             let node = canonical node in

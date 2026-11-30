@@ -257,6 +257,11 @@ let shallow_current rt node cached =
   && cached.standard_kind = Hashtbl.find_opt rt.Lui_runtime.mounted_nodes node
   && cached.extension_kind = Hashtbl.find_opt rt.Lui_runtime.runtime_extension_nodes node
 
+let prune_cache cache keep =
+  let stale = Hashtbl.fold (fun id value stale ->
+    if keep id value then stale else id :: stale) cache [] in
+  List.iter (Hashtbl.remove cache) stale
+
 let invalidate_stale_snapshots (rt : Lui_runtime.application) =
   let epoch = snapshot_epoch rt in
   let generation,extensions,pending = epoch in
@@ -269,17 +274,22 @@ let invalidate_stale_snapshots (rt : Lui_runtime.application) =
     snapshot_epoch_ref := epoch;
     snapshot_owner := if Hashtbl.length rt.mounted_nodes=0
       && Hashtbl.length rt.runtime_extension_nodes=0 then None else Some rt;
-    if not same_owner then Hashtbl.reset shallow_cache;
     Hashtbl.reset subtree_cache;
-    let alive id = Hashtbl.mem rt.Lui_runtime.mounted_nodes id
-      || Hashtbl.mem rt.Lui_runtime.runtime_extension_nodes id in
-    Hashtbl.filter_map_inplace (fun id cached ->
-      if alive id && shallow_current rt id cached then Some cached else None) shallow_cache;
-    Hashtbl.filter_map_inplace (fun id ((raw,_) as value) ->
-      if alive id && ext_prop_string (extension_props rt id) "attrs"=Some raw
-      then Some value else None) attrs_parse_cache;
-    Dom_ext.prune_nodes alive;
-    Ui_dom_native.prune_tokens ()
+    (* Reset ancestry snapshots even for pending edits. Retire obsolete
+       cache entries at publish time. Shallow readers compare the current
+       prop maps directly, including during rollback. *)
+    if not same_owner || generation <> previous_generation then begin
+      let alive id = Hashtbl.mem rt.Lui_runtime.mounted_nodes id
+        || Hashtbl.mem rt.Lui_runtime.runtime_extension_nodes id in
+      if not same_owner then Hashtbl.reset shallow_cache
+      else prune_cache shallow_cache (fun id _ -> alive id);
+      prune_cache attrs_parse_cache (fun id (raw, _) ->
+        alive id && match ext_prop_string (extension_props rt id) "attrs" with
+        | Some current -> current = raw
+        | None -> false);
+      Dom_ext.prune_nodes alive
+    end;
+    if not same_owner then Ui_dom_native.prune_tokens ()
   end
 
 let shallow_of (rt : Lui_runtime.application) node : Js.Json.t =

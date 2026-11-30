@@ -3157,7 +3157,7 @@ let run_views ~registry ~profile ~finish =
     ignore (Js.Global.setTimeout ~f:(fun () ->
       S.flush mounted;
       check "Embedded-root Tab completes without a structural failure" (!completed = 1 && !failures = 0);
-      let rows = Signal.get (Option.get !viewport).Outline_viewport_state.rows in
+      let rows = Signal.get (Lazy.force (Option.get !viewport).Outline_viewport_state.rows) in
       check "Canonical embed relocation retains a visible selected root and live source scope"
         (!moved && Editor_state.is_selected "linked-page"
          && List.exists (function Outliner_projection.Block row ->
@@ -3236,13 +3236,17 @@ let run_views ~registry ~profile ~finish =
         | _ -> Wire.Nil));on_message=(fun _ _ -> ());
       dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
     let row_source = ref None in
+    let section : Outliner_projection.section = {section_key="ordinary";repository=model.repo;
+      scope="main";page;is_last=true} in
+    let project ?previous section = Outliner_projection.create ?previous
+      ~expanded:(fun ~scope:_ _ -> false) ~children_of:Editor_state.children_of [section] in
+    let target projection = List.find (function Outliner_projection.Block row -> row.block == block
+      | _ -> false) (Outliner_projection.rows projection) in
+    let before = project section in
     let mounted=mount (fun _ context parent ->
       let ms=Signal.constant context.Lui_ui.ui_scheduler model in
       let state=Outline_viewport_state.ensure context ms in
-      let section : Outliner_projection.section = {section_key="ordinary";repository=model.repo;
-        scope="main";page;is_last=true} in
-      let source=Signal.state context.ui_scheduler (Outliner_projection.Block
-        {block;scope="main";section;depth=0;ancestors=[]}) in
+      let source=Signal.state context.ui_scheduler (target before) in
       row_source := Some source;
       Flat_outliner.block_row ~state ~library:false ~source:(Signal.value source) context parent) in
     let visible () = S.flush mounted;
@@ -3251,12 +3255,13 @@ let run_views ~registry ~profile ~finish =
     ignore (Js.Global.setTimeout ~f:(fun () ->
       check "Ordinary rows expose their incoming reference count" (visible ());
       let source = Option.get !row_source in
-      let row = Flat_outliner.block_of_row (Signal.get_state source) in
       let reads = !count_reads in
       let inserted = Test_check.block "ordinary-reference-sibling" "New sibling" in
-      let next = {row with section = {row.section with
-        page = {page with Model.page_blocks = inserted :: page.page_blocks}}} in
-      Signal.set source (Outliner_projection.Block next);
+      let next = project ~previous:before {section with
+        page = {page with Model.page_blocks = inserted :: page.page_blocks}} |> target in
+      check "An unrelated outline splice retains the projected row's identity"
+        (next == Signal.get_state source);
+      Signal.set source next;
       check "An unrelated outline splice retains the row's loaded reference count" (visible ());
       check "An unrelated outline splice does not fetch the row's reference count" (!count_reads = reads);
       let counter = List.find (fun node -> class_has node "block-refs-count") (nodes mounted) in

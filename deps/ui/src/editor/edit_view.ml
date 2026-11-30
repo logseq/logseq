@@ -48,14 +48,13 @@ type frag_kind =
   | Frag_delim
   | Frag_pill (* collapsed atomic *)
   | Frag_raw (* expanded atomic — caret inside reveal *)
-  | Frag_pad
 
 type frag =
   { idx : int (* position within the line — keyed identity *)
   ; start_off : int
-  ; end_off : int (* byte range the fragment covers; pad = [hi, hi) *)
+  ; end_off : int (* end of the model-unit range *)
   ; kind : frag_kind
-  ; cls : string (* run cls hint (ed-bold etc); "" for pad *)
+  ; cls : string (* run cls hint, e.g. ed-bold *)
   ; text : string (* source[start_off, end_off) *)
   ; display : string (* pill label *)
   ; shown : bool (* delim: caret/selection inside the construct *)
@@ -67,7 +66,6 @@ let frag_tag = function
   | Frag_delim -> "d"
   | Frag_pill -> "a"
   | Frag_raw -> "r"
-  | Frag_pad -> "z"
 
 let frag_key f =
   let identity =
@@ -82,17 +80,6 @@ let cls_suffix f = if f.cls = "" then "" else " " ^ f.cls
 
 (* The line-end caret pad is one U+200B character on both hosts. *)
 let pad_text = {js|​|js}
-
-let pad_frag hi =
-  { idx = -1
-  ; start_off = hi
-  ; end_off = hi
-  ; kind = Frag_pad
-  ; cls = ""
-  ; text = pad_text
-  ; display = ""
-  ; shown = false
-  }
 
 (* materialized bytes of the current source — Melange [String.sub]
    copies the whole string per call (O(len s)); a cached [Bytes.t] makes
@@ -160,7 +147,7 @@ let line_frags m sb idx0 rs lo hi : frag list =
         match frag_of_run m sb r lo hi idx with
         | Some f -> go (idx + 1) tl (f :: acc)
         | None -> go (idx + 1) tl acc)
-    | _ -> List.rev (pad_frag hi :: acc)
+    | _ -> List.rev acc
   in
   go idx0 rs []
 
@@ -343,21 +330,21 @@ let add_int b n =
   if n < 0 then (Buffer.add_char b '-'; add_uint b (-n))
   else add_uint b n
 
-(* "a,b,k;…" over every emitted .ed-r element in document order —
-   measurement zips it against querySelectorAll(".ed-r") *)
+(* Each line emits its runs followed by a fixed caret pad at [hi].
+   Measurement pairs these spans with the .ed-r nodes in document order. *)
 let runs_prop_of (ls : line list) : string =
   let b = Buffer.create 256 in
+  let append lo hi kind =
+    if Buffer.length b > 0 then Buffer.add_char b ';';
+    add_int b lo;
+    Buffer.add_char b ',';
+    add_int b hi;
+    Buffer.add_char b ',';
+    Buffer.add_string b kind in
   List.iter
     (fun l ->
-      List.iter
-        (fun f ->
-          if Buffer.length b > 0 then Buffer.add_char b ';';
-          add_int b f.start_off;
-          Buffer.add_char b ',';
-          add_int b f.end_off;
-          Buffer.add_char b ',';
-          Buffer.add_string b (frag_tag f.kind))
-        l.frags)
+      List.iter (fun f -> append f.start_off f.end_off (frag_tag f.kind)) l.frags;
+      append l.hi l.hi "z")
     ls;
   Buffer.contents b
 
@@ -388,6 +375,7 @@ let accent_fg = "var(--lx-accent-11, var(--ls-link-text-color))"
 (* Typed inline marks keep editing geometry shared across hosts. Keyed
    remounts pick up mark changes; delimiter visibility stays reactive. *)
 let frag_binds cls =
+  if cls = "" then [] else
   let module P = Lui_protocol in
   List.concat_map
     (fun t ->
@@ -424,16 +412,13 @@ let frag_binds cls =
    class toggles go through Ui_parts.class_signal (binds StyleClass on
    the mounted node) *)
 let frag_view ~on_input ~start_off_of (frag_s : frag Signal.signal) : t =
-  match (Signal.sample frag_s).kind with
-  | Frag_pad ->
-      text ~value:(reactive (fun f -> f.text) frag_s)
-        ~style_class:"ed-r ed-pad" []
+  let initial = Signal.sample frag_s in
+  match initial.kind with
   | Frag_plain ->
-      Ui_parts.class_signal frag_s (fun f -> "ed-r" ^ cls_suffix f)
-        (Ui_components.with_props
-           (frag_binds (Signal.sample frag_s).cls)
-           (text ~value:(reactive (fun f -> f.text) frag_s)
-              ~style_class:"ed-r" []))
+      Ui_components.with_props
+        (frag_binds initial.cls)
+        (text ~value:(reactive (fun f -> f.text) frag_s)
+           ~style_class:("ed-r" ^ cls_suffix initial) [])
   | Frag_delim ->
       Ui_parts.string_prop DisplayValue
         ~value:(reactive (fun f -> if f.shown then "inline" else "none") frag_s)
@@ -522,6 +507,10 @@ let same_rendered_frags before after =
   in
   equal before after
 
+let keyed_nodes context parent ~source ~key ~cmp ~mount =
+  ignore (Lui_dynamic.keyed context parent source key cmp
+    (fun context item -> mount item context None))
+
 let line_view ~on_input (line_s : line Signal.signal) : t =
  fun context parent ->
   (* Offset shifts update the sink's source spans, but unchanged text
@@ -534,15 +523,17 @@ let line_view ~on_input (line_s : line Signal.signal) : t =
     let f = List.find (fun f -> f.idx = idx) (Signal.sample line_s).frags in
     f.start_off
   in
-  (Ui_components.with_props
+  let line = (Ui_components.with_props
      [ Ui_components.Prop.display `block
      ; Ui_components.Prop.position `relative
      ; Ui_components.Prop.z_index 1
      ; Ui_components.Prop.user_select `text ]
-     (text ~white_space:`pre_wrap ~style_class:"ed-line"
-        [ keyed ~source:frags_s ~key:frag_key ~cmp:Stdlib.compare
-            ~mount:(frag_view ~on_input ~start_off_of) ]))
-    context parent
+     (text ~white_space:`pre_wrap ~style_class:"ed-line" []))
+    context parent in
+  keyed_nodes context line ~source:frags_s ~key:frag_key ~cmp:Stdlib.compare
+    ~mount:(frag_view ~on_input ~start_off_of);
+  ignore (text ~value:pad_text ~style_class:"ed-r ed-pad" [] context (Some line));
+  line
 
 (* --- selection overlay + caret -------------------------------------------------
    Position each decoration in logical editor coordinates. Insets move
@@ -805,8 +796,9 @@ let sink ~scope ~block_id ~source_s ~runs_s ~caret_s ~comp_s ~on_input : t =
 
 let view_with_scope ~scope ~model ~frame ~block_id ~on_input ~cls : t =
  fun context parent ->
+  let host_paints_caret = Ui_services.env_paints_caret () in
   let visible =
-    if Ui_services.env_paints_caret () || Ui_services.env_css_animations () then None
+    if host_paints_caret || Ui_services.env_css_animations () then None
     else Some (caret_visibility context ~model ~frame ~block_id)
   in
   let model = own context (Signal.map Edit_model.display_model model) in
@@ -842,13 +834,21 @@ let view_with_scope ~scope ~model ~frame ~block_id ~on_input ~cls : t =
   in
   let caret_s = own context (Signal.map caret_prop model) in
   let comp_s = own context (Signal.map composition_prop model) in
-  (column ~style_class:("block-editor" ^ cls) ~grow:1.
-     [ keyed ~source:lines_s ~key:(fun l -> l.lidx) ~cmp:Int.compare
-         ~mount:(line_view ~on_input)
-     ; overlay ?visible frame
-     ; sink ~scope ~block_id ~source_s ~runs_s ~caret_s ~comp_s ~on_input
-     ])
-    context parent
+  let editor = column ~style_class:("block-editor" ^ cls) ~grow:1. [] context parent in
+  (* An empty source still has a first line for the caret. *)
+  let first_line = own context (Signal.map List.hd lines_s) in
+  let following_lines = own context (Signal.map List.tl lines_s) in
+  ignore (line_view ~on_input first_line context (Some editor));
+  keyed_nodes context editor ~source:following_lines ~key:(fun l -> l.lidx) ~cmp:Int.compare
+    ~mount:(line_view ~on_input);
+  let selection =
+    if host_paints_caret then
+      if_ ~test:(reactive (fun f -> f.Edit_input.selection <> []) frame) (overlay frame)
+    else overlay ?visible frame in
+  ignore (selection context (Some editor));
+  ignore (sink ~scope ~block_id ~source_s ~runs_s ~caret_s ~comp_s ~on_input
+    context (Some editor));
+  editor
 
 (* Standalone inputs, including page-title drafts, do not borrow the global
    outliner edit session. Its editor surface supplies an explicit scope. *)

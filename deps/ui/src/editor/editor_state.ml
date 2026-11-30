@@ -338,6 +338,7 @@ let field_sigs () =
 
 let editing_sig () = (field_sigs ()).editing_sig
 let editing_target_sig () = (field_sigs ()).editing_target_sig
+
 let selected_sig () = (field_sigs ()).selected_sig
 let selection_sig () = (field_sigs ()).selection_sig
 let anchor_sig () = (field_sigs ()).anchor_sig
@@ -436,24 +437,23 @@ let occurrence_collapse_keys scope uuid =
     if selection_owner_scope source.source_scope = owner
     then Some (occurrence_collapse_key source.source_scope uuid) else None) !extra_sources
 
+let scoped_collapse ~scope uuid ~expanded_ui ~collapsed_ui =
+  let has_expanded = not (String_set.is_empty expanded_ui) in
+  if not has_expanded && String_set.is_empty collapsed_ui then None
+  else
+    let owner_key = collapse_key scope uuid in
+    if has_expanded
+       && (String_set.mem owner_key expanded_ui
+           || String_set.mem (occurrence_collapse_key scope uuid) expanded_ui) then Some false
+    else if String_set.mem owner_key collapsed_ui then Some true
+    else None
+
 (* cljs get-block-collapsed: the per-scope UI override wins, then the
    global expanded override, then the persisted :block/collapsed? datom *)
 let collapsed_in ~scope (st : t) uuid =
-  let k = collapse_key scope uuid in
-  if String_set.mem (occurrence_collapse_key scope uuid) st.expanded_ui
-     || String_set.mem k st.expanded_ui then false
-  else if String_set.mem k st.collapsed_ui then true
-  else if String_set.mem uuid st.expanded then false
-  else String_set.mem uuid st.collapsed
-
-(* same check on the projected [collapse_view] carried by [collapse_sig] *)
-let collapsed_in_view ~scope (v : collapse_view) uuid =
-  let k = collapse_key scope uuid in
-  if String_set.mem (occurrence_collapse_key scope uuid) v.cv_expanded_ui
-     || String_set.mem k v.cv_expanded_ui then false
-  else if String_set.mem k v.cv_collapsed_ui then true
-  else if String_set.mem uuid v.cv_expanded then false
-  else String_set.mem uuid v.cv_collapsed
+  match scoped_collapse ~scope uuid ~expanded_ui:st.expanded_ui ~collapsed_ui:st.collapsed_ui with
+  | Some value -> value
+  | None -> not (String_set.mem uuid st.expanded) && String_set.mem uuid st.collapsed
 
 let is_collapsed_in ?(scope = "main") uuid = collapsed_in ~scope (read ()) uuid
 
@@ -499,19 +499,19 @@ let expand_root ~scope uuid = set_collapsed ~scope uuid false
 
 (* render-time collapse: scoped overrides first, then persisted flag ||
    view default, minus the explicit user-expand override *)
+let effective_collapse ~scope uuid default ~expanded ~collapsed ~expanded_ui ~collapsed_ui =
+  if String_set.mem uuid expanded then false
+  else match scoped_collapse ~scope uuid ~expanded_ui ~collapsed_ui with
+    | Some value -> value
+    | None -> default || String_set.mem uuid collapsed
+
 let effective_collapsed_in ~scope uuid default (st : t) =
-  if String_set.mem uuid st.expanded
-     || String_set.mem (collapse_key scope uuid) st.expanded_ui
-     || String_set.mem (occurrence_collapse_key scope uuid) st.expanded_ui
-  then false
-  else collapsed_in ~scope st uuid || default
+  effective_collapse ~scope uuid default ~expanded:st.expanded ~collapsed:st.collapsed
+    ~expanded_ui:st.expanded_ui ~collapsed_ui:st.collapsed_ui
 
 let effective_collapsed_in_view ~scope uuid default (v : collapse_view) =
-  if String_set.mem uuid v.cv_expanded
-     || String_set.mem (collapse_key scope uuid) v.cv_expanded_ui
-     || String_set.mem (occurrence_collapse_key scope uuid) v.cv_expanded_ui
-  then false
-  else collapsed_in_view ~scope v uuid || default
+  effective_collapse ~scope uuid default ~expanded:v.cv_expanded ~collapsed:v.cv_collapsed
+    ~expanded_ui:v.cv_expanded_ui ~collapsed_ui:v.cv_collapsed_ui
 
 let effective_collapsed ?(scope = "main") (b : Model.block) =
   match b.Model.block_uuid with
@@ -634,7 +634,7 @@ let rec find_in blocks uuid =
   match blocks with
   | [] -> None
   | b :: rest -> (
-      if b.Model.block_uuid = Some uuid then Some b
+      if Model.block_has_uuid uuid b then Some b
       else
         match find_in (children_of b) uuid with
         | Some _ as r -> r
@@ -659,13 +659,24 @@ let register_block_source ~scope ~kind source =
       entry.source_scope <> scope || entry.source_blocks != source) !extra_sources;
     if Option.is_none (block_source scope) then clear_occurrence_expansion ~scope
 
-let builtin_blocks_in_scope scope =
+let is_page_scope scope =
   let page_scope =
     match Runtime.route () with
     | Model.Block_zoom uuid -> "zoom-" ^ uuid
     | _ -> "main"
   in
-  if scope = "main" || scope = page_scope then Some (page_blocks ())
+  scope = "main" || scope = page_scope
+
+let journals_in_scope scope =
+  if is_page_scope scope then
+    let model = Runtime.model () in
+    match model.Model.route_page with
+    | Some _ -> None
+    | None -> Some model.journals
+  else None
+
+let builtin_blocks_in_scope scope =
+  if is_page_scope scope then Some (page_blocks ())
   else match scope with
     | "quick-add" -> Some (Quick_add_state.value ()).Quick_add_state.blocks
     | _ -> None
@@ -686,16 +697,23 @@ let outliner_blocks_in_scope scope =
       | Some { source_kind = Field_editor; _ } | None -> None
 
 let original_owner_in_scope ~scope uuid =
-  match outliner_blocks_in_scope scope with
-  | Some blocks -> (match find_in blocks uuid with
-      | Some {Model.block_original = Some original; _} -> original
-      | _ -> uuid, scope)
-  | None -> uuid, scope
+  let found = match journals_in_scope scope with
+    | Some journals ->
+        List.find_map (fun page -> find_in page.Model.page_blocks uuid) journals
+    | None -> Option.bind (outliner_blocks_in_scope scope) (fun blocks -> find_in blocks uuid)
+  in
+  match found with
+  | Some {Model.block_original = Some original; _} -> original
+  | _ -> uuid, scope
 
 let original_uuid_in_scope ~scope uuid = fst (original_owner_in_scope ~scope uuid)
 
 let find uuid =
-  match find_in (page_blocks ()) uuid with
+  let model = Runtime.model () in
+  let in_page page = find_in page.Model.page_blocks uuid in
+  match (match model.Model.route_page with
+    | Some page -> in_page page
+    | None -> List.find_map in_page model.Model.journals) with
   | Some _ as r -> r
   | None ->
       let rec go = function
@@ -768,35 +786,75 @@ let set_raw_code uuid = raw_code_uuid := uuid
 let is_raw_code uuid =
   match !raw_code_uuid with Some u -> u = uuid | None -> false
 
+let rec sibling_index uuid index = function
+  | [] -> None
+  | block :: _ when Model.block_has_uuid uuid block -> Some index
+  | _ :: rest -> sibling_index uuid (index + 1) rest
+
 (* returns (parent, index) of uuid among its siblings *)
 let rec find_parent_in blocks uuid =
   match blocks with
   | [] -> None
   | parent :: rest -> (
       let children = children_of parent in
-      let rec idx i = function
-        | [] -> None
-        | c :: _ when c.Model.block_uuid = Some uuid -> Some i
-        | _ :: cs -> idx (i + 1) cs
-      in
-      match idx 0 children with
+      match sibling_index uuid 0 children with
       | Some i -> Some (Some parent, i)
       | None -> (
           match find_parent_in children uuid with
           | Some _ as r -> r
           | None -> find_parent_in rest uuid))
 
-let find_parent_in_scope ~scope uuid =
+let find_parent_among tops uuid =
   (* top-level: parent = None (page) *)
-  let tops = blocks_in_scope scope in
-  let rec top_idx i = function
-    | [] -> None
-    | b :: _ when b.Model.block_uuid = Some uuid -> Some i
-    | _ :: cs -> top_idx (i + 1) cs
-  in
-  match top_idx 0 tops with
+  match sibling_index uuid 0 tops with
   | Some i -> Some (None, i)
   | None -> find_parent_in tops uuid
+
+let find_journal_parent journals uuid =
+  let rec root_index offset = function
+    | [] -> None
+    | page :: rest ->
+        let roots = page.Model.page_blocks in
+        match sibling_index uuid offset roots with
+        | Some index -> Some (None, index)
+        | None -> root_index (offset + List.length roots) rest
+  in
+  (* The combined journal outline checks every top-level row before
+     any descendants, including another occurrence beneath an embed. *)
+  match root_index 0 journals with
+  | Some _ as root -> root
+  | None -> List.find_map (fun page -> find_parent_in page.Model.page_blocks uuid) journals
+
+let find_parent_in_scope ~scope uuid =
+  match journals_in_scope scope with
+  | Some journals -> find_journal_parent journals uuid
+  | None -> find_parent_among (blocks_in_scope scope) uuid
+
+let find_siblings_in_scope ~scope uuid =
+  let tops = blocks_in_scope scope in
+  match find_parent_among tops uuid with
+  | None -> None
+  | Some (parent, index) ->
+      let siblings = match parent with
+        | Some block -> children_of block
+        | None -> tops in
+      Some (siblings, index)
+
+let has_siblings_on_both_sides ~scope uuid =
+  let interior siblings index = index > 0 && index < List.length siblings - 1 in
+  match journals_in_scope scope with
+  | None -> (
+      match find_siblings_in_scope ~scope uuid with
+      | Some (siblings, index) -> interior siblings index
+      | None -> false)
+  | Some journals -> (
+      match find_journal_parent journals uuid with
+      | Some (Some parent, index) -> interior (children_of parent) index
+      | Some (None, index) when index > 0 ->
+          let length = List.fold_left (fun n page -> n + List.length page.Model.page_blocks)
+            0 journals in
+          index < length - 1
+      | _ -> false)
 
 let find_parent uuid = find_parent_in_scope ~scope:(interaction_scope ()) uuid
 
@@ -835,30 +893,37 @@ let flat_all () =
   List.rev (go [] (page_blocks ()))
 
 let neighbor_of ?(scope = "main") uuid dir =
-  let flat = flat_visible ~scope () in
-  let rec scan prev = function
-    | [] -> None
-    | b :: rest ->
-        if b.Model.block_uuid = Some uuid then (
-          match dir, rest with
-          | `Prev, _ -> prev
-          | `Next, h :: _ -> Some h
-          | `Next, [] -> None)
-        else scan (Some b) rest
-  in
-  scan None flat
+  let exception Found of Model.block option in
+  let previous = ref [] and wants_next = ref false in
+  let rec scan = function
+    | [] -> ()
+    | (block :: rest as siblings) ->
+        if !wants_next then raise_notrace (Found (Some block));
+        if Model.block_has_uuid uuid block then
+          (match dir with
+           | `Prev ->
+               let previous = match !previous with head :: _ -> Some head | [] -> None in
+               raise_notrace (Found previous)
+           | `Next -> wants_next := true);
+        previous := siblings;
+        (match children_of block with
+         | _ :: _ as children when not (effective_collapsed ~scope block) -> scan children
+         | _ -> ());
+        scan rest in
+  try
+    (match journals_in_scope scope with
+     | Some journals ->
+         (* Preserve the scan across days without copying their root lists. *)
+         List.iter (fun page -> scan page.Model.page_blocks) journals
+     | None -> scan (blocks_in_scope scope));
+    None
+  with Found neighbor -> neighbor
 
 let prev_visible ?(scope = "main") uuid = neighbor_of ~scope uuid `Prev
 let next_visible ?(scope = "main") uuid = neighbor_of ~scope uuid `Next
 
 let prev_sibling ?scope uuid =
   let scope = Option.value scope ~default:(interaction_scope ()) in
-  match find_parent_in_scope ~scope uuid with
-  | Some (parent_opt, idx) when idx > 0 ->
-      let siblings =
-        match parent_opt with
-        | Some p -> children_of p
-        | None -> blocks_in_scope scope
-      in
-      List.nth_opt siblings (idx - 1)
+  match find_siblings_in_scope ~scope uuid with
+  | Some (siblings, index) when index > 0 -> List.nth_opt siblings (index - 1)
   | _ -> None

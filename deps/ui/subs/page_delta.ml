@@ -313,6 +313,58 @@ let renderable env uuid (n : Model.block) : bool =
       | Some _ -> true (* already on the page *)
       | None -> false)
 
+let compare_child_key uuid_a order_a uuid_b order_b =
+  let order = String.compare order_a order_b in
+  if order <> 0 then order else String.compare uuid_a uuid_b
+
+let child_uuid (block : Model.block) = Option.value block.block_uuid ~default:""
+let child_order (block : Model.block) = Option.value block.block_order ~default:""
+
+let compare_children a b =
+  compare_child_key (child_uuid a) (child_order a) (child_uuid b) (child_order b)
+
+let rec children_in_order = function
+  | a :: (b :: _ as rest) -> compare_children a b <= 0 && children_in_order rest
+  | _ -> true
+
+let[@tail_mod_cons] rec merge_child_upserts kept upserts =
+  match kept, upserts with
+  | [], upserts -> List.map (fun (_, _, block) -> block) upserts
+  | kept, [] -> kept
+  | (old :: rest as kept), ((uuid, order, block) :: next as upserts) ->
+      if compare_child_key (child_uuid old) (child_order old) uuid order <= 0 then
+        old :: merge_child_upserts rest upserts
+      else block :: merge_child_upserts kept next
+
+let splice_membership env (pt : patch) cur =
+  let upsert_uuids = SSet.of_list (List.map fst pt.upsert) in
+  let kept =
+    List.filter (fun (block : Model.block) ->
+      match block.block_uuid with
+      | Some uuid ->
+          not (SSet.mem uuid env.p.deleted || SSet.mem uuid pt.remove
+               || SSet.mem uuid upsert_uuids)
+      | None -> true)
+      cur
+  in
+  (* The worker sends the sibling order for upserts separately from their
+     canonical blocks. Keep that order as the merge key. *)
+  let upserts =
+    pt.upsert
+    |> List.stable_sort (fun (u1, o1) (u2, o2) -> compare_child_key u1 o1 u2 o2)
+    |> List.filter_map (fun (uuid, order) ->
+         match node_for env uuid with
+         | Some block when renderable env uuid block -> Some (uuid, order, block)
+         | Some _ -> None
+         | None ->
+             env.failed <- true;
+             None)
+  in
+  let kept =
+    if children_in_order kept then kept else List.stable_sort compare_children kept
+  in
+  merge_child_upserts kept upserts
+
 (* rebuild the children list under [parent_key] — [parent_key] is the
    parent block's uuid, or the page uuid for the top-level list *)
 let rec splice_children ?(links = ISet.empty) env parent_key (cur : Model.block list)
@@ -325,44 +377,7 @@ let rec splice_children ?(links = ISet.empty) env parent_key (cur : Model.block 
         (match parent_key with
          | Some k -> Hashtbl.replace env.consumed k ()
          | None -> ());
-        let upsert_uuids = SSet.of_list (List.map fst pt.upsert) in
-        let kept =
-          List.filter
-            (fun (c : Model.block) ->
-              match c.Model.block_uuid with
-              | Some u ->
-                  not
-                    (SSet.mem u env.p.deleted || SSet.mem u pt.remove
-                    || SSet.mem u upsert_uuids)
-              | None -> true)
-            cur
-        in
-        (* cljs patch-items: items minus removed/upserted, concat upserts,
-           sort by (str order) then uuid *)
-        let items =
-          List.map
-            (fun (c : Model.block) ->
-              ( Option.value c.Model.block_uuid ~default:""
-              , Option.value c.Model.block_order ~default:""
-              , `Old c ))
-            kept
-          @ List.map (fun (u, o) -> (u, o, `Up u)) pt.upsert
-        in
-        List.stable_sort
-          (fun (u1, o1, _) (u2, o2, _) ->
-            let c = String.compare o1 o2 in
-            if c <> 0 then c else String.compare u1 u2)
-          items
-        |> List.filter_map (fun (_, _, src) ->
-               match src with
-               | `Old c -> Some c
-               | `Up u -> (
-                   match node_for env u with
-                   | Some n when renderable env u n -> Some n
-                   | Some _ -> None
-                   | None ->
-                       env.failed <- true;
-                       None))
+        splice_membership env pt cur
     | None -> cur
   in
   (* content update in place + recurse — map_share keeps list/node
@@ -518,6 +533,64 @@ let delta_keys (delta : Wire.t) : string list =
            (SSet.fold (fun u acc -> u :: acc) p.deleted []))
   | None -> []
 
+(* Combine adjacent root insert acknowledgements with independent children.
+   The normal splice still applies the resulting membership and canonical rows. *)
+let coalesce_root_insertions ~is_root deltas =
+  let insertion root previous seen parsed =
+    match parsed with
+    | Some p when not (already_applied p.rev)
+                  && SSet.is_empty p.deleted && SMap.cardinal p.canon = 2 ->
+        (match SMap.bindings p.patches with
+         | [parent, {base_rev; remove; upsert=[uuid, order]}]
+           when is_root parent && (root = None || root = Some parent)
+                && (previous = None || previous = Some base_rev)
+                && p.rev > base_rev && SSet.is_empty remove
+                && not (SSet.mem uuid seen) ->
+             (match SMap.find_opt uuid p.canon, SMap.find_opt parent p.canon with
+              | Some canon, Some _ when uuid <> parent && Decode.renderable_child canon ->
+                  let block = Decode.block_of_wire canon in
+                  if block.Model.block_order = Some order && block.block_link = None
+                     && block.block_children = [] && not block.block_is_page
+                  then Some (parent, uuid, order, base_rev, p)
+                  else None
+              | _ -> None)
+         | _ -> None)
+    | _ -> None in
+  let rec collect root first_base last_rev seen canon upserts revs = function
+    | [] ->
+        let revs = List.rev revs in
+        let entries = List.rev_map (fun (uuid, order) ->
+          Wire.Array [Wire.Uuid uuid; Wire.String order]) upserts in
+        let wire = Wire.Map
+          [ Wire.kw "rev", Wire.Int last_rev
+          ; Wire.kw "blocks", Wire.Map (SMap.bindings canon |> List.map (fun (uuid, block) -> Wire.Uuid uuid, block))
+          ; Wire.kw "deleted", Wire.Map []
+          ; Wire.kw "children", Wire.Map [Wire.Uuid root, Wire.Map
+              [ Wire.kw "base-rev", Wire.Int first_base
+              ; Wire.kw "remove", Wire.Array []
+              ; Wire.kw "upsert", Wire.Array entries ]] ] in
+        Some (wire, revs)
+    | d :: remaining ->
+        (match parse d with
+         | Some p when p.rev = last_rev ->
+             (* The request reply can repeat the final deferred broadcast. *)
+             collect root first_base last_rev seen canon upserts revs remaining
+         | parsed ->
+           match insertion (Some root) (Some last_rev) seen parsed with
+           | Some (_, uuid, order, _, p) ->
+             let canon = SMap.fold SMap.add p.canon canon in
+             collect root first_base p.rev (SSet.add uuid seen) canon
+               ((uuid, order) :: upserts) (p.rev :: revs) remaining
+         | None -> None) in
+  match deltas with
+  | d :: (_ :: _ as rest) ->
+      (match insertion None None SSet.empty (parse d) with
+       | Some (root, uuid, order, first_base, p) ->
+           collect root first_base p.rev (SSet.singleton uuid) p.canon
+             [uuid, order] [p.rev] rest
+       | None -> None)
+  | _ -> None
+
 (* apply [delta] to [page]:
    [Unchanged] — delta already applied or irrelevant to this tree (the
    caller must not publish, refetch, or refresh anything);
@@ -567,11 +640,19 @@ let apply_to_page ?(strict = true) (h : helpers) (page : Model.page)
         List.iter2
           (fun (u, _) n -> Hashtbl.replace canon_nodes u n)
           decoded filled;
-        let idx_nodes = Hashtbl.create 256 in
+        (* Membership patches need old blocks only for their parents and
+           upserts. Keep the route UUID too, since a zoomed block can
+           appear in the tree using the same UUID as the route page. *)
+        let roots = Option.fold ~none:SSet.empty ~some:SSet.singleton page.Model.page_uuid in
+        let indexed_uuids =
+          SMap.fold (fun parent patch needed ->
+            List.fold_left (fun needed (uuid, _) -> SSet.add uuid needed)
+              (SSet.add parent needed) patch.upsert) p.patches roots in
+        let idx_nodes = Hashtbl.create (SSet.cardinal indexed_uuids) in
         let rec idx (b : Model.block) =
           (match b.Model.block_uuid with
-           | Some u -> Hashtbl.replace idx_nodes u b
-           | None -> ());
+           | Some u when SSet.mem u indexed_uuids -> Hashtbl.replace idx_nodes u b
+           | _ -> ());
           List.iter idx b.Model.block_children;
           List.iter idx b.Model.block_embed_children
         in

@@ -162,14 +162,13 @@ let editor_groups e nodes =
     {group_node=root;group_indices=Array.of_list (List.rev (Hashtbl.find groups root))}) !order)
 
 let ed_ctx_uncached (e : env) (bid : string) : ed_ctx option =
-  match
-    List.find_opt
-      (fun id ->
-        match Lui_store.prop e.store id "block-id" with
-        | Some (StringValue b) -> b = bid
-        | _ -> false)
-      (Lui_store.preorder e.store)
-  with
+  let matches id = Lui_store.string_prop e.store id "block-id" = Some bid in
+  let focused = Ui.focused e.ui in
+  let sink =
+    if focused <> 0 && Lui_store.kind e.store focused = "extension:logseq-editor" && matches focused
+    then Some focused
+    else Host_interaction.find_editor e.store matches in
+  match sink with
   | None -> None
   | Some sink -> (
     match Lui_store.parent e.store sink with
@@ -870,12 +869,8 @@ let queue_input_focus bid focused =
    arms SDL text input, and the next poll_event blocks inside
    XFilterEvent for an ibus/XIM timeout. A focused popup, menu, or
    other input is left alone. *)
-let editor_sink_bid store =
-  let found = ref None in
-  Lui_store.iter_preorder store (fun id ->
-    if Option.is_none !found && Lui_store.kind store id = "extension:logseq-editor" then
-      found := Lui_store.string_prop store id "block-id");
-  !found
+let editor_cache = Host_interaction.editor_cache ()
+let editor_sink_bid store = Host_interaction.editor_candidate editor_cache store
 
 let ensure_ed_focus_ (e : env) =
   if Ui.focused e.ui = 0 || not (Lui_store.mem e.store (Ui.focused e.ui)) then
@@ -919,29 +914,30 @@ let editor_ime_preview e sink =
 
 (* Window-space device-pixel rect for SDL's IME anchor. The editor
    sink itself is zero-height; the shaped text runs carry the geometry. *)
-let editor_caret_window_rect () =
-  match !env with
-  | None -> None
-  | Some e ->
-    let sink = Ui.focused e.ui in
-    (match Lui_store.string_prop e.store sink "block-id",
-           Lui_store.int_prop e.store sink "caret" with
-     | Some bid, Some off when off >= 0 && not (Editor_actions.initial_click_pending bid) ->
-       (match ed_ctx e bid with
-        | None -> None
-        | Some ctx when ctx.sink = sink && Array.length ctx.nodes = Array.length ctx.runs ->
-          let anchor =
-            match editor_ime_preview e sink with
-            | Some (first, marked) ->
-              let ime = Ui.ime e.ui in
-              (* SDL Cocoa reports the AppKit selection as code points. *)
-              first + Text_engine.utf8_cursor marked ime.cursor
-            | None -> off in
-          let x, y, h = caret_rect e ctx anchor in
-          if h <= 0. then None
-          else Some (Lui_scene.rect (ctx.ox +. x) (ctx.oy +. y) (e.scale ()) h)
-        | Some _ -> None)
+let laid_out_editor_caret (e : env) =
+  let sink = Ui.focused e.ui in
+  match Lui_store.parent e.store sink,
+        Lui_store.string_prop e.store sink "block-id",
+        Lui_store.int_prop e.store sink "caret" with
+  | Some editor, Some bid, Some off
+    when off >= 0 && not (Editor_actions.initial_click_pending bid)
+         && not (Lui_scene.rect_empty (e.rect_of editor)) ->
+    (match ed_ctx e bid with
+     | Some ctx when ctx.sink = sink && Array.length ctx.nodes = Array.length ctx.runs ->
+       let anchor =
+         match editor_ime_preview e sink with
+         | Some (first, marked) ->
+           let ime = Ui.ime e.ui in
+           (* SDL Cocoa reports the AppKit selection as code points. *)
+           first + Text_engine.utf8_cursor marked ime.cursor
+         | None -> off in
+       let x, y, h = caret_rect e ctx anchor in
+       if h <= 0. then None
+       else Some (Lui_scene.rect (ctx.ox +. x) (ctx.oy +. y) (e.scale ()) h)
      | _ -> None)
+  | _ -> None
+
+let editor_caret_window_rect () = Option.bind !env laid_out_editor_caret
 
 let editor_ime_rects () =
   match !env with
@@ -1062,16 +1058,16 @@ let handle_editor_pointer e state ~path input =
   | Input.Button_down _ -> reset_editor_pointer state;None
   | _ -> None
 
-(* Fields mounted after startup claim focus themselves — the boot pass
-   only sees the initial tree, so post-boot batches check structural
-   ops and focus the first unclaimed autofocus field they mounted. *)
+(* Preserve tree order for fields that can claim focus after startup. *)
 let autofocus_claimed : (int, unit) Hashtbl.t = Hashtbl.create 16
 
 let mark_autofocus_claimed id = Hashtbl.replace autofocus_claimed id ()
 
-let claim_autofocus (b : Lui_protocol.patch_batch) =
+let claim_autofocus candidates (b : Lui_protocol.patch_batch) =
   match !env with
   | None -> ()
+  | Some _ when not (Host_interaction.Node_ids.exists
+      (fun id -> not (Hashtbl.mem autofocus_claimed id)) candidates) -> ()
   | Some e ->
     let structural =
       List.exists
@@ -1082,19 +1078,17 @@ let claim_autofocus (b : Lui_protocol.patch_batch) =
         b.Lui_protocol.ops
     in
     if structural then
-      List.iter
+      Lui_store.iter_preorder e.store
         (fun id ->
           if
             not (Hashtbl.mem autofocus_claimed id)
-            && Lui_store.mem e.store id
-            && Lui_store.bool_prop e.store id "autofocus"
+            && Host_interaction.Node_ids.mem id candidates
             && not (Lui_scene.rect_empty (Rects.get e.rects id))
           then begin
             Hashtbl.replace autofocus_claimed id ();
             Ui.set_focused e.ui e.store id;
             e.focused_text_input id
           end)
-        (Lui_store.preorder e.store)
 
 let flush_pending_focus () =
   match !env with

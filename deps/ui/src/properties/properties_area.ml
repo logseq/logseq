@@ -563,7 +563,7 @@ let block_below_pills ?expanded_state ~scope ~uuid : t =
           else
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":below:" ^ key) uuid key in
             pills_view ~expanded_state ctx ~owner_is_tag:false ~owner_title:"" d.below)
-       (Signal.map (fun (d : S.area_data) -> d) (Signal.value st))
+       (Signal.value st)
        ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.below = b.below))
       context parent
   in
@@ -601,7 +601,7 @@ let block_left_chips ?(page_title = false) ~scope ~uuid : t =
                             ~positioned_icon_size:(if page_title then 24. else 18.)
                             ~hover:None ctx r) ])
                  d.left))
-       (Signal.map (fun (d : S.area_data) -> d) (Signal.value st))
+       (Signal.value st)
        ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.left = b.left))
       context parent
   in
@@ -632,7 +632,7 @@ let block_right_chips ~scope ~uuid : t =
                          [ Ui_components.Prop.grow 0. ]
                          (V.view ~positioned:true ~hover:None ctx r) ])
                  d.right))
-       (Signal.map (fun (d : S.area_data) -> d) (Signal.value st))
+       (Signal.value st)
        ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.right = b.right))
       context parent
   in

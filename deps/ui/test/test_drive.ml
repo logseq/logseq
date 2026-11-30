@@ -476,6 +476,17 @@ let test_selection_bar_arrows () =
         (selected ["gamma"; "delta"]);
       check "selection action bar is mounted after the first arrow"
         (find_where (fun n -> n.M.kind = "popover" && has_tok n "selection-action-bar") <> []);
+      let state = E.value () in
+      let model = Runtime.model () in
+      let updated = { model with Model.context_revision = model.context_revision + 1 } in
+      let visible snapshot = state, false, false, None, snapshot in
+      let hidden snapshot = { state with E.action_bar = false }, false, false, None, snapshot in
+      check "Hidden selection bar skips context revisions from outliner edits"
+        (Selection_bar.same_bar_state (hidden model) (hidden updated));
+      check "Visible selection bar revalidates its actions on a new context revision"
+        (not (Selection_bar.same_bar_state (visible model) (visible updated)));
+      check "A selection bar becomes visible after hidden context updates"
+        (not (Selection_bar.same_bar_state (hidden model) (visible updated)));
       List.iter (fun (key, expected) ->
         press button key;
         check ("toolbar " ^ key ^ " changes the range with its original anchor")

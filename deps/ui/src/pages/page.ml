@@ -1137,8 +1137,8 @@ let journals_view_ms (ms : Model.t Signal.signal) : t =
   let outline = Outline_viewport_state.ensure ctx ms in
   (column ~key:"journals" ~accessibility_identifier:"journals"
     ~grow:1. ~min_width:0 ~style_class:"content"
-    [ if_ ~test:(reactive (fun rows model ->
-          rows = [] && model.Model.journals_status = Model.Journal_pending) outline.rows ms)
+    [ if_ ~test:(reactive (fun count model ->
+          count = 0 && model.Model.journals_status = Model.Journal_pending) outline.row_count ms)
         (column ~key:"journal-placeholder" ~min_height:640 ~padding:24
           ~style_class:"journal-item-placeholder"
           ~data_attrs:["aria-hidden", "true"]

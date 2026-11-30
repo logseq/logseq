@@ -1125,16 +1125,19 @@ let short_page_spacing ~finish =
   let previous_flush = !Runtime.app_flush in
   let section : Outliner_projection.section =
     {section_key="short-page";repository=Some "short-page";scope="main";
-     page=Test_check.page [];is_last=true} in
-  let block = Outliner_projection.Block
-    {block=Test_check.block "short-block" "Short";scope="main";section;depth=0;ancestors=[]} in
-  let header = Outliner_projection.Header section and footer = Outliner_projection.Footer section in
+     page=Test_check.page [Test_check.block "short-block" "Short";
+       Test_check.block "second-short-block" "Second"];is_last=true} in
+  let projection = Outliner_projection.create ~expanded:(fun ~scope:_ _ -> false)
+      ~children_of:(fun _ -> []) [section] in
+  let header, block, second, footer = match Outliner_projection.rows projection with
+    | [header; block; second; footer] -> header, block, second, footer
+    | _ -> invalid_arg "Expected two short-page block rows" in
   let measurements = ref None and rows_state = ref None and spacing = ref None in
   let mounted = S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
     ~initial:Model.initial ~reducer:Update.update ~view:(fun ctx _ _ ->
       let rows = Signal.state ctx.Lui_ui.ui_scheduler [header;block;footer] in
       let measured = Virt_list.section_spacings ~blocks_only:true ctx ~minimum:32.
-          ~rows:(Signal.value rows) in
+          ~rows:(lazy (Signal.value rows)) in
       measurements := Some measured; rows_state := Some rows;
       spacing := Some (measured.spacing_for (Outliner_projection.key header));
       Properties_value.block_value_wrap (Lui_elements.text ~value:"SQLite roundtrip" [])) () in
@@ -1163,8 +1166,6 @@ let short_page_spacing ~finish =
         measure block "block" 56.;
         later (fun () ->
           check "Wrapped or property-bearing blocks need no extra body spacing" (value ()=0.);
-          let second = Outliner_projection.Block
-            {block=Test_check.block "second-short-block" "Second";scope="main";section;depth=0;ancestors=[]} in
           change [header;block;second;footer];
           measure block "block" 28.; measure second "block" 28.;
           later (fun () ->

@@ -178,13 +178,12 @@ let strip_markdown_heading s lvl =
   let after = i + lvl + 1 in
   String.sub s 0 i ^ String.sub s after (String.length s - after)
 
-let is_source_block (b : Model.block) =
-  List.mem b.block_display_type [Some "code"; Some "math"]
+let is_source_block (block : Model.block) =
+  match block.block_display_type with
+  | Some ("code" | "math") -> true
+  | _ -> false
 
-let source_block uuid =
-  match S.find uuid with
-  | Some b -> is_source_block b
-  | None -> false
+let source_block uuid = Option.fold ~none:false ~some:is_source_block (S.find uuid)
 
 (* Prose is trimmed at editing boundaries, never during autosave. *)
 let trim_title uuid title = if source_block uuid then title else String.trim title
@@ -286,9 +285,11 @@ let block_map_parsed ?page uuid title =
   invalidate_autosave uuid;
   block_map_parsed_source ?page ~origin_repo ~source:(source_block uuid) uuid title
 
-let save_block_parsed uuid title =
+let save_block_parsed ?(retract_attributes = true) uuid title =
   let* bm = block_map_parsed uuid title in
-  Js.Promise.resolve (op "save-block" [ bm; Wire.Map [] ])
+  let opts = if retract_attributes then []
+    else [kw "retract-attributes?" (Wire.Bool false)] in
+  Js.Promise.resolve (op "save-block" [ bm; Wire.Map opts ])
 
 (* the block/title form saved_block_map persists — commit-title overrides
    paint this so the post-edit DOM already shows the normalized text
@@ -633,7 +634,8 @@ let tag_titles repo ids : (int * (string * string * bool * string * Node_icon.t 
          | _ -> None)
        (Wire.elems w))
 
-let resolve_block_tags_for repo (blocks : Model.block list) : Model.block list Js.Promise.t =
+let resolve_block_tags_for ?(load_titles = tag_titles) repo (blocks : Model.block list) :
+    Model.block list Js.Promise.t =
   let ids =
     List.sort_uniq compare (List.fold_left collect_tag_ids [] blocks)
   in
@@ -643,7 +645,7 @@ let resolve_block_tags_for repo (blocks : Model.block list) : Model.block list J
       match repo with
       | None -> Js.Promise.resolve blocks
       | Some repo ->
-          let* titles = tag_titles repo ids in
+          let* titles = load_titles repo ids in
           let rec fill (b : Model.block) =
             let resolved =
               List.filter_map
@@ -1347,7 +1349,7 @@ let apply_parsed ?opts ~rest pairs =
    ({blocks, deleted, children, rev}) — patch only the touched rows
    instead of refetching+remounting the whole page (cljs apply-delta!).
    refresh_page is the fallback when the delta can't splice *)
-let delta_helpers_for ?owner context (page : Model.page) : Page_delta.helpers =
+let delta_helpers_for ?owner ?load_titles context (page : Model.page) : Page_delta.helpers =
   let current () = refresh_current ?owner context in
   (* the splice pipeline works in Ui_task; each enrichment hook is an
      adapter over the worker's promise fetches *)
@@ -1359,7 +1361,7 @@ let delta_helpers_for ?owner context (page : Model.page) : Page_delta.helpers =
            | Some repo ->
                let* () = prefetch_anchor_refs_for
                    ~current repo bs in
-               resolve_block_tags_for (Some repo) bs))
+               resolve_block_tags_for ?load_titles (Some repo) bs))
   ; fill_embeds =
       (fun bs ->
         Subs_state.task_of_promise
@@ -1608,6 +1610,7 @@ let splice_journals_for ?owner ?(strict = false) ~props (deltas : Wire.t list) :
   let context = Runtime.model () in
   let current () = refresh_current ?owner context in
   let deltas = Page_delta.drain_deferred () @ deltas in
+  let batch_fields = match deltas with _ :: _ :: _ -> true | _ -> false in
   let touched = List.concat_map Page_delta.delta_uuids deltas in
   let build_index (js : Model.page list) =
     let idx = Hashtbl.create 512 in
@@ -1639,6 +1642,22 @@ let splice_journals_for ?owner ?(strict = false) ~props (deltas : Wire.t list) :
                let arr = Array.of_list base in
                let idx = ref (build_index base) in
                let owners = ref [] in
+               let page_fields_pending = Array.make (Array.length arr) false in
+               (* Read each set of tag titles once for this serialized
+                  attempt. A retry creates a fresh cache. *)
+               let load_titles =
+                 if not batch_fields then tag_titles else
+                   let found = Hashtbl.create 8 in
+                   fun repo ids ->
+                     match Hashtbl.find_opt found ids with
+                     | Some titles -> titles
+                     | None ->
+                         let titles = tag_titles repo ids in
+                         Hashtbl.add found ids titles;
+                         titles in
+               let can_publish () =
+                 current () && Page_delta.checkpoint_current checkpoint
+                 && (Runtime.model ()).Model.journals == base in
                let rec fold_delta ~retried d =
                  let empty =
                    match Page_delta.parse d with
@@ -1670,14 +1689,18 @@ let splice_journals_for ?owner ?(strict = false) ~props (deltas : Wire.t list) :
                            fold_delta ~retried:true d)
                      | i :: rest -> (
                          let j = arr.(i) in
-                         let* applied =
-                           Page_delta.apply_to_page ~strict (delta_helpers_for ?owner context j)
-                             j d
-                         in
+                         let helpers = delta_helpers_for ?owner ~load_titles context j in
+                         let helpers =
+                           if batch_fields then
+                             {helpers with Page_delta.refresh_page_fields = (fun page ->
+                               page_fields_pending.(i) <- true;
+                               Ui_task.resolve page)}
+                           else helpers in
+                         let* applied = Page_delta.apply_to_page ~strict helpers j d in
                          match applied with
                          | Page_delta.Applied j' ->
                              arr.(i) <- j';
-                             owners := j' :: !owners;
+                             owners := i :: !owners;
                              Ui_task.resolve `Applied
                          | Page_delta.Failed -> Ui_task.resolve `Unmatched
                          | Page_delta.Unchanged -> try_cands rest)
@@ -1692,7 +1715,30 @@ let splice_journals_for ?owner ?(strict = false) ~props (deltas : Wire.t list) :
                      | `Applied -> fold rest
                      | `Unmatched -> Ui_task.resolve false)
                in
-               let* ok = fold deltas in
+               let is_root uuid = Array.exists (fun (page : Model.page) ->
+                 page.page_uuid = Some uuid) arr in
+               let* ok =
+                 match Page_delta.coalesce_root_insertions ~is_root deltas with
+                 | Some (wire, revs) ->
+                     let* ok = fold [wire] in
+                     if ok && Page_delta.checkpoint_current checkpoint
+                        && Page_delta.delta_already_applied wire then
+                       List.iter Page_delta.note_applied revs;
+                     Ui_task.resolve ok
+                 | None -> fold deltas in
+               (* Membership-only changes can include the journal's own
+                  entity in every delta. Fetch its current fields once
+                  after all block changes have been folded. *)
+               let* arr =
+                 if batch_fields && ok && can_publish () then
+                   let fields = Array.mapi (fun i page ->
+                     if page_fields_pending.(i) then
+                       (delta_helpers_for ?owner context page).Page_delta.refresh_page_fields page
+                     else Ui_task.resolve page) arr in
+                   Ui_task.catch (Ui_task.all fields) (fun error ->
+                     ignore (Page_delta.restore_unpublished checkpoint);
+                     Ui_task.reject error)
+                 else Ui_task.resolve arr in
                ignore
                  (Ui_services.perf_mark
                     (if ok then "jdelta:spliced" else "jdelta:unmatched"));
@@ -1701,15 +1747,12 @@ let splice_journals_for ?owner ?(strict = false) ~props (deltas : Wire.t list) :
                   && Page_delta.restore_unpublished checkpoint then
                  attempt ()
                else begin
-                 if ok && Page_delta.checkpoint_current checkpoint
-                    && current ()
-                    && (Runtime.model ()).Model.journals == base
-                    && !owners <> [] then begin
+                 if ok && can_publish () && !owners <> [] then begin
                    let journals = Array.to_list arr in
                    send_refresh ?owner (Action.Journals_spliced journals);
                    if current () then begin
                      S.prune_overrides touched;
-                     request_side_refresh ~props !owners
+                     request_side_refresh ~props (List.map (Array.get arr) !owners)
                    end
                  end;
                  Ui_task.resolve ok
@@ -1966,13 +2009,13 @@ let title_on_entry uuid title =
 
 (* parse (uuid, title) pairs into save ops, prepend to rest, apply +
    splice the response delta *)
-let apply_parsed_and_refresh ?opts ~rest pairs =
+let apply_parsed_and_refresh ?opts ?(retract_attributes = true) ~rest pairs =
   let context = Runtime.model () in
   let owner = refresh_owner_for None in
   let current () = refresh_current ?owner context in
   let* a =
     Js.Promise.all
-      (Array.of_list (List.map (fun (u, t) -> save_block_parsed u t) pairs))
+      (Array.of_list (List.map (fun (u, t) -> save_block_parsed ~retract_attributes u t) pairs))
   in
   let* resp = apply_result_for ~current context ?opts (Array.to_list a @ rest) in
   if current () then refresh_via_delta ?owner resp else Js.Promise.resolve ()

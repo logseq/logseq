@@ -337,6 +337,26 @@ let sibling_list_for_parent (db : db) (e_db : db) (eid : entity_id)
           (e.id, Ldb.block_children_or_property_children e p)
       | _ -> (0, Ldb.get_children p))
 
+let sparse_order_list_parents (db : db) =
+  let limit = 32 in
+  let typed_children =
+    datoms db Aevt ~a:"logseq.property/order-list-type" ()
+    |> Seq.take (limit + 1)
+    |> List.of_seq
+  in
+  if List.compare_length_with typed_children limit > 0 then None
+  else begin
+    let parents = Hashtbl.create (List.length typed_children) in
+    List.iter (fun (child : datom) ->
+      Seq.iter (fun (parent : datom) ->
+        match parent.v with
+        | Ref pid -> Hashtbl.replace parents pid ()
+        | _ -> ())
+        (datoms db Eavt ~e:child.e ~a:"block/parent" ()))
+      typed_children;
+    Some parents
+  end
+
 (* entity ids whose emitted :block.temp/order-list-index differs between
    db_before and db_after *)
 let order_list_shifted_eids (r : tx_report) : entity_id list =
@@ -371,28 +391,33 @@ let order_list_shifted_eids (r : tx_report) : entity_id list =
   in
   if touched = [] then []
   else begin
-    (* does pid own >=1 order-list-typed child on this db — memoized per
-       (side, pid) and bounded by that parent's children; only those
-       parents can hold a meaningful marker diff, so untyped parents skip
-       the O(children) marker pass entirely. The old whole-attr
-       Aevt scan cost O(#order-list-type datoms) per tx. *)
+    (* Sparse graphs can discover the typed parents with a bounded probe.
+       With many typed children, keep the lookup local to the touched
+       parents and memoize each result for the transaction. *)
+    let sparse_parents =
+      [| lazy (sparse_order_list_parents r.db_before)
+       ; lazy (sparse_order_list_parents r.db_after) |]
+    in
     let typed_tbls = [| Hashtbl.create 16; Hashtbl.create 16 |] in
     let typed_parent (side : int) (db : db) (pid : entity_id) : bool =
-      let tbl = typed_tbls.(side) in
-      match Hashtbl.find_opt tbl pid with
-      | Some b -> b
-      | None ->
-          let b =
-            Seq.exists
-              (fun (d : datom) ->
-                 Option.is_some
-                   (Seq.uncons
-                      (datoms db Eavt ~e:d.e
-                         ~a:"logseq.property/order-list-type" ())))
-              (datoms db Avet ~a:"block/parent" ~v:(Ref pid) ())
-          in
-          Hashtbl.replace tbl pid b;
-          b
+      match Lazy.force sparse_parents.(side) with
+      | Some parents -> Hashtbl.mem parents pid
+      | None -> (
+          let tbl = typed_tbls.(side) in
+          match Hashtbl.find_opt tbl pid with
+          | Some b -> b
+          | None ->
+              let b =
+                Seq.exists
+                  (fun (d : datom) ->
+                     Option.is_some
+                       (Seq.uncons
+                          (datoms db Eavt ~e:d.e
+                             ~a:"logseq.property/order-list-type" ())))
+                  (datoms db Avet ~a:"block/parent" ~v:(Ref pid) ())
+              in
+              Hashtbl.replace tbl pid b;
+              b)
     in
     let shifted = Hashtbl.create 16 and marker_tbls = Hashtbl.create 4 in
     let markers (side : int) (eid : entity_id) (pid : entity_id)

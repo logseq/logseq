@@ -61,12 +61,18 @@ type flow_surface = {
   surface_ranges : (int, flow_projection) Hashtbl.t;
 }
 
+type font_cache = {
+  fonts : (int, Lui_text.font) Hashtbl.t;
+  mutable font_stamp : (Lui_store.t * int * int) option;
+}
+
 type t = {
   scene : unit -> Lui_scene.t;
   scale : unit -> float;
   store : unit -> Lui_store.t;
   slots : (glyph_key, slot option) Hashtbl.t;
   layouts : Lui_text.Cache.t;
+  font_cache : font_cache;
   editing_layouts : (int, int * Lui_text.Cache.t) Hashtbl.t;
   mutable layout_revision : int;
   flow_bodies : (int, int * int * flow_body option) Hashtbl.t;
@@ -84,6 +90,7 @@ type t = {
 
 let create ~scene ~scale ~store =
   { scene; scale; store; slots = Hashtbl.create 512; layouts = Lui_text.Cache.create 2048;
+    font_cache = {fonts=Hashtbl.create 64; font_stamp=None};
     editing_layouts = Hashtbl.create 4; layout_revision = -1;
     flow_bodies = Hashtbl.create 4; flow_revision = -1;
     input_node = 0; input_session = 0; input_caret = 0; input_anchor = 0;
@@ -304,10 +311,28 @@ let font_of store id =
    | _ -> ());
   f
 
+(* Measurement, painting and caret positioning often resolve the same
+   font against one store snapshot. Snapshot-wide invalidation also
+   covers inherited changes and nodes moved to a different parent. *)
+let cached_font t store id =
+  let cache = t.font_cache in
+  let revision = Lui_store.revision store and theme = !Theme_vars.generation in
+  (match cache.font_stamp with
+   | Some (previous, rev, gen) when previous == store && rev = revision && gen = theme -> ()
+   | _ ->
+       Hashtbl.reset cache.fonts;
+       cache.font_stamp <- Some (store, revision, theme));
+  match Hashtbl.find cache.fonts id with
+  | font -> font
+  | exception Not_found ->
+      let font = font_of store id in
+      Hashtbl.add cache.fonts id font;
+      font
+
 (* Unitless CSS line heights inherit as multipliers; lengths and percentages
    inherit the value computed at the declaring node. Numeric wire values are
    already resolved point lengths. *)
-let line_height_of store id =
+let line_height_with_font font_of store id =
   let rec owner node =
     match Lui_store.prop store node "line-height" with
     | Some value -> Some (node, value)
@@ -343,6 +368,9 @@ let line_height_of store id =
   | Some (node, StringValue value) ->
       Option.bind (Theme_vars.resolve_value value) (points node)
   | Some _ -> invalid_arg "Invalid native line-height property"
+
+let line_height_of = line_height_with_font font_of
+let cached_line_height t = line_height_with_font (cached_font t)
 
 (* ---- atlas upload ---- *)
 
@@ -472,7 +500,7 @@ let flow_body t id =
       let visible = visible && Lui_store.string_prop store node "display" <> Some "none" in
       let start = Buffer.length buffer in
       let padding=Lui_paint.text_placement_of store node in
-      let font=font_of store node in
+      let font=cached_font t store node in
       let metrics=Lui_text.metrics font in
       let atomic =
         if node=id || not visible then None else
@@ -482,7 +510,7 @@ let flow_body t id =
         | "text",_,_ when Lui_store.string_prop store node "white-space"=Some "nowrap" ->
           Option.map (fun text ->
             let layout=Lui_text.Cache.layout (layout_cache t node) font text
-              ?line_height:(line_height_of store node) in
+              ?line_height:(cached_line_height t store node) in
             let border=Option.value (num_prop store node "border-width") ~default:0. in
             layout.lay_width+.padding.tp_pad_left+.padding.tp_pad_right+.2.*.border,
             layout.lay_height+.padding.tp_pad_top+.padding.tp_pad_bottom+.2.*.border)
@@ -566,14 +594,16 @@ let flow_body t id =
     body
 
 let shaped_flow t id offered =
-  Option.map (fun body ->
+  match flow_body t id with
+  | None -> None
+  | Some body ->
     let store=t.store () in
     let width=if Float.is_finite offered && offered>0. then offered/.t.scale () else 0. in
     let layout=Lui_text.Cache.layout_spans (layout_cache t id) ~width
-      ?line_height:(line_height_of store id)
+      ?line_height:(cached_line_height t store id)
       ?max_lines:(Option.map int_of_float (num_prop store id "line-clamp"))
-      (font_of store id) body.flow_spans in
-    body,layout) (flow_body t id)
+      (cached_font t store id) body.flow_spans in
+    Some (body,layout)
 
 let flow_span_rects layout first last =
   if first=last then [Lui_text.caret_rect layout first]
@@ -584,7 +614,7 @@ let flow_node_rects t layout range =
   let rects=flow_span_rects layout projection.flow_lo projection.flow_hi in
   if projection.flow_lo=projection.flow_hi then rects else
   let store=t.store () in
-  let metrics=Lui_text.metrics (font_of store range.range_node) in
+  let metrics=Lui_text.metrics (cached_font t store range.range_node) in
   let padding=Lui_paint.text_placement_of store range.range_node in
   List.map (fun (rect:Lui_text.rect) ->
     let line=Option.get (Array.find_opt (fun (line:Lui_text.line_layout) ->
@@ -597,7 +627,9 @@ let flow_node_rects t layout range =
         rh=metrics.ascent+.metrics.descent+.padding.tp_pad_top+.padding.tp_pad_bottom}) rects
 
 let text_flow t id offered =
-  Option.map (fun (body,layout) ->
+  match shaped_flow t id offered with
+  | None -> None
+  | Some (body,layout) ->
     let scale=t.scale () in
     let rects=List.filter_map (fun range ->
       if not range.range_visible then None else
@@ -607,8 +639,8 @@ let text_flow t id offered =
         (infinity,infinity,neg_infinity,neg_infinity) rects in
       if rects=[] then None else Some (range.range_node,
         {Lui_scene.x=x*.scale;y=y*.scale;w=(right-.x)*.scale;h=(bottom-.y)*.scale})) body.flow_ranges in
-    {Lui_paint.flow_width=layout.lay_width*.scale;flow_height=layout.lay_height*.scale;
-      flow_rects=rects}) (shaped_flow t id offered)
+    Some {Lui_paint.flow_width=layout.lay_width*.scale;flow_height=layout.lay_height*.scale;
+      flow_rects=rects}
 
 (* Layout snaps both edges independently, so the paint rectangle can be
    up to one device pixel narrower than the width used for measurement. *)
@@ -636,7 +668,7 @@ let text_layout t id (r : Lui_scene.rect) s =
   | None ->
   let scale = t.scale () in
   let store = t.store () in
-  let font = font_of store id in
+  let font = cached_font t store id in
   (* Horizontal placement: the shared placement table decides the kind's
      alignment and content inset; props win over it. *)
   let tp = text_placement_of store id in
@@ -654,7 +686,7 @@ let text_layout t id (r : Lui_scene.rect) s =
     | _ -> 0.
   in
   let layout = Lui_text.Cache.layout (layout_cache t id) font s ~width:wrap_w
-    ?line_height:(line_height_of store id) in
+    ?line_height:(cached_line_height t store id) in
   (* Vertical centering inside the node's rect, device pixels. *)
   let text_h = layout.lay_height *. scale in
   let y0 =
@@ -810,7 +842,7 @@ let measure_text ?(width = 0.) t id s =
       else if Float.is_finite width && width > 0. then width /. scale else 0.
     in
     let w, h = Lui_text.Cache.measure (layout_cache t id) ~width
-      ?line_height:(line_height_of store id) (font_of store id) s in
+      ?line_height:(cached_line_height t store id) (cached_font t store id) s in
     (w *. scale, h *. scale)
 
 let folded_text id source =

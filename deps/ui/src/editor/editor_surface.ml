@@ -45,16 +45,18 @@ let mount ?(cls = "") ?owner ?left_gutter uuid scope : t =
      the next input event. Measure into THIS frame once the sink can
      answer; retries cover the runs-prop lag and are dropped with the
      view's scope *)
-  List.iter
-    (fun ms ->
-      ignore
-        (Ui_effect.timeout ~scope:ctx.Lui_ui.ui_scope ms (fun () ->
-             match S.editing () with
-             | Some e
-               when accepts e ->
-                 ignore (Editor_actions.refresh_overlay ~frame uuid)
-             | _ -> ())))
-    [ 0; 40; 120; 300 ];
+  if (match S.editing () with
+      | Some e when accepts e -> Editor_actions.needs_measured_overlay e.S.model
+      | _ -> not (Ui_services.env_paints_caret ())) then
+    List.iter
+      (fun ms ->
+        ignore
+          (Ui_effect.timeout ~scope:ctx.Lui_ui.ui_scope ms (fun () ->
+               match S.editing () with
+               | Some e when accepts e ->
+                   ignore (Editor_actions.refresh_overlay ~frame uuid)
+               | _ -> ())))
+      [ 0; 40; 120; 300 ];
   let model_sig =
     Edit_view.own ctx (Signal.map
       (fun e ->
