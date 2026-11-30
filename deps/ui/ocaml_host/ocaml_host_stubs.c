@@ -475,8 +475,9 @@ CAMLprim value logseq_native_accessibility_publishing(value enabled_v) {
   caml_failwith("Cocoa accessibility requires macOS");
 }
 
-CAMLprim value logseq_native_set_ime_character_rects(value id_v, value rects_v) {
+CAMLprim value logseq_native_set_ime_character_rects(value id_v, value marked_v, value rects_v) {
   (void)id_v;
+  (void)marked_v;
   (void)rects_v;
   return Val_unit;
 }
@@ -491,15 +492,23 @@ CAMLprim value logseq_native_set_ime_character_rects(value id_v, value rects_v) 
 typedef struct { unsigned long location, length; } LogseqImeRange;
 typedef struct { double x, y, h, wrap_edge; } LogseqImeCaret;
 static CGRect (*ime_first_rect_parent)(id, SEL, LogseqImeRange, LogseqImeRange *);
-static const char ime_carets_key;
+static Ivar ime_marked_text;
+static const char ime_snapshot_key;
 
 /* Cocoa can ask for the next conversion segment before SDL queues its
    selection event. Answer from the shaped marked-text snapshot, using the
    requested UTF-16 range instead of SDL's last selection rectangle. */
 static CGRect logseq_ime_first_rect(id responder, SEL selector, LogseqImeRange range,
                                    LogseqImeRange *actual) {
-  CFDataRef data = (CFDataRef)objc_getAssociatedObject(responder, &ime_carets_key);
-  if (!data) return ime_first_rect_parent(responder, selector, range, actual);
+  CFArrayRef snapshot = (CFArrayRef)objc_getAssociatedObject(responder, &ime_snapshot_key);
+  if (!snapshot) return ime_first_rect_parent(responder, selector, range, actual);
+  /* SDL exposes the text through an event and returns nil from
+     attributedSubstringForProposedRange:. Check the Cocoa responder's
+     current text so a replacement or unmark cannot reuse old geometry. */
+  id marked = object_getIvar(responder, ime_marked_text);
+  if (!marked || !CFEqual((CFTypeRef)marked, CFArrayGetValueAtIndex(snapshot, 0)))
+    return ime_first_rect_parent(responder, selector, range, actual);
+  CFDataRef data = (CFDataRef)CFArrayGetValueAtIndex(snapshot, 1);
   size_t count = (size_t)CFDataGetLength(data) / sizeof(LogseqImeCaret);
   const LogseqImeCaret *carets = (const LogseqImeCaret *)CFDataGetBytePtr(data);
   size_t first = range.location;
@@ -539,7 +548,7 @@ static CGRect logseq_ime_first_rect(id responder, SEL selector, LogseqImeRange r
   return convert(window, sel_registerName("convertRectToScreen:"), rect);
 }
 
-CAMLprim value logseq_native_set_ime_character_rects(value id_v, value rects_v) {
+CAMLprim value logseq_native_set_ime_character_rects(value id_v, value marked_v, value rects_v) {
   id window = (id)logseq_cocoa_window(SDL_GetWindowFromID(Int_val(id_v)));
   id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
   id responder = send(window, sel_registerName("firstResponder"));
@@ -549,17 +558,30 @@ CAMLprim value logseq_native_set_ime_character_rects(value id_v, value rects_v) 
     return Val_unit;
   size_t count = Wosize_val(rects_v) / (4 * Double_wosize);
   if (!count) {
-    objc_setAssociatedObject(responder, &ime_carets_key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(responder, &ime_snapshot_key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return Val_unit;
   }
   if (!ime_first_rect_parent) {
-    Method method = class_getInstanceMethod(object_getClass(responder),
+    Class cls = object_getClass(responder);
+    Ivar marked_text = class_getInstanceVariable(cls, "_markedText");
+    Method method = class_getInstanceMethod(cls,
         sel_registerName("firstRectForCharacterRange:actualRange:"));
-    if (!method) return Val_unit;
+    if (!method || !marked_text || ivar_getTypeEncoding(marked_text)[0] != '@')
+      return Val_unit;
+    ime_marked_text = marked_text;
     ime_first_rect_parent = (void *)method_setImplementation(method, (IMP)logseq_ime_first_rect);
   }
+  CFStringRef marked = CFStringCreateWithBytes(NULL, (const UInt8 *)String_val(marked_v),
+    caml_string_length(marked_v), kCFStringEncodingUTF8, false);
+  if (!marked) {
+    objc_setAssociatedObject(responder, &ime_snapshot_key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return Val_unit;
+  }
   CFMutableDataRef data = CFDataCreateMutable(NULL, 0);
-  if (!data) caml_raise_out_of_memory();
+  if (!data) {
+    CFRelease(marked);
+    caml_raise_out_of_memory();
+  }
   CFDataSetLength(data, (CFIndex)(count * sizeof(LogseqImeCaret)));
   LogseqImeCaret *items = (LogseqImeCaret *)CFDataGetMutableBytePtr(data);
   for (size_t i = 0; i < count; i++) {
@@ -568,8 +590,13 @@ CAMLprim value logseq_native_set_ime_character_rects(value id_v, value rects_v) 
                               Double_field(rects_v, 4 * i + 2),
                               Double_field(rects_v, 4 * i + 3)};
   }
-  objc_setAssociatedObject(responder, &ime_carets_key, (id)data, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  const void *pieces[] = {marked, data};
+  CFArrayRef snapshot = CFArrayCreate(NULL, pieces, 2, &kCFTypeArrayCallBacks);
+  CFRelease(marked);
   CFRelease(data);
+  if (!snapshot) caml_raise_out_of_memory();
+  objc_setAssociatedObject(responder, &ime_snapshot_key, (id)snapshot, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  CFRelease(snapshot);
   return Val_unit;
 }
 #include <ImageIO/ImageIO.h>

@@ -943,7 +943,7 @@ let editor_caret_window_rect () =
 
 let editor_ime_rects () =
   match !env with
-  | None -> [||]
+  | None -> "", [||]
   | Some e ->
     let sink = Ui.focused e.ui in
     match Lui_store.string_prop e.store sink "block-id", editor_ime_preview e sink with
@@ -987,9 +987,9 @@ let editor_ime_rects () =
              end else fill next (slot + 4) next_caret
            end in
          fill 0 0 (caret 0);
-         rects
-       | _ -> [||])
-    | _ -> [||]
+         marked, rects
+       | _ -> "", [||])
+    | _ -> "", [||]
 
 (* Draw the model caret using the same current glyph geometry used by
    caret-rect replies. The overlay is appended after the scene's clip
