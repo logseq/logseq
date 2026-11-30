@@ -84,6 +84,8 @@ python deps/ui/ocaml_host/build.py --lui-source ../lui --build-root ../native-bu
 The Windows package starts from `logseq-native/bin/LogseqNative.exe`. Keep
 the worker and DLLs in `bin` and the assets in the sibling `Resources`
 directory. WebView2 overlays require the Microsoft Edge WebView2 Runtime.
+Windows image decoding uses WIC. WebP, AVIF, and HEIC availability depends
+on the WIC codecs installed on the system.
 
 From the repository root, with the OCaml switch selected:
 
