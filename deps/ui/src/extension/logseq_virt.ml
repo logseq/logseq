@@ -494,9 +494,8 @@ let rows_of (v : V.t) =
          ; v_start = V.item_start it
          })
 
-(* One mounted list instance: deferred virtualizer attach once the list
-   element exists, scope cleanup on unmount. Called by Virt_list from a
-   setTimeout so the logseq-virt node is already in the document. *)
+(* Attach after the host commits the list element, before the browser paints
+   the first window. The list scope owns cleanup. *)
 let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
     data versions key_of overscan estimate_size pin_key pin_sig data_sig
     ?on_projection_measure ?on_projection_width same_item on_end =

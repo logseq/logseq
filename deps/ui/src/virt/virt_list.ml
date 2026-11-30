@@ -273,13 +273,10 @@ let list ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
          else box ~key:("vrx-" ^ row.v_key) [])
       ]
   in
-  let attach_timer=Logseq_virt.set_timeout_id
-    (fun () ->
-      Logseq_virt.attach ctx st margin list_id scroll_parent_id data
-        versions key_of overscan estimate_size pin_key pin_sig data_sig
-        ~on_projection_measure ~on_projection_width same_item on_end)
-    0 in
-  Signal.on_dispose ctx.ui_scope (fun () -> Logseq_virt.clear_timeout attach_timer);
+  Outline_viewport_state.after_attachment ctx (fun () ->
+    Logseq_virt.attach ctx st margin list_id scroll_parent_id data
+      versions key_of overscan estimate_size pin_key pin_sig data_sig
+      ~on_projection_measure ~on_projection_width same_item on_end);
   Logseq_virt.container ~key:("vl-" ^ list_id) ~id:list_id
     ~style_class:list_class ~data_attrs:list_attrs
     [ Logseq_virt.spacer ~key:("vs-" ^ list_id) ~height_s
