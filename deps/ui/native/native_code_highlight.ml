@@ -40,11 +40,12 @@ let extension lang =
   match language with
   | Some language ->
       let parser = Language.extension language in
-      (match Language.name language with
-       | "clojure" | "commonlisp" | "scheme" ->
-           State.Extension.group
-             [ parser; Codemirror_ml_language.Editor_highlight.bracket_matching () ]
-       | _ -> parser)
+      (* Clojure and EDN share a structural parser. The Lisp stream modes
+         can give literal parentheses the same token type as delimiters. *)
+      if Language.name language = "clojure" then
+        State.Extension.group
+          [ parser; Codemirror_ml_language.Editor_highlight.bracket_matching () ]
+      else parser
   | None -> State.Extension.group []
 
 (* Map Lezer tags to the palette used by the web code editor. *)
