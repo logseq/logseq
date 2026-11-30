@@ -20,6 +20,7 @@ module Accessibility = struct
     let transport = Lui_ax_linux.connect bridge in
     match transport, Lui_ax_linux.desktop_ref bridge with
     | A11y_bus, Some _ ->
+        ignore (Shell.scope_gtk_accessibility_to_dialogs ());
         Lui_ax_linux.attach bridge tree;
         let accepts_input = Lui_window.Ui.accepts_accessibility_input ui store in
         Lui_ax_linux.on_action_request bridge (fun id action ->
