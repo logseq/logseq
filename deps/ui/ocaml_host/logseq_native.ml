@@ -3524,6 +3524,14 @@ let () =
         (match action with
          | Lui_ax.Custom_action ->
            Option.iter (enter_editor id) (ax_link_edit_target node)
+         | Lui_ax.Press when Lui_query.pressable_text store id ->
+           (* The inline control can contain another control at its
+              center; activate the accessibility target directly. *)
+           if !dom_buttons = 0 && not (Keyboard_capture.active ()) then begin
+             reveal id;
+             List.iter (function `Dispatch event -> apply_action (Dispatch event))
+               (Lui_query.primary_press store id)
+           end
          | Lui_ax.Press when Sys.win32
              && (match node.role with
                  | Lui_a11y.Check_box | Switch | Toggle_button -> true
