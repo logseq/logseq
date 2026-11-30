@@ -3185,7 +3185,7 @@ let () =
          accepted := Option.fold ~none:false ~some:(fun model ->
            accepts model && copy lo hi) (Native_embed.editor_model bid)
        | _ ->
-         apply_patches (Native_embed.update_editor_model bid (fun model ->
+         apply_patches (Native_embed.update_editor_model ~typing:false bid (fun model ->
            if not (accepts model) then model
            else
              let next = match request with
