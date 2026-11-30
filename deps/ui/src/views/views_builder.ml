@@ -63,23 +63,12 @@ let rec to_dsl = function
   | COp (op, xs) ->
       "(" ^ op ^ " " ^ String.concat " " (List.map to_dsl xs) ^ ")"
 
-(* Keep untouched operator branches; an empty root is the blank query. *)
-let rec simplify = function
-  | COp ("and", []) -> None
-  | COp (op, children) ->
-      let children = List.map (fun child ->
-          Option.value (simplify child) ~default:child) children in
-      (match op, children with
-       | ("and" | "or"), [ child ] -> Some child
-       | _ -> Some (COp (op, children)))
-  | c -> Some c
-
-let tree_to_dsl (t : clause) : string =
-  (* Keep an explicit child group distinct from the top-level Filter. *)
-  match t with
-  | COp (("and" | "or"), [ COp _ ]) -> to_dsl t
-  | _ ->
-      match simplify t with None -> "" | Some c -> to_dsl c
+(* The worker simplifies the query for execution. Keep editable group
+   boundaries in the saved source, omitting only the implicit AND wrapper. *)
+let tree_to_dsl = function
+  | COp ("and", []) -> ""
+  | COp ("and", [ ((CItem _ | CText _) as clause) ]) -> to_dsl clause
+  | tree -> to_dsl tree
 
 (* ---------- dsl parse (edn -> clause tree) ---------- *)
 
@@ -856,8 +845,6 @@ let editor_of_inst inst ~active =
     ; save = (fun tree ->
         let state = V.get inst in
         let qsrc = tree_to_dsl tree in
-        (* The saved DSL drops single-child AND/OR groups. Keep the
-           editor draft so a second clause can still be added to them. *)
         Hashtbl.replace trees inst.V.id (ref tree, qsrc, state.V.query_block_uuid);
         V.update inst (fun s ->
             { s with V.qsrc; query_builder_revision = s.V.query_builder_revision + 1 });
