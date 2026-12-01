@@ -182,10 +182,23 @@ let test_node_platform_cli_owner_bypasses_keychain () =
       check "kv cleared" (await (Idb.get "secret-key") = None))
 
 (* (deftest node-platform-cli-owner-uses-keychain-when-keychain-present ...)
-   — exercise the same storage contract with the native CLI E2E backend. *)
+   — the desktop owner must still use the secure host if CLI E2E is set. *)
 let test_node_platform_cli_owner_uses_keychain_when_present () =
   with_file_secret_store (fun () ->
       await (Secret_store.save ~key:"secret-key" "secret-value");
+      with_env "LOGSEQ_OWNER_SOURCE" (Some "electron") (fun () ->
+          let rejected task =
+            await
+              (Db_worker_effect.catch
+                 (Db_worker_effect.map (fun _ -> false) task)
+                 (fun _ -> Db_worker_effect.pure true))
+          in
+          check "desktop cannot read CLI secrets"
+            (rejected (Secret_store.read ~key:"secret-key"));
+          check "desktop cannot write CLI secrets"
+            (rejected (Secret_store.save ~key:"secret-key" "desktop-value"));
+          check "desktop cannot delete CLI secrets"
+            (rejected (Secret_store.delete ~key:"secret-key")));
       check "secret-value"
         (await (Secret_store.read ~key:"secret-key") = Some "secret-value");
       await (Secret_store.delete ~key:"secret-key");
