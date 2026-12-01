@@ -4059,7 +4059,7 @@ let () =
         if Option.is_some ax_bridge then
           Option.map (fun (sink, _, _) -> ax_rect_node sink, sink) editor
         else None in
-      let geometry = ax_geometry_epoch (), !window_screen_epoch, !ax_scale, editor_hit in
+      let geometry = ax_geometry_epoch (), !window_screen_epoch, editor_hit in
       let edit_label = I18n.t "editor/edit-block" in
       let edit_action_key = Lui_store.revision store, edit_label in
       if !ax_geometry <> Some geometry || changed <> [] then begin
