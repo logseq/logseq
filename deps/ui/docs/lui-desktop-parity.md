@@ -375,9 +375,12 @@ showed the dark mixed h2 edge at y=447.
 | Renderer | Pages coverage, light / dark | Dark mixed h3 to h2 gap | Dark h2 edge channel delta at y=447 |
 | --- | ---: | ---: | ---: |
 | SDL/Metal | 180.229 / 214.950 | 13 px | 39 |
-| Chromium | 176.368 / 211.558 | 14 px | 2 |
+| Chromium `refactor/lui` | 176.368 / 211.558 | 14 px | 2 |
 | WebKit, default smoothing | 180.544 / 214.051 | 13 px | 28 |
 | WebKit, `-webkit-font-smoothing: antialiased` | 159.244 / 158.336 | 14 px | 0 |
+
+All Chromium comparisons in this section use the `refactor/lui` capture.
+The earlier Chromium master Pages coverage was 158.899 / 159.124.
 
 At the captured Metal glyph positions, enabling Core Graphics subpixel
 quantization left both mixed h2 masks unchanged. Disabling fractional
