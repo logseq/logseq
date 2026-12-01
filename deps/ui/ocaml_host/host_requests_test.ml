@@ -8,6 +8,21 @@ let () = Option.iter register_fixture_fonts (Sys.getenv_opt "LOGSEQ_NATIVE_FONT_
 let check message condition = if not condition then failwith message
 
 let () =
+  let base = "https://publish.example/site" in
+  let graph = "10000000-0000-4000-8000-000000000001"
+  and page = "10000000-0000-4000-8000-000000000002"
+  and other = "10000000-0000-4000-8000-000000000003" in
+  let target = Some (base ^ "/pages/" ^ graph ^ "/" ^ page) in
+  List.iter (fun (url, expected) ->
+    check "Unpublish is scoped to the selected page and graph"
+      (Publish_view.unpublish_endpoint ~base ~graph_uuid:graph ~page_uuid:page url = expected))
+    [ base ^ "/s/short-id", target
+    ; base ^ "/page/" ^ graph ^ "/" ^ page, target
+    ; base ^ "/page/" ^ graph ^ "/" ^ other, None
+    ; base ^ "/page/" ^ other ^ "/" ^ page, None
+    ; "https://elsewhere.example/site/s/short-id", None ]
+
+let () =
   check "Cloze cues use only the last separator"
     (Render_inline.cloze_answer_cue "a\\\\b\\\\c" = ("a\\\\b", Some "c")
      && Render_inline.cloze_answer_cue "answer" = ("answer", None)

@@ -250,7 +250,7 @@ let post_payload ~base ~token ~owner_sub ~owner_username ~password
 
 let published_url_ident = "logseq.property.publish/published-url"
 
-let unpublish_endpoint ~base url =
+let unpublish_endpoint ~base ~graph_uuid ~page_uuid url =
   let prefix = base ^ "/" in
   let suffix = String.to_seq url |> Seq.take_while (fun c -> c <> '?' && c <> '#') in
   let unqualified = String.of_seq suffix in
@@ -275,23 +275,37 @@ let unpublish_endpoint ~base url =
     id <> "" && String.for_all (function
       | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' | '-' -> true
       | _ -> false) id in
-  match Option.map (String.split_on_char '/') path with
-  | Some [""; ("p" | "s"); id] when short_id id -> Some (base ^ "/p/" ^ id)
-  | Some [""; route; graph; page]
-    when List.mem (String.lowercase_ascii route) ["page"; "pages"]
-      && uuid_string graph && uuid_string page ->
-      Some (base ^ "/pages/" ^ graph ^ "/" ^ page)
-  | _ -> None
+  if not (uuid_string graph_uuid && uuid_string page_uuid) then None
+  else
+    let target = base ^ "/pages/" ^ graph_uuid ^ "/" ^ page_uuid in
+    let same_uuid a b = String.lowercase_ascii a = String.lowercase_ascii b in
+    match Option.map (String.split_on_char '/') path with
+    (* The displayed URL is a graph property. Scope DELETE to the selected
+       page's identity even when the display property contains a short link. *)
+    | Some [""; ("p" | "s"); id] when short_id id -> Some target
+    | Some [""; route; graph; page]
+      when List.mem (String.lowercase_ascii route) ["page"; "pages"]
+        && same_uuid graph graph_uuid && same_uuid page page_uuid -> Some target
+    | _ -> None
+
+let graph_uuid_for_repo repo =
+  let* id = Runtime.invoke1 "thread-api/get-graph-uuid" (W.String repo) in
+  Js.Promise.resolve (required "graph UUID" (W.as_uuid id))
 
 let unpublish ~page_uuid url =
   let show_error () = Toast.error (I18n.t "publish/unpublish-error") in
   if page_uuid = "" then Toast.error (I18n.t "publish/unpublish-missing-page-id")
   else
-    match (Runtime.model ()).Model.repo, unpublish_endpoint ~base:(api_base ()) url with
-    | Some repo, Some endpoint ->
-        let init = Fetch.RequestInit.make ~method_:Delete ~redirect:Fetch.Error
-            ~headers:(Fetch.HeadersInit.makeWithArray (Array.of_list (authorization (session_token ())))) () in
-        ignore ((let* response = Fetch.fetchWithInit endpoint init in
+    match (Runtime.model ()).Model.repo with
+    | Some repo ->
+        let base = api_base () in
+        let token = session_token () in
+        ignore ((let* () = Js.Promise.resolve () in
+          let* graph_uuid = graph_uuid_for_repo repo in
+          let endpoint = required "unpublish endpoint" (unpublish_endpoint ~base ~graph_uuid ~page_uuid url) in
+          let init = Fetch.RequestInit.make ~method_:Delete ~redirect:Fetch.Error
+              ~headers:(Fetch.HeadersInit.makeWithArray (Array.of_list (authorization token))) () in
+          let* response = Fetch.fetchWithInit endpoint init in
           if not (Fetch.Response.ok response) then Js.Promise.reject (Failure "Unpublish request failed")
           else
             let* response = Fetch.Response.json response in
@@ -305,7 +319,7 @@ let unpublish ~page_uuid url =
               Toast.show ~kind:"success" ~duration:0 (I18n.t "publish/unpublished");
               Js.Promise.resolve ())
           |> Js.Promise.catch (fun _ -> show_error (); Js.Promise.resolve ()))
-    | _ -> show_error ()
+    | None -> show_error ()
 
 let publish ~repo ~page_db_id ~page_uuid:expected_uuid ~password =
   let base = api_base () in
@@ -324,9 +338,7 @@ let publish ~repo ~page_db_id ~page_uuid:expected_uuid ~password =
       let* graph_uuid =
         match W.map_get_uuid payload "graph-uuid" with
         | Some id -> Js.Promise.resolve id
-        | None ->
-            let* id = Runtime.invoke1 "thread-api/get-graph-uuid" (W.String repo) in
-            Js.Promise.resolve (required "graph UUID" (W.as_uuid id))
+        | None -> graph_uuid_for_repo repo
       in
       let* () = upload_page_assets ~repo ~base ~token ~graph_uuid payload in
       let* custom_assets = upload_custom_assets ~repo ~base ~token ~graph_uuid in
