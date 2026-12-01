@@ -13990,6 +13990,39 @@ let () =
     (operators = [return_arrow, return_arrow + 2; match_arrow, match_arrow + 2]);
   print_endline "native Rust arrow highlighting: OK"
 
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
+  let source =
+    "#![doc = include_str!(\"README.md\")]\n\
+     fn main() {\n\
+       println!(\"😀\"); std::format!(\"value\"); let items = vec![1];\n\
+       println /* gap */ !(); Some!(); union!(); let value = !ready;\n\
+       // println!\n\
+     }" in
+  let expected = ["println!", "variable-3"; "format!", "variable-3"; "vec!", "variable-3";
+                  "println", "variable"; "/* gap */", "comment"; "!", "operator";
+                  "Some", "builtin"; "!", "operator"; "union", "keyword";
+                  "!", "operator"; "// println!", "comment"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source
+      |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+           let token = String.sub source span.first (span.last - span.first) in
+           match token with
+           | "!" when span.last < String.length source && source.[span.last] <> '(' ->
+               Some ("non-invocation bang", span.style)
+           | "include_str" | "include_str!" | "union!" -> Some (token, span.style)
+           | _ when List.mem_assoc token expected -> Some (token, span.style)
+           | _ -> None) in
+    check ("Rust macro invocation ink in " ^ language) (styles = expected))
+    ["Rust", source; "Markdown", "```rust\n" ^ source ^ "\n```"];
+  print_endline "native Rust macro highlighting: OK"
+
 let () = with_test_entry (fun () ->
   let module W = Lui_window in
   let store = Lui_store.create () in
