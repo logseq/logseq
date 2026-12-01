@@ -1,4 +1,5 @@
 type t
+val source_of_url : string -> Lui_resource_loaders.source
 val create : ?executor:Lui_resource.executor ->
   ?source:(string -> Lui_resource_loaders.source) -> ?visible:(int -> bool) -> on_change:(int -> unit) -> unit -> t
 val sync_batch : t -> Lui_store.t -> Lui_protocol.patch_batch -> unit

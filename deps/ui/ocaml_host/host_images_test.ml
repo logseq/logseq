@@ -11,6 +11,12 @@ let batch ops={generation=1;ops}
 let add id url=[CreateNode (id,Image);SetProp (id,UrlValue,StringValue url)]
 
 let () =
+  match Host_images.source_of_url "http://192.168.1.20/image.png" with
+  | Lui_resource_loaders.Fetch request ->
+      check "remote images follow master private-network behavior" request.allow_private
+  | _ -> failwith "remote image URLs should use the fetch loader"
+
+let () =
   let execute,pump=Lui_resource.executor_queued () in
   let loads=ref 0 and changed=ref [] in
   let images=Host_images.create ~executor:execute
