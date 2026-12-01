@@ -428,9 +428,11 @@ let audio_extension ext =
   List.mem (String.lowercase_ascii ext)
     [ "mp3"; "ogg"; "mpeg"; "wav"; "m4a"; "flac"; "wma"; "aac" ]
 
-let cleartext_macos_audio source =
+let macos_http_media source =
   Platform.is_mac () && String.length source > 7
   && Str_util.starts_with_ci source "http://"
+
+let cleartext_macos_audio = macos_http_media
 
 let media_uses_webview ~is_video source =
   (is_video || Platform.is_mac ())
@@ -438,7 +440,13 @@ let media_uses_webview ~is_video source =
       || (String.length source > 7 && Str_util.starts_with_ci source "http://"))
   && (is_video || not (cleartext_macos_audio source))
 
-let on_native_audio_control = ref (fun (_ : int) (_ : [ `Toggle | `Navigate of Lui_elements.navigation ]) -> ())
+let on_native_media_control = ref (fun (_ : int) (_ : [ `Toggle | `Navigate of Lui_elements.navigation ]) -> ())
+
+let http_video_fallback_targets = Hashtbl.create 8
+
+let activate_http_video_fallback id source =
+  Hashtbl.to_seq_values http_video_fallback_targets
+  |> Seq.exists (fun activate -> activate id source)
 
 let on_native_media_mute =
   ref (fun (_ : int) (_ : string) (_ : [ `Read | `Toggle ]) -> None)
@@ -464,10 +472,11 @@ let media_props (b : Model.block) video =
   [ "width", Lui_protocol.StringValue (Printf.sprintf "%dpx" width)
   ; "height", Lui_protocol.StringValue (Printf.sprintf "%dpx" height) ]
 
-let media_player ~uuid ~source ~label ~is_video b : Lui_elements.t =
+let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
+    : Lui_elements.t =
  fun context parent ->
   let has_mute =
-    Platform.is_mac () && not (media_uses_webview ~is_video source)
+    using_native_video || (Platform.is_mac () && not (media_uses_webview ~is_video source))
   in
   let media_node = ref 0 in
   let live_media_node () =
@@ -477,20 +486,43 @@ let media_player ~uuid ~source ~label ~is_video b : Lui_elements.t =
     if is_video then "video", "vd-", "asset-video" else "audio", "au-", ""
   in
   let media view_context view_parent =
+    let fallback =
+      if Option.is_some mode then
+        [ "http-video-fallback",
+          Lui_protocol.StringValue (if using_native_video then "active" else "available") ]
+      else []
+    in
     let id =
       Logseq_el.el ~key:(key ^ uuid) ~tag ~style_class
         ~ext_props:(("src", Lui_protocol.StringValue source)
                     :: ("mute-control", Lui_protocol.BoolValue has_mute)
-                    :: media_props b is_video)
+                    :: (fallback @ media_props b is_video))
         [] view_context view_parent
     in
     media_node := id;
+    (match mode with
+     | Some mode when not using_native_video ->
+      let scope = view_context.Lui_ui.ui_scope in
+      let activate target expected_source =
+        if expected_source = source && not (Signal.scope_is_disposed scope)
+           && target = Lui_runtime.canonical_node context.Lui_ui.ui_application id then begin
+          Runtime.signal_set mode true;
+          true
+        end else false
+      in
+      Hashtbl.replace http_video_fallback_targets id activate;
+      Signal.on_dispose scope (fun () ->
+        match Hashtbl.find_opt http_video_fallback_targets id with
+        | Some current when current == activate -> Hashtbl.remove http_video_fallback_targets id
+        | _ -> ())
+     | _ -> ());
     id
   in
   let base =
-    if not is_video && cleartext_macos_audio source then
-      let control action = !on_native_audio_control (live_media_node ()) action in
-      Lui_elements.button ~key:("au-controls-" ^ uuid)
+    if using_native_video || (not is_video && cleartext_macos_audio source) then
+      let control action = !on_native_media_control (live_media_node ()) action in
+      let controls_key = if is_video then "vd-controls-" else "au-controls-" in
+      Lui_elements.button ~key:(controls_key ^ uuid)
         ~variant:`ghost ~padding:0 ~text:"" ~label
         ~on_press:(fun () -> control `Toggle)
         ~on_navigate:(fun navigation -> control (`Navigate navigation))
@@ -528,6 +560,19 @@ let media_player ~uuid ~source ~label ~is_video b : Lui_elements.t =
       [ Lui_elements.box ~key:"player" [ base ]
       ; Lui_elements.align `bottom_trailing button ] context parent
   else base context parent
+
+let media_player ~uuid ~source ~label ~is_video b : Lui_elements.t =
+  let can_fallback =
+    is_video && macos_http_media source
+    && Option.fold ~none:false
+      ~some:(fun ext -> String.lowercase_ascii ext = "mp4") b.Model.block_asset_type
+  in
+  let render = render_media_player ~uuid ~source ~label ~is_video b in
+  if can_fallback then
+    fun context parent ->
+      let mode = Signal.state context.Lui_ui.ui_scheduler false in
+      (reactive (render (Some mode)) (Signal.value mode)) context parent
+  else render None false
 
 let file_cell_el (w : Wire.t) : Lui_elements.t =
   let uuid = Option.value (Wire.map_get_uuid w "block/uuid") ~default:"" in

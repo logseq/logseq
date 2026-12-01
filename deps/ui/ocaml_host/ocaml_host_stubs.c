@@ -505,6 +505,7 @@ CAMLprim value logseq_native_set_ime_character_rects(value id_v, value marked_v,
 #include <objc/runtime.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreMedia/CMTime.h>
+#include "host_http_video.h"
 #include <math.h>
 
 typedef struct { unsigned long location, length; } LogseqImeRange;
@@ -5424,10 +5425,15 @@ static enum logseq_publish_status logseq_publish_image_linux(const uint8_t *data
 
 #if defined(__APPLE__)
 
-/* HTTP audio uses AVPlayer's asynchronous, range-capable transport. The
+/* HTTP media uses AVPlayer's asynchronous, range-capable transport. The
    bundle's media-only ATS key applies here while WebKit keeps its policy. */
-static id *logseq_http_audio_players;
-static size_t logseq_http_audio_capacity;
+typedef struct {
+  id player;
+  void *video;
+} LogseqHttpMediaPlayer;
+
+static LogseqHttpMediaPlayer *logseq_http_media_players;
+static size_t logseq_http_media_capacity;
 
 static id logseq_av_object(id receiver, const char *selector) {
   return ((id (*)(id, SEL))objc_msgSend)(receiver, sel_registerName(selector));
@@ -5462,31 +5468,38 @@ static void logseq_av_seek(id player, double seconds) {
     sel_registerName("seekToTime:toleranceBefore:toleranceAfter:"), time, zero, zero);
 }
 
-static id logseq_av_player(value handle_v) {
+static LogseqHttpMediaPlayer *logseq_av_media(value handle_v) {
   size_t handle = Long_val(handle_v);
-  if (handle >= logseq_http_audio_capacity || !logseq_http_audio_players[handle])
-    caml_invalid_argument("Invalid HTTP audio player");
-  return logseq_http_audio_players[handle];
+  if (handle >= logseq_http_media_capacity || !logseq_http_media_players[handle].player)
+    caml_invalid_argument("Invalid HTTP media player");
+  return &logseq_http_media_players[handle];
+}
+
+static id logseq_av_player(value handle_v) {
+  return logseq_av_media(handle_v)->player;
+}
+
+static void logseq_av_media_seek(LogseqHttpMediaPlayer *media, double seconds) {
+  if (media->video) logseq_http_video_seek(media->video, seconds);
+  else logseq_av_seek(media->player, seconds);
 }
 
 CAMLprim value logseq_native_media_open(value source_v, value video_v) {
   CAMLparam2(source_v, video_v);
-  if (Bool_val(video_v)) caml_failwith("Native HTTP video uses a webview");
-
   size_t handle = 0;
-  while (handle < logseq_http_audio_capacity && logseq_http_audio_players[handle]) handle++;
-  if (handle == logseq_http_audio_capacity) {
+  while (handle < logseq_http_media_capacity && logseq_http_media_players[handle].player) handle++;
+  if (handle == logseq_http_media_capacity) {
     size_t capacity = handle ? 2 * handle : 8;
-    id *players = realloc(logseq_http_audio_players, capacity * sizeof(*players));
+    LogseqHttpMediaPlayer *players = realloc(logseq_http_media_players, capacity * sizeof(*players));
     if (!players) caml_raise_out_of_memory();
     memset(players + handle, 0, (capacity - handle) * sizeof(*players));
-    logseq_http_audio_players = players;
-    logseq_http_audio_capacity = capacity;
+    logseq_http_media_players = players;
+    logseq_http_media_capacity = capacity;
   }
 
   CFURLRef url = CFURLCreateWithBytes(NULL, (const UInt8 *)String_val(source_v),
     caml_string_length(source_v), kCFStringEncodingUTF8, NULL);
-  if (!url) caml_invalid_argument("Invalid HTTP audio URL");
+  if (!url) caml_invalid_argument("Invalid HTTP media URL");
   CFStringRef scheme = CFURLCopyScheme(url);
   CFStringRef host = CFURLCopyHostName(url);
   bool valid = scheme && host && CFStringGetLength(host) > 0
@@ -5495,34 +5508,45 @@ CAMLprim value logseq_native_media_open(value source_v, value video_v) {
   if (scheme) CFRelease(scheme);
   if (!valid) {
     CFRelease(url);
-    caml_invalid_argument("Invalid HTTP audio URL");
+    caml_invalid_argument("Invalid HTTP media URL");
   }
-  id player_class = (id)objc_getClass("AVPlayer");
-  id player = ((id (*)(id, SEL, id))objc_msgSend)(logseq_av_object(player_class, "alloc"),
-    sel_registerName("initWithURL:"), (id)url);
+  LogseqHttpMediaPlayer media = {0};
+  if (Bool_val(video_v)) {
+    media.video = logseq_http_video_open(url);
+    if (media.video) media.player = logseq_http_video_player(media.video);
+  } else {
+    id player_class = (id)objc_getClass("AVPlayer");
+    media.player = ((id (*)(id, SEL, id))objc_msgSend)(logseq_av_object(player_class, "alloc"),
+      sel_registerName("initWithURL:"), (id)url);
+  }
   CFRelease(url);
-  if (!player) caml_failwith("Cannot create AVPlayer");
-  logseq_http_audio_players[handle] = player;
+  if (!media.player) caml_failwith("Cannot create AVPlayer");
+  logseq_http_media_players[handle] = media;
   CAMLreturn(Val_long(handle));
 }
 
 CAMLprim value logseq_native_media_close(value handle_v) {
   CAMLparam1(handle_v);
-  id player = logseq_av_player(handle_v);
-  logseq_http_audio_players[Long_val(handle_v)] = nil;
-  logseq_av_action(player, "pause");
-  ((void (*)(id, SEL, id))objc_msgSend)(player, sel_registerName("replaceCurrentItemWithPlayerItem:"), nil);
-  logseq_av_action(player, "release");
+  LogseqHttpMediaPlayer *media = logseq_av_media(handle_v);
+  if (media->video) logseq_http_video_close(media->video);
+  else {
+    logseq_av_action(media->player, "pause");
+    ((void (*)(id, SEL, id))objc_msgSend)(media->player,
+      sel_registerName("replaceCurrentItemWithPlayerItem:"), nil);
+    logseq_av_action(media->player, "release");
+  }
+  *media = (LogseqHttpMediaPlayer){0};
   CAMLreturn(Val_unit);
 }
 
 CAMLprim value logseq_native_media_set_playing(value handle_v, value playing_v) {
   CAMLparam2(handle_v, playing_v);
-  id player = logseq_av_player(handle_v);
+  LogseqHttpMediaPlayer *media = logseq_av_media(handle_v);
+  id player = media->player;
   if (Bool_val(playing_v)) {
     double duration = logseq_av_seconds(logseq_av_object(player, "currentItem"), "duration");
     if (duration > 0 && logseq_av_seconds(player, "currentTime") >= duration)
-      logseq_av_seek(player, 0);
+      logseq_av_media_seek(media, 0);
     logseq_av_action(player, "play");
   } else {
     logseq_av_action(player, "pause");
@@ -5557,15 +5581,22 @@ CAMLprim value logseq_native_media_position(value handle_v) {
 
 CAMLprim value logseq_native_media_seek_ratio(value handle_v, value ratio_v) {
   CAMLparam2(handle_v, ratio_v);
-  id player = logseq_av_player(handle_v);
+  LogseqHttpMediaPlayer *media = logseq_av_media(handle_v);
+  id player = media->player;
   double duration = logseq_av_seconds(logseq_av_object(player, "currentItem"), "duration");
-  if (duration > 0) logseq_av_seek(player, duration * fmax(0, fmin(1, Double_val(ratio_v))));
+  if (duration > 0)
+    logseq_av_media_seek(media, duration * fmax(0, fmin(1, Double_val(ratio_v))));
   CAMLreturn(Val_unit);
 }
 
 CAMLprim value logseq_native_media_error(value handle_v) {
   CAMLparam1(handle_v);
-  id player = logseq_av_player(handle_v);
+  LogseqHttpMediaPlayer *media = logseq_av_media(handle_v);
+  if (media->video) {
+    const char *message = logseq_http_video_error(media->video);
+    if (message) CAMLreturn(caml_copy_string(message));
+  }
+  id player = media->player;
   id failed = logseq_av_object(player, "currentItem");
   /* AVPlayerItemStatusFailed and AVPlayerStatusFailed both have value 2. */
   if (logseq_av_integer(failed, "status") != 2) failed = player;
@@ -5577,7 +5608,19 @@ CAMLprim value logseq_native_media_error(value handle_v) {
 }
 
 CAMLprim value logseq_native_media_frame(value handle_v, value seen_generation_v) {
-  caml_failwith("Native HTTP audio has no video frames");
+  CAMLparam2(handle_v, seen_generation_v);
+  CAMLlocal2(result_v, pixels_v);
+  void *video = logseq_av_media(handle_v)->video;
+  if (!video) caml_invalid_argument("HTTP audio has no video frames");
+  LogseqHttpVideoFrame frame = logseq_http_video_frame(video, Long_val(seen_generation_v));
+  size_t size = frame.pixels ? (size_t)frame.width * frame.height * 4 : 0;
+  pixels_v = caml_alloc_initialized_string(size, size ? frame.pixels : "");
+  result_v = caml_alloc_tuple(4);
+  Store_field(result_v, 0, Val_int(frame.width));
+  Store_field(result_v, 1, Val_int(frame.height));
+  Store_field(result_v, 2, Val_long(frame.generation));
+  Store_field(result_v, 3, pixels_v);
+  CAMLreturn(result_v);
 }
 
 #elif !defined(__linux__) && !defined(_WIN32)
@@ -5615,6 +5658,16 @@ CAMLprim value logseq_native_media_pending(value handle_v) {
   /* AVPlayerItemStatusUnknown is 0. A player failure also ends loading. */
   return Val_bool(logseq_av_integer(item, "status") == 0 &&
     logseq_av_integer(player, "status") != 2);
+#else
+  (void)handle_v;
+  return Val_false;
+#endif
+}
+
+CAMLprim value logseq_native_http_video_pending(value handle_v) {
+#if defined(__APPLE__)
+  void *video = logseq_av_media(handle_v)->video;
+  return Val_bool(video && logseq_http_video_pending(video));
 #else
   (void)handle_v;
   return Val_false;
