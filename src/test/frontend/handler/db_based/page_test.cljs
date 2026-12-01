@@ -8,6 +8,9 @@
             [frontend.handler.editor :as editor-handler]
             [frontend.handler.notification :as notification]
             [frontend.state :as state]
+            [frontend.worker.handler.block :as worker-block]
+            [logseq.db :as ldb]
+            [logseq.db.test.helper :as db-test]
             [logseq.shui.ui :as shui]
             [promesa.core :as p]))
 
@@ -128,24 +131,36 @@
 (deftest tag-on-chosen-targets-adjacent-journal-reference-test
   (async done
     (let [edited-id #uuid "44444444-4444-4444-4444-444444444444"
-          journal-id #uuid "55555555-5555-5555-5555-555555555555"
-          journal-title "2024-12-18 Wednesday"
-          value (str "[[Other]] [[" journal-title "]]#Tag")
+          title "Dec 18th, 2024"
+          conn (db-test/create-conn-with-blocks
+                [{:page {:build/journal 20241218}}
+                 {:page {:block/title title}}])
+          journal-id (:block/uuid (ldb/get-journal-page-by-day @conn 20241218))
+          ordinary-page (ldb/get-case-page @conn title)
+          edited-block (atom {:block/uuid edited-id})
+          choose-tag (fn [reference]
+                       (let [value (str "[[Other]] [[" reference "]]#Tag")]
+                         (db-page-handler/tag-on-chosen-handler
+                          "Tag" {:db/id 44 :block/title "Tag"} true value (count value) "#Tag")))
           writes (atom [])]
       (-> (p/with-redefs [state/get-current-repo (constantly "test")
-                          state/get-edit-block (constantly {:block/uuid edited-id})
-                          state/get-edit-input-id (constantly nil)
-                          db-async/<get-case-page (constantly (p/resolved nil))
-                          db-async/<get-block (fn [_ reference _]
-                                                (p/resolved (when (= journal-title reference)
-                                                              {:block/uuid journal-id
-                                                               :block/title journal-title})))
+                          state/get-edit-block (fn [] @edited-block)
+                          db-async/<get-case-page (fn [_ reference]
+                                                    (p/resolved (ldb/get-case-page @conn reference)))
+                          db-async/<get-block (fn [_ reference opts]
+                                                (p/resolved (:block (worker-block/get-block-and-children
+                                                                     @conn reference opts))))
                           db-page-handler/add-tag (fn [_ block-id tag]
                                                     (swap! writes conj [block-id (:db/id tag)]))
                           notification/show! (constantly nil)]
-            (db-page-handler/tag-on-chosen-handler
-             "Tag" {:db/id 44 :block/title "Tag"} true value (count value) "#Tag"))
-          (p/then (fn [] (is (= [[journal-id 44]] @writes))))
+            (p/do!
+             (choose-tag title)
+             (swap! edited-block assoc :block/refs [ordinary-page])
+             (choose-tag title)
+             (choose-tag journal-id)))
+          (p/then (fn []
+                    (is (= [[journal-id 44] [(:block/uuid ordinary-page) 44] [journal-id 44]]
+                           @writes))))
           (p/catch (fn [error] (is false (str error))))
           (p/finally done)))))
 

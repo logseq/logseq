@@ -1380,20 +1380,6 @@
       :missing (broken-page-reference config uuid-or-title)
       (page-reference-content config uuid-or-title label (or value fallback-block)))))
 
-(defn referenced-block
-  [block uuid-or-title]
-  (let [lookup-name (when (string? uuid-or-title)
-                      (string/lower-case (string/trim uuid-or-title)))]
-    (some (fn [reference]
-            (when (or (= uuid-or-title (:block/uuid reference))
-                      (and lookup-name
-                           (or (= lookup-name (:block/name reference))
-                               (= lookup-name
-                                  (some-> (:block/title reference)
-                                          string/lower-case)))))
-              reference))
-          (:block/refs block))))
-
 (hsx/defc looked-up-page-reference
   [config uuid-or-title label]
   (let [page-uuid (db-hooks/use-resource [:page-identity uuid-or-title])]
@@ -1405,13 +1391,8 @@
   "Component for page reference"
   [config uuid-or-title* label]
   (when uuid-or-title*
-    (let [uuid-or-title (if (string? uuid-or-title*)
-                          (let [str-id (string/trim uuid-or-title*)]
-                            (if (util/uuid-string? str-id)
-                              (parse-uuid str-id)
-                              str-id))
-                          uuid-or-title*)
-          reference (referenced-block (:block config) uuid-or-title)
+    (let [uuid-or-title (ref/normalize-lookup uuid-or-title*)
+          reference (ref/referenced-block (:block config) uuid-or-title)
           page-uuid (or (when (uuid? uuid-or-title) uuid-or-title)
                         (:block/uuid reference))
           self-reference? (when (set? (:ref-set config))

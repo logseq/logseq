@@ -8,6 +8,7 @@
             [frontend.handler.editor :as editor-handler]
             [frontend.handler.notification :as notification]
             [frontend.state :as state]
+            [frontend.util.ref :as ref]
             [logseq.db :as ldb]
             [logseq.shui.ui :as shui]
             [promesa.core :as p]))
@@ -86,13 +87,7 @@
   (when-let [tag-start (string/last-index-of (subs edit-content 0 current-pos) last-pattern)]
     (let [[_ target] (re-find #"\[\[([^\[\]\r\n]+)\]\]$" (subs edit-content 0 tag-start))]
       (when-not (string/blank? target)
-        (string/trim target)))))
-
-(defn- <get-referenced-node
-  [repo reference]
-  (p/let [node (db-async/<get-case-page repo reference)]
-    ;; Name lookup also resolves journal titles using the configured format.
-    (or node (db-async/<get-block repo reference {:children? false}))))
+          (ref/normalize-lookup target)))))
 
 (defn tag-on-chosen-handler
   [chosen chosen-result class? edit-content current-pos last-pattern]
@@ -109,9 +104,10 @@
         (when class?
           (let [tag-entity (or (when existing-result? chosen-result) result)]
             (if-let [reference (adjacent-reference edit-content current-pos last-pattern)]
-              (p/let [node (<get-referenced-node repo reference)
+              (p/let [lookup (or (:block/uuid (ref/referenced-block edit-block reference)) reference)
+                      node (db-async/<get-block repo lookup {:children? false})
                       node (or node (p/do! (editor-handler/save-current-block!)
-                                           (<get-referenced-node repo reference)))]
+                                           (db-async/<get-block repo lookup {:children? false})))]
                 (when-let [node-id (:block/uuid node)]
                   (p/do! (add-tag repo node-id tag-entity)
                          (notification/show! (t :page/added-tag-to-node (:block/title tag-entity) (:block/title node))))))
