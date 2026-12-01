@@ -1261,7 +1261,7 @@ let save_download ~binary parsed =
       with error ->
         log "download save failed: %s" (Printexc.to_string error))
 
-let dom_op (e : env) (op : string) (body : string) =
+let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
   let parsed =
     match J.from_string body with
     | exception _ -> `Assoc []
@@ -1327,7 +1327,7 @@ let dom_op (e : env) (op : string) (body : string) =
   | "focus" ->
     (match target with
      | Some id when id <> 0 ->
-       Ui.set_focused e.ui e.store id;
+       Ui.set_focused ~kbd:keyboard_focus e.ui e.store id;
        Dom_ext.note_active_node id;
        e.focused_text_input id
      | _ -> ())
@@ -1753,7 +1753,7 @@ let keychain payload =
   reply "keychain-result" (`Assoc (["request-id",`String id; "status",`String status]
     @ match value with Some value -> ["value",`String value] | None -> []))
 
-let handle (envelope : string) =
+let handle ?(keyboard_focus = false) (envelope : string) =
   match String.index_opt envelope '\n' with
   | None when envelope = "clipboard-write" ->
       invalid_arg "Invalid native clipboard write request"
@@ -1838,7 +1838,7 @@ let handle (envelope : string) =
                   String.sub payload (j + 1)
                     (String.length payload - j - 1)
                 in
-                dom_op e op body
+                dom_op ~keyboard_focus e op body
               | None -> ())
           | "native-menu-popup" ->
             (match J.from_string payload with
@@ -1914,9 +1914,9 @@ let drain () =
               (name_of req)))
     (Bridge.take_requests ())
 
-let drain_dom_focus () =
+let drain_dom_focus ?(keyboard_focus = false) () =
   let focus_request req =
     String.starts_with ~prefix:"dom-op\nfocus\n" req
     || String.starts_with ~prefix:"dom-op\nset-input-focus\n" req
   in
-  List.iter handle (Bridge.take_matching_requests focus_request)
+  List.iter (handle ~keyboard_focus) (Bridge.take_matching_requests focus_request)
