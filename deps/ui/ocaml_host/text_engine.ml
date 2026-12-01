@@ -17,8 +17,14 @@ open Lui_scene
 module Lui_text = Host_platform.Text
 
 let scene_text_params =
-  (* CoreText masks already contain display-encoded coverage. *)
-  if Host_platform.is_macos then default_text_params
+  (* CoreText masks already contain display-encoded coverage. Linux
+     grayscale Cairo outlines also use direct coverage so the scene
+     transfer curve does not wash out dark stems. *)
+  let linux_grayscale =
+    Host_platform.platform_code = 4
+    && Sys.getenv_opt "LUI_TEXT_ANTIALIAS" = Some "gray"
+  in
+  if Host_platform.is_macos || linux_grayscale then default_text_params
   else { default_text_params with gamma_ratios = gamma_ratios 2.2 }
 
 (* Cache key for one rasterized glyph in an atlas. *)
