@@ -63,18 +63,21 @@ let process bot config tag root =
       ignore (send Interrupted);
       warn bot ("Interrupted turn for " ^ uuid ^ ". Edit the block to continue.")
   | _ -> ());
-  let outline =
-    [ { root with children = Bot_graph.journal_input ~authored root.children } ]
+  let observe (root : Bot_graph.node) =
+    let outline =
+      [ { root with Bot_graph.children = Bot_graph.journal_input ~authored root.children } ]
+    in
+    (outline, Bot_state.Observed (revision (Bot_graph.outline outline)))
   in
-  let current = revision (Bot_graph.outline outline) in
-  let rec interpret = function
+  let publish_ready result =
+    publish bot config tag uuid result >>= fun published ->
+    if published then ignore (send Published);
+    Cli_effect.pure ()
+  in
+  let execute outline nodes event =
+    match send event with
     | [] -> Cli_effect.pure ()
-    | [ Bot_state.Publish result ] ->
-        publish bot config tag uuid result >>= fun published ->
-        if published then ignore (send Published);
-        Cli_effect.pure ()
     | [ Bot_state.Execute session ] ->
-        Bot_graph.memory config bot.repo bot.name >>= fun (_, nodes) ->
         let memory_revision = revision (Bot_graph.outline nodes) in
         let memory = Bot_graph.outline ~include_references:true nodes in
         let outline = Bot_graph.outline ~include_references:true outline in
@@ -95,10 +98,24 @@ let process bot config tag root =
                   memory_revision; response_id = Add.generate_uuid ();
                   memory_id = Add.generate_uuid () }
               in
-              interpret (send (Completed result)))
-    | _ -> failwith "Unexpected Journal bot transition"
+              match send (Completed result) with
+              | [ Bot_state.Publish result ] -> publish_ready result
+              | _ -> failwith "Unexpected completed Journal bot transition")
+    | _ -> failwith "Unexpected observed Journal bot transition"
   in
-  interpret (send (Observed current))
+  let _, event = observe root in
+  match (Bot_state.step !state event).effects with
+    | [] -> Cli_effect.pure ()
+    | [ Bot_state.Publish result ] -> publish_ready result
+    | [ Bot_state.Execute _ ] ->
+        Bot_graph.memory config bot.repo bot.name >>= fun (_, nodes) ->
+        Bot_graph.journal config bot.repo ~tag >>= fun roots ->
+        (match List.find_opt (fun root -> root.Bot_graph.uuid = uuid) roots with
+        | None -> Cli_effect.pure ()
+        | Some root ->
+            let outline, event = observe root in
+            execute outline nodes event)
+    | _ -> failwith "Unexpected Journal bot transition"
 
 let watch bot config tag =
   let dirty = ref true in
