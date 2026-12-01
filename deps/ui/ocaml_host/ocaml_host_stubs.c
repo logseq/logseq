@@ -37,6 +37,7 @@
 #endif
 #if defined(__APPLE__)
 #include <Security/Security.h>
+#include <webp/decode.h>
 #include <webp/encode.h>
 #endif
 
@@ -5041,8 +5042,13 @@ CAMLprim value logseq_native_publish_image_variant(value mime_v, value size_v, v
   uint8_t *webp = NULL;
   size_t length = 0;
   caml_enter_blocking_section();
+  WebPBitstreamFeatures features;
+  bool animated = !type &&
+    WebPGetFeatures(CFDataGetBytePtr(data), (size_t)CFDataGetLength(data),
+      &features) == VP8_STATUS_OK && features.has_animation;
   CGImageSourceRef source = CGImageSourceCreateWithData(data, NULL);
-  if (source && CGImageSourceGetStatus(source) == kCGImageStatusComplete) {
+  animated = animated || (source && CGImageSourceGetCount(source) > 1);
+  if (!animated && source && CGImageSourceGetStatus(source) == kCGImageStatusComplete) {
     CGImageRef image = logseq_imageio_thumbnail(source, 0, max_edge);
     if (image) {
       if (type) {
@@ -5057,6 +5063,7 @@ CAMLprim value logseq_native_publish_image_variant(value mime_v, value size_v, v
   if (source) CFRelease(source);
   CFRelease(data);
   caml_leave_blocking_section();
+  if (animated) CAMLreturn(Val_none);
   if (length == 0) {
     if (encoded) CFRelease(encoded);
     if (webp) WebPFree(webp);
@@ -5066,7 +5073,7 @@ CAMLprim value logseq_native_publish_image_variant(value mime_v, value size_v, v
   result_v = caml_alloc_initialized_string(length, (const char *)output);
   if (encoded) CFRelease(encoded);
   if (webp) WebPFree(webp);
-  CAMLreturn(result_v);
+  CAMLreturn(caml_alloc_some(result_v));
 #else
   caml_failwith("Published image encoding is not supported on this host");
 #endif

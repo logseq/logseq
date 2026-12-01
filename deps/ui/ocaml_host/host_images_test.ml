@@ -205,7 +205,7 @@ let test_publish_image_variants () =
   in
   List.iter (fun (mime, matches_format) ->
       List.iter (fun (size, height) ->
-          let encoded = Host_image.publish_variant ~mime ~size source in
+          let encoded = Option.get (Host_image.publish_variant ~mime ~size source) in
           let label = Printf.sprintf "%s @%d" mime size in
           check (label ^ " has the advertised format") (matches_format encoded);
           check_dimensions (label ^ " preserves aspect ratio") encoded size height)
@@ -215,8 +215,21 @@ let test_publish_image_variants () =
     ; "image/webp", (fun b -> Bytes.length b >= 12 &&
         Bytes.sub_string b 0 4 = "RIFF" && Bytes.sub_string b 8 4 = "WEBP") ];
   let source = oriented_jpeg (jpeg_baseline ()) 6 in
-  let encoded = Host_image.publish_variant ~mime:"image/jpeg" ~size:1024 source in
-  check_dimensions "Publishing preserves the orientation and size of a small JPEG" encoded 8 16
+  let encoded = Option.get (Host_image.publish_variant ~mime:"image/jpeg" ~size:1024 source) in
+  check_dimensions "Publishing preserves the orientation and size of a small JPEG" encoded 8 16;
+  let animated_png = bytes_of_hex (String.concat ""
+    [ "89504e470d0a1a0a0000000d4948445200000002000000010806000000f4227f8a"
+    ; "000000086163544c0000000200000000f38d93700000001a6663544c00000000000000020000000100000000000000000001000a0000f929b679"
+    ; "0000000e49444154789c63f8cfc0f01f840111f703fde3c5f5ef0000001a6663544c00000001000000020000000100000000000000000001000a0000625a5cad"
+    ; "000000106664415400000002789c6360f80f81000ff903fdb80f5e590000000049454e44ae426082" ]) in
+  let animated_webp = bytes_of_hex (String.concat ""
+    [ "524946468400000057454250565038580a00000002000000010000000000414e494d06000000ffffffff0000"
+    ; "414e4d4628000000000000000000010000000000640000025650384c0f0000002f010000000710fd8ffe0722a2ff0100"
+    ; "414e4d4628000000000000000000010000000000640000005650384c0f0000002f0100000007d0ff88fe0722a2ff0100" ]) in
+  List.iter (fun (mime, source) ->
+      check ("Publishing skips still variants for animated " ^ mime)
+        (Host_image.publish_variant ~mime ~size:1024 source = None))
+    ["image/png", animated_png; "image/webp", animated_webp]
 
 let () = begin
   if Host_platform.is_macos then test_publish_image_variants ();
