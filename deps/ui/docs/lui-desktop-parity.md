@@ -1490,8 +1490,9 @@ release outside the bar left it at the initial seek. The macOS host now
 keeps the press on its original player, updates the timeline as the
 pointer moves, and clamps at either end. If the player was running, it
 pauses during the drag and resumes on release below the end. A paused
-player stays paused. The focused custom controls accept keyboard seeks
-and play/pause outside the pointer gesture.
+player stays paused. The hostname HTTP video fallback and cleartext
+HTTP audio have a Tab-focusable playback control. Local media has no
+corresponding keyboard seek binding.
 
 The signed macOS 26.6.2 (`25G83`) validation used SDL 3.4.20, Metal,
 LUI `270f835d97`, and an isolated graph and worker. All comparisons
@@ -1515,6 +1516,10 @@ decoded the VP9 and FFV1 samples through end of stream.
 After shutting down and restarting both the signed host and worker,
 the hostname H.264 asset retained its original URL and opened paused at
 0:00 with first-frame PTS 0.000 s. Its previous position was 13.882 s.
+On the same route, Tab focused the player, Right Arrow moved from 0 to
+5 s, and Right Arrow during a stationary hold left the frame at
+13.625 s. The player kept focus after release. Right Arrow then moved
+to 18.625 s and Space started and paused playback.
 In standalone Chrome `158.0.8127.37`, the same H.264 fixture on an
 HTML `<video controls>` element presented new frames at 17.625 s and
 8.833 s while the pointer was held and stayed paused after release.
