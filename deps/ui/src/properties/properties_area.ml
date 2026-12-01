@@ -345,7 +345,9 @@ let panel_children (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle
   in
   let rows, revealed = visible_panel_rows
       ~show_hidden:(show_hidden && not owner_is_tag) active d in
-  List.map (panel_row ctx ~owner_is_tag ~owner_title ~reorder_rows:rows) rows
+  List.map (fun row ->
+    let reorder_rows = if Some row = active then [] else d.rows in
+    panel_row ctx ~owner_is_tag ~owner_title ~reorder_rows row) rows
   @ List.map (panel_row ctx ~owner_is_tag ~owner_title ~reorder_rows:revealed) revealed
   @ (if not owner_is_tag && can_toggle && has_hidden then [ toggle_row () ] else [])
 
