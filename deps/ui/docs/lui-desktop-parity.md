@@ -1232,6 +1232,23 @@ In the same macOS run, the separate hosted YouTube embed reported ready
 at its requested 30-second offset. YouTube showed its sign-in challenge
 after Play, so this run did not verify advancing YouTube playback.
 
+## Direct HTTP(S) audio assets on macOS
+
+In an isolated SDL/Metal graph at `4cb2ab2abb`, a typed MP3 asset with an
+HTTP URL and no local file stayed at 0:00 with a platform-unsupported
+message. The server received no MP3 request because the host took the
+local media path. With the retained WKWebView audio player, the same
+8-second fixture returned HTTP 206 for `bytes=0-1` and `bytes=0-64555`.
+The control showed the duration and could seek to 0:03 while paused.
+
+On macOS 26.6.2 (25G83) with LUI `e2766d8746`, clicking Play reset this
+MP3 control to 0:00. A standalone WKWebView on the same VM also loaded
+8.04 seconds of metadata, then reported `playing`, `pause`, and `ended`
+in rapid succession without a media error. The VM listed no audio
+output devices, and `afplay` failed with `AudioQueueStart failed (-66680)`.
+Continuous audio playback and audible output still require verification
+on a Mac with an audio device.
+
 ## iOS simulator hosted YouTube playback
 
 An initial standalone WKWebView run on iOS Simulator 26.5 loaded the privacy-enhanced
