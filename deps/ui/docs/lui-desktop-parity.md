@@ -1081,16 +1081,38 @@ In the same macOS run, the separate hosted YouTube embed reported ready
 at its requested 30-second offset. YouTube showed its sign-in challenge
 after Play, so this run did not verify advancing YouTube playback.
 
-## iOS simulator hosted YouTube control
+## iOS simulator hosted YouTube playback
 
-A standalone WKWebView on iOS Simulator 26.5 loaded the privacy-enhanced
+An initial standalone WKWebView run on iOS Simulator 26.5 loaded the privacy-enhanced
 YouTube embed for `M7lc1UVf-VE` with `playsinline=1`, `start=30`, and the
 `Referer: https://logseq.com/` request header. The view had
 `allowsInlineMediaPlayback` enabled, matching the mobile player
 configuration. Navigation returned HTTP 200. YouTube displayed a
 sign-in challenge on Play in both the simulator and a desktop Chrome
-control. The simulator video stayed paused at 0:00. Playback in the
-Logseq iOS app and on physical devices remains unverified.
+control. The simulator video stayed paused at 0:00.
+
+In a later paired run, the stock Logseq iOS 2.0.2 build `1796108769`
+from [mobile `e6096960f9`](https://github.com/logseq/mobile/commit/e6096960f92fb58061e6bf1a0e5b479aad278016)
+saved `{{YouTube https://youtu.be/M7lc1UVf-VE?t=30}}` through Capture in
+a fresh offline graph on an iPhone 17 simulator running iOS 26.5
+(`23F73`). The inline player rendered and its thumbnail returned after
+a cold restart. On Play the player spun at 0:00 and went black. WebKit
+logged Managed Media Source `DecodeError` events for H.264/Opus and
+reported `currentTime=30` with `timeIsProgressing:false`.
+
+The standalone WKWebView repeated the configured request on the same
+simulator and returned HTTP 200. It also went black on Play and logged
+`DecodeError`. Its video element briefly reported 30 seconds, then reset
+to 0:00 and paused. Both players went straight to the loading failure in
+this paired run. The failed decoder or stream condition remains
+unconfirmed.
+
+As a progressive playback control, Logseq's native AVPlayer played the
+full 6.2-second unencrypted H.264 MP4 over loopback HTTP with byte-range
+responses. The Files picker staged the MP4, but the minimal offline
+fixture lacked the Asset class required to save it. Attached-file
+playback and physical-device hosted playback remain unverified.
+[Paired runtime recording](https://app.devin.ai/sessions/1b270ce9732e481f869211815c018246?testRecording=3769564a-6962-4653-8a69-1a5b5df3d095)
 
 ## Linux Wayland hosted YouTube playback
 
