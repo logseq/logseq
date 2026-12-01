@@ -34,6 +34,8 @@ let schema =
 
 let register registry = Lui_extension.register_component registry schema
 
+let source_of_element (_ : Ui_services.el) : (string * bool) option = None
+
 (* cljs extensions/latex: .latex-inline (inline) / .latex (block) with
    class "initial", a generated #ls-katex-* id, and an .opacity-0 child
    holding the raw tex; render_libs resolves the mount by id. *)

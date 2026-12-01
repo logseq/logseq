@@ -897,6 +897,34 @@ visible ink bounds and baseline.
   through a shared atomic run. Neither had term-level offsets in this
   flow. Native bitmap-to-source mapping would need a retained source map.
   [Native hit test](../ocaml_host/host_requests.ml) · [Web hit test](../src/extension/logseq_editor.ml)
+- **Native bitmap math source interaction.** The host uses the same
+  padding and rounding for PNG rasterization and pointer coordinates.
+  QuickJS reads KaTeX parse locations for a bounded ASCII TeX subset
+  (literal glyphs, groups, scripts and fractions) and assigns a source
+  position only when the literal is unique in both the parse tree and
+  paint list. The editor resolves that position within a single matching
+  math token or the complete source of a math block. Padding, unsupported
+  syntax, overlapping glyph bounds, grouped paint items, repeated glyphs,
+  repeated tokens and macro output use ordinary click placement.
+  Right-clicking a native formula offers **Copy to clipboard** for its
+  TeX body without entering edit mode.
+
+  In an isolated macOS 26.6.2 graph with SDL3 3.4.20 and Metal at 1×,
+  clicking the `2` and `1` in the same emoji-prefixed inline fixture
+  inserted a marker at UTF-16 offsets 19 and 21. Clicking the numerator
+  and denominator of `\frac{x}{y}` inserted at offsets 24 and 27
+  in the display fixture. Two identical inline formulas retained the
+  ordinary click path near their respective occurrences. The clipboard
+  held exactly the 11-byte fraction source without the dollar delimiters.
+  The browser's KaTeX DOM has independently addressable nodes and a MathML
+  source annotation. In the full Logseq Web build at `500c31159e`
+  (Chromium 158.0.8127.90), clicks on the same `2` and `1` both
+  inserted at offset 17, before `x`. Right-clicking the display fraction
+  opened Chromium's generic menu. The drag control selected the block.
+  Native read-mode drag selection inside the image requires geometry and
+  source ranges for the full rendered expression, including repeated
+  terms, command expansions and non-text paint items.
+  [QuickJS layout](../native/katex_layout.js) · [Editor source runs](../src/editor/edit_runs.ml)
 - **Scale.** Native used output scale 1.00 on this Mac. The PNG generator
   uses a fixed 2× backing bitmap. Chromium page zoom from 100% to 110% raised
   `devicePixelRatio` from 1 to 1.1 and kept the simple inline formula near
