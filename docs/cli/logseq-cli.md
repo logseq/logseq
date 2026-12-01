@@ -171,6 +171,7 @@ Debug commands:
   - if `--graph` is omitted, CLI falls back to current graph config
 
 Utility commands:
+- `bot listen --graph <name> --bot <name> [--workspace <directory>]` - register `#bot/<name>` and process tagged top-level blocks in today's Journal
 - `completion <zsh|bash>` - generate shell completion script to stdout
 - `example <command-or-prefix...>` - show runnable command examples for a command path or command prefix (phase 1 covers Graph Inspect and Edit commands)
   - exact selector example: `logseq example upsert page`
@@ -179,6 +180,18 @@ Utility commands:
   - always prints raw markdown text, even when `--output json` or `--output edn` is set
 - `skill install` - install built-in skill to `./.agents/skills/logseq-cli/SKILL.md`
 - `skill install --global` - install built-in skill to `~/.agents/skills/logseq-cli/SKILL.md`
+
+### Journal bots
+
+Install the Codex CLI and sign in, then start one listener for each bot you want to run.
+
+```bash
+logseq bot listen --graph work --bot review --workspace ~/projects/release
+```
+
+Add `#bot/review` to a top-level block in today's Journal. The listener processes qualifying blocks on startup and reuses each block's session when you edit the block or its children. It appends important results as child blocks. A tagged block can start work automatically in the configured workspace. If you omit `--workspace`, the listener creates a workspace in that bot's graph-local state directory.
+
+The listener reads `[[bot-memory/review]]` each turn. You can edit that page directly. The listener appends new memory entries and skips an append when the page changed during the turn. When a turn is interrupted, edit the Journal block to continue the session.
 
 Setup for zsh (add to `~/.zshrc`):
 ```bash

@@ -10,7 +10,7 @@ type parsed_command =
   | Server of Server_command.parsed
   | Sync of Sync.parsed
   | Auth of Auth_command.parsed
-  | Agent of Agent.parsed
+  | Bot of Bot.parsed
   | Doctor of Doctor.parsed
   | Debug of Debug.parsed
   | Skill of Skill.parsed

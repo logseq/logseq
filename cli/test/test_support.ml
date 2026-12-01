@@ -15,16 +15,12 @@ external promise_error_message : Js.Promise.error -> string option = "message"
 [@@mel.get] [@@mel.return { undefined_to_opt }]
 
 let decode_uri_component = Js.Global.decodeURIComponent
-let encode_uri_component = Js.Global.encodeURIComponent
 let parse_json = Js.Json.parseExn
 let set_timeout f ms = ignore (Js.Global.setTimeout ~f ms : Js.Global.timeoutId)
 
 type timer = Js.Global.intervalId
 
-let set_interval f ms = Js.Global.setInterval ~f ms
-let clear_interval = Js.Global.clearInterval
 
-external current_dirname : string = "__dirname"
 
 type request
 type response

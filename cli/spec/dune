@@ -71,7 +71,7 @@
   Server_command
   Sync
   Auth_command
-  Agent
+  Bot
   Doctor
   Debug
   Skill

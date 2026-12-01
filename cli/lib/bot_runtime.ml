@@ -1,0 +1,158 @@
+open Cli_effect.Infix
+
+type t = {
+  repo : Cli_primitive.repo;
+  name : string;
+  store : Bot_store.t;
+  workspace : string;
+}
+
+let revision text = Digest.string text |> Digest.to_hex
+let memory_name bot = "bot-memory/" ^ bot.name
+let warn bot message = prerr_endline ("[bot/" ^ bot.name ^ "] " ^ message)
+
+let publish_memory bot config (result : Bot_state.turn_result) =
+  match result.memory with
+  | [] -> Cli_effect.pure ()
+  | title :: children ->
+      Bot_graph.exists config bot.repo result.memory_id >>= function
+      | true -> Cli_effect.pure ()
+      | false ->
+          let name = memory_name bot in
+          Bot_graph.memory config bot.repo bot.name >>= fun (page, _) ->
+          (match page with
+          | Some _ -> Cli_effect.pure ()
+          | None ->
+              Cli_effect.map ignore
+                (Add.create_page config bot.repo name (Add.generate_uuid ())))
+          >>= fun () ->
+          Bot_graph.memory config bot.repo bot.name >>= fun (page, current) ->
+          if revision (Bot_graph.outline current) <> result.memory_revision then (
+            warn bot ("Memory changed during the turn. Preserved [[" ^ name ^ "]].");
+            Cli_effect.pure ())
+          else
+            let page : Bot_graph.page = Option.get page in
+            Bot_graph.append config bot.repo ~target:page.uuid ~uuid:result.memory_id
+              ~title ~children ~tasks:[]
+
+let publish bot config tag uuid result =
+  Bot_graph.tagged_journal_root config bot.repo ~tag uuid >>= function
+  | false -> Cli_effect.pure false
+  | true ->
+      (match result.Bot_state.reply with
+      | None -> Cli_effect.pure ()
+      | Some reply ->
+          Bot_store.remember_authored bot.store result.response_id;
+          Bot_graph.append config bot.repo ~target:uuid ~uuid:result.response_id
+            ~title:reply.conclusion ~children:reply.details ~tasks:reply.tasks)
+      >>= fun () ->
+      publish_memory bot config result >>= fun () -> Cli_effect.pure true
+
+let process bot config tag root =
+  let uuid = root.Bot_graph.uuid in
+  let authored = Bot_store.authored bot.store in
+  let state = ref (Bot_store.load bot.store uuid) in
+  let send event =
+    let transition = Bot_state.step !state event in
+    if transition.next != !state then Bot_store.save bot.store uuid transition.next;
+    state := transition.next;
+    transition.effects
+  in
+  (match (Bot_state.snapshot !state).phase with
+  | Running _ ->
+      ignore (send Interrupted);
+      warn bot ("Interrupted turn for " ^ uuid ^ ". Edit the block to continue.")
+  | _ -> ());
+  let outline =
+    [ { root with children = Bot_graph.journal_input ~authored root.children } ]
+  in
+  let current = revision (Bot_graph.outline outline) in
+  let rec interpret = function
+    | [] -> Cli_effect.pure ()
+    | [ Bot_state.Publish result ] ->
+        publish bot config tag uuid result >>= fun published ->
+        if published then ignore (send Published);
+        Cli_effect.pure ()
+    | [ Bot_state.Execute session ] ->
+        Bot_graph.memory config bot.repo bot.name >>= fun (_, nodes) ->
+        let memory_revision = revision (Bot_graph.outline nodes) in
+        let memory = Bot_graph.outline ~include_references:true nodes in
+        let outline = Bot_graph.outline ~include_references:true outline in
+        let on_session id = ignore (send (Started id)) in
+        Cli_effect.catch
+          (Cli_effect.pure () >>= fun () ->
+           Bot_codex.run ~workspace:bot.workspace ~session ~on_session ~outline ~memory
+           >>= fun result -> Cli_effect.pure (Ok result))
+          (fun exn -> Cli_effect.pure (Error exn))
+        >>= (function
+          | Error exn ->
+              ignore (send Failed);
+              warn bot (uuid ^ " " ^ Printexc.to_string exn ^ ". Edit the block to retry.");
+              Cli_effect.pure ()
+          | Ok (session, reply, updates) ->
+              let result =
+                Bot_state.{ session; reply; memory = updates;
+                  memory_revision; response_id = Add.generate_uuid ();
+                  memory_id = Add.generate_uuid () }
+              in
+              interpret (send (Completed result)))
+    | _ -> failwith "Unexpected Journal bot transition"
+  in
+  interpret (send (Observed current))
+
+let watch bot config tag =
+  let dirty = ref true in
+  let next_scan = ref 0. in
+  let stop_watching = ref (fun () -> Cli_effect.pure ()) in
+  let next_subscription = ref 0. in
+  let on_event kind _ =
+    if Edn_util.keyword_to_string kind = "sync-db-changes" then dirty := true;
+    Cli_effect.pure ()
+  in
+  let subscribe now =
+    if now < !next_subscription then Cli_effect.pure ()
+    else
+      !stop_watching () >>= fun () ->
+      next_subscription := now +. 30_000.;
+      Cli_effect.catch
+        (Transport.connect_events config on_event >>= fun subscription ->
+         stop_watching := subscription.close;
+         Cli_effect.pure ())
+        (fun _ -> Cli_effect.pure ())
+  in
+  let rec loop () =
+    let now = Time.now () |> Time.time_to_epoch_ms |> Int64.to_float in
+    subscribe now >>= fun () ->
+    (if !dirty || now >= !next_scan then (
+       dirty := false;
+       next_scan := now +. 5_000.;
+       Bot_graph.journal config bot.repo ~tag >>= fun roots ->
+       let roots = List.filter (fun node -> not (Bot_store.authored bot.store node.Bot_graph.uuid)) roots in
+       Cli_effect.map ignore (Cli_effect.map_s (process bot config tag) (Vec.of_list roots)))
+     else Cli_effect.pure ())
+    >>= fun () ->
+    Cli_effect.sleep 250. >>= loop
+  in
+  Cli_effect.finally (loop ()) (fun () -> !stop_watching ())
+
+let listen cli_config bot =
+  let rec run ~started =
+    let connected = ref started in
+    Cli_effect.catch
+      (Server_runtime.ensure_server cli_config bot.repo ~create_empty_db:false
+       >>= function
+       | Error error -> Cli_effect.pure (Error error)
+       | Ok config ->
+           Bot_graph.register_tag config bot.repo bot.name >>= fun tag ->
+           if not !connected then
+             warn bot ("Listening for #bot/" ^ bot.name ^ " in today's Journal.");
+           connected := true;
+           watch bot config tag >>= fun () -> Cli_effect.pure (Ok ()))
+      (fun exn ->
+        let message = Printexc.to_string exn in
+        if !connected then (
+          warn bot ("Graph scan failed. Retrying in 5 seconds. " ^ message);
+          Cli_effect.sleep 5_000. >>= fun () -> run ~started:true)
+        else Cli_effect.pure (Error (Error.make Error.Exception message)))
+  in
+  run ~started:false

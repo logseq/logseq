@@ -1,9 +1,5 @@
 type code =
   | Add_id_resolution_failed
-  | Agent_bridge_already_running
-  | Agent_bridge_lock_failed
-  | Agent_master_prompt_invalid
-  | Agent_name_invalid
   | Ambiguous_page_name
   | Ambiguous_property_name
   | Ambiguous_tag_name
@@ -27,9 +23,6 @@ type code =
   | Block_link_target_not_found
   | Block_not_found
   | Browser_open_failed
-  | Codex_not_found
-  | Codex_session_id_missing
-  | Codex_start_failed
   | Config_write_failed
   | Doctor_error
   | Doctor_script_missing
@@ -156,10 +149,6 @@ type source =
 
 let code_to_string = function
   | Add_id_resolution_failed -> "add-id-resolution-failed"
-  | Agent_bridge_already_running -> "agent-bridge-already-running"
-  | Agent_bridge_lock_failed -> "agent-bridge-lock-failed"
-  | Agent_master_prompt_invalid -> "agent-master-prompt-invalid"
-  | Agent_name_invalid -> "agent-name-invalid"
   | Ambiguous_page_name -> "ambiguous-page-name"
   | Ambiguous_property_name -> "ambiguous-property-name"
   | Ambiguous_tag_name -> "ambiguous-tag-name"
@@ -183,9 +172,6 @@ let code_to_string = function
   | Block_link_target_not_found -> "block-link-target-not-found"
   | Block_not_found -> "block-not-found"
   | Browser_open_failed -> "browser-open-failed"
-  | Codex_not_found -> "codex-not-found"
-  | Codex_session_id_missing -> "codex-session-id-missing"
-  | Codex_start_failed -> "codex-start-failed"
   | Config_write_failed -> "config-write-failed"
   | Doctor_error -> "doctor-error"
   | Doctor_script_missing -> "doctor-script-missing"

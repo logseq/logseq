@@ -1,6 +1,6 @@
 (melange.emit
  (target node)
- (modules test_support cli_parity_test_cases test_cases fake_codex)
+ (modules test_support cli_parity_test_cases test_cases)
  (module_systems commonjs)
  (libraries
   logseq_cli_platform_node
@@ -20,7 +20,6 @@
   (alias ./melange)
   (alias ../dist/bundle)
   (:test_cases ./node/test/test_cases.js)
-  (:fake_codex ./node/test/fake_codex.js)
   (:entrypoint ../dist/logseq-cli.js))
  (action
   (setenv

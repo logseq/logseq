@@ -10,7 +10,7 @@ type t =
   | Server of Server_command.action
   | Sync of Sync.action
   | Auth of Auth_command.action
-  | Agent of Agent.action
+  | Bot of Bot.action
   | Doctor of Doctor.action
   | Debug of Debug.action
   | Skill of Skill.action
@@ -80,9 +80,9 @@ let build config request =
     | Auth parsed ->
         Error.bind (Auth_command.build config request.globals parsed)
           (fun action -> Ok (Auth action))
-    | Agent parsed ->
-        Error.bind (Agent.build config request.globals parsed) (fun action ->
-            Ok (Agent action))
+    | Bot parsed ->
+        Error.bind (Bot.build config request.globals parsed) (fun action ->
+            Ok (Bot action))
   in
   Cli_effect.pure result
 
@@ -111,7 +111,7 @@ let execute action config =
   | Completion action -> Completion.execute action config
   | Example action -> Example.execute action config
   | Auth action -> Auth_command.execute action config
-  | Agent action -> Agent.execute action config
+  | Bot action -> Bot.execute action config
 
 let requires_missing_graph = function
   | Graph

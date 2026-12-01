@@ -10,7 +10,7 @@ type parsed_command =
   | Server of Server_command.parsed
   | Sync of Sync.parsed
   | Auth of Auth_command.parsed
-  | Agent of Agent.parsed
+  | Bot of Bot.parsed
   | Doctor of Doctor.parsed
   | Debug of Debug.parsed
   | Skill of Skill.parsed
@@ -40,7 +40,7 @@ let command_id t =
   | Server p -> Server_command.command_id p
   | Sync p -> Sync.command_id p
   | Auth p -> Auth_command.command_id p
-  | Agent p -> Agent.command_id p
+  | Bot p -> Bot.command_id p
   | Doctor p -> Doctor.command_id p
   | Debug p -> Debug.command_id p
   | Skill p -> Skill.command_id p
