@@ -545,15 +545,6 @@ blockquote {
   overflow: hidden;
   z-index: var(--ls-z-index-level-1);
 
-  a {
-    color: hsl(var(--foreground));
-    opacity: 0.8;
-
-    &:hover {
-      opacity: 1;
-    }
-  }
-
   > .shade-mask {
     display: none;
   }
