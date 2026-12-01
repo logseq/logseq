@@ -212,4 +212,4 @@ jobs:
 
       - name: Print first checksum traces
         if: always()
-        run: rg --hidden -n 'first-checksum-trace|checksum-healed-on-open|checksum-incremental-drift' tmp || true
+        run: rg --hidden --no-ignore -g 'db-worker-node-*.log' -n 'first-checksum-trace|checksum-healed-on-open|checksum-incremental-drift' tmp || true
