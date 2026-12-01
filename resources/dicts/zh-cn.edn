@@ -99,6 +99,7 @@
  :asset/maximize "最大化显示图片"
  :asset/media-file-missing "媒体文件已丢失。"
  :asset/media-open-error "无法打开媒体文件。"
+ :asset/media-retry "重试"
  :asset/missing-file "找不到文件 {1}。"
  :asset/open-in-browser "在浏览器打开"
  :asset/paste-files-confirm-description "将文件复制到此图谱前，请核对以下本地文件路径。"

@@ -1273,6 +1273,20 @@ let save_block_removes_referenced_entity db_before db_after block =
                (Option.is_some
                   (Seq.uncons (datoms db_after Eavt ~e:id ()))))
 
+let save_block_adds_existing_page_ref db_before db_after block =
+  match block_entity db_before block, block_entity db_after block with
+  | Some before, Some after ->
+      let old_refs =
+        Ldb.ref_ids before "block/refs"
+        |> List.fold_left (fun ids id -> Db_reference.IdSet.add id ids)
+             Db_reference.IdSet.empty
+      in
+      Ldb.ref_ids after "block/refs"
+      |> List.exists (fun id ->
+             not (Db_reference.IdSet.mem id old_refs)
+             && Seq.uncons (datoms db_before Eavt ~e:id ~a:"block/name" ()) <> None)
+  | _ -> false
+
 (* op-construct/build-inverse-save-block *)
 let build_inverse_save_block db_before (block : Wire.t) (opts : Wire.t)
     : Wire.t option =
@@ -1288,6 +1302,23 @@ let build_inverse_save_block db_before (block : Wire.t) (opts : Wire.t)
            , Option.value (uuid_wire_of_entity before_ent) ~default:Wire.Nil )
           :: List.map (inverse_entry_of_entity db_before before_ent)
                keys_to_restore)
+      in
+      let retract =
+        [ "logseq.property/heading"; "logseq.property.node/display-type"
+        ; "logseq.property.code/lang" ]
+        |> List.filter (fun attr ->
+               List.mem attr keys_to_restore && Ldb.value before_ent attr = None)
+        |> List.map Wire.keyword
+      in
+      let opts =
+        if retract = [] then opts
+        else
+          let existing =
+            Option.fold ~none:[] ~some:Wire.as_seq
+              (Cljs_map.get opts "retract-attribute-list")
+          in
+          Cljs_map.assoc opts "retract-attribute-list"
+            (Wire.Array (Common_util.distinct_by Fun.id (existing @ retract)))
       in
       Some (op_entry "save-block" [ inverse_block; opts ])
 
@@ -1907,8 +1938,16 @@ let build_strict_inverse_outliner_ops db_before db_after tx_data
                     else
                       Option.map
                         (fun o -> [ o ])
-                        (build_inverse_save_block db_before (arg args 0)
-                           (arg args 1))
+                        (let block = arg args 0 in
+                         let opts = arg args 1 in
+                         (* Undo must leave a pre-existing page in place when
+                            removing a reference introduced by the save. *)
+                         let opts =
+                           if save_block_adds_existing_page_ref db_before db_after block then
+                             Cljs_map.assoc opts "db-sync/preserve-orphan-pages?" (Wire.Bool true)
+                           else opts
+                         in
+                         build_inverse_save_block db_before block opts)
                 | "insert-blocks" | "apply-template" ->
                     build_inverse_insert_like db_before db_after tx_data args
                 | "move-blocks" ->

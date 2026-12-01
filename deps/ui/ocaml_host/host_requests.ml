@@ -1330,9 +1330,30 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
   | "focus" ->
     (match target with
      | Some id when id <> 0 ->
-       Ui.set_focused ~kbd:keyboard_focus e.ui e.store id;
-       Dom_ext.note_active_node id;
-       e.focused_text_input id
+       let pill_control = Lui_query.data_attr e.store id "data-bottom-row-nav" = Some "true" in
+       let kbd = keyboard_focus || (pill_control && Ui.keyboard_input e.ui) in
+       let focus id =
+         Ui.set_focused ~kbd e.ui e.store id;
+         if Ui.focused e.ui = id then begin
+           Dom_ext.note_active_node id;
+           e.focused_text_input id;
+           true
+         end else false
+       in
+       if not (focus id) && pill_control then begin
+         (* All pills may fit after a resize, leaving no visible Expand
+            button. Keep the handoff inside the same rendered row. *)
+         let rec find_row id =
+           if Option.is_some (Lui_query.data_attr e.store id "data-bottom-properties-row")
+           then Some id
+           else Option.bind (Lui_store.parent e.store id) find_row
+         in
+         Option.iter (fun row ->
+           Lui_focus.focusables e.store ~scope:(Some row)
+           |> List.exists (fun candidate ->
+             not (Lui_scene.rect_empty (e.rect_of candidate)) && focus candidate)
+           |> ignore) (find_row id)
+       end
      | _ -> ())
   | "set-value" | "set-text" | "set-text-content" ->
     (match target with

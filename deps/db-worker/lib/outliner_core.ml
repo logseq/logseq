@@ -1299,7 +1299,10 @@ let save_in_txs ?(orphan_cleanup = Immediate)
   let m0 =
     match block_entity, mget_str m0 "block/title" with
     | Some e, Some t ->
-        if not (Option.is_some (Ldb.value e "logseq.property.node/display-type"))
+        let display_type = "logseq.property.node/display-type" in
+        if Ldb.value e display_type = None
+           && not (Clj_value.truthy
+                     (Option.value (Block_map.attr_value m0 display_type) ~default:Nil))
         then
           Block_map.put m0 "block/title" (String (Db_content.clear_markdown_heading t))
         else m0

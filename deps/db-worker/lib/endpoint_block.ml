@@ -1183,11 +1183,9 @@ let dedupe_refs (refs : value list) : value list =
     refs []
 
 (* cljs format.block/parse-block — extract-blocks on "- <title>" *)
-let parse_block_extract (db : db) (bm : Block_map.t) (title : string) :
+let parse_block_extract ~user_config ?date_formatter
+    (db : db) (bm : Block_map.t) (title : string) inline_ast :
     Block_map.t =
-  let inline_ast =
-    Gp_mldoc.to_edn_format ~content:(Unicode.trim title) ~format:"markdown"
-  in
   let first_elem_type =
     match inline_ast with
     | Vector (Vector (String t :: _) :: _)
@@ -1210,9 +1208,9 @@ let parse_block_extract (db : db) (bm : Block_map.t) (title : string) :
   if ast = [] then bm
   else
     let opts : Gp_block.extract_options =
-      { user_config = []
+      { user_config
       ; block_pattern = "-"
-      ; date_formatter = Some (Ldb.journal_title_format db)
+      ; date_formatter = Some (Option.value date_formatter ~default:(Ldb.journal_title_format db))
       ; db
       ; db_graph_mode = true
       ; export_to_db_graph_flag = false
@@ -1230,7 +1228,8 @@ let parse_block_extract (db : db) (bm : Block_map.t) (title : string) :
     | nb :: _ -> normalize_extracted_block nb
 
 (* cljs wrap-parse-block on the decoded block map *)
-let wrap_parse_block ?(preserve_relations = false) (db : db) (bm : Block_map.t) :
+let wrap_parse_block ?(preserve_relations = false) ?cached_refs
+    ?(user_config = []) ?date_formatter ?resolve_refs (db : db) (bm : Block_map.t) :
     Block_map.t =
   let bm = Block_map.dissoc bm file_graph_block_attrs in
   match Block_map.string_attr bm "block/title" with
@@ -1263,9 +1262,12 @@ let wrap_parse_block ?(preserve_relations = false) (db : db) (bm : Block_map.t) 
             Common_util.clear_markdown_heading (Common_util.str_triml title0)
         | None -> title0
       in
+      let inline_ast = lazy
+        (Gp_mldoc.to_edn_format ~content:(Unicode.trim title) ~format:"markdown") in
       let parsed =
         if Clj_value.truthy display_type_v || Unicode.trim title = "" then bm
-        else parse_block_extract db bm title
+        else parse_block_extract ~user_config ?date_formatter db bm title
+            (Lazy.force inline_ast)
       in
       let merged =
         Block_map.dissoc (Block_map.merge bm parsed)
@@ -1312,9 +1314,10 @@ let wrap_parse_block ?(preserve_relations = false) (db : db) (bm : Block_map.t) 
         | None -> []
       in
       let cached =
-        match Block_map.attr_value bm "block/refs" with
-        | Some v -> Clj_value.coll_items v
-        | None -> []
+        match cached_refs, Block_map.attr_value bm "block/refs" with
+        | Some refs, _ -> refs
+        | None, Some v -> Clj_value.coll_items v
+        | None, None -> []
       in
       let block_uuid =
         Option.value (Block_map.attr_value bm "block/uuid") ~default:Nil
@@ -1323,12 +1326,20 @@ let wrap_parse_block ?(preserve_relations = false) (db : db) (bm : Block_map.t) 
         if preserve_relations && Block_map.mem bm "block/refs" then cached
         else dedupe_refs (use_cached_refs block_uuid cached refs)
       in
-      let merged = Block_map.put merged "block/refs" (List refs) in
-      match Block_map.string_attr merged "block/title" with
-      | Some t ->
-          Block_map.put merged "block/title"
-            (String (Db_content.title_ref_to_id_ref t refs))
-      | None -> merged)
+      let merged, refs =
+        match resolve_refs with
+        | Some resolve -> resolve merged refs cached inline_ast
+        | None ->
+            let merged =
+              match Block_map.string_attr merged "block/title" with
+              | Some title ->
+                  Block_map.put merged "block/title"
+                    (String (Db_content.title_ref_to_id_ref title refs))
+              | None -> merged
+            in
+            merged, refs
+      in
+      Block_map.put merged "block/refs" (List refs))
 
 (* :thread-api/parse-block [repo block] *)
 let parse_block args : Wire.t Db_worker_effect.t =

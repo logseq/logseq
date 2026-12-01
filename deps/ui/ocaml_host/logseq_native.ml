@@ -84,6 +84,7 @@ module Host_media = struct
   external media_open : string -> bool -> int = "logseq_native_media_open"
   external media_close : int -> unit = "logseq_native_media_close"
   external media_set_playing : int -> bool -> unit = "logseq_native_media_set_playing"
+  external http_media_resume : int -> unit = "logseq_native_http_media_resume"
   external media_set_muted : int -> bool -> unit = "logseq_native_media_set_muted"
   external media_playing : int -> bool = "logseq_native_media_playing"
   external media_position : int -> int * int = "logseq_native_media_position"
@@ -115,7 +116,15 @@ module Host_media = struct
     mutable last_paint_log : float;
   }
 
+  type scrub = {
+    id : int;
+    state : state;
+    resume : bool;
+    mutable ratio : float;
+  }
+
   let states : (int, state) Hashtbl.t = Hashtbl.create 8
+  let scrubbing : scrub option ref = ref None
   let media_debug = lazy (match Sys.getenv_opt "LOGSEQ_NATIVE_MEDIA_DEBUG" with Some ("1" | "true") -> true | _ -> false)
   let media_log fmt = if Lazy.force media_debug then Printf.eprintf (fmt ^^ "\n%!") else Printf.ifprintf stderr fmt
 
@@ -539,8 +548,16 @@ module Host_media = struct
       in
       let has_mute = Lui_store.bool_prop store id "mute-control" in
       let bar, button, progress, time_r = control_rects ~scale:s ~has_mute frame in
-      let progress_ratio =
-        if state.duration_ms > 0 then Float.min 1. (float state.position_ms /. float state.duration_ms) else 0.
+      let progress_ratio, position_ms =
+        match !scrubbing with
+        | Some drag when drag.state == state ->
+          drag.ratio, int_of_float (drag.ratio *. float state.duration_ms)
+        | _ ->
+          let ratio =
+            if state.duration_ms > 0 then Float.min 1. (float state.position_ms /. float state.duration_ms)
+            else 0.
+          in
+          ratio, state.position_ms
       in
       let control_ops =
         [ solid_fill bar_bg bar alpha;
@@ -553,7 +570,7 @@ module Host_media = struct
         @ [ rounded_fill track_bg (progress.h /. 2.) progress alpha;
             rounded_fill track_fg (progress.h /. 2.) (rect progress.x progress.y (progress.w *. progress_ratio) progress.h) alpha ]
       in
-      let time_text = format_time state.position_ms ^ " / " ^ format_time state.duration_ms in
+      let time_text = format_time position_ms ^ " / " ^ format_time state.duration_ms in
       let text_ops =
         if time_r.w > 0. then ctx.Lui_paint.hooks.text_ops id time_r dim time_text
         else []
@@ -593,6 +610,20 @@ module Host_media = struct
        if state.handle >= 0 then media_seek_ratio state.handle ratio);
     state.refresh_until <- Unix.gettimeofday () +. 3.
 
+  let set_playing state playing =
+    match state.audio_player, state.video_player with
+     | Some player, None ->
+       if playing then Lui_media.play player else Lui_media.pause player;
+       state.playing <- Lui_media.status player = Lui_media.Playing
+     | None, Some video ->
+       if playing then Lui_media.video_play video else Lui_media.video_pause video;
+       state.playing <- Lui_media.video_status video = Lui_media.Playing
+     | _ ->
+       if state.handle >= 0 then begin
+         media_set_playing state.handle playing;
+         state.playing <- media_playing state.handle
+       end
+
   let toggle id state =
     media_log "media toggle playing=%b pos=%d src=%s" state.playing state.position_ms state.source;
     if state.handle = -3 then open_state id state;
@@ -601,23 +632,13 @@ module Host_media = struct
        state.pending_seek_ratio <- None;
        seek state ratio
      | None -> ());
-    (match state.audio_player, state.video_player with
-     | Some player, None ->
-       if state.playing then Lui_media.pause player else Lui_media.play player;
-       state.playing <- Lui_media.status player = Lui_media.Playing
-     | None, Some video ->
-       if state.playing then Lui_media.video_pause video else Lui_media.video_play video;
-       state.playing <- Lui_media.video_status video = Lui_media.Playing
-     | _ ->
-       if state.handle >= 0 then begin
-         media_set_playing state.handle (not state.playing);
-         state.playing <- media_playing state.handle
-       end);
+    set_playing state (not state.playing);
     state.refresh_until <- Unix.gettimeofday () +. 2.
 
   let keyboard_control id action =
     match Hashtbl.find_opt states id with
-    | Some state when not (show_media_error state) ->
+    | Some state when not (show_media_error state)
+                      && not (Option.exists (fun drag -> drag.state == state) !scrubbing) ->
       (match action with
        | `Toggle -> toggle id state
        | `Navigate navigation ->
@@ -655,9 +676,51 @@ module Host_media = struct
          end else None)
     | _ -> None
 
+  let scrub_is_live store drag =
+    Option.exists (fun state -> state == drag.state) (Hashtbl.find_opt states drag.id)
+    && Lui_store.mem store drag.id
+    && Lui_focus.chain_visible store drag.id
+    && media_src store drag.id = drag.state.source
+    && (not drag.state.http_video || http_video_active store drag.id)
+    && not (show_media_error drag.state)
+
+  let finish_scrub store drag =
+    scrubbing := None;
+    let state = drag.state in
+    if drag.resume && drag.ratio < 1. && scrub_is_live store drag then
+      if remote_macos_media state && state.handle >= 0 then begin
+        (* The release seek may still be pending at the previous end position. *)
+        http_media_resume state.handle;
+        state.playing <- media_playing state.handle
+      end else set_playing state true
+
+  let cancel_scrub store =
+    match !scrubbing with
+    | None -> false
+    | Some drag -> finish_scrub store drag; true
+
   let handle_input store ~scale ~rect_of ~hit_path input =
-    match input with
-    | Lui_window.Input.Button_down (x, y, Lui_window.Input.Left, _, _) -> (
+    let open Lui_window.Input in
+    let controls id =
+      let has_mute = Lui_store.bool_prop store id "mute-control" in
+      control_rects ~scale ~has_mute (rect_of id)
+    in
+    match !scrubbing, input with
+    | Some drag, (Move (x, _) | Button_up (x, _, Left, _)) ->
+      if scrub_is_live store drag then begin
+        let _, _, progress, _ = controls drag.id in
+        if progress.w > 0. then begin
+          let ratio = Float.min 1. (Float.max 0. ((x *. scale -. progress.x) /. progress.w)) in
+          if ratio <> drag.ratio then begin
+            drag.ratio <- ratio;
+            seek drag.state ratio
+          end
+        end
+      end;
+      (match input with Button_up _ -> finish_scrub store drag | _ -> ());
+      true
+    | _, Button_down (x, y, Left, _, _) -> (
+      ignore (cancel_scrub store);
       let path = hit_path ~x:(x *. scale) ~y:(y *. scale) in
       let rec find = function
         | id :: _ when Lui_store.kind store id = "extension:logseq-video"
@@ -675,14 +738,19 @@ module Host_media = struct
         | None -> true
         | Some state when show_media_error state -> true
         | Some state ->
-          let frame = rect_of id in
-          let has_mute = Lui_store.bool_prop store id "mute-control" in
-          let bar, button, progress, _ = control_rects ~scale ~has_mute frame in
+          let bar, button, progress, _ = controls id in
           let dx = x *. scale and dy = y *. scale in
           if inside button dx dy then (toggle id state; true)
           else if dy >= bar.y && dx >= progress.x && dx <= progress.x +. progress.w
                   && progress.w > 0. then begin
-            seek state ((dx -. progress.x) /. progress.w);
+            let ratio = (dx -. progress.x) /. progress.w in
+            if Host_platform.is_macos then begin
+              refresh_state state;
+              let resume = state.playing in
+              if resume then set_playing state false;
+              scrubbing := Some { id; state; resume; ratio }
+            end;
+            seek state ratio;
             true
           end else true))
     | _ -> false
@@ -1257,7 +1325,8 @@ let () =
     let store = Lui_host.store host in
     let viewport = Lui_host.viewport host in
     Lui_paint.walk ~scale:!scale_cell ~viewport store
-      ~mounted:(Lui_host.layout_mounted_children host) ~hidden:(Ui.hidden ui store)
+      ~mounted:(Lui_host.layout_mounted_children host)
+      ~hidden:(fun id -> Ui.hidden ui store id || Lui_host.fit_child_hidden host id)
       ~layout:(fun id -> Lui_paint.placement_of_rect (shifted_rect id))
       ~enter:(fun () (frame : Lui_paint.frame) ->
         let clipped = Lui_scene.rect_intersect frame.f_clipped viewport in
@@ -1791,7 +1860,11 @@ let () =
   in
   Lui_host.set_scroll_offsets host ~sticky:sticky_enabled ~epoch:(fun () -> Ui.scroll_epoch ui)
     ~x:(Ui.scroll_offset_x ui) ~y:(Ui.scroll_offset ui);
+  let fit_child_hidden = Lui_host.fit_child_hidden host in
+  let hit_path ?spatial store rects ~x ~y =
+    hit_path ?spatial ~hidden:fit_child_hidden store rects ~x ~y in
   Ui.set_presented_rect ui ~frame:(Lui_host.presented_frame host)
+    ~fit_child_hidden
     ~reveal_below_sticky:(Lui_host.reveal_below_sticky host)
     (Lui_host.presented_rect host);
   (Lui_host.scene host).Lui_scene.text <- Text_engine.scene_text_params;
@@ -2028,6 +2101,13 @@ let () =
   let previous_drag_regions = ref None in
   let hit_cache = Host_interaction.hit_cache () in
   let hit_epoch = ref 0 in
+  let fitting_hidden = ref Host_interaction.Node_ids.empty in
+  let fitting_visibility_changed = ref Host_interaction.Node_ids.empty in
+  let take_fitting_visibility_changes () =
+    let changed = Host_interaction.Node_ids.elements !fitting_visibility_changed in
+    fitting_visibility_changed := Host_interaction.Node_ids.empty;
+    changed
+  in
   let populate_rects () =
     let layout = Lui_store.layout_rev store and invalidations = Lui_host.invalidation_count host in
     let old_layout, old_invalidations, old_scroll = !populate_revision in
@@ -2064,8 +2144,15 @@ let () =
              Hashtbl.replace rects id (shifted_rect id)));
       Hashtbl.clear rect_edits;
       incr hit_epoch;
+      let module Ids = Host_interaction.Node_ids in
+      let hidden = ref Ids.empty in
       Lui_store.iter_preorder store (fun id ->
+        if fit_child_hidden id then hidden := Ids.add id !hidden;
         if Ui.scrollable store id then update_scroll_caps id);
+      let changed = Ids.union (Ids.diff !hidden !fitting_hidden)
+        (Ids.diff !fitting_hidden !hidden) in
+      fitting_hidden := !hidden;
+      fitting_visibility_changed := Ids.union !fitting_visibility_changed changed;
       Ui.notify_layout ui
     end
   in
@@ -2107,7 +2194,7 @@ let () =
     | None,input ->
       let media_owned =
         match input with
-        | Input.Button_down _ ->
+        | Input.Move _ | Input.Button_down _ | Input.Button_up _ ->
           Host_media.handle_input store ~scale:!scale_cell
             ~rect_of:shifted_rect
             ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
@@ -3508,6 +3595,14 @@ let () =
         incr n;
         component_input := false;
         let event = Sdl.Event.value e in
+        (match event.kind with
+         | Sdl.Event.Window ((Focus_lost | Hidden | Minimized), _, _)
+           when event.window_id = Sdl.get_window_id !win ->
+           if Host_media.cancel_scrub store then begin
+             Lui_host.invalidate_paint host;
+             host_req_repaint := true
+           end
+         | _ -> ());
         (if Sys.win32 && software_window &&
             (match event.kind with
              | Sdl.Event.Display_changed -> true
@@ -3804,10 +3899,10 @@ let () =
   Text_engine.bind_input text_engine ui;
   Ui.set_content_rect ui engine_rect;
   let a11y =
-    if Host_platform.is_macos then
-      Lui_a11y.of_store store ~hidden:(fun id ->
-        Lui_overlay.menu_hidden store ~open_menu:(Ui.open_menu ui) id)
-    else Lui_a11y.of_store store
+    Lui_a11y.of_store store ~hidden:(fun id ->
+      fit_child_hidden id
+      || (Host_platform.is_macos
+          && Lui_overlay.menu_hidden store ~open_menu:(Ui.open_menu ui) id))
   in
   let is_ax_block_content id =
     Option.fold ~none:false ~some:(String.starts_with ~prefix:"block-content-")
@@ -4136,6 +4231,7 @@ let () =
     match ax_bridge, ax_window with
     | None, None -> ()
     | _ ->
+      let fitting_changes = take_fitting_visibility_changes () in
       let changed = match ax_bridge, ax_window with
         | Some (bridge, _), _ ->
           (* AX stores screen coordinates. A window move or display change
@@ -4155,12 +4251,13 @@ let () =
               List.rev_append previous_panels panels
           in
           let changed = publish_accessibility (fun () ->
-            Lui_ax.sync ~visibility_changed bridge) in
+            Lui_ax.sync ~visibility_changed:(List.rev_append fitting_changes visibility_changed)
+              bridge) in
           List.iter (fun id ->
             if Option.is_none (Lui_a11y.find a11y id) then
               Hashtbl.remove published_ax_frames id) changed;
           changed
-        | None, Some bridge -> Lui_ax_windows.sync bridge
+        | None, Some bridge -> Lui_ax_windows.sync ~visibility_changed:fitting_changes bridge
         | None, None -> [] in
       let focus =
         let id = Ui.focused ui in
@@ -4954,6 +5051,9 @@ let () =
     let accessible_focus =
       if !window_has_focus && not webview_focused then Ui.focused ui else 0 in
     Host_platform.Accessibility.pump linux_a11y ~focused:accessible_focus
+      ~visibility_changed:(match ax_bridge, ax_window with
+        | None, None -> take_fitting_visibility_changes ()
+        | _ -> [])
       ~link_actions:linux_link_actions
       ~editor:(fun () ->
         Option.map (fun model -> accessible_focus, linux_editor_snapshot accessible_focus model)

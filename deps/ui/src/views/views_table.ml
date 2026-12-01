@@ -1159,31 +1159,32 @@ let action_bar ?header_inset inst : t =
  fun ctx parent ->
   let scope = ctx.Lui_ui.ui_scope in
   let isig = sig_of inst in
-  let action ?icon ?text ?width ?(margin_left = -1) ?(corner_radius = 0) ~label
-      on_press =
+  let action_style =
+    Slot_style.make ~font_size:"12px" ~line_height:"16px"
+      ~focus_shadow:"inset 0 0 0 2px hsl(var(--ring))" ()
+  in
+  let action ?icon ?text ?width ~label on_press =
     let disabled (s : V.vstate) = s.V.table_action_pending <> None in
     let handle_press () = if (V.get inst).V.table_action_pending = None then on_press () in
     match text, icon with
       | Some text, icon ->
-          Ui_components.toolbar_button ~variant:`outline ?icon ~text ?width ~label ~height:32 ~padding_vertical:0
-            ~padding_horizontal:8 ~margin_left ~corner_radius
-            ~style:(Slot_style.make ~font_size:"12px" ~line_height:"16px" ())
+          Ui_components.button ~variant:`outline ?icon ~text ?width ~label ~height:30 ~padding_vertical:0
+            ~padding_horizontal:8 ~border_width:0 ~corner_radius:0
+            ~style:action_style
             ~disabled:(reactive disabled isig) ~on_press:handle_press []
       | None, Some icon ->
-          Ui_components.toolbar_icon_button ~variant:`outline ~icon ?width ~label ~height:32 ~padding_vertical:0
-            ~padding_horizontal:8 ~margin_left ~corner_radius
-            ~style:(Slot_style.make ~font_size:"12px" ~line_height:"16px" ())
+          Ui_components.icon_button ~variant:`outline ~icon ?width ~label ~height:30 ~padding_vertical:0
+            ~padding_horizontal:8 ~border_width:0 ~corner_radius:0
+            ~style:action_style
             ~disabled:(reactive disabled isig) ~on_press:handle_press []
       | None, None -> assert false
   in
   let property_action ~remove key =
     let label = I.t (if remove then "property/unset-property" else "property/set-property") in
-    toolbar_button_group ~gap:0 ~margin_left:(-1) ~height:32
-      ~background:"transparent" ~border_width:0 ~corner_radius:0
-      [Properties_dialog.trigger ~key ~remove ~target:(fun () -> None)
+    Properties_dialog.trigger ~key ~remove ~target:(fun () -> None)
       (fun _ -> Ui_components.button ~variant:`outline ~text:label ~label
-        ~height:32 ~padding_vertical:0 ~padding_horizontal:8 ~margin_left:0 ~corner_radius:0
-        ~style:(Slot_style.make ~font_size:"12px" ~line_height:"16px" ())
+        ~height:30 ~padding_vertical:0 ~padding_horizontal:8 ~border_width:0 ~corner_radius:0
+        ~style:action_style
         ~disabled:(reactive (fun (s : V.vstate) -> s.V.table_action_pending <> None) isig)
         ~on_press:(fun () ->
         if (V.get inst).V.table_action_pending = None then
@@ -1195,7 +1196,7 @@ let action_bar ?header_inset inst : t =
             | Some target when current () ->
                 Properties_dialog.open_at ~remove ~phase:Properties_dialog.Prop_select
                   (Properties_dialog.Trigger key) target
-            | _ -> ())) [])] in
+            | _ -> ())) []) in
   let placement =
     let open Ui_components.Prop in
     match header_inset with
@@ -1222,17 +1223,18 @@ let action_bar ?header_inset inst : t =
                       else I.selected_count (selected_row_count s))
                     isig)
                [];
-             action ~label:(I.t "property/set-tags") ~icon:(`app "hash")
-               ~width:31 ~margin_left:0 ~corner_radius:6 (fun () ->
-                 with_full_selection inst ~scope set_tags_dlg);
-             action ~label:(I.t "ui/copy") ~text:(I.t "ui/copy")
-               (fun () -> with_full_selection inst ~scope (fun s current -> copy_selected inst s current ()));
-             property_action ~remove:false (Printf.sprintf "table-%d-set-property" inst.V.id);
-             property_action ~remove:true (Printf.sprintf "table-%d-unset-property" inst.V.id);
-             action
-               ~label:(I.t "ui/delete")
-               ~icon:(`app "trash") ~width:31 ~corner_radius:6
-               (fun () -> with_full_selection inst ~scope (fun s current -> delete_selected inst s current ()));
+             (* A single rounded frame supplies the one-pixel seams. *)
+             toolbar_button_group ~style:(Slot_style.make ~overflow:`hidden ())
+                  ~gap:1 ~padding:1 ~height:32
+                  ~background:"hsl(var(--border))" ~border_width:0 ~corner_radius:6
+                  [ action ~label:(I.t "property/set-tags") ~icon:(`app "hash") ~width:29
+                      (fun () -> with_full_selection inst ~scope set_tags_dlg)
+                  ; action ~label:(I.t "ui/copy") ~text:(I.t "ui/copy")
+                      (fun () -> with_full_selection inst ~scope (fun s current -> copy_selected inst s current ()))
+                  ; property_action ~remove:false (Printf.sprintf "table-%d-set-property" inst.V.id)
+                  ; property_action ~remove:true (Printf.sprintf "table-%d-unset-property" inst.V.id)
+                  ; action ~label:(I.t "ui/delete") ~icon:(`app "trash") ~width:29
+                      (fun () -> with_full_selection inst ~scope (fun s current -> delete_selected inst s current ())) ];
            ];
        ])) ctx parent
 

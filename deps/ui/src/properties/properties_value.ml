@@ -1159,7 +1159,7 @@ let date_picker_pop ~anchor_target ctx ~ident ~is_datetime ~value ~on_dismiss : 
            on_dismiss ();
            Js.Promise.resolve ())) ~on_dismiss])) context parent
 
-let date_view ?(jump_target = true) ?(bottom_pill = false) ?raw_value
+let date_view ?(jump_target = true) ?(bottom_pill = false) ?(bottom_expanded = false) ?raw_value
     ~(hover : bool Signal.state option) ctx row : t =
  fun context parent ->
   let sched = context.Lui_ui.ui_scheduler in
@@ -1248,6 +1248,7 @@ let date_view ?(jump_target = true) ?(bottom_pill = false) ?raw_value
   in
   (Jump_state.target ~enabled:jump_target ~key:anchor_id ~owner:ctx.jump_owner ~activate:open_picker
   (Lui_elements.row ~gap:4 ~cross:`center ~grow:1.0 ~accessibility_identifier:anchor_id
+     ?min_height:(if bottom_expanded && not (D.value_empty_p value) then Some 24 else None)
      ~style_class:"ls-datetime"
      ~on_pointer_enter:(fun _ ->
        if cell_hover then (
@@ -1884,7 +1885,8 @@ let rec view ?(jump_target = true) ?(positioned = false) ?(table_view = false)
         if D.row_many row then many_number_values_view ~jump_target ctx row'
         else scalar_edit_cell ~jump_target ~bottom_pill ctx row'
     | "date" | "datetime" ->
-        date_view ~jump_target ~bottom_pill ~raw_value:(D.row_value row) ~hover ctx row'
+        date_view ~jump_target ~bottom_pill ~bottom_expanded
+          ~raw_value:(D.row_value row) ~hover ctx row'
     | "url" -> url_view ~jump_target ~panel_indent ctx row'
     | "node" | "asset" | "page" | "class" | "property" ->
         if ident = "logseq.property.class/extends" then

@@ -236,8 +236,8 @@ let apply_outliner_ops args : Wire.t Db_worker_effect.t =
   in
   (try
      (* must run before apply-ops! so undo records pre-op editor state *)
-     Undo_redo.set_pending_editor_info repo
-       (Cljs_map.get opts "pending-editor-info");
+     if not (Outliner_op.preview_request ops) then
+       Undo_redo.set_pending_editor_info repo (Cljs_map.get opts "pending-editor-info");
      let started_at = perf_time_ms () in
      (* cljs perf-id is (random-uuid) — arrives as a uuid, not a string *)
      let perf_id_w =
