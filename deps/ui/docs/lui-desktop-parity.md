@@ -970,6 +970,38 @@ visible ink bounds and baseline.
   source ranges for the full rendered expression, including repeated
   terms, command expansions and non-text paint items.
   [QuickJS layout](../native/katex_layout.js) · [Editor source runs](../src/editor/edit_runs.ml)
+- **Feasibility of bitmap drag selection.** A probe ran the shipped
+  KaTeX 0.16.45 and layout walker through the host's QuickJS build.
+  For flat, single-baseline expressions it could match each painted
+  text run to consecutive literal parse locations in left-to-right
+  order, provided the run covered the exact contiguous source text and
+  its horizontal bounds were disjoint. This preserved the bitmap and
+  resolved repeated terms without matching on glyph uniqueness.
+  Offsets are zero-based, half-open UTF-16 ranges.
+
+  | Formula | Probe result |
+  | --- | --- |
+  | `x+x` | Three runs at `[0,1)`, `[1,2)`, and `[2,3)`. |
+  | `11+11` | Each pair of digits is one run, at `[0,2)` and `[3,5)`, with the plus at `[2,3)`. |
+  | `1 23` | One painted `123` run spans noncontiguous literal source. |
+  | `x_i^2` | Text runs have distinct baselines. |
+  | `\frac{x}{y}` | The denominator at offset 9 paints first, followed by the rule and the numerator at offset 6. A raw range between the letters includes the group boundary `x}{y`. |
+  | `\left(x\right)`, `\ce{H2O}`, and `\def\f{x+x}\f` | Paired delimiters and command expansions reach the paint list without reliable literal source ranges. |
+
+  Both current Web and master call KaTeX's DOM renderer. Its MathML
+  annotation holds the whole formula's TeX. The current Chromium app
+  uses the rendered drag for block selection in the comparison above.
+  Master drag behavior was inspected in source only. The bounded
+  run mapping demonstrates how a bitmap could carry selection geometry
+  alongside its pixels. A shipped gesture would also need ownership
+  tied to a specific formula occurrence, a paint-only selection
+  overlay, and clipboard rules for whole terms and partial expressions.
+  Pointer capture, click suppression and cancellation would have to
+  coexist with the existing document-level block selection gesture.
+  The QuickJS probe measured geometry and source ranges only. Native
+  read-mode selection behavior remains at the existing click and copy
+  contract above.
+  [Web KaTeX](../src/render/render_libs.ml) · [Block range gesture](../src/editor/block_selection.ml) · [Master KaTeX](https://github.com/logseq/logseq/blob/08b9489ecf78522bba51ba7050f6c3070d33b4a1/src/main/frontend/extensions/latex.cljs)
 - **Scale.** Native used output scale 1.00 on this Mac. The PNG generator
   uses a fixed 2× backing bitmap. Chromium page zoom from 100% to 110% raised
   `devicePixelRatio` from 1 to 1.1 and kept the simple inline formula near
