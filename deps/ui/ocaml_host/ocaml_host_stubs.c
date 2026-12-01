@@ -39,6 +39,7 @@
 #include <limits.h>
 #include <Security/Security.h>
 #include <webp/decode.h>
+#include <webp/demux.h>
 #include <webp/encode.h>
 #endif
 
@@ -3801,7 +3802,9 @@ static void logseq_jpeg_error_exit(j_common_ptr cinfo) {
 static void logseq_jpeg_output_message(j_common_ptr cinfo) {
   (void)cinfo;
 }
+#endif
 
+#if defined(__APPLE__) || defined(__linux__)
 static uint16_t logseq_exif_u16(const unsigned char *at, int little) {
   return little ? (uint16_t)(at[0] | (at[1] << 8))
                 : (uint16_t)((at[0] << 8) | at[1]);
@@ -3873,7 +3876,9 @@ static int logseq_webp_exif_orientation(const unsigned char *data, size_t length
   }
   return 1;
 }
+#endif
 
+#if defined(__linux__)
 static int logseq_apply_rgba_orientation(unsigned char **pixels_io,
     size_t *width_io, size_t *height_io, int orientation,
     char *error_out, size_t error_size) {
@@ -5009,6 +5014,222 @@ static CGImageRef logseq_imageio_thumbnail(CGImageSourceRef source, size_t index
   return image;
 }
 
+struct logseq_animation_frame {
+  size_t width, height, x, y;
+  int orientation;
+};
+
+static CGContextRef logseq_srgb_bitmap(size_t width, size_t height) {
+  if (!width || !height || width > SIZE_MAX / 4 || height > SIZE_MAX / (width * 4))
+    return NULL;
+  CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGContextRef context = color ? CGBitmapContextCreate(NULL, width, height, 8,
+    width * 4, color, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big) : NULL;
+  if (color) CGColorSpaceRelease(color);
+  return context;
+}
+
+/* The rectangle uses top-left canvas coordinates, as in APNG and WebP. */
+static CGImageRef logseq_animation_thumbnail(CGImageRef image,
+    struct logseq_animation_frame canvas, int64_t max_edge) {
+  double w = canvas.width, h = canvas.height;
+  bool transpose = canvas.orientation >= 5;
+  double ow = transpose ? h : w, oh = transpose ? w : h;
+  double scale = fmin(1., max_edge / fmax(w, h));
+  size_t width = (size_t)fmax(1., round(ow * scale));
+  size_t height = (size_t)fmax(1., round(oh * scale));
+  CGContextRef context = logseq_srgb_bitmap(width, height);
+  if (!context) return NULL;
+  size_t frame_width = CGImageGetWidth(image), frame_height = CGImageGetHeight(image);
+  CGImageRef composed = NULL;
+  if (frame_width != canvas.width || frame_height != canvas.height) {
+    CGContextRef full = logseq_srgb_bitmap(canvas.width, canvas.height);
+    if (full) {
+      CGContextClearRect(full, CGRectMake(0, 0, w, h));
+      CGContextSetBlendMode(full, kCGBlendModeCopy);
+      CGContextDrawImage(full, CGRectMake(canvas.x, h - canvas.y - frame_height,
+        frame_width, frame_height), image);
+      composed = CGBitmapContextCreateImage(full);
+      CGContextRelease(full);
+    }
+    if (!composed) {
+      CGContextRelease(context);
+      return NULL;
+    }
+    image = composed;
+  }
+  CGContextScaleCTM(context, width / ow, height / oh);
+  const CGAffineTransform transforms[] = {
+    {1, 0, 0, 1, 0, 0}, {-1, 0, 0, 1, w, 0},
+    {-1, 0, 0, -1, w, h}, {1, 0, 0, -1, 0, h},
+    {0, -1, -1, 0, h, w}, {0, -1, 1, 0, 0, w},
+    {0, 1, 1, 0, 0, 0}, {0, 1, -1, 0, h, 0}
+  };
+  CGContextConcatCTM(context, transforms[canvas.orientation - 1]);
+  CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
+  CGContextSetBlendMode(context, kCGBlendModeCopy);
+  CGContextDrawImage(context, CGRectMake(0, 0, w, h), image);
+  CGImageRef thumbnail = CGBitmapContextCreateImage(context);
+  CGContextRelease(context);
+  if (composed) CGImageRelease(composed);
+  return thumbnail;
+}
+
+static uint32_t logseq_png_read_u32(const uint8_t *data) {
+  return ((uint32_t)data[0] << 24) | ((uint32_t)data[1] << 16) |
+    ((uint32_t)data[2] << 8) | data[3];
+}
+
+static void logseq_png_write_u32(uint8_t *data, uint32_t value) {
+  for (int i = 0; i < 4; i++) data[i] = (uint8_t)(value >> (24 - 8 * i));
+}
+
+static bool logseq_png_valid_crc(const uint8_t *chunk, size_t length) {
+  return SDL_crc32(0, chunk + 4, length + 4) == logseq_png_read_u32(chunk + 8 + length);
+}
+
+/* ImageIO's APNG indices are not Chromium's animation frame indices. Rebuild
+   the first frame as a still PNG and keep IDAT only when it is that frame. */
+static CFDataRef logseq_apng_first_frame(CFDataRef data,
+    struct logseq_animation_frame *canvas, bool *animated) {
+  const uint8_t *bytes = CFDataGetBytePtr(data);
+  size_t size = (size_t)CFDataGetLength(data);
+  if (size < 33 || memcmp(bytes, "\x89PNG\r\n\x1a\n", 8) != 0 ||
+      logseq_png_read_u32(bytes + 8) != 13 || memcmp(bytes + 12, "IHDR", 4) != 0)
+    return NULL;
+  size_t idat = 0, control = 0;
+  canvas->width = logseq_png_read_u32(bytes + 16);
+  canvas->height = logseq_png_read_u32(bytes + 20);
+  canvas->orientation = 1;
+  for (size_t offset = 33; size - offset >= 12;) {
+    const uint8_t *chunk = bytes + offset;
+    size_t length = logseq_png_read_u32(chunk);
+    if (length > size - offset - 12) return NULL;
+    if (!idat && memcmp(chunk + 4, "acTL", 4) == 0 && length == 8 &&
+        logseq_png_valid_crc(chunk, length) && logseq_png_read_u32(chunk + 8) > 0)
+      *animated = true;
+    if (!idat && memcmp(chunk + 4, "IDAT", 4) == 0) idat = offset;
+    if (*animated && memcmp(chunk + 4, "fcTL", 4) == 0 && !control) control = offset;
+    if (*animated && memcmp(chunk + 4, "eXIf", 4) == 0 &&
+        logseq_png_valid_crc(chunk, length))
+      canvas->orientation = logseq_tiff_exif_orientation(chunk + 8, length);
+    if (memcmp(chunk + 4, "IEND", 4) == 0) break;
+    offset += length + 12;
+  }
+  if (!(*animated && idat && control) || !logseq_png_valid_crc(bytes + 8, 13) ||
+      size - control < 38 || logseq_png_read_u32(bytes + control) != 26 ||
+      !logseq_png_valid_crc(bytes + control, 26) ||
+      logseq_png_read_u32(bytes + control + 8) != 0)
+    return NULL;
+  size_t width = logseq_png_read_u32(bytes + control + 12);
+  size_t height = logseq_png_read_u32(bytes + control + 16);
+  canvas->x = logseq_png_read_u32(bytes + control + 20);
+  canvas->y = logseq_png_read_u32(bytes + control + 24);
+  bool default_is_frame = control < idat;
+  if (!width || !height || width > canvas->width || height > canvas->height ||
+      canvas->x > canvas->width - width || canvas->y > canvas->height - height ||
+      (default_is_frame && (width != canvas->width || height != canvas->height)) ||
+      bytes[control + 32] > 2 || bytes[control + 33] > 1)
+    return NULL;
+  CFMutableDataRef frame = CFDataCreateMutable(NULL, 0);
+  if (!frame) return NULL;
+  uint8_t header[33];
+  memcpy(header, bytes, sizeof(header));
+  logseq_png_write_u32(header + 16, (uint32_t)width);
+  logseq_png_write_u32(header + 20, (uint32_t)height);
+  logseq_png_write_u32(header + 29, SDL_crc32(0, header + 12, 17));
+  CFDataAppendBytes(frame, header, sizeof(header));
+  for (size_t offset = sizeof(header); offset < idat;) {
+    const uint8_t *chunk = bytes + offset;
+    size_t length = logseq_png_read_u32(chunk);
+    if (memcmp(chunk + 4, "acTL", 4) != 0 && memcmp(chunk + 4, "fcTL", 4) != 0)
+      CFDataAppendBytes(frame, chunk, length + 12);
+    offset += length + 12;
+  }
+  bool has_pixels = false;
+  uint32_t sequence = 1;
+  for (size_t offset = default_is_frame ? idat : control + 38; size - offset >= 12;) {
+    const uint8_t *chunk = bytes + offset;
+    size_t length = logseq_png_read_u32(chunk);
+    if (length > size - offset - 12) break;
+    if (memcmp(chunk + 4, "fcTL", 4) == 0 || memcmp(chunk + 4, "IEND", 4) == 0) {
+      if (!has_pixels) break;
+      static const uint8_t iend[] = {0, 0, 0, 0, 'I', 'E', 'N', 'D', 174, 66, 96, 130};
+      CFDataAppendBytes(frame, iend, sizeof(iend));
+      return frame;
+    }
+    if (default_is_frame && memcmp(chunk + 4, "IDAT", 4) == 0) {
+      CFDataAppendBytes(frame, chunk, length + 12);
+      has_pixels = true;
+    } else if (!default_is_frame && memcmp(chunk + 4, "fdAT", 4) == 0) {
+      if (length < 4 || !logseq_png_valid_crc(chunk, length) ||
+          logseq_png_read_u32(chunk + 8) != sequence++) break;
+      size_t payload = length - 4;
+      uint8_t idat_header[] = {0, 0, 0, 0, 'I', 'D', 'A', 'T'};
+      uint8_t crc[4];
+      logseq_png_write_u32(idat_header, (uint32_t)payload);
+      logseq_png_write_u32(crc,
+        SDL_crc32(SDL_crc32(0, idat_header + 4, 4), chunk + 12, payload));
+      CFDataAppendBytes(frame, idat_header, sizeof(idat_header));
+      CFDataAppendBytes(frame, chunk + 12, payload);
+      CFDataAppendBytes(frame, crc, sizeof(crc));
+      has_pixels = true;
+    }
+    offset += length + 12;
+  }
+  CFRelease(frame);
+  return NULL;
+}
+
+static CGImageRef logseq_webp_animation_thumbnail(CFDataRef data, int64_t max_edge) {
+  WebPData input = {CFDataGetBytePtr(data), (size_t)CFDataGetLength(data)};
+  WebPDemuxer *demux = WebPDemux(&input);
+  if (!demux) return NULL;
+  CGImageRef thumbnail = NULL;
+  WebPIterator frame;
+  if (WebPDemuxGetFrame(demux, 1, &frame)) {
+    int width, height;
+    uint8_t *pixels = WebPDecodeRGBA(frame.fragment.bytes, frame.fragment.size, &width, &height);
+    if (pixels) {
+      struct logseq_animation_frame canvas = {
+        WebPDemuxGetI(demux, WEBP_FF_CANVAS_WIDTH),
+        WebPDemuxGetI(demux, WEBP_FF_CANVAS_HEIGHT),
+        frame.x_offset, frame.y_offset, logseq_webp_exif_orientation(input.bytes, input.size)
+      };
+      CGColorSpaceRef color = NULL;
+      WebPChunkIterator profile;
+      if (WebPDemuxGetChunk(demux, "ICCP", 1, &profile)) {
+        CFDataRef icc = CFDataCreate(NULL, profile.chunk.bytes, profile.chunk.size);
+        if (icc) {
+          color = CGColorSpaceCreateWithICCData(icc);
+          CFRelease(icc);
+        }
+        WebPDemuxReleaseChunkIterator(&profile);
+      }
+      if (color && CGColorSpaceGetModel(color) != kCGColorSpaceModelRGB) {
+        CGColorSpaceRelease(color);
+        color = NULL;
+      }
+      if (!color) color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+      CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, pixels,
+        (size_t)width * height * 4, NULL);
+      CGImageRef image = color && provider ? CGImageCreate(width, height, 8, 32,
+        (size_t)width * 4, color, kCGImageAlphaLast | kCGBitmapByteOrder32Big,
+        provider, NULL, true, kCGRenderingIntentDefault) : NULL;
+      if (image) {
+        thumbnail = logseq_animation_thumbnail(image, canvas, max_edge);
+        CGImageRelease(image);
+      }
+      if (provider) CGDataProviderRelease(provider);
+      if (color) CGColorSpaceRelease(color);
+      WebPFree(pixels);
+    }
+    WebPDemuxReleaseIterator(&frame);
+  }
+  WebPDemuxDelete(demux);
+  return thumbnail;
+}
+
 static size_t logseq_encode_webp(CGImageRef image, uint8_t **output) {
   size_t width = CGImageGetWidth(image), height = CGImageGetHeight(image);
   size_t stride = width * 4;
@@ -5150,27 +5371,43 @@ CAMLprim value logseq_native_publish_image_variant(value mime_v, value size_v, v
   size_t length = 0;
   caml_enter_blocking_section();
   WebPBitstreamFeatures features;
-  bool animated = !type &&
+  bool animated_webp =
     WebPGetFeatures(CFDataGetBytePtr(data), (size_t)CFDataGetLength(data),
       &features) == VP8_STATUS_OK && features.has_animation;
-  CGImageSourceRef source = CGImageSourceCreateWithData(data, NULL);
-  animated = animated || (source && CGImageSourceGetCount(source) > 1);
-  if (!animated && source && CGImageSourceGetStatus(source) == kCGImageStatusComplete) {
-    CGImageRef image = logseq_imageio_thumbnail(source, 0, max_edge);
-    if (image) {
-      if (type) {
-        encoded = logseq_encode_imageio(image, type);
-        if (encoded) length = (size_t)CFDataGetLength(encoded);
-      } else {
-        length = logseq_encode_webp(image, &webp);
+  CGImageRef image = NULL;
+  if (animated_webp) {
+    image = logseq_webp_animation_thumbnail(data, max_edge);
+  } else {
+    struct logseq_animation_frame canvas = {0};
+    bool apng = false;
+    CFDataRef frame = logseq_apng_first_frame(data, &canvas, &apng);
+    CGImageSourceRef source = (frame || !apng)
+      ? CGImageSourceCreateWithData(frame ? frame : data, NULL) : NULL;
+    if (source && CGImageSourceGetStatus(source) == kCGImageStatusComplete) {
+      if (apng) {
+        CGImageRef decoded = CGImageSourceCreateImageAtIndex(source, 0, NULL);
+        if (decoded) {
+          image = logseq_animation_thumbnail(decoded, canvas, max_edge);
+          CGImageRelease(decoded);
+        }
+      } else if (CGImageSourceGetCount(source) == 1) {
+        image = logseq_imageio_thumbnail(source, 0, max_edge);
       }
-      CGImageRelease(image);
     }
+    if (source) CFRelease(source);
+    if (frame) CFRelease(frame);
   }
-  if (source) CFRelease(source);
+  if (image) {
+    if (type) {
+      encoded = logseq_encode_imageio(image, type);
+      if (encoded) length = (size_t)CFDataGetLength(encoded);
+    } else {
+      length = logseq_encode_webp(image, &webp);
+    }
+    CGImageRelease(image);
+  }
   CFRelease(data);
   caml_leave_blocking_section();
-  if (animated) CAMLreturn(Val_none);
   if (length == 0) {
     if (encoded) CFRelease(encoded);
     if (webp) WebPFree(webp);

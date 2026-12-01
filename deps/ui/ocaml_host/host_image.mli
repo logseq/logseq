@@ -6,6 +6,6 @@
 val decode : bytes -> (Lui_scene.image, string) result
 
 (* Encode an orientation-correct thumbnail in the requested PNG, JPEG or WebP
-   format on macOS. [size] caps the longest edge without upscaling. Return
-   [None] for an animated source so the publisher can keep the original. *)
+   format on macOS. [size] caps the longest edge without upscaling. For APNG
+   and animated WebP, use the first animation frame on a transparent canvas. *)
 val publish_variant : mime:string -> size:int -> bytes -> bytes option
