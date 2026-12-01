@@ -356,8 +356,18 @@ let last_visit_page (asset : Model.pdf_asset) : int option Js.Promise.t =
          (W.map_get_int w "logseq.property.asset/last-visit-page"))
       |> Js.Promise.catch (fun _ -> Js.Promise.resolve None)
 
+let highlight_of_annotation annotation =
+  let color = Decode.prop_label annotation "logseq.property.pdf/hl-color" in
+  Option.map
+    (fun (hl : Model.hl) ->
+      match color with
+      | Some _ -> { hl with hl_color = color }
+      | None -> hl)
+    (Decode.hl_of_wire (W.get annotation "logseq.property.pdf/hl-value"))
+
 (* cljs db-based-load-hls-data$ — annotation blocks point at the pdf
-   asset via :logseq.property/asset; their hl-value maps are the hls.
+   asset via :logseq.property/asset. Prefer the graph color for highlights
+   recolored before the two stored values were updated together.
    Returns (hls, last-visit-page, last-visit-scale) like cljs
    {highlights extra}. *)
 let load_hls_data (asset : Model.pdf_asset)
@@ -367,7 +377,9 @@ let load_hls_data (asset : Model.pdf_asset)
   | Some ref_id ->
       let hls_p =
         (let* rows =
-           q "[:find (pull ?e [*]) :in $ ?ref-id \
+           q "[:find (pull ?e [:logseq.property.pdf/hl-value \
+                     {:logseq.property.pdf/hl-color [:block/title]}]) \
+              :in $ ?ref-id \
               :where [?e :logseq.property/asset ?ref-id]]"
              [ W.Int ref_id ]
          in
@@ -375,12 +387,7 @@ let load_hls_data (asset : Model.pdf_asset)
             W.Set — elems covers Array/List/Set *)
          let hls =
            List.filter_map
-             (fun row ->
-               List.find_map
-                 (fun e ->
-                   Decode.hl_of_wire
-                     (W.get e "logseq.property.pdf/hl-value"))
-                 (W.elems row))
+             (fun row -> List.find_map highlight_of_annotation (W.elems row))
              (W.elems rows)
          in
          Js.Promise.resolve hls)
@@ -405,7 +412,8 @@ let ensure_ref_block ?context
   | None, _ | _, None -> Js.Promise.resolve ()
   | Some id, Some block_uuid ->
       let* w = entity_for context (Properties_data.uuid_ref id) in
-      (match W.map_get_string w "block/title" with
+      (* An existing reference already contains the current persisted payload. *)
+      (match W.map_get_uuid (Properties_data.untag w) "block/uuid" with
        | Some _ -> Js.Promise.resolve ()
        | None ->
            let image' = hl.hl_image <> None in
@@ -477,16 +485,41 @@ let ensure_ref_block ?context
               | None -> Js.Promise.resolve ())
          | _ -> Js.Promise.resolve ())
 
-(* cljs update-hl-block! — mirror color onto the ref block property *)
+(* Persist the graph color and the viewer payload in one transaction. *)
 let update_hl_block_for context (hl : Model.hl) =
   match hl.hl_id, hl.hl_color with
   | Some uuid, Some color ->
       let* id = highlight_color_id context color in
       (match id with
        | Some cid ->
-           apply_for context
-             [ Outliner_ops.set_block_property uuid
-                 "logseq.property.pdf/hl-color" (W.Int cid) ]
+           let* entity = entity_for context (Properties_data.uuid_ref uuid) in
+           let annotation = Properties_data.untag entity in
+           (match W.get annotation "logseq.property.pdf/hl-value" with
+            | Some (W.Map fields as value) ->
+                let stored_properties = W.get value "properties" in
+                let color_value =
+                  match Option.bind stored_properties (fun p -> W.get p "color") with
+                  | Some (W.String _) -> W.String color
+                  | _ -> W.Keyword color
+                in
+                let property_fields =
+                  match stored_properties with
+                  | Some (W.Map props) -> props
+                  | _ -> []
+                in
+                let properties =
+                  W.Map (Decode.map_assoc "color" color_value property_fields)
+                in
+                let payload =
+                  W.Map (Decode.map_assoc "properties" properties fields)
+                in
+                apply_for context
+                  [ Outliner_ops.set_block_property uuid
+                      "logseq.property.pdf/hl-color" (W.Int cid)
+                  ; Outliner_ops.set_block_property uuid
+                      "logseq.property.pdf/hl-value" payload
+                  ]
+            | _ -> Js.Promise.resolve ())
        | None -> Js.Promise.resolve ())
   | _ -> Js.Promise.resolve ()
 
