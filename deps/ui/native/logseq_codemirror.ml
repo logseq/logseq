@@ -264,6 +264,25 @@ let unfold_effects folds ~from ~to_ should_unfold =
     true);
   !effects
 
+let unfold_placeholder ~node ~first =
+  match Hashtbl.find_opt mounted_editors node with
+  | None -> ()
+  | Some current ->
+      let source = (Textarea.snapshot current.editor).text in
+      let from =
+        State.Utf16.length (State.Utf16.of_utf8 (String.sub source 0 first))
+      in
+      let view = Textarea.editor current.editor in
+      let folds = Fold.folded_ranges (View.state view) in
+      let stop = ref from in
+      State.Range_set.between folds ~from ~to_:from (fun a b _ ->
+        if a = from then stop := max !stop b;
+        true);
+      if !stop > from then begin
+        let unfold = State.State_effect.of_ Fold.unfold_effect { from; to_ = !stop } in
+        ignore (View.dispatch_specs view [State.Transaction.spec ~effects:[unfold] ()])
+      end
+
 let line_count node =
   Option.map (fun current -> State.Text.lines (editor_doc current.editor))
     (Hashtbl.find_opt mounted_editors node)

@@ -16,3 +16,6 @@ val to_source : t -> int -> int
     folded range map to the start of the corresponding placeholder. *)
 
 val is_placeholder : t -> int -> bool
+
+val placeholder_range : t -> int -> (int * int) option
+(** Source byte range represented by the placeholder at a display byte offset. *)
