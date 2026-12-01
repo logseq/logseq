@@ -2333,12 +2333,13 @@ let subs_canon uuid title =
       [ W.Keyword "block/uuid", W.Uuid uuid
       ; W.Keyword "block/title", W.String title ] )
 
-let subs_delta ?(children = W.Map []) rev canon =
+let subs_delta ?(children = W.Map []) ?(affected = []) rev canon =
   W.Map
     [ W.Keyword "rev", W.Int rev
     ; W.Keyword "blocks", W.Map canon
     ; W.Keyword "deleted", W.Map []
-    ; W.Keyword "children", children ]
+    ; W.Keyword "children", children
+    ; W.Keyword "affected-keys", W.List affected ]
 
 let subs_crossed : int list ref = ref []
 let subs_order : [ `First | `Second | `Third | `Fourth ] list ref =
@@ -2385,14 +2386,30 @@ let test_subs_pipeline_setup () =
          subs_order := !subs_order @ [ `Fourth ];
          Ui_task.resolve ()));
   release_gate ();
-  (* a canon broadcast splices into the subscribed page and republishes
-     the merged store through the installed hooks *)
+  (* The route has already applied a local save. Its broadcast still
+     invalidates another mounted view that watches the updated block. *)
   Subs_state.current_page :=
     Some (page [ block "d1" "first"; block "d2" "second" ]);
+  let key = Subs_state.watch_key_uuid "entity" "d1" in
+  let echo = subs_delta ~affected:[key] 1 [subs_canon "d1" "first"] in
+  Page_delta.note_applied_of_delta echo;
+  let observed = ref [] in
+  let subscription =
+    Subs_state.on_sync
+      ~watch:{Subs_state.watch_all with w_all = false; w_keys = [key]}
+      (fun affected -> observed := affected)
+  in
   Subs.on_db_changes
-    (W.Map
-       [ W.Keyword "delta", subs_delta 1 [ subs_canon "d1" "first EDITED" ] ]);
-  subs_pipeline_t := Some (Subs.apply_pending ())
+    (W.Map [ W.Keyword "delta", echo ]);
+  subs_pipeline_t := Some (Ui_task.bind (Subs.apply_pending ()) (fun () ->
+    Subs_state.off_sync subscription;
+    check "a local save broadcast refreshes other mounted views"
+      (!observed = [key] && !subs_publishes = []);
+    (* A remote canonical change still updates the current route. *)
+    Subs.on_db_changes
+      (W.Map
+         [ W.Keyword "delta", subs_delta 2 [ subs_canon "d1" "first EDITED" ] ]);
+    Subs.apply_pending ()))
 
 let subs_stage_a () =
   check "task/promise bridge settles inside each runtime"
@@ -2411,7 +2428,7 @@ let subs_stage_a () =
   install_subs_stubs ();
   Subs.on_db_changes
     (W.Map
-       [ W.Keyword "delta", subs_delta 2 [ subs_canon "d2" "second EDITED" ] ]);
+       [ W.Keyword "delta", subs_delta 3 [ subs_canon "d2" "second EDITED" ] ]);
   subs_pipeline_t := Some (Subs.apply_pending ())
 
 let subs_stage_b () =
@@ -2434,7 +2451,7 @@ let subs_stage_c () =
   Subs.on_db_changes
     (W.Map
        [ ( W.Keyword "delta"
-         , subs_delta 3 []
+         , subs_delta 4 []
              ~children:
                (W.Map
                   [ ( W.Uuid "p"
