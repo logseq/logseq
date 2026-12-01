@@ -1190,6 +1190,35 @@ static bool logseq_titlebar_drag_ready(LogseqWindowState *state, id event) {
   return dx*dx + dy*dy >= threshold*threshold;
 }
 
+static void logseq_note_webview_press(SDL_Window *window, id cocoa, id event) {
+  Class webview = objc_getClass("WKWebView");
+  if (!webview) return;
+  id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+  id content = send(cocoa, sel_registerName("contentView"));
+  CGPoint point = ((CGPoint (*)(id, SEL))objc_msgSend)(
+      event, sel_registerName("locationInWindow"));
+  id parent = send(content, sel_registerName("superview"));
+  if (parent) {
+    point = ((CGPoint (*)(id, SEL, CGPoint, id))objc_msgSend)(
+        parent, sel_registerName("convertPoint:fromView:"), point, nil);
+  }
+  id hit = ((id (*)(id, SEL, CGPoint))objc_msgSend)(
+      content, sel_registerName("hitTest:"), point);
+  for (id view = hit; view; view = send(view, sel_registerName("superview"))) {
+    if (((BOOL (*)(id, SEL, Class))objc_msgSend)(
+        view, sel_registerName("isKindOfClass:"), webview)) {
+      /* AppKit owns this press. Queue only a notification, in order
+         with any title keystrokes SDL has already received. */
+      SDL_Event notice = {0};
+      notice.type = SDL_EVENT_USER;
+      notice.user.windowID = SDL_GetWindowID(window);
+      notice.user.code = 0x4c535750; /* LSWP: webview press */
+      SDL_PushEvent(&notice);
+      return;
+    }
+  }
+}
+
 static IMP logseq_window_send_event_parent;
 static void logseq_window_send_event(id self, SEL selector, id event) {
   long type = ((long (*)(id, SEL))objc_msgSend)(event, sel_registerName("type"));
@@ -1216,6 +1245,7 @@ static void logseq_window_send_event(id self, SEL selector, id event) {
           state->titlebar_down_y = location.y;
           return;
         }
+        if (state) logseq_note_webview_press(window, self, event);
       } else {
         LogseqWindowState *state = logseq_get_window_data(window, logseq_window_key);
         if (state && state->titlebar_down) {

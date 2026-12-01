@@ -214,30 +214,60 @@ let title_editor (page : Model.page) : t =
      | _ -> ());
     Runtime.flush ()
   in
-  let saving = ref None in
+  let saving = ref None and select_on_save = ref false in
+  let saved_title = ref page.page_title in
+  let select_after_refresh = ref false in
+  let draft () = String.trim (Runtime.signal_get model_st).Edit_model.source in
+  let finish_title_edit saved =
+    saved_title := saved;
+    if not (Ui_effect.alive scope) then None
+    else
+      let value = draft () in
+      if value <> "" && value <> saved then Some value
+      else begin
+        select_after_refresh := !select_on_save;
+        discard ();
+        None
+      end
+  in
   let commit ?(select = false) () =
     match !saving with
-    | Some write -> write
+    | Some write ->
+        select_on_save := !select_on_save || select;
+        write
     | None ->
-        let value = String.trim (Runtime.signal_get model_st).Edit_model.source in
+        let value = draft () in
         match page.page_uuid with
-        | Some u when not page.page_built_in && value <> "" && value <> page.page_title ->
-            let write = Page_ops.rename u value in
+        | Some u when not page.page_built_in && value <> "" && value <> !saved_title ->
+            select_on_save := select;
+            let after_refresh () =
+              if !select_after_refresh then Editor_actions.select_single u
+            in
+            let write =
+              let rejected = ref None in
+              let* () = Page_ops.rename ~finish_title_edit ~after_refresh
+                  ~on_rejected:(fun title -> rejected := Some title) u value in
+              Js.Promise.resolve !rejected
+            in
             saving := Some write;
             ignore
               (write
-               |> Js.Promise.then_ (fun () ->
+               |> Js.Promise.then_ (fun _ ->
                  saving := None;
-                 if Ui_effect.alive scope then discard ~select ();
                  Js.Promise.resolve ())
                |> Js.Promise.catch (fun _ ->
-                 (* The worker reports rejected names. Keep the draft open. *)
+                 (* Keep the draft open when a write fails. *)
                  saving := None;
                  Js.Promise.resolve ()));
             write
+        | Some u when !saved_title <> page.page_title ->
+            discard ();
+            let* () = Page_ops.refresh_renamed_title u ~after_refresh:(fun () ->
+              if select then Editor_actions.select_single u) in
+            Js.Promise.resolve None
         | _ ->
             discard ~select ();
-            Js.Promise.resolve ()
+            Js.Promise.resolve None
   in
   (* Enter/Escape both exit selecting the title block (cljs parity);
      built-in pages discard via [commit] without renaming. Blur exits
@@ -286,15 +316,19 @@ let title_editor (page : Model.page) : t =
   in
   let id = "editor-edit-block-" ^ uuid in
   if Lui_ui.host ctx = Lui_protocol.GenericHost then begin
-    let commit () = commit () in
-    Page_ops.register_title_commit ~scope commit;
-    (* The retained editor has no browser blur on outside clicks. Start the
-       same commit before delegated click handlers can leave this page. *)
-    Ui_services.dom_subscribe_document_event ~scope ~capture:true "click" (fun ev ->
-      if ev.Ui_services.button = 0
-         && not (Option.exists (fun target ->
-           Option.is_some (target.Ui_services.closest ("#" ^ id))) ev.target)
-      then ignore (commit ()))
+    let rec commit_on_leave () =
+      commit ()
+      |> Js.Promise.then_ (function
+        | None -> Js.Promise.resolve true
+        | Some title when Ui_effect.alive scope ->
+            (* Leave on deliberate navigation, but save any draft typed
+               while the rejected request was in flight first. *)
+            if draft () = title then Js.Promise.resolve true
+            else commit_on_leave ()
+        | Some _ -> Js.Promise.resolve false)
+      |> Js.Promise.catch (fun _ -> Js.Promise.resolve false)
+    in
+    Page_ops.register_title_commit ~scope ~editor_id:id commit_on_leave
   end;
   (Ui_parts.editor_wrapper ~key:"pt-edit" ~id
      ~on_appear:(fun _ ->

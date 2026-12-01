@@ -360,7 +360,7 @@ let shortcut_hint hov binding =
 
 (* cljs sidebar-item: wrapper div gets the nav class (+ `active`), the
    inner `a.item` also gets `active` when the route matches *)
-let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?href ~on_click
+let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?href ?link_id ~on_click
     ?(more = Logseq_el.nothing) () =
  fun context parent ->
   let act = if active then " active" else "" in
@@ -382,8 +382,13 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
     [ (match href, on_shift_click with
        | Some url, _ -> (fun content ->
            (* cljs sidebar-item always navigates via the SPA path; web
-              Link alone can paint :active without calling on_click. *)
-           link ~url ~target:`self_ ~container_relative_frame:`horizontal
+              Link alone can paint :active without calling on_click.
+              On the retained host, only the press may start navigation:
+              a default href would bypass the title save in on_click. *)
+           let url = if Lui_ui.host context = Lui_protocol.GenericHost
+             then None else Some url in
+           link ?url ?accessibility_identifier:link_id ~target:`self_
+             ~container_relative_frame:`horizontal
              ~on_press:(fun _ -> on_click ()) [content])
        | None, None -> Ui_parts.pressable ~on_press:(fun _ -> on_click ())
        | None, Some shift_click -> arm_press ~on_press_detail:(function
@@ -418,13 +423,18 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
                   , "padding-left:6px;padding-right:2px" ) ]
               (leading @ tail @ [ more ]))) ] context parent
 
+let all_pages_nav_id = "all-pages-nav"
+
 let nav_route ~sched ~class_ ~active ~title ~icon_name ?shortcut hash =
+  let all_pages = hash = "#/all-pages" in
   nav_link ~sched ~key:("nl-" ^ class_) ~class_ ~active ~title ~icon_name
     ?shortcut
-    ?href:(if hash = "#/all-pages" then Some (Runtime.nav_hash hash) else None)
+    ?href:(if all_pages then Some (Runtime.nav_hash hash) else None)
+    ?link_id:(if all_pages then Some all_pages_nav_id else None)
     ~on_click:(fun () ->
-      Ui_services.nav_set_hash (Runtime.nav_hash hash);
-      Ui_services.dom_dispatch "ls:navigate")
+      Page_ops.after_title_edit (fun () ->
+        Ui_services.nav_set_hash (Runtime.nav_hash hash);
+        Ui_services.dom_dispatch "ls:navigate"))
     ()
 
 let tag_nav ~sched ~active_route class_ label titles =
@@ -434,7 +444,8 @@ let tag_nav ~sched ~active_route class_ label titles =
         (nav_link ~sched ~key:("tag-" ^ class_) ~class_:("tag-view-nav " ^ class_)
            ~active:(active_route = Model.Page title)
            ~title:(t label) ~icon_name:"hash"
-           ~on_click:(fun () -> Sidebar_state.navigate_to_page title)
+           ~on_click:(fun () ->
+             Page_ops.after_title_edit (fun () -> Sidebar_state.navigate_to_page title))
            ())
   | None -> None
 
@@ -470,7 +481,7 @@ let nav_items ~sched ~active_route (checked, tag_titles) =
                  ()))
       | "all-pages" ->
           Some
-            (nav_route ~sched ~class_:"all-pages-nav"
+            (nav_route ~sched ~class_:all_pages_nav_id
                ~active:(active_route = Model.All_pages) ~title:(t "nav.all-pages/label")
                ~icon_name:"files" "#/all-pages")
       | "tag/tasks" -> tag_nav ~sched ~active_route "tasks" "nav/tasks" tag_titles
@@ -561,23 +572,27 @@ let nav_group ms st =
                             ~title:name
                             ~icon_name:"home" ~shortcut:"g h"
                             ~on_click:(fun () ->
-                              Ui_services.nav_set_hash (Runtime.nav_hash "#/");
-                              Ui_services.dom_dispatch "ls:navigate") ()
+                              Page_ops.after_title_edit (fun () ->
+                                Ui_services.nav_set_hash (Runtime.nav_hash "#/");
+                                Ui_services.dom_dispatch "ls:navigate")) ()
                       | _ -> nav_link ~sched:ctx.Lui_ui.ui_scheduler ~key:"nl-journals"
                        ~class_:"journals-nav"
                        ~active:(route = Model.Journals || route = Model.Home)
                        ~title:(t "nav/journals") ~icon_name:"calendar"
                        ~shortcut:"g j"
-                       ~on_shift_click:(fun () -> Sidebar_state.open_today_journal st)
+                       ~on_shift_click:(fun () ->
+                         Page_ops.cancel_title_navigation ();
+                         Sidebar_state.open_today_journal st)
                        ~on_click:(fun () ->
-                         ignore
-                           (Js.Promise.then_
-                              (fun h ->
-                                Ui_services.nav_set_hash
-                                  (Runtime.nav_hash h);
-                                Ui_services.dom_dispatch "ls:navigate";
-                                Js.Promise.resolve ())
-                              (Router.go_to_journals_target ())))
+                         Page_ops.after_title_edit (fun () ->
+                           ignore
+                             (Js.Promise.then_
+                                (fun h ->
+                                  Ui_services.nav_set_hash
+                                    (Runtime.nav_hash h);
+                                  Ui_services.dom_dispatch "ls:navigate";
+                                  Js.Promise.resolve ())
+                                (Router.go_to_journals_target ()))))
                        ())
                     :: nav_items ~sched:ctx.Lui_ui.ui_scheduler ~active_route:route
                          (checked, tag_titles)
