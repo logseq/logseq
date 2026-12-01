@@ -229,7 +229,14 @@ jobs:
 
       - name: Save incremental build cache
         uses: actions/cache/save@v4
-        if: steps.build-cache.outputs.cache-hit != 'true'
+        # A compatible PR restore already provides an incremental baseline.
+        # Avoid storing another large archive that competes with opam switches.
+        if: >-
+          steps.build-cache.outputs.cache-hit != 'true' &&
+          (github.event_name != 'pull_request' ||
+           !startsWith(steps.build-cache.outputs.cache-matched-key,
+             format('{0}-{1}-rlui-build-{2}-{3}-{4}-', runner.os, runner.arch, env.OCAML_VERSION,
+               steps.lui.outputs.commit, steps.opam-pins.outputs.fingerprint)))
         with:
           path: |
             deps/db-worker/_build
@@ -461,7 +468,13 @@ jobs:
 
       - name: Save incremental build cache
         uses: actions/cache/save@v4
-        if: steps.build-cache.outputs.cache-hit != 'true'
+        # Keep branch writes and seed a PR cache for a new dependency set.
+        if: >-
+          steps.build-cache.outputs.cache-hit != 'true' &&
+          (github.event_name != 'pull_request' ||
+           !startsWith(steps.build-cache.outputs.cache-matched-key,
+             format('{0}-{1}-rlui-build-{2}-{3}-{4}-', runner.os, runner.arch, env.OCAML_VERSION,
+               steps.lui.outputs.commit, steps.opam-pins.outputs.fingerprint)))
         with:
           path: |
             deps/db-worker/_build
