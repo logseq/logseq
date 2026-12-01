@@ -84,6 +84,7 @@ module Host_media = struct
   external media_open : string -> bool -> int = "logseq_native_media_open"
   external media_close : int -> unit = "logseq_native_media_close"
   external media_set_playing : int -> bool -> unit = "logseq_native_media_set_playing"
+  external missing_audio_output : unit -> bool = "logseq_native_missing_audio_output"
   external http_media_resume : int -> unit = "logseq_native_http_media_resume"
   external media_set_muted : int -> bool -> unit = "logseq_native_media_set_muted"
   external media_playing : int -> bool = "logseq_native_media_playing"
@@ -640,7 +641,13 @@ module Host_media = struct
        state.pending_seek_ratio <- None;
        seek state ratio
      | None -> ());
-    set_playing state (not state.playing);
+    if not state.playing && state.handle >= 0
+       && cleartext_macos_audio ~is_video:state.is_video state.source
+       && missing_audio_output ()
+    then
+      Toast.show ~key:"asset/audio-output-unavailable" ~kind:"warning"
+        (I18n.t "asset/audio-output-unavailable")
+    else set_playing state (not state.playing);
     state.refresh_until <- Unix.gettimeofday () +. 2.
 
   let keyboard_control id action =
