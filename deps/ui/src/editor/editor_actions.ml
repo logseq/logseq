@@ -1016,11 +1016,13 @@ let schedule_blur_commit ?(keep = fun () -> false) () =
 
 let ordered_block (block : Model.block) = block.block_order_list = Some "number"
 
+let has_own_order_list (block : Model.block) = Option.is_some block.block_order_list
+
 (* Enter on a standalone empty ordered item removes its list marker. *)
-let drop_own_order_list (block : Model.block) buffer parent =
-  ordered_block block && String.trim buffer = ""
+let drop_own_order_list block buffer parent =
+  has_own_order_list block && String.trim buffer = ""
   && match Lazy.force parent with
-  | Some (Some parent, _) -> not (ordered_block parent)
+  | Some (Some parent, _) -> not (has_own_order_list parent)
   | _ -> true
 
 (* cljs insert-as-sibling?: every insert on the Library page lands as a
@@ -1237,11 +1239,11 @@ let can_split_optimistically uuid =
   match S.editing (), S.find uuid with
   | Some e, Some b when e.S.uuid = uuid ->
       String.trim e.S.buffer <> "" ||
-      (match S.find_parent uuid with
-       | Some (Some parent, idx) ->
-           idx <> List.length parent.Model.block_children - 1
-           && (ordered_block parent || not (ordered_block b))
-       | _ -> not (ordered_block b))
+      (let parent = lazy (S.find_parent uuid) in
+       not (drop_own_order_list b e.S.buffer parent)
+       && match Lazy.force parent with
+       | Some (Some parent, idx) -> idx <> List.length parent.Model.block_children - 1
+       | _ -> true)
   | _ -> false
 
 let split_at_cursor uuid =
@@ -1431,7 +1433,14 @@ let same_parent a_uuid b_uuid =
   match (S.find_parent a_uuid, S.find_parent b_uuid) with
   | Some (p1, _), Some (p2, _) -> (
       match (p1, p2) with
-      | None, None -> true
+      | None, None ->
+          (match S.journals_in_scope (S.interaction_scope ()) with
+           | None -> true
+           | Some journals ->
+               List.exists (fun (page : Model.page) ->
+                 let roots = page.page_blocks in
+                 List.exists (Model.block_has_uuid a_uuid) roots
+                 && List.exists (Model.block_has_uuid b_uuid) roots) journals)
       | Some p, Some q -> p.Model.block_uuid = q.Model.block_uuid
       | _ -> false)
   | _ -> false
@@ -1501,22 +1510,33 @@ let can_backspace_optimistically uuid =
 
 (* Backspace at caret 0: merge current into previous visible block *)
 let merge_prev uuid =
+  let remove_number e buf =
+    with_focus_after ~restore:(Some e) uuid 0
+      (Ops.apply_parsed_and_refresh
+         ~rest:[Ops.remove_block_property uuid "logseq.property/order-list-type"]
+         [uuid, buf]) in
   match
     ( S.editing ()
     , S.find uuid
     , S.prev_visible ~scope:(match S.editing () with Some e -> e.scope | None -> "main") uuid )
   with
+  | Some e, Some b, None
+    when e.uuid = uuid && ordered_block b && not (preserve_empty_title b) ->
+      (* At the page boundary, master clears the marker only on an empty item
+         outside journals. There is no previous block to merge with. *)
+      let buf = live_buffer uuid in
+      (match Runtime.route (), !Runtime.current_page with
+       | Model.Page _, Some {Model.page_journal_day = None; page_blocks = first :: _; _}
+         when S.is_page_scope e.scope && Model.block_has_uuid uuid first
+              && String.trim buf = "" -> remove_number e buf
+       | _ -> ())
   | Some e, Some b, Some prev when e.uuid = uuid -> (
       match prev.Model.block_uuid with
       | None -> ()
       | Some prev_uuid ->
           let buf = live_buffer uuid in
           if preserve_empty_title b then ()
-          else if ordered_block b then
-            with_focus_after ~restore:(Some e) uuid 0
-              (Ops.apply_parsed_and_refresh
-                 ~rest:[Ops.remove_block_property uuid "logseq.property/order-list-type"]
-                 [uuid, buf])
+          else if ordered_block b then remove_number e buf
           else if not (boundary_merge_allowed b prev) then ()
           else match empty_previous_splice e prev prev_uuid with
           | Some (page, updated) ->
@@ -1537,12 +1557,12 @@ let merge_prev uuid =
             && not (is_parent_of prev uuid)
           -> (
             (* empty prev: current moves after it, prev dies *)
+            let delete = Ops.delete_blocks [prev_uuid] in
             let ops =
-              (if same_parent uuid prev_uuid then []
-               else [ Ops.move_blocks [ uuid ] prev_uuid ~sibling:true ])
-              @ [ Ops.delete_blocks [ prev_uuid ] ]
-            in
-            optimistic_edit (fun p -> Model.delete_block p prev_uuid);
+              if same_parent uuid prev_uuid then (
+                optimistic_edit (fun p -> Model.delete_block p prev_uuid);
+                [delete])
+              else [Ops.move_blocks [uuid] prev_uuid ~sibling:true; delete] in
             if buf <> e.S.model.Edit_model.source then
               S.set (fun st ->
                 { st with

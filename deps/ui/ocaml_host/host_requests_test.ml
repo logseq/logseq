@@ -3041,7 +3041,7 @@ let () = with_test_entry (fun () ->
   let projection = project page in
   let key id = Option.value (P.key_for_uuid projection ~scope:"main" ~uuid:(uuid id))
     ~default:(uuid id) in
-  let source = ref None and request = ref None in
+  let source = ref None and request = ref None and page_requests = ref 0 in
   let registrations = List.length !Lazy_children.windows in
   let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
     (fun ctx _ _ ->
@@ -3050,7 +3050,7 @@ let () = with_test_entry (fun () ->
       Lazy_children.window_rows ~estimate_height:(fun _ -> 32.) ~estimate_block_height:32.
         ~active_key:(Signal.constant ctx.ui_scheduler None)
         ~on_window_target:(fun _ reveal -> request := Some reveal)
-        ~on_end:(fun () -> ())
+        ~on_end:(fun () -> incr page_requests)
         ~mount:(fun row ->
           Lui_elements.column ~key:(P.key (Signal.get row)) ~height:24 [])
         (Signal.value items)) in
@@ -3072,8 +3072,9 @@ let () = with_test_entry (fun () ->
         (Lui_store.node_count store < 85 && row 500 = None);
       let layout = Lui_layout.create () in
       let offset = ref 0. and reveals = ref 0 and keep = ref None in
+      let width = ref 600. in
       let update () =
-        Lui_layout.sync ~width:600. ~height:420. layout store;
+        Lui_layout.sync ~width:!width ~height:420. layout store;
         Lazy_children.update_windows ~height:420. ~pinned:(fun id -> !keep = Some id)
           ~rect_of:(fun id -> Option.map (fun (r : Lui_scene.rect) ->
             r.y -. !offset, r.w, r.h) (Lui_layout.rect layout id))
@@ -3101,7 +3102,28 @@ let () = with_test_entry (fun () ->
       Signal.set items (project ~previous:projection page);
       flush (); update ();
       check "Deleting a neighboring row must retain the revealed row identity"
-        (survivor <> None && row 500 = survivor));
+        (survivor <> None && row 500 = survivor);
+      let first_gap_height () =
+        Lui_layout.sync ~width:!width ~height:420. layout store;
+        let gap = List.find (fun node -> Hashtbl.find_opt keys node = Some "outline-gap-0")
+          (Lui_store.preorder store) in
+        (Option.get (Lui_layout.rect layout gap)).Lui_scene.h in
+      let old_gap = first_gap_height () in
+      width := 500.;
+      update ();
+      check "Resizing drops measurements of offscreen rows at the old width"
+        (first_gap_height () > old_gap);
+      check "A distant outline end does not request a page" (!page_requests = 0);
+      let root = List.hd (Lui_store.root_ids store) in
+      let report_bottom bottom =
+        Lazy_children.update_windows ~height:420. ~pinned:(fun _ -> false)
+          ~rect_of:(fun node -> if node = root then Some (0., !width, bottom) else None)
+          ~reveal:ignore in
+      report_bottom 800.;
+      report_bottom 800.;
+      check "A stable near-end position requests one page" (!page_requests = 1);
+      report_bottom 900.;
+      check "A later near-end position can request another page" (!page_requests = 2));
   check "Disposing the outline must release its viewport registration"
     (List.length !Lazy_children.windows = registrations);
   print_endline "native sparse outline, cold reveal and pinned row lifetime: OK")
