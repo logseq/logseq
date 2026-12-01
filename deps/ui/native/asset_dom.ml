@@ -565,18 +565,18 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
   else base context parent
 
 let media_player ~uuid ~source ~label ~is_video b : Lui_elements.t =
-  let source =
+  let playback_source =
     if Platform.is_mac () then
       let url = String.trim source in
       if http_media_url url then url else source
     else source
   in
   let can_fallback =
-    is_video && macos_http_media source
+    is_video && macos_http_media playback_source
     && Option.fold ~none:false
       ~some:(fun ext -> String.lowercase_ascii ext = "mp4") b.Model.block_asset_type
   in
-  let render = render_media_player ~uuid ~source ~label ~is_video b in
+  let render = render_media_player ~uuid ~source:playback_source ~label ~is_video b in
   if can_fallback then
     fun context parent ->
       let mode = Signal.state context.Lui_ui.ui_scheduler false in
