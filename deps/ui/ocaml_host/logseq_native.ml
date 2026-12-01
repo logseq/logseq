@@ -1154,6 +1154,10 @@ let () =
     else failwith
         (message ^ "; verify the graphics driver or select LUI_GPU=cpu")
   in
+  let scale_cell = ref scale in
+  let backing_scale = ref backing in
+  let display_scale_cell = ref scale in
+  let content_zoom = ref 1. in
   let cpu_renderer b =
     let rr = Lui_raster.Renderer.create () in
     { Lui_host.name = "lui_raster+blit";
@@ -1218,7 +1222,7 @@ let () =
                let submitted = Host_interaction.present presentation
                  ~ready:(Lui_metal.ready m) ~submit:(fun s ->
                  if stabilize_metal_resize then begin
-                   let scale, clear = s.Lui_scene.scale, s.clear in
+                   let scale, clear = !backing_scale, s.Lui_scene.clear in
                    match !layer_style with
                    | Some (previous_scale, previous_clear)
                      when previous_scale = scale && previous_clear = clear -> ()
@@ -1350,8 +1354,6 @@ let () =
   let rects = Rects.create () in
   let ui = Ui.create () in
   Ui.set_scale ui scale;
-  let scale_cell = ref scale in
-  let backing_scale = ref backing in
   let window_to_layout v = v *. (!backing_scale /. !scale_cell) in
   let window_coverage () =
     Host_platform.display_coverage ~software_window (Sdl.get_window_id !win)
@@ -2042,6 +2044,56 @@ let () =
       (Printf.sprintf "window-size\n{\"width\":%d,\"height\":%d}"
          (int_of_float (content_width ())) !win_h)
   in
+  let sync_display_scale ~preserve_scroll () =
+    let backing, display_scale = window_scales () in
+    if display_scale > 0. then display_scale_cell := display_scale
+    else warn "Window display scale unavailable; retaining %.2f" !display_scale_cell;
+    let scale = !display_scale_cell *. !content_zoom in
+    let layout_width, layout_height = layout_size ~backing ~scale !window_size in
+    win_w := layout_width;
+    win_h := layout_height;
+    backing_scale := backing;
+    if (preserve_scroll || Sys.win32) && scale <> !scale_cell
+       && !previous_scroll_scale = None then
+      previous_scroll_scale := Some !scale_cell;
+    scale_cell := scale;
+    Ui.set_scale ui scale
+  in
+  let last_titlebar_insets = ref None in
+  let emit_titlebar_insets () =
+    if Host_platform.is_macos then begin
+      let height, left, right =
+        native_titlebar_insets (Sdl.get_window_id !win) Chrome.header_height
+      in
+      (* AppKit measures the traffic-light inset in window points; LUI
+         lengths are zoomed CSS units. Convert with the same backing/scene
+         ratio as pointer input so zooming out cannot move controls back
+         under the native buttons. *)
+      let next =
+        (window_to_layout height, window_to_layout left, window_to_layout right)
+      in
+      if !last_titlebar_insets <> Some next then begin
+        last_titlebar_insets := Some next;
+        let height, left, right = next in
+        Native_embed.platform_event
+          (Printf.sprintf
+             "window-titlebar\n{\"height\":%.3f,\"left\":%.3f,\"right\":%.3f}"
+             height left right)
+      end
+    end
+  in
+  let set_content_zoom zoom =
+    let zoom = Float.max 0.5 (Float.min 3. zoom) in
+    if zoom <> !content_zoom then begin
+      content_zoom := zoom;
+      sync_display_scale ~preserve_scroll:true ();
+      resize_metrics_split ();
+      emit_titlebar_insets ();
+      Lui_host.invalidate_layout host;
+      Lui_host.invalidate_paint host;
+      host_req_repaint := true
+    end
+  in
   let published_performance = ref None in
   (* Unchanged scene submissions can occupy the drawable an input frame needs.
      On slower displays, give the previous frame a refresh interval first. *)
@@ -2586,23 +2638,7 @@ let () =
           | Ok () -> ()
           | Error m -> warn "blit resize: %s" m)
        | None -> ());
-      let backing, display_scale = window_scales () in
-      let scale =
-        if display_scale > 0. then display_scale
-        else begin
-          (* A display can be unavailable during a topology change. *)
-          warn "Window display scale unavailable; retaining %.2f" !scale_cell;
-          !scale_cell
-        end
-      in
-      let layout_width, layout_height = layout_size ~backing ~scale !window_size in
-      win_w := layout_width;
-      win_h := layout_height;
-      backing_scale := backing;
-      if Sys.win32 && scale <> !scale_cell && !previous_scroll_scale = None then
-        previous_scroll_scale := Some !scale_cell;
-      scale_cell := scale;
-      Ui.set_scale ui scale;
+      sync_display_scale ~preserve_scroll:false ();
       resize_scene ();
       (* Drop the retained fragment cache on resize: its shift fast path
          re-emits old-geometry ops alongside the new frame, which shows
@@ -2615,22 +2651,10 @@ let () =
     | Ime_rect r -> set_ime_rect r
     | Quit -> quit := true
   and apply_actions acts = List.iter apply_action acts
-  and last_titlebar_insets = ref None
   and push_titlebar_insets () =
     (* Re-apply every call: AppKit resets traffic lights on layout.
-       Only emit window-titlebar when the measured inset changes. *)
-    if Host_platform.is_macos then
-      let height, left, right =
-        native_titlebar_insets (Sdl.get_window_id !win) Chrome.header_height
-      in
-      let next = (height, left, right) in
-      if !last_titlebar_insets <> Some next then begin
-        last_titlebar_insets := Some next;
-        Native_embed.platform_event
-          (Printf.sprintf
-             "window-titlebar\n{\"height\":%.0f,\"left\":%.0f,\"right\":%.0f}"
-             height left right)
-      end
+       Only emit window-titlebar when the converted inset changes. *)
+    emit_titlebar_insets ()
   and push_window_size () =
     (* Logical viewport size — Web_dom.win_inner_* drives the
        virtualizer and window-edge popup anchoring. *)
@@ -3122,7 +3146,7 @@ let () =
         block_context_menu_key_target ()
       | _ -> false
   in
-  let on_dom_key ?(before_default = false) ~down ~scancode ~keymod ~repeat () =
+  let on_dom_key ?(before_default = false) ?(keycode = 0) ?(modified_keycode = 0) ~down ~scancode ~keymod ~repeat () =
     let key = Input.key_of_sdl_scancode scancode in
     if not down && Hashtbl.mem overlay_key_releases key then
       Hashtbl.remove overlay_key_releases key
@@ -3130,6 +3154,43 @@ let () =
     let recording = Keyboard_capture.active () in
     let mods = mods_of_keymod keymod in
     let target = dom_key_target () in
+    let primary_shortcut =
+      if Host_platform.is_macos then mods.Input.meta && not mods.Input.ctrl
+      else mods.Input.ctrl && not mods.Input.meta
+    in
+    let zoom_key =
+      (* macOS menu key equivalents already dispatch Zoom In/Out/Reset. *)
+      if (not Host_platform.is_macos) && primary_shortcut && not mods.Input.alt then
+        (* SDL keycodes follow the active keyboard layout; scancodes remain the
+           fallback for keypad keys and synthetic events without a keycode. *)
+        let zoom_of_keycode = function
+          | 43 (* '+' *) | 61 (* '=' *) -> Some `In
+          | 45 (* '-' *) -> Some `Out
+          | 48 (* '0' *) -> Some `Reset
+          | _ -> None
+        in
+        (match zoom_of_keycode modified_keycode with
+         | Some direction -> Some direction
+         | None ->
+             (match zoom_of_keycode keycode with
+              | Some direction -> Some direction
+              | None ->
+                  (match dom_key scancode with
+                   | "=" | "+" -> Some `In
+                   | "-" -> Some `Out
+                   | "0" -> Some `Reset
+                   | _ -> None)))
+      else None
+    in
+    (match zoom_key with
+     | Some direction when not recording ->
+         if down && not repeat then
+           set_content_zoom
+             (match direction with
+              | `In -> !content_zoom *. 1.1
+              | `Out -> !content_zoom /. 1.1
+              | `Reset -> 1.)
+     | _ ->
     dbg "dom key down=%b key=%s target=%d identifier=%s" down (dom_key scancode) target
       (Option.value (Lui_store.string_prop store target "accessibility-identifier") ~default:"-");
     let fields =
@@ -3171,10 +3232,6 @@ let () =
          on_paste) hang off those, not the keydown; a paste event
          carries the OS clipboard as clipboardData.text like the
          browser's *)
-      let primary_shortcut =
-        if Host_platform.is_macos then mods.Input.meta && not mods.Input.ctrl
-        else mods.Input.ctrl && not mods.Input.meta
-      in
       if down && not recording && (not repeat) && primary_shortcut
          && not (mods.Input.alt || mods.Input.shift)
       then
@@ -3214,6 +3271,7 @@ let () =
                emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
          | _ -> ())
     end
+    )
   in
   let emit_dom_event e =
     match (Sdl.Event.value e).kind with
@@ -3230,7 +3288,7 @@ let () =
         ~rx:(window_to_layout motion.xrel) ~ry:(window_to_layout motion.yrel)
         ~mods:(Native_window.current_modifiers input_state)
     | Key_down key ->
-      on_dom_key ~down:true ~scancode:key.scancode ~keymod:key.keymod ~repeat:key.repeat ()
+      on_dom_key ~keycode:key.keycode ~modified_keycode:key.modified_keycode ~down:true ~scancode:key.scancode ~keymod:key.keymod ~repeat:key.repeat ()
     | Key_up key ->
       (* Space activates Edit block on release. Apply the resulting editor
          focus before processing any subsequent text in this SDL batch. *)
@@ -3253,7 +3311,7 @@ let () =
      AppKit stub (native_app_op). Tags match the kMenu* enum in
      ocaml_host_stubs.c. *)
   let push_menu_key ~down ~scancode ~keymod =
-    Sdl.push_key_event !win ~down ~scancode ~keymod ~repeat:false
+    Sdl.push_key_event !win ~down ~scancode ~keycode:0 ~keymod ~repeat:false
   in
   let menu_key ~scancode ~keymod =
     push_menu_key ~down:true ~scancode ~keymod;
@@ -3299,6 +3357,9 @@ let () =
     | 23 -> Native_embed.platform_event "menu-toggle-wide-mode\n{}"
     | 24 ->
       Native_embed.platform_event "menu-open-settings\n{\"tab\":\"keymap\"}"
+    | 25 -> set_content_zoom (!content_zoom *. 1.1)
+    | 26 -> set_content_zoom (!content_zoom /. 1.1)
+    | 27 -> set_content_zoom 1.
     | _ -> ()
   in
   Callback.register "ocaml_host_menu_command" menu_command;
@@ -4257,9 +4318,13 @@ let () =
     if Host_platform.is_macos then begin
       let view, flipped = Native_window.install_accessibility (Sdl.get_window_id !win) in
       let view_rect (r : Lui_scene.rect) =
-        let s = !scale_cell in
+        (* Scene geometry is physical pixels. Accessibility frames are
+           AppKit window points, so divide by the display backing scale —
+           not the zoom-composited layout scale. *)
+        let s = !backing_scale in
         let r = Lui_ax.{ x = r.x /. s; y = r.y /. s; w = r.w /. s; h = r.h /. s } in
-        if flipped then r else Lui_ax.y_flip ~container_height:(float !win_h) r
+        if flipped then r
+        else Lui_ax.y_flip ~container_height:(float (snd !window_size)) r
       in
       let frame_of id =
         let frame = view_rect (ax_frame (ax_rect_node id)) in

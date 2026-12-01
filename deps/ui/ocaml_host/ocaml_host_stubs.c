@@ -995,7 +995,10 @@ enum {
   kMenuSettings,
   kMenuToggleRightSidebar,
   kMenuToggleWideMode,
-  kMenuKeyboardShortcuts
+  kMenuKeyboardShortcuts,
+  kMenuZoomIn,
+  kMenuZoomOut,
+  kMenuResetZoom
 };
 
 static id logseq_menu_target = nil;
@@ -1161,6 +1164,10 @@ CAMLprim void logseq_native_install_menus(void) {
     menu_add_item(view, "Toggle Right Sidebar", "r", modCmd | modShift,
                   kMenuToggleRightSidebar);
     menu_add_item(view, "Toggle Wide Mode", "", 0, kMenuToggleWideMode);
+    menu_add_sep(view);
+    menu_add_item(view, "Zoom In", "=", modCmd, kMenuZoomIn);
+    menu_add_item(view, "Zoom Out", "-", modCmd, kMenuZoomOut);
+    menu_add_item(view, "Reset Zoom", "0", modCmd, kMenuResetZoom);
     menu_add_sep(view);
     menu_add_item(view, "Reload Page", "r", modCmd, kMenuReload);
 
