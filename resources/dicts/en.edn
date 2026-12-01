@@ -99,6 +99,7 @@
  :asset/maximize "Maximize image"
  :asset/media-file-missing "Media file missing."
  :asset/media-open-error "Can't open media."
+ :asset/media-retry "Retry"
  :asset/missing-file "Can't find file {1}."
  :asset/mute "Mute"
  :asset/open-in-browser "Open image in browser"

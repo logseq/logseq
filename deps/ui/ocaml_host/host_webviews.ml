@@ -301,6 +301,46 @@ let media_html ~tag ~attributes source =
   ^ tag ^ " controls" ^ attributes ^ " preload=\"metadata\" src=\""
   ^ escape_html source ^ "\"></" ^ tag ^ "></body></html>"
 
+let windows_video_error_script = {|const media = document.querySelector('video');
+const failure = document.querySelector('#media-failure');
+const retry = failure.querySelector('button');
+
+media.addEventListener('error', () => {
+  const wasFocused = document.activeElement === media;
+  media.hidden = true;
+  failure.hidden = false;
+  if (wasFocused) retry.focus();
+});
+
+retry.addEventListener('click', () => {
+  media.hidden = false;
+  failure.hidden = true;
+  media.focus();
+  media.load();
+});
+
+media.src = media.dataset.src;|}
+
+let windows_video_html source =
+  (* SHA-256 of [windows_video_error_script], the only script allowed here. *)
+  let script_hash = "/8jvcfw28MhvCCAQgUYf9Kq02kJQxEGOhu8OGMFYOdo=" in
+  "<!doctype html><html><head><meta charset=\"utf-8\">\
+   <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; \
+   media-src http: https:; style-src 'unsafe-inline'; script-src 'sha256-"
+  ^ script_hash
+  ^ "'\"><style>html,body{margin:0;height:100%;background:#000;color:#fff}\
+   video{display:block;width:100%;height:100%}\
+   #media-failure{display:grid;place-content:center;justify-items:center;\
+   gap:.5em;box-sizing:border-box;height:100%;padding:.5em;text-align:center;font:menu}\
+   [hidden]{display:none!important}</style></head><body>\
+   <video controls playsinline preload=\"metadata\" tabindex=\"0\" data-src=\""
+  ^ escape_html source
+  ^ "\"></video><div id=\"media-failure\" hidden><span role=\"alert\">"
+  ^ escape_html (I18n.t "asset/media-open-error")
+  ^ "</span><button type=\"button\">"
+  ^ escape_html (I18n.t "asset/media-retry")
+  ^ "</button></div><script>" ^ windows_video_error_script ^ "</script></body></html>"
+
 let base_url = "https://logseq.com/"
 
 let json_string_member_opt json key =
@@ -369,6 +409,7 @@ let close_view state =
 
 let webview_source source = function
   | Audio -> Lui_webview.Html (media_html ~tag:"audio" ~attributes:"" source, "")
+  | Video when Sys.win32 -> Lui_webview.Html (windows_video_html source, "")
   | Video -> Lui_webview.Html (media_html ~tag:"video" ~attributes:" playsinline" source, "")
   | Embed sandbox ->
     match hosted_youtube source sandbox with
