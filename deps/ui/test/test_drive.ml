@@ -1461,6 +1461,45 @@ let test_readonly_block_interaction () =
        true,"main",true; true,"main",false;
        true,"sidebar",true; true,"sidebar",false]
 
+let test_delayed_field_press () =
+  let previous_reader = !Runtime.read_model
+  and previous_editor = Editor_state.read ()
+  and previous_down = !Editor_keys.last_block_mousedown
+  and previous_click = !Editor_state.click_point
+  and previous_last_edit = !Editor_actions.last_edit_uuid in
+  let uuid = "field-value" in
+  let scope = "property-value-main-owner-text" in
+  let model = { Model.initial with repo = Some "field-press-fixture";
+    route = Model.Page "field-press-fixture" } in
+  Runtime.read_model := (fun () -> model);
+  let press scope =
+    let target = Web_dom.create_element "button" in
+    Web_dom.el_set_attr target "data-field-editor-scope" scope;
+    Editor_keys.on_mousedown (Ui_dom_web.ev_of (Stub_dom.make_event ~target "mousedown"))
+  in
+  let after_blur () =
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+        Web_dom.set_timeout (fun () ->
+            let value = () in
+            resolve value [@u]) 0)
+  in
+  let editing = Editor_state.mk_editing ~uuid ~scope ~buffer:"" ~base:"" () in
+  Editor_state.set (fun st -> { st with Editor_state.editing = Some editing });
+  press scope;
+  after_blur () |> Js.Promise.then_ (fun () ->
+      check "the queued press on the activating field keeps its editor open"
+        (Option.map (fun e -> e.Editor_state.scope) (Editor_state.editing ()) = Some scope);
+      press "property-value-sidebar-owner-text";
+      after_blur () |> Js.Promise.then_ (fun () ->
+          check "a press on the same field in another occurrence exits the active edit"
+            (Editor_state.editing () = None);
+          Runtime.read_model := previous_reader;
+          Editor_state.set (fun _ -> previous_editor);
+          Editor_keys.last_block_mousedown := previous_down;
+          Editor_state.click_point := previous_click;
+          Editor_actions.last_edit_uuid := previous_last_edit;
+          Js.Promise.resolve ()))
+
 let async_checks () =
   (* favorites/recents/contents land through fake-worker invocations *)
   check "worker fav item rendered"
@@ -2673,6 +2712,8 @@ let run ~finish =
                                (Js.Promise.then_
                                   (fun () -> test_title_refs_class_identity ())
                                   (Js.Promise.then_
-                                     (fun () -> test_readonly_block_interaction ())
+                                     (fun () ->
+                                       test_readonly_block_interaction ()
+                                       |> Js.Promise.then_ test_delayed_field_press)
                                      (test_virtualizer_first_window ()))))
                            settled)))))))
