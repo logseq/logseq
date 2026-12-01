@@ -5462,7 +5462,7 @@
                 (str (:errors validation)))))))))
 
 (deftest rebase-insert-indent-save-sequence-keeps-structural-state-test
-  (testing "rebasing insert -> indent -> save keeps parent linkage and local page attrs stable"
+  (testing "rebasing insert -> indent -> save follows a parent moved to a different page"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
                  [{:page {:block/title "page 1"}
@@ -5503,7 +5503,7 @@
             (is (some? block-after))
             (is (= "121" (:block/title block-after)))
             (is (= parent-uuid (-> block-after :block/parent :block/uuid)))
-            (is (= (:block/uuid page-1) (-> block-after :block/page :block/uuid)))))))))
+            (is (= (:block/uuid page-2) (-> block-after :block/page :block/uuid)))))))))
 
 (deftest rebase-keeps-local-insert-and-save-when-sibling-target-deleted-test
   (testing "local insert followed by save should survive when remote deletes only the sibling insert target"
@@ -6716,6 +6716,47 @@
           (let [pending (#'sync-apply/pending-txs test-repo)]
             (is (= local-title (:block/title (d/entity @conn [:block/uuid block-uuid]))))
             (is (= 1 (count pending)))))))))
+
+(deftest rebase-raw-pending-insert-follows-parent-to-new-page-test
+  (let [conn (db-test/create-conn-with-blocks
+              {:pages-and-blocks [{:page {:block/title "page 1"}
+                                   :blocks [{:block/title "parent"}]}
+                                  {:page {:block/title "page 2"}}]})
+        parent (db-test/find-block-by-content @conn "parent")
+        source [:block/uuid (:block/uuid (:block/page parent))]
+        destination [:block/uuid (:block/uuid (db-test/find-page-by-title @conn "page 2"))]
+        parent-ref [:block/uuid (:block/uuid parent)]
+        child-uuid (random-uuid)
+        child-ref [:block/uuid child-uuid]
+        server-conn (d/conn-from-db @conn)
+        local-insert [[:db/add "offline-child" :block/uuid child-uuid]
+                      [:db/add "offline-child" :block/title "offline child"]
+                      [:db/add "offline-child" :block/created-at 100]
+                      [:db/add "offline-child" :block/updated-at 100]
+                      [:db/add "offline-child" :block/parent parent-ref]
+                      [:db/add "offline-child" :block/page source]
+                      [:db/add "offline-child" :block/order "a0"]]
+        remote-move [[:db/add parent-ref :block/parent destination]
+                     [:db/add parent-ref :block/page destination]]]
+    (d/transact! conn local-insert)
+    (d/transact! server-conn remote-move)
+    (with-datascript-conns conn (new-client-ops-db)
+      (fn []
+        (seed-client-op-txs! test-repo
+                             [{:db-sync/tx-id (random-uuid)
+                               :db-sync/outliner-op :rebase
+                               :db-sync/normalized-tx-data local-insert
+                               :db-sync/reversed-tx-data [[:db/retractEntity child-ref]]}])
+        (#'sync-apply/apply-remote-txs! test-repo nil [{:tx-data remote-move}])
+        (let [pending (#'sync-apply/pending-txs test-repo)
+              child (d/entity @conn child-ref)]
+          (is (= 1 (count pending)))
+          (is (= (second parent-ref) (-> child :block/parent :block/uuid)))
+          (is (= (second destination) (-> child :block/page :block/uuid)))
+          (doseq [{:keys [tx]} pending]
+            (d/transact! server-conn (tx-sanitize/sanitize-tx @server-conn tx)))
+          (is (= (sync-checksum/recompute-checksum @server-conn)
+                 (sync-checksum/recompute-checksum @conn))))))))
 
 (deftest rebase-preserves-pending-order-repair-test
   (doseq [remote-move? [false true]]

@@ -1690,13 +1690,16 @@
               (ldb/batch-transact-with-temp-conn!
                conn
                tx-meta
-               (fn [conn]
+               (fn [conn *datoms]
                  ;; Remote edits can move a repaired block or resolve the
                  ;; collision. Recheck its current siblings before repairing.
                  (if order-repair?
                    (reapply-order-repair! conn (:tx local-tx))
-                   (doseq [op forward-ops']
-                     (replay-canonical-outliner-op! conn op rebase-db-before)))))
+                   (do
+                     (doseq [op forward-ops']
+                       (replay-canonical-outliner-op! conn op rebase-db-before))
+                     (when-let [fixups (seq (tx-sanitize/derive-block-page-fixups @conn @*datoms))]
+                       (ldb/transact! conn fixups {:db-sync/replayed-tx-data? true}))))))
               status (if rebase-tx-report :rebased :no-op)]
           {:tx-id (:tx-id local-tx)
            :status status})
