@@ -32,7 +32,8 @@ let publish_memory bot config (result : Bot_state.turn_result) =
             Cli_effect.pure ())
           else
             let page : Bot_graph.page = Option.get page in
-            Bot_graph.append config bot.repo ~target:page.uuid ~uuid:result.memory_id
+            Bot_graph.append config bot.repo ~remember_authored:(Bot_store.remember_authored bot.store)
+              ~target:page.uuid ~uuid:result.memory_id
               ~title ~children ~tasks:[]
 
 let publish bot config tag uuid result =
@@ -42,8 +43,8 @@ let publish bot config tag uuid result =
       (match result.Bot_state.reply with
       | None -> Cli_effect.pure ()
       | Some reply ->
-          Bot_store.remember_authored bot.store result.response_id;
-          Bot_graph.append config bot.repo ~target:uuid ~uuid:result.response_id
+          Bot_graph.append config bot.repo ~remember_authored:(Bot_store.remember_authored bot.store)
+            ~target:uuid ~uuid:result.response_id
             ~title:reply.conclusion ~children:reply.details ~tasks:reply.tasks)
       >>= fun () ->
       publish_memory bot config result >>= fun () -> Cli_effect.pure true

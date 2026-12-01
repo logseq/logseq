@@ -152,12 +152,13 @@ let is_empty_leaf node =
           (Option.get (Edn_util.as_map node.raw)))
 
 let rec journal_input ~authored nodes =
-  List.filter_map
+  List.concat_map
     (fun node ->
-      if authored node.uuid then None
+      let children = journal_input ~authored node.children in
+      if authored node.uuid then children
       else
-        let node = { node with children = journal_input ~authored node.children } in
-        if is_empty_leaf node then None else Some node)
+        let node = { node with children } in
+        if is_empty_leaf node then [] else [ node ])
     nodes
 
 let rec context ~include_references node =
@@ -191,7 +192,7 @@ let exists config repo uuid =
     (Add.pull_entity config repo Add.created_id_selector
        (Add.block_uuid_lookup uuid))
 
-let append config repo ~target ~uuid ~title ~children ~tasks =
+let append config repo ~remember_authored ~target ~uuid ~title ~children ~tasks =
   exists config repo uuid >>= function
   | true -> Cli_effect.pure ()
   | false ->
@@ -201,7 +202,9 @@ let append config repo ~target ~uuid ~title ~children ~tasks =
       let root = Block.make ~uuid ~title ~children () in
       let blocks =
         Add.flatten_blocks (Vec.singleton root)
-        |> Vec.map (fun block -> Edn_util.any (Block.to_value block))
+        |> Vec.map (fun block ->
+               remember_authored (Option.get block.Block.uuid);
+               Edn_util.any (Block.to_value block))
       in
       let insert =
         Edn_util.vector
