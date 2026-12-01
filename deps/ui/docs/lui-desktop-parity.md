@@ -81,9 +81,9 @@ These differences are deliberate desktop-host behavior. They should not be count
 ### Native sticky positioning
 
 Logseq sets `position: sticky`, a top inset of `-4px`, and a higher stacking
-order on the Recent sidebar header. Native LUI scrolls the header with the
-list. To reproduce on macOS, open the sidebar in an isolated graph with
-at least 15 recent pages, shorten the window, and scroll the sidebar down.
+order on the Recent sidebar header. To test on macOS, open the sidebar
+in an isolated graph with at least 15 recent pages, shorten the window,
+and scroll the sidebar down.
 
 The signed SDL/Metal build at Logseq `117d7486d4` with LUI `76ba3b54`
 reported these AppKit frames in screen points as `(x, y, width, height)`.
@@ -94,30 +94,30 @@ reported these AppKit frames in screen points as `(x, y, width, height)`.
 | Partly clipped | `(92, 352, 221, 28)` | `(92, 380, 221, 32)` |
 | Header out of view | `(80, 124, 0, 0)` | `(92, 352, 221, 16)` |
 
-At the partly clipped checkpoint, the header's AppKit frame ended where
-the first row's frame began. Screenshots before and after scrolling show
-the header disappear while the rows remain visible. No test point fell
-within both reported frames, so accessibility hit ordering under a pinned
-header remains unverified.
+The baseline screenshots show the header disappear while the rows remain
+visible. With the shared sticky placement pass, the signed SDL/Metal
+candidate reported `(92, 393, 221, 32)` before scrolling and
+`(92, 353, 221, 28)` both after crossing the threshold and at the bottom
+of the sidebar. The visible height reflects the 4-point overlap with the
+top scroll clip. All nine AppKit point queries in the overlap selected
+Recent or its descendant. Clicking the overlap collapsed Recent.
+
+Chromium at Logseq master build `08b9489ecf` also keeps Recent visible
+while the rows scroll beneath it. AppKit point queries in Chromium can
+return the covered link or the header ancestor, depending on the point.
+
+Logseq enables native sticky placement for the left-sidebar group
+headers. Native flat-table pinned columns retain their previous behavior
+until table header and row clipping can be validated together.
+The native flex pass preserves the header's flow slot and the scroll
+extent. The nearest scrollport determines where the header pins, and
+the containing block limits its translation. Retained paint, scroll
+clipping, pointer hits, and accessibility bounds share that placement.
+AppKit point hits follow paint order while semantic traversal retains
+tree order. A native window test covers release at the containing
+block boundary with a section following the sticky header.
+[Implementation](https://github.com/logseq/lui/pull/480) ·
 [Runtime evidence](https://app.devin.ai/sessions/080ddc2ca5e04e0e9b04ce829fb74951)
-
-The native flex pass keeps sticky nodes in flow, but the display geometry
-only subtracts ancestor scroll offsets. Sticky placement also needs the
-nearest scrollport and the containing block's live bounds. The scrollport
-determines when the box starts pinning, and the containing block limits
-where it stops. The resulting translation must apply to the header's
-descendants without moving its flow slot or changing the scroll extent.
-
-The LUI window driver and Logseq's SDL host currently compute scroll-shifted
-rectangles independently. Logseq also maintains separate full and incremental
-hit-rectangle refreshes. A paint-only change in LUI would leave Logseq's
-pointer and AppKit geometry in the old locations. A shared placement pass
-would need to publish the same translated geometry to retained paint,
-clipping, hit testing, and popup anchors, and invalidate descendants when
-an ancestor's bounds change. AppKit would also need the painted hit order
-where the pinned header and a row overlap. Its current frame-based walk
-visits semantic children in tree order. An SDK pin alone cannot supply these
-changes to the SDL host, so the native sticky implementation is deferred.
 
 ### Other confirmed gaps
 
@@ -230,8 +230,16 @@ continued to collapse the selected branch on both hosts and the
 disclosure control reopened it.
 
 The h3 row height is 28px in both renderers. Some mixed-heading ink gaps
-still differ by 1px. The dark h2 rule uses sRGB (14, 82, 99) on native
-and (9, 75, 90) in master Chromium.
+still differ by 1px.
+
+On the same 1× fixture at Logseq `c5c8318c55`, the classic dark theme left
+`--lx-gray-06` unset. Metal and refactor Web previously fell back to
+`--ls-border-color` (14, 82, 99). Using the same fallback as the master
+`border-gray-06` utility resolved `--ls-quaternary-background-color`
+(9, 75, 90). The RGB absolute error against master Chromium dropped from
+19,530 to zero across the same 930 rule pixels. In both Metal and refactor
+Web, all 2,742 changed pixels were on the three original rule rows, and
+the light screenshots were pixel-identical before and after.
 
 Body coverage is the sum of per-pixel opacity estimated against identical
 foreground and background colors. The candidate matched Chromium's dark
@@ -719,6 +727,25 @@ Follow-up runtime results:
 - Native Create asset offers editable title and URL fields with the current PDF as the default and a platform file picker for choosing another PDF. The form accepts readable local PDFs by absolute path or file URL. The graph Asset links to the original file.
 - Focused Wayland WPE embeds receive SDL text input after [Logseq #14270](https://github.com/logseq/logseq/pull/14270) and [LUI #460](https://github.com/logseq/lui/pull/460). The merged path passed under software Weston with injected SDL events. Hardware-backed Wayland and event ordering with a real desktop IME remain unverified.
 
+## macOS clipboard and local media validation
+
+These checks used isolated DB graphs in the macOS SDL/Metal host and
+isolated profiles for the `refactor/lui` Chromium comparison.
+
+| Path | Observed result |
+| --- | --- |
+| External Markdown paste on macOS | A three-level list, a page link, and a `[[UUID]]` reference to an image were preserved. One Undo removed the pasted tree and restored the original blank block. |
+| Same-graph block copy on macOS | Same-window and cross-window paste preserved nested blocks, page and image references, a numeric property, a checkbox, multiple text values, and a page-reference property. The fixture kept its Doing status and Task tag. The cross-window paste was undone and repeated, then verified after restarting the host and worker. |
+| Image, video, and audio import on macOS | Finder file paste and the file picker imported PNG, MP4, and WAV fixtures. Asset SHA-256 values matched the source files. A bitmap-only PNG clipboard rendered immediately, and a TIFF clipboard was converted to PNG with matching decoded pixels. Image rendering and media controls survived a cold restart. MP4 time advanced. WAV decoding passed in a standalone AVFoundation control, while audible playback remained unverified on the VM with no Core Audio output device. [Clipboard import](https://github.com/logseq/logseq/pull/14377) |
+| Image, video, and audio import on Chromium | Clipboard and file-picker imports preserved PNG, MP4, and WAV bytes. All seven imported references survived restart with matching SHA-256 values, and both MP4 and WAV playback advanced. Missing or corrupt audio and video left disabled controls at 0:00. The macOS native player now reports local load failures separately. [Native error handling](https://github.com/logseq/logseq/pull/14388) |
+| Same-graph PNG cut and paste on macOS | The worker at `95c14a9ff3` restored the original asset UUID, file, and numeric metadata through paste and Redo, even when the size and width matched the source entity ID. The pasted image also rendered after a cold restart. [Asset paste fix](https://github.com/logseq/logseq/pull/14379) |
+
+Asset-link Redo restores the direct `block/link` and the image can render.
+It omits the derived `block/refs` edge from the initial paste, so the
+backlink is absent. A master outliner history probe at `f082a8891c`
+reproduced the same transactions.
+[Paste, Undo, and Redo evidence](https://github.com/logseq/logseq/pull/14379)
+
 ## Animated WebP and image sequences
 
 The native image service completes each URL load with one RGBA bitmap.
@@ -1160,6 +1187,39 @@ control, remain unverified.
 In the same macOS run, the separate hosted YouTube embed reported ready
 at its requested 30-second offset. YouTube showed its sign-in challenge
 after Play, so this run did not verify advancing YouTube playback.
+
+## iOS simulator hosted YouTube playback
+
+An initial standalone WKWebView run on iOS Simulator 26.5 loaded the privacy-enhanced
+YouTube embed for `M7lc1UVf-VE` with `playsinline=1`, `start=30`, and the
+`Referer: https://logseq.com/` request header. The view had
+`allowsInlineMediaPlayback` enabled, matching the mobile player
+configuration. Navigation returned HTTP 200. YouTube displayed a
+sign-in challenge on Play in both the simulator and a desktop Chrome
+control. The simulator video stayed paused at 0:00.
+
+In a later paired run, the stock Logseq iOS 2.0.2 build `1796108769`
+from [mobile `e6096960f9`](https://github.com/logseq/mobile/commit/e6096960f92fb58061e6bf1a0e5b479aad278016)
+saved `{{YouTube https://youtu.be/M7lc1UVf-VE?t=30}}` through Capture in
+a fresh offline graph on an iPhone 17 simulator running iOS 26.5
+(`23F73`). The inline player rendered and its thumbnail returned after
+a cold restart. On Play the player spun at 0:00 and went black. WebKit
+logged Managed Media Source `DecodeError` events for H.264/Opus and
+reported `currentTime=30` with `timeIsProgressing:false`.
+
+The standalone WKWebView repeated the configured request on the same
+simulator and returned HTTP 200. It also went black on Play and logged
+`DecodeError`. Its video element briefly reported 30 seconds, then reset
+to 0:00 and paused. Both players went straight to the loading failure in
+this paired run. The failed decoder or stream condition remains
+unconfirmed.
+
+As a progressive playback control, Logseq's native AVPlayer played the
+full 6.2-second unencrypted H.264 MP4 over loopback HTTP with byte-range
+responses. The Files picker staged the MP4, but the minimal offline
+fixture lacked the Asset class required to save it. Attached-file
+playback and physical-device hosted playback remain unverified.
+[Paired runtime recording](https://app.devin.ai/sessions/1b270ce9732e481f869211815c018246?testRecording=3769564a-6962-4653-8a69-1a5b5df3d095)
 
 ## Linux Wayland hosted YouTube playback
 

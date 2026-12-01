@@ -57,7 +57,7 @@ let heading_line_height tag =
    lower `shadow`; typed standard headings therefore opt in only on
    native hosts below to avoid double-painting the web border. *)
 let heading_rule_shadow =
-  "inset 0 -1px 0 0 var(--lx-gray-06, var(--ls-border-color))"
+  "inset 0 -1px 0 0 var(--lx-gray-06, var(--ls-quaternary-background-color, var(--rx-gray-06)))"
 
 let heading_has_rule tag = tag = "h1" || tag = "h2"
 

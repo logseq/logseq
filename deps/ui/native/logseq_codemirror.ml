@@ -243,7 +243,7 @@ let line_separator value =
 
 let editor_doc editor = State.Editor_state.doc (View.state (Textarea.editor editor))
 
-let tab_command ~smart ~state ~dispatch =
+let tab_command ~smart ~simulated_indent ~state ~dispatch =
   let module Editor_state = State.Editor_state in
   let module Editor_selection = State.Editor_selection in
   let module Selection_range = State.Selection_range in
@@ -289,9 +289,14 @@ let tab_command ~smart ~state ~dispatch =
           else if not smart then Some (Indent.Indent_context.line_indent context line.from
                                        + Commands.Command_state.indentation_width state)
           else if not has_language then Some (previous_indent line)
-          else match Indent.get_indentation context line.from with
+          else
+            let indent = match simulated_indent with
+              | Some _ -> simulated_indent
+              | None -> Indent.get_indentation context line.from
+            in
+            match indent with
             | None when empty -> Some (previous_indent line)
-            | indent -> indent
+            | _ -> indent
         in
         let acc = match columns with
           | None -> acc
@@ -341,6 +346,33 @@ let expand_empty_brackets =
     let ranges = State.Editor_selection.ranges (State.Editor_state.selection state) in
     List.for_all inside_pair ranges
     && Commands.Command_state.insert_newline_and_indent ~state ~dispatch
+  in
+  Commands.Command_view.of_state command
+
+let indent_newline =
+  let command ~state ~dispatch =
+    let module Transaction = State.Transaction in
+    let module Editor_state = State.Editor_state in
+    let selection = State.Editor_selection.main (Editor_state.selection state) in
+    let simulated_indent =
+      if State.Selection_range.is_empty selection then
+        let pos = State.Selection_range.head selection in
+        (* Python and other indentation services can distinguish a new
+           line from reindenting an existing blank line. *)
+        Indent.get_indentation (Indent.Indent_context.create ~simulate_break:pos state) pos
+      else None
+    in
+    (* Keep the break and its indentation in the same typing transaction. *)
+    Commands.Command_state.insert_newline ~state ~dispatch:(fun newline ->
+      let changes = ref (Transaction.changes newline) in
+      let next_selection = ref (Transaction.new_selection newline) in
+      ignore (tab_command ~smart:true ~simulated_indent ~state:(Transaction.state newline)
+        ~dispatch:(fun indent ->
+          changes := State.Change_set.compose !changes (Transaction.changes indent);
+          next_selection := Transaction.new_selection indent));
+      dispatch (Editor_state.update state
+        [Transaction.spec ~changes:(State.Change_set.Set !changes) ~selection:!next_selection
+           ~user_event:"input.type" ~scroll_into_view:true ()]))
   in
   Commands.Command_view.of_state command
 
@@ -409,6 +441,13 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
   let extensions = State.Extension.group
       [ State.Facet.of_ State.Editor_state.read_only_facet read_only
       ; Commands.History.history ()
+      ; State.Facet.of_ State.Editor_state.transaction_extender (fun tr ->
+          (* Keep subsequent typing separate from paste, as in the web editor. *)
+          if State.Transaction.is_user_event tr "input.paste" then
+            Some { added_effects = [];
+                   added_annotations =
+                     [State.Annotation.of_ Commands.History.isolate_history After] }
+          else None)
       ; Close_brackets.close_brackets ()
       ; State.Compartment.of_ language (Native_code_highlight.extension mount.lang)
       ; State.Facet.of_ View.update_listener update
@@ -571,12 +610,13 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
             move_across_display key mods
         | Input.Tab when not (read_only || mods.ctrl || mods.meta || mods.alt) ->
             let previous = (Textarea.snapshot editor).text in
-            ignore (Commands.Command_view.of_state (tab_command ~smart:mods.shift) view);
+            ignore (Commands.Command_view.of_state
+              (tab_command ~smart:mods.shift ~simulated_indent:None) view);
             publish_change previous;
             true
         | Input.Return when not (read_only || mods.shift || mods.ctrl || mods.meta || mods.alt) ->
             let previous = (Textarea.snapshot editor).text in
-            let handled = expand_empty_brackets view in
+            let handled = expand_empty_brackets view || indent_newline view in
             if handled then publish_change previous;
             handled
         | (Input.Backspace | Input.Delete) when not read_only ->
@@ -599,15 +639,53 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
   { node; leaf; editor; language; sync_focus; dispose; binding; autosave_revision;
     size = (1., 1.); revealed = None; highlighting = None; folding = None }
 
+let model_diff_config = Codemirror_merge.Diff.config ~scan_limit:500 ()
+
 let sync_model_text ui store (current : mounted) value =
+  let module Diff = Codemirror_merge.Diff in
+  let module Text = State.Text in
   let view = Textarea.editor current.editor in
-  let doc = editor_doc current.editor and next = document value in
-  if not (State.Text.equal doc next) then begin
-    let changes = State.Change_set.Edit
-        { from = 0; to_ = Some (State.Text.length doc);
-          insert = Some (State.Change_set.Text next) } in
+  let state = View.state view in
+  let doc = State.Editor_state.doc state and next = document value in
+  if not (Text.equal doc next) then begin
+    (* Exclude unchanged spans so folds and selection map across the refresh. *)
+    let { Diff.changes = edits; _ } =
+      Diff.diff ~config:model_diff_config (Text.to_string doc) (Text.to_string next) in
+    let specs = List.map (fun { Diff.from_a; to_a; from_b; to_b } ->
+      State.Change_set.Edit
+        { from = from_a; to_ = Some to_a;
+          insert = Some (State.Change_set.Text (Text.slice next ~from:from_b ~to_:to_b ())) })
+      edits in
+    let changes = State.Editor_state.changes state (State.Change_set.Specs specs) in
+    let mapping = State.Change_set.desc changes in
     let annotations = [ State.Annotation.of_ State.Transaction.add_to_history false ] in
-    match View.dispatch_specs view [State.Transaction.spec ~changes ~annotations ()] with
+    let refresh effects =
+      State.Editor_state.update state
+        [State.Transaction.spec ~changes:(State.Change_set.Set changes) ~effects ~annotations ()]
+    in
+    let updated = refresh [] in
+    let valid_boundary first last =
+      let next_state = State.Transaction.state updated in
+      let from = State.Change_desc.map_pos mapping ~assoc:1 first in
+      let to_ = State.Change_desc.map_pos mapping ~assoc:(-1) last in
+      let line = Text.line_bounds_at next from in
+      let end_line = Text.line_bounds_at next to_ in
+      let upto = min (Text.length next) (end_line.to_ + 1) in
+      let tree = Language.ensure_syntax_tree ~timeout_ms:5. next_state upto in
+      Fold.foldable ?tree next_state ~line_start:line.from ~line_end:line.to_
+      = Some { Fold.from; to_ }
+    in
+    (* Reveal edits to hidden text. At a boundary, preserve the fold
+       when the updated syntax still offers the same range. *)
+    let folds = Fold.folded_ranges state in
+    let effects = List.concat_map (fun { Diff.from_a; to_a; _ } ->
+      unfold_effects folds ~from:from_a ~to_:to_a (fun first last ->
+        (first < to_a && from_a < last)
+        || (from_a <> to_a && (first = to_a || from_a = last)
+            && not (valid_boundary first last)))) edits in
+    let effects = State.State_effect.map_effects effects mapping in
+    let transaction = if effects = [] then updated else refresh effects in
+    match View.dispatch view transaction with
     | Ok () -> Ui.sync_textarea ui store ~node:current.node
     | Error _ -> failwith "Could not synchronize the mounted CodeMirror document"
   end
