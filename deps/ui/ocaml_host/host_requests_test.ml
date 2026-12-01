@@ -6597,7 +6597,8 @@ let () = with_test_entry (fun () ->
         (fun model action -> match action with
           | Action.Title_edit_done -> Update.update model action
           | _ -> model)
-        (fun _ ms _ -> let open Lui_elements in
+        (fun context ms _ -> let open Lui_elements in
+          Editor_state.ensure context;
           column [reactive (fun model -> Page.page_title_el model page) ms]) in
       Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
         ignore (Lui_app.start app);ignore (Lui_app.flush app);
@@ -6644,10 +6645,29 @@ let () = with_test_entry (fun () ->
         for _=1 to 24 do Host.drain ();ignore (Lui_app.flush app) done;
         expect "Accepted or unchanged titles leave editing; rejected changes keep their editor"
           ((Lui_app.model app).Model.editing_title=(changed && rejected));
-        if not (changed && rejected) then
+        if not (changed && rejected) then begin
           expect "Completing a title exit removes its input surface"
             (not (List.exists (fun id -> Lui_store.string_prop store id "accessibility-identifier"
-              =Some "edit-block-title-edit-owner") (Lui_store.preorder store)))
+              =Some "edit-block-title-edit-owner") (Lui_store.preorder store)));
+          if exit = "Enter" && not changed then begin
+            Editor_keys.install_once ();
+            let title_selected () = Editor_state.selection_active () in
+            let tab ~alt ~shift =
+              Platform.emit_event "keydown" (Js.Json.JObject
+                [ "key", Js.Json.JString "Tab"; "code", Js.Json.JString "Tab"
+                ; "altKey", Js.Json.JBoolean alt; "shiftKey", Js.Json.JBoolean shift ]);
+              ignore (Lui_app.flush app);
+              not !Platform.default_prevented in
+            expect "Return leaves the title selected before traversal" (title_selected ());
+            expect "Unbound Option–Tab keeps its default action"
+              (tab ~alt:true ~shift:false && title_selected ());
+            expect "Tab keeps its default action and releases title selection"
+              (tab ~alt:false ~shift:false && not (title_selected ()));
+            Editor_actions.select_single_in ~scope:"main" "title-edit-owner";
+            expect "Shift–Tab keeps its default action and releases title selection"
+              (tab ~alt:false ~shift:true && not (title_selected ()))
+          end
+        end
         else begin
           replace "Task";key "Escape";
           for _=1 to 12 do Host.drain ();ignore (Lui_app.flush app) done;
