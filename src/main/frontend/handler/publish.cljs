@@ -268,7 +268,7 @@
                         (:block/uuid entity)))))))
 
 (defn- <upload-image-variants!
-  [graph-uuid token asset-uuid uploads upload-original!]
+  [graph-uuid token asset-uuid uploads <upload-original!]
   (p/let [results (p/all
                    (map (fn [{:keys [variant width] :as upload}]
                           (-> (p/let [resp (<upload-blob-asset! graph-uuid token upload)]
@@ -282,7 +282,7 @@
                                          nil))))
                         uploads))
           variants (into {} (keep identity) results)
-          _ (when-not (contains? variants "base") (upload-original!))]
+          _ (when-not (contains? variants "base") (<upload-original!))]
     (when (seq variants)
       [asset-uuid variants])))
 
@@ -307,20 +307,20 @@
               log-error (fn [error]
                           (log/warn :publish/asset-upload-error error)
                           nil)
-              upload-original! (fn []
-                                 (-> (p/let [resp (<upload-raw-asset! token meta content-type content)]
-                                       (when-not (.-ok resp)
-                                         (log/warn :publish/asset-upload-failed
-                                                   {:asset asset-uuid :status (.-status resp)}))
-                                       nil)
-                                     (p/catch log-error)))]
+              <upload-original! (fn []
+                                  (-> (p/let [resp (<upload-raw-asset! token meta content-type content)]
+                                        (when-not (.-ok resp)
+                                          (log/warn :publish/asset-upload-failed
+                                                    {:asset asset-uuid :status (.-status resp)}))
+                                        nil)
+                                      (p/catch log-error)))]
           (if (image-asset? asset-type)
             (p/let [blob (js/Blob. (array content) (clj->js {:type content-type}))
                     uploads (<build-image-uploads asset-uuid asset-type (:block/title asset) blob content-type)]
               (if (seq uploads)
-                (<upload-image-variants! graph-uuid token asset-uuid uploads upload-original!)
-                (upload-original!)))
-            (upload-original!)))))))
+                (<upload-image-variants! graph-uuid token asset-uuid uploads <upload-original!)
+                (<upload-original!)))
+            (<upload-original!)))))))
 
 (defn- <upload-assets!
   [repo graph-uuid payload]
