@@ -1749,30 +1749,29 @@ let restore_target_insert_op db_before db_after target_id opts : Wire.t list =
   match mget "replace-empty-target?" opts with
   | Some w when truthy w ->
       let target_ref = stable_entity_ref db_before target_id in
-      (match entity_of_ref_wire db_after target_ref with
-       | Some _ ->
-           (match entity_of_ref_wire db_before target_ref with
-            | Some target ->
-                let insert_block =
-                  Option.value
-                    (build_insert_block_payload db_before target)
-                    ~default:Wire.Nil
-                in
-                let tid, sibling =
-                  match resolve_target_and_sibling target with
-                  | Some (t, s) -> (Wire.Int t, s)
-                  | None -> (Wire.Nil, false)
-                in
-                [ op_entry "delete-blocks"
-                    [ Wire.Array [ target_ref ]; Wire.Map [] ]
-                ; to_insert_op db_before
-                    (Wire.Map
-                       [ (Wire.keyword "blocks", Wire.Array [ insert_block ])
-                       ; ( Wire.keyword "target-id"
-                         , stable_entity_ref db_before tid )
-                       ; (Wire.keyword "sibling?", Wire.Bool sibling) ]) ]
-            | None -> [])
-       | None -> [])
+      (match entity_of_ref_wire db_before target_ref with
+       | None -> []
+       | Some target ->
+           let insert_block =
+             Option.value (build_insert_block_payload db_before target)
+               ~default:Wire.Nil
+           in
+           let tid, sibling =
+             match resolve_target_and_sibling target with
+             | Some (t, s) -> (Wire.Int t, s)
+             | None -> (Wire.Nil, false)
+           in
+           let delete_target =
+             if Option.is_some (entity_of_ref_wire db_after target_ref) then
+               [ op_entry "delete-blocks" [ Wire.Array [ target_ref ]; Wire.Map [] ] ]
+             else []
+           in
+           delete_target
+           @ [ to_insert_op db_before
+                 (Wire.Map
+                    [ (Wire.keyword "blocks", Wire.Array [ insert_block ])
+                    ; Wire.keyword "target-id", stable_entity_ref db_before tid
+                    ; Wire.keyword "sibling?", Wire.Bool sibling ]) ])
   | _ -> []
 
 (* op-construct/build-inverse-insert-like *)

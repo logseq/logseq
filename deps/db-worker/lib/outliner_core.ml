@@ -1906,32 +1906,30 @@ let resolve_created_from_property (db : db) (v : value option) : entity option =
 
 (* assign-temp-id *)
 let assign_temp_id (blocks : Block_map.t list) (target_block : entity)
-    (replace_empty_target : bool) : Block_map.t list =
+    ~replace_empty_target ~replace_with_asset : Block_map.t list =
   List.mapi
     (fun idx block ->
       let replacing = replace_empty_target && idx = 0 in
-      if replacing then
-        let b =
-          Block_map.put block "db/id" (Ref target_block.id)
-        in
-        let b =
+      let block =
+        if replacing && not replace_with_asset then
+          let block = Block_map.put block "db/id" (Ref target_block.id) in
           match Ldb.uuid_value target_block "block/uuid" with
-          | Some u -> Block_map.put b "block/uuid" (Uuid u)
-          | None -> b
-        in
-        (match Ldb.string_value target_block "block/order" with
-         | Some o -> Block_map.put b "block/order" (String o)
-         | None -> b)
-      else
-        let db_id =
-          match mget block "block.temp/use-old-db-id?" with
-          | Some (Bool true) -> mget_int block "db/id"
-          | _ -> None
-        in
-        let db_id =
-          match db_id with Some id -> id | None -> -(idx + 1)
-        in
-        Block_map.put block "db/id" (Int64 (Int64.of_int db_id)))
+          | Some u -> Block_map.put block "block/uuid" (Uuid u)
+          | None -> block
+        else
+          let old_id =
+            match mget block "block.temp/use-old-db-id?" with
+            | Some (Bool true) -> mget_int block "db/id"
+            | _ -> None
+          in
+          let db_id = Option.value old_id ~default:(-(idx + 1)) in
+          Block_map.put block "db/id" (Int64 (Int64.of_int db_id))
+      in
+      if replacing then
+        match Ldb.string_value target_block "block/order" with
+        | Some o -> Block_map.put block "block/order" (String o)
+        | None -> block
+      else block)
     blocks
 
 (* entity-util/has-tag? on a block map's :block/tags values, then page?.
@@ -2015,7 +2013,7 @@ let build_insert_block_tx (db : db) (block : Block_map.t)
 
 (* insert-blocks-aux — uuids/id maps + per-block tx entries *)
 let insert_blocks_aux (db : db) (blocks : Block_map.t list)
-    (target_block : entity) (opts : insert_opts) :
+    (target_block : entity) (opts : insert_opts) ~replace_with_asset :
     Block_map.t list * tx_op list list * (entity_id * string) list
     * (string * string) list =
   let block_uuids =
@@ -2031,7 +2029,7 @@ let insert_blocks_aux (db : db) (blocks : Block_map.t list)
   in
   let uuid_map = List.combine (List.map (Option.value ~default:"") block_uuids) uuids in
   let uuid_map =
-    if opts.replace_empty_target then
+    if opts.replace_empty_target && not replace_with_asset then
       match block_uuids, Ldb.uuid_value target_block "block/uuid" with
       | Some u :: _, Some tu ->
           List.filter (fun (k, _) -> k <> u) uuid_map @ [ (u, tu) ]
@@ -2487,6 +2485,19 @@ let asset_block_map block =
   | None | Some Nil -> false
   | Some _ -> true
 
+let asset_replaceable_placeholder db (target : entity) =
+  datoms db Eavt ~e:target.id ()
+  |> Seq.for_all (fun (d : datom) ->
+      match d.a with
+      | "block/uuid" | "block/title" | "block/parent" | "block/page" | "block/order"
+      | "block/created-at" | "block/updated-at" | "block/tx-id"
+      | "logseq.property/created-by-ref" | "logseq.property/updated-by-ref" -> true
+      | _ -> false)
+  && not (List.exists (fun (attr, attr_schema) ->
+      attr_schema.value_type = Some RefType
+      && not (Seq.is_empty (datoms db Avet ~a:attr ~v:(Ref target.id) ())))
+      (schema db))
+
 let lookup_block_uuid = function
   | Ref_to (Lookup_ref ("block/uuid", Uuid uuid)) -> Some uuid
   | value -> uuid_of_value value
@@ -2526,7 +2537,7 @@ let filter_copied_asset_rows blocks should_skip =
             | Some (Some parent) -> Block_map.put block "block/parent" parent))
     blocks
 
-let filter_unavailable_copied_assets db blocks =
+let prepare_pasted_assets db ~keep_uuid blocks =
   let assets = Hashtbl.create 8 in
   let unavailable = Hashtbl.create 8 in
   List.iter (fun block ->
@@ -2535,13 +2546,15 @@ let filter_unavailable_copied_assets db blocks =
             match entity db (Lookup_ref ("block/uuid", Uuid uuid)) with
             | Some asset when Ldb.asset asset && not (Ldb.recycled asset) ->
                 Hashtbl.replace assets uuid asset.id
+            | None when keep_uuid -> ()
             | _ -> Hashtbl.replace unavailable uuid ())
           (mget_uuid block "block/uuid"))
     blocks;
   let blocks =
     filter_copied_asset_rows blocks (fun block ->
         if asset_block_map block then
-          not (Option.exists (Hashtbl.mem assets) (mget_uuid block "block/uuid"))
+          Option.fold ~none:true ~some:(Hashtbl.mem unavailable)
+            (mget_uuid block "block/uuid")
         else
           (* An existing embed may still refer to a filtered asset in the packet. *)
           Option.exists (Hashtbl.mem unavailable) (block_link_uuid block))
@@ -2561,10 +2574,16 @@ let link_copied_assets db blocks (target : entity) ~sibling assets =
         let level = Option.get (mget_int block "block/level") in
         if Option.fold ~none:false ~some:(fun parent -> level > parent) embedded_level
         then loop acc embedded_level rest
-        else if asset_block_map block then begin
-          let uuid = Option.get (mget_uuid block "block/uuid") in
-          if Hashtbl.mem ancestors (Hashtbl.find assets uuid)
-          then raise Invalid_outliner_data;
+        else
+          let live_asset =
+            if asset_block_map block then
+              Option.bind (mget_uuid block "block/uuid") (fun uuid ->
+                  Option.map (fun id -> uuid, id) (Hashtbl.find_opt assets uuid))
+            else None
+          in
+          match live_asset with
+        | Some (uuid, id) ->
+          if Hashtbl.mem ancestors id then raise Invalid_outliner_data;
           (* Keep the source IDs for parent remapping. A UUID lookup
              keeps the link pointed at the file-owning entity. *)
           let link = List.filter (fun (attr, _) ->
@@ -2573,7 +2592,7 @@ let link_copied_assets db blocks (target : entity) ~sibling assets =
           let link = Block_map.put link "block/link"
               (Ref_to (Lookup_ref ("block/uuid", Uuid uuid))) in
           loop (link :: acc) (Some level) rest
-        end else
+        | None ->
           let block =
             match block_link_uuid block with
             | Some uuid when Hashtbl.mem assets uuid ->
@@ -2639,10 +2658,10 @@ let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_ma
       blocks
   in
   let blocks, copied_assets =
-    if (opts.outliner_op = Some "paste" && opts.keep_uuid) || opts.insert_template then
+    if opts.insert_template then
       List.filter (fun block -> not (asset_block_map block)) blocks, None
     else if opts.outliner_op = Some "paste" && List.exists asset_block_map blocks then
-      filter_unavailable_copied_assets db blocks
+      prepare_pasted_assets db ~keep_uuid:opts.keep_uuid blocks
     else blocks, None
   in
   let copy_assets = Option.is_some copied_assets in
@@ -2660,8 +2679,9 @@ let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_ma
       match get_target_block db blocks tb opts with
       | None -> ({ tx_data = []; tx_meta = [] }, [])
       | Some (target_block, sibling) ->
-          let starts_with_copied_asset =
-            copy_assets && Option.fold ~none:false ~some:asset_block_map (List.nth_opt blocks 0)
+          let starts_with_asset =
+            (copy_assets || opts.keep_uuid)
+            && Option.exists asset_block_map (List.nth_opt blocks 0)
           in
           let blocks =
             match copied_assets with
@@ -2672,17 +2692,27 @@ let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_ma
           let title_blank =
             target_title <> None && str_blank target_title
           in
+          let restores_asset =
+            opts.keep_uuid
+            && Option.exists (fun block ->
+                asset_block_map block
+                && mget_uuid block "block/uuid" <> Ldb.uuid_value target_block "block/uuid")
+              (List.nth_opt blocks 0)
+          in
           let replace_empty_target =
-            (not copy_assets || not (Ldb.asset target_block))
-            && (not starts_with_copied_asset || Ldb.ref_ids target_block "block/_parent" = [])
+            (not (copy_assets || starts_with_asset) || not (Ldb.asset target_block))
+            && (not starts_with_asset || Ldb.ref_ids target_block "block/_parent" = [])
             && (if opts.replace_empty_target_specified && title_blank
                 then opts.replace_empty_target
                 else sibling && title_blank && List.length blocks > 1)
+            && (not restores_asset || (sibling && asset_replaceable_placeholder db target_block))
           in
           if
             blocks <> []
             && not (leaf_property_value_forbidden_target target_block sibling)
           then begin
+            (* The cut asset's UUID names its existing file on disk. *)
+            let replace_with_asset = replace_empty_target && restores_asset in
             let from_property =
               Ldb.ref_ent target_block "logseq.property/created-from-property"
             in
@@ -2718,7 +2748,7 @@ let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_ma
               { opts with sibling; replace_empty_target }
             in
             let blocks_tx, page_txs, id_to_new_uuid, uuid_map =
-              insert_blocks_aux db blocks' target_block insert_opts'
+              insert_blocks_aux db blocks' target_block insert_opts' ~replace_with_asset
             in
             let invalid =
               List.exists
@@ -2728,7 +2758,8 @@ let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_ma
             in
             if invalid then raise Invalid_outliner_data
             else
-              let tx = assign_temp_id blocks_tx target_block replace_empty_target in
+              let tx = assign_temp_id blocks_tx target_block
+                  ~replace_empty_target ~replace_with_asset in
               let old_db_id_blocks =
                 List.filter_map
                   (fun b ->
@@ -2745,7 +2776,8 @@ let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_ma
                 |> List.map (fun u -> Entity { db_id = None; attrs = [ "block/uuid", One_value (Uuid u) ] })
               in
               let uuids_tx =
-                if opts.keep_uuid && replace_empty_target then List.tl uuids_tx
+                if opts.keep_uuid && replace_empty_target && not replace_with_asset
+                then List.tl uuids_tx
                 else uuids_tx
               in
               let restore_from_property =
@@ -2820,7 +2852,9 @@ let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_ma
                         (live_insert_source_page_eids db blocks' dest_page_eid))
               in
               let full_tx =
-                List.concat page_txs @ uuids_tx
+                List.concat page_txs
+                @ (if replace_with_asset then [ RetractEntity (Entity_id target_block.id) ] else [])
+                @ uuids_tx
                 @ List.map (fun m -> Entity (Block_map.to_tx_entity db m)) tx
                 @ property_values_tx
                 @ page_updated_txs

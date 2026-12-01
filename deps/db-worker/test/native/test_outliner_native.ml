@@ -4509,11 +4509,72 @@ let test_copy_paste_asset_keeps_blank_parents_children () =
          Option.map uuid_of (Ldb.ref_ent block "block/link") = Some (uuid_of asset))
        (Ldb.get_children page))
 
+let test_cut_paste_restores_asset_identity () =
+  let conn, find, source = copy_paste_asset_fixture [] in
+  ldb_transact conn ~outliner_op:"save-block"
+    [ Add (Entity_id source.id, "block/tags", Ref_to (Ident "logseq.class/Asset")) ];
+  let asset = find "Image" in
+  let uuid = uuid_of asset in
+  let clipboard = List.remove_assoc "block/uuid" (clipboard_block (db_of conn) asset) in
+  let target_uuid = uuid_of (find "Target") in
+  ldb_transact conn ~outliner_op:"save-block"
+    [ Add (Entity_id (find "Target").id, "block/title", String "") ];
+  let op name args = Wire.Array [ Wire.Keyword name; Wire.Array args ] in
+  apply_ops conn
+    [ op "delete-blocks" [ Wire.Array [ Wire.Uuid uuid ]; Wire.Map [] ] ];
+  check "cut removes the asset entity" (entity_by_uuid conn uuid = None);
+  let paste target replace_empty =
+    apply_ops conn
+      [ op "insert-blocks"
+          [ Ds_wire.transit_of_value
+              (Vector [ Map (List.map (fun (a, v) -> Keyword a, v) clipboard) ])
+          ; Wire.Uuid target
+          ; Wire.Map
+              [ Wire.Keyword "outliner-op", Wire.Keyword "paste"
+              ; Wire.Keyword "keep-uuid?", Wire.Bool true
+              ; Wire.Keyword "sibling?", Wire.Bool true
+              ; Wire.Keyword "replace-empty-target?", Wire.Bool replace_empty ] ] ]
+  in
+  let report = Option.get (Db_tx.last_report_during conn (fun () -> paste target_uuid true)) in
+  check "paste restores the original asset UUID" (entity_by_uuid conn uuid <> None);
+  let moved = entity_by_uuid_exn conn uuid in
+  List.iter (fun attr ->
+      check ("preserves " ^ attr) (Ldb.value moved attr = Ldb.value asset attr))
+    [ "logseq.property.asset/type"; "logseq.property.asset/checksum"
+    ; "logseq.property.asset/size" ];
+  let dest = Option.get (find_page conn "Destination") in
+  check "asset replaces the placeholder"
+    (List.map uuid_of (Ldb.get_children dest) = [ uuid ]
+     && Option.map uuid_of (Ldb.ref_ent moved "block/page") = Some (uuid_of dest)
+     && entity_by_uuid conn target_uuid = None);
+  let forward, inverse =
+    Outliner_op_construct.derive_history_outliner_ops report.db_before report.db_after
+      (Db_normalize.wire_of_datoms report.tx_data)
+      (List.map (fun (a, v) -> Wire.Keyword a, Ds_wire.transit_of_value v) report.tx_meta)
+  in
+  let replay = Datascript.conn_from_db report.db_after in
+  apply_ops replay (Wire.as_seq inverse);
+  check "paste inverse restores the empty destination"
+    (entity_by_uuid replay uuid = None && entity_by_uuid replay target_uuid <> None);
+  apply_ops replay (Wire.as_seq forward);
+  check "paste replay restores the asset in place of the placeholder"
+    (Option.exists Ldb.asset (entity_by_uuid replay uuid)
+     && entity_by_uuid replay target_uuid = None);
+  paste uuid false;
+  let dest = entity_by_uuid_exn conn (uuid_of dest) in
+  match Ldb.get_children dest with
+  | [ original; link ] ->
+      check "pasting the cut packet again links to the existing asset"
+        (uuid_of original = uuid && not (Ldb.asset link)
+         && Option.map uuid_of (Ldb.ref_ent link "block/link") = Some uuid)
+  | _ -> failwith "expected the original asset and one link"
+
 let copy_paste_cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "copy-paste-keeps-original-children-when-uuids-still-exist" `Quick test_copy_paste_keeps_original_children_when_uuids_still_exist;
     Alcotest.test_case "copy-paste-keeps-original-children-when-pasting-beside-existing-block" `Quick test_copy_paste_keeps_original_children_when_pasting_beside_existing_block;
     Alcotest.test_case "copy-paste-with-keep-uuid-false-duplicates-nested-tree" `Quick test_copy_paste_with_keep_uuid_false_duplicates_nested_tree;
     Alcotest.test_case "cut-paste-moves-nested-tree" `Quick test_cut_paste_moves_nested_tree;
+    Alcotest.test_case "cut-paste-restores-asset-identity" `Quick test_cut_paste_restores_asset_identity;
     Alcotest.test_case "non-paste-keep-uuid-reuses-live-child-identities" `Quick test_non_paste_keep_uuid_reuses_live_child_identities;
     Alcotest.test_case "undo-restore-keeps-live-child-uuid" `Quick test_undo_restore_keeps_live_child_uuid;
     Alcotest.test_case "paste-page-entity-links-to-existing-page" `Quick test_paste_page_entity_links_to_existing_page;
