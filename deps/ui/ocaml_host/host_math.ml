@@ -82,7 +82,10 @@ let xml_escape s =
 
 let draw_svg image ink ~unit ~pad ~layout_height (item : Native_katex.svg_item) =
   if Array.length item.Native_katex.view_box = 4 && item.paths <> [] && item.sw > 0. && item.sh > 0. then begin
-    let width = max 1 (int_of_float (Float.round (item.sw *. unit))) in
+    (* Round the edges so overlapping SVG slices cannot gain a pixel gap. *)
+    let left = int_of_float (Float.round (pad +. (item.sx *. unit))) in
+    let right = int_of_float (Float.round (pad +. ((item.sx +. item.sw) *. unit))) in
+    let width = max 1 (right - left) in
     let height = max 1 (int_of_float (Float.round (item.sh *. unit))) in
     let vb = item.view_box in
     let paths =
@@ -99,7 +102,6 @@ let draw_svg image ink ~unit ~pad ~layout_height (item : Native_katex.svg_item) 
     match Lui_svg.render source ~w:width ~h:height with
     | Error _ -> ()
     | Ok rendered ->
-        let left = int_of_float (Float.round (pad +. (item.sx *. unit))) in
         let top = int_of_float (Float.round (pad +. ((layout_height -. item.sy) *. unit))) in
         for yy = 0 to min height rendered.Lui_scene.ih - 1 do
           for xx = 0 to min width rendered.Lui_scene.iw - 1 do

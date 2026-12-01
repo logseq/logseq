@@ -83,6 +83,15 @@ let valid_url s =
       && not (String.exists (fun c -> c <= ' ' || c = '\127'
           || c = '\\' || c = '?' || c = '#') s)
 
+let valid_publish_url url =
+  valid_url url
+  && (String.starts_with ~prefix:"https://" url
+      || List.exists (fun host ->
+           let origin = "http://" ^ host in
+           url = origin || String.starts_with ~prefix:(origin ^ ":") url
+           || String.starts_with ~prefix:(origin ^ "/") url)
+           ["localhost"; "127.0.0.1"; "[::1]"])
+
 let url_to_ws s =
   let scheme =
     if String.length s >= 5 && String.sub s 0 5 = "https" then "wss"
@@ -113,7 +122,8 @@ let push_sync_config url =
   Js.Promise.resolve ()
 
 let url_editor_body ~key ~storage_key ~title ~desc ~placeholder
-    ~saved_msg ~cleared_msg ?prepare ~on_saved
+    ~saved_msg ~cleared_msg ?(validate = valid_url)
+    ?(invalid_error = T.t "settings.sync-server/url-invalid-error") ?prepare ~on_saved
     (_ms : Model.t Signal.signal) : t =
  fun ctx parent ->
   let url = Signal.state ctx.ui_scheduler (Option.value (get_url storage_key) ~default:"") in
@@ -156,7 +166,7 @@ let url_editor_body ~key ~storage_key ~title ~desc ~placeholder
   let save () =
     let trimmed = String.trim (read_input ()) in
     if trimmed = "" then reset ()
-    else if not (valid_url trimmed) then Toast.error (T.t "settings.sync-server/url-invalid-error")
+    else if not (validate trimmed) then Toast.error invalid_error
     else commit (Some trimmed)
   in
   let node =
@@ -224,4 +234,5 @@ let publish_body model =
     ~title:(T.t "settings-page/publish-server-url") ~desc:(T.t "settings-page/publish-server-url-desc")
     ~placeholder:default_publish_base ~saved_msg:(T.t "settings-page/publish-server-url-saved")
     ~cleared_msg:(T.t "settings-page/publish-server-url-cleared")
+    ~validate:valid_publish_url ~invalid_error:(T.t "publish/server-url-invalid-error")
     ~on_saved:(fun () -> ())) model

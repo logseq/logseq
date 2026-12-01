@@ -1723,6 +1723,7 @@
  :publish/publish-error "发布失败。"
  :publish/published-to "发布到：{1}"
  :publish/publishing "发布中..."
+ :publish/server-url-invalid-error "请使用 HTTPS 发布服务器 URL。HTTP 仅可用于本机测试。"
  :publish/unpublish "取消发布"
  :publish/unpublish-error "取消发布失败。"
  :publish/unpublish-missing-page-id "取消发布失败：缺少页面 ID。"

@@ -89,13 +89,12 @@ let page_items (p : Model.page) =
          | None -> ());
         Sidebar_state.open_dialog "export-page")
   in
-  let publish_page =
-    item "pub-page" (I18n.t "publish/dialog-title") (fun () ->
+  let publish_page = match Ui_services.env_publishing (), p.page_uuid with
+    | false, Some uuid ->
+      [item "pub-page" (I18n.t "publish/dialog-title") (fun () ->
         Runtime.send (Action.Page_menu_set None);
-        (match p.page_uuid with
-         | Some u -> Publish_view.arm u p.page_db_id
-         | None -> ());
-        Sidebar_state.open_dialog "publish-page")
+        Publish_view.open_dialog uuid p.page_db_id)]
+    | _ -> []
   in
   (* cljs page_menu.cljs: convert-to-tag only for internal pages that are
      not built-in; convert-tag-to-page for non-built-in classes *)
@@ -149,7 +148,7 @@ let page_items (p : Model.page) =
       [item "copy-url" (I18n.t "page/copy-url") (fun () ->
         Runtime.send (Action.Page_menu_set None); Page_ops.copy_url p.page_uuid)] else [] in
   let public = if Platform.desktop then Option.to_list (Option.map public_item p.page_uuid) else [] in
-  fav @ copy_url @ del @ [ export_page; publish_page ] @ public @ convert @ dev
+  fav @ copy_url @ del @ [ export_page ] @ publish_page @ public @ convert @ dev
   @ plugin_items
 
 (* Keep separators and the first/last non-separator graphemes intact. *)

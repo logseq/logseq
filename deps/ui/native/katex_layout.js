@@ -166,6 +166,17 @@
     return null;
   }
 
+  /* KaTeX positions clipped SVG slices using percentages in katex.css.
+     They overlap slightly so their edges meet without a visible seam. */
+  function stretchySlice(node) {
+    if (has(node, "brace-left")) return [0, 0.251];
+    if (has(node, "brace-center")) return [0.25, 0.5];
+    if (has(node, "brace-right")) return [0.749, 0.251];
+    if (has(node, "halfarrow-left")) return [0, 0.502];
+    if (has(node, "halfarrow-right")) return [0.498, 0.502];
+    return [0, 1];
+  }
+
   function layout(node, x, baseline, out, ctx) {
     if (!node || isInvisible(node)) return;
     var i, children, cursor, child, width;
@@ -314,12 +325,14 @@
         var childBaseline = baseline - em(ws.top) - pstrut;
         var childWidth = widthOf(child);
         var offset = em(ws.marginLeft);
-        var stretchChild = has(child, "frac-line") || has(child, "overline-line") ||
+        var stretchChild = has(child, "stretchy") ||
+          has(child, "frac-line") || has(child, "overline-line") ||
           has(child, "underline-line") || has(child, "hline") || has(child, "hide-tail") || isLine(child) || isStretchySvg(child);
         var rowAlign = has(wrapper, "svg-align") ? "left" : ctx.align;
         if (!stretchChild && rowAlign === "center") offset += Math.max(0, (ctx.width - childWidth) / 2);
         else if (!stretchChild && rowAlign === "right") offset += Math.max(0, ctx.width - childWidth);
-        var nextCtx = {width: ctx.width, align: rowAlign, svgHeight: ctx.svgHeight};
+        /* Alignment positions this row. Nested stacks align their own rows. */
+        var nextCtx = {width: ctx.width, align: "left", svgHeight: ctx.svgHeight};
         if (has(child, "hide-tail")) nextCtx.svgHeight = em((child.style || {}).height) || node.height || 1;
         layout(child, x + offset, childBaseline, out, nextCtx);
       }
@@ -351,7 +364,8 @@
     var top = em((node.style || {}).top);
     var childBaseline = baseline - top;
     var align = ctx.align;
-    if (has(node, "mfrac") || has(node, "col-align-c")) align = "center";
+    if (has(node, "mfrac") || has(node, "col-align-c") ||
+        has(node, "mover") || has(node, "munder")) align = "center";
     if (has(node, "col-align-r")) align = "right";
     if (has(node, "col-align-l") || has(node, "svg-align")) align = "left";
 
@@ -362,6 +376,15 @@
     var ownWidth = widthOf(node);
     if (ownWidth === 0 && (containsLine(node) || containsStretchySvg(node)) && ctx.width > 0) ownWidth = ctx.width;
     var nodeSvgHeight = em((node.style || {}).height) || ctx.svgHeight;
+    if (has(node, "stretchy")) {
+      var stretchyWidth = Math.max(ownWidth, ctx.width);
+      for (i = 0; i < children.length; i++) {
+        var slice = stretchySlice(children[i]);
+        layout(children[i], startX + slice[0] * stretchyWidth, childBaseline, out,
+          {width: slice[1] * stretchyWidth, align: align, svgHeight: nodeSvgHeight});
+      }
+      return;
+    }
     for (i = 0; i < children.length; i++) {
       child = children[i];
       if (has(child, "newline")) {
@@ -375,7 +398,8 @@
       if (has(node, "hide-tail")) childCtx.width = ctx.width;
       else if (has(child, "frac-line") || has(child, "overline-line") ||
           has(child, "underline-line") || has(child, "hline") ||
-          has(child, "hide-tail") || containsLine(child) || containsStretchySvg(child)) childCtx.width = ownWidth;
+          has(child, "hide-tail") || containsLine(child) ||
+          (!has(child, "vlist-t") && containsStretchySvg(child))) childCtx.width = ownWidth;
       layout(child, cursor, lineBaseline, out, childCtx);
       cursor += width;
     }

@@ -395,8 +395,7 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; publish_page = (fun () ->
         Option.iter (fun (page : Model.page) ->
             Option.iter (fun uuid ->
-                Publish_view.arm uuid page.page_db_id;
-                Sidebar_state.open_dialog "publish-page") page.page_uuid)
+                Publish_view.open_dialog uuid page.page_db_id) page.page_uuid)
           !Runtime.current_page)
   ; clear_notifications = (fun () -> Runtime.send Action.Toasts_clear)
   ; export_data = Exporter.export_command

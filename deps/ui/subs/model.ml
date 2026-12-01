@@ -238,7 +238,9 @@ type index_progress_event =
   }
 
 (* worker :notification broadcast -> toast *)
-type toast_code = { code_text : string; code_copy_first : bool }
+type toast_code =
+  | Code of { code_text : string; code_copy_first : bool }
+  | Link of string
 
 type toast =
   { toast_id : int

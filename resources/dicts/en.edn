@@ -1727,6 +1727,7 @@
  :publish/publish-error "Publish failed."
  :publish/published-to "Published to: {1}"
  :publish/publishing "Publishing..."
+ :publish/server-url-invalid-error "Use an HTTPS publish server URL. HTTP is available only for local testing on localhost."
  :publish/show-password "Show password"
  :publish/unpublish "Unpublish"
  :publish/unpublish-error "Unpublish failed."

@@ -66,7 +66,9 @@ let toast_item (t : Model.toast) : t =
                       ~white_space:`pre_line
                       ~foreground:"var(--ls-primary-text-color)"
                       ~value:t.toast_text []
-                    | Some code ->
+                    | Some (Model.Link url) ->
+                        link ~url ~target:`blank ~text:t.toast_text []
+                    | Some (Model.Code code) ->
                         let content = scroll ~max_height:480
                             [ text ~as_:`Pre ~key:"ti-data" ~style_class:"code"
                                 ~white_space:`pre_wrap [text ~value:t.toast_text []] ] in
