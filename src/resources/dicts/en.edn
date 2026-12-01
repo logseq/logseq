@@ -481,7 +481,6 @@
  :date.nlp/tomorrow "Tomorrow"
  :date.nlp/yesterday "Yesterday"
 
- :deeplink/invalid-link-error "Failed to open link. The URL or graph identifier is invalid."
  :deeplink/open-block-error "Open link failed. Block-id `{1}` doesn't exist in the graph."
  :deeplink/open-graph-error "Open graph failed. Graph `{1}` doesn't exist."
  :deeplink/open-page-error "Open link failed. Page `{1}` doesn't exist in the graph."
@@ -1761,7 +1760,7 @@
  :settings.advanced/network-proxy "Network proxy"
 
  :settings.ai/enable-mcp-server "MCP Server"
- :settings.ai/enable-mcp-server-desc "Enable MCP Server to allow commmunication with local AI applications. MCP Server depends on HTTP API server."
+ :settings.ai/enable-mcp-server-desc "Enable MCP Server to allow communication with local AI applications. MCP Server depends on HTTP API server."
 
  :settings.editor/auto-expand-block-refs "Expand block references automatically when zoom-in"
  :settings.editor/auto-expand-block-refs-tip "This option controls whether to expand the block references automatically when zoom-in."

@@ -301,7 +301,7 @@
                                                (swap! set-content-calls conj title))
                                               ([_input-id title]
                                                (swap! set-content-calls conj title))
-                                              ([_input-id title &_]
+                                              ([_input-id title _opts]
                                                (swap! set-content-calls conj title)))]
         (pipeline/invoke-hooks {:repo repo
                                 :tx-meta tx-meta
@@ -337,7 +337,7 @@
                                                (swap! set-content-calls conj title))
                                               ([_input-id title]
                                                (swap! set-content-calls conj title))
-                                              ([_input-id title &_]
+                                              ([_input-id title _opts]
                                                (swap! set-content-calls conj title)))]
         (pipeline/invoke-hooks {:repo repo
                                 :tx-meta tx-meta
