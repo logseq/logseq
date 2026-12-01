@@ -1298,14 +1298,15 @@ Chromium 154 using master's video element markup passed play, pause, seek,
 resume, and end of stream against the loopback fixture.
 
 The native host now plays direct HTTP(S) video assets in an HTML video
-element inside its retained webview. On arm64 macOS 26.6.2 (25G83) with
-SDL/Metal, WKWebView requested byte ranges and displayed moving frames.
-Playback paused at 7.833 s, sought back to 4.417 s, and resumed to the end.
-Navigating away while playing destroyed the webview. Returning created a
-new player, fetched the asset again, and replayed it. The local-file control
-also played through the native decoder. Both runs used isolated graphs.
-Direct URL playback on Linux and Windows, and formats beyond the H.264
-control, remain unverified.
+element inside its retained webview when WebKit accepts the URL. On macOS,
+a cleartext hostname that WebKit rejects falls back to
+`AVPlayerItemVideoOutput`; decoded frames are painted by the existing
+SDL/Metal controls instead of embedding AVKit. The fallback applies the
+presentation transform and pixel-aspect ratio, supports play, pause, seek,
+mute and keyboard control, and stops requesting frames while the player is
+outside the viewport. Direct URL playback on Linux and Windows, formats
+beyond the validated H.264 controls, continuous held-drag seeking, and
+physical audible output remain unverified.
 
 During the initial macOS WKWebView playback validation, the separate
 hosted YouTube embed reported ready at its requested 30-second offset.
@@ -1325,22 +1326,16 @@ received the same two `206` responses and reached 4.965 s with the
 app's existing media-only ATS policy. AVFoundation returned `-11828`
 for the valid VP9 WebM control.
 
-Hostname HTTP video remains open. A signed SDL/Metal prototype based
-on `e678ef026c` with LUI `ff1e6b5b` switched to AVKit after the
-WKWebView media error. AVKit received both ranges and supported
-play, pause, held seeking and replay. It reopened paused at 0:00
-after a cold host and worker restart. Clicking Play could make
-subsequent mouse clicks on the application toolbar and adjacent
-content ineffective, including after a prototype attempted to
-correct stale SDL coordinates. Keyboard Back still worked in the
-diagnostic run. [AVKit prototype replay](https://app.devin.ai/sessions/1b270ce9732e481f869211815c018246?testRecording=6e8c1b03-43cf-4319-a721-5ae84326c806)
-
-A standalone `AVPlayerItemVideoOutput` probe under the existing ATS
-policy received both ranges and delivered frames while paused at
-zero, during playback and after a paused seek to 6 s. A clip with
-90-degree rotation metadata produced a raw 180 × 320 buffer with a
-320 × 180 presentation size. A host renderer using these buffers
-would have to apply the presentation transform.
+Hostname HTTP video is fixed for direct MP4 assets. An earlier AVKit
+prototype played the media but made subsequent clicks on the application
+toolbar and adjacent content ineffective, so that approach was withdrawn.
+The merged implementation keeps the existing SDL/Metal control owner and
+uses `AVPlayerItemVideoOutput` only as a decoder after WebKit rejects the
+cleartext URL. Signed macOS validation covered a 90-degree rotation,
+non-square pixels, playback, pause, forward and backward seeks, mute,
+keyboard activation, nonzero-byte-range `206` responses, isolated 404 and
+corrupt-MP4 errors, surrounding block clicks and navigation, cold restart,
+and viewport-offscreen frame cessation. [Before/after replay](https://app.devin.ai/sessions/1b270ce9732e481f869211815c018246?testRecording=40522c62-5b5e-4b97-b91c-422f4d0278d0) [Scroll regression replay](https://app.devin.ai/sessions/1b270ce9732e481f869211815c018246?testRecording=1916061d-930c-4c8c-a6e8-11fadacf9570)
 
 The packaged host's HTTP video controls showed an unavailable icon for
 both an invalid response body (`206`) and a missing URL (`404`).
@@ -1363,9 +1358,10 @@ hostname.
 The packaged macOS host now uses AVPlayer for cleartext HTTP audio and
 the `NSAllowsArbitraryLoadsForMedia` ATS key for AVFoundation media
 requests. A standalone URLSession request still failed with `-1022`
-under that policy. HTTPS audio and direct HTTP(S) video use the retained
-WebKit controls and follow WebKit's ATS policy. Audio format support on
-the cleartext path depends on AVFoundation.
+under that policy. HTTPS audio uses the retained WebKit controls. Direct
+HTTP(S) video uses WebKit when accepted and the AVPlayer frame-output
+fallback described above when WebKit rejects a cleartext hostname. Audio
+format support on the cleartext path depends on AVFoundation.
 
 On macOS 26.6.2 (25G83) with LUI `e2766d8746`, the patched SDL/Metal
 package fetched the hostname MP3 with `206` responses for `bytes=0-1`
