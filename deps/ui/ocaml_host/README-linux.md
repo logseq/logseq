@@ -6,6 +6,22 @@ still images to sRGB for publishing.
 WebP publishing uses the system libwebp runtime (`libwebp7` on Debian
 and Ubuntu). Install `libwebpdemux2` as well for animated WebP publishing.
 
+## Pasting files
+
+In a block editor, paste a copied file from a Linux file manager and
+confirm the local path to import a copy into the graph. Logseq reads these
+paths from the clipboard's file-list format at paste time. The dialog
+shows the paths before opening them and defaults to Cancel. After
+confirmation, Logseq imports only regular files at the displayed paths.
+Entries reached through symbolic links, including symlinked parent
+directories, are skipped. A local file list takes precedence if the
+clipboard also offers a rendered image.
+
+Chromium's clipboard event gives the editor file payloads through
+`clipboardData.files`, while Linux clipboard file lists convey paths.
+Plain text pasted into Logseq stays on the text paste path. Images whose
+bytes are available directly from the clipboard can be imported immediately.
+
 ## Inline input method composition on X11
 
 With the default launch settings, IBus over XIM shows the uncommitted text

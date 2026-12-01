@@ -9,6 +9,49 @@ let () =
 let check message condition = if not condition then failwith message
 
 let () =
+  let binary = "\x89PNG\r\n\x1a\n\x00\xfe\xff" in
+  let file = Ui_dom_native.clipboard_memory_file ~name:"image.png" ~mime:"image/png" binary in
+  match (Browser_ui.file_buffer file).Js.Promise.state with
+  | Js.Promise.Resolved payload ->
+      check "Native clipboard image bytes survive the file snapshot"
+        (Bytes.to_string payload = binary)
+  | Js.Promise.Rejected error -> raise error
+  | Js.Promise.Pending -> failwith "In-memory clipboard file should resolve immediately"
+
+let () =
+  if Sys.os_type = "Unix" then begin
+    let clipboard = String.concat "\r\n"
+      [ "# URI list"; "file:///tmp/caf%C3%A9%20%23.png"
+      ; "file://localhost/tmp/a%2520.webm"; "file://remote/tmp/clip.wav"
+      ; "https://example.com/clip.wav"; "file:///tmp/partial%00.wav"; "" ]
+    in
+    let expected = ["/tmp/café #.png"; "/tmp/a%20.webm"] in
+    check "File clipboard imports local paths and decodes their escaping once"
+      (Host_requests.clipboard_file_paths clipboard = expected
+       && Host_requests.clipboard_file_paths ~gnome:true ("cut\n" ^ clipboard) = expected
+       && Host_requests.clipboard_file_paths ~gnome:true clipboard = [])
+  end
+
+let () =
+  if Host_platform.platform_code = 4 then begin
+    let file = Filename.temp_file "native-picked-" ".png" in
+    let pipe = file ^ ".wav" in
+    Fun.protect ~finally:(fun () ->
+      Sys.remove file;
+      if Sys.file_exists pipe then Sys.remove pipe) (fun () ->
+      Unix.mkfifo pipe 0o600;
+      (* Keep the test nonblocking even if a regression opens the pipe. *)
+      let pipe_fd = Unix.openfile pipe [Unix.O_RDWR; Unix.O_NONBLOCK] 0 in
+      Fun.protect ~finally:(fun () -> Unix.close pipe_fd) (fun () ->
+        let opens path =
+          match Host_requests.open_linux_picked_file path with
+          | Some fd -> Unix.close fd; true
+          | None -> false in
+        check "Linux picker opens regular files and rejects named pipes"
+          (opens file && not (opens pipe))))
+  end
+
+let () =
   let image =
     match Host_math.png_bytes ~dark:false ~tex:"x" ~display:false with
     | Some bytes ->
