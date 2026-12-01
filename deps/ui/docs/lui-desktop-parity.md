@@ -364,6 +364,38 @@ the bitmap atlas still in use.
 [macos-parity-logseq]: https://github.com/logseq/logseq/commit/113fcf3844ff69e7d4eda3c9578e0b9f761e3141
 [macos-parity-lui]: https://github.com/logseq/lui/commit/7ab3514669e0eb82b7e3f6e4475b8c6f8b0efba6
 
+#### WebKit comparison and rasterization controls
+
+At 1× on macOS 26.6.2, the Safari system WebKit framework rendered a
+snapshot of the Chromium fixture's DOM and styles. Replacing the Web fonts
+with the exact Inter TTFs used by Metal produced byte-identical WebKit
+screenshots in both themes. With the usual font smoothing, WebKit also
+showed the dark mixed h2 edge at y=447.
+
+| Renderer | Pages coverage, light / dark | Dark mixed h3 to h2 gap | Dark h2 edge channel delta at y=447 |
+| --- | ---: | ---: | ---: |
+| SDL/Metal | 180.229 / 214.950 | 13 px | 39 |
+| Chromium `refactor/lui` | 176.368 / 211.558 | 14 px | 2 |
+| WebKit, default smoothing | 180.544 / 214.051 | 13 px | 28 |
+| WebKit, `-webkit-font-smoothing: antialiased` | 159.244 / 158.336 | 14 px | 0 |
+
+All Chromium comparisons in this section use the `refactor/lui` capture.
+The earlier Chromium master Pages coverage was 158.899 / 159.124.
+
+At the captured Metal glyph positions, enabling Core Graphics subpixel
+quantization left both mixed h2 masks unchanged. Disabling fractional
+positioning kept the dark edge at 39 and increased Pages RGB error against
+Chromium to 20,986 / 19,545. Drawing into a transparent sRGB context kept
+Pages coverage identical and moved the dark edge to 40. Disabling
+antialiasing removed the edge but increased Pages error to 40,899 / 36,560.
+The earlier offscreen 2× Metal measurement matched the Chromium gap at
+29 device pixels. A real 2× window was unavailable.
+
+The same 1× scene has different reference pixels across the two browsers.
+One CoreText atlas and blend mode cannot match both. Native WebKit's
+default smoothing reproduces the extra row before any Metal atlas work,
+and the tested changes that remove it lose coverage or increase error.
+
 ### macOS live resize follow-up
 
 On the same SDL/Metal build, vertical, horizontal and diagonal drags showed
