@@ -625,7 +625,7 @@ let closed_value_popup ~on_dismiss content =
 (* helper: ghost-button value cell — [text] = display label.
    .pv-scalar lets the stylesheet collapse the default 36px button
    chrome down to the cljs inline-text metrics (line-height 20px) *)
-let value_button ~text ~on_press : t =
+let value_button ?(data_attrs = []) ~text ~on_press () : t =
   (* an empty value yields text:"" — a button with neither text nor
      accessibility label is rejected by the store and kills the mount
      batch, so keep a label plus the cljs "Empty" placeholder *)
@@ -633,11 +633,11 @@ let value_button ~text ~on_press : t =
   Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0 ~text_alignment:`start ~label:text
     ~style_class:"pv-scalar"
     ~foreground:"var(--ls-primary-text-color)"
-    ~data_attrs:
+    ~data_attrs:(
       [ ( "style"
         , "height:auto;min-height:0;padding:0;line-height:20px;\
            justify-content:flex-start" )
-      ]
+      ] @ data_attrs)
     ~on_press [Lui_elements.text ~value:text ~white_space:`pre_wrap []]
 
 (* text/number cell: ghost button <-> autofocused text_field *)
@@ -678,7 +678,7 @@ let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ctx row : t =
   if Runtime.signal_get editing then (
     add_active_edit ctx row;
     close_editor := commit);
-  let display = value_button ~text:initial ~on_press:(fun _ -> open_editor ~steal:true ()) in
+  let display = value_button ~text:initial ~on_press:(fun _ -> open_editor ~steal:true ()) () in
   let display = if bottom_pill then
       Ui_components.with_props [Ui_components.Prop.height 20;
         Ui_components.Prop.padding_horizontal 0; Ui_components.Prop.padding_vertical 0;
@@ -793,7 +793,8 @@ let text_edit_cell ?(jump_target = true) ctx row : t =
              Jump_state.target ~enabled:jump_target
                ~key:("value-" ^ ctx.owner_key ^ "-" ^ ident)
                ~owner:ctx.jump_owner ~activate
-               (value_button ~text:initial ~on_press:(fun _ -> activate ())))
+               (value_button ~data_attrs:["data-field-editor-scope", scope]
+                  ~text:initial ~on_press:(fun _ -> activate ()) ()))
          (Editor_state.editing_target_sig ()) ]) context parent
 
 let checkbox_view ?(jump_target = true) ctx row : t =
@@ -1275,7 +1276,7 @@ let date_view ?(jump_target = true) ?(bottom_pill = false) ?raw_value
               ~height:20 ~padding:0 ~style_class:"empty-btn"
               ~label:(I18n.t "property/set-value")
               ~on_press:(fun _ -> open_picker ()) []
-          else value_button ~text:"" ~on_press:(fun _ -> open_picker ())
+          else value_button ~text:"" ~on_press:(fun _ -> open_picker ()) ()
         else
           Ui_parts.string_prop Lui_protocol.StyleClass
             ~value:(reactive (fun time repeated ->
@@ -1300,7 +1301,7 @@ let date_view ?(jump_target = true) ?(bottom_pill = false) ?raw_value
            | None ->
                value_button
                  ~text:(date_display value)
-                 ~on_press:(fun _ -> open_picker ()));
+                 ~on_press:(fun _ -> open_picker ()) ());
              (match is_datetime, ms_of_value value with
               | true, Some ms ->
                   let date = Dates.fields ms in
@@ -1841,11 +1842,11 @@ let many_number_values_view ~jump_target ctx row : t =
   in
   let values = List.map (fun value ->
     let value = Option.value (D.getf value "logseq.property/value") ~default:value in
-    value_button ~text:(D.value_display value) ~on_press:(fun _ -> activate ()))
+    value_button ~text:(D.value_display value) ~on_press:(fun _ -> activate ()) ())
       (D.value_elems (D.row_value row)) in
   Jump_state.target ~enabled:jump_target ~key:anchor_id ~owner:ctx.jump_owner ~activate
     (Lui_elements.row ~gap:4 ~flex_wrap:`wrap ~accessibility_identifier:anchor_id
-      (values @ [value_button ~text:"" ~on_press:(fun _ -> activate ())]))
+      (values @ [value_button ~text:"" ~on_press:(fun _ -> activate ()) ()]))
 
 (* [view ctx row] renders the cell's value control inside the row's
    value column. [hover] (when the row supplies one) reflects pointer
