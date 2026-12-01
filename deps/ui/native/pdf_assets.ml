@@ -496,19 +496,19 @@ let update_hl_block_for context (hl : Model.hl) =
            let annotation = Properties_data.untag entity in
            (match W.get annotation "logseq.property.pdf/hl-value" with
             | Some (W.Map fields as value) ->
-                let properties = W.get value "properties" in
+                let stored_properties = W.get value "properties" in
                 let color_value =
-                  match Option.bind properties (fun p -> W.get p "color") with
+                  match Option.bind stored_properties (fun p -> W.get p "color") with
                   | Some (W.String _) -> W.String color
                   | _ -> W.Keyword color
                 in
-                let properties =
-                  match properties with
+                let property_fields =
+                  match stored_properties with
                   | Some (W.Map props) -> props
                   | _ -> []
                 in
                 let properties =
-                  W.Map (Decode.map_assoc "color" color_value properties)
+                  W.Map (Decode.map_assoc "color" color_value property_fields)
                 in
                 let payload =
                   W.Map (Decode.map_assoc "properties" properties fields)
