@@ -10172,6 +10172,66 @@ let () = with_test_entry (fun () ->
 
 
 let () = with_test_entry (fun () ->
+  let previous_state = !Dialogs_state.st
+  and previous_focus = !Dialogs_state.focus_returns
+  and previous_flush = !Runtime.app_flush in
+  Dialogs_state.st := None;
+  Dialogs_state.focus_returns := [];
+  let store = Lui_store.create () in
+  let backend =
+    { backend_profile = profile MacOS GenericHost
+    ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) }
+  in
+  let app = Lui_app.create backend Model.initial (fun model () -> model)
+      (fun _ model _ -> Dialogs_view.render model) in
+  Fun.protect ~finally:(fun () ->
+    ignore (Lui_app.dispose app);
+    Dialogs_state.st := previous_state;
+    Dialogs_state.focus_returns := previous_focus;
+    Runtime.app_flush := previous_flush) (fun () ->
+    let flush () = ignore (Lui_app.flush app) in
+    Runtime.app_flush := flush;
+    ignore (Lui_app.start app);
+    let find prop value =
+      List.find (fun id -> Lui_store.string_prop store id prop = Some value)
+        (Lui_store.preorder store)
+    in
+    let dispatch event = ignore (Lui_app.dispatch_event app event); flush () in
+    let submitted = ref None and navigated = ref None in
+    let result, complete, _ = Js.Promise.pending () in
+    let invalid = "Invalid fixture source" in
+    let form : Dialogs_state.pdf_asset_form =
+      { title = "Original"; source = "file:///original.pdf"
+      ; pick_source = (fun _ -> ())
+      ; create = (fun ~current:_ ~title ~source ->
+          submitted := Some (title, source);
+          if source = "/missing.pdf" then Js.Promise.resolve (Error invalid)
+          else result)
+      ; on_created = (fun uuid -> navigated := Some uuid) }
+    in
+    Dialogs_state.open_pdf_asset form;
+    let title = find "accessibility-label" (I18n.t "asset/title-label") in
+    let source = find "accessibility-label" (I18n.t "asset/external-url-label") in
+    dispatch (TextChanged (title, "Edited PDF"));
+    dispatch (TextChanged (source, "/missing.pdf"));
+    dispatch (Submit source);
+    ignore (find "text" invalid);
+    dispatch (TextChanged (source, "/selected.pdf"));
+    dispatch (Submit source);
+    check "PDF asset retry submits the edited title and corrected source"
+      (!submitted = Some ("Edited PDF", "/selected.pdf"));
+    dispatch (Press (find "text" (I18n.t "ui/cancel")));
+    let replacement = { form with title = "Replacement" } in
+    Dialogs_state.open_pdf_asset replacement;
+    complete (Ok (Some "saved-asset"));
+    flush ();
+    check "A dismissed PDF asset submission cannot close or navigate from its replacement"
+      (!navigated = None
+       && Option.exists (fun active -> active == replacement)
+            (Dialogs_state.value ()).pdf_asset);
+    print_endline "native PDF asset form retry and dismissal: OK"))
+
+let () = with_test_entry (fun () ->
   let previous_model = !Runtime.read_model and previous_worker = !Runtime.worker
   and previous_folder = !Exporter.folder_sig in
   let model={Model.initial with repo=Some "logseq_db_TransferFixture";phase=Model.Ready} in
