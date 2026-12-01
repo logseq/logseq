@@ -144,30 +144,20 @@ let run path =
     List.find (fun handle -> command_key (command_metadata handle) = key)
       (Plugin_host.portable_commands ()) in
   let runner = load () in
-  check "all registrations published" (List.length (Plugin_host.portable_commands ()) = 15);
-  let ac = editing "/portable-batch" in
-  (* Match the per-key pattern below: surface the Error name on failure so
-     macOS CI logs are actionable (Ok()+buffer was opaque). *)
-  (match task (Popups_state.run_portable_command popup ac (handle "portable-batch")) with
-   | Ok () ->
-       check "portable creation preserves the active buffer"
-         (buffer () = "/portable-batch")
-   | Error error ->
-       failwith
-         ("portable creation preserves ordered receipts, schema atomicity and the active buffer: "
-          ^ error_name error));
-  let ac = editing "/delete-special-pages" in
-  check "special pages cannot be permanently deleted"
-    (task (Popups_state.run_portable_command popup ac (handle "delete-special-pages")) = Ok ());
-  (* Each command must fit the production invocation budget, even when the
-     worker is slower than a local development machine. *)
-  List.iter (fun key ->
+  check "all registrations published" (List.length (Plugin_host.portable_commands ()) = 18);
+  let run_preserving_editor key =
     let text = "/" ^ key in
     let ac = editing text in
     (match task (Popups_state.run_portable_command popup ac (handle key)) with
      | Ok () -> ()
      | Error error -> failwith (key ^ ": " ^ error_name error));
-    check (key ^ " preserves the active editor") (buffer () = text))
+    check (key ^ " preserves the active editor") (buffer () = text) in
+  List.iter run_preserving_editor
+    ["portable-batch-seed"; "portable-batch"; "portable-batch-order"; "portable-batch-verify"];
+  let ac = editing "/delete-special-pages" in
+  check "special pages cannot be permanently deleted"
+    (task (Popups_state.run_portable_command popup ac (handle "delete-special-pages")) = Ok ());
+  List.iter run_preserving_editor
     ["editor-api-v2"; "editor-api-v2-read-patch";
      "editor-api-v2-move"; "editor-api-v2-delete"];
   let ac = editing "/editor-api-v1" in
