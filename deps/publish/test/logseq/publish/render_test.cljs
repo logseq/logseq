@@ -15,9 +15,11 @@
         large (str base "@1600.png")]
     (doseq [[variants expected]
             [[nil nil]
+             [{"base" 800} nil]
              [{1600 800} (str large " 800w")]
+             [{"base" 800 1024 512} (str small " 512w, " base ".png 800w")]
              [{1024 512 1600 800} (str small " 512w, " large " 800w")]
-             [{1024 400 1600 400} (str small " 400w")]]]
+             [{"base" 400 1024 400 1600 400} (str small " 400w")]]]
       (let [[_ attrs] (render/block-display-node
                        block {:graph-uuid "g" :image-variants {id variants}} 1)]
         (is (= (str base ".png") (:src attrs)))

@@ -3,12 +3,15 @@
   (:require-macros [hiccups.core])
   (:require [clojure.string :as string]
             [hiccups.runtime]
+            [logseq.common.defkeywords :refer [defkeyword]]
             [logseq.common.util :as common-util]
             [logseq.db.frontend.property :as db-property]
             [logseq.db.frontend.property.type :as db-property-type]
             [logseq.graph-parser.mldoc :as gp-mldoc]
             [logseq.publish.common :as publish-common]
             [logseq.publish.model :as publish-model]))
+
+(defkeyword :image-variants "Maps asset UUID strings to confirmed pixel widths by variant size or \"base\".")
 
 ;; Timestamp in milliseconds used for cache busting static assets.
 (defonce version 1779272152856)
@@ -882,17 +885,20 @@
   (str "/asset/" graph-uuid "/" asset-uuid "@" variant "." asset-type))
 
 (defn- asset-srcset
-  [graph-uuid asset-uuid asset-type variants]
-  (let [candidates (keep (fn [size]
-                           (let [width (get variants size)]
-                             (when (and (int? width) (<= 1 width size))
-                               {:size size :width width})))
-                         publish-image-variant-sizes)]
+  [base-url graph-uuid asset-uuid asset-type variants]
+  (let [candidates (into [] (keep (fn [size]
+                                   (let [width (get variants size)]
+                                     (when (and (int? width) (<= 1 width size))
+                                       [(asset-variant-url graph-uuid asset-uuid asset-type size)
+                                        width]))))
+                         publish-image-variant-sizes)
+        base-width (get variants "base")]
     (when (seq candidates)
-      (->> candidates
-           (common-util/distinct-by :width)
-           (map (fn [{:keys [size width]}]
-                  (str (asset-variant-url graph-uuid asset-uuid asset-type size) " " width "w")))
+      (->> (cond-> candidates
+             (and (int? base-width) (<= 1 base-width 1600)) (conj [base-url base-width]))
+           (common-util/distinct-by second)
+           (sort-by second)
+           (map (fn [[url width]] (str url " " width "w")))
            (string/join ", ")))))
 
 (defn- asset-node [block ctx]
@@ -908,7 +914,7 @@
                       asset-uuid
                       (contains? publish-image-variant-types ext))
         srcset (when variant?
-                 (asset-srcset graph-uuid asset-uuid asset-type
+                 (asset-srcset asset-url' graph-uuid asset-uuid asset-type
                                (get (:image-variants ctx) (str asset-uuid))))]
     (when asset-url'
       (cond
