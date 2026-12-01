@@ -1878,14 +1878,24 @@ let highlight_segments ~query text : t list =
 type phrasing =
   | Inline of t
   | Hard_break
-  | Display_math of string
+  | Display_math of string * string list
   | Styled of string * phrasing list
+
+let styled_formula tex styles =
+  List.fold_right (fun tag formula -> emph tag [ formula ]) styles
+    (katex_el ~block:false ~display:true tex)
 
 let rec render_phrasing ~display_math_row = function
   | Inline element -> element
   | Hard_break -> text ~value:"\n" []
-  | Display_math tex ->
+  | Display_math (tex, []) ->
       katex_el ~display_row:display_math_row ~block:false ~display:true tex
+  | Display_math (tex, styles) ->
+      let formula = styled_formula tex styles in
+      if display_math_row then
+        row ~container_relative_frame:`horizontal ~main:`center ~cross:`center
+          ~margin_vertical:15 [ formula ]
+      else formula
   | Styled (tag, children) ->
       emph tag (List.map (render_phrasing ~display_math_row:false) children)
 
@@ -1894,12 +1904,13 @@ let rec render_phrasing ~display_math_row = function
 let rec lift_flow_boundaries ~hard_breaks = function
   | Styled (_, []) as piece -> [ piece ]
   | Styled (tag, children) ->
-      (* Keep a formula inside the style carrier that paints its highlight
-         or strike. These styles still split around hard breaks. *)
-      let lift_math = tag <> "mark" && tag <> "del" in
       let rec split run rows = function
         | [] -> List.rev (flush run rows)
-        | (Display_math _ as math) :: rest when lift_math ->
+        | Display_math (tex, styles) :: rest ->
+            (* Center the styled formula as a unit, leaving its style
+               around the formula rather than the full-width row. *)
+            let styles = if tag = "mark" || tag = "del" then tag :: styles else styles in
+            let math = Display_math (tex, styles) in
             split [] (math :: flush run rows) rest
         | Hard_break :: rest when hard_breaks ->
             split [] (Hard_break :: flush run rows) rest
@@ -1915,10 +1926,10 @@ let rec lift_flow_boundaries ~hard_breaks = function
 let display_math_rows pieces =
   let rec split run rows = function
     | [] -> List.rev (flush run rows)
-    | Display_math tex :: rest ->
+    | Display_math (tex, styles) :: rest ->
         let math =
           row ~main:`center ~cross:`center ~margin_vertical:15
-            [ katex_el ~block:false ~display:true tex ]
+            [ styled_formula tex styles ]
         in
         split [] (math :: flush run rows) rest
     | piece :: rest ->
@@ -2603,7 +2614,7 @@ and try_math s i =
     match find_sub s (i + 2) "$$" with
     | j when j > i + 2 ->
         let tex = sub s (i + 2) (j - i - 2) in
-        Some (Display_math tex, j + 2 - i, Rs_atomic (tex, "ed-latex"))
+        Some (Display_math (tex, []), j + 2 - i, Rs_atomic (tex, "ed-latex"))
     | _ -> None
   else
     match find_sub s (i + 1) "$" with
