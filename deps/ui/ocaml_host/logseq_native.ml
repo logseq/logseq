@@ -955,7 +955,14 @@ let () =
   in
   let dimension name = Option.bind (Sys.getenv_opt name) int_of_string_opt in
   let width_override = dimension "LOGSEQ_WIDTH"
-  and height_override = dimension "LOGSEQ_HEIGHT" in
+  and height_override = dimension "LOGSEQ_HEIGHT"
+  and x_override = dimension "LOGSEQ_X"
+  and y_override = dimension "LOGSEQ_Y" in
+  let position_override =
+    match x_override, y_override with
+    | Some x, Some y -> Some (x, y)
+    | _ -> None
+  in
   let width = Option.value width_override ~default:1440
   and height = Option.value height_override ~default:900 in
   let env = match Sys.getenv_opt "LUI_GPU" with
@@ -1081,6 +1088,11 @@ let () =
         None
     end else None
   in
+  (match position_override with
+   | Some (x, y) ->
+       let open Sdl3.Categories.Video in
+       sdl_ok (Window.set_position !win x y)
+   | None -> ());
   Daemon_client.boot_mark "window+gpu ctx";
   let gctx =
     if Option.is_some metal || software_window || use_cocoa then None
@@ -3262,6 +3274,59 @@ let () =
   let always_on_top = ref false in
   let always_on_top_dirty = ref false in
   let always_on_top_applied = ref false in
+  (* The native renderer shares the host process, so a genuine renderer
+     reload cannot be an in-place DOM refresh. Restart this window's host
+     process with the current hash and geometry; the graph daemon keeps the
+     repository admitted while the new process mounts fresh UI state. *)
+  let restart_renderer () =
+    let hash = Platform_native.location_hash () in
+    let tail =
+      let rec loop acc index =
+        if index >= Array.length Sys.argv then List.rev acc
+        else if Sys.argv.(index) = "--initial-hash" then
+          loop acc (if index + 1 < Array.length Sys.argv then index + 2 else index + 1)
+        else loop (Sys.argv.(index) :: acc) (index + 1)
+      in
+      loop [] 1
+    in
+    let executable =
+      try Unix.realpath Sys.executable_name with _ -> Sys.executable_name
+    in
+    let args =
+      executable :: tail
+      @ if hash = "" then [] else [ "--initial-hash"; hash ]
+    in
+    let width, height = Sdl.get_window_size !win in
+    let position =
+      match Sdl.get_window_position !win with
+      | Ok (x, y) -> [ "LOGSEQ_X", string_of_int x; "LOGSEQ_Y", string_of_int y ]
+      | Error _ -> []
+    in
+    let replacements =
+      [ "LOGSEQ_WIDTH", string_of_int width; "LOGSEQ_HEIGHT", string_of_int height ]
+      @ position
+    in
+    let env =
+      let replace entries (name, value) =
+        let prefix = name ^ "=" in
+        let without =
+          List.filter
+            (fun entry -> not (String.starts_with ~prefix entry))
+            entries
+        in
+        (name ^ "=" ^ value) :: without
+      in
+      Array.of_list
+        (List.fold_left replace (Array.to_list (Unix.environment ())) replacements)
+    in
+    match
+      Unix.create_process_env executable (Array.of_list args) env
+        Unix.stdin Unix.stdout Unix.stderr
+    with
+    | _pid -> Sdl.push_quit_event ()
+    | exception exn ->
+      warn "renderer reload failed: %s" (Printexc.to_string exn)
+  in
   let menu_command tag =
     dbg "menu-command %d" tag;
     match tag with
@@ -3281,7 +3346,7 @@ let () =
     | 11 -> menu_key ~scancode:Sdl.Scancode.a ~keymod:Sdl.Kmod.gui
     | 12 -> native_app_op 7 (* Toggle Full Screen *)
     | 13 -> Native_embed.platform_event "menu-toggle-left-sidebar\n{}"
-    | 14 -> Native_embed.platform_event "menu-reload\n{}"
+    | 14 -> restart_renderer ()
     | 15 -> native_app_op 4 (* Minimize *)
     | 16 -> native_app_op 5 (* Zoom *)
     | 17 -> native_app_op 6 (* Close *)
