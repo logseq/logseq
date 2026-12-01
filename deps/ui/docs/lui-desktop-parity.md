@@ -391,10 +391,22 @@ antialiasing removed the edge but increased Pages error to 40,899 / 36,560.
 The earlier offscreen 2× Metal measurement matched the Chromium gap at
 29 device pixels. A real 2× window was unavailable.
 
-The same 1× scene has different reference pixels across the two browsers.
-One CoreText atlas and blend mode cannot match both. Native WebKit's
-default smoothing reproduces the extra row before any Metal atlas work,
-and the tested changes that remove it lose coverage or increase error.
+At the captured positions, the extra row in Metal comes from the dot of
+the 24 px Inter Black `i` in “heading”. At (461, 447), direct CoreText
+changes the background RGB (0, 43, 54) to (39, 76, 85). With
+the same foreground, background, and glyph positions, toggling
+`CGContextSetShouldSmoothFonts` from on to off reduced the maximum edge
+channel delta from 39 to 0. The same toggle reduced direct-draw Pages
+coverage from 180.724 / 214.375 to 159.493 / 158.300 and increased dark
+mixed h2 RGB error against Chromium from 56,574 to 103,611.
+
+Keep font smoothing enabled in the macOS [CoreText rasterizer]. This
+keeps the 13 px dark ink gap measured with WebKit's default smoothing and
+preserves Pages coverage and device-pixel baselines. The browsers
+produce different reference pixels for the same 1× fixture, so a single
+output cannot exactly match both.
+
+[CoreText rasterizer]: https://github.com/logseq/lui/blob/b67b1684693b7af88fac992d069ebb8b43f844df/platform/native/lui_text/lui_text_coretext.c#L1057-L1084
 
 ### macOS live resize follow-up
 
