@@ -402,9 +402,10 @@ mixed h2 RGB error against Chromium from 56,574 to 103,611.
 
 Keep font smoothing enabled in the macOS [CoreText rasterizer]. This
 keeps the 13 px dark ink gap measured with WebKit's default smoothing and
-preserves Pages coverage and device-pixel baselines. The browsers
-produce different reference pixels for the same 1× fixture, so a single
-output cannot exactly match both.
+preserves Pages coverage. Logseq's device-pixel baseline rounding is
+independent of this rasterization setting. The browsers produce
+different reference pixels for the same 1× fixture, so a single output
+cannot exactly match both.
 
 [CoreText rasterizer]: https://github.com/logseq/lui/blob/b67b1684693b7af88fac992d069ebb8b43f844df/platform/native/lui_text/lui_text_coretext.c#L1057-L1084
 
