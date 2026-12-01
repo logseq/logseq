@@ -1034,13 +1034,30 @@ frame in the same VM. The immediate-cache option still took seconds.
 The thumbnail API spent 2–4 seconds obtaining each decoded frame.
 ImageIO's animation callback accepted the file, but the first three
 callbacks arrived at approximately 7.14, 11.21 and 15.40 seconds.
-These measurements put the delay before the shared scheduler can
-present the next pixels. Predecoding a whole sequence would delay
-playback startup and require keeping the sequence's decoded frames
-within the shared budget. Playback still needs an ImageIO measurement
-on physical hardware or a decoder that supplies frames at the
-declared cadence with bounded memory. The macOS host still shows a
-static preview.
+The signed prototype already queues the next frame on the shared
+animation executor. In a standalone follow-up, using one to three
+independent ImageIO sources on background workers still missed at
+least four of five deadlines when the three-frame sequence started
+as soon as frame zero was ready. The first frame was ready in about
+2.2 seconds. The fastest complete first pass took 6.16 seconds, and
+the five-frame sample took 10.13 seconds with two workers. Caching
+every decoded frame could preserve timing after that initial wait.
+At the 2,048 × 2,048 canvas boundary, each retained RGBA frame alone
+would use 16 MiB of the 128 MiB shared animation budget. Incremental
+ImageIO loading and direct pixel-provider reads also took about two
+seconds per frame. AVFoundation could not open the original AVIF as
+a video asset.
+
+A visible standalone WKWebView showed both AVIF plays with
+approximately 0.51-, 1.23-, and 0.31-second holds on the first play.
+It also rendered the five-frame red/blue sample with approximately
+two- and three-second color holds. That path exposed no WebCodecs
+`ImageDecoder` interface. Offscreen snapshots advanced but had
+longer holds in parts of the loop and returned opaque pixels in
+transparent areas with a clear page background. The native image
+pipeline still needs a decoder that yields timely, alpha-preserving
+frames within its budget. The macOS host still shows a static
+preview. ImageIO timing on physical hardware remains unverified.
 
 A separate timed `.heics` sample with an `msf1` brand appeared as a
 filename in both the earlier signed baseline and the signed prototype.
@@ -1052,7 +1069,8 @@ reported one total play.
 
 [Signed AVIF and HEIF evidence](https://app.devin.ai/sessions/1b270ce9732e481f869211815c018246?testRecording=24d153f2-608f-4a87-a4bb-0b47c6858e98) ·
 [Tested ImageIO patch](https://app.devin.ai/attachments/8b2b1b9c-6b3e-4ca1-8add-c66877475811/imageio-candidate.patch) ·
-[Three-frame AVIF fixture](https://app.devin.ai/attachments/c86790cb-560d-4654-beb7-f37b3cd182cd/alpha-two-plays.avif)
+[Three-frame AVIF fixture](https://app.devin.ai/attachments/c86790cb-560d-4654-beb7-f37b3cd182cd/alpha-two-plays.avif) ·
+[Predecode and WebKit probes](https://app.devin.ai/attachments/418a9a05-5fc8-448e-8a91-52ba37983656/avif-predecode-evidence.tar.gz)
 
 ### Full-page PNG export after scrolling
 
