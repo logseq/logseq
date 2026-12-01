@@ -1,7 +1,7 @@
 (* Embedded webviews for the self-drawn host.
 
    This module owns the node-keyed lifetime of provider iframes and
-   HTTP(S) video players. On Wayland, the scene draws WPE frames and the
+   HTTP(S) media players. On Wayland, the scene draws WPE frames and the
    host routes SDL input. Other platforms use native subviews over the scene. *)
 
 open Lui_scene
@@ -13,7 +13,7 @@ type env = {
   occluded : int -> rect -> bool;
 }
 
-type content = Embed of string option | Video
+type content = Embed of string option | Audio | Video
 
 type state = {
   id : int;
@@ -126,7 +126,7 @@ let youtube_source source =
 let youtube_embed state =
   match state.content with
   | Embed _ -> youtube_source state.source
-  | Video -> false
+  | Audio | Video -> false
 
 let hosted_youtube source sandbox =
   (* Navigate the app's YouTube embeds to the wrapper used by Logseq mobile.
@@ -240,8 +240,8 @@ let escape_html s =
   Buffer.contents b
 
 let http_source s =
-  (String.length s > 8 && String.sub s 0 8 = "https://")
-  || (String.length s > 7 && String.sub s 0 7 = "http://")
+  (String.length s > 8 && Str_util.starts_with_ci s "https://")
+  || (String.length s > 7 && Str_util.starts_with_ci s "http://")
 
 let youtube_driver frame_id start =
   let start_script =
@@ -288,13 +288,13 @@ let wrapper_html ?sandbox source =
      else "")
   ^ "</body></html>"
 
-let video_html source =
+let media_html ~tag ~attributes source =
   "<!doctype html><html><head><meta charset=\"utf-8\">\
    <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; media-src http: https:; style-src 'unsafe-inline'\">\
    <style>html,body{margin:0;height:100%;background:#000}\
-   video{display:block;width:100%;height:100%}</style></head>\
-   <body><video controls playsinline preload=\"metadata\" src=\""
-  ^ escape_html source ^ "\"></video></body></html>"
+   audio,video{display:block;width:100%;height:100%}</style></head><body><"
+  ^ tag ^ " controls" ^ attributes ^ " preload=\"metadata\" src=\""
+  ^ escape_html source ^ "\"></" ^ tag ^ "></body></html>"
 
 let base_url = "https://logseq.com/"
 
@@ -363,7 +363,8 @@ let close_view state =
   | None -> ()
 
 let webview_source source = function
-  | Video -> Lui_webview.Html (video_html source, "")
+  | Audio -> Lui_webview.Html (media_html ~tag:"audio" ~attributes:"" source, "")
+  | Video -> Lui_webview.Html (media_html ~tag:"video" ~attributes:" playsinline" source, "")
   | Embed sandbox ->
     match hosted_youtube source sandbox with
     | Some (url, _) -> Lui_webview.Url url
@@ -504,7 +505,7 @@ let forward_sdl_event t ~hit_path raw (event : Lui_sdl3.Event.event) =
      | _ -> false)
   | Mouse_wheel _ ->
     (match hit t.pointer with
-     | Some { content = Video; _ } -> false
+     | Some { content = (Audio | Video); _ } -> false
      | target -> send target)
   | Key_down _ | Key_up _ | Text_input _ | Text_editing _ ->
     (match t.focused with
@@ -610,6 +611,7 @@ let paint t ctx store node frame =
   paint_source t (Embed (sandbox_of store id)) (source_of store id) ctx store node frame
 
 let paint_video t source = paint_source t Video source
+let paint_audio t source = paint_source t Audio source
 
 let seek_youtube t id seconds =
   let seconds = max 0 seconds in
@@ -651,7 +653,7 @@ let drain_state state =
           log "webview finish id=%d url=%s" state.id url;
           (match (match state.content with
                   | Embed sandbox -> hosted_youtube state.source sandbox
-                  | Video -> None) with
+                  | Audio | Video -> None) with
            | Some (url, start) ->
                let expected_url = Yojson.Safe.to_string (`String url) in
                (* WebView2 does not include the URL in Did_finish. Check it
@@ -700,7 +702,9 @@ let end_frame t store =
   Hashtbl.filter_map_inplace
     (fun id state ->
       if not (Lui_store.mem store id)
-         || (state.content = Video && not (http_source (source_of store id))) then begin
+         || (match state.content with
+             | Audio | Video -> not (http_source (source_of store id))
+             | Embed _ -> false) then begin
         log "webview destroy detached id=%d src=%s" id state.source;
         hide t state;
         close_view state;

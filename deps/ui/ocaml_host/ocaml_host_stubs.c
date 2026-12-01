@@ -504,6 +504,8 @@ CAMLprim value logseq_native_set_ime_character_rects(value id_v, value marked_v,
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <CoreGraphics/CoreGraphics.h>
+#include <CoreMedia/CMTime.h>
+#include <math.h>
 
 typedef struct { unsigned long location, length; } LogseqImeRange;
 typedef struct { double x, y, h, wrap_edge; } LogseqImeCaret;
@@ -5404,7 +5406,165 @@ static enum logseq_publish_status logseq_publish_image_linux(const uint8_t *data
 
 #endif
 
-#if !defined(__linux__)
+#if defined(__APPLE__)
+
+/* HTTP audio uses AVPlayer's asynchronous, range-capable transport. The
+   bundle's media-only ATS key applies here while WebKit keeps its policy. */
+static id *logseq_http_audio_players;
+static size_t logseq_http_audio_capacity;
+
+static id logseq_av_object(id receiver, const char *selector) {
+  return ((id (*)(id, SEL))objc_msgSend)(receiver, sel_registerName(selector));
+}
+
+static void logseq_av_action(id receiver, const char *selector) {
+  ((void (*)(id, SEL))objc_msgSend)(receiver, sel_registerName(selector));
+}
+
+static long logseq_av_integer(id receiver, const char *selector) {
+  return ((long (*)(id, SEL))objc_msgSend)(receiver, sel_registerName(selector));
+}
+
+static double logseq_av_seconds(id receiver, const char *selector) {
+  CMTime time;
+#if defined(__x86_64__)
+  ((void (*)(CMTime *, id, SEL))objc_msgSend_stret)(&time, receiver,
+    sel_registerName(selector));
+#else
+  time = ((CMTime (*)(id, SEL))objc_msgSend)(receiver, sel_registerName(selector));
+#endif
+  return CMTIME_IS_NUMERIC(time) && time.timescale > 0
+    ? (double)time.value / time.timescale : 0;
+}
+
+static void logseq_av_seek(id player, double seconds) {
+  /* Keep this C stub linkable in host tests that do not link CoreMedia. */
+  CMTime zero = { .timescale = 1000, .flags = kCMTimeFlags_Valid };
+  CMTime time = zero;
+  time.value = llround(fmin(seconds * time.timescale, INT_MAX));
+  ((void (*)(id, SEL, CMTime, CMTime, CMTime))objc_msgSend)(player,
+    sel_registerName("seekToTime:toleranceBefore:toleranceAfter:"), time, zero, zero);
+}
+
+static id logseq_av_player(value handle_v) {
+  size_t handle = Long_val(handle_v);
+  if (handle >= logseq_http_audio_capacity || !logseq_http_audio_players[handle])
+    caml_invalid_argument("Invalid HTTP audio player");
+  return logseq_http_audio_players[handle];
+}
+
+CAMLprim value logseq_native_media_open(value source_v, value video_v) {
+  CAMLparam2(source_v, video_v);
+  if (Bool_val(video_v)) caml_failwith("Native HTTP video uses a webview");
+
+  size_t handle = 0;
+  while (handle < logseq_http_audio_capacity && logseq_http_audio_players[handle]) handle++;
+  if (handle == logseq_http_audio_capacity) {
+    size_t capacity = handle ? 2 * handle : 8;
+    id *players = realloc(logseq_http_audio_players, capacity * sizeof(*players));
+    if (!players) caml_raise_out_of_memory();
+    memset(players + handle, 0, (capacity - handle) * sizeof(*players));
+    logseq_http_audio_players = players;
+    logseq_http_audio_capacity = capacity;
+  }
+
+  CFURLRef url = CFURLCreateWithBytes(NULL, (const UInt8 *)String_val(source_v),
+    caml_string_length(source_v), kCFStringEncodingUTF8, NULL);
+  if (!url) caml_invalid_argument("Invalid HTTP audio URL");
+  CFStringRef scheme = CFURLCopyScheme(url);
+  CFStringRef host = CFURLCopyHostName(url);
+  bool valid = scheme && host && CFStringGetLength(host) > 0
+    && CFStringCompare(scheme, CFSTR("http"), kCFCompareCaseInsensitive) == kCFCompareEqualTo;
+  if (host) CFRelease(host);
+  if (scheme) CFRelease(scheme);
+  if (!valid) {
+    CFRelease(url);
+    caml_invalid_argument("Invalid HTTP audio URL");
+  }
+  id player_class = (id)objc_getClass("AVPlayer");
+  id player = ((id (*)(id, SEL, id))objc_msgSend)(logseq_av_object(player_class, "alloc"),
+    sel_registerName("initWithURL:"), (id)url);
+  CFRelease(url);
+  if (!player) caml_failwith("Cannot create AVPlayer");
+  logseq_http_audio_players[handle] = player;
+  CAMLreturn(Val_long(handle));
+}
+
+CAMLprim value logseq_native_media_close(value handle_v) {
+  CAMLparam1(handle_v);
+  id player = logseq_av_player(handle_v);
+  logseq_http_audio_players[Long_val(handle_v)] = nil;
+  logseq_av_action(player, "pause");
+  ((void (*)(id, SEL, id))objc_msgSend)(player, sel_registerName("replaceCurrentItemWithPlayerItem:"), nil);
+  logseq_av_action(player, "release");
+  CAMLreturn(Val_unit);
+}
+
+CAMLprim value logseq_native_media_set_playing(value handle_v, value playing_v) {
+  CAMLparam2(handle_v, playing_v);
+  id player = logseq_av_player(handle_v);
+  if (Bool_val(playing_v)) {
+    double duration = logseq_av_seconds(logseq_av_object(player, "currentItem"), "duration");
+    if (duration > 0 && logseq_av_seconds(player, "currentTime") >= duration)
+      logseq_av_seek(player, 0);
+    logseq_av_action(player, "play");
+  } else {
+    logseq_av_action(player, "pause");
+  }
+  CAMLreturn(Val_unit);
+}
+
+CAMLprim value logseq_native_media_playing(value handle_v) {
+  CAMLparam1(handle_v);
+  /* AVPlayerTimeControlStatusPaused is 0. Waiting to buffer is also
+     cancellable through the Pause button. */
+  CAMLreturn(Val_bool(logseq_av_integer(logseq_av_player(handle_v), "timeControlStatus") != 0));
+}
+
+static long logseq_av_milliseconds(id receiver, const char *selector) {
+  double seconds = logseq_av_seconds(receiver, selector);
+  if (!isfinite(seconds) || seconds <= 0) return 0;
+  return (long)fmin(seconds * 1000, INT_MAX);
+}
+
+CAMLprim value logseq_native_media_position(value handle_v) {
+  CAMLparam1(handle_v);
+  CAMLlocal1(result_v);
+  id player = logseq_av_player(handle_v);
+  long position = logseq_av_milliseconds(player, "currentTime");
+  long duration = logseq_av_milliseconds(logseq_av_object(player, "currentItem"), "duration");
+  result_v = caml_alloc_tuple(2);
+  Store_field(result_v, 0, Val_long(position));
+  Store_field(result_v, 1, Val_long(duration));
+  CAMLreturn(result_v);
+}
+
+CAMLprim value logseq_native_media_seek_ratio(value handle_v, value ratio_v) {
+  CAMLparam2(handle_v, ratio_v);
+  id player = logseq_av_player(handle_v);
+  double duration = logseq_av_seconds(logseq_av_object(player, "currentItem"), "duration");
+  if (duration > 0) logseq_av_seek(player, duration * fmax(0, fmin(1, Double_val(ratio_v))));
+  CAMLreturn(Val_unit);
+}
+
+CAMLprim value logseq_native_media_error(value handle_v) {
+  CAMLparam1(handle_v);
+  id player = logseq_av_player(handle_v);
+  id failed = logseq_av_object(player, "currentItem");
+  /* AVPlayerItemStatusFailed and AVPlayerStatusFailed both have value 2. */
+  if (logseq_av_integer(failed, "status") != 2) failed = player;
+  if (logseq_av_integer(failed, "status") != 2) CAMLreturn(caml_copy_string(""));
+  long code = logseq_av_integer(logseq_av_object(failed, "error"), "code");
+  char message[80];
+  snprintf(message, sizeof(message), "AVPlayer failed (%ld)", code);
+  CAMLreturn(caml_copy_string(message));
+}
+
+CAMLprim value logseq_native_media_frame(value handle_v, value seen_generation_v) {
+  caml_failwith("Native HTTP audio has no video frames");
+}
+
+#elif !defined(__linux__)
 
 CAMLprim value logseq_native_media_open(value source_v, value video_v) {
   caml_failwith("Native media playback is unsupported on this platform");
@@ -5419,6 +5579,19 @@ CAMLprim value logseq_native_media_frame(value handle_v, value seen_generation_v
 CAMLprim value logseq_native_media_error(value handle_v) { CAMLparam1(handle_v); CAMLreturn(caml_alloc_initialized_string(0, "")); }
 
 #endif
+
+CAMLprim value logseq_native_media_pending(value handle_v) {
+#if defined(__APPLE__)
+  id player = logseq_av_player(handle_v);
+  id item = logseq_av_object(player, "currentItem");
+  /* AVPlayerItemStatusUnknown is 0. A player failure also ends loading. */
+  return Val_bool(logseq_av_integer(item, "status") == 0 &&
+    logseq_av_integer(player, "status") != 2);
+#else
+  (void)handle_v;
+  return Val_false;
+#endif
+}
 
 /* Binary clipboard payloads are retained by SDL until another owner replaces
    them. Each write gets an independent allocation so replacement cleanup can
