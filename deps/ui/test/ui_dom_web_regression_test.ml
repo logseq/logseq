@@ -58,6 +58,24 @@ let video_fixture : unit -> Js.Json.t = [%mel.raw {|
 |}]
 external video_phase : Js.Json.t -> string -> unit = "phase" [@@mel.send]
 
+let test_external_media_urls () =
+  let cases =
+    [ "single-slash HTTP", "http:/example.test/clip.mp3",
+      Some "http://example.test/clip.mp3"
+    ; "tab in the HTTP scheme", "http:\t//example.test/clip.mp3",
+      Some "http://example.test/clip.mp3"
+    ; "padded uppercase HTTPS with an encoded query",
+      " HTTPS://example.test/clip.mp4?sig=%2b%2F%3D&literal=%2520%26 ",
+      Some "https://example.test/clip.mp4?sig=%2b%2F%3D&literal=%2520%26"
+    ; "invalid authority", "http://[bad]/clip.mp3", None
+    ; "unsupported scheme", "ftp://example.test/clip.mp3", None
+    ]
+  in
+  List.iter (fun (label, source, expected) ->
+    check ("External media source selection for " ^ label)
+      (Asset_dom.external_http_media_url source = expected))
+    cases
+
 let test_video_player () =
   let fixture = video_fixture () in
   Fun.protect ~finally:(fun () -> video_phase fixture "restore") (fun () ->
@@ -232,6 +250,7 @@ let run () =
   Keymap_data.reload_shortcuts ();
   test_calc_output ();
   test_video_player ();
+  test_external_media_urls ();
   let raw=clipboard_event () in
   attach_clipboard_owner raw;
   let clip=Ui_dom_web.ev_of raw in

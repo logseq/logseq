@@ -617,6 +617,14 @@ let audio_exts =
 
 let video_exts = [ "mp4"; "webm"; "mov"; "flv"; "avi"; "mkv" ]
 
+let external_http_media_url source =
+  match Webapi.Url.make source with
+  | exception _ -> None
+  | url ->
+      match Webapi.Url.protocol url with
+      | "http:" | "https:" -> Some (Webapi.Url.href url)
+      | _ -> None
+
 (* cljs asset-link non-image branches: <audio>/<video> for media,
    a.asset-ref[href][download] for everything else — the elements ride
    the dom channel since controls/src/download/href have no props *)
@@ -637,14 +645,15 @@ let file_block uuid (b : Model.block) : t =
     || (ext = "webm" && Str_util.starts_with b.Model.block_title "Audio-")
   in
   let is_video = List.mem ext video_exts in
-  let external_url = Option.map String.trim b.Model.block_asset_url in
+  let external_url =
+    if is_audio || is_video then
+      Option.bind b.Model.block_asset_url external_http_media_url
+    else None
+  in
   let url =
     match external_url with
-    | Some url when (is_audio || is_video)
-                    && (Str_util.starts_with_ci url "http://"
-                        || Str_util.starts_with_ci url "https://") ->
-        Signal.constant context.Lui_ui.ui_scheduler url
-    | _ -> Signal.value (asset_url_sig ~mime:(mime_of_ext ext) uuid file context)
+    | Some url -> Signal.constant context.Lui_ui.ui_scheduler url
+    | None -> Signal.value (asset_url_sig ~mime:(mime_of_ext ext) uuid file context)
   in
   let src_attrs base =
     Logseq_el.attrs_signal url (fun u ->
