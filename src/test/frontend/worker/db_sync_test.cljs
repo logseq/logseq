@@ -6716,6 +6716,37 @@
             (is (= local-title (:block/title (d/entity @conn [:block/uuid block-uuid]))))
             (is (= 1 (count pending)))))))))
 
+(deftest rebase-preserves-pending-order-repair-test
+  (let [{:keys [conn client-ops-conn child1 child2]} (setup-parent-child)
+        child1-ref [:block/uuid (:block/uuid child1)]
+        child2-ref [:block/uuid (:block/uuid child2)]
+        original-order (:block/order child1)
+        fixed-order "az"
+        repair [[:db/add child1-ref :block/order fixed-order]]
+        remote-edit [[:db/add child2-ref :block/title "remote child"]]
+        server-conn (d/conn-from-db @conn)
+        tx-id (random-uuid)]
+    (d/transact! conn repair)
+    (with-datascript-conns conn client-ops-conn
+      (fn []
+        (seed-client-op-txs!
+         test-repo
+         [{:db-sync/tx-id tx-id
+           :db-sync/outliner-op :fix
+           :db-sync/normalized-tx-data repair
+           :db-sync/reversed-tx-data [[:db/add child1-ref :block/order original-order]]}])
+        (d/transact! server-conn remote-edit)
+        (#'sync-apply/apply-remote-txs! test-repo nil [{:tx-data remote-edit}])
+        (let [pending (#'sync-apply/pending-txs test-repo)]
+          (is (= [[tx-id :fix]] (mapv (juxt :tx-id :outliner-op) pending)))
+          (doseq [{:keys [tx]} pending]
+            (d/transact! server-conn tx))
+          (is (= fixed-order
+                 (:block/order (d/entity @server-conn child1-ref))
+                 (:block/order (d/entity @conn child1-ref))))
+          (is (= (sync-checksum/recompute-checksum @server-conn)
+                 (sync-checksum/recompute-checksum @conn))))))))
+
 (deftest rebase-keeps-fix-pending-tx-with-empty-reversed-data-test
   (testing "schema fix txs with no reverse data should not be replayed as local rebases"
     (let [{:keys [conn client-ops-conn parent child1]} (setup-parent-child)

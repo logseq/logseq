@@ -297,9 +297,11 @@
 
 (defn- tx-meta-outliner-op
   [tx-meta]
-  (or (:outliner-op tx-meta)
-      (when (:db-migrate? tx-meta)
-        :db-migrate)))
+  (if (= :fix (:original-outliner-op tx-meta))
+    :fix
+    (or (:outliner-op tx-meta)
+        (when (:db-migrate? tx-meta)
+          :db-migrate))))
 
 (defn- apply-tx-meta
   [remote-tx]
@@ -1649,7 +1651,10 @@
 
 (defn- rebase-local-op!
   [_repo conn local-tx rebase-db-before]
-  (if (= :fix (:outliner-op local-tx))
+  ;; Built-in repairs are queued for upload without changing the local DB.
+  ;; Reversible repairs changed the DB and must replay after the rollback.
+  (if (and (= :fix (:outliner-op local-tx))
+           (empty? (:reversed-tx local-tx)))
     {:tx-id (:tx-id local-tx)
      :status :kept}
     (let [{:keys [forward-ops inverse-ops]} (rebase-history-ops local-tx rebase-db-before)
