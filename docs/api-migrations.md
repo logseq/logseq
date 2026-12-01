@@ -1,5 +1,23 @@
 # Plugin API Migrations
 
+## Native PDF viewer
+
+The native PDF extension scrolls through adjacent pages and reports the current
+page through `pdf-scroll-page` with `page` (one-based) and `pageRequest` (the
+current navigation revision). Persist the page from this event and echo it in
+`page` without increasing `page_request`. For an explicit jump, for example
+from the pager or a bookmark, publish the target `page` and increment
+`page_request` so the host moves the viewport.
+
+Settings opens the shared metadata dialog through `pdf-metadata`. The `rows`
+object contains available standard PDF Info fields, catalog language, and
+file format version. Advanced PDF.js document flags and XMP fields are outside
+this native metadata view.
+
+Native Popout uses independent processes. A detached viewer starts on the
+embedded viewer's page and navigates independently. Dock closes the detached
+viewer. Web moves the viewing session between its parent and child windows.
+
 ## LUI route publication
 
 `App.onRouteChanged` for page, journal and All Pages navigation runs after

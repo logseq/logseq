@@ -12,4 +12,7 @@ val search :
   (int * box list) array
 val outline : string -> bookmark list
 
+(** PDF version, catalog language and populated standard document info fields. *)
+val metadata : string -> (string * string) list
+
 val reset_for_tests : unit -> unit
