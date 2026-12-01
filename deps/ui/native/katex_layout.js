@@ -14,10 +14,30 @@
     return isFinite(n) ? n : 0;
   }
 
-  function horizontalExtra(node) {
+  /* The sizing classes select a TeX font size, independent of the
+     largest glyph in the subtree (node.maxFontSize). */
+  var fontScales = [0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.2, 1.44, 1.728, 2.074, 2.488];
+
+  function fontScaleOf(node, inherited) {
+    if (has(node, "sizing")) {
+      for (var i = 0; i < fontScales.length; i++) {
+        if (has(node, "size" + (i + 1))) return fontScales[i];
+      }
+    }
+    return inherited;
+  }
+
+  function arrowPadding(node, scale, side) {
+    if (has(node, "x-arrow-pad")) return 0.5 * scale;
+    if (has(node, "cd-arrow-pad")) return (side === "left" ? 0.27778 : 0.55556) * scale;
+    return 0;
+  }
+
+  function horizontalExtra(node, scale) {
     var s = node.style || {};
     return em(s.marginLeft) + em(s.marginRight) +
-      em(s.paddingLeft) + em(s.paddingRight);
+      em(s.paddingLeft) + em(s.paddingRight) +
+      arrowPadding(node, scale, "left") + arrowPadding(node, scale, "right");
   }
 
   function explicitWidth(node) {
@@ -47,6 +67,14 @@
       }
     }
     return 0;
+  }
+
+  function delimiterSizeOf(node) {
+    if (has(node, "delimsizinginner")) {
+      if (has(node, "delim-size1")) return 1;
+      if (has(node, "delim-size4")) return 4;
+    }
+    return fixedDelimiterSize(node);
   }
 
   function fontOf(node, inheritedDelimiterSize) {
@@ -136,24 +164,26 @@
     return false;
   }
 
-  function widthOf(node) {
+  function widthOf(node, inheritedScale) {
     if (!node || isInvisible(node)) return 0;
     if (isSymbol(node)) return symbolWidth(node);
     if (isZeroWidthBox(node) || isLine(node) || isStretchySvg(node)) return 0;
     if (isSvg(node)) return em((node.attributes || {}).width);
-    if (has(node, "mspace")) return em((node.style || {}).marginRight);
     if (has(node, "nulldelimiter")) return 0.12;
     if (has(node, "frac-line") || has(node, "overline-line") ||
         has(node, "underline-line") || has(node, "hline")) return 0;
     var fixed = explicitWidth(node);
     var children = node.children || [];
+    var scale = fontScaleOf(node, inheritedScale);
     var i, total = 0;
     if (has(node, "vlist") || has(node, "vlist-r") || has(node, "vlist-t")) {
-      for (i = 0; i < children.length; i++) total = Math.max(total, widthOf(children[i]));
+      for (i = 0; i < children.length; i++) total = Math.max(total, widthOf(children[i], scale));
     } else {
-      for (i = 0; i < children.length; i++) total += widthOf(children[i]);
+      for (i = 0; i < children.length; i++) total += widthOf(children[i], scale);
     }
-    total += horizontalExtra(node);
+    total += horizontalExtra(node, scale);
+    /* Explicit spaces can contain a nonbreaking space or use a negative kern. */
+    if (has(node, "mspace")) return total;
     if (has(node, "root")) total += 5 / 18 - 10 / 18;
     if (fixed > total) total = fixed;
     return total;
@@ -181,17 +211,20 @@
   function layout(node, x, baseline, out, ctx) {
     if (!node || isInvisible(node)) return;
     var i, children, cursor, child, width;
+    var scale = fontScaleOf(node, ctx.fontScale);
     x += em((node.style || {}).left);
 
     if (has(node, "llap") || has(node, "rlap") || has(node, "clap")) {
       children = node.children || [];
       for (i = 0; i < children.length; i++) {
         if (has(children[i], "inner")) {
-          var innerWidth = widthOf(children[i]);
+          var innerWidth = widthOf(children[i], scale);
           var innerX = x;
           if (has(node, "llap")) innerX = x - innerWidth;
           else if (has(node, "clap")) innerX = x - innerWidth / 2;
-          layout(children[i], innerX, baseline, out, {width: innerWidth, align: ctx.align, svgHeight: ctx.svgHeight});
+          layout(children[i], innerX, baseline, out,
+            {width: innerWidth, align: ctx.align, svgHeight: ctx.svgHeight,
+              fontScale: scale, delimiterSize: ctx.delimiterSize});
           return;
         }
       }
@@ -324,7 +357,7 @@
         /* makeVList stores top = -pstrut - bottom - depth, so the child
            baseline is simply -top - pstrut in positive-up coordinates. */
         var childBaseline = baseline - em(ws.top) - pstrut;
-        var childWidth = widthOf(child);
+        var childWidth = widthOf(child, scale);
         var offset = em(ws.marginLeft);
         var stretchChild = has(child, "stretchy") ||
           has(child, "frac-line") || has(child, "overline-line") ||
@@ -333,7 +366,7 @@
         if (!stretchChild && rowAlign === "center") offset += Math.max(0, (ctx.width - childWidth) / 2);
         else if (!stretchChild && rowAlign === "right") offset += Math.max(0, ctx.width - childWidth);
         /* Alignment positions this row. Nested stacks align their own rows. */
-        var nextCtx = {width: ctx.width, align: "left", svgHeight: ctx.svgHeight};
+        var nextCtx = {width: ctx.width, align: "left", svgHeight: ctx.svgHeight, fontScale: scale};
         if (has(child, "hide-tail")) nextCtx.svgHeight = em((child.style || {}).height) || node.height || 1;
         layout(child, x + offset, childBaseline, out, nextCtx);
       }
@@ -366,15 +399,18 @@
     var childBaseline = baseline - top;
     var align = ctx.align;
     if (has(node, "mfrac") || has(node, "col-align-c") ||
-        has(node, "mover") || has(node, "munder")) align = "center";
+        has(node, "mover") || has(node, "munder") || has(node, "x-arrow")) align = "center";
     if (has(node, "col-align-r")) align = "right";
     if (has(node, "col-align-l") || has(node, "svg-align")) align = "left";
 
     children = node.children || [];
-    var startX = x + em((node.style || {}).marginLeft) + em((node.style || {}).paddingLeft) + (has(node, "root") ? 5 / 18 : 0);
+    var arrowLeft = arrowPadding(node, scale, "left");
+    var arrowRight = arrowPadding(node, scale, "right");
+    var startX = x + em((node.style || {}).marginLeft) + em((node.style || {}).paddingLeft) +
+      arrowLeft + (has(node, "root") ? 5 / 18 : 0);
     cursor = startX;
     var lineBaseline = childBaseline;
-    var ownWidth = widthOf(node);
+    var ownWidth = widthOf(node, scale) - arrowLeft - arrowRight;
     if (ownWidth === 0 && (containsLine(node) || containsStretchySvg(node)) && ctx.width > 0) ownWidth = ctx.width;
     var nodeSvgHeight = em((node.style || {}).height) || ctx.svgHeight;
     if (has(node, "stretchy")) {
@@ -382,12 +418,12 @@
       for (i = 0; i < children.length; i++) {
         var slice = stretchySlice(children[i]);
         layout(children[i], startX + slice[0] * stretchyWidth, childBaseline, out,
-          {width: slice[1] * stretchyWidth, align: align, svgHeight: nodeSvgHeight});
+          {width: slice[1] * stretchyWidth, align: align, svgHeight: nodeSvgHeight, fontScale: scale});
       }
       return;
     }
     /* KaTeX sets the delimiter font on the span enclosing the glyph. */
-    var delimiterSize = fixedDelimiterSize(node) || ctx.delimiterSize;
+    var delimiterSize = delimiterSizeOf(node) || ctx.delimiterSize;
     for (i = 0; i < children.length; i++) {
       child = children[i];
       if (has(child, "newline")) {
@@ -395,8 +431,9 @@
         lineBaseline -= 1;
         continue;
       }
-      width = widthOf(child);
-      var childCtx = {width: width, align: align, svgHeight: nodeSvgHeight, delimiterSize: delimiterSize};
+      width = widthOf(child, scale);
+      var childCtx = {width: width, align: align, svgHeight: nodeSvgHeight, fontScale: scale,
+        delimiterSize: delimiterSize};
       if (has(node, "vlist") || has(node, "mfrac")) childCtx.width = ownWidth;
       if (has(node, "hide-tail")) childCtx.width = ctx.width;
       else if (has(child, "frac-line") || has(child, "overline-line") ||
@@ -423,8 +460,8 @@
     var html = findHtml(node);
     if (!html) throw new Error("KaTeX HTML tree is missing");
     var out = {items: []};
-    var width = widthOf(html);
-    layout(html, 0, 0, out, {width: width, align: "left", svgHeight: 1});
+    var width = widthOf(html, 1);
+    layout(html, 0, 0, out, {width: width, align: "left", svgHeight: 1, fontScale: 1});
     var newlineCount = 0;
     (html.children || []).forEach(function (child) {
       if (has(child, "newline")) newlineCount += 1;
