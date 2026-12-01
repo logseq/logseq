@@ -1212,23 +1212,26 @@ let unfavorite st uuid =
 
 (* affected-keys gating: page-set tags (membership/lookup/rename/
    journal/recycle/class changes) refresh the lists; a right-sidebar
-   item refreshes when its own entity/children key hits — a block edit
-   on the open page no longer refetches the whole sidebar *)
+   item refreshes when its root or an outliner descendant changes. *)
 let page_set_tags =
   [ "page-membership"; "page-lookup"; "route-page"; "journals"
   ; "recycle-roots"; "class-tree" ]
 
 let item_hits affected st =
+  let changed = Hashtbl.create (List.length affected) in
+  List.iter (function
+      | Wire.Array [ Wire.Keyword ("entity" | "children"); Wire.Uuid uuid ] ->
+          Hashtbl.replace changed uuid ()
+      | _ -> ())
+    affected;
+  let hit uuid = Hashtbl.mem changed uuid in
+  let rec block_hits (b : Model.block) =
+    Option.exists hit b.block_uuid || List.exists block_hits b.block_children
+  in
+  Hashtbl.length changed > 0 &&
   List.exists
     (fun (i : item) ->
-      match i.uuid with
-      | Some u ->
-          List.exists
-            (fun k ->
-              k = Subs_state.watch_key_uuid "entity" u
-              || k = Subs_state.watch_key_uuid "children" u)
-            affected
-      | None -> false)
+      Option.exists hit i.uuid || List.exists block_hits i.blocks)
     (Runtime.signal_get st.items)
 
 let navigation_hits affected pages =
