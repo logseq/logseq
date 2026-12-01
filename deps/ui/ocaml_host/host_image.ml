@@ -29,12 +29,49 @@ external webp_open : bytes -> int -> int -> webp_decoder * int * int = "logseq_n
 external webp_next : webp_decoder -> bool -> bytes * int = "logseq_native_webp_next"
 external webp_close : webp_decoder -> unit = "logseq_native_webp_close"
 
-type decoder_state = Available of webp_decoder | Decoding | Closed
+type gif_decoder
+external gif_open : bytes -> (gif_decoder * int * int) option = "logseq_native_gif_open"
+external gif_frame : gif_decoder -> int -> int -> int -> bytes * float = "logseq_native_gif_frame"
+external gif_close : gif_decoder -> unit = "logseq_native_gif_close"
+
+let animated_gif encoded =
+  let length = Bytes.length encoded in
+  if not Host_platform.is_macos || length < 13
+     || Lui_image.sniff encoded <> Some Lui_image.Gif
+  then false
+  else
+    let byte position = Bytes.get_uint8 encoded position in
+    let skip_color_table position flags =
+      if flags land 0x80 = 0 then position
+      else position + (3 lsl ((flags land 7) + 1)) in
+    let rec skip_sub_blocks position =
+      if position >= length then length
+      else
+        let size = byte position in
+        if size = 0 then position + 1
+        else skip_sub_blocks (position + 1 + size) in
+    (* Skip GIF blocks without copying the input or reserving decoder memory. *)
+    let rec find_second_image position seen_image =
+      if position >= length then false
+      else
+        match byte position with
+        | 0x21 -> find_second_image (skip_sub_blocks (position + 2)) seen_image
+        | 0x2c when position <= length - 10 ->
+            let data = skip_color_table (position + 10) (byte (position + 9)) in
+            data < length &&
+            (seen_image || find_second_image (skip_sub_blocks (data + 1)) true)
+        | _ -> false in
+    find_second_image (skip_color_table 13 (byte 10)) false
+
+type decoder =
+  | Webp of { handle : webp_decoder; mutable timestamp : int }
+  | Gif of { handle : gif_decoder; width : int; height : int; mutable index : int }
+
+type decoder_state = Available of decoder | Decoding | Closed
 type animation = {
   decoder : decoder_state Atomic.t;
   decoder_bytes : int;
   canvas_bytes : int Atomic.t;
-  mutable timestamp : int;
 }
 
 type animation_info = { width : int; height : int; frames : int; plays : int }
@@ -87,17 +124,45 @@ let open_animation encoded =
     if not (reserve_animation reserved) then Error "Native animation memory budget exhausted"
     else
       match webp_open encoded canvas_bytes orientation with
-      | decoder, frames, plays ->
+      | handle, frames, plays ->
+          let decoder = Webp { handle; timestamp = 0 } in
           Ok ({ decoder = Atomic.make (Available decoder); decoder_bytes;
-                canvas_bytes = Atomic.make canvas_bytes; timestamp = 0 },
+                canvas_bytes = Atomic.make canvas_bytes },
               { width; height; frames; plays })
       | exception exn ->
           release_reservation reserved;
           raise exn
   with Failure message -> Error message
 
+let open_gif_animation encoded =
+  let width = Bytes.get_uint16_le encoded 6 in
+  let height = Bytes.get_uint16_le encoded 8 in
+  if width = 0 || height = 0 || width > max_canvas_bytes / 4 / height then Ok None
+  else
+    let canvas_bytes = width * height * 4 in
+    let decoder_bytes = Bytes.length encoded + 4 * canvas_bytes in
+    let reserved = decoder_bytes + canvas_bytes in
+    (* Reserve before ImageIO copies the input. Outside the animation
+       budget the caller can still use the existing first-frame decoder. *)
+    if not (reserve_animation reserved) then Ok None
+    else
+      match gif_open encoded with
+      | None ->
+          release_reservation reserved;
+          Ok None
+      | Some (handle, frames, plays) ->
+          let decoder = Gif { handle; width; height; index = 0 } in
+          Ok (Some ({ decoder = Atomic.make (Available decoder); decoder_bytes;
+                      canvas_bytes = Atomic.make canvas_bytes },
+                    { width; height; frames; plays }))
+      | exception exn ->
+          release_reservation reserved;
+          match exn with Failure message -> Error message | _ -> raise exn
+
 let close_decoder animation decoder =
-  webp_close decoder;
+  (match decoder with
+   | Webp { handle; _ } -> webp_close handle
+   | Gif { handle; _ } -> gif_close handle);
   release_reservation animation.decoder_bytes
 
 let finish_animation animation =
@@ -119,14 +184,23 @@ let next_frame animation ~restart =
           then close_decoder animation decoder)
         (fun () ->
           try
-            let pixels, timestamp = webp_next decoder restart in
-            let delay = timestamp - (if restart then 0 else animation.timestamp) in
-            animation.timestamp <- timestamp;
+            let pixels, delay =
+              match decoder with
+              | Webp webp ->
+                  let pixels, timestamp = webp_next webp.handle restart in
+                  let delay = timestamp - (if restart then 0 else webp.timestamp) in
+                  webp.timestamp <- timestamp;
+                  pixels, float delay /. 1000.
+              | Gif gif ->
+                  let index = if restart then 0 else gif.index in
+                  let frame = gif_frame gif.handle index gif.width gif.height in
+                  gif.index <- index + 1;
+                  frame in
             (* Match browser handling of very short or zero frame delays. *)
-            let duration = if delay <= 10 then 0.1 else float delay /. 1000. in
+            let duration = if delay <= 0.01 then 0.1 else delay in
             Ok { pixels; duration }
           with Failure message -> Error message)
-  | _ -> Error "Animated WebP decoder unavailable"
+  | _ -> Error "Native animation decoder unavailable"
 
 let heif_brand brand =
   match brand with

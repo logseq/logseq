@@ -157,6 +157,61 @@ let bytes_of_hex value =
   Bytes.init (String.length value / 2) (fun index ->
     Char.chr (int_of_string ("0x" ^ String.sub value (index * 2) 2)))
 
+let () =
+  if Host_platform.is_macos then begin
+    (* Two plays of a transparent 6x6 GIF. The blue patch is cleared before
+       the green patch appears. Each frame lasts 1.5 seconds. *)
+    let encoded = bytes_of_hex (String.concat ""
+      [ "47494638396106000600810000000000ff00000000ff00ff0021ff0b4e45545343415045322e30030101000021f90405960000002c0000"
+      ; "00000600060000021c0c4110044110044110044110044110044110044110044110044110050021f90409960000002c0200020002000200"
+      ; "000204144551050021f90405960000002c04000400020002000002041cc77105003b" ]) in
+    (* Keep only the first image and end with a comment containing a comma,
+       the same byte as an image separator. *)
+    let static_gif = Bytes.cat (Bytes.sub encoded 0 93)
+      (Bytes.of_string "\x21\xfe\x01\x2c\x00\x3b") in
+    check "A single GIF frame bypasses the shared animation budget"
+      (not (Host_image.animated_gif static_gif));
+    let oversized = Bytes.copy encoded in
+    Bytes.set_uint16_le oversized 6 2049;
+    Bytes.set_uint16_le oversized 8 2049;
+    let executor, pump = Lui_resource.executor_queued () in
+    let source = function
+      | "oversized.gif" -> Lui_resource_loaders.Bytes oversized
+      | _ -> Lui_resource_loaders.Bytes encoded in
+    let images = Host_images.create ~executor
+      ~source ~on_change:ignore () in
+    Fun.protect ~finally:(fun () -> Host_images.dispose images) (fun () ->
+      let store = Lui_store.create () in
+      let patch = batch (add 1 "transparent.gif" @ add 2 "oversized.gif") in
+      Lui_store.apply_batch store patch;
+      Host_images.sync_batch images store patch;
+      let run_jobs () = ignore (pump ()); Host.drain () in
+      let tick now =
+        ignore (Host_images.tick images ~now ~visible:(fun _ -> true) ~on_frame:ignore);
+        run_jobs () in
+      run_jobs ();
+      let image = Option.get (Host_images.image_of images 1) in
+      let oversized_preview = Host_images.image_of images 2 in
+      check "GIF above the animation limit keeps a still preview" (Option.is_some oversized_preview);
+      let pixel x y = Bytes.sub_string image.ipix ((y * image.iw + x) * 4) 4 in
+      let clear = "\x00\x00\x00\x00" in
+      tick 0.;
+      tick 1.49;
+      check "GIF holds the transparent first frame for the declared delay"
+        (image.iw = 6 && image.ih = 6 && pixel 0 0 = "\xff\x00\x00\xff" && pixel 2 2 = clear);
+      tick 1.5;
+      check "GIF composites a partial frame at its canvas offset"
+        (pixel 0 0 = "\xff\x00\x00\xff" && pixel 2 2 = "\x00\x00\xff\xff");
+      tick 3.;
+      check "GIF disposal clears the previous patch to transparency"
+        (pixel 2 2 = clear && pixel 4 4 = "\x00\xff\x00\xff");
+      List.iter tick [4.5; 6.; 7.5; 12.];
+      check "GIF holds the final canvas after its two plays"
+        (image.iversion = 6 && pixel 4 4 = "\x00\xff\x00\xff");
+      check "The oversized GIF preview does not animate" ((Option.get oversized_preview).iversion = 1));
+    print_endline "native GIF playback timing, disposal and loop count: OK"
+  end
+
 let animation_fixture () =
   (* A red canvas, a partial blue patch disposed to transparency, then
      a disjoint green patch. Frame delays are 150, 250 and 350 ms. *)

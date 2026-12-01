@@ -123,30 +123,39 @@ let stage_preview encoded =
         raise exn
     with Sys_error message -> Error message)
 
-let decode ~defer_webp task encoded =
-  if Resource.task_cancelled task then Error "cancelled"
-  else if not (Host_image.animated_webp encoded) then
-    Result.map (fun image -> Still image) (Host_image.decode encoded)
-  else decode_animation (fun () ->
+let decode_first_frame task (decoder, (info : Host_image.animation_info)) =
+  let first =
     if Resource.task_cancelled task then Error "cancelled"
-    else if defer_webp then stage_preview encoded
-    else Result.bind (Host_image.open_animation encoded) (fun (decoder, info) ->
-      let first =
-        if Resource.task_cancelled task then Error "cancelled"
-        else Host_image.next_frame decoder ~restart:false in
-      match first with
-      | Ok frame when not (Resource.task_cancelled task) ->
-          let image = Lui_scene.new_image ~w:info.width ~h:info.height frame.pixels in
-          if info.frames = 1 then begin
-            Host_image.close_animation decoder;
-            Ok (Still image)
-          end else
-            Ok (Animated
-              { decoder; image; frames = info.frames; plays = info.plays; index = 0
-              ; remaining = frame.duration; deadline = None; next = Idle; owner_ids = [] })
-      | cancelled_or_failed ->
-          Host_image.close_animation decoder;
-          match cancelled_or_failed with Ok _ -> Error "cancelled" | Error message -> Error message))
+    else Host_image.next_frame decoder ~restart:false in
+  match first with
+  | Ok frame when not (Resource.task_cancelled task) ->
+      let image = Lui_scene.new_image ~w:info.width ~h:info.height frame.pixels in
+      if info.frames = 1 then begin
+        Host_image.close_animation decoder;
+        Ok (Still image)
+      end else
+        Ok (Animated
+          { decoder; image; frames = info.frames; plays = info.plays; index = 0
+          ; remaining = frame.duration; deadline = None; next = Idle; owner_ids = [] })
+  | cancelled_or_failed ->
+      Host_image.close_animation decoder;
+      match cancelled_or_failed with Ok _ -> Error "cancelled" | Error message -> Error message
+
+let decode ~defer_webp task encoded =
+  let still () = Result.map (fun image -> Still image) (Host_image.decode encoded) in
+  if Resource.task_cancelled task then Error "cancelled"
+  else if Host_image.animated_webp encoded then
+    decode_animation (fun () ->
+      if Resource.task_cancelled task then Error "cancelled"
+      else if defer_webp then stage_preview encoded
+      else Result.bind (Host_image.open_animation encoded) (decode_first_frame task))
+  else if not defer_webp && Host_image.animated_gif encoded then
+    decode_animation (fun () ->
+      if Resource.task_cancelled task then Error "cancelled"
+      else Result.bind (Host_image.open_gif_animation encoded) (function
+        | Some animation -> decode_first_frame task animation
+        | None -> still ()))
+  else still ()
 
 let sync_node t retired store id =
   let url =
