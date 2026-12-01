@@ -34,7 +34,8 @@ typedef struct {
   HRESULT error;
 } WindowsMedia;
 
-static WindowsMedia players[64];
+static WindowsMedia *players;
+static size_t player_capacity;
 static HMODULE mfplat;
 static BOOL com_initialized, mf_started;
 static HRESULT (WINAPI *mf_startup)(ULONG, DWORD);
@@ -184,9 +185,24 @@ static void close_player(WindowsMedia *player) {
 
 static WindowsMedia *get_player(value handle_v) {
   intnat handle = Long_val(handle_v);
-  if (handle < 0 || (uintnat)handle >= sizeof(players) / sizeof(*players) ||
+  if (handle < 0 || (size_t)handle >= player_capacity ||
       !players[handle].engine) caml_invalid_argument("Invalid Windows media handle");
   return &players[handle];
+}
+
+static size_t available_player_slot(void) {
+  for (size_t index = 0; index < player_capacity; ++index)
+    if (!players[index].engine) return index;
+
+  if (player_capacity > SIZE_MAX / sizeof(*players) / 2) caml_raise_out_of_memory();
+  size_t capacity = player_capacity ? player_capacity * 2 : 8;
+  WindowsMedia *grown = realloc(players, capacity * sizeof(*players));
+  if (!grown) caml_raise_out_of_memory();
+  memset(grown + player_capacity, 0, (capacity - player_capacity) * sizeof(*players));
+  size_t index = player_capacity;
+  players = grown;
+  player_capacity = capacity;
+  return index;
 }
 
 static void fail_media(const char *operation, HRESULT hr) {
@@ -197,9 +213,7 @@ static void fail_media(const char *operation, HRESULT hr) {
 
 CAMLprim value logseq_native_media_open(value source_v, value video_v) {
   CAMLparam2(source_v, video_v);
-  size_t index = 0;
-  while (index < sizeof(players) / sizeof(*players) && players[index].engine) ++index;
-  if (index == sizeof(players) / sizeof(*players)) caml_failwith("Too many open media files");
+  size_t index = available_player_slot();
 
   BOOL video = Bool_val(video_v);
   wchar_t *path = NULL;
@@ -441,8 +455,11 @@ CAMLprim value logseq_native_media_error(value handle_v) {
 CAMLprim value logseq_native_windows_media_shutdown(value unit_v) {
   CAMLparam1(unit_v);
 #if defined(_WIN32)
-  for (size_t i = 0; i < sizeof(players) / sizeof(*players); ++i)
+  for (size_t i = 0; i < player_capacity; ++i)
     if (players[i].engine) close_player(&players[i]);
+  free(players);
+  players = NULL;
+  player_capacity = 0;
   stop_media_foundation();
 #endif
   CAMLreturn(Val_unit);
