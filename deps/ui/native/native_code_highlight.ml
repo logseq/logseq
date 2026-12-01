@@ -88,7 +88,17 @@ let highlighter =
 let rust_highlighter =
   let open Lezer.Tags in
   Lezer.Highlighter.of_tags ~scope:is_rust
-    (([function_ (definition variable_name)], "def") :: syntax_classes)
+    (syntax_classes
+     @ [ [function_ (definition variable_name)], "def"
+       ; [type_name], "rust-type"
+       ; [namespace], "rust-namespace" ])
+
+(* Primitive spellings in the CodeMirror 5 Rust mode's atom rule. *)
+let is_rust_primitive = function
+  | "isize" | "usize" | "char" | "bool" | "str"
+  | "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64"
+  | "f16" | "f32" | "f64" -> true
+  | _ -> false
 
 let spans tree text =
   let byte = ref 0 and unit = ref 0 in
@@ -109,7 +119,13 @@ let spans tree text =
   let put_style first last style =
     let first = byte_at first in
     let last = byte_at last in
-    if first < last then spans := { first; last; style } :: !spans
+    if first < last then
+      let add style = spans := { first; last; style } :: !spans in
+      match style with
+      | "rust-type" | "rust-namespace" ->
+          if is_rust_primitive (String.sub text first (last - first)) then add "atom"
+          else if style = "rust-type" then add "type"
+      | _ -> add style
   in
   Lezer.highlight_tree ~put_style tree [highlighter; rust_highlighter];
   Array.of_list (List.rev !spans)
