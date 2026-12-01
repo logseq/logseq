@@ -1067,10 +1067,8 @@ identified it as `public.heics` and decoded five 96 × 64 frames from
 its HEVC track. Each frame had a one-second delay and the sequence
 reported one total play.
 
-[Signed AVIF and HEIF evidence](https://app.devin.ai/sessions/1b270ce9732e481f869211815c018246?testRecording=24d153f2-608f-4a87-a4bb-0b47c6858e98) ·
-[Tested ImageIO patch](https://app.devin.ai/attachments/8b2b1b9c-6b3e-4ca1-8add-c66877475811/imageio-candidate.patch) ·
-[Three-frame AVIF fixture](https://app.devin.ai/attachments/c86790cb-560d-4654-beb7-f37b3cd182cd/alpha-two-plays.avif) ·
-[Predecode and WebKit probes](https://app.devin.ai/attachments/418a9a05-5fc8-448e-8a91-52ba37983656/avif-predecode-evidence.tar.gz)
+[Reproduction instructions, tested patch, probes, and fixtures](lui-desktop-parity-avif-repro.md) ·
+[Signed AVIF and HEIF recording (Devin session access)](https://app.devin.ai/sessions/1b270ce9732e481f869211815c018246?testRecording=24d153f2-608f-4a87-a4bb-0b47c6858e98)
 
 ### Full-page PNG export after scrolling
 
