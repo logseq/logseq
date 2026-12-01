@@ -5040,17 +5040,27 @@ static CGImageRef logseq_animation_thumbnail(CGImageRef image,
   size_t height = (size_t)fmax(1., round(oh * scale));
   CGContextRef context = logseq_srgb_bitmap(width, height);
   if (!context) return NULL;
+  CGContextClearRect(context, CGRectMake(0, 0, width, height));
   size_t frame_width = CGImageGetWidth(image), frame_height = CGImageGetHeight(image);
   CGImageRef composed = NULL;
+  CGRect draw_rect = CGRectMake(0, 0, w, h);
   if (frame_width != canvas.width || frame_height != canvas.height) {
-    CGContextRef full = logseq_srgb_bitmap(canvas.width, canvas.height);
-    if (full) {
-      CGContextClearRect(full, CGRectMake(0, 0, w, h));
-      CGContextSetBlendMode(full, kCGBlendModeCopy);
-      CGContextDrawImage(full, CGRectMake(canvas.x, h - canvas.y - frame_height,
-        frame_width, frame_height), image);
-      composed = CGBitmapContextCreateImage(full);
-      CGContextRelease(full);
+    /* Keep transparent padding around the frame so interpolation can sample
+       across its edges. Space beyond four output pixels is already clear. */
+    double padding = ceil(4 * fmax(ow / width, oh / height));
+    double x = canvas.x, y = h - canvas.y - frame_height;
+    double left = fmax(0, x - padding), bottom = fmax(0, y - padding);
+    double right = fmin(w, x + frame_width + padding);
+    double top = fmin(h, y + frame_height + padding);
+    draw_rect = CGRectMake(left, bottom, right - left, top - bottom);
+    CGContextRef padded = logseq_srgb_bitmap(right - left, top - bottom);
+    if (padded) {
+      CGContextClearRect(padded, CGRectMake(0, 0, right - left, top - bottom));
+      CGContextSetBlendMode(padded, kCGBlendModeCopy);
+      CGContextDrawImage(padded, CGRectMake(x - left, y - bottom, frame_width, frame_height),
+        image);
+      composed = CGBitmapContextCreateImage(padded);
+      CGContextRelease(padded);
     }
     if (!composed) {
       CGContextRelease(context);
@@ -5068,7 +5078,7 @@ static CGImageRef logseq_animation_thumbnail(CGImageRef image,
   CGContextConcatCTM(context, transforms[canvas.orientation - 1]);
   CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
   CGContextSetBlendMode(context, kCGBlendModeCopy);
-  CGContextDrawImage(context, CGRectMake(0, 0, w, h), image);
+  CGContextDrawImage(context, draw_rect, image);
   CGImageRef thumbnail = CGBitmapContextCreateImage(context);
   CGContextRelease(context);
   if (composed) CGImageRelease(composed);
@@ -5110,7 +5120,7 @@ static CFDataRef logseq_apng_first_frame(CFDataRef data,
       *animated = true;
     if (!idat && memcmp(chunk + 4, "IDAT", 4) == 0) idat = offset;
     if (*animated && memcmp(chunk + 4, "fcTL", 4) == 0 && !control) control = offset;
-    if (*animated && memcmp(chunk + 4, "eXIf", 4) == 0 &&
+    if (memcmp(chunk + 4, "eXIf", 4) == 0 &&
         logseq_png_valid_crc(chunk, length))
       canvas->orientation = logseq_tiff_exif_orientation(chunk + 8, length);
     if (memcmp(chunk + 4, "IEND", 4) == 0) break;
