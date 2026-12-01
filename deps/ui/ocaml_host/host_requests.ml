@@ -1633,9 +1633,9 @@ external open_confirmed_clipboard_file : string -> Unix.file_descr option
   = "logseq_native_open_confirmed_clipboard_file"
 
 let stage_confirmed_clipboard_file ~repo path =
-  let fd = match open_confirmed_clipboard_file path with
-    | Some fd -> fd
-    | None -> failwith "Cannot open the confirmed clipboard file" in
+  match open_confirmed_clipboard_file path with
+  | None -> None
+  | Some fd ->
   let input = Unix.in_channel_of_descr fd in
   Fun.protect ~finally:(fun () -> close_in_noerr input) (fun () ->
     let directory = Asset_store.asset_dir repo in
