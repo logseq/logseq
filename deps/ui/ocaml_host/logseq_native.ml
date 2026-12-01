@@ -309,18 +309,21 @@ module Host_media = struct
         || (state.http_video && http_video_pending state.handle
             && now -. state.last_seen >= 0.05))
 
-  let http_video_waiting () =
-    Hashtbl.fold (fun _ state waiting ->
-      waiting || (state.http_video && state.handle >= 0 && http_video_pending state.handle))
+  let http_video_waiting ~visible =
+    Hashtbl.fold (fun id state waiting ->
+      waiting || (state.http_video && state.handle >= 0
+                  && http_video_pending state.handle && visible id))
       states false
 
   let close_http_videos () =
     Hashtbl.iter (fun _ state -> if state.http_video then close_state state) states
 
-  let active_ids () =
+  let active_ids ~visible =
     let now = Unix.gettimeofday () in
     Hashtbl.fold
-      (fun id state acc -> if state_active now state then id :: acc else acc)
+      (fun id state acc ->
+        if state_active now state && (not state.http_video || visible id) then id :: acc
+        else acc)
       states []
 
   let solid_fill fill_color r alpha =
@@ -1743,7 +1746,7 @@ let () =
       Host_interaction.rect_approaches_viewport
         ~width:(float !win_w *. !scale_cell)
         ~height:(float !win_h *. !scale_cell) r);
-  let animation_visible id =
+  let visible_in_viewport id =
     match shifted_layout_rect id with
     | None -> false
     | Some rect ->
@@ -4921,7 +4924,7 @@ let () =
       host_req_repaint := true
     end;
     Host_media.sweep store;
-    let media_ids = Host_media.active_ids () in
+    let media_ids = Host_media.active_ids ~visible:visible_in_viewport in
     let media_dirty = media_ids <> [] in
     let ordinary_dirty = Ui.want_frame ui host || !host_req_repaint || media_dirty in
     (match input_change with
@@ -4943,7 +4946,7 @@ let () =
     let can_present = Native_window.presentable (Sdl.get_window_id !win) in
     let image_dirty = ref false in
     let image_deadline = Host_images.tick images ~now:(perf_s ())
-      ~visible:(fun id -> can_present && animation_visible id)
+      ~visible:(fun id -> can_present && visible_in_viewport id)
       ~on_frame:(fun id -> Lui_host.note_paint host id; image_dirty := true) in
     (* Exercise the real embedded app, its layout, and every viewport pixel
        while occluded. Visibility exports remain truthful; this diagnostic
@@ -5083,7 +5086,9 @@ let () =
              them inside SDL's wait without returning an SDL event. *)
           else if Option.is_some ax_bridge || Option.is_some ax_window then min timeout 100
           else timeout in
-        let timeout = if Host_media.http_video_waiting () then min timeout 50 else timeout in
+        let timeout =
+          if Host_media.http_video_waiting ~visible:visible_in_viewport then min timeout 50
+          else timeout in
         let timeout = match Text_engine.input_deadline text_engine with
           | None -> timeout
           | Some deadline -> min timeout
