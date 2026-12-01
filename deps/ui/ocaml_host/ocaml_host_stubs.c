@@ -6285,6 +6285,18 @@ CAMLprim value logseq_native_clipboard_assets(value unit_v) {
   CAMLreturn(assets);
 }
 
+CAMLprim value logseq_native_windows_webp_width(value encoded_v) {
+#ifdef _WIN32
+  int width;
+  if (WebPGetInfo((const uint8_t *)Bytes_val(encoded_v),
+                  caml_string_length(encoded_v), &width, NULL))
+    return Val_int(width);
+#else
+  (void)encoded_v;
+#endif
+  return Val_int(0);
+}
+
 CAMLprim value logseq_native_publish_image_variant(value mime_v, value size_v, value encoded_v) {
   CAMLparam3(mime_v, size_v, encoded_v);
 #if defined(__APPLE__)

@@ -2,6 +2,8 @@ external decode_platform : bytes -> int * int * bytes = "logseq_native_decode_pl
 external publish_variant : mime:string -> size:int -> bytes -> bytes option
   = "logseq_native_publish_image_variant"
 
+external windows_webp_width : bytes -> int = "logseq_native_windows_webp_width"
+
 let supports_publish_variants =
   Sys.win32 || Host_platform.is_macos || Host_platform.platform_code = 4
 
@@ -60,6 +62,11 @@ let decode encoded =
 
 let publish_variant_with_width ~mime ~size source =
   Option.bind (publish_variant ~mime ~size source) (fun encoded ->
-      match decode encoded with
-      | Ok image -> Some (image.Lui_scene.iw, encoded)
-      | Error _ -> None)
+      if Sys.win32 && mime = "image/webp" then
+        (* Publishing bundles libwebp even when WIC lacks a display codec. *)
+        let width = windows_webp_width encoded in
+        if width > 0 then Some (width, encoded) else None
+      else
+        match decode encoded with
+        | Ok image -> Some (image.Lui_scene.iw, encoded)
+        | Error _ -> None)

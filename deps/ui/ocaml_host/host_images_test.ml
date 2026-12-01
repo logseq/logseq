@@ -323,7 +323,11 @@ let test_publish_image_variants () =
       let source = bytes_of_hex source in
       List.iter (fun size ->
         let label = Printf.sprintf "%s @%d" label size in
-        let encoded = Host_image.publish_variant ~mime ~size source |> Option.get in
+        let width, encoded = match Host_image.publish_variant_with_width ~mime ~size source with
+          | Some variant -> variant
+          | None -> failwith (label ^ ": publishing did not report an encoded width")
+        in
+        check (label ^ " reports the full canvas width") (width = 4);
         let encoded =
           if mime = "image/webp" then begin
             check (label ^ " is static WebP")
