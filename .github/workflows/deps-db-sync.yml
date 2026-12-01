@@ -98,7 +98,12 @@ jobs:
         run: clojure -M:clj-kondo --lint src test
 
       - name: Carve lint for unused vars
-        run: bb lint:carve
+        run: |
+          export DEPS_CLJ_TOOLS_VERSION="$CLOJURE_VERSION"
+          DEPS_CLJ_TOOLS_DIR=$(clojure -Sdescribe | sed -n 's/.*:install-dir "\([^"]*\)".*/\1/p')
+          export DEPS_CLJ_TOOLS_DIR
+          test -n "$DEPS_CLJ_TOOLS_DIR"
+          bb lint:carve
 
       - name: Lint for vars that are too large
         run: bb lint:large-vars
