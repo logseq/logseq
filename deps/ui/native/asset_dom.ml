@@ -967,6 +967,11 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
  fun context parent ->
   let ext = Option.value b.Model.block_asset_type ~default:"" in
   let is_pdf = ext = "pdf" in
+  let filename_attr = "data-pdf-asset-filename" in
+  let open_pdf mod_click =
+    if mod_click then Pdf_assets.open_pdf_file_in_new_window ~uuid ~ext ~b
+    else Pdf_assets.open_pdf_file ~uuid ~ext ~b
+  in
   (* TODO(component): the logseq-div extension element + its
      click event carry the native asset-resolution contract — the
      attrs could ride ~data_attrs but the extension tag itself has no
@@ -980,15 +985,17 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
     ~events:(if is_pdf then "click" else "")
     ~on_dom_event:(fun name payload ->
       if name = "click" && is_pdf then
-        let mod_click =
-          match payload with
-          | Some event ->
-              if Ui_services.env_is_mac () then Ui_dom_native.jbool "metaKey" (Js.Json.parseExn event)
-              else Ui_dom_native.jbool "ctrlKey" (Js.Json.parseExn event)
-          | None -> false
+        let event = Option.fold ~none:Js.Json.null ~some:Js.Json.parseExn payload in
+        (* The native host also emits a DOM click after the filename press. *)
+        let filename_press =
+          Ui_dom_native.jnum "detail" event > 0.
+          && Option.is_some
+               (Option.bind (Ui_dom_native.jfield "target" event) (fun target ->
+                  Platform.get_attribute target filename_attr))
         in
-        if mod_click then Pdf_assets.open_pdf_file_in_new_window ~uuid ~ext ~b
-        else Pdf_assets.open_pdf_file ~uuid ~ext ~b)
+        if not filename_press then
+          let modifier = if Ui_services.env_is_mac () then "metaKey" else "ctrlKey" in
+          open_pdf (Ui_dom_native.jbool modifier event))
     [ (if is_pdf then
          let is_open = function
            | Some asset -> asset.Model.pdf_block_uuid = Some uuid
@@ -999,7 +1006,16 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
            ~background:(reactive (fun asset ->
              if is_open asset then "var(--lx-accent-04, var(--rx-accent-04))"
              else "transparent") (Pdf_assets.current_asset_signal context))
-           ~corner_radius:4 ~padding_horizontal:3 []
+           ~corner_radius:4 ~padding_horizontal:3
+           ~data_attrs:[ filename_attr, "true" ]
+           ~on_press_detail:(fun detail ->
+             if detail.Lui_protocol.button = 0 then
+               let mod_click =
+                 if Ui_services.env_is_mac () then detail.Lui_protocol.modifiers land 4 <> 0
+                 else detail.Lui_protocol.modifiers land 1 <> 0
+               in
+               open_pdf mod_click)
+           []
        else
          let file = uuid ^ "." ^ ext in
          let source =

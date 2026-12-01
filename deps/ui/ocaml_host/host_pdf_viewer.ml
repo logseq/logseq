@@ -761,7 +761,7 @@ let settings_frame ctx attrs frame =
   let s = ctx.Lui_paint.scale in
   let w = 260. *. s in
   rect (frame.x +. frame.w -. w -. (10. *. s))
-    (frame.y +. toolbar_height ctx attrs frame.w +. (4. *. s)) w (142. *. s)
+    (frame.y +. toolbar_height ctx attrs frame.w +. (4. *. s)) w (150. *. s)
 
 let theme_picker_rect ctx outer =
   rect (outer.x +. (10. *. ctx.Lui_paint.scale)) (outer.y +. (12. *. ctx.Lui_paint.scale))
@@ -776,8 +776,9 @@ let theme_circle_rect ctx outer index =
 
 let settings_flag_rect ctx outer index =
   let s = ctx.Lui_paint.scale in
+  let h = if index = 2 then 34. else 22. in
   rect (outer.x +. (10. *. s)) (outer.y +. (56. *. s) +. (float index *. 25. *. s))
-    (outer.w -. (20. *. s)) (22. *. s)
+    (outer.w -. (20. *. s)) (h *. s)
 
 let settings_hit ctx attrs frame x y =
   let outer = settings_frame ctx attrs frame in
@@ -806,6 +807,38 @@ let switch_ops ctx r on alpha =
   let knob_x = if on then x +. w -. h +. (2. *. s) else x +. (2. *. s) in
   [ rounded_fill track (h /. 2.) (rect x y w h) alpha;
     rounded_fill (color 255 255 255 245) ((h -. (4. *. s)) /. 2.) (rect knob_x (y +. (2. *. s)) (h -. (4. *. s)) (h -. (4. *. s))) alpha ]
+
+let utf8_length s =
+  let count = ref 0 in
+  String.iter (fun c -> if Char.code c land 0xc0 <> 0x80 then incr count) s;
+  !count
+
+let wrap_balanced_label value =
+  let total = utf8_length value in
+  if total <= 30 then value
+  else begin
+    let best = ref None in
+    let best_distance = ref max_int in
+    let seen = ref 0 in
+    String.iteri
+      (fun index c ->
+        if Char.code c land 0xc0 <> 0x80 then begin
+          if c = ' ' then begin
+            let distance = abs ((2 * !seen) - total) in
+            if !seen > 0 && distance < !best_distance then begin
+              best := Some index;
+              best_distance := distance
+            end
+          end;
+          incr seen
+        end)
+      value;
+    match !best with
+    | Some space ->
+        String.sub value 0 space ^ "\n"
+        ^ String.sub value (space + 1) (String.length value - space - 1)
+    | None -> value
+  end
 
 let settings_ops ctx node_id frame attrs fg alpha =
   let dark = Theme_vars.current_dark () in
@@ -844,8 +877,12 @@ let settings_ops ctx node_id frame attrs fg alpha =
            in
            let label_r = rect r.x r.y (r.w -. (36. *. ctx.Lui_paint.scale)) r.h in
            let clip = Push_clip { crect = label_r; cradii = (0., 0., 0., 0.); ccontinuous = false } in
+           let label =
+             let value = label_of attrs name name in
+             if name = "automenu" then wrap_balanced_label value else value
+           in
            [ clip ]
-           @ label_ops ctx node_id label_r (label_of attrs name name) popup_fg alpha
+           @ label_ops ctx node_id label_r label popup_fg alpha
            @ [ Pop_clip ]
            @ switch_ops ctx r on alpha)
          flag_names)
@@ -1548,7 +1585,6 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                        if state.settings_open then (
                          match settings_hit host_ctx attrs frame dx dy with
                          | Some action ->
-                             state.settings_open <- false;
                              (match String.split_on_char ':' action with
                               | [ "theme"; value ] ->
                                   emit store id "pdf-flag" [ "\"name\":\"theme\""; "\"value\":\"" ^ value ^ "\"" ]

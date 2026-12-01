@@ -137,27 +137,28 @@ let prefix_el (b : Model.block) : Lui_elements.t =
   let revision = colored_revision context in
   let open Lui_elements in
   let area = b.Model.block_hl_type = Some "area" in
-  (reactive (fun _ ->
-       let marker =
-         match Pdf_state.hl_colored (), b.Model.block_hl_color with
-         | true, Some "green" -> "🟢"
-         | true, Some "purple" -> "🟣"
-         | true, Some "blue" -> "🔵"
-         | true, Some "yellow" -> "🟡"
-         | true, Some "red" -> "🔴"
-         | _ -> "📌"
-       in
-       let page =
-         "P" ^ (match b.Model.block_hl_page with Some p -> string_of_int p | None -> "?")
-       in
-       let link =
-         text ~key:"pf-page" ~as_:`Strong ~style_class:"prefix-link" ~margin_right:4
-           ~foreground:"var(--ls-link-ref-text-color)"
-           ~value:(marker ^ " " ^ page)
-           ~on_pointer_down:(fun _ -> Pdf_assets.open_block_ref b) []
-       in
-       if area && b.Model.block_hl_image <> None then
-         column ~key:"pf" ~cross:`start [ link; area_display b context ]
-       else link)
-     (Signal.value revision))
-    context parent
+  let page =
+    "P" ^ (match b.Model.block_hl_page with Some p -> string_of_int p | None -> "?")
+  in
+  let link =
+    text ~key:"pf-page" ~as_:`Strong ~style_class:"prefix-link" ~margin_right:4
+      ~foreground:"var(--ls-link-ref-text-color)"
+      ~value:(reactive (fun _ ->
+        let marker =
+          match Pdf_state.hl_colored (), b.Model.block_hl_color with
+          | true, Some "green" -> "🟢"
+          | true, Some "purple" -> "🟣"
+          | true, Some "blue" -> "🔵"
+          | true, Some "yellow" -> "🟡"
+          | true, Some "red" -> "🔴"
+          | _ -> "📌"
+        in
+        marker ^ " " ^ page) (Signal.value revision))
+      ~on_pointer_down:(fun _ -> Pdf_assets.open_block_ref b) []
+  in
+  let prefix =
+    if area && b.Model.block_hl_image <> None then
+      column ~key:"pf" ~cross:`start [ link; area_display b context ]
+    else link
+  in
+  prefix context parent
