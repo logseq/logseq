@@ -91,7 +91,8 @@ let rust_highlighter =
     (syntax_classes
      @ [ [function_ (definition variable_name)], "def"
        ; [type_name], "rust-type"
-       ; [namespace], "rust-namespace" ])
+       ; [namespace], "rust-namespace"
+       ; [variable_name], "rust-variable" ])
 
 (* Primitive spellings in the CodeMirror 5 Rust mode's atom rule. *)
 let is_rust_primitive = function
@@ -99,6 +100,14 @@ let is_rust_primitive = function
   | "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64"
   | "f16" | "f32" | "f64" -> true
   | _ -> false
+
+let rust_primitive_style tree start =
+  let module Syntax_node = Lezer_common.Syntax_node in
+  let token = Lezer_common.Tree.resolve_inner ~side:Right tree start in
+  match Option.map Syntax_node.name (Syntax_node.prev_sibling token) with
+  | Some ("type" | "struct" | "enum" | "union" | "let" | "mod") -> "def"
+  | Some "mut" when Syntax_node.match_context token ["LetDeclaration"] -> "def"
+  | _ -> "atom"
 
 let spans tree text =
   let byte = ref 0 and unit = ref 0 in
@@ -116,15 +125,17 @@ let spans tree text =
       end
   in
   let spans = ref [] in
-  let put_style first last style =
-    let first = byte_at first in
-    let last = byte_at last in
+  let put_style start stop style =
+    let first = byte_at start in
+    let last = byte_at stop in
     if first < last then
-      let add style = spans := { first; last; style } :: !spans in
+      let add ink = spans := { first; last; style = ink } :: !spans in
       match style with
-      | "rust-type" | "rust-namespace" ->
-          if is_rust_primitive (String.sub text first (last - first)) then add "atom"
+      | "rust-type" | "rust-namespace" | "rust-variable" ->
+          if is_rust_primitive (String.sub text first (last - first)) then
+            add (rust_primitive_style tree start)
           else if style = "rust-type" then add "type"
+          else if style = "rust-variable" then add "variable"
       | _ -> add style
   in
   Lezer.highlight_tree ~put_style tree [highlighter; rust_highlighter];

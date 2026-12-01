@@ -13854,7 +13854,11 @@ let () = with_test_entry (fun () ->
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
-  let source = "fn probe(value: &str, other: UserType) -> i32 { i32::MAX }" in
+  let source =
+    "type i32 = u64; use std::primitive::i32;\n\
+     fn probe(value: &str, other: UserType) -> i32 {\n\
+       let mut i32 = vec![0 as i32]; i32::MAX\n\
+     }" in
   let state = State.Editor_state.create
       ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
       ~extensions:(Highlight.extension "Rust") () in
@@ -13863,10 +13867,12 @@ let () =
     |> Array.to_list
     |> List.filter_map (fun (span : Highlight.span) ->
         match String.sub source span.first (span.last - span.first) with
-        | ("str" | "i32" | "UserType") as token -> Some (token, span.style)
+        | ("str" | "i32" | "u64" | "UserType") as token -> Some (token, span.style)
         | _ -> None) in
-  check "Rust primitive types receive atom ink in types and qualified expressions"
-    (types = ["str", "atom"; "UserType", "type"; "i32", "atom"; "i32", "atom"]);
+  check "Rust primitive spellings use atom ink except in declarations"
+    (types = ["i32", "def"; "u64", "atom"; "i32", "atom"; "str", "atom";
+              "UserType", "type"; "i32", "atom"; "i32", "def"; "i32", "atom";
+              "i32", "atom"]);
   print_endline "native Rust primitive type highlighting: OK"
 
 let () =
