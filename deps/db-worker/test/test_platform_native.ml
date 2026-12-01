@@ -129,9 +129,16 @@ let () =
       check "buffered HTTP reads chunked transfer encoding" (response.Http.body = "abc")));
   test "split HTTP response framing" (fun () ->
     (* Control socket read boundaries without depending on TCP coalescing. *)
+    let status_prefix = "HTTP" in
+    let padded_headers = "/1.1 200 OK\r\nConnection: close\r\nX-Padding: " in
+    let partial_header = "\r\nTransfer-Enc" in
+    (* End the initial 16 KiB buffer inside a header after a consumed prefix. *)
+    let padding = String.make
+        (0x4000 - String.length status_prefix - String.length padded_headers
+         - String.length partial_header) 'x' in
     let fragments = ref
-        [ "HTTP"
-        ; "/1.1 200 OK\r\nConnection: close\r\nTransfer-Enc"
+        [ status_prefix
+        ; padded_headers ^ padding ^ partial_header
         ; "oding: chunked\r\n\r\n2"
         ; "\r\n{}\r\n"
         ; "0\r"
