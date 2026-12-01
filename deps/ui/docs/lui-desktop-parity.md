@@ -435,11 +435,50 @@ visible ink bounds and baseline.
   [Native retest](https://app.devin.ai/sessions/e57c2de462b54cce9819d0dd40325538?testRecording=9286c62b-3621-4c2d-813b-775e452e9e66)
   [Display placement fix #14330](https://github.com/logseq/logseq/pull/14330)
   [Inline parser](../src/render/render_inline.ml) · [Native KaTeX component](../native/logseq_katex.ml)
-- **Operator limits.** The lower `i` in
-  `\overbrace{\int\limits_{i}^{n} f(x)}` starts at `−0.4445 em` in both
-  layouts in the initial audit, where the image can clip it. Native omits
-  the CSS that centers rows in an `.op-limits` stack.
+- **Operator limits.** The QuickJS walker now centers each
+  `.op-limits` row using its margin box, including the signed slant
+  margin and the glyph's italic correction. It resolves stack offsets
+  in the local KaTeX size. Chromium `158.0.8127.90` ran the master
+  `08b9489ecf` fixture with KaTeX `0.16.45` at 18.15 CSS px/em.
+  The following x origins are in root ems from the start of the formula.
+  Native values are paint-item origins and Chromium values are DOM row
+  origins.
+
+  | TeX and measured item | Native before | Native after | Chromium |
+  | --- | ---: | ---: | ---: |
+  | `\int\limits_{0}^{1}x`, lower `0` | −0.4445 | 0.1028 | 0.1024 |
+  | `\sum_{n=0}^{123456}x`, `∑` | 0.0000 | 0.3278 | 0.3271 |
+  | `\int\limits_{abcdefgh}^{k}x`, `∫` | 0.4445 | 1.1443 | 1.1441 |
+  | `{\scriptstyle\int\limits_{0}^{1}}x`, lower `0` | −0.1945 | 0.0403 | 0.0396 |
+
+  On the same macOS VM, the isolated SDL3/Metal runs at 1× compared
+  baseline `9e018a35ae` with the walker patch on `695e9d4de3`.
+  Both used SDL `3.4.20`, LUI `91203b530b4bc23d4d3530e35b5f14f6d262d9f6`,
+  CodeMirror/native modes `b8e1c440`, and worker SHA-256
+  `615959ce9d32f98ee65bf2b306b7ff0561817e6ab7e02d9d0ce7841838e46b72`.
+  In screenshot crops thresholded at all RGB channels below 128,
+  the short lower `0` went from absent to 5 × 9 px (Chromium 6 × 8 px).
+  Relative to the upper digits, the sum symbol's ink center moved from
+  −6.0 to −0.5 px (Chromium −0.5 px). The long integral's ink center
+  relative to its lower label moved from −7.5 to +4.5 px (Chromium +3.5 px).
+  The ordinary `\int_0^1x` crop had identical RGB values before and after.
+  Both hosts exited normally and both graphs passed SQLite `quick_check`.
   [QuickJS layout](../native/katex_layout.js)
+- **Display math in emphasis.** Master `08b9489ecf` with its pinned
+  mldoc `1.5.9` parses `$$x^2$$` as literal text inside Markdown bold
+  or italic, including nested emphasis. On the Chromium fixture, the
+  surrounding text had 0 CSS px of y separation and no KaTeX node.
+  The current shared parser recognizes a display formula inside emphasis.
+  A fixture mirroring current Web markup measured 75.28125 CSS px of
+  separation at a 430 CSS px outline width. The native host recognized
+  and painted the formula inline, with 0 pt of y separation before and
+  after the operator patch for all four emphasis markers
+  (`**`, `*`, `__`, `_`). The unstyled native display control separated
+  the surrounding text by 74 pt. These are different syntax and placement
+  behaviors. The operator fix preserves both the current parser and the
+  native emphasis layout. Full current Web and master application runs
+  remain unverified for these cases.
+  [Inline parser](../src/render/render_inline.ml) · [Native KaTeX component](../native/logseq_katex.ml)
 - **Selection and copy.** Dragging across a rendered formula in the two running
   Logseq apps and using Cmd+C returned a block reference. Entering the editor,
   selecting the whole block, and using Cmd+C copied the exact raw source,

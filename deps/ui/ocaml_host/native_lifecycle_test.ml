@@ -82,6 +82,23 @@ let () =
           layout.items)
 
 let () =
+  let position layout glyph =
+    List.find_map
+      (function Native_katex.Text part when part.text = glyph -> Some (part.x, part.y)
+        | _ -> None)
+      layout.Native_katex.items |> Option.get
+  in
+  let integral = math_layout "\\int\\limits_{0}^{1}x" in
+  let lower_x, lower_y = position integral "0" in
+  let upper_x, upper_y = position integral "1" in
+  let sum = math_layout "\\sum_{n=0}^{123456}x" in
+  let sum_x, _ = position sum "∑" in
+  check "Operator limits should center in their stack and stay inside the image"
+    (Float.abs (lower_x -. 0.103) < 0.01 && lower_y < 0.
+     && Float.abs (upper_x -. 0.547) < 0.01 && upper_y > 0.
+     && Float.abs (sum_x -. 0.328) < 0.01)
+
+let () =
   List.iter
     (fun (tex, glyphs, font) ->
       let layout = math_layout tex in
