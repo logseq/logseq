@@ -149,7 +149,7 @@ let decode ~defer_webp task encoded =
       if Resource.task_cancelled task then Error "cancelled"
       else if defer_webp then stage_preview encoded
       else Result.bind (Host_image.open_animation encoded) (decode_first_frame task))
-  else if not defer_webp && Host_image.uses_native_gif encoded then
+  else if not defer_webp && Host_image.animated_gif encoded then
     decode_animation (fun () ->
       if Resource.task_cancelled task then Error "cancelled"
       else Result.bind (Host_image.open_gif_animation encoded) (function
