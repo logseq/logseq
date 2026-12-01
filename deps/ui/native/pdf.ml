@@ -755,7 +755,7 @@ let viewer_el : Lui_elements.t =
             ~on_dom_event
             ~ext_props:
               [ "grow", Lui_protocol.FloatValue 1.
-              ; "font-size", Lui_protocol.FloatValue 12. ]
+              ; "font-size", Lui_protocol.FloatValue 11. ]
             ~attrs_signal_v:
               (Logseq_el.attrs_signal view_s (fun vo ->
                    match vo with

@@ -656,7 +656,7 @@ let flag_names = [ "dashed"; "colored"; "automenu" ]
 let settings_frame ctx frame =
   let s = ctx.Lui_paint.scale in
   let w = 260. *. s in
-  rect (frame.x +. frame.w -. w -. (10. *. s)) (frame.y +. (44. *. s)) w (142. *. s)
+  rect (frame.x +. frame.w -. w -. (10. *. s)) (frame.y +. (44. *. s)) w (150. *. s)
 
 let theme_picker_rect ctx frame =
   let outer = settings_frame ctx frame in
@@ -673,8 +673,9 @@ let theme_circle_rect ctx frame index =
 let settings_flag_rect ctx frame index =
   let outer = settings_frame ctx frame in
   let s = ctx.Lui_paint.scale in
+  let h = if index = 2 then 34. else 22. in
   rect (outer.x +. (10. *. s)) (outer.y +. (56. *. s) +. (float index *. 25. *. s))
-    (outer.w -. (20. *. s)) (22. *. s)
+    (outer.w -. (20. *. s)) (h *. s)
 
 let settings_hit ctx frame x y =
   let outer = settings_frame ctx frame in
@@ -741,8 +742,18 @@ let settings_ops ctx node_id frame attrs fg alpha =
            in
            let label_r = rect r.x r.y (r.w -. (36. *. ctx.Lui_paint.scale)) r.h in
            let clip = Push_clip { crect = label_r; cradii = (0., 0., 0., 0.); ccontinuous = false } in
+           let label =
+             let value = label_of attrs name name in
+             if name = "automenu" && String.length value > 28 then
+               let limit = min 24 (String.length value - 1) in
+               match String.rindex_from_opt value limit ' ' with
+               | Some space when space > 0 ->
+                   String.sub value 0 space ^ "\n" ^ String.sub value (space + 1) (String.length value - space - 1)
+               | _ -> value
+             else value
+           in
            [ clip ]
-           @ label_ops ctx node_id label_r (label_of attrs name name) popup_fg alpha
+           @ label_ops ctx node_id label_r label popup_fg alpha
            @ [ Pop_clip ]
            @ switch_ops ctx r on alpha)
          flag_names)
@@ -1271,7 +1282,6 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                        if state.settings_open then (
                          match settings_hit host_ctx frame dx dy with
                          | Some action ->
-                             state.settings_open <- false;
                              (match String.split_on_char ':' action with
                               | [ "theme"; value ] ->
                                   emit store id "pdf-flag" [ "\"name\":\"theme\""; "\"value\":\"" ^ value ^ "\"" ]

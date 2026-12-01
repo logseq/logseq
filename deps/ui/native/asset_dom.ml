@@ -990,7 +990,16 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
         if mod_click then Pdf_assets.open_pdf_file_in_new_window ~uuid ~ext ~b
         else Pdf_assets.open_pdf_file ~uuid ~ext ~b)
     [ (if is_pdf then
-         Lui_elements.text ~value:(uuid ^ "." ^ ext) []
+         Lui_elements.text ~value:(uuid ^ "." ^ ext)
+           ~on_press_detail:(fun detail ->
+             if detail.Lui_protocol.button = 0 then
+               let mod_click =
+                 if Ui_services.env_is_mac () then detail.Lui_protocol.modifiers land 4 <> 0
+                 else detail.Lui_protocol.modifiers land 1 <> 0
+               in
+               if mod_click then Pdf_assets.open_pdf_file_in_new_window ~uuid ~ext ~b
+               else Pdf_assets.open_pdf_file ~uuid ~ext ~b)
+           []
        else
          let file = uuid ^ "." ^ ext in
          let source =
