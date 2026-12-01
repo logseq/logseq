@@ -2,7 +2,7 @@ name: CLI sync stress
 
 on:
   push:
-    branches: [master]
+    branches: [checksum-stress-validation]
     paths:
       - 'scripts/cli-concurrent-edit-stress.mjs'
       - 'scripts/cli-concurrent-edit-stress.test.mjs'
@@ -40,13 +40,20 @@ env:
 
 jobs:
   cli-sync-stress:
-    name: CLI sync/offline stress
+    name: CLI sync/offline stress (trial ${{ matrix.trial }})
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        trial: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ade156becb76d2f3224715e4e2dc024e4eaca6e6
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -158,6 +165,7 @@ jobs:
 
       - name: Run CLI sync stress
         env:
+          STRESS_TRIAL: ${{ matrix.trial }}
           LOGSEQ_BIN: ${{ github.workspace }}/tmp/cli-sync-stress/logseq
           LOGSEQ_CLI_ROOT_DIR: ${{ github.workspace }}/tmp/cli-sync-stress/root
           HOME: ${{ github.workspace }}/tmp/cli-sync-stress/home
@@ -184,7 +192,7 @@ jobs:
           printf '#!/usr/bin/env sh\nexec node "%s/static/logseq-cli.js" "$@"\n' "$GITHUB_WORKSPACE" > "$LOGSEQ_BIN"
           chmod +x "$LOGSEQ_BIN"
 
-          GRAPH="cli-sync-stress-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          GRAPH="cli-sync-stress-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${STRESS_TRIAL}"
           "$LOGSEQ_BIN" graph create --graph "$GRAPH" --output json --timeout-ms 20000
 
           node scripts/cli-concurrent-edit-stress.mjs \
@@ -200,6 +208,45 @@ jobs:
             --timeout-ms 60000
 
           "$LOGSEQ_BIN" graph validate --graph "$GRAPH" --output json --timeout-ms 60000
+
+      - name: Verify and record trial evidence
+        env:
+          STRESS_TRIAL: ${{ matrix.trial }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sqlite3
+          from pathlib import Path
+
+          root = Path("tmp/cli-concurrent-edit-stress")
+          events = [json.loads(line) for line in (root / "events.jsonl").read_text().splitlines()]
+          clients = ["client-1", "client-2", "client-3"]
+          diagnostics = [event for event in events if event["event"] == "checksum-diagnostics"]
+          assert sorted(event["context"]["client"] for event in diagnostics) == clients
+          assert all(event["level"] == "info" for event in diagnostics)
+          checksums = {event[key] for event in diagnostics
+                       for key in ("localChecksum", "recomputedChecksum", "remoteChecksum")}
+          assert len(checksums) == 1 and None not in checksums
+          checksum = checksums.pop()
+          validations = [event for event in events if event.get("context", {}).get("op") == "final-graph-validate"]
+          assert sorted(event["context"]["client"] for event in validations
+                        if event["outcome"] == "ok") == clients
+          operation_summary, = [event for event in events if event["event"] == "operation-summary"]
+          assert operation_summary["unexpectedErrors"] == operation_summary["workerErrors"] == 0
+          stop, = [event for event in events if event["event"] == "stop"]
+          assert stop["totalOpsStarted"] >= 3_000
+          server_database, = (root / "db-sync-server-data" / "graphs").glob("*/db.sqlite")
+          with sqlite3.connect(server_database.resolve().as_uri() + "?mode=ro", uri=True) as connection:
+              server_checksum, = connection.execute("SELECT value FROM sync_meta WHERE key = 'checksum'").fetchone()
+          assert server_checksum == checksum
+
+          trial = os.environ["STRESS_TRIAL"]
+          line = f"Trial {trial} passed: {stop['totalOpsStarted']} operations started, 3 healthy graphs, checksum `{checksum}`."
+          print(line)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write(line + "\n")
+          PY
 
       - name: Print stress logs on failure
         if: failure()
