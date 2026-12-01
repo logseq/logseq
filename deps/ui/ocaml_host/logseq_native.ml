@@ -953,7 +953,15 @@ let () =
     | Some name when name <> "" -> name
     | _ -> "Logseq Native (Experimental)"
   in
-  let dimension name = Option.bind (Sys.getenv_opt name) int_of_string_opt in
+  let dimension name =
+    (* Geometry overrides are one-shot process-launch state. Consume them so
+       later New Window spawns do not inherit stale bounds. *)
+    match Sys.getenv_opt name with
+    | Some value ->
+        Unix.putenv name "";
+        int_of_string_opt value
+    | None -> None
+  in
   let width_override = dimension "LOGSEQ_WIDTH"
   and height_override = dimension "LOGSEQ_HEIGHT"
   and x_override = dimension "LOGSEQ_X"
