@@ -196,8 +196,8 @@ let upload_page_assets ~repo ~base ~token ~graph_uuid payload =
            Js.Promise.resolve (if ok then Some (W.Int size, W.Int width) else None)
          in
          let base_upload = send_encoded uuid largest in
-         let* confirmed = Js.Promise.all (Array.of_list (List.map send_variant variants)) in
-         let confirmed = List.filter_map Fun.id (Array.to_list confirmed) in
+         let* results = Js.Promise.all (Array.of_list (List.map send_variant variants)) in
+         let confirmed = List.filter_map Fun.id (Array.to_list results) in
          let* base_ok = base_upload in
          if base_ok then Js.Promise.resolve ((W.String "base", W.Int base_width) :: confirmed)
          else
@@ -393,9 +393,9 @@ let publish ~base ~repo ~page_db_id ~page_uuid:expected_uuid ~password =
       in
       let* image_variants = upload_page_assets ~repo ~base ~token ~graph_uuid payload in
       let* custom_assets = upload_custom_assets ~repo ~base ~token ~graph_uuid in
-      let fields = (W.kw "image-variants", image_variants) :: fields in
+      let page_fields = (W.kw "image-variants", image_variants) :: fields in
       let* result = post_payload ~base ~token ~owner_sub ~owner_username ~password
-          ~graph_uuid ~page_uuid ~custom_assets fields in
+          ~graph_uuid ~page_uuid ~custom_assets page_fields in
       (match result with
        | Error _ as error -> Js.Promise.resolve error
        | Ok url ->
