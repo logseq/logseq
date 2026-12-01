@@ -81,9 +81,9 @@ These differences are deliberate desktop-host behavior. They should not be count
 ### Native sticky positioning
 
 Logseq sets `position: sticky`, a top inset of `-4px`, and a higher stacking
-order on the Recent sidebar header. Native LUI scrolls the header with the
-list. To reproduce on macOS, open the sidebar in an isolated graph with
-at least 15 recent pages, shorten the window, and scroll the sidebar down.
+order on the Recent sidebar header. To test on macOS, open the sidebar
+in an isolated graph with at least 15 recent pages, shorten the window,
+and scroll the sidebar down.
 
 The signed SDL/Metal build at Logseq `117d7486d4` with LUI `76ba3b54`
 reported these AppKit frames in screen points as `(x, y, width, height)`.
@@ -94,30 +94,27 @@ reported these AppKit frames in screen points as `(x, y, width, height)`.
 | Partly clipped | `(92, 352, 221, 28)` | `(92, 380, 221, 32)` |
 | Header out of view | `(80, 124, 0, 0)` | `(92, 352, 221, 16)` |
 
-At the partly clipped checkpoint, the header's AppKit frame ended where
-the first row's frame began. Screenshots before and after scrolling show
-the header disappear while the rows remain visible. No test point fell
-within both reported frames, so accessibility hit ordering under a pinned
-header remains unverified.
+The baseline screenshots show the header disappear while the rows remain
+visible. With the shared sticky placement pass, the signed SDL/Metal
+candidate reported `(92, 393, 221, 32)` before scrolling and
+`(92, 353, 221, 28)` both after crossing the threshold and at the bottom
+of the sidebar. The visible height reflects the 4-point overlap with the
+top scroll clip. All nine AppKit point queries in the overlap selected
+Recent or its descendant. Clicking the overlap collapsed Recent.
+
+Chromium at Logseq master build `08b9489ecf` also keeps Recent visible
+while the rows scroll beneath it. AppKit point queries in Chromium can
+return the covered link or the header ancestor, depending on the point.
+
+The native flex pass preserves the header's flow slot and the scroll
+extent. The nearest scrollport determines where the header pins, and
+the containing block limits its translation. Retained paint, scroll
+clipping, pointer hits, and accessibility bounds share that placement.
+AppKit point hits follow paint order while semantic traversal retains
+tree order. A native window test covers release at the containing
+block boundary with a section following the sticky header.
+[Implementation](https://github.com/logseq/lui/pull/480) ·
 [Runtime evidence](https://app.devin.ai/sessions/080ddc2ca5e04e0e9b04ce829fb74951)
-
-The native flex pass keeps sticky nodes in flow, but the display geometry
-only subtracts ancestor scroll offsets. Sticky placement also needs the
-nearest scrollport and the containing block's live bounds. The scrollport
-determines when the box starts pinning, and the containing block limits
-where it stops. The resulting translation must apply to the header's
-descendants without moving its flow slot or changing the scroll extent.
-
-The LUI window driver and Logseq's SDL host currently compute scroll-shifted
-rectangles independently. Logseq also maintains separate full and incremental
-hit-rectangle refreshes. A paint-only change in LUI would leave Logseq's
-pointer and AppKit geometry in the old locations. A shared placement pass
-would need to publish the same translated geometry to retained paint,
-clipping, hit testing, and popup anchors, and invalidate descendants when
-an ancestor's bounds change. AppKit would also need the painted hit order
-where the pinned header and a row overlap. Its current frame-based walk
-visits semantic children in tree order. An SDK pin alone cannot supply these
-changes to the SDL host, so the native sticky implementation is deferred.
 
 ### Other confirmed gaps
 

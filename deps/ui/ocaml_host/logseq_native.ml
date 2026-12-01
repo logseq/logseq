@@ -940,23 +940,24 @@ let () =
       Option.value ~default:Rects.zero (Lui_host.layout_rect h id)
     | None -> Rects.zero
   in
-  let scroll_shift_of = Host_interaction.scroll_shifts ~store:store_of
-    ~scroll_epoch:(fun () -> Ui.scroll_epoch ui)
-    ~scroll_x:(Ui.scroll_offset_x ui) ~scroll_y:(Ui.scroll_offset ui) in
   let shifted_layout_rect id =
-    match !host_cell with
-    | Some host -> (
-      match Lui_host.layout_rect host id with
-      | Some r ->
-        let sx, sy = scroll_shift_of id in
-        Some
-          { r with
-            Lui_scene.x = r.Lui_scene.x -. sx;
-            Lui_scene.y = r.Lui_scene.y -. sy }
-      | None -> None)
-    | None -> None
-  in
+    Option.bind !host_cell (fun host -> Lui_host.presented_rect host id) in
   let shifted_rect id = Option.value ~default:Rects.zero (shifted_layout_rect id) in
+  let walk_visible_frames visit =
+    let host = Option.get !host_cell in
+    let store = Lui_host.store host in
+    let viewport = Lui_host.viewport host in
+    Lui_paint.walk ~scale:!scale_cell ~viewport store
+      ~mounted:(Lui_host.layout_mounted_children host) ~hidden:(Ui.hidden ui store)
+      ~layout:(fun id -> Lui_paint.placement_of_rect (shifted_rect id))
+      ~enter:(fun () (frame : Lui_paint.frame) ->
+        let clipped = Lui_scene.rect_intersect frame.f_clipped viewport in
+        if not frame.f_contents && not (Lui_scene.rect_empty clipped) then
+          visit frame.f_id clipped;
+        { Lui_paint.b_emit = false; b_down = true; b_ctx = () })
+      ~ghost_enter:(fun () _ _ -> ())
+      ~leave:(fun () _ -> ()) ()
+  in
   let clip_webview_frame id frame =
     Host_interaction.clip_to_scroll_ancestors ~store:(store_of ())
       ~rect_of:shifted_rect id frame
@@ -964,6 +965,30 @@ let () =
   let win_w = ref width and win_h = ref height in
   let webview_overlay_epoch = ref 0 in
   let webview_overlay_cache = ref (-1, [], []) in
+  let webview_stacking_cache = ref (-1, Hashtbl.create 16, []) in
+  let sticky_above_embed store embed_id frame =
+    let epoch, ranks, sticky = !webview_stacking_cache in
+    let ranks, sticky =
+      if epoch = !webview_overlay_epoch then ranks, sticky
+      else begin
+        Hashtbl.clear ranks;
+        let sticky = ref [] and rank = ref 0 in
+        walk_visible_frames (fun id bounds ->
+          incr rank;
+          Hashtbl.replace ranks id !rank;
+          if Lui_store.string_prop store id "position" = Some "sticky" then
+            sticky := (id, !rank, bounds) :: !sticky);
+        webview_stacking_cache := (!webview_overlay_epoch, ranks, !sticky);
+        ranks, !sticky
+      end in
+    match Hashtbl.find_opt ranks embed_id with
+    | None -> []
+    | Some below ->
+        List.filter_map (fun (id, rank, bounds) ->
+          if rank > below
+             && not (Lui_scene.rect_empty (Lui_scene.rect_intersect frame bounds))
+          then Some id else None) sticky
+  in
   (* OS webviews always sit above the self-drawn scene. A presented modal
      covers the page even when its own panel rect is small; light overlays,
      including host-drawn tooltips, occlude only where their rectangles
@@ -1019,6 +1044,7 @@ let () =
            separate_overlay overlay_id
            && not (Lui_scene.rect_empty (Lui_scene.rect_intersect frame overlay)))
          overlay_rects
+    || List.exists separate_overlay (sticky_above_embed current_store embed_id frame)
   in
   let webview_host_window =
     lazy (Lui_webview.host_of_sdl_window (Sdl.unsafe_ptr_of_window !win))
@@ -1396,6 +1422,8 @@ let () =
       ~renderer:renderer_live ~width:dw ~height:dh ~scale ()
   in
   host_cell := Some host;
+  Lui_host.set_scroll_offsets host ~epoch:(fun () -> Ui.scroll_epoch ui)
+    ~x:(Ui.scroll_offset_x ui) ~y:(Ui.scroll_offset ui);
   (Lui_host.scene host).Lui_scene.text <- Text_engine.scene_text_params;
   let store = Lui_host.store host in
   let code_editor_window_focused = ref true in
@@ -1434,12 +1462,7 @@ let () =
     if Lui_store.kind store id <> "virtual-list" then None
     else
       let er = engine_rect id in
-      let sx, sy = scroll_shift_of id in
-      let shifted =
-        { er with
-          Lui_scene.x = er.Lui_scene.x -. sx;
-          Lui_scene.y = er.Lui_scene.y -. sy }
-      in
+      let shifted = shifted_rect id in
       let vw = float !win_w *. !scale_cell in
       let vh = float !win_h *. !scale_cell in
       let frame = Lui_scene.rect 0. 0. vw vh in
@@ -1616,7 +1639,6 @@ let () =
      renderer overlay already have their own caches. *)
   paint_metrics := draw_metrics;
   let populate_revision = ref (-1, -1, -1) in
-  let scroll_transforms = Hashtbl.create 256 in
   let previous_drag_regions = ref None in
   let hit_cache = Host_interaction.hit_cache () in
   let hit_epoch = ref 0 in
@@ -1649,10 +1671,11 @@ let () =
       (match moved with
        | Some moved when not rebuilt && old_scroll = scroll ->
            Host_interaction.refresh_changed_rects ~moved ~touched:rect_edits
-             ~store ~base:engine_rect ~shift:scroll_shift_of rects
+             ~store ~base:shifted_rect ~shift:(fun _ -> 0.,0.) rects
        | _ ->
-           Host_interaction.refresh_rects ~transforms:scroll_transforms ~store ~base:engine_rect
-             ~scroll_x:(Ui.scroll_offset_x ui) ~scroll_y:(Ui.scroll_offset ui) rects);
+           Hashtbl.clear rects;
+           Lui_store.iter_preorder store (fun id ->
+             Hashtbl.replace rects id (shifted_rect id)));
       Hashtbl.clear rect_edits;
       incr hit_epoch;
       Lui_store.iter_preorder store (fun id ->
@@ -3459,23 +3482,11 @@ let () =
     metrics.layout_count, !hit_epoch, Ui.scroll_epoch ui,
     Ui.open_menu ui, !win_w, !win_h, !scale_cell
   in
-  let collect_visible_ax_frames frames =
+  let collect_visible_ax_frames ?(on_frame = fun _ -> ()) frames =
     Hashtbl.reset frames;
-    (* Share clipping and popup placement with the paint walk. *)
-    let s = !scale_cell in
-    let viewport = Lui_scene.rect 0. 0. (float !win_w *. s) (float !win_h *. s) in
-    Lui_paint.walk ~scale:s ~viewport store
-      ~layout:(fun id ->
-        let r = shifted_rect id in
-        { Lui_paint.p_rect = r; p_override = Some r })
-      ~enter:(fun visible (frame : Lui_paint.frame) ->
-        let visible = visible && not (Ui.hidden ui store frame.f_id) in
-        let clipped = Lui_scene.rect_intersect frame.f_clipped viewport in
-        if visible && not (Lui_scene.rect_empty clipped) then
-          Hashtbl.replace frames frame.f_id clipped;
-        { Lui_paint.b_emit = false; b_down = visible; b_ctx = visible })
-      ~ghost_enter:(fun visible _ _ -> visible)
-      ~leave:(fun _ _ -> ()) true
+    walk_visible_frames (fun id clipped ->
+      Hashtbl.replace frames id clipped;
+      on_frame id)
   in
   let linux_ax_frames = Hashtbl.create 64 and linux_ax_epoch = ref None in
   let linux_ax_rect id =
@@ -3603,7 +3614,10 @@ let () =
       let edit_action_key = Lui_store.revision store, edit_label in
       if !ax_geometry <> Some geometry || changed <> [] then begin
         ax_geometry := Some geometry;
-        collect_visible_ax_frames ax_frames;
+        let hit_order = ref [] in
+        collect_visible_ax_frames ~on_frame:(fun id ->
+          if Option.is_some ax_bridge && Option.is_some (Lui_a11y.find a11y id) then
+            hit_order := id :: !hit_order) ax_frames;
         let merge_bounds (a : Lui_scene.rect) (b : Lui_scene.rect) =
           let x = min a.x b.x and y = min a.y b.y in
           let right = max (a.x +. a.w) (b.x +. b.w) in
@@ -3631,7 +3645,9 @@ let () =
           bounds
         in
         List.iter (fun node -> ignore (set_bounds node)) (Lui_a11y.roots a11y);
-        Option.iter (fun (bridge, _) -> Lui_ax.refresh_frames bridge) ax_bridge;
+        Option.iter (fun (bridge, _) ->
+          Lui_ax.refresh_frames bridge;
+          Lui_ax.set_hit_order bridge (List.rev !hit_order)) ax_bridge;
         Option.iter Lui_ax_windows.refresh_frames ax_window
       end;
       (* Edit scope and formatting props can change without changing the
