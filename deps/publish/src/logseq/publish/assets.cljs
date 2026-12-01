@@ -32,6 +32,30 @@
         (catch :default _
           nil)))))
 
+(defn- asset-storage-key [graph-uuid asset-uuid asset-type]
+  (str "publish/assets/" graph-uuid "/" asset-uuid "." asset-type))
+
+(defn <get-asset [env graph-uuid asset-uuid asset-type]
+  (let [r2 (aget env "PUBLISH_R2")
+        get-object (fn [id] (.get r2 (asset-storage-key graph-uuid id asset-type)))]
+    (p/let [^js exact (get-object asset-uuid)
+            ;; Published HTML can request these variants even if the
+            ;; publisher only had an original to upload.
+            original-id (when (and (nil? exact)
+                                   (contains? #{"png" "jpg" "jpeg" "webp"}
+                                              (string/lower-case asset-type)))
+                          (second (re-matches #"([^@]+)@(?:1024|1600)" asset-uuid)))
+            ^js object (if original-id (get-object original-id) exact)]
+      (if-not object
+        (publish-common/not-found)
+        (let [headers (publish-common/merge-headers
+                       #js {"content-type" (or (some-> object .-httpMetadata .-contentType)
+                                               (asset-content-type asset-type))
+                            ;; A later publish can supply the real variant.
+                            "cache-control" (if original-id "no-store" "public, max-age=31536000, immutable")}
+                       (publish-common/cors-headers))]
+          (js/Response. (.-body object) #js {:headers headers}))))))
+
 (defn handle-post-asset [request env]
   (p/let [auth-header (.get (.-headers request) "authorization")
           token (when (and auth-header (string/starts-with? auth-header "Bearer "))
@@ -50,7 +74,7 @@
           (publish-common/bad-request "missing asset metadata")
           (p/let [body (.arrayBuffer request)
                   r2 (aget env "PUBLISH_R2")
-                  r2-key (str "publish/assets/" graph-uuid "/" asset-uuid "." asset-type)
+                  r2-key (asset-storage-key graph-uuid asset-uuid asset-type)
                   ^js existing (.head r2 r2-key)
                   existing-checksum (when existing
                                       (when-let [meta (.-customMetadata existing)]

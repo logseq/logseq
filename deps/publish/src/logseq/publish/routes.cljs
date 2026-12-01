@@ -723,18 +723,7 @@
                              (subs file-name (inc ext-idx)))]
             (if (or (string/blank? asset-uuid) (string/blank? asset-type))
               (publish-common/bad-request "invalid asset id")
-              (p/let [r2 (aget env "PUBLISH_R2")
-                      r2-key (str "publish/assets/" graph-uuid "/" asset-uuid "." asset-type)
-                      ^js object (.get r2 r2-key)]
-                (if-not object
-                  (publish-common/not-found)
-                  (let [headers (publish-common/merge-headers
-                                 #js {"content-type" (or (some-> object .-httpMetadata .-contentType)
-                                                         (publish-assets/asset-content-type asset-type))
-                                      "cache-control" "public, max-age=31536000, immutable"}
-                                 (publish-common/cors-headers))]
-                    (js/Response. (.-body object)
-                                  #js {:headers headers}))))))))
+              (publish-assets/<get-asset env graph-uuid asset-uuid asset-type)))))
 
       (and (or (string/starts-with? path "/p/") (string/starts-with? path "/s/"))
            (contains? #{"GET" "DELETE"} method))
