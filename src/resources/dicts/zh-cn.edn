@@ -1646,6 +1646,7 @@
  :publish/dialog-title "发布页面"
  :publish/invalid-page-error "发布失败：页面无效。"
  :publish/password-optional-placeholder "可选密码"
+ :publish/password-too-long-error "页面密码过长，请输入较短的密码。"
  :publish/publish-error "发布失败。"
  :publish/published-to "发布到：{1}"
  :publish/publishing "发布中..."
