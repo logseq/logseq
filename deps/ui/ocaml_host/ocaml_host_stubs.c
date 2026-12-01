@@ -13,6 +13,7 @@
 #endif
 #include <caml/alloc.h>
 #include <caml/callback.h>
+#include <caml/custom.h>
 #include <caml/domain_state.h>
 #include <caml/fail.h>
 #include <caml/memory.h>
@@ -32,6 +33,8 @@
 #include <wincodec.h>
 #endif
 #include <SDL3/SDL.h>
+#include <webp/decode.h>
+#include <webp/demux.h>
 #if defined(__linux__)
 #include <jpeglib.h>
 #include <lcms2.h>
@@ -43,19 +46,13 @@
 #include <unistd.h>
 #include <limits.h>
 #include <pthread.h>
-#include <webp/demux.h>
 #endif
 #if defined(__APPLE__) || defined(_WIN32)
-#include <webp/decode.h>
-#include <webp/demux.h>
 #include <webp/encode.h>
 #endif
 #if defined(__APPLE__)
 #include <limits.h>
 #include <Security/Security.h>
-#include <webp/decode.h>
-#include <webp/demux.h>
-#include <webp/encode.h>
 #endif
 
 /* Result tags: success, absent, invalid UTF-8, OS error, unsupported. */
@@ -3845,7 +3842,6 @@ static void logseq_jpeg_output_message(j_common_ptr cinfo) {
 }
 #endif
 
-#if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
 static uint16_t logseq_exif_u16(const unsigned char *at, int little) {
   return little ? (uint16_t)(at[0] | (at[1] << 8))
                 : (uint16_t)((at[0] << 8) | at[1]);
@@ -3916,24 +3912,10 @@ static int logseq_webp_exif_orientation(const unsigned char *data, size_t length
   }
   return logseq_tiff_exif_orientation(payload, payload_length);
 }
-#endif
 
-#if defined(__linux__)
-static int logseq_apply_rgba_orientation(unsigned char **pixels_io,
-    size_t *width_io, size_t *height_io, int orientation,
-    char *error_out, size_t error_size) {
-  if (orientation == 1) return 0;
-  size_t width = *width_io;
-  size_t height = *height_io;
-  size_t size = width * height * 4;
-  unsigned char *source = *pixels_io;
-  unsigned char *transformed = malloc(size);
-  if (!transformed) {
-    snprintf(error_out, error_size, "Cannot allocate oriented bitmap");
-    return -1;
-  }
-  int transpose = orientation >= 5;
-  size_t output_width = transpose ? height : width;
+static void logseq_copy_rgba_oriented(unsigned char *transformed,
+    const unsigned char *source, size_t width, size_t height, int orientation) {
+  size_t output_width = orientation >= 5 ? height : width;
   for (size_t y = 0; y < height; y++) {
     for (size_t x = 0; x < width; x++) {
       size_t dx, dy;
@@ -3951,10 +3933,26 @@ static int logseq_apply_rgba_orientation(unsigned char **pixels_io,
         source + (y * width + x) * 4, 4);
     }
   }
+}
+
+#if defined(__linux__)
+static int logseq_apply_rgba_orientation(unsigned char **pixels_io,
+    size_t *width_io, size_t *height_io, int orientation,
+    char *error_out, size_t error_size) {
+  if (orientation == 1) return 0;
+  size_t width = *width_io;
+  size_t height = *height_io;
+  unsigned char *source = *pixels_io;
+  unsigned char *transformed = malloc(width * height * 4);
+  if (!transformed) {
+    snprintf(error_out, error_size, "Cannot allocate oriented bitmap");
+    return -1;
+  }
+  logseq_copy_rgba_oriented(transformed, source, width, height, orientation);
   free(source);
   *pixels_io = transformed;
-  *width_io = transpose ? height : width;
-  *height_io = transpose ? width : height;
+  *width_io = orientation >= 5 ? height : width;
+  *height_io = orientation >= 5 ? width : height;
   return 0;
 }
 
@@ -6460,8 +6458,138 @@ CAMLprim value logseq_native_publish_image_variant(value mime_v, value size_v, v
 #endif
 }
 
-/* Image I/O owns its input and decoding objects entirely within the worker
-   call. Only a tightly packed, top-left RGBA bitmap crosses into OCaml. */
+/* The decoder borrows its encoded payload. Both live outside the OCaml
+   heap so a worker can release the runtime lock while decoding. */
+typedef struct {
+  WebPAnimDecoder *decoder;
+  uint8_t *encoded;
+  uint8_t *oriented;
+  size_t canvas_bytes;
+  size_t width, height;
+  int orientation;
+} LogseqWebPAnimation;
+
+#define WebPAnimation_val(v) ((LogseqWebPAnimation *)Data_custom_val(v))
+
+static void logseq_free_webp_animation(value animation_v) {
+  LogseqWebPAnimation *animation = WebPAnimation_val(animation_v);
+  if (animation->decoder) WebPAnimDecoderDelete(animation->decoder);
+  free(animation->encoded);
+  free(animation->oriented);
+  *animation = (LogseqWebPAnimation){0};
+}
+
+static struct custom_operations logseq_webp_animation_ops = {
+  "logseq.webp.animation",
+  logseq_free_webp_animation,
+  custom_compare_default,
+  custom_hash_default,
+  custom_serialize_default,
+  custom_deserialize_default,
+  custom_compare_ext_default,
+  custom_fixed_length_default
+};
+
+CAMLprim value logseq_native_webp_canvas(value encoded_v) {
+  CAMLparam1(encoded_v);
+  CAMLlocal1(dimensions);
+  WebPBitstreamFeatures features;
+  if (WebPGetFeatures((const uint8_t *)Bytes_val(encoded_v),
+                      caml_string_length(encoded_v), &features) != VP8_STATUS_OK ||
+      !features.has_animation)
+    caml_failwith("Malformed animated WebP header");
+  int orientation = logseq_webp_exif_orientation(
+    (const uint8_t *)Bytes_val(encoded_v), caml_string_length(encoded_v));
+  dimensions = caml_alloc_tuple(3);
+  Store_field(dimensions, 0, Val_int(orientation >= 5 ? features.height : features.width));
+  Store_field(dimensions, 1, Val_int(orientation >= 5 ? features.width : features.height));
+  Store_field(dimensions, 2, Val_int(orientation));
+  CAMLreturn(dimensions);
+}
+
+CAMLprim value logseq_native_webp_open(value encoded_v, value canvas_bytes_v, value orientation_v) {
+  CAMLparam3(encoded_v, canvas_bytes_v, orientation_v);
+  CAMLlocal2(animation_v, result);
+  size_t encoded_length = caml_string_length(encoded_v);
+  size_t canvas_bytes = Long_val(canvas_bytes_v);
+  int orientation = Int_val(orientation_v);
+  WebPAnimDecoderOptions options;
+  if (!WebPAnimDecoderOptionsInit(&options))
+    caml_failwith("Incompatible libwebp animation decoder");
+  options.color_mode = MODE_rgbA;
+
+  animation_v = caml_alloc_custom_mem(&logseq_webp_animation_ops,
+    sizeof(LogseqWebPAnimation), encoded_length + (orientation == 1 ? 2 : 3) * canvas_bytes);
+  *WebPAnimation_val(animation_v) = (LogseqWebPAnimation){0};
+  uint8_t *encoded = malloc(encoded_length);
+  if (!encoded) caml_failwith("Cannot allocate animated WebP payload");
+  memcpy(encoded, Bytes_val(encoded_v), encoded_length);
+  WebPAnimation_val(animation_v)->encoded = encoded;
+  WebPData data = {encoded, encoded_length};
+  caml_enter_blocking_section();
+  WebPAnimDecoder *decoder = WebPAnimDecoderNew(&data, &options);
+  caml_leave_blocking_section();
+
+  WebPAnimInfo info;
+  if (!decoder || !WebPAnimDecoderGetInfo(decoder, &info) ||
+      (uint64_t)info.canvas_width * info.canvas_height * 4 != canvas_bytes ||
+      info.frame_count == 0) {
+    WebPAnimation_val(animation_v)->decoder = decoder;
+    logseq_free_webp_animation(animation_v);
+    caml_failwith("Cannot open animated WebP");
+  }
+  WebPAnimation_val(animation_v)->decoder = decoder;
+  WebPAnimation_val(animation_v)->canvas_bytes = canvas_bytes;
+  WebPAnimation_val(animation_v)->width = info.canvas_width;
+  WebPAnimation_val(animation_v)->height = info.canvas_height;
+  WebPAnimation_val(animation_v)->orientation = orientation;
+  if (orientation != 1) {
+    WebPAnimation_val(animation_v)->oriented = malloc(canvas_bytes);
+    if (!WebPAnimation_val(animation_v)->oriented) {
+      logseq_free_webp_animation(animation_v);
+      caml_failwith("Cannot allocate oriented WebP canvas");
+    }
+  }
+  result = caml_alloc_tuple(3);
+  Store_field(result, 0, animation_v);
+  Store_field(result, 1, Val_long(info.frame_count));
+  Store_field(result, 2, Val_long(info.loop_count));
+  CAMLreturn(result);
+}
+
+CAMLprim value logseq_native_webp_next(value animation_v, value restart_v) {
+  CAMLparam2(animation_v, restart_v);
+  CAMLlocal2(pixels_v, result);
+  const LogseqWebPAnimation animation = *WebPAnimation_val(animation_v);
+  WebPAnimDecoder *decoder = animation.decoder;
+  if (!decoder) caml_invalid_argument("Animated WebP decoder is closed");
+  uint8_t *pixels = NULL;
+  int timestamp = 0;
+  bool restart = Bool_val(restart_v);
+  caml_enter_blocking_section();
+  if (restart) WebPAnimDecoderReset(decoder);
+  int ok = WebPAnimDecoderGetNext(decoder, &pixels, &timestamp);
+  if (ok && animation.oriented) {
+    logseq_copy_rgba_oriented(animation.oriented, pixels, animation.width,
+      animation.height, animation.orientation);
+    pixels = animation.oriented;
+  }
+  caml_leave_blocking_section();
+  if (!ok) caml_failwith("Cannot decode animated WebP frame");
+  pixels_v = caml_alloc_initialized_string(animation.canvas_bytes, (const char *)pixels);
+  result = caml_alloc_tuple(2);
+  Store_field(result, 0, pixels_v);
+  Store_field(result, 1, Val_int(timestamp));
+  CAMLreturn(result);
+}
+
+CAMLprim value logseq_native_webp_close(value animation_v) {
+  logseq_free_webp_animation(animation_v);
+  return Val_unit;
+}
+
+/* Still image I/O owns its input and decoding objects entirely within the
+   worker call. Only a tightly packed, top-left RGBA bitmap crosses into OCaml. */
 CAMLprim value logseq_native_decode_platform(value encoded_v) {
   CAMLparam1(encoded_v);
   CAMLlocal2(pixels_v, result_v);

@@ -1053,7 +1053,7 @@ let () =
       ~ghost_enter:(fun () _ _ -> ())
       ~leave:(fun () _ -> Option.iter (fun (_, visit) -> visit ()) after) ()
   in
-  let clip_webview_frame id frame =
+  let clip_scroll_frame id frame =
     Host_interaction.clip_to_scroll_ancestors ~store:(store_of ())
       ~rect_of:shifted_rect id frame
   in
@@ -1157,7 +1157,7 @@ let () =
   let webviews =
     Host_webviews.create
       { Host_webviews.host_window = (fun () -> Lazy.force webview_host_window)
-      ; clip_of = clip_webview_frame
+      ; clip_of = clip_scroll_frame
       ; occluded = webview_occluded }
   in
   Render_libs.youtube_seek_hook := Host_webviews.seek_youtube webviews;
@@ -1561,6 +1561,16 @@ let () =
       Host_interaction.rect_approaches_viewport
         ~width:(float !win_w *. !scale_cell)
         ~height:(float !win_h *. !scale_cell) r);
+  let animation_visible id =
+    match shifted_layout_rect id with
+    | None -> false
+    | Some rect ->
+        Lui_focus.chain_visible store id && not (Ui.hidden ui store id)
+        && not (Lui_scene.rect_empty (clip_scroll_frame id
+          (Lui_scene.rect_intersect rect
+            (Lui_scene.rect 0. 0. (float !win_w *. !scale_cell)
+              (float !win_h *. !scale_cell)))))
+  in
   overlay_viewport := (fun () -> (!win_w, !win_h, !scale_cell));
   (* Content-space visible range for virtual-list nodes. Rects are
      published after this callback on the sync that creates the list,
@@ -4718,12 +4728,17 @@ let () =
        caret_blink_deadline := now +. 0.5
      end);
     let can_present = Native_window.presentable (Sdl.get_window_id !win) in
+    let image_dirty = ref false in
+    let image_deadline = Host_images.tick images ~now:(perf_s ())
+      ~visible:(fun id -> can_present && animation_visible id)
+      ~on_frame:(fun id -> Lui_host.note_paint host id; image_dirty := true) in
     (* Exercise the real embedded app, its layout, and every viewport pixel
        while occluded. Visibility exports remain truthful; this diagnostic
        does not establish visible presentation FPS or input acceptance. *)
     if continuous_replay then Option.iter Lui_raster.Tile_renderer.invalidate cocoa_tiles;
     let dirty = Host_interaction.should_paint ~replay:replay_mode ~visible:can_present
-      ~backing:use_cocoa ~dirty:(Ui.want_frame ui host || !host_req_repaint || media_dirty) in
+      ~backing:use_cocoa
+      ~dirty:(Ui.want_frame ui host || !host_req_repaint || media_dirty || !image_dirty) in
     let retry = Host_interaction.presentation_due presentation in
     let retry_input = can_present && pending_input_presentation () in
     let render_at = perf_s () in
@@ -4859,6 +4874,10 @@ let () =
           | None -> timeout
           | Some deadline -> min timeout
               (max 1 (int_of_float (ceil ((deadline -. now) *. 1000.)))) in
+        let timeout =
+          if Float.is_finite image_deadline then
+            min timeout (max 1 (int_of_float (ceil ((image_deadline -. now) *. 1000.))))
+          else timeout in
         (* A live caret must wake the loop at the next blink deadline. *)
         let timeout = match Host_requests.editor_caret_key () with
           | None -> timeout
