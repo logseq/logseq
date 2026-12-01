@@ -225,7 +225,11 @@ let confirm_clipboard_paths ~upload ~prepare paths =
       ~autofocus_confirm:false
       ~on_confirm:(fun () ->
         upload_sources ~upload (List.map (fun path ->
-          Filename.basename path, (fun ~repo () -> prepare ~repo path)) paths)) ()
+          Filename.basename path, (fun ~repo () ->
+            let* candidate = prepare ~repo path in
+            if Option.is_none candidate && Editor_actions.asset_upload_current upload then
+              Toast.warning (I18n.t1 "asset/paste-file-skipped" (display_clipboard_path path));
+            Js.Promise.resolve candidate)) paths)) ()
 
 (* The file picker is imperative — the "upload" editor command calls
    Browser_ui.open_file_picker (host NSOpenPanel) and feeds the picked

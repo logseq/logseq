@@ -99,6 +99,7 @@
  :asset/open-in-browser "Open image in browser"
  :asset/paste-files-confirm-description "Check these local file paths before copying the files into this graph."
  :asset/paste-files-confirm-title "Paste files into this graph?"
+ :asset/paste-file-skipped "Could not import {1}. The file is unavailable or is not a regular file at that path."
  :asset/physical-delete "Remove the file too (notice it can't be restored)"
  :asset/picker-empty "No assets found"
  :asset/picker-empty-hint "Add assets to select them here."
