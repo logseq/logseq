@@ -152,6 +152,9 @@ module Host_media = struct
   let local_macos_source source =
     Host_platform.is_macos && local_media_source source
 
+  let use_webview ~is_video source =
+    (is_video || Host_platform.is_macos) && Host_webviews.http_source source
+
   let open_native_player ~is_video path =
     let load_error message = `Load_error message in
     if is_video then
@@ -235,7 +238,7 @@ module Host_media = struct
     Hashtbl.filter_map_inplace
       (fun id state ->
       if not (Lui_store.mem store id)
-         || (state.is_video && Host_webviews.http_source (media_src store id)) then begin
+         || use_webview ~is_video:state.is_video (media_src store id) then begin
           media_log "media close detached id=%d src=%s" id state.source;
           close_state state;
           None
@@ -456,10 +459,15 @@ module Host_media = struct
 
   let paint_video webviews ctx store node frame =
     let source = media_src store (Lui_store.node_id node) in
-    if Host_webviews.http_source source then
+    if use_webview ~is_video:true source then
       Host_webviews.paint_video webviews source ctx store node frame
     else paint true ctx store node frame
-  let paint_audio ctx store node frame = paint false ctx store node frame
+
+  let paint_audio webviews ctx store node frame =
+    let source = media_src store (Lui_store.node_id node) in
+    if use_webview ~is_video:false source then
+      Host_webviews.paint_audio webviews source ctx store node frame
+    else paint false ctx store node frame
 
   let seek state ratio =
     media_log "media seek ratio=%f pos=%d src=%s" ratio state.position_ms state.source;
@@ -501,8 +509,9 @@ module Host_media = struct
       let path = hit_path ~x:(x *. scale) ~y:(y *. scale) in
       let rec find = function
         | id :: _ when Lui_store.kind store id = "extension:logseq-video"
-                       && not (Host_webviews.http_source (media_src store id)) -> Some id
-        | id :: _ when Lui_store.kind store id = "extension:logseq-audio" -> Some id
+                       && not (use_webview ~is_video:true (media_src store id)) -> Some id
+        | id :: _ when Lui_store.kind store id = "extension:logseq-audio"
+                       && not (use_webview ~is_video:false (media_src store id)) -> Some id
         | _ :: rest -> find rest
         | [] -> None
       in
@@ -1445,7 +1454,7 @@ let () =
   Lui_paint.register_extension ~identifier:"logseq-video"
     { Lui_paint.paint = Host_media.paint_video webviews };
   Lui_paint.register_extension ~identifier:"logseq-audio"
-    { Lui_paint.paint = Host_media.paint_audio };
+    { Lui_paint.paint = Host_media.paint_audio webviews };
   Lui_paint.register_extension ~identifier:"logseq-iframe"
     { Lui_paint.paint = Host_webviews.paint webviews };
   let measure_memo : (int * string * float * float, (float * float) option) Hashtbl.t =
