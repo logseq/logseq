@@ -305,10 +305,20 @@ let upload_sources ?upload sources =
     |> ignore
   | _ -> ()
 
-let upload_paths ?upload paths =
-  let prepare path ~repo () = prepare_path_asset ~repo (fun () ->
-    if Sys.file_exists path then Some (open_in_bin path) else None) in
-  upload_sources ?upload (List.map (fun path -> Filename.basename path, prepare path) paths)
+let open_regular_file path =
+  try
+    if (Unix.stat path).st_kind <> Unix.S_REG then None
+    else
+      let fd = Unix.openfile path [Unix.O_RDONLY; Unix.O_NONBLOCK; Unix.O_CLOEXEC] 0 in
+      (match Unix.fstat fd with
+       | { Unix.st_kind = Unix.S_REG; _ } -> Some fd
+       | _ -> Unix.close fd; None
+       | exception error -> Unix.close fd; raise error)
+  with Unix.Unix_error _ -> None
+
+let open_upload_file = ref open_regular_file
+
+let install_upload_file_opener open_file = open_upload_file := open_file
 
 let upload_file_snapshots files =
   let read file () =
@@ -348,6 +358,22 @@ let display_clipboard_path path =
   Buffer.add_char buffer '"';
   Buffer.contents buffer
 
+let upload_path_sources ~upload ~prepare paths =
+  upload_sources ~upload (List.map (fun path ->
+    Filename.basename path, (fun ~repo () ->
+      let warn () =
+        if Editor_actions.asset_upload_current upload then
+          Toast.warning (I18n.t1 "asset/import-file-skipped" (display_clipboard_path path)) in
+      let* candidate = prepare ~repo path in
+      match candidate with
+      | None -> warn (); Js.Promise.resolve None
+      | Some asset ->
+          let stage () =
+            let* ready = asset.stage () in
+            if not ready then warn ();
+            Js.Promise.resolve ready in
+          Js.Promise.resolve (Some { asset with stage }))) paths)
+
 let confirm_clipboard_paths ~upload ~prepare paths =
   if Editor_actions.asset_upload_current upload then
     Dialogs_state.ask
@@ -355,21 +381,15 @@ let confirm_clipboard_paths ~upload ~prepare paths =
       ~desc:(I18n.t "asset/paste-files-confirm-description")
       ~details:(String.concat "\n" (List.map display_clipboard_path paths))
       ~autofocus_confirm:false
-      ~on_confirm:(fun () ->
-        upload_sources ~upload (List.map (fun path ->
-          Filename.basename path, (fun ~repo () ->
-            let warn () =
-              if Editor_actions.asset_upload_current upload then
-                Toast.warning (I18n.t1 "asset/paste-file-skipped" (display_clipboard_path path)) in
-            let* candidate = prepare ~repo path in
-            match candidate with
-            | None -> warn (); Js.Promise.resolve None
-            | Some asset ->
-                let stage () =
-                  let* ready = asset.stage () in
-                  if not ready then warn ();
-                  Js.Promise.resolve ready in
-                Js.Promise.resolve (Some { asset with stage }))) paths)) ()
+      ~on_confirm:(fun () -> upload_path_sources ~upload ~prepare paths) ()
+
+let upload_paths ?upload paths =
+  let upload = match upload with Some _ -> upload
+    | None -> Editor_actions.capture_asset_upload () in
+  let prepare ~repo path =
+    prepare_path_asset ~repo (fun () ->
+      Option.map Unix.in_channel_of_descr (!open_upload_file path)) in
+  Option.iter (fun upload -> upload_path_sources ~upload ~prepare paths) upload
 
 (* The file picker is imperative — the "upload" editor command calls
    Browser_ui.open_file_picker (host NSOpenPanel) and feeds the picked

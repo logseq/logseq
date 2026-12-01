@@ -33,6 +33,25 @@ let () =
   end
 
 let () =
+  if Host_platform.platform_code = 4 then begin
+    let file = Filename.temp_file "native-picked-" ".png" in
+    let pipe = file ^ ".wav" in
+    Fun.protect ~finally:(fun () ->
+      Sys.remove file;
+      if Sys.file_exists pipe then Sys.remove pipe) (fun () ->
+      Unix.mkfifo pipe 0o600;
+      (* Keep the test nonblocking even if a regression opens the pipe. *)
+      let pipe_fd = Unix.openfile pipe [Unix.O_RDWR; Unix.O_NONBLOCK] 0 in
+      Fun.protect ~finally:(fun () -> Unix.close pipe_fd) (fun () ->
+        let opens path =
+          match Host_requests.open_linux_picked_file path with
+          | Some fd -> Unix.close fd; true
+          | None -> false in
+        check "Linux picker opens regular files and rejects named pipes"
+          (opens file && not (opens pipe))))
+  end
+
+let () =
   let image =
     match Host_math.png_bytes ~dark:false ~tex:"x" ~display:false with
     | Some bytes ->

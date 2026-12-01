@@ -1636,6 +1636,11 @@ let prepare_confirmed_clipboard_file ~repo path =
   Asset_dom.prepare_path_asset ~repo (fun () ->
     Option.map Unix.in_channel_of_descr (open_confirmed_clipboard_file path))
 
+let open_linux_picked_file path =
+  match Unix.realpath path with
+  | resolved -> open_confirmed_clipboard_file resolved
+  | exception Unix.Unix_error _ -> None
+
 external clipboard_write_png_call : string -> bool
   = "logseq_native_clipboard_write_png"
 

@@ -522,6 +522,8 @@ let clipboard_files () =
 let () =
   if Host_platform.is_macos then
     Asset_store.install_image_variant_encoder Host_image.publish_variant;
+  if Host_platform.platform_code = 4 then
+    Asset_dom.install_upload_file_opener Host_requests.open_linux_picked_file;
   (* Keep desktop heap slack small while collecting incrementally. *)
   Gc.set { (Gc.get ()) with space_overhead = 30 };
   let allocation_profile = ref None in
