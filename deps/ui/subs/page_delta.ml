@@ -600,142 +600,150 @@ let coalesce_root_insertions ~is_root deltas =
    contiguous with our materialized rev; the op-response path passes
    ~strict:false — its patches are absolute set-ops from a tx we just
    ran, and a non-contiguous base self-heals through the next broadcast *)
-let apply_to_page ?(strict = true) (h : helpers) (page : Model.page)
-    (delta : Wire.t) : Model.page splice Ui_task.t =
-  let epoch = !materialization_epoch in
-  match parse delta with
-  | None -> Ui_task.resolve Failed
-  | Some p -> (
-      if already_applied p.rev then Ui_task.resolve Unchanged
-      else if not (delta_touches_parsed p page) then
+let materialize_page ~strict ~epoch (h : helpers) (page : Model.page) (p : parsed) =
+  if epoch <> !materialization_epoch || already_applied p.rev then Ui_task.resolve Unchanged
+  else if not (delta_touches_parsed p page) then
+    Ui_task.resolve Unchanged
+  else if strict && !basis <> None && not (structural_ok p) then
+    (* [basis] is unset only right after a full fetch, which
+       already contains every committed tx — trust it and let the
+       fold seed the rev via note_applied. Gating here would send
+       the first structural broadcast after ANY load to a whole-page
+       refetch (the refetch publishes through Page_loaded, which
+       resets basis again, so it could never self-heal). A dropped
+       intermediate broadcast is the only residual risk and is
+       still caught by the per-delta already_applied checks on
+       later folds. *)
+    Ui_task.resolve Failed
+  else
+    (* decode + enrich the canonical rows up front — tag titles and
+       embed children need worker roundtrips *)
+    let canon_list = SMap.bindings p.canon in
+    let decoded =
+      List.map
+        (fun (u, w) -> (u, Decode.block_of_wire w))
+        canon_list
+    in
+    let* filled =
+      h.resolve (List.map snd decoded)
+    in
+    let* filled = h.fill_embeds filled in
+    if epoch <> !materialization_epoch || already_applied p.rev then
+      Ui_task.resolve Unchanged
+    else
+    let canon_nodes = Hashtbl.create (List.length filled) in
+    List.iter2
+      (fun (u, _) n -> Hashtbl.replace canon_nodes u n)
+      decoded filled;
+    (* Membership patches need old blocks only for their parents and
+       upserts. Keep the route UUID too, since a zoomed block can
+       appear in the tree using the same UUID as the route page. *)
+    let roots = Option.fold ~none:SSet.empty ~some:SSet.singleton page.Model.page_uuid in
+    let indexed_uuids =
+      SMap.fold (fun parent patch needed ->
+        List.fold_left (fun needed (uuid, _) -> SSet.add uuid needed)
+          (SSet.add parent needed) patch.upsert) p.patches roots in
+    let idx_nodes = Hashtbl.create (SSet.cardinal indexed_uuids) in
+    let rec idx (b : Model.block) =
+      (match b.Model.block_uuid with
+       | Some u when SSet.mem u indexed_uuids -> Hashtbl.replace idx_nodes u b
+       | _ -> ());
+      List.iter idx b.Model.block_children;
+      List.iter idx b.Model.block_embed_children
+    in
+    List.iter idx page.Model.page_blocks;
+    let env =
+      { p; idx_nodes; canon_nodes; consumed = Hashtbl.create 16
+      ; failed = false
+      }
+    in
+    (* a membership patch keyed by the page entity's uuid targets the
+       top-level list — except under block zoom, where page_uuid IS
+       the zoomed block (its children get patched, not the root row) *)
+    let root_key =
+      match page.Model.page_uuid with
+      | Some u when not (Hashtbl.mem idx_nodes u) -> Some u
+      | _ -> None
+    in
+    let top =
+      let links = Option.fold ~none:ISet.empty ~some:ISet.singleton page.Model.page_db_id in
+      renumber_tree
+        (splice_children ~links env root_key page.Model.page_blocks 1)
+    in
+    (* a patch whose parent is not in this tree is foreign (a
+       cross-page move's other end, another route's children) — not
+       a failure: the splice is complete for this page. It only
+       fails when a patch targeted a node this tree has but never
+       visited *)
+    let unconsumed =
+      SMap.exists
+        (fun k _ ->
+          Hashtbl.mem idx_nodes k
+          && not (Hashtbl.mem env.consumed k))
+        p.patches
+    in
+    if env.failed || unconsumed then Ui_task.resolve Failed
+    else
+      let page' = { page with Model.page_blocks = top } in
+      let* page' =
+        match page.Model.page_uuid with
+        | Some u when SMap.mem u p.canon ->
+            h.refresh_page_fields page'
+        | _ -> Ui_task.resolve page'
+      in
+      let visible = Model.page_outliner_blocks page' page'.Model.page_blocks in
+      let page' = if visible == page'.Model.page_blocks then page'
+        else {page' with Model.page_blocks=renumber_tree visible} in
+      if epoch <> !materialization_epoch || already_applied p.rev then
         Ui_task.resolve Unchanged
-      else if strict && !basis <> None && not (structural_ok p) then
-        (* [basis] is unset only right after a full fetch, which
-           already contains every committed tx — trust it and let the
-           fold seed the rev via note_applied. Gating here would send
-           the first structural broadcast after ANY load to a whole-page
-           refetch (the refetch publishes through Page_loaded, which
-           resets basis again, so it could never self-heal). A dropped
-           intermediate broadcast is the only residual risk and is
-           still caught by the per-delta already_applied checks on
-           later folds. *)
-        Ui_task.resolve Failed
-      else
-        (* decode + enrich the canonical rows up front — tag titles and
-           embed children need worker roundtrips *)
-        let canon_list = SMap.bindings p.canon in
-        let decoded =
-          List.map
-            (fun (u, w) -> (u, Decode.block_of_wire w))
-            canon_list
-        in
-        let* filled =
-          h.resolve (List.map snd decoded)
-        in
-        let* filled = h.fill_embeds filled in
-        if epoch <> !materialization_epoch || already_applied p.rev then
-          Ui_task.resolve Unchanged
-        else
-        let canon_nodes = Hashtbl.create (List.length filled) in
-        List.iter2
-          (fun (u, _) n -> Hashtbl.replace canon_nodes u n)
-          decoded filled;
-        (* Membership patches need old blocks only for their parents and
-           upserts. Keep the route UUID too, since a zoomed block can
-           appear in the tree using the same UUID as the route page. *)
-        let roots = Option.fold ~none:SSet.empty ~some:SSet.singleton page.Model.page_uuid in
-        let indexed_uuids =
-          SMap.fold (fun parent patch needed ->
-            List.fold_left (fun needed (uuid, _) -> SSet.add uuid needed)
-              (SSet.add parent needed) patch.upsert) p.patches roots in
-        let idx_nodes = Hashtbl.create (SSet.cardinal indexed_uuids) in
-        let rec idx (b : Model.block) =
-          (match b.Model.block_uuid with
-           | Some u when SSet.mem u indexed_uuids -> Hashtbl.replace idx_nodes u b
-           | _ -> ());
-          List.iter idx b.Model.block_children;
-          List.iter idx b.Model.block_embed_children
-        in
-        List.iter idx page.Model.page_blocks;
-        let env =
-          { p; idx_nodes; canon_nodes; consumed = Hashtbl.create 16
-          ; failed = false
-          }
-        in
-        (* a membership patch keyed by the page entity's uuid targets the
-           top-level list — except under block zoom, where page_uuid IS
-           the zoomed block (its children get patched, not the root row) *)
-        let root_key =
-          match page.Model.page_uuid with
-          | Some u when not (Hashtbl.mem idx_nodes u) -> Some u
-          | _ -> None
-        in
-        let top =
-          let links = Option.fold ~none:ISet.empty ~some:ISet.singleton page.Model.page_db_id in
-          renumber_tree
-            (splice_children ~links env root_key page.Model.page_blocks 1)
-        in
-        (* a patch whose parent is not in this tree is foreign (a
-           cross-page move's other end, another route's children) — not
-           a failure: the splice is complete for this page. It only
-           fails when a patch targeted a node this tree has but never
-           visited *)
-        let unconsumed =
-          SMap.exists
-            (fun k _ ->
-              Hashtbl.mem idx_nodes k
-              && not (Hashtbl.mem env.consumed k))
-            p.patches
-        in
-        if env.failed || unconsumed then Ui_task.resolve Failed
-        else (
-          let page' = { page with Model.page_blocks = top } in
-          let* page' =
-            match page.Model.page_uuid with
-            | Some u when SMap.mem u p.canon ->
-                h.refresh_page_fields page'
-            | _ -> Ui_task.resolve page'
-          in
-          let visible = Model.page_outliner_blocks page' page'.Model.page_blocks in
-          let page' = if visible == page'.Model.page_blocks then page'
-            else {page' with Model.page_blocks=renumber_tree visible} in
-          if epoch <> !materialization_epoch then Ui_task.resolve Unchanged
-          else begin
-            let add_c, rem_c = collapsed_sets p in
-            if not (SSet.is_empty add_c && SSet.is_empty rem_c) then
-              h.merge_collapsed add_c rem_c;
-            note_applied p.rev;
-            own_commit := Some page';
-            Ui_task.resolve (Applied page')
-          end))
+      else Ui_task.resolve (Applied page')
 
-(* fold [delta] onto the journal page(s) it touches — same tri-state as
-   [apply_to_page]: [Unchanged] when no loaded day is touched (delta
-   targets an unloaded page — nothing visible changed, the caller must
-   not reload the route); [Failed] when a touched day couldn't splice
-   (caller refetches just that day) *)
-let apply_to_journals ?(strict = true) (mk_helpers : Model.page -> helpers)
-    (journals : Model.page list) (delta : Wire.t)
-    : Model.page list splice Ui_task.t =
+let record_delta (h : helpers) (p : parsed) =
+  let add_c, rem_c = collapsed_sets p in
+  if not (SSet.is_empty add_c && SSet.is_empty rem_c) then
+    h.merge_collapsed add_c rem_c;
+  note_applied p.rev
+
+let apply_to_page ?(strict = true) h page delta =
   match parse delta with
   | None -> Ui_task.resolve Failed
   | Some p ->
-      if already_applied p.rev then Ui_task.resolve Unchanged
-      else
-        let rec go acc = function
-          | [] -> Ui_task.resolve (Applied (List.rev acc))
-          | page :: rest ->
-              if not (delta_touches_parsed p page) then
-                go (page :: acc) rest
-              else
-                let* applied =
-                  apply_to_page ~strict (mk_helpers page) page delta
-                in
-                (match applied with
-                 | Applied p' -> go (p' :: acc) rest
-                 | Unchanged -> go (page :: acc) rest
-                 | Failed -> Ui_task.resolve Failed)
-        in
-        if List.exists (delta_touches_parsed p) journals then
-          go [] journals
-        else Ui_task.resolve Unchanged
+      let epoch = !materialization_epoch in
+      let* applied = materialize_page ~strict ~epoch h page p in
+      if epoch <> !materialization_epoch || already_applied p.rev then
+        Ui_task.resolve Unchanged
+      else (
+      (match applied with
+       | Applied page' ->
+           record_delta h p;
+           mark_own_commit page'
+       | Unchanged | Failed -> ());
+      Ui_task.resolve applied)
+
+(* A renderer delta can move a block between loaded journals. Materialize
+   every touched day before recording its shared revision. *)
+let apply_journal_batch ~strict pages delta =
+  let epoch = !materialization_epoch in
+  match parse delta with
+  | None -> Ui_task.resolve Failed
+  | Some p ->
+      let rec go acc updated = function
+        | _ when epoch <> !materialization_epoch || already_applied p.rev -> Ui_task.resolve Unchanged
+        | [] ->
+            (match updated with
+             | None -> Ui_task.resolve Unchanged
+             | Some h ->
+                 record_delta h p;
+                 Ui_task.resolve (Applied (List.rev acc)))
+        | (page, h) :: rest ->
+            let* applied = materialize_page ~strict ~epoch h page p in
+            (match applied with
+             | Applied page' -> go (page' :: acc) (Some h) rest
+             | Unchanged -> go (page :: acc) updated rest
+             | Failed -> Ui_task.resolve Failed)
+      in
+      go [] None pages
+
+let apply_to_journals ?(strict = true) mk_helpers journals delta =
+  let pages = List.map (fun page -> page, mk_helpers page) journals in
+  apply_journal_batch ~strict pages delta

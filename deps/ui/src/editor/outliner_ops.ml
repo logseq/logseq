@@ -1679,33 +1679,32 @@ let splice_journals_for ?owner ?(strict = false) ~props (deltas : Wire.t list) :
                           (fun k -> Hashtbl.find_opt !idx k)
                           (Page_delta.delta_keys d))
                    in
-                   let rec try_cands = function
-                     | [] ->
-                         if retried then Ui_task.resolve `Unmatched
-                         else (
-                           (* a uuid an earlier delta in this batch created
-                              isn't in the index yet — rebuild and retry *)
-                           idx := build_index (Array.to_list arr);
-                           fold_delta ~retried:true d)
-                     | i :: rest -> (
-                         let j = arr.(i) in
-                         let helpers = delta_helpers_for ?owner ~load_titles context j in
-                         let helpers =
-                           if batch_fields then
-                             {helpers with Page_delta.refresh_page_fields = (fun page ->
-                               page_fields_pending.(i) <- true;
-                               Ui_task.resolve page)}
-                           else helpers in
-                         let* applied = Page_delta.apply_to_page ~strict helpers j d in
-                         match applied with
-                         | Page_delta.Applied j' ->
-                             arr.(i) <- j';
-                             owners := i :: !owners;
-                             Ui_task.resolve `Applied
-                         | Page_delta.Failed -> Ui_task.resolve `Unmatched
-                         | Page_delta.Unchanged -> try_cands rest)
-                   in
-                   try_cands cands
+                   let candidate i =
+                     let journal = arr.(i) in
+                     let helpers = delta_helpers_for ?owner ~load_titles context journal in
+                     let helpers =
+                       if batch_fields then
+                         {helpers with Page_delta.refresh_page_fields = (fun page ->
+                           page_fields_pending.(i) <- true;
+                           Ui_task.resolve page)}
+                       else helpers in
+                     journal, helpers in
+                   let* applied =
+                     Page_delta.apply_journal_batch ~strict (List.map candidate cands) d in
+                   match applied with
+                   | Page_delta.Applied pages ->
+                       List.iter2 (fun i page ->
+                         if arr.(i) != page then begin
+                           arr.(i) <- page;
+                           owners := i :: !owners
+                         end) cands pages;
+                       Ui_task.resolve `Applied
+                   | Page_delta.Failed -> Ui_task.resolve `Unmatched
+                   | Page_delta.Unchanged when retried -> Ui_task.resolve `Unmatched
+                   | Page_delta.Unchanged ->
+                       (* An earlier delta may have moved or created a row. *)
+                       idx := build_index (Array.to_list arr);
+                       fold_delta ~retried:true d
                in
                let rec fold = function
                  | [] -> Ui_task.resolve true

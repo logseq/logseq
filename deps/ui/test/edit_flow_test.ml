@@ -1367,19 +1367,43 @@ let test_backspace_crosses_journal_boundary (h : host) =
   let saved = h.snapshot () and previous_worker = !Runtime.worker in
   let day uuid date blocks =
     {(Test_check.page blocks) with Model.page_uuid = Some uuid; page_journal_day = Some date} in
+  let ordered id title order =
+    {(Test_check.block id title) with Model.block_order = Some order} in
   let first = day "backspace-day-one" 20261005
-    [Test_check.block "earlier" "Earlier"; Test_check.block "previous-blank" ""] in
+    [ordered "earlier" "Earlier" "a0"; ordered "previous-blank" "" "a1"] in
   let second = day "backspace-day-two" 20261004
-    [Test_check.block "current-note" "Plan"; Test_check.block "later" "Later"] in
+    [ordered "current-note" "Plan" "a0"; ordered "later" "Later" "a1"] in
   Runtime.send (Action.Navigate_to Model.Journals);
   Runtime.send (Action.Journals_loaded [first; second]);
   set_editing ~uuid:"current-note" ~buffer:"Plan" ~base:"Plan" ~caret:0;
   install_worker ~repo:h.repo h;
+  let row id order = W.Array [W.Uuid id; W.String order] in
+  let patch remove upsert =
+    W.Map [W.kw "base-rev", W.Int 740_000; W.kw "remove", W.Array remove;
+           W.kw "upsert", W.Array upsert] in
+  let delta = W.Map
+    [ W.kw "rev", W.Int 740_001
+    ; W.kw "blocks", W.Map [W.Uuid "current-note", W.Map
+        [W.kw "block/uuid", W.Uuid "current-note"; W.kw "block/title", W.String "Plan";
+         W.kw "block/order", W.String "a2"]]
+    ; W.kw "deleted", W.Map [W.Uuid "previous-blank", W.Bool true]
+    ; W.kw "children", W.Map
+        [W.Uuid "backspace-day-one", patch [row "previous-blank" "a1"] [row "current-note" "a2"];
+         W.Uuid "backspace-day-two", patch [row "current-note" "a0"] []] ] in
+  let worker = Option.get !Runtime.worker in
+  Runtime.worker := Some {worker with invoke_fn = (fun name args ->
+    let* reply = worker.invoke_fn name args in
+    if name = "thread-api/apply-outliner-ops" then
+      Js.Promise.resolve (W.Map [W.kw "delta", delta])
+    else Js.Promise.resolve reply)};
   Editor_keys.apply_input "current-note" (EI.Key (EM.key_ev "Backspace", false));
   let* () = settle h 40 in
   check "Backspace moves the current root into the previous journal before deleting its blank"
     (!ops = [Ops.move_blocks ["current-note"] "previous-blank" ~sibling:true;
              Ops.delete_blocks ["previous-blank"]]);
+  check "A cross-journal renderer delta removes the root from the original day"
+    (List.map titles_of (h.snapshot ()).Model.journals = [["Earlier"; "Plan"]; ["Later"]]
+     && Page_delta.delta_already_applied delta);
   check "Backspace keeps the current editor focused across journals"
     ((editing_now ()).S.uuid = "current-note" && (editing_now ()).S.model.EM.caret = 0);
   reset_editor ();

@@ -3143,7 +3143,10 @@ let () = with_test_entry (fun () ->
       report_bottom 800.;
       check "A stable near-end position requests one page" (!page_requests = 1);
       report_bottom 900.;
-      check "A later near-end position can request another page" (!page_requests = 2));
+      check "A later near-end position can request another page" (!page_requests = 2);
+      report_bottom 600.;
+      report_bottom 600.;
+      check "A shorter measured outline requests another page once" (!page_requests = 3));
   check "Disposing the outline must release its viewport registration"
     (List.length !Lazy_children.windows = registrations);
   print_endline "native sparse outline, cold reveal and pinned row lifetime: OK")

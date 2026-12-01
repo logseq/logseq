@@ -227,7 +227,7 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
   let mounted = Hashtbl.create 32 in
   let measured = Hashtbl.create 64 in
   let previous_row_count = ref 0 in
-  let last_page_bottom = ref (-1.) in
+  let last_page_request = ref None in
   let requested = Signal.state ctx.ui_scheduler None in
   let bounds = Signal.state ctx.ui_scheduler
     {start=0.; stop=500.; visible_stop=500.; width=0.; revision=0; pinned=[]} in
@@ -387,8 +387,12 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
           if bounds_changed then
             Signal.set bounds {start; stop; visible_stop; width; pinned; revision=previous.revision + 1};
           let bottom = y +. list_height in
-          if bottom < height +. 768. && bottom > !last_page_bottom then begin
-            last_page_bottom := bottom;
+          let new_end = match !last_page_request with
+            | None -> true
+            | Some (previous_height, previous_bottom) ->
+                list_height < previous_height || bottom > previous_bottom in
+          if bottom < height +. 768. && new_end then begin
+            last_page_request := Some (list_height, bottom);
             on_end ()
           end;
           bounds_changed
