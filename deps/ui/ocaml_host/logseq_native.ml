@@ -32,12 +32,6 @@ external native_metal_noanim : int -> unit = "logseq_native_metal_noanim"
 external native_titlebar_insets : int -> float * float * float
   = "logseq_native_titlebar_insets"
 
-(* ocaml_host_stubs.c: registers every .ttf/.otf/.ttc in a directory
-   with CoreText so named families (Inter, bundled under assets/fonts)
-   resolve in Lui_text.create. *)
-external native_register_fonts : string -> unit
-  = "logseq_native_register_fonts"
-
 external native_menu_theme : bool -> unit = "logseq_native_menu_theme"
 external native_push_pinch : int -> int -> float -> unit = "logseq_native_push_pinch"
 external native_window_always_on_top : int -> bool -> unit = "logseq_native_window_always_on_top"
@@ -646,6 +640,14 @@ let () =
   let prefer_metal =
     Host_platform.is_macos && not use_cpu && not use_cocoa && env <> "gl" && env <> "opengl"
   in
+  (* Register Inter and KaTeX before the app or resource workers shape text.
+     Candidates mirror daemon_bin's bundled, in-tree, and repo-root paths. *)
+  let exe_dir = Filename.dirname Sys.executable_name in
+  [ Filename.concat exe_dir "../Resources/fonts"
+  ; Filename.concat exe_dir "../../../assets/fonts"
+  ; Filename.concat (Sys.getcwd ()) "deps/ui/assets/fonts" ]
+  |> List.filter Sys.file_exists
+  |> Host_platform.register_font_directories;
   (* The embedded app's bootstrap (~70ms) is pure OCaml work — it
      touches no SDL/Metal state. Run it on a spare domain while this
      thread does window + renderer setup; joined below right before
@@ -721,21 +723,6 @@ let () =
   native_titlebar_blend ();
   if Host_platform.is_macos then
     native_metal_noanim (Sdl.get_window_id !win);
-  (* Bundle the Inter family before the first Lui_text.create — the
-     app emits font-family:"Inter" (web parity) and the named lookup
-     falls back to the system font when the family is unregistered.
-     Candidates mirror daemon_bin's: bundled Resources, the in-tree
-     dune layout, and a repo-root CWD launch. *)
-  let font_dirs =
-    let exe_dir = Filename.dirname Sys.executable_name in
-    [ Filename.concat exe_dir "../Resources/fonts"
-    ; Filename.concat exe_dir "../../../assets/fonts"
-    ; Filename.concat (Sys.getcwd ()) "deps/ui/assets/fonts" ]
-  in
-  if not Sys.win32 then
-    List.iter
-      (fun d -> if Sys.file_exists d then native_register_fonts d)
-      font_dirs;
   if Host_platform.is_macos then native_install_menus ();
   let drawable () =
     if software_window then Sdl.get_window_size !win

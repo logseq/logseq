@@ -2367,7 +2367,14 @@ let test_task_cycle (h : host) =
            W.kw "db/ident", W.Keyword ("logseq.property/status." ^ name)])
     ["todo"; "doing"; "done"] in
   Runtime.worker := Some { worker with Worker_client.invoke_fn = (fun name args ->
-    if name = "thread-api/get-blocks" then begin
+    let task_lookup =
+      match name, args with
+      | "thread-api/get-blocks", [_; W.Array [lookup]] ->
+          Option.bind (W.get lookup "opts") (fun opts -> W.get opts "children?")
+            = Some (W.Bool false)
+      | _ -> false
+    in
+    if task_lookup then begin
       incr reads;
       Js.Promise.resolve (W.List [W.Map [W.kw "block",
         W.Map (match !status with None -> [] | Some id ->

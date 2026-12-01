@@ -3511,19 +3511,17 @@ CAMLprim void logseq_native_metal_noanim(value id_v) {
   (void)id_v;
 }
 
+#if defined(__linux__)
 CAMLprim value logseq_native_register_fonts(value directory) {
   CAMLparam1(directory);
-#if defined(__linux__)
   FcConfig *config = FcConfigGetCurrent();
   if (config == NULL ||
       !FcConfigAppFontAddDir(config, (const FcChar8 *)String_val(directory))) {
     caml_failwith("logseq_native: unable to register bundled fonts");
   }
-#else
-  caml_failwith("DirectWrite does not support bundled font registration");
-#endif
   CAMLreturn(Val_unit);
 }
+#endif
 
 CAMLprim value logseq_native_window_opaque(value window) {
   (void)window;

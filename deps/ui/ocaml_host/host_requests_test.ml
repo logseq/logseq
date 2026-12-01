@@ -2,8 +2,9 @@ module Lui_text = Host_platform.Text
 
 open Lui_protocol
 
-external register_fixture_fonts : string -> unit = "logseq_native_register_fonts"
-let () = Option.iter register_fixture_fonts (Sys.getenv_opt "LOGSEQ_NATIVE_FONT_DIR")
+let () =
+  Option.iter (fun dir -> Host_platform.register_font_directories [dir])
+    (Sys.getenv_opt "LOGSEQ_NATIVE_FONT_DIR")
 
 let check message condition = if not condition then failwith message
 
@@ -1414,6 +1415,87 @@ let with_test_entry run =
       Editor_state.st := previous; Editor_state.field_sigs_opt := fields;
       Settings_state.st := preferences) run)
 
+let test_published_url_refresh () =
+  let module W = Wire in
+  let previous_worker = !Runtime.worker and previous_read = !Runtime.read_model
+  and previous_flush = !Runtime.app_flush and previous_source = !Runtime.model_source in
+  let make_page uuid =
+    Option.get (Decode.page_of_summary
+      (W.Map [ W.Keyword "block/uuid", W.Uuid uuid
+             ; W.Keyword "block/title", W.String uuid ]))
+  in
+  let first = "10000000-0000-4000-8000-000000000011"
+  and target = "10000000-0000-4000-8000-000000000012" in
+  let url = "https://publish.example/s/new-page" in
+  let published = ref false and departed_fetched = ref false in
+  let model uuid =
+    { Model.initial with phase = Ready; repo = Some "publish-refresh-test"
+    ; route = Page uuid; route_page = Some (make_page uuid) }
+  in
+  let store = Lui_store.create () in
+  let backend =
+    { backend_profile = profile MacOS GenericHost
+    ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) }
+  in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry;
+  Logseq_katex.register registry;
+  Logseq_codemirror.register registry;
+  Logseq_editor.register registry;
+  Fun.protect ~finally:(fun () ->
+    Runtime.worker := previous_worker;
+    Runtime.read_model := previous_read;
+    Runtime.app_flush := previous_flush;
+    Runtime.model_source := previous_source) (fun () ->
+    Runtime.read_model := (fun () -> model first);
+    Runtime.worker := Some
+      { Worker_client.invoke_fn = (fun name args ->
+          let rows =
+            match name, args with
+            | "thread-api/get-display-properties", [_; request]
+              when !published &&
+                W.get request "block" = Some (Properties_data.uuid_ref first) ->
+                departed_fetched := true;
+                []
+            | "thread-api/get-display-properties", [_; request]
+              when !published &&
+                W.get request "block" = Some (Properties_data.uuid_ref target) ->
+                [ W.Map
+                    [ W.Keyword "property-id", W.Keyword Publish_view.published_url_ident
+                    ; W.Keyword "property", W.Map
+                        [ W.Keyword "db/id", W.Int 1
+                        ; W.Keyword "db/ident", W.Keyword Publish_view.published_url_ident
+                        ; W.Keyword "block/title", W.String "Published URL"
+                        ; W.Keyword "logseq.property/type", W.Keyword "url" ]
+                    ; W.Keyword "value", W.String url ] ]
+            | _ -> []
+          in
+          Js.Promise.resolve (W.Map [W.Keyword "full-properties", W.List rows]))
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+    let app = Lui_app.create_with_extensions backend registry (model first)
+        (fun _ next -> next) (fun _ models _ ->
+          Runtime.model_source := Some models;
+          Page.region models) in
+    Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+      Runtime.read_model := (fun () -> Lui_app.model app);
+      Runtime.app_flush := (fun () -> ignore (Lui_app.flush app));
+      let has_url () = Lui_store.preorder store |> List.exists (fun id ->
+        List.exists (fun prop -> Lui_store.string_prop store id prop = Some url)
+          ["text"; "url"; "href"]) in
+      let flush () = Host.drain (); ignore (Lui_app.flush app); Host.drain () in
+      ignore (Lui_app.start app);
+      flush ();
+      ignore (Lui_app.send app (model target));
+      flush ();
+      check "An empty page starts without a published URL" (not (has_url ()));
+      published := true;
+      ignore (Properties_state.refresh_all_now ());
+      flush ();
+      check "A published URL appears on the current page without revisiting"
+        (has_url ());
+      check "Property refresh skips the departed page" (not !departed_fetched)))
+
 let () = with_test_entry (fun () ->
   let previous = !Platform.host_request and requests = ref [] in
   Fun.protect ~finally:(fun () -> Platform.host_request := previous) (fun () ->
@@ -1435,7 +1517,7 @@ let () = with_test_entry (fun () ->
   print_endline "native keychain completion and Unicode account: OK")
 
 let test_display_math () =
-  let measure_title source =
+  let measure_title ?(check_emphasis = false) source =
     let store = Lui_store.create () in
     let backend =
       { backend_profile = profile MacOS GenericHost
@@ -1457,24 +1539,34 @@ let test_display_math () =
       Lui_layout.sync ~width:600. ~height:300.
         ~measure:(fun _ text _ _ ->
           Some (float_of_int (String.length text) *. 8., 24.)) layout store;
-      let rect prop matches =
-        List.find_map (fun id ->
+      let find prop matches =
+        List.find (fun id ->
           match Lui_store.string_prop store id prop with
-          | Some value when matches value -> Lui_layout.rect layout id
-          | _ -> None) (Lui_store.preorder store) |> Option.get
+          | Some value -> matches value
+          | None -> false) (Lui_store.preorder store)
       in
-      let text content = rect "text" (fun value -> String.trim value = content) in
-      text "before", rect "url" (String.starts_with ~prefix:"logseq-math:"), text "after")
+      let rect id = Option.get (Lui_layout.rect layout id) in
+      let text content =
+        let id = find "text" (fun value -> String.trim value = content) in
+        if check_emphasis then
+          check ("Surrounding text should retain bold, italic and underline: " ^ content)
+            (Text_engine.inherited_weight store id = Some 700
+             && Text_engine.inherited_str store id "font-style" = Some "italic"
+             && Text_engine.inherited_str store id "text-decoration" = Some "underline");
+        rect id
+      in
+      text "before", rect (find "url" (String.starts_with ~prefix:"logseq-math:")), text "after")
   in
-  List.iter (fun source ->
-    let before, math, after = measure_title source in
+  List.iter (fun (source, check_emphasis) ->
+    let before, math, after = measure_title ~check_emphasis source in
     check ("Display math should center between the title's text lines: " ^ source)
       (before.y +. before.h <= math.y && math.y +. math.h <= after.y
        && Float.abs (math.x +. math.w /. 2. -. 300.) < 1.))
-    [ "before $$x^2$$ after"
-    ; "before $$x^2$$ after {{youtube M7lc1UVf-VE}}" ];
-  let before, math, after = measure_title "**before $$x^2$$ after**" in
-  check "Display math inside emphasis should preserve the surrounding inline text"
+    [ "before $$x^2$$ after", false
+    ; "before $$x^2$$ after {{youtube M7lc1UVf-VE}}", false
+    ; "**_<u>before $$x^2$$ after</u>_**", true ];
+  let before, math, after = measure_title "**before $x^2$ after**" in
+  check "Inline math inside emphasis should preserve the surrounding inline text"
     (before.x +. before.w <= math.x && math.x +. math.w <= after.x
      && before.w >= 47. && after.w >= 47.)
 
@@ -1483,6 +1575,8 @@ let () = with_test_entry (fun () ->
     ~request_flush:Runtime.flush
     ~dom:{Ui_dom_native.ops with by_id=(fun identifier -> !fixture_element_by_id identifier)}
     ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
+  test_published_url_refresh ();
+  reset_view_state ();
   test_display_math ();
   let zotero_config =
     Wire.Map

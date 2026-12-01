@@ -4,6 +4,25 @@ let platform_code = 5
 
 module Text = Lui_text_dwrite
 
+let register_font_directories directories =
+  let font_files directory =
+    let directory =
+      if Filename.is_relative directory then Filename.concat (Sys.getcwd ()) directory
+      else directory
+    in
+    let files =
+      Sys.readdir directory
+      |> Array.to_list
+      |> List.filter_map (fun name ->
+           match String.lowercase_ascii (Filename.extension name) with
+           | ".ttf" | ".otf" | ".ttc" | ".otc" -> Some (Filename.concat directory name)
+           | _ -> None)
+      |> List.sort String.compare
+    in
+    match files with [] -> None | _ -> Some (Array.of_list files)
+  in
+  Option.iter Text.register_font_files (List.find_map font_files directories)
+
 module Shell = struct
   include Lui_shell_windows
 

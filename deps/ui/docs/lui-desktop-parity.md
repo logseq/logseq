@@ -56,7 +56,7 @@ These differences are deliberate desktop-host behavior. They should not be count
 | High | CJK IME composition in block editing | Journal blocks accepted committed IME text but showed only a caret while composition was active; the visible inline preedit that web/native text input provides was missing. | The host now bridges SDL composition updates into the existing `logseq-editor` composition contract, routes IME commits through composition end/cancel instead of ordinary insertion, and prevents IME-owned keydowns from leaking into editor DOM-key handling. | Pass: real macOS Pinyin validation showed inline `ni hao`/`zhong wen` preedit in a journal block, exact single commits for `你好`/`中文`, correct composition Backspace and Escape cancellation, Enter committing raw `ceshi` in place without creating an extra block, normal mixed ASCII/CJK text, and ordinary Enter still creating a new block outside composition. |
 | High | Native text clarity | Small journal text looked bloated/fuzzy because glyph coverage was composited without output-gamma correction and CoreText's light-ink coverage gain was also applied to near-black text. | The earlier scene gamma fix ([lui#418](https://github.com/logseq/lui/pull/418)) improved clarity. The macOS host now composites display-encoded coverage derived from CoreText using the default scene gamma ([lui#473](https://github.com/logseq/lui/pull/473)). Linux and Windows keep their existing scene gamma and rasterizers. | Pass for body text in both macOS themes. See [Outline and titlebar measurements](#outline-and-titlebar-measurements). |
 | High | Linux native text clarity | Linux native text used grayscale-only antialiasing, making bundled Inter look thinner and less crisp than browser subpixel text at scale 1. | Linux now consumes LUI horizontal RGB subpixel coverage for monochrome glyphs while preserving color-font bitmaps. Horizontal RGB is the current assumption; users on BGR or rotated panels who see color fringes can set `LUI_TEXT_ANTIALIAS=gray` before startup to restore grayscale rendering. | Pass: isolated Linux SDL validation showed correctly tinted subpixel text in light and dark themes across GL and raster backends, correct emoji colors, and a working grayscale fallback. |
-| High | Live resize presentation | Cocoa live resize starved SDL event delivery, so the host could composite stale stretched frames and transiently expose black edges, especially during vertical resize. | The macOS Metal path now repaints from the display-link live-resize callback while SDL is blocked in its runtime-lock-releasing wait, then rethrows any callback failure on the main loop. | Pass: real SDL/Metal validation showed continued GPU submissions at about 56-58/s during vertical/diagonal drags; no black-edge or stale-stretch regression reproduced on the test display. |
+| High | Live resize presentation | Cocoa live resize starved SDL event delivery, so the host could composite stale stretched frames and transiently expose black edges, especially during vertical resize. | The macOS Metal path repaints from the display-link live-resize callback while SDL is blocked in its runtime-lock-releasing wait, then rethrows any callback failure on the main loop. | Partial pass. The black edge did not reproduce, and diagonal drags can still briefly stretch the content. See [macOS live resize follow-up](#macos-live-resize-follow-up). |
 | Medium | Tooltip stability | Native element snapshots reported `connected=true` forever, so tooltip timers could measure/show against stale detached nodes after UI refreshes. | Native DOM snapshots now ask the embedding runtime whether their node is still live; unresolved bare ref handles keep browser-like optimistic connectedness. | Pass: toggle-sidebar tooltip appeared after the normal delay, remained stable, switched/hid correctly, re-armed after UI refresh, and typing continued to work. |
 | Medium | Built-in query disclosure | Built-in journal queries used static chevrons and instant mount/unmount rather than master foldable animation. | They now use shared foldable structure, 200ms grid/opacity animation on web, rotating caret, hover visibility, and delayed unmount; hosts without CSS animations collapse immediately. | Pass: browser recording showed progressive expansion/collapse, stable rapid toggles, caret rotation, and interactive results. |
 | High | View toolbar popup dismissal | Filter/sort/view-type/more popups closed and immediately reopened when their trigger was pressed again. | These anchored toolbar popups now opt into trigger toggling instead of unconditional reopen. | Pass: browser validation for all four triggers, outside dismissal, and item selection. |
@@ -89,13 +89,13 @@ These differences are deliberate desktop-host behavior. They should not be count
 | Medium | Multi-window support | Native windows are process-isolated rather than multiple SDL windows inside one host process. All Graphs now exposes `Open in new window`, which launches another native host process with the target graph deep link; both windows share the per-graph db-worker daemon. Shared native preferences use a cross-process lock plus read-modify-write merge so concurrent windows do not overwrite each other's keys. Deleting a graph broadcasts `local-graph-gone` through the shared daemon so other attached windows remove that graph and navigate away instead of remaining editable. | Runtime pass on macOS: two native windows opened the same graph, edits from both windows appeared in the shared journal, closing one window left the other alive, and external HTTP links still used the system browser. The macOS Window menu now includes New Window (Cmd+N), which launches another native process for the current graph. |
 | Medium | Block heading typography | Plain Markdown headings use browser stylesheet typography that style-less native hosts cannot consume. | Plain h1/h2/h3 title typography is fixed through typed font size, weight, line-height, and h1/h2 spacing props. Mixed formatted h1/h2/h3 titles now use the same typed typography on the raw-element path and lay inline runs out horizontally; real macOS validation matched glyph geometry exactly or within 1px, edit/blur and restart did not blank the headings, and ordinary row pitch remained unchanged. h1/h2 bottom rules now use the shared inset-shadow hairline on plain and mixed headings; real macOS validation measured full-content-width rules with exact web color `(226,226,226)`, no h3 rule, and no ordinary-row pitch regression. The mixed-heading path depends on the LUI native extension-decoration fix in `fbc737c4`. Plain h4-h6 and clean single-line mixed h4-h6 headings now have real macOS measurements closely matching web, including shared plain/bold baselines for mixed h6. The earlier mixed-h6 bold-baseline defect was a fixture artifact: multi-line paste concatenated following ordinary text into the heading, and the larger container stretched inline children on native. Native h1/h2 reserve the 1px of vertical layout occupied by the Web border. See [Outline and titlebar measurements](#outline-and-titlebar-measurements). |
 | Medium | Sidebar typography | Native sidebar row metrics are close to Web. On macOS, the text atlas uses display coverage derived from CoreText. | Sidebar foreground colors differ across renderers and the tested light and dark themes show mixed coverage results. |
-| Medium | Asset/media richness | PDF assets intentionally open a self-drawn native viewer on the left on macOS with PDFKit rendering, page navigation, zoom, scrolling, text highlights and area highlights. PDF popout windows are an intentional process-isolated multi-window design: the toolbar popout action opens a dedicated PDF process while the parent keeps its embedded viewer; closing or docking that popout returns to the parent. Multiple simultaneous PDF windows are intentional and share the graph daemon/master-compatible annotation data. Normal-clicking another PDF intentionally replaces the embedded PDF, while mod+click intentionally opens that PDF directly in a new window. On macOS the annotation menu uses a real AppKit `NSMenu`; Linux keeps the in-host fallback. Linux/Windows use the same viewer contract through a dynamically loaded PDFium adapter; the Linux x86_64 release bundles pinned PDFium `chromium/8179` and Linux runtime validation passed for loading, rendering, and selection geometry. The experimental Windows package also bundles PDFium. On Windows, inline PDF rendering and opening the PDF in a separate process with the toolbar and Ctrl-click passed. PNG upload and local image rendering now pass for PNG/PDF area captures, including proportional journal-width scaling; normal image assets now open a native lightbox with document-order multi-image navigation including ArrowLeft/ArrowRight keyboard stepping scoped to the lightbox subtree, with PhotoSwipe-style double-click/control zoom in a scrollable view, panning, a document-order counter, and continuous 1x-4x pinch zoom. Sharing chrome is not a parity gap because the shared web lightbox does not enable PhotoSwipe sharing UI. PNG/GIF/BMP/PNM decode through the bundled cross-platform image decoder; JPEG decoding uses platform decoders on macOS and Linux. On macOS, WebP/HEIC/AVIF decode through the same native ImageIO pipeline when the installed operating system includes those codecs; HEIC/AVIF were validated on the macOS 15 test host, while older OS codec coverage remains unverified. Linux now decodes still WebP through runtime-loaded system libwebp and still AVIF/HEIC through runtime-loaded system libheif; animated WebP and Windows WebP/AVIF/HEIC remain unsupported. MP4/WAV upload plumbing copies files into isolated assets. Linux native audio/video assets now render owner-scoped controls backed by the platform media host: WAV/MP3 playback, pause, seek, end-of-media state preservation, concurrent audio playback, navigation teardown/recreate, and corrupt/missing-file error rendering passed isolated SDL validation; MP4/H.264 continuous playback, pause, seek, and end-of-media state pass isolated SDL validation, and audio drag scrubbing (held-drag progress follows the pointer) also passes — the pipeline is slaved to the system clock because the PulseAudio clock freezes when audio output is headless or broken, which previously stalled all playback. On macOS the same controls use LUI media playback/decoding: MP4 poster/frame playback, pause, resume, and seek passed isolated SDL/Metal validation, with synchronized audio-channel playback through the merged LUI video transport; audible output remains physically unverified on the headless validation host. MP4 startup can still take about 2–3 seconds in the headless PulseAudio validation VM. PDF area-highlight image copy now writes exact binary `image/png` clipboard data. | PDF viewer/annotation creation, placement, popout windows, macOS annotation menus, Linux PDFium validation, local image rendering, and native media playback improved in this branch; the Windows native audio/video backend, physical audible-output validation, volume/mute controls (absent from the shared custom controls), animated WebP and image-sequence decoding, non-JPEG platform image decoders on Windows remain gaps. |
+| Medium | Asset/media richness | PDF assets intentionally open a self-drawn native viewer on the left on macOS with PDFKit rendering, page navigation, zoom, scrolling, text highlights and area highlights. PDF popout windows are an intentional process-isolated multi-window design: the toolbar popout action opens a dedicated PDF process while the parent keeps its embedded viewer; closing or docking that popout returns to the parent. Multiple simultaneous PDF windows are intentional and share the graph daemon/master-compatible annotation data. Normal-clicking another PDF intentionally replaces the embedded PDF, while mod+click intentionally opens that PDF directly in a new window. On macOS the annotation menu uses a real AppKit `NSMenu`; Linux keeps the in-host fallback. Linux/Windows use the same viewer contract through a dynamically loaded PDFium adapter; the Linux x86_64 release bundles pinned PDFium `chromium/8179` and Linux runtime validation passed for loading, rendering, and selection geometry. The experimental Windows package also bundles PDFium. On Windows, inline PDF rendering and opening the PDF in a separate process with the toolbar and Ctrl-click passed. PNG upload and local image rendering now pass for PNG/PDF area captures, including proportional journal-width scaling; normal image assets now open a native lightbox with document-order multi-image navigation including ArrowLeft/ArrowRight keyboard stepping scoped to the lightbox subtree, with PhotoSwipe-style double-click/control zoom in a scrollable view, panning, a document-order counter, and continuous 1x-4x pinch zoom. Sharing chrome is not a parity gap because the shared web lightbox does not enable PhotoSwipe sharing UI. PNG/GIF/BMP/PNM decode through the bundled cross-platform image decoder; JPEG decoding uses platform decoders on macOS and Linux. On macOS, WebP/HEIC/AVIF decode through the same native ImageIO pipeline when the installed operating system includes those codecs; HEIC/AVIF were validated on the macOS 15 test host, while older OS codec coverage remains unverified. Linux now decodes still WebP through runtime-loaded system libwebp and still AVIF/HEIC through runtime-loaded system libheif. On Windows, still WebP/AVIF/HEIC depend on the installed WIC codecs. MP4/WAV upload plumbing copies files into isolated assets. Linux native audio/video assets now render owner-scoped controls backed by the platform media host: WAV/MP3 playback, pause, seek, end-of-media state preservation, concurrent audio playback, navigation teardown/recreate, and corrupt/missing-file error rendering passed isolated SDL validation; MP4/H.264 continuous playback, pause, seek, and end-of-media state pass isolated SDL validation, and audio drag scrubbing (held-drag progress follows the pointer) also passes — the pipeline is slaved to the system clock because the PulseAudio clock freezes when audio output is headless or broken, which previously stalled all playback. On macOS the same controls use LUI media playback/decoding: MP4 poster/frame playback, pause, resume, and seek passed isolated SDL/Metal validation, with synchronized audio-channel playback through the merged LUI video transport; audible output remains physically unverified on the headless validation host. MP4 startup can still take about 2–3 seconds in the headless PulseAudio validation VM. PDF area-highlight image copy now writes exact binary `image/png` clipboard data. | PDF viewer/annotation creation, placement, popout windows, macOS annotation menus, Linux PDFium validation, local image rendering, and native media playback improved in this branch; the Windows native audio/video backend, physical audible-output validation, volume/mute controls (absent from the shared custom controls), and [animated WebP and image-sequence playback](#animated-webp-and-image-sequences) remain gaps. |
 | Medium | Custom CSS | Native custom-CSS functions are no-ops. | Source-confirmed capability gap. |
 | Low | Markdown-to-HTML conversion | Native `markdown_to_html` returns input unchanged. The only real callers are plugin marketplace descriptions and plugin READMEs, so this is deliberately deferred while plugins remain out of scope; a correct fix needs markdown rendering plus sanitization decisions. | Deliberate deferred dependency/architecture decision, not a current supported-surface UX gap. |
 | Medium | Remote-image redirect/private-network policy | Web/Electron uses ordinary browser image loading with no Logseq-level private-network or redirect restriction. Native libcurl validates only the initial URL against its documented public-host policy, then follows redirects internally without revalidating each hop. | Security/product decision required. Strictly revalidating every redirect closes the bypass but diverges from web for LAN/private images; matching web improves parity but weakens the existing native security boundary. Do not implement until that tradeoff is decided. |
 | Low | Online status | The Linux and macOS hosts sample active non-loopback interface addresses, emit `online`/`offline` transitions, and preserve the last good value if the OS interface read fails. The Windows SDL host reads the Windows Network List Manager connection state. | Linux runtime validation covered loopback-only, IPv4, IPv6-only, down, and no-address transitions. The macOS host build and tests passed. An app-local Windows probe dispatched both transition events. Live OS-level Windows connectivity transitions remain unverified. |
 | Medium | Publish page/share URLs | Native builds the page payload, attempts to upload page assets and custom `logseq/publish.css`/`publish.js`, posts publish metadata, stores the returned published URL, and supports unpublish. | [#14317](https://github.com/logseq/logseq/pull/14317) passed the loopback checks. Production authentication, guest access, custom CSS/JS, and unpublish passed on macOS SDL/Metal. A verified PNG in the publish payload returned HTTP 404 to the guest browser. The Published URL row required a page revisit in one of two successful runs. See [production publish validation](#production-publish-validation). |
-| Medium | Math/KaTeX fidelity | Native rasterizes KaTeX into one image per formula. The bitmap lacks selectable terms and interior source offsets. Operator limits can clip. | Merged fixes cover chemistry and stretchy braces ([#14321](https://github.com/logseq/logseq/pull/14321)), labeled arrow spacing and stacked delimiter fonts ([#14328](https://github.com/logseq/logseq/pull/14328)), and display placement in wrapping outline titles, headings, and video titles ([#14330](https://github.com/logseq/logseq/pull/14330)). Display math inside emphasis still stays inline. See [the measured comparison](#math-and-katex-parity). |
+| Medium | Math/KaTeX fidelity | Native rasterizes KaTeX into one image per formula. The bitmap lacks selectable terms and interior source offsets. | Fixes cover chemistry and stretchy braces ([#14321](https://github.com/logseq/logseq/pull/14321)), labeled arrow spacing and stacked delimiter fonts ([#14328](https://github.com/logseq/logseq/pull/14328)), operator-limit clipping and centering ([#14341](https://github.com/logseq/logseq/pull/14341)), and display placement in wrapping outline titles, headings, and video titles ([#14330](https://github.com/logseq/logseq/pull/14330)), and display rows inside emphasis ([#14347](https://github.com/logseq/logseq/pull/14347)). Native and Web still center emphasized display formulas differently when the prose is narrower than the outline. See [the measured comparison](#math-and-katex-parity). |
 | Low | CSS animation/transform behavior | Native disables CSS-transform icons and CSS animations. | Source-confirmed platform limitation; specific visual impact uncertain. |
 | Low | Comments | Native comment titles and comment draft input use the shared editor surface. | Comment-title editing, empty-block conversion, immediate full-width conversion rendering, post-conversion reply autofocus, and comment-list bottom scrolling are fixed and validated on real native hosts. Comment body painting is fixed in this branch: the top-trailing action alignment is now inside the reactive actions branch so reactive reconciliation cannot drop it and stretch the opaque action row over the comment text; real macOS validation confirmed visible timestamps/bodies and small trailing action geometry (`88x34` rather than the previous full-row overlay). |
 | Low | Content layout details | Native uses simplified hard-coded padding/margins and bottom spacing; web uses CSS container classes and bottom padding. Wide-mode max-width behavior itself is fixed in this branch. Collapsible-block disclosure caret visibility is fixed in this branch: native rows now use the same row-hover visibility contract instead of showing expanded carets at rest. Native block-row vertical pitch is fixed in this branch by moving the 2px vertical block-shell padding to typed props on all backends. | Disclosure caret behavior passes paired native/web validation: hidden at rest, visible on row hover, visible while collapsed, and collapse/expand clicks work. Real wide-mode validation showed native/web row pitch exactly matching (`28,29,27,28...25`), exact text-top alignment after browser chrome offset, continuous indent guides, and preserved collapse/edit hit-testing; nested bullet centroids remain about 1px higher relative to text in native. The shared flat outliner paints the 1px guide beside the 4px collapse rail so the rail's opacity affects only its hover paint. On macOS the guide lands 1px right of Chromium master. See [Outline and titlebar measurements](#outline-and-titlebar-measurements). |
@@ -225,12 +225,9 @@ macOS, the CoreText atlas
 uses shade buckets and a reference backdrop, while Chromium rasterizes
 and composites text through its browser pipeline. Glyph coverage and
 pixel snapping can differ at matching styles, so the remaining gaps
-and coverage values describe this fixture at 1×. The Windows package
-copies Inter Black and Black Italic into its resources. Native host
-startup skips bundled font registration on Windows, so font selection
-depends on the faces available on the system. The selected Windows face
-and its metrics remain unverified. Linux and Windows were outside this
-runtime comparison.
+and coverage values describe this fixture at 1×. Linux and Windows were
+outside this runtime comparison. See the [Windows host setup guide](../ocaml_host/README.md)
+for bundled font registration on Windows.
 
 ### Sidebar spacing and glyph coverage
 
@@ -287,16 +284,49 @@ the heading box in the earlier Metal capture. The remaining dark gap comes
 from the mixed h2 edge. At y=447 the maximum channel delta was 39 on
 Metal and 2 in Chromium, while both had strong ink at y=448.
 
-An offline CoreText probe reconstructed the atlas glyph masks at the new
-positions. Disabling font smoothing increased the pixel error against
-Chromium refactor in both themes for Pages and all three sampled headings.
-A fixed black reference with smoothing reduced the error for some h2
-samples and increased it for dark Pages and plain h3. The native host
-continues to composite platform-produced glyph masks from its atlas.
-Equivalent font files and closer baseline placement still allow
-rasterizer-specific antialiasing and coverage. This runtime comparison
-covers macOS at 1×. Linux, Windows and higher-DPR native rendering remain
-unverified.
+### macOS glyph coverage follow-up
+
+On the macOS SDL/Metal 1× fixture, reconstructing Pages and three headings
+from the atlas in sRGB matched all 37,730 screenshot pixels across both
+themes. Drawing directly with CoreText using the actual foreground and
+background still produced the 39-level dark h2 edge at y=447, before
+atlas extraction. Chromium was at 2. The build used
+[Logseq `113fcf3844`][macos-parity-logseq] and [LUI `7ab3514669`][macos-parity-lui].
+
+In the offline probe, changing both coverage extraction and blending to
+linear RGB reduced the edge only to 38 and increased fixed-crop Pages RGB
+error against Chromium from 9,515 to 10,390 in light mode and from 11,542 to
+11,645 in dark mode. These are sums of absolute channel differences.
+Disabling font smoothing removed the edge and increased the error for Pages
+and all three sampled headings. A fixed black reference with smoothing
+reduced the error for some h2 samples and increased it for dark Pages and
+plain h3. The result covers the 1× fixture, with CoreText rasterization and
+the bitmap atlas still in use.
+
+[macos-parity-logseq]: https://github.com/logseq/logseq/commit/113fcf3844ff69e7d4eda3c9578e0b9f761e3141
+[macos-parity-lui]: https://github.com/logseq/lui/commit/7ab3514669e0eb82b7e3f6e4475b8c6f8b0efba6
+
+### macOS live resize follow-up
+
+On the same SDL/Metal build, vertical, horizontal and diagonal drags showed
+no black edge. A 60 fps recording caught a diagonal drag briefly changing
+the title width from 265 to 258 and back to 265 px alongside the sidebar and
+outline. The restored 1280×960 screenshot matched the starting PNG
+byte-for-byte.
+
+A same-binary comparison scanned three matched drag passes. It measured
+ink bounding boxes below grayscale level 105 in fixed crops of the title,
+Pages label and outline guide. Relative to the idle capture, a scaling
+candidate required a title width change of at least 2 px plus either a
+title-top or Pages width/top change of at least 1 px or a guide width
+change of at least 2 px. This flagged 3 of 2,222 default frames and 197 of
+2,247 frames with a scratch Core Animation transaction-based presentation
+path. A crop had no detectable ink in another 463 experimental frames.
+
+One experimental capture still showed a 310 px title at about 655 ms
+after mouse-up even though the window was back at 1280×960. Both paths
+eventually restored the same idle frame. The experiment was discarded, and
+the presentation timing of the original one-frame stretch remains unresolved.
 
 ## Additional runtime smoke results after the fixes
 
@@ -374,6 +404,49 @@ Follow-up runtime results:
 - Absolute local PDF annotation registration merged as `d21085bd72` in [#14318](https://github.com/logseq/logseq/pull/14318). Native reuses an existing external asset for equivalent local references, including Electron's asset-protocol wrapper. After registration it navigates to the asset page so master-compatible text and area annotations can be created and reopened. Linux SDL/X11 validation passed cold-start reopen, deduplication, Electron-wrapped URLs, encoded filenames, text and area highlight creation, and annotation-link navigation.
 - Native Create asset offers editable title and URL fields with the current PDF as the default and a platform file picker for choosing another PDF. The form accepts readable local PDFs by absolute path or file URL. The graph Asset links to the original file.
 - Focused Wayland WPE embeds receive SDL text input after [Logseq #14270](https://github.com/logseq/logseq/pull/14270) and [LUI #460](https://github.com/logseq/lui/pull/460). The merged path passed under software Weston with injected SDL events. Hardware-backed Wayland and event ordering with a real desktop IME remain unverified.
+
+## Animated WebP and image sequences
+
+The native image service completes each URL load with one RGBA bitmap.
+The macOS decoder takes the primary ImageIO thumbnail. An independent
+ImageIO probe on macOS 26.6.2 opened a 16 × 16 animated WebP containing
+red and blue frames with delays of 150 and 350 ms and a loop count of two.
+ImageIO reported both frames, both delays and the loop count. The primary
+thumbnail contained just the red first frame.
+
+An isolated Logseq graph on macOS 26.6.2 with SDL3 3.4.20 and Metal
+used a 280 × 140 WebP configured to loop red for two seconds and blue
+for three seconds. The uploaded bytes matched the Chromium fixture
+(SHA-256 `8414ad50ea10dc8368186a9d29aaf222f189c24bf78971b7593e4e010cd2cf98`).
+All 11 outline and all 11 lightbox samples showed the red first frame
+over 10.3 seconds per surface. Chromium 158.0.8127.90 displayed both
+colors in a local image fixture over 11.3 seconds. The static green WebP
+control stayed green in the native outline and the browser. The native
+binary used Logseq `07300b5f73` with the emphasis layout change and
+LUI `91203b53`.
+[Paired runtime capture](https://app.devin.ai/sessions/e57c2de462b54cce9819d0dd40325538?testRecording=a3b65fa7-e6a9-4b3c-a025-402c688106d3)
+
+Linux rejects the WebP animation flag before still decoding. Its
+runtime-loaded `libwebp` path uses the still-image API; animation would
+need a sequence decoder such as the `libwebpdemux` animation API.
+Windows requests only frame zero from WIC when an installed codec can
+open the container. The native HEIF/AVIF sniffing path excludes known
+sequence brands, and the bundled GIF decoder also returns one image
+through the common API. Linux and Windows sequence playback were
+inspected in source.
+
+The blocker spans decoding and presentation. The resource cache shares
+one image result per URL, and image-load completion publishes natural
+size and triggers layout once. Playback needs composited canvas frames,
+per-frame durations and loop counts; a bounded frame/texture cache; and
+owner-scoped frame deadlines that repaint visible image nodes without
+publishing a new natural size or recomputing layout on every tick.
+The outline and lightbox consume the same image service. A platform
+decoder change alone would leave the host painting a single bitmap.
+[Decoder](../ocaml_host/host_image.ml) ·
+[Platform codecs](../ocaml_host/ocaml_host_stubs.c) ·
+[Image resources](../ocaml_host/host_images.ml) ·
+[Host loop](../ocaml_host/logseq_native.ml)
 
 ## Math and KaTeX parity
 
@@ -552,15 +625,36 @@ visible ink bounds and baseline.
   or italic, including nested emphasis. On the Chromium fixture, the
   surrounding text had 0 CSS px of y separation and no KaTeX node.
   The current shared parser recognizes a display formula inside emphasis.
-  A fixture mirroring current Web markup measured 75.28125 CSS px of
-  separation at a 430 CSS px outline width. The native host recognized
-  and painted the formula inline, with 0 pt of y separation before and
-  after the operator patch for all four emphasis markers
-  (`**`, `*`, `__`, `_`). The unstyled native display control separated
-  the surrounding text by 74 pt. These are different syntax and placement
-  behaviors. The operator fix preserves both the current parser and the
-  native emphasis layout. Full current Web and master application runs
-  remain unverified for these cases.
+  The earlier native capture at
+  `695e9d4de3` plus the operator-limit patch measured 0 pt for all four
+  markers (`**`, `*`, `__`, `_`). In macOS 26.6.2 / SDL3 3.4.20 /
+  Metal at 1×, the candidate at `07300b5f73` plus the emphasis change
+  measured 74 pt between the starts of the surrounding text, matching
+  the unstyled native display control. The formula centered at x=735
+  within the 914 pt outline span and x=386 within the 648 pt span.
+  [#14347](https://github.com/logseq/logseq/pull/14347) preserves shared
+  delimiter recognition and lifts display formulas into the native title
+  flow. The native host regression also verifies inherited bold, italic
+  and underline in both surrounding text runs.
+
+  The full Logseq Web app at `500c31159e` in Chromium 158.0.8127.90
+  placed the formula on its own row for all four markers. Prose starts
+  were 80.21875 CSS px apart at a 1,600 CSS px viewport and about
+  80.43 CSS px apart at 640 CSS px. The earlier source-derived Web
+  fixture measured 75.28125 CSS px at a 430 CSS px outline width.
+  The app preserved bold and underline in the nested HTML case.
+  Single-dollar math stayed inline in both the native and Web runs.
+  The isolated browser graph retained the fixture after restart and
+  passed SQLite `quick_check`.
+
+  The same formula centered at different positions depending on the
+  width of the emphasized prose. With the short bold-star prose, the
+  Web text container was 127.5 CSS px wide and the formula centered at
+  x=421.75. The 914 CSS px outline had its midpoint at x=815. Longer
+  prose filled the Web outline and the formula centered across it.
+  Native centers both cases across the outline because the display row
+  belongs to the title flow.
+  The master application was not run.
   [Inline parser](../src/render/render_inline.ml) · [Native KaTeX component](../native/logseq_katex.ml)
 - **Selection and copy.** Dragging across a rendered formula in the two running
   Logseq apps and using Cmd+C returned a block reference. Entering the editor,

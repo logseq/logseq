@@ -7,10 +7,6 @@ on:
     branches: ['refactor/lui', 'refactor/lui-parity']
   workflow_dispatch:
 
-concurrency:
-  group: refactor-lui-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   NODE_VERSION: '22'
   OCAML_VERSION: '5.5.2'
@@ -18,6 +14,9 @@ env:
 jobs:
   ubuntu:
     name: Build & test (ubuntu)
+    concurrency:
+      group: refactor-lui-ubuntu-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -261,6 +260,11 @@ jobs:
 
   macos:
     name: Experimental native host (macOS)
+    concurrency:
+      group: refactor-lui-macos-${{ github.ref }}
+      # Let one branch job finish and save its switch. New pushes replace the
+      # pending job, and PR updates still cancel the running job for that PR.
+      cancel-in-progress: ${{ github.ref != 'refs/heads/refactor/lui' }}
     runs-on: macos-15
     timeout-minutes: 90
     steps:

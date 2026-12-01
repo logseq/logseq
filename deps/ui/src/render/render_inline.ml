@@ -1875,20 +1875,57 @@ let highlight_segments ~query text : t list =
       @ [ mark (String.sub text j m) ]
       @ if j + m < n then [ D.txt (String.sub text (j + m) (n - j - m)) ] else []
 
-(* Only the enclosing title flow can give a display formula its own row.
-   Recursive parses inside emphasis and other phrasing omit this option. *)
+type phrasing =
+  | Inline of t
+  | Display_math of string
+  | Styled of string * phrasing list
+
+let rec render_phrasing ~display_math_row = function
+  | Inline element -> element
+  | Display_math tex ->
+      katex_el ~display_row:display_math_row ~block:false ~display:true tex
+  | Styled (tag, children) ->
+      emph tag (List.map (render_phrasing ~display_math_row:false) children)
+
+(* A native emphasis box wraps its own children. Place each display
+   formula in the enclosing title flow, retaining the emphasis on the
+   adjacent runs. Web keeps the nested markup and uses KaTeX's block CSS. *)
+let rec lift_display_math = function
+  | Styled (_, []) as piece -> [ piece ]
+  | Styled (tag, children) ->
+      let rec split run rows = function
+        | [] -> List.rev (flush run rows)
+        | (Display_math _ as math) :: rest ->
+            split [] (math :: flush run rows) rest
+        | piece :: rest -> split (piece :: run) rows rest
+      and flush run rows =
+        match run with [] -> rows | _ -> Styled (tag, List.rev run) :: rows
+      in
+      split [] [] (List.concat_map lift_display_math children)
+  | piece -> [ piece ]
+
 let rec parse ?(refs = []) ?(self = "") ?(table = false)
     ?(display_math_row = false) ?highlight s =
+  let pieces = parse_phrasing ~refs ~self ~table ?highlight s in
+  let pieces =
+    if display_math_row && Platform.desktop then
+      List.concat_map lift_display_math pieces
+    else pieces
+  in
+  List.map (render_phrasing ~display_math_row) pieces
+
+and parse_phrasing ~refs ~self ~table ?highlight s =
   let find = substring_finder s in
   let els = ref [] in
   let buf = Buffer.create 64 in
   let push e = els := e :: !els in
+  let push_inline e = push (Inline e) in
   let flush () =
     if Buffer.length buf > 0 then (
       (match highlight with
        | Some query ->
-           List.iter push (highlight_segments ~query (Buffer.contents buf))
-       | None -> push (D.txt (Buffer.contents buf)));
+           List.iter push_inline (highlight_segments ~query (Buffer.contents buf))
+       | None -> push_inline (D.txt (Buffer.contents buf)));
       Buffer.clear buf)
   in
   let n = String.length s in
@@ -1897,14 +1934,14 @@ let rec parse ?(refs = []) ?(self = "") ?(table = false)
       flush ();
       ())
     else
-      match try_match ~display_math_row ~find ~refs ~self ~table s i with
+      match try_match ~find ~refs ~self ~table s i with
       | Some (e, len, spec) ->
           flush ();
           (match spec with
            | Rs_wrapped (o, c, _, _, true) ->
-               push (D.txt (sub s i o));
+               push_inline (D.txt (sub s i o));
                push e;
-               push (D.txt (sub s (i + len - c) c))
+               push_inline (D.txt (sub s (i + len - c) c))
            | _ -> push e);
           go (i + len)
       | None ->
@@ -1914,8 +1951,18 @@ let rec parse ?(refs = []) ?(self = "") ?(table = false)
   go 0;
   List.rev !els
 
-and try_match ?(display_math_row = false) ~find ~refs ~self ~table s i :
-    (t * int * run_spec) option =
+and try_match ~find ~refs ~self ~table s i :
+    (phrasing * int * run_spec) option =
+  match s.[i] with
+  | '*' -> try_emphasis ~refs ~self ~table "*" s i
+  | '_' -> try_emphasis ~refs ~self ~table "_" s i
+  | '$' -> try_math s i
+  | '<' -> try_lt ~refs ~self ~table s i
+  | _ ->
+    Option.map (fun (element, len, spec) -> Inline element, len, spec)
+      (try_inline ~find ~refs ~self ~table s i)
+
+and try_inline ~find ~refs ~self ~table s i =
   match Str_util.source_fence_at s i with
   | Some fence ->
       let value = sub s fence.body_start (fence.body_end - fence.body_start) in
@@ -1927,14 +1974,10 @@ and try_match ?(display_math_row = false) ~find ~refs ~self ~table s i :
   | '(' -> try_paren s i
   | '!' -> try_image s i
   | '`' -> try_code s i
-  | '*' -> try_star ~refs ~self ~table s i
-  | '_' -> try_uscore ~refs ~self ~table s i
   | '~' -> try_strike ~refs ~self ~table s i
   | '^' -> try_hl ~refs ~self ~table s i
   | '=' -> try_eq ~refs ~self ~table s i
-  | '$' -> try_math ~display_math_row s i
   | '{' -> try_macro ~refs ~self ~table s i
-  | '<' -> try_lt ~refs ~self ~table s i
   | ':' -> try_emoji s i
   | 'h' -> try_url s i
   | '\n' -> Some (text ~value:"\n" [], 1, Rs_plain)
@@ -2476,43 +2519,19 @@ and try_code s i =
         , Rs_wrapped (1, 1, false, "ed-code", false) )
   | _ -> None
 
-(* **bold** / *italic* *)
-and try_star ~refs ~self ~table s i =
-  if Str_util.starts_at s i "**" then
-    match find_sub s (i + 2) "**" with
-    | j when j > i + 2 ->
-        Some
-          ( emph "b" (parse ~refs ~self ~table (sub s (i + 2) (j - i - 2)))
-          , j + 2 - i
-          , Rs_wrapped (2, 2, true, "ed-bold", false) )
-    | _ -> None
-  else
-    match find_sub s (i + 1) "*" with
-    | j when j > i + 1 ->
-        Some
-          ( emph "i" (parse ~refs ~self ~table (sub s (i + 1) (j - i - 1)))
-          , j + 1 - i
-          , Rs_wrapped (1, 1, true, "ed-italic", false) )
-    | _ -> None
-
-(* __bold__ / _italic_ *)
-and try_uscore ~refs ~self ~table s i =
-  if Str_util.starts_at s i "__" then
-    match find_sub s (i + 2) "__" with
-    | j when j > i + 2 ->
-        Some
-          ( emph "b" (parse ~refs ~self ~table (sub s (i + 2) (j - i - 2)))
-          , j + 2 - i
-          , Rs_wrapped (2, 2, true, "ed-bold", false) )
-    | _ -> None
-  else
-    match find_sub s (i + 1) "_" with
-    | j when j > i + 1 ->
-        Some
-          ( emph "i" (parse ~refs ~self ~table (sub s (i + 1) (j - i - 1)))
-          , j + 1 - i
-          , Rs_wrapped (1, 1, true, "ed-italic", false) )
-    | _ -> None
+(* Markdown bold and italic use the same delimiter scan for * and _. *)
+and try_emphasis ~refs ~self ~table marker s i =
+  let doubled = marker ^ marker in
+  let delim, tag, cls =
+    if Str_util.starts_at s i doubled then doubled, "b", "ed-bold"
+    else marker, "i", "ed-italic"
+  in
+  let len = String.length delim in
+  match find_sub s (i + len) delim with
+  | j when j > i + len ->
+      let children = parse_phrasing ~refs ~self ~table (sub s (i + len) (j - i - len)) in
+      Some (Styled (tag, children), j + len - i, Rs_wrapped (len, len, true, cls, false))
+  | _ -> None
 
 (* ~~strike~~ *)
 and try_strike ~refs ~self ~table s i =
@@ -2551,24 +2570,20 @@ and try_eq ~refs ~self ~table s i =
   else None
 
 (* $$..$$ / $..$ *)
-and try_math ~display_math_row s i =
+and try_math s i =
   if Str_util.starts_at s i "$$" then
     match find_sub s (i + 2) "$$" with
     | j when j > i + 2 ->
-        Some
-          ( katex_el ~display_row:display_math_row ~block:false ~display:true
-              (sub s (i + 2) (j - i - 2))
-          , j + 2 - i
-          , Rs_atomic (sub s (i + 2) (j - i - 2), "ed-latex") )
+        let tex = sub s (i + 2) (j - i - 2) in
+        Some (Display_math tex, j + 2 - i, Rs_atomic (tex, "ed-latex"))
     | _ -> None
   else
     match find_sub s (i + 1) "$" with
     | j when j > i + 1 ->
+        let tex = sub s (i + 1) (j - i - 1) in
         Some
-          ( katex_el ~block:false ~display:false
-              (sub s (i + 1) (j - i - 1))
-          , j + 1 - i
-          , Rs_atomic (sub s (i + 1) (j - i - 1), "ed-latex") )
+          (Inline (katex_el ~block:false ~display:false tex), j + 1 - i,
+           Rs_atomic (tex, "ed-latex"))
     | _ -> None
 
 (* {{macro ...}} *)
@@ -2587,15 +2602,15 @@ and try_macro ~refs ~self ~table s i =
 (* <tag>x</tag> / <day> / <br> *)
 and try_lt ~refs ~self ~table s i =
   match try_date s i with
-  | Some hit -> Some hit
+  | Some (element, len, spec) -> Some (Inline element, len, spec)
   | None -> (
       match try_html_tag ~refs ~self ~table s i with
       | Some hit -> Some hit
       | None ->
           if Str_util.starts_at s i "<br>" then
-            Some (text ~value:"\n" [], 4, Rs_atomic ("br", "ed-br"))
+            Some (Inline (text ~value:"\n" []), 4, Rs_atomic ("br", "ed-br"))
           else if Str_util.starts_at s i "<br/>" then
-            Some (text ~value:"\n" [], 5, Rs_atomic ("br", "ed-br"))
+            Some (Inline (text ~value:"\n" []), 5, Rs_atomic ("br", "ed-br"))
           else None)
 
 (* <2026-09-27 Sun ...> — date starting with a digit *)
@@ -2629,8 +2644,14 @@ and try_html_tag ~refs ~self ~table s i =
       | j when j >= i + open_len ->
           let inner = sub s (i + open_len) (j - i - open_len) in
           let dom_tag = match t with "ins" -> "u" | "s" -> "del" | x -> x in
+          let piece =
+            match dom_tag with
+            | "b" | "strong" | "i" | "em" | "u" ->
+                Styled (dom_tag, parse_phrasing ~refs ~self ~table inner)
+            | _ -> Inline (emph dom_tag (parse ~refs ~self ~table inner))
+          in
           Some
-            ( emph dom_tag (parse ~refs ~self ~table inner)
+            ( piece
             , j + String.length close - i
             , Rs_wrapped (open_len, String.length close, true, "ed-" ^ t, false) )
       | _ -> None
