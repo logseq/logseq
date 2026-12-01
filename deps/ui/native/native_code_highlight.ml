@@ -167,6 +167,14 @@ let spans tree text =
     if first < last then
       let add ink = spans := { first; last; style = ink } :: !spans in
       match style with
+      | "rust-type" | "rust-namespace" | "rust-variable" ->
+          let token = String.sub text first (last - first) in
+          (match rust_reference_ink style token with
+           | Some ink ->
+               add (if is_rust_definition_at tree ~line_start:start_of_line start
+                    then "def" else ink)
+           | None when style = "rust-variable" -> add "variable"
+           | None -> ())
       | "rust-macro" ->
           if text.[first] = '!' then begin
             let node = Lezer_common.Tree.resolve_inner ~side:Right tree start in
@@ -188,14 +196,6 @@ let spans tree text =
                   | _ -> false) name in
                 add (if adjacent_bang && ascii_name then "variable-3" else "variable")
           end
-      | "rust-type" | "rust-namespace" | "rust-variable" ->
-          let token = String.sub text first (last - first) in
-          (match rust_reference_ink style token with
-           | Some ink ->
-               add (if is_rust_definition_at tree ~line_start:start_of_line start
-                    then "def" else ink)
-           | None when style = "rust-variable" -> add "variable"
-           | None -> ())
       | _ -> add style
   in
   let put_arrow_style first last = function
