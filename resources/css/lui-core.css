@@ -948,17 +948,12 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
 
   &.is-expand {
     .hd .more {
-      opacity: 0.4;
       transform: rotate(90deg);
     }
 
     .bd {
       display: block;
     }
-  }
-
-  &.has-children:not(.is-expand) .hd .more {
-    opacity: 0.5;
   }
 }
 

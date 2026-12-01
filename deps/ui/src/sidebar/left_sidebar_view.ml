@@ -744,6 +744,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
    reactive stays because the bd subtree's shape changes with the list *)
 let content_group st ~key ~class_ ~label ~items_sig ~li_class ~ul_class
     ~always_bd ~recent =
+  let collapsed = Sidebar_state.group_collapsed_sig st class_ in
   let cls_sig =
     Signal.map2
       (fun ps collapsed ->
@@ -751,7 +752,7 @@ let content_group st ~key ~class_ ~label ~items_sig ~li_class ~ul_class
         ^ (if ps = [] then "" else " has-children")
         ^ if collapsed then "" else " is-expand")
       items_sig
-      (Sidebar_state.group_collapsed_sig st class_)
+      collapsed
   in
   Ui_parts.class_signal cls_sig (fun cls -> cls)
     (box ~key
@@ -787,24 +788,32 @@ let content_group st ~key ~class_ ~label ~items_sig ~li_class ~ul_class
                                     ~value:label [] ]) ]
                      ; row ~key:(key ^ "-b") ~style_class:"b" ~cross:`center
                          ~width:28 ~height:32 ~main:`center
-                         ~opacity:0.4 ~transition:"opacity 0.15s"
+                         (* Apply the state opacity once for both renderers. *)
+                         ~opacity:(reactive (fun pages collapsed ->
+                           if not collapsed then 0.4
+                           else if pages = [] then 0.7
+                           else 0.5) items_sig collapsed)
+                         ~transition:"opacity 0.15s"
                          [ (* web rotates .more 90deg on .is-expand —
                               backends without transforms swap the icon *)
                             reactive
                               (fun collapsed ->
-                                icon_ ~cls:"more" ~size:15
-                                  ~transition:"transform 0.2s"
-                                  ~attrs:
-                                    [ ( "style"
-                                      , "margin-left:2.5px;margin-right:10.5px"
-                                      )
-                                    ]
-                                  (if
-                                     Ui_services.env_css_transform_icons ()
-                                     || collapsed
-                                   then "chevron-right"
-                                   else "chevron-down"))
-                              (Sidebar_state.group_collapsed_sig st class_)
+                                (* Override the Web sidebar's 0.7 icon default. *)
+                                Ui_components.with_props
+                                  [ Ui_components.Prop.opacity 1. ]
+                                  (icon_ ~cls:"more" ~size:15
+                                    ~transition:"transform 0.2s"
+                                    ~attrs:
+                                      [ ( "style"
+                                        , "margin-left:2.5px;margin-right:10.5px"
+                                        )
+                                      ]
+                                    (if
+                                       Ui_services.env_css_transform_icons ()
+                                       || collapsed
+                                     then "chevron-right"
+                                     else "chevron-down")))
+                              collapsed
                          ] ]))
            ; if_ ~test:(reactive (fun groups -> not (List.mem class_ groups))
                          (Signal.value st.Sidebar_state.groups_collapsed))
