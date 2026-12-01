@@ -798,18 +798,21 @@ let content_group st ~key ~class_ ~label ~items_sig ~li_class ~ul_class
                               backends without transforms swap the icon *)
                             reactive
                               (fun collapsed ->
-                                icon_ ~cls:"more" ~size:15
-                                  ~transition:"transform 0.2s"
-                                  ~attrs:
-                                    [ ( "style"
-                                      , "margin-left:2.5px;margin-right:10.5px"
-                                      )
-                                    ]
-                                  (if
-                                     Ui_services.env_css_transform_icons ()
-                                     || collapsed
-                                   then "chevron-right"
-                                   else "chevron-down"))
+                                (* Override the Web sidebar's 0.7 icon default. *)
+                                Ui_components.with_props
+                                  [ Ui_components.Prop.opacity 1. ]
+                                  (icon_ ~cls:"more" ~size:15
+                                    ~transition:"transform 0.2s"
+                                    ~attrs:
+                                      [ ( "style"
+                                        , "margin-left:2.5px;margin-right:10.5px"
+                                        )
+                                      ]
+                                    (if
+                                       Ui_services.env_css_transform_icons ()
+                                       || collapsed
+                                     then "chevron-right"
+                                     else "chevron-down")))
                               collapsed
                          ] ]))
            ; if_ ~test:(reactive (fun groups -> not (List.mem class_ groups))
