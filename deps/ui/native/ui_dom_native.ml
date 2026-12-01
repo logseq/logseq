@@ -96,13 +96,23 @@ let file_of_json (f : Js.Json.t) : Ui_services.file =
            |> then_ (fun b -> resolve (Bytes.unsafe_to_string b))))
   ; file_binary =
       (fun () ->
-        task_of
-          (let open Js.Promise in
-           Browser_ui.file_buffer f
-           |> then_ (fun b -> resolve (Bytes.unsafe_to_string b))))
+        match Dom_ext.str_prop "data-raw" f with
+        | Some payload -> Ui_task.resolve payload
+        | None ->
+            task_of
+              (let open Js.Promise in
+               Browser_ui.file_buffer f
+               |> then_ (fun b -> resolve (Bytes.unsafe_to_string b))))
   }
 
 let clipboard_data e = jfield "clipboardData" e
+
+let clipboard_memory_file ~name ~mime data =
+  Js.Json.JObject
+    [ "name", Js.Json.JString name
+    ; "type", Js.Json.JString mime
+    ; "size", Js.Json.JNumber (float_of_int (String.length data))
+    ; "data-raw", Js.Json.JString data ]
 
 let mime_clipboard_data ?(files = []) items =
   let text = match List.assoc_opt "text/plain" items with

@@ -7,6 +7,8 @@
 type confirm =
   { title : string
   ; desc : string
+  ; details : string
+  ; autofocus_confirm : bool
   ; on_confirm : unit -> unit
   }
 
@@ -150,8 +152,8 @@ let close_all () =
    | None -> ());
   set (fun _ -> initial)
 
-let ask ~title ~desc ~on_confirm () =
-  set (fun d -> { d with confirm = Some { title; desc; on_confirm };
+let ask ~title ~desc ?(details = "") ?(autofocus_confirm = true) ~on_confirm () =
+  set (fun d -> { d with confirm = Some { title; desc; details; autofocus_confirm; on_confirm };
     order = push_layer Confirm d.order })
 
 let close_confirm () = set (fun d -> { d with confirm = None })
