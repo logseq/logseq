@@ -794,7 +794,14 @@ let sink ~scope ~block_id ~source_s ~runs_s ~caret_s ~comp_s ~on_input : t =
 
 (* --- root --------------------------------------------------------------------- *)
 
-let view_with_scope ~scope ~model ~frame ~block_id ~on_input ~cls : t =
+type standalone_editor =
+  { read_model : unit -> Edit_model.t
+  ; update_model : (Edit_model.t -> Edit_model.t) -> unit }
+
+let standalone_editors : (int, standalone_editor) Hashtbl.t = Hashtbl.create 1
+let standalone_editor sink = Hashtbl.find_opt standalone_editors sink
+
+let render ~scope ~standalone ~model ~frame ~block_id ~on_input ~cls : t =
  fun context parent ->
   let host_paints_caret = Ui_services.env_paints_caret () in
   let visible =
@@ -846,11 +853,29 @@ let view_with_scope ~scope ~model ~frame ~block_id ~on_input ~cls : t =
       if_ ~test:(reactive (fun f -> f.Edit_input.selection <> []) frame) (overlay frame)
     else overlay ?visible frame in
   ignore (selection context (Some editor));
-  ignore (sink ~scope ~block_id ~source_s ~runs_s ~caret_s ~comp_s ~on_input
-    context (Some editor));
+  let sink_id = sink ~scope ~block_id ~source_s ~runs_s ~caret_s ~comp_s ~on_input
+    context (Some editor) in
+  Option.iter (fun owner ->
+    Hashtbl.replace standalone_editors sink_id owner;
+    Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
+      match standalone_editor sink_id with
+      | Some current when current == owner -> Hashtbl.remove standalone_editors sink_id
+      | _ -> ())) standalone;
   editor
+
+let view_with_scope ~scope ~model ~frame ~block_id ~on_input ~cls =
+  render ~scope ~standalone:None ~model ~frame ~block_id ~on_input ~cls
 
 (* Standalone inputs, including page-title drafts, do not borrow the global
    outliner edit session. Its editor surface supplies an explicit scope. *)
 let view ~model ~frame ~block_id ~on_input ~cls : t =
-  view_with_scope ~scope:None ~model ~frame ~block_id ~on_input ~cls
+  render ~scope:None ~standalone:None ~model ~frame ~block_id ~on_input ~cls
+
+let standalone_view ~model ~standalone ~frame ~block_id ~on_input ~cls : t =
+ fun context parent ->
+  let standalone =
+    if Lui_ui.host context = GenericHost && Ui_services.env_is_mac () then
+      Some standalone
+    else None in
+  render ~scope:None ~standalone ~model ~frame ~block_id ~on_input ~cls
+    context parent
