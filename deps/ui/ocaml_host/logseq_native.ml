@@ -2532,7 +2532,8 @@ let () =
       end
       else if before_default then begin
         let prevented, patches =
-          Native_embed.document_event "keydown" (dom_payload target fields)
+          Native_embed.document_event (if down then "keydown" else "keyup")
+            (dom_payload target fields)
         in
         apply_patches patches;
         if prevented then on_component_input ()
@@ -2585,7 +2586,14 @@ let () =
     | Key_down key ->
       on_dom_key ~down:true ~scancode:key.scancode ~keymod:key.keymod ~repeat:key.repeat ()
     | Key_up key ->
-      on_dom_key ~down:false ~scancode:key.scancode ~keymod:key.keymod ~repeat:false ()
+      (* Space activates Edit block on release. Apply the resulting editor
+         focus before processing any subsequent text in this SDL batch. *)
+      let activate_on_release =
+        Sys.win32 && dom_key key.scancode = " " && block_context_menu_key_target ()
+      in
+      on_dom_key ~before_default:activate_on_release ~down:false
+        ~scancode:key.scancode ~keymod:key.keymod ~repeat:false ();
+      if activate_on_release then Host_requests.drain_dom_focus ()
     | _ -> ()
   in
   (* ---- macOS main menu commands -----------------------------------
