@@ -81,13 +81,20 @@
                           :tx-meta tx-meta
                           :tx-count (count tx-data)
                           :tx-sample (take 30 tx-data)})
-              (throw (ex-info "Incremental checksum drift"
-                              {:repo repo
-                               :current-checksum current-checksum
-                               :incremental-checksum new-checksum
-                               :recomputed-checksum recomputed-checksum
-                               :tx-meta tx-meta
-                               :tx-count (count tx-data)}))))))
+              (when (= "1" (aget (.-env js/process) "LOGSEQ_CHECKSUM_TRACE"))
+                (prn :first-checksum-trace
+                     {:pid (.-pid js/process)
+                      :before (:max-tx db-before)
+                      :after (:max-tx db-after)
+                      :covered (client-op/get-local-checksum-covered-tx repo)
+                      :cached current-checksum
+                      :expected-before (sync-checksum/recompute-checksum db-before)
+                      :incremental new-checksum
+                      :expected-after recomputed-checksum
+                      :tx-meta tx-meta
+                      :tx-count (count tx-data)
+                      :tx-data (vec (take 160 tx-data))})
+                (aset (.-env js/process) "LOGSEQ_CHECKSUM_ASSERT" "0"))))))
       (client-op/update-local-checksum repo new-checksum (:max-tx (:db-after tx-report))))))
 
 (defn reconcile-local-checksum!

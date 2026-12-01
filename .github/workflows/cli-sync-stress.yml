@@ -158,6 +158,8 @@ jobs:
 
       - name: Run CLI sync stress
         env:
+          LOGSEQ_CHECKSUM_ASSERT: '1'
+          LOGSEQ_CHECKSUM_TRACE: '1'
           LOGSEQ_BIN: ${{ github.workspace }}/tmp/cli-sync-stress/logseq
           LOGSEQ_CLI_ROOT_DIR: ${{ github.workspace }}/tmp/cli-sync-stress/root
           HOME: ${{ github.workspace }}/tmp/cli-sync-stress/home
@@ -207,3 +209,7 @@ jobs:
           tail -n 200 tmp/cli-concurrent-edit-stress/events.jsonl || true
           tail -n 200 tmp/cli-concurrent-edit-stress/db-sync-server.log || true
           find tmp -name 'db-worker-node-*.log' -print -exec tail -n 200 {} \; || true
+
+      - name: Print first checksum traces
+        if: always()
+        run: rg --hidden -n 'first-checksum-trace|checksum-healed-on-open|checksum-incremental-drift' tmp || true
