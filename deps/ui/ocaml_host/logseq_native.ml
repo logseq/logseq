@@ -91,11 +91,13 @@ module Host_media = struct
   external media_frame : int -> int -> int * int * int * bytes = "logseq_native_media_frame"
   external media_error : int -> string = "logseq_native_media_error"
   external media_pending : int -> bool = "logseq_native_media_pending"
+  external http_video_pending : int -> bool = "logseq_native_http_video_pending"
   external windows_media_shutdown : unit -> unit = "logseq_native_windows_media_shutdown"
 
   type state = {
     source : string;
     is_video : bool;
+    http_video : bool;
     mutable handle : int;
     mutable audio_player : Lui_media.player option;
     mutable video_player : Lui_media.video option;
@@ -162,6 +164,12 @@ module Host_media = struct
 
   let use_webview = Asset_dom.media_uses_webview
 
+  let http_video_active store id =
+    Lui_store.string_prop store id "http-video-fallback" = Some "active"
+
+  let remote_macos_media state =
+    state.http_video || cleartext_macos_audio ~is_video:state.is_video state.source
+
   let windows_media_path source =
     if String.length source >= 3 && source.[1] = ':'
        && (source.[2] = '\\' || source.[2] = '/') then Some source
@@ -214,11 +222,11 @@ module Host_media = struct
 
   let open_posix_player id state =
     let local_macos = local_macos_source state.source in
-    let remote_macos = cleartext_macos_audio ~is_video:state.is_video state.source in
+    let remote_macos = remote_macos_media state in
     let open_backend () =
       try
         state.handle <- media_open state.source state.is_video;
-        state.awaiting_metadata <- remote_macos
+        state.awaiting_metadata <- remote_macos && not state.http_video
       with Failure message | Invalid_argument message ->
         state.handle <- -1;
         state.error <-
@@ -259,16 +267,17 @@ module Host_media = struct
       media_log "media open id=%d video=%b handle=%d audio=%b native-video=%b src=%s" id state.is_video state.handle (Option.is_some state.audio_player) (Option.is_some state.video_player) state.source
     end
 
-  let state_for id source is_video =
+  let state_for id source is_video http_video =
     let now = Unix.gettimeofday () in
     match Hashtbl.find_opt states id with
-    | Some state when state.source = source && state.is_video = is_video ->
+    | Some state when state.source = source && state.is_video = is_video
+                      && state.http_video = http_video ->
       state.last_seen <- now;
       state
     | previous ->
       Option.iter close_state previous;
       let state = {
-        source; is_video; handle = -3; audio_player = None; video_player = None;
+        source; is_video; http_video; handle = -3; audio_player = None; video_player = None;
         image = None; generation = 0;
         playing = false; muted = false; position_ms = 0; duration_ms = 0; error = "";
         pending_seek_ratio = None;
@@ -276,7 +285,7 @@ module Host_media = struct
         refresh_until = now +. 8.; last_seen = now; last_paint_log = 0.;
       } in
       Hashtbl.replace states id state;
-      if local_media_source source || cleartext_macos_audio ~is_video source
+      if local_media_source source || remote_macos_media state
          || (Sys.win32 && Option.is_some (windows_media_path source)) then
         open_state id state;
       state
@@ -284,7 +293,9 @@ module Host_media = struct
   let sweep store =
     Hashtbl.filter_map_inplace
       (fun id state ->
-      if not (Lui_store.mem store id) || media_src store id <> state.source then begin
+      if not (Lui_store.mem store id) || media_src store id <> state.source
+         || (state.http_video && (not (http_video_active store id)
+                                  || not (Lui_focus.chain_visible store id))) then begin
           media_log "media close detached id=%d src=%s" id state.source;
           close_state state;
           None
@@ -294,7 +305,17 @@ module Host_media = struct
   let state_active now state =
     (state.handle >= 0 || Option.is_some state.audio_player || Option.is_some state.video_player)
     && (state.playing || now < state.refresh_until
-        || (state.awaiting_metadata && not (media_pending state.handle)))
+        || (state.awaiting_metadata && not (media_pending state.handle))
+        || (state.http_video && http_video_pending state.handle
+            && now -. state.last_seen >= 0.05))
+
+  let http_video_waiting () =
+    Hashtbl.fold (fun _ state waiting ->
+      waiting || (state.http_video && state.handle >= 0 && http_video_pending state.handle))
+      states false
+
+  let close_http_videos () =
+    Hashtbl.iter (fun _ state -> if state.http_video then close_state state) states
 
   let active_ids () =
     let now = Unix.gettimeofday () in
@@ -422,10 +443,15 @@ module Host_media = struct
           state.duration_ms <- max 0 duration;
           state.playing <- media_playing state.handle;
           let backend_error = media_error state.handle in
-          if cleartext_macos_audio ~is_video:state.is_video state.source then begin
+          if remote_macos_media state then begin
             if backend_error <> "" && state.error = "" then begin
               media_log "media backend error: %s" backend_error;
-              state.error <- I18n.t "asset/media-open-error"
+              state.error <- I18n.t "asset/media-open-error";
+              if state.http_video then begin
+                close_handle state.handle;
+                state.handle <- -1;
+                state.playing <- false
+              end
             end;
             match state.pending_seek_ratio with
             | Some ratio when state.duration_ms > 0 ->
@@ -470,14 +496,14 @@ module Host_media = struct
 
   let show_media_error state =
     (state.handle = -1 && (Sys.win32 || local_macos_source state.source))
-    || (state.error <> "" && cleartext_macos_audio ~is_video:state.is_video state.source)
+    || (state.error <> "" && remote_macos_media state)
 
   let paint is_video ctx store node frame =
     let id = Lui_store.node_id node in
     let source = media_src store id in
     if source = "" then []
     else
-      let state = state_for id source is_video in
+      let state = state_for id source is_video (is_video && http_video_active store id) in
       let now = Unix.gettimeofday () in
       if now -. state.last_paint_log >= 1. then begin
         state.last_paint_log <- now;
@@ -538,8 +564,9 @@ module Host_media = struct
       base @ frame_ops @ control_ops @ text_ops @ error_ops
 
   let paint_video webviews ctx store node frame =
-    let source = media_src store (Lui_store.node_id node) in
-    if use_webview ~is_video:true source then
+    let id = Lui_store.node_id node in
+    let source = media_src store id in
+    if use_webview ~is_video:true source && not (http_video_active store id) then
       Host_webviews.paint_video webviews source ctx store node frame
     else paint true ctx store node frame
 
@@ -552,8 +579,7 @@ module Host_media = struct
   let seek state ratio =
     media_log "media seek ratio=%f pos=%d src=%s" ratio state.position_ms state.source;
     if state.handle = -3
-       || (cleartext_macos_audio ~is_video:state.is_video state.source
-           && state.duration_ms = 0)
+       || (remote_macos_media state && state.duration_ms = 0)
     then state.pending_seek_ratio <- Some ratio
     else (match state.audio_player, state.video_player with
      | Some player, None ->
@@ -632,7 +658,8 @@ module Host_media = struct
       let path = hit_path ~x:(x *. scale) ~y:(y *. scale) in
       let rec find = function
         | id :: _ when Lui_store.kind store id = "extension:logseq-video"
-                       && not (use_webview ~is_video:true (media_src store id)) -> Some id
+                       && (http_video_active store id
+                           || not (use_webview ~is_video:true (media_src store id))) -> Some id
         | id :: _ when Lui_store.kind store id = "extension:logseq-audio"
                        && not (use_webview ~is_video:false (media_src store id)) -> Some id
         | _ :: rest -> find rest
@@ -1599,7 +1626,7 @@ let () =
     { Lui_paint.paint = Host_media.paint_video webviews };
   Lui_paint.register_extension ~identifier:"logseq-audio"
     { Lui_paint.paint = Host_media.paint_audio webviews };
-  Asset_dom.on_native_audio_control := Host_media.keyboard_control;
+  Asset_dom.on_native_media_control := Host_media.keyboard_control;
   Asset_dom.on_native_media_mute := Host_media.mute_control;
   Lui_paint.register_extension ~identifier:"logseq-iframe"
     { Lui_paint.paint = Host_webviews.paint webviews };
@@ -4685,7 +4712,7 @@ let () =
     let keys_before = metrics.key_downs in
     let events_started = perf_s () in
     drain_fifo_lines ();
-    (match Host_webviews.pump webviews with
+    (match Host_webviews.pump webviews (store_of ()) with
      | [] -> ()
      | ids ->
        List.iter (Lui_host.note_paint host) ids;
@@ -5056,6 +5083,7 @@ let () =
              them inside SDL's wait without returning an SDL event. *)
           else if Option.is_some ax_bridge || Option.is_some ax_window then min timeout 100
           else timeout in
+        let timeout = if Host_media.http_video_waiting () then min timeout 50 else timeout in
         let timeout = match Text_engine.input_deadline text_engine with
           | None -> timeout
           | Some deadline -> min timeout
@@ -5094,6 +5122,7 @@ let () =
   done);
   Host_platform.Accessibility.dispose linux_a11y;
   Host_webviews.destroy_all webviews;
+  Host_media.close_http_videos ();
   Host_images.dispose images;
   Host_media.windows_media_shutdown ();
   Option.iter close_out metrics_log;
