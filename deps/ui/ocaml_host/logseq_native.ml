@@ -2678,19 +2678,17 @@ let () =
              if Host_platform.platform_code = 4 && target <> 0
                 && Lui_store.kind store target = "extension:logseq-editor"
              then
-               (match Host_requests.linux_clipboard_image () with
-                | Some file ->
-                    emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files:[file] items)
-                | None ->
-                    (match Host_requests.linux_clipboard_paths () with
-                     | [] -> emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data items)
-                     | paths ->
-                         Host.enqueue (fun () ->
-                           if Option.is_some (Editor_state.editing ()) then
-                             Option.iter (fun upload ->
-                               Asset_dom.confirm_clipboard_paths ~upload
-                                 ~prepare:Host_requests.prepare_confirmed_clipboard_file paths)
-                               (Editor_actions.capture_asset_upload ()))))
+               (match Host_requests.linux_clipboard_paths () with
+                | [] ->
+                    let files = Option.to_list (Host_requests.linux_clipboard_image ()) in
+                    emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
+                | paths ->
+                    Host.enqueue (fun () ->
+                      if Option.is_some (Editor_state.editing ()) then
+                        Option.iter (fun upload ->
+                          Asset_dom.confirm_clipboard_paths ~upload
+                            ~prepare:Host_requests.prepare_confirmed_clipboard_file paths)
+                          (Editor_actions.capture_asset_upload ())))
              else
                let files =
                  if Host_platform.is_macos && Option.is_some (Editor_state.editing ())

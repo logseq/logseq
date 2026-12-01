@@ -8,7 +8,10 @@ In a block editor, paste a copied file from a Linux file manager and
 confirm the local path to import a copy into the graph. Logseq reads these
 paths from the clipboard's file-list format at paste time. The dialog
 shows the paths before opening them and defaults to Cancel. After
-confirmation, Logseq opens only regular files at the displayed paths.
+confirmation, Logseq imports only regular files at the displayed paths.
+Entries reached through symbolic links, including symlinked parent
+directories, are skipped. A local file list takes precedence if the
+clipboard also offers a rendered image.
 
 Chromium's clipboard event gives the editor file payloads through
 `clipboardData.files`, while Linux clipboard file lists convey paths.
