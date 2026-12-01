@@ -1367,8 +1367,8 @@ SDL/Metal controls instead of embedding AVKit. The fallback applies the
 presentation transform and pixel-aspect ratio, supports play, pause, seek,
 mute and keyboard control, and stops requesting frames while the player is
 outside the viewport. Direct URL playback on Linux and Windows, formats
-beyond the validated H.264 controls, continuous held-drag seeking, and
-physical audible output remain unverified.
+beyond the tested combinations below, and physical audible output remain
+unverified.
 
 During the initial macOS WKWebView playback validation, the separate
 hosted YouTube embed reported ready at its requested 30-second offset.
@@ -1480,6 +1480,49 @@ control, and the compact HTTPS WKWebView audio control exposed a speed
 menu without visible volume or mute. Tab traversal for the retained
 WKWebView media controls remains unverified.
 [Runtime evidence](https://app.devin.ai/sessions/1b270ce9732e481f869211815c018246?testRecording=59d6ed52-4190-4853-834a-eb56618563cc)
+
+### macOS timeline scrubbing and codec matrix
+
+On the signed SDL/Metal baseline at `17b2618d3f`, pressing the
+hostname HTTP H.264 timeline moved the paused player to 3.607 s and
+decoded a frame at 3.583 s. Further motion with the left button held and
+release outside the bar left it at the initial seek. The macOS host now
+keeps the press on its original player, updates the timeline as the
+pointer moves, and clamps at either end. If the player was running, it
+pauses during the drag and resumes on release below the end. A paused
+player stays paused. The focused custom controls accept keyboard seeks
+and play/pause outside the pointer gesture.
+
+The signed macOS 26.6.2 (`25G83`) validation used SDL 3.4.20, Metal,
+LUI `270f835d97`, and an isolated graph and worker. All comparisons
+used the same fixture bytes for each container and codec. The MP4 and
+MP3 were 24 s, and FFprobe identified the 12 s WebM as VP9. FFmpeg
+decoded the VP9 and FFV1 samples through end of stream.
+
+| Asset and route | Observed result |
+| --- | --- |
+| Local H.264 MP4, native display | The paused timeline moved to about 19 s and back to 6 s while held. |
+| Hostname HTTP H.264 MP4, AVPlayer frame fallback | Paused scrubbing moved from 3 s to 18 s and back to 11 s before release, with decoded frames at the new positions. A running player reached the right edge, returned to 6 s, and resumed after release over a neighboring block. A subsequent click on that block navigated normally. |
+| Numeric HTTP and HTTPS H.264 MP4, retained WKWebView controls | Both routes played through WebKit. |
+| Hostname HTTP MP3, native AVPlayer audio | The server returned `206`. The paused timeline moved to about 17 s and back to 8 s while held. The position stayed there after release and did not advance when Play was pressed. |
+| Local MP3, native audio | The host reported “No audio output” and presented no seekbar. The VM reported no audio output devices. Local audio scrubbing and sustained audio playback remain unverified on a Mac with an output device. |
+| Local VP9 WebM, native decoder | The typed video asset mounted and showed “Can't open media”. |
+| Hostname HTTP VP9 WebM, retained WKWebView | The same bytes showed an unavailable control. The fixture server saw zero requests, and the host did not reopen WebM through the MP4-only fallback. |
+| Numeric HTTP VP9 WebM, retained WKWebView | The same bytes returned HTTP 200 and played to about 4 s, confirming that this WKWebView can decode the tested VP9 stream when the URL loads. |
+| Local and hostname HTTP FFV1 MKV | Native local open failed. The hostname WebKit control did not play and the server saw zero matching requests. |
+| Hostname corrupt MP4, AVPlayer frame fallback | The server returned `206` for a deliberately invalid 12-byte body. AVPlayer reported `-11829`, the affected player showed “Can't open media”, and the neighboring H.264 video kept playing. |
+
+After shutting down and restarting both the signed host and worker,
+the hostname H.264 asset retained its original URL and opened paused at
+0:00 with first-frame PTS 0.000 s. Its previous position was 13.882 s.
+In standalone Chrome `158.0.8127.37`, the same H.264 fixture on an
+HTML `<video controls>` element presented new frames at 17.625 s and
+8.833 s while the pointer was held and stayed paused after release.
+[Signed host and Chromium recording](https://app.devin.ai/sessions/1b270ce9732e481f869211815c018246?testRecording=dbad0ad9-2601-402e-b1a8-5f8a1cec6e0a)
+
+These results cover the VP9 WebM container and the URL routes above.
+VP9 over HTTPS, VP9 in MP4, and other VP9 profiles remain unverified. The
+earlier local FFV1 MOV probe identified a missing decoder (`-11833`).
 
 ## iOS simulator hosted YouTube playback
 
