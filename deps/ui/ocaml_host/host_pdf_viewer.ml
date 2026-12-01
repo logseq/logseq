@@ -608,7 +608,7 @@ let settings_rows attrs =
 
 let settings_frame ctx frame =
   let s = ctx.Lui_paint.scale in
-  let w = 178. *. s in
+  let w = 252. *. s in
   rect (frame.x +. frame.w -. w -. (10. *. s)) (frame.y +. (44. *. s)) w (150. *. s)
 
 let settings_row_rect ctx frame index =
@@ -646,7 +646,7 @@ let settings_ops ctx node_id frame attrs fg alpha =
           | _ -> color 255 255 255 255
         in
         let check = if attrs.theme = theme then label_ops ctx node_id r "✓" fg alpha else [] in
-        (check @ [ solid_fill swatch (rect cx (cy -. 5.) 10. 10.) alpha ])
+        (check @ [ rounded_fill swatch 5. (rect cx (cy -. 5.) 10. 10.) alpha ])
     | [ "flag"; name ] ->
         let on =
           match name with
