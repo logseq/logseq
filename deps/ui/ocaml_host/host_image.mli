@@ -9,6 +9,6 @@ val supports_publish_variants : bool
 
 (* Encode an orientation-correct PNG, JPEG or WebP thumbnail on macOS or
    Linux. [size] caps the longest edge without upscaling. Return [None] when
-   the publisher should keep the original, including animated sources and
-   ICC-tagged images on Linux. *)
+   the publisher should keep the original. On Linux, animated PNG and WebP
+   use their first frame when their codecs are available. *)
 val publish_variant : mime:string -> size:int -> bytes -> bytes option

@@ -277,10 +277,33 @@ let test_publish_image_variants () =
     [ "524946468400000057454250565038580a00000002000000010000000000414e494d06000000ffffffff0000"
     ; "414e4d4628000000000000000000010000000000640000025650384c0f0000002f010000000710fd8ffe0722a2ff0100"
     ; "414e4d4628000000000000000000010000000000640000005650384c0f0000002f0100000007d0ff88fe0722a2ff0100" ]) in
-  List.iter (fun (mime, source) ->
-      check ("Publishing skips still variants for animated " ^ mime)
-        (Host_image.publish_variant ~mime ~size:1024 source = None))
-    ["image/png", animated_png; "image/webp", animated_webp]
+  if Host_platform.is_macos || Sys.win32 then
+    List.iter (fun (mime, source) ->
+        check ("Publishing skips still variants for animated " ^ mime)
+          (Host_image.publish_variant ~mime ~size:1024 source = None))
+      ["image/png", animated_png; "image/webp", animated_webp]
+  else begin
+    (* Opaque red poster. The animation starts with a green pixel offset
+       one pixel from the left on a transparent canvas. *)
+    let distinct_poster_png = bytes_of_hex (String.concat ""
+      [ "89504e470d0a1a0a0000000d4948445200000002000000010806000000f4227f8a000000086163544c0000000200000000f"
+      ; "38d93700000000e49444154789c63f8cfc0f01f840111f703fde3c5f5ef0000001a6663544c000000000000000100000001"
+      ; "00000001000000000001000a0001ecf6df86000000116664415400000001789c6360f8cff01f00040101ff1e86cc4700000"
+      ; "01a6663544c00000002000000010000000100000000000000000001000a0001c0eed3af000000116664415400000003789c"
+      ; "636060f8ff1f00030201ff687444a10000000049454e44ae426082" ]) in
+    List.iter (fun (mime, source, separate_poster) ->
+        let label = "Published first animation frame " ^ mime in
+        let image = Host_image.publish_variant ~mime ~size:1024 source
+          |> Option.get |> decode_variant label in
+        check_dimensions label image 2 1;
+        let channel = Bytes.get_uint8 image.ipix in
+        check (label ^ " preserves canvas placement and colors")
+          (if separate_poster then
+             channel 3 = 0 && channel 4 = 0 && channel 5 = 255 && channel 7 = 255
+           else channel 0 > 200 && channel 1 < 30 && channel 2 < 30 && channel 3 = 255))
+      [ "image/png", animated_png, false; "image/png", distinct_poster_png, true
+      ; "image/webp", animated_webp, false ]
+  end
 
 let () = begin
   if Host_image.supports_publish_variants then test_publish_image_variants ();
