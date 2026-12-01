@@ -192,8 +192,9 @@ let spans tree text =
             | _ -> add "operator"
           end else begin
             let name = String.sub text first (last - first) in
-            match rust_reference_ink "rust-type" name with
-            | Some ("atom" | "builtin" as ink) -> add ink
+            match name, rust_reference_ink "rust-type" name with
+            | "union", _ -> add "keyword"
+            | _, Some ("atom" | "builtin" as ink) -> add ink
             | _ ->
                 let adjacent_bang = last < String.length text && text.[last] = '!' in
                 let ascii_name = String.for_all (function

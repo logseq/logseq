@@ -13949,12 +13949,13 @@ let () =
     "#![doc = include_str!(\"README.md\")]\n\
      fn main() {\n\
        println!(\"😀\"); std::format!(\"value\"); let items = vec![1];\n\
-       println /* gap */ !(); Some!(); let value = !ready;\n\
+       println /* gap */ !(); Some!(); union!(); let value = !ready;\n\
        // println!\n\
      }" in
   let expected = ["println!", "variable-3"; "format!", "variable-3"; "vec!", "variable-3";
                   "println", "variable"; "/* gap */", "comment"; "!", "operator";
-                  "Some", "builtin"; "!", "operator"; "// println!", "comment"] in
+                  "Some", "builtin"; "!", "operator"; "union", "keyword";
+                  "!", "operator"; "// println!", "comment"] in
   List.iter (fun (language, source) ->
     let state = State.Editor_state.create
         ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
@@ -13967,7 +13968,7 @@ let () =
            match token with
            | "!" when span.last < String.length source && source.[span.last] <> '(' ->
                Some ("non-invocation bang", span.style)
-           | "include_str" | "include_str!" -> Some (token, span.style)
+           | "include_str" | "include_str!" | "union!" -> Some (token, span.style)
            | _ when List.mem_assoc token expected -> Some (token, span.style)
            | _ -> None) in
     check ("Rust macro invocation ink in " ^ language) (styles = expected))
