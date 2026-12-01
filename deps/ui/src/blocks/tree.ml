@@ -879,7 +879,7 @@ let rec block_row
 
 (* The title/editor row; properties, query results and children follow
    in the block shell. *)
-and row_main ?extras ?bottom_expanded_state ?(flat = false) ~editable ~library scope (b : Model.block) : t =
+and row_main ?extras ?(flat = false) ~editable ~library scope (b : Model.block) : t =
  fun ctx parent ->
   let uuid = Option.value b.block_uuid ~default:"" in
   let editing = editing_occurrence ctx ~scope uuid in
@@ -938,7 +938,7 @@ and row_main ?extras ?bottom_expanded_state ?(flat = false) ~editable ~library s
          below the content-or-editor cell, before the
          reactions and the .ls-block-content-indent
          properties area *)
-      Properties_area.block_below_pills ?expanded_state:bottom_expanded_state ~scope ~uuid
+      Properties_area.block_below_pills ~scope ~uuid
     ] in
   let content =
     (* The flat native outliner lays these siblings out in its content column. *)
@@ -1021,7 +1021,6 @@ and row_sig ?extras ?depth_signal ?(flat = false) ~depth ~editable ~library ~vir
  fun ctx parent ->
   let b0 = Signal.get bs in
   let key = block_key b0 in
-  let bottom_expanded_state = Signal.state ctx.Lui_ui.ui_scheduler false in
   let depth_signal = match depth_signal with
     | Some source -> source
     | None -> Signal.constant ctx.Lui_ui.ui_scheduler depth in
@@ -1074,7 +1073,7 @@ and row_sig ?extras ?depth_signal ?(flat = false) ~depth ~editable ~library ~vir
           (fun ((a : Model.block), ga, ia) ((b : Model.block), gb, ib) ->
           a == b && ga = gb && not (gen_bumped a ia ib))
         (fun ((b : Model.block), _g, _i) ->
-          row_main ?extras ~bottom_expanded_state ~flat ~editable ~library scope b)
+          row_main ?extras ~flat ~editable ~library scope b)
         (Logseq_el.own ctx
            (Signal.map2
               (fun (b : Model.block) (_tick : int) ->
@@ -1319,7 +1318,7 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = []) ?highlight
                         ; (* same as row_main: block-below pills under
                              the content cell — list-view rows render
                              these (Rating/Published/Finished) *)
-                          Properties_area.block_below_pills ~scope:"reference" ~uuid
+                          Properties_area.block_below_pills ~scope:collapse_scope ~uuid
                         ]
                     ]
                 ]
