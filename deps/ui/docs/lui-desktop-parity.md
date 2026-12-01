@@ -435,14 +435,74 @@ sequence brands, and the bundled GIF decoder also returns one image
 through the common API. Linux and Windows sequence playback were
 inspected in source.
 
-The blocker spans decoding and presentation. The resource cache shares
-one image result per URL, and image-load completion publishes natural
-size and triggers layout once. Playback needs composited canvas frames,
-per-frame durations and loop counts; a bounded frame/texture cache; and
-owner-scoped frame deadlines that repaint visible image nodes without
-publishing a new natural size or recomputing layout on every tick.
-The outline and lightbox consume the same image service. A platform
-decoder change alone would leave the host painting a single bitmap.
+### Decoder follow-up
+
+A three-frame lossless WebP probed disposal as well as frame enumeration.
+Its canvas was 16 × 16 with a transparent background and two plays.
+The first frame filled the canvas red for 150 ms. The second blended a
+4 × 4 blue patch at (8, 4) for 250 ms and disposed it to the background.
+The third replaced a 4 × 4 patch at (0, 0) with green for 350 ms.
+ImageIO on macOS 26.6.2 returned three full-canvas frames and the expected
+delays and loop metadata. On the third frame it returned opaque black
+(`000000ff` RGBA) at (9, 5) where the blue patch had been. Chromium
+158.0.8127.90's WebCodecs image decoder and libwebpdemux 1.6.0 both
+returned transparent black (`00000000`) at that pixel. Chromium also
+reported three frames, the three original delays and one repeat after
+the initial play. The unchanged corner stayed red in every ImageIO and
+Chromium frame. This is a decoder probe on the tested OS, alongside
+the separate app playback capture above.
+
+### Work required for playback
+
+1. **Decode and ship composited WebP frames.** An implementation can use
+   `WebPAnimDecoder` across desktop targets for consistent blend and
+   disposal results. Add it to the supported native package builds.
+   Linux needs `libwebpdemux` in addition to its existing still decoder.
+   macOS needs the new runtime library bundled with its dependent dylibs.
+   Windows needs a bundled or linked build of libwebp with animation
+   demuxing. Its current WIC path would need codec-specific tests for
+   frame count, composition, timing and loop metadata to be an
+   alternative. libwebpdemux provides full-canvas RGBA and cumulative
+   end timestamps in milliseconds. The buffer from `WebPAnimDecoderGetNext`
+   is borrowed until the next decode, reset or destruction. Copy the
+   pixels before those operations or before handing them to the main
+   thread. Leave still decoding on its current path and treat GIF and
+   HEIF/AVIF sequences as separate decoder work.
+2. **Keep one bounded animation resource per source.** Extend
+   `Host_image` and `Host_images` to carry the canvas, frame timings and
+   loop count alongside the current image. The outline and lightbox
+   already share a resource when they reference the same source. Attach
+   both owner scopes to a single playback clock. Bound decoded memory by
+   canvas size, queued frames and a total budget across active resources.
+   A sequential decoder can keep the current frame and a bounded queue
+   of upcoming frames instead of storing every RGBA canvas. Decode off
+   the UI thread, poll cancellation between frames, and limit concurrent
+   decode work. Use the resource generation and retirement callbacks to
+   discard late completions after a URL change or final owner disposal.
+   Cancel queued work on disposal and free decoder state after its
+   worker stops using it.
+3. **Advance frames through the host event loop.** Publish canvas size
+   on load through the existing natural-size callback. On a monotonic
+   animation deadline, advance each due resource once, apply its frame
+   delay and loop count (zero is infinite), and hold the final frame
+   after a finite run. Update a stable `Lui_scene.image` on the host
+   thread and call `Lui_scene.image_changed`. Metal and GL already use
+   its version to refresh the existing texture. Call
+   `Lui_host.note_paint` for each visible owner and request a frame
+   without reporting a new natural size or invalidating layout. Include
+   the earliest deadline in the host's SDL wait. Use clipped paint
+   visibility and window presentability to stop scheduling when no
+   owner can display the image. Re-arm on visibility changes. The
+   lazy-load prefetch margin also includes offscreen nodes.
+
+Playback acceptance still requires SDL runtime samples on the supported
+desktop targets. Use the same bytes in Chromium and native to check
+unequal delays, two plays, infinite looping, and transparent disposal
+for partial frames. Check an outline image and its open lightbox sharing
+one timeline, scrolling out and back into view, final owner removal
+during decoding, and unchanged layout and natural-size event counts as
+frames advance. Include a still-image control and measure memory with
+multiple animations visible.
 [Decoder](../ocaml_host/host_image.ml) ·
 [Platform codecs](../ocaml_host/ocaml_host_stubs.c) ·
 [Image resources](../ocaml_host/host_images.ml) ·
