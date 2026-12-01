@@ -4292,9 +4292,13 @@ let () =
     if Host_platform.is_macos then begin
       let view, flipped = Native_window.install_accessibility (Sdl.get_window_id !win) in
       let view_rect (r : Lui_scene.rect) =
-        let s = !scale_cell in
+        (* Scene geometry is physical pixels. Accessibility frames are
+           AppKit window points, so divide by the display backing scale —
+           not the zoom-composited layout scale. *)
+        let s = !backing_scale in
         let r = Lui_ax.{ x = r.x /. s; y = r.y /. s; w = r.w /. s; h = r.h /. s } in
-        if flipped then r else Lui_ax.y_flip ~container_height:(float !win_h) r
+        if flipped then r
+        else Lui_ax.y_flip ~container_height:(float (snd !window_size)) r
       in
       let frame_of id =
         let frame = view_rect (ax_frame (ax_rect_node id)) in
