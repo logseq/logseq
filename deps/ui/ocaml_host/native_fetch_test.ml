@@ -205,6 +205,7 @@ let test_publish_password_retry () =
             (Lui_store.preorder store)
         in
         send (Press show_password);
+        check "Revealing the password keeps its error visible" (error_visible ());
         let field = List.find (fun id -> Lui_store.kind store id = "input")
             (Lui_store.preorder store) in
         check_single_line "The oversized revealed password fits in a single-line field" field;
