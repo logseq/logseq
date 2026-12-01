@@ -2779,6 +2779,35 @@ let () = with_test_entry (fun () ->
   print_endline "native lazy row disposal: OK")
 
 let () = with_test_entry (fun () ->
+  let store = Lui_store.create () in
+  let backend =
+    { backend_profile = profile MacOS GenericHost
+    ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) }
+  in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry;
+  Logseq_katex.register registry;
+  Logseq_codemirror.register registry;
+  Logseq_editor.register registry;
+  let app =
+    Lui_app.create_with_extensions backend registry () (fun () () -> ())
+      (fun _ _ _ -> Render.content "### Mixed **heading**")
+  in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    let weight text =
+      let id =
+        List.find_opt (fun id -> Lui_store.string_prop store id "text" = Some text)
+          (Lui_store.preorder store)
+      in
+      Option.bind id (Text_engine.inherited_weight store)
+    in
+    check "Native Markdown headings resolve bolder from the heading's weight"
+      (weight "Mixed " = Some 600 && weight "heading" = Some 900));
+  print_endline "native formatted heading weight: OK")
+
+let () = with_test_entry (fun () ->
   let old_state = !Editor_state.st and old_fields = !Editor_state.field_sigs_opt in
   Fun.protect ~finally:(fun () ->
     Editor_state.st := old_state; Editor_state.field_sigs_opt := old_fields) (fun () ->
