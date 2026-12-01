@@ -5834,6 +5834,35 @@ let () =
   print_endline "native styled line height: OK"
 
 let () =
+  let scale = 1.25 in
+  let store = Lui_store.create () in
+  let id = 820002 in
+  Lui_store.apply_op store (CreateNode (id, Paragraph));
+  let scene =
+    Lui_scene.create
+      ~mask_atlas:(Lui_scene.Atlas.create ~bpp:1 ~w:128 ~h:128)
+      ~color_atlas:(Lui_scene.Atlas.create ~bpp:4 ~w:128 ~h:128)
+  in
+  let engine =
+    Text_engine.create ~scene:(fun () -> scene) ~scale:(fun () -> scale)
+      ~store:(fun () -> store)
+  in
+  let rect = Lui_scene.rect 0. 0. 240. 32. in
+  let text = "a" in
+  let layout, _, origin_y = Text_engine.text_layout engine id rect text in
+  let baseline = origin_y +. layout.lay_lines.(0).ll_baseline *. scale in
+  let aligned_y = Float.ceil baseline -. baseline in
+  let glyph_y y =
+    scene.glyphs <- [];
+    ignore (Text_engine.text_ops engine id { rect with y } (Lui_scene.color 0 0 0 255) text);
+    match scene.glyphs with
+    | [glyph] -> glyph.gy
+    | _ -> failwith "Expected one glyph for baseline verification"
+  in
+  check "A quarter-pixel baseline offset must preserve the glyph's device row"
+    (glyph_y aligned_y = glyph_y (aligned_y +. 0.25))
+
+let () =
   List.iter (fun scale ->
     let store = Lui_store.create () in
     let scene = Lui_scene.create
