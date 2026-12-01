@@ -204,7 +204,7 @@ let oriented_webp () =
   bytes_of_hex "524946465200000057454250565038580a000000080000000100000000005650384c110000002f010000000fb0fff31ff31f1532a2ff0100455849461a00000049492a0008000000010012010300010000000600000000000000"
 
 let test_publish_image_variants () =
-  let w, h = 2001, 1001 in
+  let w, h = 1001, 2001 in
   let pixels = Bytes.make (w * h * 4) '\128' in
   let source = Bytes.of_string (Host_png.encode_compressed ~w ~h pixels) in
   let decode_variant label encoded =
@@ -216,9 +216,11 @@ let test_publish_image_variants () =
     check label (image.Lui_scene.iw = w && image.ih = h)
   in
   List.iter (fun (mime, matches_format) ->
-      List.iter (fun (size, height) ->
-          let encoded = Option.get (Host_image.publish_variant ~mime ~size source) in
+      List.iter (fun (size, expected_width) ->
           let label = Printf.sprintf "%s @%d" mime size in
+          let width, encoded = Host_image.publish_variant_with_width ~mime ~size source
+            |> Option.get in
+          check (label ^ " reports the encoded width") (width = expected_width);
           check (label ^ " has the advertised format") (matches_format encoded);
           let encoded =
             if Sys.win32 && mime = "image/webp" then
@@ -228,7 +230,7 @@ let test_publish_image_variants () =
             else encoded
           in
           let image = decode_variant label encoded in
-          check_dimensions (label ^ " preserves aspect ratio") image size height;
+          check_dimensions (label ^ " preserves aspect ratio") image expected_width size;
           if mime <> "image/jpeg" then
             check (label ^ " preserves translucent pixels")
               (Bytes.get_uint8 image.ipix 3 = 128
