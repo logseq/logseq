@@ -1411,6 +1411,51 @@ let test_backspace_crosses_journal_boundary (h : host) =
   h.restore saved;
   Js.Promise.resolve ()
 
+let test_cross_journal_move_keeps_descendants (h : host) =
+  let* () = settle h 40 in
+  let saved = h.snapshot () in
+  let ordered id title order children =
+    {(Test_check.block ~children id title) with Model.block_order = Some order} in
+  let day uuid date blocks =
+    {(Test_check.page blocks) with Model.page_uuid = Some uuid; page_journal_day = Some date} in
+  let train = ordered "train" "Book train" "a0" [ordered "ticket" "Buy ticket" "a0" []] in
+  let source = day "trip-source" 20261008
+    [ordered "trip" "Trip" "a0" [train]; ordered "agenda" "Agenda" "a1" []] in
+  let destination = day "trip-destination" 20261007 [ordered "hotel" "Hotel" "a0" []] in
+  Runtime.send (Action.Navigate_to Model.Journals);
+  Runtime.send (Action.Journals_loaded [source; destination]);
+  let row id order = W.Array [W.Uuid id; W.String order] in
+  let patch remove upsert =
+    W.Map [W.kw "base-rev", W.Int 740_010; W.kw "remove", W.Array remove;
+           W.kw "upsert", W.Array upsert] in
+  let canonical id title order =
+    W.Uuid id, W.Map
+      [ W.kw "block/uuid", W.Uuid id; W.kw "block/title", W.String title
+      ; W.kw "block/order", W.String order
+      ; W.kw "block/page", W.Map [W.kw "block/uuid", W.Uuid "trip-destination"] ] in
+  let delta = W.Map
+    [ W.kw "rev", W.Int 740_011
+    ; W.kw "blocks", W.Map [canonical "trip" "Trip" "a1"; canonical "train" "Book train" "a0"]
+    ; W.kw "deleted", W.Map []
+    ; W.kw "children", W.Map
+        [W.Uuid "trip-source", patch [row "trip" "a0"] [];
+         W.Uuid "trip-destination", patch [] [row "trip" "a1"]] ] in
+  let* applied = Ops.splice_journals [delta] in
+  let journals = (h.snapshot ()).Model.journals in
+  h.restore saved;
+  check "A move into an older journal preserves child and grandchild memberships"
+    (applied && match journals with
+     | [src; {Model.page_blocks = [_; moved]; _}] ->
+         titles_of src = ["Agenda"] && moved.Model.block_uuid = Some "trip"
+         && (match moved.block_children with
+             | [child] ->
+                 child.Model.block_uuid = Some "train"
+                 && child.block_page_uuid = Some "trip-destination"
+                 && List.map (fun b -> b.Model.block_uuid) child.block_children = [Some "ticket"]
+             | _ -> false)
+     | _ -> false);
+  Js.Promise.resolve ()
+
 let test_indent_outdent (h : host) =
   let* () = settle h 40 in
   stage_page h
@@ -4102,6 +4147,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_backspace_merge_prev h in
   let* () = test_master_boundary_parity h in
   let* () = test_backspace_crosses_journal_boundary h in
+  let* () = test_cross_journal_move_keeps_descendants h in
   let* () = test_indent_outdent h in
   let* () = test_indent_undo_key_dispatch h in
   let* () = test_indent_type_double_undo_caret h in

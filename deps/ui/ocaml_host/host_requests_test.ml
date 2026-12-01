@@ -3115,10 +3115,11 @@ let () = with_test_entry (fun () ->
         (first_gap_height () > old_gap);
       check "A distant outline end does not request a page" (!page_requests = 0);
       let root = List.hd (Lui_store.root_ids store) in
-      let report_bottom bottom =
+      let report_extent ~top extent =
         Lazy_children.update_windows ~height:420. ~pinned:(fun _ -> false)
-          ~rect_of:(fun node -> if node = root then Some (0., !width, bottom) else None)
+          ~rect_of:(fun node -> if node = root then Some (top, !width, extent) else None)
           ~reveal:ignore in
+      let report_bottom = report_extent ~top:0. in
       report_bottom 800.;
       report_bottom 800.;
       check "A stable near-end position requests one page" (!page_requests = 1);
@@ -3126,7 +3127,13 @@ let () = with_test_entry (fun () ->
       check "A later near-end position can request another page" (!page_requests = 2);
       report_bottom 600.;
       report_bottom 600.;
-      check "A shorter measured outline requests another page once" (!page_requests = 3));
+      check "A shorter measured outline requests another page once" (!page_requests = 3);
+      report_extent ~top:0. 1400.;
+      check "An appended page outside the preload band does not request another" (!page_requests = 3);
+      report_extent ~top:(-800.) 1400.;
+      report_extent ~top:(-800.) 1400.;
+      check "Scrolling an appended page back to the same bottom requests another page once"
+        (!page_requests = 4));
   check "Disposing the outline must release its viewport registration"
     (List.length !Lazy_children.windows = registrations);
   print_endline "native sparse outline, cold reveal and pinned row lifetime: OK")
