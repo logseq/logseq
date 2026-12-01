@@ -13511,6 +13511,12 @@ let () = with_test_entry (fun () ->
     key W.Input.Tab plain;
     expect node "Tab adds columns to a selected line with a leading tab"
       "  function f() {\n      return 1;\n  }";
+    let pasted_line = "\u{00A0}return 1;\n" in
+    replace_source (pasted_line ^ "next();");
+    ignore (W.Ui.set_selection ui store node ~anchor:0 ~caret:(Lui_text.utf16_length pasted_line));
+    key W.Input.Tab plain;
+    expect node "Tab normalizes pasted whitespace and leaves the next line untouched"
+      "   return 1;\nnext();";
     let plain_node = List.find
       (fun id -> id <> node && Lui_store.kind store id = "textarea")
       (Lui_store.preorder store) in

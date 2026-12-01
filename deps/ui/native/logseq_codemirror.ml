@@ -269,7 +269,7 @@ let tab_command ~smart ~state ~dispatch =
     in
     let leading_indent text =
       let rec scan i =
-        if i < Utf16.length text && (Utf16.get text i = 32 || Utf16.get text i = 9)
+        if i < Utf16.length text && Indent.Text.is_ecmascript_whitespace (Utf16.get text i)
         then scan (i + 1)
         else i
       in
