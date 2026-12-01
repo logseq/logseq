@@ -10,6 +10,7 @@
 
 #include <caml/alloc.h>
 #include <caml/callback.h>
+#include <caml/custom.h>
 #include <caml/domain_state.h>
 #include <caml/fail.h>
 #include <caml/memory.h>
@@ -29,6 +30,8 @@
 #include <wincodec.h>
 #endif
 #include <SDL3/SDL.h>
+#include <webp/decode.h>
+#include <webp/demux.h>
 #if defined(__linux__)
 #include <jpeglib.h>
 #include <setjmp.h>
@@ -37,7 +40,6 @@
 #endif
 #if defined(__APPLE__)
 #include <Security/Security.h>
-#include <webp/decode.h>
 #include <webp/encode.h>
 #endif
 
@@ -5077,8 +5079,115 @@ CAMLprim value logseq_native_publish_image_variant(value mime_v, value size_v, v
 #endif
 }
 
-/* Image I/O owns its input and decoding objects entirely within the worker
-   call. Only a tightly packed, top-left RGBA bitmap crosses into OCaml. */
+/* The decoder borrows its encoded payload. Both live outside the OCaml
+   heap so a worker can release the runtime lock while decoding. */
+typedef struct {
+  WebPAnimDecoder *decoder;
+  uint8_t *encoded;
+  size_t canvas_bytes;
+} LogseqWebPAnimation;
+
+#define WebPAnimation_val(v) ((LogseqWebPAnimation *)Data_custom_val(v))
+
+static void logseq_free_webp_animation(value animation_v) {
+  LogseqWebPAnimation *animation = WebPAnimation_val(animation_v);
+  if (animation->decoder) WebPAnimDecoderDelete(animation->decoder);
+  free(animation->encoded);
+  *animation = (LogseqWebPAnimation){0};
+}
+
+static struct custom_operations logseq_webp_animation_ops = {
+  "logseq.webp.animation",
+  logseq_free_webp_animation,
+  custom_compare_default,
+  custom_hash_default,
+  custom_serialize_default,
+  custom_deserialize_default,
+  custom_compare_ext_default,
+  custom_fixed_length_default
+};
+
+CAMLprim value logseq_native_webp_canvas(value encoded_v) {
+  CAMLparam1(encoded_v);
+  CAMLlocal1(dimensions);
+  WebPBitstreamFeatures features;
+  if (WebPGetFeatures((const uint8_t *)Bytes_val(encoded_v),
+                      caml_string_length(encoded_v), &features) != VP8_STATUS_OK ||
+      !features.has_animation)
+    caml_failwith("Malformed animated WebP header");
+  dimensions = caml_alloc_tuple(2);
+  Store_field(dimensions, 0, Val_int(features.width));
+  Store_field(dimensions, 1, Val_int(features.height));
+  CAMLreturn(dimensions);
+}
+
+CAMLprim value logseq_native_webp_open(value encoded_v, value canvas_bytes_v) {
+  CAMLparam2(encoded_v, canvas_bytes_v);
+  CAMLlocal2(animation_v, result);
+  size_t encoded_length = caml_string_length(encoded_v);
+  size_t canvas_bytes = Long_val(canvas_bytes_v);
+  WebPAnimDecoderOptions options;
+  if (!WebPAnimDecoderOptionsInit(&options))
+    caml_failwith("Incompatible libwebp animation decoder");
+  options.color_mode = MODE_rgbA;
+
+  animation_v = caml_alloc_custom_mem(&logseq_webp_animation_ops,
+    sizeof(LogseqWebPAnimation), encoded_length + 2 * canvas_bytes);
+  *WebPAnimation_val(animation_v) = (LogseqWebPAnimation){0};
+  uint8_t *encoded = malloc(encoded_length);
+  if (!encoded) caml_failwith("Cannot allocate animated WebP payload");
+  memcpy(encoded, Bytes_val(encoded_v), encoded_length);
+  WebPAnimation_val(animation_v)->encoded = encoded;
+  WebPData data = {encoded, encoded_length};
+  caml_enter_blocking_section();
+  WebPAnimDecoder *decoder = WebPAnimDecoderNew(&data, &options);
+  caml_leave_blocking_section();
+
+  WebPAnimInfo info;
+  if (!decoder || !WebPAnimDecoderGetInfo(decoder, &info) ||
+      (uint64_t)info.canvas_width * info.canvas_height * 4 != canvas_bytes ||
+      info.frame_count == 0) {
+    WebPAnimation_val(animation_v)->decoder = decoder;
+    logseq_free_webp_animation(animation_v);
+    caml_failwith("Cannot open animated WebP");
+  }
+  WebPAnimation_val(animation_v)->decoder = decoder;
+  WebPAnimation_val(animation_v)->canvas_bytes = canvas_bytes;
+  result = caml_alloc_tuple(3);
+  Store_field(result, 0, animation_v);
+  Store_field(result, 1, Val_long(info.frame_count));
+  Store_field(result, 2, Val_long(info.loop_count));
+  CAMLreturn(result);
+}
+
+CAMLprim value logseq_native_webp_next(value animation_v, value restart_v) {
+  CAMLparam2(animation_v, restart_v);
+  CAMLlocal2(pixels_v, result);
+  WebPAnimDecoder *decoder = WebPAnimation_val(animation_v)->decoder;
+  if (!decoder) caml_invalid_argument("Animated WebP decoder is closed");
+  uint8_t *pixels = NULL;
+  int timestamp = 0;
+  bool restart = Bool_val(restart_v);
+  caml_enter_blocking_section();
+  if (restart) WebPAnimDecoderReset(decoder);
+  int ok = WebPAnimDecoderGetNext(decoder, &pixels, &timestamp);
+  caml_leave_blocking_section();
+  if (!ok) caml_failwith("Cannot decode animated WebP frame");
+  pixels_v = caml_alloc_initialized_string(WebPAnimation_val(animation_v)->canvas_bytes,
+                                            (const char *)pixels);
+  result = caml_alloc_tuple(2);
+  Store_field(result, 0, pixels_v);
+  Store_field(result, 1, Val_int(timestamp));
+  CAMLreturn(result);
+}
+
+CAMLprim value logseq_native_webp_close(value animation_v) {
+  logseq_free_webp_animation(animation_v);
+  return Val_unit;
+}
+
+/* Still image I/O owns its input and decoding objects entirely within the
+   worker call. Only a tightly packed, top-left RGBA bitmap crosses into OCaml. */
 CAMLprim value logseq_native_decode_platform(value encoded_v) {
   CAMLparam1(encoded_v);
   CAMLlocal2(pixels_v, result_v);

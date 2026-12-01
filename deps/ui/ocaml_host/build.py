@@ -117,6 +117,15 @@ def windows_sdl_pkg_config(sdl_dir):
     return config_path
 
 
+def bundle_windows_webp(binaries, resources, environment):
+    prefix = Path(subprocess.check_output(
+        ["pkg-config", "--variable=prefix", "libwebpdemux"],
+        text=True, env=environment).strip())
+    for library in ("libwebpdemux-2.dll", "libwebp-7.dll", "libsharpyuv-0.dll"):
+        shutil.copy2(prefix / "bin" / library, binaries)
+    shutil.copy2(prefix / "share/licenses/libwebp/COPYING", resources / "libwebp-LICENSE.txt")
+
+
 def dune_build(project, target, environment, build_dir):
     arguments = ["opam", "exec", "--", "dune", "build", "--profile", "release"]
     if build_dir is not None:
@@ -199,6 +208,7 @@ def build(output, lui_source=None, build_root=None):
             bundle_pdfium(PDFIUM_LINUX_ARCHIVES, "lib/libpdfium.so", staged / "lib", resources)
             shutil.copy2(HERE / "README-linux.md", staged / "README.md")
         elif windows:
+            bundle_windows_webp(binaries, resources, build_environment)
             bundle_pdfium(PDFIUM_WINDOWS_ARCHIVES, "bin/pdfium.dll", binaries, resources)
             bundle_webview2_loader(binaries, resources)
             info["webview2_sdk_version"] = WEBVIEW2_SDK
@@ -215,6 +225,10 @@ def build(output, lui_source=None, build_root=None):
                for path in staged.rglob("*")):
             raise ValueError("SQLite WASM and zvec binaries are forbidden in desktop packages")
         if sys.platform == "darwin":
+            webp_prefix = Path(subprocess.check_output(
+                ["pkg-config", "--variable=prefix", "libwebp"],
+                text=True, env=build_environment).strip())
+            shutil.copy2(webp_prefix / "COPYING", resources / "libwebp-LICENSE.txt")
             metadata = plistlib.loads((HERE / "Info.plist").read_bytes())
             metadata["LUIBackendStability"] = "experimental"
             (contents / "Info.plist").write_bytes(plistlib.dumps(metadata))

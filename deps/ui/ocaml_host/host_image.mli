@@ -5,6 +5,17 @@
    decode. No native decoder object is retained. *)
 val decode : bytes -> (Lui_scene.image, string) result
 
+type animation
+type animation_info = { width : int; height : int; frames : int; plays : int }
+type frame = { pixels : bytes; duration : float }
+
+val animated_webp : bytes -> bool
+val open_animation : bytes -> (animation * animation_info, string) result
+val next_frame : animation -> restart:bool -> (frame, string) result
+(* May race with a worker decoding one frame. That worker releases the
+   decoder when it leaves the codec. Queued decodes fail after closure. *)
+val close_animation : animation -> unit
+
 (* Encode an orientation-correct thumbnail in the requested PNG, JPEG or WebP
    format on macOS. [size] caps the longest edge without upscaling. Return
    [None] for an animated source so the publisher can keep the original. *)

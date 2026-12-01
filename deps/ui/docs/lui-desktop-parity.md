@@ -550,8 +550,9 @@ Follow-up runtime results:
 
 ## Animated WebP and image sequences
 
-The native image service completes each URL load with one RGBA bitmap.
-The macOS decoder takes the primary ImageIO thumbnail. An independent
+Before playback support, the native image service completed each URL
+load with one RGBA bitmap. The macOS decoder took the primary ImageIO
+thumbnail. An independent
 ImageIO probe on macOS 26.6.2 opened a 16 × 16 animated WebP containing
 red and blue frames with delays of 150 and 350 ms and a loop count of two.
 ImageIO reported both frames, both delays and the loop count. The primary
@@ -569,14 +570,11 @@ binary used Logseq `07300b5f73` with the emphasis layout change and
 LUI `91203b53`.
 [Paired runtime capture](https://app.devin.ai/sessions/e57c2de462b54cce9819d0dd40325538?testRecording=a3b65fa7-e6a9-4b3c-a025-402c688106d3)
 
-Linux rejects the WebP animation flag before still decoding. Its
-runtime-loaded `libwebp` path uses the still-image API; animation would
-need a sequence decoder such as the `libwebpdemux` animation API.
-Windows requests only frame zero from WIC when an installed codec can
-open the container. The native HEIF/AVIF sniffing path excludes known
-sequence brands, and the bundled GIF decoder also returns one image
-through the common API. Linux and Windows sequence playback were
-inspected in source.
+The prior Linux still-image path rejected the WebP animation flag.
+The Windows WIC path requested frame zero when an installed codec
+could open the container. The native HEIF/AVIF sniffing path excludes
+known sequence brands, and the bundled GIF decoder returns a single
+image through the common API.
 
 ### Decoder follow-up
 
@@ -595,61 +593,51 @@ the initial play. The unchanged corner stayed red in every ImageIO and
 Chromium frame. This is a decoder probe on the tested OS, alongside
 the separate app playback capture above.
 
-### Work required for playback
+### Native WebP playback
 
-1. **Decode and ship composited WebP frames.** An implementation can use
-   `WebPAnimDecoder` across desktop targets for consistent blend and
-   disposal results. Add it to the supported native package builds.
-   Linux needs `libwebpdemux` in addition to its existing still decoder.
-   macOS needs the new runtime library bundled with its dependent dylibs.
-   Windows needs a bundled or linked build of libwebp with animation
-   demuxing. Its current WIC path would need codec-specific tests for
-   frame count, composition, timing and loop metadata to be an
-   alternative. Set libwebpdemux's `color_mode` to `MODE_rgbA` for
-   full-canvas premultiplied RGBA, matching the native renderer's
-   image format. Frame timestamps are cumulative end times in
-   milliseconds. The buffer from `WebPAnimDecoderGetNext` is borrowed
-   until the next decode, reset or destruction. Copy the pixels before
-   those operations or before handing them to the main thread. Leave
-   still decoding on its current path and treat GIF and HEIF/AVIF
-   sequences as separate decoder work.
-2. **Keep one bounded animation resource per source.** Extend
-   `Host_image` and `Host_images` to carry the canvas, frame timings and
-   loop count alongside the current image. The outline and lightbox
-   already share a resource when they reference the same source. Attach
-   both owner scopes to a single playback clock. Bound decoded memory by
-   canvas size, queued frames and a total budget across active resources.
-   A sequential decoder can keep the current frame and a bounded queue
-   of upcoming frames instead of storing every RGBA canvas. Decode off
-   the UI thread, poll cancellation between frames, and limit concurrent
-   decode work. Use the resource generation and retirement callbacks to
-   discard late completions after a URL change or final owner disposal.
-   Cancel queued work on disposal and free decoder state after its
-   worker stops using it.
-3. **Advance frames through the host event loop.** Publish canvas size
-   on load through the existing natural-size callback. On a monotonic
-   animation deadline, advance each due resource once, apply its frame
-   delay and loop count (zero is infinite), and hold the final frame
-   after a finite run. Update a stable `Lui_scene.image` on the host
-   thread and call `Lui_scene.image_changed`. Metal and GL already use
-   its version to refresh the existing texture. Call
-   `Lui_host.note_paint` for each visible owner and request a frame
-   without reporting a new natural size or invalidating layout. Include
-   the earliest deadline in the host's SDL wait. Use clipped paint
-   visibility and window presentability to stop scheduling when no
-   owner can display the image. Re-arm on visibility changes. The
-   lazy-load prefetch margin also includes offscreen nodes.
+The native host now uses libwebpdemux's `WebPAnimDecoder` on macOS,
+Linux and Windows. It copies each composited premultiplied RGBA frame
+out of the decoder and keeps one lookahead frame per source. Each
+animation reserves a budget for its encoded copy, decoder and pixel
+buffers, with a 16 MiB canvas limit and a 128 MiB shared animation
+budget. An image load fails when it exceeds those limits. Other image
+loads use the existing still decoder paths.
 
-Playback acceptance still requires SDL runtime samples on the supported
-desktop targets. Use the same bytes in Chromium and native to check
-unequal delays, two plays, infinite looping, and transparent disposal
-for partial frames. Compare translucent pixels over contrasting
-backgrounds to catch missing or double premultiplication. Check an
-outline image and its open lightbox sharing one timeline, scrolling out
-and back into view, final owner removal during decoding, and unchanged
-layout and natural-size event counts as
-frames advance. Include a still-image control and measure memory with
-multiple animations visible.
+The outline and lightbox use the same playback state and bitmap. A
+monotonic SDL deadline advances the frame and invalidates paint for
+the visible owners. The host publishes dimensions on initial load.
+It holds the final frame of a finite animation. When the window is
+occluded or all retained owners are clipped out, playback holds the
+current frame and the time remaining. Dropping the last owner closes
+the decoder after any active frame decode returns. A virtualized node
+that remounts without an existing owner starts a fresh playback.
+
+Paired macOS 26.6.2 SDL3 3.4.20 / Metal runs at 1× used unmodified
+`d6ca3852a8` and the patch built on that base. The outline stayed red
+for 12.006 s before the change. With the patch it showed 2 s red and
+3 s blue frame intervals, within the 250 ms sample period. The
+two-play fixture held its final blue frame at a follow-up sample
+approximately 18 s later. A partial blue patch cleared to both the
+light outline background and the tinted lightbox background. The still
+green image stayed green. Chromium 158.0.8127.90 showed matching
+playback and disposal using these bytes in a standalone fixture.
+
+The final candidate matched outline and lightbox frames in 33 of 33
+simultaneous samples. Minimizing and restoring retained the blue
+frame and its remaining time. In the tested scrolling outline, the
+image reappeared on frame one after scrolling fully away. The host
+test separately verifies retained-owner pause, queued decode retirement
+and one dimension notification per owner. With six independent
+3072 × 192 animated images loaded, median process RSS was 257.2 MiB
+versus 158.6 MiB on the empty page. Process RSS includes host, layout
+and renderer allocations in addition to decoded frames.
+
+Linux and Windows SDL playback, measured per-frame layout counts in
+the full app and translucent blending over both backgrounds remain
+unverified. GIF and HEIF/AVIF sequence playback require separate
+decoder paths.
+
+[Paired SDL recording](https://app.devin.ai/sessions/e57c2de462b54cce9819d0dd40325538?testRecording=ccb86ed9-2aad-412e-bfb3-70ca10374574)
 [Decoder](../ocaml_host/host_image.ml) ·
 [Platform codecs](../ocaml_host/ocaml_host_stubs.c) ·
 [Image resources](../ocaml_host/host_images.ml) ·

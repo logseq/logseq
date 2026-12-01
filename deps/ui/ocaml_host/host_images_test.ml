@@ -156,6 +156,71 @@ let () =
 let bytes_of_hex value =
   Bytes.init (String.length value / 2) (fun index ->
     Char.chr (int_of_string ("0x" ^ String.sub value (index * 2) 2)))
+
+let () =
+  (* A red canvas, a partial blue patch disposed to transparency, then
+     a disjoint green patch. Frame delays are 150, 250 and 350 ms. *)
+  let encoded = bytes_of_hex (String.concat ""
+    [ "52494646b400000057454250565038580a000000020000000f00000f0000414e494d06000000000000000200414e4d46280000000000000000000f00000f0000"
+    ; "960000025650384c0f0000002f0fc003000710fd8ffe0722a2ff0100414e4d4628000000040000020000030000030000fa0000015650384c0f0000002f03c000"
+    ; "000710d1fffe0722a2ff0100414e4d46280000000000000000000300000300005e0100025650384c0f0000002f03c0000007d0ff88fe0722a2ff0100" ]) in
+  let executor, pump = Lui_resource.executor_queued () in
+  let ready = ref [] and painted = ref [] and visible = ref [1; 2] in
+  let images = Host_images.create ~executor
+    ~source:(fun _ -> Lui_resource_loaders.Bytes encoded)
+    ~on_change:(fun id -> ready := id :: !ready) () in
+  Fun.protect ~finally:(fun () -> Host_images.dispose images) (fun () ->
+    let store = Lui_store.create () in
+    let apply ops =
+      let patch = batch ops in
+      Lui_store.apply_batch store patch;
+      Host_images.sync_batch images store patch in
+    let tick now = Host_images.tick images ~now ~visible:(fun id -> List.mem id !visible)
+      ~on_frame:(fun id -> painted := id :: !painted) in
+    let run_jobs () = ignore (pump ()); Host.drain () in
+    apply (add 1 "animation" @ add 2 "animation");
+    run_jobs ();
+    let image = Option.get (Host_images.image_of images 1) in
+    let pixel () = Bytes.sub_string image.ipix ((4 * image.iw + 8) * 4) 4 in
+    let red = "\xff\x00\x00\xff" and blue = "\x00\x00\xff\xff" in
+    check "one red canvas shared by both owners"
+      (image.iw = 16 && image.ih = 16 && pixel () = red
+       && Option.get (Host_images.image_of images 2) == image);
+    ignore (tick 0.); run_jobs ();
+    ignore (tick 0.149);
+    check "first frame holds for 150 ms" (pixel () = red);
+    ignore (tick 0.150); run_jobs ();
+    check "one frame change repaints both owners"
+      (pixel () = blue && image.iversion = 2 && List.sort compare !painted = [1; 2]);
+    visible := [];
+    check "hidden owners unschedule playback" (tick 0.200 = infinity);
+    check "hidden bitmap remains on the blue patch" (tick 9. = infinity && pixel () = blue);
+    visible := [2];
+    ignore (tick 10.);
+    ignore (tick 10.199);
+    check "resume uses the remaining blue time" (pixel () = blue);
+    painted := [];
+    ignore (tick 10.201); run_jobs ();
+    check "disposal clears to transparency and repaints only the visible owner"
+      (pixel () = "\x00\x00\x00\x00" && !painted = [2]);
+    List.iter (fun now -> ignore (tick now); run_jobs ()) [10.56; 10.72; 10.98];
+    check "two plays hold the final canvas"
+      (tick 60. = infinity && image.iversion = 6 && pixel () = "\x00\x00\x00\x00");
+    check "animation dimensions are published once per owner"
+      (List.sort compare !ready = [1; 2] && image.iw = 16 && image.ih = 16);
+    apply [DropNode 1; DropNode 2];
+    apply (add 3 "animation");
+    run_jobs ();
+    visible := [3];
+    ignore (tick 61.);
+    let retired = Option.get (Host_images.image_of images 3) in
+    apply [DropNode 3];
+    run_jobs ();
+    check "queued work on a retired animation cannot publish"
+      (tick 62. = infinity && Host_images.resource_count images = 0
+       && retired.iversion = 1));
+  print_endline "native shared animation pause, disposal and retirement: OK"
+
 let jpeg_baseline () = bytes_of_hex (String.concat ""
   [ "ffd8ffe000104a46494600010100000100010000ffdb0043000101010101010101010101010101010101010101010101";
     "0101010101010101010101010101010101010101010101010101010101010101010101010101010101ffdb0043010101";

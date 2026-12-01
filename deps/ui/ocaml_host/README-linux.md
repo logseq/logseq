@@ -2,6 +2,9 @@
 
 Keep the bundle together and launch it with `./bin/LogseqNative`.
 
+Install the system libwebp and libwebpdemux runtimes, such as
+`libwebp7` and `libwebpdemux2` on Debian and Ubuntu.
+
 ## Inline input method composition on X11
 
 With the default launch settings, IBus over XIM shows the uncommitted text

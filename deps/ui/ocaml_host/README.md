@@ -92,7 +92,8 @@ For hosted YouTube playback, install the system GStreamer libav plugin
 Linux native text uses grayscale antialiasing by default. Set
 `LUI_TEXT_ANTIALIAS=rgb` before launch to use horizontal RGB subpixel
 antialiasing on a matching panel.
-Still-WebP decoding and its tests also need the runtime libwebp shared library, which the host loads dynamically.
+Building the Linux host requires `libwebp-dev`. The bundle uses the system
+libwebp and libwebpdemux libraries for WebP decoding.
 AVIF/HEIC decoding and its tests also need the runtime libheif shared library, which the host loads dynamically. On plugin-split distributions such as Ubuntu 24.04, HEIC decoding also needs the libde265 plugin package.
 On macOS, install `pkg-config sqlite3 sdl3 libffi gmp webp` with Homebrew.
 The macOS publisher uses Image I/O for PNG and JPEG variants and libwebp for WebP.
@@ -108,7 +109,10 @@ The Windows x64 host requires Windows 10 or later, including its
 DirectWrite private font collection APIs. Building requires a native
 OCaml/MinGW opam switch, Node.js with the
 repository's JavaScript dependencies installed, Python 3, Git Bash, and
-`pkg-config` on `PATH`. Set `SDL3_DIR` to the SDL3 MinGW x64 SDK directory
+`pkg-config` on `PATH`. Install the MinGW x64 libwebp development package
+(`mingw-w64-x86_64-libwebp` in MSYS2) and expose its pkg-config directory.
+The builder includes its runtime DLLs in the Windows package.
+Set `SDL3_DIR` to the SDL3 MinGW x64 SDK directory
 that contains `bin/SDL3.dll`. Keep Git Bash ahead of the WSL Bash shim on
 `PATH` for the Dune rules. The pinned LUI SDK includes the Windows UI
 Automation, DirectWrite, and WebView2 fixes from
