@@ -475,7 +475,7 @@ let media_props (b : Model.block) video =
 let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
     : Lui_elements.t =
  fun context parent ->
-  let has_mute =
+  let has_native_controls =
     using_native_video || (Platform.is_mac () && not (media_uses_webview ~is_video source))
   in
   let media_node = ref 0 in
@@ -495,7 +495,7 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
     let id =
       Logseq_el.el ~key:(key ^ uuid) ~tag ~style_class
         ~ext_props:(("src", Lui_protocol.StringValue source)
-                    :: ("mute-control", Lui_protocol.BoolValue has_mute)
+                    :: ("mute-control", Lui_protocol.BoolValue has_native_controls)
                     :: (fallback @ media_props b is_video))
         [] view_context view_parent
     in
@@ -519,7 +519,7 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
     id
   in
   let base =
-    if using_native_video || (not is_video && cleartext_macos_audio source) then
+    if has_native_controls then
       let control action = !on_native_media_control (live_media_node ()) action in
       let controls_key = if is_video then "vd-controls-" else "au-controls-" in
       Lui_elements.button ~key:(controls_key ^ uuid)
@@ -529,7 +529,7 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
         [ media ]
     else media
   in
-  if has_mute then
+  if has_native_controls then
     let muted = Signal.state context.Lui_ui.ui_scheduler false in
     let mute action = !on_native_media_mute (live_media_node ()) source action in
     (* Reconciliation may retain the live player while rebuilding its controls.
