@@ -206,30 +206,6 @@ images whose widths differed from their descriptors.
 
 ## Outline and titlebar measurements
 
-### Native display math mixed with prose
-
-Current Chromium Web places short display equations in a line box before
-applying the 15 px vertical margins. The native image had collapsed that
-line box to its ink height. On macOS Metal at 1×, prose around `$$x+x=2x$$`
-started 72 px apart before the change and 80 px apart with the minimum
-line box. Current Chromium Web measures 80.219 px. Around `$$x$$` the same
-gap went from 66 to 80 px. Taller fractions, sums and matrices still
-size the native row from their image bounds.
-
-For the bold equation at 1280 × 960, the aligned block crop's RGB
-absolute error against current Chromium Web went from 489,759 to 154,041
-in light mode and from 363,850 to 128,790 in dark mode. The short formula
-centers already agreed within 0.5 px. At 768 × 960, a wrapped prose case
-still puts the native formula about 20 px left of Chromium Web because
-the native column centers within the longest wrapped line.
-
-Chromium master displays literal TeX within the tested emphasis and
-strikethrough wrappers, so current Chromium Web is the rendering
-reference for those cases. Removing line-through in Chromium Web changed
-zero pixels in the formula interiors for both display and inline math in
-both themes. The prose retains its decoration on Metal and the formula
-image needs no additional painter decoration.
-
 The macOS SDL3/Metal host and Chromium master (`08b9489e`) rendered the
 same isolated outline at 1280 × 960 and 1× scale. The native baseline was
 Logseq `1713014344` with LUI `cc9c8b76`. Native PNGs were normalized to
@@ -1001,6 +977,32 @@ occurrences of a shared WebP resolve to frame zero and that disposing
 the image cache removes the staged file.
 
 ## Math and KaTeX parity
+
+### Native display math mixed with prose
+
+Current Chromium Web places short display equations in a line box before
+applying the 15 px vertical margins. The native image had collapsed that
+line box to its ink height. On macOS Metal at 1×, prose around `$$x+x=2x$$`
+started 72 px apart before the change and 80 px apart with the minimum
+line box. Current Chromium Web measures 80.219 px. Around `$$x$$` the same
+gap went from 66 to 80 px. Taller fractions, sums and matrices still
+size the native row from their image bounds.
+
+For the bold equation at 1280 × 960, the aligned block crop's RGB
+absolute error against current Chromium Web went from 489,759 to 154,041
+in light mode and from 363,850 to 128,790 in dark mode. The short formula
+centers already agreed within 0.5 px. At 768 × 960, a wrapped prose case
+still puts the native formula about 20 px left of Chromium Web because
+the native column centers within the longest wrapped line.
+
+Chromium master displays literal TeX within the tested emphasis and
+strikethrough wrappers, so current Chromium Web is the rendering
+reference for those cases. Removing line-through in Chromium Web changed
+zero pixels in the formula interiors for both display and inline math in
+both themes. The prose retains its decoration on Metal and the formula
+image needs no additional painter decoration.
+
+### Native KaTeX rasterization
 
 The paired audit used isolated graphs on a `VirtualMac2,1` running macOS
 `26.6.2` (`25G83`). The baseline was Logseq `371cfaa060` on SDL3/Metal
