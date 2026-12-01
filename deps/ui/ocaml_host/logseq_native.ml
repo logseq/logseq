@@ -3289,10 +3289,9 @@ let () =
   let restart_renderer () =
     let hash =
       let hash = Platform_native.location_hash () in
-      match !(Runtime.current_graph_uuid) with
-      | Some uuid
-        when uuid <> "" && hash <> "" && not (contains_sub hash "graph-id=") ->
-          Runtime.nav_hash hash
+      match !(Runtime.current_graph_uuid), Platform_native.hash_query_param "graph-id" with
+      | Some uuid, (None | Some "")
+        when uuid <> "" && hash <> "" -> Runtime.nav_hash hash
       | _ -> hash
     in
     let tail =
