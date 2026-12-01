@@ -934,6 +934,30 @@ visible ink bounds and baseline.
   Native Retina output, other native platforms, and full master app zoom
   remain unverified.
 
+## Direct HTTP(S) video assets
+
+Master (`f082a8891c`) and the shared Web UI give the asset URL to an
+HTML video element with browser controls. The native host at `87016ac276`
+sent the same asset to its local-file media path. Clicking Play on an
+8-second H.264 MP4 served over loopback stayed at 0:00 and sent no HTTP
+request. Referencing the identical file on disk displayed a decoded frame.
+Chromium 154 using master's video element markup passed play, pause, seek,
+resume, and end of stream against the loopback fixture.
+
+The native host now plays direct HTTP(S) video assets in an HTML video
+element inside its retained webview. On arm64 macOS 26.6.2 (25G83) with
+SDL/Metal, WKWebView requested byte ranges and displayed moving frames.
+Playback paused at 7.833 s, sought back to 4.417 s, and resumed to the end.
+Navigating away while playing destroyed the webview. Returning created a
+new player, fetched the asset again, and replayed it. The local-file control
+also played through the native decoder. Both runs used isolated graphs.
+Direct URL playback on Linux and Windows, and formats beyond the H.264
+control, remain unverified.
+
+In the same macOS run, the separate hosted YouTube embed reported ready
+at its requested 30-second offset. YouTube showed its sign-in challenge
+after Play, so this run did not verify advancing YouTube playback.
+
 ## Linux Wayland hosted YouTube playback
 
 On Ubuntu 22.04.5 LTS with nested software Weston (Pixman, XWayland disabled, and `DISPLAY` unset in the clients), the hosted YouTube player stayed black with the stock GStreamer plugins. Adding Ubuntu's `gstreamer1.0-libav` to the test processes restored playback without rebuilding Logseq or WPE.
@@ -979,6 +1003,14 @@ The plugin exposed `avdec_h264` and was mapped in both WebKit web processes.
 The comparison used the same process-local override as the Weston test.
 GL, compositing, sandbox settings, and host binaries stayed the same.
 The exact codec selected by YouTube remains unverified.
+
+The experimental Linux archive delegates WebKit and GStreamer plugin
+discovery to the installed distribution stack. On Debian and Ubuntu,
+install `gstreamer1.0-libav` and verify that
+`gst-inspect-1.0 avdec_h264` reports the decoder. A future Debian package
+can declare the dependency in its package metadata. The current release
+archive has no package-manager dependency field. See the
+[Linux distribution notes](../ocaml_host/README-linux.md).
 
 ## Surfaces not tested or only partially tested
 
