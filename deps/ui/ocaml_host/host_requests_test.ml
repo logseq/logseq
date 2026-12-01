@@ -13456,15 +13456,17 @@ let () = with_test_entry (fun () ->
   let registry = Lui_extension.registry () in
   Logseq_codemirror.register registry;
   let source = "function f() {\nreturn 1;\n}" in
-  let published = ref None in
+  let published = ref [] in
+  let on_event ~name ~value ~key:_ =
+    if name = "input" then Option.iter (fun text -> published := text :: !published) value
+  in
   let app = Lui_app.create_with_extensions backend registry ()
       (fun () _ -> ())
       (fun _ _ _ -> Lui_elements.row
         [ Logseq_codemirror.cm ~uuid:"code-indent" ~lang:"JavaScript" ~value:source
-            ~on_event:(fun ~name ~value ~key:_ ->
-              if name = "input" then published := value)
-            ()
-        ; Lui_elements.button ~text:"Next" ~on_press:(fun () -> ()) [] ]) in
+            ~on_event ()
+        ; Logseq_codemirror.cm ~uuid:"plain-indent" ~value:"  first\nx"
+            ~on_event () ]) in
   Fun.protect ~finally:(fun () ->
     Logseq_codemirror.dispose_mounted ();
     ignore (Lui_app.dispose app)) (fun () ->
@@ -13478,21 +13480,44 @@ let () = with_test_entry (fun () ->
     let key key mods = ignore (W.Ui.handle ui store rects (W.Input.Key_down (key, mods, false))) in
     let plain = W.Input.mods_none in
     let shift = { plain with shift = true } and ctrl = { plain with ctrl = true } in
-    let expect label text =
-      check label (W.Ui.focused ui = node && W.Ui.shadow ui = text && !published = Some text)
+    let expect node label text =
+      check label (W.Ui.focused ui = node && W.Ui.shadow ui = text
+                   && (match !published with saved :: _ -> saved = text | [] -> false))
     in
     key W.Input.Home plain;
     key W.Input.Tab plain;
-    expect "Tab inserts a literal tab at the caret" ("\t" ^ source);
+    expect node "Tab inserts a literal tab at the caret" ("\t" ^ source);
     key (W.Input.Other 29) ctrl;
     key (W.Input.Other 4) ctrl;
     key W.Input.Tab plain;
-    expect "Tab indents every selected line" "  function f() {\n  return 1;\n  }";
+    expect node "Tab indents every selected line" "  function f() {\n  return 1;\n  }";
     key W.Input.Tab shift;
     let reindented = "function f() {\n  return 1;\n}" in
-    expect "Shift-Tab applies syntax indentation to the selection" reindented;
+    expect node "Shift-Tab applies syntax indentation to the selection" reindented;
+    let events = !published in
     key W.Input.Tab shift;
-    expect "A no-op Shift-Tab stays in the code block" reindented);
+    expect node "A no-op Shift-Tab stays in the code block" reindented;
+    check "A no-op Shift-Tab does not publish a new edit" (!published == events);
+    let replace_source text =
+      key (W.Input.Other 4) ctrl;
+      ignore (W.Ui.handle ui store rects (W.Input.Paste text))
+    in
+    replace_source "function f() {\n \n}";
+    ignore (W.Ui.set_selection ui store node ~anchor:16 ~caret:16);
+    key W.Input.Tab shift;
+    expect node "Shift-Tab indents the blank line under the caret" "function f() {\n  \n}";
+    replace_source "function f() {\n\treturn 1;\n}";
+    key (W.Input.Other 4) ctrl;
+    key W.Input.Tab plain;
+    expect node "Tab adds columns to a selected line with a leading tab"
+      "  function f() {\n      return 1;\n  }";
+    let plain_node = List.find
+      (fun id -> id <> node && Lui_store.kind store id = "textarea")
+      (Lui_store.preorder store) in
+    W.Ui.set_focused ui store plain_node;
+    ignore (W.Ui.set_selection ui store plain_node ~anchor:9 ~caret:9);
+    key W.Input.Tab shift;
+    expect plain_node "Shift-Tab without a language copies previous indentation" "  first\n  x");
   print_endline "native code indentation: OK")
 
 let () = with_test_entry (fun () ->
