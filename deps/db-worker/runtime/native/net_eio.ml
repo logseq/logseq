@@ -48,6 +48,8 @@ let io_of_flow (flow : _ Eio.Flow.two_way) : io =
 let pump (type a) (module R : RUNTIME with type t = a) (t : a) (flow : io) =
   let open Eio in
   let read_buffer = ref (Bigstringaf.create 0x4000) in
+  (* Limit input awaiting parser progress, independently of body size. *)
+  let max_pending_bytes = 64 * 1024 in
   let pending_off = ref 0 in
   let pending_len = ref 0 in
   let rec read_loop () =
@@ -76,10 +78,12 @@ let pump (type a) (module R : RUNTIME with type t = a) (t : a) (flow : io) =
         if !pending_len = 0 then pending_off := 0;
         let capacity = Bigstringaf.length !read_buffer in
         if !pending_off + !pending_len = capacity then begin
-          let capacity =
-            if !pending_len = capacity then capacity * 2 else capacity
+          let next_capacity =
+            if !pending_len < capacity then capacity
+            else if capacity < max_pending_bytes then capacity * 2
+            else failwith "Native HTTP response framing exceeds 64 KiB"
           in
-          let next_buffer = Bigstringaf.create capacity in
+          let next_buffer = Bigstringaf.create next_capacity in
           Bigstringaf.blit !read_buffer ~src_off:!pending_off
             next_buffer ~dst_off:0 ~len:!pending_len;
           read_buffer := next_buffer;
