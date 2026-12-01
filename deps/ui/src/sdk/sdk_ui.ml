@@ -104,8 +104,8 @@ let set_state_from_store a b _c _d =
          | Some s -> s
          | None -> "logseq"
        in
-       Ui_services.doc_set_data "color" color;
-       Ui_services.storage_set "radix-color" ("\"" ^ color ^ "\"")
+       Ui_services.storage_set "radix-color" ("\"" ^ color ^ "\"");
+       Ui_services.doc_set_data "color" color
    | "ui/system-theme?" ->
        let enabled =
          match arg_wire b with

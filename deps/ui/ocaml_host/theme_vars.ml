@@ -11,6 +11,7 @@ let dark_overrides : (string, string) Hashtbl.t = Hashtbl.create 256
 let mode : Lui_theme.mode ref = ref Lui_theme.Light
 let dark_atomic = Atomic.make false
 let accent = ref "logseq"
+let code_uses_radix = ref false
 let generation = ref 0
 
 let vars_of_mode = function
