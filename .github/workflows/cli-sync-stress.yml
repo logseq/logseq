@@ -2,7 +2,7 @@ name: CLI sync stress
 
 on:
   push:
-    branches: [master]
+    branches: [checksum-stress-trace]
     paths:
       - 'scripts/cli-concurrent-edit-stress.mjs'
       - 'scripts/cli-concurrent-edit-stress.test.mjs'
