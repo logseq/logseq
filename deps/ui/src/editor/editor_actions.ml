@@ -4048,20 +4048,40 @@ let asset_upload_current upload =
 let check_asset_upload upload =
   if not (asset_upload_current upload) then failwith "Asset upload activation ended"
 
-let commit_uploaded_assets upload blocks =
-  if blocks = [] || not (asset_upload_current upload) then Js.Promise.resolve () else
-  let* save_ops = match S.editing () with
-    | Some e when not (S.is_draft e) && e.S.buffer <> e.S.base ->
-        let* op = Ops.save_block_parsed e.S.uuid e.S.buffer in
-        Js.Promise.resolve [op]
-    | _ -> Js.Promise.resolve [] in
-  if not (asset_upload_current upload) then Js.Promise.resolve () else
+let insert_uploaded_assets upload save_ops blocks =
   let* () = Ops.apply_and_refresh ~opts:(Ops.op_opts "insert-blocks")
       (save_ops @ [Ops.insert_blocks ~bottom:(not upload.upload_sibling)
         ~replace_empty_target:upload.upload_empty blocks upload.upload_target
         ~sibling:upload.upload_sibling]) in
   if upload.upload_empty && asset_upload_current upload then Ops.resync_open_editor ()
   else Js.Promise.resolve ()
+
+let rec with_asset_upload_save upload commit =
+  if not (asset_upload_current upload) then Js.Promise.resolve () else
+  let edit = S.editing () in
+  let* save_ops = match edit with
+    | Some e when not (S.is_draft e) && e.S.buffer <> e.S.base ->
+        let* op = Ops.save_block_parsed e.S.uuid e.S.buffer in
+        Js.Promise.resolve [op]
+    | _ -> Js.Promise.resolve [] in
+  if not (asset_upload_current upload) then Js.Promise.resolve ()
+  else if S.editing () != edit then with_asset_upload_save upload commit
+  else commit save_ops
+
+let commit_uploaded_assets upload blocks =
+  if blocks = [] then Js.Promise.resolve () else
+  with_asset_upload_save upload (fun save_ops -> insert_uploaded_assets upload save_ops blocks)
+
+let commit_prepared_asset_upload upload write =
+  with_asset_upload_save upload (fun save_ops ->
+    (* Choose the file UUID against the same editor snapshot as the save. *)
+    let upload_empty = upload.upload_empty &&
+      (match S.editing () with
+       | Some e -> String.trim e.S.buffer = ""
+       | None -> block_title_empty upload.upload_target) in
+    let upload = { upload with upload_empty } in
+    let* blocks = write upload in
+    insert_uploaded_assets upload save_ops blocks)
 
 let file_ext name =
   match String.rindex_opt name '.' with

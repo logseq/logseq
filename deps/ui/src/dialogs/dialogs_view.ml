@@ -137,14 +137,19 @@ let confirm_view (c : Dialogs_state.confirm) =
                        ~foreground:"hsl(var(--muted-foreground))"
                        ~style_class:"ls-confirm-desc"
                        ~value:c.desc [] ]) ] )
+        @ (if c.details = "" then [] else
+            [ scroll ~key:"cfrm-details" ~orientation:`vertical ~max_height:200
+                [ text ~key:"cfrm-paths" ~value:c.details ~white_space:`pre_wrap [] ] ])
         @ [ (* cljs dialog-confirm footer buttons are :size :sm *)
             Ui_components.alert_dialog_footer ~key:"cfrm-f"
               [ Ui_components.button ~key:"cfrm-cancel"
                   ~size:`sm ~variant:`outline ~text:(I18n.t "ui/cancel")
+                  ~autofocus:(not c.autofocus_confirm)
                   ~on_press:(fun _ -> Dialogs_state.close_confirm ()) []
               ; (* cljs alert dialog focuses the confirm action on open *)
                 Ui_components.button ~key:"cfrm-ok" ~size:`sm
-                  ~variant:`primary ~text:(I18n.t "ui/confirm") ~autofocus:true
+                  ~variant:`primary ~text:(I18n.t "ui/confirm")
+                  ~autofocus:c.autofocus_confirm
                   ~on_press:(fun _ -> Dialogs_state.confirm ()) [] ] ] ) ]
 (* Prompt body — mounted inside a dialog kind in [render]; outside
    presses and Escape dismiss through ~on_dismiss. *)

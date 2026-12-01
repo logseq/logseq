@@ -9,6 +9,49 @@ let () =
 let check message condition = if not condition then failwith message
 
 let () =
+  let binary = "\x89PNG\r\n\x1a\n\x00\xfe\xff" in
+  let file = Ui_dom_native.clipboard_memory_file ~name:"image.png" ~mime:"image/png" binary in
+  match (Browser_ui.file_buffer file).Js.Promise.state with
+  | Js.Promise.Resolved payload ->
+      check "Native clipboard image bytes survive the file snapshot"
+        (Bytes.to_string payload = binary)
+  | Js.Promise.Rejected error -> raise error
+  | Js.Promise.Pending -> failwith "In-memory clipboard file should resolve immediately"
+
+let () =
+  if Sys.os_type = "Unix" then begin
+    let clipboard = String.concat "\r\n"
+      [ "# URI list"; "file:///tmp/caf%C3%A9%20%23.png"
+      ; "file://localhost/tmp/a%2520.webm"; "file://remote/tmp/clip.wav"
+      ; "https://example.com/clip.wav"; "file:///tmp/partial%00.wav"; "" ]
+    in
+    let expected = ["/tmp/café #.png"; "/tmp/a%20.webm"] in
+    check "File clipboard imports local paths and decodes their escaping once"
+      (Host_requests.clipboard_file_paths clipboard = expected
+       && Host_requests.clipboard_file_paths ~gnome:true ("cut\n" ^ clipboard) = expected
+       && Host_requests.clipboard_file_paths ~gnome:true clipboard = [])
+  end
+
+let () =
+  if Host_platform.platform_code = 4 then begin
+    let file = Filename.temp_file "native-picked-" ".png" in
+    let pipe = file ^ ".wav" in
+    Fun.protect ~finally:(fun () ->
+      Sys.remove file;
+      if Sys.file_exists pipe then Sys.remove pipe) (fun () ->
+      Unix.mkfifo pipe 0o600;
+      (* Keep the test nonblocking even if a regression opens the pipe. *)
+      let pipe_fd = Unix.openfile pipe [Unix.O_RDWR; Unix.O_NONBLOCK] 0 in
+      Fun.protect ~finally:(fun () -> Unix.close pipe_fd) (fun () ->
+        let opens path =
+          match Host_requests.open_linux_picked_file path with
+          | Some fd -> Unix.close fd; true
+          | None -> false in
+        check "Linux picker opens regular files and rejects named pipes"
+          (opens file && not (opens pipe))))
+  end
+
+let () =
   let image =
     match Host_math.png_bytes ~dark:false ~tex:"x" ~display:false with
     | Some bytes ->
@@ -13511,6 +13554,8 @@ let () = with_test_entry (fun () ->
         [ Logseq_codemirror.cm ~uuid:"code-indent" ~lang:"JavaScript" ~value:source
             ~on_event ()
         ; Logseq_codemirror.cm ~uuid:"plain-indent" ~value:"  first\nx"
+            ~on_event ()
+        ; Logseq_codemirror.cm ~uuid:"python-indent" ~lang:"Python" ~value:"if True"
             ~on_event () ]) in
   Fun.protect ~finally:(fun () ->
     Logseq_codemirror.dispose_mounted ();
@@ -13547,6 +13592,18 @@ let () = with_test_entry (fun () ->
       key (W.Input.Other 4) ctrl;
       ignore (W.Ui.handle ui store rects (W.Input.Paste text))
     in
+    let brace = "function café() {" in
+    replace_source (brace ^ "\n  return 1;\n}");
+    let before_enter = !published in
+    let end_of_line = String.length brace in
+    ignore (W.Ui.set_selection ui store node
+      ~anchor:end_of_line ~caret:end_of_line);
+    key W.Input.Return plain;
+    let after_enter = brace ^ "\n  \n  return 1;\n}" in
+    expect node (Printf.sprintf "Enter after an opening brace inserts an indented line (got %S)"
+      (W.Ui.shadow ui)) after_enter;
+    check "Enter leaves the caret after its indentation and publishes one edit"
+      (W.Ui.caret ui = end_of_line + 3 && !published = after_enter :: before_enter);
     replace_source "function f() {\n \n}";
     ignore (W.Ui.set_selection ui store node ~anchor:16 ~caret:16);
     key W.Input.Tab shift;
@@ -13568,7 +13625,25 @@ let () = with_test_entry (fun () ->
     W.Ui.set_focused ui store plain_node;
     ignore (W.Ui.set_selection ui store plain_node ~anchor:9 ~caret:9);
     key W.Input.Tab shift;
-    expect plain_node "Shift-Tab without a language copies previous indentation" "  first\n  x");
+    expect plain_node "Shift-Tab without a language copies previous indentation" "  first\n  x";
+    let python_node = List.find
+      (fun id -> id <> node && id <> plain_node && Lui_store.kind store id = "textarea")
+      (Lui_store.preorder store) in
+    W.Ui.set_focused ui store python_node;
+    key W.Input.End plain;
+    ignore (W.Ui.handle ui store rects (W.Input.Text_input ":"));
+    key W.Input.Return plain;
+    let python_body = "if True:\n  " in
+    expect python_node "Enter indents the Python body after a header" python_body;
+    check "Python Enter puts the caret before the body"
+      (W.Ui.caret ui = String.length python_body);
+    key (W.Input.Other 29) ctrl;
+    expect python_node "Undo groups Enter with adjacent typing" "if True";
+    ignore (W.Ui.handle ui store rects (W.Input.Paste ":"));
+    key W.Input.Return plain;
+    expect python_node "Enter indents after paste" python_body;
+    key (W.Input.Other 29) ctrl;
+    expect python_node "Undo of Enter preserves the preceding paste" "if True:");
   print_endline "native code indentation: OK")
 
 let () = with_test_entry (fun () ->
@@ -13706,19 +13781,24 @@ let () = with_test_entry (fun () ->
                 ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
   let registry = Lui_extension.registry () in
   Logseq_codemirror.register registry;
-  let source = "{\n  \"café 😀\": 1\n}" in
-  let app = Lui_app.create_with_extensions backend registry ()
-      (fun () _ -> ())
-      (fun _ _ _ -> Lui_elements.row
-        [Logseq_codemirror.cm ~uuid:"fold-boundary" ~lang:"JSON"
-           ~value:source ~source_role:"block" ()]) in
+  let source = "{\n  \"café 😀\": {\n    \"value\": 1\n  }\n}" in
+  let app = Lui_app.create_with_extensions backend registry ("JSON", source)
+      (fun _ next -> next)
+      (fun _ model _ ->
+        let open Lui_elements in
+        row [reactive (fun (lang, value) ->
+          Logseq_codemirror.cm ~uuid:"fold-boundary" ~lang
+            ~value ~source_role:"block" ()) model]) in
+  let connect () =
+    Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+      ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ())
+  in
   Fun.protect ~finally:(fun () ->
     Logseq_codemirror.dispose_mounted ();
     ignore (Lui_app.dispose app)) (fun () ->
     ignore (Lui_app.start app);
     ignore (Lui_app.flush app);
-    Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
-      ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ());
+    connect ();
     let node = List.find (fun id -> Lui_store.kind store id = "textarea")
         (Lui_store.preorder store) in
     W.Ui.set_focused ui store node;
@@ -13753,7 +13833,42 @@ let () = with_test_entry (fun () ->
     key W.Input.Backspace plain;
     check "Backspace after crossing a native fold reveals the hidden text"
       (caret = last - 1 && W.Ui.caret ui = caret && W.Ui.shadow ui = source
-       && Logseq_codemirror.folding ~node source = None));
+       && Logseq_codemirror.folding ~node source = None);
+    ignore (W.Ui.set_selection ui store node ~anchor:2 ~caret:2);
+    fold ();
+    ignore (W.Ui.set_selection ui store node ~anchor:0 ~caret:0);
+    fold ();
+    let refresh ?(lang = "JSON") value =
+      ignore (Lui_app.send app (lang, value));
+      ignore (Lui_app.flush app);
+      connect ()
+    in
+    let refreshed = "\n" ^ source in
+    refresh refreshed;
+    let shown value = Option.map Native_code_folding.text
+        (Logseq_codemirror.folding ~node value) in
+    check "An external edit outside a native fold remaps its placeholder"
+      (shown refreshed = Some "\n{…}");
+    Logseq_codemirror.unfold_placeholder ~node ~first:2;
+    check "Unfolding the outer range preserves the remapped inner fold"
+      (shown refreshed = Some "\n{\n  \"café 😀\": {…}\n}");
+    let outside = "\n{\n  \"café 😁\": {\n    \"value\": 1\n  }\n}\n" in
+    refresh outside;
+    check "Disjoint external edits preserve the fold between them"
+      (shown outside = Some "\n{\n  \"café 😁\": {…}\n}\n");
+    let changed = "\n\n{\n  \"café 😁\": {\n    \"value\": 2\n  }\n}\n" in
+    refresh changed;
+    check "An external edit inside a native fold reveals the updated source"
+      (shown changed = None && W.Ui.shadow ui = changed);
+    let python_source = "value = \"\"\"a\nb\n\"\"\"" in
+    refresh ~lang:"Python" python_source;
+    ignore (W.Ui.set_selection ui store node ~anchor:0 ~caret:0);
+    fold ();
+    check "Python folds the multiline string" (shown python_source = Some "value = \"\"\"a…");
+    let changed_visible = "value = \"\"\"c\nb\n\"\"\"" in
+    refresh ~lang:"Python" changed_visible;
+    check "Editing up to a fold boundary preserves valid Python folds"
+      (shown changed_visible = Some "value = \"\"\"c…"));
   print_endline "native code-fold deletion boundary: OK")
 
 let () = with_test_entry (fun () ->

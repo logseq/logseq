@@ -559,6 +559,8 @@ let clipboard_files () =
 let () =
   if Host_image.supports_publish_variants then
     Asset_store.install_image_variant_encoder Host_image.publish_variant_with_width;
+  if Host_platform.platform_code = 4 then
+    Asset_dom.install_upload_file_opener Host_requests.open_linux_picked_file;
   (* Keep desktop heap slack small while collecting incrementally. *)
   Gc.set { (Gc.get ()) with space_overhead = 30 };
   let allocation_profile = ref None in
@@ -1031,23 +1033,26 @@ let () =
       Option.value ~default:Rects.zero (Lui_host.layout_rect h id)
     | None -> Rects.zero
   in
-  let scroll_shift_of = Host_interaction.scroll_shifts ~store:store_of
-    ~scroll_epoch:(fun () -> Ui.scroll_epoch ui)
-    ~scroll_x:(Ui.scroll_offset_x ui) ~scroll_y:(Ui.scroll_offset ui) in
   let shifted_layout_rect id =
-    match !host_cell with
-    | Some host -> (
-      match Lui_host.layout_rect host id with
-      | Some r ->
-        let sx, sy = scroll_shift_of id in
-        Some
-          { r with
-            Lui_scene.x = r.Lui_scene.x -. sx;
-            Lui_scene.y = r.Lui_scene.y -. sy }
-      | None -> None)
-    | None -> None
-  in
+    Option.bind !host_cell (fun host -> Lui_host.presented_rect host id) in
   let shifted_rect id = Option.value ~default:Rects.zero (shifted_layout_rect id) in
+  let walk_visible_frames ?after visit =
+    let host = Option.get !host_cell in
+    let store = Lui_host.store host in
+    let viewport = Lui_host.viewport host in
+    Lui_paint.walk ~scale:!scale_cell ~viewport store
+      ~mounted:(Lui_host.layout_mounted_children host) ~hidden:(Ui.hidden ui store)
+      ~layout:(fun id -> Lui_paint.placement_of_rect (shifted_rect id))
+      ~enter:(fun () (frame : Lui_paint.frame) ->
+        let clipped = Lui_scene.rect_intersect frame.f_clipped viewport in
+        let visible = not frame.f_contents && not (Lui_scene.rect_empty clipped) in
+        if visible then
+          visit frame.f_id clipped;
+        let b_emit = visible && Option.exists (fun (id, _) -> id = frame.f_id) after in
+        { Lui_paint.b_emit; b_down = true; b_ctx = () })
+      ~ghost_enter:(fun () _ _ -> ())
+      ~leave:(fun () _ -> Option.iter (fun (_, visit) -> visit ()) after) ()
+  in
   let clip_webview_frame id frame =
     Host_interaction.clip_to_scroll_ancestors ~store:(store_of ())
       ~rect_of:shifted_rect id frame
@@ -1055,6 +1060,40 @@ let () =
   let win_w = ref width and win_h = ref height in
   let webview_overlay_epoch = ref 0 in
   let webview_overlay_cache = ref (-1, [], []) in
+  let webview_stacking_cache = ref (-1, Hashtbl.create 16, []) in
+  let sidebar_sticky store id =
+    let has_class id cls =
+      match Lui_store.string_prop store id "style-class" with
+      | Some classes -> List.mem cls (String.split_on_char ' ' classes)
+      | None -> false in
+    has_class id "hd"
+    && (match Lui_store.parent store id with
+        | Some group -> has_class group "sidebar-content-group-inner"
+        | None -> false) in
+  let sticky_above_embed store embed_id frame =
+    let epoch, ranks, sticky = !webview_stacking_cache in
+    let ranks, sticky =
+      if epoch = !webview_overlay_epoch then ranks, sticky
+      else begin
+        Hashtbl.clear ranks;
+        let sticky = ref [] and rank = ref 0 in
+        walk_visible_frames (fun id bounds ->
+          incr rank;
+          Hashtbl.replace ranks id !rank;
+          if Lui_store.string_prop store id "position" = Some "sticky"
+             && sidebar_sticky store id then
+            sticky := (id, !rank, bounds) :: !sticky);
+        webview_stacking_cache := (!webview_overlay_epoch, ranks, !sticky);
+        ranks, !sticky
+      end in
+    match Hashtbl.find_opt ranks embed_id with
+    | None -> []
+    | Some below ->
+        List.filter_map (fun (id, rank, bounds) ->
+          if rank > below
+             && not (Lui_scene.rect_empty (Lui_scene.rect_intersect frame bounds))
+          then Some id else None) sticky
+  in
   (* OS webviews always sit above the self-drawn scene. A presented modal
      covers the page even when its own panel rect is small; light overlays,
      including host-drawn tooltips, occlude only where their rectangles
@@ -1110,6 +1149,7 @@ let () =
            separate_overlay overlay_id
            && not (Lui_scene.rect_empty (Lui_scene.rect_intersect frame overlay)))
          overlay_rects
+    || List.exists separate_overlay (sticky_above_embed current_store embed_id frame)
   in
   let webview_host_window =
     lazy (Lui_webview.host_of_sdl_window (Sdl.unsafe_ptr_of_window !win))
@@ -1487,6 +1527,10 @@ let () =
       ~renderer:renderer_live ~width:dw ~height:dh ~scale ()
   in
   host_cell := Some host;
+  Lui_host.set_scroll_offsets host ~sticky:sidebar_sticky ~epoch:(fun () -> Ui.scroll_epoch ui)
+    ~x:(Ui.scroll_offset_x ui) ~y:(Ui.scroll_offset ui);
+  Ui.set_presented_rect ui ~frame:(Lui_host.presented_frame host)
+    (Lui_host.presented_rect host);
   (Lui_host.scene host).Lui_scene.text <- Text_engine.scene_text_params;
   let store = Lui_host.store host in
   let code_editor_window_focused = ref true in
@@ -1525,12 +1569,7 @@ let () =
     if Lui_store.kind store id <> "virtual-list" then None
     else
       let er = engine_rect id in
-      let sx, sy = scroll_shift_of id in
-      let shifted =
-        { er with
-          Lui_scene.x = er.Lui_scene.x -. sx;
-          Lui_scene.y = er.Lui_scene.y -. sy }
-      in
+      let shifted = shifted_rect id in
       let vw = float !win_w *. !scale_cell in
       let vh = float !win_h *. !scale_cell in
       let frame = Lui_scene.rect 0. 0. vw vh in
@@ -1707,7 +1746,6 @@ let () =
      renderer overlay already have their own caches. *)
   paint_metrics := draw_metrics;
   let populate_revision = ref (-1, -1, -1) in
-  let scroll_transforms = Hashtbl.create 256 in
   let previous_drag_regions = ref None in
   let hit_cache = Host_interaction.hit_cache () in
   let hit_epoch = ref 0 in
@@ -1740,10 +1778,11 @@ let () =
       (match moved with
        | Some moved when not rebuilt && old_scroll = scroll ->
            Host_interaction.refresh_changed_rects ~moved ~touched:rect_edits
-             ~store ~base:engine_rect ~shift:scroll_shift_of rects
+             ~store ~base:shifted_rect ~shift:(fun _ -> 0.,0.) rects
        | _ ->
-           Host_interaction.refresh_rects ~transforms:scroll_transforms ~store ~base:engine_rect
-             ~scroll_x:(Ui.scroll_offset_x ui) ~scroll_y:(Ui.scroll_offset ui) rects);
+           Hashtbl.clear rects;
+           Lui_store.iter_preorder store (fun id ->
+             Hashtbl.replace rects id (shifted_rect id)));
       Hashtbl.clear rect_edits;
       incr hit_epoch;
       Lui_store.iter_preorder store (fun id ->
@@ -1756,6 +1795,7 @@ let () =
   let component_input = ref false in
   let window_screen_epoch = ref 0 in
   let on_component_input () = component_input := true in
+  let overlay_key_releases = Hashtbl.create 3 in
   let editor_pointer = Host_requests.editor_pointer () in
   let fold_press = ref None in
   let fold_at ~x ~y =
@@ -1851,7 +1891,12 @@ let () =
       | Input.Button_down _ | Input.Button_up _
       | Input.Wheel _ | Input.Wheel_mods _ ->
         Ui.handle ~spatial:(spatial_index ()) ~on_component_input ui store rects input
-      | Input.Key_down (key, mods, _) ->
+      | Input.Key_down (key, _, true) when Hashtbl.mem overlay_key_releases key ->
+        on_component_input ();
+        []
+      | Input.Key_down (key, mods, repeat) ->
+        if not repeat then Hashtbl.remove overlay_key_releases key;
+        let overlay = Ui.overlay_top ui in
         let code_key =
           Text_engine.is_code_editor store (Ui.focused ui)
           && match key with
@@ -1864,6 +1909,16 @@ let () =
              | _ -> false
         in
         let actions = Ui.handle ~on_component_input ui store rects input in
+        (* The action can dismiss the overlay and restore editor focus before
+           the physical key is released. Keep the activation with the overlay. *)
+        if overlay <> 0 && List.exists (function
+          | Dispatch (Lui_protocol.Press id | Lui_protocol.Submit id)
+            when key = Input.Return && Lui_query.is_desc store id overlay -> true
+          | Dispatch (Lui_protocol.Dismiss id) when key = Input.Escape && id = overlay -> true
+          | _ -> false) actions then begin
+          Hashtbl.replace overlay_key_releases key ();
+          on_component_input ()
+        end;
         (* The focused textarea has already handled these editing keys.
            Return can also restore focus from a submit before DOM key dispatch. *)
         if code_key
@@ -2181,19 +2236,35 @@ let () =
           (List.map (fun (k, v) -> jstr k ^ ":" ^ v) fields)
       ^ "}"
   in
+  let dom_target node =
+    if node > 0 then !Platform.event_target_of node else None
+  in
   let emit_dom name node fields =
     let fields =
-      match node > 0, !Platform.event_target_of node with
-      | true, Some target ->
+      match dom_target node with
+      | Some target ->
           (* DOM targets are capture-time objects. The platform event queue can
              run after press handlers have already replaced the target, so keep
              the snapshot with the event instead of resolving a live node later. *)
           fields @ [ ("target", Js.Json.stringify target) ]
-      | _ -> fields
+      | None -> fields
     in
     let body = dom_payload node fields in
     dbg "dom %s node=%d %s" name node body;
     Native_embed.platform_event (name ^ "\n" ^ body)
+  in
+  let emit_clipboard_paste node clipboard_data =
+    let fields = [ "clipboardData", clipboard_data ] in
+    let fields =
+      if node > 0 then ("nodeId", Js.Json.JNumber (float_of_int node)) :: fields
+      else fields
+    in
+    let fields = match dom_target node with
+      | Some target -> ("target", target) :: fields
+      | None -> fields
+    in
+    (* Clipboard image data stays in-process and out of JSON encoding and logs. *)
+    Native_embed.enqueue_platform_event "paste" (Js.Json.JObject fields)
   in
   let dom_root () =
     match Lui_store.root_ids store with
@@ -2611,6 +2682,10 @@ let () =
       | _ -> false
   in
   let on_dom_key ?(before_default = false) ~down ~scancode ~keymod ~repeat () =
+    let key = Input.key_of_sdl_scancode scancode in
+    if not down && Hashtbl.mem overlay_key_releases key then
+      Hashtbl.remove overlay_key_releases key
+    else
     let recording = Keyboard_capture.active () in
     let mods = mods_of_keymod keymod in
     let target = dom_key_target () in
@@ -2676,11 +2751,26 @@ let () =
              let items = match Lui_shell.clipboard_read_format "application/logseq" with
                | Some logseq -> items @ ["application/logseq", logseq]
                | None -> items in
-             let files =
-               if Option.is_some (Editor_state.editing ()) then clipboard_files () else []
-             in
-             emit_dom "paste" target
-               [ ("clipboardData", Js.Json.stringify (Ui_dom_native.mime_clipboard_data ~files items)) ]
+             if Host_platform.platform_code = 4 && target <> 0
+                && Lui_store.kind store target = "extension:logseq-editor"
+             then
+               (match Host_requests.linux_clipboard_paths () with
+                | [] ->
+                    let files = Option.to_list (Host_requests.linux_clipboard_image ()) in
+                    emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
+                | paths ->
+                    Host.enqueue (fun () ->
+                      if Option.is_some (Editor_state.editing ()) then
+                        Option.iter (fun upload ->
+                          Asset_dom.confirm_clipboard_paths ~upload
+                            ~prepare:Host_requests.prepare_confirmed_clipboard_file paths)
+                          (Editor_actions.capture_asset_upload ())))
+             else
+               let files =
+                 if Host_platform.is_macos && Option.is_some (Editor_state.editing ())
+                 then clipboard_files () else []
+               in
+               emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
          | _ -> ())
     end
   in
@@ -3596,23 +3686,11 @@ let () =
     metrics.layout_count, !hit_epoch, Ui.scroll_epoch ui,
     Ui.open_menu ui, !win_w, !win_h, !scale_cell
   in
-  let collect_visible_ax_frames frames =
+  let collect_visible_ax_frames ?(on_frame = fun _ -> ()) ?after frames =
     Hashtbl.reset frames;
-    (* Share clipping and popup placement with the paint walk. *)
-    let s = !scale_cell in
-    let viewport = Lui_scene.rect 0. 0. (float !win_w *. s) (float !win_h *. s) in
-    Lui_paint.walk ~scale:s ~viewport store
-      ~layout:(fun id ->
-        let r = shifted_rect id in
-        { Lui_paint.p_rect = r; p_override = Some r })
-      ~enter:(fun visible (frame : Lui_paint.frame) ->
-        let visible = visible && not (Ui.hidden ui store frame.f_id) in
-        let clipped = Lui_scene.rect_intersect frame.f_clipped viewport in
-        if visible && not (Lui_scene.rect_empty clipped) then
-          Hashtbl.replace frames frame.f_id clipped;
-        { Lui_paint.b_emit = false; b_down = visible; b_ctx = visible })
-      ~ghost_enter:(fun visible _ _ -> visible)
-      ~leave:(fun _ _ -> ()) true
+    walk_visible_frames ?after (fun id clipped ->
+      Hashtbl.replace frames id clipped;
+      on_frame id)
   in
   let linux_ax_frames = Hashtbl.create 64 and linux_ax_epoch = ref None in
   let linux_ax_rect id =
@@ -3754,21 +3832,51 @@ let () =
         | None, Some bridge -> Lui_ax_windows.sync bridge
         | None, None -> [] in
       if Sys.win32 then update_ax_scale ();
-      let geometry = ax_geometry_epoch (), !window_screen_epoch, !ax_scale in
+      let focus =
+        let id = Ui.focused ui in
+        if id <> 0 && Option.is_some (Lui_a11y.find a11y id) then Some id else None
+      in
+      let editor = Option.bind focus (fun id ->
+        Option.bind (editor_block id) (fun bid ->
+          Option.map (fun model -> id, bid, model)
+            (Native_embed.editor_model ?sink:(macos_editor_sink id) bid))) in
+      let editor_hit =
+        if Option.is_some ax_bridge then
+          Option.map (fun (sink, _, _) -> ax_rect_node sink, sink) editor
+        else None in
+      let geometry = ax_geometry_epoch (), !window_screen_epoch, !ax_scale, editor_hit in
       let edit_label = I18n.t "editor/edit-block" in
       let edit_action_key = Lui_store.revision store, edit_label in
       if !ax_geometry <> Some geometry || changed <> [] then begin
         ax_geometry := Some geometry;
-        collect_visible_ax_frames ax_frames;
+        let hit_order = ref [] in
+        let editor_links = ref None in
+        (* The sink covers the surface's text runs. Its links take priority
+           within that surface, and later siblings and overlays still win. *)
+        let after = Option.map (fun (surface, sink) ->
+          surface, (fun () ->
+            let links = Option.value ~default:[] !editor_links in
+            hit_order := links @ (sink :: !hit_order);
+            editor_links := None)) editor_hit in
+        collect_visible_ax_frames ~on_frame:(fun id ->
+          if Option.is_some ax_bridge then begin
+            if Option.exists (fun (surface, _) -> id = surface) editor_hit then
+              editor_links := Some [];
+            if not (Option.exists (fun (_, sink) -> id = sink) editor_hit) then
+              match Lui_a11y.find a11y id, !editor_links with
+              | Some { role = Link; _ }, Some links ->
+                editor_links := Some (id :: links)
+              | Some _, _ -> hit_order := id :: !hit_order
+              | None, _ -> ()
+          end) ?after ax_frames;
         let merge_bounds (a : Lui_scene.rect) (b : Lui_scene.rect) =
           let x = min a.x b.x and y = min a.y b.y in
           let right = max (a.x +. a.w) (b.x +. b.w) in
           let bottom = max (a.y +. a.h) (b.y +. b.h) in
           Lui_scene.rect x y (right -. x) (bottom -. y)
         in
-        (* Accessibility hit-testing follows semantic parents. Derive anonymous
-           groups' bounds from their children so layout-only wrappers, such
-           as the full-window overlay layer, do not cover the controls. *)
+        (* Derive anonymous semantic groups' bounds from their children.
+           Point hit order uses the visible paint walk above. *)
         let rec set_bounds (node : Lui_a11y.node_a11y) =
           let own =
             if node.role = Group && node.name = None
@@ -3787,7 +3895,9 @@ let () =
           bounds
         in
         List.iter (fun node -> ignore (set_bounds node)) (Lui_a11y.roots a11y);
-        Option.iter (fun (bridge, _) -> Lui_ax.refresh_frames bridge) ax_bridge;
+        Option.iter (fun (bridge, _) ->
+          Lui_ax.refresh_frames bridge;
+          Lui_ax.set_hit_order bridge (List.rev !hit_order)) ax_bridge;
         Option.iter Lui_ax_windows.refresh_frames ax_window
       end;
       (* Edit scope and formatting props can change without changing the
@@ -3802,14 +3912,6 @@ let () =
           Lui_ax_windows.set_custom_actions bridge (actions (List.filter ax_link_is_editable ids)))
           ax_window
       end;
-      let focus =
-        let id = Ui.focused ui in
-        if id <> 0 && Option.is_some (Lui_a11y.find a11y id) then Some id else None
-      in
-      let editor = Option.bind focus (fun id ->
-        Option.bind (editor_block id) (fun bid ->
-          Option.map (fun model -> id, bid, model)
-            (Native_embed.editor_model ?sink:(macos_editor_sink id) bid))) in
       let line_starts, bounds =
         match editor with
         | Some (sink, block_id, model) when layout_current && model.composition = None ->
