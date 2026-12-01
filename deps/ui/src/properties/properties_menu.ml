@@ -40,13 +40,13 @@ let closed_values m = D.row_closed_values m.row
 
 (* cljs dropdown-editor-menuitem .inner-wrap: title (opacity .9) on the
    left; desc (text-xs, opacity .5) or a sm switch on the right *)
-let config_trailing ?desc ?desc_el ?toggle ?(chevron = false) ?(forbid = false) title
-    : t =
+let config_content ~icon_name ?desc ?desc_el ?toggle ?(chevron = false)
+    ?(forbid = false) title : t =
   row ~grow:1. ~main:`space_between ~cross:`center ~gap:4
-    ([ Ui_components.with_props
-         [ Ui_components.Prop.white_space `nowrap
-         ; Ui_components.Prop.opacity 0.9 ]
-         (text ~value:title []) ]
+    ([ row ~cross:`center ~gap:8
+         [ Icons.raw ~size:16. icon_name
+         ; Ui_components.with_props [Ui_components.Prop.opacity 0.9]
+             (text ~white_space:`nowrap ~value:title []) ] ]
      @ (match desc_el, desc with
         | Some element, _ -> [element]
         | None, Some d when d <> "" ->
@@ -78,8 +78,8 @@ let config_trailing ?desc ?desc_el ?toggle ?(chevron = false) ?(forbid = false) 
 let config_item ~icon_name ~title ?desc ?desc_el ?toggle ?chevron ?min_height ~on_press () : t =
   (* a menu_item without text needs an accessibility label *)
   Ui_components.with_props [ Ui_components.Prop.accessibility_label title ]
-    (Ui_components.menu_item ~icon:(Icons.name_ref icon_name) ?min_height ~on_press
-       [ config_trailing ?desc ?desc_el ?toggle ?chevron title ])
+    (Ui_components.menu_item ?min_height ~on_press
+       [ config_content ~icon_name ?desc ?desc_el ?toggle ?chevron title ])
 
 type submenu_hover =
   { cancel_close : unit -> unit
@@ -269,7 +269,7 @@ let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hove
     Hashtbl.remove submenu_key_entries key_id;
     deactivate ());
   (Ui_components.with_props [ Ui_components.Prop.accessibility_label title ]
-   @@ Ui_components.menu_item ~icon:(Icons.name_ref icon_name)
+   @@ Ui_components.menu_item
      ~accessibility_identifier:trigger_id
      ~on_press:(fun _ ->
        cancel_timers ();
@@ -282,7 +282,7 @@ let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hove
      ~on_pointer_leave:(fun _ ->
        cancel_open ();
        schedule_close ())
-     [ config_trailing ?desc ~chevron:true title
+     [ config_content ~icon_name ?desc ~chevron:true title
      ; if_ ~test:(Signal.value open_)
          (popover ~target:(Anchor { side = `right; source = Target trigger_id;
                     align = `start; offset = (-4.); align_offset = 0. }) ~role:`menu ~min_width:128 ~padding
@@ -360,8 +360,9 @@ let rec type_submenu coordinator m ~close : t =
            ~on_pointer_enter:(fun () -> submenu_row_enter coordinator None)
            (Ui_components.with_props
               [ Ui_components.Prop.accessibility_label (I18n.t "property/type") ]
-              (Ui_components.menu_item ~icon:(Icons.name_ref "letter-t") ~disabled:true
-                 [ config_trailing ?desc ~forbid:true (I18n.t "property/type") ]))
+              (Ui_components.menu_item ~disabled:true
+                 [ config_content ~icon_name:"letter-t" ?desc ~forbid:true
+                     (I18n.t "property/type") ]))
        else type_sub_open coordinator m ~close ?desc ())
      (Signal.value used))
     context parent
@@ -442,11 +443,29 @@ let delete_confirm_dialog context m ~close =
     S.refresh_all ();
     close ()
   in
-  Ui_components.dialog ~text:title ~description:desc ~on_dismiss:dismiss
-    [ Ui_components.button ~text:(I18n.t "ui/cancel") ~variant:`outline
-        ~on_press:dismiss []
-    ; Ui_components.button ~text:(I18n.t "ui/confirm") ~variant:`destructive
-        ~on_press:(fun _ -> confirm ()) []
+  let title_id = "property-delete-dialog-title" in
+  let description_id = "property-delete-dialog-description" in
+  (* Native AX takes the name and help from the dialog's text and description.
+     The dialog background covers SDL's fixed-height chrome, so the visible
+     heading and wrapping prompt live in the dialog body. *)
+  let native_text, native_description =
+    if Platform.desktop then Some title, Some desc else None, None
+  in
+  Ui_components.dialog ~on_dismiss:dismiss ?text:native_text ?description:native_description
+    ~data_attrs:[ ("aria-labelledby", title_id); ("aria-describedby", description_id) ]
+    [ column ~gap:16 ~cross:`stretch
+        [ column ~gap:4
+            [ heading ~level:`h2 ~font_size:"1.125rem" ~font_weight:600
+                ~line_height:"1.5rem" ~margin:0 ~value:title
+                ~accessibility_identifier:title_id []
+            ; paragraph ~font_size:"0.875rem" ~line_height:"1.25rem" ~margin:0
+                ~foreground:"hsl(var(--muted-foreground))" ~value:desc
+                ~accessibility_identifier:description_id [] ]
+        ; row ~gap:8 ~main:`end_
+            [ Ui_components.button ~text:(I18n.t "ui/cancel") ~variant:`outline
+                ~on_press:dismiss []
+            ; Ui_components.button ~text:(I18n.t "ui/confirm") ~variant:`destructive
+                ~on_press:(fun _ -> confirm ()) [] ] ]
     ]
 
 (* title/desc form for name pane + choice editing *)
@@ -746,7 +765,7 @@ let multiple_values_item m ~close : t =
       Js.Promise.resolve ())
   in
   (Ui_components.with_props [ Ui_components.Prop.accessibility_label (I18n.t "property/multiple-values") ]
-   @@ Ui_components.menu_item ~icon:(Icons.name_ref "checks")
+   @@ Ui_components.menu_item
      ~disabled:(reactive (function None -> true | Some used -> many && used) (Signal.value used))
      ~on_press:(fun _ ->
        match Runtime.signal_get used with
@@ -758,7 +777,7 @@ let multiple_values_item m ~close : t =
              Dialogs_state.ask ~title:(I18n.t "property/multiple-values")
                ~desc:(I18n.t "property/multiple-values-confirm") ~on_confirm:save ()
            else save ())
-     [ config_trailing ~toggle:many (I18n.t "property/multiple-values") ])
+     [ config_content ~icon_name:"checks" ~toggle:many (I18n.t "property/multiple-values") ])
     context parent
 
 let default_value_pane_view m ~close : t =
@@ -908,7 +927,7 @@ let show_as_checkbox_item m ~close : t =
   (reactive
      (fun on ->
        Ui_components.with_props [ Ui_components.Prop.accessibility_label title ]
-         (Ui_components.menu_item ~icon:(Icons.name_ref "checkbox")
+         (Ui_components.menu_item
             ~on_press:(fun _ ->
               match prop_id with
               | Some id ->
@@ -923,7 +942,7 @@ let show_as_checkbox_item m ~close : t =
                   S.refresh_all ();
                   close ()
               | None -> ())
-            [ config_trailing ~toggle:on title ]))
+            [ config_content ~icon_name:"checkbox" ~toggle:on title ]))
      (Signal.value checked))
     context parent
 
@@ -937,7 +956,7 @@ let main_items coordinator context m ~set_pane ~close =
     let current = D.getb (prop_entity m) ident_key in
     plain_row
       (Ui_components.with_props [ Ui_components.Prop.accessibility_label label ]
-       @@ Ui_components.menu_item ~icon:(Icons.name_ref "eye-off")
+       @@ Ui_components.menu_item
          ~on_press:(fun _ ->
            match prop_uuid m with
            | Some pu ->
@@ -947,7 +966,7 @@ let main_items coordinator context m ~set_pane ~close =
                S.refresh_all ();
                close ()
            | None -> ())
-         [ config_trailing ~toggle:current label ])
+         [ config_content ~icon_name:"eye-off" ~toggle:current label ])
   in
   let sep k = Menu_item.separator ~key:("cfg-sep-" ^ k) ~mv:8 ~mh:0 in
   let name_description = Ui_components.with_props
@@ -974,7 +993,7 @@ let main_items coordinator context m ~set_pane ~close =
            | Some value -> D.ref_title value
            | None -> I18n.t "property/set-value") in
        [ plain_row (Ui_components.with_props [Ui_components.Prop.accessibility_label title]
-         (Ui_components.menu_item ~icon:(Icons.name_ref "settings-2")
+         (Ui_components.menu_item
           ~checked:(prop_type m = "checkbox"
             && D.getb (prop_entity m) "logseq.property/scalar-default-value")
           ~on_press:(fun _ ->
@@ -988,7 +1007,8 @@ let main_items coordinator context m ~set_pane ~close =
                 Js.Promise.resolve ());
               close ()
             end else Runtime.signal_set set_pane MDefaultValue)
-          [config_trailing ?desc ~chevron:(prop_type m <> "checkbox") title])) ]
+          [ config_content ~icon_name:"settings-2" ?desc
+              ~chevron:(prop_type m <> "checkbox") title ])) ]
        else [])
     @ (if D.row_supports_choices m.row then
       [ plain_row (config_item ~icon_name:"list"
