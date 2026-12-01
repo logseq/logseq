@@ -817,10 +817,13 @@ let () =
   let window_scales () =
     let w, _ = !window_size and dw, _ = !window_pixels in
     let backing = Float.max 0.01 (float dw /. float (max 1 w)) in
-    (* X11 uses pixels for window coordinates even when desktop content
-       is scaled. SDL reports that scale independently of drawable size. *)
     let display_scale =
-      if x11 then Sdl3.Categories.Video.Window.get_display_scale !win else backing in
+      if x11 then begin
+        (* XRandR removal can leave SDL's cached window scale unchanged.
+           Use the display under the window from SDL's current topology. *)
+        let open Sdl3.Categories.Video in
+        backing *. Display.get_content_scale (Window.get_display_for !win)
+      end else backing in
     backing, display_scale
   in
   let layout_size ~backing ~scale (w, h) =
@@ -2205,8 +2208,7 @@ let () =
       let scale =
         if display_scale > 0. then display_scale
         else begin
-          (* After display removal, SDL can report zero until it attaches
-             the window to another display and sends a window event. *)
+          (* A display can be unavailable during a topology change. *)
           warn "X11 display scale unavailable; retaining %.2f" !scale_cell;
           !scale_cell
         end
@@ -3294,6 +3296,8 @@ let () =
              update_replay_interval ()
          | _ -> ());
         let backing_changed = match event.kind with
+          | Sdl.Event.Display_changed when x11 ->
+              incr window_screen_epoch; true
           | Sdl.Event.Window ((Moved | Pixel_size_changed | Display_scale_changed | Display_changed), _, _) ->
               incr window_screen_epoch; true
           | _ -> false in
