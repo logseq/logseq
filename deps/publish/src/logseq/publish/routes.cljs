@@ -31,10 +31,10 @@
                 (let [reader (.getReader stream)
                       buffer (js/Uint8Array. unlock-form-limit)]
                   (letfn [(<read [offset]
-                            (p/let [chunk (.read reader)]
-                              (if (.-done chunk)
+                            (p/let [read-result (.read reader)]
+                              (if (.-done read-result)
                                 (.decode publish-common/text-decoder (.subarray buffer 0 offset))
-                                (let [data (.-value chunk)
+                                (let [data (.-value read-result)
                                       end (+ offset (.-byteLength data))]
                                   (if (> end unlock-form-limit)
                                     (p/let [_ (.cancel reader)] nil)
@@ -129,7 +129,8 @@
                 (publish-common/bad-request "missing publish metadata")
 
                 (and (string? page-password) (not (password-fits-unlock-form? page-password)))
-                (publish-common/bad-request "page password is too long")
+                (publish-common/json-response {:error "page password is too long"
+                                               :code "password-too-long"} 400)
 
                 :else
                 ;; NOTE: DO stubs from (.get do-ns do-id) are thenable under the

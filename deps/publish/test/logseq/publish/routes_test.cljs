@@ -167,8 +167,10 @@
                                                   "x-publish-meta" (js/JSON.stringify metadata)}
                                     :body (js/JSON.stringify payload)})]
       (-> (p/let [response (p/with-redefs [authorization/verify-jwt (fn [_ _] #js {"sub" "fixture-owner"})]
-                               (routes/handle-fetch request (empty-env)))]
+                               (routes/handle-fetch request (empty-env)))
+                  error (.json response)]
             (is (= 400 (.-status response)))
+            (is (= "password-too-long" (aget error "code")))
             (done))
           (p/catch (fn [error]
                      (is nil (str error))
