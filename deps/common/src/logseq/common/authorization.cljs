@@ -7,6 +7,10 @@
 (def text-encoder (js/TextEncoder.))
 
 (def ^:private jwks-ttl-ms (* 6 60 60 1000))
+;; Cognito overlapping key rotation is measured in hours; this only bounds
+;; unverified unknown-kid traffic, not a real rotation window.
+(def ^:private jwks-force-refresh-min-interval-ms (* 5 60 1000))
+(def ^:private jwks-fetch-timeout-ms 5000)
 (def ^:private token-ttl-ms (* 60 60 1000))
 
 (defonce ^:private *jwks-cache (atom {:url nil :keys nil :fetched-at 0}))
@@ -52,25 +56,48 @@
                      (update :expiry-queue conj {:token token
                                                  :cached-at cached-at}))))))))
 
-(defn- get-jwks-keys
-  [url & {:keys [force?]}]
-  (let [now (get-now-ms)
-        {:keys [url cached-url jwks-keys fetched-at]} {:cached-url (:url @*jwks-cache)
-                                                       :url url
-                                                       :jwks-keys (:keys @*jwks-cache)
-                                                       :fetched-at (:fetched-at @*jwks-cache)}
+(defn- jwks-fetch-signal []
+  (if (and (exists? js/AbortSignal) (fn? (.-timeout js/AbortSignal)))
+    (.timeout js/AbortSignal jwks-fetch-timeout-ms)
+    (let [controller (js/AbortController.)]
+      (js/setTimeout #(.abort controller) jwks-fetch-timeout-ms)
+      (.-signal controller))))
+
+(defn- cached-jwks-keys [url now force?]
+  (let [cache @*jwks-cache
+        cached-url (:url cache)
+        jwks-keys (:keys cache)
+        fetched-at (:fetched-at cache)
+        same-url? (= cached-url url)
         fresh? (and (not force?)
-                    (= cached-url url)
+                    same-url?
                     jwks-keys
-                    (< (- now fetched-at) jwks-ttl-ms))]
-    (if fresh?
-      (p/resolved jwks-keys)
-      (p/let [jwks-resp (js/fetch url)
+                    (< (- now fetched-at) jwks-ttl-ms))
+        force-throttled? (and force?
+                              same-url?
+                              jwks-keys
+                              (< (- now fetched-at) jwks-force-refresh-min-interval-ms))]
+    (when (and jwks-keys (or fresh? force-throttled?))
+      jwks-keys)))
+
+(defn- fetch-jwks-keys [url now]
+  (-> (p/let [jwks-resp (.fetch js/globalThis url #js {:signal (jwks-fetch-signal)})
               _ (when-not (.-ok jwks-resp) (throw (ex-info "jwks" {})))
               jwks (.json jwks-resp)
               jwks-keys (or (aget jwks "keys") #js [])]
         (reset! *jwks-cache {:url url :keys jwks-keys :fetched-at now})
-        jwks-keys))))
+        jwks-keys)
+      (p/catch (fn [error]
+                 (p/rejected (if (= "jwks" (ex-message error))
+                               error
+                               (ex-info "jwks" {:cause error})))))))
+
+(defn- get-jwks-keys
+  [url & {:keys [force?]}]
+  (let [now (get-now-ms)]
+    (if-let [jwks-keys (cached-jwks-keys url now force?)]
+      (p/resolved jwks-keys)
+      (fetch-jwks-keys url now))))
 
 (defn- base64url->uint8array [input]
   (let [pad (if (pos? (mod (count input) 4))

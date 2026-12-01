@@ -362,6 +362,13 @@
          (fn? (some-> body .-pipeTo)))
     (p/resolved (response-fixed-length-body body size))
 
+    ;; Node HTTP writes Content-Length itself; buffering here would undo streamed GET.
+    (and (number? size)
+         (exists? js/process)
+         (some? (some-> js/process .-versions .-node))
+         (fn? (some-> body .-pipeTo)))
+    (p/resolved body)
+
     ;; Some runtimes drop content-length for streamed bodies without a fixed-length wrapper.
     ;; Buffer as a fallback so clients still receive the header.
     (and (number? size)

@@ -3,7 +3,10 @@
             ["path" :as node-path]
             ["node:stream" :refer [Readable]]
             ["node:stream/promises" :refer [pipeline]]
+            [logseq.common.config :as common-config]
             [promesa.core :as p]))
+
+(def max-asset-size common-config/max-asset-size)
 
 (defn- ensure-dir! [dir]
   (.mkdirSync fs dir #js {:recursive true}))
@@ -43,9 +46,14 @@
               (let [file-path (node-path/join base-dir key)
                     meta-file (meta-path file-path)]
                 (p/catch
-                 (p/let [buf (.readFile (.-promises fs) file-path)
-                         meta (p/catch (read-meta meta-file) (fn [_] #js {}))]
-                   #js {:body buf
+                 (p/let [^js stat (.stat (.-promises fs) file-path)
+                         size (.-size stat)
+                         _ (when (> size max-asset-size)
+                             (throw (ex-info "asset too large" {:size size})))
+                         meta (p/catch (read-meta meta-file) (fn [_] #js {}))
+                         stream (.createReadStream fs file-path)]
+                   #js {:body (.toWeb Readable stream)
+                        :size size
                         :httpMetadata #js {:contentType (aget meta "contentType")
                                            :contentEncoding (aget meta "contentEncoding")
                                            :cacheControl (aget meta "cacheControl")}
