@@ -1572,7 +1572,7 @@ let () = with_test_entry (fun () ->
   print_endline "native keychain completion and Unicode account: OK")
 
 let test_display_math () =
-  let with_title_layout source inspect =
+  let with_title_layout ?(wrap_prose = false) source inspect =
     let store = Lui_store.create () in
     let backend =
       { backend_profile = profile MacOS GenericHost
@@ -1591,9 +1591,16 @@ let test_display_math () =
       ignore (Lui_app.start app);
       ignore (Lui_app.flush app);
       let layout = Lui_layout.create () in
-      Lui_layout.sync ~width:600. ~height:300.
-        ~measure:(fun _ text _ _ ->
-          Some (float_of_int (String.length text) *. 8., 24.)) layout store;
+      let measure =
+        if wrap_prose then
+          let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+            ~scene:(fun () -> failwith "Text measurement must not require a scene") in
+          fun id text width _ ->
+            Some (Text_engine.measure_text ~width:(Host_interaction.measure_width width)
+              engine id text)
+        else fun _ text _ _ -> Some (float_of_int (String.length text) *. 8., 24.)
+      in
+      Lui_layout.sync ~width:600. ~height:300. ~measure layout store;
       let find prop matches =
         List.find (fun id ->
           match Lui_store.string_prop store id prop with
@@ -1640,6 +1647,13 @@ let test_display_math () =
   with_title_layout "$$x^2$$" (fun _ _ _ math ->
     check "A formula-only title should center across the outline"
       (Float.abs (math.x +. math.w /. 2. -. 300.) < 1.));
+  let prose = String.concat " " (List.init 16 (fun _ -> "Wrapping text with spaces")) in
+  with_title_layout ~wrap_prose:true ("**" ^ prose ^ " $$x^2$$ after**")
+    (fun _ find rect math ->
+      let before = rect (find "text" (String.starts_with ~prefix:prose)) in
+      let after = rect (find "text" (fun value -> String.trim value = "after")) in
+      check "A display formula should center across the outline when prose wraps"
+        (before.h > after.h && Float.abs (math.x +. math.w /. 2. -. 300.) < 1.));
   let before, math, after = measure_title "**before $x^2$ after**" in
   check "Inline math inside emphasis should preserve the surrounding inline text"
     (before.x +. before.w <= math.x && math.x +. math.w <= after.x

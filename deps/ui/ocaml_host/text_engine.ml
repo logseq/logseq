@@ -860,9 +860,17 @@ let measure_text ?(width = 0.) t id s =
       if code || inherited_str store id "white-space" = Some "nowrap" then 0.
       else if Float.is_finite width && width > 0. then width /. scale else 0.
     in
-    let w, h = Lui_text.Cache.measure (layout_cache t id) ~width
+    let layout = Lui_text.Cache.layout (layout_cache t id) ~width
       ?line_height:(cached_line_height t store id) (cached_font t store id) s in
-    (w *. scale, h *. scale)
+    let w =
+      (* A soft-wrapped text leaf has already used the available width.
+         Shrinking to its widest visible line moves centered siblings,
+         such as a display equation between prose runs. *)
+      if width > 0. && Array.length layout.lay_lines > 1
+         && Lui_store.kind store id = "text" && not (String.contains s '\n')
+      then width
+      else layout.lay_width in
+    (w *. scale, layout.lay_height *. scale)
 
 let folded_text id source =
   match Logseq_codemirror.folding ~node:id source with

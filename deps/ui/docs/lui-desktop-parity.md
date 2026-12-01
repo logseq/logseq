@@ -991,9 +991,19 @@ size the native row from their image bounds.
 For the bold equation at 1280 × 960, the aligned block crop's RGB
 absolute error against current Chromium Web went from 489,759 to 154,041
 in light mode and from 363,850 to 128,790 in dark mode. The short formula
-centers already agreed within 0.5 px. At 768 × 960, a wrapped prose case
-still puts the native formula about 20 px left of Chromium Web because
-the native column centers within the longest wrapped line.
+centers already agreed within 0.5 px.
+
+At 768 × 960, native soft wrapping returned the width of the longest
+visible line (633 px) to the enclosing column, while Chromium Web used
+the available 674 px. Keeping the offered width for soft-wrapped native
+text leaves moved the formula image center from x=378.5 to x=399.5
+(Chromium Web x=398.99). Aligned block RGB absolute error fell from
+494,022 to 392,790 in light mode and from 392,167 to 311,721 in dark
+mode. The 91 × 18 formula image was identical after aligning its bounds.
+Only its old and new positions changed pixels at 768 × 960, and both
+1280 × 960 screenshots were pixel-identical. These measurements used
+the same fixtures in Chromium master, Chromium Web, and the signed
+SDL/Metal host at 1×.
 
 Chromium master displays literal TeX within the tested emphasis and
 strikethrough wrappers, so current Chromium Web is the rendering
