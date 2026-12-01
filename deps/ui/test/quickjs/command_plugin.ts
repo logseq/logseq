@@ -6,8 +6,15 @@ let invoked = 0
 void logseq.ready(async () => {
   if (++activated !== 1) throw new Error('Repeated activation')
   const register = logseq.Commands.registerEditorCommand
+  let batchSeed: {
+    page: { uuid: string; name: string; id: number }
+    seed: { uuid: string }
+  } | undefined
+  let batchReceipts: { uuid: string }[] | undefined
+  // Spread the graph operations across invocations so they each have time
+  // to finish their worker calls within the command deadline.
   await register(
-    { key: 'portable-batch', label: 'Portable batch insertion' },
+    { key: 'portable-batch-seed', label: 'Portable batch setup' },
     async () => {
       const page = await logseq.Editor.createPage('portable batch')
       const seed = await logseq.Editor.createBlock(page.uuid, 'seed', {
@@ -18,6 +25,15 @@ void logseq.ready(async () => {
         label: null,
       })
       await logseq.Editor.setBlockProperties(seed.uuid, { enabled: true })
+      batchSeed = { page, seed }
+      return []
+    }
+  )
+  await register(
+    { key: 'portable-batch', label: 'Portable batch insertion' },
+    async () => {
+      if (!batchSeed) throw new Error('Batch seed has not been created')
+      const { seed } = batchSeed
       const receipts = await logseq.Editor.insertBatchBlock(
         seed.uuid,
         [
@@ -43,11 +59,23 @@ void logseq.ready(async () => {
         tags[0][1] !== 2
       )
         throw new Error('Batch hashtags must share one referenced tag class')
+      batchReceipts = receipts
+      return []
+    }
+  )
+  await register(
+    { key: 'portable-batch-order', label: 'Portable batch order' },
+    async () => {
+      if (!batchSeed || !batchReceipts)
+        throw new Error('Batch insertion has not completed')
+      const { page, seed } = batchSeed
+      const receipts = batchReceipts
       const first = await logseq.Editor.prependBlockInPage(page.name, 'first')
       const last = await logseq.Editor.appendBlockInPage(page.id, 'last', {
         properties: { label: 'end' },
       })
       if (
+        receipts.length !== 3 ||
         [seed, ...receipts, first, last].some(
           (value) =>
             Object.keys(value).length !== 1 || typeof value.uuid !== 'string'
@@ -58,13 +86,20 @@ void logseq.ready(async () => {
       if (
         tree.map((block) => block.uuid).join() !==
           [first, seed, receipts[0], receipts[2], last]
-            .map((value) => value?.uuid)
+            .map((value) => value.uuid)
             .join() ||
-        !JSON.stringify(tree[2]?.children).includes(
-          receipts[1]?.uuid ?? 'missing'
-        )
+        !JSON.stringify(tree[2]?.children).includes(receipts[1].uuid)
       )
         throw new Error('Batch preorder and page edges must preserve parentage')
+      return []
+    }
+  )
+  await register(
+    { key: 'portable-batch-verify', label: 'Portable batch verification' },
+    async () => {
+      if (!batchSeed) throw new Error('Batch seed has not been created')
+      const { page, seed } = batchSeed
+      const tree = await logseq.Editor.getPageBlocksTree(page.uuid)
       const properties = await logseq.Editor.getBlockProperties(seed.uuid)
       if (
         properties?.[':plugin.property.command-probe/score'] !== 1 ||
