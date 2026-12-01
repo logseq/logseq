@@ -753,7 +753,7 @@ let text_flow_ops t ctx id (rect:Lui_scene.rect) fg =
         paint range.range_node) (flow_node_rects t layout range)) body.flow_objects in
     let first=List.length scene.glyphs in
     Array.iter (fun (line:Lui_text.line_layout) ->
-      let baseline=Lui_text.baseline (rect.y+.line.ll_baseline*.scale) in
+      let baseline = Float.round (rect.y +. line.ll_baseline *. scale) in
       Array.iter (fun (run:Lui_text.run) -> if not run.rinline then
         Array.iter (fun (glyph:Lui_text.glyph) ->
           Option.iter (fun fg -> ignore (emit_glyph t scene ~scale ~pen:(rect.x+.glyph.x*.scale) ~baseline
@@ -782,7 +782,7 @@ let text_ops ?ink_at t id r fg s =
   let gstart = List.length scene.glyphs in
   Array.iter
     (fun ((l : Lui_text.line),line_baseline) ->
-       let baseline = Lui_text.baseline (y0 +. line_baseline *. scale) in
+       let baseline = Float.round (y0 +. line_baseline *. scale) in
        let lx =
          match tp.tp_align with
          | Lui_paint.Ta_start -> x0
@@ -1226,7 +1226,7 @@ let gutter_ops t ~color_of ~foreground ~folding region g source =
              done);
         (* Retained paint can be translated by a later scroll. Its ancestor
            clip determines visibility when the scene is rendered. *)
-        let baseline = Lui_text.baseline (g.origin_y +. (line.ll_baseline *. scale)) in
+        let baseline = Float.round (g.origin_y +. line.ll_baseline *. scale) in
         Array.iter (fun (digits : Lui_text.line) ->
           let x = right -. ((5. +. digits.width) *. scale) in
           Array.iter (fun (run : Lui_text.run) ->
