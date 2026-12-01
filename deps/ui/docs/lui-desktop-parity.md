@@ -94,7 +94,7 @@ These differences are deliberate desktop-host behavior. They should not be count
 | Low | Markdown-to-HTML conversion | Native `markdown_to_html` returns input unchanged. The only real callers are plugin marketplace descriptions and plugin READMEs, so this is deliberately deferred while plugins remain out of scope; a correct fix needs markdown rendering plus sanitization decisions. | Deliberate deferred dependency/architecture decision, not a current supported-surface UX gap. |
 | Medium | Remote-image redirect/private-network policy | Web/Electron uses ordinary browser image loading with no Logseq-level private-network or redirect restriction. Native libcurl validates only the initial URL against its documented public-host policy, then follows redirects internally without revalidating each hop. | Security/product decision required. Strictly revalidating every redirect closes the bypass but diverges from web for LAN/private images; matching web improves parity but weakens the existing native security boundary. Do not implement until that tradeoff is decided. |
 | Low | Online status | The Linux and macOS hosts sample active non-loopback interface addresses, emit `online`/`offline` transitions, and preserve the last good value if the OS interface read fails. The Windows SDL host reads the Windows Network List Manager connection state. | Linux runtime validation covered loopback-only, IPv4, IPv6-only, down, and no-address transitions. The macOS host build and tests passed. An app-local Windows probe dispatched both transition events. Live OS-level Windows connectivity transitions remain unverified. |
-| Medium | Publish page/share URLs | Native builds the page payload, attempts to upload page assets and custom `logseq/publish.css`/`publish.js`, posts publish metadata, stores the returned published URL, and supports unpublish. | [#14317](https://github.com/logseq/logseq/pull/14317) passed the loopback checks. Production authentication, guest access, custom CSS/JS, and unpublish passed on macOS SDL/Metal. A verified PNG in the publish payload returned HTTP 404 to the guest browser. The Published URL row required a page revisit in one of two successful runs. See [production publish validation](#production-publish-validation). |
+| Medium | Publish page/share URLs | Native builds the page payload, attempts to upload page assets and custom `logseq/publish.css`/`publish.js`, posts publish metadata, stores the returned published URL, and supports unpublish. | macOS SDL/Metal production validation passed for guest access, responsive PNGs, custom CSS/JS, same-page Published URL refresh, and unpublish. Linux and Windows still upload only the base image. See [production publish validation](#production-publish-validation). |
 | Medium | Math/KaTeX fidelity | Native rasterizes KaTeX into one image per formula. The bitmap lacks selectable terms and interior source offsets. | Fixes cover chemistry and stretchy braces ([#14321](https://github.com/logseq/logseq/pull/14321)), labeled arrow spacing and stacked delimiter fonts ([#14328](https://github.com/logseq/logseq/pull/14328)), operator-limit clipping and centering ([#14341](https://github.com/logseq/logseq/pull/14341)), and display placement in wrapping outline titles, headings, and video titles ([#14330](https://github.com/logseq/logseq/pull/14330)), and display rows inside emphasis ([#14347](https://github.com/logseq/logseq/pull/14347)). Native and Web still center emphasized display formulas differently when the prose is narrower than the outline. See [the measured comparison](#math-and-katex-parity). |
 | Low | CSS animation/transform behavior | Native disables CSS-transform icons and CSS animations. | Source-confirmed platform limitation; specific visual impact uncertain. |
 | Low | Comments | Native comment titles and comment draft input use the shared editor surface. | Comment-title editing, empty-block conversion, immediate full-width conversion rendering, post-conversion reply autofocus, and comment-list bottom scrolling are fixed and validated on real native hosts. Comment body painting is fixed in this branch: the top-trailing action alignment is now inside the reactive actions branch so reactive reconciliation cannot drop it and stretch the opaque action row over the comment text; real macOS validation confirmed visible timestamps/bodies and small trailing action geometry (`88x34` rather than the previous full-row overlay). |
@@ -114,7 +114,7 @@ fresh Chromium contexts without cookies.
 | --- | --- |
 | Sign in and publish | Native sign-in and publishing succeeded in both runs. An initial attempt with a substituted GUI home stopped at “Keychain Not Found” before publishing. A benign create/read/delete preflight passed with the normal GUI home before retrying. |
 | Guest page and custom assets | The returned public link served HTTP 200 and rendered the exact synthetic marker. In the asset run, both custom files returned HTTP 200. The CSS custom property and the JS-set data attribute were present in the guest browser. |
-| Guest PNG | An attached 64 × 40 px PNG rendered locally. The worker's `build-publish-page-payload` contained its UUID and type, and the 170-byte graph asset matched the source byte for byte. The guest page rendered an image element for the same UUID, but its request returned HTTP 404 and the browser reported 0 × 0 natural dimensions. The failing stage between upload and public retrieval remains unverified. |
+| Guest PNG | An attached 64 × 40 px PNG rendered locally. The worker's `build-publish-page-payload` contained its UUID and type, and the 170-byte graph asset matched the source byte for byte. The guest page rendered an image element for the same UUID, but its request returned HTTP 404 and the browser reported 0 × 0 natural dimensions. Follow-up tracing isolated the failure to the missing responsive uploads. |
 | Unpublish | The success toast showed the share link immediately. The Published URL row and Unpublish action appeared after a page revisit in the first run and immediately in the asset run. Unpublish cleared the row in both runs, and a fresh guest context got HTTP 404 on each former share link. |
 
 Both pages were unpublished. The native UI signed out, the matching Logseq
@@ -129,6 +129,18 @@ the base asset. [#14352](https://github.com/logseq/logseq/pull/14352) adds both
 variant sizes for still PNG, JPEG and WebP on macOS. Animated PNG and WebP keep
 the original at the base URL.
 
+The macOS SDL/Metal build at `cf6a74d3fd` published a synthetic 2048 × 1280
+PNG. In a fresh Chromium context, the page and its custom CSS and JS loaded,
+and the browser successfully selected `@1024`. The base, `@1024`, and
+`@1600` requests all returned HTTP 200 and decoded at 1600 × 1000,
+1024 × 640, and 1600 × 1000 pixels respectively.
+With [#14348](https://github.com/logseq/logseq/pull/14348), Published URL and
+Unpublish were visible without navigating when checked about 5.2 seconds
+after submit. Unpublishing cleared the controls and a fresh guest received
+HTTP 404 for the page. The production build restored a Keychain session
+created during diagnostic sign-in. The initial generic sign-in error remains
+unexplained. The test signed out and verified local cleanup.
+
 Linux and Windows still upload only the base image. Linux can build on the
 bundled PNG encoder, linked libjpeg and runtime-loaded libwebp. Windows can use
 WIC for PNG and JPEG, with a bundled WebP codec for consistent availability.
@@ -136,6 +148,9 @@ Both ports need the same orientation, dimensions, format and upload checks as
 macOS. The public renderer also needs to advertise only uploaded variants with
 verified widths. This covers original-only clients and animated files, and avoids
 using a longest-edge cap as the width of an image with missing dimensions.
+The original-image fallback at variant URLs was closed in
+[#14346](https://github.com/logseq/logseq/pull/14346) because it could serve
+images whose widths differed from their descriptors.
 
 ## Outline and titlebar measurements
 
