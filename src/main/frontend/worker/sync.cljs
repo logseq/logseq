@@ -56,6 +56,48 @@
   [db]
   (true? (some-> db (ldb/get-key-value :logseq.kv/graph-remote?))))
 
+(defonce ^:private *checksum-trace-reports (volatile! {}))
+
+(defn- checksum-trace-enabled?
+  []
+  (and (exists? js/process)
+       (= "2" (aget (.-env js/process) "LOGSEQ_CHECKSUM_TRACE"))))
+
+(defn audit-checksum-trace!
+  [repo db cached recomputed]
+  (when (checksum-trace-enabled?)
+    (when-not (= cached recomputed)
+      (let [reports (get @*checksum-trace-reports repo)
+            first-drift (some (fn [[{:keys [db-after] :as report} before after]]
+                                (let [expected-after (sync-checksum/recompute-checksum db-after)]
+                                  (when-not (= after expected-after)
+                                    [report before after expected-after])))
+                              reports)]
+        (if-let [[{:keys [db-before db-after tx-meta tx-data]} before after expected-after] first-drift]
+          (prn :first-checksum-trace
+               {:repo repo
+                :pid (.-pid js/process)
+                :before (:max-tx db-before)
+                :after (:max-tx db-after)
+                :cached before
+                :expected-before (sync-checksum/recompute-checksum db-before)
+                :incremental after
+                :expected-after expected-after
+                :tx-meta tx-meta
+                :tx-count (count tx-data)
+                :tx-data (vec (take 160 tx-data))})
+          (prn :first-checksum-trace
+               {:repo repo
+                :pid (.-pid js/process)
+                :current-tx (:max-tx db)
+                :covered (client-op/get-local-checksum-covered-tx repo)
+                :last-reported-tx (some-> reports peek first :db-after :max-tx)
+                :last-reported-checksum (some-> reports peek peek)
+                :cached cached
+                :expected recomputed}))
+        (aset (.-env js/process) "LOGSEQ_CHECKSUM_TRACE" "0")))
+    (vswap! *checksum-trace-reports dissoc repo)))
+
 (defn update-local-sync-checksum!
   "Keeps the stored checksum current on a graph that syncs. A graph that does
   not sync keeps none: the checksum is only compared with the sync server's,
@@ -95,7 +137,14 @@
                       :tx-count (count tx-data)
                       :tx-data (vec (take 160 tx-data))})
                 (aset (.-env js/process) "LOGSEQ_CHECKSUM_ASSERT" "0"))))))
-      (client-op/update-local-checksum repo new-checksum (:max-tx (:db-after tx-report))))))
+      (client-op/update-local-checksum repo new-checksum (:max-tx db-after))
+      (when (checksum-trace-enabled?)
+        (let [reports (get (vswap! *checksum-trace-reports update repo (fnil conj [])
+                                    [tx-report current-checksum new-checksum])
+                           repo)]
+          (when (>= (count reports) 64)
+            (audit-checksum-trace! repo db-after new-checksum
+                                   (sync-checksum/recompute-checksum db-after))))))))
 
 (defn reconcile-local-checksum!
   "Heals a checksum left stale when a commit's checksum write never landed: the

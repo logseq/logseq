@@ -51,12 +51,9 @@
   (when-let [conn (worker-state/get-datascript-conn repo)]
     (let [result (worker-db-validate/recompute-checksum-diagnostics repo conn (checksum-diagnostics repo))
           recomputed-checksum (:recomputed-checksum result)]
-      (when (and (some? recomputed-checksum)
-                 (worker-state/get-client-ops-conn repo))
-        (client-op/update-local-checksum repo recomputed-checksum (:max-tx @conn)))
-      (cond-> result
-        (some? recomputed-checksum)
-        (assoc :local-checksum recomputed-checksum)))))
+      (when (some? recomputed-checksum)
+        (db-sync/audit-checksum-trace! repo @conn (:local-checksum result) recomputed-checksum))
+      result)))
 
 ;; Returns an export-edn map for given repo. When there's an unexpected error, a map
 ;; with key :export-edn-error is returned.

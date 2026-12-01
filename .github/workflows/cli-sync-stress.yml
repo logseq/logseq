@@ -40,9 +40,13 @@ env:
 
 jobs:
   cli-sync-stress:
-    name: CLI sync/offline stress
+    name: CLI sync/offline stress (trace ${{ matrix.trial }})
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        trial: [1, 2, 3]
 
     steps:
       - name: Checkout
@@ -158,8 +162,7 @@ jobs:
 
       - name: Run CLI sync stress
         env:
-          LOGSEQ_CHECKSUM_ASSERT: '1'
-          LOGSEQ_CHECKSUM_TRACE: '1'
+          LOGSEQ_CHECKSUM_TRACE: '2'
           LOGSEQ_BIN: ${{ github.workspace }}/tmp/cli-sync-stress/logseq
           LOGSEQ_CLI_ROOT_DIR: ${{ github.workspace }}/tmp/cli-sync-stress/root
           HOME: ${{ github.workspace }}/tmp/cli-sync-stress/home
