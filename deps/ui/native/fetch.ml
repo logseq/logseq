@@ -26,6 +26,7 @@ end
 
 module Response = struct
   type t = { status : int; body : string }
+  let status (r : t) = r.status
   let ok (r : t) = r.status >= 200 && r.status < 300
   let text (r : t) : string Js.Promise.t = Js.Promise.resolve r.body
   let json (r : t) : Js.Json.t Js.Promise.t =
