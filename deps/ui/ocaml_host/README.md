@@ -214,9 +214,10 @@ The graph stores a link to the existing file. Reopen the Asset to save text or
 area annotations. Native also resolves the `assets://localhost/logseq__file/`
 URLs that Electron can store for local PDFs.
 
-Native offers a confirmation with a title and URL derived from the open PDF.
-Electron's Create asset dialog also shows a warning and lets the user edit
-the title and URL or select a file from disk.
+The native Create asset dialog derives a title and URL from the open PDF.
+You can edit both fields or select a PDF with the system file picker. Native
+accepts absolute paths and file URLs for readable local PDFs. The file picker
+uses the platform dialog provided by the SDL host.
 
 ## Packaging
 
