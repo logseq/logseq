@@ -711,10 +711,9 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
   background-color: var(--lx-gray-04, var(--ls-quaternary-background-color));
 }
 
-/* cljs container.css: #left-sidebar a { opacity-80 hover:opacity-100
-   text-foreground } — LUI nav rows are .item divs, include them */
+/* A linked LUI navigation row already applies opacity on its .item. */
 #left-sidebar {
-  a,
+  a:not(:has(.item)),
   .item {
     opacity: 0.8;
     color: hsl(var(--foreground));
