@@ -2,8 +2,9 @@ module Lui_text = Host_platform.Text
 
 open Lui_protocol
 
-external register_fixture_fonts : string -> unit = "logseq_native_register_fonts"
-let () = Option.iter register_fixture_fonts (Sys.getenv_opt "LOGSEQ_NATIVE_FONT_DIR")
+let () =
+  Option.iter (fun dir -> Host_platform.register_font_directories [dir])
+    (Sys.getenv_opt "LOGSEQ_NATIVE_FONT_DIR")
 
 let check message condition = if not condition then failwith message
 

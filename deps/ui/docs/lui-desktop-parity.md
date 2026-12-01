@@ -209,12 +209,9 @@ macOS, the CoreText atlas
 uses shade buckets and a reference backdrop, while Chromium rasterizes
 and composites text through its browser pipeline. Glyph coverage and
 pixel snapping can differ at matching styles, so the remaining gaps
-and coverage values describe this fixture at 1×. The Windows package
-copies Inter Black and Black Italic into its resources. Native host
-startup skips bundled font registration on Windows, so font selection
-depends on the faces available on the system. The selected Windows face
-and its metrics remain unverified. Linux and Windows were outside this
-runtime comparison.
+and coverage values describe this fixture at 1×. Linux and Windows were
+outside this runtime comparison. See the [Windows host setup guide](../ocaml_host/README.md)
+for bundled font registration on Windows.
 
 ### Sidebar spacing and glyph coverage
 
