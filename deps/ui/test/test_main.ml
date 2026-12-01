@@ -22,6 +22,8 @@ let () =
 
 let () = Platform_web.install ~request_flush:Runtime.flush ~dom:Ui_dom_web.ops ~timers:Ui_dom_web.timers ~files:Ui_dom_web.files
 
+let () = Shared_ui_regression_test.mounted_property_value_refresh ~profile:Logseq_el.web_profile
+
 (* document listeners attach through the services dom channel, so they
    can only go up after Platform_web.install *)
 let () = Editor_keys.install_once ()
