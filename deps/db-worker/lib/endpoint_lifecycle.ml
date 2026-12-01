@@ -750,6 +750,7 @@ let () =
           in
           Db_worker_effect.bind prepared (fun () ->
           cancel_ui_requests "unsafe-unlink-db" repo;
+          Endpoint_import.clear_import_state repo;
           close_db_aux repo;
           (* cljs unsafe-unlink-db: pool.removeVfs on browser; node
              clears the repo dir's contents but keeps the dir itself —

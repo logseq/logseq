@@ -76,8 +76,10 @@ let () =
        match method_str with
        | "thread-api/resolve-ui-request"
        | "thread-api/reject-ui-request"
-       | "thread-api/cancel-ui-requests" ->
-           (* The invocation holding the gate may be waiting for this reply. *)
+       | "thread-api/cancel-ui-requests"
+       | "thread-api/cancel-import-file-graph" ->
+           (* The invocation holding the gate may be waiting for one of these
+              replies or cancellation requests. *)
            Worker_core.invoke method_str args_transit
        | _ ->
            serialize
