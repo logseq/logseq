@@ -845,6 +845,16 @@ let measure store id ~scale =
       let w,h=layout.lay_width,layout.lay_height in
       pad_size store id ~scale (w *. scale, h *. scale)
 
+(* A lone text leaf can size the formula column after wrapping without
+   reserving width that another inline item in the same row may need. *)
+let rec fills_display_math_prose store id =
+  match Option.bind (Lui_store.parent store id) (Lui_store.find_opt store) with
+  | Some parent when Lui_store.node_child_count parent = 1 ->
+      let parent = Lui_store.node_id parent in
+      Lui_query.data_attr store parent Render_inline.display_math_prose_attr = Some "true"
+      || fills_display_math_prose store parent
+  | _ -> false
+
 (* Device-pixel (w, h) of an arbitrary string in node [id]'s font —
    the caret offset and the composition overlay measure through this
    so they stay consistent with what [text_ops] paints. [width] is an
@@ -860,9 +870,15 @@ let measure_text ?(width = 0.) t id s =
       if code || inherited_str store id "white-space" = Some "nowrap" then 0.
       else if Float.is_finite width && width > 0. then width /. scale else 0.
     in
-    let w, h = Lui_text.Cache.measure (layout_cache t id) ~width
+    let layout = Lui_text.Cache.layout (layout_cache t id) ~width
       ?line_height:(cached_line_height t store id) (cached_font t store id) s in
-    (w *. scale, h *. scale)
+    let w =
+      if width > 0. && Array.length layout.lay_lines > 1
+         && Lui_store.kind store id = "text" && not (String.contains s '\n')
+         && fills_display_math_prose store id
+      then width
+      else layout.lay_width in
+    (w *. scale, layout.lay_height *. scale)
 
 let folded_text id source =
   match Logseq_codemirror.folding ~node:id source with
