@@ -534,8 +534,7 @@ let button_rects ctx attrs r =
   let rec place x remaining widths acc =
     match remaining, widths with
     | name :: rest, width :: width_rest ->
-        let height = if name = "close" then size else width in
-        place (x +. width +. gap) rest width_rest ((name, rect x y width height) :: acc)
+        place (x +. width +. gap) rest width_rest ((name, rect x y width size) :: acc)
     | _ -> List.rev acc
   in
   place start names widths []
@@ -603,64 +602,101 @@ let menu_ops ctx node_id frame attrs menu fg alpha =
        (List.mapi (fun index item -> (index, item)) (menu_actions menu))
 
 
-let settings_rows attrs =
-  [ "theme:light"; "theme:warm"; "theme:dark"; "flag:dashed"; "flag:colored"; "flag:automenu" ]
+let theme_names = [ "light"; "warm"; "dark" ]
+let flag_names = [ "dashed"; "colored"; "automenu" ]
 
 let settings_frame ctx frame =
   let s = ctx.Lui_paint.scale in
-  let w = 252. *. s in
-  rect (frame.x +. frame.w -. w -. (10. *. s)) (frame.y +. (44. *. s)) w (150. *. s)
+  let w = 235. *. s in
+  rect (frame.x +. frame.w -. w -. (10. *. s)) (frame.y +. (44. *. s)) w (142. *. s)
 
-let settings_row_rect ctx frame index =
+let theme_picker_rect ctx frame =
   let outer = settings_frame ctx frame in
-  rect (outer.x +. (8. *. ctx.Lui_paint.scale))
-    (outer.y +. (8. *. ctx.Lui_paint.scale) +. (float index *. 22. *. ctx.Lui_paint.scale))
-    (outer.w -. (16. *. ctx.Lui_paint.scale)) (20. *. ctx.Lui_paint.scale)
+  rect (outer.x +. (10. *. ctx.Lui_paint.scale)) (outer.y +. (12. *. ctx.Lui_paint.scale))
+    (outer.w -. (20. *. ctx.Lui_paint.scale)) (30. *. ctx.Lui_paint.scale)
 
-let settings_hit ctx frame attrs x y =
+let theme_circle_rect ctx frame index =
+  let picker = theme_picker_rect ctx frame in
+  let s = ctx.Lui_paint.scale in
+  let diameter = 30. *. s in
+  let center = picker.x +. (picker.w *. (float index +. 0.5) /. 3.) in
+  rect (center -. (diameter /. 2.)) (picker.y +. ((picker.h -. diameter) /. 2.)) diameter diameter
+
+let settings_flag_rect ctx frame index =
+  let outer = settings_frame ctx frame in
+  let s = ctx.Lui_paint.scale in
+  rect (outer.x +. (10. *. s)) (outer.y +. (56. *. s) +. (float index *. 25. *. s))
+    (outer.w -. (20. *. s)) (22. *. s)
+
+let settings_hit ctx frame x y =
   let outer = settings_frame ctx frame in
   if inside outer x y then
-    let rec find index = function
-      | [] -> Some "inside"
-      | action :: rest ->
-          if inside (settings_row_rect ctx frame index) x y then Some action else find (index + 1) rest
-    in
-    find 0 (settings_rows attrs)
+    let picker = theme_picker_rect ctx frame in
+    if inside picker x y then
+      let index = min 2 (max 0 (int_of_float (((x -. picker.x) /. picker.w) *. 3.))) in
+      Some ("theme:" ^ List.nth theme_names index)
+    else
+      let rec find index = function
+        | [] -> Some "inside"
+        | name :: rest ->
+            if inside (settings_flag_rect ctx frame index) x y then Some ("flag:" ^ name)
+            else find (index + 1) rest
+      in
+      find 0 flag_names
   else None
+
+let switch_ops r on alpha =
+  let h = Float.min 16. (r.h -. 4.) in
+  let w = 30. in
+  let x = r.x +. r.w -. w in
+  let y = r.y +. ((r.h -. h) /. 2.) in
+  let track = if on then color 59 130 246 220 else color 120 120 128 90 in
+  let knob_x = if on then x +. w -. h +. 2. else x +. 2. in
+  [ rounded_fill track (h /. 2.) (rect x y w h) alpha;
+    rounded_fill (color 255 255 255 245) ((h -. 4.) /. 2.) (rect knob_x (y +. 2.) (h -. 4.) (h -. 4.)) alpha ]
 
 let settings_ops ctx node_id frame attrs fg alpha =
   let dark = Theme_vars.current_dark () in
   let outer = settings_frame ctx frame in
   let bg = if dark then color 39 39 42 245 else color 255 255 255 245 in
-  let line = if dark then color 82 82 91 160 else color 212 212 216 160 in
-  let row_op index action =
-    let r = settings_row_rect ctx frame index in
-    match String.split_on_char ':' action with
-    | [ "theme"; theme ] ->
-        let cx = r.x +. 8. in
-        let cy = r.y +. (r.h /. 2.) in
-        let swatch =
-          match theme with
-          | "warm" -> color 249 239 219 255
-          | "dark" -> color 8 55 68 255
-          | _ -> color 255 255 255 255
-        in
-        let check = if attrs.theme = theme then label_ops ctx node_id r "✓" fg alpha else [] in
-        (check @ [ rounded_fill swatch 5. (rect cx (cy -. 5.) 10. 10.) alpha ])
-    | [ "flag"; name ] ->
-        let on =
-          match name with
-          | "dashed" -> attrs.dashed
-          | "colored" -> attrs.colored
-          | _ -> attrs.automenu
-        in
-        let mark = if on then "✓ " else "  " in
-        label_ops ctx node_id r (mark ^ label_of attrs name name) fg alpha
-    | _ -> []
+  let line = if dark then color 82 82 91 160 else color 199 199 199 180 in
+  let theme_ops =
+    List.concat
+      (List.mapi
+         (fun index theme ->
+           let r = theme_circle_rect ctx frame index in
+           let swatch =
+             match theme with
+             | "warm" -> color 249 239 219 255
+             | "dark" -> color 10 66 81 255
+             | _ -> color 255 255 255 255
+           in
+           let check_color = if theme = "dark" then color 255 255 255 255 else fg in
+           rounded_fill line (r.w /. 2.) r alpha
+           :: rounded_fill swatch ((r.w -. 2.) /. 2.)
+                (rect (r.x +. 1.) (r.y +. 1.) (r.w -. 2.) (r.h -. 2.)) alpha
+           :: if attrs.theme = theme then label_ops ctx node_id r "✓" check_color alpha else [])
+         theme_names)
+  in
+  let flag_ops =
+    List.concat
+      (List.mapi
+         (fun index name ->
+           let r = settings_flag_rect ctx frame index in
+           let on =
+             match name with
+             | "dashed" -> attrs.dashed
+             | "colored" -> attrs.colored
+             | _ -> attrs.automenu
+           in
+           let label_r = rect r.x r.y (r.w -. 36.) r.h in
+           label_ops ctx node_id label_r (label_of attrs name name) fg alpha @ switch_ops r on alpha)
+         flag_names)
   in
   solid_fill line outer alpha
-  :: solid_fill bg (rect (outer.x +. 1.) (outer.y +. 1.) (outer.w -. 2.) (outer.h -. 2.)) alpha
-  :: List.concat (List.mapi row_op (settings_rows attrs))
+  :: rounded_fill bg (8. *. ctx.Lui_paint.scale)
+       (rect (outer.x +. 1.) (outer.y +. 1.) (outer.w -. 2.) (outer.h -. 2.)) alpha
+  :: theme_ops @ flag_ops
 
 let paint ctx store node frame =
   let id = Lui_store.node_id node in
@@ -1179,7 +1215,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                                  pending_text = None; pending_area = None; menu_x = dx; menu_y = dy }
                        | None ->
                        if state.settings_open then (
-                         match settings_hit host_ctx frame attrs dx dy with
+                         match settings_hit host_ctx frame dx dy with
                          | Some action ->
                              state.settings_open <- false;
                              (match String.split_on_char ':' action with
