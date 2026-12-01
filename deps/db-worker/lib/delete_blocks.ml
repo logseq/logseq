@@ -260,6 +260,50 @@ let block_subtree_entities (root : entity) : entity list =
   in
   loop [ root ] Int_set.empty []
 
+let changes_parent = function
+  | Add (_, "block/parent", _) | Retract (_, "block/parent", _)
+  | RetractAttr (_, "block/parent") | CompareAndSet (_, "block/parent", _, _) -> true
+  | Entity e -> List.mem_assoc "block/parent" e.attrs
+  | Raw_datom d -> d.a = "block/parent"
+  | _ -> false
+
+let wire_changes_parent = function
+  | Wire.Array (Wire.Keyword op :: _ :: Wire.Keyword "block/parent" :: _)
+  | Wire.List (Wire.Keyword op :: _ :: Wire.Keyword "block/parent" :: _) ->
+      op = "db/add" || op = "db/retract" || op = "db/cas" || op = "db.fn/cas"
+  | Wire.Map attrs -> List.mem_assoc (Wire.Keyword "block/parent") attrs
+  | _ -> false
+
+let detached_ids db tx_ops candidate_ids =
+  if candidate_ids = [] || not (List.exists changes_parent tx_ops) then candidate_ids
+  else
+    let db_after = Datascript.db_with tx_ops db in
+    let attached_by_id = Hashtbl.create 16 in
+    let attached id =
+      let rec walk id seen path =
+        match Hashtbl.find_opt attached_by_id id with
+        | Some result -> result, path
+        | None when Int_set.mem id seen -> false, path
+        | None ->
+            let path = id :: path in
+            match Ldb.ent_of_id db_after id with
+            | Some entity when Ldb.is_page_anchor entity -> true, path
+            | Some entity ->
+                (match Ldb.value entity "block/parent" with
+                 | Some (Ref parent) -> walk parent (Int_set.add id seen) path
+                 | _ -> false, path)
+            | None -> false, path
+      in
+      let result, path = walk id Int_set.empty [] in
+      List.iter (fun id -> Hashtbl.replace attached_by_id id result) path;
+      result
+    in
+    List.filter (fun id -> not (attached id)) candidate_ids
+
+let detached_wire_ids db ~tx_ops_of_tx_data items candidate_ids =
+  if candidate_ids = [] || not (List.exists wire_changes_parent items) then candidate_ids
+  else detached_ids db (tx_ops_of_tx_data db items) candidate_ids
+
 let expand_delete_blocks_tx (db : db) (txs : tx_op list) ~(outliner_op : string)
     : tx_op list =
   if outliner_op = "delete-blocks" then
@@ -267,7 +311,9 @@ let expand_delete_blocks_tx (db : db) (txs : tx_op list) ~(outliner_op : string)
       retracted_entities db txs
       |> List.filter block_entity
       |> List.concat_map block_subtree_entities
-      |> List.map (fun e -> RetractEntity (Entity_id e.id))
+      |> List.map (fun e -> e.id)
+      |> detached_ids db txs
+      |> List.map (fun id -> RetractEntity (Entity_id id))
     in
     let all = txs @ subtree_tx in
     distinct_txs all

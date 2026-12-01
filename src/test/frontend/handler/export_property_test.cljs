@@ -46,7 +46,7 @@
                                nil))]
       (is (= (str "  deadline:: " expected-datetime "\n"
                   "  P1:: hello")
-             (@#'common-file/block-properties-content nil {} "  " {}))))))
+             (@#'common-file/block-properties-content nil {} 1 {} {}))))))
 
 (deftest default-property-value-children-are-exported
   (let [conn (db-test/create-conn-with-blocks

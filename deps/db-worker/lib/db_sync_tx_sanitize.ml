@@ -405,12 +405,7 @@ let derive_block_page_fixups (db : db) (tx_data : value list)
           | Some e -> (
               match entity db (Entity_id e) with
               | Some ent ->
-                  Ldb.is_page ent
-                  (* name/ident-bearing entities are page anchors too —
-                     a resurrected page shell can lack its class tags
-                     yet still own children via :db/id fallback *)
-                  || Ldb.value ent "block/name" <> None
-                  || Ldb.ident_of ent <> None
+                  Ldb.is_page_anchor ent
               | None -> false)
           | None -> false)
     in
@@ -702,9 +697,16 @@ let sanitize_tx ?(drop_missing_retract_ops = false)
   in
   let missing_retract_eids =
     Int_set.diff descendant_retract_eids preserved_eids
-    |> Int_set.elements |> List.sort compare
+    |> Int_set.elements
   in
-  let dead_eids = Int_set.union retract_eids descendant_retract_eids in
+  let missing_retract_eids =
+    if missing_retract_eids = [] then []
+    else
+      Delete_blocks.detached_wire_ids db
+        ~tx_ops_of_tx_data:Db_transact.tx_ops_of_tx_data
+        (List.map Ds_wire.transit_of_value tx_data) missing_retract_eids
+  in
+  let dead_eids = List.fold_left (fun ids id -> Int_set.add id ids) retract_eids missing_retract_eids in
   tx_data
   @ List.map
       (fun eid -> Vector [ Keyword "db/retractEntity"; Ref eid ])

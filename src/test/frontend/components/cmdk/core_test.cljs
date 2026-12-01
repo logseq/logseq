@@ -205,12 +205,18 @@
 (deftest load-results-current-page-passes-page-opt-test
   (async done
     (let [page-uuid #uuid "00000000-0000-0000-0000-0000000000bb"
+          block-uuid #uuid "00000000-0000-0000-0000-0000000000bc"
           captured (atom nil)
           results (atom {:current-page {:status :idle}})
           state {::cmdk/input (atom "shared term")
                  ::cmdk/results results}]
       (-> (p/with-redefs [state/get-current-repo (constantly "repo-a")
-                          state/get-current-page (constantly page-uuid)
+                          state/get-current-page (constantly block-uuid)
+                          state/<invoke-db-worker
+                          (fn [_method _repo _pattern ref]
+                            (is (= [:block/uuid block-uuid] ref))
+                            (p/resolved {:block/uuid block-uuid
+                                         :block/page {:block/uuid page-uuid}}))
                           search/block-search
                           (fn [_repo _q opts]
                             (reset! captured opts)
@@ -219,7 +225,7 @@
                 (p/then
                  (fn []
                    (is (= (str page-uuid) (:page @captured))
-                       "Search only current page must send :page to the worker search options")))))
+                       "Search only current page must scope a zoomed block to its host page")))))
           (p/catch
            (fn [error]
              (is false (str error))))
@@ -356,4 +362,36 @@
           (p/catch
            (fn [error]
              (is false (str error))))
+          (p/finally done)))))
+
+(deftest load-results-current-page-scopes-search-to-owning-page-test
+  (async done
+    (let [page-uuid #uuid "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+          block-uuid #uuid "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+          search-pages (atom [])
+          results (atom {})
+          search-state {::cmdk/input (atom "needle")
+                        ::cmdk/results results
+                        ::cmdk/filter (atom {:group :current-page})}]
+      (-> (p/with-redefs [state/get-current-repo (constantly "repo")
+                          state/get-current-page (constantly "Page A")
+                          state/<invoke-db-worker
+                          (fn [_ _ _ lookup-ref]
+                            (p/resolved
+                             (get {[:block/name "page a"] {:block/uuid page-uuid}
+                                   [:block/uuid block-uuid] {:block/uuid block-uuid
+                                                            :block/page {:block/uuid page-uuid}}}
+                                  lookup-ref)))
+                          search/block-search
+                          (fn [_ _ opts]
+                            (swap! search-pages conj (:page opts))
+                            (p/resolved {:items [] :matched-count 0}))]
+            (p/do!
+             (cmdk/load-results :current-page search-state)
+             (p/with-redefs [state/get-current-page (constantly (str block-uuid))]
+               (cmdk/load-results :current-page search-state))))
+          (p/then
+           (fn []
+             (is (= [(str page-uuid) (str page-uuid)] @search-pages))))
+          (p/catch (fn [error] (is false (str error))))
           (p/finally done)))))

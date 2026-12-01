@@ -12,10 +12,12 @@
             [logseq.db-sync.storage :as storage]
             [logseq.db-sync.tx-sanitize :as tx-sanitize]
             [logseq.db-sync.worker.http :as http]
+            [logseq.db-sync.worker.handler.discussion-push :as discussion-push]
             [logseq.db-sync.worker.handler.semantic :as semantic-handler]
             [logseq.db-sync.worker.routes.semantic :as semantic-routes]
             [logseq.db-sync.worker.routes.sync :as sync-routes]
             [logseq.db-sync.worker.ws :as ws]
+            [logseq.db.common.delete-blocks :as delete-blocks]
             [promesa.core :as p]))
 
 (def ^:private snapshot-download-batch-size 10000)
@@ -409,9 +411,7 @@
              (contains? replaced [entity attr]))
         (conj [::value-replacement entity attr])))
 
-    (and (vector? item)
-         (contains? #{:db/retractEntity :db.fn/retractEntity} (first item))
-         (= 2 (count item))
+    (and (tx-sanitize/retract-entity-op? item)
          (tempid? (second item)))
     #{(second item)}
 
@@ -432,8 +432,16 @@
         (recur (next remaining) [[start end]]))
       merged)))
 
+(defn- delete-reparent-range
+  [tx-data]
+  (let [retract-index (first (keep-indexed #(when (tx-sanitize/retract-entity-op? %2) %1) tx-data))
+        parent-index (last (keep-indexed #(when (delete-blocks/parent-op? %2) %1) tx-data))]
+    ;; A chunk must see the moves that keep descendants of a retracted block alive.
+    (when (and retract-index parent-index (< retract-index parent-index))
+      [retract-index parent-index])))
+
 (defn- group-range-by-start
-  [db tx-data]
+  [db tx-data outliner-op]
   (let [replaced (replaced-value-attrs db tx-data)
         ranges-by-key
         (reduce-kv
@@ -446,9 +454,12 @@
                    acc
                    (tx-item-group-keys db replaced item)))
          {}
-         tx-data)]
+         tx-data)
+        delete-range (when (contains? delete-outliner-ops outliner-op)
+                       (delete-reparent-range tx-data))
+        ranges (cond-> (vals ranges-by-key) delete-range (conj delete-range))]
     (into {} (map (fn [[start end]] [start end])
-                  (merge-ranges (vals ranges-by-key))))))
+                  (merge-ranges ranges)))))
 
 (defn- next-ordered-tx-group
   [tx-data range-by-start idx]
@@ -461,10 +472,10 @@
   (into items group))
 
 (defn- reduce-ordered-tx-chunks
-  [db f init tx-data]
+  [db outliner-op f init tx-data]
   (let [tx-data (vec tx-data)
         item-count (count tx-data)
-        range-by-start (group-range-by-start db tx-data)]
+        range-by-start (group-range-by-start db tx-data outliner-op)]
     (loop [idx 0
            chunk []
            acc init]
@@ -524,6 +535,7 @@
       (try
         (reduce-ordered-tx-chunks
          db-before
+         outliner-op
          (fn [_ chunk]
            (vswap! chunk-count inc)
            (ldb/transact! conn
@@ -633,14 +645,34 @@
 (defn- apply-tx! [^js self tx-entries request-context]
   (let [sql (.-sql self)]
     (ensure-conn! self)
-    (let [conn (.-conn self)]
+    (let [conn (.-conn self)
+          env (.-env self)
+          {:keys [account graph-id]} request-context
+          push? (and account env (discussion-push/enabled? env))
+          apply-entry (fn [entry]
+                        (if-not push?
+                          (apply-tx-entry! self conn entry request-context)
+                          (let [events (volatile! [])]
+                            (d/listen! conn ::discussion-push
+                                       (fn [{:keys [db-before db-after tx-data]}]
+                                         (vswap! events into
+                                                 (discussion-push/event-routes db-before db-after tx-data account))))
+                            (try
+                              (let [applied? (apply-tx-entry! self conn entry request-context)]
+                                (when-let [queue (discussion-push/<queue-events! env graph-id account @events)]
+                                  (.waitUntil (.-state self)
+                                              (p/catch queue (fn [_]
+                                                               (log/warn :db-sync/discussion-push-queue-failed
+                                                                         {:graph-id graph-id})))))
+                                applied?)
+                              (finally (d/unlisten! conn ::discussion-push))))))]
       (loop [remaining tx-entries
              applied? false
              successful-tx-ids []]
         (if-let [tx-entry (first remaining)]
           (let [tx-id (:tx-id tx-entry)
                 applied-entry? (try
-                                 (boolean (apply-tx-entry! self conn tx-entry request-context))
+                                 (boolean (apply-entry tx-entry))
                                  (catch :default e
                                    (log/error :db-sync/transact-failed e)
                                    (let [missing-block-uuids (missing-block-uuids-from-error e)]
@@ -842,6 +874,7 @@
                          (http/json-response :sync/tx-batch
                                              (handle-tx-batch! self nil txs t-before
                                                                {:graph-id graph-id
+                                                                :account (.get (.-headers request) "x-logseq-sync-account")
                                                                 :client-revision client-revision}))))
                      (http/bad-request "invalid tx")))))))))
 

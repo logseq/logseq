@@ -152,6 +152,9 @@ let asset (e : entity) = Option.is_some (value e "logseq.property.asset/type")
 let is_page (e : entity) =
   internal_page e || is_journal e || is_class e || is_property e
 
+let is_page_anchor e =
+  is_page e || Option.is_some (value e "block/name") || Option.is_some (ident_of e)
+
 (* entity-util/some-parent — first Some (f parent) walking the
    :block/parent chain, closest parent first; stops on a parentless
    entity or a cycle. *)

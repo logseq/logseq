@@ -463,7 +463,7 @@ let () =
     | _ -> -999
   in
   check "query-custom between rule + :today"
-    (res = Printf.sprintf "[[%d]]" jblock_id);
+    (res = Transit_codec.to_string (Wire.Set [Wire.Array [Wire.Int jblock_id]]));
 
   (* task-spent-time *)
   let b1_id =

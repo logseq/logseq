@@ -354,12 +354,21 @@ let rec arg_ok (spec : op_arg_spec) (v : Wire.t) : bool =
        | Wire.Array xs | Wire.List xs -> List.for_all (arg_ok s) xs
        | _ -> false)
 
+let save_input = "logseq.outliner/save-block-input"
+let insert_input = "logseq.outliner/insert-blocks-input"
+let preview_ops = "logseq.outliner/preview-ops"
+
+let canonical_op op =
+  if op = save_input then "save-block"
+  else if op = insert_input then "insert-blocks"
+  else op
+
 let validate_ops (raw_entries : Wire.t list) : unit =
   List.iter
     (fun entry ->
       match op_of_entry entry with
       | Some (op, args) ->
-          (match List.assoc_opt op op_args_spec with
+          (match List.assoc_opt (canonical_op op) op_args_spec with
            | Some specs
              when List.length args = List.length specs
                   && List.for_all2 arg_ok specs args ->
@@ -377,6 +386,175 @@ let get_block_ids (w : Wire.t) : Wire.t list =
   match w with
   | Wire.Array xs | Wire.List xs | Wire.Set xs -> xs
   | _ -> []
+
+let create_input_page ?(record_op = ignore) conn ~class_ title =
+  let page = Outliner_page.create (Conn.db conn) title ~split_namespace:true ~class_ () in
+  let _, uuid = Outliner_page.create_bang conn title ~opts:(fun () -> page) () in
+  (match page.tx_data, page.tx_meta, uuid with
+   | _ :: _, meta, Some uuid
+     when List.assoc_opt "outliner-op" meta = Some (Wire.Keyword "create-page") ->
+       record_op (Wire.Array
+         [ Wire.Keyword "create-page"
+         ; Wire.Array [ Wire.String title; Wire.kw_map
+             [ "uuid", Wire.Uuid uuid
+             ; "class?", Wire.Bool class_
+             ; "split-namespace?", Wire.Bool true ] ] ])
+   | _ -> ());
+  Option.bind uuid (entity_of_uuid (Conn.db conn))
+
+let input_heading = Regexp.compile "^(#{1,6})\\s+"
+
+let parse_block_input conn ~record_op wire =
+  let block = block_map_of_wire wire in
+  let title =
+    match Block_map.attr_value block "block/title" with
+    | Some (String title) -> title
+    | _ -> raise (Invalid_outliner_op "block input requires a string title")
+  in
+  let existing =
+    Option.bind (Option.bind (Wire.get "block/uuid" wire) Wire.as_uuid)
+      (entity_of_uuid (Conn.db conn))
+  in
+  let source_uuid = Option.bind (Wire.get "block/uuid" wire) Wire.as_uuid in
+  let attr key = Option.bind existing (fun e -> Ldb.value e key) in
+  let display_key = "logseq.property.node/display-type" in
+  let display =
+    match Block_map.attr_value block display_key with
+    | Some _ as display -> display
+    | None -> attr display_key
+  in
+  let trimmed = Unicode.trim title in
+  let block, title =
+    match display with
+    | Some (Keyword ("code" | "math")) -> (block, title)
+    | _ ->
+        let trimmed = Common_util.str_triml title in
+        (match Regexp.exec input_heading trimmed with
+         | Some m ->
+             let heading = Option.get m.groups.(1) in
+             ( Block_map.put block "logseq.property/heading"
+                 (Int64 (Int64.of_int (String.length heading)))
+             , Common_util.clear_markdown_heading trimmed )
+         | None -> (block, title))
+  in
+  let ast =
+    if display = Some (Keyword "code")
+       || not (String.exists (String.contains "#[]()`${<>") title)
+    then []
+    else
+      Gp_mldoc.to_db_edn ~content:(Unicode.trim title) ~format:"markdown"
+      |> Clj_value.coll_items
+      |> List.filter_map (function Vector (node :: _) -> Some node | _ -> None)
+  in
+  let block, title, ast =
+    match display, ast with
+    | (None | Some (Keyword "math")), [ Vector [ String "Displayed_Math"; String formula ] ]
+      when String.starts_with ~prefix:"$$" trimmed && String.ends_with ~suffix:"$$" trimmed ->
+        (Block_map.put block display_key (Keyword "math"), Unicode.trim formula, [])
+    | None, [ Vector [ String "Src"; source ] ]
+      when String.starts_with ~prefix:"```" trimmed && String.ends_with ~suffix:"```" trimmed ->
+        let block = Block_map.put block display_key (Keyword "code") in
+        let block =
+          match Clj_value.map_get_str source "language" with
+          | Some lang when lang <> "" ->
+              Block_map.put block "logseq.property.code/lang" (String lang)
+          | _ -> block
+        in
+        let code =
+          Clj_value.map_get source "lines" |> Clj_value.coll_items
+          |> List.filter_map (function String line -> Some line | _ -> None)
+          |> String.concat ""
+          |> Common_util.regex_replace (Regexp.compile "\\r?\\n$") ~replacement:""
+        in
+        (block, code, [])
+    | Some _, _ -> (block, title, [])
+    | None, _ -> (block, title, ast)
+  in
+  let cached = Hashtbl.create 8 in
+  Option.iter (fun e ->
+      Ldb.ref_ents e "block/refs"
+      |> List.iter (fun ref_ ->
+          Option.iter (fun title -> Hashtbl.replace cached title ref_)
+            (Ldb.string_value ref_ "block/title")))
+    existing;
+  let names = ref [] and tags = Hashtbl.create 8 in
+  List.iter
+    (fun node ->
+      ignore (Gp_block.prewalk (fun form ->
+          (match Gp_block.get_tag form with
+           | Some raw_tag ->
+               let tag = Gp_text.page_ref_un_brackets raw_tag in
+               if Common_util.tag_valid tag then Hashtbl.replace tags tag ()
+           | None -> ());
+          (match Gp_block.get_page_reference form "markdown" with
+           | Some (String name) when Unicode.trim name <> "" -> names := name :: !names
+           | _ -> ());
+          form) node))
+    ast;
+  let inline_tags = ref [] in
+  let ref_of_entity ?original_name e =
+    let attrs =
+      List.filter_map (fun key ->
+          Option.map (fun v -> Keyword key, v) (Ldb.value e key))
+        [ "block/uuid"; "block/title"; "block/name"; "db/ident" ]
+    in
+    Map (match original_name with
+         | Some name -> (Keyword "block.temp/original-page-name", String name) :: attrs
+         | None -> attrs)
+  in
+  let refs =
+    List.rev !names |> Common_util.distinct_by Fun.id
+    |> List.filter_map (fun name ->
+        let class_ = Hashtbl.mem tags name in
+        if Common_util.uuid_string name then
+          if Some name = source_uuid then None
+          else
+            (* Keep the name of existing pages so save-block's orphan
+               cleanup recognizes that a UUID link still references them. *)
+            (match entity_of_uuid (Conn.db conn) name with
+             | Some e when Ldb.is_page e ->
+                 let ref_ = ref_of_entity e in
+                 if class_ then inline_tags := ref_ :: !inline_tags;
+                 Some ref_
+             | _ -> Some (Vector [ Keyword "block/uuid"; Uuid name ]))
+        else
+          let entity = match Hashtbl.find_opt cached name with
+            | Some _ as found -> found
+            | None -> create_input_page ~record_op conn ~class_ name
+          in
+          Option.bind entity (fun e ->
+            match Ldb.uuid_value e "block/uuid" with
+            | Some uuid when Some uuid <> source_uuid ->
+                let ref_ = ref_of_entity ~original_name:name e in
+                if class_ then inline_tags := ref_ :: !inline_tags;
+                Some ref_
+            | _ -> None))
+  in
+  let ref_key r =
+    match r with
+    | Vector [ Keyword "block/uuid"; Uuid uuid ] -> Uuid uuid
+    | Map _ -> Clj_value.map_get r "block/uuid"
+    | _ -> r
+  in
+  let refs =
+    Common_util.distinct_by ref_key (refs @ Gp_block.extract_block_refs ast)
+    |> List.filter (fun ref_ ->
+         match source_uuid with Some uuid -> ref_key ref_ <> Uuid uuid | None -> true)
+  in
+  let explicit_tags =
+    match Block_map.attr_value block "block/tags" with
+    | Some (Vector xs | List xs | Set xs) -> xs
+    | Some tag -> [ tag ]
+    | None -> []
+  in
+  block
+  |> fun b -> Block_map.put b "block/title"
+       (String (Db_content.title_ref_to_id_ref title refs))
+  |> fun b -> Block_map.put b "block/refs"
+       (Vector refs)
+  |> fun b -> Block_map.put b "block/tags"
+       (Vector (Common_util.distinct_by Fun.id (explicit_tags @ List.rev !inline_tags)))
+  |> Block_map.to_transit
 
 (* apply-op! — returns the op result wire value (or None) *)
 let apply_op (conn : conn) (opts' : Wire.t) (op : string) (args : Wire.t list)
@@ -663,19 +841,20 @@ let apply_op (conn : conn) (opts' : Wire.t) (op : string) (args : Wire.t list)
    :transform-tx-meta #(assoc % :outliner-ops @semantic-ops) — the
    temp-conn batch is inlined here because Db_tx's version takes no
    transform hook (db_tx.ml is outside this port's ownership). *)
-let apply_ops (conn : conn) (ops : Wire.t) (opts : Wire.t) : Wire.t =
+let apply_batch (conn : conn) (ops : Wire.t) (opts : Wire.t) : Wire.t =
   let raw_entries =
     match ops with
     | Wire.Array xs | Wire.List xs -> xs
     | _ -> raise (Invalid_outliner_op "ops must be a vector")
   in
   validate_ops raw_entries;
-  let op_entries = List.filter_map op_of_entry raw_entries in
+  let op_entries = List.map (fun entry -> (entry, Option.get (op_of_entry entry))) raw_entries in
+  let op_entry op args = Wire.Array [ Wire.Keyword op; Wire.Array args ] in
   let single_op_outliner_op =
-    match op_entries with [ (op, _) ] -> Some op | _ -> None
+    match op_entries with [ (_, (op, _)) ] -> Some (canonical_op op) | _ -> None
   in
   let import_edn_op =
-    List.exists (fun (op, _) -> op = "batch-import-edn") op_entries
+    List.exists (fun (_, (op, _)) -> op = "batch-import-edn") op_entries
   in
   (* opts' enrichment — cljs master: :transact-opts {:conn conn}
      :local-tx? :db-sync/tx-id; :outliner-ops is no longer carried in
@@ -700,11 +879,13 @@ let apply_ops (conn : conn) (ops : Wire.t) (opts : Wire.t) : Wire.t =
   in
   (* tx-meta for the batch = opts' minus internal keys *)
   let tx_meta_wire =
-    Cljs_map.dissoc_list opts' [ "additional-tx"; "transact-opts"; "current-block" ]
+    Cljs_map.dissoc_list opts'
+      [ "additional-tx"; "transact-opts"; "current-block"; "logseq.outliner.input/parse-options" ]
   in
   let tx_meta = Ds_wire.tx_meta_of_transit tx_meta_wire in
   let result_ref = ref Wire.Nil in
   let semantic_ops : Wire.t list ref = ref [] in
+  let record_op op = semantic_ops := op :: !semantic_ops in
   (* cljs [_ [blocks target-id insert-opts]] destructure of
      (first (get-in result [:tx-meta :outliner-ops])) *)
   let insert_history_args (result : Wire.t) : Wire.t list option =
@@ -728,9 +909,22 @@ let apply_ops (conn : conn) (ops : Wire.t) (opts : Wire.t) : Wire.t =
   let tx_data =
     Db_tx.with_temp_conn_cleanup temp key (fun () ->
         List.iter
-          (fun entry ->
-            match op_of_entry entry with
-            | Some (op, args) -> (
+          (fun (entry, (input_op, args)) ->
+                let op = canonical_op input_op in
+                let require_block kind uuid =
+                  if Option.bind (Wire.as_uuid uuid) (entity_of_uuid (Conn.db temp)) = None then
+                    raise (Invalid_outliner_op ("Block " ^ kind ^ " does not exist"))
+                in
+                let args =
+                  match args with
+                  | [ block; opts ] when input_op = save_input ->
+                      require_block "source" (Option.value (Wire.get "block/uuid" block) ~default:Wire.Nil);
+                      [ parse_block_input temp ~record_op block; opts ]
+                  | [ blocks; target; opts ] when input_op = insert_input ->
+                      require_block "target" target;
+                      [ Wire.Array (List.map (parse_block_input temp ~record_op) (Wire.as_seq blocks)); target; opts ]
+                  | _ -> args
+                in
                 let result = apply_op temp opts' op args in
                 (match result with
                  | Some v -> result_ref := v
@@ -765,14 +959,13 @@ let apply_ops (conn : conn) (ops : Wire.t) (opts : Wire.t) : Wire.t =
                                 ; Cljs_map.assoc insert_opts "template-blocks"
                                     blocks ] ])
                         result
-                  | _ -> Some entry
+                  | _ -> Some (if op = input_op then entry else op_entry op args)
                 in
                 match op_entry' with
                 | Some e when List.mem op semantic_outliner_op_names ->
-                    semantic_ops := e :: !semantic_ops
+                    record_op e
                 | _ -> ())
-            | None -> ())
-          raw_entries;
+          op_entries;
         (match Cljs_map.get opts' "additional-tx" with
          | Some (Wire.Array txs) | Some (Wire.List txs) when txs <> [] ->
              let tx_ops =
@@ -796,6 +989,76 @@ let apply_ops (conn : conn) (ops : Wire.t) (opts : Wire.t) : Wire.t =
          conn
          (List.map (fun d -> Raw_datom d) tx_data));
   !result_ref
+
+let preview_batch conn ops opts =
+  let before = Conn.db conn in
+  let preview = conn_from_db { before with storage_ref = None } in
+  let flags = Db_tx.flags_of preview in
+  flags.skip_store <- true;
+  flags.skip_validate <- true;
+  let pages = Hashtbl.create 16 in
+  let key = listen preview "preview-pages" (fun (r : tx_report) ->
+      List.iter (fun (d : datom) ->
+          if d.added && d.a = "block/name" then Hashtbl.replace pages d.e ())
+        r.tx_data)
+  in
+  let page title =
+    let db = Conn.db preview in
+    let matches =
+      datoms db Avet ~a:"block/name" ~v:(String (Common_util.page_name_sanity_lc title)) ()
+      |> Seq.filter_map (fun (d : datom) -> Ldb.ent_of_id db d.e) |> List.of_seq
+    in
+    if matches <> [] && List.for_all Ldb.recycled matches then
+      raise (Invalid_outliner_op "page is recycled");
+    match create_input_page preview ~class_:false title with
+    | Some page -> page
+    | None -> raise (Invalid_outliner_op ("Cannot resolve page " ^ title))
+  in
+  let rec resolve = function
+    | Wire.Array [ Wire.Keyword "block/name"; Wire.String title ]
+    | Wire.List [ Wire.Keyword "block/name"; Wire.String title ] ->
+        Wire.Int (page title).id
+    | Wire.Array xs -> Wire.Array (List.map resolve xs)
+    | Wire.List xs -> Wire.List (List.map resolve xs)
+    | Wire.Set xs -> Wire.Set (List.map resolve xs)
+    | Wire.Map xs -> Wire.Map (List.map (fun (k, v) -> (resolve k, resolve v)) xs)
+    | v -> v
+  in
+  Db_tx.with_temp_conn_cleanup preview key (fun () ->
+      let ops =
+        List.map (fun entry ->
+            match op_of_entry entry with
+            | Some (op, [ blocks; (Wire.Array [ Wire.Keyword "block/name"; Wire.String title ]
+                                  | Wire.List [ Wire.Keyword "block/name"; Wire.String title ]); opts ])
+              when op = insert_input ->
+                let target = page title in
+                let uuid = Ldb.uuid_value target "block/uuid" |> Option.get in
+                resolve (Wire.Array [ Wire.Keyword op; Wire.Array [ blocks; Wire.Uuid uuid; opts ] ])
+            | _ -> resolve entry)
+          ops
+      in
+      ignore (apply_batch preview (Wire.Array ops) opts);
+      let db = Conn.db preview in
+      let names =
+        Hashtbl.to_seq_keys pages |> List.of_seq |> List.sort compare
+        |> List.filter_map (fun eid ->
+            let named db = Seq.uncons (datoms db Eavt ~e:eid ~a:"block/name" ()) <> None in
+            if named before || not (named db) then None
+            else
+              Option.bind (Ldb.ent_of_id db eid) (fun e ->
+                  Entity_view.get_title_with_parents (Entity_view.of_entity e)))
+        |> Common_util.distinct_by Fun.id |> List.map Wire.string
+      in
+      Wire.kw_map [ "would-create-pages", Wire.Array names ])
+
+let apply_ops conn ops opts =
+  match Wire.as_seq ops with
+  | entry :: _ when Wire.nth entry 0 = Some (Wire.Keyword preview_ops) ->
+      (match Wire.as_seq ops, op_of_entry entry with
+       | [ _ ], Some (_, [ (Wire.Array entries | Wire.List entries) ]) ->
+           preview_batch conn entries opts
+       | _ -> raise (Invalid_outliner_op "invalid preview ops"))
+  | _ -> apply_batch conn ops opts
 
 (* ---------- Sync_deps hook wiring ----------
    cljs callers of the outliner !-fns see the committed tx-report (the

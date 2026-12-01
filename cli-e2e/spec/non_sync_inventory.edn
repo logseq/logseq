@@ -89,6 +89,7 @@
              "--add-properties"
              "--remove-properties"
              "--page"
+             "--rename"
              "--name"
              "--type"
              "--cardinality"
@@ -160,10 +161,6 @@
   :doctor
   {:commands ["doctor"]
    :options ["--dev-script"]}
-
-  :agent
-  {:commands ["agent bridge"]
-   :options []}
 
   :completion
   {:commands ["completion"]

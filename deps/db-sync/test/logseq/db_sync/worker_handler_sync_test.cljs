@@ -1319,7 +1319,7 @@
                                                self (upload-request "broken.pdf" "Broken" 4
                                                                     (apply str (repeat 64 "b")))))
                             oversized-response (sync-handler/handle-http
-                                                self (upload-request "huge.zip" "Huge" 104857601
+                                                self (upload-request "huge.zip" "Huge" 209715201
                                                                      (apply str (repeat 64 "c"))))]
                      (is (= 201 (.-status create-response)))
                      (is (= "Photo" (:title create-body)))
@@ -2138,6 +2138,73 @@
       (is (nil? (d/entity @conn [:block/uuid parent-uuid])))
       (is (nil? (d/entity @conn [:block/uuid child-uuid])))
       (is (nil? (d/entity @conn [:block/uuid property-value-uuid]))))))
+
+(deftest tx-batch-delete-blocks-keeps-children-moved-out-of-deleted-block-test
+  (doseq [move-form [:lookup :map-tempid :vector-tempid :large-delete-first]]
+    (testing (name move-form)
+      (with-memory-sql
+        (fn [sql]
+          (let [conn (storage/open-conn sql)
+                self #js {:sql sql :conn conn :schema-ready true}
+                page-uuid (random-uuid)
+                prev-uuid (random-uuid)
+                merged-uuid (random-uuid)
+                moved-uuid (random-uuid)
+                grandchild-uuid (random-uuid)
+                concurrent-child-uuid (random-uuid)
+                now 1783043128375
+                block (fn [uuid parent-uuid order]
+                        {:block/uuid uuid
+                         :block/title (str uuid)
+                         :block/parent [:block/uuid parent-uuid]
+                         :block/page [:block/uuid page-uuid]
+                         :block/order order
+                         :block/created-at now
+                         :block/updated-at now})
+                page-ref [:block/uuid page-uuid]
+                prev-ref [:block/uuid prev-uuid]
+                moved-ref [:block/uuid moved-uuid]
+                delete-op [:db/retractEntity [:block/uuid merged-uuid]]
+                move-op [:db/add moved-ref :block/parent prev-ref 537866038]
+                tx-data (case move-form
+                          :lookup [[:db/retract page-ref :block/updated-at now 537866038]
+                                   [:db/add page-ref :block/updated-at (inc now) 537866038]
+                                   move-op
+                                   delete-op]
+                          :map-tempid [{:db/id "moved" :block/uuid moved-uuid :block/parent prev-ref}
+                                       delete-op]
+                          :vector-tempid [[:db/add "moved" :block/uuid moved-uuid]
+                                          [:db/add "moved" :block/parent prev-ref]
+                                          delete-op]
+                          :large-delete-first (conj (into [delete-op]
+                                                          (map (fn [offset]
+                                                                 [:db/add page-ref :block/updated-at (+ now offset)]))
+                                                          (range 1 525))
+                                                    move-op))
+                upload! (fn [outliner-op tx]
+                          (with-redefs [ws/broadcast! (fn [& _] nil)]
+                            (sync-handler/handle-tx-batch!
+                             self nil [{:tx (protocol/tx->transit tx) :outliner-op outliner-op}]
+                             (storage/get-t sql))))]
+            (d/transact! conn [{:block/uuid page-uuid
+                               :block/name "merge-into-prev-page"
+                               :block/title "merge-into-prev-page"
+                               :block/created-at now
+                               :block/updated-at now}
+                              (block prev-uuid page-uuid "a0")
+                              (block merged-uuid page-uuid "a1")
+                              (block moved-uuid merged-uuid "a0")
+                              (block grandchild-uuid moved-uuid "a0")
+                              ;; Attached on the server only, unknown to the deleting client.
+                              (block concurrent-child-uuid merged-uuid "a1")])
+            (is (= "tx/batch/ok" (:type (upload! :delete-blocks tx-data))))
+            (is (nil? (d/entity @conn [:block/uuid merged-uuid])))
+            (is (nil? (d/entity @conn [:block/uuid concurrent-child-uuid])))
+            (is (= prev-uuid (-> (d/entity @conn moved-ref) :block/parent :block/uuid)))
+            (is (= page-uuid (-> (d/entity @conn moved-ref) :block/page :block/uuid)))
+            (is (= moved-uuid (-> (d/entity @conn [:block/uuid grandchild-uuid]) :block/parent :block/uuid)))
+            (is (= "tx/batch/ok" (:type (upload! :save-block [[:db/add moved-ref :block/title "edited"]]))))
+            (is (= "edited" (:block/title (d/entity @conn moved-ref))))))))))
 
 (deftest tx-batch-keeps-created-by-ref-lookup-payload-test
   (testing "created-by lookup payload is preserved for save-block tx"

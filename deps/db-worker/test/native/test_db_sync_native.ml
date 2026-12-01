@@ -8208,6 +8208,38 @@ let pull_journal client t rows =
     (msg_json [ "type", Wire.String "pull/ok"; "t", Wire.Int t
               ; "txs", Wire.Array rows ])
 
+let test_merge_delete_keeps_moved_descendants () =
+  preserve_state (fun () ->
+      let conn, _ops, target, deleted, moved, descendant = setup_parent_child () in
+      ignore (Datascript.transact_conn conn
+        [ Add (Entity_id moved.id, "block/parent", Ref deleted.id)
+        ; Add (Entity_id descendant.id, "block/parent", Ref moved.id) ]);
+      let db = Datascript.db conn in
+      let items =
+        [ tx_add (Wire.String "moved") "block/uuid" (Wire.Uuid (ent_block_uuid moved))
+        ; tx_add (Wire.String "moved") "block/parent" (Wire.Int target.id)
+        ; tx_retract_entity (Wire.Int deleted.id) ]
+      in
+      let entry = wire_map
+        [ "outliner-op", kw "delete-blocks"
+        ; "tx", Wire.String (Transit_codec.to_string (Wire.Array items)) ] in
+      let journal = journal_uploaded_entry conn 1 entry in
+      let assert_tree db =
+        check "deleted root is gone" (Ldb.ent_of_id db deleted.id = None);
+        check "moved block survives"
+          (Option.bind (Ldb.ent_of_id db moved.id) (fun e -> Ldb.value e "block/parent")
+           = Some (Ref target.id));
+        check "descendant survives"
+          (Option.bind (Ldb.ent_of_id db descendant.id) (fun e -> Ldb.value e "block/parent")
+           = Some (Ref moved.id))
+      in
+      assert_tree (Datascript.db conn);
+      let receiver = Datascript.conn_from_db db in
+      wire_no_e2ee ();
+      with_datascript_conns receiver (Some (new_client_ops_db ())) (fun () ->
+          pull_journal (mk_client ()) 1 [ journal ];
+          assert_tree (Datascript.db receiver)))
+
 let with_remote_upload f =
   preserve_state (fun () ->
       wire_no_e2ee ();
@@ -16602,6 +16634,8 @@ let () =
         ; Alcotest.test_case
             "sanitize-tx-derives-property-value-retracts-test" `Quick
             test_sanitize_tx_derives_property_value_retracts
+        ; Alcotest.test_case "merge-delete-keeps-moved-descendants" `Quick
+            test_merge_delete_keeps_moved_descendants
         ] )
     ; ( "db-sync-upload"
       , Test_db_sync_upload_native.cases ) ]

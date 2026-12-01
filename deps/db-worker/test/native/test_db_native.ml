@@ -3940,7 +3940,8 @@ let test_migrate_65_35_removes_file_graph_attributes () =
        :block/scheduled 20240102 :block/deadline 20240103 :block/marker \"NOW\"
        :block/priority \"B\" :block/properties-text-values {:key \"value\"}
        :block/invalid-properties #{\"@key\"}}]");
-  ignore (Db_migrate.migrate conn);
+  let target_version = Db_schema.parse_schema_version (String "65.35") in
+  ignore (Db_migrate.migrate ~target_version conn);
   let db = Datascript.db conn in
   List.iter (fun attr ->
     check ("legacy attribute removed: " ^ attr)
@@ -3949,14 +3950,33 @@ let test_migrate_65_35_removes_file_graph_attributes () =
      "block/properties-text-values"; "block/invalid-properties"];
   check "migration advances to 65.35"
     (match Datascript.entity db (Ident "logseq.kv/schema-version") with
-     | Some entity -> Option.map Db_schema.parse_schema_version (Ldb.value entity "kv/value") = Some Db_schema.version
-         && Db_schema.version.sv_minor = Some 35
+     | Some entity -> Option.map Db_schema.parse_schema_version (Ldb.value entity "kv/value") = Some target_version
      | None -> false);
   let block = Option.get (Datascript.entity db (Lookup_ref ("block/uuid", Uuid "33333333-3333-4333-8333-333333333333"))) in
   check "migration retains task text and heading"
     (Ldb.value block "block/title" = Some (String "Task text")
      && Ldb.value block "logseq.property/heading" = Some (Int64 2L));
-  check "migration is idempotent" (Db_migrate.migrate conn = None)
+  check "migration is idempotent" (Db_migrate.migrate ~target_version conn = None)
+
+let test_migrate_65_36_repairs_journal_titles () =
+  let conn = Sqlite_export.create_conn () in
+  ignore (Datascript.transact_conn_string conn
+    "[{:db/ident :logseq.kv/schema-version :kv/value {:major 65 :minor 35}}
+      {:db/ident :logseq.class/Journal :logseq.property.journal/title-format \"yyyy-MM-dd\"}
+      {:block/uuid #uuid \"33333333-3333-4333-8333-333333333331\" :block/title \"Jan 1st, 2024\"
+       :block/name \"jan 1st, 2024\" :block/journal-day 20240101 :block/tags :logseq.class/Journal}
+      {:block/uuid #uuid \"33333333-3333-4333-8333-333333333332\" :block/title \"Jan 2nd, 2024\"
+       :block/name \"jan 2nd, 2024\" :block/journal-day 20240102 :block/tags :logseq.class/Journal}
+      {:block/uuid #uuid \"33333333-3333-4333-8333-333333333333\"
+       :block/title \"2024-01-02\" :block/name \"2024-01-02\"}]");
+  ignore (Db_migrate.migrate conn);
+  let db = Datascript.db conn in
+  let journal day = Option.get (Ldb.get_journal_page_by_day db day) in
+  check "available title and name use the configured format"
+    (Ldb.string_value (journal 20240101) "block/title" = Some "2024-01-01"
+     && Ldb.string_value (journal 20240101) "block/name" = Some "2024-01-01");
+  check "occupied name is preserved"
+    (Ldb.string_value (journal 20240102) "block/name" = Some "jan 2nd, 2024")
 
 let () =
   Alcotest.run "db-worker"
@@ -3993,7 +4013,9 @@ let () =
     ; "misc-worker-util", Test_misc_native.worker_util_cases
     ; "render-resource", Test_render_resource_native.cases
     ; "render-affected-keys", Test_render_affected_keys_native.cases
-    ; "master-migrations", [Alcotest.test_case "migrate-65-35-removes-file-graph-attributes" `Quick test_migrate_65_35_removes_file_graph_attributes]
+    ; "master-migrations",
+      [ Alcotest.test_case "migrate-65-35-removes-file-graph-attributes" `Quick test_migrate_65_35_removes_file_graph_attributes
+      ; Alcotest.test_case "migrate-65-36-repairs-journal-titles" `Quick test_migrate_65_36_repairs_journal_titles ]
     ; "db-worker", Test_db_worker_native.cases
     ; "platform", Test_platform_native.cases
     ; "search-benchmark", Test_search_benchmark_native.cases
