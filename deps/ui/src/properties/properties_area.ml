@@ -203,7 +203,7 @@ let value_cell ~(hover : bool Signal.state option) ctx row : t =
             ]
         ]
       else [])
-    @ [ V.view ~hover ctx row ])
+    @ [ V.view ~panel_indent:true ~hover ctx row ])
 
 let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?(reorder_rows = []) row : t =
  fun context parent ->
@@ -515,19 +515,20 @@ let block_area ~scope ~uuid : t =
  fun context parent ->
   let key = block_key uuid in
   let st = block_state context uuid in
+  let indent children =
+    Ui_components.with_props [Ui_components.Prop.padding_left 45]
+      (column ~gap:2 ~style_class:"ls-block-content-indent" children)
+  in
     (reactive
        (fun (d : S.area_data) ->
           if d.rows = [] && d.hidden = [] then
             (* reactive branch roots must keep identical props: set-prop
                diffs on stack kind (gap/style-class) are unsupported
                on native and abort the whole reconcile *)
-            column ~gap:2 ~style_class:"ls-block-content-indent"
-              ~data_attrs:[ ("style", "padding-left:45px") ] []
+            indent []
           else
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":panel:" ^ key) uuid key in
-            column ~gap:2
-              ~style_class:"ls-block-content-indent"
-              ~data_attrs:[ ("style", "padding-left:45px") ]
+            indent
               [ column ~key:("parea-" ^ uuid)
                   ~accessibility_identifier:uuid
                   ~style_class:"ls-properties-area ls-block-properties"
