@@ -302,6 +302,7 @@ let pdf_asset_view (form : Dialogs_state.pdf_asset_form) : t =
                          ~disabled:(reactive (Signal.value saving))
                          ~on_input:(update source) ~on_submit:(fun _ -> submit ()) [])
                   ; Ui_components.button ~key:"pdf-asset-picker" ~size:`sm
+                      ~min_width:144
                       ~variant:`outline ~text:(I18n.t "asset/select-from-disk")
                       ~disabled:(reactive (Signal.value saving))
                       ~on_press:(fun _ ->

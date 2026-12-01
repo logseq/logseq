@@ -216,8 +216,9 @@ URLs that Electron can store for local PDFs.
 
 The native Create asset dialog derives a title and URL from the open PDF.
 You can edit both fields or select a PDF with the system file picker. Native
-accepts absolute paths and file URLs for readable local PDFs. The file picker
-uses the platform dialog provided by the SDL host.
+uses this form for readable local PDFs entered as absolute paths or file URLs.
+Electron uses the same form for external assets. The SDL host uses a system
+file dialog, which opens a GTK chooser on Linux.
 
 ## Packaging
 
