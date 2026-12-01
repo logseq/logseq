@@ -2759,15 +2759,13 @@ let () =
              && not (Keyboard_capture.active ())
              && Ui.open_menu ui = 0 && Ui.overlay_top ui = 0 ->
           let focused = Ui.focused ui in
-          let rec pages_link id =
-            Option.exists (fun url ->
-              url = "#/all-pages" || String.starts_with ~prefix:"#/all-pages?" url)
-              (Lui_store.string_prop store id "url")
-            || Option.fold ~none:false ~some:pages_link (Lui_store.parent store id) in
+          let focus_on_pages_link =
+            Lui_store.find_identifier store Left_sidebar_view.all_pages_nav_id
+            |> Option.exists (fun id -> focused = id || Lui_query.is_desc store focused id) in
           let focus_on_table =
             focused = 0 || ((focused = scroll || Lui_query.is_desc store focused scroll)
                              && not (text_entry (Lui_store.kind store focused)))
-            || pages_link focused in
+            || focus_on_pages_link in
           if not focus_on_table then false
           else (match key with
             | Input.Home -> request 0.

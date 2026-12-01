@@ -360,7 +360,7 @@ let shortcut_hint hov binding =
 
 (* cljs sidebar-item: wrapper div gets the nav class (+ `active`), the
    inner `a.item` also gets `active` when the route matches *)
-let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?href ~on_click
+let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?href ?link_id ~on_click
     ?(more = Logseq_el.nothing) () =
  fun context parent ->
   let act = if active then " active" else "" in
@@ -385,7 +385,8 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
               a default href would bypass the title save in on_click. *)
            let url = if Lui_ui.host context = Lui_protocol.GenericHost
              then None else Some url in
-           link ?url ~target:`self_ ~container_relative_frame:`horizontal
+           link ?url ?accessibility_identifier:link_id ~target:`self_
+             ~container_relative_frame:`horizontal
              ~on_press:(fun _ -> on_click ()) [content])
        | None, None -> Ui_parts.pressable ~on_press:(fun _ -> on_click ())
        | None, Some shift_click -> arm_press ~on_press_detail:(function
@@ -420,10 +421,14 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
                   , "padding-left:6px;padding-right:2px" ) ]
               (leading @ tail @ [ more ]))) ] context parent
 
+let all_pages_nav_id = "all-pages-nav"
+
 let nav_route ~sched ~class_ ~active ~title ~icon_name ?shortcut hash =
+  let all_pages = hash = "#/all-pages" in
   nav_link ~sched ~key:("nl-" ^ class_) ~class_ ~active ~title ~icon_name
     ?shortcut
-    ?href:(if hash = "#/all-pages" then Some (Runtime.nav_hash hash) else None)
+    ?href:(if all_pages then Some (Runtime.nav_hash hash) else None)
+    ?link_id:(if all_pages then Some all_pages_nav_id else None)
     ~on_click:(fun () ->
       Page_ops.after_title_edit (fun () ->
         Ui_services.nav_set_hash (Runtime.nav_hash hash);
@@ -474,7 +479,7 @@ let nav_items ~sched ~active_route (checked, tag_titles) =
                  ()))
       | "all-pages" ->
           Some
-            (nav_route ~sched ~class_:"all-pages-nav"
+            (nav_route ~sched ~class_:all_pages_nav_id
                ~active:(active_route = Model.All_pages) ~title:(t "nav.all-pages/label")
                ~icon_name:"files" "#/all-pages")
       | "tag/tasks" -> tag_nav ~sched ~active_route "tasks" "nav/tasks" tag_titles
