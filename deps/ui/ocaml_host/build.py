@@ -147,7 +147,7 @@ def windows_webp_dir():
     required = (
         "include/webp/decode.h", "include/webp/encode.h", "include/webp/demux.h",
         "lib/libwebp.a", "lib/libwebpdemux.a", "lib/libsharpyuv.a",
-        "lib/pkgconfig/libwebp.pc", "lib/pkgconfig/libsharpyuv.pc",
+        "lib/pkgconfig/libwebp.pc", "lib/pkgconfig/libwebpdemux.pc", "lib/pkgconfig/libsharpyuv.pc",
         "share/licenses/libwebp/COPYING",
     )
     if any(not (sdk / name).is_file() for name in required):
