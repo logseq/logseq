@@ -165,6 +165,12 @@ let () =
       [ "47494638396106000600810000000000ff00000000ff00ff0021ff0b4e45545343415045322e30030101000021f90405960000002c0000"
       ; "00000600060000021c0c4110044110044110044110044110044110044110044110044110050021f90409960000002c0200020002000200"
       ; "000204144551050021f90405960000002c04000400020002000002041cc77105003b" ]) in
+    (* Keep only the first image and end with a comment containing a comma,
+       the same byte as an image separator. *)
+    let static_gif = Bytes.cat (Bytes.sub encoded 0 93)
+      (Bytes.of_string "\x21\xfe\x01\x2c\x00\x3b") in
+    check "A single GIF frame bypasses the shared animation budget"
+      (not (Host_image.animated_gif static_gif));
     let oversized = Bytes.copy encoded in
     Bytes.set_uint16_le oversized 6 2049;
     Bytes.set_uint16_le oversized 8 2049;

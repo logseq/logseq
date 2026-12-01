@@ -34,9 +34,34 @@ external gif_open : bytes -> (gif_decoder * int * int) option = "logseq_native_g
 external gif_frame : gif_decoder -> int -> int -> int -> bytes * float = "logseq_native_gif_frame"
 external gif_close : gif_decoder -> unit = "logseq_native_gif_close"
 
-let uses_native_gif encoded =
-  Host_platform.is_macos && Bytes.length encoded >= 10
-  && Lui_image.sniff encoded = Some Lui_image.Gif
+let animated_gif encoded =
+  let length = Bytes.length encoded in
+  if not Host_platform.is_macos || length < 13
+     || Lui_image.sniff encoded <> Some Lui_image.Gif
+  then false
+  else
+    let byte position = Bytes.get_uint8 encoded position in
+    let skip_color_table position flags =
+      if flags land 0x80 = 0 then position
+      else position + (3 lsl ((flags land 7) + 1)) in
+    let rec skip_sub_blocks position =
+      if position >= length then length
+      else
+        let size = byte position in
+        if size = 0 then position + 1
+        else skip_sub_blocks (position + 1 + size) in
+    (* Skip GIF blocks without copying the input or reserving decoder memory. *)
+    let rec find_second_image position seen_image =
+      if position >= length then false
+      else
+        match byte position with
+        | 0x21 -> find_second_image (skip_sub_blocks (position + 2)) seen_image
+        | 0x2c when position <= length - 10 ->
+            let data = skip_color_table (position + 10) (byte (position + 9)) in
+            data < length &&
+            (seen_image || find_second_image (skip_sub_blocks (data + 1)) true)
+        | _ -> false in
+    find_second_image (skip_color_table 13 (byte 10)) false
 
 type decoder =
   | Webp of { handle : webp_decoder; mutable timestamp : int }
