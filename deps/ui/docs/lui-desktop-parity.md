@@ -227,8 +227,16 @@ continued to collapse the selected branch on both hosts and the
 disclosure control reopened it.
 
 The h3 row height is 28px in both renderers. Some mixed-heading ink gaps
-still differ by 1px. The dark h2 rule uses sRGB (14, 82, 99) on native
-and (9, 75, 90) in master Chromium.
+still differ by 1px.
+
+On the same 1× fixture at Logseq `c5c8318c55`, the classic dark theme left
+`--lx-gray-06` unset. Metal and refactor Web previously fell back to
+`--ls-border-color` (14, 82, 99). Using the same fallback as the master
+`border-gray-06` utility resolved `--ls-quaternary-background-color`
+(9, 75, 90). The RGB absolute error against master Chromium dropped from
+19,530 to zero across the same 930 rule pixels. In both Metal and refactor
+Web, all 2,742 changed pixels were on the three original rule rows, and
+the light screenshots were pixel-identical before and after.
 
 Body coverage is the sum of per-pixel opacity estimated against identical
 foreground and background colors. The candidate matched Chromium's dark
