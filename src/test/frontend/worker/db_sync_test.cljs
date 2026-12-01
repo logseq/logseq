@@ -7283,7 +7283,8 @@
                    :blocks [{:block/title "prev"}
                             {:block/title "merged"
                              :build/children [{:block/title "moved"
-                                               :build/children [{:block/title "grandchild"}]}]}]}]})
+                                               :build/children [{:block/title "grandchild"}]}
+                                              {:block/title "concurrent child"}]}]}]})
           client-ops-conn (new-client-ops-db)
           server-conn (d/conn-from-db @conn)
           server-sql (make-storage-sql)
@@ -7291,14 +7292,21 @@
           _ (#'sync-storage/listen-db-updates! server-sql server-conn)
           conn-b (d/conn-from-db @conn)
           uuid-of #(:block/uuid (db-test/find-block-by-content @conn %))
-          [prev merged moved grandchild] (map uuid-of ["prev" "merged" "moved" "grandchild"])
+          [prev merged moved grandchild concurrent-child]
+          (map uuid-of ["prev" "merged" "moved" "grandchild" "concurrent child"])
+          concurrent-ref [:block/uuid concurrent-child]
           tree (fn [db]
                  {:merged (some? (d/entity db [:block/uuid merged]))
+                  :concurrent-child (some? (d/entity db concurrent-ref))
                   :moved-parent (-> (d/entity db [:block/uuid moved]) :block/parent :block/uuid)
                   :grandchild-parent (-> (d/entity db [:block/uuid grandchild]) :block/parent :block/uuid)})
           expected {:merged false
+                    :concurrent-child false
                     :moved-parent prev
                     :grandchild-parent moved}]
+      ;; The concurrent child reached the server and client B before client A merged.
+      (d/transact! conn [[:db/retractEntity concurrent-ref]])
+      (is (some? (d/entity @conn-b concurrent-ref)))
       (with-datascript-conns conn client-ops-conn
         (fn []
           ;; The ops and label the editor uses for Backspace at the start of `merged`.
@@ -7310,16 +7318,15 @@
           (is (= [:delete-blocks] (mapv :outliner-op (sync-apply/pending-txs test-repo))))
           (upload-pending-and-assert-converged! conn server-conn)))
       (is (= expected (tree @server-conn)))
-      (with-datascript-conns conn-b nil
-        (fn []
-          (#'sync-apply/apply-remote-txs!
-           test-repo nil
-           (mapv (fn [{:keys [t tx outliner-op]}]
-                   {:t t
-                    :outliner-op outliner-op
-                    :tx-data (sqlite-util/read-transit-str tx)})
-                 (sync-storage/fetch-tx-since server-sql 0)))))
-      (.close server-sql)
+      (let [remote-txs (mapv (fn [{:keys [t tx outliner-op]}]
+                               {:t t
+                                :outliner-op outliner-op
+                                :tx-data (sqlite-util/read-transit-str tx)})
+                             (sync-storage/fetch-tx-since server-sql 0))]
+        (.close server-sql)
+        (is (some #{[:db/retractEntity concurrent-ref]} (mapcat :tx-data remote-txs)))
+        (with-datascript-conns conn-b nil
+          #(sync-apply/apply-remote-txs! test-repo nil remote-txs)))
       (is (= expected (tree @conn-b)))
       (is (= (sync-checksum/recompute-checksum @conn)
              (sync-checksum/recompute-checksum @conn-b))))))
