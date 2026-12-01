@@ -28,6 +28,7 @@ type glyph_key = {
   gk_sub : int;   (* quantized subpixel origin slot *)
   gk_shade : int; (* quantized ink luminance, 0..8 *)
   gk_scale : int; (* device scale, thousandths *)
+  gk_coverage : Host_platform.display_coverage;
 }
 
 (* Atlas position plus the bitmap's draw offsets — everything the
@@ -75,6 +76,7 @@ type t = {
   scene : unit -> Lui_scene.t;
   scale : unit -> float;
   store : unit -> Lui_store.t;
+  coverage : unit -> Host_platform.display_coverage;
   slots : (glyph_key, slot option) Hashtbl.t;
   layouts : Lui_text.Cache.t;
   font_cache : font_cache;
@@ -93,14 +95,17 @@ type t = {
   mutable input_pan : float;
 }
 
-let create ~scene ~scale ~store =
-  { scene; scale; store; slots = Hashtbl.create 512; layouts = Lui_text.Cache.create 2048;
+let create_with_coverage ~coverage ~scene ~scale ~store =
+  { scene; scale; store; coverage;
+    slots = Hashtbl.create 512; layouts = Lui_text.Cache.create 2048;
     font_cache = {fonts=Hashtbl.create 64; font_stamp=None};
     editing_layouts = Hashtbl.create 4; layout_revision = -1;
     flow_bodies = Hashtbl.create 4; flow_revision = -1;
     input_node = 0; input_session = 0; input_caret = 0; input_anchor = 0;
     input_text = ""; input_ime = Lui_ime.initial; input_visible = false;
     input_next = None; input_pan = 0. }
+
+let create = create_with_coverage ~coverage:(fun () -> Host_platform.Grayscale)
 
 let editable_text store id =
   match Lui_store.kind store id with
@@ -420,12 +425,13 @@ let atlas_put ~colored atlas b =
       ~stride:(b.Lui_text.w * (if colored then 4 else 1));
     Some (x, y)
 
-(* Rasterize + upload a glyph, memoized so each unique (font, glyph,
-   subpixel origin, ink shade, scale) rasterizes once. *)
+(* Rasterize + upload each glyph for its position, shade, scale and coverage. *)
 let slot_of t run_font gid sub shade scale scene =
+  let coverage = t.coverage () in
   let key =
     { gk_font = run_font; gk_id = gid; gk_sub = sub;
-      gk_shade = shade; gk_scale = int_of_float (scale *. 1024.) }
+      gk_shade = shade; gk_scale = int_of_float (scale *. 1024.);
+      gk_coverage = coverage }
   in
   match Hashtbl.find_opt t.slots key with
   | Some s -> s
@@ -434,7 +440,8 @@ let slot_of t run_font gid sub shade scale scene =
     let dx = if n <= 1 then 0. else float sub /. float n in
     let slot =
       match
-        Lui_text.rasterize ~scale ~dx ~shade:(raster_shade shade) run_font gid
+        Host_platform.rasterize_display coverage
+          ~scale ~dx ~shade:(raster_shade shade) run_font gid
       with
       | Some b when b.Lui_text.w > 0 && b.Lui_text.h > 0 ->
         let colored = b.Lui_text.color in

@@ -4,6 +4,22 @@ let platform_code = 5
 
 module Text = Lui_text_dwrite
 
+type display_coverage = Grayscale | ClearType of Text.subpixel_order
+
+external window_hwnd : int -> nativeint = "logseq_native_window_hwnd"
+
+let display_coverage ~software_window window_id =
+  if software_window then
+    match Text.window_subpixel_order (window_hwnd window_id) with
+    | Some order -> ClearType order
+    | None -> Grayscale
+  else Grayscale
+
+let rasterize_display coverage ?scale ?dx ?shade font id =
+  match coverage with
+  | Grayscale -> Text.rasterize ?scale ?dx ?shade font id
+  | ClearType order -> Text.rasterize_subpixel ~order ?scale ?dx font id
+
 let register_font_directories directories =
   let font_files directory =
     let directory =

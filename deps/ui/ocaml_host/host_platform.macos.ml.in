@@ -4,6 +4,11 @@ let platform_code = 1
 
 module Text = Lui_text
 
+type display_coverage = Grayscale
+
+let display_coverage ~software_window:_ _ = Grayscale
+let rasterize_display Grayscale = Text.rasterize
+
 external register_font_directory : string -> unit = "logseq_native_register_fonts"
 
 let register_font_directories directories =
