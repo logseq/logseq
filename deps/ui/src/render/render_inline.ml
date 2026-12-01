@@ -540,7 +540,8 @@ let code_span s =
    .opacity-0 child holding the raw tex; the Render_libs doc-scan
    lazy-loads katex.min.js + mhchem.min.js and calls katex.render into
    the slot. *)
-let katex_el ~block ~display tex : t = Logseq_katex.el ~block ~display ~tex ()
+let katex_el ?display_row ~block ~display tex : t =
+  Logseq_katex.el ?display_row ~block ~display ~tex ()
 
 (* cljs extensions/video/youtube parse-timestamp:
    ^(?:(\d+):)?([0-5]?\d):([0-5]?\d)$ or ^\d+$ (plain seconds) *)
@@ -1874,7 +1875,10 @@ let highlight_segments ~query text : t list =
       @ [ mark (String.sub text j m) ]
       @ if j + m < n then [ D.txt (String.sub text (j + m) (n - j - m)) ] else []
 
-let rec parse ?(refs = []) ?(self = "") ?(table = false) ?highlight s =
+(* Only the enclosing title flow can give a display formula its own row.
+   Recursive parses inside emphasis and other phrasing omit this option. *)
+let rec parse ?(refs = []) ?(self = "") ?(table = false)
+    ?(display_math_row = false) ?highlight s =
   let find = substring_finder s in
   let els = ref [] in
   let buf = Buffer.create 64 in
@@ -1893,7 +1897,7 @@ let rec parse ?(refs = []) ?(self = "") ?(table = false) ?highlight s =
       flush ();
       ())
     else
-      match try_match ~find ~refs ~self ~table s i with
+      match try_match ~display_math_row ~find ~refs ~self ~table s i with
       | Some (e, len, spec) ->
           flush ();
           (match spec with
@@ -1910,7 +1914,8 @@ let rec parse ?(refs = []) ?(self = "") ?(table = false) ?highlight s =
   go 0;
   List.rev !els
 
-and try_match ~find ~refs ~self ~table s i : (t * int * run_spec) option =
+and try_match ?(display_math_row = false) ~find ~refs ~self ~table s i :
+    (t * int * run_spec) option =
   match Str_util.source_fence_at s i with
   | Some fence ->
       let value = sub s fence.body_start (fence.body_end - fence.body_start) in
@@ -1927,7 +1932,7 @@ and try_match ~find ~refs ~self ~table s i : (t * int * run_spec) option =
   | '~' -> try_strike ~refs ~self ~table s i
   | '^' -> try_hl ~refs ~self ~table s i
   | '=' -> try_eq ~refs ~self ~table s i
-  | '$' -> try_math s i
+  | '$' -> try_math ~display_math_row s i
   | '{' -> try_macro ~refs ~self ~table s i
   | '<' -> try_lt ~refs ~self ~table s i
   | ':' -> try_emoji s i
@@ -2546,12 +2551,12 @@ and try_eq ~refs ~self ~table s i =
   else None
 
 (* $$..$$ / $..$ *)
-and try_math s i =
+and try_math ~display_math_row s i =
   if Str_util.starts_at s i "$$" then
     match find_sub s (i + 2) "$$" with
     | j when j > i + 2 ->
         Some
-          ( katex_el ~block:false ~display:true
+          ( katex_el ~display_row:display_math_row ~block:false ~display:true
               (sub s (i + 2) (j - i - 2))
           , j + 2 - i
           , Rs_atomic (sub s (i + 2) (j - i - 2), "ed-latex") )

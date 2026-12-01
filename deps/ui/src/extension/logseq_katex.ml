@@ -37,7 +37,7 @@ let register registry = Lui_extension.register_component registry schema
 (* cljs extensions/latex: .latex-inline (inline) / .latex (block) with
    class "initial", a generated #ls-katex-* id, and an .opacity-0 child
    holding the raw tex; render_libs resolves the mount by id. *)
-let el ?key ~block ~display ~tex () : Lui_elements.t =
+let el ?key ?display_row:(_ = false) ~block ~display ~tex () : Lui_elements.t =
  fun context parent ->
   Render_libs.ensure ();
   let id = "ls-katex-" ^ Ui_services.env_random_uuid () in
