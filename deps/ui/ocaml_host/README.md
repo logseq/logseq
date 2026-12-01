@@ -103,7 +103,9 @@ runtimes. Set `DEVELOPER_DIR` to the selected Xcode's `Contents/Developer`
 directory and check `xcodebuild -version` and
 `xcrun --sdk macosx --show-sdk-version`.
 
-Windows x64 requires a native OCaml/MinGW opam switch, Node.js with the
+The Windows x64 host requires Windows 10 or later, including its
+DirectWrite private font collection APIs. Building requires a native
+OCaml/MinGW opam switch, Node.js with the
 repository's JavaScript dependencies installed, Python 3, Git Bash, and
 `pkg-config` on `PATH`. Set `SDL3_DIR` to the SDL3 MinGW x64 SDK directory
 that contains `bin/SDL3.dll`. Keep Git Bash ahead of the WSL Bash shim on
@@ -127,12 +129,11 @@ directory. WebView2 overlays require the Microsoft Edge WebView2 Runtime.
 Windows image decoding uses WIC. WebP, AVIF, and HEIC availability depends
 on the WIC codecs installed on the system.
 
-The Windows text backend uses DirectWrite's system font collection. It
-does not load the Inter and KaTeX fonts shipped in `Resources/fonts`.
-On a clean Windows installation, font fallback can change the appearance
-of Inter text and omit or substitute KaTeX-specific glyphs such as the
-negation slash in `\not=`. Loading those fonts privately in DirectWrite
-is needed for Windows renderer parity.
+At startup the Windows host registers the Inter and KaTeX font files in
+`Resources/fonts` with an app-private DirectWrite collection. The native
+text and KaTeX renderers use those bundled families without installing them
+on the machine. DirectWrite still uses system fallback for glyphs outside
+the bundled font families.
 
 From the repository root, with the OCaml switch selected:
 
