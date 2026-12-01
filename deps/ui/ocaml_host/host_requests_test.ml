@@ -1517,7 +1517,7 @@ let () = with_test_entry (fun () ->
   print_endline "native keychain completion and Unicode account: OK")
 
 let test_display_math () =
-  let measure_title ?(check_emphasis = false) source =
+  let with_title_layout source inspect =
     let store = Lui_store.create () in
     let backend =
       { backend_profile = profile MacOS GenericHost
@@ -1546,6 +1546,11 @@ let test_display_math () =
           | None -> false) (Lui_store.preorder store)
       in
       let rect id = Option.get (Lui_layout.rect layout id) in
+      let math = rect (find "url" (String.starts_with ~prefix:"logseq-math:")) in
+      inspect store find rect math)
+  in
+  let measure_title ?(check_emphasis = false) source =
+    with_title_layout source (fun store find rect math ->
       let text content =
         let id = find "text" (fun value -> String.trim value = content) in
         if check_emphasis then
@@ -1555,7 +1560,7 @@ let test_display_math () =
              && Text_engine.inherited_str store id "text-decoration" = Some "underline");
         rect id
       in
-      text "before", rect (find "url" (String.starts_with ~prefix:"logseq-math:")), text "after")
+      text "before", math, text "after")
   in
   List.iter (fun (source, check_emphasis, fit_text) ->
     let before, math, after = measure_title ~check_emphasis source in
@@ -1569,6 +1574,9 @@ let test_display_math () =
     [ "before $$x^2$$ after", false, true
     ; "before $$x^2$$ after {{youtube M7lc1UVf-VE}}", false, false
     ; "**_<u>before $$x^2$$ after</u>_**", true, true ];
+  with_title_layout "$$x^2$$" (fun _ _ _ math ->
+    check "A formula-only title should center across the outline"
+      (Float.abs (math.x +. math.w /. 2. -. 300.) < 1.));
   let before, math, after = measure_title "**before $x^2$ after**" in
   check "Inline math inside emphasis should preserve the surrounding inline text"
     (before.x +. before.w <= math.x && math.x +. math.w <= after.x

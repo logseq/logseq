@@ -1932,7 +1932,9 @@ let rec parse ?(refs = []) ?(self = "") ?(table = false)
   else
     let pieces = List.concat_map lift_display_math pieces in
     match display_math_row with
-    | `Text_width when List.exists (function Display_math _ -> true | _ -> false) pieces ->
+    | `Text_width
+      when List.exists (function Display_math _ -> true | _ -> false) pieces
+        && List.exists (function Display_math _ -> false | _ -> true) pieces ->
         [ display_math_text_flow pieces ]
     | _ -> List.map (render_phrasing ~display_math_row:true) pieces
 
