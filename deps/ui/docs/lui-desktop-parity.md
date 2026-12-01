@@ -1065,7 +1065,7 @@ after Play, so this run did not verify advancing YouTube playback.
 ## iOS simulator hosted YouTube control
 
 A standalone WKWebView on iOS Simulator 26.5 loaded the privacy-enhanced
-YouTube embed with `playsinline=1`, `start=30`, and the
+YouTube embed for `M7lc1UVf-VE` with `playsinline=1`, `start=30`, and the
 `Referer: https://logseq.com/` request header. The view had
 `allowsInlineMediaPlayback` enabled, matching the mobile player
 configuration. Navigation returned HTTP 200. YouTube displayed a
