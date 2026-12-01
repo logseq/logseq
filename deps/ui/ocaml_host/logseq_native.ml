@@ -3486,7 +3486,12 @@ let () =
   populate_rects ();
   Text_engine.bind_input text_engine ui;
   Ui.set_content_rect ui engine_rect;
-  let a11y = Lui_a11y.of_store store in
+  let a11y =
+    if Host_platform.is_macos then
+      Lui_a11y.of_store store ~hidden:(fun id ->
+        Lui_overlay.menu_hidden store ~open_menu:(Ui.open_menu ui) id)
+    else Lui_a11y.of_store store
+  in
   let is_ax_block_content id =
     Option.fold ~none:false ~some:(String.starts_with ~prefix:"block-content-")
       (Lui_store.string_prop store id "accessibility-identifier")
@@ -3811,6 +3816,15 @@ let () =
   in
   let ax_geometry = ref None in
   let ax_edit_action_key = ref None in
+  let rec owned_menu_ancestors id ids =
+    if not (Lui_store.mem store id) then ids
+    else
+      let ids = if Lui_overlay.trigger_owned store id then id :: ids else ids in
+      match Lui_store.parent store id with
+      | Some parent -> owned_menu_ancestors parent ids
+      | None -> ids
+  in
+  let ax_open_menu = ref (Ui.open_menu ui, owned_menu_ancestors (Ui.open_menu ui) []) in
   let sync_accessibility ~layout_current =
     match ax_bridge, ax_window with
     | None, None -> ()
@@ -3824,7 +3838,17 @@ let () =
             ax_view_geometry := Some geometry;
             Hashtbl.clear published_ax_frames
           end;
-          let changed = publish_accessibility (fun () -> Lui_ax.sync bridge) in
+          let menu = Ui.open_menu ui in
+          let previous_menu, previous_panels = !ax_open_menu in
+          let visibility_changed =
+            if menu = previous_menu then []
+            else
+              let panels = owned_menu_ancestors menu [] in
+              ax_open_menu := menu, panels;
+              List.rev_append previous_panels panels
+          in
+          let changed = publish_accessibility (fun () ->
+            Lui_ax.sync ~visibility_changed bridge) in
           List.iter (fun id ->
             if Option.is_none (Lui_a11y.find a11y id) then
               Hashtbl.remove published_ax_frames id) changed;
@@ -3892,7 +3916,10 @@ let () =
           (match bounds with
            | Some r -> Hashtbl.replace ax_frames node.id r
            | None -> Hashtbl.remove ax_frames node.id);
-          bounds
+          (* Keep the AppKit menu's frame and semantic parent, but don't
+             enlarge the trigger or its row to include the popup. *)
+          if Host_platform.is_macos && Lui_overlay.trigger_owned store node.id
+          then None else bounds
         in
         List.iter (fun node -> ignore (set_bounds node)) (Lui_a11y.roots a11y);
         Option.iter (fun (bridge, _) ->
