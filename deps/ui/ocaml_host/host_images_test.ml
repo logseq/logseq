@@ -221,6 +221,29 @@ let () =
        && retired.iversion = 1));
   print_endline "native shared animation pause, disposal and retirement: OK"
 
+let () =
+  (* A 4 by 2, two-frame WebP with EXIF orientation 6. *)
+  let encoded = bytes_of_hex (String.concat ""
+    [ "52494646ae00000057454250565038580a0000000a000000030000010000"
+    ; "414e494d06000000ffffffff0200414e4d462e0000000000000000000300"
+    ; "00010000960000025650384c160000002f034000000f10f3bffff31f0e14"
+    ; "0208808226a2fff1414e4d462a000000000000000000030000010000fa00"
+    ; "00025650384c120000002f034000000f30fff31ff31f15ca10d1ff004558"
+    ; "49461a00000049492a000800000001001201030001000000060000000000"
+    ; "0000" ]) in
+  let get = function Ok result -> result | Error message -> failwith message in
+  let animation, info = get (Host_image.open_animation encoded) in
+  Fun.protect ~finally:(fun () -> Host_image.close_animation animation) (fun () ->
+    check "animated WebP reports EXIF-adjusted dimensions" (info.width = 2 && info.height = 4);
+    List.iter (fun (top, bottom) ->
+      let frame = get (Host_image.next_frame animation ~restart:false) in
+      check "animated WebP applies EXIF orientation to each frame"
+        (Bytes.sub_string frame.pixels 0 4 = top &&
+         Bytes.sub_string frame.pixels 28 4 = bottom))
+      ["\xff\x00\x00\xff", "\x00\x00\xff\xff";
+       "\x00\xff\x00\xff", "\xff\xff\x00\xff"]);
+  print_endline "native animated WebP EXIF orientation: OK"
+
 let jpeg_baseline () = bytes_of_hex (String.concat ""
   [ "ffd8ffe000104a46494600010100000100010000ffdb0043000101010101010101010101010101010101010101010101";
     "0101010101010101010101010101010101010101010101010101010101010101010101010101010101ffdb0043010101";
