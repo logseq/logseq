@@ -13873,6 +13873,13 @@ let () =
      fn probe(value: &str, other: Option<UserType>) -> i32 {\n\
        let Some(UserType(_)) = other else { return 0; };\n\
        let result = if true { Ok(Some(1)) } else { Err(0) };\n\
+       let mut buffer = result;\n\
+       let (left, right) = buffer;\n\
+       let /* comment */ after_comment = right;\n\
+       let mut\n\
+         split = left;\n\
+       if let mut matched @ Some(_) = other { use_value(matched); }\n\
+       while let mut repeated @ Some(_) = other { use_value(repeated); }\n\
        match other { Some(_) => (), None => () }; // None\n\
        let\n\
          None = other else { return 0; };\n\
@@ -13889,14 +13896,21 @@ let () =
     |> List.filter_map (fun (span : Highlight.span) ->
         match String.sub source span.first (span.last - span.first) with
         | ("str" | "i32" | "u64" | "Option" | "UserType"
-          | "Some" | "None" | "Ok" | "Err" | "// None") as token ->
+          | "Some" | "None" | "Ok" | "Err" | "// None"
+          | "result" | "buffer" | "left" | "right" | "after_comment" | "split"
+          | "matched" | "repeated") as token ->
             Some (token, span.style)
         | _ -> None) in
-  check "Rust types and builtin variants match Web syntax ink"
+  check "Rust types, builtin variants and let bindings match Web syntax ink"
     (types = ["UserType", "def"; "i32", "atom"; "i32", "def"; "u64", "atom";
               "i32", "atom"; "str", "atom"; "Option", "atom"; "UserType", "variable";
               "i32", "atom"; "Some", "def"; "UserType", "variable";
-              "Ok", "builtin"; "Some", "builtin"; "Err", "builtin";
+              "result", "def"; "Ok", "builtin"; "Some", "builtin"; "Err", "builtin";
+              "buffer", "def"; "result", "variable"; "left", "variable"; "right", "variable";
+              "buffer", "variable"; "after_comment", "variable"; "right", "variable";
+              "split", "variable"; "left", "variable";
+              "matched", "def"; "Some", "builtin"; "matched", "variable";
+              "repeated", "def"; "Some", "builtin"; "repeated", "variable";
               "Some", "builtin"; "None", "builtin"; "// None", "comment";
               "None", "builtin"; "Some", "builtin";
               "i32", "def"; "i32", "atom"; "i32", "atom"]);
