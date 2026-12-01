@@ -33,6 +33,7 @@ type state = {
   mutable player_poll_at : float;
   mutable http_video_fallback : bool;
   mutable video_source_rejected : bool;
+  mutable cache_bypass_requested : bool;
   mutable load_generation : int;
 }
 
@@ -414,6 +415,7 @@ let window_rect scale (r : rect) =
   Lui_webview.rect (r.x /. scale) (r.y /. scale) (r.w /. scale) (r.h /. scale)
 
 let close_view state =
+  state.cache_bypass_requested <- false;
   match state.view with
   | Some view ->
     state.view <- None;
@@ -605,7 +607,8 @@ let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
           { id; source = ""; content; view = None; composited = false
         ; input_frame = None; image = None; error = ""; painted_frame = 0
         ; player_ready = false; playback_seconds = 0.; playback_state = -1; playback_rate = 1.; playback_wall_at = 0.; player_poll_at = 0.
-        ; http_video_fallback = false; video_source_rejected = false; load_generation = 0 }
+        ; http_video_fallback = false; video_source_rejected = false
+        ; cache_bypass_requested = false; load_generation = 0 }
         in
         Hashtbl.replace t.states id state;
         state
@@ -641,6 +644,13 @@ let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
     if passive then ()
     else if rect_empty clipped || visible.w < 1. || visible.h < 1. || occluded then hide t state
     else begin
+      (* WebView2 keeps the cache setting until the controller is destroyed. *)
+      if state.cache_bypass_requested
+         && (state.source <> source || state.content <> content) then begin
+        hide t state;
+        close_view state;
+        state.image <- None
+      end;
       state.http_video_fallback <-
         content = Video && Lui_store.string_prop store id "http-video-fallback" = Some "available";
       ensure t state source content
@@ -737,6 +747,7 @@ let retry_windows_video state view =
       with exn -> log "webview video retry failed: %s" (Printexc.to_string exn)
     end
   in
+  state.cache_bypass_requested <- true;
   try Lui_webview.bypass_http_cache view reload
   with exn ->
     log "webview video retry cache bypass failed: %s" (Printexc.to_string exn);
