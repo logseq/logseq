@@ -105,7 +105,7 @@ let publish_image_variants ~mime data =
         | None -> Js.Promise.resolve None
         | Some blob ->
             let* buffer = blob_buffer blob in
-            Js.Promise.resolve (Some (size, Js.Typed_array.Uint8Array.fromBuffer buffer ()))
+            Js.Promise.resolve (Some (size, width, Js.Typed_array.Uint8Array.fromBuffer buffer ()))
   in
   (let* () = Js.Promise.resolve () in
    let* bitmap = create_bitmap blob (Web_dom.json_props ["imageOrientation", Js.Json.string "from-image"]) in

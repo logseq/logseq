@@ -153,8 +153,9 @@ let asset_fields payload =
 let upload_asset ~base ~token ~content_type ~meta body =
   let* resp = post ~token ~url:(base ^ "/assets") ~content_type
       ~meta_header:"x-asset-meta" ~meta body in
-  if not (Fetch.Response.ok resp) then Ui_services.log_error_message "Publish asset upload failed";
-  Js.Promise.resolve ()
+  let ok = Fetch.Response.ok resp in
+  if not ok then Ui_services.log_error_message "Publish asset upload failed";
+  Js.Promise.resolve ok
 
 let upload_page_assets ~repo ~base ~token ~graph_uuid payload =
   let upload (uuid, ext, asset) =
@@ -172,28 +173,51 @@ let upload_page_assets ~repo ~base ~token ~graph_uuid payload =
        | "png" | "jpg" | "jpeg" | "webp" -> Asset_store.publish_image_variants ~mime:content_type data
        | _ -> Js.Promise.resolve []
      in
+     let send_original () =
+       send uuid [ "checksum", field "logseq.property.asset/checksum"
+                 ; "size", field "logseq.property.asset/size" ] data
+     in
      match List.rev variants with
      | [] ->
-         send uuid [ "checksum", field "logseq.property.asset/checksum"
-                   ; "size", field "logseq.property.asset/size" ] data
-     | (_, largest) :: _ ->
-         let send_variant (id, data) =
-           let* checksum = Asset_store.sha256_hex data in
-           send id [ "checksum", W.String checksum
+         let* _ = send_original () in
+         Js.Promise.resolve []
+     | (_, base_width, largest) :: _ ->
+         let send_encoded id data =
+           (let* checksum = Asset_store.sha256_hex data in
+            send id [ "checksum", W.String checksum
                    ; "size", W.Int (Js.Typed_array.Uint8Array.length data)
-                   ; "content_type", W.String content_type ] data
+                   ; "content_type", W.String content_type ] data)
+           |> Js.Promise.catch (fun _ ->
+                Ui_services.log_error_message "Publish asset upload failed";
+                Js.Promise.resolve false)
          in
-         let images = (uuid, largest) :: List.map
-             (fun (size, data) -> (uuid ^ "@" ^ string_of_int size, data)) variants in
-         let* _ = Js.Promise.all (Array.of_list (List.map send_variant images)) in
-         Js.Promise.resolve ())
+         let send_variant (size, width, data) =
+           let* ok = send_encoded (uuid ^ "@" ^ string_of_int size) data in
+           Js.Promise.resolve (if ok then Some (W.Int size, W.Int width) else None)
+         in
+         let base_upload = send_encoded uuid largest in
+         let* results = Js.Promise.all (Array.of_list (List.map send_variant variants)) in
+         let confirmed = List.filter_map Fun.id (Array.to_list results) in
+         let* base_ok = base_upload in
+         if base_ok then Js.Promise.resolve ((W.String "base", W.Int base_width) :: confirmed)
+         else
+           let* _ = send_original () |> Js.Promise.catch (fun _ ->
+               Ui_services.log_error_message "Publish asset upload failed";
+               Js.Promise.resolve false) in
+           Js.Promise.resolve confirmed)
     |> Js.Promise.catch (fun _ ->
          Ui_services.log_error_message "Could not read or upload a page asset";
-         Js.Promise.resolve ())
+         Js.Promise.resolve [])
   in
   (* Read and upload one original at a time to bound memory use. *)
-  Seq.fold_left (fun ready asset -> let* () = ready in upload asset)
-    (Js.Promise.resolve ()) (asset_fields payload)
+  let* images = Seq.fold_left (fun ready ((uuid, _, _) as asset) ->
+      let* images = ready in
+      let* variants = upload asset in
+      Js.Promise.resolve (match variants with
+        | [] -> images
+        | _ -> (W.String uuid, W.Map variants) :: images))
+    (Js.Promise.resolve []) (asset_fields payload) in
+  Js.Promise.resolve (W.Map images)
 
 let upload_custom_assets ~repo ~base ~token ~graph_uuid =
   let upload (ext, content_type, key) =
@@ -206,7 +230,7 @@ let upload_custom_assets ~repo ~base ~token ~graph_uuid =
         let meta = [ "graph", W.String graph_uuid; "asset_uuid", W.String "publish"
                    ; "asset_type", W.String ext; "content_type", W.String content_type
                    ; "checksum", W.String checksum; "title", W.String name ] in
-        let* () = upload_asset ~base ~token ~content_type ~meta (Fetch.BodyInit.make content) in
+        let* _ = upload_asset ~base ~token ~content_type ~meta (Fetch.BodyInit.make content) in
         Js.Promise.resolve (Some (key, W.String checksum))
     | _ -> Js.Promise.resolve None
   in
@@ -367,10 +391,11 @@ let publish ~base ~repo ~page_db_id ~page_uuid:expected_uuid ~password =
         | Some id -> Js.Promise.resolve id
         | None -> graph_uuid_for_repo repo
       in
-      let* () = upload_page_assets ~repo ~base ~token ~graph_uuid payload in
+      let* image_variants = upload_page_assets ~repo ~base ~token ~graph_uuid payload in
       let* custom_assets = upload_custom_assets ~repo ~base ~token ~graph_uuid in
+      let page_fields = (W.kw "image-variants", image_variants) :: fields in
       let* result = post_payload ~base ~token ~owner_sub ~owner_username ~password
-          ~graph_uuid ~page_uuid ~custom_assets fields in
+          ~graph_uuid ~page_uuid ~custom_assets page_fields in
       (match result with
        | Error _ as error -> Js.Promise.resolve error
        | Ok url ->

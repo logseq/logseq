@@ -83,7 +83,7 @@ let test_publish_linear_png () =
        [12, 128; 15, 128; 16, 0; 19, 128; 20, 128; 23, 128])
 
 let test_publish_image_uploads () =
-  Asset_store.install_image_variant_encoder Host_image.publish_variant;
+  Asset_store.install_image_variant_encoder Host_image.publish_variant_with_width;
   let marker = Filename.temp_file "native-publish" ".tmp" in
   let graph_root = marker ^ ".graphs" in
   Unix.mkdir graph_root 0o700;
@@ -104,8 +104,8 @@ let test_publish_image_uploads () =
           datom "logseq.property.asset/type" (String "png")]] in
       let tagged = not Host_platform.is_macos && not Sys.win32 in
       let color = if tagged then "\180\075\055\255" else "\255\255\255\255" in
-      let pixels = Bytes.init (2048 * 8 * 4) (fun i -> color.[i mod 4]) in
-      let original = Host_png.encode_compressed ~w:2048 ~h:8 pixels in
+      let pixels = Bytes.init (2048 * 128 * 4) (fun i -> color.[i mod 4]) in
+      let original = Host_png.encode_compressed ~w:128 ~h:2048 pixels in
       let original =
         if not tagged then original else
           (* A deflated Display P3 ICC profile. In sRGB, (180, 75, 55) becomes
@@ -123,10 +123,21 @@ let test_publish_image_uploads () =
             String.sub original 33 (String.length original - 33)
       in
       ignore (Asset_store.write_asset ~repo ~name ~u8:(Bytes.of_string original));
-      let response, requests = with_server ~requests:3 (fun _ _ _ -> 200,"","")
-          (fun base -> await (Publish_view.upload_page_assets ~repo ~base ~token:None
-            ~graph_uuid:"10000000-0000-4000-8000-000000000002" payload)) in
-      check "Native image publishing finishes" (response = Ok ());
+      let asset_id headers =
+        Yojson.Safe.from_string (List.assoc "x-asset-meta" headers)
+        |> Yojson.Safe.Util.member "asset_uuid" |> Yojson.Safe.Util.to_string
+      in
+      let respond _ headers _ =
+        (if asset_id headers = uuid ^ "@1024" then 500 else 200), "", ""
+      in
+      let upload base = Native_embed.with_entry_lock (fun () ->
+        await (Publish_view.upload_page_assets ~repo ~base ~token:None
+          ~graph_uuid:"10000000-0000-4000-8000-000000000002" payload)) in
+      let response, requests = with_server ~requests:3 respond upload in
+      let reported = Result.fold ~ok:Transit.to_string ~error:Printexc.to_string response in
+      check ("Native publishing reports only the accepted variant with its encoded width: " ^ reported)
+        (response = Ok (Wire.Map [Wire.String uuid,
+          Wire.Map [Wire.String "base", Wire.Int 100; Wire.Int 1600, Wire.Int 100]]));
       check "Native image publishing sends three asset requests" (List.length requests = 3);
       let uploads = List.map (fun (request, headers, body) ->
           let metadata = Yojson.Safe.from_string (List.assoc "x-asset-meta" headers) in
@@ -148,9 +159,24 @@ let test_publish_image_uploads () =
         requests in
       check "Published PNG reaches the base and both responsive URLs"
         (List.map (fun (id, (width, _)) -> id, width) (List.sort compare uploads)
-         = [uuid, 1600; uuid ^ "@1024", 1024; uuid ^ "@1600", 1600]);
+         = [uuid, 100; uuid ^ "@1024", 64; uuid ^ "@1600", 100]);
       check "The base PNG has the same bytes as the larger variant"
-        (List.assoc_opt uuid uploads = List.assoc_opt (uuid ^ "@1600") uploads))
+        (List.assoc_opt uuid uploads = List.assoc_opt (uuid ^ "@1600") uploads);
+      let base_rejected = ref false in
+      let reject_first_base _ headers _ =
+        if asset_id headers = uuid && not !base_rejected then begin
+          base_rejected := true;
+          500, "", ""
+        end else
+          200, "", ""
+      in
+      let retry_result, retry_requests = with_server ~requests:4 reject_first_base upload in
+      let base_bodies = List.filter_map (fun (_, headers, body) ->
+          if asset_id headers = uuid then Some body else None) retry_requests in
+      check "A rejected base upload retries the original and reports only responsive widths"
+        (base_bodies = [snd (List.assoc uuid uploads); original]
+         && retry_result = Ok (Wire.Map [Wire.String uuid,
+              Wire.Map [Wire.Int 1024, Wire.Int 64; Wire.Int 1600, Wire.Int 100]])))
 
 let test_publish_password_retry () =
   if Sys.getenv_opt "LOGSEQ_UI_STATE_DIR" = None then
@@ -178,9 +204,6 @@ let test_publish_password_retry () =
   in
   let (), requests = with_server ~requests:3 respond (fun base ->
     Native_embed.with_entry_lock (fun () ->
-      Platform.install_ui_services ~paints_caret:false
-        ~assert_owner:Native_embed.assert_entry_owner ~request_flush:Runtime.flush
-        ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
       Ui_services.storage_set "publish-server-url" base;
       Runtime.read_model := (fun () -> model);
       let saved_urls = ref [] in
@@ -370,6 +393,10 @@ let () =
           response.status (String.length response.body)
     | Error failure -> incr failures;Printf.eprintf "Handbook HTTPS: %s\n%!" (Printexc.to_string failure)
   end;
+  Native_embed.with_entry_lock (fun () ->
+    Platform.install_ui_services ~paints_caret:false
+      ~assert_owner:Native_embed.assert_entry_owner ~request_flush:Runtime.flush
+      ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files);
   if Host_image.supports_publish_variants then test_publish_image_uploads ();
   test_publish_password_retry ();
   if not Host_platform.is_macos && not Sys.win32 then test_publish_linear_png ();
