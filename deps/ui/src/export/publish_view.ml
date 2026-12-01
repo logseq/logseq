@@ -502,7 +502,7 @@ let body (_ms : Model.t Signal.signal) : t =
           [ toggle_pw ctx
           ; box ~data_attrs:["id", password_error_id; "role", "alert"]
               [ if_ ~test:(reactive (fun (s : pst) -> s.password_error) (Signal.value st))
-                  (text ~key:"pub-pw-error" ~font_size:"0.875rem" ~padding_top:8
+                  (text ~key:"pub-pw-error" ~font_size:"0.875rem" ~margin_top:8
                      ~value:(I18n.t "publish/password-too-long-error") []) ] ]
       ; row ~key:"pub-btns" ~main:`end_ ~gap:8
           [ ghost_btn ctx
