@@ -2,4 +2,14 @@ val page_count : string -> int
 val page_size : string -> int -> float * float
 val render_ppm : string -> int -> float -> Bytes.t
 val selection_json : string -> int -> float -> float -> float -> float -> string
+type box = float * float * float * float
+type destination = int * float * float
+type bookmark = { title : string; destination : destination option; children : bookmark list }
+
+(** In document order, with one-based pages and normalized top-left rectangles. *)
+val search :
+  string -> query:string -> match_case:bool -> cancelled:(unit -> bool) ->
+  (int * box list) array
+val outline : string -> bookmark list
+
 val reset_for_tests : unit -> unit

@@ -29,7 +29,7 @@ external native_metal_noanim : int -> unit = "logseq_native_metal_noanim"
 
 (* Align the macOS window buttons with the app header and read the
    titlebar insets (height, left, right). *)
-external native_titlebar_insets : int -> float * float * float
+external native_titlebar_insets : int -> int -> float * float * float
   = "logseq_native_titlebar_insets"
 
 external native_menu_theme : bool -> unit = "logseq_native_menu_theme"
@@ -2210,6 +2210,10 @@ let () =
              ~rect_of:shifted_rect
              ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
              input
+         | Input.Key_down _ when not (Keyboard_capture.active ())
+                                 && (Ui.ime ui).Lui_ime.marked_text = "" ->
+           Host_pdf_viewer.handle_key store ~scale:!scale_cell ~rect_of:shifted_rect
+             ~focused:(Ui.focused ui) input
          | _ -> false)
       in
       if pdf_owned then begin
@@ -2562,7 +2566,7 @@ let () =
        Only emit window-titlebar when the measured inset changes. *)
     if Host_platform.is_macos then
       let height, left, right =
-        native_titlebar_insets (Sdl.get_window_id !win)
+        native_titlebar_insets (Sdl.get_window_id !win) Chrome.header_height
       in
       let next = (height, left, right) in
       if !last_titlebar_insets <> Some next then begin

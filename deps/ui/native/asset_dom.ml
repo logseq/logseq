@@ -957,7 +957,16 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
         if mod_click then Pdf_assets.open_pdf_file_in_new_window ~uuid ~ext ~b
         else Pdf_assets.open_pdf_file ~uuid ~ext ~b)
     [ (if is_pdf then
-         Lui_elements.text ~value:(uuid ^ "." ^ ext) []
+         let is_open = function
+           | Some asset -> asset.Model.pdf_block_uuid = Some uuid
+           | None -> false
+         in
+         Lui_elements.text ~value:(uuid ^ "." ^ ext)
+           ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
+           ~background:(reactive (fun asset ->
+             if is_open asset then "var(--lx-accent-04, var(--rx-accent-04))"
+             else "transparent") (Pdf_assets.current_asset_signal context))
+           ~corner_radius:4 ~padding_horizontal:3 []
        else
          let file = uuid ^ "." ^ ext in
          let source =

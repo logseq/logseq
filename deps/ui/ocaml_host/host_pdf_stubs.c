@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 
 #if defined(__APPLE__)
 #include <objc/objc.h>
@@ -104,6 +105,22 @@ typedef struct {
   unsigned int (*text_unicode)(void *, int);
   int (*text_loose_char_box)(void *, int, pdfium_rectf *);
   int (*page_to_device)(void *, int, int, int, int, int, double, double, int *, int *);
+  void *(*find_start)(void *, const unsigned short *, unsigned long, int);
+  int (*find_next)(void *);
+  int (*find_index)(void *);
+  int (*find_count)(void *);
+  void (*find_close)(void *);
+  int (*text_count_rects)(void *, int, int);
+  int (*text_get_rect)(void *, int, double *, double *, double *, double *);
+  void *(*bookmark_first)(void *, void *);
+  void *(*bookmark_next)(void *, void *);
+  unsigned long (*bookmark_title)(void *, void *, unsigned long);
+  void *(*bookmark_dest)(void *, void *);
+  void *(*bookmark_action)(void *);
+  unsigned long (*action_type)(void *);
+  void *(*action_dest)(void *, void *);
+  int (*dest_page)(void *, void *);
+  int (*dest_location)(void *, int *, int *, int *, float *, float *, float *);
 } pdfium_api;
 
 static pdfium_api pdfium;
@@ -179,6 +196,22 @@ static int pdfium_load(void) {
   PDFIUM_SYM(text_unicode, "FPDFText_GetUnicode");
   PDFIUM_SYM(text_loose_char_box, "FPDFText_GetLooseCharBox");
   PDFIUM_SYM(page_to_device, "FPDF_PageToDevice");
+  PDFIUM_SYM(find_start, "FPDFText_FindStart");
+  PDFIUM_SYM(find_next, "FPDFText_FindNext");
+  PDFIUM_SYM(find_index, "FPDFText_GetSchResultIndex");
+  PDFIUM_SYM(find_count, "FPDFText_GetSchCount");
+  PDFIUM_SYM(find_close, "FPDFText_FindClose");
+  PDFIUM_SYM(text_count_rects, "FPDFText_CountRects");
+  PDFIUM_SYM(text_get_rect, "FPDFText_GetRect");
+  PDFIUM_SYM(bookmark_first, "FPDFBookmark_GetFirstChild");
+  PDFIUM_SYM(bookmark_next, "FPDFBookmark_GetNextSibling");
+  PDFIUM_SYM(bookmark_title, "FPDFBookmark_GetTitle");
+  PDFIUM_SYM(bookmark_dest, "FPDFBookmark_GetDest");
+  PDFIUM_SYM(bookmark_action, "FPDFBookmark_GetAction");
+  PDFIUM_SYM(action_type, "FPDFAction_GetType");
+  PDFIUM_SYM(action_dest, "FPDFAction_GetDest");
+  PDFIUM_SYM(dest_page, "FPDFDest_GetDestPageIndex");
+  PDFIUM_SYM(dest_location, "FPDFDest_GetLocationInPage");
 #undef PDFIUM_SYM
   pdfium.init();
   pdfium_state = 1;
@@ -640,4 +673,275 @@ CAMLprim value logseq_pdf_selection_json(value doc_v, value page_v,
 CAMLprim value logseq_pdf_selection_json_bytecode(value *argv, int argn) {
   (void)argn;
   return logseq_pdf_selection_json(argv[0], argv[1], argv[2], argv[3], argv[4], argv[5]);
+}
+
+static value pdf_cons(value head, value tail) {
+  CAMLparam2(head, tail);
+  CAMLlocal1(pair);
+  pair = caml_alloc(2, 0);
+  Store_field(pair, 0, head);
+  Store_field(pair, 1, tail);
+  CAMLreturn(pair);
+}
+
+static value pdf_rect_cons(value tail, double x1, double y1, double x2, double y2) {
+  CAMLparam1(tail);
+  CAMLlocal2(box, coord);
+  if (!(x2 > x1 && y2 > y1) ||
+      !isfinite(x1) || !isfinite(y1) || !isfinite(x2) || !isfinite(y2))
+    CAMLreturn(tail);
+  box = caml_alloc_tuple(4);
+  coord = caml_copy_double(x1); Store_field(box, 0, coord);
+  coord = caml_copy_double(y1); Store_field(box, 1, coord);
+  coord = caml_copy_double(x2); Store_field(box, 2, coord);
+  coord = caml_copy_double(y2); Store_field(box, 3, coord);
+  CAMLreturn(pdf_cons(box, tail));
+}
+
+#if defined(__APPLE__)
+typedef struct { unsigned long location, length; } pdf_range;
+
+static CGAffineTransform pdf_display_transform(host_rect_t crop, CGPDFPageRef cg_page) {
+  return CGPDFPageGetDrawingTransform(cg_page, kCGPDFCropBox,
+      CGRectMake(0, 0, crop.size.width, crop.size.height), 0, false);
+}
+#endif
+
+/* A list of matches, each containing display-space rectangles. Results are
+   built back to front and restored to document order on the OCaml side. */
+CAMLprim value logseq_pdf_search_page(value doc_v, value page_v, value query_v, value case_v) {
+  CAMLparam4(doc_v, page_v, query_v, case_v);
+  CAMLlocal2(matches, rects);
+  matches = Val_emptylist;
+#if defined(__APPLE__)
+  id doc = (id)Nativeint_val(doc_v);
+  id pool; pdf_autorelease_pool_open(&pool);
+  id page = pdf_page(doc, Long_val(page_v));
+  id text = page ? pdf_id0(page, "string") : nil;
+  CGPDFPageRef cg_page = page ? (CGPDFPageRef)pdf_id0(page, "pageRef") : NULL;
+  CFStringRef query = CFStringCreateWithBytes(kCFAllocatorDefault,
+      (const UInt8 *)String_val(query_v), caml_string_length(query_v) - 2,
+      kCFStringEncodingUTF16LE, false);
+  if (text && cg_page && query) {
+    host_rect_t crop = pdf_rect1long(page, "boundsForBox:", 1);
+    CGAffineTransform transform = pdf_display_transform(crop, cg_page);
+    unsigned long len = pdf_ulong0(text, "length");
+    /* NSString NSDiacriticInsensitiveSearch and NSCaseInsensitiveSearch. */
+    unsigned long options = 128 | (Bool_val(case_v) ? 0 : 1);
+    for (unsigned long offset = 0; offset < len;) {
+      pdf_range match = ((pdf_range (*)(id, SEL, id, unsigned long, pdf_range))objc_msgSend)(
+          text, pdf_sel("rangeOfString:options:range:"), (id)query, options,
+          (pdf_range){ offset, len - offset });
+      if (!match.length) break;
+      offset = match.location + match.length;
+      id selection = ((id (*)(id, SEL, pdf_range))objc_msgSend)(
+          page, pdf_sel("selectionForRange:"), match);
+      if (!selection) continue;
+      id lines = pdf_id0(selection, "selectionsByLine");
+      unsigned long count = lines ? pdf_ulong0(lines, "count") : 0;
+      rects = Val_emptylist;
+      for (unsigned long i = 0; i < (count ? count : 1); i++) {
+        id line = count ? ((id (*)(id, SEL, unsigned long))objc_msgSend)(
+            lines, pdf_sel("objectAtIndex:"), i) : selection;
+        host_rect_t box = pdf_rect1id(line, "boundsForPage:", page);
+        CGRect display = CGRectApplyAffineTransform(
+            CGRectMake(box.origin.x, box.origin.y, box.size.width, box.size.height), transform);
+        rects = pdf_rect_cons(rects,
+            CGRectGetMinX(display) / crop.size.width, 1. - CGRectGetMaxY(display) / crop.size.height,
+            CGRectGetMaxX(display) / crop.size.width, 1. - CGRectGetMinY(display) / crop.size.height);
+      }
+      matches = pdf_cons(rects, matches);
+    }
+  }
+  if (query) CFRelease(query);
+  pdf_autorelease_pool_close(pool);
+#else
+  void *doc = (void *)Nativeint_val(doc_v);
+  void *page = doc && pdfium_load() ? pdfium.load_page(doc, (int)Long_val(page_v)) : NULL;
+  if (!page) CAMLreturn(matches);
+  void *text = pdfium.text_load(page);
+  if (text) {
+    void *find = pdfium.find_start(text, (const unsigned short *)String_val(query_v),
+        Bool_val(case_v) ? 1 : 0, 0); /* FPDF_MATCHCASE */
+    if (find) {
+      while (pdfium.find_next(find)) {
+        int count = pdfium.text_count_rects(text, pdfium.find_index(find), pdfium.find_count(find));
+        rects = Val_emptylist;
+        for (int i = 0; i < count; i++) {
+          double left, top, right, bottom;
+          if (pdfium.text_get_rect(text, i, &left, &top, &right, &bottom)) {
+            pdfium_rectf area = { (float)left, (float)top, (float)right, (float)bottom };
+            pdfium_norm_rect box;
+            if (pdfium_char_rect(page, &area, &box))
+              rects = pdf_rect_cons(rects, box.x1, box.y1, box.x2, box.y2);
+          }
+        }
+        matches = pdf_cons(rects, matches);
+      }
+      pdfium.find_close(find);
+    }
+    pdfium.text_close(text);
+  }
+  pdfium.close_page(page);
+#endif
+  CAMLreturn(matches);
+}
+
+static value pdf_destination(long page, double x, double y) {
+  CAMLparam0();
+  CAMLlocal3(dest, coord, some);
+  dest = caml_alloc_tuple(3);
+  Store_field(dest, 0, Val_long(page));
+  coord = caml_copy_double(isfinite(x) ? fmin(1., fmax(0., x)) : 0.);
+  Store_field(dest, 1, coord);
+  coord = caml_copy_double(isfinite(y) ? fmin(1., fmax(0., y)) : 0.);
+  Store_field(dest, 2, coord);
+  some = caml_alloc_small(1, 0);
+  Field(some, 0) = dest;
+  CAMLreturn(some);
+}
+
+#define PDF_OUTLINE_MAX_DEPTH 128
+
+#if defined(__APPLE__)
+static value pdf_outline_children(id doc, id parent, unsigned depth) {
+  CAMLparam0();
+  CAMLlocal5(out, item, title, dest, children);
+  out = Val_emptylist;
+  if (!parent || depth >= PDF_OUTLINE_MAX_DEPTH) CAMLreturn(out);
+  unsigned long count = pdf_ulong0(parent, "numberOfChildren");
+  for (unsigned long i = count; i > 0; i--) {
+    id node = ((id (*)(id, SEL, unsigned long))objc_msgSend)(
+        parent, pdf_sel("childAtIndex:"), i - 1);
+    if (!node) continue;
+    title = caml_copy_string(pdf_utf8(pdf_id0(node, "label")));
+    id destination = pdf_id0(node, "destination");
+    id page = destination ? pdf_id0(destination, "page") : nil;
+    dest = Val_none;
+    if (page) {
+      unsigned long index = ((unsigned long (*)(id, SEL, id))objc_msgSend)(
+          doc, pdf_sel("indexForPage:"), page);
+      if (index < pdf_ulong0(doc, "pageCount")) {
+        host_rect_t crop = pdf_rect1long(page, "boundsForBox:", 1);
+        CGPDFPageRef cg_page = (CGPDFPageRef)pdf_id0(page, "pageRef");
+        host_point_t point = ((host_point_t (*)(id, SEL))objc_msgSend)(destination, pdf_sel("point"));
+        double x = 0., y = 0.;
+        if (cg_page && fabs(point.x) < 1e12 && fabs(point.y) < 1e12) {
+          CGPoint display = CGPointApplyAffineTransform(CGPointMake(point.x, point.y),
+              pdf_display_transform(crop, cg_page));
+          x = display.x / crop.size.width;
+          y = 1. - display.y / crop.size.height;
+        }
+        dest = pdf_destination((long)index + 1, x, y);
+      }
+    }
+    children = pdf_outline_children(doc, node, depth + 1);
+    item = caml_alloc_tuple(3);
+    Store_field(item, 0, title); Store_field(item, 1, dest); Store_field(item, 2, children);
+    out = pdf_cons(item, out);
+  }
+  CAMLreturn(out);
+}
+#else
+static value pdfium_outline_title(void *node) {
+  CAMLparam0();
+  CAMLlocal1(title);
+  unsigned long bytes = pdfium.bookmark_title(node, NULL, 0);
+  if (bytes < 2) CAMLreturn(caml_copy_string(""));
+  /* At most 3 UTF-8 bytes per UTF-16 code unit, plus the NUL terminator. */
+  size_t capacity = (size_t)(bytes / 2) * 3 + 2;
+  unsigned char *utf16 = malloc(bytes);
+  char *utf8 = calloc(capacity, 1);
+  if (!utf16 || !utf8) {
+    free(utf16); free(utf8);
+    caml_raise_out_of_memory();
+  }
+  char *cur = utf8;
+  if (pdfium.bookmark_title(node, utf16, bytes) == bytes) {
+    for (unsigned long j = 0; j + 3 < bytes; j += 2) {
+      unsigned int u = utf16[j] | (utf16[j + 1] << 8);
+      if (u >= 0xd800 && u <= 0xdbff && j + 5 < bytes) {
+        unsigned int low = utf16[j + 2] | (utf16[j + 3] << 8);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          u = 0x10000 + ((u - 0xd800) << 10) + (low - 0xdc00);
+          j += 2;
+        }
+      }
+      if (u >= 0xd800 && u <= 0xdfff) u = 0xfffd;
+      pdfium_utf8_append(&cur, &capacity, u);
+    }
+  }
+  title = caml_copy_string(utf8);
+  free(utf16); free(utf8);
+  CAMLreturn(title);
+}
+
+static value pdf_outline_children(void *doc, void *parent, unsigned depth, unsigned *budget) {
+  CAMLparam0();
+  CAMLlocal5(out, item, title, dest, children);
+  CAMLlocal1(ordered);
+  out = Val_emptylist;
+  if (depth >= PDF_OUTLINE_MAX_DEPTH) CAMLreturn(out);
+  for (void *node = pdfium.bookmark_first(doc, parent); node && *budget;) {
+    --*budget;
+    title = pdfium_outline_title(node);
+    void *destination = pdfium.bookmark_dest(doc, node);
+    if (!destination) {
+      void *action = pdfium.bookmark_action(node);
+      if (action && pdfium.action_type(action) == 1) /* PDFACTION_GOTO */
+        destination = pdfium.action_dest(doc, action);
+    }
+    dest = Val_none;
+    int index = destination ? pdfium.dest_page(doc, destination) : -1;
+    if (index >= 0 && index < pdfium.page_count(doc)) {
+      int has_x, has_y, has_zoom;
+      float x, y, zoom;
+      double nx = 0., ny = 0.;
+      if (pdfium.dest_location(destination, &has_x, &has_y, &has_zoom, &x, &y, &zoom)
+          && (has_x || has_y)) {
+        void *page = pdfium.load_page(doc, index);
+        if (page) {
+          int dx, dy;
+          if (pdfium.page_to_device(page, 0, 0, PDFIUM_NORM_DEVICE, PDFIUM_NORM_DEVICE, 0,
+                  has_x ? x : 0., has_y ? y : 0., &dx, &dy)) {
+            if (has_x) nx = (double)dx / PDFIUM_NORM_DEVICE;
+            if (has_y) ny = (double)dy / PDFIUM_NORM_DEVICE;
+          }
+          pdfium.close_page(page);
+        }
+      }
+      dest = pdf_destination(index + 1, nx, ny);
+    }
+    children = pdf_outline_children(doc, node, depth + 1, budget);
+    item = caml_alloc_tuple(3);
+    Store_field(item, 0, title); Store_field(item, 1, dest); Store_field(item, 2, children);
+    out = pdf_cons(item, out);
+    void *next = pdfium.bookmark_next(doc, node);
+    if (next == node) break;
+    node = next;
+  }
+  ordered = Val_emptylist;
+  while (out != Val_emptylist) {
+    ordered = pdf_cons(Field(out, 0), ordered);
+    out = Field(out, 1);
+  }
+  CAMLreturn(ordered);
+}
+#endif
+
+CAMLprim value logseq_pdf_outline(value doc_v) {
+  CAMLparam1(doc_v);
+  CAMLlocal1(out);
+  out = Val_emptylist;
+#if defined(__APPLE__)
+  id doc = (id)Nativeint_val(doc_v);
+  id pool; pdf_autorelease_pool_open(&pool);
+  if (doc) out = pdf_outline_children(doc, pdf_id0(doc, "outlineRoot"), 0);
+  pdf_autorelease_pool_close(pool);
+#else
+  void *doc = (void *)Nativeint_val(doc_v);
+  unsigned budget = 50000; /* Bound traversal of malformed cyclic outlines. */
+  if (doc && pdfium_load()) out = pdf_outline_children(doc, NULL, 0, &budget);
+#endif
+  CAMLreturn(out);
 }
