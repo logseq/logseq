@@ -112,7 +112,11 @@ let () =
   let trailing = math_layout "\\Huge |x|\\!\\!" in
   let unspaced = math_layout "\\Huge |x|" in
   check "A trailing negative space should leave the final painted glyph in the bitmap"
-    (Float.abs (trailing.width -. unspaced.width) < 0.001)
+    (Float.abs (trailing.width -. unspaced.width) < 0.001);
+  let spaced = math_layout "x+y\\!z" in
+  let lapped = math_layout "x+y\\!z\\rlap{ABC}" in
+  check "An unrelated lap should still have zero width next to a negative space"
+    (Float.abs (spaced.width -. lapped.width) < 0.001)
 
 let () =
   let position layout glyph =

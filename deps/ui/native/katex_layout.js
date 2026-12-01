@@ -224,7 +224,7 @@
     var scale = fontScaleOf(node, ctx.fontScale);
     var operatorMetrics = ctx.operatorMetrics || has(node, "op-limits");
     var styleScale = operatorMetrics ? scale : 1;
-    if (has(node, "mspace") && horizontalExtra(node, scale, scale) < 0) {
+    if (!out.insideLap && has(node, "mspace") && horizontalExtra(node, scale, scale) < 0) {
       out.hasNegativeSpace = true;
     }
     x += em((node.style || {}).left);
@@ -237,9 +237,12 @@
           var innerX = x;
           if (has(node, "llap")) innerX = x - innerWidth;
           else if (has(node, "clap")) innerX = x - innerWidth / 2;
+          var wasInsideLap = out.insideLap;
+          out.insideLap = true;
           layout(children[i], innerX, baseline, out,
             {width: innerWidth, align: ctx.align, svgHeight: ctx.svgHeight,
               fontScale: scale, delimiterSize: ctx.delimiterSize, operatorMetrics: operatorMetrics});
+          out.insideLap = wasInsideLap;
           return;
         }
       }
@@ -298,6 +301,7 @@
           y: baseline,
           text: node.text,
           advance: symbolWidth(node),
+          insideLap: out.insideLap,
           font: fontOf(node, ctx.delimiterSize),
           size: node.maxFontSize || 1,
           italic: has(node, "mathnormal") || has(node, "mathit") || has(node, "boldsymbol") ||
@@ -504,7 +508,7 @@
     var maxY = height;
     var minY = -depth;
     out.items.forEach(function (item) {
-      if (item.type === "text" && out.hasNegativeSpace) {
+      if (item.type === "text" && out.hasNegativeSpace && !item.insideLap) {
         minX = Math.min(minX, item.x);
         maxX = Math.max(maxX, item.x + item.advance);
       } else if (item.type === "svg" || item.type === "rule") {
