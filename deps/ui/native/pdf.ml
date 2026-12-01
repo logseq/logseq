@@ -750,18 +750,23 @@ let viewer_el : Lui_elements.t =
              (hls/page/scale/modes/flags) and receives annotation events *)
           (* TODO(component): logseq-pdf native extension widget —
              events + on_dom_event have no component equivalent *)
-          Logseq_el.el ~tag:"pdf"
-            ~events
-            ~on_dom_event
-            ~ext_props:
-              [ "grow", Lui_protocol.FloatValue 1.
-              ; "font-size", Lui_protocol.FloatValue 12. ]
-            ~attrs_signal_v:
-              (Logseq_el.attrs_signal view_s (fun vo ->
-                   match vo with
-                   | Some v -> attrs_of_view v
-                   | None -> [ "path", a.Model.pdf_url ]))
-            []) (asset_signal context))
+          (fun context parent ->
+            let node =
+              Logseq_el.el ~tag:"pdf"
+                ~events
+                ~on_dom_event
+                ~ext_props:[ "grow", Lui_protocol.FloatValue 1. ]
+                ~attrs_signal_v:
+                  (Logseq_el.attrs_signal view_s (fun vo ->
+                       match vo with
+                       | Some v -> attrs_of_view v
+                       | None -> [ "path", a.Model.pdf_url ]))
+                [] context parent
+            in
+            (* The host-drawn toolbar and settings labels use the extension
+               node's font. Master sizes the settings text at 11px. *)
+            Lui_ui.string_property context node Lui_protocol.FontSize "11px";
+            node)) (asset_signal context))
     context parent
 
 let container_el ~key ~id : Lui_elements.t =
