@@ -462,12 +462,14 @@ the separate app playback capture above.
    Windows needs a bundled or linked build of libwebp with animation
    demuxing. Its current WIC path would need codec-specific tests for
    frame count, composition, timing and loop metadata to be an
-   alternative. libwebpdemux provides full-canvas RGBA and cumulative
-   end timestamps in milliseconds. The buffer from `WebPAnimDecoderGetNext`
-   is borrowed until the next decode, reset or destruction. Copy the
-   pixels before those operations or before handing them to the main
-   thread. Leave still decoding on its current path and treat GIF and
-   HEIF/AVIF sequences as separate decoder work.
+   alternative. Set libwebpdemux's `color_mode` to `MODE_rgbA` for
+   full-canvas premultiplied RGBA, matching the native renderer's
+   image format. Frame timestamps are cumulative end times in
+   milliseconds. The buffer from `WebPAnimDecoderGetNext` is borrowed
+   until the next decode, reset or destruction. Copy the pixels before
+   those operations or before handing them to the main thread. Leave
+   still decoding on its current path and treat GIF and HEIF/AVIF
+   sequences as separate decoder work.
 2. **Keep one bounded animation resource per source.** Extend
    `Host_image` and `Host_images` to carry the canvas, frame timings and
    loop count alongside the current image. The outline and lightbox
@@ -498,9 +500,11 @@ the separate app playback capture above.
 Playback acceptance still requires SDL runtime samples on the supported
 desktop targets. Use the same bytes in Chromium and native to check
 unequal delays, two plays, infinite looping, and transparent disposal
-for partial frames. Check an outline image and its open lightbox sharing
-one timeline, scrolling out and back into view, final owner removal
-during decoding, and unchanged layout and natural-size event counts as
+for partial frames. Compare translucent pixels over contrasting
+backgrounds to catch missing or double premultiplication. Check an
+outline image and its open lightbox sharing one timeline, scrolling out
+and back into view, final owner removal during decoding, and unchanged
+layout and natural-size event counts as
 frames advance. Include a still-image control and measure memory with
 multiple animations visible.
 [Decoder](../ocaml_host/host_image.ml) ·
