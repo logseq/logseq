@@ -8,6 +8,9 @@
    loadIconNames) keep the same behavior as the bridge
    copy. */
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include <caml/alloc.h>
 #include <caml/callback.h>
 #include <caml/domain_state.h>
@@ -33,6 +36,10 @@
 #include <jpeglib.h>
 #include <setjmp.h>
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <limits.h>
 #include <pthread.h>
 #endif
 #if defined(__APPLE__)
@@ -4880,6 +4887,33 @@ static void SDLCALL logseq_clipboard_png_cleanup(void *userdata) {
   if (!payload) return;
   free(payload->data);
   free(payload);
+}
+
+CAMLprim value logseq_native_open_confirmed_clipboard_file(value path_v) {
+  CAMLparam1(path_v);
+#ifdef __linux__
+  CAMLlocal1(result);
+  /* Pin the inode without opening devices or following a final symlink.
+     Require the item's kernel path to match the path the dialog displayed. */
+  int path_fd = open(String_val(path_v), O_PATH | O_NOFOLLOW | O_CLOEXEC);
+  if (path_fd < 0) CAMLreturn(Val_none);
+  char link[64];
+  char path[PATH_MAX];
+  struct stat st;
+  snprintf(link, sizeof(link), "/proc/self/fd/%d", path_fd);
+  ssize_t size = readlink(link, path, sizeof(path));
+  int fd = -1;
+  if (size >= 0 && (size_t)size < sizeof(path) &&
+      (size_t)size == caml_string_length(path_v) &&
+      memcmp(path, String_val(path_v), (size_t)size) == 0 &&
+      fstat(path_fd, &st) == 0 && S_ISREG(st.st_mode))
+    fd = open(link, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+  close(path_fd);
+  if (fd < 0) CAMLreturn(Val_none);
+  result = caml_alloc_some(Val_int(fd));
+  CAMLreturn(result);
+#endif
+  CAMLreturn(Val_none);
 }
 
 CAMLprim value logseq_native_clipboard_read_sdl(value mime_v) {

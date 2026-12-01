@@ -9,6 +9,16 @@ let () =
 let check message condition = if not condition then failwith message
 
 let () =
+  let binary = "\x89PNG\r\n\x1a\n\x00\xfe\xff" in
+  let file = Ui_dom_native.clipboard_memory_file ~name:"image.png" ~mime:"image/png" binary in
+  match (Browser_ui.file_buffer file).Js.Promise.state with
+  | Js.Promise.Resolved payload ->
+      check "Native clipboard image bytes survive the file snapshot"
+        (Bytes.to_string payload = binary)
+  | Js.Promise.Rejected error -> raise error
+  | Js.Promise.Pending -> failwith "In-memory clipboard file should resolve immediately"
+
+let () =
   if Sys.os_type = "Unix" then begin
     let clipboard = String.concat "\r\n"
       [ "# URI list"; "file:///tmp/caf%C3%A9%20%23.png"

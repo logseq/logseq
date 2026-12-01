@@ -1710,6 +1710,7 @@ let () =
   let component_input = ref false in
   let window_screen_epoch = ref 0 in
   let on_component_input () = component_input := true in
+  let overlay_key_releases = Hashtbl.create 3 in
   let editor_pointer = Host_requests.editor_pointer () in
   let fold_press = ref None in
   let fold_at ~x ~y =
@@ -1805,7 +1806,12 @@ let () =
       | Input.Button_down _ | Input.Button_up _
       | Input.Wheel _ | Input.Wheel_mods _ ->
         Ui.handle ~spatial:(spatial_index ()) ~on_component_input ui store rects input
-      | Input.Key_down (key, mods, _) ->
+      | Input.Key_down (key, _, true) when Hashtbl.mem overlay_key_releases key ->
+        on_component_input ();
+        []
+      | Input.Key_down (key, mods, repeat) ->
+        if not repeat then Hashtbl.remove overlay_key_releases key;
+        let overlay = Ui.overlay_top ui in
         let code_key =
           Text_engine.is_code_editor store (Ui.focused ui)
           && match key with
@@ -1818,6 +1824,16 @@ let () =
              | _ -> false
         in
         let actions = Ui.handle ~on_component_input ui store rects input in
+        (* The action can dismiss the overlay and restore editor focus before
+           the physical key is released. Keep the activation with the overlay. *)
+        if overlay <> 0 && List.exists (function
+          | Dispatch (Lui_protocol.Press id | Lui_protocol.Submit id)
+            when key = Input.Return && Lui_query.is_desc store id overlay -> true
+          | Dispatch (Lui_protocol.Dismiss id) when key = Input.Escape && id = overlay -> true
+          | _ -> false) actions then begin
+          Hashtbl.replace overlay_key_releases key ();
+          on_component_input ()
+        end;
         (* The focused textarea has already handled these editing keys.
            Return can also restore focus from a submit before DOM key dispatch. *)
         if code_key
@@ -2575,6 +2591,10 @@ let () =
       | _ -> false
   in
   let on_dom_key ?(before_default = false) ~down ~scancode ~keymod ~repeat () =
+    let key = Input.key_of_sdl_scancode scancode in
+    if not down && Hashtbl.mem overlay_key_releases key then
+      Hashtbl.remove overlay_key_releases key
+    else
     let recording = Keyboard_capture.active () in
     let mods = mods_of_keymod keymod in
     let target = dom_key_target () in
@@ -2639,15 +2659,28 @@ let () =
              let items = match Lui_shell.clipboard_read_format "application/logseq" with
                | Some logseq -> items @ ["application/logseq", logseq]
                | None -> items in
-             let files =
-               if Host_platform.platform_code = 4 && target <> 0
-                  && Lui_store.kind store target = "extension:logseq-editor"
-               then Host_requests.linux_clipboard_files ()
-               else if Host_platform.is_macos && Option.is_some (Editor_state.editing ())
-               then clipboard_files ()
-               else []
-             in
-             emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
+             if Host_platform.platform_code = 4 && target <> 0
+                && Lui_store.kind store target = "extension:logseq-editor"
+             then
+               (match Host_requests.linux_clipboard_image () with
+                | Some file ->
+                    emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files:[file] items)
+                | None ->
+                    (match Host_requests.linux_clipboard_paths () with
+                     | [] -> emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data items)
+                     | paths ->
+                         Host.enqueue (fun () ->
+                           if Option.is_some (Editor_state.editing ()) then
+                             Option.iter (fun upload ->
+                               Asset_dom.confirm_clipboard_paths ~upload
+                                 ~prepare:Host_requests.prepare_confirmed_clipboard_file paths)
+                               (Editor_actions.capture_asset_upload ()))))
+             else
+               let files =
+                 if Host_platform.is_macos && Option.is_some (Editor_state.editing ())
+                 then clipboard_files () else []
+               in
+               emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
          | _ -> ())
     end
   in

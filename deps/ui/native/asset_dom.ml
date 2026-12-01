@@ -63,7 +63,24 @@ let find_by_checksum ~repo checksum k =
    in
    k v)
 
-let asset_of_source ~upload ~seen ~first (name, read) =
+type prepared_asset = {
+  size : int;
+  checksum : string;
+  write : name:string -> unit Js.Promise.t;
+  release : unit -> unit;
+}
+
+let prepare_bytes ~repo read () =
+  let* payload = read () in
+  match payload with
+  | None -> Js.Promise.resolve None
+  | Some u8 ->
+      let* checksum = Asset_store.sha256_hex u8 in
+      Js.Promise.resolve (Some { size = Bytes.length u8; checksum
+        ; write = (fun ~name -> Asset_store.write_asset ~repo ~name ~u8)
+        ; release = (fun () -> ()) })
+
+let asset_of_source ~upload ~seen ~first (name, prepare) =
   Editor_actions.check_asset_upload upload;
   let repo = upload.Editor_actions.upload_repo in
   let ext = ext_of_name name in
@@ -73,13 +90,11 @@ let asset_of_source ~upload ~seen ~first (name, read) =
     Js.Promise.resolve None
   end
   else
-    let* payload = read () in
-    match payload with
+    let* prepared = prepare ~repo () in
+    match prepared with
     | None -> Js.Promise.resolve None
-    | Some u8 ->
-        Editor_actions.check_asset_upload upload;
-        let* checksum = Asset_store.sha256_hex u8 in
-        Editor_actions.check_asset_upload upload;
+    | Some asset ->
+        let checksum = asset.checksum in
         let accept = function
           | Some (uuid, t) ->
               if Editor_actions.asset_upload_current upload then
@@ -92,19 +107,21 @@ let asset_of_source ~upload ~seen ~first (name, read) =
                 | true, true -> upload.upload_target
                 | _ -> Platform.random_uuid ()
               in
-              let* () =
-                Asset_store.write_asset ~repo
-                  ~name:(block_id ^ "." ^ ext) ~u8
-              in
+              let* () = asset.write ~name:(block_id ^ "." ^ ext) in
               Hashtbl.add seen checksum (block_id, title);
               Js.Promise.resolve
                 (Some
                    (asset_block_map ~block_id ~title ~ext
-                      ~size:(Bytes.length u8) ~checksum))
+                      ~size:asset.size ~checksum))
         in
-        match Hashtbl.find_opt seen checksum with
-        | Some _ as duplicate -> accept duplicate
-        | None -> find_by_checksum ~repo checksum accept
+        let imported = Js.Promise.then_ (fun () ->
+          Editor_actions.check_asset_upload upload;
+          match Hashtbl.find_opt seen checksum with
+          | Some _ as duplicate -> accept duplicate
+          | None -> find_by_checksum ~repo checksum accept) (Js.Promise.resolve ()) in
+        Js.Promise.chain imported
+          (fun block -> asset.release (); Js.Promise.resolve block)
+          (fun error -> asset.release (); Js.Promise.reject error)
 
 (* cljs db-based-save-assets! — target = edit block when it exists, else
    current page, else today's journal *)
@@ -133,18 +150,62 @@ let upload_sources ?upload sources =
   | _ -> ()
 
 let upload_paths ?upload paths =
+  let read path () =
+    Js.Promise.resolve
+      (if Sys.file_exists path then
+         Some (In_channel.with_open_bin path In_channel.input_all |> Bytes.unsafe_of_string)
+       else None) in
   upload_sources ?upload (List.map (fun path ->
-    Filename.basename path, (fun () ->
-      Js.Promise.resolve
-        (if Sys.file_exists path then
-           Some (In_channel.with_open_bin path In_channel.input_all |> Bytes.unsafe_of_string)
-         else None))) paths)
+    Filename.basename path, (fun ~repo -> prepare_bytes ~repo (read path))) paths)
 
 let upload_file_snapshots files =
+  let read file () =
+    let* payload = Subs_state.promise_of_task (file.Ui_services.file_binary ()) in
+    Js.Promise.resolve (Some (Bytes.unsafe_of_string payload)) in
   upload_sources (List.map (fun file ->
-    file.Ui_services.file_name, (fun () ->
-      let* payload = Subs_state.promise_of_task (file.Ui_services.file_binary ()) in
-      Js.Promise.resolve (Some (Bytes.unsafe_of_string payload)))) files)
+    file.Ui_services.file_name, (fun ~repo -> prepare_bytes ~repo (read file))) files)
+
+let display_clipboard_path path =
+  let buffer = Buffer.create (String.length path + 2) in
+  Buffer.add_char buffer '"';
+  let rec add_from offset =
+    if offset < String.length path then begin
+      let decoded = String.get_utf_8_uchar path offset in
+      let length = Uchar.utf_decode_length decoded in
+      let code = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+      (* Keep readable Unicode while making line breaks and direction changes
+         visible in the confirmation prompt. *)
+      if not (Uchar.utf_decode_is_valid decoded) then
+        for i = offset to offset + length - 1 do
+          Printf.bprintf buffer "\\x%02X" (Char.code path.[i])
+        done
+      else if code = 0x22 || code = 0x5c then begin
+        Buffer.add_char buffer '\\';
+        Buffer.add_char buffer path.[offset]
+      end
+      else if code < 0x20 || (code >= 0x7f && code <= 0x9f)
+           || code = 0x061c || code = 0x200e || code = 0x200f
+           || (code >= 0x2028 && code <= 0x202e)
+           || (code >= 0x2066 && code <= 0x206f) then
+        Printf.bprintf buffer "\\u%04X" code
+      else Buffer.add_substring buffer path offset length;
+      add_from (offset + length)
+    end
+  in
+  add_from 0;
+  Buffer.add_char buffer '"';
+  Buffer.contents buffer
+
+let confirm_clipboard_paths ~upload ~prepare paths =
+  if Editor_actions.asset_upload_current upload then
+    Dialogs_state.ask
+      ~title:(I18n.t "asset/paste-files-confirm-title")
+      ~desc:(I18n.t "asset/paste-files-confirm-description")
+      ~details:(String.concat "\n" (List.map display_clipboard_path paths))
+      ~autofocus_confirm:false
+      ~on_confirm:(fun () ->
+        upload_sources ~upload (List.map (fun path ->
+          Filename.basename path, (fun ~repo () -> prepare ~repo path)) paths)) ()
 
 (* The file picker is imperative — the "upload" editor command calls
    Browser_ui.open_file_picker (host NSOpenPanel) and feeds the picked

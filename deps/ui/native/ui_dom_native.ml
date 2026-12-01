@@ -104,19 +104,10 @@ let file_of_json (f : Js.Json.t) : Ui_services.file =
 
 let clipboard_data e = jfield "clipboardData" e
 
-let clipboard_path_file path =
-  try
-    let stat = Unix.LargeFile.stat path in
-    if stat.st_kind <> Unix.S_REG then None else
-    Some (Js.Json.JObject
-      [ "name", Js.Json.JString (Filename.basename path)
-      ; "size", Js.Json.JNumber (Int64.to_float stat.st_size)
-      ; "path", Js.Json.JString path ])
-  with Unix.Unix_error _ -> None
-
-let clipboard_memory_file ~name data =
+let clipboard_memory_file ~name ~mime data =
   Js.Json.JObject
     [ "name", Js.Json.JString name
+    ; "type", Js.Json.JString mime
     ; "size", Js.Json.JNumber (float_of_int (String.length data))
     ; "data-raw", Js.Json.JString data ]
 
