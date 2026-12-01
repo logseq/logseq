@@ -1877,42 +1877,59 @@ let highlight_segments ~query text : t list =
 
 type phrasing =
   | Inline of t
-  | Display_math of string
+  | Hard_break
+  | Display_math of string * string list
   | Styled of string * phrasing list
+
+let styled_formula tex styles =
+  List.fold_right (fun tag formula -> emph tag [ formula ]) styles
+    (katex_el ~block:false ~display:true tex)
 
 let rec render_phrasing ~display_math_row = function
   | Inline element -> element
-  | Display_math tex ->
+  | Hard_break -> text ~value:"\n" []
+  | Display_math (tex, []) ->
       katex_el ~display_row:display_math_row ~block:false ~display:true tex
+  | Display_math (tex, styles) ->
+      let formula = styled_formula tex styles in
+      if display_math_row then
+        row ~container_relative_frame:`horizontal ~main:`center ~cross:`center
+          ~margin_vertical:15 [ formula ]
+      else formula
   | Styled (tag, children) ->
       emph tag (List.map (render_phrasing ~display_math_row:false) children)
 
-(* A native emphasis box wraps its own children. Place each display
-   formula in the enclosing title flow, retaining the emphasis on the
-   adjacent runs. Web keeps the nested markup and uses KaTeX's block CSS. *)
-let rec lift_display_math = function
+(* Native emphasis boxes wrap their own children. Lift line boundaries
+   into the enclosing flow while preserving style on either side. *)
+let rec lift_flow_boundaries ~hard_breaks = function
   | Styled (_, []) as piece -> [ piece ]
   | Styled (tag, children) ->
       let rec split run rows = function
         | [] -> List.rev (flush run rows)
-        | (Display_math _ as math) :: rest ->
+        | Display_math (tex, styles) :: rest ->
+            (* Center the styled formula as a unit, leaving its style
+               around the formula rather than the full-width row. *)
+            let styles = if tag = "mark" || tag = "del" then tag :: styles else styles in
+            let math = Display_math (tex, styles) in
             split [] (math :: flush run rows) rest
+        | Hard_break :: rest when hard_breaks ->
+            split [] (Hard_break :: flush run rows) rest
         | piece :: rest -> split (piece :: run) rows rest
       and flush run rows =
         match run with [] -> rows | _ -> Styled (tag, List.rev run) :: rows
       in
-      split [] [] (List.concat_map lift_display_math children)
+      split [] [] (List.concat_map (lift_flow_boundaries ~hard_breaks) children)
   | piece -> [ piece ]
 
 (* Size the column from its contents so the math rows share the same
    stretch width as the surrounding prose. *)
-let display_math_text_flow pieces =
+let display_math_rows pieces =
   let rec split run rows = function
     | [] -> List.rev (flush run rows)
-    | Display_math tex :: rest ->
+    | Display_math (tex, styles) :: rest ->
         let math =
           row ~main:`center ~cross:`center ~margin_vertical:15
-            [ katex_el ~block:false ~display:true tex ]
+            [ styled_formula tex styles ]
         in
         split [] (math :: flush run rows) rest
     | piece :: rest ->
@@ -1922,21 +1939,44 @@ let display_math_text_flow pieces =
     | [] -> rows
     | _ -> row ~flex_wrap:`wrap (List.rev run) :: rows
   in
+  split [] [] pieces
+
+let hard_break_text_flow render pieces =
+  let add_line run lines =
+    match run with
+    | [] -> row [ text ~value:" " [] ] :: lines
+    | _ -> List.rev_append (render (List.rev run)) lines
+  in
+  let rec split run lines = function
+    | [] -> List.rev (add_line run lines)
+    | Hard_break :: rest -> split [] (add_line run lines) rest
+    | piece :: rest -> split (piece :: run) lines rest
+  in
   column ~cross:`stretch (split [] [] pieces)
 
+let render_native_flow ~display_math_row ~hard_breaks pieces =
+  let text_width =
+    display_math_row = `Text_width
+    && List.exists (function Display_math _ -> true | _ -> false) pieces
+    && List.exists (function Inline _ | Styled _ -> true | _ -> false) pieces
+  in
+  let render = List.map (render_phrasing ~display_math_row:true) in
+  if hard_breaks && List.exists (function Hard_break -> true | _ -> false) pieces then
+    let line = if text_width then display_math_rows
+      else fun run -> [ row ~flex_wrap:`wrap (render run) ]
+    in
+    [ hard_break_text_flow line pieces ]
+  else if text_width then [ column ~cross:`stretch (display_math_rows pieces) ]
+  else render pieces
+
 let rec parse ?(refs = []) ?(self = "") ?(table = false)
-    ?(display_math_row = `Inline) ?highlight s =
+    ?(display_math_row = `Inline) ?(hard_breaks = false) ?highlight s =
   let pieces = parse_phrasing ~refs ~self ~table ?highlight s in
   if not Platform.desktop || display_math_row = `Inline then
     List.map (render_phrasing ~display_math_row:false) pieces
   else
-    let pieces = List.concat_map lift_display_math pieces in
-    match display_math_row with
-    | `Text_width
-      when List.exists (function Display_math _ -> true | _ -> false) pieces
-        && List.exists (function Display_math _ -> false | _ -> true) pieces ->
-        [ display_math_text_flow pieces ]
-    | _ -> List.map (render_phrasing ~display_math_row:true) pieces
+    List.concat_map (lift_flow_boundaries ~hard_breaks) pieces
+    |> render_native_flow ~display_math_row ~hard_breaks
 
 and parse_phrasing ~refs ~self ~table ?highlight s =
   let find = substring_finder s in
@@ -1977,34 +2017,35 @@ and parse_phrasing ~refs ~self ~table ?highlight s =
 
 and try_match ~find ~refs ~self ~table s i :
     (phrasing * int * run_spec) option =
-  match s.[i] with
-  | '*' -> try_emphasis ~refs ~self ~table "*" s i
-  | '_' -> try_emphasis ~refs ~self ~table "_" s i
-  | '$' -> try_math s i
-  | '<' -> try_lt ~refs ~self ~table s i
-  | _ ->
-    Option.map (fun (element, len, spec) -> Inline element, len, spec)
-      (try_inline ~find ~refs ~self ~table s i)
-
-and try_inline ~find ~refs ~self ~table s i =
   match Str_util.source_fence_at s i with
   | Some fence ->
       let value = sub s fence.body_start (fence.body_end - fence.body_start) in
-      Some (text ~as_:`Pre ~style_class:"code" ~value [], fence.stop - i, Rs_plain)
+      Some (Inline (text ~as_:`Pre ~style_class:"code" ~value []),
+            fence.stop - i, Rs_plain)
   | None ->
+      match s.[i] with
+      | '*' -> try_emphasis ~refs ~self ~table "*" s i
+      | '_' -> try_emphasis ~refs ~self ~table "_" s i
+      | '$' -> try_math s i
+      | '~' -> try_paired_style ~refs ~self ~table "~~" "del" "ed-strike" s i
+      | '^' -> try_paired_style ~refs ~self ~table "^^" "mark" "ed-hl" s i
+      | '=' -> try_paired_style ~refs ~self ~table "==" "mark" "ed-hl" s i
+      | '<' -> try_lt ~refs ~self ~table s i
+      | '\n' -> Some (Hard_break, 1, Rs_plain)
+      | _ ->
+          Option.map (fun (element, len, spec) -> Inline element, len, spec)
+            (try_inline ~find ~refs ~self ~table s i)
+
+and try_inline ~find ~refs ~self ~table s i =
   match s.[i] with
   | '[' -> try_bracket ~find ~refs ~self ~table s i
   | '#' -> try_hash ~refs ~self s i
   | '(' -> try_paren s i
   | '!' -> try_image s i
   | '`' -> try_code s i
-  | '~' -> try_strike ~refs ~self ~table s i
-  | '^' -> try_hl ~refs ~self ~table s i
-  | '=' -> try_eq ~refs ~self ~table s i
   | '{' -> try_macro ~refs ~self ~table s i
   | ':' -> try_emoji s i
   | 'h' -> try_url s i
-  | '\n' -> Some (text ~value:"\n" [], 1, Rs_plain)
   | _ -> None
 
 (* [[page]] / [label]([[page]]) / [label](url) *)
@@ -2557,39 +2598,13 @@ and try_emphasis ~refs ~self ~table marker s i =
       Some (Styled (tag, children), j + len - i, Rs_wrapped (len, len, true, cls, false))
   | _ -> None
 
-(* ~~strike~~ *)
-and try_strike ~refs ~self ~table s i =
-  if Str_util.starts_at s i "~~" then
-    match find_sub s (i + 2) "~~" with
+(* ~~strike~~, ^^highlight^^ and ==highlight== *)
+and try_paired_style ~refs ~self ~table delim tag cls s i =
+  if Str_util.starts_at s i delim then
+    match find_sub s (i + 2) delim with
     | j when j > i + 2 ->
-        Some
-          ( emph "del" (parse ~refs ~self ~table (sub s (i + 2) (j - i - 2)))
-          , j + 2 - i
-          , Rs_wrapped (2, 2, true, "ed-strike", false) )
-    | _ -> None
-  else None
-
-(* ^^highlight^^ *)
-and try_hl ~refs ~self ~table s i =
-  if Str_util.starts_at s i "^^" then
-    match find_sub s (i + 2) "^^" with
-    | j when j > i + 2 ->
-        Some
-          ( emph "mark" (parse ~refs ~self ~table (sub s (i + 2) (j - i - 2)))
-          , j + 2 - i
-          , Rs_wrapped (2, 2, true, "ed-hl", false) )
-    | _ -> None
-  else None
-
-(* ==highlight== — markdown delimiter for the same mldoc Highlight *)
-and try_eq ~refs ~self ~table s i =
-  if Str_util.starts_at s i "==" then
-    match find_sub s (i + 2) "==" with
-    | j when j > i + 2 ->
-        Some
-          ( emph "mark" (parse ~refs ~self ~table (sub s (i + 2) (j - i - 2)))
-          , j + 2 - i
-          , Rs_wrapped (2, 2, true, "ed-hl", false) )
+        let children = parse_phrasing ~refs ~self ~table (sub s (i + 2) (j - i - 2)) in
+        Some (Styled (tag, children), j + 2 - i, Rs_wrapped (2, 2, true, cls, false))
     | _ -> None
   else None
 
@@ -2599,7 +2614,7 @@ and try_math s i =
     match find_sub s (i + 2) "$$" with
     | j when j > i + 2 ->
         let tex = sub s (i + 2) (j - i - 2) in
-        Some (Display_math tex, j + 2 - i, Rs_atomic (tex, "ed-latex"))
+        Some (Display_math (tex, []), j + 2 - i, Rs_atomic (tex, "ed-latex"))
     | _ -> None
   else
     match find_sub s (i + 1) "$" with
@@ -2670,7 +2685,7 @@ and try_html_tag ~refs ~self ~table s i =
           let dom_tag = match t with "ins" -> "u" | "s" -> "del" | x -> x in
           let piece =
             match dom_tag with
-            | "b" | "strong" | "i" | "em" | "u" ->
+            | "b" | "strong" | "i" | "em" | "u" | "del" | "mark" ->
                 Styled (dom_tag, parse_phrasing ~refs ~self ~table inner)
             | _ -> Inline (emph dom_tag (parse ~refs ~self ~table inner))
           in
@@ -2701,11 +2716,12 @@ and try_emoji s i =
    callers use the result to emit ~text: (a direct DOM text node, like
    cljs) instead of span.lui-text children, which Playwright :text-is
    requires *)
-and plain_text ?(refs = []) ?(self = "") s =
+and plain_text ?(refs = []) ?(self = "") ?(allow_newlines = false) s =
   let find = substring_finder s in
   let n = String.length s in
   let rec go i =
     if i >= n then Some s
+    else if allow_newlines && s.[i] = '\n' then go (i + 1)
     else
       match try_match ~find ~refs ~self ~table:false s i with
       | Some _ -> None
@@ -2726,6 +2742,23 @@ and try_url s i =
     Some
       (external_link url [ D.txt url ], j - i, Rs_atomic (url, "ed-url")))
   else None
+
+(* Parse before separating heading and body. Newlines inside atomic
+   constructs (such as math) belong to the construct. *)
+let native_heading_lines ~self ?highlight s =
+  let pieces = parse_phrasing ~refs:[] ~self ~table:false ?highlight s
+    |> List.concat_map (lift_flow_boundaries ~hard_breaks:true) in
+  let render_heading = List.map (render_phrasing ~display_math_row:true) in
+  let rec split head = function
+    | [] -> render_heading (List.rev head), None
+    | Hard_break :: body ->
+        let body =
+          render_native_flow ~display_math_row:`Text_width ~hard_breaks:true body
+        in
+        render_heading (List.rev head), Some body
+    | piece :: rest -> split (piece :: head) rest
+  in
+  split [] pieces
 
 (* Edit-mode token scan over [s]: the same matcher table as [parse],
    returning positioned span tokens instead of elements (the element is
