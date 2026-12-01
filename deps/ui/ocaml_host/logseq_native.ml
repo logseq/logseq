@@ -943,7 +943,7 @@ let () =
   let shifted_layout_rect id =
     Option.bind !host_cell (fun host -> Lui_host.presented_rect host id) in
   let shifted_rect id = Option.value ~default:Rects.zero (shifted_layout_rect id) in
-  let walk_visible_frames visit =
+  let walk_visible_frames ?after visit =
     let host = Option.get !host_cell in
     let store = Lui_host.store host in
     let viewport = Lui_host.viewport host in
@@ -952,11 +952,13 @@ let () =
       ~layout:(fun id -> Lui_paint.placement_of_rect (shifted_rect id))
       ~enter:(fun () (frame : Lui_paint.frame) ->
         let clipped = Lui_scene.rect_intersect frame.f_clipped viewport in
-        if not frame.f_contents && not (Lui_scene.rect_empty clipped) then
+        let visible = not frame.f_contents && not (Lui_scene.rect_empty clipped) in
+        if visible then
           visit frame.f_id clipped;
-        { Lui_paint.b_emit = false; b_down = true; b_ctx = () })
+        let b_emit = visible && Option.exists (fun (id, _) -> id = frame.f_id) after in
+        { Lui_paint.b_emit; b_down = true; b_ctx = () })
       ~ghost_enter:(fun () _ _ -> ())
-      ~leave:(fun () _ -> ()) ()
+      ~leave:(fun () _ -> Option.iter (fun (_, visit) -> visit ()) after) ()
   in
   let clip_webview_frame id frame =
     Host_interaction.clip_to_scroll_ancestors ~store:(store_of ())
@@ -1434,7 +1436,8 @@ let () =
   host_cell := Some host;
   Lui_host.set_scroll_offsets host ~sticky:sidebar_sticky ~epoch:(fun () -> Ui.scroll_epoch ui)
     ~x:(Ui.scroll_offset_x ui) ~y:(Ui.scroll_offset ui);
-  Ui.set_presented_rect ui (Lui_host.presented_rect host);
+  Ui.set_presented_rect ui ~frame:(Lui_host.presented_frame host)
+    (Lui_host.presented_rect host);
   (Lui_host.scene host).Lui_scene.text <- Text_engine.scene_text_params;
   let store = Lui_host.store host in
   let code_editor_window_focused = ref true in
@@ -3493,9 +3496,9 @@ let () =
     metrics.layout_count, !hit_epoch, Ui.scroll_epoch ui,
     Ui.open_menu ui, !win_w, !win_h, !scale_cell
   in
-  let collect_visible_ax_frames ?(on_frame = fun _ -> ()) frames =
+  let collect_visible_ax_frames ?(on_frame = fun _ -> ()) ?after frames =
     Hashtbl.reset frames;
-    walk_visible_frames (fun id clipped ->
+    walk_visible_frames ?after (fun id clipped ->
       Hashtbl.replace frames id clipped;
       on_frame id)
   in
@@ -3620,24 +3623,40 @@ let () =
         | None, Some bridge -> Lui_ax_windows.sync bridge
         | None, None -> [] in
       if Sys.win32 then update_ax_scale ();
-      let geometry = ax_geometry_epoch (), !window_screen_epoch, !ax_scale in
+      let focus =
+        let id = Ui.focused ui in
+        if id <> 0 && Option.is_some (Lui_a11y.find a11y id) then Some id else None
+      in
+      let editor = Option.bind focus (fun id ->
+        Option.bind (editor_block id) (fun bid ->
+          Option.map (fun model -> id, bid, model)
+            (Native_embed.editor_model ?sink:(macos_editor_sink id) bid))) in
+      let editor_hit =
+        if Option.is_some ax_bridge then
+          Option.map (fun (sink, _, _) -> ax_rect_node sink, sink) editor
+        else None in
+      let geometry = ax_geometry_epoch (), !window_screen_epoch, !ax_scale, editor_hit in
       let edit_label = I18n.t "editor/edit-block" in
       let edit_action_key = Lui_store.revision store, edit_label in
       if !ax_geometry <> Some geometry || changed <> [] then begin
         ax_geometry := Some geometry;
         let hit_order = ref [] in
+        (* The sink borrows its painted parent's frame. Put it above the
+           text runs in that surface, before any later overlay or sibling. *)
+        let after = Option.map (fun (surface, sink) ->
+          surface, (fun () -> hit_order := sink :: !hit_order)) editor_hit in
         collect_visible_ax_frames ~on_frame:(fun id ->
-          if Option.is_some ax_bridge && Option.is_some (Lui_a11y.find a11y id) then
-            hit_order := id :: !hit_order) ax_frames;
+          if Option.is_some ax_bridge && Option.is_some (Lui_a11y.find a11y id)
+             && not (Option.exists (fun (_, sink) -> id = sink) editor_hit)
+          then hit_order := id :: !hit_order) ?after ax_frames;
         let merge_bounds (a : Lui_scene.rect) (b : Lui_scene.rect) =
           let x = min a.x b.x and y = min a.y b.y in
           let right = max (a.x +. a.w) (b.x +. b.w) in
           let bottom = max (a.y +. a.h) (b.y +. b.h) in
           Lui_scene.rect x y (right -. x) (bottom -. y)
         in
-        (* Accessibility hit-testing follows semantic parents. Derive anonymous
-           groups' bounds from their children so layout-only wrappers, such
-           as the full-window overlay layer, do not cover the controls. *)
+        (* Derive anonymous semantic groups' bounds from their children.
+           Point hit order uses the visible paint walk above. *)
         let rec set_bounds (node : Lui_a11y.node_a11y) =
           let own =
             if node.role = Group && node.name = None
@@ -3673,14 +3692,6 @@ let () =
           Lui_ax_windows.set_custom_actions bridge (actions (List.filter ax_link_is_editable ids)))
           ax_window
       end;
-      let focus =
-        let id = Ui.focused ui in
-        if id <> 0 && Option.is_some (Lui_a11y.find a11y id) then Some id else None
-      in
-      let editor = Option.bind focus (fun id ->
-        Option.bind (editor_block id) (fun bid ->
-          Option.map (fun model -> id, bid, model)
-            (Native_embed.editor_model ?sink:(macos_editor_sink id) bid))) in
       let line_starts, bounds =
         match editor with
         | Some (sink, block_id, model) when layout_current && model.composition = None ->
