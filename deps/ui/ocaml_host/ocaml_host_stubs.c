@@ -5028,6 +5028,7 @@ CAMLprim value logseq_native_clipboard_assets(value unit_v) {
   CAMLlocal4(assets, entry, payload, cell);
   assets = Val_emptylist;
 #if defined(__APPLE__)
+  void *pool = objc_autoreleasePoolPush();
   id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
   id (*send_arg)(id, SEL, id) = (id (*)(id, SEL, id))objc_msgSend;
   id clipboard = send((id)objc_getClass("NSPasteboard"), sel_registerName("generalPasteboard"));
@@ -5087,6 +5088,7 @@ CAMLprim value logseq_native_clipboard_assets(value unit_v) {
     Store_field(cell, 1, assets);
     assets = cell;
   }
+  objc_autoreleasePoolPop(pool);
 #endif
   CAMLreturn(assets);
 }
