@@ -364,7 +364,7 @@ let flashcards_config ~registry ~profile =
         let state value=Signal.state ctx.Lui_ui.ui_scheduler value in
         let sidebar : Sidebar_state.t =
           {favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state ["flashcards";"all-pages"];
-           nav_tag_titles=state [];block_sources = Hashtbl.create 8; items = state [];open_menu=state "";groups_collapsed=state [];
+           nav_tag_uuids=state [];block_sources = Hashtbl.create 8; items = state [];open_menu=state "";groups_collapsed=state [];
            left_width=state 246.;right_fraction=state 0.3;viewport_w=state 1280.;
            restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
         popup:=Some (Popups_state.make ctx.Lui_ui.ui_scheduler);
@@ -1049,7 +1049,7 @@ let sidebar_history ~registry ~profile ~finish =
       let state value = Signal.state ctx.Lui_ui.ui_scheduler value in
       let st : Sidebar_state.t =
         { favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];
-          nav_checked=state [];nav_tag_titles=state [];items=state [];
+          nav_checked=state [];nav_tag_uuids=state [];items=state [];
           block_sources=Hashtbl.create 4;open_menu=state "";groups_collapsed=state [];
           left_width=state 246.;right_fraction=state 0.3;viewport_w=state 1440.;
           restored_repo=ref (Some "sidebar-history-fixture");restoring=ref false;
@@ -4628,7 +4628,7 @@ let run_views ~registry ~profile ~finish =
       let state value = Signal.state ctx.Lui_ui.ui_scheduler value in
       let st : Sidebar_state.t =
         {favorites=state [target];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];
-         nav_tag_titles=state [];block_sources = Hashtbl.create 8; items = state [];
+         nav_tag_uuids=state [];block_sources = Hashtbl.create 8; items = state [];
          open_menu=state "";groups_collapsed=state [];
          left_width=state 246.;right_fraction=state 0.3;viewport_w=state 1440.;
          restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in

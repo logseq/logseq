@@ -1324,6 +1324,10 @@ let blocks_response = function
            reqs)
   | _ -> W.List []
 
+let sidebar_classes =
+  [ "assets", "Asset", "00000000-0000-4000-8000-000000000001"
+  ; "tasks", "Task", "00000000-0000-4000-8000-000000000002" ]
+
 let worker_handler name args : W.t =
   props_invoke_log :=
     (name ^ "@"
@@ -1336,11 +1340,16 @@ let worker_handler name args : W.t =
   | "thread-api/get-recent-pages" -> W.List [ page_summary "Recent Page" ]
   | "thread-api/favorited-page?" -> W.Bool true
   | "thread-api/pull" -> (
-      (* nav tag titles pull the class entities *)
       match List.nth_opt args 2 with
-      | Some (W.Keyword cls) ->
-          W.Map
-            [ W.Keyword "block/title", W.String cls ]
+      | Some (W.Keyword ident) ->
+          (match List.find_opt
+                   (fun (_, title, _) -> ident = "logseq.class/" ^ title)
+                   sidebar_classes with
+           | Some (_, title, uuid) ->
+               W.Map
+                 [ W.kw "block/title", W.String title
+                 ; W.kw "block/uuid", W.Uuid uuid ]
+           | None -> W.Map [])
       | _ -> W.Map [])
   | "thread-api/get-page-route-info" -> page_summary "Fav Page"
   | "thread-api/get-file-content" ->

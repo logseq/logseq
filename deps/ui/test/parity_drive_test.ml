@@ -664,7 +664,7 @@ let test_follow_link_sidebar () =
   let sidebar : Sidebar_state.t =
     { favorites = state []; home_page = state None
     ; favorite_drop = state None; recents = state []
-    ; nav_checked = state []; nav_tag_titles = state []
+    ; nav_checked = state []; nav_tag_uuids = state []
     ; block_sources = Hashtbl.create 4; items = state []
     ; open_menu = state ""; groups_collapsed = state []
     ; left_width = state 246.; right_fraction = state 0.3
@@ -1847,7 +1847,7 @@ let test_sidebar_nav () =
           ; favorite_drop = state None
           ; recents = state []
           ; nav_checked = state [ "flashcards"; "all-pages" ]
-          ; nav_tag_titles = state []
+          ; nav_tag_uuids = state []
           ; block_sources = Hashtbl.create 8; items = state []
           ; open_menu = state ""
           ; groups_collapsed = state []
@@ -2001,7 +2001,7 @@ let test_toggle_contents_and_clear () =
   let sidebar : Sidebar_state.t =
     { favorites = state []; home_page = state None
     ; favorite_drop = state None; recents = state []
-    ; nav_checked = state []; nav_tag_titles = state []
+    ; nav_checked = state []; nav_tag_uuids = state []
     ; block_sources = Hashtbl.create 4; items = state []
     ; open_menu = state ""; groups_collapsed = state []
     ; left_width = state 246.; right_fraction = state 0.3
