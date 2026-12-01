@@ -114,8 +114,7 @@ let render (env : env) ~(target : [ `Page | `Block of string ]) ~transparent
                for completion so the snapshot matches a fully scrolled
                page *)
             let export_images =
-              Host_images.create ~executor:(fun job -> job ())
-                ~visible:(fun _ -> true)
+              Host_images.create ~visible:(fun _ -> true)
                 ~on_change:(fun _ -> ()) ()
             in
             (* prefer freshly preloaded bitmaps, fall back to whatever the
