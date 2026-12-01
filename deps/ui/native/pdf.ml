@@ -98,6 +98,7 @@ let hl_json image_paths (hl : Model.hl) : J.t =
   in
   J.object_list
     [ "id", J.string (Option.value hl.hl_id ~default:"")
+    ; "type", J.string (if hl.hl_image = None then "text" else "area")
     ; "page", J.number (float_of_int hl.hl_page)
     ; ( "color"
       , match hl.hl_color with
@@ -295,6 +296,7 @@ let attrs_of_view (v : view) : (string * string) list =
         ; "hl_mode", I18n.t "pdf/highlight-mode"
         ; "area_mode", I18n.t "pdf/area-highlight-mode"
         ; "copy-ref", I18n.t "pdf/copy-ref"
+        ; "copy-text", I18n.t "pdf/copy-text"
         ; "linked-ref", I18n.t "pdf/linked-ref"
         ; "annotations", I18n.t "pdf/annotations-page"
         ; "dashed", I18n.t "pdf/toggle-dashed"

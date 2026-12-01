@@ -9,8 +9,10 @@ type attrs = {
   identity : string;
   repo : string;
   instance : string;
+  filename : string;
   page : int;
   scale_text : string;
+  theme : string;
   hls_json : Yojson.Safe.t;
   ref_hl : string;
   ref_hl_request : int option;
@@ -45,6 +47,7 @@ type drag = {
 type menu = {
   node : int;
   hl_id : string;
+  copy_text : string option;
   menu_x : float;
   menu_y : float;
 }
@@ -56,7 +59,7 @@ type viewer_state = {
   mutable scroll_y : float;
   mutable drag : drag option;
   mutable menu : menu option;
-  mutable key : string * string * int * string;
+  mutable key : string * string * int;
   mutable last_jump : int option;
 }
 
@@ -111,8 +114,10 @@ let attrs_of store id =
             identity = string_member json "identity";
             repo = string_member json "repo";
             instance = string_member json "instance";
+            filename = string_member json "filename";
             page = max 1 (try int_of_string (string_member json "page") with _ -> 1);
             scale_text = string_member json "scale";
+            theme = string_member json "theme";
             hls_json;
             ref_hl = string_member json "ref_hl";
             ref_hl_request = int_of_string_opt (string_member json "ref_hl_request");
@@ -127,7 +132,7 @@ let attrs_of store id =
           }
 
 let state_for id attrs =
-  let key = (attrs.instance, attrs.path, attrs.page, attrs.scale_text) in
+  let key = (attrs.instance, attrs.path, attrs.page) in
   match Hashtbl.find_opt states id with
   | Some state when state.key = key -> state
   | state_opt ->
@@ -162,12 +167,33 @@ let geometry ctx attrs r =
   let page_width, page_height =
     try Host_pdf.page_size attrs.path attrs.page with _ -> (612., 792.)
   in
-  let fit =
+  let fit_width =
     if page_width > 0. && content.w > (2. *. margin) then
       (content.w -. (2. *. margin)) /. (page_width *. s)
     else 1.
   in
-  let pdf_scale = Option.value (numeric_scale attrs.scale_text) ~default:(Float.min 3. fit) in
+  let fit_height =
+    if page_height > 0. && content.h > (2. *. margin) then
+      (content.h -. (2. *. margin)) /. (page_height *. s)
+    else 1.
+  in
+  let pdf_scale =
+    match String.trim attrs.scale_text with
+    | "page-actual" -> 1.
+    | "page-width" -> fit_width
+    | "page-height" -> fit_height
+    | "page-fit" -> Float.min fit_width fit_height
+    | "" | "auto" ->
+        let horizontal =
+          if page_height >= page_width then fit_width
+          else Float.min fit_width fit_height
+        in
+        Float.min 1.25 horizontal
+    | value ->
+        Option.value
+          (numeric_scale value |> Option.map (Float.min 5.))
+          ~default:(Float.min 1.25 fit_width)
+  in
   let width = page_width *. pdf_scale *. s in
   let height = page_height *. pdf_scale *. s in
   let x = content.x +. Float.max margin ((content.w -. width) /. 2.) in
@@ -319,6 +345,42 @@ let apply_highlight_jump state attrs geom =
         target
   | _ -> ()
 
+let highlight_is_area fields =
+  match List.assoc_opt "type" fields with
+  | Some (`String "area") -> true
+  | Some (`String "text") -> false
+  | _ ->
+      (match List.assoc_opt "image" fields with
+       | Some (`String path) when path <> "" -> true
+       | _ -> false)
+
+let with_alpha tint alpha = color tint.r tint.g tint.b alpha
+
+let dashed_border_ops tint r alpha =
+  let thickness = 3. and dash = 7. and gap = 4. in
+  let horizontal y =
+    let rec loop x acc =
+      if x >= r.x +. r.w then List.rev acc
+      else
+        let w = Float.min dash (r.x +. r.w -. x) in
+        loop (x +. dash +. gap) (solid_fill tint (rect x y w thickness) alpha :: acc)
+    in
+    loop r.x []
+  in
+  let vertical x =
+    let rec loop y acc =
+      if y >= r.y +. r.h then List.rev acc
+      else
+        let h = Float.min dash (r.y +. r.h -. y) in
+        loop (y +. dash +. gap) (solid_fill tint (rect x y thickness h) alpha :: acc)
+    in
+    loop (r.y +. thickness) []
+  in
+  horizontal r.y
+  @ horizontal (r.y +. r.h -. thickness)
+  @ vertical r.x
+  @ vertical (r.x +. r.w -. thickness)
+
 let highlight_ops attrs geom alpha =
   match attrs.hls_json with
   | `List items ->
@@ -333,10 +395,17 @@ let highlight_ops attrs geom alpha =
                   | Some (`String name) -> highlight_color name
                   | _ -> highlight_color "yellow"
                 in
+                let area = highlight_is_area fields in
                 highlight_rect_values fields
-                |> List.filter_map (fun value ->
-                       Option.map (fun r -> solid_fill tint r alpha)
-                         (highlight_rect geom.page_rect value)))
+                |> List.concat_map (fun value ->
+                       match highlight_rect geom.page_rect value with
+                       | None -> []
+                       | Some r ->
+                           if area && attrs.dashed then dashed_border_ops tint r alpha
+                           else if area then
+                             [ solid_fill (with_alpha tint 204) r alpha ]
+                           else
+                             [ solid_fill (with_alpha tint 128) r alpha ]))
           | _ -> [])
         items
   | _ -> []
@@ -344,14 +413,16 @@ let highlight_ops attrs geom alpha =
 let menu_width ctx = 156. *. ctx.Lui_paint.scale
 let menu_row_h ctx = 26. *. ctx.Lui_paint.scale
 
-let menu_labels =
-  [ "copy", "Copy reference"; "open", "Open reference"; "delete", "Delete";
-    "yellow", "Yellow"; "red", "Red"; "green", "Green"; "blue", "Blue";
-    "purple", "Purple" ]
+let menu_labels menu =
+  [ "copy", "Copy reference"; "open", "Open reference" ]
+  @ (if menu.copy_text = None then [] else [ "copy-text", "Copy text" ])
+  @ [ "delete", "Delete";
+      "yellow", "Yellow"; "red", "Red"; "green", "Green"; "blue", "Blue";
+      "purple", "Purple" ]
 
 let menu_frame ctx frame menu =
   let width = menu_width ctx in
-  let height = menu_row_h ctx *. float (List.length menu_labels) in
+  let height = menu_row_h ctx *. float (List.length (menu_labels menu)) in
   let x = Float.min menu.menu_x (frame.x +. frame.w -. width -. 4.) in
   let y = Float.min menu.menu_y (frame.y +. frame.h -. height -. 4.) in
   rect (Float.max (frame.x +. 4.) x) (Float.max (frame.y +. 4.) y) width height
@@ -361,7 +432,7 @@ let menu_hit ctx frame menu x y =
   if not (inside outer x y) then None
   else
     let row = int_of_float ((y -. outer.y) /. menu_row_h ctx) in
-    match List.nth_opt menu_labels row with
+    match List.nth_opt (menu_labels menu) row with
     | Some (action, _) -> Some action
     | None -> None
 
@@ -410,10 +481,12 @@ let button_rects ctx attrs r =
   let y = r.y +. ((40. *. s -. size) /. 2.) in
   let right = r.x +. r.w -. (8. *. s *. fit) in
   let names =
-    [ "close"; "popout" ]
+    [ "close"; "next"; "prev"; "popout" ]
     @ (if attrs.can_annotate || attrs.can_register
-       then [ "annots"; "area"; "highlight" ] else [])
-    @ [ "zoom-in"; "zoom-out"; "next"; "prev" ]
+       then [ "annots" ] else [])
+    @ [ "auto-fit"; "zoom-in"; "zoom-out" ]
+    @ (if attrs.can_annotate || attrs.can_register
+       then [ "highlight"; "area" ] else [])
   in
   List.mapi
     (fun index name ->
@@ -428,6 +501,7 @@ let button_label = function
   | "highlight" -> "H"
   | "zoom-in" -> "+"
   | "zoom-out" -> "−"
+  | "auto-fit" -> "⛶"
   | "next" -> "›"
   | "prev" -> "‹"
   | _ -> ""
@@ -470,7 +544,7 @@ let menu_ops ctx node_id frame menu fg alpha =
            | _ -> []
          in
          swatches @ label_ops ctx node_id r label fg alpha)
-       (List.mapi (fun index item -> (index, item)) menu_labels)
+       (List.mapi (fun index item -> (index, item)) (menu_labels menu))
 
 
 let paint ctx store node frame =
@@ -483,9 +557,14 @@ let paint ctx store node frame =
       apply_highlight_jump state attrs geom;
       clamp_scroll state geom;
       let dark = Theme_vars.current_dark () in
-      let surface = if dark then color 24 24 27 255 else color 244 244 245 255 in
-      let toolbar_bg = if dark then color 39 39 42 255 else color 255 255 255 255 in
-      let fg = if dark then color 228 228 231 255 else color 63 63 70 255 in
+      let surface, toolbar_bg, fg =
+        match attrs.theme with
+        | "warm" -> color 249 239 219 255, color 252 246 234 255, color 68 64 60 255
+        | "dark" -> color 10 66 81 255, color 8 55 68 255, color 224 242 245 255
+        | "light" -> color 244 244 245 255, color 255 255 255 255, color 63 63 70 255
+        | _ when dark -> color 24 24 27 255, color 39 39 42 255, color 228 228 231 255
+        | _ -> color 244 244 245 255, color 255 255 255 255, color 63 63 70 255
+      in
       let page_shadow = if dark then color 0 0 0 120 else color 0 0 0 42 in
       let alpha = 1. in
       let page_dst = visible_page_rect state geom in
@@ -540,7 +619,16 @@ let paint ctx store node frame =
                  fg alpha)
           (button_rects ctx attrs frame)
       in
-      let page_label = Printf.sprintf "%d" attrs.page in
+      let page_count = try Host_pdf.page_count attrs.path with _ -> attrs.page in
+      let page_label = Printf.sprintf "%d / %d" attrs.page page_count in
+      let buttons = button_rects ctx attrs frame in
+      let leftmost_button =
+        List.fold_left (fun acc (_, r) -> Float.min acc r.x) (frame.x +. frame.w) buttons
+      in
+      let pager_rect =
+        rect (Float.max (frame.x +. 8.) (leftmost_button -. (76. *. ctx.scale)))
+          frame.y (70. *. ctx.scale) geom.toolbar_h
+      in
       let overlay_ops =
         match state.menu with
         | Some menu when menu.node = id ->
@@ -549,7 +637,7 @@ let paint ctx store node frame =
       in
       base @ [ clip ] @ page_ops @ highlight_ops @ drag_ops @ [ Pop_clip ]
       @ toolbar_ops
-      @ label_ops ctx id (rect frame.x frame.y (frame.w *. 0.45) geom.toolbar_h) page_label fg alpha
+      @ label_ops ctx id pager_rect page_label fg alpha
       @ overlay_ops
 
 let json_escape text =
@@ -584,10 +672,30 @@ let emit_hl store node_id name hl_id extra =
   emit store node_id name
     (("\"id\":\"" ^ json_escape hl_id ^ "\"") :: extra)
 
+let highlight_text attrs hl_id =
+  match attrs.hls_json with
+  | `List items ->
+      List.find_map
+        (function
+          | `Assoc fields
+            when List.assoc_opt "id" fields = Some (`String hl_id) -> (
+              match List.assoc_opt "text" fields with
+              | Some (`String text) when String.trim text <> "" -> Some text
+              | _ -> None)
+          | _ -> None)
+        items
+  | _ -> None
+
 let run_menu_action store node_id action hl_id =
   match action with
   | "copy" -> emit_hl store node_id "pdf-hl-ref" hl_id []
   | "open" -> emit_hl store node_id "pdf-hl-link" hl_id []
+  | "copy-text" ->
+      (match attrs_of store node_id with
+       | Some attrs ->
+           Option.iter (fun text -> ignore (Lui_shell.clipboard_write text))
+             (highlight_text attrs hl_id)
+       | None -> ())
   | "delete" -> emit_hl store node_id "pdf-hl-del" hl_id []
   | "yellow" | "red" | "green" | "blue" | "purple" ->
       emit_hl store node_id "pdf-hl-color" hl_id
@@ -815,7 +923,10 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                 (match hit with
                  | Some hl_id ->
                      if native_pdf_menu store id attrs hl_id ~x ~y then None
-                     else Some { node = id; hl_id; menu_x = x *. scale; menu_y = y *. scale }
+                     else
+                       Some
+                         { node = id; hl_id; copy_text = highlight_text attrs hl_id;
+                           menu_x = x *. scale; menu_y = y *. scale }
                  | None -> None);
               true))
   | Lui_window.Input.Button_up (x, y, Lui_window.Input.Left, _) -> (
@@ -851,26 +962,38 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                      in
                      if menu_handled then ()
                      else
-                     let hit = hit_button host_ctx attrs frame dx dy in
-                     match hit with
-                     | Some ("close", _) -> emit store id "pdf-close" []
-                     | Some ("popout", _) -> emit store id "pdf-popout" []
-                     | Some ("annots", _) -> emit store id "pdf-annots" []
-                     | Some ("highlight", _) ->
-                         emit store id "pdf-mode"
-                           [ "\"name\":\"highlight\""; "\"on\":" ^ if attrs.highlight_mode then "\"false\"" else "\"true\"" ]
-                     | Some ("area", _) ->
-                         emit store id "pdf-mode"
-                           [ "\"name\":\"area\""; "\"on\":" ^ if attrs.area_mode then "\"false\"" else "\"true\"" ]
-                     | Some ("zoom-in", _) -> emit store id "pdf-scale" [ change_scale attrs geom.pdf_scale 1.1 ]
-                     | Some ("zoom-out", _) -> emit store id "pdf-scale" [ change_scale attrs geom.pdf_scale (1. /. 1.1) ]
-                     | Some ("next", _) ->
-                         (try
-                            if attrs.page < Host_pdf.page_count attrs.path then
-                              emit store id "pdf-page" [ "\"page\":" ^ string_of_int (attrs.page + 1) ]
-                          with _ -> ())
-                     | Some ("prev", _) when attrs.page > 1 -> emit store id "pdf-page" [ "\"page\":" ^ string_of_int (attrs.page - 1) ]
-                     | _ -> ())
+                       let visible_page = visible_page_rect state geom in
+                       let hl_hit =
+                         highlight_at attrs { geom with page_rect = visible_page } dx dy
+                       in
+                       match hl_hit with
+                       | Some hl_id ->
+                           state.menu <-
+                             Some
+                               { node = id; hl_id; copy_text = highlight_text attrs hl_id;
+                                 menu_x = dx; menu_y = dy }
+                       | None ->
+                       let hit = hit_button host_ctx attrs frame dx dy in
+                       match hit with
+                       | Some ("close", _) -> emit store id "pdf-close" []
+                       | Some ("popout", _) -> emit store id "pdf-popout" []
+                       | Some ("annots", _) -> emit store id "pdf-annots" []
+                       | Some ("highlight", _) ->
+                           emit store id "pdf-mode"
+                             [ "\"name\":\"highlight\""; "\"on\":" ^ if attrs.highlight_mode then "\"false\"" else "\"true\"" ]
+                       | Some ("area", _) ->
+                           emit store id "pdf-mode"
+                             [ "\"name\":\"area\""; "\"on\":" ^ if attrs.area_mode then "\"false\"" else "\"true\"" ]
+                       | Some ("zoom-in", _) -> emit store id "pdf-scale" [ change_scale attrs geom.pdf_scale 1.1 ]
+                       | Some ("zoom-out", _) -> emit store id "pdf-scale" [ change_scale attrs geom.pdf_scale (1. /. 1.1) ]
+                       | Some ("auto-fit", _) -> emit store id "pdf-scale" [ "\"scale\":\"auto\"" ]
+                       | Some ("next", _) ->
+                           (try
+                              if attrs.page < Host_pdf.page_count attrs.path then
+                                emit store id "pdf-page" [ "\"page\":" ^ string_of_int (attrs.page + 1) ]
+                            with _ -> ())
+                       | Some ("prev", _) when attrs.page > 1 -> emit store id "pdf-page" [ "\"page\":" ^ string_of_int (attrs.page - 1) ]
+                       | _ -> ())
                    else begin
                      let visible_page = visible_page_rect state geom in
                      if inside visible_page drag.x0 drag.y0 then begin
