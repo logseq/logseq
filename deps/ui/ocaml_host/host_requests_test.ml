@@ -1419,11 +1419,56 @@ let () = with_test_entry (fun () ->
        | _ -> false));
   print_endline "native keychain completion and Unicode account: OK")
 
+let test_display_math () =
+  let measure_title source =
+    let store = Lui_store.create () in
+    let backend =
+      { backend_profile = profile MacOS GenericHost
+      ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) }
+    in
+    let registry = Lui_extension.registry () in
+    Logseq_el.register_all registry;
+    Logseq_katex.register registry;
+    Logseq_codemirror.register registry;
+    Logseq_editor.register registry;
+    let app = Lui_app.create_with_extensions backend registry Model.initial
+      (fun model () -> model)
+      (fun _ _ _ -> Lui_elements.column [ Render.content source ])
+    in
+    Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+      ignore (Lui_app.start app);
+      ignore (Lui_app.flush app);
+      let layout = Lui_layout.create () in
+      Lui_layout.sync ~width:600. ~height:300.
+        ~measure:(fun _ text _ _ ->
+          Some (float_of_int (String.length text) *. 8., 24.)) layout store;
+      let rect prop matches =
+        List.find_map (fun id ->
+          match Lui_store.string_prop store id prop with
+          | Some value when matches value -> Lui_layout.rect layout id
+          | _ -> None) (Lui_store.preorder store) |> Option.get
+      in
+      let text content = rect "text" (fun value -> String.trim value = content) in
+      text "before", rect "url" (String.starts_with ~prefix:"logseq-math:"), text "after")
+  in
+  List.iter (fun source ->
+    let before, math, after = measure_title source in
+    check ("Display math should center between the title's text lines: " ^ source)
+      (before.y +. before.h <= math.y && math.y +. math.h <= after.y
+       && Float.abs (math.x +. math.w /. 2. -. 300.) < 1.))
+    [ "before $$x^2$$ after"
+    ; "before $$x^2$$ after {{youtube M7lc1UVf-VE}}" ];
+  let before, math, after = measure_title "**before $$x^2$$ after**" in
+  check "Display math inside emphasis should preserve the surrounding inline text"
+    (before.x +. before.w <= math.x && math.x +. math.w <= after.x
+     && before.w >= 47. && after.w >= 47.)
+
 let () = with_test_entry (fun () ->
   Platform.install_ui_services ~paints_caret:true ~assert_owner:Native_embed.assert_entry_owner
     ~request_flush:Runtime.flush
     ~dom:{Ui_dom_native.ops with by_id=(fun identifier -> !fixture_element_by_id identifier)}
     ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
+  test_display_math ();
   let zotero_config =
     Wire.Map
       [ ( Wire.String "research"
