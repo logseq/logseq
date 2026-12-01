@@ -235,14 +235,37 @@ let apply_for context ?(opts = W.Map []) ops =
     Outliner_ops.refresh_via_delta result
   else Js.Promise.resolve ()
 
-let register_external_pdf ~context ~source ~title =
+let find_external_pdf ~context source =
   let* existing =
     q_for context
       "[:find ?uuid . :in $ ?url :where [?b :logseq.property.asset/external-url ?url] \
        [?b :logseq.property.asset/type \"pdf\"] [?b :block/uuid ?uuid]]"
       [ W.String source ]
   in
-  match W.as_uuid existing with
+  match W.as_uuid existing, external_pdf_path source with
+  | Some uuid, _ -> Js.Promise.resolve (Some uuid)
+  | None, None -> Js.Promise.resolve None
+  | None, Some path ->
+      (* PDFs registered on desktop or imported from file graphs may use a
+         different URL representation for the same local path. *)
+      let* rows =
+        q_for context
+          "[:find ?url ?uuid :where [?b :logseq.property.asset/type \"pdf\"] \
+           [?b :logseq.property.asset/external-url ?url] [?b :block/uuid ?uuid]]"
+          []
+      in
+      Js.Promise.resolve
+        (List.find_map
+           (fun row ->
+             match W.elems row with
+             | [ W.String url; uuid ] when external_pdf_path url = Some path ->
+                 W.as_uuid uuid
+             | _ -> None)
+           (W.elems rows))
+
+let register_external_pdf ~context ~source ~title =
+  let* existing = find_external_pdf ~context source in
+  match existing with
   | Some uuid -> Js.Promise.resolve (Some uuid)
   | None ->
       let* asset_page =
