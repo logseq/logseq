@@ -127,6 +127,13 @@ directory. WebView2 overlays require the Microsoft Edge WebView2 Runtime.
 Windows image decoding uses WIC. WebP, AVIF, and HEIC availability depends
 on the WIC codecs installed on the system.
 
+The Windows text backend uses DirectWrite's system font collection. It
+does not load the Inter and KaTeX fonts shipped in `Resources/fonts`.
+On a clean Windows installation, font fallback can change the appearance
+of Inter text and omit or substitute KaTeX-specific glyphs such as the
+negation slash in `\not=`. Loading those fonts privately in DirectWrite
+is needed for Windows renderer parity.
+
 From the repository root, with the OCaml switch selected:
 
 ```sh
