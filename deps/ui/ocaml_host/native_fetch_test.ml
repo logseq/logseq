@@ -186,14 +186,28 @@ let test_publish_password_retry () =
           (open_ () && error_visible ()
            && Lui_store.string_prop store field "text" = Some oversized_password
            && not (Lui_store.bool_prop store field "read-only"));
-        let layout = Lui_layout.create () in
-        Lui_layout.sync ~width:900. ~height:600.
-          ~measure:(fun id _ _ _ -> Some (160., if id = field then 600. else 20.))
-          layout store;
-        check "The oversized password still fits in a single-line field"
-          (match Lui_layout.rect layout field with
-           | Some rect -> rect.Lui_scene.h > 0. && rect.h <= 40.
-           | None -> false);
+        let check_single_line label field =
+          let layout = Lui_layout.create () in
+          Lui_layout.sync ~width:900. ~height:600.
+            ~measure:(fun id _ _ _ -> Some (160., if id = field then 600. else 20.))
+            layout store;
+          check label
+            (Lui_store.string_prop store field "text" = Some oversized_password &&
+             match Lui_layout.rect layout field with
+             | Some rect -> rect.Lui_scene.h > 0. && rect.h <= 40.
+             | None -> false)
+        in
+        check_single_line "The oversized masked password fits in a single-line field" field;
+        let show_password =
+          List.find (fun id ->
+            Lui_store.string_prop store id "accessibility-label" =
+              Some (I18n.t "publish/show-password"))
+            (Lui_store.preorder store)
+        in
+        send (Press show_password);
+        let field = List.find (fun id -> Lui_store.kind store id = "input")
+            (Lui_store.preorder store) in
+        check_single_line "The oversized revealed password fits in a single-line field" field;
         send (TextChanged (field, "retry"));
         check "Editing the password clears its error" (not (error_visible ()));
         send (Submit field);
