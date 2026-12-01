@@ -252,7 +252,7 @@ let post_payload ~base ~token ~owner_sub ~owner_username ~password
 
 let published_url_ident = "logseq.property.publish/published-url"
 
-let unpublish_endpoint ~base ~graph_uuid ~page_uuid url =
+let unpublish_endpoint ~base ~graph_uuid ~local_graph_uuid ~page_uuid url =
   let prefix = base ^ "/" in
   let suffix = String.to_seq url |> Seq.take_while (fun c -> c <> '?' && c <> '#') in
   let unqualified = String.of_seq suffix in
@@ -279,15 +279,19 @@ let unpublish_endpoint ~base ~graph_uuid ~page_uuid url =
       | _ -> false) id in
   if not (uuid_string graph_uuid && uuid_string page_uuid) then None
   else
-    let target = base ^ "/pages/" ^ graph_uuid ^ "/" ^ page_uuid in
+    let target graph = Some (base ^ "/pages/" ^ graph ^ "/" ^ page_uuid) in
     let same_uuid a b = String.lowercase_ascii a = String.lowercase_ascii b in
     match Option.map (String.split_on_char '/') path with
     (* The displayed URL is a graph property. Scope DELETE to the selected
        page's identity even when the display property contains a short link. *)
-    | Some [""; ("p" | "s"); id] when short_id id -> Some target
+    | Some [""; ("p" | "s"); id] when short_id id -> target graph_uuid
     | Some [""; route; graph; page]
       when List.mem (String.lowercase_ascii route) ["page"; "pages"]
-        && same_uuid graph graph_uuid && same_uuid page page_uuid -> Some target
+        && same_uuid page page_uuid ->
+        if same_uuid graph graph_uuid then target graph_uuid
+        else (match local_graph_uuid with
+          | Some local when uuid_string local && same_uuid graph local -> target local
+          | _ -> None)
     | _ -> None
 
 let graph_uuid_for_repo repo =
@@ -303,7 +307,10 @@ let unpublish ~page_uuid url =
         let token = session_token () in
         ignore ((let* () = Js.Promise.resolve () in
           let* graph_uuid = graph_uuid_for_repo repo in
-          let endpoint = required "unpublish endpoint" (unpublish_endpoint ~base ~graph_uuid ~page_uuid url) in
+          let* local_id = Runtime.invoke2 "thread-api/get-key-value"
+              (W.String repo) (W.kw "logseq.kv/local-graph-uuid") in
+          let endpoint = required "unpublish endpoint"
+              (unpublish_endpoint ~base ~graph_uuid ~local_graph_uuid:(W.as_uuid local_id) ~page_uuid url) in
           let init = Fetch.RequestInit.make ~method_:Delete ~redirect:Fetch.Error
               ~headers:(Fetch.HeadersInit.makeWithArray (Array.of_list (authorization token))) () in
           let* response = Fetch.fetchWithInit endpoint init in

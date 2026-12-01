@@ -11,13 +11,16 @@ let () =
   let base = "https://publish.example/site" in
   let graph = "10000000-0000-4000-8000-000000000001"
   and page = "10000000-0000-4000-8000-000000000002"
-  and other = "10000000-0000-4000-8000-000000000003" in
+  and other = "10000000-0000-4000-8000-000000000003"
+  and local = "00000000-0000-4000-8000-000000000004" in
   let target = Some (base ^ "/pages/" ^ graph ^ "/" ^ page) in
   List.iter (fun (url, expected) ->
     check "Unpublish is scoped to the selected page and graph"
-      (Publish_view.unpublish_endpoint ~base ~graph_uuid:graph ~page_uuid:page url = expected))
+      (Publish_view.unpublish_endpoint ~base ~graph_uuid:graph
+         ~local_graph_uuid:(Some local) ~page_uuid:page url = expected))
     [ base ^ "/s/short-id", target
     ; base ^ "/page/" ^ graph ^ "/" ^ page, target
+    ; base ^ "/page/" ^ local ^ "/" ^ page, Some (base ^ "/pages/" ^ local ^ "/" ^ page)
     ; base ^ "/page/" ^ graph ^ "/" ^ other, None
     ; base ^ "/page/" ^ other ^ "/" ^ page, None
     ; "https://elsewhere.example/site/s/short-id", None ]
