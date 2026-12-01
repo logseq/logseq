@@ -182,9 +182,60 @@ let numeric_scale value =
 
 let logical ctx value = value *. ctx.Lui_paint.scale
 
+let button_names attrs =
+  let annotation =
+    if attrs.can_annotate || attrs.can_register then [ "area"; "highlight" ] else []
+  in
+  let annots = if attrs.can_annotate || attrs.can_register then [ "annots" ] else [] in
+  [ "settings" ]
+  @ annotation
+  @ [ "zoom-out"; "zoom-in"; "auto-fit" ]
+  @ annots
+  @ [ "popout"; "pager-space"; "prev"; "next"; "close" ]
+
+let button_width scale fit = function
+  | "pager-space" -> 68. *. scale *. fit
+  | "close" -> 48. *. scale *. fit
+  | _ -> 28. *. scale *. fit
+
+let button_rows ctx attrs width =
+  let s = ctx.Lui_paint.scale in
+  let gap = 4. *. s in
+  let max_width = Float.max 0. (width -. (16. *. s)) in
+  let width_of items =
+    List.fold_left (fun sum (_, width) -> sum +. width) 0. items
+    +. (gap *. float_of_int (max 0 (List.length items - 1)))
+  in
+  let rec wrap current current_width rows = function
+    | [] ->
+        if current = [] then List.rev rows else List.rev (List.rev current :: rows)
+    | (name, width) :: rest ->
+        let next_width =
+          if current = [] then width else current_width +. gap +. width
+        in
+        if current <> [] && next_width > max_width then
+          wrap [] 0. (List.rev current :: rows) ((name, width) :: rest)
+        else wrap ((name, width) :: current) next_width rows rest
+  in
+  let items = List.map (fun name -> name, button_width s 1. name) (button_names attrs) in
+  if width_of items <= max_width then [ items ]
+  else
+    let rec split before = function
+      | [] -> (List.rev before, [])
+      | (("pager-space", _) as item) :: rest -> (List.rev before, item :: rest)
+      | item :: rest -> split (item :: before) rest
+    in
+    let actions, pager = split [] items in
+    wrap [] 0. [] actions @ wrap [] 0. [] pager
+
+let toolbar_height ctx attrs width =
+  let s = ctx.Lui_paint.scale in
+  let rows = max 1 (List.length (button_rows ctx attrs width)) in
+  (40. +. (float (rows - 1) *. 32.)) *. s
+
 let geometry ctx attrs r =
   let s = ctx.Lui_paint.scale in
-  let toolbar_h = 40. *. s in
+  let toolbar_h = toolbar_height ctx attrs r.w in
   let margin = 12. *. s in
   let content = rect r.x (r.y +. toolbar_h) r.w (Float.max 0. (r.h -. toolbar_h)) in
   let page_width, page_height =
@@ -516,59 +567,25 @@ let highlight_at attrs geom x y =
   | `List items -> first (List.rev items)
   | _ -> None
 
-let button_names attrs =
-  let annotation =
-    if attrs.can_annotate || attrs.can_register then [ "area"; "highlight" ] else []
-  in
-  let annots = if attrs.can_annotate || attrs.can_register then [ "annots" ] else [] in
-  [ "settings" ]
-  @ annotation
-  @ [ "zoom-out"; "zoom-in"; "auto-fit" ]
-  @ annots
-  @ [ "popout"; "pager-space"; "prev"; "next"; "close" ]
-
-let button_width scale fit = function
-  | "pager-space" -> 68. *. scale *. fit
-  | "close" -> 48. *. scale *. fit
-  | _ -> 28. *. scale *. fit
-
 let button_rects ctx attrs r =
   let s = ctx.Lui_paint.scale in
-  let fit = 1. in
   let size = 28. *. s in
   let gap = 4. *. s in
-  let total_width names =
-    let widths = List.map (button_width s fit) names in
-    List.fold_left ( +. ) 0. widths +. (gap *. float_of_int (max 0 (List.length names - 1)))
-  in
-  let drop_priority =
-    [ "annots"; "zoom-out"; "zoom-in"; "auto-fit"; "popout"; "area"; "highlight" ]
-  in
-  let remove_first name items =
-    let rec loop acc = function
-      | [] -> List.rev acc
-      | item :: rest when item = name -> List.rev_append acc rest
-      | item :: rest -> loop (item :: acc) rest
+  let place_row row_index row =
+    let total =
+      List.fold_left (fun sum (_, width) -> sum +. width) 0. row
+      +. (gap *. float_of_int (max 0 (List.length row - 1)))
     in
-    loop [] items
+    let y = r.y +. (6. *. s) +. (float row_index *. 32. *. s) in
+    let start = r.x +. r.w -. (8. *. s) -. total in
+    let rec loop x acc = function
+      | (name, width) :: rest ->
+          loop (x +. width +. gap) ((name, rect x y width size) :: acc) rest
+      | [] -> List.rev acc
+    in
+    loop start [] row
   in
-  let rec responsive names =
-    let removable = List.find_opt (fun name -> List.mem name names) drop_priority in
-    if total_width names +. (16. *. s) <= r.w || removable = None then names
-    else responsive (remove_first (Option.get removable) names)
-  in
-  let names = responsive (button_names attrs) in
-  let widths = List.map (button_width s fit) names in
-  let total = total_width names in
-  let y = r.y +. ((40. *. s -. size) /. 2.) in
-  let start = r.x +. r.w -. (8. *. s) -. total in
-  let rec place x remaining widths acc =
-    match remaining, widths with
-    | name :: rest, width :: width_rest ->
-        place (x +. width +. gap) rest width_rest ((name, rect x y width size) :: acc)
-    | _ -> List.rev acc
-  in
-  place start names widths []
+  List.concat (List.mapi place_row (button_rows ctx attrs r.w))
 
 let button_label = function
   | "close" -> "Close"
@@ -676,15 +693,16 @@ let settings_hit ctx frame x y =
       find 0 flag_names
   else None
 
-let switch_ops r on alpha =
-  let h = Float.min 16. (r.h -. 4.) in
-  let w = 30. in
+let switch_ops ctx r on alpha =
+  let s = ctx.Lui_paint.scale in
+  let h = Float.min (16. *. s) (r.h -. (4. *. s)) in
+  let w = 30. *. s in
   let x = r.x +. r.w -. w in
   let y = r.y +. ((r.h -. h) /. 2.) in
   let track = if on then color 59 130 246 220 else color 120 120 128 90 in
-  let knob_x = if on then x +. w -. h +. 2. else x +. 2. in
+  let knob_x = if on then x +. w -. h +. (2. *. s) else x +. (2. *. s) in
   [ rounded_fill track (h /. 2.) (rect x y w h) alpha;
-    rounded_fill (color 255 255 255 245) ((h -. 4.) /. 2.) (rect knob_x (y +. 2.) (h -. 4.) (h -. 4.)) alpha ]
+    rounded_fill (color 255 255 255 245) ((h -. (4. *. s)) /. 2.) (rect knob_x (y +. (2. *. s)) (h -. (4. *. s)) (h -. (4. *. s))) alpha ]
 
 let settings_ops ctx node_id frame attrs fg alpha =
   let dark = Theme_vars.current_dark () in
@@ -721,12 +739,12 @@ let settings_ops ctx node_id frame attrs fg alpha =
              | "colored" -> attrs.colored
              | _ -> attrs.automenu
            in
-           let label_r = rect r.x r.y (r.w -. 36.) r.h in
+           let label_r = rect r.x r.y (r.w -. (36. *. ctx.Lui_paint.scale)) r.h in
            let clip = Push_clip { crect = label_r; cradii = (0., 0., 0., 0.); ccontinuous = false } in
            [ clip ]
            @ label_ops ctx node_id label_r (label_of attrs name name) popup_fg alpha
            @ [ Pop_clip ]
-           @ switch_ops r on alpha)
+           @ switch_ops ctx r on alpha)
          flag_names)
   in
   solid_fill line outer alpha
