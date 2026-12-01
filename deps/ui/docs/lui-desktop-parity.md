@@ -756,11 +756,39 @@ isolated profiles for the `refactor/lui` Chromium comparison.
 | Image, video, and audio import on Chromium | Clipboard and file-picker imports preserved PNG, MP4, and WAV bytes. All seven imported references survived restart with matching SHA-256 values, and both MP4 and WAV playback advanced. Missing or corrupt audio and video left disabled controls at 0:00. The macOS native player now reports local load failures separately. [Native error handling](https://github.com/logseq/logseq/pull/14388) |
 | Same-graph PNG cut and paste on macOS | The worker at `95c14a9ff3` restored the original asset UUID, file, and numeric metadata through paste and Redo, even when the size and width matched the source entity ID. The pasted image also rendered after a cold restart. [Asset paste fix](https://github.com/logseq/logseq/pull/14379) |
 
-Asset-link Redo restores the direct `block/link` and the image can render.
-It omits the derived `block/refs` edge from the initial paste, so the
-backlink is absent. A master outliner history probe at `f082a8891c`
-reproduced the same transactions.
-[Paste, Undo, and Redo evidence](https://github.com/logseq/logseq/pull/14379)
+A follow-up on the merged macOS SDL/Metal build `fae5fb2dc5` used one
+isolated graph, two native host processes, and a shared worker. External
+Markdown Redo restored the full pasted snapshot, including references.
+Same-window and cross-window block copy produced identical AppKit
+packets. Both pastes preserved sibling order, property values, and the
+direct link to the original PNG. Undo restored the starting snapshots.
+Redo restored the same block UUIDs, content, properties, and direct
+`block/link`. A cold restart reproduced the state after Redo, rendered
+the PNG on all three pages, and kept one asset file with its original
+SHA-256.
+
+Structured Redo omitted 10 derived `block/refs` edges in each macOS
+window mode. These included seven property and tag edges, the ordinary
+child's inline page and PNG references, and the asset link's backlink.
+A master outliner history probe at `f082a8891c` reproduced the loss of
+all three kinds of derived edges while preserving the pasted content,
+property values, and direct asset link. The master comparison exercised
+transaction replay. [macOS runtime recording](https://app.devin.ai/sessions/1b270ce9732e481f869211815c018246?testRecording=cac073c3-bd07-4aee-a1d4-048c89e2120b)
+
+The master probe summarized its snapshots with the following output.
+The last assertion compares block UUIDs, child title, property values,
+and the direct asset link before Undo and after Redo.
+
+```text
+:canonical-ops [:insert-blocks] [:delete-blocks]
+:source-asset #uuid "f06aa50d-25bc-479e-b353-d7ce73844913"
+:columns [:phase :refs-per-block :total-refs :block/link]
+:ref-order [:root-refs :child-refs :link-refs]
+:after-paste [8 2 1] 11 #uuid "f06aa50d-25bc-479e-b353-d7ce73844913"
+:after-undo nil
+:after-redo [0 0 0] 0 #uuid "f06aa50d-25bc-479e-b353-d7ce73844913"
+:matched-non-derived-state true
+```
 
 ## Animated WebP and image sequences
 
