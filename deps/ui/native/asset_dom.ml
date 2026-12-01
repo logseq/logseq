@@ -564,8 +564,9 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
 let media_player ~uuid ~source ~label ~is_video b : Lui_elements.t =
   let can_fallback =
     is_video && macos_http_media source
-    && Option.fold ~none:false
-      ~some:(fun ext -> String.lowercase_ascii ext = "mp4") b.Model.block_asset_type
+    && Option.exists
+      (fun ext -> List.mem (String.lowercase_ascii ext) [ "mp4"; "mov" ])
+      b.Model.block_asset_type
   in
   let render = render_media_player ~uuid ~source ~label ~is_video b in
   if can_fallback then
