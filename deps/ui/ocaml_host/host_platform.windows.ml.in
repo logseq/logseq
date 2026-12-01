@@ -4,6 +4,12 @@ let platform_code = 5
 
 module Text = Lui_text_dwrite
 
+let display_rasterizer ~software_window =
+  match if software_window then Text.system_subpixel_order () else None with
+  | Some order ->
+    fun ?scale ?dx ?shade:_ font id -> Text.rasterize_subpixel ~order ?scale ?dx font id
+  | None -> Text.rasterize
+
 let register_font_directories directories =
   let font_files directory =
     let directory =

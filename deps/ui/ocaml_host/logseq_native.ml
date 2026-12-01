@@ -1232,7 +1232,8 @@ let () =
   let backing_scale = ref backing in
   let window_to_layout v = v *. (!backing_scale /. !scale_cell) in
   let text_engine =
-    Text_engine.create
+    Text_engine.create_with_rasterizer
+      ~rasterize:(Host_platform.display_rasterizer ~software_window)
       ~scene:(fun () -> Lui_host.scene (Option.get !host_cell))
       ~scale:(fun () -> !scale_cell)
       ~store:(fun () -> Lui_host.store (Option.get !host_cell))

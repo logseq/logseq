@@ -4,6 +4,8 @@ let platform_code = 1
 
 module Text = Lui_text
 
+let display_rasterizer ~software_window:_ = Text.rasterize
+
 external register_font_directory : string -> unit = "logseq_native_register_fonts"
 
 let register_font_directories directories =

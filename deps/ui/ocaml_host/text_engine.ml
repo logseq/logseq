@@ -75,6 +75,8 @@ type t = {
   scene : unit -> Lui_scene.t;
   scale : unit -> float;
   store : unit -> Lui_store.t;
+  rasterize : ?scale:float -> ?dx:float -> ?shade:float -> Lui_text.font ->
+    int -> Lui_text.bitmap option;
   slots : (glyph_key, slot option) Hashtbl.t;
   layouts : Lui_text.Cache.t;
   font_cache : font_cache;
@@ -93,14 +95,17 @@ type t = {
   mutable input_pan : float;
 }
 
-let create ~scene ~scale ~store =
-  { scene; scale; store; slots = Hashtbl.create 512; layouts = Lui_text.Cache.create 2048;
+let create_with_rasterizer ~rasterize ~scene ~scale ~store =
+  { scene; scale; store; rasterize;
+    slots = Hashtbl.create 512; layouts = Lui_text.Cache.create 2048;
     font_cache = {fonts=Hashtbl.create 64; font_stamp=None};
     editing_layouts = Hashtbl.create 4; layout_revision = -1;
     flow_bodies = Hashtbl.create 4; flow_revision = -1;
     input_node = 0; input_session = 0; input_caret = 0; input_anchor = 0;
     input_text = ""; input_ime = Lui_ime.initial; input_visible = false;
     input_next = None; input_pan = 0. }
+
+let create = create_with_rasterizer ~rasterize:Lui_text.rasterize
 
 let editable_text store id =
   match Lui_store.kind store id with
@@ -434,7 +439,7 @@ let slot_of t run_font gid sub shade scale scene =
     let dx = if n <= 1 then 0. else float sub /. float n in
     let slot =
       match
-        Lui_text.rasterize ~scale ~dx ~shade:(raster_shade shade) run_font gid
+        t.rasterize ~scale ~dx ~shade:(raster_shade shade) run_font gid
       with
       | Some b when b.Lui_text.w > 0 && b.Lui_text.h > 0 ->
         let colored = b.Lui_text.color in
