@@ -1382,6 +1382,12 @@ let pending_vertical : vertical_retry option ref = ref None
 let same_vertical_session p e =
   e.S.uuid = p.vr_uuid && e.S.scope = p.vr_scope && e.S.epoch == p.vr_epoch
 
+let vertical_ordered_input = function
+  | Edit_input.Key _ | Edit_input.Insert _ | Edit_input.Delete _
+  | Edit_input.Composition _ -> true
+  | Edit_input.Focus | Edit_input.Blur | Edit_input.Pointer _
+  | Edit_input.Dblclick _ | Edit_input.Menu _ -> false
+
 let rec finish_vertical p =
   if p.vr_active then begin
     p.vr_active <- false;
@@ -1390,7 +1396,12 @@ let rec finish_vertical p =
      | _ -> ());
     let queued = Queue.fold (fun acc ev -> ev :: acc) [] p.vr_queue |> List.rev in
     Queue.clear p.vr_queue;
-    List.iter (fun ev -> apply_input p.vr_uuid ev) queued
+    match S.editing () with
+    | Some e when same_vertical_session p e ->
+        List.iter (fun ev -> apply_input p.vr_uuid ev) queued
+    | _ ->
+        if queued <> [] then
+          Ui_services.log_error "queued editor input cancelled after its editing context ended"
   end
 
 and retry_vertical p attempts =
@@ -1445,15 +1456,20 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
          | None -> ev)
     | _ -> ev
   in
-  let queued_vertical =
+  let queued_vertical, settle_vertical =
     match !pending_vertical, S.editing (), vertical_retry with
     | Some p, Some e, false when p.vr_active && same_vertical_session p e ->
-        Queue.add ev p.vr_queue;
-        true
-    | _ -> false
+        if vertical_ordered_input ev then begin
+          Queue.add ev p.vr_queue;
+          true, None
+        end else false, Some p
+    | _ -> false, None
   in
   if queued_vertical then ()
-  else
+  else if settle_vertical <> None then begin
+    Option.iter finish_vertical settle_vertical;
+    apply_input ?frame uuid ev
+  end else
   (* Popup-owned keys must yield before the structure queue. Replaying
      Enter after autocomplete has closed would split the block even
      though that physical key already chose a command. *)
@@ -1684,6 +1700,10 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
          when Ui_services.env_edit_units () = `Bytes && not vertical_retry
               && m'.Edit_model.caret = m0.Edit_model.caret
               && m'.Edit_model.anchor = m0.Edit_model.anchor
+              && (match ev with
+                  | Edit_input.Key ({ Edit_model.key = "ArrowUp"; _ }, _) ->
+                      not (Edit_model.first_line m0)
+                  | _ -> not (Edit_model.last_line m0))
               && not (S.selection_active ()) ->
            start_vertical uuid e.S.scope e.S.epoch ev m0.Edit_model.caret
        | _ -> ());
