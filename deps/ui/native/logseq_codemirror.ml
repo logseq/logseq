@@ -142,6 +142,11 @@ let highlighting ~node text =
           current.highlighting <- Some (tree, spans);
           spans
 
+let has_focus ~node =
+  match Hashtbl.find_opt mounted_editors node with
+  | None -> false
+  | Some current -> View.has_focus (Textarea.editor current.editor)
+
 let bracket_marks ~node text =
   match Hashtbl.find_opt mounted_editors node with
   | None -> []
@@ -308,7 +313,8 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
       invalidate_layout node
     end;
     if Language.syntax_tree before != Language.syntax_tree after
-       || ((Update.selection_set change || Update.focus_changed change)
+       || Update.focus_changed change
+       || (Update.selection_set change
            && State.Editor_state.facet after View.decorations <> [])
     then invalidate node;
     Option.iter (fun worker ->
