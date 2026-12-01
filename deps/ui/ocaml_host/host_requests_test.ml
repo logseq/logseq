@@ -1557,14 +1557,18 @@ let test_display_math () =
       in
       text "before", rect (find "url" (String.starts_with ~prefix:"logseq-math:")), text "after")
   in
-  List.iter (fun (source, check_emphasis) ->
+  List.iter (fun (source, check_emphasis, fit_text) ->
     let before, math, after = measure_title ~check_emphasis source in
-    check ("Display math should center between the title's text lines: " ^ source)
+    let center =
+      if fit_text then before.x +. max before.w after.w /. 2.
+      else 300.
+    in
+    check ("Display math should center between the surrounding text lines: " ^ source)
       (before.y +. before.h <= math.y && math.y +. math.h <= after.y
-       && Float.abs (math.x +. math.w /. 2. -. 300.) < 1.))
-    [ "before $$x^2$$ after", false
-    ; "before $$x^2$$ after {{youtube M7lc1UVf-VE}}", false
-    ; "**_<u>before $$x^2$$ after</u>_**", true ];
+       && Float.abs (math.x +. math.w /. 2. -. center) < 1.))
+    [ "before $$x^2$$ after", false, true
+    ; "before $$x^2$$ after {{youtube M7lc1UVf-VE}}", false, false
+    ; "**_<u>before $$x^2$$ after</u>_**", true, true ];
   let before, math, after = measure_title "**before $x^2$ after**" in
   check "Inline math inside emphasis should preserve the surrounding inline text"
     (before.x +. before.w <= math.x && math.x +. math.w <= after.x

@@ -636,8 +636,17 @@ visible ink bounds and baseline.
   Web text container was 127.5 CSS px wide and the formula centered at
   x=421.75. The 914 CSS px outline had its midpoint at x=815. Longer
   prose filled the Web outline and the formula centered across it.
-  Native centers both cases across the outline because the display row
-  belongs to the title flow.
+  The native title now sizes the separate prose and formula rows as
+  one column. On macOS 26.6.2 with SDL 3.4.20, Metal at 1× and LUI
+  `2a674070`, the short bold-star case centered 64 pt from the start
+  of the text in both wide and narrow windows, compared with 63.75 CSS
+  px in Chromium and 457 pt in the earlier 914 pt native outline.
+  The long case reflowed from three to five lines with 15 pt of formula
+  clearance. The native text layout sizes to the longest wrapped line,
+  leaving the formula center 2 pt and 9 pt left of the outline midpoint
+  at the two tested widths. The short case retained its 74 pt separation
+  between prose starts. Heading and video-title controls still centered
+  across the outline in the native run.
   The master application was not run.
   [Inline parser](../src/render/render_inline.ml) · [Native KaTeX component](../native/logseq_katex.ml)
 - **Selection and copy.** Dragging across a rendered formula in the two running
