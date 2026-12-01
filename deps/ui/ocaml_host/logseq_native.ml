@@ -3146,7 +3146,7 @@ let () =
         block_context_menu_key_target ()
       | _ -> false
   in
-  let on_dom_key ?(before_default = false) ~down ~scancode ~keymod ~repeat () =
+  let on_dom_key ?(before_default = false) ?(keycode = 0) ~down ~scancode ~keymod ~repeat () =
     let key = Input.key_of_sdl_scancode scancode in
     if not down && Hashtbl.mem overlay_key_releases key then
       Hashtbl.remove overlay_key_releases key
@@ -3161,11 +3161,18 @@ let () =
     let zoom_key =
       (* macOS menu key equivalents already dispatch Zoom In/Out/Reset. *)
       if (not Host_platform.is_macos) && primary_shortcut && not mods.Input.alt then
-        match dom_key scancode with
-        | "=" | "+" -> Some `In
-        | "-" -> Some `Out
-        | "0" -> Some `Reset
-        | _ -> None
+        (* SDL keycodes follow the active keyboard layout; scancodes remain the
+           fallback for keypad keys and synthetic events without a keycode. *)
+        match keycode with
+        | 43 (* '+' *) | 61 (* '=' *) -> Some `In
+        | 45 (* '-' *) -> Some `Out
+        | 48 (* '0' *) -> Some `Reset
+        | _ ->
+            (match dom_key scancode with
+             | "=" | "+" -> Some `In
+             | "-" -> Some `Out
+             | "0" -> Some `Reset
+             | _ -> None)
       else None
     in
     (match zoom_key with
@@ -3274,7 +3281,7 @@ let () =
         ~rx:(window_to_layout motion.xrel) ~ry:(window_to_layout motion.yrel)
         ~mods:(Native_window.current_modifiers input_state)
     | Key_down key ->
-      on_dom_key ~down:true ~scancode:key.scancode ~keymod:key.keymod ~repeat:key.repeat ()
+      on_dom_key ~keycode:key.keycode ~down:true ~scancode:key.scancode ~keymod:key.keymod ~repeat:key.repeat ()
     | Key_up key ->
       (* Space activates Edit block on release. Apply the resulting editor
          focus before processing any subsequent text in this SDL batch. *)
@@ -3297,7 +3304,7 @@ let () =
      AppKit stub (native_app_op). Tags match the kMenu* enum in
      ocaml_host_stubs.c. *)
   let push_menu_key ~down ~scancode ~keymod =
-    Sdl.push_key_event !win ~down ~scancode ~keymod ~repeat:false
+    Sdl.push_key_event !win ~down ~scancode ~keycode:0 ~keymod ~repeat:false
   in
   let menu_key ~scancode ~keymod =
     push_menu_key ~down:true ~scancode ~keymod;

@@ -858,7 +858,7 @@ let () =
     let expect name condition = if not condition then failures := name :: !failures in
     let event kind = S.Event.of_event (S.Event.make kind) in
     let key state ~down keymod =
-      let payload = S.Event.{scancode=S.Scancode.lshift; keymod; repeat=false} in
+      let payload = S.Event.{scancode=S.Scancode.lshift; keycode=0; keymod; repeat=false} in
       Native_window.input_of_event state
         (event (if down then S.Event.Key_down payload else S.Event.Key_up payload)) in
     let mouse state ~down =
