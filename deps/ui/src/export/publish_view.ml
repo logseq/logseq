@@ -437,13 +437,13 @@ let toggle_pw ctx =
     in
     let placeholder = I18n.t "publish/password-optional-placeholder" in
     if visible then
-      Ui_components.input ~key ~grow:1. ~style_class:"ui__input" ~placeholder
+      Ui_components.input ~key ~grow:1. ~height:29 ~style_class:"ui__input" ~placeholder
         ~data_attrs:["aria-describedby", password_error_id]
         ~read_only:(reactive (fun (s : pst) -> s.publishing) st_sig)
         ~text_signal:value_sig ~on_input
         ~on_submit:(fun _ -> submit ctx) []
     else
-      Ui_components.secure_field ~key ~grow:1. ~style_class:"ui__input" ~placeholder
+      Ui_components.secure_field ~key ~grow:1. ~height:29 ~style_class:"ui__input" ~placeholder
         ~data_attrs:["aria-describedby", password_error_id]
         ~read_only:(reactive (fun (s : pst) -> s.publishing) st_sig)
         ~text_signal:value_sig ~on_input

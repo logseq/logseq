@@ -94,8 +94,10 @@ let test_publish_password_retry () =
   if Sys.getenv_opt "LOGSEQ_UI_STATE_DIR" = None then
     failwith "The publish dialog test requires an isolated LOGSEQ_UI_STATE_DIR";
   let module W = Wire in
+  let oversized_password = String.make 17_000 'a' in
   let uuid = "10000000-0000-4000-8000-000000000001" in
-  let model = { Model.initial with repo = Some "publish-password-test" } in
+  let repo = "publish-password-test" in
+  let model = { Model.initial with repo = Some repo } in
   let payload = W.Map
       [ W.kw "page-uuid", W.Uuid uuid
       ; W.kw "graph-uuid", W.Uuid "10000000-0000-4000-8000-000000000002"
@@ -119,10 +121,23 @@ let test_publish_password_retry () =
         ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
       Ui_services.storage_set "publish-server-url" base;
       Runtime.read_model := (fun () -> model);
+      let saved_urls = ref [] in
       Runtime.worker := Some
-          { Worker_client.invoke_fn = (fun name _ ->
-                Js.Promise.resolve (if name = "thread-api/build-publish-page-payload"
-                                    then payload else W.Nil))
+          { Worker_client.invoke_fn = (fun name args ->
+                match name, args with
+                | "thread-api/build-publish-page-payload", _ ->
+                    Js.Promise.resolve payload
+                | "thread-api/apply-outliner-ops",
+                  [ W.String graph; W.Array
+                      [ W.Array [ W.Keyword "set-block-property";
+                                  W.Array [W.Uuid page; W.Keyword property; W.String url] ] ]; _ ]
+                  when graph = repo && page = uuid
+                    && property = Publish_view.published_url_ident ->
+                    saved_urls := url :: !saved_urls;
+                    Js.Promise.resolve W.Nil
+                | "thread-api/apply-outliner-ops", _ ->
+                    Js.Promise.reject (Failure "Unexpected publish property write")
+                | _ -> Js.Promise.resolve W.Nil)
           ; on_message = (fun _ _ -> ())
           ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
       let store = Lui_store.create () in
@@ -164,19 +179,28 @@ let test_publish_password_retry () =
           check "Publish request settles" (not (Publish_view.value ()).publishing)
         in
         let field = open_dialog () in
-        send (TextChanged (field, "first draft"));
+        send (TextChanged (field, oversized_password));
         send (Submit field);
         wait_for_publish ();
         check "Password rejection keeps the dialog and its editable value"
           (open_ () && error_visible ()
-           && Lui_store.string_prop store field "text" = Some "first draft"
+           && Lui_store.string_prop store field "text" = Some oversized_password
            && not (Lui_store.bool_prop store field "read-only"));
+        let layout = Lui_layout.create () in
+        Lui_layout.sync ~width:900. ~height:600.
+          ~measure:(fun id _ _ _ -> Some (160., if id = field then 600. else 20.))
+          layout store;
+        check "The oversized password still fits in a single-line field"
+          (match Lui_layout.rect layout field with
+           | Some rect -> rect.Lui_scene.h > 0. && rect.h <= 40.
+           | None -> false);
         send (TextChanged (field, "retry"));
         check "Editing the password clears its error" (not (error_visible ()));
         send (Submit field);
         wait_for_publish ();
-        check "Successful retry reports the published URL and closes the dialog"
+        check "Successful retry saves and reports the published URL and closes the dialog"
           (not (open_ ()) &&
+           !saved_urls = [base ^ "/p/test"] &&
            match !toasts with
            | [{ Model.toast_kind = "success"; toast_code = Some (Model.Link url); _ }] ->
                url = base ^ "/p/test"
@@ -189,7 +213,7 @@ let test_publish_password_retry () =
     (List.map (fun (path, _, body) ->
        path, Option.bind (W.get (Transit.of_string body) "page-password") W.as_string)
        requests =
-     [ "POST /pages HTTP/1.1", Some "first draft"
+     [ "POST /pages HTTP/1.1", Some oversized_password
      ; "POST /pages HTTP/1.1", Some "retry"
      ; "POST /pages HTTP/1.1", None ])
 
