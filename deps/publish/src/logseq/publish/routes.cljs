@@ -17,13 +17,33 @@
 ;; Should this be used?
 ;; (def tabler-extension-css (resource/inline "css/tabler-extension.css"))
 
-(defn- request-password
+(defn- <read-unlock-form
+  [request]
+  (p/let [body (when-let [stream (.-body request)]
+                (let [reader (.getReader stream)
+                      limit (* 16 1024)
+                      buffer (js/Uint8Array. limit)]
+                  (letfn [(<read [offset]
+                            (p/let [chunk (.read reader)]
+                              (if (.-done chunk)
+                                (.decode publish-common/text-decoder (.subarray buffer 0 offset))
+                                (let [data (.-value chunk)
+                                      end (+ offset (.-byteLength data))]
+                                  (if (> end limit)
+                                    (p/let [_ (.cancel reader)] nil)
+                                    (do
+                                      (.set buffer data offset)
+                                      (<read end)))))))]
+                    (<read 0))))]
+    (when (some? body)
+      (.get (js/URLSearchParams. body) "password"))))
+
+(defn- <request-password
   [request]
   (if (= "POST" (.-method request))
     (let [content-type (.get (.-headers request) "content-type")]
       (when (= "application/x-www-form-urlencoded" (first (string/split (or content-type "") #";")))
-        (p/let [body (.text request)]
-          (.get (js/URLSearchParams. body) "password"))))
+        (<read-unlock-form request)))
     (let [url (js/URL. (.-url request))
           query (.get (.-searchParams url) "password")
           header (.get (.-headers request) "x-publish-password")]
@@ -50,7 +70,7 @@
   (p/let [stored-hash (fetch-page-password-hash graph-uuid page-uuid env)]
     (if (string/blank? stored-hash)
       {:allowed? true :provided? false}
-      (p/let [provided (request-password request)]
+      (p/let [provided (<request-password request)]
         (if (string? provided)
           (p/let [valid? (publish-common/verify-password provided stored-hash)]
             {:allowed? valid? :provided? true :protected? true})

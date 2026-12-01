@@ -112,23 +112,28 @@
   (async done
     (let [url "https://publish.example/p/abc123"
           password "local synthetic + password"
-          request (fn [provided]
-                    (js/Request. url
-                                 #js {:method "POST"
-                                      :body (js/URLSearchParams. #js {:password provided})}))
+          request (fn [target form-data]
+                    (js/Request. target
+                                 #js {:method "POST" :body (js/URLSearchParams. form-data)}))
           header (fn [response name] (.get (.-headers response) name))]
       (-> (p/let [password-hash (publish-common/hash-password password)
                   env (short-url-env password-hash)
                   locked (routes/handle-fetch (js/Request. url) env)
                   form (.text locked)
-                  wrong (routes/handle-fetch (request "wrong") env)
-                  unlocked (routes/handle-fetch (request password) env)
+                  action (second (re-find #"<form[^>]+action=\"([^\"]+)\"" form))
+                  target (str (js/URL. action url))
+                  wrong (routes/handle-fetch (request target #js {:password "wrong"}) env)
+                  oversized (routes/handle-fetch
+                             (request target #js {:password password
+                                                  :padding (.repeat "x" 16384)}) env)
+                  unlocked (routes/handle-fetch (request target #js {:password password}) env)
                   conditional
                   (routes/handle-fetch
                    (js/Request. url #js {:headers #js {"x-publish-password" password
                                                       "if-none-match" "etag-1"}}) env)
                   public (routes/handle-fetch (js/Request. url) (short-url-env nil))]
-            (is (= 401 (.-status locked) (.-status wrong)))
+            (is (= "/p/abc123" action))
+            (is (= 401 (.-status locked) (.-status wrong) (.-status oversized)))
             (is (re-find #"<form[^>]+method=\"POST\"" form))
             (is (= 200 (.-status unlocked) (.-status conditional)))
             (doseq [response [locked wrong unlocked conditional]]
