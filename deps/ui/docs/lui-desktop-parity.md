@@ -400,6 +400,23 @@ channel delta from 39 to 0. The same toggle reduced direct-draw Pages
 coverage from 180.724 / 214.375 to 159.493 / 158.300 and increased dark
 mixed h2 RGB error against Chromium from 56,574 to 103,611.
 
+On Logseq `678275c473` at 1×, Metal and Chromium 158 used the same heading
+line heights (22.08 px for h3 and 33.12 px for h2) and the same 600 and 900
+Inter weights. Chromium's baseline positions (429.078 and 467.125 px)
+round to Metal's measured device baselines (429 and 467 px). The h2 box
+top and height differ by 0.125 px. Both paint the rule at y=479.
+Moving the h2 in Chromium from −0.50 to +0.375 CSS px
+left its glyph pixels identical. At +0.50 px, the ink moved down one row.
+
+With smoothing enabled, applying Chromium's fractional baseline offsets
+in a CoreText replay reduced the dark top-row channel delta from 39 to
+19 and kept the gap at 13 px. Moving only the Metal h2 down 0.25 px
+produced a 14 px gap at a maximum-channel delta threshold of 10. The shift
+increased the sum of absolute RGB channel differences across the h2 from
+56,553 to 62,796 in dark mode and from 71,637 to 121,464 in light mode.
+These measurements locate the extra ink row in the smoothed glyph mask
+at the aligned baseline, so keep the current heading placement.
+
 Keep font smoothing enabled in the macOS [CoreText rasterizer]. This
 keeps the 13 px dark ink gap measured with WebKit's default smoothing and
 preserves Pages coverage. Logseq's device-pixel baseline rounding is
