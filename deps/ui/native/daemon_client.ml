@@ -1087,7 +1087,8 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
         end
   | None, "thread-api/create-or-open-db", _ ->
       Js.Promise.reject (Failure "create-or-open-db: bad args")
-  | None, "thread-api/import-file-graph", Wire.String repo :: _
+  | None, ("thread-api/import-file-graph" | "thread-api/cancel-import-file-graph"),
+    Wire.String repo :: _
     when Hashtbl.mem t.importing repo ->
       (match Hashtbl.find t.importing repo with
        | Some base -> post_invoke base name args

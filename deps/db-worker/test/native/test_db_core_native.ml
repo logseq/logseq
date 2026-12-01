@@ -405,7 +405,8 @@ let test_db_core_registers_all_db_core_thread_apis () =
     ; "thread-api/close-db"; "thread-api/db-sync-close-db"; "thread-api/db-sync-invalidate-search-db"
     ; "thread-api/db-sync-rehydrate-large-titles"; "thread-api/db-sync-import-prepare"; "thread-api/db-sync-import-rows-chunk"
     ; "thread-api/db-sync-import-finalize"; "thread-api/release-access-handles"; "thread-api/db-exists"
-    ; "thread-api/import-file-graph"; "thread-api/backup-db-sqlite"; "thread-api/search-blocks"
+    ; "thread-api/import-file-graph"; "thread-api/cancel-import-file-graph"
+    ; "thread-api/backup-db-sqlite"; "thread-api/search-blocks"
     ; "thread-api/search-upsert-blocks"; "thread-api/search-delete-blocks"; "thread-api/search-truncate-tables"
     ; "thread-api/search-build-blocks-indice"; "thread-api/search-build-blocks-indice-in-worker"; "thread-api/search-build-pages-indice"
     ; "thread-api/apply-outliner-ops"; "thread-api/sync-app-state"; "thread-api/markdown-mirror-set-enabled"
@@ -1908,6 +1909,29 @@ let test_import_file_graph_imports_documents () =
           | Some (Uuid _) -> true
           | _ -> false)
      | None -> false)
+
+
+let test_import_file_graph_honors_pending_cancellation () =
+  let repo = fresh_repo () in
+  let conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn repo conn;
+  let files =
+    Wire.Array
+      [ import_config_file
+      ; Wire.Map
+          [ kw "path", Wire.String "pages/Home.md"
+          ; kw "file/content", Wire.String "- imported block" ] ]
+  in
+  check "cancellation before the import race is not active yet"
+    (api "cancel-import-file-graph" [ Wire.String repo ] = Wire.Bool false);
+  let cancelled =
+    match api "import-file-graph" [ Wire.String repo; import_config_file; files; Wire.Map [] ] with
+    | exception Gp_exporter.Import_cancelled -> true
+    | _ -> false
+  in
+  check "pending cancellation rejects the import" cancelled;
+  check "cancelled import writes no document page"
+    (Ldb.get_page (db_of conn) (String "home") = None)
 
 (* (deftest import-file-graph-reports-lazy-read-failure-test ...) —
    a missing fs-path surfaces a read failure (Native reads fs directly
@@ -3554,6 +3578,8 @@ let cases =
       test_get_all_properties_entity_context
   ; Alcotest.test_case "import-file-graph-imports-documents-test" `Quick
       test_import_file_graph_imports_documents
+  ; Alcotest.test_case "import-file-graph-honors-pending-cancellation" `Quick
+      test_import_file_graph_honors_pending_cancellation
   ; Alcotest.test_case "import-file-graph-reports-lazy-read-failure-test" `Quick
       test_import_file_graph_reports_lazy_read_failure
   ; Alcotest.test_case "import-file-graph-stores-page-refs-and-progress-test" `Quick
