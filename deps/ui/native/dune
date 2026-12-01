@@ -309,6 +309,7 @@
    codemirror-ml.commands
    codemirror-ml.autocomplete
    codemirror-ml.language
+   codemirror-ml.merge
    codemirror-ml.language_data.builtin
    logseq-native-modes
    codemirror-ml.lezer_common
