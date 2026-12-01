@@ -378,12 +378,22 @@ let panel_view ctx ~owner_is_tag ~owner_title ~can_toggle d : t =
 
 (* cljs bottom-property-pill-cp: inline-flex pill = [key + ":"] row
    then .bottom-property-content value — all on one line *)
-let pill_view ?(expanded = false) (ctx : V.ctx) ~owner_is_tag ~owner_title prow : t =
+let pill_view ?(expanded = false) ?(truncated = false) (ctx : V.ctx)
+    ~owner_is_tag ~owner_title prow : t =
  fun context parent ->
   let hover = Signal.state context.Lui_ui.ui_scheduler false in
   (* The checkbox focus ring extends beyond the value row. The pill
      still clips its contents at the outer edge. *)
-  let value_overflow = if D.row_type prow = "checkbox" then `visible else `hidden in
+  let kind = D.row_type prow in
+  let value_overflow = if kind = "checkbox" then `visible else `hidden in
+  let value = V.view ~bottom_pill:true ~bottom_expanded:expanded ~hover:(Some hover) ctx prow in
+  let value =
+    if truncated && List.mem kind ["number"; "checkbox"] then
+      (* Numeric text and the checkbox indicator both need their full width. *)
+      view_that_fits ~grow:1. ~width:0 ~min_width:0 ~orientation:`horizontal
+        [value; box ~width:0 ~height:0 []]
+    else value
+  in
   let node = (Ui_components.property_pill ~expanded
     ~key:("pp-" ^ Option.value (D.row_ident prow) ~default:"x")
     [ Lui_elements.row ~gap:0 ~cross:`center ~shrink:0.
@@ -396,7 +406,7 @@ let pill_view ?(expanded = false) (ctx : V.ctx) ~owner_is_tag ~owner_title prow 
         ; Ui_components.Prop.overflow value_overflow ]
         (Lui_elements.row ~gap:4 ~cross:`center ~min_height:20 ~min_width:0 ~grow:1. ~shrink:1.
            ~style_class:"bottom-property-content property-value-container"
-           [ V.view ~bottom_pill:true ~bottom_expanded:expanded ~hover:(Some hover) ctx prow ])
+           [ value ])
     ]) context parent in
   Ui_components.Prop.set context node (Ui_components.Prop.pointer_enabled true);
   Lui_ui.on_event context node (function
@@ -415,8 +425,10 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
   let context = Lui_ui.child_context context ("bottom-pills:" ^ ctx.V.owner_key) in
   let expanded = Signal.state_at context.Lui_ui.ui_scheduler context.Lui_ui.ui_state_scope
       bottom_pills_expanded false in
-  let control_id = "bottom-pills-control-" ^ ctx.V.owner_key in
+  let restore_control_focus = ref false in
   let control is_expanded =
+    let control_id = "bottom-pills-control-" ^ ctx.V.owner_key
+      ^ (if is_expanded then "-collapse" else "-expand") in
     Lui_elements.row ~shrink:0. ~cross:`center
       [Ui_components.with_props
         [Ui_components.Prop.font_size "0.75rem"; Ui_components.Prop.line_height "16px";
@@ -431,13 +443,17 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
         ~text:(I18n.t (if is_expanded then "property/collapse-bottom-pills" else "property/expand-bottom-pills"))
         ~icon:(if is_expanded then `chevron_up else `chevron_down)
         ~data_attrs:["aria-expanded", string_of_bool is_expanded; "data-bottom-row-nav", "true"]
+        ~on_appear:(fun _ ->
+          if !restore_control_focus then begin
+            restore_control_focus := false;
+            Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id control_id)
+          end)
         ~on_press:(fun _ ->
-          Runtime.signal_set expanded (not is_expanded);
-          Runtime.flush ();
-          Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id control_id)) [])] in
-  let pill ~variant ~expanded prow =
+          restore_control_focus := true;
+          Runtime.signal_set expanded (not is_expanded)) [])] in
+  let pill ?(truncated = false) ~variant ~expanded prow =
     let ctx = {ctx with V.owner_key = ctx.V.owner_key ^ ":bottom:" ^ variant} in
-    pill_view ~expanded ctx ~owner_is_tag ~owner_title prow in
+    pill_view ~expanded ~truncated ctx ~owner_is_tag ~owner_title prow in
   let strip ~variant ~expanded rows =
     Lui_elements.row ~gap:8 ~cross:`center ~min_width:0
       ~flex_wrap:(if expanded then `wrap else `nowrap)
@@ -455,7 +471,8 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
             | _ -> Lui_elements.row ~cross:`center ~min_width:0
                 [natural; slot (column ~grow:1. ~min_width:0 ~margin_left:8
                   [fitting (index + 1) rest])] in
-          let truncated = pill ~variant:("truncate-" ^ string_of_int index) ~expanded:false prow in
+          let truncated = pill ~variant:("truncate-" ^ string_of_int index)
+            ~expanded:false ~truncated:true prow in
           view_that_fits ~min_width:0 ~orientation:`horizontal
             [preferred; Lui_elements.row ~min_width:0
               [slot (Ui_parts.float_prop Lui_protocol.ShrinkValue ~value:1.

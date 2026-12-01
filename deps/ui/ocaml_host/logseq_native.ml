@@ -1325,7 +1325,8 @@ let () =
     let store = Lui_host.store host in
     let viewport = Lui_host.viewport host in
     Lui_paint.walk ~scale:!scale_cell ~viewport store
-      ~mounted:(Lui_host.layout_mounted_children host) ~hidden:(Ui.hidden ui store)
+      ~mounted:(Lui_host.layout_mounted_children host)
+      ~hidden:(fun id -> Ui.hidden ui store id || Lui_host.fit_child_hidden host id)
       ~layout:(fun id -> Lui_paint.placement_of_rect (shifted_rect id))
       ~enter:(fun () (frame : Lui_paint.frame) ->
         let clipped = Lui_scene.rect_intersect frame.f_clipped viewport in
@@ -1859,7 +1860,11 @@ let () =
   in
   Lui_host.set_scroll_offsets host ~sticky:sticky_enabled ~epoch:(fun () -> Ui.scroll_epoch ui)
     ~x:(Ui.scroll_offset_x ui) ~y:(Ui.scroll_offset ui);
+  let fit_child_hidden = Lui_host.fit_child_hidden host in
+  let hit_path ?spatial store rects ~x ~y =
+    hit_path ?spatial ~hidden:fit_child_hidden store rects ~x ~y in
   Ui.set_presented_rect ui ~frame:(Lui_host.presented_frame host)
+    ~fit_child_hidden
     ~reveal_below_sticky:(Lui_host.reveal_below_sticky host)
     (Lui_host.presented_rect host);
   (Lui_host.scene host).Lui_scene.text <- Text_engine.scene_text_params;
@@ -2096,6 +2101,13 @@ let () =
   let previous_drag_regions = ref None in
   let hit_cache = Host_interaction.hit_cache () in
   let hit_epoch = ref 0 in
+  let fitting_hidden = ref Host_interaction.Node_ids.empty in
+  let fitting_visibility_changed = ref Host_interaction.Node_ids.empty in
+  let take_fitting_visibility_changes () =
+    let changed = Host_interaction.Node_ids.elements !fitting_visibility_changed in
+    fitting_visibility_changed := Host_interaction.Node_ids.empty;
+    changed
+  in
   let populate_rects () =
     let layout = Lui_store.layout_rev store and invalidations = Lui_host.invalidation_count host in
     let old_layout, old_invalidations, old_scroll = !populate_revision in
@@ -2132,8 +2144,15 @@ let () =
              Hashtbl.replace rects id (shifted_rect id)));
       Hashtbl.clear rect_edits;
       incr hit_epoch;
+      let module Ids = Host_interaction.Node_ids in
+      let hidden = ref Ids.empty in
       Lui_store.iter_preorder store (fun id ->
+        if fit_child_hidden id then hidden := Ids.add id !hidden;
         if Ui.scrollable store id then update_scroll_caps id);
+      let changed = Ids.union (Ids.diff !hidden !fitting_hidden)
+        (Ids.diff !fitting_hidden !hidden) in
+      fitting_hidden := !hidden;
+      fitting_visibility_changed := Ids.union !fitting_visibility_changed changed;
       Ui.notify_layout ui
     end
   in
@@ -3880,10 +3899,10 @@ let () =
   Text_engine.bind_input text_engine ui;
   Ui.set_content_rect ui engine_rect;
   let a11y =
-    if Host_platform.is_macos then
-      Lui_a11y.of_store store ~hidden:(fun id ->
-        Lui_overlay.menu_hidden store ~open_menu:(Ui.open_menu ui) id)
-    else Lui_a11y.of_store store
+    Lui_a11y.of_store store ~hidden:(fun id ->
+      fit_child_hidden id
+      || (Host_platform.is_macos
+          && Lui_overlay.menu_hidden store ~open_menu:(Ui.open_menu ui) id))
   in
   let is_ax_block_content id =
     Option.fold ~none:false ~some:(String.starts_with ~prefix:"block-content-")
@@ -4212,6 +4231,7 @@ let () =
     match ax_bridge, ax_window with
     | None, None -> ()
     | _ ->
+      let fitting_changes = take_fitting_visibility_changes () in
       let changed = match ax_bridge, ax_window with
         | Some (bridge, _), _ ->
           (* AX stores screen coordinates. A window move or display change
@@ -4231,12 +4251,13 @@ let () =
               List.rev_append previous_panels panels
           in
           let changed = publish_accessibility (fun () ->
-            Lui_ax.sync ~visibility_changed bridge) in
+            Lui_ax.sync ~visibility_changed:(List.rev_append fitting_changes visibility_changed)
+              bridge) in
           List.iter (fun id ->
             if Option.is_none (Lui_a11y.find a11y id) then
               Hashtbl.remove published_ax_frames id) changed;
           changed
-        | None, Some bridge -> Lui_ax_windows.sync bridge
+        | None, Some bridge -> Lui_ax_windows.sync ~visibility_changed:fitting_changes bridge
         | None, None -> [] in
       let focus =
         let id = Ui.focused ui in
@@ -5030,6 +5051,8 @@ let () =
     let accessible_focus =
       if !window_has_focus && not webview_focused then Ui.focused ui else 0 in
     Host_platform.Accessibility.pump linux_a11y ~focused:accessible_focus
+      ~visibility_changed:(if Host_platform.Accessibility.active linux_a11y
+        then take_fitting_visibility_changes () else [])
       ~link_actions:linux_link_actions
       ~editor:(fun () ->
         Option.map (fun model -> accessible_focus, linux_editor_snapshot accessible_focus model)
