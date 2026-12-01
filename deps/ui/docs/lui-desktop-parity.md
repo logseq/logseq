@@ -463,6 +463,18 @@ visible ink bounds and baseline.
   relative to its lower label moved from −7.5 to +4.5 px (Chromium +3.5 px).
   The ordinary `\int_0^1x` crop had identical RGB values before and after.
   Both hosts exited normally and both graphs passed SQLite `quick_check`.
+
+  A second isolated run compared the initial patch (`9f9d261ddf`)
+  with the review fixes. The wide lower limit in
+  `\Huge\smallint\limits_{W}^{1}` overhung the formula advance by
+  0.4839 em. Expanding the bitmap to include the lower limit extended
+  the visible `W` from 33 to 38 px (Chromium 38 px). In
+  `\sum_{\xrightarrow{y}}^{n}x`, scaling the SVG viewport reduced the
+  arrow ink width from 27 to 18 px (Chromium 18 px) and restored two
+  blank pixel rows between the label and arrow ink. The standalone
+  arrow was 26 px in all three captures. These ink measurements used
+  all RGB channels below 160. The native standalone arrow and short
+  integral crops were pixel-identical across the two runs.
   [QuickJS layout](../native/katex_layout.js)
 - **Display math in emphasis.** Master `08b9489ecf` with its pinned
   mldoc `1.5.9` parses `$$x^2$$` as literal text inside Markdown bold

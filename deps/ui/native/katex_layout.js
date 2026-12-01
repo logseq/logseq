@@ -279,6 +279,11 @@
 
     if (isSymbol(node)) {
       if (node.text && node.text !== "\u200b" && (node.style || {}).color !== "transparent") {
+        if (operatorMetrics) {
+          /* A centered limit can overhang the formula's advance. */
+          out.limitMinX = Math.min(out.limitMinX, x);
+          out.limitMaxX = Math.max(out.limitMaxX, x + symbolWidth(node));
+        }
         out.items.push({
           type: "text",
           x: x,
@@ -475,7 +480,7 @@
   function layoutTree(node) {
     var html = findHtml(node);
     if (!html) throw new Error("KaTeX HTML tree is missing");
-    var out = {items: []};
+    var out = {items: [], limitMinX: 0, limitMaxX: 0};
     var width = widthOf(html, 1);
     layout(html, 0, 0, out, {width: width, align: "left", svgHeight: 1, fontScale: 1});
     var newlineCount = 0;
@@ -484,8 +489,8 @@
     });
     var height = node.height || html.height || 0;
     var depth = (node.depth || html.depth || 0) + newlineCount;
-    var minX = 0;
-    var maxX = width;
+    var minX = out.limitMinX;
+    var maxX = Math.max(width, out.limitMaxX);
     var maxY = height;
     var minY = -depth;
     out.items.forEach(function (item) {
