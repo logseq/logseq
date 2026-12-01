@@ -373,10 +373,12 @@
                                      :body (ldb/write-transit-str publish-body)}))]
       (if (.-ok resp)
         resp
-        (p/let [body (.text resp)]
+        (p/let [status (.-status resp)
+                error (when (= 400 status)
+                        (p/catch (.json resp) (constantly nil)))]
           (throw (ex-info "Publish failed"
-                          {:status (.-status resp)
-                           :body body})))))))
+                          {:status status
+                           :code (when error (aget error "code"))})))))))
 
 (defn publish-page!
   "Prepares and uploads the publish payload for a page."
@@ -420,8 +422,11 @@
                                  :success
                                  false))))))
                 (p/catch (fn [error]
-                           (js/console.error error)
-                           (notification/show! (t :publish/publish-error) :error)))))
+                           (if (= "password-too-long" (:code (ex-data error)))
+                             :publish/password-too-long
+                             (do
+                               (js/console.error error)
+                               (notification/show! (t :publish/publish-error) :error)))))))
           (notification/show! (t :publish/publish-error) :error)))
       (notification/show! (t :publish/invalid-page-error) :error))))
 
