@@ -5596,6 +5596,18 @@ CAMLprim value logseq_native_media_error(value handle_v) { CAMLparam1(handle_v);
 
 #endif
 
+CAMLprim value logseq_native_media_set_muted(value handle_v, value muted_v) {
+  CAMLparam2(handle_v, muted_v);
+#if defined(__APPLE__)
+  id player = logseq_av_player(handle_v);
+  ((void (*)(id, SEL, BOOL))objc_msgSend)(player, sel_registerName("setMuted:"),
+    Bool_val(muted_v) ? YES : NO);
+  CAMLreturn(Val_unit);
+#else
+  caml_failwith("Native media mute is unsupported on this platform");
+#endif
+}
+
 CAMLprim value logseq_native_media_pending(value handle_v) {
 #if defined(__APPLE__)
   id player = logseq_av_player(handle_v);

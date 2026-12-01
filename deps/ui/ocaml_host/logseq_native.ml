@@ -84,6 +84,7 @@ module Host_media = struct
   external media_open : string -> bool -> int = "logseq_native_media_open"
   external media_close : int -> unit = "logseq_native_media_close"
   external media_set_playing : int -> bool -> unit = "logseq_native_media_set_playing"
+  external media_set_muted : int -> bool -> unit = "logseq_native_media_set_muted"
   external media_playing : int -> bool = "logseq_native_media_playing"
   external media_position : int -> int * int = "logseq_native_media_position"
   external media_seek_ratio : int -> float -> unit = "logseq_native_media_seek_ratio"
@@ -101,6 +102,7 @@ module Host_media = struct
     mutable image : image option;
     mutable generation : int;
     mutable playing : bool;
+    mutable muted : bool;
     mutable position_ms : int;
     mutable duration_ms : int;
     mutable error : string;
@@ -158,9 +160,7 @@ module Host_media = struct
   let cleartext_macos_audio ~is_video source =
     not is_video && Asset_dom.cleartext_macos_audio source
 
-  let use_webview ~is_video source =
-    (is_video || Host_platform.is_macos) && Host_webviews.http_source source
-    && not (cleartext_macos_audio ~is_video source)
+  let use_webview = Asset_dom.media_uses_webview
 
   let windows_media_path source =
     if String.length source >= 3 && source.[1] = ':'
@@ -270,7 +270,7 @@ module Host_media = struct
       let state = {
         source; is_video; handle = -3; audio_player = None; video_player = None;
         image = None; generation = 0;
-        playing = false; position_ms = 0; duration_ms = 0; error = "";
+        playing = false; muted = false; position_ms = 0; duration_ms = 0; error = "";
         pending_seek_ratio = None;
         awaiting_metadata = false;
         refresh_until = now +. 8.; last_seen = now; last_paint_log = 0.;
@@ -318,18 +318,22 @@ module Host_media = struct
 
   let bar_height ctx = 36. *. ctx.Lui_paint.scale
 
-  let bar_rect ctx frame =
-    let h = Float.min frame.h (bar_height ctx) in
-    rect frame.x (frame.y +. frame.h -. h) frame.w h
-
-  let control_rects ctx frame =
-    let s = ctx.Lui_paint.scale in
-    let bar = bar_rect ctx frame in
+  let control_rects ~scale:s ~has_mute frame =
+    let h = Float.min frame.h (36. *. s) in
+    let bar = rect frame.x (frame.y +. frame.h -. h) frame.w h in
     let button_size = Float.max 20. (bar.h -. (8. *. s)) in
     let button = rect (bar.x +. (6. *. s)) (bar.y +. ((bar.h -. button_size) /. 2.)) button_size button_size in
-    let time_w = 78. *. s in
+    (* Leave room for the trailing LUI mute button, including its margin. *)
+    let trailing = (if has_mute then 40. else 0.) *. s in
     let progress_x = button.x +. button.w +. (12. *. s) in
-    let progress_end = bar.x +. bar.w -. time_w -. (10. *. s) in
+    let controls_end = bar.x +. bar.w -. trailing -. (10. *. s) in
+    let time_width = 78. *. s in
+    let time_w =
+      if has_mute && controls_end -. progress_x < time_width +. (32. *. s)
+      then 0.
+      else time_width
+    in
+    let progress_end = controls_end -. time_w in
     let progress_w = Float.max 0. (progress_end -. progress_x) in
     let progress_h = 6. *. s in
     let progress = rect progress_x (bar.y +. ((bar.h -. progress_h) /. 2.)) progress_w progress_h in
@@ -504,7 +508,8 @@ module Host_media = struct
           | None -> []
         else []
       in
-      let bar, button, progress, time_r = control_rects ctx frame in
+      let has_mute = Lui_store.bool_prop store id "mute-control" in
+      let bar, button, progress, time_r = control_rects ~scale:s ~has_mute frame in
       let progress_ratio =
         if state.duration_ms > 0 then Float.min 1. (float state.position_ms /. float state.duration_ms) else 0.
       in
@@ -520,7 +525,10 @@ module Host_media = struct
             rounded_fill track_fg (progress.h /. 2.) (rect progress.x progress.y (progress.w *. progress_ratio) progress.h) alpha ]
       in
       let time_text = format_time state.position_ms ^ " / " ^ format_time state.duration_ms in
-      let text_ops = ctx.Lui_paint.hooks.text_ops id time_r dim time_text in
+      let text_ops =
+        if time_r.w > 0. then ctx.Lui_paint.hooks.text_ops id time_r dim time_text
+        else []
+      in
       let error_ops =
         if state.error = "" then []
         else
@@ -596,6 +604,28 @@ module Host_media = struct
          | _ -> ())
     | _ -> ()
 
+  let mute_control id source action =
+    match Hashtbl.find_opt states id with
+    | Some state when state.source = source && not (show_media_error state) ->
+      (match action with
+       | `Read -> Some state.muted
+       | `Toggle ->
+         let muted = not state.muted in
+         let volume = if muted then 0. else 1. in
+         let applied =
+           match state.audio_player, state.video_player with
+           | Some player, None -> Lui_media.set_volume player volume; true
+           | None, Some video -> Lui_media.video_set_volume video volume; true
+           | _ when state.handle >= 0 -> media_set_muted state.handle muted; true
+           | _ -> false
+         in
+         if applied then begin
+           state.muted <- muted;
+           media_log "media mute id=%d video=%b muted=%b" id state.is_video muted;
+           Some muted
+         end else None)
+    | _ -> None
+
   let handle_input store ~scale ~rect_of ~hit_path input =
     match input with
     | Lui_window.Input.Button_down (x, y, Lui_window.Input.Left, _, _) -> (
@@ -616,19 +646,13 @@ module Host_media = struct
         | Some state when show_media_error state -> true
         | Some state ->
           let frame = rect_of id in
-          let ctx_scale = scale in
-          let bar_h = Float.min frame.h (36. *. ctx_scale) in
-          let bar = rect frame.x (frame.y +. frame.h -. bar_h) frame.w bar_h in
-          let button_size = Float.max 20. (bar.h -. (8. *. ctx_scale)) in
-          let button = rect (bar.x +. (6. *. ctx_scale)) (bar.y +. ((bar.h -. button_size) /. 2.)) button_size button_size in
-          let time_w = 78. *. ctx_scale in
-          let progress_x = button.x +. button.w +. (12. *. ctx_scale) in
-          let progress_end = bar.x +. bar.w -. time_w -. (10. *. ctx_scale) in
-          let progress_w = Float.max 0. (progress_end -. progress_x) in
+          let has_mute = Lui_store.bool_prop store id "mute-control" in
+          let bar, button, progress, _ = control_rects ~scale ~has_mute frame in
           let dx = x *. scale and dy = y *. scale in
           if inside button dx dy then (toggle id state; true)
-          else if dy >= bar.y && dx >= progress_x && dx <= progress_end && progress_w > 0. then begin
-            seek state ((dx -. progress_x) /. progress_w);
+          else if dy >= bar.y && dx >= progress.x && dx <= progress.x +. progress.w
+                  && progress.w > 0. then begin
+            seek state ((dx -. progress.x) /. progress.w);
             true
           end else true))
     | _ -> false
@@ -1576,6 +1600,7 @@ let () =
   Lui_paint.register_extension ~identifier:"logseq-audio"
     { Lui_paint.paint = Host_media.paint_audio webviews };
   Asset_dom.on_native_audio_control := Host_media.keyboard_control;
+  Asset_dom.on_native_media_mute := Host_media.mute_control;
   Lui_paint.register_extension ~identifier:"logseq-iframe"
     { Lui_paint.paint = Host_webviews.paint webviews };
   let measure_memo : (int * string * float * float, (float * float) option) Hashtbl.t =

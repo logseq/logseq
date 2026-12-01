@@ -100,6 +100,7 @@
  :asset/media-file-missing "Media file missing."
  :asset/media-open-error "Can't open media."
  :asset/missing-file "Can't find file {1}."
+ :asset/mute "Mute"
  :asset/open-in-browser "Open image in browser"
  :asset/paste-files-confirm-description "Check these local file paths before copying the files into this graph."
  :asset/paste-files-confirm-title "Paste files into this graph?"
@@ -119,6 +120,7 @@
  :asset/syncing "Syncing"
  :asset/title-label "Asset title:"
  :asset/transfer-placeholder "{1} asset..."
+ :asset/unmute "Unmute"
  :asset/uploading "Uploading"
 
  :block/click-to-fix-query "Click to fix query: {1}"
