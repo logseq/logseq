@@ -66,6 +66,7 @@ let find_by_checksum ~repo checksum k =
 type prepared_asset = {
   size : int;
   checksum : string;
+  stage : unit -> bool Js.Promise.t;
   write : name:string -> unit Js.Promise.t;
   release : unit -> unit;
 }
@@ -91,7 +92,18 @@ let stop_staging () =
 
 let () = at_exit stop_staging
 
-let stage_asset_input ~repo input =
+let read_asset_input ?output input =
+  let buffer = Bytes.create (64 * 1024) in
+  let rec read size digest =
+    let count = In_channel.input input buffer 0 (Bytes.length buffer) in
+    if count = 0 then size, Digestif.SHA256.(to_hex (get digest))
+    else (
+      Option.iter (fun channel -> Out_channel.output channel buffer 0 count) output;
+      read (size + count) (Digestif.SHA256.feed_bytes digest ~len:count buffer))
+  in
+  read 0 Digestif.SHA256.empty
+
+let stage_asset_input ~repo ~expected input =
   let directory = Asset_store.asset_dir repo in
   Daemon_client.mkdir_p directory;
   let staged, output = Mutex.protect staging_lock (fun () ->
@@ -100,42 +112,49 @@ let stage_asset_input ~repo input =
         ~mode:[Open_binary] ".asset-" ".tmp" in
     Hashtbl.add staging_outputs path output;
     path, output) in
-  let release () = release_staged_asset staged in
-  let buffer = Bytes.create (64 * 1024) in
-  let rec copy size digest =
-    let count = In_channel.input input buffer 0 (Bytes.length buffer) in
-    if count = 0 then size, Digestif.SHA256.(to_hex (get digest))
-    else (
-      Out_channel.output output buffer 0 count;
-      copy (size + count) (Digestif.SHA256.feed_bytes digest ~len:count buffer))
-  in
   try
-    let size, checksum =
-      Fun.protect ~finally:(fun () -> close_out_noerr output) (fun () ->
-        let result = copy 0 Digestif.SHA256.empty in
-        close_out output;
-        result) in
-    let write ~name =
-      Unix.rename staged (Asset_store.asset_path repo name);
-      release ();
-      Js.Promise.resolve () in
-    {size; checksum; write; release}
+    let actual = read_asset_input ~output input in
+    close_out output;
+    if actual = expected then Some staged
+    else (release_staged_asset staged; None)
   with error ->
-    release ();
+    release_staged_asset staged;
     raise error
 
-let prepare_path_asset ~repo open_input =
+let asset_io work =
   let promise, resolve, reject = Js.Promise.pending () in
   ignore (Thread.create (fun () ->
-    let result =
-      try Ok (Option.map (fun input ->
-        Fun.protect ~finally:(fun () -> close_in_noerr input) (fun () ->
-          stage_asset_input ~repo input)) (open_input ()))
-      with error -> Error error
-    in
+    let result = try Ok (work ()) with error -> Error error in
     Host.enqueue (fun () ->
       match result with Ok file -> resolve file | Error error -> reject error)) ());
   promise
+
+let prepare_path_asset ~repo open_input =
+  let read_input work =
+    asset_io (fun () ->
+      Option.bind (open_input ()) (fun input ->
+        Fun.protect ~finally:(fun () -> close_in_noerr input)
+          (fun () -> work input))) in
+  let* metadata = read_input (fun input -> Some (read_asset_input input)) in
+  Js.Promise.resolve (Option.map (fun ((size, checksum) as expected) ->
+    let staged = ref None in
+    (* Check for duplicates before taking disk space. Read the confirmed path
+       again and verify its checksum before retaining the staged copy. *)
+    let stage () =
+      let* path = read_input (stage_asset_input ~repo ~expected) in
+      staged := path;
+      Js.Promise.resolve (Option.is_some path) in
+    let release () =
+      Option.iter release_staged_asset !staged;
+      staged := None in
+    let write ~name =
+      let path = Option.get !staged in
+      Mutex.protect staging_lock (fun () ->
+        Unix.rename path (Asset_store.asset_path repo name);
+        Hashtbl.remove staging_outputs path);
+      staged := None;
+      Js.Promise.resolve () in
+    {size; checksum; stage; write; release}) metadata)
 
 let prepare_bytes ~repo read () =
   let* payload = read () in
@@ -144,6 +163,7 @@ let prepare_bytes ~repo read () =
   | Some u8 ->
       let* checksum = Asset_store.sha256_hex u8 in
       Js.Promise.resolve (Some { size = Bytes.length u8; checksum
+        ; stage = (fun () -> Js.Promise.resolve true)
         ; write = (fun ~name -> Asset_store.write_asset ~repo ~name ~u8)
         ; release = (fun () -> ()) })
 
@@ -175,10 +195,18 @@ let prepare_asset_source ~upload ~seen ~retain (name, prepare) =
           (Js.Promise.resolve ()) in
         Js.Promise.chain lookup
           (fun candidate ->
-            (match candidate with
-             | Some (`Asset _) -> Hashtbl.add seen checksum (); retain asset
-             | Some (`Duplicate _) | None -> asset.release ());
-            Js.Promise.resolve candidate)
+            match candidate with
+            | Some (`Asset _) ->
+                Editor_actions.check_asset_upload upload;
+                let* ready = asset.stage () in
+                if ready then (
+                  Hashtbl.add seen checksum ();
+                  retain asset;
+                  Js.Promise.resolve candidate)
+                else (asset.release (); Js.Promise.resolve None)
+            | Some (`Duplicate _) | None ->
+                asset.release ();
+                Js.Promise.resolve candidate)
           (fun error -> asset.release (); Js.Promise.reject error)
 
 (* cljs db-based-save-assets! — target = edit block when it exists, else
@@ -289,10 +317,18 @@ let confirm_clipboard_paths ~upload ~prepare paths =
       ~on_confirm:(fun () ->
         upload_sources ~upload (List.map (fun path ->
           Filename.basename path, (fun ~repo () ->
+            let warn () =
+              if Editor_actions.asset_upload_current upload then
+                Toast.warning (I18n.t1 "asset/paste-file-skipped" (display_clipboard_path path)) in
             let* candidate = prepare ~repo path in
-            if Option.is_none candidate && Editor_actions.asset_upload_current upload then
-              Toast.warning (I18n.t1 "asset/paste-file-skipped" (display_clipboard_path path));
-            Js.Promise.resolve candidate)) paths)) ()
+            match candidate with
+            | None -> warn (); Js.Promise.resolve None
+            | Some asset ->
+                let stage () =
+                  let* ready = asset.stage () in
+                  if not ready then warn ();
+                  Js.Promise.resolve ready in
+                Js.Promise.resolve (Some { asset with stage }))) paths)) ()
 
 (* The file picker is imperative — the "upload" editor command calls
    Browser_ui.open_file_picker (host NSOpenPanel) and feeds the picked
