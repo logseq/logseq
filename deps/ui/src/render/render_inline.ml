@@ -1904,15 +1904,39 @@ let rec lift_display_math = function
       split [] [] (List.concat_map lift_display_math children)
   | piece -> [ piece ]
 
-let rec parse ?(refs = []) ?(self = "") ?(table = false)
-    ?(display_math_row = false) ?highlight s =
-  let pieces = parse_phrasing ~refs ~self ~table ?highlight s in
-  let pieces =
-    if display_math_row && Platform.desktop then
-      List.concat_map lift_display_math pieces
-    else pieces
+(* Size the column from its contents so the math rows share the same
+   stretch width as the surrounding prose. *)
+let display_math_text_flow pieces =
+  let rec split run rows = function
+    | [] -> List.rev (flush run rows)
+    | Display_math tex :: rest ->
+        let math =
+          row ~main:`center ~cross:`center ~margin_vertical:15
+            [ katex_el ~block:false ~display:true tex ]
+        in
+        split [] (math :: flush run rows) rest
+    | piece :: rest ->
+        split (render_phrasing ~display_math_row:false piece :: run) rows rest
+  and flush run rows =
+    match run with
+    | [] -> rows
+    | _ -> row ~flex_wrap:`wrap (List.rev run) :: rows
   in
-  List.map (render_phrasing ~display_math_row) pieces
+  column ~cross:`stretch (split [] [] pieces)
+
+let rec parse ?(refs = []) ?(self = "") ?(table = false)
+    ?(display_math_row = `Inline) ?highlight s =
+  let pieces = parse_phrasing ~refs ~self ~table ?highlight s in
+  if not Platform.desktop || display_math_row = `Inline then
+    List.map (render_phrasing ~display_math_row:false) pieces
+  else
+    let pieces = List.concat_map lift_display_math pieces in
+    match display_math_row with
+    | `Text_width
+      when List.exists (function Display_math _ -> true | _ -> false) pieces
+        && List.exists (function Display_math _ -> false | _ -> true) pieces ->
+        [ display_math_text_flow pieces ]
+    | _ -> List.map (render_phrasing ~display_math_row:true) pieces
 
 and parse_phrasing ~refs ~self ~table ?highlight s =
   let find = substring_finder s in

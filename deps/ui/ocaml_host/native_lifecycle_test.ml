@@ -6,6 +6,36 @@ let math_layout tex =
   | Error message -> failwith message
 
 let () =
+  let hit ?x_in_glyph tex glyph =
+    let layout = math_layout tex in
+    let item = List.find_map (function
+      | Native_katex.Text item when item.text = glyph -> Some item
+      | _ -> None) layout.items |> Option.get in
+    let normalize value extent =
+      (value *. Native_katex.raster_unit +. Native_katex.raster_pad)
+        /. Native_katex.raster_extent extent
+    in
+    let x = normalize (item.x +. Option.value x_in_glyph ~default:(item.advance /. 2.))
+      layout.width in
+    let y = normalize (layout.height -. item.y -. (item.ascent -. item.descent) /. 2.)
+      (layout.height +. layout.depth) in
+    Native_katex.source_offset_at layout ~x ~y
+  in
+  let tex = "\\frac{x}{y}" in
+  let source = "😀 **$$" ^ tex ^ "$$** and $z$" in
+  let offset = hit tex "y" in
+  check "Native math clicks should map to the glyph's exact source byte position"
+    (hit tex "x" = Some 6 && offset = Some 9
+     && Option.bind offset (fun offset ->
+         Edit_runs.math_caret source ~tex ~display:true ~offset)
+        = Some (String.length "😀 **$$\\frac{x}{")
+     && Edit_runs.math_caret ~block:true tex ~tex ~display:true ~offset:9 = Some 9
+     && hit "x_1^2" "1" = Some 2 && hit "x_1^2" "2" = Some 4
+     && hit "x+x" "x" = None && hit "\\alpha+z" "z" = None
+     && hit ~x_in_glyph:0.53 "f(x)" "f" = None
+     && Edit_runs.math_caret "$x$ $x$" ~tex:"x" ~display:false ~offset:0 = None)
+
+let () =
   match (math_layout "\\ce{H2O}").Native_katex.items with
   | [ Text h; Text two; Text o ] ->
       check "mhchem should emit H and O on the baseline with a subscript 2"
@@ -80,6 +110,43 @@ let () =
        layout.items
      && List.exists (function Native_katex.Svg part -> part.sw > 0. | _ -> false)
           layout.items)
+
+let () =
+  let gap tex first last =
+    let layout = math_layout tex in
+    let x glyph =
+      List.find_map
+        (function Native_katex.Text part when part.text = glyph -> Some part.x
+          | _ -> None)
+        layout.items |> Option.get
+    in
+    x last -. x first
+  in
+  List.iter (fun (spaced, plain, first, last, expected) ->
+    check ("KaTeX spacing should use the current font size: " ^ spaced)
+      (Float.abs (gap spaced first last -. gap plain first last -. expected) < 0.001))
+    [ "a^{x\\kern1em y}", "a^{xy}", "x", "y", 1.
+    ; "a^{v_{x\\kern1em y}}", "a^{v_{xy}}", "x", "y", 1.
+    ; "a^{x\\!y}", "a^{xy}", "x", "y", -0.13664
+    ; "\\tfrac{x\\;y}{z\\;w}", "\\tfrac{xy}{zw}", "x", "y", 0.22771 ];
+  let fraction = math_layout "\\tfrac{x\\;y}{zw}" in
+  let denominator_start = List.find_map (function
+    | Native_katex.Text part when part.text = "z" -> Some part.x
+    | _ -> None) fraction.items |> Option.get in
+  let bar_width = List.find_map (function
+    | Native_katex.Rule part -> Some part.rw
+    | _ -> None) fraction.items |> Option.get in
+  check "A spaced numerator should center the narrower denominator under the bar"
+    (Float.abs (denominator_start -. 0.19215) < 0.001
+     && Float.abs (bar_width -. 0.97098) < 0.001);
+  let trailing = math_layout "\\Huge |x|\\!\\!" in
+  let unspaced = math_layout "\\Huge |x|" in
+  check "A trailing negative space should leave the final painted glyph in the bitmap"
+    (Float.abs (trailing.width -. unspaced.width) < 0.001);
+  let spaced = math_layout "x+y\\!z" in
+  let lapped = math_layout "x+y\\!z\\rlap{ABC}" in
+  check "An unrelated lap should still have zero width next to a negative space"
+    (Float.abs (spaced.width -. lapped.width) < 0.001)
 
 let () =
   let position layout glyph =
@@ -300,7 +367,8 @@ let () = Native_embed.with_entry_lock (fun () ->
   let cm : Popups_state.cm =
     {epoch=0;cx=0.;cy=0.;atop=0.;flip=false;block_id="context-fixture";scope="main";
      multi=false;entries=[Ci_item ("Action",None,"fixture-action")];
-     sub_open=(-1);sub_xy=(0.,0.);sub_focus_first=false;highlighted=None;tag=None} in
+     sub_open=(-1);sub_xy=(0.,0.);sub_focus_first=false;highlighted=None;tag=None;
+     math_tex=None} in
   Signal.set context.vs {ac=None;cm=Some cm;pv=None};
   Signal.stabilize scheduler;
   List.iter (fun key ->

@@ -704,6 +704,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
                [ Icon_picker.page_icon_el ~size:16. p ]
            ; text ~style_class:"page-title" ~value:p.Model.page_title
                ~foreground:"hsl(var(--foreground))"
+               ~font_size:"0.875rem"
                ~white_space:`nowrap ~text_overflow:`ellipsis ~grow:1.
                ~line_height:"1.25rem"
                ~data_attrs:[ ("style", "overflow:hidden;padding-right:32px") ]

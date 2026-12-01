@@ -1,4 +1,6 @@
 external decode_platform : bytes -> int * int * bytes = "logseq_native_decode_platform"
+external publish_variant : mime:string -> size:int -> bytes -> bytes option
+  = "logseq_native_publish_image_variant"
 
 let platform_decode encoded =
   try

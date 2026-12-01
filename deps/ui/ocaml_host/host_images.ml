@@ -7,29 +7,19 @@ type t={cache:Lui_scene.image Resource.t;owners:(int,owner) Hashtbl.t;
   source:string -> Lui_resource_loaders.source;on_change:int -> unit;mutable disposed:bool}
 
 let source_of_url url =
-  let math_prefix = "logseq-math:" in
-  if String.length url > String.length math_prefix &&
-     String.sub url 0 (String.length math_prefix) = math_prefix then
-    let rest = String.sub url (String.length math_prefix)
-      (String.length url - String.length math_prefix) in
-    match String.index_opt rest ':' with
-    | Some first when first + 1 < String.length rest -> (
-        match String.index_from_opt rest (first + 1) ':' with
-        | Some second when second + 1 < String.length rest ->
-            let display = String.sub rest 0 first in
-            let _dark = String.sub rest (first + 1) (second - first - 1) in
-            let encoded = String.sub rest (second + 1) (String.length rest - second - 1) in
-            let tex = Uri.pct_decode encoded in
-            (match Host_math.png_bytes ~dark:(Theme_vars.current_dark ()) ~tex ~display:(display = "1") with
-             | Some bytes -> Loaders.Bytes bytes
-             | None -> Loaders.Bytes Bytes.empty)
-        | _ -> Loaders.Bytes Bytes.empty)
-    | _ -> Loaders.Bytes Bytes.empty
+  if Native_katex.is_resource_url url then
+    let png = Option.bind (Native_katex.resource_of_url url) (fun (tex, display) ->
+      Host_math.png_bytes ~dark:(Theme_vars.current_dark ()) ~tex ~display) in
+    Loaders.Bytes (Option.value png ~default:Bytes.empty)
   else
     let uri = Uri.of_string url in
     match Uri.scheme uri, Uri.host uri with
     | Some "file", (None | Some "" | Some "localhost") -> Loaders.Path (Platform_native.file_uri_path uri)
-    | _ -> Loaders.url url
+    | _ ->
+        (* Browser image loading in master does not impose a Logseq-level
+           private-network policy. Match it for remote image content; general
+           application fetches keep their stricter default. *)
+        Loaders.Fetch { (Lui_plugin_fetch.request url) with allow_private = true }
 
 let create ?(executor=Resource.executor_domain) ?(source=source_of_url) ?(visible=fun _ -> true) ~on_change () =
   let publish=ref (fun () -> invalid_arg "Image cache is not initialized") in
@@ -134,11 +124,9 @@ let sync_visible t store =
 
 
 let refresh_math t store =
-  let prefix = "logseq-math:" in
   let ids =
     Hashtbl.fold (fun id owner ids ->
-      if String.length owner.url >= String.length prefix &&
-         String.sub owner.url 0 (String.length prefix) = prefix then id :: ids
+      if Native_katex.is_resource_url owner.url then id :: ids
       else ids) t.owners []
   in
   let retired = ref [] in

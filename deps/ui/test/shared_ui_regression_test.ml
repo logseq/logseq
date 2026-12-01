@@ -5062,7 +5062,15 @@ let run_views ~registry ~profile ~finish =
     move (Some button);connected:=false;fire ();
     check "a detached trigger cannot display after its delay" (shown ()=None);
     connected:=true;Tooltip.hide ();pending:=[];
-    trigger_pending:=true;move (Some button);fire ();
+    let rec measured_button =
+      { button with
+        rect = (fun () ->
+          let rect = button.Ui_services.rect () in
+          (* The native host consumes a completed measurement when read. *)
+          trigger_pending := true;
+          rect)
+      ; closest = (fun _ -> Some measured_button) } in
+    trigger_pending:=true;move (Some measured_button);fire ();
     check "an unmeasured anchor never flashes a tooltip at zero coordinates"
       (shown ()=None && List.length !pending=1);
     trigger_pending:=false;fire ();
@@ -5572,7 +5580,8 @@ let run_views ~registry ~profile ~finish =
     check "block-menu listeners cannot focus or activate foreign menu items" (!foreign_actions=0);
     let cm : Popups_state.cm = {epoch=0;cx=0.;cy=0.;atop=0.;flip=false;block_id="context-fixture";scope="main";
       multi=false;entries=[Ci_item ("Action",None,"fixture-action")];
-      sub_open=(-1);sub_xy=(0.,0.);sub_focus_first=false;highlighted=None;tag=None} in
+      sub_open=(-1);sub_xy=(0.,0.);sub_focus_first=false;highlighted=None;tag=None;
+      math_tex=None} in
     Signal.set context.vs {ac=None;cm=Some cm;pv=None};
     Signal.stabilize context_scheduler;
     let key_in target key =
@@ -6764,6 +6773,18 @@ let source_blocks () =
         "```calc\n1+1\n2+3\n  ```" );
       ( "```calc\n1+1\n  ``` trailing", "1+1\n2+3",
         "```calc\n1+1\n2+3\n  ``` trailing" ) ];
+  List.iter
+    (fun newline ->
+      let source = "```calc" ^ newline ^ "```" in
+      match Render.src_block_with_save source with
+      | Some (_, "", save_source, _) ->
+          let saved = save_source "\t" in
+          eqs "whitespace-only code stays on its own line"
+            ("```calc" ^ newline ^ "\t" ^ newline ^ "```") saved;
+          check "a whitespace-only code edit survives reloading the fence"
+            (Render.src_block saved = Some ("calc", "\t"))
+      | _ -> check "empty source fence fixture did not parse" false)
+    ["\n"; "\r\n"];
   let _, tags, hash =
     Title_refs.scan_title "#+begin_src calc\n1+1\n#+end_src"
   in

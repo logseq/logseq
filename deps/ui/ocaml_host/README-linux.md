@@ -2,6 +2,24 @@
 
 Keep the bundle together and launch it with `./bin/LogseqNative`.
 
+## Inline input method composition on X11
+
+With the default launch settings, IBus over XIM shows the uncommitted text
+and candidate list in its own panel. On systems with libX11 1.8.2 or later,
+or a distribution backport of the
+[`XNSpotLocation` fix](https://gitlab.freedesktop.org/xorg/lib/libx11/-/commit/62c3337d89d31e0d3ed807004e73ad711fad3342),
+you can opt in to showing the uncommitted text in the editor while IBus
+keeps its candidate list next to the caret.
+
+```sh
+SDL_IME_IMPLEMENTED_UI=composition ./bin/LogseqNative
+```
+
+Ubuntu 22.04's libX11 1.7.5 rejects candidate coordinates in this mode,
+placing the panel at the bottom-left of the window. If you see this, relaunch
+with `SDL_IME_IMPLEMENTED_UI` unset. The opt-in was tested with IBus and
+libpinyin on X11.
+
 ## Embedded video
 
 Web embeds require the system WebKitGTK runtime on X11. On Wayland, install

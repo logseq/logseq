@@ -1517,7 +1517,7 @@ let () = with_test_entry (fun () ->
   print_endline "native keychain completion and Unicode account: OK")
 
 let test_display_math () =
-  let measure_title ?(check_emphasis = false) source =
+  let with_title_layout source inspect =
     let store = Lui_store.create () in
     let backend =
       { backend_profile = profile MacOS GenericHost
@@ -1546,6 +1546,11 @@ let test_display_math () =
           | None -> false) (Lui_store.preorder store)
       in
       let rect id = Option.get (Lui_layout.rect layout id) in
+      let math = rect (find "url" (String.starts_with ~prefix:"logseq-math:")) in
+      inspect store find rect math)
+  in
+  let measure_title ?(check_emphasis = false) source =
+    with_title_layout source (fun store find rect math ->
       let text content =
         let id = find "text" (fun value -> String.trim value = content) in
         if check_emphasis then
@@ -1555,16 +1560,23 @@ let test_display_math () =
              && Text_engine.inherited_str store id "text-decoration" = Some "underline");
         rect id
       in
-      text "before", rect (find "url" (String.starts_with ~prefix:"logseq-math:")), text "after")
+      text "before", math, text "after")
   in
-  List.iter (fun (source, check_emphasis) ->
+  List.iter (fun (source, check_emphasis, fit_text) ->
     let before, math, after = measure_title ~check_emphasis source in
-    check ("Display math should center between the title's text lines: " ^ source)
+    let center =
+      if fit_text then before.x +. max before.w after.w /. 2.
+      else 300.
+    in
+    check ("Display math should center between the surrounding text lines: " ^ source)
       (before.y +. before.h <= math.y && math.y +. math.h <= after.y
-       && Float.abs (math.x +. math.w /. 2. -. 300.) < 1.))
-    [ "before $$x^2$$ after", false
-    ; "before $$x^2$$ after {{youtube M7lc1UVf-VE}}", false
-    ; "**_<u>before $$x^2$$ after</u>_**", true ];
+       && Float.abs (math.x +. math.w /. 2. -. center) < 1.))
+    [ "before $$x^2$$ after", false, true
+    ; "before $$x^2$$ after {{youtube M7lc1UVf-VE}}", false, false
+    ; "**_<u>before $$x^2$$ after</u>_**", true, true ];
+  with_title_layout "$$x^2$$" (fun _ _ _ math ->
+    check "A formula-only title should center across the outline"
+      (Float.abs (math.x +. math.w /. 2. -. 300.) < 1.));
   let before, math, after = measure_title "**before $x^2$ after**" in
   check "Inline math inside emphasis should preserve the surrounding inline text"
     (before.x +. before.w <= math.x && math.x +. math.w <= after.x
@@ -13446,6 +13458,85 @@ let () = with_test_entry (fun () ->
        && W.Ui.caret ui = String.length array + 3
        && List.hd !published = expanded));
   print_endline "native code bracket pairing: OK")
+
+let () = with_test_entry (fun () ->
+  let module W = Lui_window in
+  let store = Lui_store.create () in
+  let ui = W.Ui.create () and rects = W.Rects.create () in
+  let backend = { backend_profile = profile LinuxOS GenericHost
+                ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+  let registry = Lui_extension.registry () in
+  Logseq_codemirror.register registry;
+  let source = "function f() {\nreturn 1;\n}" in
+  let published = ref [] in
+  let on_event ~name ~value ~key:_ =
+    if name = "input" then Option.iter (fun text -> published := text :: !published) value
+  in
+  let app = Lui_app.create_with_extensions backend registry ()
+      (fun () _ -> ())
+      (fun _ _ _ -> Lui_elements.row
+        [ Logseq_codemirror.cm ~uuid:"code-indent" ~lang:"JavaScript" ~value:source
+            ~on_event ()
+        ; Logseq_codemirror.cm ~uuid:"plain-indent" ~value:"  first\nx"
+            ~on_event () ]) in
+  Fun.protect ~finally:(fun () ->
+    Logseq_codemirror.dispose_mounted ();
+    ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+      ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ());
+    let node = List.find (fun id -> Lui_store.kind store id = "textarea")
+        (Lui_store.preorder store) in
+    W.Ui.set_focused ui store node;
+    let key key mods = ignore (W.Ui.handle ui store rects (W.Input.Key_down (key, mods, false))) in
+    let plain = W.Input.mods_none in
+    let shift = { plain with shift = true } and ctrl = { plain with ctrl = true } in
+    let expect node label text =
+      check label (W.Ui.focused ui = node && W.Ui.shadow ui = text
+                   && (match !published with saved :: _ -> saved = text | [] -> false))
+    in
+    key W.Input.Home plain;
+    key W.Input.Tab plain;
+    expect node "Tab inserts a literal tab at the caret" ("\t" ^ source);
+    key (W.Input.Other 29) ctrl;
+    key (W.Input.Other 4) ctrl;
+    key W.Input.Tab plain;
+    expect node "Tab indents every selected line" "  function f() {\n  return 1;\n  }";
+    key W.Input.Tab shift;
+    let reindented = "function f() {\n  return 1;\n}" in
+    expect node "Shift-Tab applies syntax indentation to the selection" reindented;
+    let events = !published in
+    key W.Input.Tab shift;
+    expect node "A no-op Shift-Tab stays in the code block" reindented;
+    check "A no-op Shift-Tab does not publish a new edit" (!published == events);
+    let replace_source text =
+      key (W.Input.Other 4) ctrl;
+      ignore (W.Ui.handle ui store rects (W.Input.Paste text))
+    in
+    replace_source "function f() {\n \n}";
+    ignore (W.Ui.set_selection ui store node ~anchor:16 ~caret:16);
+    key W.Input.Tab shift;
+    expect node "Shift-Tab indents the blank line under the caret" "function f() {\n  \n}";
+    replace_source "function f() {\n\treturn 1;\n}";
+    key (W.Input.Other 4) ctrl;
+    key W.Input.Tab plain;
+    expect node "Tab adds columns to a selected line with a leading tab"
+      "  function f() {\n      return 1;\n  }";
+    let pasted_line = "\u{00A0}return 1;\n" in
+    replace_source (pasted_line ^ "next();");
+    ignore (W.Ui.set_selection ui store node ~anchor:0 ~caret:(Lui_text.utf16_length pasted_line));
+    key W.Input.Tab plain;
+    expect node "Tab normalizes pasted whitespace and leaves the next line untouched"
+      "   return 1;\nnext();";
+    let plain_node = List.find
+      (fun id -> id <> node && Lui_store.kind store id = "textarea")
+      (Lui_store.preorder store) in
+    W.Ui.set_focused ui store plain_node;
+    ignore (W.Ui.set_selection ui store plain_node ~anchor:9 ~caret:9);
+    key W.Input.Tab shift;
+    expect plain_node "Shift-Tab without a language copies previous indentation" "  first\n  x");
+  print_endline "native code indentation: OK")
 
 let () = with_test_entry (fun () ->
   let module W = Lui_window in

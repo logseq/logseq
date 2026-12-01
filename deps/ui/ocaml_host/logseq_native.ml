@@ -491,6 +491,8 @@ end
 
 
 let () =
+  if Host_platform.is_macos then
+    Asset_store.install_image_variant_encoder Host_image.publish_variant;
   (* Keep desktop heap slack small while collecting incrementally. *)
   Gc.set { (Gc.get ()) with space_overhead = 30 };
   let allocation_profile = ref None in
@@ -2153,9 +2155,27 @@ let () =
     dom_down_clicks := clicks;
     dom_buttons := !dom_buttons lor dom_button_bit btn;
     let button = Input.button_to_int btn in
+    let math_offset =
+      if btn <> Input.Left || not (Lui_store.mem store node)
+         || Lui_store.kind store node <> "image" then []
+      else
+        match Option.bind (Lui_store.string_prop store node "url") Native_katex.resource_of_url with
+        | Some (tex, display) ->
+            let r = Rects.get rects node in
+            let scale = !scale_cell in
+            (match Native_katex.layout ~tex ~display with
+             | Ok layout when r.Lui_scene.w > 0. && r.Lui_scene.h > 0. ->
+                 let offset = Native_katex.source_offset_at layout
+                   ~x:((x *. scale -. r.x) /. r.w) ~y:((y *. scale -. r.y) /. r.h) in
+                 (match offset with
+                  | Some offset -> [ "mathSourceOffset", string_of_int offset ]
+                  | None -> [])
+             | Ok _ | Error _ -> [])
+        | None -> []
+    in
     emit_dom "mousedown" node
       (pointer_fields ~x ~y ~button ~buttons:!dom_buttons ~mods
-         ~extra:[ ("detail", string_of_int clicks) ]);
+         ~extra:(("detail", string_of_int clicks) :: math_offset));
     emit_dom "pointerdown" node
       (pointer_fields ~x ~y ~button ~buttons:!dom_buttons ~mods
          ~extra:[ ("detail", "0") ])

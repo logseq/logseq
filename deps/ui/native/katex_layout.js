@@ -40,6 +40,11 @@
       arrowPadding(node, scale, "left") + arrowPadding(node, scale, "right");
   }
 
+  function horizontalStyleScale(node, scale, operatorMetrics) {
+    /* KaTeX emits spacing-node dimensions in the current font's ems. */
+    return operatorMetrics || has(node, "mspace") ? scale : 1;
+  }
+
   function explicitWidth(node) {
     var s = node.style || {};
     if (s.width) return em(s.width);
@@ -178,7 +183,7 @@
     var children = node.children || [];
     var scale = fontScaleOf(node, inheritedScale);
     operatorMetrics = operatorMetrics || has(node, "op-limits");
-    var styleScale = operatorMetrics ? scale : 1;
+    var styleScale = horizontalStyleScale(node, scale, operatorMetrics);
     var fixed = explicitWidth(node) * styleScale;
     var i, total = 0;
     if (has(node, "vlist") || has(node, "vlist-r") || has(node, "vlist-t")) {
@@ -219,6 +224,9 @@
     var scale = fontScaleOf(node, ctx.fontScale);
     var operatorMetrics = ctx.operatorMetrics || has(node, "op-limits");
     var styleScale = operatorMetrics ? scale : 1;
+    if (!out.insideLap && has(node, "mspace") && horizontalExtra(node, scale, scale) < 0) {
+      out.hasNegativeSpace = true;
+    }
     x += em((node.style || {}).left);
 
     if (has(node, "llap") || has(node, "rlap") || has(node, "clap")) {
@@ -229,9 +237,12 @@
           var innerX = x;
           if (has(node, "llap")) innerX = x - innerWidth;
           else if (has(node, "clap")) innerX = x - innerWidth / 2;
+          var wasInsideLap = out.insideLap;
+          out.insideLap = true;
           layout(children[i], innerX, baseline, out,
             {width: innerWidth, align: ctx.align, svgHeight: ctx.svgHeight,
               fontScale: scale, delimiterSize: ctx.delimiterSize, operatorMetrics: operatorMetrics});
+          out.insideLap = wasInsideLap;
           return;
         }
       }
@@ -289,6 +300,11 @@
           x: x,
           y: baseline,
           text: node.text,
+          advance: symbolWidth(node),
+          rightOverhang: (node.italic || 0) * (node.maxFontSize || 1),
+          ascent: (node.height || 0) * (node.maxFontSize || 1),
+          descent: (node.depth || 0) * (node.maxFontSize || 1),
+          insideLap: out.insideLap,
           font: fontOf(node, ctx.delimiterSize),
           size: node.maxFontSize || 1,
           italic: has(node, "mathnormal") || has(node, "mathit") || has(node, "boldsymbol") ||
@@ -425,7 +441,8 @@
     children = node.children || [];
     var arrowLeft = arrowPadding(node, scale, "left");
     var arrowRight = arrowPadding(node, scale, "right");
-    var startX = x + styleScale * (em((node.style || {}).marginLeft) + em((node.style || {}).paddingLeft)) +
+    var startX = x + horizontalStyleScale(node, scale, operatorMetrics) *
+      (em((node.style || {}).marginLeft) + em((node.style || {}).paddingLeft)) +
       arrowLeft + (has(node, "root") ? 5 / 18 : 0);
     cursor = startX;
     var lineBaseline = childBaseline;
@@ -494,7 +511,10 @@
     var maxY = height;
     var minY = -depth;
     out.items.forEach(function (item) {
-      if (item.type === "svg" || item.type === "rule") {
+      if (item.type === "text" && out.hasNegativeSpace && !item.insideLap) {
+        minX = Math.min(minX, item.x);
+        maxX = Math.max(maxX, item.x + item.advance);
+      } else if (item.type === "svg" || item.type === "rule") {
         minX = Math.min(minX, item.x);
         maxX = Math.max(maxX, item.x + item.w);
         if (item.type === "svg") {
@@ -524,12 +544,49 @@
     };
   }
 
+  /* Parse locations and paint nodes are independent KaTeX trees. Only
+     associate a glyph when its literal is unique in both trees. */
+  function sourceLocations(tex, displayMode) {
+    if (!/^(?:[A-Za-z0-9 +()=^_{}\t\r\n]|\\(?:[dt]?frac)(?![a-zA-Z]))+$/.test(tex)) return null;
+    var locations = Object.create(null);
+    function visit(node) {
+      if (node == null) return true;
+      switch (node.type) {
+      case "ordgroup": return node.body.every(visit);
+      case "supsub": return visit(node.base) && visit(node.sub) && visit(node.sup);
+      case "genfrac": return visit(node.numer) && visit(node.denom);
+      case "mathord":
+      case "textord":
+      case "atom":
+        var loc = node.loc;
+        if (!loc || loc.end !== loc.start + 1 ||
+            tex.charAt(loc.start) !== node.text) return false;
+        locations[node.text] = locations[node.text] === undefined ? loc.start : null;
+        return true;
+      default: return false;
+      }
+    }
+    return katex.__parse(tex, {displayMode: !!displayMode, strict: false}).every(visit)
+      ? locations : null;
+  }
+
   globalThis.logseqKatexLayout = function (tex, displayMode) {
     var tree = katex.__renderToDomTree(tex, {
-      displayMode: !!displayMode,
-      throwOnError: true,
-      strict: false
+      displayMode: !!displayMode, throwOnError: true, strict: false
     });
-    return JSON.stringify(layoutTree(tree));
+    var result = layoutTree(tree);
+    var locations = sourceLocations(tex, displayMode);
+    if (locations) {
+      var counts = Object.create(null);
+      result.items.forEach(function (item) {
+        if (item.type === "text") counts[item.text] = (counts[item.text] || 0) + 1;
+      });
+      result.items.forEach(function (item) {
+        if (item.type === "text" && counts[item.text] === 1) {
+          item.sourceOffset = locations[item.text];
+        }
+      });
+    }
+    return JSON.stringify(result);
   };
 }());

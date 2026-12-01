@@ -144,11 +144,11 @@ type focus_request =
 
 let pending_focus : focus_request option ref = ref None
 
-(* (uuid, ms, clientX, clientY) of the latest mousedown that a click
+(* (uuid, ms, clientX, clientY, math hit) of the latest mousedown that a click
    will run enter_edit for — the sink mounts after the pointer already
    landed, so its pointer emit is lost; apply_focus hit-tests these
    coords once the input can map them *)
-let click_point : (string * float * float * float) option ref = ref None
+let click_point : (string * float * float * float * (string * bool * int) option) option ref = ref None
 
 (* the mounted edit surface's overlay frame — editor_surface registers it
    so caret moves outside apply_input (click hit-test, set_caret) can

@@ -94,7 +94,8 @@ Linux native text uses grayscale antialiasing by default. Set
 antialiasing on a matching panel.
 Still-WebP decoding and its tests also need the runtime libwebp shared library, which the host loads dynamically.
 AVIF/HEIC decoding and its tests also need the runtime libheif shared library, which the host loads dynamically. On plugin-split distributions such as Ubuntu 24.04, HEIC decoding also needs the libde265 plugin package.
-On macOS, install `pkg-config sqlite3 sdl3 libffi gmp` with Homebrew.
+On macOS, install `pkg-config sqlite3 sdl3 libffi gmp webp` with Homebrew.
+The macOS publisher uses Image I/O for PNG and JPEG variants and libwebp for WebP.
 Select Xcode 16.2 or a newer supported SDK before installing the OCaml
 dependencies. The current LUI Metal backend uses `MTLCompileOptions.mathMode`,
 which is absent from Xcode 15.4's SDK. CI runs on macOS 15 with Xcode 16.2

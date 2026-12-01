@@ -1295,7 +1295,7 @@ let pv_dyn (st : S.t) : t =
 
 (* Block context menus own this navigation. Other menu systems keep
    their own keyboard handlers and must not be intercepted here. *)
-let menu_key st ~space_press ~down (ev : Ui_services.ev) =
+let menu_key (st : S.t) ~down (ev : Ui_services.ev) =
   let modified_arrow =
     (ev.Ui_services.alt || ev.Ui_services.meta || ev.Ui_services.ctrl)
     && (match ev.Ui_services.key with
@@ -1439,8 +1439,8 @@ let menu_key st ~space_press ~down (ev : Ui_services.ev) =
           (* The native host may deliver the character after keydown.
              Keep focus in the menu until release so it cannot enter the block. *)
           if down then (
-            if not ev.Ui_services.repeat then space_press := Some cm)
-          else if Option.exists (fun pressed -> pressed == cm) !space_press then
+            if not ev.Ui_services.repeat then st.S.cm_space_epoch := Some cm.S.epoch)
+          else if !(st.S.cm_space_epoch) = Some cm.S.epoch then
             run_cm_item st "edit-block";
           true
       | Some "Enter", _ :: _ -> (
@@ -1457,9 +1457,11 @@ let menu_key st ~space_press ~down (ev : Ui_services.ev) =
       | _ -> false)
 ;;
 
-let handle_keydown st ~space_press (ev : Ui_services.ev) =
+let menu_keydown st ev = menu_key st ~down:true ev
+
+let handle_keydown (st : S.t) (ev : Ui_services.ev) =
   if ev.Ui_services.key <> Some " " || not ev.Ui_services.repeat then
-    space_press := None;
+    st.S.cm_space_epoch := None;
   (match ev.Ui_services.key with
    | Some ("ArrowDown" | "ArrowUp" | "ArrowLeft" | "ArrowRight"
           | "Home" | "End" | "Enter" | "Escape" | "Tab") ->
@@ -1471,7 +1473,7 @@ let handle_keydown st ~space_press (ev : Ui_services.ev) =
     (* stopImmediate: same-target listeners registered later (the editor's
        own keydown) must not also react to the key the popup consumed *)
     ev.Ui_services.stop_immediate ())
-  else if menu_key st ~space_press ~down:true ev then (
+  else if menu_keydown st ev then (
     ev.Ui_services.prevent_default ();
     ev.Ui_services.stop_immediate ())
   else
@@ -1501,6 +1503,13 @@ let handle_contextmenu st (ev : Ui_services.ev) =
           Editor_actions.selected_uuids ()
         else []
       in
+      match Logseq_katex.source_of_element el with
+      | Some (tex, _) ->
+          ev.Ui_services.prevent_default ();
+          ev.Ui_services.stop_propagation ();
+          let ax, atop, abot = S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y in
+          S.open_cm_edit ~math_tex:tex st ~scope ~ax ~atop ~abot ~block_id:""
+      | None ->
       match el.Ui_services.closest ".block-tag[data-tag-uuid]" with
       | Some chip -> (
           (* cljs block-tag popup: its own menu, not the block/page menu *)
@@ -1896,20 +1905,19 @@ let handle_mousedown _st (ev : Ui_services.ev) =
 let install_listeners context st =
   let scope = context.Lui_ui.ui_scope in
   let hover = { timer = ref None; leave_point = ref None } in
-  let space_press = ref None in
   let cancel_hover () = cm_hover_cancel hover in
   cm_hover_cancellers :=
     (st, cancel_hover)
     :: List.filter (fun (owner, _) -> owner != st) !cm_hover_cancellers;
   Ui_services.dom_subscribe_document_event ~scope ~capture:true "keydown"
-    (handle_keydown st ~space_press);
+    (handle_keydown st);
   Ui_services.dom_subscribe_document_event ~scope ~capture:true "keyup"
     (fun ev ->
-      if ev.Ui_services.key = Some " " && Option.is_some !space_press then (
-        if not ev.Ui_services.composing && menu_key st ~space_press ~down:false ev then (
+      if ev.Ui_services.key = Some " " && Option.is_some !(st.S.cm_space_epoch) then (
+        if not ev.Ui_services.composing && menu_key st ~down:false ev then (
           ev.Ui_services.prevent_default ();
           ev.Ui_services.stop_immediate ());
-        space_press := None));
+        st.S.cm_space_epoch := None));
   Ui_services.dom_subscribe_document_event ~scope ~capture:true "contextmenu"
     (handle_contextmenu st);
   Ui_services.dom_subscribe_document_event ~scope ~capture:true "click"

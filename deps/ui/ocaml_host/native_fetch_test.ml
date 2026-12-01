@@ -43,6 +43,53 @@ let with_server ?(requests=1) respond run =
   check "Native Fetch reaches the real server" (!error=None);
   value,List.rev !received
 
+let test_publish_image_uploads () =
+  Asset_store.install_image_variant_encoder Host_image.publish_variant;
+  let marker = Filename.temp_file "native-publish" ".tmp" in
+  let graph_root = marker ^ ".graphs" in
+  Unix.mkdir graph_root 0o700;
+  Unix.putenv "LOGSEQ_GRAPHS_DIR" graph_root;
+  let repo = "publish-test" and uuid = "10000000-0000-4000-8000-000000000001" in
+  let name = uuid ^ ".png" in
+  Fun.protect ~finally:(fun () ->
+      let path = Asset_store.asset_path repo name in
+      if Sys.file_exists path then Sys.remove path;
+      List.iter (fun path -> if Sys.file_exists path then Unix.rmdir path)
+        [Asset_store.asset_dir repo; Asset_store.graph_dir repo; graph_root];
+      Sys.remove marker)
+    (fun () ->
+      let payload =
+        let open Wire in
+        let datom attr value = Array [Int 1; kw attr; value; Int 1; Bool true] in
+        Map [kw "datoms", Array [datom "block/uuid" (Uuid uuid);
+          datom "logseq.property.asset/type" (String "png")]] in
+      let pixels = Bytes.make (2048 * 8 * 4) '\255' in
+      let original = Host_png.encode_compressed ~w:2048 ~h:8 pixels in
+      ignore (Asset_store.write_asset ~repo ~name ~u8:(Bytes.of_string original));
+      let response, requests = with_server ~requests:3 (fun _ _ _ -> 200,"","")
+          (fun base -> await (Publish_view.upload_page_assets ~repo ~base ~token:None
+            ~graph_uuid:"10000000-0000-4000-8000-000000000002" payload)) in
+      check "Native image publishing finishes" (response = Ok ());
+      check "Native image publishing sends three asset requests" (List.length requests = 3);
+      let uploads = List.map (fun (request, headers, body) ->
+          let metadata = Yojson.Safe.from_string (List.assoc "x-asset-meta" headers) in
+          let field name = Yojson.Safe.Util.member name metadata in
+          check "Published image metadata describes the uploaded bytes"
+            (request = "POST /assets HTTP/1.1"
+             && List.assoc "content-type" headers = "image/png"
+             && field "content_type" = `String "image/png"
+             && field "size" = `Int (String.length body)
+             && field "checksum" = `String Digestif.SHA256.(to_hex (digest_string body)));
+          let image = Result.fold ~ok:Fun.id ~error:failwith
+              (Host_image.decode (Bytes.of_string body)) in
+          Yojson.Safe.Util.to_string (field "asset_uuid"), (image.Lui_scene.iw, body))
+        requests in
+      check "Published PNG reaches the base and both responsive URLs"
+        (List.map (fun (id, (width, _)) -> id, width) (List.sort compare uploads)
+         = [uuid, 1600; uuid ^ "@1024", 1024; uuid ^ "@1600", 1600]);
+      check "The base PNG has the same bytes as the larger variant"
+        (List.assoc_opt uuid uploads = List.assoc_opt (uuid ^ "@1600") uploads))
+
 let () =
   let owner=Thread.id (Thread.self ()) in
   let payload="{\"value\":\"café 中文 😀\"}" in
@@ -119,5 +166,6 @@ let () =
           response.status (String.length response.body)
     | Error failure -> incr failures;Printf.eprintf "Handbook HTTPS: %s\n%!" (Printexc.to_string failure)
   end;
+  if Host_platform.is_macos then test_publish_image_uploads ();
   Printf.printf "native Fetch: %d failures\n%!" !failures;
   if !failures<>0 then exit 1

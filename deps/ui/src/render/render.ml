@@ -132,7 +132,7 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
       if String.trim before = "" then children
       else
         D.el ~tag:"div" ~style_class:"video-inline-text"
-          (Render_inline.parse ~self ~display_math_row:true ?highlight before)
+          (Render_inline.parse ~self ~display_math_row:`Outline_width ?highlight before)
           :: children
     in
     let rec segments start children = function
@@ -175,7 +175,7 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
         D.el ~key:("btw-c-" ^ tag) ~tag ~style_class:cls ~attrs:wrap_attrs
           ~ext_props:(heading_ext_props tag)
           ((match prefix with Some p -> [ p ] | None -> [])
-           @ Render_inline.parse ~self ~display_math_row:true ?highlight s)
+           @ Render_inline.parse ~self ~display_math_row:`Outline_width ?highlight s)
   else
     match plain_text s, prefix with
     | Some v, None ->
@@ -192,7 +192,7 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
            katex slots) which a standard text node cannot admit *)
         D.el ~key:("btw-c-" ^ tag) ~tag ~style_class:cls ~attrs:wrap_attrs
           ((match prefix with Some p -> [ p ] | None -> [])
-           @ Render_inline.parse ~self ~display_math_row:true ?highlight s)
+           @ Render_inline.parse ~self ~display_math_row:`Text_width ?highlight s)
 
 (* #..###### markdown heading at title start *)
 let heading_level s =
@@ -260,9 +260,8 @@ let src_block_with_save s =
           Buffer.contents buffer
         end else value
       in
-      let blank = String.trim value = "" in
       let separator =
-        if blank then ""
+        if value = "" then ""
         else if suffix <> "" && markdown_fence then line_separator
         else if suffix = ""
              || (String.length value > 0 && value.[String.length value - 1] = '\n')
