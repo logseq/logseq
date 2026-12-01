@@ -1276,6 +1276,43 @@ also played through the native decoder. Both runs used isolated graphs.
 Direct URL playback on Linux and Windows, and formats beyond the H.264
 control, remain unverified.
 
+On signed macOS SDL/Metal `6a5dd4bb05`, WKWebView played the same
+8-second H.264 MP4 over numeric loopback with two `206` responses. The
+same bytes at `127.0.0.1.nip.io` produced an unavailable player and
+zero app requests. Both URLs passed range preflight, and standalone
+Chromium played the hostname URL using master's HTML video markup.
+A standalone signed WKWebView with the app's media-only ATS policy
+reproduced media error 4 at 0:00 with zero hostname requests. Adding
+an exception for the test hostname to the probe alone restored both
+`206` responses and advancing playback. A separate AVPlayerView probe
+received the same two `206` responses and reached 4.965 s with the
+app's existing media-only ATS policy. AVFoundation returned `-11828`
+for the valid VP9 WebM control.
+
+Hostname HTTP video remains open. A signed SDL/Metal prototype based
+on `e678ef026c` with LUI `ff1e6b5b` switched to AVKit after the
+WKWebView media error. AVKit received both ranges and supported
+play, pause, held seeking and replay. It reopened paused at 0:00
+after a cold host and worker restart. Clicking Play could make
+subsequent mouse clicks on the application toolbar and adjacent
+content ineffective, including after a prototype attempted to
+correct stale SDL coordinates. Keyboard Back still worked in the
+diagnostic run. [AVKit prototype replay](https://app.devin.ai/sessions/1b270ce9732e481f869211815c018246?testRecording=6e8c1b03-43cf-4319-a721-5ae84326c806)
+
+A standalone `AVPlayerItemVideoOutput` probe under the existing ATS
+policy received both ranges and delivered frames while paused at
+zero, during playback and after a paused seek to 6 s. A clip with
+90-degree rotation metadata produced a raw 180 × 320 buffer with a
+320 × 180 presentation size. A host renderer using these buffers
+would have to apply the presentation transform.
+
+The packaged host's HTTP video controls showed an unavailable icon for
+both an invalid response body (`206`) and a missing URL (`404`).
+Adjacent blocks and page navigation remained usable. A public HTTPS
+MP4 advanced to 0:03. A separate cold host and worker restart kept
+the numeric HTTP video block and URL and reset playback to paused near
+the beginning. The previous playback position was 2.800 s.
+
 In the same macOS run, the separate hosted YouTube embed reported ready
 at its requested 30-second offset. YouTube showed its sign-in challenge
 after Play, so this run did not verify advancing YouTube playback.
@@ -1309,11 +1346,50 @@ public HTTP endpoint returned `206` without a redirect in preflight.
 A public SoundHelix HTTP URL redirected to HTTPS, showed 6:12, and sought
 to 3:18 while paused.
 
+On signed macOS SDL/Metal `6a5dd4bb05`, Tab focused the cleartext HTTP
+audio control and Shift+Tab moved focus backward. Space and Return
+triggered playback, the arrow keys sought five seconds, and Home and
+End sought to the track bounds. After a 14-second response delay, the
+duration appeared without another interaction and a queued seek
+landed at 4.150 s. The same delayed response in the preceding build
+could leave the control at 0:00 until the next click. A delayed 404
+also showed an error without another interaction.
+
+The independent audit on the same revision confirmed `206` and
+eight-second metadata for numeric and hostname HTTP MP3. Both an
+invalid MP3 body and an HTTP 404 showed “Can't open media” in the
+affected control. A public HTTPS MP3 showed 5:48 in WKWebView. A cold
+host and worker restart preserved the numeric HTTP MP3 block and URL
+and reset its paused position from 3.112 s to 0:00.
+
 The VM listed no audio output device and `afplay` failed with
 `AudioQueueStart failed (-66680)`. Play briefly put AVPlayer in a
 playing or buffering state before returning to paused at the same
 position. Sustained playback, manual Pause during playback, and replay
 after end of stream still require a Mac with an audio output device.
+
+### macOS local decoder and control differences
+
+Missing local MP4 showed “Media file missing”. Both a corrupt local
+MP4 and a valid four-second FFV1 MOV showed “Can't open media”.
+FFprobe identified the FFV1 stream and standalone AVFoundation loaded
+the duration, then returned `-11833` because the required decoder could
+not be found. The same AVFoundation probe decoded a frame from the
+known-good H.264 MP4. Remote FFV1 and a corrupt local WAV on a Mac
+with an audio output device remain unverified.
+
+On `6a5dd4bb05`, click-to-seek worked for numeric HTTP audio, numeric
+HTTP video, and local video. WKWebView video updated its position from
+2.800 s to 6.567 s while the seek thumb was held. The self-drawn HTTP
+audio and local video controls stayed at the initial click positions,
+3.112 s and 3.833 s respectively, during the equivalent held drags.
+Chromium's control using master's HTML audio markup exposed a speaker
+control, and WKWebView video exposed a speaker control and volume
+slider. The self-drawn HTTP audio control had no volume or mute
+control, and the compact HTTPS WKWebView audio control exposed a speed
+menu without visible volume or mute. Tab traversal for the retained
+WKWebView media controls remains unverified.
+[Runtime evidence](https://app.devin.ai/sessions/1b270ce9732e481f869211815c018246?testRecording=59d6ed52-4190-4853-834a-eb56618563cc)
 
 ## iOS simulator hosted YouTube playback
 
