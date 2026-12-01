@@ -18,6 +18,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const HEALTH_PROBE_BUDGET = 6000;
 // One readiness poll includes the bounded health request and a 50ms sleep.
 const READY_POLL_MAX_ELAPSED = HEALTH_PROBE_BUDGET + 1000;
+const READY_BUDGET = 30000;
 const id = () => crypto.randomUUID();
 function fail(message, code = 'server-stop-failed') {
   throw Object.assign(new Error(message), { code });
@@ -842,9 +843,10 @@ async function startGraph({ storage, repo, script, owner = 'cli', createEmpty = 
   try {
     let record = await startOrJoin();
     // The wall clock jumps across system sleep, so budget only the time each poll observed.
-    let budget = 30000;
+    let budget = READY_BUDGET;
     let last = Date.now();
     for (;;) {
+      const ticket = record.ticket;
       const current = readJSON(ctx.stateFile);
       requireAvailable(ctx, current, record.generation);
       const stillRegistered = registered(current, record);
@@ -870,6 +872,11 @@ async function startGraph({ storage, repo, script, owner = 'cli', createEmpty = 
             record = await startOrJoin(record, { ...record, port });
           }
         }
+      }
+      if (record.ticket !== ticket) {
+        budget = READY_BUDGET;
+        last = Date.now();
+        continue;
       }
       if (budget <= 0) fail('Worker failed to become ready', 'server-start-failed');
       await sleep(50);
