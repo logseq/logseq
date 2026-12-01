@@ -111,10 +111,19 @@ let is_rust_primitive = function
 let is_rust_definition_at tree start =
   let module Syntax_node = Lezer_common.Syntax_node in
   let token = Lezer_common.Tree.resolve_inner ~side:Right tree start in
-  match Option.map Syntax_node.name (Syntax_node.prev_sibling token) with
-  | Some ("type" | "struct" | "enum" | "union" | "let" | "mod") -> true
-  | Some "mut" -> Syntax_node.match_context token ["LetDeclaration"]
-  | _ -> false
+  let rec follows_definition_keyword node =
+    match Option.map Syntax_node.name (Syntax_node.prev_sibling node) with
+    | Some ("type" | "struct" | "enum" | "union" | "let" | "mod") -> true
+    | Some "mut" -> Syntax_node.match_context node ["LetDeclaration"]
+    | Some _ -> false
+    | None ->
+        (* A pattern can wrap the first name following the declaration keyword. *)
+        match Syntax_node.parent node with
+        | Some parent when Syntax_node.from parent = start ->
+            follows_definition_keyword parent
+        | _ -> false
+  in
+  follows_definition_keyword token
 
 (* The Web mode gives these names a class before its identifier rule. *)
 let rust_type_reference_ink = function

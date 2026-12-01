@@ -13869,8 +13869,9 @@ let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
   let source =
-    "struct UserType; type i32 = u64; use std::primitive::i32;\n\
+    "struct UserType(i32); type i32 = u64; use std::primitive::i32;\n\
      fn probe(value: &str, other: Option<UserType>) -> i32 {\n\
+       let Some(UserType(_)) = other else { return 0; };\n\
        let mut i32 = vec![0 as i32]; i32::MAX\n\
      }" in
   let state = State.Editor_state.create
@@ -13881,13 +13882,14 @@ let () =
     |> Array.to_list
     |> List.filter_map (fun (span : Highlight.span) ->
         match String.sub source span.first (span.last - span.first) with
-        | ("str" | "i32" | "u64" | "Option" | "UserType") as token ->
+        | ("str" | "i32" | "u64" | "Option" | "Some" | "UserType") as token ->
             Some (token, span.style)
         | _ -> None) in
   check "Rust type names use definition, atom, or variable ink"
-    (types = ["UserType", "def"; "i32", "def"; "u64", "atom"; "i32", "atom";
-              "str", "atom"; "Option", "atom"; "UserType", "variable";
-              "i32", "atom"; "i32", "def"; "i32", "atom"; "i32", "atom"]);
+    (types = ["UserType", "def"; "i32", "atom"; "i32", "def"; "u64", "atom";
+              "i32", "atom"; "str", "atom"; "Option", "atom"; "UserType", "variable";
+              "i32", "atom"; "Some", "def"; "UserType", "variable";
+              "i32", "def"; "i32", "atom"; "i32", "atom"]);
   print_endline "native Rust type highlighting: OK"
 
 let () =
