@@ -106,7 +106,7 @@
 (test
  (name native_fetch_test)
  (modules native_fetch_test)
- (libraries logseq_ui_native))
+ (libraries logseq_ui_native logseq_native_host_services))
 
 (test
  (name handbook_data_test)
