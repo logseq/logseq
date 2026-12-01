@@ -529,7 +529,6 @@
           repo (state/get-current-repo)
           expanded? (::expanded? state)]
       (swap! !results assoc-in [group :status] :loading)
-      (swap! !results assoc-in [:current-page :status] :loading)
       (p/let [current-page-uuid (<search-page-uuid repo current-page)
               opts (cmdk-state/cmdk-block-search-options
                     {:filter-group :current-page

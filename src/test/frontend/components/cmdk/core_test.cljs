@@ -205,12 +205,18 @@
 (deftest load-results-current-page-passes-page-opt-test
   (async done
     (let [page-uuid #uuid "00000000-0000-0000-0000-0000000000bb"
+          block-uuid #uuid "00000000-0000-0000-0000-0000000000bc"
           captured (atom nil)
           results (atom {:current-page {:status :idle}})
           state {::cmdk/input (atom "shared term")
                  ::cmdk/results results}]
       (-> (p/with-redefs [state/get-current-repo (constantly "repo-a")
-                          state/get-current-page (constantly page-uuid)
+                          state/get-current-page (constantly block-uuid)
+                          state/<invoke-db-worker
+                          (fn [_method _repo _pattern ref]
+                            (is (= [:block/uuid block-uuid] ref))
+                            (p/resolved {:block/uuid block-uuid
+                                         :block/page {:block/uuid page-uuid}}))
                           search/block-search
                           (fn [_repo _q opts]
                             (reset! captured opts)
@@ -219,7 +225,7 @@
                 (p/then
                  (fn []
                    (is (= (str page-uuid) (:page @captured))
-                       "Search only current page must send :page to the worker search options")))))
+                       "Search only current page must scope a zoomed block to its host page")))))
           (p/catch
            (fn [error]
              (is false (str error))))
