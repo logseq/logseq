@@ -1312,11 +1312,12 @@ let menu_key (st : S.t) ~down (ev : Ui_services.ev) =
      || not (match ev.Ui_services.key with
         | Some ("ArrowDown" | "ArrowUp" | "ArrowLeft" | "ArrowRight"
                | "Home" | "End" | "Enter" | "Tab") -> down
-        | Some " " when not (ev.Ui_services.alt || ev.Ui_services.meta
-                             || ev.Ui_services.ctrl || ev.Ui_services.shift) ->
+        | Some " " ->
             (match (S.get st).S.cm with
-             | Some { S.entries = [S.Ci_item (_, _, "edit-block")]; _ } -> true
-             | _ -> false)
+             | Some { S.entries = [S.Ci_item (_, _, "edit-block")]; _ } ->
+                 not (ev.Ui_services.alt || ev.Ui_services.meta
+                      || ev.Ui_services.ctrl || ev.Ui_services.shift)
+             | _ -> down)
         | _ -> false)
   then false
   else
@@ -1435,7 +1436,7 @@ let menu_key (st : S.t) ~down (ev : Ui_services.ev) =
           let idx, item = List.nth items i in
           focus_cm_item st ~sub idx item;
           true
-      | Some " ", _ :: _ ->
+      | Some " ", [_, S.Ci_item (_, _, "edit-block")] ->
           (* The native host may deliver the character after keydown.
              Keep focus in the menu until release so it cannot enter the block. *)
           if down then (
@@ -1443,7 +1444,7 @@ let menu_key (st : S.t) ~down (ev : Ui_services.ev) =
           else if !(st.S.cm_space_epoch) = Some cm.S.epoch then
             run_cm_item st "edit-block";
           true
-      | Some "Enter", _ :: _ -> (
+      | Some ("Enter" | " "), _ :: _ -> (
           match List.find_opt
               (fun (idx, _) -> cm.S.highlighted = Some (highlight idx))
               items with
