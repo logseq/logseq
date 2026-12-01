@@ -1200,7 +1200,7 @@ let action_bar ?(in_table_header = false) inst : t =
   let placement =
     let open Ui_components.Prop in
     if in_table_header then
-      [ position `absolute; inset_left 32.; inset_top 1.; z_index 1 ]
+      [ position `absolute; inset_left 32.; inset_top 1.; z_index 9 ]
     else [ margin_left 32; margin_top 1 ]
   in
   if_
@@ -1647,8 +1647,7 @@ let table_header ?rows inst cols : t =
     row ~grow:1. items
   in
   Ui_components.with_props
-    [ Ui_components.Prop.position `relative
-    ; Ui_components.Prop.padding_top 1
+    [ Ui_components.Prop.padding_top 1
     ; Ui_components.Prop.padding_bottom 1
     ; Ui_components.Prop.shadow
         "inset 0 1px 0 hsl(var(--border)), inset 0 -1px 0 hsl(var(--border))" ]
@@ -1663,10 +1662,7 @@ let table_header ?rows inst cols : t =
            ~background:
              "var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
            (List.map cell_item pinned @ [ dnd_described "0"; dnd_live "0" ]))
-    ; free_row
-    (* Keep the toolbar in the pinned group's paint order so Select all
-       stays reachable when the toolbar scrolls underneath it. *)
-    ; action_bar ~in_table_header:true inst ])
+    ; free_row ])
 
 (* footer add-new-row (cljs: property-objects always; class-objects for
    non-private classes; all-pages/query never) *)
@@ -1709,10 +1705,19 @@ let retains_flat_table inst (s : V.vstate) =
          Virt_list.enabled ~virtualize:true count || List.length rows < count
      | _ -> false
 
+let table_viewport ?grow inst content =
+  Ui_components.with_props [ Ui_components.Prop.position `relative ]
+    (overlay ~style_class:"ls-table" ?grow ~min_width:0 ~alignment:`top_leading
+       [ content
+       (* Keep the actions above the property headers and leave the
+          first 32 px clear for Select all. *)
+       ; action_bar ~in_table_header:true inst ])
+
 let table_el ?(paginate = false) inst (s : V.vstate) : t =
   let cols = visible_columns s in
-  box ~style_class:"ls-table" ~grow:1.
-    [ (* .ls-table-rows font sweep migrated to props *)
+  table_viewport ~grow:1. inst
+    (* .ls-table-rows font sweep migrated to props *)
+    (
       Ui_components.with_props
         [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.line_height "1.25rem" ]
@@ -1735,7 +1740,7 @@ let table_el ?(paginate = false) inst (s : V.vstate) : t =
                           [ ("data-testid", "virtuoso-item-list") ]
                         [ row_stream ~paginate ~live_rows:(retains_flat_table inst s)
                             inst cols (all_row_uuids s) ] ] ]
-            ; add_row_footer inst ]) ]) ]
+            ; add_row_footer inst ]) ]))
 
 (* cljs renders a full inner view-table per group — its own column
    header row plus the group's rows *)
@@ -1743,8 +1748,7 @@ let grouped_table ?(paginate = false) inst ~rows : t =
  fun ctx parent ->
   let s = V.get inst in
   let cols = visible_columns s in
-  box ~style_class:"ls-table"
-    [ Ui_components.with_props
+  (table_viewport inst (Ui_components.with_props
         [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.line_height "1.25rem" ]
         (scroll ~orientation:`horizontal
@@ -1759,7 +1763,7 @@ let grouped_table ?(paginate = false) inst ~rows : t =
                 [ row_stream ~paginate ~clip_rows:false inst cols rows ]
             ])
         ]
-    )]
+    )))
     ctx parent
 
 (* ---------- list + gallery ---------- *)

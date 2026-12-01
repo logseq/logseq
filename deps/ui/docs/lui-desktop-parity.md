@@ -131,12 +131,24 @@ place. All of those native header and body cells scrolled on the baseline.
 
 The native table uses the existing left-inset placement. The clipped body
 rows of flat queries and Pages establish their own sticky scrollport.
-Unclipped grouped rows use the table's horizontal viewport. The selection
-toolbar and pinned header now share a paint parent, with the toolbar ahead
-of the free columns and behind the pinned group. At +220 points on macOS
-SDL3/Metal, the Pages Select all control remained visible and selected four
-rows, and the exposed Unset property action still opened its chooser.
-At the same offset master Chromium put its toolbar over Select all.
+Unclipped grouped rows use the table's horizontal viewport. In the six-row
+grouped fixture, the native header and body pinned groups stayed at x=401
+through the right edge (+1,411 points). Shared Web kept the header at
+x=381, but its body pinned group moved to x=-320 at the same offset.
+With a 572-point/pixel pinned group in a 508-point native or 512-pixel
+Web viewport, the unpinned headers are covered even at maximum scroll.
+Both runtimes expose Unpin in the pinned column menu to recover those
+controls.
+
+The selection toolbar is anchored to the viewport above the property
+headers, with the first 32 pixels reserved for Select all. This preserves
+the bulk actions when user-pinned columns would cover them. Earlier
+shared Web and the first native sticky candidate both hid Set tags and
+Copy behind PinCode even at the left edge. In the revised macOS
+SDL3/Metal candidate, Set tags opened at both x=0 and +220 in the grouped
+fixture. On Pages, Select all selected four rows and Unset property opened
+its chooser at +220 in macOS and Chromium. Master Chromium put its
+toolbar over Select all at the same offset.
 
 Grouped sequential keyboard focus can still move to a link occluded by
 pinned cells. Both native and current Chromium Web reproduced this at
