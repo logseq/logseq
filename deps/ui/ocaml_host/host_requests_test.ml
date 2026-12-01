@@ -8,6 +8,21 @@ let () = Option.iter register_fixture_fonts (Sys.getenv_opt "LOGSEQ_NATIVE_FONT_
 let check message condition = if not condition then failwith message
 
 let () =
+  let image =
+    match Host_math.png_bytes ~dark:false ~tex:"x" ~display:false with
+    | Some bytes ->
+        Result.fold ~ok:Fun.id ~error:failwith (Host_image.decode bytes)
+    | None -> failwith "Native inline math should produce PNG bytes"
+  in
+  let pixels = image.Lui_scene.ipix in
+  let rec has_ink offset =
+    offset < Bytes.length pixels
+    && (Bytes.get_uint8 pixels offset > 0 || has_ink (offset + 4))
+  in
+  check "Native inline math produces visible text ink" (has_ink 3);
+  print_endline "native inline math raster: OK"
+
+let () =
   let base = "https://publish.example/site" in
   let graph = "10000000-0000-4000-8000-000000000001"
   and page = "10000000-0000-4000-8000-000000000002"
