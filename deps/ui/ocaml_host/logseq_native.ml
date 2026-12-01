@@ -3916,7 +3916,10 @@ let () =
           (match bounds with
            | Some r -> Hashtbl.replace ax_frames node.id r
            | None -> Hashtbl.remove ax_frames node.id);
-          bounds
+          (* Keep the AppKit menu's frame and semantic parent, but don't
+             enlarge the trigger or its row to include the popup. *)
+          if Host_platform.is_macos && Lui_overlay.trigger_owned store node.id
+          then None else bounds
         in
         List.iter (fun node -> ignore (set_bounds node)) (Lui_a11y.roots a11y);
         Option.iter (fun (bridge, _) ->
