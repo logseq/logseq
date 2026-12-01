@@ -13878,6 +13878,8 @@ let () =
        let /* comment */ after_comment = right;\n\
        let mut\n\
          split = left;\n\
+       if let mut matched @ Some(_) = other { use_value(matched); }\n\
+       while let mut repeated @ Some(_) = other { use_value(repeated); }\n\
        match other { Some(_) => (), None => () }; // None\n\
        let\n\
          None = other else { return 0; };\n\
@@ -13895,7 +13897,8 @@ let () =
         match String.sub source span.first (span.last - span.first) with
         | ("str" | "i32" | "u64" | "Option" | "UserType"
           | "Some" | "None" | "Ok" | "Err" | "// None"
-          | "result" | "buffer" | "left" | "right" | "after_comment" | "split") as token ->
+          | "result" | "buffer" | "left" | "right" | "after_comment" | "split"
+          | "matched" | "repeated") as token ->
             Some (token, span.style)
         | _ -> None) in
   check "Rust types, builtin variants and let bindings match Web syntax ink"
@@ -13906,6 +13909,8 @@ let () =
               "buffer", "def"; "result", "variable"; "left", "variable"; "right", "variable";
               "buffer", "variable"; "after_comment", "variable"; "right", "variable";
               "split", "variable"; "left", "variable";
+              "matched", "def"; "Some", "builtin"; "matched", "variable";
+              "repeated", "def"; "Some", "builtin"; "repeated", "variable";
               "Some", "builtin"; "None", "builtin"; "// None", "comment";
               "None", "builtin"; "Some", "builtin";
               "i32", "def"; "i32", "atom"; "i32", "atom"]);

@@ -112,30 +112,29 @@ let is_rust_primitive = function
 let rust_definition_keyword_at tree ~line_start start =
   let module Syntax_node = Lezer_common.Syntax_node in
   let token = Lezer_common.Tree.resolve_inner ~side:Right tree start in
-  let rec follows_definition_keyword node =
+  let rec previous_sibling node =
     match Syntax_node.prev_sibling node with
-    | Some keyword ->
-        (* The Web mode recognizes the declaration within a single line. *)
-        if Syntax_node.from keyword < line_start then None
-        else (match Syntax_node.name keyword with
-            | ("type" | "struct" | "enum" | "union" | "let" | "mod") as name ->
-                Some name
-            | "mut" when Syntax_node.match_context node ["LetDeclaration"] ->
-                (match Syntax_node.prev_sibling keyword with
-                 | Some let_keyword ->
-                     if Syntax_node.name let_keyword = "let"
-                        && Syntax_node.from let_keyword >= line_start
-                     then Some "let" else None
-                 | None -> None)
-            | _ -> None)
+    | Some _ as sibling -> sibling
     | None ->
-        (* A pattern can wrap the first name following the declaration keyword. *)
+        (* Patterns may wrap the name or the mut modifier in a conditional binding. *)
         match Syntax_node.parent node with
-        | Some parent when Syntax_node.from parent = start ->
-            follows_definition_keyword parent
+        | Some parent when Syntax_node.from parent = Syntax_node.from node ->
+            previous_sibling parent
         | _ -> None
   in
-  follows_definition_keyword token
+  (* The Web mode recognizes the declaration within a single line. *)
+  match previous_sibling token with
+  | Some keyword when Syntax_node.from keyword >= line_start ->
+      (match Syntax_node.name keyword with
+       | ("type" | "struct" | "enum" | "union" | "let" | "mod") as name -> Some name
+       | "mut" ->
+           (match previous_sibling keyword with
+            | Some let_keyword
+              when Syntax_node.name let_keyword = "let"
+                   && Syntax_node.from let_keyword >= line_start -> Some "let"
+            | _ -> None)
+       | _ -> None)
+  | _ -> None
 
 let rust_reference_ink style token =
   match token with
