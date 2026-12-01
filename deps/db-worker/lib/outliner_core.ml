@@ -2594,6 +2594,9 @@ let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_ma
       match get_target_block db blocks tb opts with
       | None -> ({ tx_data = []; tx_meta = [] }, [])
       | Some (target_block, sibling) ->
+          let starts_with_copied_asset =
+            copy_assets && Option.fold ~none:false ~some:asset_block_map (List.nth_opt blocks 0)
+          in
           let blocks =
             if copy_assets then link_copied_assets db blocks target_block ~sibling
             else blocks
@@ -2604,6 +2607,7 @@ let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_ma
           in
           let replace_empty_target =
             (not copy_assets || not (Ldb.asset target_block))
+            && (not starts_with_copied_asset || Ldb.ref_ids target_block "block/_parent" = [])
             && (if opts.replace_empty_target_specified && title_blank
                 then opts.replace_empty_target
                 else sibling && title_blank && List.length blocks > 1)
