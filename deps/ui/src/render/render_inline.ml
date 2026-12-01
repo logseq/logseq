@@ -2701,11 +2701,12 @@ and try_emoji s i =
    callers use the result to emit ~text: (a direct DOM text node, like
    cljs) instead of span.lui-text children, which Playwright :text-is
    requires *)
-and plain_text ?(refs = []) ?(self = "") s =
+and plain_text ?(refs = []) ?(self = "") ?(allow_newlines = false) s =
   let find = substring_finder s in
   let n = String.length s in
   let rec go i =
     if i >= n then Some s
+    else if allow_newlines && s.[i] = '\n' then go (i + 1)
     else
       match try_match ~find ~refs ~self ~table:false s i with
       | Some _ -> None

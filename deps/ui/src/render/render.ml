@@ -120,7 +120,11 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
   let plain_text s =
     match highlight with
     | Some _ -> None
-    | None -> Render_inline.plain_text s
+    | None ->
+        (* The native text shaper preserves hard breaks within a text value.
+           Separate inline children are laid out next to one another. *)
+        let allow_newlines = Platform.desktop && tag = "span" && Option.is_none prefix in
+        Render_inline.plain_text ~allow_newlines s
   in
   if tag = "div" then
     (* cljs uses div.block-title-wrap.has-video-embed for video titles —
