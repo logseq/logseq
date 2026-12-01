@@ -475,21 +475,23 @@ let run_process_with_input ~cwd ~input ~env ~on_stdout command args =
   on_close child "close" (fun code ->
       Js.Global.clearTimeout timer;
       match !failure with
-      | Some exn -> Cli_effect.reject resolver exn
+      | Some exn -> Cli_effect.wakeup resolver (Error exn)
       | None ->
           Cli_effect.wakeup resolver
-            {
+            (Ok {
               status = Option.value ~default:1 (Js.Nullable.toOption code);
               stdout = Buffer.contents stdout_buffer;
               stderr = Buffer.contents stderr_buffer;
-            });
+            }));
   collect (output child) stdout_buffer on_stdout;
   collect (errors child) stderr_buffer ignore;
   let input_stream = stdin child in
   stream_error input_stream "error" (fun _ ->
       record_failure (Failure "Could not send input to the worker"));
   end_input input_stream input;
-  pending
+  Cli_effect.bind pending (function
+    | Ok result -> Cli_effect.pure result
+    | Error exn -> Cli_effect.error exn)
 
 let kill pid signal =
   try Process.kill pid signal
