@@ -213,14 +213,23 @@ let inherited_num store id name =
   in
   walk id
 
-let inherited_int store id name =
+let inherited_weight store id =
   let rec walk id =
-    match Lui_store.int_prop store id name with
-    | Some v -> Some v
-    | None -> (
+    let from_parent () =
       match Lui_store.parent store id with
       | Some pid when pid <> id -> walk pid
-      | _ -> None)
+      | _ -> None
+    in
+    if Lui_store.bool_prop store id "font-weight-bolder" then
+      (* CSS resolves bolder from the inherited weight before matching a face. *)
+      let parent_weight = Option.value ~default:400 (from_parent ()) in
+      Some (if parent_weight < 350 then 400
+            else if parent_weight < 550 then 700
+            else max 900 parent_weight)
+    else
+      match Lui_store.int_prop store id "font-weight" with
+      | Some v -> Some v
+      | None -> from_parent ()
   in
   walk id
 
@@ -280,7 +289,7 @@ let font_of store id =
       | _ -> 14.)
   in
   let weight =
-    match inherited_int store id "font-weight" with
+    match inherited_weight store id with
     | Some w -> min 900 (max 100 w)
     | None ->
       (match Lui_store.kind store id with

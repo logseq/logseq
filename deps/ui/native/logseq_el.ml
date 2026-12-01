@@ -112,6 +112,8 @@ let schema_of tag =
         None
     ; Lui_extension.property "font-weight" Lui_extension.IntScalar false
         None
+    ; Lui_extension.property "font-weight-bolder" Lui_extension.BoolScalar false
+        None
     ; Lui_extension.property "line-height" Lui_extension.FloatScalar false
         None
     ; Lui_extension.property "letter-spacing" Lui_extension.FloatScalar
@@ -320,7 +322,11 @@ let px_of (s : string) =
    (common_property_supported whitelists standard kinds only), so [el]
    mounts the declared style on a text carrier within inline text flow
    or a row for layout: styling inherits through it to the children. *)
-let style_setters attrs =
+let style_setters ~element attrs =
+  let weight v context _ =
+    Lui_ui.extension_property context element "font-weight-bolder" (BoolValue false);
+    Lui_ui.extension_property context element "font-weight" (IntValue v)
+  in
   match List.assoc_opt "style" attrs with
   | None -> []
   | Some style ->
@@ -336,16 +342,13 @@ let style_setters attrs =
            (match name with
             | "font-weight" ->
               (match value with
-               | "bolder" | "bold" ->
-                 Some (fun c n -> Lui_ui.int_property c n FontWeight 700)
-               | "normal" ->
-                 Some (fun c n -> Lui_ui.int_property c n FontWeight 400)
-               | s -> (
-                 try
-                   let v = int_of_string s in
-                   Some
-                     (fun c n -> Lui_ui.int_property c n FontWeight v)
-                 with _ -> None))
+               | "bolder" ->
+                 Some (fun c _ ->
+                   Lui_ui.extension_property c element "font-weight-bolder"
+                     (BoolValue true))
+               | "bold" -> Some (weight 700)
+               | "normal" -> Some (weight 400)
+               | s -> Option.map weight (int_of_string_opt s))
             | "text-decoration" ->
               Some
                 (fun c n ->
@@ -428,7 +431,7 @@ let el ?key ?(tag = "div") ?(attrs = []) ?(events = "")
     Lui_ui.extension_property context node "attrs"
       (StringValue (attrs_json attrs));
   let children =
-    match style_setters attrs with
+    match style_setters ~element:node attrs with
     | [] -> children
     | setters ->
       [ (fun context parent ->
