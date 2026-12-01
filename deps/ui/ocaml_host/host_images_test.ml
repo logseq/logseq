@@ -194,7 +194,32 @@ let oriented_jpeg encoded orientation =
   Bytes.set_uint8 header 28 orientation;
   Bytes.concat Bytes.empty [Bytes.sub encoded 0 2;header;Bytes.sub encoded 2 (Bytes.length encoded-2)]
 
+let test_publish_image_variants () =
+  let w, h = 2001, 1001 in
+  let pixels = Bytes.make (w * h * 4) '\128' in
+  let source = Bytes.of_string (Host_png.encode_compressed ~w ~h pixels) in
+  let check_dimensions label encoded w h =
+    check label (match Host_image.decode encoded with
+      | Ok image -> image.Lui_scene.iw = w && image.ih = h
+      | Error _ -> false)
+  in
+  List.iter (fun (mime, matches_format) ->
+      List.iter (fun (size, height) ->
+          let encoded = Host_image.publish_variant ~mime ~size source in
+          let label = Printf.sprintf "%s @%d" mime size in
+          check (label ^ " has the advertised format") (matches_format encoded);
+          check_dimensions (label ^ " preserves aspect ratio") encoded size height)
+        [1024, 512; 1600, 800])
+    [ "image/png", (fun b -> Bytes.starts_with ~prefix:(bytes_of_hex "89504e470d0a1a0a") b)
+    ; "image/jpeg", (fun b -> Bytes.starts_with ~prefix:(bytes_of_hex "ffd8ff") b)
+    ; "image/webp", (fun b -> Bytes.length b >= 12 &&
+        Bytes.sub_string b 0 4 = "RIFF" && Bytes.sub_string b 8 4 = "WEBP") ];
+  let source = oriented_jpeg (jpeg_baseline ()) 6 in
+  let encoded = Host_image.publish_variant ~mime:"image/jpeg" ~size:1024 source in
+  check_dimensions "Publishing preserves the orientation and size of a small JPEG" encoded 8 16
+
 let () = begin
+  if Host_platform.is_macos then test_publish_image_variants ();
   let errors=ref [] in
   let expect message condition=if not condition then errors:=message::!errors in
   let colors=[|(240,20,30);(20,220,40);(30,40,230);(230,220,30)|] in

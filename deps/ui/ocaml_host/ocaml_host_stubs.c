@@ -37,6 +37,7 @@
 #endif
 #if defined(__APPLE__)
 #include <Security/Security.h>
+#include <webp/encode.h>
 #endif
 
 /* Result tags: success, absent, invalid UTF-8, OS error, unsupported. */
@@ -4953,6 +4954,124 @@ static HRESULT logseq_decode_wic(BYTE *encoded, DWORD length, BYTE **pixels,
 }
 #endif
 
+#if defined(__APPLE__)
+static CGImageRef logseq_imageio_thumbnail(CGImageSourceRef source, size_t index,
+                                           int64_t max_edge) {
+  CFNumberRef maximum = CFNumberCreate(NULL, kCFNumberSInt64Type, &max_edge);
+  if (!maximum) return NULL;
+  const void *keys[] = {kCGImageSourceCreateThumbnailFromImageAlways,
+    kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceThumbnailMaxPixelSize,
+    kCGImageSourceShouldCache};
+  const void *values[] = {kCFBooleanTrue, kCFBooleanTrue, maximum, kCFBooleanFalse};
+  CFDictionaryRef options = CFDictionaryCreate(NULL, keys, values, 4,
+    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  CGImageRef image = options ? CGImageSourceCreateThumbnailAtIndex(source, index, options) : NULL;
+  if (options) CFRelease(options);
+  CFRelease(maximum);
+  return image;
+}
+
+static size_t logseq_encode_webp(CGImageRef image, uint8_t **output) {
+  size_t width = CGImageGetWidth(image), height = CGImageGetHeight(image);
+  size_t stride = width * 4;
+  uint8_t *pixels = calloc(height, stride);
+  if (!pixels) return 0;
+  CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGContextRef context = color ? CGBitmapContextCreate(pixels, width, height, 8,
+    stride, color, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big) : NULL;
+  if (color) CGColorSpaceRelease(color);
+  size_t length = 0;
+  if (context) {
+    CGContextSetBlendMode(context, kCGBlendModeCopy);
+    CGContextDrawImage(context, CGRectMake(0, 0, width, height), image);
+    CGContextRelease(context);
+    /* libwebp consumes straight RGBA. Core Graphics draws premultiplied RGBA. */
+    for (size_t i = 0; i < height * stride; i += 4) {
+      unsigned int alpha = pixels[i + 3];
+      if (alpha > 0 && alpha < 255)
+        for (size_t channel = 0; channel < 3; channel++)
+          pixels[i + channel] = (uint8_t)((pixels[i + channel] * 255 + alpha / 2) / alpha);
+    }
+    length = WebPEncodeRGBA(pixels, (int)width, (int)height, (int)stride, 90., output);
+  }
+  free(pixels);
+  return length;
+}
+
+static CFDataRef logseq_encode_imageio(CGImageRef image, CFStringRef type) {
+  CFMutableDataRef data = CFDataCreateMutable(NULL, 0);
+  if (!data) return NULL;
+  CGImageDestinationRef destination = CGImageDestinationCreateWithData(data, type, 1, NULL);
+  if (!destination) {
+    CFRelease(data);
+    return NULL;
+  }
+  double value = .9;
+  CFNumberRef quality = CFNumberCreate(NULL, kCFNumberDoubleType, &value);
+  const void *keys[] = {kCGImageDestinationLossyCompressionQuality};
+  const void *values[] = {quality};
+  CFDictionaryRef options = quality ? CFDictionaryCreate(NULL, keys, values, 1,
+    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
+  CGImageDestinationAddImage(destination, image, options);
+  bool ok = CGImageDestinationFinalize(destination);
+  if (options) CFRelease(options);
+  if (quality) CFRelease(quality);
+  CFRelease(destination);
+  if (ok) return data;
+  CFRelease(data);
+  return NULL;
+}
+#endif
+
+CAMLprim value logseq_native_publish_image_variant(value mime_v, value size_v, value encoded_v) {
+  CAMLparam3(mime_v, size_v, encoded_v);
+#if defined(__APPLE__)
+  CAMLlocal1(result_v);
+  const char *mime = String_val(mime_v);
+  CFStringRef type = NULL;
+  if (strcmp(mime, "image/png") == 0) type = CFSTR("public.png");
+  else if (strcmp(mime, "image/jpeg") == 0) type = CFSTR("public.jpeg");
+  else if (strcmp(mime, "image/webp") != 0) caml_invalid_argument("Unsupported publish image type");
+  int64_t max_edge = Long_val(size_v);
+  if (max_edge < 1 || max_edge > 1600) caml_invalid_argument("Invalid publish image size");
+  CFDataRef data = CFDataCreate(NULL, (const UInt8 *)Bytes_val(encoded_v),
+    caml_string_length(encoded_v));
+  if (!data) caml_raise_out_of_memory();
+  CFDataRef encoded = NULL;
+  uint8_t *webp = NULL;
+  size_t length = 0;
+  caml_enter_blocking_section();
+  CGImageSourceRef source = CGImageSourceCreateWithData(data, NULL);
+  if (source && CGImageSourceGetStatus(source) == kCGImageStatusComplete) {
+    CGImageRef image = logseq_imageio_thumbnail(source, 0, max_edge);
+    if (image) {
+      if (type) {
+        encoded = logseq_encode_imageio(image, type);
+        if (encoded) length = (size_t)CFDataGetLength(encoded);
+      } else {
+        length = logseq_encode_webp(image, &webp);
+      }
+      CGImageRelease(image);
+    }
+  }
+  if (source) CFRelease(source);
+  CFRelease(data);
+  caml_leave_blocking_section();
+  if (length == 0) {
+    if (encoded) CFRelease(encoded);
+    if (webp) WebPFree(webp);
+    caml_failwith("Cannot encode published image");
+  }
+  const uint8_t *output = encoded ? CFDataGetBytePtr(encoded) : webp;
+  result_v = caml_alloc_initialized_string(length, (const char *)output);
+  if (encoded) CFRelease(encoded);
+  if (webp) WebPFree(webp);
+  CAMLreturn(result_v);
+#else
+  caml_failwith("Published image encoding is not supported on this host");
+#endif
+}
+
 /* Image I/O owns its input and decoding objects entirely within the worker
    call. Only a tightly packed, top-left RGBA bitmap crosses into OCaml. */
 CAMLprim value logseq_native_decode_platform(value encoded_v) {
@@ -4963,8 +5082,7 @@ CAMLprim value logseq_native_decode_platform(value encoded_v) {
       (const UInt8 *)Bytes_val(encoded_v), caml_string_length(encoded_v));
   if (!data) caml_raise_out_of_memory();
   CGImageSourceRef source = NULL;
-  CFDictionaryRef properties = NULL, options = NULL;
-  CFNumberRef maximum = NULL;
+  CFDictionaryRef properties = NULL;
   CGImageRef image = NULL;
   CGColorSpaceRef color = NULL;
   CGContextRef context = NULL;
@@ -4994,16 +5112,7 @@ CAMLprim value logseq_native_decode_platform(value encoded_v) {
     }
     int64_t maximum_dimension = original_width > original_height ? original_width : original_height;
     if (maximum_dimension > 16384) maximum_dimension = 16384;
-    maximum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &maximum_dimension);
-    const void *keys[] = {kCGImageSourceCreateThumbnailFromImageAlways,
-      kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceThumbnailMaxPixelSize,
-      kCGImageSourceShouldCache};
-    const void *values[] = {kCFBooleanTrue, kCFBooleanTrue, maximum, kCFBooleanFalse};
-    if (!maximum) { out_of_memory = 1; break; }
-    options = CFDictionaryCreate(kCFAllocatorDefault, keys, values, 4,
-      &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    if (!options) { out_of_memory = 1; break; }
-    image = CGImageSourceCreateThumbnailAtIndex(source, image_index, options);
+    image = logseq_imageio_thumbnail(source, image_index, maximum_dimension);
     if (!image) { error = "Cannot decode image"; break; }
     width = CGImageGetWidth(image); height = CGImageGetHeight(image);
     if (!width || !height || width > SIZE_MAX / 4 || height > SIZE_MAX / (width * 4) ||
@@ -5025,8 +5134,6 @@ CAMLprim value logseq_native_decode_platform(value encoded_v) {
   if (context) CGContextRelease(context);
   if (color) CGColorSpaceRelease(color);
   if (image) CGImageRelease(image);
-  if (options) CFRelease(options);
-  if (maximum) CFRelease(maximum);
   if (properties) CFRelease(properties);
   if (source) CFRelease(source);
   CFRelease(data);

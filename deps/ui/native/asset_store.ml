@@ -74,7 +74,27 @@ let read_asset ~repo ~name =
     Js.Promise.resolve (Bytes.unsafe_of_string data)
   with Sys_error _ | Invalid_argument _ as exn -> Js.Promise.reject exn
 
-let publish_image_variants ~mime:_ _ = Js.Promise.resolve []
+let image_variant_encoder : (mime:string -> size:int -> bytes -> bytes) option ref =
+  ref None
+
+let install_image_variant_encoder encode =
+  image_variant_encoder := Some encode
+
+let publish_image_variants ~mime data =
+  match !image_variant_encoder with
+  | None -> Js.Promise.resolve []
+  | Some encode ->
+      let promise, resolve, reject = Js.Promise.pending () in
+      ignore (Thread.create (fun () ->
+        let result =
+          try Ok (List.map (fun size -> size, encode ~mime ~size data) [1024; 1600])
+          with
+          | Failure _ -> Ok []
+          | exn -> Error exn
+        in
+        Host.enqueue (fun () ->
+          match result with Ok variants -> resolve variants | Error exn -> reject exn)) ());
+      promise
 
 let utf16_length text =
   let rec count offset length =

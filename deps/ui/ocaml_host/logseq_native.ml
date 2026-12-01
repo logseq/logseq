@@ -497,6 +497,8 @@ end
 
 
 let () =
+  if Host_platform.is_macos then
+    Asset_store.install_image_variant_encoder Host_image.publish_variant;
   (* Keep desktop heap slack small while collecting incrementally. *)
   Gc.set { (Gc.get ()) with space_overhead = 30 };
   let allocation_profile = ref None in

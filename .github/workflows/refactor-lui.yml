@@ -273,7 +273,7 @@ jobs:
 
       - name: System deps
         run: |
-          brew install pkg-config sqlite3 gmp libffi dylibbundler sdl3
+          brew install pkg-config sqlite3 gmp libffi dylibbundler sdl3 webp
           echo "SDL3_LIBRARY=$(brew --prefix sdl3)/lib/libSDL3.dylib" >> "$GITHUB_ENV"
 
       - uses: pnpm/action-setup@v4
@@ -342,7 +342,7 @@ jobs:
             printf '%s\n' "$ImageOS"
             xcodebuild -version
             xcrun --show-sdk-version
-            brew list --versions pkg-config sqlite3 gmp libffi dylibbundler sdl3 | sort
+            brew list --versions pkg-config sqlite3 gmp libffi dylibbundler sdl3 webp | sort
             cat "$RUNNER_TEMP/lui/lui.opam" deps/db-worker/logseq-db-worker.opam deps/ui/dune-project
             sed -E 's/#[0-9a-f]{40}([^0-9a-f]|$)/#<commit>\1/g; s/^(DATASCRIPT_SHA=)[0-9a-f]{40}$/\1<commit>/' \
               deps/db-worker/dune-project deps/db-worker/scripts/install-opam-deps.sh deps/ui/scripts/install-opam-deps.sh

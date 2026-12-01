@@ -4,3 +4,7 @@
    formats fall back to ImageIO so platform codecs such as WebP/HEIC/AVIF can
    decode. No native decoder object is retained. *)
 val decode : bytes -> (Lui_scene.image, string) result
+
+(* Encode an orientation-correct thumbnail in the requested PNG, JPEG or WebP
+   format on macOS. [size] caps the longest edge without upscaling. *)
+val publish_variant : mime:string -> size:int -> bytes -> bytes
