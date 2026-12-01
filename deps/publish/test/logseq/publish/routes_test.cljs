@@ -13,7 +13,7 @@
         :headers #js {"content-type" "application/json"}}))
 
 (defn- short-url-env
-  []
+  [password-hash]
   (let [do-stub #js {:fetch (fn [url _opts]
                               (cond
                                 (= "https://publish/short/abc123" url)
@@ -23,7 +23,8 @@
                                                   "page_uuid" "page-1"}}))
 
                                 (re-matches #"https://publish/pages/[^/]+/[^/]+/password" url)
-                                (js/Promise.resolve (json-response #js {}))
+                                (js/Promise.resolve
+                                 (json-response #js {"password_hash" password-hash}))
 
                                 (re-matches #"https://publish/pages/[^/]+/[^/]+" url)
                                 (js/Promise.resolve
@@ -79,7 +80,7 @@
   (testing "short URL should not redirect to /page/:graph/:page"
     (async done
       (let [request (js/Request. "https://publish.example/p/abc123?password=s3cr3t")
-            env (short-url-env)]
+            env (short-url-env nil)]
         (-> (p/let [response (routes/handle-fetch request env)
                     body (.text response)]
               (is (= 200 (.-status response)))
@@ -95,7 +96,7 @@
   (testing "legacy /s/:short-id should render page html"
     (async done
       (let [request (js/Request. "https://publish.example/s/abc123")
-            env (short-url-env)]
+            env (short-url-env nil)]
         (-> (p/let [response (routes/handle-fetch request env)
                     body (.text response)]
               (is (= 200 (.-status response)))
@@ -107,11 +108,43 @@
                        (is nil (str error))
                        (done))))))))
 
+(deftest protected-short-link-uses-a-form-body-and-private-html
+  (async done
+    (let [url "https://publish.example/p/abc123"
+          password "local synthetic + password"
+          request (fn [provided]
+                    (js/Request. url
+                                 #js {:method "POST"
+                                      :body (js/URLSearchParams. #js {:password provided})}))
+          header (fn [response name] (.get (.-headers response) name))]
+      (-> (p/let [password-hash (publish-common/hash-password password)
+                  env (short-url-env password-hash)
+                  locked (routes/handle-fetch (js/Request. url) env)
+                  form (.text locked)
+                  wrong (routes/handle-fetch (request "wrong") env)
+                  unlocked (routes/handle-fetch (request password) env)
+                  conditional
+                  (routes/handle-fetch
+                   (js/Request. url #js {:headers #js {"x-publish-password" password
+                                                      "if-none-match" "etag-1"}}) env)
+                  public (routes/handle-fetch (js/Request. url) (short-url-env nil))]
+            (is (= 401 (.-status locked) (.-status wrong)))
+            (is (re-find #"<form[^>]+method=\"POST\"" form))
+            (is (= 200 (.-status unlocked) (.-status conditional)))
+            (doseq [response [locked wrong unlocked conditional]]
+              (is (= "private, no-store" (header response "cache-control"))))
+            (is (nil? (header conditional "etag")))
+            (is (= "public, max-age=300, must-revalidate" (header public "cache-control")))
+            (done))
+          (p/catch (fn [error]
+                     (is nil (str error))
+                     (done)))))))
+
 (deftest page-uuid-route-is-still-supported
   (testing "legacy /page/:graph-uuid/:page-uuid should still render page html"
     (async done
       (let [request (js/Request. "https://publish.example/page/3bc00ad3-f421-41e7-8c65-40861c298be5/6954ee2a-506b-4dd9-bd6d-0dc24db9c055")
-            env (short-url-env)]
+            env (short-url-env nil)]
         (-> (p/let [response (routes/handle-fetch request env)
                     body (.text response)]
               (is (= 200 (.-status response)))

@@ -1580,7 +1580,7 @@
     (str "<!doctype html>" (render-hiccup doc))))
 
 (defn render-password-html
-  [graph-uuid page-uuid wrong?]
+  [graph-uuid path wrong?]
   (let [title "Protected page"
         doc [:html
              (render-head title)
@@ -1596,9 +1596,7 @@
                 [:p.tag-sub "This page is password protected."]
                 (when wrong?
                   [:p.password-error "Incorrect password."])
-                [:form.password-form {:method "GET"}
-                 (when page-uuid
-                   [:input {:type "hidden" :name "page" :value page-uuid}])
+                [:form.password-form {:method "POST" :action path}
                  [:label.password-label {:for "publish-password"} "Enter password"]
                  [:input.password-input {:id "publish-password"
                                          :name "password"
