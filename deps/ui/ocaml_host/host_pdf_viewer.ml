@@ -960,7 +960,7 @@ let run_menu_action store node_id action ?menu hl_id =
             | Some attrs -> highlight_text attrs hl_id
             | None -> None)
       in
-      Option.iter (fun text -> ignore (Lui_shell.clipboard_write text)) text
+      Option.iter (fun text -> ignore (Host_platform.Shell.clipboard_write text)) text
   | "delete" -> emit_hl store node_id "pdf-hl-del" hl_id []
   | "yellow" | "red" | "green" | "blue" | "purple" -> (
       match pending_text, pending_area with
