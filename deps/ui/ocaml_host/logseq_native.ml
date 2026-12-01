@@ -1530,6 +1530,7 @@ let () =
   Lui_host.set_scroll_offsets host ~sticky:sidebar_sticky ~epoch:(fun () -> Ui.scroll_epoch ui)
     ~x:(Ui.scroll_offset_x ui) ~y:(Ui.scroll_offset ui);
   Ui.set_presented_rect ui ~frame:(Lui_host.presented_frame host)
+    ~reveal_below_sticky:(Lui_host.reveal_below_sticky host)
     (Lui_host.presented_rect host);
   (Lui_host.scene host).Lui_scene.text <- Text_engine.scene_text_params;
   let store = Lui_host.store host in
