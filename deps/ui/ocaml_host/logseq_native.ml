@@ -1407,12 +1407,7 @@ let () =
       ~renderer:renderer_live ~width:dw ~height:dh ~scale ()
   in
   host_cell := Some host;
-  let scene = Lui_host.scene host in
-  (* CoreText coverage is already display-encoded. Other text backends
-     need gamma correction when compositing onto the window surface. *)
-  if not Host_platform.is_macos then
-    scene.Lui_scene.text <-
-      { Lui_scene.default_text_params with gamma_ratios = Lui_scene.gamma_ratios 2.2 };
+  (Lui_host.scene host).Lui_scene.text <- Text_engine.scene_text_params;
   let store = Lui_host.store host in
   let code_editor_window_focused = ref true in
   Lui_host.set_anchor_shift host (Ui.anchor_shift ui store);

@@ -16,6 +16,11 @@ open Lui_scene
 
 module Lui_text = Host_platform.Text
 
+let scene_text_params =
+  (* CoreText masks already contain display-encoded coverage. *)
+  if Host_platform.is_macos then default_text_params
+  else { default_text_params with gamma_ratios = gamma_ratios 2.2 }
+
 (* Cache key for one rasterized glyph in an atlas. *)
 type glyph_key = {
   gk_font : Lui_text.font;

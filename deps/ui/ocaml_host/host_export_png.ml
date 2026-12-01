@@ -182,10 +182,7 @@ let render (env : env) ~(target : [ `Page | `Block of string ]) ~transparent
                 ~mask_atlas:(Lui_scene.Atlas.create ~bpp:1 ~w:512 ~h:512)
                 ~color_atlas:(Lui_scene.Atlas.create ~bpp:4 ~w:512 ~h:512)
             in
-            scene.Lui_scene.text <-
-              { Lui_scene.gamma_ratios = Lui_scene.gamma_ratios 2.2;
-                contrast = 0.;
-                subpixel_contrast = 0. };
+            scene.Lui_scene.text <- Text_engine.scene_text_params;
             scene_cell := Some scene;
             let target_entry_ops = ref (-1) in
             let rec hooks =
