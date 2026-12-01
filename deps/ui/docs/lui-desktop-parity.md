@@ -759,6 +759,68 @@ latch time and physical display time unresolved. The four trace-off runs
 returned to pixel-identical idle screenshots. No measured production
 improvement emerged from this audit.
 
+#### Presenting on the render command buffer
+
+On Logseq `dbf59931f2`, LUI `270f835d97f` and SDL 3.4.20, the same
+signed Metal test build compared the existing two command buffers on
+one Metal queue with a single render command buffer that also encoded
+`presentDrawable:` during AppKit live resize. Both paths used two
+drawable slots and renderer-owned drawable sizing. The 1600×1200 1×
+VM and 1280×960 journal fixture used the same six-cycle pointer sequences
+and title, Pages and indent-guide scan rules as the SDL version audit.
+The strokes took 0.42 s to shrink and 0.40 s to grow, with 408 px of
+horizontal travel and 260 px of vertical travel when moving on those
+axes. The tagged series repeated the wide diagonal pass three times
+per run. ScreenCaptureKit's median sample interval was 16.667 ms,
+and the writer reported zero drops in each of the eight recordings.
+
+| Scan | Theme | Existing held scaling candidates | Combined held scaling candidates |
+| --- | --- | ---: | ---: |
+| Horizontal, vertical, diagonal | Light | 0 / 1,060 | 0 / 1,074 |
+| Horizontal, vertical, diagonal | Dark | 0 / 1,073 | 0 / 1,071 |
+| Tagged wide diagonal | Light | 0 / 1,074 | 0 / 1,078 |
+| Tagged wide diagonal | Dark | 0 / 1,069 | 0 / 1,078 |
+
+Neither path flagged scaling in the 870 post-release samples. The
+moving right and bottom edge strips and interior scans flagged zero
+black candidates at the existing 50% area threshold below grayscale
+level 18 in dark mode or 43 in light mode. All eight runs recovered the
+starting idle pixels at 1280×960, masking only the frame marker in the
+tagged runs. All 4,299 held frames in the tagged runs decoded to a
+logged Metal frame, and scene and texture sizes matched on all 2,789
+existing-path and 2,702 combined-path commits.
+
+| Timing or edge difference, p95 across each theme | Existing | Combined |
+| --- | ---: | ---: |
+| Drawable acquisition | 13.17–13.58 ms | 13.45–13.66 ms |
+| Render commit trace to present encoding trace | 0.062–0.070 ms | −0.003 ms |
+| Present encoding to first capture of the frame ID | 32.71 ms | 32.79–32.84 ms |
+| Host submit to first capture of the frame ID | 45.85–46.27 ms | 46.23–46.32 ms |
+| Sampled WindowServer size to captured right / bottom edge | 34 / 22 px | 34 / 22 px |
+
+The negative interval records presentation encoding just before the
+combined command buffer's commit trace. In the existing light run,
+capture 294 showed the 982×770 drawable tagged 430 at a 982×770 captured
+edge and with the normal 265 px title. The WindowServer samples bracketing
+that capture reported 949×749 about 8.4 ms earlier and 927×735 about
+3.7 ms later. This is a case of edge lag with the content still at its
+native size. All 5,491 presented handlers reported zero
+`presentedTime`. Capture timestamps identify sampled frames, and
+the WindowServer samples come from the drag harness. The timing
+comparison cannot resolve the exact compositor latch time.
+
+The remaining testable hypothesis for the earlier stretched frames is
+that WindowServer's composed bounds and the Metal layer's displayed
+drawable can advance on different compositor updates. If new bounds
+become visible while the old drawable remains latched, its content
+can briefly be scaled even when each submitted scene matches its
+texture. A recurrence should show a changed captured edge and ink
+bounds while the same old frame ID remains visible, followed by normal
+ink bounds once a drawable of the new size appears. Combining the
+command buffers moved the present encoding by less than 0.1 ms at p95
+and showed no reduction in scaling candidates or sampled edge lag.
+The existing presentation path was retained.
+
 ## Additional runtime smoke results after the fixes
 
 Passed:
