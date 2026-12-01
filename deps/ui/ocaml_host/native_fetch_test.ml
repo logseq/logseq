@@ -393,6 +393,7 @@ let () =
   end;
   if Host_image.supports_publish_variants then test_publish_image_uploads ();
   test_publish_password_retry ();
-  if not Host_platform.is_macos && not Sys.win32 then test_publish_linear_png ();
+  if Host_image.supports_publish_variants && not Host_platform.is_macos then
+    test_publish_linear_png ();
   Printf.printf "native Fetch: %d failures\n%!" !failures;
   if !failures<>0 then exit 1
