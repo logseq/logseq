@@ -801,11 +801,11 @@ let () =
     | Some name when name <> "" -> name
     | _ -> "Logseq Native (Experimental)"
   in
-  let width =
-    try int_of_string (Sys.getenv "LOGSEQ_WIDTH") with _ -> 1440
-  and height =
-    try int_of_string (Sys.getenv "LOGSEQ_HEIGHT") with _ -> 900
-  in
+  let dimension name = Option.bind (Sys.getenv_opt name) int_of_string_opt in
+  let width_override = dimension "LOGSEQ_WIDTH"
+  and height_override = dimension "LOGSEQ_HEIGHT" in
+  let width = Option.value width_override ~default:1440
+  and height = Option.value height_override ~default:900 in
   let env = match Sys.getenv_opt "LUI_GPU" with
     | Some value -> value
     | None -> if Host_platform.is_macos then "metal" else if Sys.win32 then "cpu" else "" in
@@ -874,6 +874,7 @@ let () =
   sdl_ok (Sdl.gl_set_attribute Sdl.Gl.doublebuffer 1);
   let flags gl =
     let base = Sdl.Window.(resizable + high_pixel_density) in
+    let base = if Sys.win32 then Sdl.Window.(base + hidden) else base in
     if gl then Sdl.Window.(base + opengl) else base
   in
   let win =
@@ -883,6 +884,30 @@ let () =
             (flags (not prefer_metal && not software_window && not use_cocoa))))
   in
   Daemon_client.boot_mark "window created";
+  if Sys.win32 then begin
+    let open Sdl3.Categories.Video in
+    let scale = Window.get_display_scale !win in
+    if scale > 1. && (width_override = None || height_override = None) then begin
+      let bounds = Sdl3.T.Rect.create () in
+      let display = Window.get_display_for !win in
+      sdl_ok (Display.get_usable_bounds display (Ctypes.addr bounds));
+      let top, left, bottom, right = sdl_ok (Window.get_borders_size !win) in
+      let read field = Sdl3.T.Rect.get bounds field in
+      let usable_w = read Sdl3.T.Rect.w_ and usable_h = read Sdl3.T.Rect.h_ in
+      let client_size override logical available =
+        if Option.is_some override then logical
+        else min (max 1 available) (int_of_float (Float.round (float logical *. scale))) in
+      (* SDL sizes the Windows client area in physical pixels. Keep the
+         default size in DIPs and leave room for the window decorations. *)
+      let w = client_size width_override width (usable_w - left - right)
+      and h = client_size height_override height (usable_h - top - bottom) in
+      sdl_ok (Window.set_size !win w h);
+      let x = read Sdl3.T.Rect.x_ + left + max 0 ((usable_w - left - right - w) / 2)
+      and y = read Sdl3.T.Rect.y_ + top + max 0 ((usable_h - top - bottom - h) / 2) in
+      sdl_ok (Window.set_position !win x y)
+    end;
+    Sdl.show_window !win
+  end;
   let metal =
     if prefer_metal then begin
       (* LUI sets drawableSize when it queues a scene. SDL's early resize
@@ -944,7 +969,11 @@ let () =
     let w, _ = !window_size and dw, _ = !window_pixels in
     let backing = Float.max 0.01 (float dw /. float (max 1 w)) in
     let display_scale =
-      if x11 then begin
+      if Sys.win32 then
+        (* SDL window coordinates are pixels on Windows. The drawable ratio
+           therefore does not include the monitor's content scale. *)
+        Sdl3.Categories.Video.Window.get_display_scale !win
+      else if x11 then begin
         (* XRandR removal can leave SDL's cached window scale unchanged.
            Use the display under the window from SDL's current topology. *)
         let open Sdl3.Categories.Video in
@@ -958,7 +987,7 @@ let () =
     to_layout w, to_layout h
   in
   let backing, scale = window_scales () in
-  if scale <= 0. then failwith ("Initial X11 window display scale: " ^ Sdl.get_error ());
+  if scale <= 0. then failwith ("Initial window display scale: " ^ Sdl.get_error ());
   let initial_layout_width, initial_layout_height =
     layout_size ~backing ~scale !window_size in
   let dw, dh = !window_pixels in
@@ -1336,6 +1365,43 @@ let () =
     Ui.set_scroll_cap ui id y;
     Ui.set_scroll_cap_x ui id x
   in
+  let geometry_nodes = Host_interaction.geometry_nodes () in
+  let windowed_nodes store =
+    match Lui_store.find_identifier store "all-pages-window",
+          Lui_store.find_identifier store "main-content-container" with
+    | Some list, Some scroll -> Some (list, scroll)
+    | _ -> None in
+  let windowed_offset store list =
+    Option.bind (Lui_query.data_attr store list "data-window-offset") float_of_string_opt in
+  let previous_scroll_scale = ref None in
+  let scroll_scale_ratio () =
+    match !previous_scroll_scale with
+    | None -> 1.
+    | Some previous -> !scale_cell /. previous
+  in
+  let dpi_scroll_actions = ref [] in
+  let restore_dpi_scroll store =
+    let ratio = scroll_scale_ratio () in
+    previous_scroll_scale := None;
+    if ratio <> 1. then begin
+      Ui.notify_layout ui;
+      let windowed_target = Option.bind (windowed_nodes store) (fun (list, scroll) ->
+        Option.map (fun offset -> scroll, offset *. !scale_cell) (windowed_offset store list)) in
+      Host_interaction.Node_ids.iter (fun id ->
+        let x = Ui.scroll_offset_x ui id and y = Ui.scroll_offset ui id in
+        let target_y = match windowed_target with
+          | Some (scroll, pixel) when id = scroll -> pixel
+          | _ -> y *. ratio in
+        if x > 0. || y > 0. || target_y > 0. then begin
+          (* Preserve logical offsets and clamp against the freshly laid out range. *)
+          update_scroll_caps id;
+          let vertical = Ui.scroll_to ui store id target_y in
+          let horizontal = Ui.scroll_to ~axis:Ui.X ui store id (x *. ratio) in
+          dpi_scroll_actions := List.rev_append horizontal
+            (List.rev_append vertical !dpi_scroll_actions)
+        end) geometry_nodes.scrollables
+    end
+  in
   let window_thumb = ref None in
   let window_thumb_offset store id =
     match !window_thumb with
@@ -1367,8 +1433,7 @@ let () =
              match !host_cell with
              | Some h -> Lui_host.layout_mounted_children h id
              | None -> None);
-        layout =
-          (fun id -> Lui_paint.placement_of_rect (shifted_rect id));
+        layout = Lui_paint.default_hooks.layout;
         state_of = interaction_state;
         scroll_of =
           (fun id ->
@@ -1627,6 +1692,7 @@ let () =
         flush channel) layout_trace;
       let started = perf_s () and before = stat_syncs t and before_steps = stat_steps t in
       sync ?scale ?measure ?text_flow ?image_measure ?hidden ?ctx_anchor ?vport ?anchor_shift ~width ~height t store;
+      restore_dpi_scroll store;
       Asset_dom.apply_lightbox_wheel_anchor ();
       metrics.layout_ms <- (perf_s () -. started) *. 1000.;
       let runs = stat_syncs t - before in
@@ -1685,6 +1751,7 @@ let () =
   Lui_host.set_scroll_offsets host ~sticky:sidebar_sticky ~epoch:(fun () -> Ui.scroll_epoch ui)
     ~x:(Ui.scroll_offset_x ui) ~y:(Ui.scroll_offset ui);
   Ui.set_presented_rect ui ~frame:(Lui_host.presented_frame host)
+    ~reveal_below_sticky:(Lui_host.reveal_below_sticky host)
     (Lui_host.presented_rect host);
   (Lui_host.scene host).Lui_scene.text <- Text_engine.scene_text_params;
   let store = Lui_host.store host in
@@ -1743,13 +1810,13 @@ let () =
       else
         let clip = Lui_scene.rect_intersect shifted frame in
         Some
-          ( Ui.scroll_offset ui id
+          ( (* Mount rows at the new pixel offset on the first DPI relayout. *)
+            (Ui.scroll_offset ui id *. scroll_scale_ratio ())
             +. Float.max 0. (clip.Lui_scene.y -. shifted.Lui_scene.y)
           , Float.max 1. clip.Lui_scene.h )
   in
   Lui_host.set_vport host vport_of;
   let lazy_fired : (int, unit) Hashtbl.t = Hashtbl.create 64 in
-  let geometry_nodes = Host_interaction.geometry_nodes () in
   let rect_edits = Hashtbl.create 32 in
   let apply_batch ?event b =
     Host_interaction.note_rect_edits rect_edits store b;
@@ -2337,7 +2404,7 @@ let () =
         if display_scale > 0. then display_scale
         else begin
           (* A display can be unavailable during a topology change. *)
-          warn "X11 display scale unavailable; retaining %.2f" !scale_cell;
+          warn "Window display scale unavailable; retaining %.2f" !scale_cell;
           !scale_cell
         end
       in
@@ -2345,6 +2412,8 @@ let () =
       win_w := layout_width;
       win_h := layout_height;
       backing_scale := backing;
+      if Sys.win32 && scale <> !scale_cell && !previous_scroll_scale = None then
+        previous_scroll_scale := Some !scale_cell;
       scale_cell := scale;
       Ui.set_scale ui scale;
       resize_scene ();
@@ -3080,11 +3149,6 @@ let () =
         main_scroller := 0;
         0
   in
-  let windowed_nodes () =
-    match Lui_store.find_identifier store "all-pages-window",
-          Lui_store.find_identifier store "main-content-container" with
-    | Some list, Some scroll -> Some (list, scroll)
-    | _ -> None in
   let window_target = ref None and window_drag = ref None in
   let window_request = ref None and window_geometry = ref None in
   let painted_window = ref None in
@@ -3111,19 +3175,20 @@ let () =
   let sync_windowed_scroll () =
     (* The offset lives on the same patch as the rows. Apply it before
        painting the new row positions and scrollbar. *)
-    Option.bind (windowed_nodes ()) (fun (list, scroll) ->
+    Option.bind (windowed_nodes store) (fun (list, scroll) ->
       Option.map (fun offset ->
         let pixel = offset *. !scale_cell in
-        if abs_float (Ui.scroll_offset ui scroll -. pixel) >= 0.5 then
+        (* A pending DPI relayout applies this offset against the new range. *)
+        if scroll_scale_ratio () = 1. && abs_float (Ui.scroll_offset ui scroll -. pixel) >= 0.5 then
           apply_actions (Ui.scroll_to ui store scroll pixel);
         (match !window_thumb with
          | Some (id, _, goal) when id = list && abs_float (goal -. offset) < 0.5 ->
              window_thumb := None
          | _ -> ());
         list, offset)
-        (Option.bind (Lui_query.data_attr store list "data-window-offset") float_of_string_opt)) in
+        (windowed_offset store list)) in
   let handle_windowed_input input =
-    match windowed_nodes () with
+    match windowed_nodes store with
     | None -> window_target := None; window_drag := None; false
     | Some (list, scroll) ->
       let cap = Ui.scroll_cap ui scroll in
@@ -3864,22 +3929,12 @@ let () =
         Option.map (linux_editor_snapshot id) (Native_embed.editor_model bid)
       else None)
   in
-  let ax_scale = ref (1., 1.) in
-  let update_ax_scale () =
-    let w, h = Sdl.get_window_size !win in
-    let pw, ph = Sdl.get_window_size_in_pixels !win in
-    ax_scale :=
-      (float pw /. (float (max 1 w) *. !scale_cell),
-       float ph /. (float (max 1 h) *. !scale_cell))
-  in
+  (* The scene and Windows UI Automation both use physical client pixels. *)
   let windows_ax_rect (frame : Lui_scene.rect) =
-    let sx, sy = !ax_scale in
-    Lui_ax_windows.{ x = frame.x *. sx; y = frame.y *. sy;
-                     w = frame.w *. sx; h = frame.h *. sy }
+    Lui_ax_windows.{ x = frame.x; y = frame.y; w = frame.w; h = frame.h }
   in
   let ax_window =
     if Sys.win32 then begin
-      update_ax_scale ();
       let frame_of id = Some (windows_ax_rect (ax_frame (ax_rect_node id))) in
       Some (Lui_ax_windows.attach ~frame_of ~pressable:ax_pressable a11y
         (native_ax_window (Sdl.get_window_id !win)))
@@ -4053,7 +4108,6 @@ let () =
           changed
         | None, Some bridge -> Lui_ax_windows.sync bridge
         | None, None -> [] in
-      if Sys.win32 then update_ax_scale ();
       let focus =
         let id = Ui.focused ui in
         if id <> 0 && Option.is_some (Lui_a11y.find a11y id) then Some id else None
@@ -4066,7 +4120,7 @@ let () =
         if Option.is_some ax_bridge then
           Option.map (fun (sink, _, _) -> ax_rect_node sink, sink) editor
         else None in
-      let geometry = ax_geometry_epoch (), !window_screen_epoch, !ax_scale, editor_hit in
+      let geometry = ax_geometry_epoch (), !window_screen_epoch, editor_hit in
       let edit_label = I18n.t "editor/edit-block" in
       let edit_action_key = Lui_store.revision store, edit_label in
       if !ax_geometry <> Some geometry || changed <> [] then begin
@@ -4448,7 +4502,11 @@ let () =
       (max 0. (metrics.paint_ms -. layout_ms -. metrics.render_ms));
     let populate_started = perf_s () in
     populate_rects ();
-    (match windowed_nodes () with
+    (* Layout can produce visible-range events. Dispatch after publishing geometry. *)
+    let dpi_actions = List.rev !dpi_scroll_actions in
+    dpi_scroll_actions := [];
+    apply_actions dpi_actions;
+    (match windowed_nodes store with
      | Some nodes -> emit_window_request nodes None
      | None -> window_geometry := None);
     Host_requests.flush_pending_scroll_tops ();
@@ -4691,7 +4749,7 @@ let () =
        List.iter (Lui_host.note_paint host) ids;
        host_req_repaint := true);
     if drain_events ~open_link_block_menu () > 0 then last_busy := t0;
-    (match !window_request, windowed_nodes () with
+    (match !window_request, windowed_nodes store with
      | Some (list, offset), Some ((id, _) as nodes) when id = list ->
          emit_window_request nodes (Some offset)
      | _ -> ());
@@ -4719,7 +4777,8 @@ let () =
            A screenshot alone cannot distinguish missing scene operations
            from stale backing pixels or incomplete theme delivery. *)
         let nodes = List.map (fun id ->
-          id, hooks.layout id, hooks.state_of id, Ui.hidden ui store id,
+          id, Lui_paint.placement_of_rect (shifted_rect id),
+          hooks.state_of id, Ui.hidden ui store id,
           hooks.mounted_children id, hooks.scroll_of id)
           (Lui_store.preorder store) in
         let vars = Hashtbl.fold (fun name value values -> (name,value)::values)
