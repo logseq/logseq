@@ -196,6 +196,37 @@ depends on the faces available on the system. The selected Windows face
 and its metrics remain unverified. Linux and Windows were outside this
 runtime comparison.
 
+### Sidebar spacing and glyph coverage
+
+The Pages row now supplies 6px left and 2px right padding through shared
+layout properties. At 1×, the macOS Metal icon moved from x=14 to x=18
+and the label origin from x=38 to x=42, matching the Chromium reference.
+Chromium refactor had applied 0.8 opacity to both the outer link and the
+navigation row, giving 0.64 at rest. The navigation row now supplies the
+single 0.8 factor, matching Chromium master.
+
+With that correction, the thresholded Pages ink starts at y=203 on Metal
+and y=202 on both Chromium builds. Screenshot coverage in light/dark was
+180.229/214.950 on Metal, 176.368/211.558 on Chromium refactor, and
+158.899/159.124 on Chromium master. All three had the same peak text color
+in each theme. The master and refactor coverage estimates describe their
+respective rendered paths.
+
+Recompositing the five Pages glyphs from the native atlas with the scene
+foreground, row opacity and backdrop reproduced all 2,352 screenshot
+pixels in the two label crops. The masks sum to 180.188 (light) and
+215.024 (dark) full-opacity pixels before final output rounding. The
+difference in coverage is already present in the native masks for this
+sample. The bundled Inter and Web Inter assets have matching glyph
+outlines and font metrics. This check covers the label at 1× on macOS.
+The CoreText mask generation and bitmap atlas remain in use.
+
+The mixed h2-to-h3 ink gap stayed at 22px in both renderers. The mixed
+h3-to-h2 gap stayed at 15px in native light and 14px in native dark,
+compared with 14px in both Chromium themes. The plain h2-to-h3 gap stayed
+at 22px on native and 23px on Chromium. These are thresholded ink
+measurements. The compact h3 carriers remain 24px.
+
 ## Additional runtime smoke results after the fixes
 
 Passed:

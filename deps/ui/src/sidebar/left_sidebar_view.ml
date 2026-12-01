@@ -399,6 +399,8 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
            ; Ui_components.Prop.font_size "0.875rem"
            ; Ui_components.Prop.font_weight 500
            ; Ui_components.Prop.line_height "1rem"
+           ; Ui_components.Prop.padding_left 6
+           ; Ui_components.Prop.padding_right 2
            ; Ui_components.Prop.opacity 0.8
            ; Ui_components.Prop.hover_opacity 1.
            ; Ui_components.Prop.hover_background
@@ -407,7 +409,6 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
            (row ~cross:`center ~corner_radius:6 ~height:32
               ?container_relative_frame:(Option.map (fun _ -> `horizontal) href)
               ~style_class:("item group" ^ act)
-              ~padding_horizontal:2
               ~on_pointer_enter:(fun _ ->
                 Signal.set hov true;
                 Runtime.flush ())
@@ -418,9 +419,6 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
                 (if active then
                    Some "var(--lx-gray-04, var(--ls-quaternary-background-color))"
                  else None)
-              ~data_attrs:
-                [ ( "style"
-                  , "padding-left:6px;padding-right:2px" ) ]
               (leading @ tail @ [ more ]))) ] context parent
 
 let all_pages_nav_id = "all-pages-nav"
