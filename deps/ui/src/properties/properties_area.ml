@@ -402,12 +402,16 @@ let pill_view ?(expanded = false) (ctx : V.ctx) ~owner_is_tag ~owner_title prow 
     | _ -> ());
   node
 
-let pills_view ?expanded_state ctx ~owner_is_tag ~owner_title below_rows : t =
+let bottom_pills_expanded = Signal.state_slot "bottom-pills-expanded"
+
+let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
  if below_rows = [] then Logseq_el.nothing else
  fun context parent ->
-  let expanded = match expanded_state with
-    | Some state -> state
-    | None -> Signal.state context.Lui_ui.ui_scheduler false in
+  (* The painted block can be reconciled after saving a value. Keep
+     expansion in the occurrence's state scope across that refresh. *)
+  let context = Lui_ui.child_context context ("bottom-pills:" ^ ctx.V.owner_key) in
+  let expanded = Signal.state_at context.Lui_ui.ui_scheduler context.Lui_ui.ui_state_scope
+      bottom_pills_expanded false in
   let control_id = "bottom-pills-control-" ^ ctx.V.owner_key in
   let control is_expanded =
     Lui_elements.row ~shrink:0. ~cross:`center
@@ -582,20 +586,17 @@ let block_area ~scope ~uuid : t =
 
 (* below pills: .positioned-properties.block-below mounts inside the
    block-content column below the title row *)
-let block_below_pills ?expanded_state ~scope ~uuid : t =
+let block_below_pills ~scope ~uuid : t =
  fun context parent ->
   let key = block_key uuid in
   let st = block_state context uuid in
-  let expanded_state = match expanded_state with
-    | Some state -> state
-    | None -> Signal.state context.Lui_ui.ui_scheduler false in
     (reactive
        (fun (d : S.area_data) ->
           if d.below = [] then
             Logseq_el.nothing
           else
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":below:" ^ key) uuid key in
-            pills_view ~expanded_state ctx ~owner_is_tag:false ~owner_title:"" d.below)
+            pills_view ctx ~owner_is_tag:false ~owner_title:"" d.below)
        (Signal.value st)
        ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.below = b.below))
       context parent
