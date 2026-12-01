@@ -1229,10 +1229,7 @@ a.page-title {
     position: relative;
   }
 
-  /* cljs .property-block-container hangs 20px left under the bullet
-     column (-ml-5) */
   .property-value-panel .property-block-container {
-    margin-left: -1.25rem;
     flex: 1 1 0%;
   }
 

@@ -622,23 +622,17 @@ let closed_value_popup ~on_dismiss content =
        ~style_class:"ui__popover-content ls-property-select-popup"
        ~transition:Ui_components.popover_transition ~on_dismiss [content])
 
-(* helper: ghost-button value cell — [text] = display label.
-   .pv-scalar lets the stylesheet collapse the default 36px button
-   chrome down to the cljs inline-text metrics (line-height 20px) *)
-let value_button ?(data_attrs = []) ~text ~on_press () : t =
+(* Keep scalar value buttons at the inline text's natural height. *)
+let value_button ?data_attrs ~text ~on_press () : t =
   (* an empty value yields text:"" — a button with neither text nor
      accessibility label is rejected by the store and kills the mount
      batch, so keep a label plus the cljs "Empty" placeholder *)
   let text = if text = "" then I18n.t "ui/empty" else text in
-  Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0 ~text_alignment:`start ~label:text
-    ~style_class:"pv-scalar"
-    ~foreground:"var(--ls-primary-text-color)"
-    ~data_attrs:(
-      [ ( "style"
-        , "height:auto;min-height:0;padding:0;line-height:20px;\
-           justify-content:flex-start" )
-      ] @ data_attrs)
-    ~on_press [Lui_elements.text ~value:text ~white_space:`pre_wrap []]
+  Ui_components.with_props [Ui_components.Prop.height_auto]
+    (Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0 ~text_alignment:`start ~label:text
+       ~style_class:"pv-scalar" ~main:`start ~min_height:0 ~padding:0
+       ~foreground:"var(--ls-primary-text-color)" ?data_attrs
+       ~on_press [Lui_elements.text ~value:text ~white_space:`pre_wrap []])
 
 (* text/number cell: ghost button <-> autofocused text_field *)
 let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ctx row : t =
@@ -1853,7 +1847,8 @@ let many_number_values_view ~jump_target ctx row : t =
    hover over the whole property-pair so hover-only affordances like
    the date edit pencil match the cljs row-hover rule. *)
 let rec view ?(jump_target = true) ?(positioned = false) ?(table_view = false)
-    ?(bottom_pill = false) ?(bottom_expanded = false) ?(positioned_icon_size = 18.) ~(hover : bool Signal.state option)
+    ?(bottom_pill = false) ?(bottom_expanded = false) ?(positioned_icon_size = 18.)
+    ?(panel_indent = false) ~(hover : bool Signal.state option)
     ctx row : t =
   let row' = D.row_with_effective_value row in
   let ty = D.row_type row' in
@@ -1878,7 +1873,7 @@ let rec view ?(jump_target = true) ?(positioned = false) ?(table_view = false)
   else if D.row_closed_values row' <> [] then closed_value_view ~jump_target
     ~icon_size:positioned_icon_size ~positioned ~table_view ctx row'
   else if D.row_many row' && List.mem ty ["default";"url"] then
-    many_text_values_view ~jump_target ctx row
+    many_text_values_view ~jump_target ~panel_indent ctx row
   else
     match ty with
     | "checkbox" -> checkbox_view ~jump_target ctx row'
@@ -1900,20 +1895,22 @@ let rec view ?(jump_target = true) ?(positioned = false) ?(table_view = false)
            .property-block-container .ls-block row — control-wrap bullet
            + content; empty values show only .property-panel-bullet *)
         if ty = "default" && not (D.value_empty_p (D.row_value row))
-        then block_value_wrap cell
+        then block_value_wrap ~panel_indent cell
         else cell
     in
     if table_view then cell
     else Properties_popup.with_value_hover ~property_type:ty cell
 
-and many_text_values_view ~jump_target ctx row : t =
+and many_text_values_view ~jump_target ~panel_indent ctx row : t =
   column ~gap:0 ~grow:1. ~min_width:0
     (List.map (fun value ->
        let uuid = Option.get (D.ref_uuid value) in
        let ctx = {ctx with owner_key=ctx.owner_key ^ "-" ^ uuid} in
-       block_value_wrap (text_edit_cell ~jump_target ctx (D.row_with_value row value)))
+       block_value_wrap ~panel_indent
+         (text_edit_cell ~jump_target ctx (D.row_with_value row value)))
        (D.value_elems (D.row_value row))
-     @ [block_value_wrap (scalar_edit_cell ~jump_target ctx (D.row_with_value row W.Nil))])
+     @ [block_value_wrap ~panel_indent
+          (scalar_edit_cell ~jump_target ctx (D.row_with_value row W.Nil))])
 
 (* :logseq.property/icon's editing cell is the icon picker, not a
    text/closed-value editor — the {:type :id} map value can't be
@@ -1974,11 +1971,13 @@ and icon_view ?(jump_target = true) ctx row : t =
 (* cljs embeds non-closed values in
    .property-block-container > .ls-block > .block-main-container —
    control-wrap (hidden fold arrow + bullet) + a non-flex content wrap
-   so inline values (links) keep inline layout and line-box height *)
-and block_value_wrap (inner : t) : t =
+   so inline values (links) keep inline layout and line-box height.
+   In panels, the nested block hangs 20px left under the bullet column. *)
+and block_value_wrap ?(panel_indent = false) (inner : t) : t =
   Ui_components.with_props
     [ Ui_components.Prop.font_size "0.875rem"; Ui_components.Prop.line_height "20px" ]
   (Lui_elements.column ~min_width:0 ~grow:1. ~padding_vertical:2
+    ?margin_left:(if panel_indent then Some (-20) else None)
     ~style_class:"property-block-container content"
     [ Lui_elements.column ~min_width:0 ~grow:1. ~style_class:"ls-block"
         ~transition:Ui_components.block_transition

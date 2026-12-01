@@ -157,17 +157,14 @@ and apply_pending () : unit Ui_task.t =
     if deltas = [] then []
     else List.concat_map Page_delta.delta_affected deltas
   in
-  let finish () =
+  let finish ~resync () =
     perf_time "sync_subs"
       (fun () -> Subs_state.run_sync_subs affected);
-    (* every path that calls finish is a remote/non-own batch — a dup
-       echo of our own op never reaches it *)
-    h.resync_editing ()
+    if resync then h.resync_editing ()
   in
-  (* sync subs (sidebar recents/favorites, views queries, embed
-     refresh) are graph-wide — a delta that touches no mounted page can
-     still change them, so finish() runs for any non-duplicate batch;
-     only the page/journals publish + refetch is gated on relevance *)
+  (* The sidebar, tables and other subscriber stores are independent of
+     the page/journal splice. A locally applied delta still invalidates
+     them when its broadcast arrives. *)
   match (!Subs_state.current_page, deltas, unknown) with
   | Some _, _ :: _, false -> (
       let all_dup =
@@ -229,10 +226,7 @@ and apply_pending () : unit Ui_task.t =
                delta so the refetch/reload fallback still runs *)
             Ui_task.resolve Page_delta.Failed)
       in
-      (* a broadcast carrying only deltas we already spliced from our
-         own op response has nothing new to publish — skip the subs
-         refresh, it would just re-issue the sidebar/view fetches *)
-      if not all_dup then finish ();
+      finish ~resync:(not all_dup) ();
       (match merged with
       | Page_delta.Applied _ ->
           (* the spliced rows are authoritative for the uuids these txs
@@ -267,9 +261,8 @@ and apply_pending () : unit Ui_task.t =
                           broadcast splices instead of refetching *)
                        List.iter Page_delta.note_applied_of_delta
                          deltas;
-                       (* finish() already ran against the pre-refetch
-                          model — resync the editing buffer again now
-                          that the fresh tree is in *)
+                       (* Resync the editor now that the refetched tree
+                          has replaced the pre-refetch model. *)
                        h.resync_editing ()
                    | _ -> ());
                   Ui_task.resolve ()
@@ -328,14 +321,14 @@ and apply_pending () : unit Ui_task.t =
         (match merged with
          | Page_delta.Applied js' when js' != start_js
                         && !Subs_state.current_journals == js' ->
+             finish ~resync:(not all_dup) ();
              if not all_dup then begin
-               finish ();
                h.prune_overrides
                  (List.concat_map Page_delta.delta_uuids deltas)
              end;
              Ui_task.resolve ()
          | Page_delta.Applied _ | Page_delta.Unchanged ->
-             if not all_dup then finish ();
+             finish ~resync:(not all_dup) ();
              Ui_task.resolve ()
          | Page_delta.Failed -> (
              (* relevant but unspliceable — refetch only the days the
@@ -366,8 +359,8 @@ and apply_pending () : unit Ui_task.t =
                  (* refetched days already contain the deltas' effects
                     — mark so the next broadcast splices *)
                  List.iter Page_delta.note_applied_of_delta deltas;
+                 finish ~resync:(not all_dup) ();
                  if not all_dup then begin
-                   finish ();
                    h.prune_overrides
                      (List.concat_map Page_delta.delta_uuids deltas)
                  end;
@@ -378,7 +371,7 @@ and apply_pending () : unit Ui_task.t =
                  Ui_task.resolve ()))
       else (
         h.reload ();
-        finish ();
+        finish ~resync:true ();
         Ui_task.resolve ())
 
 (* "sync-db-changes" entry point — the worker broadcast lands here from
