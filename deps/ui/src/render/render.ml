@@ -123,7 +123,7 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
     | None ->
         (* The native text shaper preserves hard breaks within a text value.
            Separate inline children are laid out next to one another. *)
-        let allow_newlines = Platform.desktop && tag = "span" && Option.is_none prefix in
+        let allow_newlines = Platform.desktop && Option.is_none prefix in
         Render_inline.plain_text ~allow_newlines s
   in
   if tag = "div" then

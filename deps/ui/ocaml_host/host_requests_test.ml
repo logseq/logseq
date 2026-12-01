@@ -3029,6 +3029,41 @@ let () = with_test_entry (fun () ->
   print_endline "native formatted heading weight: OK")
 
 let () = with_test_entry (fun () ->
+  let store = Lui_store.create () in
+  let backend =
+    { backend_profile = profile MacOS GenericHost
+    ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) }
+  in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry;
+  Logseq_katex.register registry;
+  Logseq_codemirror.register registry;
+  Logseq_editor.register registry;
+  let title = "First line\nSecond line" in
+  let app =
+    Lui_app.create_with_extensions backend registry () (fun () () -> ())
+      (fun _ _ _ ->
+        Lui_elements.column
+          [ Render.content title
+          ; Render.content ("### " ^ title)
+          ; Render.content ~heading:2 title
+          ; Render.content "Before break\n**Bold after break**" ])
+  in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    let matches text =
+      List.filter (fun id -> Lui_store.string_prop store id "text" = Some text)
+        (Lui_store.preorder store)
+    in
+    check "Native plain titles and headings retain both lines"
+      (List.length (matches title) = 3);
+    check "Native titles still render markup after a line break"
+      (List.exists (fun id -> Text_engine.inherited_weight store id = Some 700)
+         (matches "Bold after break")));
+  print_endline "native multiline title text: OK")
+
+let () = with_test_entry (fun () ->
   let old_state = !Editor_state.st and old_fields = !Editor_state.field_sigs_opt in
   Fun.protect ~finally:(fun () ->
     Editor_state.st := old_state; Editor_state.field_sigs_opt := old_fields) (fun () ->
