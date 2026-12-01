@@ -533,6 +533,41 @@ of the light fixture had zero black-background candidates (at least half
 the crop below grayscale level 43). The reported black background remains
 unreproduced in these regions. None of the tested changes was retained.
 
+#### SDL version guard follow-up
+
+On Logseq `678275c473` and LUI `b67b1684693`, signed arm64 builds paired
+the same host code with SDL 3.2.30 and 3.4.20. The 3.2.30 path retains
+SDL's drawable-size watcher and the synchronous drain. On 3.4.20 the
+host disables the watcher, leaves drawable sizing to Metal, anchors the
+layer contents at the top left over the theme clear color, and skips
+the drain. At 1×, each held pass repeated the same corner drag six times
+with 408 px horizontal and/or 260 px vertical travel in about 0.4 s
+per stroke. The 60 fps scan counted these scaling candidates.
+
+| SDL and theme | Horizontal | Vertical | Diagonal |
+| --- | ---: | ---: | ---: |
+| 3.2.30 dark | 4 / 345 | 0 / 353 | 0 / 354 |
+| 3.2.30 light | 0 / 353 | 0 / 352 | 1 / 352 |
+| 3.4.20 dark | 0 / 346 | 0 / 353 | 0 / 358 |
+| 3.4.20 light | 0 / 354 | 0 / 357 | 0 / 353 |
+
+The horizontal dark candidates on SDL 3.2.30 had a 267 px title against
+the 265 px reference. The light diagonal candidate had a 272 px title.
+The right, bottom and interior scans found no black candidates using a
+50% crop-area threshold below grayscale level 18 (dark) or 43 (light).
+The 427 post-release samples had no scaling candidates, and all four runs
+returned to identical idle pixels at 1280×960.
+
+During diagonal movement, the p95 right and bottom deviations from the
+2 px corner grab offset were 45/29 px on 3.2.30 and 34/22 px on 3.4.20 in
+dark mode, and 46/29 px and 45/28 px in light mode. These compare each
+posted drag position with the immediately queried WindowServer bounds.
+They include input dispatch delay and are distinct from the in-process
+AppKit timing samples above. The runs validate the bundled runtime's
+scaling behavior on this fixture. They do not isolate the remaining
+edge lag to a particular stage of the compositor pipeline. Retina and
+cross-display resizing remain untested.
+
 ## Additional runtime smoke results after the fixes
 
 Passed:
