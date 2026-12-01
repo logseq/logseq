@@ -63,7 +63,7 @@ let decode_animation f =
 let stop playback =
   playback.next <- Stopped;
   playback.deadline <- None;
-  Host_image.close_animation playback.decoder
+  Host_image.finish_animation playback.decoder
 
 let create ?executor ?(source=source_of_url) ?(visible=fun _ -> true) ~on_change () =
   let publish=ref (fun () -> invalid_arg "Image cache is not initialized") in
@@ -77,7 +77,8 @@ let create ?executor ?(source=source_of_url) ?(visible=fun _ -> true) ~on_change
     | Still _ -> ()
     | Animated playback ->
         Hashtbl.remove playing playback.image.iid;
-        stop playback
+        stop playback;
+        Host_image.close_animation playback.decoder
   in
   let cache=Resource.create ~executor:load ~retire () in
   publish:=(fun () -> ignore (Resource.drain cache));

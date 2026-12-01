@@ -12,8 +12,10 @@ type frame = { pixels : bytes; duration : float }
 val animated_webp : bytes -> bool
 val open_animation : bytes -> (animation * animation_info, string) result
 val next_frame : animation -> restart:bool -> (frame, string) result
-(* May race with a worker decoding one frame. That worker releases the
-   decoder when it leaves the codec. Queued decodes fail after closure. *)
+(* Release decoder storage while retaining the displayed canvas's reservation.
+   An active decode releases the decoder when it leaves the codec. *)
+val finish_animation : animation -> unit
+(* Also release the displayed canvas's reservation once the resource retires. *)
 val close_animation : animation -> unit
 
 (* Encode an orientation-correct thumbnail in the requested PNG, JPEG or WebP

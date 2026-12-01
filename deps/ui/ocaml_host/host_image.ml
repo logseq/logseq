@@ -27,7 +27,8 @@ external webp_close : webp_decoder -> unit = "logseq_native_webp_close"
 type decoder_state = Available of webp_decoder | Decoding | Closed
 type animation = {
   decoder : decoder_state Atomic.t;
-  reserved : int;
+  decoder_bytes : int;
+  canvas_bytes : int Atomic.t;
   mutable timestamp : int;
 }
 
@@ -56,12 +57,14 @@ let open_animation encoded =
       let canvas_bytes = width * height * 4 in
       (* Budget the encoded copy, decoder canvases, decode scratch, and
          the displayed and buffered frames. Never charge by frame count. *)
-      let reserved = Bytes.length encoded + 5 * canvas_bytes in
+      let decoder_bytes = Bytes.length encoded + 4 * canvas_bytes in
+      let reserved = decoder_bytes + canvas_bytes in
       if not (reserve_animation reserved) then Error "Native animation memory budget exhausted"
       else
         match webp_open encoded canvas_bytes with
         | decoder, frames, plays ->
-            Ok ({ decoder = Atomic.make (Available decoder); reserved; timestamp = 0 },
+            Ok ({ decoder = Atomic.make (Available decoder); decoder_bytes;
+                  canvas_bytes = Atomic.make canvas_bytes; timestamp = 0 },
                 { width; height; frames; plays })
         | exception exn ->
             release_reservation reserved;
@@ -70,12 +73,16 @@ let open_animation encoded =
 
 let close_decoder animation decoder =
   webp_close decoder;
-  release_reservation animation.reserved
+  release_reservation animation.decoder_bytes
 
-let close_animation animation =
+let finish_animation animation =
   match Atomic.exchange animation.decoder Closed with
   | Available decoder -> close_decoder animation decoder
   | Decoding | Closed -> ()
+
+let close_animation animation =
+  finish_animation animation;
+  release_reservation (Atomic.exchange animation.canvas_bytes 0)
 
 let next_frame animation ~restart =
   match Atomic.get animation.decoder with
