@@ -130,10 +130,10 @@ let test_publish_image_uploads () =
       let respond _ headers _ =
         (if asset_id headers = uuid ^ "@1024" then 500 else 200), "", ""
       in
-      let response, requests = with_server ~requests:3 respond
-          (fun base -> Native_embed.with_entry_lock (fun () ->
-            await (Publish_view.upload_page_assets ~repo ~base ~token:None
-              ~graph_uuid:"10000000-0000-4000-8000-000000000002" payload))) in
+      let upload base = Native_embed.with_entry_lock (fun () ->
+        await (Publish_view.upload_page_assets ~repo ~base ~token:None
+          ~graph_uuid:"10000000-0000-4000-8000-000000000002" payload)) in
+      let response, requests = with_server ~requests:3 respond upload in
       let reported = Result.fold ~ok:Transit.to_string ~error:Printexc.to_string response in
       check ("Native publishing reports only the accepted variant with its encoded width: " ^ reported)
         (response = Ok (Wire.Map [Wire.String uuid,
@@ -161,7 +161,22 @@ let test_publish_image_uploads () =
         (List.map (fun (id, (width, _)) -> id, width) (List.sort compare uploads)
          = [uuid, 100; uuid ^ "@1024", 64; uuid ^ "@1600", 100]);
       check "The base PNG has the same bytes as the larger variant"
-        (List.assoc_opt uuid uploads = List.assoc_opt (uuid ^ "@1600") uploads))
+        (List.assoc_opt uuid uploads = List.assoc_opt (uuid ^ "@1600") uploads);
+      let base_rejected = ref false in
+      let reject_first_base _ headers _ =
+        if asset_id headers = uuid && not !base_rejected then begin
+          base_rejected := true;
+          500, "", ""
+        end else
+          200, "", ""
+      in
+      let retry_result, retry_requests = with_server ~requests:4 reject_first_base upload in
+      let base_bodies = List.filter_map (fun (_, headers, body) ->
+          if asset_id headers = uuid then Some body else None) retry_requests in
+      check "A rejected base upload retries the original and reports only responsive widths"
+        (base_bodies = [snd (List.assoc uuid uploads); original]
+         && retry_result = Ok (Wire.Map [Wire.String uuid,
+              Wire.Map [Wire.Int 1024, Wire.Int 64; Wire.Int 1600, Wire.Int 100]])))
 
 let test_publish_password_retry () =
   if Sys.getenv_opt "LOGSEQ_UI_STATE_DIR" = None then
