@@ -224,6 +224,9 @@
     var scale = fontScaleOf(node, ctx.fontScale);
     var operatorMetrics = ctx.operatorMetrics || has(node, "op-limits");
     var styleScale = operatorMetrics ? scale : 1;
+    if (has(node, "mspace") && horizontalExtra(node, scale, scale) < 0) {
+      out.hasNegativeSpace = true;
+    }
     x += em((node.style || {}).left);
 
     if (has(node, "llap") || has(node, "rlap") || has(node, "clap")) {
@@ -294,6 +297,7 @@
           x: x,
           y: baseline,
           text: node.text,
+          advance: symbolWidth(node),
           font: fontOf(node, ctx.delimiterSize),
           size: node.maxFontSize || 1,
           italic: has(node, "mathnormal") || has(node, "mathit") || has(node, "boldsymbol") ||
@@ -500,7 +504,10 @@
     var maxY = height;
     var minY = -depth;
     out.items.forEach(function (item) {
-      if (item.type === "svg" || item.type === "rule") {
+      if (item.type === "text" && out.hasNegativeSpace) {
+        minX = Math.min(minX, item.x);
+        maxX = Math.max(maxX, item.x + item.advance);
+      } else if (item.type === "svg" || item.type === "rule") {
         minX = Math.min(minX, item.x);
         maxX = Math.max(maxX, item.x + item.w);
         if (item.type === "svg") {

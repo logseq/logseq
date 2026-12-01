@@ -98,7 +98,21 @@ let () =
     [ "a^{x\\kern1em y}", "a^{xy}", "x", "y", 1.
     ; "a^{v_{x\\kern1em y}}", "a^{v_{xy}}", "x", "y", 1.
     ; "a^{x\\!y}", "a^{xy}", "x", "y", -0.13664
-    ; "\\tfrac{x\\;y}{z\\;w}", "\\tfrac{xy}{zw}", "x", "y", 0.22771 ]
+    ; "\\tfrac{x\\;y}{z\\;w}", "\\tfrac{xy}{zw}", "x", "y", 0.22771 ];
+  let fraction = math_layout "\\tfrac{x\\;y}{zw}" in
+  let denominator_start = List.find_map (function
+    | Native_katex.Text part when part.text = "z" -> Some part.x
+    | _ -> None) fraction.items |> Option.get in
+  let bar_width = List.find_map (function
+    | Native_katex.Rule part -> Some part.rw
+    | _ -> None) fraction.items |> Option.get in
+  check "A spaced numerator should center the narrower denominator under the bar"
+    (Float.abs (denominator_start -. 0.19215) < 0.001
+     && Float.abs (bar_width -. 0.97098) < 0.001);
+  let trailing = math_layout "\\Huge |x|\\!\\!" in
+  let unspaced = math_layout "\\Huge |x|" in
+  check "A trailing negative space should leave the final painted glyph in the bitmap"
+    (Float.abs (trailing.width -. unspaced.width) < 0.001)
 
 let () =
   let position layout glyph =
