@@ -240,23 +240,15 @@ let empty_area_data =
   { left = []; right = []; below = []; rows = []; hidden = []
   ; class_rows = []; bidi = [] }
 
-(* one entry per surface key ("block:<uuid>", "page:<uuid>",
-   "sb:<uuid>"): the data signal every mounted subtree reads, the
-   fetch that repopulates it, and the runtime nodes anchoring
-   liveness (pruned when every anchor leaves the tree) *)
+(* One entry per surface key. Its signal and fetch are shared until the
+   last consuming view scope is disposed. *)
 type area =
-  { a_app : Lui_runtime.application
-  ; mutable a_nodes : int list
+  { mutable a_consumers : int
   ; a_state : area_data Signal.state
   ; a_fetch : unit -> unit Js.Promise.t
   }
 
 let areas : (string, area) Hashtbl.t = Hashtbl.create 16
-
-let node_live app node =
-  Hashtbl.mem app.Lui_runtime.mounted_nodes node
-  || Hashtbl.mem app.Lui_runtime.runtime_parents node
-  || Hashtbl.mem app.Lui_runtime.runtime_extension_nodes node
 
 (* one area's worker call failing must not starve the rest *)
 let guarded (refresh : unit -> unit Js.Promise.t) =
@@ -272,29 +264,28 @@ let guarded (refresh : unit -> unit Js.Promise.t) =
 let area_state (context : Lui_ui.ui_context) ~key
     ~(fetch : (area_data -> unit) -> unit Js.Promise.t) :
     area_data Signal.state =
-  match Hashtbl.find_opt areas key with
-  | Some a -> a.a_state
-  | None ->
-      let st =
-        Signal.state context.Lui_ui.ui_scheduler empty_area_data
-      in
-      let a =
-        { a_app = context.Lui_ui.ui_application
-        ; a_nodes = []
-        ; a_state = st
-        ; a_fetch =
-            (fun () -> fetch (fun d -> Runtime.signal_set st d))
-        }
-      in
-      Hashtbl.replace areas key a;
-      ignore (a.a_fetch ());
-      st
-
-(* called by views with the runtime node their t mounted *)
-let note_area_node ~key node =
-  match Hashtbl.find_opt areas key with
-  | Some a -> a.a_nodes <- node :: a.a_nodes
-  | None -> ()
+  let a =
+    match Hashtbl.find_opt areas key with
+    | Some a -> a
+    | None ->
+        let st = Signal.state context.Lui_ui.ui_scheduler empty_area_data in
+        let a =
+          { a_consumers = 0
+          ; a_state = st
+          ; a_fetch = (fun () -> fetch (fun d -> Runtime.signal_set st d))
+          }
+        in
+        Hashtbl.replace areas key a;
+        a
+  in
+  a.a_consumers <- a.a_consumers + 1;
+  (* Reconciliation can replace or reuse a node ID across views. The
+     signal consumer follows its view scope even when it renders no rows. *)
+  Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
+      a.a_consumers <- a.a_consumers - 1;
+      if a.a_consumers = 0 then Hashtbl.remove areas key);
+  if a.a_consumers = 1 then ignore (guarded a.a_fetch);
+  a.a_state
 
 let refresh_key key =
   match Hashtbl.find_opt areas key with
@@ -302,14 +293,6 @@ let refresh_key key =
   | None -> ()
 
 let live_areas () =
-  let dead =
-    Hashtbl.fold
-      (fun k a acc ->
-        a.a_nodes <- List.filter (node_live a.a_app) a.a_nodes;
-        if a.a_nodes = [] then k :: acc else acc)
-      areas []
-  in
-  List.iter (Hashtbl.remove areas) dead;
   Hashtbl.fold (fun _ a acc -> a :: acc) areas []
 
 (* drop one titled row out of an area's data — reordered/opaque wire is
@@ -366,7 +349,6 @@ let area_hit affected key =
 (* Local editor commands need their own chips immediately. Keep unrelated
    property panels on the coalesced broadcast refresh. *)
 let refresh_entity uuid =
-  ignore (live_areas ());
   let affected = [ W.Array [ W.Keyword "entity"; W.Uuid uuid ] ] in
   Hashtbl.iter
     (fun key a -> if area_hit affected key then ignore (guarded a.a_fetch))
@@ -392,8 +374,6 @@ let refresh_affected affected =
     ignore
       (Ui_services.timers_timeout (fun () ->
            refresh_pending := false;
-           (* prunes dead areas as a side effect, like refresh_all *)
-           ignore (live_areas ());
            Hashtbl.iter
              (fun key a ->
                if area_hit affected key then ignore (guarded a.a_fetch))

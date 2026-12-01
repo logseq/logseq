@@ -515,7 +515,6 @@ let block_area ~scope ~uuid : t =
  fun context parent ->
   let key = block_key uuid in
   let st = block_state context uuid in
-  let node =
     (reactive
        (fun (d : S.area_data) ->
           if d.rows = [] && d.hidden = [] then
@@ -542,9 +541,6 @@ let block_area ~scope ~uuid : t =
               ])
        (Signal.value st))
       context parent
-  in
-  S.note_area_node ~key node;
-  node
 
 (* below pills: .positioned-properties.block-below mounts inside the
    block-content column below the title row *)
@@ -555,7 +551,6 @@ let block_below_pills ?expanded_state ~scope ~uuid : t =
   let expanded_state = match expanded_state with
     | Some state -> state
     | None -> Signal.state context.Lui_ui.ui_scheduler false in
-  let node =
     (reactive
        (fun (d : S.area_data) ->
           if d.below = [] then
@@ -566,9 +561,6 @@ let block_below_pills ?expanded_state ~scope ~uuid : t =
        (Signal.value st)
        ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.below = b.below))
       context parent
-  in
-  S.note_area_node ~key node;
-  node
 
 (* left chips: .positioned-properties.block-left inline in
    .block-main-content *)
@@ -576,7 +568,6 @@ let block_left_chips ?(page_title = false) ~scope ~uuid : t =
  fun context parent ->
   let key = block_key uuid in
   let st = block_state context uuid in
-  let node =
     (reactive
        (fun (d : S.area_data) ->
           if d.left = [] then
@@ -604,9 +595,6 @@ let block_left_chips ?(page_title = false) ~scope ~uuid : t =
        (Signal.value st)
        ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.left = b.left))
       context parent
-  in
-  S.note_area_node ~key node;
-  node
 
 (* right chips: .positioned-properties.block-right inside
    .ls-block-right (cljs block-positioned-properties :block-right —
@@ -615,7 +603,6 @@ let block_right_chips ~scope ~uuid : t =
  fun context parent ->
   let key = block_key uuid in
   let st = block_state context uuid in
-  let node =
     (reactive
        (fun (d : S.area_data) ->
           if d.right = [] then
@@ -635,9 +622,6 @@ let block_right_chips ~scope ~uuid : t =
        (Signal.value st)
        ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.right = b.right))
       context parent
-  in
-  S.note_area_node ~key node;
-  node
 
 (* ---------- title actions ---------- *)
 
@@ -658,7 +642,6 @@ let title_actions ~(hover : bool Signal.state) ?(slots : t list = [])
     (p : Model.page) : t =
  fun context parent ->
   let uuid = Option.value ~default:"" p.Model.page_uuid in
-  let key = page_key uuid in
   let anchor_id = "pta-" ^ uuid in
   (* cljs shui/button sm + "px-2 py-0 h-6 text-xs text-muted-foreground":
      a 24px ghost text button, 12px text, 8px horizontal padding *)
@@ -671,7 +654,6 @@ let title_actions ~(hover : bool Signal.state) ?(slots : t list = [])
          ~foreground:"hsl(var(--muted-foreground))"
          ?accessibility_identifier:a11y ~label:text ~text ~on_press [])
   in
-  let node =
     (Ui_components.with_props
        [ Ui_components.Prop.position `absolute
        ; Ui_components.Prop.inset_top (-20.) ]
@@ -786,9 +768,6 @@ let title_actions ~(hover : bool Signal.state) ?(slots : t list = [])
                 | None -> ()))
         ] @ slots)))
       context parent
-  in
-  S.note_area_node ~key node;
-  node
 
 (* ---------- class schema section (tag pages) ---------- *)
 
@@ -900,7 +879,6 @@ let page_area ~scope (p : Model.page) : t =
     let st = page_state context p in
     (* cljs db-properties-cp is a child of the title .ls-block only
        while the title isn't collapsed *)
-    let node =
       (reactive
          (fun (collapse : Editor_state.collapse_view) ->
           reactive (fun (d : S.area_data) ->
@@ -940,9 +918,6 @@ let page_area ~scope (p : Model.page) : t =
             (Signal.value st))
          (Editor_state.collapse_sig ()))
         context parent
-    in
-    S.note_area_node ~key node;
-    node
 
 (* bidirectional groups — sibling of the blocks list in .page-inner *)
 let bidi_area (p : Model.page) : t =
@@ -954,7 +929,6 @@ let bidi_area (p : Model.page) : t =
       ~fetch:(page_fetch ~uuid ~is_tag:p.Model.page_is_tag
                 ~db_id:p.Model.page_db_id)
   in
-  let node =
     (reactive
        (fun (d : S.area_data) ->
           (* cljs bidirectional-properties-section renders only
@@ -999,9 +973,6 @@ let bidi_area (p : Model.page) : t =
        (Signal.map (fun (d : S.area_data) -> d) (Signal.value st))
        ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.bidi = b.bidi))
       context parent
-  in
-  S.note_area_node ~key node;
-  node
 
 (* ---------- right-sidebar page properties ---------- *)
 
@@ -1049,7 +1020,6 @@ let sidebar_area ~scope ~uuid ~db_id ~title ~is_tag : t =
     ; class_schema = false
     }
   in
-  let node =
     (reactive
        (fun (d : S.area_data) ->
           if (not is_tag) && d.rows = [] && d.hidden = [] then
@@ -1072,9 +1042,6 @@ let sidebar_area ~scope ~uuid ~db_id ~title ~is_tag : t =
        )
        (Signal.value st))
       context parent
-  in
-  S.note_area_node ~key node;
-  node
 
 (* A remove-block-property op commits in the worker before the debounced
    sync-db-changes refresh (~150ms) reaches the views, so an sdk caller
