@@ -6772,6 +6772,18 @@ let source_blocks () =
         "```calc\n1+1\n2+3\n  ```" );
       ( "```calc\n1+1\n  ``` trailing", "1+1\n2+3",
         "```calc\n1+1\n2+3\n  ``` trailing" ) ];
+  List.iter
+    (fun newline ->
+      let source = "```calc" ^ newline ^ "```" in
+      match Render.src_block_with_save source with
+      | Some (_, "", save_source, _) ->
+          let saved = save_source "\t" in
+          eqs "whitespace-only code stays on its own line"
+            ("```calc" ^ newline ^ "\t" ^ newline ^ "```") saved;
+          check "a whitespace-only code edit survives reloading the fence"
+            (Render.src_block saved = Some ("calc", "\t"))
+      | _ -> check "empty source fence fixture did not parse" false)
+    ["\n"; "\r\n"];
   let _, tags, hash =
     Title_refs.scan_title "#+begin_src calc\n1+1\n#+end_src"
   in
