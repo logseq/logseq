@@ -384,7 +384,8 @@ let sort_ref_maps (refs : (attr * value) list list) : (attr * value) list list =
     refs
 
 (* db-content/replace-tag-ref *)
-let replace_tag_ref (content : string) (page_name : string) (id : string) : string =
+let replace_tag_ref ?(caseless = true) (content : string) (page_name : string)
+    (id : string) : string =
   let page = if String.contains page_name ' ' then page_ref page_name else page_name in
   let wrapped_id = page_ref id in
   let page_name' = "#" ^ page in
@@ -393,7 +394,7 @@ let replace_tag_ref (content : string) (page_name : string) (id : string) : stri
      ([,.]* followed by terminator) and is re-emitted. *)
   let re =
     (* cljs (str "(?i)" ...) *)
-    Regexp.compile ~caseless:true
+    Regexp.compile ~caseless
       ("(^|\\s|\\()(" ^ Common_util.escape_regex_chars page_name'
        ^ ")([,\\.\\)]*($|\\s|\\)))")
   in
