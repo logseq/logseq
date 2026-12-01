@@ -2,7 +2,6 @@
   (:require [cljs.test :refer [deftest is testing]]
             [datascript.core :as d]
             [logseq.common.config :as common-config]
-            [logseq.common.util :as common-util]
             [logseq.common.util.page-ref :as page-ref]
             [logseq.common.uuid :as common-uuid]
             [logseq.db :as ldb]
@@ -314,16 +313,14 @@
                 (map #(:db/ident (d/entity @conn (:db/id %))))))
         "New journal only has Journal tag")))
 
-(deftest create-journal-name-matches-custom-title-format
+(deftest create-journal-name-uses-current-formatter
   (let [conn (db-test/create-conn)
         _ (d/transact! conn [[:db/add :logseq.class/Journal :logseq.property.journal/title-format "yyyy-MM-dd EEEE"]])
         [_ page-uuid] (outliner-page/create! conn "Dec 16th, 2024" {})
-        page (d/entity @conn [:block/uuid page-uuid])
-        expected-name (common-util/page-name-sanity-lc "2024-12-16 Monday")]
+        page (d/entity @conn [:block/uuid page-uuid])]
     (is (= "2024-12-16 Monday" (:block/title page))
         "Journal title follows configured formatter")
-    (is (= expected-name (:block/name page))
-        "Journal block/name matches the configured title")))
+    (is (= "2024-12-16 monday" (:block/name page)))))
 
 (deftest create-slash-formatted-journal-does-not-create-namespace-pages
   (let [conn (db-test/create-conn)

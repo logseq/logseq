@@ -2063,8 +2063,12 @@
      (let [get-latest-journals! (get-thread-api :thread-api/get-latest-journals)
            conn (d/create-conn task-spent-time-schema)
            old-uuid #uuid "11111111-1111-1111-1111-111111111111"
-           latest-uuid #uuid "22222222-2222-2222-2222-222222222222"]
+           latest-uuid #uuid "22222222-2222-2222-2222-222222222222"
+           expected-title (date-time-util/int->journal-title
+                           20240102
+                           date-time-util/default-journal-title-formatter)]
        (d/transact! conn (sqlite-create-graph/build-db-initial-data "{}"))
+       ;; Stored titles are stale ISO strings; headings follow the current title-format.
        (d/transact! conn [{:block/uuid old-uuid
                            :block/title "2024-01-01"
                            :block/name "2024-01-01"
@@ -2078,8 +2082,8 @@
        (reset! worker-state/*datascript-conns {test-repo conn})
        (let [result (get-latest-journals! test-repo 1)]
          (is (= [latest-uuid] (mapv :block/uuid result)))
-         (is (= ["2024-01-02"] (mapv :block/title result)))
-         (is (= ["2024-01-02"] (mapv :block/raw-title result))))))))
+         (is (= [expected-title] (mapv :block/title result)))
+         (is (= [expected-title] (mapv :block/raw-title result))))))))
 
 (deftest get-latest-journals-bounded-scan
   (restoring-worker-state

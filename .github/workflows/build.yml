@@ -65,6 +65,8 @@ jobs:
           cli: ${{ env.CLOJURE_VERSION }}
           bb: ${{ env.BABASHKA_VERSION }}
 
+      - uses: ./.github/actions/reuse-clojure-tools
+
       - name: Clojure cache
         uses: actions/cache@v4
         id: clojure-deps
@@ -129,6 +131,8 @@ jobs:
           cli: ${{ env.CLOJURE_VERSION }}
           bb: ${{ env.BABASHKA_VERSION }}
 
+      - uses: ./.github/actions/reuse-clojure-tools
+
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@v3
         with:
@@ -179,6 +183,8 @@ jobs:
         with:
           cli: ${{ env.CLOJURE_VERSION }}
           bb: ${{ env.BABASHKA_VERSION }}
+
+      - uses: ./.github/actions/reuse-clojure-tools
 
       - name: Cache Maven dependencies
         uses: actions/cache@v4
@@ -245,6 +251,8 @@ jobs:
         with:
           cli: ${{ env.CLOJURE_VERSION }}
           bb: ${{ env.BABASHKA_VERSION }}
+
+      - uses: ./.github/actions/reuse-clojure-tools
 
       - name: Cache Maven dependencies
         uses: actions/cache@v4

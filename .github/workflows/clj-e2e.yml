@@ -157,6 +157,8 @@ jobs:
           cli: ${{ env.CLOJURE_VERSION }}
           bb: ${{ env.BABASHKA_VERSION }}
 
+      - uses: ./.github/actions/reuse-clojure-tools
+
       - name: Clojure cache
         uses: actions/cache@v4
         with:
