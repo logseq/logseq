@@ -557,7 +557,7 @@ function sameTarget(first, second) {
     .every(([key, value]) => second[key] === value);
 }
 
-async function upgradeGraph(ctx, revision, initialScan, registeredOnly) {
+async function upgradeGraph(ctx, revision, initialScan, registeredOnly, observedTarget) {
   const retired = [];
   const deadline = Date.now() + 30000;
   const checkDeadline = () => {
@@ -565,7 +565,7 @@ async function upgradeGraph(ctx, revision, initialScan, registeredOnly) {
   };
   let waitingTicket;
   let publicationDeadline;
-  let generation;
+  let generation = observedTarget?.generation;
   let scan = initialScan;
   for (;;) {
     checkDeadline();
@@ -577,6 +577,7 @@ async function upgradeGraph(ctx, revision, initialScan, registeredOnly) {
       generation = current.generation;
       retired.push(...await legacy.retireGraph(ctx, current, scan));
       const { targets } = await discover(ctx, current, scan, registeredOnly);
+      if (observedTarget && !targets.some(target => sameTarget(observedTarget, target))) return [];
       const available = ownershipAvailable(ctx);
       const live = [];
       for (const target of targets) {
@@ -791,7 +792,8 @@ async function cancelStartup(ctx, record) {
     writeJSON(ctx.stateFile, current);
   });
 }
-async function startGraph({ storage, repo, script, owner = 'cli', createEmpty = false, generation, extraArgs = [] }) {
+async function startGraph(options) {
+  const { storage, repo, script, owner = 'cli', createEmpty = false, generation, extraArgs = [], revision } = options;
   const ctx = context(storage, repo);
   // Capture the instance before queuing for exclusion, not after a delete/recreate.
   const observed = snapshot(storage, repo)?.generation;
@@ -845,12 +847,21 @@ async function startGraph({ storage, repo, script, owner = 'cli', createEmpty = 
       const runtime = readRuntime(ctx, record);
       const port = runtime?.port || record.port;
       if (port) {
+        let value;
         try {
-          const value = await health(ctx, record, port, Math.max(1, Math.min(budget, HEALTH_PROBE_BUDGET)));
-          if (value.status === 'ready') return { ...value, generation: record.generation };
+          value = await health(ctx, record, port, Math.max(1, Math.min(budget, HEALTH_PROBE_BUDGET)));
         } catch (error) {
           if (!ignorableDiscoveryError(error)) throw error;
           if (budget <= 0) throw contextualError(error, { phase: 'startup-health', repo: ctx.repo, pid: record.pid, port });
+        }
+        if (value?.status === 'ready') {
+          // A concurrent start may still be opening the graph. Use the same
+          // readiness check to discover its revision before considering retirement.
+          if (!created && revision && value.revision !== revision) {
+            await upgradeGraph(ctx, revision, publicationScan(), true, { ...record, port });
+            return startGraph({ ...options, generation: record.generation, revision: undefined });
+          }
+          return { ...value, generation: record.generation };
         }
       }
       if (budget <= 0) fail('Worker failed to become ready', 'server-start-failed');

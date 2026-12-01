@@ -288,11 +288,9 @@ for (const revision of ['current', 'old']) {
     const storage = fixture(t);
     const target = await sqliteWorker(storage, 'demo', revision, 'slow-health');
     fs.writeFileSync(path.join(storage.root, 'delay-health'), 'yes');
-    const results = await Promise.allSettled(Array.from({ length: 8 }, async () => {
-      await lifecycle.stopOutdatedWorkers(storage, 'current', 'demo');
-      return lifecycle.startGraph({ storage, repo: 'demo',
-        script: path.join(__dirname, 'db-worker-node-lifecycle-fixture.cjs'), extraArgs: ['--mode', 'normal'] });
-    }));
+    const results = await Promise.allSettled(Array.from({ length: 8 }, () =>
+      lifecycle.startGraph({ storage, repo: 'demo', revision: 'current',
+        script: path.join(__dirname, 'db-worker-node-lifecycle-fixture.cjs'), extraArgs: ['--mode', 'normal'] })));
     assert.ok(results.every(result => result.status === 'fulfilled'), results.map(result => result.reason?.message).join('\n'));
     const pids = new Set(results.map(result => result.value.pid));
     assert.equal(pids.size, 1);
