@@ -551,7 +551,12 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
                        ; Wire.keyword "reason", Wire.keyword "missing-block" ])
        | Some _ -> ());
       ignore
-        (Outliner_core.save_block_conn conn block'
+        (let orphan_cleanup =
+           match Wire.get "db-sync/preserve-orphan-pages?" opts with
+           | Some (Wire.Bool true) -> Outliner_core.Deferred ignore
+           | _ -> Outliner_core.Immediate
+         in
+         Outliner_core.save_block_conn ~orphan_cleanup conn block'
            (Outliner_op.save_opts_of (opts_wire_map opts))
            (block_map_wire opts));
       None
@@ -1084,6 +1089,7 @@ let apply_history_action repo (tx_id : string) (undo : bool)
               (if undo then inverse_ops else forward_ops)
               |> List.filter (fun op_entry ->
                      match Outliner_op.op_of_entry op_entry with
+                     | Some ("transact", _) -> true
                      | Some (op_name, _) ->
                          List.mem op_name
                            Outliner_op.semantic_outliner_op_names

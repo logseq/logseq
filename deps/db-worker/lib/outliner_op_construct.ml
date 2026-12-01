@@ -1273,6 +1273,20 @@ let save_block_removes_referenced_entity db_before db_after block =
                (Option.is_some
                   (Seq.uncons (datoms db_after Eavt ~e:id ()))))
 
+let save_block_adds_existing_page_ref db_before db_after block =
+  match block_entity db_before block, block_entity db_after block with
+  | Some before, Some after ->
+      let old_refs =
+        Ldb.ref_ids before "block/refs"
+        |> List.fold_left (fun ids id -> Db_reference.IdSet.add id ids)
+             Db_reference.IdSet.empty
+      in
+      Ldb.ref_ids after "block/refs"
+      |> List.exists (fun id ->
+             not (Db_reference.IdSet.mem id old_refs)
+             && Seq.uncons (datoms db_before Eavt ~e:id ~a:"block/name" ()) <> None)
+  | _ -> false
+
 (* op-construct/build-inverse-save-block *)
 let build_inverse_save_block db_before (block : Wire.t) (opts : Wire.t)
     : Wire.t option =
@@ -1907,8 +1921,16 @@ let build_strict_inverse_outliner_ops db_before db_after tx_data
                     else
                       Option.map
                         (fun o -> [ o ])
-                        (build_inverse_save_block db_before (arg args 0)
-                           (arg args 1))
+                        (let block = arg args 0 in
+                         let opts = arg args 1 in
+                         (* Undo must leave a pre-existing page in place when
+                            removing a reference introduced by the save. *)
+                         let opts =
+                           if save_block_adds_existing_page_ref db_before db_after block then
+                             Cljs_map.assoc opts "db-sync/preserve-orphan-pages?" (Wire.Bool true)
+                           else opts
+                         in
+                         build_inverse_save_block db_before block opts)
                 | "insert-blocks" | "apply-template" ->
                     build_inverse_insert_like db_before db_after tx_data args
                 | "move-blocks" ->

@@ -1654,23 +1654,22 @@ let test_plain_insert_input_commits_and_replays_one_batch () =
       let block_title uuid = Option.bind (entity uuid) ent_title_of in
       let original_title = block_title existing_uuid in
       check "fixture has an existing block title" (Option.is_some original_title);
-      let tag = Option.get (Datascript.entity (db_of conn) (Ident "logseq.class/Task")) in
-      let set_tag =
-        Printf.sprintf "[:batch-set-property [[%s] :block/tags %d {}]]"
-          (uuid_lit inserted_uuid) tag.id
+      let reject_property =
+        Printf.sprintf "[:batch-set-property [[%s] :user.property/missing-input-property 1 {}]]"
+          (uuid_lit inserted_uuid)
       in
       List.iter
         (fun trailing_op ->
           let rejected_tx = Uuid_gen.uuid () in
           (try
              ignore (apply rejected_tx [ insert page_uuid; trailing_op ]);
-             Alcotest.fail "batch with an unsupported operation succeeded"
-           with Outliner_op.Invalid_outliner_op _ -> ());
+             Alcotest.fail "invalid batch succeeded"
+           with (Outliner_op.Invalid_outliner_op _ | Failure _ | Invalid_argument _) -> ());
           check "failed batch leaves no inserted block" (entity inserted_uuid = None);
           check "failed batch has no sync entry"
             (Sync_client_op.get_local_tx_entry test_repo rejected_tx = None);
           check "failed batch has no undo entry" (latest_undo_history_data () = None))
-        [ insert (Uuid_gen.uuid ()); set_tag ];
+        [ insert (Uuid_gen.uuid ()); reject_property ];
       let committed_tx = Uuid_gen.uuid () in
       let save_neighbor =
         Printf.sprintf "[:save-block [{:block/uuid %s :block/title %s} {}]]"
@@ -1699,6 +1698,180 @@ let test_plain_insert_input_commits_and_replays_one_batch () =
       ignore (Undo_redo.redo test_repo);
       check "one redo restores the same block" (block_title inserted_uuid = Some title);
       check "the same redo restores the save" (block_title existing_uuid = Some "neighbor edit"))
+
+let test_raw_input_preview_isolated () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let before = db_of conn in
+      let uuid = Uuid_gen.uuid () in
+      let ops =
+        edn_wire (Printf.sprintf
+          "[[:logseq.outliner/preview-ops [[[:logseq.outliner/insert-blocks-input [[{:block/uuid %s :block/title \"[[New/Child]] #PreviewTag\"}] [:block/name \"Missing target\"] {:keep-uuid? true}]]]]]]"
+          (uuid_lit uuid))
+      in
+      let names result =
+        Wire.get "would-create-pages" result
+        |> Option.value ~default:Wire.Nil |> Wire.as_seq
+        |> List.filter_map Wire.as_string |> List.sort String.compare
+      in
+      Alcotest.(check (list string)) "preview reports target and derived pages"
+        [ "Missing target"; "New"; "New/Child"; "PreviewTag" ]
+        (names (Outliner_op.apply_ops conn ops (Wire.Map [])));
+      Alcotest.(check (list string)) "empty capability probe"
+        [] (names (Outliner_op.apply_ops conn
+          (edn_wire "[[:logseq.outliner/preview-ops [[]]]]") (Wire.Map [])));
+      let temporary = uuid_lit (Uuid_gen.uuid ()) in
+      let extra = uuid_lit (Uuid_gen.uuid ()) in
+      let opts = edn_wire (Printf.sprintf
+          "{:additional-tx [{:block/uuid %s :block/name \"temporary\" :block/title \"Temporary\"}
+                            [:db/retractEntity [:block/uuid %s]]
+                            {:block/uuid %s :block/name \"extra\" :block/title \"Extra\"}]}"
+          temporary temporary extra) in
+      Alcotest.(check (list string)) "preview lists only surviving new pages"
+        [ "Extra"; "Missing target"; "New"; "New/Child"; "PreviewTag" ]
+        (names (Outliner_op.apply_ops conn ops opts));
+      List.iter (fun request ->
+          match Outliner_op.apply_ops conn (edn_wire request) (Wire.Map []) with
+          | exception Outliner_op.Invalid_outliner_op _ -> ()
+          | _ -> Alcotest.fail ("accepted malformed raw input: " ^ request))
+        [ "[[:logseq.outliner/preview-ops [nil]]]"
+        ; "[[:logseq.outliner/preview-ops [[]] :ignored]]"
+        ; "[[:logseq.outliner/save-block-input [{:block/title 1} {}]]]"
+        ; "nil" ];
+      check "preview does not replace the live graph" (db_of conn == before);
+      check "preview adds no undo entry" (latest_undo_history_data () = None))
+
+let test_raw_input_saves_canonical_content () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let _, _, source = seed_page_parent_child () in
+      let _, alpha = Outliner_page.create_bang conn "Alpha" () in
+      let _, tag = Outliner_page.create_bang conn "sampletag"
+          ~opts:(fun () -> Outliner_page.create (db_of conn) "sampletag" ~class_:true ()) () in
+      Undo_redo.clear_history test_repo;
+      let alpha = Option.get alpha and tag = Option.get tag in
+      let tx_id = Uuid_gen.uuid () in
+      let apply title options =
+        Outliner_op.apply_ops conn
+          (edn_wire (Printf.sprintf
+             "[[:logseq.outliner/save-block-input [{:block/uuid %s :block/title %s} {}]]]"
+             (uuid_lit source) (qstr title)))
+          options
+      in
+      let source_entity () = Option.get (ent_at_uuid (db_of conn) source) in
+      let initial_title = ent_title_of (source_entity ()) in
+      ignore (apply "## Heading [[Alpha]] #sampletag"
+        (edn_wire (Printf.sprintf "{:db-sync/tx-id %s}" (uuid_lit tx_id))));
+      let expected = Printf.sprintf "Heading [[%s]] #[[%s]]" alpha tag in
+      let block = source_entity () in
+      check "raw title is UUID-normalized" (ent_title_of block = Some expected);
+      check "heading level is retained" (Ldb.int_value block "logseq.property/heading" = Some 2);
+      let refs = Ldb.ref_ents block "block/refs" |> List.map ent_uuid_of in
+      check "page and tag references use their existing IDs"
+        (List.mem alpha refs && List.mem tag refs);
+      check "inline tag is stored" (Ldb.ref_ents block "block/tags" |> List.map ent_uuid_of = [ tag ]);
+      let history = Option.get (Sync_client_op.get_local_tx_entry test_repo tx_id) in
+      check "persisted save is canonical"
+        (List.map (fun op -> wire_get_in op [ `I 0 ]) history.forward_outliner_ops
+        = [ Some (Wire.Keyword "save-block") ]);
+      ignore (Undo_redo.undo test_repo);
+      check "undo restores the original block" (ent_title_of (source_entity ()) = initial_title);
+      check "undo keeps the previously existing reference target"
+        (ent_at_uuid (db_of conn) alpha <> None);
+      ignore (Undo_redo.redo test_repo);
+      Alcotest.(check (option string)) "redo restores the same title"
+        (Some expected) (ent_title_of (source_entity ())))
+
+let test_raw_input_inventory_and_additional_tx () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let _, _, source = seed_page_parent_child () in
+      let _, page = Outliner_page.create_bang conn "Foo" () in
+      let _, tag = Outliner_page.create_bang conn "foo"
+          ~opts:(fun () -> Outliner_page.create (db_of conn) "foo" ~class_:true ()) () in
+      let page = Option.get page and tag = Option.get tag in
+      let save title =
+        Printf.sprintf "[:logseq.outliner/save-block-input [{:block/uuid %s :block/title %s} {}]]"
+          (uuid_lit source) (qstr title)
+      in
+      let query attr =
+        Ldb.string_value (Option.get (ent_at_uuid (db_of conn) source)) attr
+      in
+      let apply entries opts =
+        Outliner_op.apply_ops conn
+          (edn_wire ("[" ^ String.concat " " entries ^ "]")) (edn_wire opts)
+        |> ignore
+      in
+      apply [ save "[[Foo]] #foo [[2026-11-11]]" ] "{}";
+      let journal = "00000001-2026-1111-0000-000000000000" in
+      Alcotest.(check (option string)) "page, tag and default journal references keep distinct identities"
+        (Some (Printf.sprintf "[[%s]] #[[%s]] [[%s]]" page tag journal)) (query "block/title");
+      check "journal uses the desktop default title"
+        (Ldb.get_page (db_of conn) (String "Nov 11th, 2026") <> None);
+      apply [ save "first"; save "second" ] (Printf.sprintf
+          "{:additional-tx [[:db.fn/cas [:block/uuid %s] :block/title \"second\" \"after cut/paste\"]]}"
+          (uuid_lit source));
+      check "additional CAS runs once after both saves"
+        (query "block/title" = Some "after cut/paste"))
+
+let test_raw_input_rolls_back_derived_pages_and_replays_metadata () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let page_uuid, _, _ = seed_page_parent_child () in
+      let inserted = Uuid_gen.uuid () in
+      let tag = Option.get (Datascript.entity (db_of conn) (Ident "logseq.class/Task")) in
+      let insert = Printf.sprintf
+          "[:logseq.outliner/insert-blocks-input [[{:block/uuid %s :block/title \"[[Batch/Leaf]] #BatchTag\"}] %s {:keep-uuid? true}]]"
+          (uuid_lit inserted) (uuid_lit page_uuid) in
+      let tx_id = Uuid_gen.uuid () in
+      let apply property value =
+        Outliner_op.apply_ops conn
+          (edn_wire (Printf.sprintf "[%s [:batch-set-property [[%s] %s %d {}]]]"
+             insert (uuid_lit inserted) property value))
+          (edn_wire (Printf.sprintf "{:db-sync/tx-id %s}" (uuid_lit tx_id))) in
+      let before = db_of conn in
+      let rejected = try
+          ignore (apply ":user.property/missing-input-property" 1); false
+        with _ -> true in
+      check "failure aborts the batch" rejected;
+      check "failure leaves the live database intact" (db_of conn == before);
+      check "failure records no undo" (latest_undo_history_data () = None);
+      check "failure records no sync transaction"
+        (Sync_client_op.get_local_tx_entry test_repo tx_id = None);
+      ignore (apply ":block/tags" tag.id);
+      let snapshot db =
+        let block = Option.get (ent_at_uuid db inserted) in
+        let tag_ids = Ldb.ref_ents block "block/tags" |> List.map ent_uuid_of |> List.sort String.compare in
+        let leaf = Option.get (Ldb.get_page db (String "Batch/Leaf")) in
+        let inline = Option.get (Ldb.get_case_page db (String "BatchTag")) in
+        ent_title_of block, tag_ids, ent_uuid_of leaf, ent_uuid_of inline
+      in
+      let original = snapshot (db_of conn) in
+      let _, tags, _, inline = original in
+      check "inline and CLI metadata tags both survive" (tags = List.sort String.compare [ inline; ent_uuid_of tag ]);
+      let history = Option.get (Sync_client_op.get_local_tx_entry test_repo tx_id) in
+      check "content and companion datoms are recorded in replay order"
+        (List.map (fun op -> wire_get_in op [ `I 0 ]) history.forward_outliner_ops
+        = List.map (fun op -> Some (Wire.Keyword op)) [ "transact"; "insert-blocks"; "transact" ]);
+      let replay_conn = Datascript.conn_from_db { before with storage_ref = None } in
+      let flags = Db_tx.flags_of replay_conn in
+      flags.batch_tx <- true;
+      flags.skip_store <- true;
+      flags.skip_validate <- true;
+      let key = Datascript.listen replay_conn "raw-input-replay" ignore in
+      Db_tx.with_temp_conn_cleanup replay_conn key (fun () ->
+        ignore (Outliner_page.create_bang replay_conn "Remote change" ());
+        List.iter (fun op -> ignore (Sync_replay.replay_canonical_outliner_op replay_conn op None))
+          history.forward_outliner_ops;
+        check "canonical replay on a changed base restores the same UUIDs and metadata"
+          (snapshot (db_of replay_conn) = original));
+      ignore (Undo_redo.undo test_repo);
+      check "undo removes block and derived pages"
+        (ent_at_uuid (db_of conn) inserted = None
+         && Ldb.get_page (db_of conn) (String "Batch") = None
+         && Ldb.get_case_page (db_of conn) (String "BatchTag") = None);
+      ignore (Undo_redo.redo test_repo);
+      check "redo restores block, metadata and derived IDs" (snapshot (db_of conn) = original))
 
 let test_plain_insert_input_keeps_uuids_after_blank_child () =
   with_worker_conns (fun () ->
@@ -3027,6 +3200,14 @@ let cases =
       test_plain_insert_input_commits_and_replays_one_batch
   ; Alcotest.test_case "plain-insert-input-keeps-uuids-after-blank-child" `Quick
       test_plain_insert_input_keeps_uuids_after_blank_child
+  ; Alcotest.test_case "raw-input-preview-isolated" `Quick
+      test_raw_input_preview_isolated
+  ; Alcotest.test_case "raw-input-saves-canonical-content" `Quick
+      test_raw_input_saves_canonical_content
+  ; Alcotest.test_case "raw-input-inventory-and-additional-tx" `Quick
+      test_raw_input_inventory_and_additional_tx
+  ; Alcotest.test_case "raw-input-rolls-back-derived-pages-and-replays-metadata" `Quick
+      test_raw_input_rolls_back_derived_pages_and_replays_metadata
   ; Alcotest.test_case "undo-insert-retracts-added-entity-cleanly-test" `Quick
       test_undo_insert_retracts_added_entity_cleanly
   ; Alcotest.test_case "repeated-save-block-content-undo-redo-test" `Quick
