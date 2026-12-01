@@ -98,6 +98,7 @@ let hl_json image_paths (hl : Model.hl) : J.t =
   in
   J.object_list
     [ "id", J.string (Option.value hl.hl_id ~default:"")
+    ; "type", J.string (if hl.hl_image = None then "text" else "area")
     ; "page", J.number (float_of_int hl.hl_page)
     ; ( "color"
       , match hl.hl_color with
@@ -281,6 +282,7 @@ let attrs_of_view (v : view) : (string * string) list =
   ; "dashed", bool_str (Pdf_state.area_dashed ())
   ; "colored", bool_str (Pdf_state.hl_colored ())
   ; "automenu", bool_str (Pdf_state.auto_open_ctx ())
+  ; "last_color", !Pdf_state.last_color
   ; "hl_mode", bool_str !Pdf_state.highlight_mode
   ; "area_mode", bool_str !Pdf_state.area_mode
   ; "popout", bool_str (popout_uuid () <> None)
@@ -295,6 +297,7 @@ let attrs_of_view (v : view) : (string * string) list =
         ; "hl_mode", I18n.t "pdf/highlight-mode"
         ; "area_mode", I18n.t "pdf/area-highlight-mode"
         ; "copy-ref", I18n.t "pdf/copy-ref"
+        ; "copy-text", I18n.t "pdf/copy-text"
         ; "linked-ref", I18n.t "pdf/linked-ref"
         ; "annotations", I18n.t "pdf/annotations-page"
         ; "dashed", I18n.t "pdf/toggle-dashed"
@@ -440,6 +443,7 @@ let copy_hl_ref accepted hl =
 let add_hl hl =
   match get_view () with
   | Some accepted when can_annotate accepted.asset ->
+      Option.iter (fun color -> Pdf_state.last_color := color) hl.Model.hl_color;
       update_hls (fun hls -> hls @ [ hl ]);
       copy_hl_ref accepted hl
   | _ -> ()
@@ -447,6 +451,7 @@ let add_hl hl =
 let add_area_hl (j : J.t) =
   match get_view (), jstr j "png" with
   | Some accepted, Some b64 when can_annotate accepted.asset ->
+      Option.iter (fun color -> Pdf_state.last_color := color) (jstr j "color");
       let context =
         Pdf_assets.capture_write_context ~current:(view_current accepted) ()
       in
@@ -489,12 +494,13 @@ let color_hl id color =
         (fun hls ->
           List.map
             (fun (hl : Model.hl) ->
-              if hl.hl_id = Some id then
+              if hl.hl_id = Some id then begin
+                Pdf_state.last_color := color;
                 let hl' = { hl with Model.hl_color = Some color } in
                 write_for accepted (fun context ->
                     Pdf_assets.update_hl_block_for context hl');
                 hl'
-              else hl)
+              end else hl)
             hls)
   | None -> ()
 
