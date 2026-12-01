@@ -19,11 +19,17 @@
 (defn- evict-stale [buckets now evict-after]
   (if (<= (count buckets) max-bucket-keys)
     buckets
-    (into {}
-          (keep (fn [[k bucket]]
-                  (when (< (- now (:updated-at bucket)) evict-after)
-                    [k bucket])))
-          buckets)))
+    (let [kept (into {}
+                     (keep (fn [[k bucket]]
+                             (when (< (- now (:updated-at bucket)) evict-after)
+                               [k bucket])))
+                     buckets)]
+      (if (<= (count kept) max-bucket-keys)
+        kept
+        (->> kept
+             (sort-by (comp :updated-at val))
+             (take-last max-bucket-keys)
+             (into {}))))))
 
 (defn- take-token
   [{:keys [tokens updated-at]} limit period-ms now]
@@ -33,26 +39,30 @@
       [{:tokens (dec refilled) :updated-at now} true]
       [{:tokens refilled :updated-at now} false])))
 
-(defn- limit-fn [buckets limit period-ms evict-after]
+(defn- limit-fn [buckets limit period-ms evict-after clock]
   (fn [^js opts]
     (let [key (aget opts "key")
-          now (now-ms)
+          now (clock)
           success? (volatile! false)]
       (swap! buckets
              (fn [m]
                (let [cleaned (evict-stale m now evict-after)
                      bucket (get cleaned key {:tokens limit :updated-at now})
                      pair (take-token bucket limit period-ms now)
-                     next (first pair)
+                     next-bucket (first pair)
                      ok? (second pair)]
                  (vreset! success? ok?)
-                 (assoc cleaned key next))))
+                 (assoc cleaned key next-bucket))))
       (p/resolved (js-obj "success" @success?)))))
 
 (defn token-bucket-limiter
-  "Return a limiter with `limit` tokens that refill fully every `period-s` seconds."
-  [limit period-s]
-  (let [period-ms (* period-s 1000)
-        evict-after (* 2 period-ms)
-        buckets (atom {})]
-    (js-obj "limit" (limit-fn buckets limit period-ms evict-after))))
+  "Return a limiter with `limit` tokens that refill fully every `period-s` seconds.
+
+  Optional `clock` is a zero-arg function returning epoch milliseconds."
+  ([limit period-s]
+   (token-bucket-limiter limit period-s now-ms))
+  ([limit period-s clock]
+   (let [period-ms (* period-s 1000)
+         evict-after (* 2 period-ms)
+         buckets (atom {})]
+     (js-obj "limit" (limit-fn buckets limit period-ms evict-after clock)))))

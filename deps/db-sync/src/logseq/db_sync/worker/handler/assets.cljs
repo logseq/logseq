@@ -9,9 +9,7 @@
 
 (def max-asset-size common-config/max-asset-size)
 
-(defn- encrypted-asset-size [size]
-  ;; Transit framing and the base64-encoded ciphertext with its AES-GCM tag.
-  (+ 27 (* 4 (js/Math.ceil (/ (+ size 16) 3)))))
+(def encrypted-asset-size common-config/encrypted-asset-size)
 
 (defn- asset-put-options [content-type checksum asset-type]
   #js {:httpMetadata #js {:contentType (or content-type "application/octet-stream")}

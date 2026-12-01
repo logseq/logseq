@@ -26,7 +26,8 @@
   @#'authorization/*jwks-cache)
 
 (defn- reset-jwks-cache! []
-  (reset! (jwks-cache-atom) {:url nil :keys nil :fetched-at 0}))
+  (reset! (jwks-cache-atom) {:url nil :keys nil :fetched-at 0})
+  (reset! @#'authorization/*jwks-inflight nil))
 
 (defn- jwks-env []
   #js {"COGNITO_ISSUER" "https://issuer.test"
@@ -51,22 +52,25 @@
       (p/then (fn [_] "verified"))
       (p/catch (fn [e] (or (ex-message e) (.-message e))))))
 
-(defn- finish-async
-  "Keep the Node event loop alive until `p` settles, then call `done`.
-
-  Promesa thenables are not always native Promises; wrapping here prevents
-  the suite from exiting 0 while later tests still have work queued."
+(defn- <finish-async
+  "Keep the Node event loop alive until `p` settles, then call `done`."
   [done restore! p]
-  (-> (js/Promise.resolve p)
-      (.catch (fn [error]
-                (is false (str error))
-                nil))
-      (.finally (fn []
-                  (-> (js/Promise.resolve (restore!))
-                      (.catch (fn [error]
-                                (is false (str error))
-                                nil))
-                      (.finally (fn [] (done))))))))
+  (let [keepalive (js/setTimeout
+                   (fn []
+                     (is false "async test timed out")
+                     (done))
+                   15000)]
+    (-> (js/Promise.resolve p)
+        (.catch (fn [error]
+                  (is false (str error))
+                  nil))
+        (.finally (fn []
+                    (js/clearTimeout keepalive)
+                    (-> (js/Promise.resolve (restore!))
+                        (.catch (fn [error]
+                                  (is false (str error))
+                                  nil))
+                        (.finally (fn [] (done)))))))))
 
 (defn- temp-dir []
   (.mkdtempSync fs (node-path/join (os/tmpdir) "db-sync-bounds-")))
@@ -84,7 +88,7 @@
                            (swap! fetch-count inc)
                            (js/Promise.resolve (mock-jwks))))]
            (reset-jwks-cache!)
-           (finish-async
+           (<finish-async
             done
             #(aset js/globalThis "fetch" original)
             (p/let [first-error (verify-error-message (unsigned-jwt "kid-a") env)
@@ -107,7 +111,7 @@
                            (swap! fetch-count inc)
                            (js/Promise.resolve (mock-jwks))))]
            (reset-jwks-cache!)
-           (finish-async
+           (<finish-async
             done
             #(aset js/globalThis "fetch" original)
             (p/let [_ (verify-error-message (unsigned-jwt "kid-a") env)
@@ -117,6 +121,37 @@
               (is (= "kid" after-wait))
               (is (= 2 @fetch-count)
                   "legitimate rotation can still force-refresh after the interval"))))))
+
+(deftest failed-jwks-fetch-is-coalesced-and-throttled
+  (async done
+         (let [fetch-count (atom 0)
+               reject-fetch (atom nil)
+               env (jwks-env)
+               original (install-fetch!
+                         (fn [_url]
+                           (swap! fetch-count inc)
+                           (js/Promise.
+                            (fn [_resolve reject]
+                              (reset! reject-fetch reject)))))]
+           (reset-jwks-cache!)
+           (<finish-async
+            done
+            #(aset js/globalThis "fetch" original)
+            (let [p1 (verify-error-message (unsigned-jwt "kid-a") env)
+                  p2 (verify-error-message (unsigned-jwt "kid-b") env)]
+              (p/let [_ (js/Promise. (fn [resolve] (js/setTimeout resolve 0)))
+                      _ (is (= 1 @fetch-count)
+                            "concurrent verifications share one JWKS fetch")
+                      _ (@reject-fetch (js/Error. "jwks down"))
+                      first-error p1
+                      second-error p2
+                      third-error (verify-error-message (unsigned-jwt "kid-c") env)]
+                (is (= "jwks" first-error))
+                (is (= "jwks" second-error))
+                (is (= "kid" third-error)
+                    "cooldown after a failed fetch returns without contacting JWKS")
+                (is (= 1 @fetch-count)
+                    "a failed fetch still starts the refresh cooldown")))))))
 
 (deftest jwks-fetch-timeout-becomes-a-jwks-error
   (async done
@@ -135,7 +170,7 @@
                    (let [controller (js/AbortController.)]
                      (.abort controller)
                      (.-signal controller))))
-           (finish-async
+           (<finish-async
             done
             (fn []
               (set! (.-timeout js/AbortSignal) original-timeout)
@@ -147,8 +182,9 @@
 
 (deftest token-bucket-limiter-enforces-per-key-burst-and-refill
   (async done
-         (let [^js limiter (rate-limit/token-bucket-limiter 2 0.001)]
-           (finish-async
+         (let [now (atom 0)
+               ^js limiter (rate-limit/token-bucket-limiter 2 60 (fn [] @now))]
+           (<finish-async
             done
             (fn [])
             (p/let [a (.limit limiter #js {:key "pat-1"})
@@ -159,14 +195,14 @@
               (is (true? (aget b "success")))
               (is (false? (aget c "success")))
               (is (true? (aget other "success")))
-              (p/let [_ (js/Promise. (fn [resolve] (js/setTimeout resolve 5)))
-                      d (.limit limiter #js {:key "pat-1"})]
+              (reset! now 60000)
+              (p/let [d (.limit limiter #js {:key "pat-1"})]
                 (is (true? (aget d "success")))))))))
 
 (deftest node-server-wires-cloudflare-matching-semantic-limiters
   (async done
          (let [stop-server! (atom nil)]
-           (finish-async
+           (<finish-async
             done
             (fn []
               (when-let [stop! @stop-server!]
@@ -181,50 +217,43 @@
                     results (p/loop [n 0 latest nil]
                               (if (= n (inc rate-limit/semantic-read-limit))
                                 latest
-                                (p/let [next (.limit read #js {:key "burst:read"})]
-                                  (p/recur (inc n) next))))]
+                                (p/let [next-result (.limit read #js {:key "burst:read"})]
+                                  (p/recur (inc n) next-result))))]
               (is (fn? (.-limit read)))
               (is (fn? (.-limit write)))
               (is (true? (aget allowed "success")))
               (is (false? (aget results "success"))
                   "the 121st read in one window is rejected"))))))
 
-(deftest asset-get-streams-and-respects-max-asset-size
+(deftest asset-get-streams-and-respects-stored-size-cap
   (async done
          (let [dir (temp-dir)
                bucket (assets/make-bucket dir)
                payload (js/Uint8Array. #js [9 8 7 6])
-               orig-create-read-stream (.-createReadStream fs)
-               stream-paths (atom [])]
-           (set! (.-createReadStream fs)
-                 (fn [path opts]
-                   (swap! stream-paths conj path)
-                   (if (some? opts)
-                     (orig-create-read-stream path opts)
-                     (orig-create-read-stream path))))
-           (finish-async
+               original-max assets/max-asset-size]
+           (<finish-async
             done
             (fn []
-              (set! (.-createReadStream fs) orig-create-read-stream)
+              (set! assets/max-asset-size original-max)
               (.rmSync fs dir #js {:recursive true :force true}))
             (p/let [_ (.put bucket "graph/a.bin" payload #js {})
                     stored (.get bucket "graph/a.bin")
                     body (.-body stored)
                     stored-bytes (<stream-bytes body)
-                    original-max assets/max-asset-size
-                    oversized (do
-                                (set! assets/max-asset-size 2)
-                                (-> (.get bucket "graph/a.bin")
-                                    (p/finally (fn []
-                                                 (set! assets/max-asset-size original-max)))))]
+                    _ (set! assets/max-asset-size 2)
+                    encoded-ok (.get bucket "graph/a.bin")
+                    encoded-bytes (<stream-bytes (.-body encoded-ok))
+                    _ (.put bucket "graph/big.bin" (js/Uint8Array. 60) #js {})
+                    oversized (.get bucket "graph/big.bin")]
               (is (instance? js/ReadableStream body))
               (is (= 4 (.-size stored)))
               (is (= 4 (.-byteLength stored-bytes)))
               (is (= 9 (aget stored-bytes 0)))
               (is (= 6 (aget stored-bytes 3)))
+              (is (= 4 (.-byteLength encoded-bytes))
+                  "encoded assets may exceed the plaintext cap and still download")
               (is (nil? oversized)
-                  "oversized files are not opened for download")
-              (is (= 1 (count @stream-paths))))))))
+                  "files above the encrypted stored cap are not opened"))))))
 
 (deftest node-asset-handler-does-not-buffer-stream-bodies
   (async done
@@ -233,7 +262,7 @@
                        #js {:start (fn [controller]
                                      (.enqueue controller payload)
                                      (.close controller))})]
-           (finish-async
+           (<finish-async
             done
             (fn [])
             (p/let [out (#'assets-handler/<body-with-known-length stream 4)]

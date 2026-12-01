@@ -14,6 +14,7 @@
 (def ^:private token-ttl-ms (* 60 60 1000))
 
 (defonce ^:private *jwks-cache (atom {:url nil :keys nil :fetched-at 0}))
+(defonce ^:private *jwks-inflight (atom nil))
 (defonce ^:private *token-cache-state
   (atom {:tokens {}
          :expiry-queue cljs.core/PersistentQueue.EMPTY}))
@@ -69,35 +70,60 @@
         jwks-keys (:keys cache)
         fetched-at (:fetched-at cache)
         same-url? (= cached-url url)
+        recent-attempt? (and same-url?
+                             (pos? fetched-at)
+                             (< (- now fetched-at) jwks-force-refresh-min-interval-ms))
         fresh? (and (not force?)
                     same-url?
                     jwks-keys
-                    (< (- now fetched-at) jwks-ttl-ms))
-        force-throttled? (and force?
-                              same-url?
-                              jwks-keys
-                              (< (- now fetched-at) jwks-force-refresh-min-interval-ms))]
-    (when (and jwks-keys (or fresh? force-throttled?))
-      jwks-keys)))
+                    (< (- now fetched-at) jwks-ttl-ms))]
+    (cond
+      fresh?
+      jwks-keys
 
-(defn- fetch-jwks-keys [url now]
-  (-> (p/let [jwks-resp (.fetch js/globalThis url #js {:signal (jwks-fetch-signal)})
-              _ (when-not (.-ok jwks-resp) (throw (ex-info "jwks" {})))
-              jwks (.json jwks-resp)
-              jwks-keys (or (aget jwks "keys") #js [])]
-        (reset! *jwks-cache {:url url :keys jwks-keys :fetched-at now})
-        jwks-keys)
-      (p/catch (fn [error]
-                 (p/rejected (if (= "jwks" (ex-message error))
-                               error
-                               (ex-info "jwks" {:cause error})))))))
+      (and force? recent-attempt?)
+      (or jwks-keys #js [])
+
+      (and (not force?) recent-attempt? (nil? jwks-keys))
+      #js []
+
+      :else
+      nil)))
+
+(defn- remember-jwks-attempt! [url now jwks-keys]
+  (reset! *jwks-cache {:url url :keys jwks-keys :fetched-at now}))
+
+(defn- <fetch-jwks-keys [url now]
+  (let [inflight @*jwks-inflight]
+    (if (and inflight (= url (:url inflight)))
+      (:p inflight)
+      (let [p (-> (p/let [jwks-resp (.fetch js/globalThis url #js {:signal (jwks-fetch-signal)})
+                          _ (when-not (.-ok jwks-resp) (throw (ex-info "jwks" {})))
+                          jwks (.json jwks-resp)
+                          jwks-keys (or (aget jwks "keys") #js [])]
+                    (remember-jwks-attempt! url now jwks-keys)
+                    jwks-keys)
+                  (p/catch (fn [error]
+                             (swap! *jwks-cache
+                                    (fn [cache]
+                                      {:url url
+                                       :keys (when (= url (:url cache)) (:keys cache))
+                                       :fetched-at now}))
+                             (p/rejected (if (= "jwks" (ex-message error))
+                                           error
+                                           (ex-info "jwks" {:cause error})))))
+                  (p/finally (fn []
+                               (when (= url (:url @*jwks-inflight))
+                                 (reset! *jwks-inflight nil)))))]
+        (reset! *jwks-inflight {:url url :p p})
+        p))))
 
 (defn- get-jwks-keys
   [url & {:keys [force?]}]
   (let [now (get-now-ms)]
     (if-let [jwks-keys (cached-jwks-keys url now force?)]
       (p/resolved jwks-keys)
-      (fetch-jwks-keys url now))))
+      (<fetch-jwks-keys url now))))
 
 (defn- base64url->uint8array [input]
   (let [pad (if (pos? (mod (count input) 4))
