@@ -18,18 +18,31 @@
  (action (copy host_platform.windows.ml.in %{target})))
 
 (rule
+ (target native_font_data.ml)
+ (enabled_if (= %{system} macosx))
+ (deps embed_fonts.py
+  (:files (glob_files ../assets/fonts/*.ttf)
+          (glob_files ../assets/fonts/*.LICENSE.txt)))
+ (action (with-stdout-to %{target} (run python3 embed_fonts.py %{files}))))
+
+(rule
+ (target native_font_data.ml)
+ (enabled_if (<> %{system} macosx))
+ (action (write-file %{target} "let files = []\n")))
+
+(rule
  (target host_c_flags.sexp)
  (action
   (with-stdout-to %{target}
    (bash
-    "flags=$(pkg-config --cflags sdl3 libwebpdemux libwebp) || exit; case '%{system}' in linux) fontconfig_flags=$(pkg-config --cflags fontconfig) || exit; jpeg_flags=$(pkg-config --cflags libjpeg) || exit; flags=\"$flags $fontconfig_flags $jpeg_flags\";; esac; printf '(%s)' \"$flags\""))))
+    "flags=$(pkg-config --cflags sdl3 libwebpdemux libwebp) || exit; case '%{system}' in linux) codec_flags=$(pkg-config --cflags fontconfig libjpeg libpng lcms2) || exit; flags=\"$flags $codec_flags\";; esac; printf '(%s)' \"$flags\""))))
 
 (rule
  (target host_link_flags.sexp)
  (action
   (with-stdout-to %{target}
    (bash
-    "printf '('; case '%{system}' in macosx) printf ' -cclib -lobjc -cclib -framework -cclib CoreGraphics -cclib -framework -cclib CoreFoundation -cclib -framework -cclib Security -cclib -framework -cclib ImageIO -cclib -framework -cclib PDFKit -cclib -framework -cclib QuartzCore -cclib -framework -cclib IOSurface';; linux) flags=$(pkg-config --libs fontconfig) || exit; jpeg_flags=$(pkg-config --libs libjpeg) || exit; flags=\"$flags $jpeg_flags\"; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ' -cclib -ldl';; esac; if [ '%{os_type}' = Win32 ]; then flags=$(pkg-config --libs-only-L --libs-only-l sdl3) || exit; flags=\"$flags -lole32 -luuid -lcomctl32\"; else flags=$(pkg-config --libs sdl3) || exit; fi; webp_flags=$(pkg-config --libs libwebpdemux libwebp) || exit; flags=\"$flags $webp_flags\"; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ')'"))))
+    "printf '('; case '%{system}' in macosx) printf ' -cclib -lobjc -cclib -framework -cclib CoreGraphics -cclib -framework -cclib CoreFoundation -cclib -framework -cclib Security -cclib -framework -cclib ImageIO -cclib -framework -cclib PDFKit -cclib -framework -cclib QuartzCore -cclib -framework -cclib IOSurface';; linux) flags=$(pkg-config --libs fontconfig libjpeg libpng lcms2) || exit; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ' -cclib -ldl';; esac; if [ '%{os_type}' = Win32 ]; then flags=$(pkg-config --libs-only-L --libs-only-l sdl3) || exit; flags=\"$flags -lole32 -luuid -lcomctl32\"; else flags=$(pkg-config --libs sdl3) || exit; fi; webp_flags=$(pkg-config --libs libwebpdemux libwebp) || exit; flags=\"$flags $webp_flags\"; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ')'"))))
 
 (rule
  (copy ../native/native_embed.ml native_embed.ml))
@@ -40,7 +53,8 @@
 (library
  (name logseq_ocaml_host_platform)
  (wrapped false)
- (modules host_platform)
+ (modules host_platform native_font_data)
+ (private_modules native_font_data)
  (libraries logseq_native_entry lui.text lui.text_pango lui.text_dwrite
    lui.shell lui.shell_linux lui.shell_windows lui.a11y lui.ax_linux
    lui.window_linux unix)
@@ -106,6 +120,10 @@
 (test
  (name native_fetch_test)
  (modules native_fetch_test)
+ (action
+  (run python3 -c
+   "import os, subprocess, sys, tempfile\nwith tempfile.TemporaryDirectory(prefix='native-fetch-test-') as root:\n env = dict(os.environ, LOGSEQ_UI_STATE_DIR=root)\n sys.exit(subprocess.call([sys.argv[1]], env=env))"
+   %{exe:native_fetch_test.exe}))
  (libraries logseq_ui_native logseq_native_host_services))
 
 (test

@@ -184,13 +184,19 @@ HTTP 404 for the page. The production build restored a Keychain session
 created during diagnostic sign-in. The initial generic sign-in error remains
 unexplained. The test signed out and verified local cleanup.
 
-Linux and Windows still upload only the base image. Linux can build on the
-bundled PNG encoder, linked libjpeg and runtime-loaded libwebp. Windows can use
-WIC for PNG and JPEG, with a bundled WebP codec for consistent availability.
-Both ports need the same orientation, dimensions, format and upload checks as
-macOS. The public renderer also needs to advertise only uploaded variants with
-verified widths. This covers original-only clients and animated files, and avoids
-using a longest-edge cap as the width of an image with missing dimensions.
+Linux generates still-image variants with libpng, libjpeg and runtime-loaded
+libwebp. Little CMS converts embedded ICC colors to sRGB before scaling,
+matching the browser canvas color space. Linux publishes the first animation
+frame of APNG and animated WebP on the full image canvas, matching Chromium.
+For APNG, the IDAT image counts only if it is also the first animation frame.
+Pixels outside a partial first frame stay transparent. Neither a separate
+APNG poster nor a WebP animation background contributes pixels. The base URL
+uses the largest still variant. WebP falls back to the original if a required
+runtime library is missing.
+Windows still uploads only the base image. The public renderer needs to
+advertise only uploaded variants with verified widths. This covers original-only
+clients and files, and avoids using a longest-edge cap as the width of an image
+with missing dimensions.
 The original-image fallback at variant URLs was closed in
 [#14346](https://github.com/logseq/logseq/pull/14346) because it could serve
 images whose widths differed from their descriptors.
@@ -364,6 +370,68 @@ the bitmap atlas still in use.
 [macos-parity-logseq]: https://github.com/logseq/logseq/commit/113fcf3844ff69e7d4eda3c9578e0b9f761e3141
 [macos-parity-lui]: https://github.com/logseq/lui/commit/7ab3514669e0eb82b7e3f6e4475b8c6f8b0efba6
 
+#### WebKit comparison and rasterization controls
+
+At 1× on macOS 26.6.2, the Safari system WebKit framework rendered a
+snapshot of the Chromium fixture's DOM and styles. Replacing the Web fonts
+with the exact Inter TTFs used by Metal produced byte-identical WebKit
+screenshots in both themes. With the usual font smoothing, WebKit also
+showed the dark mixed h2 edge at y=447.
+
+| Renderer | Pages coverage, light / dark | Dark mixed h3 to h2 gap | Dark h2 edge channel delta at y=447 |
+| --- | ---: | ---: | ---: |
+| SDL/Metal | 180.229 / 214.950 | 13 px | 39 |
+| Chromium `refactor/lui` | 176.368 / 211.558 | 14 px | 2 |
+| WebKit, default smoothing | 180.544 / 214.051 | 13 px | 28 |
+| WebKit, `-webkit-font-smoothing: antialiased` | 159.244 / 158.336 | 14 px | 0 |
+
+All Chromium comparisons in this section use the `refactor/lui` capture.
+The earlier Chromium master Pages coverage was 158.899 / 159.124.
+
+At the captured Metal glyph positions, enabling Core Graphics subpixel
+quantization left both mixed h2 masks unchanged. Disabling fractional
+positioning kept the dark edge at 39 and increased Pages RGB error against
+Chromium to 20,986 / 19,545. Drawing into a transparent sRGB context kept
+Pages coverage identical and moved the dark edge to 40. Disabling
+antialiasing removed the edge but increased Pages error to 40,899 / 36,560.
+The earlier offscreen 2× Metal measurement matched the Chromium gap at
+29 device pixels. A real 2× window was unavailable.
+
+At the captured positions, the extra row in Metal comes from the dot of
+the 24 px Inter Black `i` in “heading”. At (461, 447), direct CoreText
+changes the background RGB (0, 43, 54) to (39, 76, 85). With
+the same foreground, background, and glyph positions, toggling
+`CGContextSetShouldSmoothFonts` from on to off reduced the maximum edge
+channel delta from 39 to 0. The same toggle reduced direct-draw Pages
+coverage from 180.724 / 214.375 to 159.493 / 158.300 and increased dark
+mixed h2 RGB error against Chromium from 56,574 to 103,611.
+
+On Logseq `678275c473` at 1×, Metal and Chromium 158 used the same heading
+line heights (22.08 px for h3 and 33.12 px for h2) and the same 600 and 900
+Inter weights. Chromium's baseline positions (429.078 and 467.125 px)
+round to Metal's measured device baselines (429 and 467 px). The h2 box
+top and height differ by 0.125 px. Both paint the rule at y=479.
+Moving the h2 in Chromium from −0.50 to +0.375 CSS px
+left its glyph pixels identical. At +0.50 px, the ink moved down one row.
+
+With smoothing enabled, applying Chromium's fractional baseline offsets
+in a CoreText replay reduced the dark top-row channel delta from 39 to
+19 and kept the gap at 13 px. Moving only the Metal h2 down 0.25 px
+produced a 14 px gap at a maximum-channel delta threshold of 10. The shift
+increased the sum of absolute RGB channel differences across the h2 from
+56,553 to 62,796 in dark mode and from 71,637 to 121,464 in light mode.
+These measurements locate the extra ink row in the smoothed glyph mask
+at the aligned baseline, so keep the current heading placement.
+
+Keep font smoothing enabled in the macOS [CoreText rasterizer]. This
+keeps the 13 px dark ink gap measured with WebKit's default smoothing and
+preserves Pages coverage. Logseq's device-pixel baseline rounding is
+independent of this rasterization setting. The browsers produce
+different reference pixels for the same 1× fixture, so a single output
+cannot exactly match both.
+
+[CoreText rasterizer]: https://github.com/logseq/lui/blob/b67b1684693b7af88fac992d069ebb8b43f844df/platform/native/lui_text/lui_text_coretext.c#L1057-L1084
+
 ### macOS live resize follow-up
 
 On the same SDL/Metal build, vertical, horizontal and diagonal drags showed
@@ -471,6 +539,41 @@ of the light fixture had zero black-background candidates (at least half
 the crop below grayscale level 43). The reported black background remains
 unreproduced in these regions. None of the tested changes was retained.
 
+#### SDL version guard follow-up
+
+On Logseq `678275c473` and LUI `b67b1684693`, signed arm64 builds paired
+the same host code with SDL 3.2.30 and 3.4.20. The 3.2.30 path retains
+SDL's drawable-size watcher and the synchronous drain. On 3.4.20 the
+host disables the watcher, leaves drawable sizing to Metal, anchors the
+layer contents at the top left over the theme clear color, and skips
+the drain. At 1×, each held pass repeated the same corner drag six times
+with 408 px horizontal and/or 260 px vertical travel in about 0.4 s
+per stroke. The 60 fps scan counted these scaling candidates.
+
+| SDL and theme | Horizontal | Vertical | Diagonal |
+| --- | ---: | ---: | ---: |
+| 3.2.30 dark | 4 / 345 | 0 / 353 | 0 / 354 |
+| 3.2.30 light | 0 / 353 | 0 / 352 | 1 / 352 |
+| 3.4.20 dark | 0 / 346 | 0 / 353 | 0 / 358 |
+| 3.4.20 light | 0 / 354 | 0 / 357 | 0 / 353 |
+
+The horizontal dark candidates on SDL 3.2.30 had a 267 px title against
+the 265 px reference. The light diagonal candidate had a 272 px title.
+The right, bottom and interior scans found no black candidates using a
+50% crop-area threshold below grayscale level 18 (dark) or 43 (light).
+The 427 post-release samples had no scaling candidates, and all four runs
+returned to identical idle pixels at 1280×960.
+
+During diagonal movement, the p95 right and bottom deviations from the
+2 px corner grab offset were 45/29 px on 3.2.30 and 34/22 px on 3.4.20 in
+dark mode, and 46/29 px and 45/28 px in light mode. These compare each
+posted drag position with the immediately queried WindowServer bounds.
+They include input dispatch delay and are distinct from the in-process
+AppKit timing samples above. The runs validate the bundled runtime's
+scaling behavior on this fixture. They do not isolate the remaining
+edge lag to a particular stage of the compositor pipeline. Retina and
+cross-display resizing remain untested.
+
 ## Additional runtime smoke results after the fixes
 
 Passed:
@@ -503,6 +606,7 @@ Follow-up runtime results:
 
 - Code-block slash-command focus is fixed in this branch: native now installs the textarea-backed code-editor focus provider, so choosing Code block focuses the mounted editor and immediate typing lands without an extra click. Real macOS validation also preserved ordinary editing focus, middle/blank hit testing, and Escape blur. Code blocks now use CodeMirror ML; remaining richness gaps are limited to folds/decorations and catalog-documented dialect differences.
 - Passed on Linux: WAV/MP3 playback, pause, seek, and live time/progress repaint render through native media controls in an isolated graph. MP4/H.264 continuous playback passes after slaving the pipeline to the system clock; the earlier stall was the frozen PulseAudio clock on the headless validation host, not a decoder problem. Remaining caveat: MP4 playback startup took about 2–3 seconds in the headless PulseAudio validation VM; the Windows platform backend remains unimplemented; macOS video plays visually through LUI media and its audio track is now routed through the merged AVPlayer-backed transport; physical audible output remains unverified on the headless validation host.
+- A macOS VM with no Core Audio output device imported a valid eight-second PCM WAV byte for byte. Standalone AVFoundation opened the same file and decoded PCM. Its output node reported zero channels at 0 Hz, and starting AVAudioEngine failed with code 560227702 (`canPerformIO`). The native player now distinguishes missing media files, load failures, and unavailable audio output. When output is unavailable, the audio engine reports that condition before attempting to decode the file.
 - Failed: custom CSS text entry accepted `body { background: red !important; }`, but no visual change occurred.
 - Passed with caveat: block context-menu ArrowDown/Enter opened `Open in sidebar`. The later ArrowLeft/ArrowRight, Shift+Tab, and repeated-Tab failures in this bullet were historical pre-fix results; they are superseded by the fixed context-menu keyboard row above. Restoration of the previously focused element is fixed; deeper non-picker nested-list traversal is validated for the single level this surface exposes (see the context-menu keyboard row).
 - Failed before later fixes: math remained raw `x^2` and calculator showed only a shell without evaluation; both results are superseded by the fixed rows above. The later macro matrix also superseded the initial `{{youtube abcdef12345}}` probe: macro parsing is shared, shell geometry/warning/icon visibility fixes are runtime-verified, and provider playback itself is covered by the embedded-video row.
@@ -925,6 +1029,30 @@ visible ink bounds and baseline.
   Native Retina output, other native platforms, and full master app zoom
   remain unverified.
 
+## Direct HTTP(S) video assets
+
+Master (`f082a8891c`) and the shared Web UI give the asset URL to an
+HTML video element with browser controls. The native host at `87016ac276`
+sent the same asset to its local-file media path. Clicking Play on an
+8-second H.264 MP4 served over loopback stayed at 0:00 and sent no HTTP
+request. Referencing the identical file on disk displayed a decoded frame.
+Chromium 154 using master's video element markup passed play, pause, seek,
+resume, and end of stream against the loopback fixture.
+
+The native host now plays direct HTTP(S) video assets in an HTML video
+element inside its retained webview. On arm64 macOS 26.6.2 (25G83) with
+SDL/Metal, WKWebView requested byte ranges and displayed moving frames.
+Playback paused at 7.833 s, sought back to 4.417 s, and resumed to the end.
+Navigating away while playing destroyed the webview. Returning created a
+new player, fetched the asset again, and replayed it. The local-file control
+also played through the native decoder. Both runs used isolated graphs.
+Direct URL playback on Linux and Windows, and formats beyond the H.264
+control, remain unverified.
+
+In the same macOS run, the separate hosted YouTube embed reported ready
+at its requested 30-second offset. YouTube showed its sign-in challenge
+after Play, so this run did not verify advancing YouTube playback.
+
 ## Linux Wayland hosted YouTube playback
 
 On Ubuntu 22.04.5 LTS with nested software Weston (Pixman, XWayland disabled, and `DISPLAY` unset in the clients), the hosted YouTube player stayed black with the stock GStreamer plugins. Adding Ubuntu's `gstreamer1.0-libav` to the test processes restored playback without rebuilding Logseq or WPE.
@@ -970,6 +1098,14 @@ The plugin exposed `avdec_h264` and was mapped in both WebKit web processes.
 The comparison used the same process-local override as the Weston test.
 GL, compositing, sandbox settings, and host binaries stayed the same.
 The exact codec selected by YouTube remains unverified.
+
+The experimental Linux archive delegates WebKit and GStreamer plugin
+discovery to the installed distribution stack. On Debian and Ubuntu,
+install `gstreamer1.0-libav` and verify that
+`gst-inspect-1.0 avdec_h264` reports the decoder. A future Debian package
+can declare the dependency in its package metadata. The current release
+archive has no package-manager dependency field. See the
+[Linux distribution notes](../ocaml_host/README-linux.md).
 
 ## Surfaces not tested or only partially tested
 

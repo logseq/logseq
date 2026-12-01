@@ -914,16 +914,26 @@ let stroke_of ev =
           else if binding_known physical_stroke then Some physical_stroke
           else Some semantic
 
+let title_tab_traversal ev =
+  ev_key ev = "Tab" && not (mods ev || ev.Ui_services.alt)
+  && S.selection_scope () = "main"
+  && (let selected = S.selected () in
+      match S.String_set.choose_opt selected with
+      | Some uuid ->
+          S.String_set.equal selected (S.String_set.singleton uuid)
+          && A.anchor_is_page_title uuid
+      | None -> false)
+
 (* gate per cljs category: editor/* ids are owned by the per-mode key
    paths (on_editor_key / on_normal_key) — the chord layer only needs
    them when a sequence crosses into chords those paths can't see;
    while editing, non-editor commands still fire (global-prevent-default)
    except the non-editing-only set *)
-let chord_may_run ~target ~control editing cid =
+let chord_may_run ~target ~control ~title_tab editing cid =
   if editing && (cid = "editor/copy" || cid = "editor/cut") then false
   else if cid = "editor/indent" || cid = "editor/outdent" then
-    not control && (S.editing () <> None || not (S.String_set.is_empty (S.selected ()))
-                    || !S.pending_focus <> None)
+    not control && (S.editing () <> None || !S.pending_focus <> None
+                    || (S.selection_active () && not title_tab))
   else if control && cid = "editor/select-all-blocks" then false
   else if cid = "editor/select-parent" then
     not control
@@ -1032,9 +1042,11 @@ let on_global_key ev =
             || S.editing () <> None
           in
           let control = control_target ev in
+          let title_tab = title_tab_traversal ev in
           let tbl = List.filter (fun (binding, cid) ->
             (is_prefix cand binding || is_prefix single binding)
-            && chord_may_run ~target:ev.Ui_services.target ~control editing cid) tbl in
+            && chord_may_run ~target:ev.Ui_services.target ~control
+                 ~title_tab:(title_tab && binding = single) editing cid) tbl in
           let tbl = if palette_open () then
               List.filter (fun (_, cid) -> cid = "go/search" || cid = "command-palette/toggle") tbl
             else tbl in
@@ -1044,8 +1056,7 @@ let on_global_key ev =
               | "editor/select-parent", Some e -> not (whole_selected e.S.model)
               | _ -> false
             in
-            if not yield_to_editor
-               && chord_may_run ~target:ev.Ui_services.target ~control editing cid then begin
+            if not yield_to_editor then begin
               ev.Ui_services.prevent_default ();
               ev.Ui_services.stop_immediate ();
               if cid = "go/search" && palette_open () then
@@ -1107,6 +1118,7 @@ let blocked_default ~control ev =
   | None -> false
   | Some stroke ->
       let editing = is_editable_target ev.Ui_services.target || Option.is_some (S.editing ()) in
+      let title_tab = title_tab_traversal ev in
       Keymap_data.current_items () |> Keymap_data.unique_rows
       |> List.exists (fun row ->
           let cid = Keymap_data.command_id row.Keymap_data.title in
@@ -1118,7 +1130,7 @@ let blocked_default ~control ev =
           in
           Keymap_data.custom row && contains (Keymap_data.default_shortcut cid)
           && not (contains (Keymap_data.effective_shortcut cid))
-          && chord_may_run ~target:ev.Ui_services.target ~control editing cid)
+          && chord_may_run ~target:ev.Ui_services.target ~control ~title_tab editing cid)
 
 let on_normal_key ev =
   let key = ev_key ev in
@@ -1179,7 +1191,11 @@ let on_normal_key ev =
   | "ArrowDown" when selected () ->
       ev.Ui_services.prevent_default ();
       A.move_selection_focus false
-  | "Tab" when selected () ->
+  | "Tab" when title_tab_traversal ev ->
+      (* Let Tab leave the title so the next key belongs to the newly
+         focused control. Return can still reopen a selected title. *)
+      A.clear_selection ()
+  | "Tab" when selected () && not (mods ev || alt) ->
       ev.Ui_services.prevent_default ();
       A.indent_or_outdent ~indent:(not shift)
   | "Enter" when mods ev ->
@@ -2200,7 +2216,7 @@ let on_paste ev =
     if editor_target && ev.Ui_services.has_files then begin
       ev.Ui_services.prevent_default ();
       ev.Ui_services.stop_immediate ();
-      A.upload_file_snapshots ev.Ui_services.files
+      !(A.upload_file_snapshots) ev.Ui_services.files
     end else if editor_target then
       let cached = !(S.clipboard) in
       let text = ev.Ui_services.clipboard_get "text/plain"

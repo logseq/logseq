@@ -5,7 +5,25 @@ let platform_code = 1
 module Text = Lui_text
 
 external register_font_directory : string -> unit = "logseq_native_register_fonts"
-let register_font_directories = List.iter register_font_directory
+
+let register_font_directories directories =
+  let files = Native_font_data.files in
+  let complete dir =
+    List.for_all (fun (name, _) -> Sys.file_exists (Filename.concat dir name)) files
+  in
+  match List.find_opt complete directories with
+  | Some dir -> register_font_directory dir
+  | None ->
+    (* CoreText resolves registered file URLs lazily. Keep these private
+       copies available until the process exits. *)
+    let dir = Filename.temp_dir "logseq-native-fonts-" "" in
+    let path name = Filename.concat dir name in
+    at_exit (fun () ->
+      List.iter (fun (name, _) -> try Sys.remove (path name) with Sys_error _ -> ()) files;
+      try Unix.rmdir dir with Unix.Unix_error _ -> ());
+    List.iter (fun (name, data) ->
+      Out_channel.with_open_bin (path name) (fun out -> output_string out data)) files;
+    register_font_directory dir
 
 module Shell = struct
   include Lui_shell

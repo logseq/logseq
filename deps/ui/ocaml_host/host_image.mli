@@ -21,7 +21,10 @@ val finish_animation : animation -> unit
 (* Also release the displayed canvas's reservation once the resource retires. *)
 val close_animation : animation -> unit
 
-(* Encode an orientation-correct thumbnail in the requested PNG, JPEG or WebP
-   format on macOS. [size] caps the longest edge without upscaling. Return
-   [None] for an animated source so the publisher can keep the original. *)
+val supports_publish_variants : bool
+
+(* Encode an orientation-correct PNG, JPEG or WebP thumbnail on macOS or
+   Linux. [size] caps the longest edge without upscaling. Return [None] when
+   the publisher should keep the original. On Linux, animated PNG and WebP
+   use their first frame when their codecs are available. *)
 val publish_variant : mime:string -> size:int -> bytes -> bytes option

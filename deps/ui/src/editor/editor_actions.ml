@@ -4120,17 +4120,19 @@ let save_one_asset upload pfs ~first
   let* () = Platform.pfs_write_file pfs (dir ^ "/" ^ uuid ^ "." ^ ext) u8 in
   Js.Promise.resolve (Some (asset_block_map ~uuid ~title:(file_title name) ~ext ~size ~checksum))
 
-let upload_file_snapshots files =
+let upload_web_file_snapshots files =
   match capture_asset_upload (), Platform.pfs_handle () with
   | Some upload, Some pfs ->
-      let rec collect i acc = function
+      let rec collect acc = function
         | [] -> commit_uploaded_assets upload (List.rev acc)
         | file :: rest ->
-            let* block = save_one_asset upload pfs ~first:(i = 0) file in
-            collect (i + 1) (match block with Some block -> block :: acc | None -> acc) rest in
-      ignore (collect 0 [] files |> Js.Promise.catch (fun error ->
+            let* block = save_one_asset upload pfs ~first:(acc = []) file in
+            collect (match block with Some block -> block :: acc | None -> acc) rest in
+      ignore (collect [] files |> Js.Promise.catch (fun error ->
         Ui_services.log_error ("Asset upload failed", error);
         if asset_upload_current upload then
           Toast.error (I18n.t1 "ui/error-boundary-error" "asset-upload:failed");
         Js.Promise.resolve ()))
   | _ -> ()
+
+let upload_file_snapshots = ref upload_web_file_snapshots
