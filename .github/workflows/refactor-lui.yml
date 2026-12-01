@@ -337,17 +337,17 @@ jobs:
         run: |
           # A partial restore can cross source revisions when every pin will
           # be reapplied. Keep package recipes and native toolchains separate.
-          fingerprint=$(
-            {
-              printf '%s\n' "$ImageOS"
-              xcodebuild -version
-              xcrun --show-sdk-version
-              brew list --versions pkg-config sqlite3 gmp libffi dylibbundler sdl3 | sort
-              cat "$RUNNER_TEMP/lui/lui.opam" deps/db-worker/logseq-db-worker.opam deps/ui/dune-project
-              sed -E 's/#[0-9a-f]{40}([^0-9a-f]|$)/#<commit>\1/g; s/^(DATASCRIPT_SHA=)[0-9a-f]{40}$/\1<commit>/' \
-                deps/db-worker/dune-project deps/db-worker/scripts/install-opam-deps.sh deps/ui/scripts/install-opam-deps.sh
-            } | shasum -a 256 | awk '{print $1}'
-          )
+          compatibility_inputs="$RUNNER_TEMP/opam-cache-compatibility"
+          {
+            printf '%s\n' "$ImageOS"
+            xcodebuild -version
+            xcrun --show-sdk-version
+            brew list --versions pkg-config sqlite3 gmp libffi dylibbundler sdl3 | sort
+            cat "$RUNNER_TEMP/lui/lui.opam" deps/db-worker/logseq-db-worker.opam deps/ui/dune-project
+            sed -E 's/#[0-9a-f]{40}([^0-9a-f]|$)/#<commit>\1/g; s/^(DATASCRIPT_SHA=)[0-9a-f]{40}$/\1<commit>/' \
+              deps/db-worker/dune-project deps/db-worker/scripts/install-opam-deps.sh deps/ui/scripts/install-opam-deps.sh
+          } > "$compatibility_inputs"
+          fingerprint=$(shasum -a 256 "$compatibility_inputs" | awk '{print $1}')
           echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       - name: Restore opam switch cache
