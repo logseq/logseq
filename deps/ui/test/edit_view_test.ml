@@ -394,7 +394,33 @@ let test_input_mapping () =
   in
   (* caret was 1: extending down sets anchor at the old caret *)
   check "shift-down extends"
-    (mv2.M.caret = 2 && mv2.M.anchor = Some 1)
+    (mv2.M.caret = 2 && mv2.M.anchor = Some 1);
+  (* consecutive vertical arrows keep the original horizontal goal even
+     when an intermediate shorter line clamps the caret *)
+  let mg = M.set_lines (M.create (String.make 30 'a')) [ (0, 10); (11, 13); (14, 30) ] in
+  let mg = { mg with M.caret = 8 } in
+  let seen_x = ref [] in
+  let goal_conduit =
+    { E.no_conduit with
+      caret_rect = (fun off ->
+        if off = 11 then Some { E.x = 0; y = 20; w = 0; h = 10 }
+        else if off = 14 then Some { E.x = 0; y = 40; w = 0; h = 10 }
+        else if off = 8 then Some { E.x = 80; y = 0; w = 0; h = 10 }
+        else Some { E.x = 20; y = 20; w = 0; h = 10 })
+    ; offset_at = (fun ~x ~y ->
+        seen_x := x :: !seen_x;
+        if y = 25 then Some 13
+        else if y = 45 then Some (if x >= 50 then 20 else 16)
+        else None)
+    }
+  in
+  let cleared = E.handle ~route ~conduit:goal_conduit (M.set_vertical_goal mg 80) (E.Key (M.key_ev "x", false)) in
+  check "horizontal input clears vertical goal" (cleared.M.vertical_goal_x = None);
+  let mg = E.handle ~route ~conduit:goal_conduit mg (E.Key (M.key_ev "ArrowDown", false)) in
+  eqi "vertical first hop clamps short line" 13 mg.M.caret;
+  let mg = E.handle ~route ~conduit:goal_conduit mg (E.Key (M.key_ev "ArrowDown", false)) in
+  eqi "vertical second hop restores goal column" 20 mg.M.caret;
+  check "vertical goal x retained" (List.rev !seen_x = [ 80; 80 ])
 
 (* ---------- U16 unit mode ---------- *)
 

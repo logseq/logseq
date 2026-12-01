@@ -785,6 +785,7 @@ let test_editor_paste_link () =
     clear_editing ())
     ["Plain first block", 0, 5, "https://example.com", "[Plain](https://example.com) first block";
      "hello", 0, 0, "https://example.com", "https://example.comhello";
+     "hello", 0, 5, "  ", "  ";
      "Plain first block", 0, 5, "words", "words first block";
      "https://old.example", 0, 19, "https://example.com", "https://example.com";
      "[label](url)", 0, 7, "https://example.com", "https://example.com(url)"]

@@ -198,7 +198,14 @@ let test_units_multibyte () =
   let mz' = M.apply mz (M.Caret_move M.Right) in
   eqi "zwj cluster one step" 12 mz'.caret;
   let mz'' = M.delete_forward mz in
-  eqs "fwd del drops cluster" "ax" mz''.M.source
+  eqs "fwd del drops cluster" "ax" mz''.M.source;
+  (* Devanagari spacing marks are not internal caret stops. *)
+  let md = { (M.create ~units:M.Bytes "AकिB") with M.caret = 8 } in
+  let md = M.apply md (M.Caret_move M.Left) in
+  let md = M.apply md (M.Caret_move M.Left) in
+  eqi "devanagari cluster one caret step" 1 md.M.caret;
+  let md = M.insert_text md "X" in
+  eqs "insert before devanagari cluster" "AXकिB" md.M.source
 
 let test_caret_moves () =
   let m = M.create "中a文" in (* bytes: 中=0-3, a=3-4, 文=4-7 *)

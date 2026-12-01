@@ -193,9 +193,7 @@ let delete m = function
    visual line in line_ranges, then offset_at the midpoint of the
    adjacent line (measured from that line's own first offset — the
    caret bar is inset inside its line box, so a bare `r.y - 1` /
-   `r.y + r.h` still lands inside the current row and never moves).
-   No goal-column memory yet — one hop per keypress from the live
-   caret. *)
+   `r.y + r.h` still lands inside the current row and never moves). *)
 let vertical ~conduit ~extend m d =
   match conduit.caret_rect m.Edit_model.caret with
   | None -> m
@@ -217,14 +215,16 @@ let vertical ~conduit ~extend m d =
           match conduit.caret_rect lo with
           | None -> m
           | Some tr -> (
-              match conduit.offset_at ~x:r.x ~y:(tr.y + (tr.h / 2)) with
+              let goal_x = Option.value m.Edit_model.vertical_goal_x ~default:r.x in
+              match conduit.offset_at ~x:goal_x ~y:(tr.y + (tr.h / 2)) with
               | None -> m
               | Some off ->
                   let anchor =
                     if extend then Option.value m.anchor ~default:m.caret
                     else off
                   in
-                  Edit_model.select m ~anchor ~focus:off)))
+                  Edit_model.set_vertical_goal
+                    (Edit_model.select m ~anchor ~focus:off) goal_x)))
 
 (* routed intents + host-resolved moves; every other action already ran
    through Edit_model.apply inside handle_key *)
@@ -242,6 +242,13 @@ let apply_action ~route ~conduit m (a : Edit_model.edit_action) =
   | _ -> m
 
 let handle ~route ~conduit m (ev : event) : Edit_model.t =
+  let preserves_vertical_goal =
+    match ev with
+    | Key ({ Edit_model.key = "ArrowUp" | "ArrowDown"; meta = false
+           ; ctrl = false; alt = false; _ }, _) -> true
+    | _ -> false
+  in
+  let m = if preserves_vertical_goal then m else Edit_model.clear_vertical_goal m in
   match ev with
   | Key (kev, _repeat) ->
       let m', a = Edit_model.handle_key m kev in

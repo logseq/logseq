@@ -507,18 +507,18 @@ let edit_arrows ~route ~conduit uuid (kev : Edit_model.key_event)
   let up = kev.Edit_model.key = "ArrowUp" in
   if move_block_chord ~shift:kev.shift ~alt:kev.alt ~meta:kev.meta ~ctrl:kev.ctrl then (
     A.move_blocks_up_down ~uuid up;
-    m)
+    Edit_model.clear_vertical_goal m)
   else if kev.meta || kev.ctrl then (
     (* cljs mod+up / mod+down collapse/expand the block's children *)
     A.collapse_expand ~collapse:up ();
-    m)
+    Edit_model.clear_vertical_goal m)
   else if kev.alt && not kev.shift then (
     A.shift_arrow_select up;
-    m)
-  else if not (kev.shift || kev.alt) && Edit_model.has_selection m then
+    Edit_model.clear_vertical_goal m)
+  else if not (kev.shift || kev.alt) && Edit_model.has_selection m then (
     let lo, hi = A.sel_span_of m in
     let caret = if up then lo else hi in
-    Edit_model.select m ~anchor:caret ~focus:caret
+    Edit_model.select m ~anchor:caret ~focus:caret)
   else
     let first = Edit_model.first_line m in
     let last = Edit_model.last_line m in
@@ -528,14 +528,14 @@ let edit_arrows ~route ~conduit uuid (kev : Edit_model.key_event)
         (match S.editing () with
          | Some _ -> A.shift_arrow_select up
          | None -> A.extend_selection up);
-        m)
+        Edit_model.clear_vertical_goal m)
       else Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false))
     else if up && first then (
       A.arrow_nav uuid true;
-      m)
+      Edit_model.clear_vertical_goal m)
     else if (not up) && last then (
       A.arrow_nav uuid false;
-      m)
+      Edit_model.clear_vertical_goal m)
     else Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false))
 
 (* the Logseq layer of the editing keymap. Returns the model the key
