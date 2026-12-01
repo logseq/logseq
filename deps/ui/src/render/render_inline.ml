@@ -1894,9 +1894,12 @@ let rec render_phrasing ~display_math_row = function
 let rec lift_flow_boundaries ~hard_breaks = function
   | Styled (_, []) as piece -> [ piece ]
   | Styled (tag, children) ->
+      (* Keep a formula inside the style carrier that paints its highlight
+         or strike. These styles still split around hard breaks. *)
+      let lift_math = tag <> "mark" && tag <> "del" in
       let rec split run rows = function
         | [] -> List.rev (flush run rows)
-        | (Display_math _ as math) :: rest ->
+        | (Display_math _ as math) :: rest when lift_math ->
             split [] (math :: flush run rows) rest
         | Hard_break :: rest when hard_breaks ->
             split [] (Hard_break :: flush run rows) rest

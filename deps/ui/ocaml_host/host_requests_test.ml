@@ -1604,6 +1604,12 @@ let test_display_math () =
       let math = rect (find "url" (String.starts_with ~prefix:"logseq-math:")) in
       inspect store find rect math)
   in
+  with_title_layout "before <mark>$$x^2$$</mark> after"
+    (fun store find _ _ ->
+      let formula = find "url" (String.starts_with ~prefix:"logseq-math:") in
+      check "Native display math retains its HTML highlight"
+        (Text_engine.inherited_str store formula "background"
+         = Some "var(--ls-page-mark-bg-color,#fef3ac)"));
   let measure_title ?(check_emphasis = false) source =
     with_title_layout source (fun store find rect math ->
       let text content =
