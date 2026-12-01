@@ -577,6 +577,69 @@ scaling behavior on this fixture. They do not isolate the remaining
 edge lag to a particular stage of the compositor pipeline. Retina and
 cross-display resizing remain untested.
 
+#### Fast diagonal pointer-to-edge timing
+
+The timing audit used Logseq `70df5ab246`, LUI `b67b1684693` and
+SDL 3.4.20 on the 1600×1200 1× macOS VM. Each run posts 876 drags over
+two six-cycle passes using the diagonal stroke above. A per-process
+CGEvent tap marks input routing, a
+4 ms probe samples the cursor and WindowServer bounds, and a full-display
+ScreenCaptureKit stream samples the composed window against a contrasting
+background at up to 60 fps. An empty resizable AppKit window serves as a
+reference. The two traced Logseq runs tag scenes with an on-screen Metal
+frame ID. Four runs of the same signed Logseq build disable the trace.
+
+| Edge difference, p95 right / bottom in px | AppKit reference (2 runs) | Logseq trace off (4 runs) | Logseq traced (dark / light runs) |
+| --- | ---: | ---: | ---: |
+| Cursor to AppKit model | 23 / 15 | — | 12 / 8 in both |
+| Cursor to WindowServer bounds | 23–33 / 15–21 | 34–45 / 22–29 | 44 / 28 in both |
+| Cursor to captured edge | 45–46 / 29–30 | 56–57 / 36 | 57 / 36 and 56 / 36 |
+| WindowServer bounds to captured edge | 23 / 15 | 23–33 / 15–21 | 24 / 16 and 23 / 15 |
+| Drawable size to captured edge | — | — | 13 / 9 and 23 / 14 |
+
+Edge differences are absolute and remove the 2 px grab offset. The probe
+sample nearest each screen frame supplies the cursor and WindowServer
+observations. Timing pairs use the same requested dimensions within a
+stroke whenever the stage exposes dimensions. Coalescing and sampling
+mean only 187–215 of the 876 drags in each traced/reference run have an
+exact size match in the captured frames. Each p95 describes its own
+matched sample set.
+
+| Timing, p95 in ms | AppKit reference | Logseq traced dark / light |
+| --- | ---: | ---: |
+| CGEvent timestamp to target routing tap | 0.56–0.63 | 0.26 / 0.25 |
+| Routing tap to SDL logical resize watch | — | 9.71 / 9.56 |
+| SDL watch to AppKit resize notification | — | 0.04 / 0.04 |
+| SDL watch to host resize callback | — | 6.37 / 7.96 |
+| Host paint start to scene submit, including layout | — | 9.93 / 9.52 |
+| Scene submit to Metal queue | — | 0.72 / 0.69 |
+| Metal drawable acquisition | — | 13.14 / 12.82 |
+| Render command commit to GPU completion callback | — | 3.33 / 3.13 |
+| Metal present command commit to frame ID in capture | — | 32.77 / 32.79 |
+| AppKit resize notification to sampled WindowServer bounds | 10.95–21.24 | 28.46 / 29.89 |
+| Sampled WindowServer bounds to captured edge | 28.61–28.75 | 30.77 / 30.97 |
+
+The SDL watch ran within 2 µs p95 of the SDL event timestamp. The host
+painted during the drag with no live resize dequeues in its main loop.
+Measured layout passes within the visible paints took 1.96 / 1.86 ms p95.
+In one dark shrink frame, the cursor and AppKit model already indicated
+1126×862 and WindowServer reported 1148×876. The screen still showed
+1170×890, and its tagged Metal drawable was also 1170×890. A 44 / 28 px
+gap existed with content and visible window size in agreement.
+
+The largest observed edge lag in the Logseq trace builds after AppKit
+has registered the new size. The empty AppKit window also exhibits
+substantial lag and gives a platform reference for the delay between
+WindowServer bounds and the captured edge. Logseq exhibits an additional
+visible gap under this fixture, with measurable time in paint and drawable
+acquisition. These stages overlap window updates, and the source of the
+extra gap remains unisolated. All 1,710
+Metal presented handlers reported a zero `presentedTime`. The capture
+timestamp identifies the sampled frame and leaves the exact WindowServer
+latch time and physical display time unresolved. The four trace-off runs
+returned to pixel-identical idle screenshots. No measured production
+improvement emerged from this audit.
+
 ## Additional runtime smoke results after the fixes
 
 Passed:
