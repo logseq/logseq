@@ -15,12 +15,15 @@ type playback =
   ; mutable owner_ids : int list
   }
 
-type decoded = Still of Lui_scene.image | Animated of playback
+type decoded =
+  | Still of Lui_scene.image
+  | Animated of playback
+  | Deferred_preview of Lui_scene.image * string
 type owner={url:string;scope:Signal.scope;entry:decoded Resource.entry}
 type t={cache:decoded Resource.t;owners:(int,owner) Hashtbl.t;
   pending:(int,string) Hashtbl.t;visible:int -> bool;
   playing:(int,playback) Hashtbl.t;executor:Resource.executor;
-  animate_webp:bool;
+  defer_webp:bool;previews:(int,string) Hashtbl.t;
   source:string -> Lui_resource_loaders.source;on_change:int -> unit;mutable disposed:bool}
 
 let source_of_url url =
@@ -67,7 +70,7 @@ let stop playback =
   Host_image.finish_animation playback.decoder
 
 let create ?executor ?(source=source_of_url) ?(visible=fun _ -> true)
-    ?(animate_webp=true) ~on_change () =
+    ?(defer_webp=false) ~on_change () =
   let publish=ref (fun () -> invalid_arg "Image cache is not initialized") in
   let load_executor = Option.value executor ~default:Resource.executor_domain in
   let executor job = match executor with
@@ -75,8 +78,12 @@ let create ?executor ?(source=source_of_url) ?(visible=fun _ -> true)
     | None -> Lazy.force animation_executor job in
   let load job=load_executor (fun () -> job ();Host.enqueue (fun () -> !publish ())) in
   let playing = Hashtbl.create 4 in
+  let previews = Hashtbl.create 4 in
   let retire = function
     | Still _ -> ()
+    | Deferred_preview (image, path) ->
+        Hashtbl.remove previews image.iid;
+        Sys.remove path
     | Animated playback ->
         Hashtbl.remove playing playback.image.iid;
         stop playback;
@@ -85,7 +92,7 @@ let create ?executor ?(source=source_of_url) ?(visible=fun _ -> true)
   let cache=Resource.create ~executor:load ~retire () in
   publish:=(fun () -> ignore (Resource.drain cache));
   {cache;owners=Hashtbl.create 16;pending=Hashtbl.create 8;visible;playing;executor;
-   animate_webp;source;on_change;disposed=false}
+   defer_webp;previews;source;on_change;disposed=false}
 
 let detach retired id owner =
   (match Resource.state owner.entry with
@@ -101,14 +108,28 @@ let release t retired id =
       Hashtbl.remove t.owners id;
       detach retired id owner
 
-let decode ~animate_webp task encoded =
+let stage_preview encoded =
+  Result.bind (Host_image.animated_webp_dimensions encoded) (fun (width, height) ->
+    try
+      let path, output = Filename.open_temp_file ~mode:[Open_binary] "logseq-webp-" ".webp" in
+      try
+        output_bytes output encoded;
+        close_out output;
+        let image = Lui_scene.new_image ~w:width ~h:height Bytes.empty in
+        Ok (Deferred_preview (image, path))
+      with exn ->
+        close_out_noerr output;
+        Sys.remove path;
+        raise exn
+    with Sys_error message -> Error message)
+
+let decode ~defer_webp task encoded =
   if Resource.task_cancelled task then Error "cancelled"
   else if not (Host_image.animated_webp encoded) then
     Result.map (fun image -> Still image) (Host_image.decode encoded)
   else decode_animation (fun () ->
     if Resource.task_cancelled task then Error "cancelled"
-    else if not animate_webp then
-      Result.map (fun image -> Still image) (Host_image.animated_webp_preview encoded)
+    else if defer_webp then stage_preview encoded
     else Result.bind (Host_image.open_animation encoded) (fun (decoder, info) ->
       let first =
         if Resource.task_cancelled task then Error "cancelled"
@@ -150,7 +171,7 @@ let sync_node t retired store id =
             let load task =
               match Loaders.bytes_of_source task source with
               | Error _ as error -> error
-              | Ok encoded -> decode ~animate_webp:t.animate_webp task encoded
+              | Ok encoded -> decode ~defer_webp:t.defer_webp task encoded
             in
             let entry =
               Resource.request t.cache ~scope ~load
@@ -161,6 +182,9 @@ let sync_node t retired store id =
               match Resource.state entry with
               | Loading -> ()
               | Ready (Still _) -> t.on_change id
+              | Ready (Deferred_preview (image, path)) ->
+                  Hashtbl.replace t.previews image.iid path;
+                  t.on_change id
               | Ready (Animated p) ->
                   p.owner_ids <- id :: p.owner_ids;
                   if p.next <> Stopped then Hashtbl.replace t.playing p.image.iid p;
@@ -230,10 +254,29 @@ let refresh_math t store =
 
 let image_of t id = match Hashtbl.find_opt t.owners id with
   | Some owner -> (match Resource.state owner.entry with
-      | Ready (Still image) -> Some image
+      | Ready (Still image | Deferred_preview (image, _)) -> Some image
       | Ready (Animated p) -> Some p.image
       | _ -> None)
   | None -> None
+
+let resolve_export_image t image =
+  match Hashtbl.find_opt t.previews image.Lui_scene.iid with
+  | None -> Some image
+  | Some path ->
+      let result =
+        try decode_animation (fun () ->
+          let encoded = In_channel.with_open_bin path In_channel.input_all in
+          Host_image.animated_webp_preview (Bytes.unsafe_of_string encoded))
+        with Sys_error message -> Error message
+      in
+      match result with
+      | Ok preview -> Some preview
+      | Error message ->
+          Printf.eprintf "[native image export] %s\n%!" message;
+          None
+
+let export_image_resolver t =
+  if Hashtbl.length t.previews = 0 then None else Some (resolve_export_image t)
 
 let queue_frame t p =
   let restart = p.index + 1 = p.frames in
@@ -299,9 +342,7 @@ let dispose t =
     Resource.clear t.cache;Resource.unregister t.cache
   end
 
-(* Export support: scan every image node in the store (virtualization
-   only affects layout mounting, not store contents) and start loads
-   honoring this instance's visible predicate. *)
+(* Export support: scan the retained subtree and start its image loads. *)
 let sync_subtree t store root =
   let retired = ref [] in
   Lui_store.iter_preorder ~root store (fun id ->

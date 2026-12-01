@@ -705,10 +705,20 @@ out of the decoder and keeps one lookahead frame per source. Each
 animation reserves a budget for its encoded copy, decoder and pixel
 buffers, with a 16 MiB canvas limit and a 128 MiB shared playback
 budget. The displayed frame's reservation lasts until its final owner
-retires. A PNG export decodes frame zero into its own still-image cache,
-subject to the canvas and concurrent decode limits. Animated WebP
-applies EXIF orientation to the composited frames and displayed
-dimensions. Other image loads use the existing still decoder paths.
+retires. PNG export stages compressed animations on disk and decodes
+frame zero as each image is rasterized, independent of the playback
+budget. The export retains only one decoded animation preview at a time.
+Linux packages bundle libwebp and libwebpdemux, plus libsharpyuv when
+linked by libwebp. Animated WebP applies EXIF orientation to the composited
+frames and displayed dimensions. Other image loads use the existing still
+decoder paths.
+
+A macOS host-export probe exercised the same page PNG renderer with
+24 distinct 1920 × 1080 two-frame animations displayed at 96 × 54 px
+each. Peak process RSS fell from 287.1 MiB on `878039bd18` to 65.6 MiB
+with deferred decoding and LUI `b142a109`. The 96 × 1296 PNG was
+byte-for-byte identical, with all 24 frame-zero colors present. The
+export's temporary directory was empty after completion.
 
 The outline and lightbox use the same playback state and bitmap. A
 monotonic SDL deadline advances the frame and invalidates paint for

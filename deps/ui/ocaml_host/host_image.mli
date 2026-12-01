@@ -10,6 +10,7 @@ type animation_info = { width : int; height : int; frames : int; plays : int }
 type frame = { pixels : bytes; duration : float }
 
 val animated_webp : bytes -> bool
+val animated_webp_dimensions : bytes -> (int * int, string) result
 (* Decode only frame zero for a still export. The decoder closes before
    publication and does not consume the live playback budget. *)
 val animated_webp_preview : bytes -> (Lui_scene.image, string) result

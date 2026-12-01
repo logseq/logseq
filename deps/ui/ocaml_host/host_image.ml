@@ -56,6 +56,12 @@ let webp_dimensions encoded =
   then failwith "Animated WebP canvas exceeds the native size limit";
   width, height, width * height * 4, orientation
 
+let animated_webp_dimensions encoded =
+  try
+    let width, height, _, _ = webp_dimensions encoded in
+    Ok (width, height)
+  with Failure message -> Error message
+
 let animated_webp_preview encoded =
   try
     let width, height, canvas_bytes, orientation = webp_dimensions encoded in
