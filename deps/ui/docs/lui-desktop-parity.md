@@ -995,8 +995,9 @@ centers already agreed within 0.5 px.
 
 At 768 × 960, native soft wrapping returned the width of the longest
 visible line (633 px) to the enclosing column, while Chromium Web used
-the available 674 px. Keeping the offered width for soft-wrapped native
-text leaves moved the formula image center from x=378.5 to x=399.5
+the available 674 px. Keeping the offered width when a single native
+prose leaf soft-wraps in a mixed display-math row moved the formula image
+center from x=378.5 to x=399.5
 (Chromium Web x=398.99). Aligned block RGB absolute error fell from
 494,022 to 392,790 in light mode and from 392,167 to 311,721 in dark
 mode. The 91 × 18 formula image was identical after aligning its bounds.
@@ -1004,6 +1005,11 @@ Only its old and new positions changed pixels at 768 × 960, and both
 1280 × 960 screenshots were pixel-identical. These measurements used
 the same fixtures in Chromium master, Chromium Web, and the signed
 SDL/Metal host at 1×.
+
+The width rule applies only when the prose leaf has the row to itself.
+In the same Metal viewport, ordinary wrapped prose retained its trailing
+inline code on the same row. The fixture with explicit hard breaks was
+pixel-identical before and after in both themes.
 
 Chromium master displays literal TeX within the tested emphasis and
 strikethrough wrappers, so current Chromium Web is the rendering

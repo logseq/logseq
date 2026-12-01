@@ -1921,6 +1921,8 @@ let rec lift_flow_boundaries ~hard_breaks = function
       split [] [] (List.concat_map (lift_flow_boundaries ~hard_breaks) children)
   | piece -> [ piece ]
 
+let display_math_prose_attr = "data-native-display-math-prose"
+
 (* Size the column from its contents so the math rows share the same
    stretch width as the surrounding prose. *)
 let display_math_rows pieces =
@@ -1939,7 +1941,9 @@ let display_math_rows pieces =
   and flush run rows =
     match run with
     | [] -> rows
-    | _ -> row ~flex_wrap:`wrap (List.rev run) :: rows
+    | _ ->
+        row ~flex_wrap:`wrap ~data_attrs:[display_math_prose_attr, "true"]
+          (List.rev run) :: rows
   in
   split [] [] pieces
 
