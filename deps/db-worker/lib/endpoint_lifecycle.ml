@@ -743,6 +743,12 @@ let () =
                 Wire.get "broadcast?" options = Some (Wire.Bool true)
             | _ -> false
           in
+          let background_cleanup =
+            match args with
+            | Wire.String _ :: options :: _ ->
+                Wire.get "background?" options = Some (Wire.Bool true)
+            | _ -> false
+          in
           let prepared =
             if Sqlite.pooled_runtime () then
               Sqlite.prepare_pool ~name:(Graph_dir.pool_name repo)
@@ -761,15 +767,18 @@ let () =
              Db_worker_effect.bind
                (File_sys.readdir (db_dir repo))
                (fun entries ->
+                 let search_db = Endpoint_search.search_db_path repo in
                  Db_worker_effect.map
                    (fun _ -> ())
                    (Db_worker_effect.all
                       (List.map
                          (fun entry ->
                            File_sys.remove (Filename.concat (db_dir repo) entry))
-                         entries))))
+                         entries
+                       @ List.map File_sys.remove
+                           [ search_db; search_db ^ "-shm"; search_db ^ "-wal" ]))))
           |> Db_worker_effect.map (fun () ->
-             if broadcast_deletion then begin
+             if broadcast_deletion then
                Broadcast.to_clients ~kind:"local-graph-gone"
                  ~transit_payload:
                    (Transit_codec.to_string
@@ -777,8 +786,8 @@ let () =
                          [ Wire.Keyword "local-graph-gone"
                          ; Wire.Map
                              [ (Wire.Keyword "repo", Wire.String repo) ] ]));
-               Lifecycle_hooks.local_graph_deleted repo
-             end;
+             if broadcast_deletion || background_cleanup then
+               Lifecycle_hooks.local_graph_deleted repo;
              Wire.nil))
       | _ -> invalid_arg "unsafe-unlink-db expects repo")
 
