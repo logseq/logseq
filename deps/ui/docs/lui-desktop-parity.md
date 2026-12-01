@@ -599,9 +599,12 @@ The native host now uses libwebpdemux's `WebPAnimDecoder` on macOS,
 Linux and Windows. It copies each composited premultiplied RGBA frame
 out of the decoder and keeps one lookahead frame per source. Each
 animation reserves a budget for its encoded copy, decoder and pixel
-buffers, with a 16 MiB canvas limit and a 128 MiB shared animation
-budget. An image load fails when it exceeds those limits. Other image
-loads use the existing still decoder paths.
+buffers, with a 16 MiB canvas limit and a 128 MiB shared playback
+budget. The displayed frame's reservation lasts until its final owner
+retires. A PNG export decodes frame zero into its own still-image cache,
+subject to the canvas and concurrent decode limits. Animated WebP
+applies EXIF orientation to the composited frames and displayed
+dimensions. Other image loads use the existing still decoder paths.
 
 The outline and lightbox use the same playback state and bitmap. A
 monotonic SDL deadline advances the frame and invalidates paint for

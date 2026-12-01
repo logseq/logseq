@@ -131,8 +131,9 @@ python deps/ui/ocaml_host/build.py --build-root ../native-build
 The Windows package starts from `logseq-native/bin/LogseqNative.exe`. Keep
 the worker and DLLs in `bin` and the assets in the sibling `Resources`
 directory. WebView2 overlays require the Microsoft Edge WebView2 Runtime.
-Windows image decoding uses WIC. WebP, AVIF, and HEIC availability depends
-on the WIC codecs installed on the system.
+Animated WebP playback uses the bundled libwebp libraries. Still WebP,
+AVIF, and HEIC availability depends on the WIC codecs installed on the
+system.
 
 At startup the Windows host registers the Inter and KaTeX font files in
 `Resources/fonts` with an app-private DirectWrite collection. The native
