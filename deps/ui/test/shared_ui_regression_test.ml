@@ -1238,17 +1238,18 @@ let zoom_breadcrumb_links ~registry ~profile =
     check "Empty breadcrumbs do not mount an ellipsis row" (Page.breadcrumb_row []=[]))
 
 let bottom_pills_rows () =
-  let row ident title ty value = Wire.Map [
+  let row uuid ident title ty value = Wire.Map [
     Wire.kw "property-id", Wire.kw ident;
     Wire.kw "property", Wire.Map [Wire.kw "block/title", Wire.String title;
-      Wire.kw "block/uuid", Wire.Uuid (if ty="node" then "00000000-0000-4000-8000-000000000031" else "00000000-0000-4000-8000-000000000032");
+      Wire.kw "block/uuid", Wire.Uuid uuid;
       Wire.kw "logseq.property/type", Wire.kw ty];
     Wire.kw "value", value] in
-  [row "fixture/bottom-node" "Bottom Node" "node"
+  [row "00000000-0000-4000-8000-000000000031" "fixture/bottom-node" "Bottom Node" "node"
      (Wire.Map [Wire.kw "block/title", Wire.String (String.concat " "
          (List.init 16 (fun _ -> "Long node property value")));
        Wire.kw "block/uuid", Wire.Uuid "00000000-0000-4000-8000-000000000033"]);
-   row "fixture/bottom-number" "Bottom Number" "number" (Wire.Int 42)]
+   row "00000000-0000-4000-8000-000000000032" "fixture/bottom-number" "Bottom Number" "number" (Wire.Int 42);
+   row "00000000-0000-4000-8000-000000000035" "fixture/bottom-checkbox" "Bottom Checkbox" "checkbox" (Wire.Bool true)]
 
 let bottom_pills_fixture ?source ?(overlays = false) profile initial_rows =
   let rows = ref None in
@@ -1340,9 +1341,22 @@ let bottom_pills ~profile =
     check "Expand reveals all pills with auto height and a translated Collapse control"
       (button_label (control ())=Some (I18n.t "property/collapse-bottom-pills")
        && not (List.exists (fun n -> n.M.kind="view-that-fits") (nodes session))
-       && List.length (List.filter (fun n -> class_has n "bottom-property-pill") (nodes session))=2
+       && List.length (List.filter (fun n -> class_has n "bottom-property-pill") (nodes session))=3
        && List.for_all (fun n -> not (class_has n "bottom-property-pill")
           || (not (Hashtbl.mem n.M.props "height") && check_prop n "corner-radius" (P.IntValue 8))) (nodes session));
+    let rec focus_ring_reaches_pill node =
+      let clips = match M.string_prop node "overflow" with
+        | Some ("hidden" | "clip" | "scroll" | "auto") -> true
+        | _ -> false
+      in
+      if class_has node "bottom-property-pill" then clips
+      else not clips &&
+        (match node.M.parent with
+         | Some id -> focus_ring_reaches_pill (Hashtbl.find session.S.tree.M.nodes id)
+         | None -> false)
+    in
+    check "The enclosing bottom pill is the first overflow clip around its checkbox"
+      (List.exists (fun n -> n.M.kind="checkbox" && focus_ring_reaches_pill n) (nodes session));
     check "Expanded pill keys and numeric values keep the compact 20px line box"
       (List.for_all (fun n -> not (class_has n "property-k" || class_has n "pv-scalar")
         || check_prop n "height" (P.IntValue 20)) (nodes session));
