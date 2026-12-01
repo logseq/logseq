@@ -501,7 +501,10 @@ let forward_sdl_event t ~hit_path raw (event : Lui_sdl3.Event.event) =
        t.pressed <- (if remaining = [] then None else Some (owner, remaining));
        send owner
      | _ -> false)
-  | Mouse_wheel _ -> send (hit t.pointer)
+  | Mouse_wheel _ ->
+    (match hit t.pointer with
+     | Some { content = Video; _ } -> false
+     | target -> send target)
   | Key_down _ | Key_up _ | Text_input _ | Text_editing _ ->
     (match t.focused with
      | Some _ -> ignore (send t.focused); true
