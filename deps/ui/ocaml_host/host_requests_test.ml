@@ -14276,3 +14276,58 @@ let () = with_test_entry (fun () ->
       (Editor_actions.refresh_overlay ~frame ~flush:false uuid
        && !measurements=2 && Signal.state_pending frame=Some overlay));
   print_endline "native caret-only input skips shared overlay measurements: OK")
+
+let () = with_test_entry (fun () ->
+  let module S = Editor_state in
+  let previous_sink = !Editor_sink.current and previous_state = !S.st in
+  Fun.protect ~finally:(fun () ->
+    Editor_sink.current := previous_sink;
+    S.st := previous_state;
+    Outliner_ops.cancel_pending_save ()) (fun () ->
+    let scheduler = Signal.scheduler () in
+    let uuid = "cold-vertical-order" in
+    let source = "aaaa\nbbbbW\nccccXZ" in
+    let owner =
+      object
+        method changed (_ : string) = ()
+        method submit (_ : string) = ()
+        method dismiss = ()
+        method current = true
+        method asset_target = ""
+      end
+    in
+    let editing =
+      S.mk_editing ~uuid ~buffer:source ~scope:"main" ~base:source
+        ~caret:(String.length source) ~owner:(S.Explicit_draft owner) ()
+    in
+    S.st := Some (Signal.state scheduler {S.initial with editing=Some editing});
+    let caret_calls = ref 0 in
+    let caret_rect off =
+      incr caret_calls;
+      if !caret_calls = 1 then None
+      else if off = String.length source then
+        Some {Edit_input.x=60; y=20; w=0; h=10}
+      else if off = 5 then Some {Edit_input.x=0; y=10; w=0; h=10}
+      else None
+    in
+    let conduit =
+      { Edit_input.no_conduit with
+        caret_rect
+      ; line_ranges=(fun () -> [0,4; 5,10; 11,17])
+      ; offset_at=(fun ~x:_ ~y -> if y >= 10 && y < 20 then Some 10 else None)
+      }
+    in
+    Editor_sink.current := {Editor_sink.no_impl with
+      conduit=(fun _ -> Some conduit)};
+    Editor_keys.apply_input uuid
+      (Edit_input.Key (Edit_model.key_ev "ArrowUp", false));
+    Editor_keys.apply_input uuid (Edit_input.Insert "R");
+    check "Input behind cold vertical geometry is held"
+      ((Option.get (S.editing ())).S.buffer = source);
+    for _ = 1 to 5 do
+      Unix.sleepf 0.02;
+      Host.drain ()
+    done;
+    check "Cold vertical geometry replays input at the moved caret"
+      ((Option.get (S.editing ())).S.buffer = "aaaa\nbbbbWR\nccccXZ"));
+  print_endline "native cold vertical geometry input ordering: OK")

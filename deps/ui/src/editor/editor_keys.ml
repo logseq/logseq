@@ -1361,34 +1361,70 @@ let ignore_pending_insert_key uuid = function
        | None -> false)
   | _ -> false
 
-(* native conduits answer caret-rect/offset-at asynchronously — a
-   vertical arrow on a cold cache fires the request and no-ops, so one
-   keypress moves nothing (web conduit replies synchronously). Re-fire
-   the same event until the caret moves, bounded: a hop needs at most
-   two reply round-trips (caret_rect, then offset_at). Aborts on a newer
-   input, a caret change, block switch, or exhaustion — mine_ms tracks
-   this retry chain's own note_input stamps so a real keystroke wins *)
-let rec retry_vertical uuid scope epoch ev armed_caret mine_ms attempts =
-  if attempts > 0 then
-    ignore
-      (Ui_services.timers_timeout
-         (fun () ->
-           match S.editing () with
-           | Some e2
-          when e2.S.uuid = uuid
-               && e2.S.scope = scope && e2.S.epoch == epoch
-               && !S.last_edit_input_ms <= mine_ms
-               && e2.S.model.Edit_model.caret = armed_caret ->
-            apply_input uuid ev;
-            retry_vertical uuid scope epoch ev armed_caret !S.last_edit_input_ms
-              (attempts - 1)
-        | _ -> ())
-         16)
+(* Native conduits answer caret-rect/offset-at asynchronously. While a
+   vertical arrow is waiting for that geometry, later input must keep
+   its physical order behind the arrow; applying it immediately would
+   type at the stale caret. The bounded retry therefore owns a small
+   input queue and releases it after the arrow resolves (or after the
+   same bounded failure the old retry had). *)
+type vertical_retry =
+  { vr_uuid : string
+  ; vr_scope : string
+  ; vr_epoch : int ref
+  ; vr_event : Edit_input.event
+  ; vr_caret : int
+  ; vr_queue : Edit_input.event Queue.t
+  ; mutable vr_active : bool
+  }
+
+let pending_vertical : vertical_retry option ref = ref None
+
+let same_vertical_session p e =
+  e.S.uuid = p.vr_uuid && e.S.scope = p.vr_scope && e.S.epoch == p.vr_epoch
+
+let rec finish_vertical p =
+  if p.vr_active then begin
+    p.vr_active <- false;
+    (match !pending_vertical with
+     | Some current when current == p -> pending_vertical := None
+     | _ -> ());
+    let queued = Queue.fold (fun acc ev -> ev :: acc) [] p.vr_queue |> List.rev in
+    Queue.clear p.vr_queue;
+    List.iter (fun ev -> apply_input p.vr_uuid ev) queued
+  end
+
+and retry_vertical p attempts =
+  if p.vr_active then
+    if attempts <= 0 then finish_vertical p
+    else
+      ignore
+        (Ui_services.timers_timeout
+           (fun () ->
+             if p.vr_active then
+               match S.editing () with
+               | Some e2 when same_vertical_session p e2 ->
+                   apply_input ~vertical_retry:true p.vr_uuid p.vr_event;
+                   (match S.editing () with
+                    | Some after when same_vertical_session p after
+                         && after.S.model.Edit_model.caret <> p.vr_caret ->
+                        finish_vertical p
+                    | Some _ -> retry_vertical p (attempts - 1)
+                    | None -> finish_vertical p)
+               | _ -> finish_vertical p)
+           16)
+
+and start_vertical uuid scope epoch ev caret =
+  let p =
+    { vr_uuid = uuid; vr_scope = scope; vr_epoch = epoch; vr_event = ev
+    ; vr_caret = caret; vr_queue = Queue.create (); vr_active = true }
+  in
+  pending_vertical := Some p;
+  retry_vertical p 6
 
 (* every Edit_input event for the open block editor lands here: the
    Logseq keymap owns the commands first, Edit_input handles the rest,
    and buffer changes schedule the debounced save plus popup matching *)
-and apply_input ?frame uuid ev =
+and apply_input ?frame ?(vertical_retry = false) uuid ev =
   let ev =
     match ev with
     | Edit_input.Key (({ Edit_model.key = "ArrowLeft" | "ArrowRight"
@@ -1409,6 +1445,15 @@ and apply_input ?frame uuid ev =
          | None -> ev)
     | _ -> ev
   in
+  let queued_vertical =
+    match !pending_vertical, S.editing (), vertical_retry with
+    | Some p, Some e, false when p.vr_active && same_vertical_session p e ->
+        Queue.add ev p.vr_queue;
+        true
+    | _ -> false
+  in
+  if queued_vertical then ()
+  else
   (* Popup-owned keys must yield before the structure queue. Replaying
      Enter after autocomplete has closed would split the block even
      though that physical key already chose a command. *)
@@ -1636,11 +1681,11 @@ and apply_input ?frame uuid ev =
        | Edit_input.Key
            ({ Edit_model.key = "ArrowUp" | "ArrowDown"; meta = false
             ; ctrl = false; alt = false; _ }, _)
-         when Ui_services.env_edit_units () = `Bytes && m'.Edit_model.caret = m0.Edit_model.caret
+         when Ui_services.env_edit_units () = `Bytes && not vertical_retry
+              && m'.Edit_model.caret = m0.Edit_model.caret
               && m'.Edit_model.anchor = m0.Edit_model.anchor
               && not (S.selection_active ()) ->
-           retry_vertical uuid e.S.scope e.S.epoch ev m0.Edit_model.caret
-             !S.last_edit_input_ms 6
+           start_vertical uuid e.S.scope e.S.epoch ev m0.Edit_model.caret
        | _ -> ());
       if m'.Edit_model.source <> m0.source then begin
         if not (S.is_draft e) then Outliner_ops.schedule_save uuid m'.Edit_model.source;
