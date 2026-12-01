@@ -539,6 +539,16 @@ let initialize_db ~ensure_open args =
    and collected errors are thrown together at the end (AggregateError).
    On browser the cljs wal-checkpoint timer has no counterpart here;
    the OPFS pool pause/drop applies only on the pooled runtime. *)
+let remove_file_if_present path =
+  Db_worker_effect.bind (File_sys.exists path) (fun exists ->
+      if not exists then Db_worker_effect.pure ()
+      else
+        Db_worker_effect.bind (File_sys.is_directory path) (fun is_dir ->
+            (* Search database names can collide with the encoded directory
+               name of an unrelated graph. Never recursively remove a directory
+               through this sidecar cleanup path. *)
+            if is_dir then Db_worker_effect.pure () else File_sys.remove path))
+
 let close_db_aux repo =
   let opening_resolver =
     match Hashtbl.find_opt open_states repo with
@@ -775,7 +785,7 @@ let () =
                          (fun entry ->
                            File_sys.remove (Filename.concat (db_dir repo) entry))
                          entries
-                       @ List.map File_sys.remove
+                       @ List.map remove_file_if_present
                            [ search_db; search_db ^ "-shm"; search_db ^ "-wal" ]))))
           |> Db_worker_effect.map (fun () ->
              if broadcast_deletion then
