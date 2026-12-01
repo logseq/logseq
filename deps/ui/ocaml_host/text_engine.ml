@@ -16,6 +16,11 @@ open Lui_scene
 
 module Lui_text = Host_platform.Text
 
+let scene_text_params =
+  (* CoreText masks already contain display-encoded coverage. *)
+  if Host_platform.is_macos then default_text_params
+  else { default_text_params with gamma_ratios = gamma_ratios 2.2 }
+
 (* Cache key for one rasterized glyph in an atlas. *)
 type glyph_key = {
   gk_font : Lui_text.font;
@@ -374,14 +379,20 @@ let cached_line_height t = line_height_with_font (cached_font t)
 
 (* ---- atlas upload ---- *)
 
-(* Quantized ink luminance the engine thickens dark-on-light stems
-   with (0 black .. 8 white). *)
+(* Quantized sRGB ink luma for the glyph cache (0 black .. 8 white). *)
 let shade_of (c : color) =
   let lum =
     (0.2126 *. float c.r +. 0.7152 *. float c.g +. 0.0722 *. float c.b)
     /. 255.
   in
   min 8 (max 0 (int_of_float (lum *. 8. +. 0.5)))
+
+let raster_shade shade =
+  let gray = float shade /. 8. in
+  (* CoreText takes linear luminance and converts it back to sRGB for drawing. *)
+  if not Host_platform.is_macos then gray
+  else if gray <= 0.04045 then gray /. 12.92
+  else ((gray +. 0.055) /. 1.055) ** 2.4
 
 let atlas_put ~colored atlas b =
   let rec try_alloc () =
@@ -414,8 +425,7 @@ let slot_of t run_font gid sub shade scale scene =
     let dx = if n <= 1 then 0. else float sub /. float n in
     let slot =
       match
-        Lui_text.rasterize ~scale ~dx
-          ~shade:(float shade /. 8.) run_font gid
+        Lui_text.rasterize ~scale ~dx ~shade:(raster_shade shade) run_font gid
       with
       | Some b when b.Lui_text.w > 0 && b.Lui_text.h > 0 ->
         let colored = b.Lui_text.color in

@@ -1417,12 +1417,41 @@ CAMLprim void logseq_native_metal_noanim(value id_v) {
   }
 }
 
-/* Grow the transparent titlebar to the 48pt app header and pin traffic
-   lights at Electron trafficLightPosition {x:16}, vertically centered.
-   Accessory height is only the *extra* chrome (default titled bar is
-   ~28pt); a full 48pt accessory overshoots and centers the lights below
-   the header icons. `left` is zoom-right + gap so the leading toolbar
-   can use zero horizontal padding. */
+/* AppKit lays out the transparent titlebar using an empty toolbar.
+   Keep its window buttons centered on the app header. */
+static void logseq_align_window_buttons(id window, id content,
+                                        double header_height) {
+  CGRect (*view_rect)(id, SEL) =
+#if defined(__x86_64__)
+      (CGRect (*)(id, SEL))objc_msgSend_stret;
+#else
+      (CGRect (*)(id, SEL))objc_msgSend;
+#endif
+  CGRect bounds = view_rect(content, sel_registerName("bounds"));
+  bool flipped = ((bool (*)(id, SEL))objc_msgSend)(
+      content, sel_registerName("isFlipped"));
+  CGPoint header_center =
+      CGPointMake(0., flipped ? CGRectGetMinY(bounds) + header_height / 2.
+                              : CGRectGetMaxY(bounds) - header_height / 2.);
+  for (long index = 0; index < 3; index++) {
+    id button = ((id (*)(id, SEL, long))objc_msgSend)(
+        window, sel_registerName("standardWindowButton:"), index);
+    id parent = ((id (*)(id, SEL))objc_msgSend)(
+        button, sel_registerName("superview"));
+    if (parent == nil || ((bool (*)(id, SEL))objc_msgSend)(
+                            button, sel_registerName("isHidden"))) continue;
+    CGPoint center = ((CGPoint (*)(id, SEL, CGPoint, id))objc_msgSend)(
+        parent, sel_registerName("convertPoint:fromView:"), header_center, content);
+    CGRect frame = view_rect(button, sel_registerName("frame"));
+    double dy = center.y - CGRectGetMidY(frame);
+    if (fabs(dy) > 0.01) {
+      CGPoint origin = CGPointMake(frame.origin.x, frame.origin.y + dy);
+      ((void (*)(id, SEL, CGPoint))objc_msgSend)(
+          button, sel_registerName("setFrameOrigin:"), origin);
+    }
+  }
+}
+
 /* NSWindow delegate hook added onto SDL's delegate class: hide the
    (empty) toolbar when entering fullscreen so the hiddenInset chrome
    does not leak an empty bar at the top of the screen.
@@ -1448,10 +1477,8 @@ CAMLprim value logseq_native_titlebar_insets(value id_v) {
   if (logseq_cocoa_window(sdl)) {
     id window = (id)logseq_cocoa_window(SDL_GetWindowFromID(Int_val(id_v)));
     typedef struct { double x, y, w, h; } tb_rect;
-    /* Electron hiddenInset parity: an empty NSToolbar is what grows the
-       titlebar natively, so AppKit positions the traffic lights itself —
-       no container/button frame surgery that can ping-pong during
-       live-resize. The measured chrome feeds the header inset. */
+    /* The empty NSToolbar gives AppKit a transparent titlebar with its
+       standard window buttons. The measured chrome feeds the header inset. */
     static int toolbar_ready = 0;
     if (!toolbar_ready) {
       Class tb_cls = objc_getClass("NSToolbar");
@@ -1484,6 +1511,10 @@ CAMLprim value logseq_native_titlebar_insets(value id_v) {
     id content = ((id (*)(id, SEL))objc_msgSend)(
         window, sel_registerName("contentView"));
     if (content != nil) {
+      unsigned long mask = ((unsigned long (*)(id, SEL))objc_msgSend)(
+          window, sel_registerName("styleMask"));
+      if (!(mask & (1L << 14) /* NSWindowStyleMaskFullScreen */))
+        logseq_align_window_buttons(window, content, header_h);
       tb_rect window_frame = ((tb_rect (*)(id, SEL))objc_msgSend)(
           window, sel_registerName("frame"));
       /* SDL3View lacks -[NSView contentLayoutRect]; the window-level
