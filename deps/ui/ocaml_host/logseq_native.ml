@@ -819,9 +819,13 @@ let () =
     let backing = Float.max 0.01 (float dw /. float (max 1 w)) in
     (* X11 uses pixels for window coordinates even when desktop content
        is scaled. SDL reports that scale independently of drawable size. *)
-    let display =
-      if x11 then Sdl3.Categories.Video.Window.get_display_scale !win else backing in
-    backing, (if display > 0. then display else backing)
+    let scale =
+      if x11 then begin
+        let display = Sdl3.Categories.Video.Window.get_display_scale !win in
+        if display <= 0. then failwith ("X11 window display scale: " ^ Sdl.get_error ());
+        display
+      end else backing in
+    backing, scale
   in
   let layout_size ~backing ~scale (w, h) =
     let to_layout pixels =
@@ -829,7 +833,7 @@ let () =
     to_layout w, to_layout h
   in
   let backing, scale = window_scales () in
-  let width, height = layout_size ~backing ~scale !window_size in
+  let layout_width, layout_height = layout_size ~backing ~scale !window_size in
   let dw, dh = !window_pixels in
   (* The CoreGraphics surface view is created lazily by the renderer. Create
      it before the first scene paint so webview overlays added by extension
@@ -1078,7 +1082,7 @@ let () =
     Host_interaction.clip_to_scroll_ancestors ~store:(store_of ())
       ~rect_of:shifted_rect id frame
   in
-  let win_w = ref width and win_h = ref height in
+  let win_w = ref layout_width and win_h = ref layout_height in
   let webview_overlay_epoch = ref 0 in
   let webview_overlay_cache = ref (-1, [], []) in
   let webview_stacking_cache = ref (-1, Hashtbl.create 16, []) in
