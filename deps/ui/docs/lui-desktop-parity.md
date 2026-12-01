@@ -141,7 +141,7 @@ block boundary with a section following the sticky header.
 | Medium | Math/KaTeX fidelity | Native rasterizes KaTeX into one image per formula. The bitmap lacks selectable terms and interior source offsets. | Fixes cover chemistry and stretchy braces ([#14321](https://github.com/logseq/logseq/pull/14321)), labeled arrow spacing and stacked delimiter fonts ([#14328](https://github.com/logseq/logseq/pull/14328)), operator-limit clipping and centering ([#14341](https://github.com/logseq/logseq/pull/14341)), and display placement in wrapping outline titles, headings, and video titles ([#14330](https://github.com/logseq/logseq/pull/14330)), and display rows inside emphasis ([#14347](https://github.com/logseq/logseq/pull/14347)). Native and Web still center emphasized display formulas differently when the prose is narrower than the outline. See [the measured comparison](#math-and-katex-parity). |
 | Low | CSS animation/transform behavior | Native disables CSS-transform icons and CSS animations. | Source-confirmed platform limitation; specific visual impact uncertain. |
 | Low | Comments | Native comment titles and comment draft input use the shared editor surface. | Comment-title editing, empty-block conversion, immediate full-width conversion rendering, post-conversion reply autofocus, and comment-list bottom scrolling are fixed and validated on real native hosts. Comment body painting is fixed in this branch: the top-trailing action alignment is now inside the reactive actions branch so reactive reconciliation cannot drop it and stretch the opaque action row over the comment text; real macOS validation confirmed visible timestamps/bodies and small trailing action geometry (`88x34` rather than the previous full-row overlay). |
-| Low | Content layout details | Native uses simplified hard-coded padding/margins and bottom spacing; web uses CSS container classes and bottom padding. Wide-mode max-width behavior itself is fixed in this branch. Collapsible-block disclosure caret visibility is fixed in this branch: native rows now use the same row-hover visibility contract instead of showing expanded carets at rest. Native block-row vertical pitch is fixed in this branch by moving the 2px vertical block-shell padding to typed props on all backends. | Disclosure caret behavior passes paired native/web validation: hidden at rest, visible on row hover, visible while collapsed, and collapse/expand clicks work. Real wide-mode validation showed native/web row pitch exactly matching (`28,29,27,28...25`), exact text-top alignment after browser chrome offset, continuous indent guides, and preserved collapse/edit hit-testing; nested bullet centroids remain about 1px higher relative to text in native. The shared flat outliner paints the 1px guide beside the 4px collapse rail so the rail's opacity affects only its hover paint. On macOS the guide lands 1px right of Chromium master. See [Outline and titlebar measurements](#outline-and-titlebar-measurements). |
+| Low | Content layout details | Native uses simplified hard-coded padding/margins and bottom spacing; web uses CSS container classes and bottom padding. Wide-mode max-width behavior itself is fixed in this branch. Collapsible-block disclosure caret visibility is fixed in this branch: native rows now use the same row-hover visibility contract instead of showing expanded carets at rest. Native block-row vertical pitch is fixed in this branch by moving the 2px vertical block-shell padding to typed props on all backends. | Disclosure caret behavior passes paired native/web validation: hidden at rest, visible on row hover, visible while collapsed, and collapse/expand clicks work. Wide-mode validation showed matching native/web row pitch (`28,29,27,28...25`), aligned text tops, continuous guides, and working collapse/edit hit-testing. Current nested bullet centroids match in all three clients. At 1× the shared guide paints one raster column right of the master border in Web and Metal. See [the nested outline measurements](#nested-bullet-and-guide-follow-up). |
 | High | Embedded video playback | Native `logseq-iframe` nodes use retained LUI webviews for HTTP(S) sources. Standard and privacy-enhanced YouTube HTTPS embeds with `enablejsapi=1`, an optional `start` parameter, and no sandbox use the hosted player. Sandboxed embeds and URLs with additional parameters use the inline embedding document, as do other providers. Native clips overlays to the viewport and scrollable ancestors, hides unpainted nodes, and destroys detached nodes. | macOS SDL/Metal and a Windows WebView2 candidate passed hosted YouTube playback checks. Earlier macOS and Linux X11 checks covered the inline player, including timestamp seeking and insertion. Linux X11 also passed two simultaneous overlays, click routing, clipping, teardown, and overlay reuse. On macOS partial scrolling crops the overlay while preserving the full WKWebView viewport. X11 and Windows still size their overlays to the visible intersection. Modal surfaces and intersecting popovers hide the webview until they close. Native Wayland uses WPE WebKit with WPEBackend-fdo ([merge commit](https://github.com/logseq/logseq/commit/5b50784e51d1d72d969a9edfc6d4191beb092845)). Injected SDL composition passed on software Weston. Real desktop IME composition remains unverified. Hosted playback passed on [software Weston](#linux-wayland-hosted-youtube-playback) and [X11](#linux-x11-hosted-youtube-playback) with process-local libav. Mobile hosted playback remains unverified. |
 
 ## Production publish validation
@@ -253,6 +253,37 @@ and search icons. The alignment held after a resize and relaunch. AppKit
 continues to manage the standard controls in fullscreen. After fullscreen
 exit, both the baseline and candidate had a 66px gap above the app header.
 The candidate kept the buttons aligned with the header in that state.
+
+### Nested bullet and guide follow-up
+
+After [#14430](https://github.com/logseq/logseq/pull/14430) and
+[#14434](https://github.com/logseq/logseq/pull/14434), Chromium master
+`be949fe7b1`, Chromium Web `5a22972861`, and the signed SDL/Metal host
+at `5a22972861` with LUI `041fb200` rendered the same nested block text
+at 1280 × 960 and 1×. The fixture contains a parent, child, and
+grandchild. Align each crop to the row origin to account for earlier
+content with different heights.
+
+| Sample in both classic themes | Chromium master | Chromium Web | SDL/Metal |
+| --- | --- | --- | --- |
+| Bullet ink centroid from row origin, all depths | (30, 14) px | (30, 14) px | (30, 14) px |
+| Text ink top from row origin at 32-channel contrast | 8 / 7 / 7 px | 8 / 7 / 7 px | 8 / 7 / 7 px |
+| Normal guide paint columns, outer / inner | 185 / 215 | 186 / 216 | 186 / 216 |
+| Wide guide paint columns, outer / inner | 49 / 79 | 50 / 80 | 50 / 80 |
+| Guide sRGB, light | (236, 234, 232) | (236, 234, 233) | (236, 234, 233) |
+| Guide sRGB, dark | (11, 74, 90) | (11, 74, 90) | (11, 74, 90) |
+
+The previous 1px vertical bullet difference did not recur. The flat
+outliner centers a 1px guide in the 4px collapse rail. In normal-width
+Web its bounds begin at x=185.5 and x=215.5, and its logical center
+lines coincide with the parent bullet centers. Web and Metal both paint
+the right raster column at 1×. Master draws the border of its nested
+content at integer x=185 and x=215. Both Metal rails collapsed and
+reopened their branches via rail and disclosure clicks in both themes.
+The native layout suite also verified child guides centered under their
+parent bullets across 32 cases at 2×. At that scale the shared 1px guide
+spans two device pixels with an exact center. Shifting it left to match
+the 1× master border would move that center away from the bullet.
 
 ### Selection across projected outline rows
 
