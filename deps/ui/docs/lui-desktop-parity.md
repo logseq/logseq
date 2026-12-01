@@ -254,6 +254,26 @@ continues to manage the standard controls in fullscreen. After fullscreen
 exit, both the baseline and candidate had a 66px gap above the app header.
 The candidate kept the buttons aligned with the header in that state.
 
+### Selection across projected outline rows
+
+A 1280 × 960, 1× fixture contained a parent, child, grandchild, and sibling,
+with a text property on both the parent and child. Chromium master paints
+the selected parent behind its properties and entire visible subtree.
+Web and Metal used separate rows and stopped the highlight before the child.
+Each projected descendant now paints the selected ancestor's background
+from that ancestor's left edge. The fill in a 700 × 86 descendant region
+went from zero to 60,200 matching pixels on Web and Metal in each theme.
+The fill colors match master at RGB(192, 230, 253) in classic light and
+RGB(10, 61, 75) in classic dark. Small corner differences remain where
+the projected rows meet and at the bottom of the selection.
+
+In all three clients, extending selection down from the parent chooses
+the next sibling while the descendants remain visually highlighted.
+Reversing direction contracts the range to the parent, clicking outside
+clears it, and selecting the child directly highlights its own property
+and grandchild. On Metal, the selected child's indent rail still
+collapses its descendants and the arrow expands them again.
+
 ### Compact headings and sidebar text
 
 The follow-up compared signed macOS SDL 3.4.20/Metal builds at

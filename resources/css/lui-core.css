@@ -1796,7 +1796,8 @@ a.page-title {
 }
 
 .ls-block.selected,
-.ls-block.selected * {
+.ls-block.selected *,
+.page-blocks-inner[data-selected-ancestor] * {
   user-select: none;
 }
 
