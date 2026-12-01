@@ -3153,16 +3153,19 @@ let () =
                  (Native_embed.extension_event tgt "logseq-editor" "insert"
                     (Printf.sprintf {|{"text":%s}|} (jstr s))))
       | `move (x, y) ->
+          let x = window_to_layout x and y = window_to_layout y in
           apply_actions (handle_input (Input.Move (x, y)));
           on_dom_motion ~x ~y ~rx:0.
             ~ry:0. ~mods:(Native_window.current_modifiers input_state)
       | `bdown (x, y, b, clicks) ->
+          let x = window_to_layout x and y = window_to_layout y in
           if b = Input.Left then Native_window.hold_pointer text_input true;
           apply_actions
             (handle_input (Input.Button_down (x, y, b, clicks, nomods)));
           on_dom_button_down ~x ~y ~btn:b
             ~clicks ~mods:(Native_window.current_modifiers input_state)
       | `bup (x, y, b) ->
+          let x = window_to_layout x and y = window_to_layout y in
           if b = Input.Left then Native_window.hold_pointer text_input false;
           apply_actions (handle_input (Input.Button_up (x, y, b, nomods)));
           on_dom_button_up ~x ~y ~btn:b
