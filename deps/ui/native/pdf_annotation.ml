@@ -103,7 +103,8 @@ let area_display (b : Model.block) context : Lui_elements.t =
                       ~data_attrs:[ ("tabindex", "-1") ]
                       ~icon:(`app "maximize")
                       ~on_press:(fun _ ->
-                        Asset_dom.open_image_lightbox ~selector:".hl-area img"
+                        Asset_dom.open_image_lightbox ~numbering:`Document_order
+                          ~selector:".hl-area img"
                           ~clicked:!clicked ~source:r.src
                           ~alt:(r.asset_uuid ^ ".png"))
                       []
