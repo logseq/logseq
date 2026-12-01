@@ -632,18 +632,26 @@ let file_block uuid (b : Model.block) : t =
     else if ext <> "" && not (String.contains t '.') then t ^ "." ^ ext
     else t
   in
+  let is_audio =
+    List.mem ext audio_exts
+    || (ext = "webm" && Str_util.starts_with b.Model.block_title "Audio-")
+  in
+  let is_video = List.mem ext video_exts in
+  let external_url = Option.map String.trim b.Model.block_asset_url in
   let url =
-    (Signal.value (asset_url_sig ~mime:(mime_of_ext ext) uuid file context))
+    match external_url with
+    | Some url when (is_audio || is_video)
+                    && (Str_util.starts_with_ci url "http://"
+                        || Str_util.starts_with_ci url "https://") ->
+        Signal.constant context.Lui_ui.ui_scheduler url
+    | _ -> Signal.value (asset_url_sig ~mime:(mime_of_ext ext) uuid file context)
   in
   let src_attrs base =
     Logseq_el.attrs_signal url (fun u ->
         if u = "" then base else ("src", u) :: base)
   in
   let body =
-    if
-      List.mem ext audio_exts
-      || (ext = "webm" && Str_util.starts_with b.Model.block_title "Audio-")
-    then
+    if is_audio then
       (* cljs audio-cp: <audio controls> — m4a carries a typed
          <source> child instead of a src attr *)
       Logseq_el.el ~key:("au-" ^ uuid) ~tag:"audio"
@@ -654,7 +662,7 @@ let file_block uuid (b : Model.block) : t =
                  (src_attrs [ ("type", "audio/mp4") ])
                [] ]
          else [])
-    else if List.mem ext video_exts then
+    else if is_video then
       (* cljs asset-video: <video.asset-video controls src> *)
       Logseq_el.el ~key:("vd-" ^ uuid) ~tag:"video" ~style_class:"asset-video"
         ~attrs_signal_v:(src_attrs [ ("controls", "") ])
