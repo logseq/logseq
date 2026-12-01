@@ -492,13 +492,31 @@ let parse_block_input conn ~record_op wire =
           form) node))
     ast;
   let inline_tags = ref [] in
+  let ref_of_entity ?original_name e =
+    let attrs =
+      List.filter_map (fun key ->
+          Option.map (fun v -> Keyword key, v) (Ldb.value e key))
+        [ "block/uuid"; "block/title"; "block/name"; "db/ident" ]
+    in
+    Map (match original_name with
+         | Some name -> (Keyword "block.temp/original-page-name", String name) :: attrs
+         | None -> attrs)
+  in
   let refs =
     List.rev !names |> Common_util.distinct_by Fun.id
     |> List.filter_map (fun name ->
         let class_ = Hashtbl.mem tags name in
         if Common_util.uuid_string name then
           if Some name = source_uuid then None
-          else Some (Vector [ Keyword "block/uuid"; Uuid name ])
+          else
+            (* Keep the name of existing pages so save-block's orphan
+               cleanup recognizes that a UUID link still references them. *)
+            (match entity_of_uuid (Conn.db conn) name with
+             | Some e when Ldb.is_page e ->
+                 let ref_ = ref_of_entity e in
+                 if class_ then inline_tags := ref_ :: !inline_tags;
+                 Some ref_
+             | _ -> Some (Vector [ Keyword "block/uuid"; Uuid name ]))
         else
           let entity = match Hashtbl.find_opt cached name with
             | Some _ as found -> found
@@ -507,12 +525,7 @@ let parse_block_input conn ~record_op wire =
           Option.bind entity (fun e ->
             match Ldb.uuid_value e "block/uuid" with
             | Some uuid when Some uuid <> source_uuid ->
-                let ref_ =
-                  Map (List.filter_map (fun key ->
-                      Option.map (fun v -> Keyword key, v) (Ldb.value e key))
-                      [ "block/uuid"; "block/title"; "block/name"; "db/ident" ]
-                    @ [ Keyword "block.temp/original-page-name", String name ])
-                in
+                let ref_ = ref_of_entity ~original_name:name e in
                 if class_ then inline_tags := ref_ :: !inline_tags;
                 Some ref_
             | _ -> None))
