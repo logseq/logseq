@@ -243,7 +243,7 @@ let line_separator value =
 
 let editor_doc editor = State.Editor_state.doc (View.state (Textarea.editor editor))
 
-let tab_command ~smart ~state ~dispatch =
+let tab_command ~smart ~simulated_indent ~state ~dispatch =
   let module Editor_state = State.Editor_state in
   let module Editor_selection = State.Editor_selection in
   let module Selection_range = State.Selection_range in
@@ -289,9 +289,14 @@ let tab_command ~smart ~state ~dispatch =
           else if not smart then Some (Indent.Indent_context.line_indent context line.from
                                        + Commands.Command_state.indentation_width state)
           else if not has_language then Some (previous_indent line)
-          else match Indent.get_indentation context line.from with
+          else
+            let indent = match simulated_indent with
+              | Some _ -> simulated_indent
+              | None -> Indent.get_indentation context line.from
+            in
+            match indent with
             | None when empty -> Some (previous_indent line)
-            | indent -> indent
+            | _ -> indent
         in
         let acc = match columns with
           | None -> acc
@@ -347,19 +352,27 @@ let expand_empty_brackets =
 let indent_newline =
   let command ~state ~dispatch =
     let module Transaction = State.Transaction in
-    (* CodeMirror 5 indents the new line after inserting it. Combine both
-       changes so the host publishes and undoes them as one edit. *)
+    let module Editor_state = State.Editor_state in
+    let selection = State.Editor_selection.main (Editor_state.selection state) in
+    let simulated_indent =
+      if State.Selection_range.is_empty selection then
+        let pos = State.Selection_range.head selection in
+        (* Python and other indentation services can distinguish a new
+           line from reindenting an existing blank line. *)
+        Indent.get_indentation (Indent.Indent_context.create ~simulate_break:pos state) pos
+      else None
+    in
+    (* Keep the break and its indentation in the same typing transaction. *)
     Commands.Command_state.insert_newline ~state ~dispatch:(fun newline ->
-      let result = ref newline in
-      ignore (tab_command ~smart:true ~state:(Transaction.state newline)
+      let changes = ref (Transaction.changes newline) in
+      let selection = ref (Transaction.new_selection newline) in
+      ignore (tab_command ~smart:true ~simulated_indent ~state:(Transaction.state newline)
         ~dispatch:(fun indent ->
-          let changes = State.Change_set.compose
-              (Transaction.changes newline) (Transaction.changes indent) in
-          result := State.Editor_state.update state
-              [Transaction.spec ~changes:(State.Change_set.Set changes)
-                 ~selection:(Transaction.new_selection indent)
-                 ~user_event:"input" ~scroll_into_view:true ()]));
-      dispatch !result)
+          changes := State.Change_set.compose !changes (Transaction.changes indent);
+          selection := Transaction.new_selection indent));
+      dispatch (Editor_state.update state
+        [Transaction.spec ~changes:(State.Change_set.Set !changes) ~selection:!selection
+           ~user_event:"input" ~scroll_into_view:true ()]))
   in
   Commands.Command_view.of_state command
 
@@ -590,7 +603,8 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
             move_across_display key mods
         | Input.Tab when not (read_only || mods.ctrl || mods.meta || mods.alt) ->
             let previous = (Textarea.snapshot editor).text in
-            ignore (Commands.Command_view.of_state (tab_command ~smart:mods.shift) view);
+            ignore (Commands.Command_view.of_state
+              (tab_command ~smart:mods.shift ~simulated_indent:None) view);
             publish_change previous;
             true
         | Input.Return when not (read_only || mods.shift || mods.ctrl || mods.meta || mods.alt) ->

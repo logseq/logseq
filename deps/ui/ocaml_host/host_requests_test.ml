@@ -13511,6 +13511,8 @@ let () = with_test_entry (fun () ->
         [ Logseq_codemirror.cm ~uuid:"code-indent" ~lang:"JavaScript" ~value:source
             ~on_event ()
         ; Logseq_codemirror.cm ~uuid:"plain-indent" ~value:"  first\nx"
+            ~on_event ()
+        ; Logseq_codemirror.cm ~uuid:"python-indent" ~lang:"Python" ~value:"if True"
             ~on_event () ]) in
   Fun.protect ~finally:(fun () ->
     Logseq_codemirror.dispose_mounted ();
@@ -13580,7 +13582,18 @@ let () = with_test_entry (fun () ->
     W.Ui.set_focused ui store plain_node;
     ignore (W.Ui.set_selection ui store plain_node ~anchor:9 ~caret:9);
     key W.Input.Tab shift;
-    expect plain_node "Shift-Tab without a language copies previous indentation" "  first\n  x");
+    expect plain_node "Shift-Tab without a language copies previous indentation" "  first\n  x";
+    let python_node = List.find
+      (fun id -> id <> node && id <> plain_node && Lui_store.kind store id = "textarea")
+      (Lui_store.preorder store) in
+    W.Ui.set_focused ui store python_node;
+    key W.Input.End plain;
+    ignore (W.Ui.handle ui store rects (W.Input.Text_input ":"));
+    key W.Input.Return plain;
+    let python_body = "if True:\n  " in
+    expect python_node "Enter indents the Python body after a header" python_body;
+    check "Python Enter puts the caret before the body"
+      (W.Ui.caret ui = String.length python_body));
   print_endline "native code indentation: OK")
 
 let () = with_test_entry (fun () ->
