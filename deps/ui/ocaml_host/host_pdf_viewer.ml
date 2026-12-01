@@ -415,6 +415,23 @@ let sync_zoom state attrs geom =
 let remember_anchor_scale state attrs geom =
   state.rendered_scale <- page_scale state attrs geom state.anchor_page *. geom.device_scale
 
+let current_page state attrs = Option.value state.scroll_page ~default:attrs.page
+
+let report_viewport_page id state attrs viewport pages =
+  let current = current_page state attrs in
+  let best, _ = List.fold_left (fun (best, visible) (number, page) ->
+    let height = Float.min (viewport.y +. viewport.h) (page.y +. page.h)
+        -. Float.max viewport.y page.y in
+    let fraction = height /. page.h in
+    if fraction > visible || (fraction = visible && number = current)
+    then (number, fraction) else (best, visible)) (current, 0.) pages
+  in
+  if best <> current && attrs.instance <> "" then begin
+    state.scroll_page <- Some best;
+    emit_fields id attrs "pdf-scroll-page"
+      [ "page", `Int best; "pageRequest", `Int attrs.page_request ]
+  end
+
 let clamp01 value = Float.min 1. (Float.max 0. value)
 
 let pdf_point page ~x ~y =
@@ -1098,6 +1115,8 @@ let paint ctx store node frame =
       normalize_scroll state attrs geom;
       let pages = pages_in_view state attrs geom in
       remember_anchor_scale state attrs geom;
+      if not (List.mem_assoc (current_page state attrs) pages) then
+        report_viewport_page id state attrs geom.content pages;
       let dark = Theme_vars.current_dark () in
       let surface, toolbar_bg, fg =
         match attrs.theme with
@@ -1173,7 +1192,7 @@ let paint ctx store node frame =
             rounded_fill bg (6. *. ctx.Lui_paint.scale) br alpha :: chrome)
           (button_rects ctx attrs frame)
       in
-      let current_page = Option.value state.scroll_page ~default:attrs.page in
+      let current_page = current_page state attrs in
       let page_label = Printf.sprintf "%d / %d" current_page state.page_count in
       let buttons = button_rects ctx attrs frame in
       let pager_ops =
@@ -1694,7 +1713,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                          | None -> state.settings_open <- false)
                        else
                        let hit = hit_button host_ctx attrs frame dx dy in
-                       let current_page = Option.value state.scroll_page ~default:attrs.page in
+                       let current_page = current_page state attrs in
                        match hit with
                        | Some ("close", _) -> emit store id "pdf-close" []
                        | Some ("popout", _) -> emit store id "pdf-popout" []
@@ -1792,22 +1811,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                   List.fold_left (fun limit (_, page) -> Float.max limit (horizontal_limit geom page)) 0. pages
                 in
                 state.scroll_x <- Float.min state.scroll_x horizontal_max;
-                if dy <> 0. && attrs.instance <> "" then begin
-                  let viewport = geom.content in
-                  let current = Option.value state.scroll_page ~default:attrs.page in
-                  let best, _ = List.fold_left (fun (best, visible) (number, page) ->
-                    let height = Float.min (viewport.y +. viewport.h) (page.y +. page.h)
-                        -. Float.max viewport.y page.y in
-                    let fraction = height /. page.h in
-                    if fraction > visible || (fraction = visible && number = current)
-                    then (number, fraction) else (best, visible)) (current, 0.) pages
-                  in
-                  if best <> current then begin
-                    state.scroll_page <- Some best;
-                    emit_fields id attrs "pdf-scroll-page"
-                      [ "page", `Int best; "pageRequest", `Int attrs.page_request ]
-                  end
-                end
+                if dy <> 0. then report_viewport_page id state attrs geom.content pages
               end;
               true))
   | _ -> false
