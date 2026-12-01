@@ -1076,7 +1076,7 @@ let () =
       ~ghost_enter:(fun () _ _ -> ())
       ~leave:(fun () _ -> Option.iter (fun (_, visit) -> visit ()) after) ()
   in
-  let clip_webview_frame id frame =
+  let clip_scroll_frame id frame =
     Host_interaction.clip_to_scroll_ancestors ~store:(store_of ())
       ~rect_of:shifted_rect id frame
   in
@@ -1181,7 +1181,7 @@ let () =
     Host_webviews.create
       { Host_webviews.host_window = (fun () -> Lazy.force webview_host_window)
       ; backing_scale = (fun () -> !backing_scale)
-      ; clip_of = clip_webview_frame
+      ; clip_of = clip_scroll_frame
       ; occluded = webview_occluded }
   in
   Render_libs.youtube_seek_hook := Host_webviews.seek_youtube webviews;
@@ -1585,6 +1585,16 @@ let () =
       Host_interaction.rect_approaches_viewport
         ~width:(float !win_w *. !scale_cell)
         ~height:(float !win_h *. !scale_cell) r);
+  let animation_visible id =
+    match shifted_layout_rect id with
+    | None -> false
+    | Some rect ->
+        Lui_focus.chain_visible store id && not (Ui.hidden ui store id)
+        && not (Lui_scene.rect_empty (clip_scroll_frame id
+          (Lui_scene.rect_intersect rect
+            (Lui_scene.rect 0. 0. (float !win_w *. !scale_cell)
+              (float !win_h *. !scale_cell)))))
+  in
   overlay_viewport := (fun () -> (!win_w, !win_h, !scale_cell));
   (* Content-space visible range for virtual-list nodes. Rects are
      published after this callback on the sync that creates the list,
@@ -3542,7 +3552,12 @@ let () =
   populate_rects ();
   Text_engine.bind_input text_engine ui;
   Ui.set_content_rect ui engine_rect;
-  let a11y = Lui_a11y.of_store store in
+  let a11y =
+    if Host_platform.is_macos then
+      Lui_a11y.of_store store ~hidden:(fun id ->
+        Lui_overlay.menu_hidden store ~open_menu:(Ui.open_menu ui) id)
+    else Lui_a11y.of_store store
+  in
   let is_ax_block_content id =
     Option.fold ~none:false ~some:(String.starts_with ~prefix:"block-content-")
       (Lui_store.string_prop store id "accessibility-identifier")
@@ -3867,6 +3882,15 @@ let () =
   in
   let ax_geometry = ref None in
   let ax_edit_action_key = ref None in
+  let rec owned_menu_ancestors id ids =
+    if not (Lui_store.mem store id) then ids
+    else
+      let ids = if Lui_overlay.trigger_owned store id then id :: ids else ids in
+      match Lui_store.parent store id with
+      | Some parent -> owned_menu_ancestors parent ids
+      | None -> ids
+  in
+  let ax_open_menu = ref (Ui.open_menu ui, owned_menu_ancestors (Ui.open_menu ui) []) in
   let sync_accessibility ~layout_current =
     match ax_bridge, ax_window with
     | None, None -> ()
@@ -3880,7 +3904,17 @@ let () =
             ax_view_geometry := Some geometry;
             Hashtbl.clear published_ax_frames
           end;
-          let changed = publish_accessibility (fun () -> Lui_ax.sync bridge) in
+          let menu = Ui.open_menu ui in
+          let previous_menu, previous_panels = !ax_open_menu in
+          let visibility_changed =
+            if menu = previous_menu then []
+            else
+              let panels = owned_menu_ancestors menu [] in
+              ax_open_menu := menu, panels;
+              List.rev_append previous_panels panels
+          in
+          let changed = publish_accessibility (fun () ->
+            Lui_ax.sync ~visibility_changed bridge) in
           List.iter (fun id ->
             if Option.is_none (Lui_a11y.find a11y id) then
               Hashtbl.remove published_ax_frames id) changed;
@@ -3948,7 +3982,10 @@ let () =
           (match bounds with
            | Some r -> Hashtbl.replace ax_frames node.id r
            | None -> Hashtbl.remove ax_frames node.id);
-          bounds
+          (* Keep the AppKit menu's frame and semantic parent, but don't
+             enlarge the trigger or its row to include the popup. *)
+          if Host_platform.is_macos && Lui_overlay.trigger_owned store node.id
+          then None else bounds
         in
         List.iter (fun node -> ignore (set_bounds node)) (Lui_a11y.roots a11y);
         Option.iter (fun (bridge, _) ->
@@ -4745,12 +4782,17 @@ let () =
        caret_blink_deadline := now +. 0.5
      end);
     let can_present = Native_window.presentable (Sdl.get_window_id !win) in
+    let image_dirty = ref false in
+    let image_deadline = Host_images.tick images ~now:(perf_s ())
+      ~visible:(fun id -> can_present && animation_visible id)
+      ~on_frame:(fun id -> Lui_host.note_paint host id; image_dirty := true) in
     (* Exercise the real embedded app, its layout, and every viewport pixel
        while occluded. Visibility exports remain truthful; this diagnostic
        does not establish visible presentation FPS or input acceptance. *)
     if continuous_replay then Option.iter Lui_raster.Tile_renderer.invalidate cocoa_tiles;
     let dirty = Host_interaction.should_paint ~replay:replay_mode ~visible:can_present
-      ~backing:use_cocoa ~dirty:(Ui.want_frame ui host || !host_req_repaint || media_dirty) in
+      ~backing:use_cocoa
+      ~dirty:(Ui.want_frame ui host || !host_req_repaint || media_dirty || !image_dirty) in
     let retry = Host_interaction.presentation_due presentation in
     let retry_input = can_present && pending_input_presentation () in
     let render_at = perf_s () in
@@ -4886,6 +4928,10 @@ let () =
           | None -> timeout
           | Some deadline -> min timeout
               (max 1 (int_of_float (ceil ((deadline -. now) *. 1000.)))) in
+        let timeout =
+          if Float.is_finite image_deadline then
+            min timeout (max 1 (int_of_float (ceil ((image_deadline -. now) *. 1000.))))
+          else timeout in
         (* A live caret must wake the loop at the next blink deadline. *)
         let timeout = match Host_requests.editor_caret_key () with
           | None -> timeout

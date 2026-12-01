@@ -191,7 +191,7 @@ let () =
 let () =
   Dispatcher.register "thread-api/db-sync-download-graph-by-id"
     (fun args ->
-       Sync_download.download_graph_by_id (arg_str args 0)
+       Sync_download.download_graph_by_id ~fresh:(arg_bool args 3 false) (arg_str args 0)
          (arg_str args 1) (arg_bool args 2 false))
 
 (* ---- import state machine (from worker.db-core) ---- *)

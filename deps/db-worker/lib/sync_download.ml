@@ -356,7 +356,8 @@ let complete_datoms_import repo graph_id remote_tx : unit Db_worker_effect.t =
        Db_worker_effect.pure ())
 
 (* prepare-import! — total-datoms optionally recorded on the state *)
-let prepare_import repo reset graph_id graph_e2ee_opt ?total_datoms ()
+let prepare_import repo reset graph_id graph_e2ee_opt ?total_datoms
+    ?(before_open = fun () -> Db_worker_effect.pure ()) ()
     : Wire.t Db_worker_effect.t =
   let graph_e2ee =
     match graph_e2ee_opt with
@@ -404,6 +405,7 @@ let prepare_import repo reset graph_id graph_e2ee_opt ?total_datoms ()
                ; Wire.Keyword "field", Wire.Keyword "aes-key" ])
       | _ -> Db_worker_effect.pure ())
      >>= fun () ->
+     before_open () >>= fun () ->
      create_or_open_db_f repo
        (Wire.Map
           [ Wire.Keyword "close-other-db?", Wire.Bool true
@@ -626,11 +628,26 @@ let stream_snapshot_row_batches ?(gzip_encoded = false) read_fn batch_size
   done_task
 
 (* download-graph-by-id! *)
-let download_graph_by_id repo graph_id graph_e2ee : Wire.t Db_worker_effect.t =
+let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
+    : Wire.t Db_worker_effect.t =
   match http_base () with
   | Some base when repo <> "" && graph_id <> "" && base <> "" ->
       let stage = ref "init" in
       let import_id_cell = ref None in
+      let opening_fresh_db = ref false in
+      let before_open () =
+        if not fresh then Db_worker_effect.pure ()
+        else
+          Sqlite.db_exists ~repo >>= fun exists ->
+          if exists then
+            Db_worker_effect.error
+              (Sync_util.ex_info "download target already exists"
+                 [ Wire.Keyword "repo", Wire.String repo ])
+          else begin
+            opening_fresh_db := true;
+            Db_worker_effect.pure ()
+          end
+      in
       Db_worker_effect.catch
         (rtc_download_log
            (Wire.Map
@@ -705,7 +722,8 @@ let download_graph_by_id repo graph_id graph_e2ee : Wire.t Db_worker_effect.t =
                 | Some id -> Db_worker_effect.pure id
                 | None ->
                     stage := "prepare-import";
-                    prepare_import repo true graph_id (Some graph_e2ee) ()
+                    prepare_import repo (not fresh) graph_id (Some graph_e2ee)
+                      ~before_open ()
                     >>= fun result ->
                     (match Wire.get "import-id" result with
                      | Some (Wire.String id) ->
@@ -756,12 +774,22 @@ let download_graph_by_id repo graph_id graph_e2ee : Wire.t Db_worker_effect.t =
               ; Wire.Keyword "remote-tx", Wire.Int remote_tx
               ; Wire.Keyword "graph-e2ee?", Wire.Bool graph_e2ee ]))
         (fun e ->
-           (match !import_id_cell with
-            | Some import_id ->
-                Db_worker_effect.async
-                  (fun () -> clear_import_state import_id >>= fun () ->
-                             Db_worker_effect.pure ())
-            | None -> ());
+           Db_worker_effect.catch
+             ((match !import_id_cell with
+               | Some import_id -> clear_import_state import_id
+               | None -> Db_worker_effect.pure ())
+              >>= fun () ->
+              if !opening_fresh_db then
+                let unlink_db =
+                  require_thread_fn Sync_deps.unlink_db "thread-api/unsafe-unlink-db"
+                in
+                unlink_db repo
+              else Db_worker_effect.pure ())
+             (fun cleanup_error ->
+                Worker_log.error "db-sync/download-cleanup-failed"
+                  [ "repo", repo; "error", Printexc.to_string cleanup_error ];
+                Db_worker_effect.pure ())
+           >>= fun () ->
            rtc_download_log
              (Wire.Map
                 [ Wire.Keyword "sub-type", Wire.Keyword "download-completed"

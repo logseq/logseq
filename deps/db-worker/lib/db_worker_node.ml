@@ -202,7 +202,6 @@ let sse_handler (req : Http_server.req) (res : Http_server.res) : unit =
          [ "Content-Type", "text/event-stream"
          ; "Cache-Control", "no-cache"
          ; "Connection", "keep-alive" ]);
-  Http_server.write res "\n";
   let sink =
     { sink_id = fresh_sse_sink_id (); write = Http_server.write res
     ; close = (fun () -> Http_server.res_end res) }
@@ -226,7 +225,9 @@ let sse_handler (req : Http_server.req) (res : Http_server.res) : unit =
        | Some t -> Timers.clear t
        | None -> ());
       sse_clients :=
-        List.filter (fun s -> s.sink_id <> sink.sink_id) !sse_clients)
+        List.filter (fun s -> s.sink_id <> sink.sink_id) !sse_clients);
+  (* The initial chunk confirms that the event sink is registered. *)
+  Http_server.write res "\n"
 
 (* ---- invoke plumbing ---- *)
 

@@ -13,6 +13,7 @@
 #endif
 #include <caml/alloc.h>
 #include <caml/callback.h>
+#include <caml/custom.h>
 #include <caml/domain_state.h>
 #include <caml/fail.h>
 #include <caml/memory.h>
@@ -32,6 +33,8 @@
 #include <wincodec.h>
 #endif
 #include <SDL3/SDL.h>
+#include <webp/decode.h>
+#include <webp/demux.h>
 #if defined(__linux__)
 #include <jpeglib.h>
 #include <lcms2.h>
@@ -43,14 +46,13 @@
 #include <unistd.h>
 #include <limits.h>
 #include <pthread.h>
-#include <webp/demux.h>
+#endif
+#if defined(__APPLE__) || defined(_WIN32)
+#include <webp/encode.h>
 #endif
 #if defined(__APPLE__)
 #include <limits.h>
 #include <Security/Security.h>
-#include <webp/decode.h>
-#include <webp/demux.h>
-#include <webp/encode.h>
 #endif
 
 /* Result tags: success, absent, invalid UTF-8, OS error, unsupported. */
@@ -3840,7 +3842,6 @@ static void logseq_jpeg_output_message(j_common_ptr cinfo) {
 }
 #endif
 
-#if defined(__APPLE__) || defined(__linux__)
 static uint16_t logseq_exif_u16(const unsigned char *at, int little) {
   return little ? (uint16_t)(at[0] | (at[1] << 8))
                 : (uint16_t)((at[0] << 8) | at[1]);
@@ -3911,24 +3912,10 @@ static int logseq_webp_exif_orientation(const unsigned char *data, size_t length
   }
   return logseq_tiff_exif_orientation(payload, payload_length);
 }
-#endif
 
-#if defined(__linux__)
-static int logseq_apply_rgba_orientation(unsigned char **pixels_io,
-    size_t *width_io, size_t *height_io, int orientation,
-    char *error_out, size_t error_size) {
-  if (orientation == 1) return 0;
-  size_t width = *width_io;
-  size_t height = *height_io;
-  size_t size = width * height * 4;
-  unsigned char *source = *pixels_io;
-  unsigned char *transformed = malloc(size);
-  if (!transformed) {
-    snprintf(error_out, error_size, "Cannot allocate oriented bitmap");
-    return -1;
-  }
-  int transpose = orientation >= 5;
-  size_t output_width = transpose ? height : width;
+static void logseq_copy_rgba_oriented(unsigned char *transformed,
+    const unsigned char *source, size_t width, size_t height, int orientation) {
+  size_t output_width = orientation >= 5 ? height : width;
   for (size_t y = 0; y < height; y++) {
     for (size_t x = 0; x < width; x++) {
       size_t dx, dy;
@@ -3946,10 +3933,26 @@ static int logseq_apply_rgba_orientation(unsigned char **pixels_io,
         source + (y * width + x) * 4, 4);
     }
   }
+}
+
+#if defined(__linux__)
+static int logseq_apply_rgba_orientation(unsigned char **pixels_io,
+    size_t *width_io, size_t *height_io, int orientation,
+    char *error_out, size_t error_size) {
+  if (orientation == 1) return 0;
+  size_t width = *width_io;
+  size_t height = *height_io;
+  unsigned char *source = *pixels_io;
+  unsigned char *transformed = malloc(width * height * 4);
+  if (!transformed) {
+    snprintf(error_out, error_size, "Cannot allocate oriented bitmap");
+    return -1;
+  }
+  logseq_copy_rgba_oriented(transformed, source, width, height, orientation);
   free(source);
   *pixels_io = transformed;
-  *width_io = transpose ? height : width;
-  *height_io = transpose ? width : height;
+  *width_io = orientation >= 5 ? height : width;
+  *height_io = orientation >= 5 ? width : height;
   return 0;
 }
 
@@ -5509,16 +5512,7 @@ CAMLprim value logseq_native_clipboard_write_png(value bytes_v) {
 }
 
 #if defined(_WIN32)
-static WICBitmapTransformOptions logseq_jpeg_orientation(IWICBitmapFrameDecode *frame) {
-  IWICMetadataQueryReader *reader = NULL;
-  if (FAILED(IWICBitmapFrameDecode_GetMetadataQueryReader(frame, &reader)))
-    return WICBitmapTransformRotate0;
-  PROPVARIANT value = {0};
-  HRESULT status = IWICMetadataQueryReader_GetMetadataByName(
-      reader, L"/app1/ifd/{ushort=274}", &value);
-  UINT orientation = SUCCEEDED(status) && value.vt == VT_UI2 ? value.uiVal : 1;
-  PropVariantClear(&value);
-  IWICMetadataQueryReader_Release(reader);
+static WICBitmapTransformOptions logseq_wic_orientation(int orientation) {
   switch (orientation) {
     case 2: return WICBitmapTransformFlipHorizontal;
     case 3: return WICBitmapTransformRotate180;
@@ -5529,6 +5523,19 @@ static WICBitmapTransformOptions logseq_jpeg_orientation(IWICBitmapFrameDecode *
     case 8: return WICBitmapTransformRotate270;
     default: return WICBitmapTransformRotate0;
   }
+}
+
+static WICBitmapTransformOptions logseq_jpeg_orientation(IWICBitmapFrameDecode *frame) {
+  IWICMetadataQueryReader *reader = NULL;
+  if (FAILED(IWICBitmapFrameDecode_GetMetadataQueryReader(frame, &reader)))
+    return WICBitmapTransformRotate0;
+  PROPVARIANT value = {0};
+  HRESULT status = IWICMetadataQueryReader_GetMetadataByName(
+      reader, L"/app1/ifd/{ushort=274}", &value);
+  UINT orientation = SUCCEEDED(status) && value.vt == VT_UI2 ? value.uiVal : 1;
+  PropVariantClear(&value);
+  IWICMetadataQueryReader_Release(reader);
+  return logseq_wic_orientation(orientation);
 }
 
 static HRESULT logseq_decode_wic(BYTE *encoded, DWORD length, BYTE **pixels,
@@ -5594,6 +5601,371 @@ static HRESULT logseq_decode_wic(BYTE *encoded, DWORD length, BYTE **pixels,
   if (factory) IWICImagingFactory_Release(factory);
   if (SUCCEEDED(init)) CoUninitialize();
   return status;
+}
+
+enum logseq_publish_format { LOGSEQ_PUBLISH_PNG, LOGSEQ_PUBLISH_JPEG, LOGSEQ_PUBLISH_WEBP };
+enum logseq_publish_status { LOGSEQ_PUBLISH_FAILED, LOGSEQ_PUBLISH_ENCODED };
+
+struct logseq_png_frame {
+  uint8_t *png;
+  size_t size;
+  UINT width, height, x, y;
+};
+
+static void logseq_png_write_u32(uint8_t *at, uint32_t n) {
+  at[0] = n >> 24; at[1] = n >> 16; at[2] = n >> 8; at[3] = n;
+}
+
+static uint32_t logseq_png_crc(const uint8_t *data, size_t size) {
+  uint32_t crc = UINT32_MAX;
+  while (size--) {
+    crc ^= *data++;
+    for (int bit = 0; bit < 8; ++bit)
+      crc = (crc >> 1) ^ ((0u - (crc & 1u)) & 0xedb88320u);
+  }
+  return ~crc;
+}
+
+/* WIC reads the PNG default image. For a separate poster, feed WIC a PNG
+   containing the first animation frame's compressed data and shared metadata. */
+static HRESULT logseq_publish_png_frame(const uint8_t *data, size_t length,
+    int *orientation, struct logseq_png_frame *frame) {
+  if (length < 33 || logseq_exif_u32(data + 8, 0) != 13 ||
+      memcmp(data + 12, "IHDR", 4) != 0) return WINCODEC_ERR_BADIMAGE;
+  size_t poster = 0, first_frame = 0;
+  bool animation = false, have_frame = false;
+  for (size_t offset = 33; length - offset >= 12;) {
+    size_t chunk_length = logseq_exif_u32(data + offset, 0);
+    if (chunk_length > length - offset - 12) return WINCODEC_ERR_BADIMAGE;
+    const uint8_t *type = data + offset + 4;
+    const uint8_t *payload = type + 4;
+    if (memcmp(type, "acTL", 4) == 0 && chunk_length == 8)
+      animation = logseq_exif_u32(payload, 0) > 0;
+    if (memcmp(type, "IDAT", 4) == 0 && !poster) poster = offset;
+    if (animation && memcmp(type, "fcTL", 4) == 0 && !have_frame) {
+      if (chunk_length != 26) return WINCODEC_ERR_BADIMAGE;
+      have_frame = true;
+      if (poster) first_frame = offset;
+    }
+    if (memcmp(type, "eXIf", 4) == 0)
+      *orientation = logseq_tiff_exif_orientation(payload, chunk_length);
+    if (memcmp(type, "IEND", 4) == 0) break;
+    offset += chunk_length + 12;
+  }
+  if (!first_frame) return S_OK;
+
+  frame->width = logseq_exif_u32(data + 16, 0);
+  frame->height = logseq_exif_u32(data + 20, 0);
+  const uint8_t *control = data + first_frame + 8;
+  UINT width = logseq_exif_u32(control + 4, 0);
+  UINT height = logseq_exif_u32(control + 8, 0);
+  frame->x = logseq_exif_u32(control + 12, 0);
+  frame->y = logseq_exif_u32(control + 16, 0);
+  if (!width || !height || width > frame->width || height > frame->height ||
+      frame->x > frame->width - width || frame->y > frame->height - height)
+    return WINCODEC_ERR_BADIMAGE;
+  frame->png = malloc(length);
+  if (!frame->png) return E_OUTOFMEMORY;
+  memcpy(frame->png, data, 33);
+  logseq_png_write_u32(frame->png + 16, width);
+  logseq_png_write_u32(frame->png + 20, height);
+  logseq_png_write_u32(frame->png + 29, logseq_png_crc(frame->png + 12, 17));
+  frame->size = 33;
+  for (size_t offset = 33; offset < poster;) {
+    size_t chunk_size = (size_t)logseq_exif_u32(data + offset, 0) + 12;
+    if (memcmp(data + offset + 4, "acTL", 4) != 0) {
+      memcpy(frame->png + frame->size, data + offset, chunk_size);
+      frame->size += chunk_size;
+    }
+    offset += chunk_size;
+  }
+  bool have_pixels = false;
+  for (size_t offset = first_frame + 38; length - offset >= 12;) {
+    size_t chunk_length = logseq_exif_u32(data + offset, 0);
+    if (chunk_length > length - offset - 12) return WINCODEC_ERR_BADIMAGE;
+    const uint8_t *type = data + offset + 4;
+    if (memcmp(type, "fcTL", 4) == 0 || memcmp(type, "IEND", 4) == 0) break;
+    if (memcmp(type, "fdAT", 4) == 0) {
+      if (chunk_length < 4) return WINCODEC_ERR_BADIMAGE;
+      size_t size = chunk_length - 4;
+      uint8_t *chunk = frame->png + frame->size;
+      logseq_png_write_u32(chunk, size);
+      memcpy(chunk + 4, "IDAT", 4);
+      memcpy(chunk + 8, type + 8, size);
+      logseq_png_write_u32(chunk + 8 + size, logseq_png_crc(chunk + 4, size + 4));
+      frame->size += size + 12;
+      have_pixels = true;
+    }
+    offset += chunk_length + 12;
+  }
+  if (!have_pixels || length - frame->size < 12) return WINCODEC_ERR_BADIMAGE;
+  memcpy(frame->png + frame->size, "\0\0\0\0IEND\xae\x42\x60\x82", 12);
+  frame->size += 12;
+  return S_OK;
+}
+
+static HRESULT logseq_wic_convert(IWICImagingFactory *factory, IWICBitmapSource *source,
+    const WICPixelFormatGUID *format, IWICFormatConverter **converter) {
+  HRESULT status = IWICImagingFactory_CreateFormatConverter(factory, converter);
+  if (SUCCEEDED(status)) status = IWICFormatConverter_Initialize(
+      *converter, source, format, WICBitmapDitherTypeNone, NULL, 0., WICBitmapPaletteTypeCustom);
+  return status;
+}
+
+static HRESULT logseq_publish_srgb(IWICImagingFactory *factory, IWICBitmapSource *source,
+    IWICColorContext *profile, IWICColorTransform **transform) {
+  WICColorContextType type;
+  HRESULT status = IWICColorContext_GetType(profile, &type);
+  if (FAILED(status) || type != WICColorContextProfile) return status;
+  WICPixelFormatGUID format;
+  status = IWICBitmapSource_GetPixelFormat(source, &format);
+  if (FAILED(status)) return status;
+  IWICFormatConverter *palette = NULL;
+  if (IsEqualGUID(&format, &GUID_WICPixelFormat1bppIndexed) ||
+      IsEqualGUID(&format, &GUID_WICPixelFormat2bppIndexed) ||
+      IsEqualGUID(&format, &GUID_WICPixelFormat4bppIndexed) ||
+      IsEqualGUID(&format, &GUID_WICPixelFormat8bppIndexed)) {
+    /* WIC color transforms require expanded colors for indexed sources.
+       Keep their palette alpha and leave higher-precision formats intact. */
+    status = logseq_wic_convert(factory, source, &GUID_WICPixelFormat32bppBGRA, &palette);
+    source = (IWICBitmapSource *)palette;
+  }
+  IWICColorContext *srgb = NULL;
+  if (SUCCEEDED(status)) status = IWICImagingFactory_CreateColorContext(factory, &srgb);
+  if (SUCCEEDED(status)) status = IWICColorContext_InitializeFromExifColorSpace(srgb, 1);
+  if (SUCCEEDED(status)) status = IWICImagingFactory_CreateColorTransformer(factory, transform);
+  if (SUCCEEDED(status)) status = IWICColorTransform_Initialize(*transform, source, profile,
+      srgb, &GUID_WICPixelFormat32bppBGRA);
+  if (srgb) IWICColorContext_Release(srgb);
+  if (palette) IWICFormatConverter_Release(palette);
+  return status;
+}
+
+static HRESULT logseq_publish_apng_canvas(IWICImagingFactory *factory, IWICBitmapSource *source,
+    const struct logseq_png_frame *frame, UINT width, UINT height, IWICBitmap **canvas) {
+  uint64_t pixels = (uint64_t)frame->width * frame->height;
+  if (pixels > UINT32_MAX / 4) return WINCODEC_ERR_IMAGESIZEOUTOFRANGE;
+  UINT stride = frame->width * 4;
+  UINT size = (UINT)pixels * 4;
+  BYTE *rgba = calloc(1, size);
+  if (!rgba) return E_OUTOFMEMORY;
+  IWICFormatConverter *converter = NULL;
+  HRESULT status = logseq_wic_convert(factory, source, &GUID_WICPixelFormat32bppRGBA, &converter);
+  if (SUCCEEDED(status)) status = IWICFormatConverter_CopyPixels(converter, NULL, stride,
+      (height - 1) * stride + width * 4, rgba + frame->y * stride + frame->x * 4);
+  if (SUCCEEDED(status)) status = IWICImagingFactory_CreateBitmapFromMemory(factory,
+      frame->width, frame->height, &GUID_WICPixelFormat32bppRGBA, stride, size, rgba, canvas);
+  if (converter) IWICFormatConverter_Release(converter);
+  free(rgba);
+  return status;
+}
+
+static HRESULT logseq_publish_write_wic(IWICImagingFactory *factory, IWICBitmapSource *source,
+    bool jpeg, uint8_t **output, size_t *output_length) {
+  IStream *stream = NULL;
+  IWICBitmapEncoder *encoder = NULL;
+  IWICBitmapFrameEncode *frame = NULL;
+  IPropertyBag2 *options = NULL;
+  IWICFormatConverter *converter = NULL;
+  const GUID *container = jpeg ? &GUID_ContainerFormatJpeg : &GUID_ContainerFormatPng;
+  WICPixelFormatGUID pixel_format = jpeg ? GUID_WICPixelFormat24bppBGR : GUID_WICPixelFormat32bppBGRA;
+  HRESULT status = CreateStreamOnHGlobal(NULL, TRUE, &stream);
+  if (SUCCEEDED(status)) status = IWICImagingFactory_CreateEncoder(factory, container, NULL, &encoder);
+  if (SUCCEEDED(status)) status = IWICBitmapEncoder_Initialize(encoder, stream, WICBitmapEncoderNoCache);
+  if (SUCCEEDED(status)) status = IWICBitmapEncoder_CreateNewFrame(encoder, &frame, &options);
+  if (SUCCEEDED(status) && jpeg) {
+    PROPBAG2 property = { .pstrName = L"ImageQuality" };
+    VARIANT quality = { .vt = VT_R4, .fltVal = 0.90f };
+    status = IPropertyBag2_Write(options, 1, &property, &quality);
+  }
+  if (SUCCEEDED(status)) status = IWICBitmapFrameEncode_Initialize(frame, options);
+  if (SUCCEEDED(status)) status = IWICBitmapFrameEncode_SetPixelFormat(frame, &pixel_format);
+  if (SUCCEEDED(status)) status = logseq_wic_convert(factory, source, &pixel_format, &converter);
+  if (SUCCEEDED(status)) status = IWICBitmapFrameEncode_WriteSource(
+      frame, (IWICBitmapSource *)converter, NULL);
+  if (SUCCEEDED(status)) status = IWICBitmapFrameEncode_Commit(frame);
+  if (SUCCEEDED(status)) status = IWICBitmapEncoder_Commit(encoder);
+  STATSTG stats;
+  if (SUCCEEDED(status)) status = IStream_Stat(stream, &stats, STATFLAG_NONAME);
+  HGLOBAL memory;
+  if (SUCCEEDED(status)) status = GetHGlobalFromStream(stream, &memory);
+  if (SUCCEEDED(status)) {
+    size_t length = (size_t)stats.cbSize.QuadPart;
+    const uint8_t *data = GlobalLock(memory);
+    if (!data || length == 0) status = E_FAIL;
+    else {
+      *output = malloc(length);
+      if (*output) {
+        memcpy(*output, data, length);
+        *output_length = length;
+      } else status = E_OUTOFMEMORY;
+    }
+    if (data) GlobalUnlock(memory);
+  }
+  if (converter) IWICFormatConverter_Release(converter);
+  if (options) IPropertyBag2_Release(options);
+  if (frame) IWICBitmapFrameEncode_Release(frame);
+  if (encoder) IWICBitmapEncoder_Release(encoder);
+  if (stream) IStream_Release(stream);
+  return status;
+}
+
+static size_t logseq_publish_write_webp(IWICImagingFactory *factory, IWICBitmapSource *source,
+    UINT width, UINT height, uint8_t **output) {
+  IWICFormatConverter *converter = NULL;
+  UINT stride = width * 4;
+  UINT size = stride * height;
+  uint8_t *rgba = malloc(size);
+  size_t length = 0;
+  if (rgba && SUCCEEDED(logseq_wic_convert(factory, source, &GUID_WICPixelFormat32bppRGBA, &converter)) &&
+      SUCCEEDED(IWICFormatConverter_CopyPixels(converter, NULL, stride, size, rgba)))
+    length = WebPEncodeRGBA(rgba, width, height, stride, 90.f, output);
+  if (converter) IWICFormatConverter_Release(converter);
+  free(rgba);
+  return length;
+}
+
+static enum logseq_publish_status logseq_publish_image_windows(uint8_t *data,
+    size_t length, enum logseq_publish_format format, UINT max_edge,
+    uint8_t **output, size_t *output_length) {
+  if (length > UINT32_MAX) return LOGSEQ_PUBLISH_FAILED;
+  int png_orientation = 1;
+  bool is_png = length >= 8 && memcmp(data, "\x89PNG\r\n\x1a\n", 8) == 0;
+  bool is_jpeg = length >= 3 && memcmp(data, "\xff\xd8\xff", 3) == 0;
+  bool is_webp = length >= 12 && memcmp(data, "RIFF", 4) == 0 && memcmp(data + 8, "WEBP", 4) == 0;
+  WebPBitstreamFeatures webp;
+  if ((!is_webp && !is_png && !is_jpeg) ||
+      (is_webp && WebPGetFeatures(data, length, &webp) != VP8_STATUS_OK))
+    return LOGSEQ_PUBLISH_FAILED;
+
+  HRESULT init = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+  if (FAILED(init) && init != RPC_E_CHANGED_MODE) return LOGSEQ_PUBLISH_FAILED;
+  IWICImagingFactory *factory = NULL;
+  IWICStream *stream = NULL;
+  IWICBitmapDecoder *decoder = NULL;
+  IWICBitmapFrameDecode *frame = NULL;
+  IWICBitmap *bitmap = NULL;
+  IWICColorContext *profile = NULL;
+  IWICColorTransform *srgb = NULL;
+  IWICFormatConverter *premultiplied = NULL;
+  IWICBitmapScaler *scaler = NULL;
+  IWICBitmapFlipRotator *rotator = NULL;
+  uint8_t *rgba = NULL;
+  WebPAnimDecoder *animation = NULL;
+  WebPDemuxer *demux = NULL;
+  struct logseq_png_frame png = {0};
+  IWICBitmapSource *source = NULL;
+  enum logseq_publish_status result = LOGSEQ_PUBLISH_FAILED;
+  WICBitmapTransformOptions orientation = WICBitmapTransformRotate0;
+  HRESULT status = CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+                                   &IID_IWICImagingFactory, (void **)&factory);
+  if (FAILED(status)) goto done;
+  if (is_webp) {
+    uint64_t pixels = (uint64_t)webp.width * webp.height;
+    if (pixels > UINT32_MAX / 4) goto done;
+    WebPData webp_data = {data, length};
+    uint8_t *decoded = NULL;
+    const WebPDemuxer *metadata = NULL;
+    if (webp.has_animation) {
+      int timestamp;
+      animation = WebPAnimDecoderNew(&webp_data, NULL);
+      if (!animation || !WebPAnimDecoderGetNext(animation, &decoded, &timestamp)) goto done;
+      metadata = WebPAnimDecoderGetDemuxer(animation);
+    } else {
+      rgba = WebPDecodeRGBA(data, length, &webp.width, &webp.height);
+      decoded = rgba;
+      if (length >= 30 && memcmp(data + 12, "VP8X", 4) == 0 && (data[20] & ICCP_FLAG)) {
+        demux = WebPDemux(&webp_data);
+        metadata = demux;
+      }
+    }
+    if (!decoded) goto done;
+    UINT stride = (UINT)webp.width * 4;
+    status = IWICImagingFactory_CreateBitmapFromMemory(factory, webp.width, webp.height,
+        &GUID_WICPixelFormat32bppRGBA, stride, stride * (UINT)webp.height, decoded, &bitmap);
+    WebPChunkIterator icc;
+    if (SUCCEEDED(status) && metadata && WebPDemuxGetChunk(metadata, "ICCP", 1, &icc)) {
+      status = IWICImagingFactory_CreateColorContext(factory, &profile);
+      if (SUCCEEDED(status)) status = IWICColorContext_InitializeFromMemory(profile,
+          icc.chunk.bytes, (UINT)icc.chunk.size);
+      WebPDemuxReleaseChunkIterator(&icc);
+    }
+    source = (IWICBitmapSource *)bitmap;
+    orientation = logseq_wic_orientation(logseq_webp_exif_orientation(data, length));
+  } else {
+    if (is_png) status = logseq_publish_png_frame(data, length, &png_orientation, &png);
+    if (SUCCEEDED(status)) status = IWICImagingFactory_CreateStream(factory, &stream);
+    if (SUCCEEDED(status)) status = IWICStream_InitializeFromMemory(stream,
+        png.png ? png.png : data, (DWORD)(png.png ? png.size : length));
+    if (SUCCEEDED(status)) status = IWICImagingFactory_CreateDecoderFromStream(
+        factory, (IStream *)stream, NULL, WICDecodeMetadataCacheOnDemand, &decoder);
+    if (SUCCEEDED(status)) status = IWICBitmapDecoder_GetFrame(decoder, 0, &frame);
+    if (SUCCEEDED(status)) {
+      UINT contexts = 0;
+      if (SUCCEEDED(IWICBitmapFrameDecode_GetColorContexts(frame, 0, NULL, &contexts)) && contexts > 0) {
+        status = IWICImagingFactory_CreateColorContext(factory, &profile);
+        if (SUCCEEDED(status)) status = IWICBitmapFrameDecode_GetColorContexts(frame, 1, &profile, &contexts);
+      }
+      orientation = is_jpeg ? logseq_jpeg_orientation(frame) : logseq_wic_orientation(png_orientation);
+    }
+    source = (IWICBitmapSource *)frame;
+  }
+  if (SUCCEEDED(status) && profile) {
+    status = logseq_publish_srgb(factory, source, profile, &srgb);
+    if (srgb) source = (IWICBitmapSource *)srgb;
+  }
+  UINT width, height;
+  if (SUCCEEDED(status)) status = IWICBitmapSource_GetSize(source, &width, &height);
+  if (FAILED(status) || width == 0 || height == 0) goto done;
+  if (png.png && (width != png.width || height != png.height)) {
+    status = logseq_publish_apng_canvas(factory, source, &png, width, height, &bitmap);
+    if (FAILED(status)) goto done;
+    source = (IWICBitmapSource *)bitmap;
+    width = png.width;
+    height = png.height;
+  }
+  UINT longest = width > height ? width : height;
+  if (longest > max_edge) {
+    width = (UINT)(((uint64_t)width * max_edge + longest / 2) / longest);
+    height = (UINT)(((uint64_t)height * max_edge + longest / 2) / longest);
+    /* Filtering premultiplied colors prevents transparent pixels bleeding into edges. */
+    status = logseq_wic_convert(factory, source, &GUID_WICPixelFormat32bppPBGRA, &premultiplied);
+    if (SUCCEEDED(status)) status = IWICImagingFactory_CreateBitmapScaler(factory, &scaler);
+    if (SUCCEEDED(status)) status = IWICBitmapScaler_Initialize(scaler, (IWICBitmapSource *)premultiplied,
+        width ? width : 1, height ? height : 1, WICBitmapInterpolationModeFant);
+    source = (IWICBitmapSource *)scaler;
+  }
+  if (SUCCEEDED(status) && orientation != WICBitmapTransformRotate0) {
+    status = IWICImagingFactory_CreateBitmapFlipRotator(factory, &rotator);
+    if (SUCCEEDED(status)) status = IWICBitmapFlipRotator_Initialize(rotator, source, orientation);
+    source = (IWICBitmapSource *)rotator;
+  }
+  if (FAILED(status)) goto done;
+  if (format == LOGSEQ_PUBLISH_WEBP) {
+    if (SUCCEEDED(IWICBitmapSource_GetSize(source, &width, &height)))
+      *output_length = logseq_publish_write_webp(factory, source, width, height, output);
+  } else {
+    logseq_publish_write_wic(factory, source, format == LOGSEQ_PUBLISH_JPEG, output, output_length);
+  }
+  if (*output_length > 0) result = LOGSEQ_PUBLISH_ENCODED;
+
+done:
+  if (rotator) IWICBitmapFlipRotator_Release(rotator);
+  if (scaler) IWICBitmapScaler_Release(scaler);
+  if (premultiplied) IWICFormatConverter_Release(premultiplied);
+  if (srgb) IWICColorTransform_Release(srgb);
+  if (profile) IWICColorContext_Release(profile);
+  if (bitmap) IWICBitmap_Release(bitmap);
+  if (animation) WebPAnimDecoderDelete(animation);
+  if (demux) WebPDemuxDelete(demux);
+  WebPFree(rgba);
+  if (frame) IWICBitmapFrameDecode_Release(frame);
+  if (decoder) IWICBitmapDecoder_Release(decoder);
+  if (stream) IWICStream_Release(stream);
+  free(png.png);
+  if (factory) IWICImagingFactory_Release(factory);
+  if (SUCCEEDED(init)) CoUninitialize();
+  return result;
 }
 #endif
 
@@ -5962,6 +6334,18 @@ CAMLprim value logseq_native_clipboard_assets(value unit_v) {
   CAMLreturn(assets);
 }
 
+CAMLprim value logseq_native_windows_webp_width(value encoded_v) {
+#ifdef _WIN32
+  int width;
+  if (WebPGetInfo((const uint8_t *)Bytes_val(encoded_v),
+                  caml_string_length(encoded_v), &width, NULL))
+    return Val_int(width);
+#else
+  (void)encoded_v;
+#endif
+  return Val_int(0);
+}
+
 CAMLprim value logseq_native_publish_image_variant(value mime_v, value size_v, value encoded_v) {
   CAMLparam3(mime_v, size_v, encoded_v);
 #if defined(__APPLE__)
@@ -6028,7 +6412,7 @@ CAMLprim value logseq_native_publish_image_variant(value mime_v, value size_v, v
   if (encoded) CFRelease(encoded);
   if (webp) WebPFree(webp);
   CAMLreturn(caml_alloc_some(result_v));
-#elif defined(__linux__)
+#elif defined(_WIN32) || defined(__linux__)
   CAMLlocal1(result_v);
   const char *mime = String_val(mime_v);
   enum logseq_publish_format format;
@@ -6045,17 +6429,28 @@ CAMLprim value logseq_native_publish_image_variant(value mime_v, value size_v, v
   uint8_t *output = NULL;
   size_t length = 0;
   caml_enter_blocking_section();
+#ifdef _WIN32
+  enum logseq_publish_status status = logseq_publish_image_windows(
+    data, bytes, format, (UINT)max_edge, &output, &length);
+#else
   enum logseq_publish_status status = logseq_publish_image_linux(
     data, bytes, format, (int)max_edge, &output, &length);
+#endif
   free(data);
   caml_leave_blocking_section();
   if (status == LOGSEQ_PUBLISH_ENCODED)
     result_v = caml_alloc_initialized_string(length, (const char *)output);
+#ifdef _WIN32
+  if (format == LOGSEQ_PUBLISH_WEBP) {
+    if (output) WebPFree(output);
+  } else free(output);
+#else
   if (output) {
     if (format == LOGSEQ_PUBLISH_WEBP) logseq_webp.free_buffer(output);
     else free(output);
   }
   if (status == LOGSEQ_PUBLISH_ORIGINAL) CAMLreturn(Val_none);
+#endif
   if (status != LOGSEQ_PUBLISH_ENCODED) caml_failwith("Cannot encode published image");
   CAMLreturn(caml_alloc_some(result_v));
 #else
@@ -6063,8 +6458,138 @@ CAMLprim value logseq_native_publish_image_variant(value mime_v, value size_v, v
 #endif
 }
 
-/* Image I/O owns its input and decoding objects entirely within the worker
-   call. Only a tightly packed, top-left RGBA bitmap crosses into OCaml. */
+/* The decoder borrows its encoded payload. Both live outside the OCaml
+   heap so a worker can release the runtime lock while decoding. */
+typedef struct {
+  WebPAnimDecoder *decoder;
+  uint8_t *encoded;
+  uint8_t *oriented;
+  size_t canvas_bytes;
+  size_t width, height;
+  int orientation;
+} LogseqWebPAnimation;
+
+#define WebPAnimation_val(v) ((LogseqWebPAnimation *)Data_custom_val(v))
+
+static void logseq_free_webp_animation(value animation_v) {
+  LogseqWebPAnimation *animation = WebPAnimation_val(animation_v);
+  if (animation->decoder) WebPAnimDecoderDelete(animation->decoder);
+  free(animation->encoded);
+  free(animation->oriented);
+  *animation = (LogseqWebPAnimation){0};
+}
+
+static struct custom_operations logseq_webp_animation_ops = {
+  "logseq.webp.animation",
+  logseq_free_webp_animation,
+  custom_compare_default,
+  custom_hash_default,
+  custom_serialize_default,
+  custom_deserialize_default,
+  custom_compare_ext_default,
+  custom_fixed_length_default
+};
+
+CAMLprim value logseq_native_webp_canvas(value encoded_v) {
+  CAMLparam1(encoded_v);
+  CAMLlocal1(dimensions);
+  WebPBitstreamFeatures features;
+  if (WebPGetFeatures((const uint8_t *)Bytes_val(encoded_v),
+                      caml_string_length(encoded_v), &features) != VP8_STATUS_OK ||
+      !features.has_animation)
+    caml_failwith("Malformed animated WebP header");
+  int orientation = logseq_webp_exif_orientation(
+    (const uint8_t *)Bytes_val(encoded_v), caml_string_length(encoded_v));
+  dimensions = caml_alloc_tuple(3);
+  Store_field(dimensions, 0, Val_int(orientation >= 5 ? features.height : features.width));
+  Store_field(dimensions, 1, Val_int(orientation >= 5 ? features.width : features.height));
+  Store_field(dimensions, 2, Val_int(orientation));
+  CAMLreturn(dimensions);
+}
+
+CAMLprim value logseq_native_webp_open(value encoded_v, value canvas_bytes_v, value orientation_v) {
+  CAMLparam3(encoded_v, canvas_bytes_v, orientation_v);
+  CAMLlocal2(animation_v, result);
+  size_t encoded_length = caml_string_length(encoded_v);
+  size_t canvas_bytes = Long_val(canvas_bytes_v);
+  int orientation = Int_val(orientation_v);
+  WebPAnimDecoderOptions options;
+  if (!WebPAnimDecoderOptionsInit(&options))
+    caml_failwith("Incompatible libwebp animation decoder");
+  options.color_mode = MODE_rgbA;
+
+  animation_v = caml_alloc_custom_mem(&logseq_webp_animation_ops,
+    sizeof(LogseqWebPAnimation), encoded_length + (orientation == 1 ? 2 : 3) * canvas_bytes);
+  *WebPAnimation_val(animation_v) = (LogseqWebPAnimation){0};
+  uint8_t *encoded = malloc(encoded_length);
+  if (!encoded) caml_failwith("Cannot allocate animated WebP payload");
+  memcpy(encoded, Bytes_val(encoded_v), encoded_length);
+  WebPAnimation_val(animation_v)->encoded = encoded;
+  WebPData data = {encoded, encoded_length};
+  caml_enter_blocking_section();
+  WebPAnimDecoder *decoder = WebPAnimDecoderNew(&data, &options);
+  caml_leave_blocking_section();
+
+  WebPAnimInfo info;
+  if (!decoder || !WebPAnimDecoderGetInfo(decoder, &info) ||
+      (uint64_t)info.canvas_width * info.canvas_height * 4 != canvas_bytes ||
+      info.frame_count == 0) {
+    WebPAnimation_val(animation_v)->decoder = decoder;
+    logseq_free_webp_animation(animation_v);
+    caml_failwith("Cannot open animated WebP");
+  }
+  WebPAnimation_val(animation_v)->decoder = decoder;
+  WebPAnimation_val(animation_v)->canvas_bytes = canvas_bytes;
+  WebPAnimation_val(animation_v)->width = info.canvas_width;
+  WebPAnimation_val(animation_v)->height = info.canvas_height;
+  WebPAnimation_val(animation_v)->orientation = orientation;
+  if (orientation != 1) {
+    WebPAnimation_val(animation_v)->oriented = malloc(canvas_bytes);
+    if (!WebPAnimation_val(animation_v)->oriented) {
+      logseq_free_webp_animation(animation_v);
+      caml_failwith("Cannot allocate oriented WebP canvas");
+    }
+  }
+  result = caml_alloc_tuple(3);
+  Store_field(result, 0, animation_v);
+  Store_field(result, 1, Val_long(info.frame_count));
+  Store_field(result, 2, Val_long(info.loop_count));
+  CAMLreturn(result);
+}
+
+CAMLprim value logseq_native_webp_next(value animation_v, value restart_v) {
+  CAMLparam2(animation_v, restart_v);
+  CAMLlocal2(pixels_v, result);
+  const LogseqWebPAnimation animation = *WebPAnimation_val(animation_v);
+  WebPAnimDecoder *decoder = animation.decoder;
+  if (!decoder) caml_invalid_argument("Animated WebP decoder is closed");
+  uint8_t *pixels = NULL;
+  int timestamp = 0;
+  bool restart = Bool_val(restart_v);
+  caml_enter_blocking_section();
+  if (restart) WebPAnimDecoderReset(decoder);
+  int ok = WebPAnimDecoderGetNext(decoder, &pixels, &timestamp);
+  if (ok && animation.oriented) {
+    logseq_copy_rgba_oriented(animation.oriented, pixels, animation.width,
+      animation.height, animation.orientation);
+    pixels = animation.oriented;
+  }
+  caml_leave_blocking_section();
+  if (!ok) caml_failwith("Cannot decode animated WebP frame");
+  pixels_v = caml_alloc_initialized_string(animation.canvas_bytes, (const char *)pixels);
+  result = caml_alloc_tuple(2);
+  Store_field(result, 0, pixels_v);
+  Store_field(result, 1, Val_int(timestamp));
+  CAMLreturn(result);
+}
+
+CAMLprim value logseq_native_webp_close(value animation_v) {
+  logseq_free_webp_animation(animation_v);
+  return Val_unit;
+}
+
+/* Still image I/O owns its input and decoding objects entirely within the
+   worker call. Only a tightly packed, top-left RGBA bitmap crosses into OCaml. */
 CAMLprim value logseq_native_decode_platform(value encoded_v) {
   CAMLparam1(encoded_v);
   CAMLlocal2(pixels_v, result_v);

@@ -20,27 +20,31 @@ let with_server ?(requests=1) respond run =
       let readable,_,_=Unix.select [socket] [] [] 2. in
       if readable=[] then failwith "Native Fetch did not connect";
       let connection,_=Unix.accept ~cloexec:true socket in
-      let input=Unix.in_channel_of_descr connection and output=Unix.out_channel_of_descr connection in
-      Fun.protect ~finally:(fun () -> close_out_noerr output;close_in_noerr input) (fun () ->
-        let request=String.trim (input_line input) in
-        let rec headers collected =
-          let line=String.trim (input_line input) in
-          if line="" then List.rev collected else
-          let colon=String.index line ':' in
-          headers ((String.lowercase_ascii (String.sub line 0 colon),
-            String.trim (String.sub line (colon+1) (String.length line-colon-1)))::collected) in
-        let headers=headers [] in
-        let length=match List.assoc_opt "content-length" headers with None -> 0 | Some value -> int_of_string value in
-        let body=really_input_string input length in
-        received:=(request,headers,body)::!received;
-        let status,extra,response=respond request headers body in
-        Printf.fprintf output "HTTP/1.1 %d Test\r\nConnection: close\r\nContent-Length: %d\r\n%s\r\n%s"
-          status (String.length response) extra response;
-        flush output)
+      let input=Unix.in_channel_of_descr connection in
+      Fun.protect ~finally:(fun () -> close_in_noerr input) (fun () ->
+        let output=Unix.out_channel_of_descr (Unix.dup ~cloexec:true connection) in
+        Fun.protect ~finally:(fun () -> close_out_noerr output) (fun () ->
+          let request=String.trim (input_line input) in
+          let rec headers collected =
+            let line=String.trim (input_line input) in
+            if line="" then List.rev collected else
+            let colon=String.index line ':' in
+            headers ((String.lowercase_ascii (String.sub line 0 colon),
+              String.trim (String.sub line (colon+1) (String.length line-colon-1)))::collected) in
+          let headers=headers [] in
+          let length=match List.assoc_opt "content-length" headers with None -> 0 | Some value -> int_of_string value in
+          let body=really_input_string input length in
+          received:=(request,headers,body)::!received;
+          let status,extra,response=respond request headers body in
+          Printf.fprintf output "HTTP/1.1 %d Test\r\nConnection: close\r\nContent-Length: %d\r\n%s\r\n%s"
+            status (String.length response) extra response;
+          flush output))
     done with failure -> error:=Some failure) () in
   let value=Fun.protect ~finally:(fun () -> Thread.join worker;Unix.close socket)
     (fun () -> run ("http://127.0.0.1:" ^ string_of_int port)) in
-  check "Native Fetch reaches the real server" (!error=None);
+  Option.iter (fun failure ->
+    check (Printf.sprintf "Native Fetch loopback server handled %d/%d requests: %s"
+      (List.length !received) requests (Printexc.to_string failure)) false) !error;
   value,List.rev !received
 
 let test_publish_linear_png () =
@@ -102,10 +106,26 @@ let test_publish_image_uploads () =
         let datom attr value = Array [Int 1; kw attr; value; Int 1; Bool true] in
         Map [kw "datoms", Array [datom "block/uuid" (Uuid uuid);
           datom "logseq.property.asset/type" (String "png")]] in
-      let tagged = not Host_platform.is_macos && not Sys.win32 in
+      let tagged = not Host_platform.is_macos in
       let color = if tagged then "\180\075\055\255" else "\255\255\255\255" in
-      let pixels = Bytes.init (2048 * 128 * 4) (fun i -> color.[i mod 4]) in
-      let original = Host_png.encode_compressed ~w:128 ~h:2048 pixels in
+      let original =
+        if Sys.win32 then begin
+          (* A palette PNG with a transparent right half. *)
+          let png = Buffer.create 1024 in
+          Buffer.add_string png "\x89PNG\r\n\x1a\n";
+          Host_png.chunk png "IHDR"
+            (Bytes.of_string "\000\000\000\128\000\000\008\000\008\003\000\000\000");
+          Host_png.chunk png "PLTE" (Bytes.of_string "\180\075\055\000\000\000");
+          Host_png.chunk png "tRNS" (Bytes.of_string "\255\000");
+          let pixels = Bytes.init (2048 * 129)
+              (fun i -> if i mod 129 > 64 then '\001' else '\000') in
+          Host_png.chunk png "IDAT" (Bytes.of_string (Host_png.deflate_stored pixels));
+          Host_png.chunk png "IEND" Bytes.empty;
+          Buffer.contents png
+        end else
+          let pixels = Bytes.init (2048 * 128 * 4) (fun i -> color.[i mod 4]) in
+          Host_png.encode_compressed ~w:128 ~h:2048 pixels
+      in
       let original =
         if not tagged then original else
           (* A deflated Display P3 ICC profile. In sRGB, (180, 75, 55) becomes
@@ -146,6 +166,8 @@ let test_publish_image_uploads () =
             (request = "POST /assets HTTP/1.1"
              && List.assoc "content-type" headers = "image/png"
              && field "content_type" = `String "image/png"
+             && field "asset_type" = `String "png"
+             && field "graph" = `String "10000000-0000-4000-8000-000000000002"
              && field "size" = `Int (String.length body)
              && field "checksum" = `String Digestif.SHA256.(to_hex (digest_string body)));
           let image = Result.fold ~ok:Fun.id ~error:failwith
@@ -155,11 +177,14 @@ let test_publish_image_uploads () =
               (List.for_all (fun (index, expected) ->
                  abs (Bytes.get_uint8 image.Lui_scene.ipix index - expected) <= 2)
                  [0, 195; 1, 66; 2, 46; 3, 255]);
-          Yojson.Safe.Util.to_string (field "asset_uuid"), (image.Lui_scene.iw, body))
+          if Sys.win32 then
+            check "Published palette PNG preserves transparency"
+              (Bytes.get_uint8 image.ipix (image.iw * 4 - 1) = 0);
+          Yojson.Safe.Util.to_string (field "asset_uuid"), ((image.Lui_scene.iw, image.ih), body))
         requests in
       check "Published PNG reaches the base and both responsive URLs"
-        (List.map (fun (id, (width, _)) -> id, width) (List.sort compare uploads)
-         = [uuid, 100; uuid ^ "@1024", 64; uuid ^ "@1600", 100]);
+        (List.map (fun (id, (dimensions, _)) -> id, dimensions) (List.sort compare uploads)
+         = [uuid, (100, 1600); uuid ^ "@1024", (64, 1024); uuid ^ "@1600", (100, 1600)]);
       check "The base PNG has the same bytes as the larger variant"
         (List.assoc_opt uuid uploads = List.assoc_opt (uuid ^ "@1600") uploads);
       let base_rejected = ref false in
@@ -399,6 +424,7 @@ let () =
       ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files);
   if Host_image.supports_publish_variants then test_publish_image_uploads ();
   test_publish_password_retry ();
-  if not Host_platform.is_macos && not Sys.win32 then test_publish_linear_png ();
+  if Host_image.supports_publish_variants && not Host_platform.is_macos then
+    test_publish_linear_png ();
   Printf.printf "native Fetch: %d failures\n%!" !failures;
   if !failures<>0 then exit 1

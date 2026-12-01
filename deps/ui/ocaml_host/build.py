@@ -80,7 +80,7 @@ def bundle_pdfium(archives, runtime, binary_directory, resources):
         raise ValueError(f"The PDFium archive does not contain {runtime}")
 
 
-def bundle_little_cms(host, libraries, resources, env):
+def bundle_little_cms(libraries, resources, env):
     libdir = subprocess.check_output(
         ["pkg-config", "--variable=libdir", "lcms2"], text=True, env=env).strip()
     runtime = Path(libdir) / "liblcms2.so.2"
@@ -98,8 +98,40 @@ def bundle_little_cms(host, libraries, resources, env):
     licenses = resources / "licenses/lcms2"
     licenses.mkdir(parents=True)
     shutil.copy2(license_file, licenses / "LICENSE")
-    host.chmod(host.stat().st_mode | 0o200)
-    run("patchelf", "--add-rpath", "$ORIGIN/../lib", host, env=env)
+
+
+def bundle_linux_webp(libraries, resources, env):
+    def pkg_variable(package, variable):
+        return Path(subprocess.check_output(
+            ["pkg-config", f"--variable={variable}", package], text=True, env=env).strip())
+
+    runtime_dir = pkg_variable("libwebp", "libdir")
+    runtimes = [
+        runtime_dir / "libwebp.so.7",
+        pkg_variable("libwebpdemux", "libdir") / "libwebpdemux.so.2",
+    ]
+    needed = subprocess.check_output(
+        ["patchelf", "--print-needed", runtimes[0]], text=True, env=env).splitlines()
+    runtimes.extend(runtime_dir / name for name in needed if name.startswith("libsharpyuv.so."))
+    for runtime in runtimes:
+        target = libraries / runtime.name
+        shutil.copy2(runtime, target)
+        target.chmod(target.stat().st_mode | 0o200)
+        # The host's RUNPATH does not apply to indirect dependencies.
+        run("patchelf", "--set-rpath", "$ORIGIN", target, env=env)
+
+    license_override = env.get("LIBWEBP_LICENSE_FILE")
+    candidates = [Path(license_override)] if license_override else [
+        Path("/usr/share/doc/libwebp-dev/copyright"),
+        Path("/usr/share/licenses/libwebp/COPYING"),
+        pkg_variable("libwebp", "prefix") / "share/licenses/libwebp/COPYING",
+    ]
+    license_file = next((path for path in candidates if path.is_file()), None)
+    if license_file is None:
+        raise ValueError("Set LIBWEBP_LICENSE_FILE to the license notice for the WebP runtimes")
+    licenses = resources / "licenses/libwebp"
+    licenses.mkdir(parents=True)
+    shutil.copy2(license_file, licenses / "LICENSE")
 
 
 def bundle_webview2_loader(binaries, resources):
@@ -139,6 +171,22 @@ def windows_sdl_pkg_config(sdl_dir):
     return config_path
 
 
+def windows_webp_dir():
+    sdk_path = os.environ.get("LIBWEBP_DIR")
+    if not sdk_path:
+        raise ValueError("Set LIBWEBP_DIR to the MinGW x64 libwebp SDK directory")
+    sdk = Path(sdk_path).resolve()
+    required = (
+        "include/webp/decode.h", "include/webp/encode.h", "include/webp/demux.h",
+        "lib/libwebp.a", "lib/libwebpdemux.a", "lib/libsharpyuv.a",
+        "lib/pkgconfig/libwebp.pc", "lib/pkgconfig/libwebpdemux.pc", "lib/pkgconfig/libsharpyuv.pc",
+        "share/licenses/libwebp/COPYING",
+    )
+    if any(not (sdk / name).is_file() for name in required):
+        raise ValueError("LIBWEBP_DIR must point to a complete MinGW x64 libwebp SDK")
+    return sdk
+
+
 def dune_build(project, target, environment, build_dir):
     arguments = ["opam", "exec", "--", "dune", "build", "--profile", "release"]
     if build_dir is not None:
@@ -158,10 +206,12 @@ def build(output, lui_source=None, build_root=None):
     sdl_dir = None
     if windows:
         sdl_dir = windows_sdl_dir()
+        webp_dir = windows_webp_dir()
         pkg_config = windows_sdl_pkg_config(sdl_dir)
-        build_environment["PKG_CONFIG_PATH"] = str(pkg_config) + (
-            os.pathsep + build_environment["PKG_CONFIG_PATH"]
-            if build_environment.get("PKG_CONFIG_PATH") else "")
+        pkg_paths = [str(pkg_config), str(webp_dir / "lib/pkgconfig")]
+        if build_environment.get("PKG_CONFIG_PATH"):
+            pkg_paths.append(build_environment["PKG_CONFIG_PATH"])
+        build_environment["PKG_CONFIG_PATH"] = os.pathsep.join(pkg_paths)
     if lui_source is not None:
         lui_source = lui_source.resolve()
         lui_build = dune_build(lui_source, "lui.install", build_environment,
@@ -219,11 +269,17 @@ def build(output, lui_source=None, build_root=None):
                     ["git", "status", "--porcelain"], cwd=ROOT, text=True))}
         if sys.platform == "linux":
             bundle_pdfium(PDFIUM_LINUX_ARCHIVES, "lib/libpdfium.so", staged / "lib", resources)
-            bundle_little_cms(host, staged / "lib", resources, build_environment)
+            bundle_little_cms(staged / "lib", resources, build_environment)
+            bundle_linux_webp(staged / "lib", resources, build_environment)
+            host.chmod(host.stat().st_mode | 0o200)
+            run("patchelf", "--add-rpath", "$ORIGIN/../lib", host, env=build_environment)
             shutil.copy2(HERE / "README-linux.md", staged / "README.md")
         elif windows:
             bundle_pdfium(PDFIUM_WINDOWS_ARCHIVES, "bin/pdfium.dll", binaries, resources)
             bundle_webview2_loader(binaries, resources)
+            libwebp_licenses = resources / "licenses/libwebp"
+            libwebp_licenses.mkdir(parents=True)
+            shutil.copy2(webp_dir / "share/licenses/libwebp/COPYING", libwebp_licenses)
             info["webview2_sdk_version"] = WEBVIEW2_SDK
         if sys.platform in {"linux", "win32"}:
             info["pdf_runtime"] = "PDFium"
@@ -238,6 +294,10 @@ def build(output, lui_source=None, build_root=None):
                for path in staged.rglob("*")):
             raise ValueError("SQLite WASM and zvec binaries are forbidden in desktop packages")
         if sys.platform == "darwin":
+            webp_prefix = Path(subprocess.check_output(
+                ["pkg-config", "--variable=prefix", "libwebp"],
+                text=True, env=build_environment).strip())
+            shutil.copy2(webp_prefix / "COPYING", resources / "libwebp-LICENSE.txt")
             metadata = plistlib.loads((HERE / "Info.plist").read_bytes())
             metadata["LUIBackendStability"] = "experimental"
             (contents / "Info.plist").write_bytes(plistlib.dumps(metadata))
