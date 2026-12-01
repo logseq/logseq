@@ -3238,9 +3238,10 @@ let test_move_block_chord (h : host) =
               stop_propagation = (fun () -> ()); stop_immediate = (fun () -> ()) });
         let* () = h.wait_ms 25 in
         let* () = settle h 40 in
+        let expected_move = moves && not (mac && meta && editing) in
         check (Printf.sprintf "move chord mac=%b meta=%b alt=%b editing=%b up=%b"
             mac meta alt editing up)
-          (List.mem (Ops.move_up_down [ "b2" ] up) !ops = moves);
+          (List.mem (Ops.move_up_down [ "b2" ] up) !ops = expected_move);
         reset_editor ();
         run rest
   in run cases
@@ -3490,6 +3491,36 @@ let test_native_drag_rect_reply (h : host) =
   Editor_keys.on_native_node_rect ();
   check "node-rect reply cannot revive a cancelled drag" (S.drag () = None);
   Editor_keys.drag_reset ();
+  Js.Promise.resolve ()
+
+let test_native_drag_release_uses_last_preview (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "release-target" "target";
+                 Test_check.block "release-source" "source" ];
+  reset_editor ();
+  Editor_keys.drag_reset ();
+  install_worker ~repo:h.repo h;
+  ops := [];
+  A.select_single_in ~scope:"main" "release-source";
+  Editor_keys.arm_drag (native_drag_event ~scope:"main" ~uuid:"release-source"
+    ~pending:(ref false) ~buttons:1 ~x:0. ~y:0.);
+  let measured = ref false in
+  Editor_keys.on_native_pointermove (native_drag_event ~scope:"main" ~uuid:"release-target"
+    ~pending:measured ~buttons:1 ~x:20. ~y:20.);
+  check "sibling drag preview is active before release"
+    (match S.drag () with
+     | Some { S.target = Some (target, Block_drag.Sibling); _ } ->
+         target.S.uuid = "release-target"
+     | _ -> false);
+  measured := true;
+  Editor_keys.on_native_pointerup (native_drag_event ~scope:"main" ~uuid:"release-target"
+    ~pending:measured ~buttons:0 ~x:20. ~y:20.);
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "release with stale row geometry still drops the last visible preview"
+    (!ops = [ Ops.move_blocks [ "release-source" ] "release-target" ~sibling:true ]);
+  Editor_keys.drag_reset ();
+  reset_editor ();
   Js.Promise.resolve ()
 
 let test_native_drag_scoped_drop (h : host) =
@@ -4183,6 +4214,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   test_multi_selection_arrows h;
   let* () = test_zoom_structure_boundary h in
   let* () = test_native_drag_rect_reply h in
+  let* () = test_native_drag_release_uses_last_preview h in
   let* () = test_native_drag_scoped_drop h in
   let* () = test_drag_selection_state h in
   let* () = test_drop_top_owner h in

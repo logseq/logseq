@@ -26,7 +26,7 @@
                  model units. Native units are Bytes (Edit_model.Bytes):
                  NSString is UTF-16, so the host converts its UTF-16
                  offsets to UTF-8 byte offsets before emitting.
-     dblclick    {offset} — select the source word at the hit position
+     dblclick    {offset, clicks?} — select the source word at the hit position
      A hidden UIKeyInput (iOS) / NSTextInputClient (macOS) responder
      attached to the block editor supplies these; hardware-keyboard
      and IME marked text route to it while the block is edited.
@@ -138,7 +138,8 @@ let schema =
             false
         ]
     ; Lui_extension.event "dblclick"
-        [ Lui_extension.event_field "offset" Lui_extension.IntScalar true ]
+        [ Lui_extension.event_field "offset" Lui_extension.IntScalar true
+        ; Lui_extension.event_field "clicks" Lui_extension.IntScalar false ]
         (* hosts carry document-level events (keydown feeding popups and
            global chords) through the focused node as dom-event — the
            sink's on_event fans them out to Platform.emit_event *)

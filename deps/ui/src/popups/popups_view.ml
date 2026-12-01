@@ -1494,6 +1494,37 @@ let handle_keydown (st : S.t) (ev : Ui_services.ev) =
     | _ -> ()
 ;;
 
+let editor_offset_at_point block_id x y =
+  match Editor_sink.conduit block_id, Editor_sink.container_rect block_id with
+  | Some conduit, Some (left, top, _, _) ->
+      conduit.Edit_input.offset_at
+        ~x:(int_of_float (Float.round (x -. left)))
+        ~y:(int_of_float (Float.round (y -. top)))
+  | _ -> None
+
+let preserve_text_selection block_id off =
+  match Editor_actions.edit_model block_id with
+  | Some m -> (
+      match Edit_model.selection_range m with
+      | Some (lo, hi) -> off >= lo && off <= hi
+      | None -> false)
+  | None -> false
+
+let place_editor_caret_at_point block_id x y =
+  let rec attempt retries =
+    match editor_offset_at_point block_id x y with
+    | Some off ->
+        if not (preserve_text_selection block_id off) then
+          Editor_actions.set_caret block_id off
+    | None when retries > 0 ->
+        (* Native hit measurement is asynchronous: the first call starts
+           the host request and a near-future retry reads its reply. *)
+        ignore
+          (Ui_services.timers_timeout (fun () -> attempt (retries - 1)) 16)
+    | None -> ()
+  in
+  attempt 4
+
 let handle_contextmenu st (ev : Ui_services.ev) =
   match ev.Ui_services.target with
   | None -> ()
@@ -1621,6 +1652,7 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                        its native equivalent *)
                     ev.Ui_services.prevent_default ();
                     ev.Ui_services.stop_propagation ();
+                    place_editor_caret_at_point id ev.Ui_services.x ev.Ui_services.y;
                     let ax, atop, abot =
                       S.anchor_at_point ~x:ev.Ui_services.x
                         ~y:ev.Ui_services.y
@@ -1650,16 +1682,16 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                 when Ui_services.env_native_block_controls ()
                      && el.Ui_services.closest ".block-editor" <> None ->
                   (* the native host's right-click inside the editing
-                     surface: the LUI
-                     menu is the native-menu equivalent — open it without
-                     marking the block selected (a text selection may be
-                     live, and a block select would hide it) *)
+                     surface is a text-editing menu. Move a collapsed caret
+                     to the clicked text offset first, while preserving an
+                     existing selection when the click lands inside it. *)
                   ev.Ui_services.prevent_default ();
                   ev.Ui_services.stop_propagation ();
+                  place_editor_caret_at_point id ev.Ui_services.x ev.Ui_services.y;
                   let ax, atop, abot =
                     S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
                   in
-                  S.open_cm st ~scope ~ax ~atop ~abot ~block_id:id ~multi:false
+                  S.open_cm_edit st ~scope ~ax ~atop ~abot ~block_id:id
               | Some id, _
                 when Ui_services.env_native_block_controls ()
                      && not (el.Ui_services.editable ()) ->

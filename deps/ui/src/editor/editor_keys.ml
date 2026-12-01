@@ -505,20 +505,30 @@ let move_block_chord ~shift ~alt ~meta ~ctrl =
 let edit_arrows ~route ~conduit uuid (kev : Edit_model.key_event)
     (m : Edit_model.t) =
   let up = kev.Edit_model.key = "ArrowUp" in
-  if move_block_chord ~shift:kev.shift ~alt:kev.alt ~meta:kev.meta ~ctrl:kev.ctrl then (
+  let mac_doc_selection_chord =
+    Ui_services.env_is_mac () && kev.shift && kev.meta
+    && not (kev.alt || kev.ctrl)
+  in
+  if mac_doc_selection_chord then
+    (* Inside a text caret, macOS cmd+shift+up/down extends the text
+       selection to the document boundary. Block movement remains the
+       same chord outside editing, where there is no text-selection
+       conflict. *)
+    Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false))
+  else if move_block_chord ~shift:kev.shift ~alt:kev.alt ~meta:kev.meta ~ctrl:kev.ctrl then (
     A.move_blocks_up_down ~uuid up;
-    m)
+    Edit_model.clear_vertical_goal m)
   else if kev.meta || kev.ctrl then (
     (* cljs mod+up / mod+down collapse/expand the block's children *)
     A.collapse_expand ~collapse:up ();
-    m)
+    Edit_model.clear_vertical_goal m)
   else if kev.alt && not kev.shift then (
     A.shift_arrow_select up;
-    m)
-  else if not (kev.shift || kev.alt) && Edit_model.has_selection m then
+    Edit_model.clear_vertical_goal m)
+  else if not (kev.shift || kev.alt) && Edit_model.has_selection m then (
     let lo, hi = A.sel_span_of m in
     let caret = if up then lo else hi in
-    Edit_model.select m ~anchor:caret ~focus:caret
+    Edit_model.select m ~anchor:caret ~focus:caret)
   else
     let first = Edit_model.first_line m in
     let last = Edit_model.last_line m in
@@ -528,14 +538,14 @@ let edit_arrows ~route ~conduit uuid (kev : Edit_model.key_event)
         (match S.editing () with
          | Some _ -> A.shift_arrow_select up
          | None -> A.extend_selection up);
-        m)
+        Edit_model.clear_vertical_goal m)
       else Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false))
     else if up && first then (
       A.arrow_nav uuid true;
-      m)
+      Edit_model.clear_vertical_goal m)
     else if (not up) && last then (
       A.arrow_nav uuid false;
-      m)
+      Edit_model.clear_vertical_goal m)
     else Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false))
 
 (* the Logseq layer of the editing keymap. Returns the model the key
@@ -1043,8 +1053,16 @@ let on_global_key ev =
           in
           let control = control_target ev in
           let title_tab = title_tab_traversal ev in
+          let mac_doc_selection_chord =
+            Ui_services.env_is_mac () && ev.Ui_services.shift
+            && ev.Ui_services.meta && not (ev.Ui_services.alt || ev.Ui_services.ctrl)
+            && (ev_key ev = "ArrowUp" || ev_key ev = "ArrowDown")
+          in
           let tbl = List.filter (fun (binding, cid) ->
             (is_prefix cand binding || is_prefix single binding)
+            && not
+                 (mac_doc_selection_chord && editing
+                  && (cid = "editor/move-block-up" || cid = "editor/move-block-down"))
             && chord_may_run ~target:ev.Ui_services.target ~control
                  ~title_tab:(title_tab && binding = single) editing cid) tbl in
           let tbl = if palette_open () then
@@ -1747,9 +1765,16 @@ let dispatch_command cid =
   | editing, ("editor/move-block-up" | "editor/move-block-down") ->
       let uuid = Option.map (fun editing -> editing.S.uuid) editing in
       A.move_blocks_up_down ?uuid (cid = "editor/move-block-up")
-  | _, ("editor/collapse-block-children" | "editor/expand-block-children") ->
+  | editing, ("editor/collapse-block-children" | "editor/expand-block-children") ->
+      (match editing with
+       | Some e -> A.update_model e.S.uuid Edit_model.clear_vertical_goal
+       | None -> ());
       A.collapse_expand ~collapse:(cid = "editor/collapse-block-children") ()
-  | _, "editor/toggle-block-children" -> A.toggle_children_collapse ()
+  | editing, "editor/toggle-block-children" ->
+      (match editing with
+       | Some e -> A.update_model e.S.uuid Edit_model.clear_vertical_goal
+       | None -> ());
+      A.toggle_children_collapse ()
   | editing, ("editor/select-up" | "editor/select-down") ->
       let up = cid = "editor/select-up" in
       (match editing with
@@ -2012,7 +2037,12 @@ let on_native_pointerup ev =
       match Drag.source !drag_state with
       | None -> ()
       | Some source ->
-          let target, _ = native_drag_target ev source in
+          let target, pending = native_drag_target ev source in
+          let target =
+            match target, pending, Drag.preview !drag_state with
+            | None, true, Some (_, preview_target) -> preview_target
+            | _ -> target
+          in
           let next, drop = Drag.release ~context:(drag_context ())
             ~target !drag_state in
           drag_state := next;

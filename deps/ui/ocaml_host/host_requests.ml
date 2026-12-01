@@ -1040,7 +1040,10 @@ let handle_editor_pointer e state ~path input =
       let focused=Ui.focused e.ui=ctx.sink in
       Ui.set_focused e.ui e.store ctx.sink;
       editor_focus_bid := Some bid;
-      let action=if clicks>=2 then event ctx "dblclick" (String_map.singleton "offset" (IntValue off))
+      let action=if clicks>=2 then
+        event ctx "dblclick" (String_map.empty
+          |> String_map.add "offset" (IntValue off)
+          |> String_map.add "clicks" (IntValue clicks))
         else pointer ctx off mods.shift in
       Some ((if focused then [] else [Focus_changed ctx.sink]) @ [action]))
   | Input.Move (x,y) ->

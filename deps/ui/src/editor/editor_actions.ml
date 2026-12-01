@@ -3076,9 +3076,11 @@ let paste_into_editor ~clipboard ev =
       (* external paste while editing (no stored trees, or the event
          text differs from what our copy wrote) *)
       let text = paste_editor_text e.S.model ~text:clip_text ~html:clip_html in
-      if String.trim text <> "" then (
+      if text <> "" then (
         ev.Ui_services.prevent_default ();
         ev.Ui_services.stop_immediate ();
+        if String.trim text = "" then splice_clipboard_text e.uuid text
+        else
         let text =
           if markdown_blocks text then text
           else if has_paragraph_break text then

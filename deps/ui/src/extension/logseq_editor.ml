@@ -106,7 +106,8 @@ let schema =
             false
         ]
     ; Lui_extension.event "dblclick"
-        [ Lui_extension.event_field "offset" Lui_extension.IntScalar true ]
+        [ Lui_extension.event_field "offset" Lui_extension.IntScalar true
+        ; Lui_extension.event_field "clicks" Lui_extension.IntScalar false ]
     ]
 
 let register registry =
@@ -894,7 +895,9 @@ let on_dblclick el ev =
               prevent_default ev;
               emit_now el "dblclick"
                 (String_map.empty
-                |> String_map.add "offset" (IntValue off))
+                |> String_map.add "offset" (IntValue off)
+                |> String_map.add "clicks"
+                     (IntValue (max 2 (int_of_float (jnum ev "detail")))))
           | None -> ())
       | _ -> ())
   | None -> ()
