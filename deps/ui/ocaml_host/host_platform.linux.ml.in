@@ -12,6 +12,9 @@ module Text = struct
       Unix.putenv "LUI_TEXT_ANTIALIAS" "gray"
 end
 
+external register_font_directory : string -> unit = "logseq_native_register_fonts"
+let register_font_directories = List.iter register_font_directory
+
 module Shell = struct
   include Lui_shell_linux
 
