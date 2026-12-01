@@ -82,6 +82,25 @@ let () =
           layout.items)
 
 let () =
+  let gap tex first last =
+    let layout = math_layout tex in
+    let x glyph =
+      List.find_map
+        (function Native_katex.Text part when part.text = glyph -> Some part.x
+          | _ -> None)
+        layout.items |> Option.get
+    in
+    x last -. x first
+  in
+  List.iter (fun (spaced, plain, first, last, expected) ->
+    check ("KaTeX spacing should use the current font size: " ^ spaced)
+      (Float.abs (gap spaced first last -. gap plain first last -. expected) < 0.001))
+    [ "a^{x\\kern1em y}", "a^{xy}", "x", "y", 1.
+    ; "a^{v_{x\\kern1em y}}", "a^{v_{xy}}", "x", "y", 1.
+    ; "a^{x\\!y}", "a^{xy}", "x", "y", -0.13664
+    ; "\\tfrac{x\\;y}{z\\;w}", "\\tfrac{xy}{zw}", "x", "y", 0.22771 ]
+
+let () =
   let position layout glyph =
     List.find_map
       (function Native_katex.Text part when part.text = glyph -> Some (part.x, part.y)

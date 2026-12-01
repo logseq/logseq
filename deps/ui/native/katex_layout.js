@@ -40,6 +40,11 @@
       arrowPadding(node, scale, "left") + arrowPadding(node, scale, "right");
   }
 
+  function horizontalStyleScale(node, scale, operatorMetrics) {
+    /* KaTeX emits spacing-node dimensions in the current font's ems. */
+    return operatorMetrics || has(node, "mspace") ? scale : 1;
+  }
+
   function explicitWidth(node) {
     var s = node.style || {};
     if (s.width) return em(s.width);
@@ -178,7 +183,7 @@
     var children = node.children || [];
     var scale = fontScaleOf(node, inheritedScale);
     operatorMetrics = operatorMetrics || has(node, "op-limits");
-    var styleScale = operatorMetrics ? scale : 1;
+    var styleScale = horizontalStyleScale(node, scale, operatorMetrics);
     var fixed = explicitWidth(node) * styleScale;
     var i, total = 0;
     if (has(node, "vlist") || has(node, "vlist-r") || has(node, "vlist-t")) {
@@ -425,7 +430,8 @@
     children = node.children || [];
     var arrowLeft = arrowPadding(node, scale, "left");
     var arrowRight = arrowPadding(node, scale, "right");
-    var startX = x + styleScale * (em((node.style || {}).marginLeft) + em((node.style || {}).paddingLeft)) +
+    var startX = x + horizontalStyleScale(node, scale, operatorMetrics) *
+      (em((node.style || {}).marginLeft) + em((node.style || {}).paddingLeft)) +
       arrowLeft + (has(node, "root") ? 5 / 18 : 0);
     cursor = startX;
     var lineBaseline = childBaseline;
