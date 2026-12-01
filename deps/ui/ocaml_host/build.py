@@ -80,6 +80,28 @@ def bundle_pdfium(archives, runtime, binary_directory, resources):
         raise ValueError(f"The PDFium archive does not contain {runtime}")
 
 
+def bundle_little_cms(host, libraries, resources, env):
+    libdir = subprocess.check_output(
+        ["pkg-config", "--variable=libdir", "lcms2"], text=True, env=env).strip()
+    runtime = Path(libdir) / "liblcms2.so.2"
+    license_override = env.get("LCMS2_LICENSE_FILE")
+    candidates = [Path(license_override)] if license_override else [
+        Path("/usr/share/doc/liblcms2-2/copyright"),
+        Path("/usr/share/licenses/lcms2/LICENSE"),
+        Path("/usr/share/licenses/lcms2/COPYING"),
+    ]
+    license_file = next((path for path in candidates if path.is_file()), None)
+    if license_file is None:
+        raise ValueError("Set LCMS2_LICENSE_FILE to the license notice for the Little CMS runtime")
+    libraries.mkdir(exist_ok=True)
+    shutil.copy2(runtime, libraries / runtime.name)
+    licenses = resources / "licenses/lcms2"
+    licenses.mkdir(parents=True)
+    shutil.copy2(license_file, licenses / "LICENSE")
+    host.chmod(host.stat().st_mode | 0o200)
+    run("patchelf", "--add-rpath", "$ORIGIN/../lib", host, env=env)
+
+
 def bundle_webview2_loader(binaries, resources):
     package = f"microsoft.web.webview2.{WEBVIEW2_SDK}.nupkg"
     url = f"https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/{WEBVIEW2_SDK}/{package}"
@@ -123,7 +145,7 @@ def windows_webp_dir():
         raise ValueError("Set LIBWEBP_DIR to the MinGW x64 libwebp SDK directory")
     sdk = Path(sdk_path).resolve()
     required = (
-        "include/webp/encode.h", "include/webp/demux.h",
+        "include/webp/decode.h", "include/webp/encode.h", "include/webp/demux.h",
         "lib/libwebp.a", "lib/libwebpdemux.a", "lib/libsharpyuv.a",
         "lib/pkgconfig/libwebp.pc", "lib/pkgconfig/libsharpyuv.pc",
         "share/licenses/libwebp/COPYING",
@@ -215,6 +237,7 @@ def build(output, lui_source=None, build_root=None):
                     ["git", "status", "--porcelain"], cwd=ROOT, text=True))}
         if sys.platform == "linux":
             bundle_pdfium(PDFIUM_LINUX_ARCHIVES, "lib/libpdfium.so", staged / "lib", resources)
+            bundle_little_cms(host, staged / "lib", resources, build_environment)
             shutil.copy2(HERE / "README-linux.md", staged / "README.md")
         elif windows:
             bundle_pdfium(PDFIUM_WINDOWS_ARCHIVES, "bin/pdfium.dll", binaries, resources)

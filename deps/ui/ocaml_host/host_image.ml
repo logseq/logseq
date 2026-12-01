@@ -2,7 +2,8 @@ external decode_platform : bytes -> int * int * bytes = "logseq_native_decode_pl
 external publish_variant : mime:string -> size:int -> bytes -> bytes option
   = "logseq_native_publish_image_variant"
 
-let supports_publish_variants = Sys.win32 || Host_platform.is_macos
+let supports_publish_variants =
+  Sys.win32 || Host_platform.is_macos || Host_platform.platform_code = 4
 
 let platform_decode encoded =
   try
