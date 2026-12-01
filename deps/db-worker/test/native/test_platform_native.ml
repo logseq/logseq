@@ -170,8 +170,7 @@ let test_native_secret_save_requires_host () =
       with_env "LOGSEQ_WORKER_KV_DIR" (Some kv_dir) (fun () ->
           check_keychain_host_required (fun () ->
               await (Secret_store.save ~key:"new-secret" "secret-value"));
-          check "no plaintext fallback"
-            (not (Sys.file_exists (Filename.concat kv_dir "kv-store.json")))))
+          check "no plaintext fallback" (Sys.readdir kv_dir = [||])))
 
 let test_native_secret_delete_requires_host () =
   let key = "legacy-secret-for-delete" in
