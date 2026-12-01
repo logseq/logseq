@@ -52,14 +52,22 @@ pin_git melange-transit-core git+https://github.com/logseq/melange-transit.git#m
 pin_git melange-transit-melange git+https://github.com/logseq/melange-transit.git#main
 pin_git melange-transit-native git+https://github.com/logseq/melange-transit.git#main
 pin_git rrbvec git+https://github.com/logseq/rrbvec.git#main
-pin_git angstrom git+https://github.com/logseq/angstrom#fork
-pin_git xmlm git+https://github.com/logseq/xmlm#master
+if [ "${OPAM_INSTALL_LOCKED_PINS:-}" != 1 ]; then
+  pin_git angstrom git+https://github.com/logseq/angstrom#fork
+  pin_git xmlm git+https://github.com/logseq/xmlm#master
+fi
 opam pin add -y -n mldoc git+https://github.com/logseq/mldoc#bc0e57e8c0ef25080b97b96174274d1dc4f5f3d4
-# Re-resolve the git-branch pins: `opam pin add` alone treats an already
-# installed .dev package as satisfied, so a moved upstream ref never
-# rebuilds and the switch silently keeps a stale checkout.
-opam update
-opam upgrade -y datascript_ocaml datascript-ocaml-melange datascript-ocaml-native persistent_sorted_set_ocaml melange-edn-core melange-edn-melange melange-edn-native melange-transit-core melange-transit-melange melange-transit-native rrbvec angstrom xmlm mldoc
+if [ "${OPAM_INSTALL_LOCKED_PINS:-}" = 1 ]; then
+  : "${OPAM_PIN_LOCK:?OPAM_INSTALL_LOCKED_PINS requires OPAM_PIN_LOCK}"
+  # Apply the locked parser revisions after mldoc's pin-depends.
+  pin_git angstrom.dev git+https://github.com/logseq/angstrom#fork
+  pin_git xmlm.dev git+https://github.com/logseq/xmlm#master
+  # The dependency install below solves the full worker constraints once.
+else
+  # Floating pins need a refresh to detect moves at the same URL.
+  opam update
+  opam upgrade -y datascript_ocaml datascript-ocaml-melange datascript-ocaml-native persistent_sorted_set_ocaml melange-edn-core melange-edn-melange melange-edn-native melange-transit-core melange-transit-melange melange-transit-native rrbvec angstrom xmlm mldoc
+fi
 opam install . --deps-only --with-test --yes
 
 # Windows: the libsqlite3-0.dll bundled with the opam cygwin sysroot is
