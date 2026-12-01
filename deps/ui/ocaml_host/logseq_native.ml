@@ -490,6 +490,29 @@ module Host_media = struct
 end
 
 
+type clipboard_asset = Clipboard_file of string | Clipboard_png of string
+
+external read_clipboard_assets : unit -> clipboard_asset list
+  = "logseq_native_clipboard_assets"
+
+let clipboard_files () =
+  let open Js.Json in
+  read_clipboard_assets ()
+  |> List.filter_map (function
+    | Clipboard_file path ->
+      (match Unix.stat path with
+       | stat when stat.Unix.st_kind = Unix.S_REG ->
+         Some (JObject [ "path", JString path
+                       ; "name", JString (Filename.basename path)
+                       ; "size", JNumber (float_of_int stat.Unix.st_size)
+                       ; "last-modified", JNumber (stat.Unix.st_mtime *. 1000.) ])
+       | _ | exception Unix.Unix_error _ -> None)
+    | Clipboard_png png ->
+      Some (JObject [ "name", JString "image.png"
+                    ; "type", JString "image/png"
+                    ; "size", JNumber (float_of_int (String.length png))
+                    ; "data-b64", JString (Platform_native.base64_encode png) ]))
+
 let () =
   if Host_platform.is_macos then
     Asset_store.install_image_variant_encoder Host_image.publish_variant;
@@ -2578,8 +2601,11 @@ let () =
              let items = match Lui_shell.clipboard_read_format "application/logseq" with
                | Some logseq -> items @ ["application/logseq", logseq]
                | None -> items in
+             let files =
+               if Option.is_some (Editor_state.editing ()) then clipboard_files () else []
+             in
              emit_dom "paste" target
-               [ ("clipboardData", Js.Json.stringify (Ui_dom_native.mime_clipboard_data items)) ]
+               [ ("clipboardData", Js.Json.stringify (Ui_dom_native.mime_clipboard_data ~files items)) ]
          | _ -> ())
     end
   in

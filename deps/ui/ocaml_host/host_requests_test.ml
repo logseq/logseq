@@ -191,6 +191,18 @@ let () =
      snapshot.clipboard_items=["string","text/plain"]);
   check "Native clipboard inspection must preserve file metadata without reading contents"
     (snapshot.clipboard_files=["attachment.png","image/png",12.]);
+  let png = Js.Json.JObject
+    ["name",Js.Json.JString "image.png";"type",Js.Json.JString "image/png";
+     "size",Js.Json.JNumber 8.;"data-b64",Js.Json.JString "iVBORw0KGgo="] in
+  let file_event = Ui_dom_native.ev_of (Js.Json.JObject
+    ["clipboardData",Ui_dom_native.mime_clipboard_data ~files:[png] structured_items]) in
+  let file_snapshot = file_event.Ui_services.clipboard_snapshot () in
+  check "Native clipboard packets expose pasted files alongside structured text"
+    (file_event.Ui_services.has_files
+     && List.map (fun file -> file.Ui_services.file_name) file_event.Ui_services.files = ["image.png"]
+     && file_snapshot.clipboard_files = ["image.png","image/png",8.]
+     && List.mem ("file","image/png") file_snapshot.clipboard_items
+     && file_event.Ui_services.clipboard_get "text/html" = "<b>plain</b>");
   let empty=Ui_dom_native.ev_of (Js.Json.JObject []) in
   check "Non-clipboard native events must have empty inspection data"
     (empty.Ui_services.clipboard_snapshot ()=Ui_services.empty_clipboard_snapshot);

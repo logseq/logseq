@@ -2200,7 +2200,7 @@ let on_paste ev =
     if editor_target && ev.Ui_services.has_files then begin
       ev.Ui_services.prevent_default ();
       ev.Ui_services.stop_immediate ();
-      A.upload_file_snapshots ev.Ui_services.files
+      !(A.upload_file_snapshots) ev.Ui_services.files
     end else if editor_target then
       let cached = !(S.clipboard) in
       let text = ev.Ui_services.clipboard_get "text/plain"
