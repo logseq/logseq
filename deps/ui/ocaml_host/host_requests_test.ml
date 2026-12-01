@@ -1457,9 +1457,10 @@ let test_display_math () =
       (before.y +. before.h <= math.y && math.y +. math.h <= after.y
        && Float.abs (math.x +. math.w /. 2. -. 300.) < 1.))
     [ "before $$x^2$$ after"
-    ; "before $$x^2$$ after {{youtube M7lc1UVf-VE}}" ];
-  let before, math, after = measure_title "**before $$x^2$$ after**" in
-  check "Display math inside emphasis should preserve the surrounding inline text"
+    ; "before $$x^2$$ after {{youtube M7lc1UVf-VE}}"
+    ; "**_before $$x^2$$ after_**" ];
+  let before, math, after = measure_title "**before $x^2$ after**" in
+  check "Inline math inside emphasis should preserve the surrounding inline text"
     (before.x +. before.w <= math.x && math.x +. math.w <= after.x
      && before.w >= 47. && after.w >= 47.)
 
