@@ -438,6 +438,37 @@ independent of this rasterization setting. The browsers produce
 different reference pixels for the same 1× fixture, so a single output
 cannot exactly match both.
 
+#### Whole-window rasterization comparison
+
+On Logseq `cc9e41f478` with LUI `a30b3cbf`, the signed SDL 3.4.20 Metal
+host captured the same 1280 × 960 fixture at 1× in both themes. Each
+rasterization probe used the same executable and preserved all 278 glyph
+rectangles and colors. The metric sums the absolute differences of all
+three sRGB channels over the full window. The Chromium references are
+the heading-rule fixture captures and the WebKit reference is the same
+fixture snapshot with its bundled Inter TTFs and default smoothing.
+Fixed differences in window chrome and layout contribute to the full
+totals, and all pixels changed by the probes were within glyph rectangles.
+
+| CoreGraphics atlas probe | Chromium refactor, light / dark | Chromium master, light / dark | Default WebKit, light / dark | Pages coverage, light / dark | Dark mixed h2 coverage / edge delta |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Current smoothed rasterizer | 2,563,842 / 1,908,881 | 2,632,477 / 2,012,987 | 2,844,278 / 1,911,466 | 180.229 / 214.950 | 1758.442 / 39 |
+| Smoothed, 32-step sRGB foreground shade | 2,561,700 / 1,896,724 | 2,630,259 / 1,998,074 | 2,844,062 / 2,067,413 | 180.229 / 214.950 | 1693.700 / 19 |
+| Grayscale antialiasing | 3,063,194 / 2,590,792 | 3,061,291 / 2,505,880 | 3,551,004 / 2,756,811 | 158.956 / 158.948 | 1481.399 / 0 |
+
+Explicitly allowing font smoothing reproduced the current screenshots
+pixel for pixel. Converting the ink channels to linear light before
+computing luminance and quantizing it to 32 or 255 steps also reproduced
+them. Passing the encoded sRGB luma directly with 32 steps, bypassing
+the rasterizer's sRGB transfer function, reduced the dark heading's
+Chromium refactor error from 56,553 to 47,530 and left the ink gap at
+13 px. Dark mixed h2 coverage dropped 3.7% and the dark whole-window
+error against default WebKit increased 8.2%. Its Pages coverage was
+identical. Grayscale antialiasing lost Pages coverage and increased
+whole-window error against all three references in both themes. The
+current smoothed rasterizer retains the closest result to default WebKit
+in dark mode. This comparison used a 1× window.
+
 [CoreText rasterizer]: https://github.com/logseq/lui/blob/b67b1684693b7af88fac992d069ebb8b43f844df/platform/native/lui_text/lui_text_coretext.c#L1057-L1084
 
 ### macOS live resize follow-up
