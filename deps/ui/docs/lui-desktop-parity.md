@@ -345,6 +345,35 @@ sample. The bundled Inter and Web Inter assets have matching glyph
 outlines and font metrics. This check covers the label at 1× on macOS.
 The CoreText mask generation and bitmap atlas remain in use.
 
+### Sidebar section label foreground
+
+The Navigations, Favorites and Recent labels inherited body text color.
+Chromium master uses `hsl(var(--foreground))` for those labels. The
+shared view now supplies that token and keeps the 0.5 label opacity.
+At 1280 × 960 and 1× on Logseq `7b5c903e28` with LUI `ff1e6b5b`,
+all three labels reached the same peak sRGB values as Chromium master
+`be949fe7b1` in both renderers. In classic dark mode the peak moved from
+RGB(83, 118, 125) to RGB(122, 148, 154). Every changed Metal pixel fell
+inside the three labels. The Pages label was pixel-identical before and
+after in all four theme combinations.
+
+Both Chromium builds loaded Inter Medium at 12px, but master used
+`-webkit-font-smoothing: antialiased` where refactor Web used `auto`.
+The raw label crop error against unmodified master rose after matching
+the colors. A browser-only control set master's three labels to `auto`.
+With crops aligned to each label's bounds, the corrected Web labels
+matched that control pixel for pixel. Setting the corrected Web labels
+to `antialiased` also reproduced master's original classic light and
+dark label pixels exactly. The table reports the sRGB absolute channel
+error across the three crops against master with `auto`.
+
+| Theme | Metal changed pixels | Metal before → after | Web before → after |
+| --- | ---: | ---: | ---: |
+| Classic light | 949 | 22,220 → 19,001 | 9,748 → 0 |
+| Classic dark | 1,107 | 79,914 → 21,779 | 74,990 → 0 |
+| Blue light | 951 | 22,082 → 19,114 | 9,981 → 0 |
+| Blue dark | 1,096 | 26,479 → 23,053 | 5,199 → 0 |
+
 ### Native text baseline snapping
 
 The native Logseq host snaps the final glyph baseline to the nearest
