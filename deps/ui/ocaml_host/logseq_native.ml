@@ -207,7 +207,8 @@ module Host_media = struct
   let sweep store =
     Hashtbl.filter_map_inplace
       (fun id state ->
-        if not (Lui_store.mem store id) then begin
+      if not (Lui_store.mem store id)
+         || (state.is_video && Host_webviews.http_source (media_src store id)) then begin
           media_log "media close detached id=%d src=%s" id state.source;
           close_state state;
           None
@@ -417,7 +418,11 @@ module Host_media = struct
       in
       base @ frame_ops @ control_ops @ text_ops @ error_ops
 
-  let paint_video ctx store node frame = paint true ctx store node frame
+  let paint_video webviews ctx store node frame =
+    let source = media_src store (Lui_store.node_id node) in
+    if Host_webviews.http_source source then
+      Host_webviews.paint_video webviews source ctx store node frame
+    else paint true ctx store node frame
   let paint_audio ctx store node frame = paint false ctx store node frame
 
   let seek state ratio =
@@ -459,7 +464,8 @@ module Host_media = struct
     | Lui_window.Input.Button_down (x, y, Lui_window.Input.Left, _, _) -> (
       let path = hit_path ~x:(x *. scale) ~y:(y *. scale) in
       let rec find = function
-        | id :: _ when Lui_store.kind store id = "extension:logseq-video" -> Some id
+        | id :: _ when Lui_store.kind store id = "extension:logseq-video"
+                       && not (Host_webviews.http_source (media_src store id)) -> Some id
         | id :: _ when Lui_store.kind store id = "extension:logseq-audio" -> Some id
         | _ :: rest -> find rest
         | [] -> None
@@ -1312,7 +1318,7 @@ let () =
   Lui_paint.register_extension ~identifier:"logseq-pdf"
     { Lui_paint.paint = Host_pdf_viewer.paint };
   Lui_paint.register_extension ~identifier:"logseq-video"
-    { Lui_paint.paint = Host_media.paint_video };
+    { Lui_paint.paint = Host_media.paint_video webviews };
   Lui_paint.register_extension ~identifier:"logseq-audio"
     { Lui_paint.paint = Host_media.paint_audio };
   Lui_paint.register_extension ~identifier:"logseq-iframe"

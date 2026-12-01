@@ -1,9 +1,8 @@
-(* Embedded iframe webviews for the self-drawn host.
+(* Embedded webviews for the self-drawn host.
 
-   LUI renders iframe elements as retained `logseq-iframe` extension nodes,
-   and this module owns their node-keyed lifetime. On Wayland, the scene
-   draws WPE frames and the host routes SDL input. Other platforms use
-   native subviews over the scene. *)
+   This module owns the node-keyed lifetime of provider iframes and
+   HTTP(S) video players. On Wayland, the scene draws WPE frames and the
+   host routes SDL input. Other platforms use native subviews over the scene. *)
 
 open Lui_scene
 
@@ -13,10 +12,12 @@ type env = {
   occluded : int -> rect -> bool;
 }
 
+type content = Embed of string option | Video
+
 type state = {
   id : int;
   mutable source : string;
-  mutable sandbox : string option;
+  mutable content : content;
   mutable view : Lui_webview.t option;
   mutable composited : bool;
   mutable input_frame : (Lui_webview.rect * int) option;
@@ -121,6 +122,11 @@ let youtube_source source =
       || domain_or_subdomain host "youtube-nocookie.com"
   | None -> false
 
+let youtube_embed state =
+  match state.content with
+  | Embed _ -> youtube_source state.source
+  | Video -> false
+
 let hosted_youtube source sandbox =
   (* Navigate the app's YouTube embeds to the wrapper used by Logseq mobile.
      An inline WebView2 document has no HTTP origin to send as Referer.
@@ -163,7 +169,7 @@ let perform_seek view seconds =
   with exn -> log "youtube seek eval failed: %s" (Printexc.to_string exn)
 
 let poll_player t state view =
-  if youtube_source state.source then begin
+  if youtube_embed state then begin
     let now = Unix.gettimeofday () in
     if now -. state.player_poll_at >= player_poll_interval then begin
       state.player_poll_at <- now;
@@ -281,6 +287,14 @@ let wrapper_html ?sandbox source =
      else "")
   ^ "</body></html>"
 
+let video_html source =
+  "<!doctype html><html><head><meta charset=\"utf-8\">\
+   <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; media-src http: https:; style-src 'unsafe-inline'\">\
+   <style>html,body{margin:0;height:100%;background:#000}\
+   video{display:block;width:100%;height:100%}</style></head>\
+   <body><video controls playsinline preload=\"metadata\" src=\""
+  ^ escape_html source ^ "\"></video></body></html>"
+
 let base_url = "https://logseq.com/"
 
 let json_string_member_opt json key =
@@ -347,21 +361,23 @@ let close_view state =
     (try Lui_webview.destroy view with _ -> ())
   | None -> ()
 
-let webview_source source sandbox =
-  match hosted_youtube source sandbox with
-  | Some (url, _) -> Lui_webview.Url url
-  | None -> Lui_webview.Html (wrapper_html ?sandbox source, base_url)
+let webview_source source = function
+  | Video -> Lui_webview.Html (video_html source, "")
+  | Embed sandbox ->
+    match hosted_youtube source sandbox with
+    | Some (url, _) -> Lui_webview.Url url
+    | None -> Lui_webview.Html (wrapper_html ?sandbox source, base_url)
 
-let ensure t state source sandbox ~frame ~clipped =
+let ensure t state source content ~frame ~clipped =
   match state.view with
   | Some view ->
-    if state.source <> source || state.sandbox <> sandbox then begin
-      (match webview_source source sandbox with
+    if state.source <> source || state.content <> content then begin
+      (match webview_source source content with
        | Lui_webview.Url url -> Lui_webview.load_url view url
        | Lui_webview.Html (html, base_url) -> Lui_webview.load_html view ~base_url html
        | Lui_webview.File _ | Lui_webview.Empty -> assert false);
       state.source <- source;
-      state.sandbox <- sandbox;
+      state.content <- content;
       state.error <- "";
       state.image <- None;
       reset_player state;
@@ -384,13 +400,13 @@ let ensure t state source sandbox ~frame ~clipped =
          let host = t.env.host_window () in
          let view =
            Lui_webview.create ~composited:true host clipped
-             (Lui_webview.opts (webview_source source sandbox))
+             (Lui_webview.opts (webview_source source content))
          in
          state.view <- Some view;
          state.composited <- Lui_webview.is_composited view;
          Lui_webview.layout_webview_clipped view ~frame ~clip:clipped;
          state.source <- source;
-         state.sandbox <- sandbox;
+         state.content <- content;
          state.error <- "";
          reset_player state;
          log "webview create id=%d src=%s backend=%s frame=%.1f,%.1f %.1fx%.1f"
@@ -505,9 +521,8 @@ let solid_black r =
     ~c2:(color 0 0 0 255) ~grad:(0., 0., 0., 0.) ~border:(0., 0., 0., 0.)
     ~bcolor:(color 0 0 0 0) ~dashed:false ~alpha:1.
 
-let paint t (ctx : Lui_paint.ctx) store node frame =
+let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
   let id = Lui_store.node_id node in
-  let source = source_of store id in
   if not (http_source source) then []
   else begin
     let state =
@@ -515,7 +530,7 @@ let paint t (ctx : Lui_paint.ctx) store node frame =
       | Some state -> state
       | None ->
         let state =
-          { id; source = ""; sandbox = None; view = None; composited = false
+          { id; source = ""; content; view = None; composited = false
         ; input_frame = None; image = None; error = ""; painted_frame = 0
         ; player_ready = false; playback_seconds = 0.; playback_state = -1; playback_rate = 1.; playback_wall_at = 0.; player_poll_at = 0. }
         in
@@ -552,7 +567,7 @@ let paint t (ctx : Lui_paint.ctx) store node frame =
     if passive then ()
     else if rect_empty clipped || logical.w < 1. || logical.h < 1. || occluded then hide t state
     else begin
-      ensure t state source (sandbox_of store id)
+      ensure t state source content
         ~frame:(logical_rect ctx.scale frame) ~clipped:logical;
       if state.composited then begin
         state.input_frame <- Some (logical, hit_id);
@@ -585,14 +600,20 @@ let paint t (ctx : Lui_paint.ctx) store node frame =
       @ ctx.hooks.text_ops id frame (color 252 165 165 255) state.error
   end
 
+let paint t ctx store node frame =
+  let id = Lui_store.node_id node in
+  paint_source t (Embed (sandbox_of store id)) (source_of store id) ctx store node frame
+
+let paint_video t source = paint_source t Video source
+
 let seek_youtube t id seconds =
   let seconds = max 0 seconds in
   match Hashtbl.find_opt t.states id with
-  | Some { view = Some view; source; player_ready = true; _ }
-    when youtube_source source ->
+  | Some ({ view = Some view; player_ready = true; _ } as state)
+    when youtube_embed state ->
       log "youtube seek id=%d seconds=%d" id seconds;
       perform_seek view seconds
-  | Some { view = Some view; source; _ } when youtube_source source ->
+  | Some ({ view = Some view; _ } as state) when youtube_embed state ->
       Hashtbl.replace t.pending_seeks id seconds;
       log "youtube seek id=%d seconds=%d" id seconds;
       perform_seek view seconds
@@ -600,7 +621,7 @@ let seek_youtube t id seconds =
 
 let playback_time t id =
   match Hashtbl.find_opt t.states id with
-  | Some state when youtube_source state.source ->
+  | Some state when youtube_embed state ->
       if not state.player_ready then Runtime.Player_pending
       else
         let seconds =
@@ -623,7 +644,9 @@ let drain_state state =
           log "webview load error id=%d url=%s error=%s" state.id url message
         | Lui_webview.Did_finish url ->
           log "webview finish id=%d url=%s" state.id url;
-          (match hosted_youtube state.source state.sandbox with
+          (match (match state.content with
+                  | Embed sandbox -> hosted_youtube state.source sandbox
+                  | Video -> None) with
            | Some (url, start) ->
                let expected_url = Yojson.Safe.to_string (`String url) in
                (* WebView2 does not include the URL in Did_finish. Check it
@@ -671,7 +694,8 @@ let end_frame t store =
     t.pending_seeks;
   Hashtbl.filter_map_inplace
     (fun id state ->
-      if not (Lui_store.mem store id) then begin
+      if not (Lui_store.mem store id)
+         || (state.content = Video && not (http_source (source_of store id))) then begin
         log "webview destroy detached id=%d src=%s" id state.source;
         hide t state;
         close_view state;
