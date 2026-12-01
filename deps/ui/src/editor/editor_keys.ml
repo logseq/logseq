@@ -2535,7 +2535,11 @@ let on_mousedown (ev : Ui_services.ev) =
                         && (u <> stale || closest ".editor-wrapper" ev.Ui_services.target = None) ->
          let math =
            Option.bind (ev.Ui_services.detail "mathSourceOffset") (fun value ->
-             Option.bind (int_of_string_opt value) (fun offset ->
+             (* A user macro can render math whose literal source belongs
+                to its definition, or happens to match a different token. *)
+             if closest ".macro[data-macro-name]" ev.Ui_services.target <> None
+             then None
+             else Option.bind (int_of_string_opt value) (fun offset ->
                Option.map (fun (tex, display) -> (tex, display, offset))
                  (Option.bind ev.Ui_services.target Logseq_katex.source_of_element)))
          in
