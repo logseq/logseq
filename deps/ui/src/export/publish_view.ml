@@ -419,11 +419,11 @@ let toggle_pw ctx =
     in
     let placeholder = I18n.t "publish/password-optional-placeholder" in
     if visible then
-      Ui_components.input ~key ~grow:1 ~style_class:"ui__input" ~placeholder
+      Ui_components.input ~key ~grow:1. ~style_class:"ui__input" ~placeholder
         ~text_signal:value_sig ~on_input
         ~on_submit:(fun _ -> submit ctx) []
     else
-      Ui_components.secure_field ~key ~grow:1 ~style_class:"ui__input" ~placeholder
+      Ui_components.secure_field ~key ~grow:1. ~style_class:"ui__input" ~placeholder
         ~text_signal:value_sig ~on_input
         ~on_submit:(fun _ -> submit ctx)
         []
@@ -435,8 +435,8 @@ let toggle_pw ctx =
     [ reactive ~equal:Bool.equal
         (fun visible -> pw_input ~key:"pub-pw" ~visible)
         (Signal.map (fun (s : pst) -> s.visible) st_sig)
-    ; Ui_parts.prop_signal Lui_protocol.OpacityValue has_password
-        (fun active -> if active then 1. else 0.)
+    ; Ui_parts.float_prop Lui_protocol.Opacity
+        ~value_signal:(Signal.map (fun active -> if active then 1. else 0.) has_password)
         (Ui_parts.prop_signal Lui_protocol.AccessibilityLabel
            (Signal.map (fun (s : pst) -> s.visible) st_sig)
            (fun v ->
