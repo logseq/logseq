@@ -50,9 +50,8 @@ let extension lang =
   | None -> State.Extension.group []
 
 (* Map Lezer tags to the palette used by the web code editor. *)
-let highlighter =
+let syntax_classes =
   let open Lezer.Tags in
-  Lezer.Highlighter.of_tags
     [ [heading], "header"
     ; [keyword], "keyword"
     ; [bracket], "bracket"
@@ -75,6 +74,22 @@ let highlighter =
     ; [meta], "meta"
     ]
 
+let rust_data = lazy (Option.map Language.data (Logseq_native_modes.find "rust"))
+
+let is_rust node_type =
+  match Lezer_common.Node_type.prop node_type Language.language_data_prop,
+        Lazy.force rust_data with
+  | Some data, Some rust -> data == rust
+  | _ -> false
+
+let highlighter =
+  Lezer.Highlighter.of_tags ~scope:(fun top -> not (is_rust top)) syntax_classes
+
+let rust_highlighter =
+  let open Lezer.Tags in
+  Lezer.Highlighter.of_tags ~scope:is_rust
+    (([function_ (definition variable_name)], "def") :: syntax_classes)
+
 let spans tree text =
   let byte = ref 0 and unit = ref 0 in
   let rec byte_at offset =
@@ -96,5 +111,5 @@ let spans tree text =
     let last = byte_at last in
     if first < last then spans := { first; last; style } :: !spans
   in
-  Lezer.highlight_tree ~put_style tree [highlighter];
+  Lezer.highlight_tree ~put_style tree [highlighter; rust_highlighter];
   Array.of_list (List.rev !spans)
