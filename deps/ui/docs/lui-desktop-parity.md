@@ -1236,22 +1236,36 @@ after Play, so this run did not verify advancing YouTube playback.
 
 In an isolated SDL/Metal graph at `4cb2ab2abb`, a typed MP3 asset with an
 HTTP URL and no local file stayed at 0:00 with a platform-unsupported
-message. The server received no MP3 request because the host took the
-local media path. With the retained WKWebView audio player, the same
-8-second fixture returned HTTP 206 for `bytes=0-1` and `bytes=0-64555`.
-The control showed the duration and could seek to 0:03 while paused.
+message because the host tried the local-file path. A first WKWebView
+candidate at `fdcfab883e` loaded the fixture over a numeric loopback IP.
+Using `127.0.0.1.nip.io` for the same server showed a media error and
+sent no request. A standalone AVPlayer with default App Transport
+Security (ATS) also failed with underlying error `-1022` for that
+hostname.
 
-On macOS 26.6.2 (25G83) with LUI `e2766d8746`, clicking Play reset this
-MP3 control to 0:00. A standalone WKWebView on the same VM also loaded
-8.04 seconds of metadata, then reported `playing`, `pause`, and `ended`
-in rapid succession without a media error. The VM listed no audio
-output devices, and `afplay` failed with `AudioQueueStart failed (-66680)`.
-Continuous audio playback and audible output still require verification
-on a Mac with an audio device.
+The packaged macOS host now uses AVPlayer for cleartext HTTP audio and
+the `NSAllowsArbitraryLoadsForMedia` ATS key for AVFoundation media
+requests. A standalone URLSession request still failed with `-1022`
+under that policy. HTTPS audio and direct HTTP(S) video use the retained
+WebKit controls and follow WebKit's ATS policy. Audio format support on
+the cleartext path depends on AVFoundation.
 
-The packaged app uses macOS App Transport Security defaults. The HTTP
-fixture was loopback. Public media endpoints need HTTPS when App Transport
-Security blocks their cleartext URLs.
+On macOS 26.6.2 (25G83) with LUI `e2766d8746`, the patched SDL/Metal
+package fetched the hostname MP3 with `206` responses for `bytes=0-1`
+and `bytes=0-64555`, showed 8 seconds, and sought to 4.279 seconds
+while paused. A cold host and worker restart preserved the asset URL
+and reset the player to paused at 0:00. Mixed-case and uppercase HTTP
+schemes also returned `206`. A 404 and an invalid MP3 showed errors in
+their own controls. The Radio Paradise stream loaded metadata. Its
+public HTTP endpoint returned `206` without a redirect in preflight.
+A public SoundHelix HTTP URL redirected to HTTPS, showed 6:12, and sought
+to 3:18 while paused.
+
+The VM listed no audio output device and `afplay` failed with
+`AudioQueueStart failed (-66680)`. Play briefly put AVPlayer in a
+playing or buffering state before returning to paused at the same
+position. Sustained playback, manual Pause during playback, and replay
+after end of stream still require a Mac with an audio output device.
 
 ## iOS simulator hosted YouTube playback
 

@@ -152,8 +152,13 @@ module Host_media = struct
   let local_macos_source source =
     Host_platform.is_macos && local_media_source source
 
+  let cleartext_macos_audio ~is_video source =
+    Host_platform.is_macos && not is_video
+    && Host_webviews.http_source source && Str_util.starts_with_ci source "http://"
+
   let use_webview ~is_video source =
     (is_video || Host_platform.is_macos) && Host_webviews.http_source source
+    && not (cleartext_macos_audio ~is_video source)
 
   let open_native_player ~is_video path =
     let load_error message = `Load_error message in
@@ -183,35 +188,43 @@ module Host_media = struct
   let open_state id state =
     if state.handle <> -3 then ()
     else begin
-      let media_path = media_file_path state.source in
       let local_macos = local_macos_source state.source in
-      let native_player =
-        if local_macos then local_macos_player ~is_video:state.is_video media_path
-        else open_native_player ~is_video:state.is_video media_path
+      let remote_macos = cleartext_macos_audio ~is_video:state.is_video state.source in
+      let open_backend () =
+        try state.handle <- media_open state.source state.is_video
+        with Failure message | Invalid_argument message ->
+          state.handle <- -1;
+          state.error <-
+            if remote_macos then begin
+              media_log "media open error id=%d: %s" id message;
+              I18n.t "asset/media-open-error"
+            end else message
       in
-      (match native_player with
-       | Ok (`Audio player) ->
-         state.audio_player <- Some player;
-         state.handle <- -2
-       | Ok (`Video player) ->
-         state.video_player <- Some player;
-         state.handle <- -2
-       | Error error ->
-         let handle, message =
-           if local_macos then
-             -1, (match error with
-               | `Missing -> I18n.t "asset/media-file-missing"
-               | `Unavailable when not state.is_video -> I18n.t "asset/audio-output-unavailable"
-               | `Unavailable -> I18n.t "asset/media-open-error"
-               | `Load_error detail ->
-                 media_log "media open error id=%d: %s" id detail;
-                 I18n.t "asset/media-open-error")
-           else
-             try media_open state.source state.is_video, ""
-             with Failure message | Invalid_argument message -> -1, message
-         in
-         state.handle <- handle;
-         state.error <- message);
+      if remote_macos then open_backend ()
+      else begin
+        let media_path = media_file_path state.source in
+        let native_player =
+          if local_macos then local_macos_player ~is_video:state.is_video media_path
+          else open_native_player ~is_video:state.is_video media_path
+        in
+        match native_player with
+        | Ok (`Audio player) ->
+          state.audio_player <- Some player;
+          state.handle <- -2
+        | Ok (`Video player) ->
+          state.video_player <- Some player;
+          state.handle <- -2
+        | Error error when local_macos ->
+          state.handle <- -1;
+          state.error <- (match error with
+            | `Missing -> I18n.t "asset/media-file-missing"
+            | `Unavailable when not state.is_video -> I18n.t "asset/audio-output-unavailable"
+            | `Unavailable -> I18n.t "asset/media-open-error"
+            | `Load_error detail ->
+              media_log "media open error id=%d: %s" id detail;
+              I18n.t "asset/media-open-error")
+        | Error _ -> open_backend ()
+      end;
       media_log "media open id=%d video=%b handle=%d audio=%b native-video=%b src=%s" id state.is_video state.handle (Option.is_some state.audio_player) (Option.is_some state.video_player) state.source
     end
 
@@ -231,14 +244,14 @@ module Host_media = struct
         refresh_until = now +. 8.; last_seen = now; last_paint_log = 0.;
       } in
       Hashtbl.replace states id state;
-      if local_media_source source then open_state id state;
+      if local_media_source source || cleartext_macos_audio ~is_video source then
+        open_state id state;
       state
 
   let sweep store =
     Hashtbl.filter_map_inplace
       (fun id state ->
-      if not (Lui_store.mem store id)
-         || use_webview ~is_video:state.is_video (media_src store id) then begin
+      if not (Lui_store.mem store id) || media_src store id <> state.source then begin
           media_log "media close detached id=%d src=%s" id state.source;
           close_state state;
           None
@@ -369,9 +382,20 @@ module Host_media = struct
           state.duration_ms <- max 0 duration;
           state.playing <- media_playing state.handle;
           let backend_error = media_error state.handle in
-          if backend_error <> "" && backend_error <> state.error then
+          if cleartext_macos_audio ~is_video:state.is_video state.source then begin
+            if backend_error <> "" && state.error = "" then begin
+              media_log "media backend error: %s" backend_error;
+              state.error <- I18n.t "asset/media-open-error"
+            end;
+            match state.pending_seek_ratio with
+            | Some ratio when state.duration_ms > 0 ->
+              state.pending_seek_ratio <- None;
+              media_seek_ratio state.handle ratio
+            | _ -> ()
+          end else if backend_error <> "" && backend_error <> state.error then begin
             media_log "media backend error: %s" backend_error;
-          if backend_error <> "" then state.error <- backend_error
+            state.error <- backend_error
+          end
         with _ -> ());
         if state.is_video then
           try
@@ -396,6 +420,10 @@ module Host_media = struct
       let total = ms / 1000 in
       Printf.sprintf "%d:%02d" (total / 60) (total mod 60)
 
+  let show_media_error state =
+    (state.handle = -1 && local_macos_source state.source)
+    || (state.error <> "" && cleartext_macos_audio ~is_video:state.is_video state.source)
+
   let paint is_video ctx store node frame =
     let id = Lui_store.node_id node in
     let source = media_src store id in
@@ -416,7 +444,7 @@ module Host_media = struct
       let track_bg = color 255 255 255 70 in
       let track_fg = color 96 165 250 255 in
       let base = [ solid_fill black frame alpha ] in
-      if state.handle = -1 && local_macos_source source then
+      if show_media_error state then
         let inset = 8. *. s in
         let label = rect (frame.x +. inset) frame.y
             (Float.max 0. (frame.w -. (2. *. inset))) (Float.min frame.h (bar_height ctx)) in
@@ -471,7 +499,10 @@ module Host_media = struct
 
   let seek state ratio =
     media_log "media seek ratio=%f pos=%d src=%s" ratio state.position_ms state.source;
-    if state.handle = -3 then state.pending_seek_ratio <- Some ratio
+    if state.handle = -3
+       || (cleartext_macos_audio ~is_video:state.is_video state.source
+           && state.duration_ms = 0)
+    then state.pending_seek_ratio <- Some ratio
     else (match state.audio_player, state.video_player with
      | Some player, None ->
        Lui_media.seek player (Lui_media.duration player *. Float.min 1. (Float.max 0. ratio))
@@ -520,7 +551,7 @@ module Host_media = struct
       | Some id -> (
         match Hashtbl.find_opt states id with
         | None -> true
-        | Some state when state.handle = -1 && local_macos_source state.source -> true
+        | Some state when show_media_error state -> true
         | Some state ->
           let frame = rect_of id in
           let ctx_scale = scale in
