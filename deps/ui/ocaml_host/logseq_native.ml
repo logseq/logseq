@@ -207,7 +207,8 @@ module Host_media = struct
   let sweep store =
     Hashtbl.filter_map_inplace
       (fun id state ->
-        if not (Lui_store.mem store id) then begin
+      if not (Lui_store.mem store id)
+         || (state.is_video && Host_webviews.http_source (media_src store id)) then begin
           media_log "media close detached id=%d src=%s" id state.source;
           close_state state;
           None
@@ -417,7 +418,11 @@ module Host_media = struct
       in
       base @ frame_ops @ control_ops @ text_ops @ error_ops
 
-  let paint_video ctx store node frame = paint true ctx store node frame
+  let paint_video webviews ctx store node frame =
+    let source = media_src store (Lui_store.node_id node) in
+    if Host_webviews.http_source source then
+      Host_webviews.paint_video webviews source ctx store node frame
+    else paint true ctx store node frame
   let paint_audio ctx store node frame = paint false ctx store node frame
 
   let seek state ratio =
@@ -459,7 +464,8 @@ module Host_media = struct
     | Lui_window.Input.Button_down (x, y, Lui_window.Input.Left, _, _) -> (
       let path = hit_path ~x:(x *. scale) ~y:(y *. scale) in
       let rec find = function
-        | id :: _ when Lui_store.kind store id = "extension:logseq-video" -> Some id
+        | id :: _ when Lui_store.kind store id = "extension:logseq-video"
+                       && not (Host_webviews.http_source (media_src store id)) -> Some id
         | id :: _ when Lui_store.kind store id = "extension:logseq-audio" -> Some id
         | _ :: rest -> find rest
         | [] -> None
@@ -489,6 +495,29 @@ module Host_media = struct
     | _ -> false
 end
 
+
+type clipboard_asset = Clipboard_file of string | Clipboard_png of string
+
+external read_clipboard_assets : unit -> clipboard_asset list
+  = "logseq_native_clipboard_assets"
+
+let clipboard_files () =
+  let open Js.Json in
+  read_clipboard_assets ()
+  |> List.filter_map (function
+    | Clipboard_file path ->
+      (match Unix.stat path with
+       | stat when stat.Unix.st_kind = Unix.S_REG ->
+         Some (JObject [ "path", JString path
+                       ; "name", JString (Filename.basename path)
+                       ; "size", JNumber (float_of_int stat.Unix.st_size)
+                       ; "last-modified", JNumber (stat.Unix.st_mtime *. 1000.) ])
+       | _ | exception Unix.Unix_error _ -> None)
+    | Clipboard_png png ->
+      Some (JObject [ "name", JString "image.png"
+                    ; "type", JString "image/png"
+                    ; "size", JNumber (float_of_int (String.length png))
+                    ; "data-b64", JString (Platform_native.base64_encode png) ]))
 
 let () =
   if Host_platform.is_macos then
@@ -640,12 +669,14 @@ let () =
   let prefer_metal =
     Host_platform.is_macos && not use_cpu && not use_cocoa && env <> "gl" && env <> "opengl"
   in
-  (* Register Inter and KaTeX before the app or resource workers shape text.
-     Candidates mirror daemon_bin's bundled, in-tree, and repo-root paths. *)
-  let exe_dir = Filename.dirname Sys.executable_name in
-  [ Filename.concat exe_dir "../Resources/fonts"
-  ; Filename.concat exe_dir "../../../assets/fonts"
-  ; Filename.concat (Sys.getcwd ()) "deps/ui/assets/fonts" ]
+  (* Register Inter and KaTeX before the app or resource workers shape text. *)
+  let exe_dir = Filename.dirname
+    (if Host_platform.is_macos then Unix.realpath Sys.executable_name
+     else Sys.executable_name) in
+  let bundled = Filename.concat exe_dir "../Resources/fonts" in
+  let in_tree = Filename.concat exe_dir "../../../assets/fonts" in
+  (if Host_platform.is_macos then [bundled; in_tree]
+   else [bundled; in_tree; Filename.concat (Sys.getcwd ()) "deps/ui/assets/fonts"])
   |> List.filter Sys.file_exists
   |> Host_platform.register_font_directories;
   (* The embedded app's bootstrap (~70ms) is pure OCaml work — it
@@ -683,7 +714,12 @@ let () =
   in
   Daemon_client.boot_mark "window created";
   let metal =
-    if prefer_metal then
+    if prefer_metal then begin
+      (* LUI sets drawableSize when it queues a scene. SDL's early resize
+         watcher can otherwise change it before the render queue acquires
+         that scene's drawable. *)
+      let priority = Sdl3.T.(hint_priority_to_enum HINT_OVERRIDE) in
+      sdl_ok (Sdl3.Sdl.Hint.set_with_priority "SDL_VIDEO_METAL_AUTO_RESIZE_DRAWABLE" "0" priority);
       match Lui_metal.init_window (Sdl.unsafe_ptr_of_window !win) with
       | Ok m -> Some m
       | Error _ ->
@@ -694,7 +730,7 @@ let () =
           sdl_ok
             (Sdl.create_window app_name ~w:width ~h:height (flags true));
         None
-    else None
+    end else None
   in
   Daemon_client.boot_mark "window+gpu ctx";
   let gctx =
@@ -798,11 +834,20 @@ let () =
     | Some m ->
       log "renderer: lui_metal";
       Lui_metal.set_frame_rate m 120;
+      let layer_style = ref None in
       ( { Lui_host.name = "lui_metal";
           Lui_host.render =
             (fun s ->
                let submitted = Host_interaction.present presentation
                  ~ready:(Lui_metal.ready m) ~submit:(fun s ->
+                 let scale, clear = s.Lui_scene.scale, s.clear in
+                 (match !layer_style with
+                  | Some (previous_scale, previous_clear)
+                    when previous_scale = scale && previous_clear = clear -> ()
+                  | _ ->
+                    Native_window.set_metal_layer_style (Sdl.get_window_id !win)
+                      scale (clear.r, clear.g, clear.b, clear.a);
+                    layer_style := Some (scale, clear));
                  let completed_ms = Lui_metal.gpu_ms m in
                  if completed_ms > 0. then Renderer_metrics.record_phase metrics Gpu_execute completed_ms;
                  let started = perf_s () in
@@ -1312,7 +1357,7 @@ let () =
   Lui_paint.register_extension ~identifier:"logseq-pdf"
     { Lui_paint.paint = Host_pdf_viewer.paint };
   Lui_paint.register_extension ~identifier:"logseq-video"
-    { Lui_paint.paint = Host_media.paint_video };
+    { Lui_paint.paint = Host_media.paint_video webviews };
   Lui_paint.register_extension ~identifier:"logseq-audio"
     { Lui_paint.paint = Host_media.paint_audio };
   Lui_paint.register_extension ~identifier:"logseq-iframe"
@@ -2171,9 +2216,27 @@ let () =
     dom_down_clicks := clicks;
     dom_buttons := !dom_buttons lor dom_button_bit btn;
     let button = Input.button_to_int btn in
+    let math_offset =
+      if btn <> Input.Left || not (Lui_store.mem store node)
+         || Lui_store.kind store node <> "image" then []
+      else
+        match Option.bind (Lui_store.string_prop store node "url") Native_katex.resource_of_url with
+        | Some (tex, display) ->
+            let r = Rects.get rects node in
+            let scale = !scale_cell in
+            (match Native_katex.layout ~tex ~display with
+             | Ok layout when r.Lui_scene.w > 0. && r.Lui_scene.h > 0. ->
+                 let offset = Native_katex.source_offset_at layout
+                   ~x:((x *. scale -. r.x) /. r.w) ~y:((y *. scale -. r.y) /. r.h) in
+                 (match offset with
+                  | Some offset -> [ "mathSourceOffset", string_of_int offset ]
+                  | None -> [])
+             | Ok _ | Error _ -> [])
+        | None -> []
+    in
     emit_dom "mousedown" node
       (pointer_fields ~x ~y ~button ~buttons:!dom_buttons ~mods
-         ~extra:[ ("detail", string_of_int clicks) ]);
+         ~extra:(("detail", string_of_int clicks) :: math_offset));
     emit_dom "pointerdown" node
       (pointer_fields ~x ~y ~button ~buttons:!dom_buttons ~mods
          ~extra:[ ("detail", "0") ])
@@ -2580,6 +2643,8 @@ let () =
                if Host_platform.platform_code = 4 && target <> 0
                   && Lui_store.kind store target = "extension:logseq-editor"
                then Host_requests.linux_clipboard_files ()
+               else if Host_platform.is_macos && Option.is_some (Editor_state.editing ())
+               then clipboard_files ()
                else []
              in
              emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
@@ -4062,22 +4127,18 @@ let () =
       win_w := w; win_h := h;
       apply_actions (handle_input (Input.Resize (w,h)))
     end;
-    if memory_replay || Native_window.presentable (Sdl.get_window_id !win) then begin
-      paint_frame ();
-      (* Live-resize runs inside AppKit's tracking loop: drain the
-         present queue so this frame lands before the next size change —
-         the async path otherwise lags a beat and composites the stale
-         frame stretched under the new one. *)
-      Option.iter Lui_metal.present metal
-    end
+    (* Paint submits asynchronously on Metal. Waiting for its drawable here
+       would block AppKit's tracking loop and delay the next resize event. *)
+    if memory_replay || Native_window.presentable (Sdl.get_window_id !win) then
+      paint_frame ()
     else host_req_repaint := true;
     Renderer_metrics.record_phase metrics Active_frame ((perf_s () -. started) *. 1000.)
   in
   Native_window.install !win repaint_exposed;
   (* Cocoa's live-resize tracking loop starves ordinary SDL event delivery.
      The Metal display link calls this registered entry once per refresh while
-     SDL is blocked in its runtime-lock-releasing wait, keeping resize frames
-     synchronized instead of compositing stretched stale content. *)
+     SDL is blocked in its runtime-lock-releasing wait, so the newest layout
+     can be submitted as the renderer becomes ready. *)
   let live_resize_error = ref None in
   Callback.register "lui_native_live_resize_frame" (fun id ->
     if id = Sdl.get_window_id !win && !live_resize_error = None then

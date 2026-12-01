@@ -16,6 +16,9 @@ let schema =
 
 let register registry = Lui_extension.register_component registry schema
 
+let source_of_element (el : Ui_services.el) =
+  Option.bind (el.attr "src") Native_katex.resource_of_url
+
 let fallback ?key ~block ~tex context parent =
   let source =
     if block then

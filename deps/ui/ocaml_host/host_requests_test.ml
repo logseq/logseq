@@ -205,6 +205,18 @@ let () =
      snapshot.clipboard_items=["string","text/plain"]);
   check "Native clipboard inspection must preserve file metadata without reading contents"
     (snapshot.clipboard_files=["attachment.png","image/png",12.]);
+  let png = Js.Json.JObject
+    ["name",Js.Json.JString "image.png";"type",Js.Json.JString "image/png";
+     "size",Js.Json.JNumber 8.;"data-b64",Js.Json.JString "iVBORw0KGgo="] in
+  let file_event = Ui_dom_native.ev_of (Js.Json.JObject
+    ["clipboardData",Ui_dom_native.mime_clipboard_data ~files:[png] structured_items]) in
+  let file_snapshot = file_event.Ui_services.clipboard_snapshot () in
+  check "Native clipboard packets expose pasted files alongside structured text"
+    (file_event.Ui_services.has_files
+     && List.map (fun file -> file.Ui_services.file_name) file_event.Ui_services.files = ["image.png"]
+     && file_snapshot.clipboard_files = ["image.png","image/png",8.]
+     && List.mem ("file","image/png") file_snapshot.clipboard_items
+     && file_event.Ui_services.clipboard_get "text/html" = "<b>plain</b>");
   let empty=Ui_dom_native.ev_of (Js.Json.JObject []) in
   check "Non-clipboard native events must have empty inspection data"
     (empty.Ui_services.clipboard_snapshot ()=Ui_services.empty_clipboard_snapshot);
@@ -13472,6 +13484,85 @@ let () = with_test_entry (fun () ->
        && W.Ui.caret ui = String.length array + 3
        && List.hd !published = expanded));
   print_endline "native code bracket pairing: OK")
+
+let () = with_test_entry (fun () ->
+  let module W = Lui_window in
+  let store = Lui_store.create () in
+  let ui = W.Ui.create () and rects = W.Rects.create () in
+  let backend = { backend_profile = profile LinuxOS GenericHost
+                ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+  let registry = Lui_extension.registry () in
+  Logseq_codemirror.register registry;
+  let source = "function f() {\nreturn 1;\n}" in
+  let published = ref [] in
+  let on_event ~name ~value ~key:_ =
+    if name = "input" then Option.iter (fun text -> published := text :: !published) value
+  in
+  let app = Lui_app.create_with_extensions backend registry ()
+      (fun () _ -> ())
+      (fun _ _ _ -> Lui_elements.row
+        [ Logseq_codemirror.cm ~uuid:"code-indent" ~lang:"JavaScript" ~value:source
+            ~on_event ()
+        ; Logseq_codemirror.cm ~uuid:"plain-indent" ~value:"  first\nx"
+            ~on_event () ]) in
+  Fun.protect ~finally:(fun () ->
+    Logseq_codemirror.dispose_mounted ();
+    ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+      ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ());
+    let node = List.find (fun id -> Lui_store.kind store id = "textarea")
+        (Lui_store.preorder store) in
+    W.Ui.set_focused ui store node;
+    let key key mods = ignore (W.Ui.handle ui store rects (W.Input.Key_down (key, mods, false))) in
+    let plain = W.Input.mods_none in
+    let shift = { plain with shift = true } and ctrl = { plain with ctrl = true } in
+    let expect node label text =
+      check label (W.Ui.focused ui = node && W.Ui.shadow ui = text
+                   && (match !published with saved :: _ -> saved = text | [] -> false))
+    in
+    key W.Input.Home plain;
+    key W.Input.Tab plain;
+    expect node "Tab inserts a literal tab at the caret" ("\t" ^ source);
+    key (W.Input.Other 29) ctrl;
+    key (W.Input.Other 4) ctrl;
+    key W.Input.Tab plain;
+    expect node "Tab indents every selected line" "  function f() {\n  return 1;\n  }";
+    key W.Input.Tab shift;
+    let reindented = "function f() {\n  return 1;\n}" in
+    expect node "Shift-Tab applies syntax indentation to the selection" reindented;
+    let events = !published in
+    key W.Input.Tab shift;
+    expect node "A no-op Shift-Tab stays in the code block" reindented;
+    check "A no-op Shift-Tab does not publish a new edit" (!published == events);
+    let replace_source text =
+      key (W.Input.Other 4) ctrl;
+      ignore (W.Ui.handle ui store rects (W.Input.Paste text))
+    in
+    replace_source "function f() {\n \n}";
+    ignore (W.Ui.set_selection ui store node ~anchor:16 ~caret:16);
+    key W.Input.Tab shift;
+    expect node "Shift-Tab indents the blank line under the caret" "function f() {\n  \n}";
+    replace_source "function f() {\n\treturn 1;\n}";
+    key (W.Input.Other 4) ctrl;
+    key W.Input.Tab plain;
+    expect node "Tab adds columns to a selected line with a leading tab"
+      "  function f() {\n      return 1;\n  }";
+    let pasted_line = "\u{00A0}return 1;\n" in
+    replace_source (pasted_line ^ "next();");
+    ignore (W.Ui.set_selection ui store node ~anchor:0 ~caret:(Lui_text.utf16_length pasted_line));
+    key W.Input.Tab plain;
+    expect node "Tab normalizes pasted whitespace and leaves the next line untouched"
+      "   return 1;\nnext();";
+    let plain_node = List.find
+      (fun id -> id <> node && Lui_store.kind store id = "textarea")
+      (Lui_store.preorder store) in
+    W.Ui.set_focused ui store plain_node;
+    ignore (W.Ui.set_selection ui store plain_node ~anchor:9 ~caret:9);
+    key W.Input.Tab shift;
+    expect plain_node "Shift-Tab without a language copies previous indentation" "  first\n  x");
+  print_endline "native code indentation: OK")
 
 let () = with_test_entry (fun () ->
   let module W = Lui_window in

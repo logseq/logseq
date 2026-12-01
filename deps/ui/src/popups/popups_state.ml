@@ -183,6 +183,7 @@ type cm =
   ; tag : (string * int * bool) option
     (* Some (uuid, db/id, private?) => block-tag chip menu, not the
        block context menu *)
+  ; math_tex : string option
   }
 
 type preview_content =
@@ -3122,21 +3123,24 @@ let open_cm ?allow_cut ?allow_delete t ~scope ~ax ~atop ~abot ~block_id ~multi =
     { epoch = next_cm_epoch t
     ; cx = ax; cy = (if flip then atop else abot); atop; flip
     ; block_id; scope; multi; entries; sub_open = -1; sub_xy = (0., 0.)
-    ; sub_focus_first = false; highlighted = None; tag = None }
+    ; sub_focus_first = false; highlighted = None; tag = None; math_tex = None }
   in
   set_cm t (Some cm)
 ;;
 
-let open_cm_edit t ~scope ~ax ~atop ~abot ~block_id =
+let open_cm_edit ?math_tex t ~scope ~ax ~atop ~abot ~block_id =
   capture_cm_focus ();
   close_ac t;
   let flip = anchor_above atop abot in
   set_cm t (Some
     { epoch = next_cm_epoch t
     ; cx = ax; cy = (if flip then atop else abot); atop; flip
-    ; block_id; scope; multi = false; entries = edit_entries ()
+    ; block_id; scope; multi = false
+    ; entries = (match math_tex with
+        | Some _ -> [ Ci_item (U.t "ui/copy-to-clipboard", None, "copy-math-tex") ]
+        | None -> edit_entries ())
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false; tag = None
-    ; highlighted = None })
+    ; highlighted = None; math_tex })
 ;;
 
 (* cljs block-tag popup (block.cljs): Go to #tag (mod+click) / Open in
@@ -3167,7 +3171,7 @@ let open_cm_tag t ~scope ~ax ~atop ~abot ~block_id ~tag_uuid ~tag_id ~tag_title
     ; block_id; scope; multi = false
     ; entries = tag_entries ~title:tag_title ~priv
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false
-    ; tag = Some (tag_uuid, tag_id, priv)
+    ; tag = Some (tag_uuid, tag_id, priv); math_tex = None
     ; highlighted = None })
 ;;
 
@@ -3214,8 +3218,9 @@ let cm_sub_at t index =
 let run_cm_item t label =
   match (get t).cm with
   | Some cm ->
-      (match cm.tag with
-       | Some (tuuid, tid, _) -> (
+      (match cm.tag, cm.math_tex, label with
+       | None, Some tex, "copy-math-tex" -> Ui_services.clipboard_copy tex
+       | Some (tuuid, tid, _), _, _ -> (
            match label with
            | "go-to-tag" ->
                Ui_services.nav_set_hash
@@ -3231,8 +3236,9 @@ let run_cm_item t label =
                         ; Wire.Keyword "block/tags"
                         ; Wire.Int tid ] ])
            | _ -> ())
-       | None -> emit_cmd label
-           [ "block", Json.String cm.block_id; "scope", Json.String cm.scope ]);
+       | None, None, _ -> emit_cmd label
+           [ "block", Json.String cm.block_id; "scope", Json.String cm.scope ]
+       | None, Some _, _ -> ());
       (match cm.tag, label with
        | None, ("copy-ref" | "toggle-numbered-list" | "expand-children" | "collapse-children") ->
            Editor_actions.clear_selection ()

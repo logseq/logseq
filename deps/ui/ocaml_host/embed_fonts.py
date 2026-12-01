@@ -1,0 +1,20 @@
+"""Generate the private macOS font payload from the packaged font files."""
+
+import json
+import sys
+from pathlib import Path
+
+
+def main():
+    print("let files = [")
+    for path in sorted(map(Path, sys.argv[1:])):
+        data = path.read_bytes()
+        print(f"  ({json.dumps(path.name)}, \"\\")
+        for offset in range(0, len(data), 128):
+            print("".join(f"\\x{byte:02x}" for byte in data[offset:offset + 128]) + "\\")
+        print('  ");')
+    print("]")
+
+
+if __name__ == "__main__":
+    main()

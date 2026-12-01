@@ -2200,7 +2200,7 @@ let on_paste ev =
     if editor_target && ev.Ui_services.has_files then begin
       ev.Ui_services.prevent_default ();
       ev.Ui_services.stop_immediate ();
-      A.upload_file_snapshots ev.Ui_services.files
+      !(A.upload_file_snapshots) ev.Ui_services.files
     end else if editor_target then
       let cached = !(S.clipboard) in
       let text = ev.Ui_services.clipboard_get "text/plain"
@@ -2533,8 +2533,18 @@ let on_mousedown (ev : Ui_services.ev) =
     (match !last_block_mousedown with
      | u, _, stale when u <> "" && u <> "*"
                         && (u <> stale || closest ".editor-wrapper" ev.Ui_services.target = None) ->
+         let math =
+           Option.bind (ev.Ui_services.detail "mathSourceOffset") (fun value ->
+             (* A user macro can render math whose literal source belongs
+                to its definition, or happens to match a different token. *)
+             if closest ".macro[data-macro-name]" ev.Ui_services.target <> None
+             then None
+             else Option.bind (int_of_string_opt value) (fun offset ->
+               Option.map (fun (tex, display) -> (tex, display, offset))
+                 (Option.bind ev.Ui_services.target Logseq_katex.source_of_element)))
+         in
          S.click_point :=
-           Some (u, now, ev.Ui_services.x, ev.Ui_services.y)
+           Some (u, now, ev.Ui_services.x, ev.Ui_services.y, math)
      | _ -> S.click_point := None);
     if S.editing () <> None then
     match

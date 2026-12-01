@@ -135,7 +135,9 @@ let mime_clipboard_data ?(files = []) items =
   Js.Json.JObject
     (data_fields
      @ [ "types", Js.Json.JArray
-           (Array.of_list (List.map (fun (mime, _) -> Js.Json.JString mime) items))
+           (Array.of_list
+              ((if files = [] then [] else [Js.Json.JString "Files"])
+               @ List.map (fun (mime, _) -> Js.Json.JString mime) items))
        ; "items", Js.Json.JArray
            (Array.of_list
               (List.map
@@ -143,7 +145,13 @@ let mime_clipboard_data ?(files = []) items =
                    Js.Json.JObject
                      [ "kind", Js.Json.JString "string"
                      ; "type", Js.Json.JString mime ])
-                 items))
+                 items
+               @ List.map (fun file ->
+                   Js.Json.JObject
+                     [ "kind", Js.Json.JString "file"
+                     ; "type", Js.Json.JString
+                         (Option.value (jstr "type" file) ~default:"") ])
+                   files))
        ; "files", Js.Json.JArray (Array.of_list files) ])
 
 let text_clipboard_data text =

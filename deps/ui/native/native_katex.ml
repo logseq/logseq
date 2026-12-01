@@ -7,6 +7,11 @@ type text_item = {
   x : float;
   y : float;
   text : string;
+  advance : float;
+  right_overhang : float;
+  ascent : float;
+  descent : float;
+  source_offset : int option;
   font : string;
   size : float;
   italic : bool;
@@ -78,6 +83,14 @@ let parse_item = function
             { x = float_member json "x"
             ; y = float_member json "y"
             ; text = string_member json "text"
+            ; advance = float_member json "advance"
+            ; right_overhang = float_member json "rightOverhang"
+            ; ascent = float_member json "ascent"
+            ; descent = float_member json "descent"
+            ; source_offset =
+                (match List.assoc_opt "sourceOffset" fields with
+                 | Some (`Int value) -> Some value
+                 | _ -> None)
             ; font = string_member json "font"
             ; size = float_member json "size"
             ; italic = bool_member json "italic"
@@ -176,12 +189,49 @@ let layout ~tex ~display =
    here because layout metrics are expressed in root ems. *)
 let body_size = 15. *. 1.21
 
+let raster_unit = 2. *. body_size
+let raster_pad = 4.
+let raster_extent extent = Float.ceil (extent *. raster_unit +. 2. *. raster_pad)
+
 let logical_size layout =
   ( int_of_float (Float.ceil (layout.width *. body_size)) + 4
   , int_of_float (Float.ceil ((layout.height +. layout.depth) *. body_size)) + 4
   , int_of_float (Float.round (layout.depth *. body_size)) )
 
+(* Convert normalized image coordinates to the same padded backing
+   bitmap coordinates used by Host_math. *)
+let source_offset_at layout ~x ~y =
+  let position value extent =
+    (value *. raster_extent extent -. raster_pad) /. raster_unit
+  in
+  let x = position x layout.width in
+  let y = layout.height -. position y (layout.height +. layout.depth) in
+  match List.filter_map
+    (function Text item when x >= item.x
+                             && x <= item.x +. item.advance +. item.right_overhang
+                             && y >= item.y -. item.descent
+                             && y <= item.y +. item.ascent ->
+        Some item.source_offset
+      | _ -> None)
+    layout.items
+  with
+  | [ Some offset ] -> Some offset
+  | _ -> None
+
+let resource_prefix = "logseq-math:"
+let is_resource_url = String.starts_with ~prefix:resource_prefix
+
 let resource_url ~tex ~display ~dark =
-  Printf.sprintf "logseq-math:%s:%s:%s" (if display then "1" else "0")
+  Printf.sprintf "%s%s:%s:%s" resource_prefix (if display then "1" else "0")
     (if dark then "1" else "0")
     (Uri.pct_encode ~component:`Query_value tex)
+
+let resource_of_url url =
+  let i = String.length resource_prefix in
+  let n = String.length url in
+  let flag c = c = '0' || c = '1' in
+  if is_resource_url url && n > i + 4
+     && flag url.[i] && url.[i + 1] = ':'
+     && flag url.[i + 2] && url.[i + 3] = ':'
+  then Some (Uri.pct_decode (String.sub url (i + 4) (n - i - 4)), url.[i] = '1')
+  else None
