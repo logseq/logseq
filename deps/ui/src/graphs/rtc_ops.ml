@@ -57,7 +57,7 @@ let set_sync_config () =
 
 (* cljs sync-app-state-payload: worker needs git/current-repo plus auth/*
    tokens to open the websocket on our behalf. *)
-let sync_app_state repo =
+let sync_app_state_payload repo =
   (* cljs dissocs :git/current-repo when nil — keeps the worker's
      'sync-app-state: :git/current-repo is nil' error path clean *)
   let repo_pair =
@@ -65,8 +65,7 @@ let sync_app_state repo =
     | Some r -> [ (Wire.Keyword "git/current-repo", Wire.String r) ]
     | None -> []
   in
-  Runtime.invoke1 "thread-api/sync-app-state"
-    (Wire.Map
+  Wire.Map
        (repo_pair
        @ [ ( Wire.Keyword "auth/id-token"
            , match Ui_services.storage_get "id-token" with
@@ -83,7 +82,10 @@ let sync_app_state repo =
          ; (Wire.Keyword "auth/oauth-client-id", Wire.String client_id)
          ; ( Wire.Keyword "auth/oauth-token-url"
            , Wire.String oauth_token_url )
-           ]))
+           ])
+
+let sync_app_state repo =
+  Runtime.invoke1 "thread-api/sync-app-state" (sync_app_state_payload repo)
 
 (* cljs <rtc-start! => :rtc/sync-auth-state + invoke :thread-api/db-sync-start *)
 let start repo =
@@ -143,11 +145,10 @@ let download repo uuid e2ee =
   Worker_events.reset_rtc ();
   Runtime.send Action.Rtc_state_clear;
   Runtime.flush ();
-  (let* _ = sync_app_state (Some repo) in
-   let* _ = set_sync_config () in
-   let* w =
-     Runtime.invoke3 "thread-api/db-sync-download-graph-by-id"
-       (Wire.String repo) (Wire.String uuid) (Wire.Bool e2ee)
+  (let* w =
+     Runtime.invoke "ui/download-remote-graph"
+       [ Wire.String repo; Wire.String uuid; Wire.Bool e2ee
+       ; sync_app_state_payload (Some repo); db_sync_config () ]
    in
    if Rtc_error.is_error w then begin
      if not (Rtc_error.report w) then

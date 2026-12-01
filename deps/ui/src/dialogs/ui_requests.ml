@@ -153,9 +153,16 @@ let view (r : Dialogs_state.ui_request) : t =
                      [])
               ]
             else [] )
-        @ [ Ui_components.button ~key:"s" ~variant:`primary
-              ~text:(I18n.t "ui/submit")
-              ~on_press:(fun _ -> submit_now ()) [] ]
+        @ [ row ~gap:8
+              [ Ui_components.button ~key:"s" ~variant:`primary
+                  ~text:(I18n.t "ui/submit")
+                  ~on_press:(fun _ -> submit_now ()) []
+              ; (if two then Logseq_el.nothing
+                 else
+                   Ui_components.button ~key:"cancel" ~variant:`outline
+                     ~text:(I18n.t "ui/cancel")
+                     ~on_press:(fun _ -> Dialogs_state.close_top ()) [])
+              ] ]
           )
     ]
     ctx parent

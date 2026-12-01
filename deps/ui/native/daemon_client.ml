@@ -217,7 +217,7 @@ let boot_mark msg =
 (* spawn main.exe for [repo] (canonical "logseq_db_<name>"), wait for it
    to publish its port. Returns base-url. Blocking — caller runs this on
    a systhread. *)
-let spawn_daemon (repo : string) : int * int * string =
+let spawn_daemon (repo : string) =
   boot_mark ("spawn_daemon " ^ repo);
   mkdir_p (root_dir ());
   mkdir_p (graphs_dir ());
@@ -249,14 +249,22 @@ let spawn_daemon (repo : string) : int * int * string =
   Unix.close devnull;
   Unix.close log_fd;
   let pid = Platform_native.process_id process in
+  let exited = Atomic.make false in
   (* Reap daemon children that exit while this host is still running;
      the waiter does not otherwise affect the daemon's intentional
      independent lifetime. *)
   ignore
     (Thread.create
        (fun () ->
-          try ignore (Unix.waitpid [] process)
-          with Unix.Unix_error _ -> ())
+          let rec reap () =
+            try
+              ignore (Unix.waitpid [] process);
+              Atomic.set exited true
+            with
+            | Unix.Unix_error (Unix.EINTR, _, _) -> reap ()
+            | Unix.Unix_error (Unix.ECHILD, _, _) -> Atomic.set exited true
+          in
+          reap ())
        ());
   (* poll server-list for our pid *)
   let deadline = Unix.gettimeofday () +. 15. in
@@ -277,7 +285,7 @@ let spawn_daemon (repo : string) : int * int * string =
           poll ()
         end
   in
-  poll ()
+  poll (), exited
 
 (* ---------- daemon reuse ---------- *)
 
@@ -425,23 +433,25 @@ let record_last_repo (repo : string) : unit =
     Unix.close fd
   with _ -> ()
 
-let ensure_attached (repo : string) : string =
+let ensure_attached (repo : string) =
   Mutex.lock attach_mu;
   Fun.protect ~finally:(fun () -> Mutex.unlock attach_mu) (fun () ->
       let key = attachment_key repo in
       match Hashtbl.find_opt attached key with
-      | Some (pid, port, base) when probe_daemon ~pid ~port ~key -> base
+      | Some (pid, port, base) when probe_daemon ~pid ~port ~key -> base, None
       | cached ->
           if Option.is_some cached then Hashtbl.remove attached key;
-          let pid, port, base =
+          let (pid, port, base), spawned =
             match find_live_daemon key with
             | Some (pid, port, base) ->
                 boot_mark ("reuse daemon " ^ base);
-                (pid, port, base)
-            | None -> spawn_daemon repo
+                (pid, port, base), None
+            | None ->
+                let daemon, exited = spawn_daemon repo in
+                daemon, Some exited
           in
           Hashtbl.replace attached key (pid, port, base);
-          base)
+          base, spawned)
 
 (* Cold-start overlap: spawn the graph's daemon on a background thread
    while the app is still booting, so the runtime ipc later attaches to
@@ -583,11 +593,10 @@ let ipc (args : Wire.t list) : Wire.t Js.Promise.t =
       | [ Wire.String "db-worker-runtime"; Wire.String repo; options ] ->
           boot_mark ("ipc db-worker-runtime " ^ repo);
           let background = Wire.get options "background?" = Some (Wire.Bool true) in
-          let base = ensure_attached repo in
+          let base, _ = ensure_attached repo in
           if not background then record_last_repo repo;
           Host.enqueue (fun () ->
-              resolve
-                (Wire.Map [ (Wire.kw "base-url", Wire.String base) ]));
+              resolve (Wire.Map [ Wire.kw "base-url", Wire.String base ]));
           (* launchctl calls take ~300ms — keep them off the ipc
              resolution path *)
           if not background then ensure_login_daemon repo
@@ -680,11 +689,29 @@ let http_post ~(host : string) ~(port : int) ~(path : string)
   Unix.close (Unix.descr_of_in_channel ic);
   (status, Buffer.contents buf)
 
+type sse_state =
+  { stopped : bool Atomic.t
+  ; mutex : Mutex.t
+  ; mutable socket : Unix.file_descr option
+  }
+
+let stop_events state =
+  Atomic.set state.stopped true;
+  Mutex.protect state.mutex (fun () ->
+      Option.iter (fun fd ->
+          try Unix.shutdown fd Unix.SHUTDOWN_ALL with Unix.Unix_error _ -> ())
+        state.socket)
+
 let http_get_stream ~(host : string) ~(port : int) ~(path : string)
-    ~(on_line : string -> unit) ~(alive : unit -> bool) : unit =
+    ~state ~on_ready ~(on_line : string -> unit) : unit =
   let addr = Unix.ADDR_INET (Unix.inet_addr_of_string host, port) in
   let fd = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
-  (try
+  Fun.protect ~finally:(fun () ->
+      Mutex.protect state.mutex (fun () ->
+          state.socket <- None;
+          Unix.close fd)) (fun () ->
+    Mutex.protect state.mutex (fun () -> state.socket <- Some fd);
+    if not (Atomic.get state.stopped) then begin
      Unix.connect fd addr;
      let oc = Unix.out_channel_of_descr fd in
      Printf.fprintf oc
@@ -698,23 +725,17 @@ let http_get_stream ~(host : string) ~(port : int) ~(path : string)
        let line = input_line ic in
        if line <> "" && line <> "\r" then skip_headers ()
      in
-     ignore (input_line ic);
+     (match String.split_on_char ' ' (input_line ic) with
+      | _ :: "200" :: _ -> ()
+      | _ -> failwith "Cannot subscribe to db-worker events");
      skip_headers ();
-     while alive () do
-       match input_line ic with
-       | line -> on_line line
-       | exception End_of_file -> raise Exit
-       | exception _ -> raise Exit
-     done
-   with Exit -> ()
-  | e ->
-      prerr_endline
-        ("[daemon] SSE stream ended: " ^ Printexc.to_string e));
-  (try Unix.close fd with _ -> ())
+     let first_line = input_line ic in
+     on_ready ();
+     on_line first_line;
+     while not (Atomic.get state.stopped) do on_line (input_line ic) done
+    end)
 
 (* ---------- transport ---------- *)
-
-type sse_state = { mutable stop : bool }
 
 type transport =
   { mutable base_url : string
@@ -724,6 +745,7 @@ type transport =
   ; pending : (string * Wire.t list) Queue.t
   ; opening : (string, int) Hashtbl.t
   ; importing : (string, string option) Hashtbl.t
+  ; mutable download_requests : (string, string) Hashtbl.t option
   ; dead : string Js.Promise.t
   }
 
@@ -735,11 +757,8 @@ let json_field (name : string) (j : Js.Json.t) : Js.Json.t option =
       | None -> None)
   | _ -> None
 
-let post_invoke (base_url : string) (name : string) (args : Wire.t list)
-    : Wire.t Js.Promise.t =
-  let p, resolve, reject = Js.Promise.pending () in
+let host_port base_url =
   (* host:port from base-url like http://127.0.0.1:PORT *)
-  let host, port =
     match
       String.split_on_char '/'
         (String.sub base_url 7 (String.length base_url - 7))
@@ -749,7 +768,11 @@ let post_invoke (base_url : string) (name : string) (args : Wire.t list)
         | [ h; ps ] -> (h, Option.value (int_of_string_opt ps) ~default:0)
         | _ -> ("127.0.0.1", 0))
     | _ -> ("127.0.0.1", 0)
-  in
+
+let post_invoke (base_url : string) (name : string) (args : Wire.t list)
+    : Wire.t Js.Promise.t =
+  let p, resolve, reject = Js.Promise.pending () in
+  let host, port = host_port base_url in
   let body =
     Yojson.Safe.to_string
       (`Assoc
@@ -801,10 +824,8 @@ let post_invoke (base_url : string) (name : string) (args : Wire.t list)
 
 (* SSE: lines "data: {json}"; payload is a transit string carrying
    [<kw> ...]. *)
-let sse_thread (t : transport) (host : string) (port : int)
-    (state : sse_state) : unit =
-  http_get_stream ~host ~port ~path:"/v1/events"
-    ~alive:(fun () -> not state.stop)
+let sse_thread ~host ~port ~state ~on_ready ~emit =
+  http_get_stream ~host ~port ~path:"/v1/events" ~state ~on_ready
     ~on_line:(fun line ->
       let line = String.trim line in
       if String.length line > 5 && String.sub line 0 5 = "data:" then
@@ -835,33 +856,33 @@ let sse_thread (t : transport) (host : string) (port : int)
                                  Hashtbl.remove attached
                                    (attachment_key deleted_repo))
                         | _ -> ());
-                     let sink = t.sink in
-                     Host.enqueue (fun () -> sink kind payload)
+                     Host.enqueue (fun () ->
+                         if not (Atomic.get state.stopped) then emit kind payload)
                  | _ -> ())
              | None -> ())
          | None -> ()))
 
+let subscribe_events base_url ~emit =
+  let host, port = host_port base_url in
+  let state = { stopped = Atomic.make false; mutex = Mutex.create (); socket = None } in
+  let ready, resolve, reject = Js.Promise.pending () in
+  ignore (Thread.create (fun () ->
+      try sse_thread ~host ~port ~state ~emit
+          ~on_ready:(fun () -> Host.enqueue (fun () -> resolve ()))
+      with error ->
+        if not (Atomic.get state.stopped) then begin
+          prerr_endline ("[daemon] SSE stream ended: " ^ Printexc.to_string error);
+          Host.enqueue (fun () -> reject error)
+        end) ());
+  state, ready
+
 let attach (t : transport) (repo : string) (base_url : string) : unit =
-  (match t.sse with
-   | Some s -> s.stop <- true
-   | None -> ());
-  let host, port =
-    match
-      String.split_on_char '/'
-        (String.sub base_url 7 (String.length base_url - 7))
-    with
-    | hp :: _ -> (
-        match String.split_on_char ':' hp with
-        | [ h; ps ] -> (h, Option.value (int_of_string_opt ps) ~default:0)
-        | _ -> ("127.0.0.1", 0))
-    | _ -> ("127.0.0.1", 0)
-  in
-  let state = { stop = false } in
-  t.sse <- Some state;
+  Option.iter stop_events t.sse;
   t.base_url <- base_url;
   t.repo <- repo;
   boot_mark ("sse attach " ^ repo);
-  ignore (Thread.create (fun () -> sse_thread t host port state) ())
+  let state, _ = subscribe_events base_url ~emit:(fun kind payload -> t.sink kind payload) in
+  t.sse <- Some state
 
 let list_graphs t : Wire.t Js.Promise.t =
   let* graphs = ipc [ Wire.String "getGraphs" ] in
@@ -892,18 +913,133 @@ let runtime_base repo options =
   | Some base when base <> "" -> Js.Promise.resolve base
   | _ -> Js.Promise.reject (Failure ("db-worker-runtime returned no base-url for " ^ repo))
 
+let attach_download_worker repo =
+  let complete, resolve, reject = Js.Promise.pending () in
+  ignore (Thread.create (fun () ->
+      try
+        let worker = ensure_attached repo in
+        Host.enqueue (fun () -> resolve worker)
+      with error -> Host.enqueue (fun () -> reject error)) ());
+  complete
+
+let graph_db_exists repo =
+  Filename.concat (Filename.concat (graphs_dir ()) (encode_graph repo)) "db.sqlite"
+  |> Sys.file_exists
+
+let shutdown_download_worker base exited =
+  let complete, resolve, reject = Js.Promise.pending () in
+  let host, port = host_port base in
+  ignore (Thread.create (fun () ->
+      try
+        let status, _ = http_post ~host ~port ~path:"/v1/shutdown" ~body:"" in
+        if status <> 200 then failwith "Download worker shutdown rejected";
+        (* Shutdown acknowledges before releasing graph ownership. Keep
+           the download reserved until the owned child has exited. *)
+        let deadline = Unix.gettimeofday () +. 15. in
+        while not (Atomic.get exited) do
+          if Unix.gettimeofday () > deadline then
+            failwith "Download worker did not exit after shutdown";
+          Unix.sleepf 0.01
+        done;
+        Host.enqueue (fun () -> resolve ())
+      with error -> Host.enqueue (fun () -> reject error)) ());
+  Js.Promise.catch (fun error ->
+      prerr_endline ("[daemon] download worker cleanup failed: " ^ Printexc.to_string error);
+      Js.Promise.resolve ()) complete
+
+let download_remote_graph t repo args app_state config =
+  if Option.is_some t.download_requests then
+    Js.Promise.reject (Failure "A graph download is already in progress")
+  else if Hashtbl.mem t.opening repo || Hashtbl.mem t.importing repo
+          || graph_db_exists repo then
+    Js.Promise.reject (Failure ("Download target is already in use: " ^ repo))
+  else begin
+    let requests = Hashtbl.create 4 in
+    t.download_requests <- Some requests;
+    Hashtbl.replace t.importing repo None;
+    let events = ref None in
+    let spawned_worker = ref None in
+    let waiting_for_completion = ref false in
+    let finish () =
+      Option.iter stop_events !events;
+      Hashtbl.remove t.importing repo;
+      t.download_requests <- None;
+      (* The invoke response may arrive ahead of the final SSE log. *)
+      if !waiting_for_completion then
+        t.sink "rtc-log"
+          (Wire.Map
+             [ Wire.kw "type", Wire.kw "rtc.log/download"
+             ; Wire.kw "sub-type", Wire.kw "download-completed" ])
+    in
+    let cleanup_failed_worker () =
+      Option.iter stop_events !events;
+      match !spawned_worker with
+      | Some (base, exited) when not (graph_db_exists repo) ->
+          shutdown_download_worker base exited
+      | _ -> Js.Promise.resolve ()
+    in
+    (let* base, exited = attach_download_worker repo in
+     spawned_worker := Option.map (fun exited -> base, exited) exited;
+     (* The active graph keeps its event stream. Replies to password
+        and Keychain requests go back to the daemon that asked. *)
+     let emit kind payload =
+       match kind with
+       | "db-worker/ui-request" ->
+           Option.iter (fun id -> Hashtbl.replace requests id base)
+             (Wire.map_get_string payload "request-id");
+           t.sink kind payload
+       | "rtc-log" ->
+           (match Wire.get payload "type", Wire.get payload "sub-type" with
+            | Some (Wire.Keyword "rtc.log/download"), Some (Wire.Keyword sub_type) ->
+                waiting_for_completion := sub_type <> "download-completed"
+            | _ -> ());
+           t.sink kind payload
+       | _ -> ()
+     in
+     let state, ready = subscribe_events base ~emit in
+     events := Some state;
+     let* () = ready in
+     let* _ = post_invoke base "thread-api/sync-app-state" [ app_state ] in
+     let* _ = post_invoke base "thread-api/set-db-sync-config" [ config ] in
+     let* result =
+       post_invoke base "thread-api/db-sync-download-graph-by-id"
+         (args @ [ Wire.Bool true ])
+     in
+     (* Worker operation failures can arrive as error transit in an HTTP 200. *)
+     let* () =
+       match result with
+       | Wire.Tagged (("error" | "js/Error"), _) -> cleanup_failed_worker ()
+       | _ -> Js.Promise.resolve ()
+     in
+     finish ();
+     Js.Promise.resolve result)
+    |> Js.Promise.catch (fun error ->
+           let* () = cleanup_failed_worker () in
+           finish ();
+           Js.Promise.reject error)
+  end
+
 let invoke (t : transport) (name : string) (args : Wire.t list) :
     Wire.t Js.Promise.t =
-  match name, args with
-  | "thread-api/init", _ -> Js.Promise.resolve Wire.Nil
-  | "thread-api/list-db", _ -> list_graphs t
-  | "thread-api/create-or-open-db", Wire.String repo :: options :: _
+  let reply_route =
+    match name, args with
+    | ("thread-api/resolve-ui-request" | "thread-api/reject-ui-request"),
+      Wire.String id :: _ ->
+        Option.bind t.download_requests (fun requests -> Hashtbl.find_opt requests id)
+    | _ -> None
+  in
+  match reply_route, name, args with
+  | Some base, _, _ -> post_invoke base name args
+  | None, "ui/download-remote-graph",
+    [ (Wire.String repo as target); (Wire.String _ as uuid); (Wire.Bool _ as e2ee)
+    ; app_state; config ] ->
+      download_remote_graph t repo [ target; uuid; e2ee ] app_state config
+  | None, "thread-api/init", _ -> Js.Promise.resolve Wire.Nil
+  | None, "thread-api/list-db", _ -> list_graphs t
+  | None, "thread-api/create-or-open-db", Wire.String repo :: options :: _
     when Wire.get options "background?" = Some (Wire.Bool true) ->
-        let db_path =
-          Filename.concat (Filename.concat (graphs_dir ()) (encode_graph repo)) "db.sqlite"
-        in
         if Hashtbl.mem t.opening repo || Hashtbl.mem t.importing repo
-           || Sys.file_exists db_path
+           || graph_db_exists repo
         then Js.Promise.reject (Failure ("Import target is already in use: " ^ repo))
         else begin
           (* Only import and rollback use this worker until normal activation.
@@ -913,7 +1049,7 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
           Hashtbl.replace t.importing repo (Some base);
           post_invoke base name args
         end
-  | "thread-api/create-or-open-db", Wire.String repo :: _ ->
+  | None, "thread-api/create-or-open-db", Wire.String repo :: _ ->
         if Hashtbl.mem t.importing repo then
           Js.Promise.reject (Failure ("Graph import is in progress: " ^ repo))
         else begin
@@ -940,17 +1076,17 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
                  release ();
                  Js.Promise.reject error)
         end
-  | "thread-api/create-or-open-db", _ ->
+  | None, "thread-api/create-or-open-db", _ ->
       Js.Promise.reject (Failure "create-or-open-db: bad args")
-  | "thread-api/import-file-graph", Wire.String repo :: _
+  | None, "thread-api/import-file-graph", Wire.String repo :: _
     when Hashtbl.mem t.importing repo ->
       (match Hashtbl.find t.importing repo with
        | Some base -> post_invoke base name args
        | None -> Js.Promise.reject (Failure ("Import worker is not ready for " ^ repo)))
-  | "ui/finish-file-graph-import", [ Wire.String repo ] ->
+  | None, "ui/finish-file-graph-import", [ Wire.String repo ] ->
       Hashtbl.remove t.importing repo;
       Js.Promise.resolve Wire.Nil
-  | "thread-api/unsafe-unlink-db", Wire.String repo :: options :: _
+  | None, "thread-api/unsafe-unlink-db", Wire.String repo :: options :: _
     when Wire.get options "background?" = Some (Wire.Bool true) ->
       (match Hashtbl.find_opt t.importing repo with
        | None | Some None ->
@@ -977,6 +1113,7 @@ let create_transport () : transport =
   ; pending = Queue.create ()
   ; opening = Hashtbl.create 4
   ; importing = Hashtbl.create 4
+  ; download_requests = None
   ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())
   }
 
