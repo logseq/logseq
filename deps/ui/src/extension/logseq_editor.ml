@@ -106,7 +106,8 @@ let schema =
             false
         ]
     ; Lui_extension.event "dblclick"
-        [ Lui_extension.event_field "offset" Lui_extension.IntScalar true ]
+        [ Lui_extension.event_field "offset" Lui_extension.IntScalar true
+        ; Lui_extension.event_field "clicks" Lui_extension.IntScalar false ]
     ]
 
 let register registry =
