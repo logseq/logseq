@@ -3678,8 +3678,7 @@ let test_asset_insert_placement (h : host) =
          | W.Array [W.Keyword "insert-blocks"; W.Array [_; _; opts]] ->
              W.map_get opts "sibling?" = Some (W.Bool sibling)
              && W.map_get opts "bottom?" = Some (W.Bool bottom)
-             && W.map_get opts "replace-empty-target?" =
-                (if replace_empty then Some (W.Bool true) else None)
+             && W.map_get opts "replace-empty-target?" = Some (W.Bool replace_empty)
          | _ -> false) !ops);
     Js.Promise.resolve ()
   in
