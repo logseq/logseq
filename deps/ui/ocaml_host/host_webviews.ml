@@ -304,26 +304,39 @@ let media_html ~tag ~attributes source =
 let windows_video_error_script = {|const media = document.querySelector('video');
 const failure = document.querySelector('#media-failure');
 const retry = failure.querySelector('button');
+let retryPending = false;
 
-media.addEventListener('error', () => {
+function showError() {
   const wasFocused = document.activeElement === media;
   media.hidden = true;
   failure.hidden = false;
   if (wasFocused) retry.focus();
-});
+}
+
+media.addEventListener('error', showError);
+if (media.error) showError();
 
 retry.addEventListener('click', () => {
-  media.hidden = false;
-  failure.hidden = true;
-  media.focus();
-  media.load();
+  if (retryPending) return;
+  retryPending = true;
+  retry.setAttribute('aria-disabled', 'true');
+  window.chrome.webview.postMessage('logseq-retry-video');
 });
 
-media.src = media.dataset.src;|}
+window.logseqRetryVideo = () => {
+  if (!retryPending) return;
+  const wasFocused = document.activeElement === retry;
+  retryPending = false;
+  retry.removeAttribute('aria-disabled');
+  media.hidden = false;
+  failure.hidden = true;
+  if (wasFocused) media.focus();
+  media.load();
+};|}
 
 let windows_video_html source =
   (* SHA-256 of [windows_video_error_script], the only script allowed here. *)
-  let script_hash = "/8jvcfw28MhvCCAQgUYf9Kq02kJQxEGOhu8OGMFYOdo=" in
+  let script_hash = "M5d1QHbninKVonUxQPBqPLhxoe4ZpyyxRZYxWa6KBmU=" in
   "<!doctype html><html><head><meta charset=\"utf-8\">\
    <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; \
    media-src http: https:; style-src 'unsafe-inline'; script-src 'sha256-"
@@ -333,7 +346,7 @@ let windows_video_html source =
    #media-failure{display:grid;place-content:center;justify-items:center;\
    gap:.5em;box-sizing:border-box;height:100%;padding:.5em;text-align:center;font:menu}\
    [hidden]{display:none!important}</style></head><body>\
-   <video controls playsinline preload=\"metadata\" tabindex=\"0\" data-src=\""
+   <video controls playsinline preload=\"metadata\" tabindex=\"0\" src=\""
   ^ escape_html source
   ^ "\"></video><div id=\"media-failure\" hidden><span role=\"alert\">"
   ^ escape_html (I18n.t "asset/media-open-error")
@@ -714,6 +727,21 @@ let watch_video_source_error state view =
           state.video_source_rejected <- true)
   with exn -> log "video error observer failed: %s" (Printexc.to_string exn)
 
+let retry_windows_video state view =
+  let generation = state.load_generation in
+  let reload bypassed =
+    if state.load_generation = generation
+       && Option.exists (fun current -> current == view) state.view then begin
+      if not bypassed then log "webview video retry cache bypass failed id=%d" state.id;
+      try Lui_webview.eval view "window.logseqRetryVideo?.()"
+      with exn -> log "webview video retry failed: %s" (Printexc.to_string exn)
+    end
+  in
+  try Lui_webview.bypass_http_cache view reload
+  with exn ->
+    log "webview video retry cache bypass failed: %s" (Printexc.to_string exn);
+    reload false
+
 let drain_state state =
   match state.view with
   | Some view ->
@@ -740,6 +768,9 @@ let drain_state state =
                 with exn ->
                   log "youtube driver install failed: %s" (Printexc.to_string exn))
            | None -> ())
+        | Lui_webview.Script_message "logseq-retry-video"
+          when Sys.win32 && state.content = Video ->
+          retry_windows_video state view
         | Lui_webview.Did_navigate _ | Lui_webview.Did_commit _
         | Lui_webview.Script_message _ ->
           ())
