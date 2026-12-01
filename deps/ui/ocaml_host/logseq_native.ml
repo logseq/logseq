@@ -1154,6 +1154,10 @@ let () =
     else failwith
         (message ^ "; verify the graphics driver or select LUI_GPU=cpu")
   in
+  let scale_cell = ref scale in
+  let backing_scale = ref backing in
+  let display_scale_cell = ref scale in
+  let content_zoom = ref 1. in
   let cpu_renderer b =
     let rr = Lui_raster.Renderer.create () in
     { Lui_host.name = "lui_raster+blit";
@@ -1218,7 +1222,7 @@ let () =
                let submitted = Host_interaction.present presentation
                  ~ready:(Lui_metal.ready m) ~submit:(fun s ->
                  if stabilize_metal_resize then begin
-                   let scale, clear = s.Lui_scene.scale, s.clear in
+                   let scale, clear = !backing_scale, s.Lui_scene.clear in
                    match !layer_style with
                    | Some (previous_scale, previous_clear)
                      when previous_scale = scale && previous_clear = clear -> ()
@@ -1350,10 +1354,6 @@ let () =
   let rects = Rects.create () in
   let ui = Ui.create () in
   Ui.set_scale ui scale;
-  let scale_cell = ref scale in
-  let backing_scale = ref backing in
-  let display_scale_cell = ref scale in
-  let content_zoom = ref 1. in
   let window_to_layout v = v *. (!backing_scale /. !scale_cell) in
   let window_coverage () =
     Host_platform.display_coverage ~software_window (Sdl.get_window_id !win)
@@ -3147,7 +3147,8 @@ let () =
       else mods.Input.ctrl && not mods.Input.meta
     in
     let zoom_key =
-      if primary_shortcut && not mods.Input.alt then
+      (* macOS menu key equivalents already dispatch Zoom In/Out/Reset. *)
+      if (not Host_platform.is_macos) && primary_shortcut && not mods.Input.alt then
         match dom_key scancode with
         | "=" | "+" -> Some `In
         | "-" -> Some `Out
