@@ -2487,8 +2487,16 @@ let asset_block_map block =
   | None | Some Nil -> false
   | Some _ -> true
 
+let block_link_uuid block =
+  match mget block "block/link" with
+  | Some (Ref_to (Lookup_ref ("block/uuid", Uuid uuid))
+         | Vector [ Keyword "block/uuid"; Uuid uuid ]
+         | List [ Keyword "block/uuid"; Uuid uuid ]) -> Some uuid
+  | _ -> None
+
 let filter_unavailable_copied_assets db blocks =
   let assets = Hashtbl.create 8 in
+  let unavailable = Hashtbl.create 8 in
   let blocks =
     List.filter (fun block ->
         if not (asset_block_map block) then true
@@ -2499,8 +2507,17 @@ let filter_unavailable_copied_assets db blocks =
               | Some asset when Ldb.asset asset && not (Ldb.recycled asset) ->
                   Hashtbl.replace assets uuid asset.id;
                   true
-              | _ -> false)
+              | _ ->
+                  Hashtbl.replace unavailable uuid ();
+                  false)
           | None -> false)
+      blocks
+  in
+  (* An existing embed may still refer to a filtered asset in the packet. *)
+  let blocks =
+    if Hashtbl.length unavailable = 0 then blocks
+    else List.filter (fun block ->
+        not (Option.exists (Hashtbl.mem unavailable) (block_link_uuid block)))
       blocks
   in
   blocks, (if Hashtbl.length assets = 0 then None else Some assets)
@@ -2532,10 +2549,8 @@ let link_copied_assets db blocks (target : entity) ~sibling assets =
           loop (link :: acc) (Some level) rest
         end else
           let block =
-            match mget block "block/link" with
-            | Some (Vector [ Keyword "block/uuid"; Uuid uuid ]
-                   | List [ Keyword "block/uuid"; Uuid uuid ])
-              when Hashtbl.mem assets uuid ->
+            match block_link_uuid block with
+            | Some uuid when Hashtbl.mem assets uuid ->
                 (* Resolve directly to the asset instead of its new wrapper. *)
                 Block_map.put block "block/link"
                   (Ref_to (Lookup_ref ("block/uuid", Uuid uuid)))

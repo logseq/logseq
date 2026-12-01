@@ -4435,13 +4435,16 @@ let test_copy_paste_skips_unavailable_asset () =
   List.iter (fun permanently_delete ->
       let conn, find, asset = copy_paste_asset_fixture [] in
       let parent = find "Parent" in
+      let asset_uuid = uuid_of asset in
       insert_blocks_bang conn
         [ [ "block/uuid", Uuid (Common_uuid.new_block_id ())
+          ; "block/title", String "Embedded image"
+          ; "block/link", Ref_to (Lookup_ref ("block/uuid", Uuid asset_uuid)) ]
+        ; [ "block/uuid", Uuid (Common_uuid.new_block_id ())
           ; "block/title", String "Ordinary child" ] ]
         (target_bm asset)
         ~opts:{ Outliner_core.default_insert_opts with sibling = true } ();
       let copied = copied_blocks_for (db_of conn) parent true in
-      let asset_uuid = uuid_of asset in
       ldb_transact conn ~outliner_op:"delete-blocks"
         (Outliner_recycle.recycle_blocks_tx_data (db_of conn) [ asset ] ());
       if permanently_delete then
@@ -4458,7 +4461,7 @@ let test_copy_paste_skips_unavailable_asset () =
             (ent_title pasted = Some "Parent"
              && outline_child_titles pasted = [ "Ordinary child" ])
       | _ -> Alcotest.fail "expected the target and the pasted parent")
-    [ false; true ]
+    [ true; false ]
 
 let test_copy_paste_asset_keeps_blank_parents_children () =
   let conn, find, asset = copy_paste_asset_fixture [] in
