@@ -139,6 +139,7 @@
  :block/large-block-warning "大块内容将不可编辑和搜索以避免拖慢应用，请使用其他编辑器编辑此块。"
  :block/last-edited-label "最后编辑：{1}"
  :block/not-found-warning "未找到块"
+ :block/open "打开块"
  :block/open-block-references "打开块引用"
  :block/practice "练习"
  :block/practice-cards "练习卡片"

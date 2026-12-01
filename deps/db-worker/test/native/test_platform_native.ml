@@ -1,9 +1,7 @@
 (* cljs -> ocaml translation, 1:1:
 
-   - src/test/frontend/worker/platform_test.cljs (3 deftests; 2 ported,
-     1 dropped)
-   - src/test/frontend/worker/platform_node_test.cljs (19 deftests; 16
-     ported, 3 dropped)
+   - src/test/frontend/worker/platform_test.cljs
+   - src/test/frontend/worker/platform_node_test.cljs
    - src/test/frontend/worker/platform_browser_test.cljs (1 deftest,
      dropped)
 
@@ -35,8 +33,9 @@
      reads via the browser's pfs in-memory fs seam; the native asset
      store is file-backed.
 
-   The keychain tests keep their cljs names. The native CLI E2E mode
-   uses the file-backed secret store for these round-trips. *)
+   The CLJS keytar cases are replaced by native tests for the worker's
+   secure-host boundary. Native host keychain requests are exercised in
+   the UI host suite. *)
 
 let check (name : string) (ok : bool) =
   Alcotest.(check bool) name true ok
@@ -73,12 +72,6 @@ let with_tmp_dir f =
   Fun.protect (fun () -> f dir)
     ~finally:(fun () -> ignore (File_sys.remove dir |> await))
 
-let with_file_secret_store f =
-  with_tmp_dir (fun kv_dir ->
-      with_env "LOGSEQ_WORKER_KV_DIR" (Some kv_dir) (fun () ->
-          with_env "LOGSEQ_OWNER_SOURCE" (Some "cli") (fun () ->
-              with_env "CLI_E2E_TEST" (Some "1") f)))
-
 (* ---------- platform_test.cljs ---------- *)
 
 (* (deftest kv-get-normalizes-undefined-to-nil-test ...) — js/undefined
@@ -88,12 +81,23 @@ let test_kv_get_normalizes_undefined_to_nil () =
   check "missing key is None"
     (await (Idb.get "test-only-missing-key") = None)
 
-(* (deftest read-secret-text-normalizes-undefined-to-nil-test ...) —
-   same normalize contract through the secret-store surface. *)
-let test_read_secret_text_normalizes_undefined_to_nil () =
-  with_file_secret_store (fun () ->
-      check "missing secret is None"
-        (await (Secret_store.read ~key:"test-only-missing-secret") = None))
+let check_keychain_host_required operation =
+  Alcotest.check_raises "requires the secure host"
+    (Failure "Native secrets require the OS keychain host") operation
+
+let with_legacy_secret key f =
+  with_tmp_dir (fun kv_dir ->
+      with_env "LOGSEQ_WORKER_KV_DIR" (Some kv_dir) (fun () ->
+          await (Idb.set key "legacy-value");
+          Fun.protect f ~finally:(fun () -> await (Idb.delete key))))
+
+let test_native_secret_read_requires_host () =
+  let key = "legacy-secret-for-read" in
+  with_legacy_secret key (fun () ->
+      check_keychain_host_required (fun () ->
+          ignore (await (Secret_store.read ~key)));
+      check_keychain_host_required (fun () ->
+          ignore (await (Secret_store.read ~key:"missing-secret"))))
 
 (* ---------- platform_node_test.cljs ---------- *)
 
@@ -161,53 +165,23 @@ let test_node_platform_writes_text_atomically_and_deletes_files () =
       in
       check "no .tmp- leftovers" (leftovers = []))
 
-(* (deftest node-platform-cli-owner-bypasses-keychain-in-cli-e2e-test ...)
-   — the opt-in native CLI store shares the ordinary KV values. *)
-let test_node_platform_cli_owner_bypasses_keychain () =
-  with_file_secret_store (fun () ->
-      await (Secret_store.save ~key:"secret-key" "secret-value");
-      check "kv-value" (await (Idb.get "secret-key") = Some "secret-value");
-      check "secret-value"
-        (await (Secret_store.read ~key:"secret-key") = Some "secret-value");
-      with_tmp_dir (fun other_dir ->
-          with_env "LOGSEQ_WORKER_KV_DIR" (Some other_dir) (fun () ->
-              check "another root has no secret"
-                (await (Secret_store.read ~key:"secret-key") = None);
-              await (Secret_store.save ~key:"secret-key" "other-value");
-              check "another root has its own value"
-                (await (Idb.get "secret-key") = Some "other-value")));
-      check "reopening the first root restores its value"
-        (await (Secret_store.read ~key:"secret-key") = Some "secret-value");
-      await (Secret_store.delete ~key:"secret-key");
-      check "kv cleared" (await (Idb.get "secret-key") = None))
+let test_native_secret_save_requires_host () =
+  with_tmp_dir (fun kv_dir ->
+      with_env "LOGSEQ_WORKER_KV_DIR" (Some kv_dir) (fun () ->
+          check_keychain_host_required (fun () ->
+              await (Secret_store.save ~key:"new-secret" "secret-value"));
+          check "no plaintext fallback" (Sys.readdir kv_dir = [||])))
 
-(* (deftest node-platform-cli-owner-uses-keychain-when-keychain-present ...)
-   — the desktop owner must still use the secure host if CLI E2E is set. *)
-let test_node_platform_cli_owner_uses_keychain_when_present () =
-  with_file_secret_store (fun () ->
-      await (Secret_store.save ~key:"secret-key" "secret-value");
-      with_env "LOGSEQ_OWNER_SOURCE" (Some "electron") (fun () ->
-          let rejected task =
-            await
-              (Db_worker_effect.catch
-                 (Db_worker_effect.map (fun _ -> false) task)
-                 (fun _ -> Db_worker_effect.pure true))
-          in
-          check "desktop cannot read CLI secrets"
-            (rejected (Secret_store.read ~key:"secret-key"));
-          check "desktop cannot write CLI secrets"
-            (rejected (Secret_store.save ~key:"secret-key" "desktop-value"));
-          check "desktop cannot delete CLI secrets"
-            (rejected (Secret_store.delete ~key:"secret-key")));
-      check "secret-value"
-        (await (Secret_store.read ~key:"secret-key") = Some "secret-value");
-      await (Secret_store.delete ~key:"secret-key");
-      check "deleted value"
-        (await (Secret_store.read ~key:"secret-key") = None))
+let test_native_secret_delete_requires_host () =
+  let key = "legacy-secret-for-delete" in
+  with_legacy_secret key (fun () ->
+      check_keychain_host_required (fun () ->
+          await (Secret_store.delete ~key));
+      check "legacy value preserved" (await (Idb.get key) = Some "legacy-value"))
 
 (* (deftest kv-store-preserves-uint8array-values-across-reloads-test ...)
-   — Uint8Array <-> raw bytes; two reads emulate the second platform
-   instance reload (the store is file-backed, no in-memory cache). *)
+   — Uint8Array <-> raw bytes; switching roots exercises reload and
+   checks that updates in one root leave the other root's values alone. *)
 let test_kv_store_preserves_uint8array_values_across_reloads () =
   with_tmp_dir (fun kv_dir ->
       with_env "LOGSEQ_WORKER_KV_DIR" (Some kv_dir) (fun () ->
@@ -215,6 +189,14 @@ let test_kv_store_preserves_uint8array_values_across_reloads () =
           let value = "\001\002\003\255" in
           await (Idb.set_binary key value);
           let loaded_a = await (Idb.get_binary key) in
+          with_tmp_dir (fun other_dir ->
+              with_env "LOGSEQ_WORKER_KV_DIR" (Some other_dir) (fun () ->
+                  check "other root starts without the key"
+                    (await (Idb.get_binary key) = None);
+                  let other_value = "\004\005" in
+                  await (Idb.set_binary key other_value);
+                  check "other root has its own value"
+                    (await (Idb.get_binary key) = Some other_value)));
           let loaded_b = await (Idb.get_binary key) in
           check "loaded a" (loaded_a = Some value);
           check "loaded b" (loaded_b = Some value)))
@@ -501,8 +483,8 @@ let cases =
     [ (* platform_test.cljs *)
       "kv-get-normalizes-undefined-to-nil-test"
     , test_kv_get_normalizes_undefined_to_nil
-    ; "read-secret-text-normalizes-undefined-to-nil-test"
-    , test_read_secret_text_normalizes_undefined_to_nil
+    ; "native-secret-read-requires-host"
+    , test_native_secret_read_requires_host
     ; (* platform_node_test.cljs *)
       "node-platform-disables-vector-embedding-off-macos"
     , test_node_platform_disables_vector_embedding_off_macos
@@ -514,10 +496,10 @@ let cases =
     , test_node_platform_env_owner_source_is_propagated
     ; "node-platform-writes-text-atomically-and-deletes-files"
     , test_node_platform_writes_text_atomically_and_deletes_files
-    ; "node-platform-cli-owner-bypasses-keychain-in-cli-e2e-test"
-    , test_node_platform_cli_owner_bypasses_keychain
-    ; "node-platform-cli-owner-uses-keychain-when-keychain-present"
-    , test_node_platform_cli_owner_uses_keychain_when_present
+    ; "native-secret-save-requires-host"
+    , test_native_secret_save_requires_host
+    ; "native-secret-delete-requires-host"
+    , test_native_secret_delete_requires_host
     ; "kv-store-preserves-uint8array-values-across-reloads-test"
     , test_kv_store_preserves_uint8array_values_across_reloads
     ; "kv-store-get-on-binary-key-returns-b64-wrapped"

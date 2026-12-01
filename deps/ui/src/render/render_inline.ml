@@ -1921,6 +1921,8 @@ let rec lift_flow_boundaries ~hard_breaks = function
       split [] [] (List.concat_map (lift_flow_boundaries ~hard_breaks) children)
   | piece -> [ piece ]
 
+let display_math_prose_attr = "data-native-display-math-prose"
+
 (* Size the column from its contents so the math rows share the same
    stretch width as the surrounding prose. *)
 let display_math_rows pieces =
@@ -1928,7 +1930,9 @@ let display_math_rows pieces =
     | [] -> List.rev (flush run rows)
     | Display_math (tex, styles) :: rest ->
         let math =
-          row ~main:`center ~cross:`center ~margin_vertical:15
+          (* Web reserves a line box even for short equations. Match its
+             56 px minimum including margins while taller images size the row. *)
+          row ~main:`center ~cross:`center ~min_height:26 ~margin_vertical:15
             [ styled_formula tex styles ]
         in
         split [] (math :: flush run rows) rest
@@ -1937,7 +1941,9 @@ let display_math_rows pieces =
   and flush run rows =
     match run with
     | [] -> rows
-    | _ -> row ~flex_wrap:`wrap (List.rev run) :: rows
+    | _ ->
+        row ~flex_wrap:`wrap ~data_attrs:[display_math_prose_attr, "true"]
+          (List.rev run) :: rows
   in
   split [] [] pieces
 

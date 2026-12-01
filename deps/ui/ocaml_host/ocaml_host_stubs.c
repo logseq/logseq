@@ -151,6 +151,17 @@ CAMLprim value logseq_native_performance_time(value unit_v) {
 #if defined(_WIN32)
 extern LRESULT lui_axw_return_provider(HWND hwnd, WPARAM wp, LPARAM lp);
 
+static HWND logseq_window_hwnd(int id) {
+  SDL_Window *window = SDL_GetWindowFromID(id);
+  return window ? SDL_GetPointerProperty(SDL_GetWindowProperties(window),
+                                         SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL) : NULL;
+}
+
+CAMLprim value logseq_native_window_hwnd(value id_v) {
+  CAMLparam1(id_v);
+  CAMLreturn(caml_copy_nativeint((intnat)(uintptr_t)logseq_window_hwnd(Int_val(id_v))));
+}
+
 static LRESULT CALLBACK logseq_ax_wndproc(HWND hwnd, UINT message, WPARAM wp,
                                         LPARAM lp, UINT_PTR subclass, DWORD_PTR data) {
   (void)data;
@@ -167,9 +178,7 @@ static LRESULT CALLBACK logseq_ax_wndproc(HWND hwnd, UINT message, WPARAM wp,
 CAMLprim value logseq_native_ax_window(value id_v) {
   CAMLparam1(id_v);
 #if defined(_WIN32)
-  SDL_Window *window = SDL_GetWindowFromID(Int_val(id_v));
-  HWND hwnd = window ? SDL_GetPointerProperty(SDL_GetWindowProperties(window),
-                                             SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL) : NULL;
+  HWND hwnd = logseq_window_hwnd(Int_val(id_v));
   if (!hwnd || !SetWindowSubclass(hwnd, logseq_ax_wndproc, 0, 0))
     caml_failwith("Cannot install the Windows accessibility window procedure");
   CAMLreturn(caml_copy_nativeint((intnat)(uintptr_t)hwnd));
@@ -1432,15 +1441,97 @@ CAMLprim value logseq_native_test_titlebar_click(value id_v) {
   CAMLreturn(result);
 }
 
+enum {
+  logseq_window_titled = 1UL << 0,
+  logseq_window_full_size_content = 1UL << 15,
+};
+
+static char logseq_titlebar_key;
+static char logseq_windowed_frame_key;
+static IMP logseq_set_style_mask_parent;
+
+static void logseq_remember_windowed_frame(id window, SEL selector, id note) {
+  (void)selector;
+  (void)note;
+#if defined(__x86_64__)
+  CGRect (*get_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend_stret;
+#else
+  CGRect (*get_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend;
+#endif
+  CGRect frame = get_rect(window, sel_registerName("frame"));
+  id saved = ((id (*)(Class, SEL, CGRect))objc_msgSend)(
+      objc_getClass("NSValue"), sel_registerName("valueWithRect:"), frame);
+  objc_setAssociatedObject(window, &logseq_windowed_frame_key, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void logseq_restore_windowed_frame(id window, SEL selector, id saved) {
+  (void)selector;
+  if (saved != objc_getAssociatedObject(window, &logseq_windowed_frame_key)) return;
+  objc_setAssociatedObject(window, &logseq_windowed_frame_key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+#if defined(__x86_64__)
+  CGRect (*get_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend_stret;
+#else
+  CGRect (*get_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend;
+#endif
+  CGRect before = get_rect(saved, sel_registerName("rectValue"));
+  CGRect current = get_rect(window, sel_registerName("frame"));
+  CGRect layout = get_rect(window, sel_registerName("contentLayoutRect"));
+  double titlebar = current.size.height - CGRectGetMaxY(layout);
+  /* AppKit can add or subtract a titlebar from the restored frame
+     while leaving its origin and width intact. Preserve other
+     geometry changes such as a pending SDL move or resize. */
+  if (CGPointEqualToPoint(before.origin, current.origin)
+      && before.size.width == current.size.width
+      && titlebar > 0.0
+      && fabs(fabs(before.size.height - current.size.height) - titlebar) < 1.0) {
+    ((void (*)(id, SEL, CGRect, BOOL))objc_msgSend)(
+        window, sel_registerName("setFrame:display:"), before, YES);
+  }
+}
+
+static void logseq_schedule_windowed_frame_restore(id window, SEL selector, id note) {
+  (void)selector;
+  (void)note;
+  id saved = objc_getAssociatedObject(window, &logseq_windowed_frame_key);
+  if (saved == nil) return;
+  /* Let SDL finish applying its windowed style and pending frame first. */
+  ((void (*)(id, SEL, SEL, id, double))objc_msgSend)(
+      window, sel_registerName("performSelector:withObject:afterDelay:"),
+      sel_registerName("logseqRestoreWindowedFrame:"), saved, 0.0);
+}
+
+static void logseq_set_style_mask(id window, SEL selector, unsigned long mask) {
+  /* SDL replaces the entire mask on fullscreen entry and exit. Keep
+     full-size content in the same style change so AppKit converts the
+     restored window frame using the correct titlebar geometry. */
+  if ((mask & logseq_window_titled) && objc_getAssociatedObject(window, &logseq_titlebar_key))
+    mask |= logseq_window_full_size_content;
+  ((void (*)(id, SEL, unsigned long))logseq_set_style_mask_parent)(window, selector, mask);
+}
+
 /* Blend the app header into the title bar: content covers the full
    window and the title bar becomes transparent and untitled, like
    Electron's `titleBarStyle: hiddenInset`. The app's .cp__header row
    renders where the title bar sits; the traffic-light buttons overlay
    its left edge (the view reserves ~76px for them). */
 CAMLprim void logseq_native_titlebar_blend(void) {
-  Class nswin = objc_getClass("NSWindow");
+  Class nswin = objc_getClass("SDL3Window");
   Class cls = objc_getClass("NSApplication");
   if (nswin == Nil || cls == Nil) return;
+  SEL set_style_mask = sel_registerName("setStyleMask:");
+  if (!logseq_set_style_mask_parent) {
+    Method method = class_getInstanceMethod(nswin, set_style_mask);
+    if (!method) caml_failwith("SDL Cocoa window style is unavailable");
+    logseq_set_style_mask_parent = method_getImplementation(method);
+    class_replaceMethod(nswin, set_style_mask, (IMP)logseq_set_style_mask,
+                        method_getTypeEncoding(method));
+    class_addMethod(nswin, sel_registerName("logseqRememberWindowedFrame:"),
+                    (IMP)logseq_remember_windowed_frame, "v@:@");
+    class_addMethod(nswin, sel_registerName("logseqScheduleWindowedFrameRestore:"),
+                    (IMP)logseq_schedule_windowed_frame_restore, "v@:@");
+    class_addMethod(nswin, sel_registerName("logseqRestoreWindowedFrame:"),
+                    (IMP)logseq_restore_windowed_frame, "v@:@");
+  }
   SEL shared = sel_registerName("sharedApplication");
   id app = ((id (*)(Class, SEL))objc_msgSend)(cls, shared);
   if (app == nil) return;
@@ -1453,18 +1544,32 @@ CAMLprim void logseq_native_titlebar_blend(void) {
   for (unsigned long i = 0; i < count; i++) {
     id w = ((id (*)(id, SEL, unsigned long))objc_msgSend)(
         windows, sel_registerName("objectAtIndex:"), i);
-    if (w == nil) continue;
+    if (!((BOOL (*)(id, SEL, Class))objc_msgSend)(
+            w, sel_registerName("isKindOfClass:"), nswin)) continue;
     unsigned long mask = ((unsigned long (*)(id, SEL))objc_msgSend)(
         w, sel_registerName("styleMask"));
-    if (!(mask & 1L /* NSWindowStyleMaskTitled */)) continue;
-    id content = ((id (*)(id, SEL))objc_msgSend)(w, sel_registerName("contentView"));
-    id responder = ((id (*)(id, SEL))objc_msgSend)(content, sel_registerName("nextResponder"));
-    ((void (*)(id, SEL, unsigned long))objc_msgSend)(
-        w, sel_registerName("setStyleMask:"),
-        mask | (1L << 15) /* NSWindowStyleMaskFullSizeContentView */);
-    /* AppKit rewrites the responder chain when the style mask changes.
-       Preserve SDL's listener so mouse presses continue reaching SDL. */
-    ((void (*)(id, SEL, id))objc_msgSend)(content, sel_registerName("setNextResponder:"), responder);
+    if (!(mask & logseq_window_titled)) continue;
+    if (!objc_getAssociatedObject(w, &logseq_titlebar_key)) {
+      objc_setAssociatedObject(w, &logseq_titlebar_key, w, OBJC_ASSOCIATION_ASSIGN);
+      id center = ((id (*)(Class, SEL))objc_msgSend)(
+          objc_getClass("NSNotificationCenter"), sel_registerName("defaultCenter"));
+      void (*observe)(id, SEL, id, SEL, id, id) =
+          (void (*)(id, SEL, id, SEL, id, id))objc_msgSend;
+      SEL add = sel_registerName("addObserver:selector:name:object:");
+      observe(center, add, w, sel_registerName("logseqRememberWindowedFrame:"),
+              (id)CFSTR("NSWindowWillEnterFullScreenNotification"), w);
+      observe(center, add, w, sel_registerName("logseqScheduleWindowedFrameRestore:"),
+              (id)CFSTR("NSWindowDidExitFullScreenNotification"), w);
+    }
+    if (!(mask & logseq_window_full_size_content)) {
+      id content = ((id (*)(id, SEL))objc_msgSend)(w, sel_registerName("contentView"));
+      id responder = ((id (*)(id, SEL))objc_msgSend)(content, sel_registerName("nextResponder"));
+      ((void (*)(id, SEL, unsigned long))objc_msgSend)(
+          w, set_style_mask, mask | logseq_window_full_size_content);
+      /* AppKit rewrites the responder chain when the style mask changes. */
+      ((void (*)(id, SEL, id))objc_msgSend)(
+          content, sel_registerName("setNextResponder:"), responder);
+    }
     ((void (*)(id, SEL, int))objc_msgSend)(
         w, sel_registerName("setTitlebarAppearsTransparent:"), 1);
     ((void (*)(id, SEL, long))objc_msgSend)(
@@ -1515,8 +1620,7 @@ CAMLprim void logseq_native_metal_noanim(value id_v) {
   }
 }
 
-/* AppKit lays out the transparent titlebar using an empty toolbar.
-   Keep its window buttons centered on the app header. */
+/* Keep AppKit's standard window buttons centered on the app header. */
 static void logseq_align_window_buttons(id window, id content,
                                         double header_height) {
   CGRect (*view_rect)(id, SEL) =
@@ -1550,16 +1654,6 @@ static void logseq_align_window_buttons(id window, id content,
   }
 }
 
-/* NSWindow delegate hook added onto SDL's delegate class: hide the
-   (empty) toolbar when entering fullscreen so the hiddenInset chrome
-   does not leak an empty bar at the top of the screen.
-   NSApplicationPresentationAutoHideToolbar = 1<<11. */
-static unsigned long lui_fullscreen_opts(id self, SEL _cmd, id w,
-                                         unsigned long opts) {
-  (void)self; (void)_cmd; (void)w;
-  return opts | 2048UL;
-}
-
 CAMLprim value logseq_native_titlebar_insets(value id_v) {
   CAMLparam1(id_v);
   CAMLlocal1(out);
@@ -1575,37 +1669,6 @@ CAMLprim value logseq_native_titlebar_insets(value id_v) {
   if (logseq_cocoa_window(sdl)) {
     id window = (id)logseq_cocoa_window(SDL_GetWindowFromID(Int_val(id_v)));
     typedef struct { double x, y, w, h; } tb_rect;
-    /* The empty NSToolbar gives AppKit a transparent titlebar with its
-       standard window buttons. The measured chrome feeds the header inset. */
-    static int toolbar_ready = 0;
-    if (!toolbar_ready) {
-      Class tb_cls = objc_getClass("NSToolbar");
-      id ident = ((id (*)(id, SEL, const char *))objc_msgSend)(
-          (id)objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"),
-          "lui.titlebar");
-      if (tb_cls != Nil && ident != nil) {
-        id tb = ((id (*)(id, SEL, id))objc_msgSend)(
-            ((id (*)(Class, SEL))objc_msgSend)(tb_cls,
-                                               sel_registerName("alloc")),
-            sel_registerName("initWithIdentifier:"), ident);
-        ((void (*)(id, SEL, int))objc_msgSend)(
-            tb, sel_registerName("setShowsBaselineSeparator:"), 0);
-        ((void (*)(id, SEL, id))objc_msgSend)(
-            window, sel_registerName("setToolbar:"), tb);
-        /* NSWindowTitleHidden. */
-        ((void (*)(id, SEL, long))objc_msgSend)(
-            window, sel_registerName("setTitleVisibility:"), 1L);
-        id del = ((id (*)(id, SEL))objc_msgSend)(
-            window, sel_registerName("delegate"));
-        if (del != nil) {
-          SEL fs = sel_registerName(
-              "window:willUseFullScreenPresentationOptions:");
-          class_addMethod(object_getClass(del), fs,
-                          (IMP)lui_fullscreen_opts, "Q@:@Q");
-        }
-      }
-      toolbar_ready = 1;
-    }
     id content = ((id (*)(id, SEL))objc_msgSend)(
         window, sel_registerName("contentView"));
     if (content != nil) {

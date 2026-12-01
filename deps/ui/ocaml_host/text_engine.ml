@@ -28,6 +28,7 @@ type glyph_key = {
   gk_sub : int;   (* quantized subpixel origin slot *)
   gk_shade : int; (* quantized ink luminance, 0..8 *)
   gk_scale : int; (* device scale, thousandths *)
+  gk_coverage : Host_platform.display_coverage;
 }
 
 (* Atlas position plus the bitmap's draw offsets — everything the
@@ -75,6 +76,7 @@ type t = {
   scene : unit -> Lui_scene.t;
   scale : unit -> float;
   store : unit -> Lui_store.t;
+  coverage : unit -> Host_platform.display_coverage;
   slots : (glyph_key, slot option) Hashtbl.t;
   layouts : Lui_text.Cache.t;
   font_cache : font_cache;
@@ -93,14 +95,17 @@ type t = {
   mutable input_pan : float;
 }
 
-let create ~scene ~scale ~store =
-  { scene; scale; store; slots = Hashtbl.create 512; layouts = Lui_text.Cache.create 2048;
+let create_with_coverage ~coverage ~scene ~scale ~store =
+  { scene; scale; store; coverage;
+    slots = Hashtbl.create 512; layouts = Lui_text.Cache.create 2048;
     font_cache = {fonts=Hashtbl.create 64; font_stamp=None};
     editing_layouts = Hashtbl.create 4; layout_revision = -1;
     flow_bodies = Hashtbl.create 4; flow_revision = -1;
     input_node = 0; input_session = 0; input_caret = 0; input_anchor = 0;
     input_text = ""; input_ime = Lui_ime.initial; input_visible = false;
     input_next = None; input_pan = 0. }
+
+let create = create_with_coverage ~coverage:(fun () -> Host_platform.Grayscale)
 
 let editable_text store id =
   match Lui_store.kind store id with
@@ -420,12 +425,13 @@ let atlas_put ~colored atlas b =
       ~stride:(b.Lui_text.w * (if colored then 4 else 1));
     Some (x, y)
 
-(* Rasterize + upload a glyph, memoized so each unique (font, glyph,
-   subpixel origin, ink shade, scale) rasterizes once. *)
+(* Rasterize + upload each glyph for its position, shade, scale and coverage. *)
 let slot_of t run_font gid sub shade scale scene =
+  let coverage = t.coverage () in
   let key =
     { gk_font = run_font; gk_id = gid; gk_sub = sub;
-      gk_shade = shade; gk_scale = int_of_float (scale *. 1024.) }
+      gk_shade = shade; gk_scale = int_of_float (scale *. 1024.);
+      gk_coverage = coverage }
   in
   match Hashtbl.find_opt t.slots key with
   | Some s -> s
@@ -434,7 +440,8 @@ let slot_of t run_font gid sub shade scale scene =
     let dx = if n <= 1 then 0. else float sub /. float n in
     let slot =
       match
-        Lui_text.rasterize ~scale ~dx ~shade:(raster_shade shade) run_font gid
+        Host_platform.rasterize_display coverage
+          ~scale ~dx ~shade:(raster_shade shade) run_font gid
       with
       | Some b when b.Lui_text.w > 0 && b.Lui_text.h > 0 ->
         let colored = b.Lui_text.color in
@@ -845,6 +852,16 @@ let measure store id ~scale =
       let w,h=layout.lay_width,layout.lay_height in
       pad_size store id ~scale (w *. scale, h *. scale)
 
+(* A lone text leaf can size the formula column after wrapping without
+   reserving width that another inline item in the same row may need. *)
+let rec fills_display_math_prose store id =
+  match Option.bind (Lui_store.parent store id) (Lui_store.find_opt store) with
+  | Some parent when Lui_store.node_child_count parent = 1 ->
+      let parent = Lui_store.node_id parent in
+      Lui_query.data_attr store parent Render_inline.display_math_prose_attr = Some "true"
+      || fills_display_math_prose store parent
+  | _ -> false
+
 (* Device-pixel (w, h) of an arbitrary string in node [id]'s font —
    the caret offset and the composition overlay measure through this
    so they stay consistent with what [text_ops] paints. [width] is an
@@ -860,9 +877,15 @@ let measure_text ?(width = 0.) t id s =
       if code || inherited_str store id "white-space" = Some "nowrap" then 0.
       else if Float.is_finite width && width > 0. then width /. scale else 0.
     in
-    let w, h = Lui_text.Cache.measure (layout_cache t id) ~width
+    let layout = Lui_text.Cache.layout (layout_cache t id) ~width
       ?line_height:(cached_line_height t store id) (cached_font t store id) s in
-    (w *. scale, h *. scale)
+    let w =
+      if width > 0. && Array.length layout.lay_lines > 1
+         && Lui_store.kind store id = "text" && not (String.contains s '\n')
+         && fills_display_math_prose store id
+      then width
+      else layout.lay_width in
+    (w *. scale, layout.lay_height *. scale)
 
 let folded_text id source =
   match Logseq_codemirror.folding ~node:id source with

@@ -1,6 +1,7 @@
 open Lui_elements
 
 module P = Outliner_projection
+module S = Editor_state
 
 type guide = { ancestor : P.ancestor; inset : int }
 
@@ -37,8 +38,25 @@ let block_attrs row =
        | Some uuid -> ["data-pu", uuid]
        | None -> [])
 
+(* The nested outliner paints from the selected ancestor's left edge
+   across its entire subtree. Projected rows are siblings, so each
+   descendant paints its slice of that same background. *)
+let selection_inset row selection =
+  List.fold_left (fun (offset, inset) ancestor ->
+    let offset = offset - Tree.children_indent in
+    let inset =
+      match ancestor.P.ancestor_block.Model.block_uuid with
+      | Some uuid when S.is_selected_in_view ~scope:ancestor.ancestor_scope uuid selection ->
+          Some offset
+      | _ -> inset in
+    offset, inset)
+    (Tree.children_indent * List.length row.P.ancestors, None)
+    row.ancestors
+  |> snd
+
 let block_row ~state ~library ~source : t =
  fun ctx parent ->
+  S.ensure ctx;
   let own signal = Signal.own_signal ctx.Lui_ui.ui_scope signal in
   let source = own (Signal.cutoff P.same_row source) in
   let initial = block_of_row (Signal.get source) in
@@ -103,12 +121,30 @@ let block_row ~state ~library ~source : t =
             ~border_width:1 ~border_color:"hsl(var(--border))" ~corner_radius:4
             [Views_view.view ~kind:Views_state.KLinkedRefs ~owner:(Wire.Uuid uuid)]))) } in
   let indent row = Tree.children_indent * List.length (block_of_row row).ancestors in
+  let inherited_selection =
+    own (Signal.cutoff ( = ) (own (Signal.map2
+      (fun row selection -> selection_inset (block_of_row row) selection)
+      source (S.selection_sig ())))) in
   (Ui_parts.int_prop Lui_protocol.PaddingLeft ~value:(reactive indent source)
   (Ui_components.with_props [Ui_components.Prop.position `relative]
     (column ~key:(P.key (P.Block initial)) ~min_width:0 ~margin_left:(-20)
       ~style_class:"page-blocks-inner"
-      ~data_attrs:(reactive (fun row -> block_attrs (block_of_row row)) source)
-      [ Outline_viewport_state.row_occurrence state ~key:(P.key (P.Block initial))
+      ~data_attrs:(reactive (fun row inset ->
+        let attrs = block_attrs (block_of_row row) in
+        if Option.is_some inset then ("data-selected-ancestor", "") :: attrs else attrs)
+        source inherited_selection)
+      [ if_ ~test:(reactive Option.is_some inherited_selection)
+          (Ui_components.with_props
+            [ Ui_components.Prop.position `absolute
+            ; Ui_components.Prop.inset_top 0.
+            ; Ui_components.Prop.inset_right 0.
+            ; Ui_components.Prop.inset_bottom 0. ]
+            (Ui_parts.float_prop Lui_protocol.InsetLeft
+              ~value:(reactive (fun inset -> float_of_int (Option.value inset ~default:0))
+                inherited_selection)
+              (Ui_parts.hit_transparent
+                (box ~key:"selection-background" ~background:"var(--ls-block-highlight-color)" []))))
+      ; Outline_viewport_state.row_occurrence state ~key:(P.key (P.Block initial))
         (keyed ~source:(reactive (fun row -> guides ~library (block_of_row row)) source)
           ~key:guide_key ~cmp:String.compare
           ~mount:(fun guide ->

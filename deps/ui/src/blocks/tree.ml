@@ -349,6 +349,38 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
         [ arrow ]
   in
   let control_size = bullet_size ~library b in
+  let bullet_height = if order_list then 16 else control_size in
+  let accessible_preview_bullet =
+    scope = "preview" && Ui_services.env_native_block_controls ()
+    && Ui_services.env_is_mac () in
+  let bullet_surface =
+    let key = "dotw-" ^ uuid and accessibility_identifier = "dot-" ^ uuid in
+    if accessible_preview_bullet then
+      (* The existing document click handler opens the block from this
+         bullet. A link exposes the same target to AppKit's AXPress. *)
+      let title =
+        Edit_runs.runs b.Model.block_title
+        |> List.filter_map (fun (run : Edit_runs.run) ->
+             match run.kind with
+             | Plain -> Some run.text
+             | Atomic when List.mem "ed-br" (String.split_on_char ' ' run.cls) ->
+                 Some " "
+             | Atomic when not (Wire.is_uuid_string run.display) -> Some run.display
+             | Atomic | Delim -> None)
+        |> String.concat "" |> String.trim
+      in
+      let label = if title = "" then I18n.t "block/open" else title in
+      fun ?background_signal ?data_attrs_signal children ->
+        link ~key ~accessibility_identifier ~label ~url:"#" ~target:`self_
+          ~main:`center ~cross:`center ~corner_radius:8 ~width:control_size
+          ~min_width:control_size ~height:bullet_height
+          ?background_signal ?data_attrs_signal children
+    else
+      fun ?background_signal ?data_attrs_signal children ->
+        row ~key ~accessibility_identifier ~main:`center ~cross:`center
+          ~corner_radius:8 ~width:control_size ~min_width:control_size
+          ~height:bullet_height ?background_signal ?data_attrs_signal children
+  in
   row ~key:("ctrlw-" ^ uuid) ~height:24 ~cross:`center
     ~style_class:"block-control-wrap"
     ~data_attrs:
@@ -394,11 +426,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
             (Ui_components.with_props
               (if order_list then [] else
                 [ Ui_components.Prop.hover_background Ui_components.block_bullet_ring ])
-            (row ~key:("dotw-" ^ uuid)
-               ~accessibility_identifier:("dot-" ^ uuid)
-               ~main:`center ~cross:`center ~corner_radius:8
-               ~width:control_size ~min_width:control_size
-               ~height:(if order_list then 16 else control_size)
+            (bullet_surface
                ~background:(reactive (fun c ->
                  if c && not order_list then Ui_components.block_bullet_ring
                  else "transparent") cs)
@@ -407,7 +435,10 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
                     (fun editing ->
                       [ ("data-blockid", uuid)
                       ; ("draggable", string_of_bool (not (Ui_services.env_publishing ())))
-                      ; ("data-empty-bullet", string_of_bool (empty_bullet && not editing)) ])
+                      ; ("data-empty-bullet", string_of_bool (empty_bullet && not editing)) ]
+                      (* This hover-only control keeps its existing Tab order
+                         while remaining available to AppKit. *)
+                      @ (if accessible_preview_bullet then [ ("tabindex", "-1") ] else []))
                     editing)
                [ (match node_icon ~library b with
                   | Some icon -> icon_el uuid icon
