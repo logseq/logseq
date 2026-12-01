@@ -84,9 +84,11 @@ no SDL2 or development-machine dependencies remain, and signs the bundle.
 End users do not need to install SDL3. Credential requests use the macOS Keychain; Linux
 currently reports credential storage as unsupported instead of leaving promises pending.
 
-Linux needs the development packages listed in the workflow, including
-Pango, Cairo, Fontconfig, SDL3, OpenGL, SQLite, libjpeg, libpng, Little CMS,
-libffi, and GMP.
+Linux needs the tools and development packages listed in the workflow,
+including Pango, Cairo, Fontconfig, SDL3, OpenGL, SQLite, libjpeg, libpng,
+Little CMS, libffi, and GMP. The bundle builder uses `patchelf` to find
+the included Little CMS runtime relative to the executable. For a custom
+Little CMS build, set `LCMS2_LICENSE_FILE` to its license notice.
 For hosted YouTube playback, install the system GStreamer libav plugin
 (`gstreamer1.0-libav` on Debian and Ubuntu). The Linux bundle includes
 [these runtime instructions](README-linux.md) as its top-level README.
@@ -96,8 +98,9 @@ antialiasing on a matching panel.
 Still-WebP decoding and responsive publish variants use the runtime libwebp
 shared library, which the host loads dynamically. Install it to run the WebP
 tests. Publishing uploads the original WebP when the library is unavailable.
-The Linux publisher also keeps ICC-tagged PNG, JPEG, and WebP originals to
-preserve their color profiles at the base URL.
+The Linux publisher converts supported ICC-tagged stills to sRGB before
+resizing, as browser canvas does, and serves the larger variant at the
+base URL. Animated PNG and WebP retain their original bytes at the base URL.
 AVIF/HEIC decoding and its tests also need the runtime libheif shared library, which the host loads dynamically. On plugin-split distributions such as Ubuntu 24.04, HEIC decoding also needs the libde265 plugin package.
 On macOS, install `pkg-config sqlite3 sdl3 libffi gmp webp` with Homebrew.
 The macOS publisher uses Image I/O for PNG and JPEG variants and libwebp for WebP.

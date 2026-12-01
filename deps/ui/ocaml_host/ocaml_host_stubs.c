@@ -4922,18 +4922,26 @@ static uint8_t *logseq_publish_read_tagged_png(const uint8_t *data, size_t lengt
       h > SIZE_MAX / ((size_t)w * 4) || h > SIZE_MAX / sizeof(*reader->rows))
     goto cleanup;
   bool gray = type == PNG_COLOR_TYPE_GRAY || type == PNG_COLOR_TYPE_GRAY_ALPHA;
+  bool wide = depth == 16;
+  cmsUInt32Number input = gray ? TYPE_GRAYA_8 : TYPE_RGBA_8;
+  cmsUInt32Number flags = cmsFLAGS_COPY_ALPHA;
+  if (wide) {
+    input = gray ? TYPE_GRAYA_16 : TYPE_RGBA_16;
+    if (SDL_BYTEORDER == SDL_LIL_ENDIAN) png_set_swap(png);
+    /* The optimized 16-to-8 transform can flatten linear RGB shadows. */
+    flags |= cmsFLAGS_NOOPTIMIZE;
+  }
   png_charp name;
   png_bytep profile;
   png_uint_32 profile_length;
   int compression;
   if (png_get_iCCP(png, info, &name, &compression, &profile, &profile_length))
     reader->to_srgb = logseq_color_to_srgb(profile, profile_length,
-      gray ? TYPE_GRAYA_8 : TYPE_RGBA_8, TYPE_RGBA_8, cmsFLAGS_COPY_ALPHA);
+      input, TYPE_RGBA_8, flags);
   if (!reader->to_srgb) {
     *invalid_profile = true;
     goto cleanup;
   }
-  if (depth == 16) png_set_scale_16(png);
   if (type == PNG_COLOR_TYPE_PALETTE) png_set_palette_to_rgb(png);
   if (gray && depth < 8) png_set_expand_gray_1_2_4_to_8(png);
   if (png_get_valid(png, info, PNG_INFO_tRNS)) png_set_tRNS_to_alpha(png);
@@ -4941,19 +4949,26 @@ static uint8_t *logseq_publish_read_tagged_png(const uint8_t *data, size_t lengt
   png_set_interlace_handling(png);
   png_read_update_info(png, info);
   size_t stride = (size_t)w * 4;
-  if (png_get_rowbytes(png, info) != (size_t)w * (gray ? 2 : 4)) goto cleanup;
-  reader->pixels = calloc(h, stride);
+  size_t input_pixel_bytes = (gray ? 2 : 4) * (wide ? 2 : 1);
+  if (w > SIZE_MAX / input_pixel_bytes) goto cleanup;
+  size_t input_stride = (size_t)w * input_pixel_bytes;
+  size_t row_capacity = input_stride > stride ? input_stride : stride;
+  if (png_get_rowbytes(png, info) != input_stride || h > SIZE_MAX / row_capacity)
+    goto cleanup;
+  reader->pixels = calloc(h, row_capacity);
   reader->rows = malloc((size_t)h * sizeof(*reader->rows));
-  if (gray) reader->srgb_row = malloc(stride);
-  if (!reader->pixels || !reader->rows || (gray && !reader->srgb_row)) goto cleanup;
+  bool needs_scratch = gray || wide;
+  if (needs_scratch) reader->srgb_row = malloc(stride);
+  if (!reader->pixels || !reader->rows || (needs_scratch && !reader->srgb_row)) goto cleanup;
   for (png_uint_32 y = 0; y < h; y++)
-    reader->rows[y] = reader->pixels + y * stride;
+    reader->rows[y] = reader->pixels + y * row_capacity;
   png_read_image(png, reader->rows);
   png_read_end(png, NULL);
   for (png_uint_32 y = 0; y < h; y++) {
     uint8_t *row = reader->rows[y];
-    cmsDoTransform(reader->to_srgb, row, gray ? reader->srgb_row : row, w);
-    if (gray) memcpy(row, reader->srgb_row, stride);
+    /* Pack output rows towards the start after converting at source precision. */
+    cmsDoTransform(reader->to_srgb, row, needs_scratch ? reader->srgb_row : row, w);
+    if (needs_scratch) memcpy(reader->pixels + y * stride, reader->srgb_row, stride);
   }
   *width = w;
   *height = h;

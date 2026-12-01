@@ -1,6 +1,8 @@
 # Logseq experimental native host for Linux
 
 Keep the bundle together and launch it with `./bin/LogseqNative`.
+The bundle includes the Little CMS runtime used to convert ICC-tagged
+still images to sRGB for publishing.
 
 ## Embedded video
 
