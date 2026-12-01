@@ -227,15 +227,6 @@ jobs:
       - name: Prune non-incremental native artifacts
         run: rm -rf deps/ui/_build/native-experimental
 
-      - name: Check the bundled Little CMS runtime
-        run: |
-          output="$RUNNER_TEMP/logseq-native-package"
-          python3 deps/ui/ocaml_host/build.py --output "$output"
-          bundle="$output/logseq-native"
-          lcms_path=$(ldd "$bundle/bin/LogseqNative" | awk '$1 == "liblcms2.so.2" && $2 == "=>" { print $3 }')
-          test "$lcms_path" -ef "$bundle/lib/liblcms2.so.2"
-          test -s "$bundle/Resources/licenses/lcms2/LICENSE"
-
       - name: Save incremental build cache
         uses: actions/cache/save@v4
         if: steps.build-cache.outputs.cache-hit != 'true'
@@ -266,6 +257,15 @@ jobs:
 
       - name: CSS build
         run: pnpm gulp:build
+
+      - name: Check the bundled Little CMS runtime
+        run: |
+          output="$RUNNER_TEMP/logseq-native-package"
+          python3 deps/ui/ocaml_host/build.py --output "$output"
+          bundle="$output/logseq-native"
+          lcms_path=$(ldd "$bundle/bin/LogseqNative" | awk '$1 == "liblcms2.so.2" && $2 == "=>" { print $3 }')
+          test "$lcms_path" -ef "$bundle/lib/liblcms2.so.2"
+          test -s "$bundle/Resources/licenses/lcms2/LICENSE"
 
   macos:
     name: Experimental native host (macOS)
