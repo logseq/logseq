@@ -3287,7 +3287,14 @@ let () =
      process with the current hash and geometry; the graph daemon keeps the
      repository admitted while the new process mounts fresh UI state. *)
   let restart_renderer () =
-    let hash = Platform_native.location_hash () in
+    let hash =
+      let hash = Platform_native.location_hash () in
+      match !(Runtime.current_graph_uuid) with
+      | Some uuid
+        when uuid <> "" && hash <> "" && not (contains_sub hash "graph-id=") ->
+          Runtime.nav_hash hash
+      | _ -> hash
+    in
     let tail =
       let rec loop acc index =
         if index >= Array.length Sys.argv then List.rev acc
