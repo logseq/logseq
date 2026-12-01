@@ -13851,6 +13851,27 @@ let () = with_test_entry (fun () ->
       (W.Ui.caret ui = 2 && inks () 1 = original_ink 1));
   print_endline "native Lisp bracket ink: OK")
 
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
+  let alpha_styles language source =
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    Highlight.spans tree source
+    |> Array.to_list
+    |> List.filter_map (fun (span : Highlight.span) ->
+      if String.sub source span.first (span.last - span.first) = "alpha" then
+        Some span.style
+      else None)
+  in
+  check "Rust declaration names are definitions and calls are variables"
+    (alpha_styles "Rust" "fn alpha() { alpha(); }" = ["def"; "variable"]);
+  check "Go declaration names are variables"
+    (alpha_styles "Go" "package main\nfunc alpha() {}" = ["variable"]);
+  print_endline "native function declaration highlighting: OK"
+
 let () = with_test_entry (fun () ->
   let module W = Lui_window in
   let store = Lui_store.create () in
