@@ -57,13 +57,16 @@ sudo apt install gstreamer1.0-libav
 
 On Debian and Ubuntu, `gstreamer1.0-tools` provides the diagnostic commands.
 With the libav plugin installed, both commands should list a decoder.
-If the decoders are present and an HTTP(S) video still stalls, compare
-the same URL in a browser that uses system WebKit.
 
 ```sh
 gst-inspect-1.0 avdec_h264
 gst-inspect-1.0 avdec_aac
 ```
+
+If both decoders are present and an imported MP4 still fails, check
+`gst-inspect-1.0 playbin` and `gst-inspect-1.0 appsink`. Debian and Ubuntu
+provide both elements in `gstreamer1.0-plugins-base`. If an HTTP(S) video
+still stalls, compare the same URL in a browser that uses system WebKit.
 
 ## Packaging
 
