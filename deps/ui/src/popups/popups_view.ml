@@ -974,6 +974,8 @@ let cm_popover (st : S.t) : t =
               ~accessibility_identifier:"block-context-menu"
               ~on_appear:(fun _ ->
                 match (S.get st).S.cm with
+                | Some { S.entries = (S.Ci_item (_, _, "edit-block") as item) :: _; _ } ->
+                    focus_cm_item st ~sub:false 0 item
                 | Some _ when not (Ui_services.env_component_menus ()) ->
                     Option.iter
                       (fun menu -> menu.Ui_services.focus ())
@@ -1461,6 +1463,9 @@ let handle_keydown st (ev : Ui_services.ev) =
              cm_close_sub st;
              Option.iter (fun trigger -> trigger.Ui_services.focus ())
                (Ui_services.dom_by_id ("cm-sub-" ^ string_of_int cm.S.sub_open))
+         | Some { S.entries = S.Ci_item (_, _, "edit-block") :: _; _ } ->
+             S.restore_cm_focus ();
+             close_cm st
          | _ -> close_cm st);
         ev.Ui_services.prevent_default ();
         ev.Ui_services.stop_immediate ()

@@ -3127,16 +3127,27 @@ let open_cm ?allow_cut ?allow_delete t ~scope ~ax ~atop ~abot ~block_id ~multi =
   set_cm t (Some cm)
 ;;
 
-let open_cm_edit t ~scope ~ax ~atop ~abot ~block_id =
+let open_cm_for_block t ~scope ~ax ~atop ~abot ~block_id ~entries ~highlighted =
   capture_cm_focus ();
   close_ac t;
   let flip = anchor_above atop abot in
   set_cm t (Some
     { epoch = next_cm_epoch t
     ; cx = ax; cy = (if flip then atop else abot); atop; flip
-    ; block_id; scope; multi = false; entries = edit_entries ()
+    ; block_id; scope; multi = false; entries
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false; tag = None
-    ; highlighted = None })
+    ; highlighted })
+;;
+
+let open_cm_edit t ~scope ~ax ~atop ~abot ~block_id =
+  open_cm_for_block t ~scope ~ax ~atop ~abot ~block_id
+    ~entries:(edit_entries ()) ~highlighted:None
+;;
+
+let open_cm_link_block t ~scope ~ax ~atop ~abot ~block_id =
+  open_cm_for_block t ~scope ~ax ~atop ~abot ~block_id
+    ~entries:[Ci_item (U.t "editor/edit-block", None, "edit-block")]
+    ~highlighted:(Some (Main_item 0))
 ;;
 
 (* cljs block-tag popup (block.cljs): Go to #tag (mod+click) / Open in
@@ -3213,6 +3224,9 @@ let cm_sub_at t index =
 
 let run_cm_item t label =
   match (get t).cm with
+  | Some cm when label = "edit-block" ->
+      close_cm t;
+      Editor_actions.enter_edit ~scope:cm.scope cm.block_id (-1)
   | Some cm ->
       (match cm.tag with
        | Some (tuuid, tid, _) -> (

@@ -707,6 +707,15 @@ let editor_model ?sink block_id =
     | Some editor -> Some (editor.read_model ())
     | None -> Editor_actions.edit_model block_id)
 
+let open_link_block_menu ~scope ~block_id ~ax ~atop ~abot =
+  with_entry_lock (fun () ->
+    (match !current_app, !(Popups_state.active) with
+     | Some app, Some popups ->
+         Popups_state.open_cm_link_block popups ~scope ~block_id ~ax ~atop ~abot;
+         ignore (Lui_app.flush app)
+     | _ -> ());
+    take_patches_dbg "link-block-menu")
+
 let enter_block_editor ~scope block_id =
   with_entry_lock (fun () ->
     Option.iter (fun app ->
