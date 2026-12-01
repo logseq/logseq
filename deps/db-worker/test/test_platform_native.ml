@@ -127,6 +127,51 @@ let () =
     with_server ~headers:"Transfer-Encoding: chunked\r\n" [0., "3\r\nabc\r\n0\r\n\r\n"] (fun url ->
       let response = await (Http.send {Http.url; method_ = "GET"; headers = []; body = None}) in
       check "buffered HTTP reads chunked transfer encoding" (response.Http.body = "abc")));
+  test "split HTTP response framing" (fun () ->
+    (* Control socket read boundaries without depending on TCP coalescing. *)
+    let fragments = ref
+        [ "HTTP"
+        ; "/1.1 200 OK\r\nConnection: close\r\nTransfer-Enc"
+        ; "oding: chunked\r\n\r\n2"
+        ; "\r\n{}\r\n"
+        ; "0\r"
+        ; "\n\r\n" ] in
+    let flow : Net_eio.io =
+      { read = (fun destination ->
+          match !fragments with
+          | [] -> raise End_of_file
+          | fragment :: rest ->
+              let length = String.length fragment in
+              Cstruct.blit_from_string fragment 0 destination 0 length;
+              fragments := rest;
+              length)
+      ; write = ignore
+      ; shutdown = ignore
+      ; close = (fun () -> ()) } in
+    let result = ref None in
+    let body = Buffer.create 2 in
+    let connection = Httpun.Client_connection.create () in
+    let headers = Httpun.Headers.of_list [ "connection", "close" ] in
+    let request = Httpun.Request.create ~headers `GET "/e2ee/user-keys" in
+    let writer = Httpun.Client_connection.request connection request
+        ~error_handler:(fun _ -> failwith "unexpected HTTP parser error")
+        ~response_handler:(fun response reader ->
+          let rec read () =
+            Httpun.Body.Reader.schedule_read reader
+              ~on_read:(fun chunk ~off ~len ->
+                Buffer.add_string body (Bigstringaf.substring chunk ~off ~len);
+                read ())
+              ~on_eof:(fun () ->
+                result := Some (Httpun.Status.to_code response.Httpun.Response.status,
+                                Buffer.contents body))
+          in
+          read ()) in
+    Httpun.Body.Writer.close writer;
+    Eio_run.run (fun env ->
+      Eio.Time.with_timeout_exn env#clock 1. (fun () ->
+        Net_eio.pump (module Httpun.Client_connection) connection flow));
+    check "split status, headers, and chunk framing preserve HTTP response"
+      (!result = Some (200, "{}")));
   test "large buffered HTTP response" (fun () ->
     let payload = String.init 100000 (fun index -> Char.chr (index mod 256)) in
     with_server ~headers:(Printf.sprintf "Content-Length: %d\r\n" (String.length payload)) [0., payload]
