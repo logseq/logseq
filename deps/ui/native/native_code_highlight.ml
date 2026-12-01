@@ -108,13 +108,19 @@ let is_rust_primitive = function
   | "f16" | "f32" | "f64" -> true
   | _ -> false
 
-let rust_primitive_style tree start =
+let is_rust_definition_at tree start =
   let module Syntax_node = Lezer_common.Syntax_node in
   let token = Lezer_common.Tree.resolve_inner ~side:Right tree start in
   match Option.map Syntax_node.name (Syntax_node.prev_sibling token) with
-  | Some ("type" | "struct" | "enum" | "union" | "let" | "mod") -> "def"
-  | Some "mut" when Syntax_node.match_context token ["LetDeclaration"] -> "def"
-  | _ -> "atom"
+  | Some ("type" | "struct" | "enum" | "union" | "let" | "mod") -> true
+  | Some "mut" -> Syntax_node.match_context token ["LetDeclaration"]
+  | _ -> false
+
+(* The Web mode gives these names a class before its identifier rule. *)
+let rust_type_reference_ink = function
+  | "Self" | "Option" -> "atom"
+  | "Some" | "None" | "Ok" | "Err" -> "builtin"
+  | _ -> "variable"
 
 let spans tree text =
   let byte = ref 0 and unit = ref 0 in
@@ -139,9 +145,12 @@ let spans tree text =
       let add ink = spans := { first; last; style = ink } :: !spans in
       match style with
       | "rust-type" | "rust-namespace" | "rust-variable" ->
-          if is_rust_primitive (String.sub text first (last - first)) then
-            add (rust_primitive_style tree start)
-          else if style = "rust-type" then add "type"
+          let token = String.sub text first (last - first) in
+          if is_rust_primitive token then
+            add (if is_rust_definition_at tree start then "def" else "atom")
+          else if style = "rust-type" then
+            add (if is_rust_definition_at tree start then "def"
+                 else rust_type_reference_ink token)
           else if style = "rust-variable" then add "variable"
       | _ -> add style
   in
