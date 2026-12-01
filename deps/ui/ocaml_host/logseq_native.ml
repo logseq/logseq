@@ -558,7 +558,7 @@ let clipboard_files () =
 
 let () =
   if Host_image.supports_publish_variants then
-    Asset_store.install_image_variant_encoder Host_image.publish_variant;
+    Asset_store.install_image_variant_encoder Host_image.publish_variant_with_width;
   (* Keep desktop heap slack small while collecting incrementally. *)
   Gc.set { (Gc.get ()) with space_overhead = 30 };
   let allocation_profile = ref None in

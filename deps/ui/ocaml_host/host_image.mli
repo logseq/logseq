@@ -12,3 +12,6 @@ val supports_publish_variants : bool
    the publisher should keep the original. On Linux, animated PNG and WebP
    use their first frame when their codecs are available. *)
 val publish_variant : mime:string -> size:int -> bytes -> bytes option
+
+(* Return the actual pixel width of the encoded variant along with its bytes. *)
+val publish_variant_with_width : mime:string -> size:int -> bytes -> (int * bytes) option

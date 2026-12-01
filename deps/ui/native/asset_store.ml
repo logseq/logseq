@@ -74,7 +74,7 @@ let read_asset ~repo ~name =
     Js.Promise.resolve (Bytes.unsafe_of_string data)
   with Sys_error _ | Invalid_argument _ as exn -> Js.Promise.reject exn
 
-let image_variant_encoder : (mime:string -> size:int -> bytes -> bytes option) option ref =
+let image_variant_encoder : (mime:string -> size:int -> bytes -> (int * bytes) option) option ref =
   ref None
 
 let install_image_variant_encoder encode =
@@ -88,15 +88,9 @@ let publish_image_variants ~mime data =
       ignore (Thread.create (fun () ->
         let result =
           try
-            let variants =
-              match encode ~mime ~size:1024 data with
-              | None -> []
-              | Some small ->
-                  match encode ~mime ~size:1600 data with
-                  | None -> []
-                  | Some large -> [1024, small; 1600, large]
-            in
-            Ok variants
+            Ok (List.filter_map (fun size ->
+                Option.map (fun (width, payload) -> size, width, payload)
+                  (encode ~mime ~size data)) [1024; 1600])
           with
           | Failure _ -> Ok []
           | exn -> Error exn
