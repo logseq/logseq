@@ -13872,6 +13872,12 @@ let () =
     "struct UserType(i32); type i32 = u64; use std::primitive::i32;\n\
      fn probe(value: &str, other: Option<UserType>) -> i32 {\n\
        let Some(UserType(_)) = other else { return 0; };\n\
+       let result = if true { Ok(Some(1)) } else { Err(0) };\n\
+       match other { Some(_) => (), None => () }; // None\n\
+       let\n\
+         None = other else { return 0; };\n\
+       let\n\
+         mut Some = other;\n\
        let mut i32 = vec![0 as i32]; i32::MAX\n\
      }" in
   let state = State.Editor_state.create
@@ -13882,13 +13888,17 @@ let () =
     |> Array.to_list
     |> List.filter_map (fun (span : Highlight.span) ->
         match String.sub source span.first (span.last - span.first) with
-        | ("str" | "i32" | "u64" | "Option" | "Some" | "UserType") as token ->
+        | ("str" | "i32" | "u64" | "Option" | "UserType"
+          | "Some" | "None" | "Ok" | "Err" | "// None") as token ->
             Some (token, span.style)
         | _ -> None) in
-  check "Rust type names use definition, atom, or variable ink"
+  check "Rust types and builtin variants match Web syntax ink"
     (types = ["UserType", "def"; "i32", "atom"; "i32", "def"; "u64", "atom";
               "i32", "atom"; "str", "atom"; "Option", "atom"; "UserType", "variable";
               "i32", "atom"; "Some", "def"; "UserType", "variable";
+              "Ok", "builtin"; "Some", "builtin"; "Err", "builtin";
+              "Some", "builtin"; "None", "builtin"; "// None", "comment";
+              "None", "builtin"; "Some", "builtin";
               "i32", "def"; "i32", "atom"; "i32", "atom"]);
   print_endline "native Rust type highlighting: OK"
 
