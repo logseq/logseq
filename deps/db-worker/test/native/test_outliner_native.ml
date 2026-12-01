@@ -4433,7 +4433,9 @@ let test_copy_paste_links_nested_asset () =
 
 let test_copy_paste_skips_unavailable_asset () =
   List.iter (fun permanently_delete ->
-      let conn, find, asset = copy_paste_asset_fixture [] in
+      let conn, find, asset =
+        copy_paste_asset_fixture [ { default_block with b_title = Some "Caption" } ]
+      in
       let parent = find "Parent" in
       let asset_uuid = uuid_of asset in
       insert_blocks_bang conn
@@ -4457,9 +4459,9 @@ let test_copy_paste_skips_unavailable_asset () =
       let destination = Option.get (find_page conn "Destination") in
       match Ldb.get_children destination with
       | [ _; pasted ] ->
-          check "the ordinary parent and child paste without an asset"
+          check "the section retains the caption and ordinary child without an asset"
             (ent_title pasted = Some "Parent"
-             && outline_child_titles pasted = [ "Ordinary child" ])
+             && outline_child_titles pasted = [ "Caption"; "Ordinary child" ])
       | _ -> Alcotest.fail "expected the target and the pasted parent")
     [ true; false ]
 

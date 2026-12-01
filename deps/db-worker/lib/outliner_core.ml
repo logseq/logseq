@@ -2487,38 +2487,58 @@ let asset_block_map block =
   | None | Some Nil -> false
   | Some _ -> true
 
-let block_link_uuid block =
-  match mget block "block/link" with
-  | Some (Ref_to (Lookup_ref ("block/uuid", Uuid uuid))
-         | Vector [ Keyword "block/uuid"; Uuid uuid ]
-         | List [ Keyword "block/uuid"; Uuid uuid ]) -> Some uuid
-  | _ -> None
+let lookup_block_uuid = function
+  | Ref_to (Lookup_ref ("block/uuid", Uuid uuid)) -> Some uuid
+  | value -> uuid_of_value value
+
+let block_link_uuid block = Option.bind (mget block "block/link") lookup_block_uuid
+
+let filter_copied_asset_rows blocks should_skip =
+  let removed_parents = Hashtbl.create 8 in
+  let parent_key value =
+    match id_of_value value with
+    | Some id -> Some (Ref id)
+    | None -> Option.map (fun uuid -> Uuid uuid) (lookup_block_uuid value)
+  in
+  (* The packet is in preorder, so a skipped row's surviving parent is
+     already known when we reach its children. *)
+  List.filter_map (fun block ->
+      let parent = mget block "block/parent" in
+      let replacement = Option.bind (Option.bind parent parent_key)
+          (Hashtbl.find_opt removed_parents) in
+      if should_skip block then begin
+        let parent = Option.value replacement ~default:parent in
+        Option.iter (fun id -> Hashtbl.replace removed_parents (Ref id) parent)
+          (Option.bind (mget block "db/id") id_of_value);
+        Option.iter (fun uuid -> Hashtbl.replace removed_parents (Uuid uuid) parent)
+          (mget_uuid block "block/uuid");
+        None
+      end else
+        Some (match replacement with
+            | None -> block
+            | Some None -> Block_map.remove_attr block "block/parent"
+            | Some (Some parent) -> Block_map.put block "block/parent" parent))
+    blocks
 
 let filter_unavailable_copied_assets db blocks =
   let assets = Hashtbl.create 8 in
   let unavailable = Hashtbl.create 8 in
+  List.iter (fun block ->
+      if asset_block_map block then
+        Option.iter (fun uuid ->
+            match entity db (Lookup_ref ("block/uuid", Uuid uuid)) with
+            | Some asset when Ldb.asset asset && not (Ldb.recycled asset) ->
+                Hashtbl.replace assets uuid asset.id
+            | _ -> Hashtbl.replace unavailable uuid ())
+          (mget_uuid block "block/uuid"))
+    blocks;
   let blocks =
-    List.filter (fun block ->
-        if not (asset_block_map block) then true
+    filter_copied_asset_rows blocks (fun block ->
+        if asset_block_map block then
+          not (Option.exists (Hashtbl.mem assets) (mget_uuid block "block/uuid"))
         else
-          match mget_uuid block "block/uuid" with
-          | Some uuid -> (
-              match entity db (Lookup_ref ("block/uuid", Uuid uuid)) with
-              | Some asset when Ldb.asset asset && not (Ldb.recycled asset) ->
-                  Hashtbl.replace assets uuid asset.id;
-                  true
-              | _ ->
-                  Hashtbl.replace unavailable uuid ();
-                  false)
-          | None -> false)
-      blocks
-  in
-  (* An existing embed may still refer to a filtered asset in the packet. *)
-  let blocks =
-    if Hashtbl.length unavailable = 0 then blocks
-    else List.filter (fun block ->
-        not (Option.exists (Hashtbl.mem unavailable) (block_link_uuid block)))
-      blocks
+          (* An existing embed may still refer to a filtered asset in the packet. *)
+          Option.exists (Hashtbl.mem unavailable) (block_link_uuid block))
   in
   blocks, (if Hashtbl.length assets = 0 then None else Some assets)
 
