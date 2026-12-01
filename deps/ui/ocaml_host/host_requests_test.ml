@@ -3049,7 +3049,9 @@ let () = with_test_entry (fun () ->
           ; Render.content ~heading:2 "Property heading\nProperty body"
           ; Render.content "Before break\n**Bold after break**"
           ; Render.content "### **Bold heading\nBold continuation**"
-          ; Render.content "Prose before code\n~~~text\n**Literal code**\n~~~" ])
+          ; Render.content "Prose before code\n~~~text\n**Literal code**\n~~~"
+          ; Render.content "### <del>Struck heading\nStruck continuation</del>"
+          ; Render.content ~heading:2 "<mark>Marked heading\nMarked continuation</mark>" ])
   in
   Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
     ignore (Lui_app.start app);
@@ -3089,7 +3091,17 @@ let () = with_test_entry (fun () ->
       (Option.bind (node "Bold heading") (Text_engine.inherited_weight store) = Some 900
        && below "Bold heading" "Bold continuation" (Some 700));
     check "A tilde fence after prose preserves the literal code"
-      (Option.is_some (node "**Literal code**\n")));
+      (Option.is_some (node "**Literal code**\n"));
+    check "HTML strike around a heading break retains body layout and formatting"
+      (below "Struck heading" "Struck continuation" None
+       && Option.bind (node "Struck continuation")
+            (fun id -> Text_engine.inherited_str store id "text-decoration")
+          = Some "line-through");
+    check "HTML highlight around a heading break retains body layout and formatting"
+      (below "Marked heading" "Marked continuation" None
+       && Option.bind (node "Marked continuation")
+            (fun id -> Text_engine.inherited_str store id "background")
+          = Some "var(--ls-page-mark-bg-color,#fef3ac)"));
   print_endline "native multiline title text: OK")
 
 let () = with_test_entry (fun () ->

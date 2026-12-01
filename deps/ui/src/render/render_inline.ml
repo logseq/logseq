@@ -2671,7 +2671,7 @@ and try_html_tag ~refs ~self ~table s i =
           let dom_tag = match t with "ins" -> "u" | "s" -> "del" | x -> x in
           let piece =
             match dom_tag with
-            | "b" | "strong" | "i" | "em" | "u" ->
+            | "b" | "strong" | "i" | "em" | "u" | "del" | "mark" ->
                 Styled (dom_tag, parse_phrasing ~refs ~self ~table inner)
             | _ -> Inline (emph dom_tag (parse ~refs ~self ~table inner))
           in
