@@ -264,7 +264,8 @@ let apply_outliner_ops args : Wire.t Db_worker_effect.t =
      let operation_opts =
        Cljs_map.dissoc_list opts
          [ "affected-block-uuids"; "editor-row-uuids"; "pending-editor-info"
-         ; "return-updated-blocks?"; "cli/created-block-uuids" ]
+         ; "return-updated-blocks?"; "cli/created-block-uuids"
+         ; "stress/create-tree-uuids" ]
      in
      let apply_started_at = perf_time_ms () in
      let operation_result = Outliner_op.apply_ops conn ops operation_opts in
@@ -315,6 +316,17 @@ let apply_outliner_ops args : Wire.t Db_worker_effect.t =
                created_block_uuids
            in
            (Wire.keyword "cli/created-block-ids", Wire.Array ids) :: result
+     in
+     let response =
+       match Cljs_map.get opts "stress/create-tree-uuids" with
+       | None -> response
+       | Some uuids ->
+           let snapshot =
+             Wire.Map
+               ((Wire.keyword "stress/returned-result", Wire.Bool (operation_result <> Wire.Nil))
+                :: Plain_value.stress_uuid_snapshot db_after uuids)
+           in
+           (Wire.keyword "stress/create-tree-apply", snapshot) :: response
      in
      let response =
        response
