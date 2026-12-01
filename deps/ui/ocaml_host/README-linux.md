@@ -39,34 +39,47 @@ placing the panel at the bottom-left of the window. If you see this, relaunch
 with `SDL_IME_IMPLEMENTED_UI` unset. The opt-in was tested with IBus and
 libpinyin on X11.
 
-## Embedded video
+## Video playback
 
-Web embeds require the system WebKitGTK runtime on X11. On Wayland, install
-both the WPE WebKit runtime and the WPEBackend-fdo runtime.
+Imported local audio and video use GStreamer. HTTP(S) video links and
+hosted players such as YouTube use the system WebKit runtime, which can
+load decoders from the same GStreamer installation. On X11, install
+WebKitGTK. On Wayland, install WPE WebKit and WPEBackend-fdo.
 
-If an embedded YouTube player stays black or never starts playing, check
-whether your system WebKit can load an H.264 decoder. On Debian and Ubuntu,
-install the GStreamer libav plugin, then fully quit and relaunch Logseq.
+An MP4 can contain H.264 video and AAC audio. If an MP4 fails to play or
+an embedded player stays on a still frame, check for both decoders. On
+Debian and Ubuntu, install the distribution's GStreamer libav plugin,
+then fully quit and relaunch Logseq.
 
 ```sh
 sudo apt install gstreamer1.0-libav
 ```
 
-WebKit loads the decoder from the system GStreamer installation. If the
-problem persists, run `gst-inspect-1.0 avdec_h264` to check whether GStreamer
-can find the decoder supplied by libav. On Debian and Ubuntu, the
-`gstreamer1.0-tools` package provides this diagnostic command. If the decoder
-is listed and the video still fails, try the same video in your browser.
+On Debian and Ubuntu, `gstreamer1.0-tools` provides the diagnostic commands.
+With the libav plugin installed, both commands should list a decoder.
+If the decoders are present and an HTTP(S) video still stalls, compare
+the same URL in a browser that uses system WebKit.
+
+```sh
+gst-inspect-1.0 avdec_h264
+gst-inspect-1.0 avdec_aac
+```
 
 ## Packaging
 
-The experimental native Linux build produces a directory bundle. It uses
-the distribution's WebKit, GStreamer, and FFmpeg stack. A Debian or Ubuntu
-package for this host should declare `Recommends: gstreamer1.0-libav` so a
-normal install includes the decoder while the host can still run without
-embedded playback. [Debian package relationships](https://www.debian.org/doc/debian-policy/ch-relationships.html)
+The experimental native Linux build produces a directory bundle without
+a package-manager manifest. It uses the distribution's WebKit,
+GStreamer, and codec plugins. The Linux Electron release has a separate
+build and media stack. A future Debian or Ubuntu package for the native
+host can declare `Recommends: gstreamer1.0-libav` to have the package
+manager install the distro plugin by default when available.
+[Debian package relationships](https://www.debian.org/doc/debian-policy/ch-relationships.html)
 
-The distro plugin links to distro-specific FFmpeg and GStreamer libraries.
-Redistributing those binaries would require a compatible library set and
-review of the exact FFmpeg build's license obligations and codec patent
-rights for the intended distribution. [GStreamer licensing](https://gstreamer.freedesktop.org/documentation/frequently-asked-questions/licensing.html) · [FFmpeg legal](https://ffmpeg.org/legal.html)
+The distro plugin links to that distribution's FFmpeg and GStreamer
+libraries. If Logseq distributes codec binaries itself, the release
+maintainer is responsible for matching those libraries and meeting the
+notice and source obligations of the exact builds shipped. FFmpeg build
+options can change the applicable license. H.264 and AAC patent rights
+are a separate question and depend on the intended distribution and
+jurisdictions.
+[GStreamer licensing](https://gstreamer.freedesktop.org/documentation/frequently-asked-questions/licensing.html) · [FFmpeg legal](https://ffmpeg.org/legal.html)
