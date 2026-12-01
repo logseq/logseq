@@ -249,6 +249,7 @@ let spawn_daemon (repo : string) =
   Unix.close devnull;
   Unix.close log_fd;
   let pid = Platform_native.process_id process in
+  boot_mark ("daemon spawned pid=" ^ string_of_int pid);
   let exited = Atomic.make false in
   (* Reap daemon children that exit while this host is still running;
      the waiter does not otherwise affect the daemon's intentional
@@ -266,8 +267,19 @@ let spawn_daemon (repo : string) =
           in
           reap ())
        ());
-  (* poll server-list for our pid *)
-  let deadline = Unix.gettimeofday () +. 15. in
+  (* A first Windows launch can spend over 15 seconds before the worker
+     opens the graph and publishes its port. Reuse the live child during
+     that startup window, and report early process exits immediately. *)
+  let timeout_s = if Sys.win32 then 30 else 15 in
+  let elapsed_since_spawn = Mtime_clock.elapsed_ns () in
+  let deadline =
+    Int64.add elapsed_since_spawn (Int64.mul (Int64.of_int timeout_s) 1_000_000_000L)
+  in
+  let fail_startup reason =
+    failwith
+      ("db-worker daemon " ^ reason ^ " (pid " ^ string_of_int pid
+       ^ "); see " ^ log_path)
+  in
   let rec poll () =
     match port_for_pid pid with
     | Some port ->
@@ -275,15 +287,12 @@ let spawn_daemon (repo : string) =
           ("daemon up pid=" ^ string_of_int pid ^ " port="
            ^ string_of_int port);
         (pid, port, "http://127.0.0.1:" ^ string_of_int port)
+    | None when Atomic.get exited -> fail_startup "exited before publishing a port"
+    | None when Mtime_clock.elapsed_ns () >= deadline ->
+        fail_startup ("did not publish a port within " ^ string_of_int timeout_s ^ "s")
     | None ->
-        if Unix.gettimeofday () > deadline then
-          failwith
-            ("db-worker daemon did not publish a port (pid "
-            ^ string_of_int pid ^ "); see " ^ log_path)
-        else begin
-          Unix.sleepf 0.002;
-          poll ()
-        end
+        Unix.sleepf 0.002;
+        poll ()
   in
   poll (), exited
 
