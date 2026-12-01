@@ -291,17 +291,15 @@ type env =
 
 (* Keep structural children from the live tree; canonical embed children
    have already been loaded by fill_embeds and must remain authoritative. *)
-let node_for env uuid : Model.block option =
-  match Hashtbl.find_opt env.canon_nodes uuid with
-  | Some n -> (
-      match Hashtbl.find_opt env.idx_nodes uuid with
-      | Some old ->
-          Some
-            { n with
-              Model.block_children = old.Model.block_children
-            }
-      | None -> Some n)
-  | None -> Hashtbl.find_opt env.idx_nodes uuid
+let node_for ~incoming env uuid : Model.block option =
+  let old =
+    match Hashtbl.find_opt env.idx_nodes uuid with
+    | Some _ as local -> local
+    | None -> SMap.find_opt uuid incoming in
+  match Hashtbl.find_opt env.canon_nodes uuid, old with
+  | Some n, Some old -> Some { n with Model.block_children = old.Model.block_children }
+  | (Some _ as canonical), None -> canonical
+  | None, old -> old
 
 (* upserted children must be renderable — membership patches include
    closed-value/property-created blocks that never paint *)
@@ -336,7 +334,7 @@ let[@tail_mod_cons] rec merge_child_upserts kept upserts =
         old :: merge_child_upserts rest upserts
       else block :: merge_child_upserts kept next
 
-let splice_membership env (pt : patch) cur =
+let splice_membership ~incoming env (pt : patch) cur =
   let upsert_uuids = SSet.of_list (List.map fst pt.upsert) in
   let kept =
     List.filter (fun (block : Model.block) ->
@@ -353,7 +351,7 @@ let splice_membership env (pt : patch) cur =
     pt.upsert
     |> List.stable_sort (fun (u1, o1) (u2, o2) -> compare_child_key u1 o1 u2 o2)
     |> List.filter_map (fun (uuid, order) ->
-         match node_for env uuid with
+         match node_for ~incoming env uuid with
          | Some block when renderable env uuid block -> Some (uuid, order, block)
          | Some _ -> None
          | None ->
@@ -367,8 +365,8 @@ let splice_membership env (pt : patch) cur =
 
 (* rebuild the children list under [parent_key] — [parent_key] is the
    parent block's uuid, or the page uuid for the top-level list *)
-let rec splice_children ?(links = ISet.empty) env parent_key (cur : Model.block list)
-    (child_level : int) : Model.block list =
+let rec splice_children ?(links = ISet.empty) ?(incoming = SMap.empty)
+    env parent_key (cur : Model.block list) (child_level : int) : Model.block list =
   let cur =
     match
       Option.bind parent_key (fun k -> SMap.find_opt k env.p.patches)
@@ -377,7 +375,7 @@ let rec splice_children ?(links = ISet.empty) env parent_key (cur : Model.block 
         (match parent_key with
          | Some k -> Hashtbl.replace env.consumed k ()
          | None -> ());
-        splice_membership env pt cur
+        splice_membership ~incoming env pt cur
     | None -> cur
   in
   (* content update in place + recurse — map_share keeps list/node
@@ -415,7 +413,7 @@ let rec splice_children ?(links = ISet.empty) env parent_key (cur : Model.block 
       let children' =
         match c.Model.block_uuid with
         | Some u ->
-            splice_children ~links env (Some u) c.Model.block_children
+            splice_children ~links ~incoming env (Some u) c.Model.block_children
               (c.Model.block_level + 1)
         | None -> c.Model.block_children
       in
@@ -425,7 +423,7 @@ let rec splice_children ?(links = ISet.empty) env parent_key (cur : Model.block 
          row's own patch a second time *)
       let embed_children' =
         if loop_linked then [] else
-        splice_children ~links env None c.Model.block_embed_children
+        splice_children ~links ~incoming env None c.Model.block_embed_children
           (c.Model.block_level + 1)
       in
       let c =
@@ -600,7 +598,7 @@ let coalesce_root_insertions ~is_root deltas =
    contiguous with our materialized rev; the op-response path passes
    ~strict:false — its patches are absolute set-ops from a tx we just
    ran, and a non-contiguous base self-heals through the next broadcast *)
-let materialize_page ~strict ~epoch (h : helpers) (page : Model.page) (p : parsed) =
+let materialize_page ?(incoming = SMap.empty) ~strict ~epoch (h : helpers) (page : Model.page) (p : parsed) =
   if epoch <> !materialization_epoch || already_applied p.rev then Ui_task.resolve Unchanged
   else if not (delta_touches_parsed p page) then
     Ui_task.resolve Unchanged
@@ -668,7 +666,7 @@ let materialize_page ~strict ~epoch (h : helpers) (page : Model.page) (p : parse
     let top =
       let links = Option.fold ~none:ISet.empty ~some:ISet.singleton page.Model.page_db_id in
       renumber_tree
-        (splice_children ~links env root_key page.Model.page_blocks 1)
+        (splice_children ~links ~incoming env root_key page.Model.page_blocks 1)
     in
     (* a patch whose parent is not in this tree is foreign (a
        cross-page move's other end, another route's children) — not
@@ -720,13 +718,42 @@ let apply_to_page ?(strict = true) h page delta =
        | Unchanged | Failed -> ());
       Ui_task.resolve applied)
 
+(* A canonical upsert can omit unchanged child lists. Find the old
+   occurrence under the parent that removed it, before materializing
+   either journal. This lookup is only used for membership upserts. *)
+let incoming_subtrees p pages =
+  if SMap.cardinal p.patches < 2 then SMap.empty
+  else
+    let upserts = SMap.fold (fun _ patch acc ->
+      List.fold_left (fun acc (uuid, _) -> SSet.add uuid acc) acc patch.upsert)
+      p.patches SSet.empty in
+    let sources = SMap.filter_map (fun _ patch ->
+      let removed = SSet.inter patch.remove upserts in
+      if SSet.is_empty removed then None else Some removed) p.patches in
+    if SMap.is_empty sources then SMap.empty
+    else
+      let rec collect acc parent blocks =
+        let removed = Option.bind parent (fun uuid -> SMap.find_opt uuid sources) in
+        List.fold_left (fun acc (block : Model.block) ->
+          let acc = match removed, block.block_uuid with
+            | Some removed, Some uuid when SSet.mem uuid removed -> SMap.add uuid block acc
+            | _ -> acc in
+          collect acc block.block_uuid block.block_children)
+          acc blocks in
+      List.fold_left (fun acc ((page : Model.page), _) ->
+        collect acc page.page_uuid page.page_blocks)
+        SMap.empty pages
+
 (* A renderer delta can move a block between loaded journals. Materialize
    every touched day before recording its shared revision. *)
 let apply_journal_batch ~strict pages delta =
   let epoch = !materialization_epoch in
   match parse delta with
   | None -> Ui_task.resolve Failed
-  | Some p ->
+  | Some p when not (already_applied p.rev) ->
+      let incoming = match pages with
+        | _ :: _ :: _ -> incoming_subtrees p pages
+        | _ -> SMap.empty in
       let rec go acc updated = function
         | _ when epoch <> !materialization_epoch || already_applied p.rev -> Ui_task.resolve Unchanged
         | [] ->
@@ -736,13 +763,14 @@ let apply_journal_batch ~strict pages delta =
                  record_delta h p;
                  Ui_task.resolve (Applied (List.rev acc)))
         | (page, h) :: rest ->
-            let* applied = materialize_page ~strict ~epoch h page p in
+            let* applied = materialize_page ~incoming ~strict ~epoch h page p in
             (match applied with
              | Applied page' -> go (page' :: acc) (Some h) rest
              | Unchanged -> go (page :: acc) updated rest
              | Failed -> Ui_task.resolve Failed)
       in
       go [] None pages
+  | Some _ -> Ui_task.resolve Unchanged
 
 let apply_to_journals ?(strict = true) mk_helpers journals delta =
   let pages = List.map (fun page -> page, mk_helpers page) journals in
