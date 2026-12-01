@@ -16,6 +16,20 @@ module Shell = struct
   include Lui_shell_linux
 
   let pump () = ignore (Lui_shell_linux.pump ())
+
+  let close_pending () =
+    (* GTK runs a nested loop on this thread. Pump SDL so the window manager
+       gets a response, and leave close events queued for normal shutdown. *)
+    Lui_sdl3.pump_events ();
+    let open Sdl3.Sdl in
+    Event.has event_quit || Event.has event_window_close_requested
+
+  let open_dialog ?dirs ?files ?multi ?filters () =
+    Lui_shell_linux.open_dialog ?dirs ?files ?multi ?filters
+      ~should_cancel:close_pending ()
+
+  let save_dialog ?default_name () =
+    Lui_shell_linux.save_dialog ?default_name ~should_cancel:close_pending ()
 end
 
 module Accessibility = struct
