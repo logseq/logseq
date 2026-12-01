@@ -17,41 +17,42 @@
                       [:db/add :logseq.class/Journal :logseq.property.journal/title-format "yyyy-MM-dd EEEE"]
                       {:db/id -1 :block/title "stale" :block/name "2024-12-16" :block/journal-day 20241216 :block/tags :logseq.class/Journal}
                       {:db/id -2 :block/title "stale" :block/name "2024-12-17" :block/journal-day 20241217 :block/tags :logseq.class/Journal}
-                      {:block/title "2024-12-17 Tuesday" :block/name "2024-12-17 tuesday"}])
+                      {:block/title "2024-12-17 Tuesday"
+                       :block/name "2024-12-17 tuesday"
+                       :block/tags :logseq.class/Page}])
     (ldb/register-transact-pipeline-fn! worker-pipeline/transact-pipeline)
     (try
       (db-migrate/migrate conn)
       (let [journal-id (:e (first (d/datoms @conn :avet :block/journal-day 20241216)))
             collision-id (:e (first (d/datoms @conn :avet :block/journal-day 20241217)))]
         (is (= "2024-12-16 Monday" (stored journal-id :block/title)))
-        (is (= "2024-12-16" (stored journal-id :block/name))
-            "migration does not rewrite journal :block/name")
+        (is (= "2024-12-16 monday" (stored journal-id :block/name)))
         (is (= "2024-12-17 Tuesday" (stored collision-id :block/title))
             "title repair is not skipped when a page occupies the formatted name")
-        (is (= "2024-12-17" (stored collision-id :block/name)))
+        (is (= "2024-12-17 tuesday" (stored collision-id :block/name)))
         (is (nil? (db-migrate/migrate conn))))
       (finally (ldb/register-transact-pipeline-fn! identity)))))
 
-(deftest migrate-65-37-repairs-stale-titles-after-name-collision-skip
+(deftest migrate-65-38-repairs-stale-journal-names
   (let [conn (d/create-conn db-schema/schema)
         stored #(-> (d/datoms @conn :eavt %1 %2) first :v)]
     (d/transact! conn (sqlite-create-graph/build-db-initial-data ""))
-    (d/transact! conn [{:db/ident :logseq.kv/schema-version :kv/value {:major 65 :minor 36}}
+    (d/transact! conn [{:db/ident :logseq.kv/schema-version :kv/value {:major 65 :minor 37}}
                       [:db/add :logseq.class/Journal :logseq.property.journal/title-format "yyyy-MM-dd EEEE"]
-                      {:block/title "Dec 18th, 2024"
+                      {:block/title "2024-12-18 Wednesday"
                        :block/name "dec 18th, 2024"
                        :block/journal-day 20241218
                        :block/tags :logseq.class/Journal}
                       {:block/title "2024-12-18 Wednesday"
-                       :block/name "2024-12-18 wednesday"}])
+                       :block/name "2024-12-18 wednesday"
+                       :block/tags :logseq.class/Page}])
     (db-migrate/migrate conn)
     (let [journal-id (:e (first (d/datoms @conn :avet :block/journal-day 20241218)))
-          page-id (:e (first (d/datoms @conn :avet :block/name "2024-12-18 wednesday")))]
-      (is (= {:major 65 :minor 37}
+          page-id (:db/id (ldb/get-case-page @conn "2024-12-18 Wednesday"))]
+      (is (= {:major 65 :minor 38}
              (:kv/value (d/entity @conn :logseq.kv/schema-version))))
-      (is (= "2024-12-18 Wednesday" (stored journal-id :block/title))
-          "65.37 rewrites titles skipped by the 65.36 name occupancy check")
-      (is (= "dec 18th, 2024" (stored journal-id :block/name)))
+      (is (= "2024-12-18 Wednesday" (stored journal-id :block/title)))
+      (is (= "2024-12-18 wednesday" (stored journal-id :block/name)))
       (is (= "2024-12-18 Wednesday" (stored page-id :block/title)))
       (is (not= journal-id page-id)))))
 
@@ -63,11 +64,10 @@
                       {:block/title "2024/01/02" :block/name "2024/01/02" :block/journal-day 20240102 :block/tags :logseq.class/Journal}
                       {:block/title "2024/02/01" :block/name "2024/02/01" :block/journal-day 20240201 :block/tags :logseq.class/Journal}])
     (db-migrate/migrate conn)
-    (doseq [[day title name] [[20240102 "2024/02/01" "2024/01/02"]
-                              [20240201 "2024/01/02" "2024/02/01"]]]
+    (doseq [[day title] [[20240102 "2024/02/01"]
+                         [20240201 "2024/01/02"]]]
       (let [journal (ldb/get-journal-page-by-day @conn day)]
-        (is (= name (:block/name journal))
-            "migration leaves journal :block/name unchanged")
+        (is (= title (:block/name journal)))
         (is (= title (:v (first (d/datoms @conn :eavt (:db/id journal) :block/title)))))))))
 
 (defn- entities-with

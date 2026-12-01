@@ -582,11 +582,11 @@
       (let [journal (ldb/get-journal-page-by-day @conn 20240102)
             collision (ldb/get-journal-page-by-day @conn 20240103)]
         (is (= "2024/01/02" (:block/title journal)))
-        (is (= (default-journal-name 20240102) (:block/name journal)))
+        (is (= "2024/01/02" (:block/name journal)))
         (is (= #uuid "00000001-2024-0102-0000-000000000000" (:block/uuid journal)))
         (is (= "2024/01/03" (:block/title collision))
             "import still formats journal titles even when the formatted name is occupied")
-        (is (= (default-journal-name 20240103) (:block/name collision)))
+        (is (= "2024/01/03" (:block/name collision)))
         (is (= "2024/01/04" (:block/title (ldb/get-journal-page-by-day @conn 20240104))))
         (is (= "2024/01/04" (:block/name (ldb/get-journal-page-by-day @conn 20240201))))
         (is (not= (:db/id collision) (:db/id (ldb/get-page @conn "2024/01/03")))))
@@ -1017,7 +1017,7 @@
       (finally
         (ldb/register-transact-pipeline-fn! identity)))))
 
-(deftest journal-title-format-change-updates-stored-titles-not-names-test
+(deftest journal-title-format-change-updates-stored-titles-and-names-test
   (let [conn (db-test/create-conn-with-blocks
               [{:page {:build/journal 20241216}}
                {:page {:build/journal 20241217}}
@@ -1036,11 +1036,8 @@
             report (ldb/transact! conn format-tx)]
         (is (= ["2024-12-16 Monday" "2024-12-17 Tuesday" "2024-12-18 Wednesday"]
                (mapv stored-title [journal other collision])))
-        (is (= [(default-journal-name 20241216)
-                (default-journal-name 20241217)
-                (default-journal-name 20241218)]
-               (mapv stored-name [journal other collision]))
-            "Format change does not rewrite journal :block/name")
+        (is (= ["2024-12-16 monday" "2024-12-17 tuesday" "2024-12-18 wednesday"]
+               (mapv stored-name [journal other collision])))
         (is (= "2024-12-16 Monday" (:block/title (d/entity @conn (:db/id journal)))))
         (is (= "2024-12-16 Monday" (:block/raw-title (d/entity @conn (:db/id journal)))))
         (is (= "2024-12-18 Wednesday" (:block/title (d/entity @conn (:db/id collision)))))
@@ -1070,13 +1067,11 @@
                                                        :logseq.property.journal/title-format "yyyy/MM/dd"]]]
                                 {})
         (is (= ["2024/12/16" "2024/12/17" "2024/12/18"] (mapv stored-title [journal other collision])))
-        (is (= [(default-journal-name 20241216)
-                (default-journal-name 20241217)
-                (default-journal-name 20241218)]
+        (is (= ["2024/12/16" "2024/12/17" "2024/12/18"]
                (mapv stored-name [journal other collision]))))
       (finally (ldb/register-transact-pipeline-fn! identity)))))
 
-(deftest journal-title-format-name-stays-default-on-swap-test
+(deftest journal-title-format-name-swap-test
   (let [conn (db-test/create-conn-with-blocks [{:page {:build/journal 20240102}}
                                                {:page {:build/journal 20240201}}])
         journals (mapv #(ldb/get-journal-page-by-day @conn %) [20240102 20240201])
@@ -1084,10 +1079,10 @@
     (ldb/register-transact-pipeline-fn! worker-pipeline/transact-pipeline)
     (try
       (ldb/transact! conn [[:db/add :logseq.class/Journal :logseq.property.journal/title-format "yyyy/MM/dd"]])
-      (is (= [(default-journal-name 20240102) (default-journal-name 20240201)] (names)))
+      (is (= ["2024/01/02" "2024/02/01"] (names)))
       (is (= ["2024/01/02" "2024/02/01"] (mapv #(raw-block-title @conn %) journals)))
       (ldb/transact! conn [[:db/add :logseq.class/Journal :logseq.property.journal/title-format "yyyy/dd/MM"]])
-      (is (= [(default-journal-name 20240102) (default-journal-name 20240201)] (names)))
+      (is (= ["2024/02/01" "2024/01/02"] (names)))
       (is (= ["2024/02/01" "2024/01/02"] (mapv #(raw-block-title @conn %) journals)))
       (is (= 20240102 (:block/journal-day (ldb/get-page @conn "Jan 2nd, 2024"))))
       (is (= 20240201 (:block/journal-day (ldb/get-page @conn "Feb 1st, 2024"))))
@@ -1096,7 +1091,7 @@
       (finally (ldb/register-transact-pipeline-fn! identity)))))
 
 (deftest preferred-date-format-updates-all-journal-headings-test
-  (testing "existing and new journals all display the new format; names stay default"
+  (testing "existing and new journals use the new format in headings and stored names"
     (let [conn (db-test/create-conn-with-blocks
                 [{:page {:build/journal 20261129}}
                  {:page {:build/journal 20261128}}
@@ -1129,15 +1124,13 @@
                     (map :block/title)
                     set))
             "CLI list page --journal-only shows the new format")
-        (is (= (mapv default-journal-name days)
-               (mapv #(:block/name (d/entity @conn (:db/id %))) journals))
-            "existing journal :block/name stays on the default formatter")
+        (is (= expected-titles
+               (mapv #(:block/name (d/entity @conn (:db/id %))) journals)))
         (let [[_ page-uuid] (outliner-page/create! conn "Dec 1st, 2026" {:journal? true})
               created (d/entity @conn [:block/uuid page-uuid])]
           (is (= "2026-12-01" (:block/title created)))
           (is (= "2026-12-01" (raw-block-title @conn created)))
-          (is (= (default-journal-name 20261201) (:block/name created))
-              "journals created after the format change keep the default :block/name"))
+          (is (= "2026-12-01" (:block/name created))))
         (finally (ldb/register-transact-pipeline-fn! identity)))))
   (testing "display headings follow the new format even if stored titles were not rewritten"
     (let [conn (db-test/create-conn-with-blocks [{:page {:build/journal 20261118}}])
@@ -1167,7 +1160,7 @@
     (is (= (:db/id page) (:db/id (ldb/get-page @conn "2021Q4"))))
     (is (= (:db/id journal) (:db/id (ldb/get-page @conn "20.01.2004"))))))
 
-(deftest create-journal-page-name-uses-default-formatter-test
+(deftest create-journal-page-name-uses-current-formatter-test
   (let [conn (db-test/create-conn)]
     (d/transact! conn [[:db/add :logseq.class/Journal :logseq.property.journal/title-format "yyyy-MM-dd EEEE"]])
     (let [[_ page-uuid] (outliner-page/create! conn "Dec 16th, 2024" {:journal? true})
@@ -1176,8 +1169,7 @@
           expected-title (date-time-util/int->journal-title journal-day "yyyy-MM-dd EEEE")]
       (is (= expected-title (:block/title page))
           "Journal title follows configured title format")
-      (is (= (default-journal-name journal-day) (:block/name page))
-          "Journal block/name stays on the default formatter"))))
+      (is (= "2024-12-16 monday" (:block/name page))))))
 
 (deftest get-case-page-prefers-ordinary-page-over-journal-title-test
   (let [conn (db-test/create-conn-with-blocks
@@ -1261,7 +1253,6 @@
           tomorrow (date-time-util/ms->journal-day (+ (js/Date.now) (* 24 60 60 1000)))
           journal-title-format "yyyy-MM-dd"
           expected-tomorrow-title (date-time-util/int->journal-title tomorrow journal-title-format)
-          expected-tomorrow-name (default-journal-name tomorrow)
           conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
                  [{:page {:build/journal today}
@@ -1297,7 +1288,7 @@
               raw-title (raw-block-title @conn inserted-block)]
           (is (some? tomorrow-page))
           (is (= expected-tomorrow-title (:block/title tomorrow-page)))
-          (is (= expected-tomorrow-name (:block/name tomorrow-page)))
+          (is (= expected-tomorrow-title (:block/name tomorrow-page)))
           (is (some? inserted-block))
           (is (= expected-raw-title raw-title))
           (is (= (str "date " (page-ref/->page-ref (:block/title tomorrow-page)))
@@ -1388,7 +1379,6 @@
         tomorrow (date-time-util/ms->journal-day (+ (js/Date.now) (* 24 60 60 1000)))
         journal-title-format "yyyy-MM-dd"
         expected-tomorrow-title (date-time-util/int->journal-title tomorrow journal-title-format)
-        expected-tomorrow-name (default-journal-name tomorrow)
         conn (db-test/create-conn-with-blocks
               {:pages-and-blocks
                [{:page {:build/journal today}
@@ -1416,7 +1406,7 @@
             raw-title (raw-block-title @conn inserted-block)]
         (is (some? tomorrow-page))
         (is (= expected-tomorrow-title (:block/title tomorrow-page)))
-        (is (= expected-tomorrow-name (:block/name tomorrow-page)))
+        (is (= expected-tomorrow-title (:block/name tomorrow-page)))
         (is (some? inserted-block))
         (is (= expected-raw-title raw-title))
         (is (= (str "auto " (page-ref/->page-ref (:block/title tomorrow-page)))

@@ -1,7 +1,7 @@
 (ns logseq.db.common.journal
-  "Journal title updates for configured title formats.
-  :block/name stays on the default formatter (MMM do, yyyy)."
+  "Journal title and name updates for configured title formats."
   (:require [datascript.core :as d]
+            [logseq.common.util :as common-util]
             [logseq.common.util.date-time :as date-time-util]
             [logseq.db.frontend.entity-util :as entity-util]))
 
@@ -12,19 +12,20 @@
       date-time-util/default-journal-title-formatter))
 
 (defn title-format-values
-  "Return formatted journal titles, optionally scoped to ids.
-  Does not propose :block/name changes; journal names stay on the default formatter."
+  "Return formatted journal titles and normalized names, optionally scoped to ids."
   [db & [journal-ids]]
   (let [formatter (title-format db)]
     (into {}
           (keep (fn [{:keys [e v]}]
                   (when (and (or (nil? journal-ids) (contains? journal-ids e))
                              (entity-util/journal? (d/entity db e)))
-                    [e {:block/title (date-time-util/int->journal-title v formatter)}])))
+                    (let [title (date-time-util/int->journal-title v formatter)]
+                      [e {:block/title title
+                          :block/name (common-util/page-name-sanity-lc title)}]))))
           (d/datoms db :avet :block/journal-day))))
 
 (defn title-format-tx
-  "Generate changed title datoms, optionally scoped to ids."
+  "Generate changed journal title and name datoms, optionally scoped to ids."
   [db & [journal-ids]]
   (mapcat (fn [[e attrs]]
             (keep (fn [[attr value]]

@@ -573,7 +573,7 @@
       (is (= "yyyy/MM/dd" (:logseq.property.journal/title-format (d/entity @conn :logseq.class/Journal))))
       (let [journal (ldb/get-journal-page-by-day @conn 20240102)]
         (is (= "2024/01/02" (:block/title journal)))
-        (is (= "jan 2nd, 2024" (:block/name journal))))
+        (is (= "2024/01/02" (:block/name journal))))
       (finally
         (reset! ldb/*transact-pipeline-fn previous-pipeline)))))
 

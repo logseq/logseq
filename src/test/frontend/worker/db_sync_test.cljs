@@ -2519,7 +2519,8 @@
           tx-id-before (:block/tx-id journal)
           journal-class (d/entity @conn :logseq.class/Journal)
           title-format "EEE, dd.MM.yyyy"
-          title "Fri, 14.03.2025"]
+          title "Fri, 14.03.2025"
+          page-name "fri, 14.03.2025"]
       (reset! ldb/*transact-pipeline-fn worker-pipeline/transact-pipeline)
       (with-datascript-conns conn client-ops-conn
         (fn []
@@ -2528,12 +2529,16 @@
            nil
            [{:tx-data [[:db/add (:db/id journal-class)
                         :logseq.property.journal/title-format title-format]
-                       [:db/add (:db/id journal) :block/title title]]}])
+                       [:db/add (:db/id journal) :block/title title]
+                       [:db/add (:db/id journal) :block/name page-name]]}])
           (is (= title-format
                  (:logseq.property.journal/title-format
                   (d/entity @conn :logseq.class/Journal))))
           (is (= title
                  (:block/title
+                  (db-test/find-journal-by-journal-day @conn 20250314))))
+          (is (= page-name
+                 (:block/name
                   (db-test/find-journal-by-journal-day @conn 20250314))))
           (is (not= tx-id-before
                     (:block/tx-id

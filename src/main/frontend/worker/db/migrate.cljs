@@ -123,12 +123,6 @@
              [[:db/retract (:db/id class) :block/order (:block/order class)]]))))
       [:logseq.class/Comments :logseq.class/Comment]))))
 
-(defn- repair-journal-titles
-  "Rewrite stored journal :block/title to the current title-format.
-  :block/name stays on the default formatter."
-  [db]
-  (db-journal/title-format-tx db))
-
 (def schema-version->updates
   "A vec of tuples defining datascript migrations. Each tuple consists of the
    schema version integer and a migration map. A migration map can have keys of :properties, :classes
@@ -176,8 +170,9 @@
    ["65.35" {:delete-properties [:block/scheduled :block/deadline :block/marker
                                  :block/priority :block/properties-text-values
                                  :block/invalid-properties]}]
-   ["65.36" {:fix repair-journal-titles}]
-   ["65.37" {:fix repair-journal-titles}]])
+   ["65.36" {:fix db-journal/title-format-tx}]
+   ["65.37" {:fix db-journal/title-format-tx}]
+   ["65.38" {:fix db-journal/title-format-tx}]])
 
 (let [[major minor] (last (sort (map (comp (juxt :major :minor) db-schema/parse-schema-version first)
                                      schema-version->updates)))]
