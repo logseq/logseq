@@ -55,17 +55,20 @@ let test_publish_linear_png () =
        0Gp0tZUmcL0ADDVszdF+f4Nnd/rC8Kvlkv1ZewUyD8DVBTBdBoZ3vwBQ/GTO" in
   let png = Buffer.create 512 in
   Buffer.add_string png "\x89PNG\r\n\x1a\n";
-  Host_png.chunk png "IHDR" (Bytes.of_string "\000\000\000\003\000\000\000\001\016\006\000\000\000");
+  Host_png.chunk png "IHDR" (Bytes.of_string "\000\000\000\003\000\000\000\002\016\006\000\000\000");
   Host_png.chunk png "iCCP" (Bytes.of_string ("Linear RGB\000\000" ^ profile));
-  (* Filter 0 followed by three opaque 16-bit RGBA pixels: 0, 64, and 128. *)
-  let row = Bytes.make 25 '\000' in
-  List.iteri (fun x value ->
-    let offset = 1 + x * 8 in
-    for channel = 0 to 2 do
-      Bytes.set_uint16_be row (offset + channel * 2) value
-    done;
-    Bytes.set_uint16_be row (offset + 6) 65535) [0; 64; 128];
-  Host_png.chunk png "IDAT" (Bytes.of_string (Host_png.deflate_stored row));
+  let pixels = Bytes.make 50 '\000' in
+  let write_row row alpha values =
+    List.iteri (fun x value ->
+      let offset = row * 25 + 1 + x * 8 in
+      for channel = 0 to 2 do
+        Bytes.set_uint16_be pixels (offset + channel * 2) value
+      done;
+      Bytes.set_uint16_be pixels (offset + 6) alpha) values
+  in
+  write_row 0 65535 [0; 64; 128];
+  write_row 1 32768 [65535; 0; 65535];
+  Host_png.chunk png "IDAT" (Bytes.of_string (Host_png.deflate_stored pixels));
   Host_png.chunk png "IEND" Bytes.empty;
   let encoded = Host_image.publish_variant ~mime:"image/png" ~size:1024
       (Buffer.to_bytes png) |> Option.get in
@@ -73,7 +76,11 @@ let test_publish_linear_png () =
   check "Published 16-bit linear PNG preserves sRGB shadow detail"
     (List.for_all (fun (index, expected) ->
        abs (Bytes.get_uint8 image.Lui_scene.ipix index - expected) <= 1)
-       [0, 0; 4, 3; 8, 6])
+       [0, 0; 4, 3; 8, 6]);
+  check "Published 16-bit linear PNG preserves the second row and its alpha"
+    (image.Lui_scene.iw = 3 && image.ih = 2 &&
+     List.for_all (fun (index, expected) -> Bytes.get_uint8 image.ipix index = expected)
+       [12, 128; 15, 128; 16, 0; 19, 128; 20, 128; 23, 128])
 
 let test_publish_image_uploads () =
   Asset_store.install_image_variant_encoder Host_image.publish_variant;
