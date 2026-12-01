@@ -78,6 +78,48 @@ These differences are deliberate desktop-host behavior. They should not be count
 
 ## Remaining confirmed gaps or architectural differences
 
+### Native sticky positioning
+
+Logseq sets `position: sticky`, a top inset of `-4px`, and a higher stacking
+order on the Recent sidebar header. Native LUI scrolls the header with the
+list. To reproduce on macOS, open the sidebar in an isolated graph with
+at least 15 recent pages, shorten the window, and scroll the sidebar down.
+
+The signed SDL/Metal build at Logseq `117d7486d4` with LUI `76ba3b54`
+reported these AppKit frames in screen points as `(x, y, width, height)`.
+
+| Scroll checkpoint | Recent header | First row |
+| --- | --- | --- |
+| Before | `(92, 392, 221, 32)` | `(92, 424, 221, 32)` |
+| Partly clipped | `(92, 352, 221, 28)` | `(92, 380, 221, 32)` |
+| Header out of view | `(80, 124, 0, 0)` | `(92, 352, 221, 16)` |
+
+At the partly clipped checkpoint, the header ended exactly where the first
+row began. Once the header scrolled away, the rows were still visible. The
+header and rows did not share a painted point, leaving accessibility hit
+ordering under a pinned header unverified.
+[Runtime evidence](https://app.devin.ai/sessions/080ddc2ca5e04e0e9b04ce829fb74951)
+
+The native flex pass keeps sticky nodes in flow, but the display geometry
+only subtracts ancestor scroll offsets. Sticky placement also needs the
+nearest scrollport and the containing block's live bounds. The scrollport
+determines when the box starts pinning, and the containing block limits
+where it stops. The resulting translation must apply to the header's
+descendants without moving its flow slot or changing the scroll extent.
+
+The LUI window driver and Logseq's SDL host currently compute scroll-shifted
+rectangles independently. Logseq also maintains separate full and incremental
+hit-rectangle refreshes. A paint-only change in LUI would leave Logseq's
+pointer and AppKit geometry in the old locations. A shared placement pass
+would need to publish the same translated geometry to retained paint,
+clipping, hit testing, and popup anchors, and invalidate descendants when
+an ancestor's bounds change. AppKit would also need the painted hit order
+where the pinned header and a row overlap. Its current frame-based walk
+visits semantic children in tree order. An SDK pin alone cannot supply these
+changes to the SDL host, so the native sticky implementation is deferred.
+
+### Other confirmed gaps
+
 | Severity | Area | Current native behavior | Status |
 | --- | --- | --- | --- |
 | Medium | Accessibility tree | macOS application content is exposed through the AppKit accessibility tree; Linux exposes AT-SPI objects with live component bounds and editable text interfaces. The Windows SDL host exposes UI Automation through the window handle. | Basic editable-block activation, keyboard editing persistence, link-only secondary edit actions, and editor text/selection interfaces are implemented across macOS, Linux AT-SPI, and Windows UIA. Remaining gaps include the ordinary keyboard route to the Windows secondary action, first-click focus in cross-site WebView2 iframes, live read-only event nuances, native page-title draft persistence, GTK chooser lifetime, and hardware-backed Wayland validation. |
@@ -737,6 +779,8 @@ GL, compositing, sandbox settings, and host binaries stayed the same.
 The exact codec selected by YouTube remains unverified.
 
 ## Surfaces not tested or only partially tested
+
+- Audible VoiceOver during the macOS editor audit at Logseq `ab868e2290` with LUI `2a674070` remains unverified. macOS and AVFoundation listed no audio device. The VoiceOver capture and a spoken `say` control through the same capture path both measured `-91 dB` peak. VoiceOver captions identified editing and navigation targets, and an external AppKit observer recorded focus returning to the window on editor close. The audible effect of the offscreen title-close value notification remains unverified. [Runtime evidence](https://app.devin.ai/sessions/080ddc2ca5e04e0e9b04ce829fb74951)
 
 - macOS Japanese inline preedit, conversion candidates, exact commit, and cancellation passed. Korean inline composition and Escape behavior also passed. Switching from ABC to Korean 2-Set through the system input menu produced composed `가나다라` on the first attempt and a repeat in TextEdit, Chromium, and a fresh native block editor. An earlier native run that switched input sources programmatically committed `rkskekfk` first and `ㄱㅏㄴㅏㄷㅏㄹㅏ` after reopening the block. The system-menu run did not reproduce those results, and the cause of the programmatic-switch result remains open.
 - A Japanese IME retest on macOS SDL/Metal at Logseq `6f74a9af6e` with LUI `ae2353d7` used an isolated block with 327 committed UTF-16 units across three visual lines. The first explicit Space conversion selected `良い` without moving the segment, and the candidate panel anchored below `良` at the end of line 3 while `い` wrapped to line 4. Automatic Live Conversion suggestions during typing remain unverified. A separate diagnostic build observed AppKit's `firstRectForCharacterRange:actualRange:` request before SDL/OCaml received the updated selection. The request and actual range both reported `(2,11)` with a matching snapshot. A request for `(0,11)` returned `(0,1)` at the soft wrap. After Escape cleared AppKit's mark, the host rejected its stale snapshot before OCaml received the SDL empty edit. [#14272](https://github.com/logseq/logseq/pull/14272) · [Runtime evidence](https://app.devin.ai/sessions/080ddc2ca5e04e0e9b04ce829fb74951)
