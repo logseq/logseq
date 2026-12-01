@@ -20,27 +20,31 @@ let with_server ?(requests=1) respond run =
       let readable,_,_=Unix.select [socket] [] [] 2. in
       if readable=[] then failwith "Native Fetch did not connect";
       let connection,_=Unix.accept ~cloexec:true socket in
-      let input=Unix.in_channel_of_descr connection and output=Unix.out_channel_of_descr connection in
-      Fun.protect ~finally:(fun () -> close_out_noerr output;close_in_noerr input) (fun () ->
-        let request=String.trim (input_line input) in
-        let rec headers collected =
-          let line=String.trim (input_line input) in
-          if line="" then List.rev collected else
-          let colon=String.index line ':' in
-          headers ((String.lowercase_ascii (String.sub line 0 colon),
-            String.trim (String.sub line (colon+1) (String.length line-colon-1)))::collected) in
-        let headers=headers [] in
-        let length=match List.assoc_opt "content-length" headers with None -> 0 | Some value -> int_of_string value in
-        let body=really_input_string input length in
-        received:=(request,headers,body)::!received;
-        let status,extra,response=respond request headers body in
-        Printf.fprintf output "HTTP/1.1 %d Test\r\nConnection: close\r\nContent-Length: %d\r\n%s\r\n%s"
-          status (String.length response) extra response;
-        flush output)
+      let input=Unix.in_channel_of_descr connection in
+      Fun.protect ~finally:(fun () -> close_in_noerr input) (fun () ->
+        let output=Unix.out_channel_of_descr (Unix.dup ~cloexec:true connection) in
+        Fun.protect ~finally:(fun () -> close_out_noerr output) (fun () ->
+          let request=String.trim (input_line input) in
+          let rec headers collected =
+            let line=String.trim (input_line input) in
+            if line="" then List.rev collected else
+            let colon=String.index line ':' in
+            headers ((String.lowercase_ascii (String.sub line 0 colon),
+              String.trim (String.sub line (colon+1) (String.length line-colon-1)))::collected) in
+          let headers=headers [] in
+          let length=match List.assoc_opt "content-length" headers with None -> 0 | Some value -> int_of_string value in
+          let body=really_input_string input length in
+          received:=(request,headers,body)::!received;
+          let status,extra,response=respond request headers body in
+          Printf.fprintf output "HTTP/1.1 %d Test\r\nConnection: close\r\nContent-Length: %d\r\n%s\r\n%s"
+            status (String.length response) extra response;
+          flush output))
     done with failure -> error:=Some failure) () in
   let value=Fun.protect ~finally:(fun () -> Thread.join worker;Unix.close socket)
     (fun () -> run ("http://127.0.0.1:" ^ string_of_int port)) in
-  check "Native Fetch reaches the real server" (!error=None);
+  Option.iter (fun failure ->
+    check (Printf.sprintf "Native Fetch loopback server handled %d/%d requests: %s"
+      (List.length !received) requests (Printexc.to_string failure)) false) !error;
   value,List.rev !received
 
 let test_publish_linear_png () =
