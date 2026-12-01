@@ -156,6 +156,131 @@ let () =
 let bytes_of_hex value =
   Bytes.init (String.length value / 2) (fun index ->
     Char.chr (int_of_string ("0x" ^ String.sub value (index * 2) 2)))
+
+let animation_fixture () =
+  (* A red canvas, a partial blue patch disposed to transparency, then
+     a disjoint green patch. Frame delays are 150, 250 and 350 ms. *)
+  bytes_of_hex (String.concat ""
+    [ "52494646b400000057454250565038580a000000020000000f00000f0000414e494d06000000000000000200414e4d46280000000000000000000f00000f0000"
+    ; "960000025650384c0f0000002f0fc003000710fd8ffe0722a2ff0100414e4d4628000000040000020000030000030000fa0000015650384c0f0000002f03c000"
+    ; "000710d1fffe0722a2ff0100414e4d46280000000000000000000300000300005e0100025650384c0f0000002f03c0000007d0ff88fe0722a2ff0100" ])
+
+let () =
+  let encoded = animation_fixture () in
+  let executor, pump = Lui_resource.executor_queued () in
+  let ready = ref [] and painted = ref [] and visible = ref [1; 2] in
+  let images = Host_images.create ~executor
+    ~source:(fun _ -> Lui_resource_loaders.Bytes encoded)
+    ~on_change:(fun id -> ready := id :: !ready) () in
+  Fun.protect ~finally:(fun () -> Host_images.dispose images) (fun () ->
+    let store = Lui_store.create () in
+    let apply ops =
+      let patch = batch ops in
+      Lui_store.apply_batch store patch;
+      Host_images.sync_batch images store patch in
+    let tick now = Host_images.tick images ~now ~visible:(fun id -> List.mem id !visible)
+      ~on_frame:(fun id -> painted := id :: !painted) in
+    let run_jobs () = ignore (pump ()); Host.drain () in
+    apply (add 1 "animation" @ add 2 "animation");
+    run_jobs ();
+    let image = Option.get (Host_images.image_of images 1) in
+    let pixel () = Bytes.sub_string image.ipix ((4 * image.iw + 8) * 4) 4 in
+    let red = "\xff\x00\x00\xff" and blue = "\x00\x00\xff\xff" in
+    check "one red canvas shared by both owners"
+      (image.iw = 16 && image.ih = 16 && pixel () = red
+       && Option.get (Host_images.image_of images 2) == image);
+    ignore (tick 0.); run_jobs ();
+    ignore (tick 0.149);
+    check "first frame holds for 150 ms" (pixel () = red);
+    ignore (tick 0.150); run_jobs ();
+    check "one frame change repaints both owners"
+      (pixel () = blue && image.iversion = 2 && List.sort compare !painted = [1; 2]);
+    visible := [];
+    check "hidden owners unschedule playback" (tick 0.200 = infinity);
+    check "hidden bitmap remains on the blue patch" (tick 9. = infinity && pixel () = blue);
+    visible := [2];
+    ignore (tick 10.);
+    ignore (tick 10.199);
+    check "resume uses the remaining blue time" (pixel () = blue);
+    painted := [];
+    ignore (tick 10.201); run_jobs ();
+    check "disposal clears to transparency and repaints only the visible owner"
+      (pixel () = "\x00\x00\x00\x00" && !painted = [2]);
+    List.iter (fun now -> ignore (tick now); run_jobs ()) [10.56; 10.72; 10.98];
+    check "two plays hold the final canvas"
+      (tick 60. = infinity && image.iversion = 6 && pixel () = "\x00\x00\x00\x00");
+    check "animation dimensions are published once per owner"
+      (List.sort compare !ready = [1; 2] && image.iw = 16 && image.ih = 16);
+    apply [DropNode 1; DropNode 2];
+    apply (add 3 "animation");
+    run_jobs ();
+    visible := [3];
+    ignore (tick 61.);
+    let retired = Option.get (Host_images.image_of images 3) in
+    apply [DropNode 3];
+    run_jobs ();
+    check "queued work on a retired animation cannot publish"
+      (tick 62. = infinity && Host_images.resource_count images = 0
+       && retired.iversion = 1));
+  print_endline "native shared animation pause, disposal and retirement: OK"
+
+let () =
+  let old_temp_dir = Filename.get_temp_dir_name () in
+  let temp_dir = Filename.temp_dir "logseq-webp-export-test-" "" in
+  Fun.protect ~finally:(fun () ->
+    Filename.set_temp_dir_name old_temp_dir;
+    Array.iter (fun name -> Sys.remove (Filename.concat temp_dir name))
+      (Sys.readdir temp_dir);
+    Sys.rmdir temp_dir) (fun () ->
+    Filename.set_temp_dir_name temp_dir;
+    let encoded = animation_fixture () in
+    let executor, pump = Lui_resource.executor_queued () in
+    let images = Host_images.create ~executor ~defer_webp:true
+      ~source:(fun _ -> Lui_resource_loaders.Bytes encoded)
+      ~on_change:(fun _ -> ()) () in
+    Fun.protect ~finally:(fun () -> Host_images.dispose images) (fun () ->
+      let store = Lui_store.create () in
+      let patch = batch (add 1 "animation" @ add 2 "animation") in
+      Lui_store.apply_batch store patch;
+      Host_images.sync_batch images store patch;
+      ignore (pump ());
+      Host.drain ();
+      let resolve = Option.get (Host_images.export_image_resolver images) in
+      List.iter (fun id ->
+        let placeholder = Option.get (Host_images.image_of images id) in
+        let image = Option.get (resolve placeholder) in
+        check "each occurrence of a deferred WebP resolves to its first frame"
+          (image.iw = 16 && image.ih = 16
+           && Bytes.sub_string image.ipix ((4 * image.iw + 8) * 4) 4
+              = "\xff\x00\x00\xff"))
+        [1; 2]);
+    check "disposing the image cache removes its staged previews"
+      (Sys.readdir temp_dir = [||]));
+  print_endline "native repeated deferred WebP preview and cleanup: OK"
+
+let () =
+  (* A 4 by 2, two-frame WebP with EXIF orientation 6. *)
+  let encoded = bytes_of_hex (String.concat ""
+    [ "52494646ae00000057454250565038580a0000000a000000030000010000"
+    ; "414e494d06000000ffffffff0200414e4d462e0000000000000000000300"
+    ; "00010000960000025650384c160000002f034000000f10f3bffff31f0e14"
+    ; "0208808226a2fff1414e4d462a000000000000000000030000010000fa00"
+    ; "00025650384c120000002f034000000f30fff31ff31f15ca10d1ff004558"
+    ; "49461a00000049492a000800000001001201030001000000060000000000"
+    ; "0000" ]) in
+  let get = function Ok result -> result | Error message -> failwith message in
+  let animation, info = get (Host_image.open_animation encoded) in
+  Fun.protect ~finally:(fun () -> Host_image.close_animation animation) (fun () ->
+    check "animated WebP reports EXIF-adjusted dimensions" (info.width = 2 && info.height = 4);
+    List.iter (fun (top, bottom) ->
+      let frame = get (Host_image.next_frame animation ~restart:false) in
+      check "animated WebP applies EXIF orientation to each frame"
+        (Bytes.sub_string frame.pixels 0 4 = top &&
+         Bytes.sub_string frame.pixels 28 4 = bottom))
+      ["\xff\x00\x00\xff", "\x00\x00\xff\xff";
+       "\x00\xff\x00\xff", "\xff\xff\x00\xff"]);
+  print_endline "native animated WebP EXIF orientation: OK"
+
 let jpeg_baseline () = bytes_of_hex (String.concat ""
   [ "ffd8ffe000104a46494600010100000100010000ffdb0043000101010101010101010101010101010101010101010101";
     "0101010101010101010101010101010101010101010101010101010101010101010101010101010101ffdb0043010101";

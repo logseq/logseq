@@ -258,14 +258,22 @@ jobs:
       - name: CSS build
         run: pnpm gulp:build
 
-      - name: Check the bundled Little CMS runtime
+      - name: Check bundled image runtimes
         run: |
           output="$RUNNER_TEMP/logseq-native-package"
           python3 deps/ui/ocaml_host/build.py --output "$output"
           bundle="$output/logseq-native"
-          lcms_path=$(ldd "$bundle/bin/LogseqNative" | awk '$1 == "liblcms2.so.2" && $2 == "=>" { print $3 }')
-          test "$lcms_path" -ef "$bundle/lib/liblcms2.so.2"
+          dependencies=$(ldd "$bundle/bin/LogseqNative")
+          for library in liblcms2.so.2 libwebp.so.7 libwebpdemux.so.2; do
+            resolved=$(awk -v library="$library" '$1 == library && $2 == "=>" { print $3 }' <<< "$dependencies")
+            test "$resolved" -ef "$bundle/lib/$library"
+          done
+          for library in $(patchelf --print-needed "$bundle/lib/libwebp.so.7" | awk '/^libsharpyuv[.]so[.]/'); do
+            resolved=$(awk -v library="$library" '$1 == library && $2 == "=>" { print $3 }' <<< "$dependencies")
+            test "$resolved" -ef "$bundle/lib/$library"
+          done
           test -s "$bundle/Resources/licenses/lcms2/LICENSE"
+          test -s "$bundle/Resources/licenses/libwebp/LICENSE"
 
   macos:
     name: Experimental native host (macOS)

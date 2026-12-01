@@ -84,11 +84,14 @@ module Host_media = struct
   external media_open : string -> bool -> int = "logseq_native_media_open"
   external media_close : int -> unit = "logseq_native_media_close"
   external media_set_playing : int -> bool -> unit = "logseq_native_media_set_playing"
+  external media_set_muted : int -> bool -> unit = "logseq_native_media_set_muted"
   external media_playing : int -> bool = "logseq_native_media_playing"
   external media_position : int -> int * int = "logseq_native_media_position"
   external media_seek_ratio : int -> float -> unit = "logseq_native_media_seek_ratio"
   external media_frame : int -> int -> int * int * int * bytes = "logseq_native_media_frame"
   external media_error : int -> string = "logseq_native_media_error"
+  external media_pending : int -> bool = "logseq_native_media_pending"
+  external windows_media_shutdown : unit -> unit = "logseq_native_windows_media_shutdown"
 
   type state = {
     source : string;
@@ -99,10 +102,12 @@ module Host_media = struct
     mutable image : image option;
     mutable generation : int;
     mutable playing : bool;
+    mutable muted : bool;
     mutable position_ms : int;
     mutable duration_ms : int;
     mutable error : string;
     mutable pending_seek_ratio : float option;
+    mutable awaiting_metadata : bool;
     mutable refresh_until : float;
     mutable last_seen : float;
     mutable last_paint_log : float;
@@ -152,6 +157,36 @@ module Host_media = struct
   let local_macos_source source =
     Host_platform.is_macos && local_media_source source
 
+  let cleartext_macos_audio ~is_video source =
+    not is_video && Asset_dom.cleartext_macos_audio source
+
+  let use_webview = Asset_dom.media_uses_webview
+
+  let windows_media_path source =
+    if String.length source >= 3 && source.[1] = ':'
+       && (source.[2] = '\\' || source.[2] = '/') then Some source
+    else
+      let uri = Uri.of_string source in
+      match Uri.scheme uri, Uri.host uri with
+      | Some "file", (None | Some "" | Some "localhost") ->
+        Some (Platform_native.file_uri_path uri)
+      | None, None -> Some source
+      | _ -> None
+
+  let open_windows_player id state =
+    match windows_media_path state.source with
+    | None ->
+      state.handle <- -1;
+      state.error <- I18n.t "asset/media-open-error"
+    | Some path ->
+      try
+        state.handle <- media_open path state.is_video;
+        if state.handle = -1 then state.error <- I18n.t "asset/media-file-missing"
+      with Failure detail | Invalid_argument detail ->
+        media_log "media open error id=%d: %s" id detail;
+        state.handle <- -1;
+        state.error <- I18n.t "asset/media-open-error"
+
   let open_native_player ~is_video path =
     let load_error message = `Load_error message in
     if is_video then
@@ -177,38 +212,50 @@ module Host_media = struct
     | exception Unix.Unix_error (error, _, _) ->
       Error (`Load_error (Unix.error_message error))
 
-  let open_state id state =
-    if state.handle <> -3 then ()
+  let open_posix_player id state =
+    let local_macos = local_macos_source state.source in
+    let remote_macos = cleartext_macos_audio ~is_video:state.is_video state.source in
+    let open_backend () =
+      try
+        state.handle <- media_open state.source state.is_video;
+        state.awaiting_metadata <- remote_macos
+      with Failure message | Invalid_argument message ->
+        state.handle <- -1;
+        state.error <-
+          if remote_macos then begin
+            media_log "media open error id=%d: %s" id message;
+            I18n.t "asset/media-open-error"
+          end else message
+    in
+    if remote_macos then open_backend ()
     else begin
       let media_path = media_file_path state.source in
-      let local_macos = local_macos_source state.source in
       let native_player =
         if local_macos then local_macos_player ~is_video:state.is_video media_path
         else open_native_player ~is_video:state.is_video media_path
       in
-      (match native_player with
-       | Ok (`Audio player) ->
-         state.audio_player <- Some player;
-         state.handle <- -2
-       | Ok (`Video player) ->
-         state.video_player <- Some player;
-         state.handle <- -2
-       | Error error ->
-         let handle, message =
-           if local_macos then
-             -1, (match error with
-               | `Missing -> I18n.t "asset/media-file-missing"
-               | `Unavailable when not state.is_video -> I18n.t "asset/audio-output-unavailable"
-               | `Unavailable -> I18n.t "asset/media-open-error"
-               | `Load_error detail ->
-                 media_log "media open error id=%d: %s" id detail;
-                 I18n.t "asset/media-open-error")
-           else
-             try media_open state.source state.is_video, ""
-             with Failure message | Invalid_argument message -> -1, message
-         in
-         state.handle <- handle;
-         state.error <- message);
+      match native_player with
+      | Ok (`Audio player) ->
+        state.audio_player <- Some player;
+        state.handle <- -2
+      | Ok (`Video player) ->
+        state.video_player <- Some player;
+        state.handle <- -2
+      | Error error when local_macos ->
+        state.handle <- -1;
+        state.error <- (match error with
+          | `Missing -> I18n.t "asset/media-file-missing"
+          | `Unavailable when not state.is_video -> I18n.t "asset/audio-output-unavailable"
+          | `Unavailable -> I18n.t "asset/media-open-error"
+          | `Load_error detail ->
+            media_log "media open error id=%d: %s" id detail;
+            I18n.t "asset/media-open-error")
+      | Error _ -> open_backend ()
+    end
+
+  let open_state id state =
+    if state.handle = -3 then begin
+      (if Sys.win32 then open_windows_player id state else open_posix_player id state);
       media_log "media open id=%d video=%b handle=%d audio=%b native-video=%b src=%s" id state.is_video state.handle (Option.is_some state.audio_player) (Option.is_some state.video_player) state.source
     end
 
@@ -223,19 +270,21 @@ module Host_media = struct
       let state = {
         source; is_video; handle = -3; audio_player = None; video_player = None;
         image = None; generation = 0;
-        playing = false; position_ms = 0; duration_ms = 0; error = "";
+        playing = false; muted = false; position_ms = 0; duration_ms = 0; error = "";
         pending_seek_ratio = None;
+        awaiting_metadata = false;
         refresh_until = now +. 8.; last_seen = now; last_paint_log = 0.;
       } in
       Hashtbl.replace states id state;
-      if local_media_source source then open_state id state;
+      if local_media_source source || cleartext_macos_audio ~is_video source
+         || (Sys.win32 && Option.is_some (windows_media_path source)) then
+        open_state id state;
       state
 
   let sweep store =
     Hashtbl.filter_map_inplace
       (fun id state ->
-      if not (Lui_store.mem store id)
-         || (state.is_video && Host_webviews.http_source (media_src store id)) then begin
+      if not (Lui_store.mem store id) || media_src store id <> state.source then begin
           media_log "media close detached id=%d src=%s" id state.source;
           close_state state;
           None
@@ -244,7 +293,8 @@ module Host_media = struct
 
   let state_active now state =
     (state.handle >= 0 || Option.is_some state.audio_player || Option.is_some state.video_player)
-    && (state.playing || now < state.refresh_until)
+    && (state.playing || now < state.refresh_until
+        || (state.awaiting_metadata && not (media_pending state.handle)))
 
   let active_ids () =
     let now = Unix.gettimeofday () in
@@ -268,18 +318,22 @@ module Host_media = struct
 
   let bar_height ctx = 36. *. ctx.Lui_paint.scale
 
-  let bar_rect ctx frame =
-    let h = Float.min frame.h (bar_height ctx) in
-    rect frame.x (frame.y +. frame.h -. h) frame.w h
-
-  let control_rects ctx frame =
-    let s = ctx.Lui_paint.scale in
-    let bar = bar_rect ctx frame in
+  let control_rects ~scale:s ~has_mute frame =
+    let h = Float.min frame.h (36. *. s) in
+    let bar = rect frame.x (frame.y +. frame.h -. h) frame.w h in
     let button_size = Float.max 20. (bar.h -. (8. *. s)) in
     let button = rect (bar.x +. (6. *. s)) (bar.y +. ((bar.h -. button_size) /. 2.)) button_size button_size in
-    let time_w = 78. *. s in
+    (* Leave room for the trailing LUI mute button, including its margin. *)
+    let trailing = (if has_mute then 40. else 0.) *. s in
     let progress_x = button.x +. button.w +. (12. *. s) in
-    let progress_end = bar.x +. bar.w -. time_w -. (10. *. s) in
+    let controls_end = bar.x +. bar.w -. trailing -. (10. *. s) in
+    let time_width = 78. *. s in
+    let time_w =
+      if has_mute && controls_end -. progress_x < time_width +. (32. *. s)
+      then 0.
+      else time_width
+    in
+    let progress_end = controls_end -. time_w in
     let progress_w = Float.max 0. (progress_end -. progress_x) in
     let progress_h = 6. *. s in
     let progress = rect progress_x (bar.y +. ((bar.h -. progress_h) /. 2.)) progress_w progress_h in
@@ -361,16 +415,37 @@ module Host_media = struct
     | _ ->
       if state.handle >= 0 then begin
         (try
+          if state.awaiting_metadata then
+            state.awaiting_metadata <- media_pending state.handle;
           let position, duration = media_position state.handle in
           state.position_ms <- max 0 position;
           state.duration_ms <- max 0 duration;
           state.playing <- media_playing state.handle;
           let backend_error = media_error state.handle in
-          if backend_error <> "" && backend_error <> state.error then
+          if cleartext_macos_audio ~is_video:state.is_video state.source then begin
+            if backend_error <> "" && state.error = "" then begin
+              media_log "media backend error: %s" backend_error;
+              state.error <- I18n.t "asset/media-open-error"
+            end;
+            match state.pending_seek_ratio with
+            | Some ratio when state.duration_ms > 0 ->
+              state.pending_seek_ratio <- None;
+              media_seek_ratio state.handle ratio;
+              state.refresh_until <- Unix.gettimeofday () +. 3.
+            | _ -> ()
+          end else if backend_error <> "" && backend_error <> state.error then begin
             media_log "media backend error: %s" backend_error;
-          if backend_error <> "" then state.error <- backend_error
+            if Sys.win32 then begin
+              close_handle state.handle;
+              state.handle <- -1;
+              state.playing <- false;
+              state.error <-
+                if backend_error = "audio-output-unavailable" then I18n.t "asset/audio-output-unavailable"
+                else I18n.t "asset/media-open-error"
+            end else state.error <- backend_error
+          end
         with _ -> ());
-        if state.is_video then
+        if state.is_video && state.handle >= 0 then
           try
             let width, height, generation, pixels = media_frame state.handle state.generation in
             if width > 0 && height > 0 && generation <> state.generation then begin
@@ -393,6 +468,10 @@ module Host_media = struct
       let total = ms / 1000 in
       Printf.sprintf "%d:%02d" (total / 60) (total mod 60)
 
+  let show_media_error state =
+    (state.handle = -1 && (Sys.win32 || local_macos_source state.source))
+    || (state.error <> "" && cleartext_macos_audio ~is_video:state.is_video state.source)
+
   let paint is_video ctx store node frame =
     let id = Lui_store.node_id node in
     let source = media_src store id in
@@ -413,7 +492,7 @@ module Host_media = struct
       let track_bg = color 255 255 255 70 in
       let track_fg = color 96 165 250 255 in
       let base = [ solid_fill black frame alpha ] in
-      if state.handle = -1 && local_macos_source source then
+      if show_media_error state then
         let inset = 8. *. s in
         let label = rect (frame.x +. inset) frame.y
             (Float.max 0. (frame.w -. (2. *. inset))) (Float.min frame.h (bar_height ctx)) in
@@ -429,7 +508,8 @@ module Host_media = struct
           | None -> []
         else []
       in
-      let bar, button, progress, time_r = control_rects ctx frame in
+      let has_mute = Lui_store.bool_prop store id "mute-control" in
+      let bar, button, progress, time_r = control_rects ~scale:s ~has_mute frame in
       let progress_ratio =
         if state.duration_ms > 0 then Float.min 1. (float state.position_ms /. float state.duration_ms) else 0.
       in
@@ -445,7 +525,10 @@ module Host_media = struct
             rounded_fill track_fg (progress.h /. 2.) (rect progress.x progress.y (progress.w *. progress_ratio) progress.h) alpha ]
       in
       let time_text = format_time state.position_ms ^ " / " ^ format_time state.duration_ms in
-      let text_ops = ctx.Lui_paint.hooks.text_ops id time_r dim time_text in
+      let text_ops =
+        if time_r.w > 0. then ctx.Lui_paint.hooks.text_ops id time_r dim time_text
+        else []
+      in
       let error_ops =
         if state.error = "" then []
         else
@@ -456,14 +539,22 @@ module Host_media = struct
 
   let paint_video webviews ctx store node frame =
     let source = media_src store (Lui_store.node_id node) in
-    if Host_webviews.http_source source then
+    if use_webview ~is_video:true source then
       Host_webviews.paint_video webviews source ctx store node frame
     else paint true ctx store node frame
-  let paint_audio ctx store node frame = paint false ctx store node frame
+
+  let paint_audio webviews ctx store node frame =
+    let source = media_src store (Lui_store.node_id node) in
+    if use_webview ~is_video:false source then
+      Host_webviews.paint_audio webviews source ctx store node frame
+    else paint false ctx store node frame
 
   let seek state ratio =
     media_log "media seek ratio=%f pos=%d src=%s" ratio state.position_ms state.source;
-    if state.handle = -3 then state.pending_seek_ratio <- Some ratio
+    if state.handle = -3
+       || (cleartext_macos_audio ~is_video:state.is_video state.source
+           && state.duration_ms = 0)
+    then state.pending_seek_ratio <- Some ratio
     else (match state.audio_player, state.video_player with
      | Some player, None ->
        Lui_media.seek player (Lui_media.duration player *. Float.min 1. (Float.max 0. ratio))
@@ -495,14 +586,55 @@ module Host_media = struct
        end);
     state.refresh_until <- Unix.gettimeofday () +. 2.
 
+  let keyboard_control id action =
+    match Hashtbl.find_opt states id with
+    | Some state when not (show_media_error state) ->
+      (match action with
+       | `Toggle -> toggle id state
+       | `Navigate navigation ->
+         let seek_by delta_ms =
+           if state.duration_ms > 0 then
+             seek state (float (state.position_ms + delta_ms) /. float state.duration_ms)
+         in
+         match navigation with
+         | Lui_elements.Key { key = "Home"; _ } -> seek state 0.
+         | Lui_elements.Key { key = "End"; _ } -> seek state 1.
+         | Lui_elements.Key { key = "ArrowLeft"; _ } -> seek_by (-5000)
+         | Lui_elements.Key { key = "ArrowRight"; _ } -> seek_by 5000
+         | _ -> ())
+    | _ -> ()
+
+  let mute_control id source action =
+    match Hashtbl.find_opt states id with
+    | Some state when state.source = source && not (show_media_error state) ->
+      (match action with
+       | `Read -> Some state.muted
+       | `Toggle ->
+         let muted = not state.muted in
+         let volume = if muted then 0. else 1. in
+         let applied =
+           match state.audio_player, state.video_player with
+           | Some player, None -> Lui_media.set_volume player volume; true
+           | None, Some video -> Lui_media.video_set_volume video volume; true
+           | _ when state.handle >= 0 -> media_set_muted state.handle muted; true
+           | _ -> false
+         in
+         if applied then begin
+           state.muted <- muted;
+           media_log "media mute id=%d video=%b muted=%b" id state.is_video muted;
+           Some muted
+         end else None)
+    | _ -> None
+
   let handle_input store ~scale ~rect_of ~hit_path input =
     match input with
     | Lui_window.Input.Button_down (x, y, Lui_window.Input.Left, _, _) -> (
       let path = hit_path ~x:(x *. scale) ~y:(y *. scale) in
       let rec find = function
         | id :: _ when Lui_store.kind store id = "extension:logseq-video"
-                       && not (Host_webviews.http_source (media_src store id)) -> Some id
-        | id :: _ when Lui_store.kind store id = "extension:logseq-audio" -> Some id
+                       && not (use_webview ~is_video:true (media_src store id)) -> Some id
+        | id :: _ when Lui_store.kind store id = "extension:logseq-audio"
+                       && not (use_webview ~is_video:false (media_src store id)) -> Some id
         | _ :: rest -> find rest
         | [] -> None
       in
@@ -511,22 +643,16 @@ module Host_media = struct
       | Some id -> (
         match Hashtbl.find_opt states id with
         | None -> true
-        | Some state when state.handle = -1 && local_macos_source state.source -> true
+        | Some state when show_media_error state -> true
         | Some state ->
           let frame = rect_of id in
-          let ctx_scale = scale in
-          let bar_h = Float.min frame.h (36. *. ctx_scale) in
-          let bar = rect frame.x (frame.y +. frame.h -. bar_h) frame.w bar_h in
-          let button_size = Float.max 20. (bar.h -. (8. *. ctx_scale)) in
-          let button = rect (bar.x +. (6. *. ctx_scale)) (bar.y +. ((bar.h -. button_size) /. 2.)) button_size button_size in
-          let time_w = 78. *. ctx_scale in
-          let progress_x = button.x +. button.w +. (12. *. ctx_scale) in
-          let progress_end = bar.x +. bar.w -. time_w -. (10. *. ctx_scale) in
-          let progress_w = Float.max 0. (progress_end -. progress_x) in
+          let has_mute = Lui_store.bool_prop store id "mute-control" in
+          let bar, button, progress, _ = control_rects ~scale ~has_mute frame in
           let dx = x *. scale and dy = y *. scale in
           if inside button dx dy then (toggle id state; true)
-          else if dy >= bar.y && dx >= progress_x && dx <= progress_end && progress_w > 0. then begin
-            seek state ((dx -. progress_x) /. progress_w);
+          else if dy >= bar.y && dx >= progress.x && dx <= progress.x +. progress.w
+                  && progress.w > 0. then begin
+            seek state ((dx -. progress.x) /. progress.w);
             true
           end else true))
     | _ -> false
@@ -810,14 +936,38 @@ let () =
     if software_window then Sdl.get_window_size !win
     else Sdl.get_window_size_in_pixels !win
   in
-  let dw, dh = drawable () in
+  let x11 = Host_platform.platform_code = 4
+      && Sdl3.Categories.Video.Video.get_current_driver () = "x11" in
+  let window_size = ref (Sdl.get_window_size !win) in
+  let window_pixels = ref (drawable ()) in
+  let window_scales () =
+    let w, _ = !window_size and dw, _ = !window_pixels in
+    let backing = Float.max 0.01 (float dw /. float (max 1 w)) in
+    let display_scale =
+      if x11 then begin
+        (* XRandR removal can leave SDL's cached window scale unchanged.
+           Use the display under the window from SDL's current topology. *)
+        let open Sdl3.Categories.Video in
+        backing *. Display.get_content_scale (Window.get_display_for !win)
+      end else backing in
+    backing, display_scale
+  in
+  let layout_size ~backing ~scale (w, h) =
+    let to_layout pixels =
+      max 1 (int_of_float (Float.round (float pixels *. (backing /. scale)))) in
+    to_layout w, to_layout h
+  in
+  let backing, scale = window_scales () in
+  if scale <= 0. then failwith ("Initial X11 window display scale: " ^ Sdl.get_error ());
+  let initial_layout_width, initial_layout_height =
+    layout_size ~backing ~scale !window_size in
+  let dw, dh = !window_pixels in
   (* The CoreGraphics surface view is created lazily by the renderer. Create
      it before the first scene paint so webview overlays added by extension
      paint hooks stay above it in the content-view hierarchy. *)
   if use_cocoa then
     Native_window.software_begin (Sdl.get_window_id !win)
       (dw, dh, Lui_raster.Tile_renderer.band_height);
-  let scale = Float.max 0.01 (float dw /. float width) in
   let unavailable_renderer message =
     if Host_platform.is_macos then failwith message
     else failwith
@@ -1020,6 +1170,8 @@ let () =
   let ui = Ui.create () in
   Ui.set_scale ui scale;
   let scale_cell = ref scale in
+  let backing_scale = ref backing in
+  let window_to_layout v = v *. (!backing_scale /. !scale_cell) in
   let text_engine =
     Text_engine.create
       ~scene:(fun () -> Lui_host.scene (Option.get !host_cell))
@@ -1053,11 +1205,11 @@ let () =
       ~ghost_enter:(fun () _ _ -> ())
       ~leave:(fun () _ -> Option.iter (fun (_, visit) -> visit ()) after) ()
   in
-  let clip_webview_frame id frame =
+  let clip_scroll_frame id frame =
     Host_interaction.clip_to_scroll_ancestors ~store:(store_of ())
       ~rect_of:shifted_rect id frame
   in
-  let win_w = ref width and win_h = ref height in
+  let win_w = ref initial_layout_width and win_h = ref initial_layout_height in
   let webview_overlay_epoch = ref 0 in
   let webview_overlay_cache = ref (-1, [], []) in
   let webview_stacking_cache = ref (-1, Hashtbl.create 16, []) in
@@ -1157,7 +1309,8 @@ let () =
   let webviews =
     Host_webviews.create
       { Host_webviews.host_window = (fun () -> Lazy.force webview_host_window)
-      ; clip_of = clip_webview_frame
+      ; backing_scale = (fun () -> !backing_scale)
+      ; clip_of = clip_scroll_frame
       ; occluded = webview_occluded }
   in
   Render_libs.youtube_seek_hook := Host_webviews.seek_youtube webviews;
@@ -1444,7 +1597,9 @@ let () =
   Lui_paint.register_extension ~identifier:"logseq-video"
     { Lui_paint.paint = Host_media.paint_video webviews };
   Lui_paint.register_extension ~identifier:"logseq-audio"
-    { Lui_paint.paint = Host_media.paint_audio };
+    { Lui_paint.paint = Host_media.paint_audio webviews };
+  Asset_dom.on_native_audio_control := Host_media.keyboard_control;
+  Asset_dom.on_native_media_mute := Host_media.mute_control;
   Lui_paint.register_extension ~identifier:"logseq-iframe"
     { Lui_paint.paint = Host_webviews.paint webviews };
   let measure_memo : (int * string * float * float, (float * float) option) Hashtbl.t =
@@ -1561,6 +1716,16 @@ let () =
       Host_interaction.rect_approaches_viewport
         ~width:(float !win_w *. !scale_cell)
         ~height:(float !win_h *. !scale_cell) r);
+  let animation_visible id =
+    match shifted_layout_rect id with
+    | None -> false
+    | Some rect ->
+        Lui_focus.chain_visible store id && not (Ui.hidden ui store id)
+        && not (Lui_scene.rect_empty (clip_scroll_frame id
+          (Lui_scene.rect_intersect rect
+            (Lui_scene.rect 0. 0. (float !win_w *. !scale_cell)
+              (float !win_h *. !scale_cell)))))
+  in
   overlay_viewport := (fun () -> (!win_w, !win_h, !scale_cell));
   (* Content-space visible range for virtual-list nodes. Rects are
      published after this callback on the sync that creates the list,
@@ -1628,9 +1793,15 @@ let () =
   let content_width () =
     Renderer_metrics.content_width metrics (float !win_w)
   in
+  let resize_scene () =
+    let dw, dh = !window_pixels in
+    let width = if metrics.panel_open then
+        int_of_float (content_width () *. !scale_cell)
+      else dw in
+    Lui_host.resize host ~width ~height:dh ~scale:!scale_cell
+  in
   let resize_metrics_split () =
-    Lui_host.resize host ~width:(int_of_float (content_width () *. !scale_cell))
-      ~height:(int_of_float (float !win_h *. !scale_cell)) ~scale:!scale_cell;
+    resize_scene ();
     Native_embed.platform_event
       (Printf.sprintf "window-size\n{\"width\":%d,\"height\":%d}"
          (int_of_float (content_width ())) !win_h)
@@ -1679,7 +1850,7 @@ let () =
   let metrics_labels = Hashtbl.create 24 in
   let draw_metrics (scene : Lui_scene.t) =
     let sc = !scale_cell in
-    scene.width <- int_of_float (float !win_w *. sc);
+    scene.width <- fst !window_pixels;
     if not metrics.panel_open then [] else
     let fg = Option.get (Theme_vars.color_of "foreground") in
     let bg = Option.get (Theme_vars.color_of "background") in
@@ -1761,7 +1932,7 @@ let () =
         Ui.set_scroll_cap_x ui id x) geometry_nodes.scrollables;
       let drag_regions = Native_window.drag_regions ~candidates:geometry_nodes.drag_candidates
         ~store ~rect_of:engine_rect
-        ~scale:!scale_cell ~blocked:[] in
+        ~scale:!backing_scale ~blocked:[] in
       if !previous_drag_regions <> Some drag_regions then begin
         Native_window.set_drag_regions (Sdl.get_window_id !win) drag_regions;
         previous_drag_regions := Some drag_regions
@@ -1987,7 +2158,7 @@ let () =
   in
   let set_ime_rect (r : Lui_scene.rect) =
     if not (Host_webviews.has_keyboard_focus webviews) then begin
-      let s = !scale_cell in
+      let s = !backing_scale in
       Sdl.set_text_input_area !win
         (Some
            (Sdl.Rect.create
@@ -2153,16 +2324,30 @@ let () =
        | None -> ())
     | Resize_host _ ->
       let dw, dh = drawable () in
+      window_pixels := (dw, dh);
+      window_size := Sdl.get_window_size !win;
       (match !blit_cell with
        | Some b ->
          (match Lui_blit.resize b ~w:dw ~h:dh with
           | Ok () -> ()
           | Error m -> warn "blit resize: %s" m)
        | None -> ());
-      scale_cell := float dw /. float (max 1 !win_w);
-      Ui.set_scale ui !scale_cell;
-      Lui_host.resize host ~width:(int_of_float (content_width () *. !scale_cell))
-        ~height:dh ~scale:!scale_cell;
+      let backing, display_scale = window_scales () in
+      let scale =
+        if display_scale > 0. then display_scale
+        else begin
+          (* A display can be unavailable during a topology change. *)
+          warn "X11 display scale unavailable; retaining %.2f" !scale_cell;
+          !scale_cell
+        end
+      in
+      let layout_width, layout_height = layout_size ~backing ~scale !window_size in
+      win_w := layout_width;
+      win_h := layout_height;
+      backing_scale := backing;
+      scale_cell := scale;
+      Ui.set_scale ui scale;
+      resize_scene ();
       (* Drop the retained fragment cache on resize: its shift fast path
          re-emits old-geometry ops alongside the new frame, which shows
          as doubled text during live-resize. *)
@@ -2777,15 +2962,16 @@ let () =
   let emit_dom_event e =
     match (Sdl.Event.value e).kind with
     | Sdl.Event.Mouse_button_down button ->
-      on_dom_button_down ~x:button.x ~y:button.y
+      on_dom_button_down ~x:(window_to_layout button.x) ~y:(window_to_layout button.y)
         ~btn:(Input.button_of_sdl button.button) ~clicks:button.clicks
         ~mods:(Native_window.current_modifiers input_state)
     | Mouse_button_up button ->
-      on_dom_button_up ~x:button.x ~y:button.y
+      on_dom_button_up ~x:(window_to_layout button.x) ~y:(window_to_layout button.y)
         ~btn:(Input.button_of_sdl button.button)
         ~mods:(Native_window.current_modifiers input_state)
     | Mouse_motion motion ->
-      on_dom_motion ~x:motion.x ~y:motion.y ~rx:motion.xrel ~ry:motion.yrel
+      on_dom_motion ~x:(window_to_layout motion.x) ~y:(window_to_layout motion.y)
+        ~rx:(window_to_layout motion.xrel) ~ry:(window_to_layout motion.yrel)
         ~mods:(Native_window.current_modifiers input_state)
     | Key_down key ->
       on_dom_key ~down:true ~scancode:key.scancode ~keymod:key.keymod ~repeat:key.repeat ()
@@ -3117,17 +3303,20 @@ let () =
                apply_patches
                  (Native_embed.extension_event tgt "logseq-editor" "insert"
                     (Printf.sprintf {|{"text":%s}|} (jstr s))))
-      | `move (x, y) ->
+      | `move (window_x, window_y) ->
+          let x = window_to_layout window_x and y = window_to_layout window_y in
           apply_actions (handle_input (Input.Move (x, y)));
           on_dom_motion ~x ~y ~rx:0.
             ~ry:0. ~mods:(Native_window.current_modifiers input_state)
-      | `bdown (x, y, b, clicks) ->
+      | `bdown (window_x, window_y, b, clicks) ->
+          let x = window_to_layout window_x and y = window_to_layout window_y in
           if b = Input.Left then Native_window.hold_pointer text_input true;
           apply_actions
             (handle_input (Input.Button_down (x, y, b, clicks, nomods)));
           on_dom_button_down ~x ~y ~btn:b
             ~clicks ~mods:(Native_window.current_modifiers input_state)
-      | `bup (x, y, b) ->
+      | `bup (window_x, window_y, b) ->
+          let x = window_to_layout window_x and y = window_to_layout window_y in
           if b = Input.Left then Native_window.hold_pointer text_input false;
           apply_actions (handle_input (Input.Button_up (x, y, b, nomods)));
           on_dom_button_up ~x ~y ~btn:b
@@ -3235,6 +3424,8 @@ let () =
              update_replay_interval ()
          | _ -> ());
         let backing_changed = match event.kind with
+          | Sdl.Event.Display_changed when x11 ->
+              incr window_screen_epoch; true
           | Sdl.Event.Window ((Moved | Pixel_size_changed | Display_scale_changed | Display_changed), _, _) ->
               incr window_screen_epoch; true
           | _ -> false in
@@ -3244,6 +3435,13 @@ let () =
             Some (Input.Resize (width, height))
           else
             match Native_window.input_of_event input_state e, event.kind with
+            | Some (Input.Move (x, y)), _ ->
+                Some (Input.Move (window_to_layout x, window_to_layout y))
+            | Some (Input.Button_down (x, y, button, clicks, mods)), _ ->
+                Some (Input.Button_down
+                  (window_to_layout x, window_to_layout y, button, clicks, mods))
+            | Some (Input.Button_up (x, y, button, mods)), _ ->
+                Some (Input.Button_up (window_to_layout x, window_to_layout y, button, mods))
             | None, Sdl.Event.Window (Focus_lost, _, _)
               when (Ui.ime ui).Lui_ime.marked_text <> "" ->
               (* macOS does not reliably resume the IME candidate session
@@ -3255,7 +3453,9 @@ let () =
             | converted, _ -> converted
         in
         let webview_handled = event.window_id = Sdl.get_window_id !win
-          && Host_webviews.forward_sdl_event webviews ~hit_path:(fun ~x ~y -> dom_hit_path ~x ~y ()) e event in
+          && Host_webviews.forward_sdl_event webviews
+               ~hit_path:(fun ~x ~y -> dom_hit_path ~x:(window_to_layout x) ~y:(window_to_layout y) ())
+               e event in
         if event.window_id = Sdl.get_window_id !win && event.kind = Sdl.Event.User 0x4c535750 then
           emit_dom "ls:webview-press" 0 []
         else if webview_handled then begin
@@ -3339,9 +3539,7 @@ let () =
          | Some (Input.Move _) -> last_presentation_input := perf_s ()
          | _ -> ());
         (match input with
-         | Some (Input.Resize (w, h)) when backing_changed || w <> !win_w || h <> !win_h ->
-           win_w := w;
-           win_h := h;
+         | Some (Input.Resize (w, h)) when backing_changed || (w, h) <> !window_size ->
            apply_actions
              (handle_input (Input.Resize (w, h)))
          | Some (Input.Resize _) -> ()
@@ -3771,7 +3969,7 @@ let () =
   let linux_a11y =
     Host_platform.Accessibility.start ~ui ~store ~tree:a11y
       ~rect:(fun id -> linux_ax_rect (ax_rect_node id)) ~edit:linux_edit
-      ~scale:(fun () -> !scale_cell) ~window:(fun () -> !win)
+      ~scale:(fun () -> !backing_scale) ~window:(fun () -> !win)
       ~dispatch:(fun event -> apply_action (Dispatch event))
       ~pressable:(fun node -> Option.is_some (linux_block_edit_target node))
       ~press:(fun (node : Lui_a11y.node_a11y) ->
@@ -4291,7 +4489,7 @@ let () =
                    let bounds = match linux_ax_rect (ax_rect_node id) with
                      | None -> []
                      | Some clip ->
-                       let pixel p = int_of_float (Float.round (p /. !scale_cell)) in
+                       let pixel p = int_of_float (Float.round (p /. !backing_scale)) in
                        Host_requests.accessibility_bounds e ctx ~clip ~caret:model.caret
                        |> List.map (fun (a, b, (r : Lui_scene.rect)) ->
                          let x = pixel r.x and y = pixel r.y in
@@ -4322,10 +4520,8 @@ let () =
     Host_interaction.advance_frame ui host ~now:started
       ~reduced_motion:(Native_window.reduced_motion ());
     let w,h = Sdl.get_window_size !win in
-    if w <> !win_w || h <> !win_h then begin
-      win_w := w; win_h := h;
-      apply_actions (handle_input (Input.Resize (w,h)))
-    end;
+    if (w, h) <> !window_size then
+      apply_actions (handle_input (Input.Resize (w, h)));
     if memory_replay || Native_window.presentable (Sdl.get_window_id !win) then begin
       paint_frame ();
       (* When SDL still resizes the drawable, retain the drain to limit
@@ -4719,12 +4915,17 @@ let () =
        caret_blink_deadline := now +. 0.5
      end);
     let can_present = Native_window.presentable (Sdl.get_window_id !win) in
+    let image_dirty = ref false in
+    let image_deadline = Host_images.tick images ~now:(perf_s ())
+      ~visible:(fun id -> can_present && animation_visible id)
+      ~on_frame:(fun id -> Lui_host.note_paint host id; image_dirty := true) in
     (* Exercise the real embedded app, its layout, and every viewport pixel
        while occluded. Visibility exports remain truthful; this diagnostic
        does not establish visible presentation FPS or input acceptance. *)
     if continuous_replay then Option.iter Lui_raster.Tile_renderer.invalidate cocoa_tiles;
     let dirty = Host_interaction.should_paint ~replay:replay_mode ~visible:can_present
-      ~backing:use_cocoa ~dirty:(Ui.want_frame ui host || !host_req_repaint || media_dirty) in
+      ~backing:use_cocoa
+      ~dirty:(Ui.want_frame ui host || !host_req_repaint || media_dirty || !image_dirty) in
     let retry = Host_interaction.presentation_due presentation in
     let retry_input = can_present && pending_input_presentation () in
     let render_at = perf_s () in
@@ -4860,6 +5061,10 @@ let () =
           | None -> timeout
           | Some deadline -> min timeout
               (max 1 (int_of_float (ceil ((deadline -. now) *. 1000.)))) in
+        let timeout =
+          if Float.is_finite image_deadline then
+            min timeout (max 1 (int_of_float (ceil ((image_deadline -. now) *. 1000.))))
+          else timeout in
         (* A live caret must wake the loop at the next blink deadline. *)
         let timeout = match Host_requests.editor_caret_key () with
           | None -> timeout
@@ -4891,6 +5096,7 @@ let () =
   Host_platform.Accessibility.dispose linux_a11y;
   Host_webviews.destroy_all webviews;
   Host_images.dispose images;
+  Host_media.windows_media_shutdown ();
   Option.iter close_out metrics_log;
   Native_window.dispose !win;
   Option.iter Lui_raster.Tile_renderer.release cocoa_tiles;

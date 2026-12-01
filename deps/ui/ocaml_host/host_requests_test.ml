@@ -1604,6 +1604,12 @@ let test_display_math () =
       let math = rect (find "url" (String.starts_with ~prefix:"logseq-math:")) in
       inspect store find rect math)
   in
+  with_title_layout "before <mark>$$x^2$$</mark> after"
+    (fun store find _ _ ->
+      let formula = find "url" (String.starts_with ~prefix:"logseq-math:") in
+      check "Native display math retains its HTML highlight"
+        (Text_engine.inherited_str store formula "background"
+         = Some "var(--ls-page-mark-bg-color,#fef3ac)"));
   let measure_title ?(check_emphasis = false) source =
     with_title_layout source (fun store find rect math ->
       let text content =
@@ -1627,6 +1633,8 @@ let test_display_math () =
       (before.y +. before.h <= math.y && math.y +. math.h <= after.y
        && Float.abs (math.x +. math.w /. 2. -. center) < 1.))
     [ "before $$x^2$$ after", false, true
+    ; "<mark>before $$x^2$$ after</mark>", false, true
+    ; "before\n$$x^2$$\nafter", false, true
     ; "before $$x^2$$ after {{youtube M7lc1UVf-VE}}", false, false
     ; "**_<u>before $$x^2$$ after</u>_**", true, true ];
   with_title_layout "$$x^2$$" (fun _ _ _ math ->
@@ -2698,7 +2706,7 @@ let () = with_test_entry (fun () ->
         let state value = Signal.state context.Lui_ui.ui_scheduler value in
         let st : Sidebar_state.t =
           {favorites=state [];home_page=state None;favorite_drop=state None; recents=state []; nav_checked=state [];
-           nav_tag_titles=state []; items=state []; block_sources=Hashtbl.create 8;
+           nav_tag_uuids=state []; items=state []; block_sources=Hashtbl.create 8;
            open_menu=state ""; groups_collapsed=state [];
            left_width=state 246.; right_fraction=state 0.3; viewport_w=state 1440.;
            restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
@@ -3027,6 +3035,81 @@ let () = with_test_entry (fun () ->
     check "Native Markdown headings resolve bolder from the heading's weight"
       (weight "Mixed " = Some 600 && weight "heading" = Some 900));
   print_endline "native formatted heading weight: OK")
+
+let () = with_test_entry (fun () ->
+  let store = Lui_store.create () in
+  let backend =
+    { backend_profile = profile MacOS GenericHost
+    ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) }
+  in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry;
+  Logseq_katex.register registry;
+  Logseq_codemirror.register registry;
+  Logseq_editor.register registry;
+  let app =
+    Lui_app.create_with_extensions backend registry () (fun () () -> ())
+      (fun _ _ _ ->
+        Lui_elements.column
+          [ Render.content "First line\nSecond line"
+          ; Render.content "### Markdown heading\nMarkdown body"
+          ; Render.content ~heading:2 "Property heading\nProperty body"
+          ; Render.content "Before break\n**Bold after break**"
+          ; Render.content "### **Bold heading\nBold continuation**"
+          ; Render.content "Prose before code\n~~~text\n**Literal code**\n~~~"
+          ; Render.content "### <del>Struck heading\nStruck continuation</del>"
+          ; Render.content ~heading:2 "<mark>Marked heading\nMarked continuation</mark>" ])
+  in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    let node text =
+      List.find_opt (fun id -> Lui_store.string_prop store id "text" = Some text)
+        (Lui_store.preorder store)
+    in
+    let layout = Lui_layout.create () in
+    Lui_layout.sync ~scale:1. ~width:800. ~height:600.
+      ~measure:(fun _ text _ _ ->
+        let lines = String.split_on_char '\n' text in
+        let longest = List.fold_left (fun acc line -> max acc (String.length line)) 0 lines in
+        Some (float_of_int longest *. 8., float_of_int (List.length lines) *. 24.))
+      layout store;
+    let rect id = Lui_layout.rect layout id in
+    let below first second weight =
+      match node first, node second with
+      | Some first, Some second ->
+          (match rect first, rect second with
+           | Some a, Some b ->
+               b.Lui_scene.y >= a.Lui_scene.y +. a.Lui_scene.h -. 0.01
+               && Text_engine.inherited_weight store second = weight
+           | _ -> false)
+      | _ -> false
+    in
+    check "A native plain title keeps the newline in one text value"
+      (Option.is_some (node "First line\nSecond line"));
+    check "A native title lays out formatted text below a hard break"
+      (below "Before break" "Bold after break" (Some 700));
+    List.iter (fun (heading, body) ->
+      check "Only the first line of a native heading uses heading typography"
+        (Option.bind (node heading) (Text_engine.inherited_weight store) = Some 600
+         && below heading body None))
+      [ "Markdown heading", "Markdown body"; "Property heading", "Property body" ];
+    check "Emphasis that spans a heading break retains formatting on both lines"
+      (Option.bind (node "Bold heading") (Text_engine.inherited_weight store) = Some 900
+       && below "Bold heading" "Bold continuation" (Some 700));
+    check "A tilde fence after prose preserves the literal code"
+      (Option.is_some (node "**Literal code**\n"));
+    check "HTML strike around a heading break retains body layout and formatting"
+      (below "Struck heading" "Struck continuation" None
+       && Option.bind (node "Struck continuation")
+            (fun id -> Text_engine.inherited_str store id "text-decoration")
+          = Some "line-through");
+    check "HTML highlight around a heading break retains body layout and formatting"
+      (below "Marked heading" "Marked continuation" None
+       && Option.bind (node "Marked continuation")
+            (fun id -> Text_engine.inherited_str store id "background")
+          = Some "var(--ls-page-mark-bg-color,#fef3ac)"));
+  print_endline "native multiline title text: OK")
 
 let () = with_test_entry (fun () ->
   let old_state = !Editor_state.st and old_fields = !Editor_state.field_sigs_opt in
@@ -6285,7 +6368,7 @@ let () = with_test_entry (fun () ->
         let state value = Signal.state context.Lui_ui.ui_scheduler value in
         let st : Sidebar_state.t =
           {favorites=state [];home_page=state None;favorite_drop=state None; recents=state []; nav_checked=state [];
-           nav_tag_titles=state []; items=state []; block_sources=Hashtbl.create 8;
+           nav_tag_uuids=state []; items=state []; block_sources=Hashtbl.create 8;
            open_menu=state ""; groups_collapsed=state [];
            left_width=state 246.; right_fraction=state 0.3; viewport_w=state 240.;
            restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
@@ -6422,7 +6505,7 @@ let () = with_test_entry (fun () ->
       let state value = Signal.state ctx.Lui_ui.ui_scheduler value in
       let st : Sidebar_state.t =
         {favorites=state [target];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];
-         nav_tag_titles=state [];items=state [];block_sources=Hashtbl.create 8;
+         nav_tag_uuids=state [];items=state [];block_sources=Hashtbl.create 8;
          open_menu=state "";groups_collapsed=state [];
          left_width=state 246.;right_fraction=state 0.3;viewport_w=state 1440.;
          restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
@@ -6932,7 +7015,7 @@ let () = with_test_entry (fun () ->
           Editor_state.ensure context;
           let state value=Signal.state context.Lui_ui.ui_scheduler value in
           let st:Sidebar_state.t={favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];
-            nav_tag_titles=state [];items=state [];block_sources=Hashtbl.create 8;open_menu=state "";groups_collapsed=state [];
+            nav_tag_uuids=state [];items=state [];block_sources=Hashtbl.create 8;open_menu=state "";groups_collapsed=state [];
             left_width=state 246.;right_fraction=state 0.3;viewport_w=state 1000.;
             restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
           sidebar:=Some st;Sidebar_state.st_ref:=Some st;Sidebar_state.model_signal:=Some ms;
@@ -7028,7 +7111,7 @@ let () = with_test_entry (fun () ->
         (fun model () -> model) (fun context model _ ->
           let state value = Signal.state context.Lui_ui.ui_scheduler value in
           let sidebar : Sidebar_state.t =
-            {favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];nav_tag_titles=state [];
+            {favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];nav_tag_uuids=state [];
              items=state [];block_sources=Hashtbl.create 8;open_menu=state "";groups_collapsed=state [];
              left_width=state 246.;right_fraction=state 0.3;viewport_w=state 1140.;
              restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
@@ -12490,7 +12573,7 @@ let () = with_test_entry (fun () ->
           Sidebar_state.model_signal:=Some model_signal;
           let state value = Signal.state ctx.Lui_ui.ui_scheduler value in
           let st : Sidebar_state.t =
-            {favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];nav_tag_titles=state [];
+            {favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];nav_tag_uuids=state [];
              items=state [];block_sources=Hashtbl.create 8;open_menu=state "";groups_collapsed=state [];
              left_width=state 246.;right_fraction=state 0.3;viewport_w=state 800.;
              restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in

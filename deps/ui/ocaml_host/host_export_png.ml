@@ -108,11 +108,9 @@ let render (env : env) ~(target : [ `Page | `Block of string ]) ~transparent
           in
           if target_r.Lui_scene.w < 1. || target_r.Lui_scene.h < 1. then None
           else begin
-            (* lazy images that never entered the live viewport have no
-               decoded pixels in the production cache — load the whole
-               store's images eagerly in an export-scoped cache and wait
-               for completion so the snapshot matches a fully scrolled
-               page *)
+            (* The live cache may not have loaded retained offscreen
+               images. Preload the target subtree in an export-scoped
+               cache so their dimensions are available to layout. *)
             let export_images =
               let executor job =
                 try Lui_resource.executor_domain job with
@@ -122,9 +120,10 @@ let render (env : env) ~(target : [ `Page | `Block of string ]) ~transparent
                        synchronous behavior for the remaining job. *)
                     job ()
               in
-              Host_images.create ~executor ~visible:(fun _ -> true)
+              Host_images.create ~executor ~visible:(fun _ -> true) ~defer_webp:true
                 ~on_change:(fun _ -> ()) ()
             in
+            Fun.protect ~finally:(fun () -> Host_images.dispose export_images) @@ fun () ->
             (* prefer freshly preloaded bitmaps, fall back to whatever the
                live page already decoded — offline exports keep images that
                are on screen but no longer fetchable *)
@@ -176,7 +175,6 @@ let render (env : env) ~(target : [ `Page | `Block of string ]) ~transparent
             let out_h =
               int_of_float (Float.ceil (!content_bottom -. target_r.Lui_scene.y))
             in
-            let render_target () =
             let clear =
               if transparent then Lui_scene.color 0 0 0 0
               else
@@ -250,7 +248,9 @@ let render (env : env) ~(target : [ `Page | `Block of string ]) ~transparent
               scene.ops <- drop !target_entry_ops scene.ops
             end;
             let image =
-              Lui_raster.render ~scene ()
+              match Host_images.export_image_resolver export_images with
+              | None -> Lui_raster.render ~scene ()
+              | Some resolve_image -> Lui_raster.render_with_images ~scene ~resolve_image
             in
             (* the scene is laid out with the target at its natural
                position; translate so the target origin lands at 0,0 and
@@ -275,8 +275,5 @@ let render (env : env) ~(target : [ `Page | `Block of string ]) ~transparent
             let straight = Host_png.unpremultiply cropped in
             let encoded = Host_png.encode_compressed ~w:out_w ~h:out_h straight in
             Some (encoded, out_w, out_h)
-            in
-            Fun.protect ~finally:(fun () -> Host_images.dispose export_images)
-              render_target
           end
         end)

@@ -43,7 +43,7 @@ These differences are deliberate desktop-host behavior. They should not be count
 | Low | Help/version details | Help popup omitted the revision line. | The OCaml version generator now embeds the short Git revision. | Pass: Help showed `Logseq 2.0.2` and `Revision: a5dd20796`. |
 | Low | Right-sidebar Contents disclosure | Expanded Contents showed a right-pointing/collapsed-looking arrow. | Hosts without CSS transform support swap to the downward disclosure icon. | Pass: expanded Contents showed a downward-looking disclosure. |
 | High | Import file picker | Clicking SQLite import produced no picker; logs had `dom-op open-file-picker unsupported`. | The native host implements `open-file-picker` and returns `files-picked`; LUI shell file dialogs now support SDL hosts ([lui#412](https://github.com/logseq/lui/pull/412)). | Pass: a real macOS picker appeared, a selected `/tmp` SQLite file advanced the import flow, and invalid input reached expected validation failure. |
-| High | Export completion | Clicking export produced no save panel; logs had `dom-op download-text/binary unsupported`. | The native host implements save-panel downloads for text and base64 binary payloads; LUI shell file dialogs now support SDL hosts. | Pass: Export EDN showed a modal save panel and wrote an 88,819-byte `/tmp/logseq-export-test.edn`. PNG export now re-lays out the target subtree offscreen with virtualization disabled, paints it minus popup chrome, rasterizes the CPU scene and crops the target rect: Linux SDL validation passed for page and single-block previews, transparent-mode alpha output, and save-dialog downloads. PNG clipboard copy writes exact binary `image/png` clipboard data through the same platform pipeline as PDF area copy. |
+| High | Export completion | Clicking export produced no save panel; logs had `dom-op download-text/binary unsupported`. | The native host implements save-panel downloads for text and base64 binary payloads; LUI shell file dialogs now support SDL hosts. | Pass: Export EDN showed a modal save panel and wrote an 88,819-byte `/tmp/logseq-export-test.edn`. PNG export re-lays out the retained target subtree offscreen with a full-height layout viewport, paints it minus popup chrome, rasterizes the CPU scene and crops the target rect: Linux SDL validation passed for page and single-block previews, transparent-mode alpha output, and save-dialog downloads. PNG clipboard copy writes exact binary `image/png` clipboard data through the same platform pipeline as PDF area copy. See [full-page PNG export after scrolling](#full-page-png-export-after-scrolling) for the retained-row limit. |
 | Medium | Sidebar chrome and typography | Native sidebars did not continue their background through the top strip, center-header controls could be blocked by the leading overlay, and sidebar text used an unresolved size. | Native chrome ownership and concrete sidebar typography now match the web shell more closely. | Pass: real SDL/Metal validation covered sidebar backgrounds, center-header clicks, menu icons, and graph-selector typography. |
 | Medium | Menu/select/list interaction states | Menu hover could invert to unreadable white-on-white states, select rows had mismatched height/check placement, and flashcards could use inconsistent selection colors. | Shared menu/select row metrics and muted hover/selected/trigger state colors were aligned with master behavior. | Pass: browser probes verified 32px preferred-date-format rows and the corrected state treatment. |
 | Medium | Selection toolbar Copy | Clicking Copy copied the blocks but left selection mode active. | Toolbar Copy now clears block selection immediately, matching master; keyboard Copy still preserves selection. | Pass: browser probe changed the selected-block count from 2 to 0 after clicking Copy. |
@@ -132,7 +132,7 @@ block boundary with a section following the sticky header.
 | Medium | Multi-window support | Native windows are process-isolated rather than multiple SDL windows inside one host process. All Graphs now exposes `Open in new window`, which launches another native host process with the target graph deep link; both windows share the per-graph db-worker daemon. Shared native preferences use a cross-process lock plus read-modify-write merge so concurrent windows do not overwrite each other's keys. Deleting a graph broadcasts `local-graph-gone` through the shared daemon so other attached windows remove that graph and navigate away instead of remaining editable. | Runtime pass on macOS: two native windows opened the same graph, edits from both windows appeared in the shared journal, closing one window left the other alive, and external HTTP links still used the system browser. The macOS Window menu now includes New Window (Cmd+N), which launches another native process for the current graph. |
 | Medium | Block heading typography | Plain Markdown headings use browser stylesheet typography that style-less native hosts cannot consume. | Plain h1/h2/h3 title typography is fixed through typed font size, weight, line-height, and h1/h2 spacing props. Mixed formatted h1/h2/h3 titles now use the same typed typography on the raw-element path and lay inline runs out horizontally; real macOS validation matched glyph geometry exactly or within 1px, edit/blur and restart did not blank the headings, and ordinary row pitch remained unchanged. h1/h2 bottom rules now use the shared inset-shadow hairline on plain and mixed headings; real macOS validation measured full-content-width rules with exact web color `(226,226,226)`, no h3 rule, and no ordinary-row pitch regression. The mixed-heading path depends on the LUI native extension-decoration fix in `fbc737c4`. Plain h4-h6 and clean single-line mixed h4-h6 headings now have real macOS measurements closely matching web, including shared plain/bold baselines for mixed h6. The earlier mixed-h6 bold-baseline defect was a fixture artifact: multi-line paste concatenated following ordinary text into the heading, and the larger container stretched inline children on native. Native h1/h2 reserve the 1px of vertical layout occupied by the Web border. See [Outline and titlebar measurements](#outline-and-titlebar-measurements). |
 | Medium | Sidebar typography | Native sidebar row metrics are close to Web. On macOS, the text atlas uses display coverage derived from CoreText. | Sidebar foreground colors differ across renderers and the tested light and dark themes show mixed coverage results. |
-| Medium | Asset/media richness | PDF assets intentionally open a self-drawn native viewer on the left on macOS with PDFKit rendering, page navigation, zoom, scrolling, text highlights and area highlights. PDF popout windows are an intentional process-isolated multi-window design: the toolbar popout action opens a dedicated PDF process while the parent keeps its embedded viewer; closing or docking that popout returns to the parent. Multiple simultaneous PDF windows are intentional and share the graph daemon/master-compatible annotation data. Normal-clicking another PDF intentionally replaces the embedded PDF, while mod+click intentionally opens that PDF directly in a new window. On macOS the annotation menu uses a real AppKit `NSMenu`; Linux keeps the in-host fallback. Linux/Windows use the same viewer contract through a dynamically loaded PDFium adapter; the Linux x86_64 release bundles pinned PDFium `chromium/8179` and Linux runtime validation passed for loading, rendering, and selection geometry. The experimental Windows package also bundles PDFium. On Windows, inline PDF rendering and opening the PDF in a separate process with the toolbar and Ctrl-click passed. PNG upload and local image rendering now pass for PNG/PDF area captures, including proportional journal-width scaling; normal image assets now open a native lightbox with document-order multi-image navigation including ArrowLeft/ArrowRight keyboard stepping scoped to the lightbox subtree, with PhotoSwipe-style double-click/control zoom in a scrollable view, panning, a document-order counter, and continuous 1x-4x pinch zoom. Sharing chrome is not a parity gap because the shared web lightbox does not enable PhotoSwipe sharing UI. PNG/GIF/BMP/PNM decode through the bundled cross-platform image decoder; JPEG decoding uses platform decoders on macOS and Linux. On macOS, WebP/HEIC/AVIF decode through the same native ImageIO pipeline when the installed operating system includes those codecs; HEIC/AVIF were validated on the macOS 15 test host, while older OS codec coverage remains unverified. Linux now decodes still WebP through runtime-loaded system libwebp and still AVIF/HEIC through runtime-loaded system libheif. On Windows, still WebP/AVIF/HEIC depend on the installed WIC codecs. MP4/WAV upload plumbing copies files into isolated assets. Linux native audio/video assets now render owner-scoped controls backed by the platform media host: WAV/MP3 playback, pause, seek, end-of-media state preservation, concurrent audio playback, navigation teardown/recreate, and corrupt/missing-file error rendering passed isolated SDL validation; MP4/H.264 continuous playback, pause, seek, and end-of-media state pass isolated SDL validation, and audio drag scrubbing (held-drag progress follows the pointer) also passes — the pipeline is slaved to the system clock because the PulseAudio clock freezes when audio output is headless or broken, which previously stalled all playback. On macOS the same controls use LUI media playback/decoding: MP4 poster/frame playback, pause, resume, and seek passed isolated SDL/Metal validation, with synchronized audio-channel playback through the merged LUI video transport; audible output remains physically unverified on the headless validation host. MP4 startup can still take about 2–3 seconds in the headless PulseAudio validation VM. PDF area-highlight image copy now writes exact binary `image/png` clipboard data. | PDF viewer/annotation creation, placement, popout windows, macOS annotation menus, Linux PDFium validation, local image rendering, and native media playback improved in this branch; the Windows native audio/video backend, physical audible-output validation, volume/mute controls (absent from the shared custom controls), and [animated WebP and image-sequence playback](#animated-webp-and-image-sequences) remain gaps. |
+| Medium | Asset/media richness | PDF assets intentionally open a self-drawn native viewer on the left on macOS with PDFKit rendering, page navigation, zoom, scrolling, text highlights and area highlights. PDF popout windows are an intentional process-isolated multi-window design: the toolbar popout action opens a dedicated PDF process while the parent keeps its embedded viewer; closing or docking that popout returns to the parent. Multiple simultaneous PDF windows are intentional and share the graph daemon/master-compatible annotation data. Normal-clicking another PDF intentionally replaces the embedded PDF, while mod+click intentionally opens that PDF directly in a new window. On macOS the annotation menu uses a real AppKit `NSMenu`; Linux keeps the in-host fallback. Linux/Windows use the same viewer contract through a dynamically loaded PDFium adapter; the Linux x86_64 release bundles pinned PDFium `chromium/8179` and Linux runtime validation passed for loading, rendering, and selection geometry. The experimental Windows package also bundles PDFium. On Windows, inline PDF rendering and opening the PDF in a separate process with the toolbar and Ctrl-click passed. PNG upload and local image rendering now pass for PNG/PDF area captures, including proportional journal-width scaling; normal image assets now open a native lightbox with document-order multi-image navigation including ArrowLeft/ArrowRight keyboard stepping scoped to the lightbox subtree, with PhotoSwipe-style double-click/control zoom in a scrollable view, panning, a document-order counter, and continuous 1x-4x pinch zoom. Sharing chrome is not a parity gap because the shared web lightbox does not enable PhotoSwipe sharing UI. PNG/GIF/BMP/PNM decode through the bundled cross-platform image decoder; JPEG decoding uses platform decoders on macOS and Linux. On macOS, WebP/HEIC/AVIF decode through the same native ImageIO pipeline when the installed operating system includes those codecs; HEIC/AVIF were validated on the macOS 15 test host, while older OS codec coverage remains unverified. Linux packages include libwebp for WebP decoding. Still AVIF/HEIC use runtime-loaded system libheif. On Windows, still WebP/AVIF/HEIC depend on the installed WIC codecs. MP4/WAV upload plumbing copies files into isolated assets. Linux native audio/video assets now render owner-scoped controls backed by the platform media host: WAV/MP3 playback, pause, seek, end-of-media state preservation, concurrent audio playback, navigation teardown/recreate, and corrupt/missing-file error rendering passed isolated SDL validation; MP4/H.264 continuous playback, pause, seek, and end-of-media state pass isolated SDL validation, and audio drag scrubbing (held-drag progress follows the pointer) also passes — the pipeline is slaved to the system clock because the PulseAudio clock freezes when audio output is headless or broken, which previously stalled all playback. On macOS the same controls use LUI media playback/decoding: MP4 poster/frame playback, pause, resume, and seek passed isolated SDL/Metal validation, with synchronized audio-channel playback through the merged LUI video transport; audible output remains physically unverified on the headless validation host. MP4 startup can still take about 2–3 seconds in the headless PulseAudio validation VM. PDF area-highlight image copy now writes exact binary `image/png` clipboard data. | PDF viewer/annotation creation, placement, popout windows, macOS annotation menus, Linux PDFium validation, local image rendering, and native media playback improved in this branch; the Windows native audio/video backend, physical audible-output validation, volume/mute controls (absent from the shared custom controls), and GIF and HEIF/AVIF sequence playback remain gaps. [Animated WebP](#animated-webp-and-image-sequences) has macOS playback evidence, with Linux and Windows playback unverified. |
 | Medium | Custom CSS | Native custom-CSS functions are no-ops. | Source-confirmed capability gap. |
 | Low | Markdown-to-HTML conversion | Native `markdown_to_html` returns input unchanged. The only real callers are plugin marketplace descriptions and plugin READMEs, so this is deliberately deferred while plugins remain out of scope; a correct fix needs markdown rendering plus sanitization decisions. | Deliberate deferred dependency/architecture decision, not a current supported-surface UX gap. |
 | Medium | Remote-image redirect/private-network policy | Web/Electron uses ordinary browser image loading with no Logseq-level private-network or redirect restriction. | Native image loading opts into private addresses for image content, matching browser behavior. General application fetches retain the stricter default. macOS and Linux use libcurl. Windows uses WinHTTP, checks the URL policy on each redirect, blocks HTTPS-to-HTTP downgrades, and clears explicit credentials when the origin changes. |
@@ -344,6 +344,35 @@ difference in coverage is already present in the native masks for this
 sample. The bundled Inter and Web Inter assets have matching glyph
 outlines and font metrics. This check covers the label at 1× on macOS.
 The CoreText mask generation and bitmap atlas remain in use.
+
+### Sidebar section label foreground
+
+The Navigations, Favorites and Recent labels inherited body text color.
+Chromium master uses `hsl(var(--foreground))` for those labels. The
+shared view now supplies that token and keeps the 0.5 label opacity.
+At 1280 × 960 and 1× on Logseq `7b5c903e28` with LUI `ff1e6b5b`,
+all three labels reached the same peak sRGB values as Chromium master
+`be949fe7b1` in both renderers. In classic dark mode the peak moved from
+RGB(83, 118, 125) to RGB(122, 148, 154). Every changed Metal pixel fell
+inside the three labels. The Pages label was pixel-identical before and
+after in all four theme combinations.
+
+Both Chromium builds loaded Inter Medium at 12px, but master used
+`-webkit-font-smoothing: antialiased` where refactor Web used `auto`.
+The raw label crop error against unmodified master rose after matching
+the colors. A browser-only control set master's three labels to `auto`.
+With crops aligned to each label's bounds, the corrected Web labels
+matched that control pixel for pixel. Setting the corrected Web labels
+to `antialiased` also reproduced master's original classic light and
+dark label pixels exactly. The table reports the sRGB absolute channel
+error across the three crops against master with `auto`.
+
+| Theme | Metal changed pixels | Metal before → after | Web before → after |
+| --- | ---: | ---: | ---: |
+| Classic light | 949 | 22,220 → 19,001 | 9,748 → 0 |
+| Classic dark | 1,107 | 79,914 → 21,779 | 74,990 → 0 |
+| Blue light | 951 | 22,082 → 19,114 | 9,981 → 0 |
+| Blue dark | 1,096 | 26,479 → 23,053 | 5,199 → 0 |
 
 ### Native text baseline snapping
 
@@ -721,6 +750,8 @@ Follow-up runtime results:
 
 ## Recent follow-up fixes
 
+- macOS self-drawn asset players have a per-player **Mute** control. In Chromium, the same WAV and MP4 fixtures toggled `HTMLMediaElement.muted` while their clocks advanced, both on `refactor/lui` at `f1e0dd3471` and on master at `be949fe7b1`. Master's [audio and video control implementation](https://github.com/logseq/logseq/blob/be949fe7b1/src/main/frontend/components/block.cljs#L495-L546) was unchanged through `2ccc54b0c0`. The signed SDL3/Metal baseline at `f1e0dd3471` played the local MP4 and the WAV through its cleartext HTTP path with no mute action. The macOS fix adds a trailing accessible button. In the same fixture, mouse and keyboard activation changed each player's mute state independently while playback advanced, mute survived pause and resume, and seeking left mute state alone. Physical audio output and the local WAV engine could not be tested because the VM had no Core Audio output. The scope is mute and unmute on macOS. Browser volume sliders and Linux or Windows self-drawn player controls are outside this result.
+- Assets and Tasks navigation uses the `:block/uuid` of `:logseq.class/Asset` and `:logseq.class/Task`, matching [master's UUID routes](https://github.com/logseq/logseq/blob/be949fe7b1/src/main/frontend/components/left_sidebar.cljs#L342-L354). On `31ab0d60af`, both Chromium and macOS SDL3/Metal resolved the Assets click by title to the separate `:logseq.property/asset` entity. On macOS its **+ New** opened the property object's editor. With the fix, both apps opened the class pages and highlighted the corresponding sidebar items. On macOS, Assets **+ New** and ordinary `/upload` each opened the system file picker. The shared UI regression clicks both links and checks the resulting UUID routes.
 - Native table title drag selection now starts from the left padding. In a Task table Name cell on macOS SDL/Metal, the same drag left the selection collapsed on the baseline and selected from the first character after the fix. Native hit-path regression coverage passed at 1x and 2x. Merged in [#14257](https://github.com/logseq/logseq/pull/14257).
 - Dispatching a command while the command palette is closed now preserves the saved search. The shared UI regression closes Commands mode, dispatches a command, and reopens search. Merged in [#14254](https://github.com/logseq/logseq/pull/14254).
 - Native block editor carets now clip to each enclosing scroll viewport. On macOS SDL/Metal the title bar stayed clear while the editor was scrolled away. Scrolling back restored the blinking caret and typing. Merged in [#14252](https://github.com/logseq/logseq/pull/14252).
@@ -792,8 +823,9 @@ and the direct asset link before Undo and after Redo.
 
 ## Animated WebP and image sequences
 
-The native image service completes each URL load with one RGBA bitmap.
-The macOS decoder takes the primary ImageIO thumbnail. An independent
+Before playback support, the native image service completed each URL
+load with one RGBA bitmap. The macOS decoder took the primary ImageIO
+thumbnail. An independent
 ImageIO probe on macOS 26.6.2 opened a 16 × 16 animated WebP containing
 red and blue frames with delays of 150 and 350 ms and a loop count of two.
 ImageIO reported both frames, both delays and the loop count. The primary
@@ -811,14 +843,11 @@ binary used Logseq `07300b5f73` with the emphasis layout change and
 LUI `91203b53`.
 [Paired runtime capture](https://app.devin.ai/sessions/e57c2de462b54cce9819d0dd40325538?testRecording=a3b65fa7-e6a9-4b3c-a025-402c688106d3)
 
-Linux rejects the WebP animation flag before still decoding. Its
-runtime-loaded `libwebp` path uses the still-image API; animation would
-need a sequence decoder such as the `libwebpdemux` animation API.
-Windows requests only frame zero from WIC when an installed codec can
-open the container. The native HEIF/AVIF sniffing path excludes known
-sequence brands, and the bundled GIF decoder also returns one image
-through the common API. Linux and Windows sequence playback were
-inspected in source.
+The prior Linux still-image path rejected the WebP animation flag.
+The Windows WIC path requested frame zero when an installed codec
+could open the container. The native HEIF/AVIF sniffing path excludes
+known sequence brands, and the bundled GIF decoder returns a single
+image through the common API.
 
 ### Decoder follow-up
 
@@ -837,65 +866,115 @@ the initial play. The unchanged corner stayed red in every ImageIO and
 Chromium frame. This is a decoder probe on the tested OS, alongside
 the separate app playback capture above.
 
-### Work required for playback
+### Native WebP playback
 
-1. **Decode and ship composited WebP frames.** An implementation can use
-   `WebPAnimDecoder` across desktop targets for consistent blend and
-   disposal results. Add it to the supported native package builds.
-   Linux needs `libwebpdemux` in addition to its existing still decoder.
-   macOS needs the new runtime library bundled with its dependent dylibs.
-   Windows needs a bundled or linked build of libwebp with animation
-   demuxing. Its current WIC path would need codec-specific tests for
-   frame count, composition, timing and loop metadata to be an
-   alternative. Set libwebpdemux's `color_mode` to `MODE_rgbA` for
-   full-canvas premultiplied RGBA, matching the native renderer's
-   image format. Frame timestamps are cumulative end times in
-   milliseconds. The buffer from `WebPAnimDecoderGetNext` is borrowed
-   until the next decode, reset or destruction. Copy the pixels before
-   those operations or before handing them to the main thread. Leave
-   still decoding on its current path and treat GIF and HEIF/AVIF
-   sequences as separate decoder work.
-2. **Keep one bounded animation resource per source.** Extend
-   `Host_image` and `Host_images` to carry the canvas, frame timings and
-   loop count alongside the current image. The outline and lightbox
-   already share a resource when they reference the same source. Attach
-   both owner scopes to a single playback clock. Bound decoded memory by
-   canvas size, queued frames and a total budget across active resources.
-   A sequential decoder can keep the current frame and a bounded queue
-   of upcoming frames instead of storing every RGBA canvas. Decode off
-   the UI thread, poll cancellation between frames, and limit concurrent
-   decode work. Use the resource generation and retirement callbacks to
-   discard late completions after a URL change or final owner disposal.
-   Cancel queued work on disposal and free decoder state after its
-   worker stops using it.
-3. **Advance frames through the host event loop.** Publish canvas size
-   on load through the existing natural-size callback. On a monotonic
-   animation deadline, advance each due resource once, apply its frame
-   delay and loop count (zero is infinite), and hold the final frame
-   after a finite run. Update a stable `Lui_scene.image` on the host
-   thread and call `Lui_scene.image_changed`. Metal and GL already use
-   its version to refresh the existing texture. Call
-   `Lui_host.note_paint` for each visible owner and request a frame
-   without reporting a new natural size or invalidating layout. Include
-   the earliest deadline in the host's SDL wait. Use clipped paint
-   visibility and window presentability to stop scheduling when no
-   owner can display the image. Re-arm on visibility changes. The
-   lazy-load prefetch margin also includes offscreen nodes.
+The native host now uses libwebpdemux's `WebPAnimDecoder` on macOS,
+Linux and Windows. It copies each composited premultiplied RGBA frame
+out of the decoder and keeps one lookahead frame per source. Each
+animation reserves a budget for its encoded copy, decoder and pixel
+buffers, with a 16 MiB canvas limit and a 128 MiB shared playback
+budget. The displayed frame's reservation lasts until its final owner
+retires. PNG export stages compressed animations on disk and decodes
+frame zero as each image is rasterized, independent of the playback
+budget. The export retains only one decoded animation preview at a time.
+Linux packages bundle libwebp and libwebpdemux, plus libsharpyuv when
+linked by libwebp. Animated WebP applies EXIF orientation to the composited
+frames and displayed dimensions. Other image loads use the existing still
+decoder paths.
 
-Playback acceptance still requires SDL runtime samples on the supported
-desktop targets. Use the same bytes in Chromium and native to check
-unequal delays, two plays, infinite looping, and transparent disposal
-for partial frames. Compare translucent pixels over contrasting
-backgrounds to catch missing or double premultiplication. Check an
-outline image and its open lightbox sharing one timeline, scrolling out
-and back into view, final owner removal during decoding, and unchanged
-layout and natural-size event counts as
-frames advance. Include a still-image control and measure memory with
-multiple animations visible.
+The outline and lightbox use the same playback state and bitmap. A
+monotonic SDL deadline advances the frame and invalidates paint for
+the visible owners. The host publishes dimensions on initial load.
+It holds the final frame of a finite animation. When the window is
+occluded or all retained owners are clipped out, playback holds the
+current frame and the time remaining. Dropping the last owner closes
+the decoder after any active frame decode returns. A virtualized node
+that remounts without an existing owner starts a fresh playback.
+
+Paired macOS 26.6.2 SDL3 3.4.20 / Metal runs at 1× used unmodified
+`d6ca3852a8` and the patch built on that base. The outline stayed red
+for 12.006 s before the change. With the patch it showed 2 s red and
+3 s blue frame intervals, within the 250 ms sample period. The
+two-play fixture held its final blue frame at a follow-up sample
+approximately 18 s later. A partial blue patch cleared to both the
+light outline background and the tinted lightbox background. The still
+green image stayed green. Chromium 158.0.8127.90 showed matching
+playback and disposal using these bytes in a standalone fixture.
+
+The final candidate matched outline and lightbox frames in 33 of 33
+simultaneous samples. Minimizing and restoring retained the blue
+frame and its remaining time. In the tested scrolling outline, the
+image reappeared on frame one after scrolling fully away. The host
+test separately verifies retained-owner pause, queued decode retirement
+and one dimension notification per owner. With six independent
+3072 × 192 animated images loaded, median process RSS was 257.2 MiB
+versus 158.6 MiB on the empty page. Process RSS includes host, layout
+and renderer allocations in addition to decoded frames.
+
+Linux and Windows SDL playback, measured per-frame layout counts in
+the full app and translucent blending over both backgrounds remain
+unverified. GIF and HEIF/AVIF sequence playback require separate
+decoder paths.
+
+[Paired SDL recording](https://app.devin.ai/sessions/e57c2de462b54cce9819d0dd40325538?testRecording=ccb86ed9-2aad-412e-bfb3-70ca10374574)
 [Decoder](../ocaml_host/host_image.ml) ·
 [Platform codecs](../ocaml_host/ocaml_host_stubs.c) ·
 [Image resources](../ocaml_host/host_images.ml) ·
 [Host loop](../ocaml_host/logseq_native.ml)
+
+### Full-page PNG export after scrolling
+
+The macOS SDL3/Metal build `4234bbd3da` with LUI `b67b1684`
+exported the complete oriented WebP first frame and neighboring static
+PNG when their rows were retained, including partial viewport clipping.
+After deep scrolling recycled those rows, the page PNG omitted both
+images and their text markers. Text export still included the markers.
+The native PNG renderer re-lays out the retained outline subtree. It
+has no row data for nodes already removed from that subtree.
+
+The signed `153d016309` package with LUI `b142a109` exported the same
+image regions at page top and with the row partially clipped. Each PNG
+contained 32,384 red, 32,384 green and 17,968 magenta pixels from the
+two images. The clipped export used frame zero while the live outline
+showed the blue frame. Deep-scroll export was not repeated on that build.
+
+The signed `07f5c691f6` package with LUI `b81c7665` reproduced both
+cases. When the viewport showed markers 20–40, the PNG contained markers
+14–40 and omitted both image rows and their labels. Text export still
+contained all 41 markers.
+[SDL3/Metal retest](https://app.devin.ai/sessions/e57c2de462b54cce9819d0dd40325538?testRecording=c965371d-b781-4031-b3ac-595d49b335a0)
+
+Chromium 158.0.8127.90 on master `f082a8891c` and `refactor/lui`
+`aaabd947cf` retained all 41 markers and both image elements in the DOM
+after deep scrolling the same fixture. Their page Text previews included
+all 41 markers. HTML retained those markers and both image URLs. The Web
+SDK rebuild completed, but the SDK revision loaded by the open
+`refactor/lui` tab was not independently rechecked. The tested page and
+single-block dialogs exposed Text,
+OPML, HTML and EDN. On master, the legacy html2canvas button is gated to
+non-sequence targets, while the standard routes resolve IDs to a
+sequence. Current Web explicitly disables PNG export in
+`export_page.ml`. Browser PNG row inclusion remains unverified for these
+routes.
+[Master export routes](https://github.com/logseq/logseq/blob/f082a8891c9b0701ea54cd89818db192f9516c37/src/main/frontend/components/export.cljs#L266-L335) ·
+[Current Web export](../src/export/export_page.ml) ·
+[Chromium comparison](https://app.devin.ai/sessions/e57c2de462b54cce9819d0dd40325538?testRecording=df0acbe0-1b26-44e3-903b-34e39c080b21)
+
+### Native PNG export memory
+
+A macOS host-export probe exercised the same page PNG renderer with
+24 distinct 1920 × 1080 two-frame animations displayed at 96 × 54 px
+each. Peak process RSS fell from 287.1 MiB on `878039bd18` to 65.6 MiB
+with deferred decoding and LUI `b142a109`. The 96 × 1296 PNG was
+byte-for-byte identical, with all 24 frame-zero colors present. The
+export's temporary directory was empty after completion.
+
+The same probe on Logseq `73ef1ddfed` with the merged LUI
+commit `e2766d874658063d9ddd489094e331ad6b66e2d4` used 67.8 MiB peak
+RSS. The PNG matched the baseline byte-for-byte and the staging directory
+was empty after export. The native host suite also verified that both
+occurrences of a shared WebP resolve to frame zero and that disposing
+the image cache removes the staged file.
 
 ## Math and KaTeX parity
 
@@ -1228,9 +1307,121 @@ also played through the native decoder. Both runs used isolated graphs.
 Direct URL playback on Linux and Windows, and formats beyond the H.264
 control, remain unverified.
 
-In the same macOS run, the separate hosted YouTube embed reported ready
-at its requested 30-second offset. YouTube showed its sign-in challenge
-after Play, so this run did not verify advancing YouTube playback.
+During the initial macOS WKWebView playback validation, the separate
+hosted YouTube embed reported ready at its requested 30-second offset.
+YouTube showed its sign-in challenge after Play, so advancing YouTube
+playback remains unverified in that run.
+
+On signed macOS SDL/Metal `6a5dd4bb05`, WKWebView played the same
+8-second H.264 MP4 over numeric loopback with two `206` responses. The
+same bytes at `127.0.0.1.nip.io` produced an unavailable player and
+zero app requests. Both URLs passed range preflight, and standalone
+Chromium played the hostname URL using master's HTML video markup.
+A standalone signed WKWebView with the app's media-only ATS policy
+reproduced media error 4 at 0:00 with zero hostname requests. Adding
+an exception for the test hostname to the probe alone restored both
+`206` responses and advancing playback. A separate AVPlayerView probe
+received the same two `206` responses and reached 4.965 s with the
+app's existing media-only ATS policy. AVFoundation returned `-11828`
+for the valid VP9 WebM control.
+
+Hostname HTTP video remains open. A signed SDL/Metal prototype based
+on `e678ef026c` with LUI `ff1e6b5b` switched to AVKit after the
+WKWebView media error. AVKit received both ranges and supported
+play, pause, held seeking and replay. It reopened paused at 0:00
+after a cold host and worker restart. Clicking Play could make
+subsequent mouse clicks on the application toolbar and adjacent
+content ineffective, including after a prototype attempted to
+correct stale SDL coordinates. Keyboard Back still worked in the
+diagnostic run. [AVKit prototype replay](https://app.devin.ai/sessions/1b270ce9732e481f869211815c018246?testRecording=6e8c1b03-43cf-4319-a721-5ae84326c806)
+
+A standalone `AVPlayerItemVideoOutput` probe under the existing ATS
+policy received both ranges and delivered frames while paused at
+zero, during playback and after a paused seek to 6 s. A clip with
+90-degree rotation metadata produced a raw 180 × 320 buffer with a
+320 × 180 presentation size. A host renderer using these buffers
+would have to apply the presentation transform.
+
+The packaged host's HTTP video controls showed an unavailable icon for
+both an invalid response body (`206`) and a missing URL (`404`).
+Adjacent blocks and page navigation remained usable. A public HTTPS
+MP4 advanced to 0:03. A separate cold host and worker restart kept
+the numeric HTTP video block and URL and reset playback to paused near
+the beginning. The previous playback position was 2.800 s.
+
+## Direct HTTP(S) audio assets on macOS
+
+In an isolated SDL/Metal graph at `4cb2ab2abb`, a typed MP3 asset with an
+HTTP URL and no local file stayed at 0:00 with a platform-unsupported
+message because the host tried the local-file path. A first WKWebView
+candidate at `fdcfab883e` loaded the fixture over a numeric loopback IP.
+Using `127.0.0.1.nip.io` for the same server showed a media error and
+sent no request. A standalone AVPlayer with default App Transport
+Security (ATS) also failed with underlying error `-1022` for that
+hostname.
+
+The packaged macOS host now uses AVPlayer for cleartext HTTP audio and
+the `NSAllowsArbitraryLoadsForMedia` ATS key for AVFoundation media
+requests. A standalone URLSession request still failed with `-1022`
+under that policy. HTTPS audio and direct HTTP(S) video use the retained
+WebKit controls and follow WebKit's ATS policy. Audio format support on
+the cleartext path depends on AVFoundation.
+
+On macOS 26.6.2 (25G83) with LUI `e2766d8746`, the patched SDL/Metal
+package fetched the hostname MP3 with `206` responses for `bytes=0-1`
+and `bytes=0-64555`, showed 8 seconds, and sought to 4.279 seconds
+while paused. A cold host and worker restart preserved the asset URL
+and reset the player to paused at 0:00. Mixed-case and uppercase HTTP
+schemes also returned `206`. A 404 and an invalid MP3 showed errors in
+their own controls. The Radio Paradise stream loaded metadata. Its
+public HTTP endpoint returned `206` without a redirect in preflight.
+A public SoundHelix HTTP URL redirected to HTTPS, showed 6:12, and sought
+to 3:18 while paused.
+
+On signed macOS SDL/Metal `6a5dd4bb05`, Tab focused the cleartext HTTP
+audio control and Shift+Tab moved focus backward. Space and Return
+triggered playback, the arrow keys sought five seconds, and Home and
+End sought to the track bounds. After a 14-second response delay, the
+duration appeared without another interaction and a queued seek
+landed at 4.150 s. The same delayed response in the preceding build
+could leave the control at 0:00 until the next click. A delayed 404
+also showed an error without another interaction.
+
+The independent audit on the same revision confirmed `206` and
+eight-second metadata for numeric and hostname HTTP MP3. Both an
+invalid MP3 body and an HTTP 404 showed “Can't open media” in the
+affected control. A public HTTPS MP3 showed 5:48 in WKWebView. A cold
+host and worker restart preserved the numeric HTTP MP3 block and URL
+and reset its paused position from 3.112 s to 0:00.
+
+The VM listed no audio output device and `afplay` failed with
+`AudioQueueStart failed (-66680)`. Play briefly put AVPlayer in a
+playing or buffering state before returning to paused at the same
+position. Sustained playback, manual Pause during playback, and replay
+after end of stream still require a Mac with an audio output device.
+
+### macOS local decoder and control differences
+
+Missing local MP4 showed “Media file missing”. Both a corrupt local
+MP4 and a valid four-second FFV1 MOV showed “Can't open media”.
+FFprobe identified the FFV1 stream and standalone AVFoundation loaded
+the duration, then returned `-11833` because the required decoder could
+not be found. The same AVFoundation probe decoded a frame from the
+known-good H.264 MP4. Remote FFV1 and a corrupt local WAV on a Mac
+with an audio output device remain unverified.
+
+On `6a5dd4bb05`, click-to-seek worked for numeric HTTP audio, numeric
+HTTP video, and local video. WKWebView video updated its position from
+2.800 s to 6.567 s while the seek thumb was held. The self-drawn HTTP
+audio and local video controls stayed at the initial click positions,
+3.112 s and 3.833 s respectively, during the equivalent held drags.
+Chromium's control using master's HTML audio markup exposed a speaker
+control, and WKWebView video exposed a speaker control and volume
+slider. The self-drawn HTTP audio control had no volume or mute
+control, and the compact HTTPS WKWebView audio control exposed a speed
+menu without visible volume or mute. Tab traversal for the retained
+WKWebView media controls remains unverified.
+[Runtime evidence](https://app.devin.ai/sessions/1b270ce9732e481f869211815c018246?testRecording=59d6ed52-4190-4853-834a-eb56618563cc)
 
 ## iOS simulator hosted YouTube playback
 

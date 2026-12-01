@@ -428,6 +428,21 @@ let audio_extension ext =
   List.mem (String.lowercase_ascii ext)
     [ "mp3"; "ogg"; "mpeg"; "wav"; "m4a"; "flac"; "wma"; "aac" ]
 
+let cleartext_macos_audio source =
+  Platform.is_mac () && String.length source > 7
+  && Str_util.starts_with_ci source "http://"
+
+let media_uses_webview ~is_video source =
+  (is_video || Platform.is_mac ())
+  && ((String.length source > 8 && Str_util.starts_with_ci source "https://")
+      || (String.length source > 7 && Str_util.starts_with_ci source "http://"))
+  && (is_video || not (cleartext_macos_audio source))
+
+let on_native_audio_control = ref (fun (_ : int) (_ : [ `Toggle | `Navigate of Lui_elements.navigation ]) -> ())
+
+let on_native_media_mute =
+  ref (fun (_ : int) (_ : string) (_ : [ `Read | `Toggle ]) -> None)
+
 let video_extension ext =
   List.mem (String.lowercase_ascii ext)
     [ "mp4"; "webm"; "mov"; "flv"; "avi"; "mkv" ]
@@ -448,6 +463,71 @@ let media_props (b : Model.block) video =
   in
   [ "width", Lui_protocol.StringValue (Printf.sprintf "%dpx" width)
   ; "height", Lui_protocol.StringValue (Printf.sprintf "%dpx" height) ]
+
+let media_player ~uuid ~source ~label ~is_video b : Lui_elements.t =
+ fun context parent ->
+  let has_mute =
+    Platform.is_mac () && not (media_uses_webview ~is_video source)
+  in
+  let media_node = ref 0 in
+  let live_media_node () =
+    Lui_runtime.canonical_node context.Lui_ui.ui_application !media_node
+  in
+  let tag, key, style_class =
+    if is_video then "video", "vd-", "asset-video" else "audio", "au-", ""
+  in
+  let media view_context view_parent =
+    let id =
+      Logseq_el.el ~key:(key ^ uuid) ~tag ~style_class
+        ~ext_props:(("src", Lui_protocol.StringValue source)
+                    :: ("mute-control", Lui_protocol.BoolValue has_mute)
+                    :: media_props b is_video)
+        [] view_context view_parent
+    in
+    media_node := id;
+    id
+  in
+  let base =
+    if not is_video && cleartext_macos_audio source then
+      let control action = !on_native_audio_control (live_media_node ()) action in
+      Lui_elements.button ~key:("au-controls-" ^ uuid)
+        ~variant:`ghost ~padding:0 ~text:"" ~label
+        ~on_press:(fun () -> control `Toggle)
+        ~on_navigate:(fun navigation -> control (`Navigate navigation))
+        [ media ]
+    else media
+  in
+  if has_mute then
+    let muted = Signal.state context.Lui_ui.ui_scheduler false in
+    let mute action = !on_native_media_mute (live_media_node ()) source action in
+    (* Reconciliation may retain the live player while rebuilding its controls.
+       Read its state after the runtime maps this mount's IDs to the live IDs. *)
+    Signal.enqueue_effect context.Lui_ui.ui_scheduler (fun () ->
+      if not (Signal.scope_is_disposed context.Lui_ui.ui_scope) then
+        Option.iter (Signal.set muted) (mute `Read));
+    let label muted =
+      I18n.t (if muted then "asset/unmute" else "asset/mute")
+    in
+    let button =
+      Ui_parts.string_prop Lui_protocol.AccessibilityLabel
+        ~value:(reactive label (Signal.value muted))
+        (Lui_elements.icon_button ~key:"mute" ~variant:`ghost ~size:`icon
+        ~width:28 ~height:28 ~padding:0 ~margin_right:6 ~margin_bottom:4
+        ~label:(label false)
+        ~tooltip:(reactive label (Signal.value muted))
+        ~foreground:"#fff" ~background:"rgba(255,255,255,0.14)"
+        ~icon:(reactive
+                 (fun muted -> `app (if muted then "volume-off" else "volume"))
+                 (Signal.value muted))
+        ~on_press:(fun () ->
+          Option.iter (Runtime.signal_set muted) (mute `Toggle))
+        [])
+    in
+    (* The overlay accepts standard kinds, while the player is an extension. *)
+    Lui_elements.overlay
+      [ Lui_elements.box ~key:"player" [ base ]
+      ; Lui_elements.align `bottom_trailing button ] context parent
+  else base context parent
 
 let file_cell_el (w : Wire.t) : Lui_elements.t =
   let uuid = Option.value (Wire.map_get_uuid w "block/uuid") ~default:"" in
@@ -841,14 +921,10 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
                     node) ])
          end
          else if audio_extension ext then
-           Logseq_el.el ~key:("au-" ^ uuid) ~tag:"audio"
-             ~ext_props:(( "src", Lui_protocol.StringValue source ) :: media_props b false)
-             []
+           let label = if b.Model.block_title = "" then file else b.Model.block_title in
+           media_player ~uuid ~source ~label ~is_video:false b
          else if video_extension ext then
-           Logseq_el.el ~key:("vd-" ^ uuid) ~tag:"video"
-             ~style_class:"asset-video"
-             ~ext_props:(( "src", Lui_protocol.StringValue source ) :: media_props b true)
-             []
+           media_player ~uuid ~source ~label:file ~is_video:true b
          else Lui_elements.text ~value:file []) ] context parent
 
 let content_view = block_view

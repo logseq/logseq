@@ -52,7 +52,7 @@ type t =
   ; favorite_drop : string option Signal.state
   ; recents : Model.page list Signal.state
   ; nav_checked : string list Signal.state
-  ; nav_tag_titles : (string * string) list Signal.state
+  ; nav_tag_uuids : (string * string) list Signal.state
   ; items : item list Signal.state
   ; block_sources : (string, item_source) Hashtbl.t
   ; open_menu : string Signal.state
@@ -555,30 +555,28 @@ let load_home_page repo st =
           if Ui_effect.is_current home_request gen && Runtime.repo () = repo then
             Runtime.signal_set st.home_page (Decode.page_of_summary info))
 
-let nav_titles_req = Ui_effect.request ()
+let nav_tag_uuids_req = Ui_effect.request ()
 
-let load_nav_tag_titles repo st =
-  let gen = Ui_effect.issue nav_titles_req in
+let load_nav_tag_uuids repo st =
+  let gen = Ui_effect.issue nav_tag_uuids_req in
+  Runtime.signal_set st.nav_tag_uuids [];
   let pull_cls cls =
     let* w =
       Runtime.invoke3 "thread-api/pull" (Wire.String repo)
-        (Wire.String "[:block/uuid :block/title :block/name]")
+        (Wire.String "[:block/uuid]")
         (Wire.Keyword cls)
     in
-    Js.Promise.resolve
-      (match Wire.map_get_string w "block/title" with
-       | Some _ as t -> t
-       | None -> Wire.map_get_string w "block/name")
+    Js.Promise.resolve (Wire.map_get_uuid w "block/uuid")
   in
   then_keep
     (Js.Promise.all2
        (pull_cls "logseq.class/Asset", pull_cls "logseq.class/Task"))
     (fun (asset, task) ->
-      if Ui_effect.is_current nav_titles_req gen && Runtime.repo () = repo then
-      Runtime.signal_set st.nav_tag_titles
-        (List.filter_map Fun.id
-           [ Option.map (fun t -> ("assets", t)) asset
-           ; Option.map (fun t -> ("tasks", t)) task ]))
+      if Ui_effect.is_current nav_tag_uuids_req gen && Runtime.repo () = repo then
+        Runtime.signal_set st.nav_tag_uuids
+          (List.filter_map Fun.id
+             [ Option.map (fun uuid -> ("assets", uuid)) asset
+             ; Option.map (fun uuid -> ("tasks", uuid)) task ]))
 
 (* cljs right-sidebar/get-current-page falls back to today's journal
    on non-page routes — the same resolution page_menu applies *)
@@ -1212,23 +1210,26 @@ let unfavorite st uuid =
 
 (* affected-keys gating: page-set tags (membership/lookup/rename/
    journal/recycle/class changes) refresh the lists; a right-sidebar
-   item refreshes when its own entity/children key hits — a block edit
-   on the open page no longer refetches the whole sidebar *)
+   item refreshes when its root or an outliner descendant changes. *)
 let page_set_tags =
   [ "page-membership"; "page-lookup"; "route-page"; "journals"
   ; "recycle-roots"; "class-tree" ]
 
 let item_hits affected st =
+  let changed = Hashtbl.create (List.length affected) in
+  List.iter (function
+      | Wire.Array [ Wire.Keyword ("entity" | "children"); Wire.Uuid uuid ] ->
+          Hashtbl.replace changed uuid ()
+      | _ -> ())
+    affected;
+  let hit uuid = Hashtbl.mem changed uuid in
+  let rec block_hits (b : Model.block) =
+    Option.exists hit b.block_uuid || List.exists block_hits b.block_children
+  in
+  Hashtbl.length changed > 0 &&
   List.exists
     (fun (i : item) ->
-      match i.uuid with
-      | Some u ->
-          List.exists
-            (fun k ->
-              k = Subs_state.watch_key_uuid "entity" u
-              || k = Subs_state.watch_key_uuid "children" u)
-            affected
-      | None -> false)
+      Option.exists hit i.uuid || List.exists block_hits i.blocks)
     (Runtime.signal_get st.items)
 
 let navigation_hits affected pages =
@@ -1391,7 +1392,7 @@ let on_model st (m : Model.t) =
        install_worker_hook st;
        load_favorites repo st;
        load_recents repo st;
-       load_nav_tag_titles repo st
+       load_nav_tag_uuids repo st
    | _ -> ());
   (match m.Model.route_page with
    | Some p when m.Model.phase = Model.Ready ->
@@ -1575,7 +1576,7 @@ let init (ms : Model.t Signal.signal) : t =
         ; favorite_drop = Signal.state owner None
         ; recents = Signal.state owner []
         ; nav_checked = Signal.state owner (nav_checked_of_storage ())
-        ; nav_tag_titles = Signal.state owner []
+        ; nav_tag_uuids = Signal.state owner []
         ; items = Signal.state owner []
         ; block_sources = Hashtbl.create 8
         ; open_menu = Signal.state owner ""

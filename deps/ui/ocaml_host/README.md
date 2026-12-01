@@ -86,19 +86,17 @@ currently reports credential storage as unsupported instead of leaving promises 
 
 Linux needs the tools and development packages listed in the workflow,
 including Pango, Cairo, Fontconfig, SDL3, OpenGL, SQLite, libjpeg, libpng,
-Little CMS, libffi, and GMP. The bundle builder uses `patchelf` to find
-the included Little CMS runtime relative to the executable. For a custom
-Little CMS build, set `LCMS2_LICENSE_FILE` to its license notice.
+Little CMS, libwebp-dev, libffi, and GMP. The bundle includes the Little CMS
+and WebP runtimes and uses `patchelf` to locate them relative to the executable.
+For a custom build, set `LCMS2_LICENSE_FILE` or `LIBWEBP_LICENSE_FILE` to the
+corresponding license notice.
 For hosted YouTube playback, install the system GStreamer libav plugin
 (`gstreamer1.0-libav` on Debian and Ubuntu). The Linux bundle includes
 [these runtime instructions](README-linux.md) as its top-level README.
 Linux native text uses grayscale antialiasing by default. Set
 `LUI_TEXT_ANTIALIAS=rgb` before launch to use horizontal RGB subpixel
 antialiasing on a matching panel.
-WebP publishing loads libwebp dynamically and uses libwebpdemux to decode
-the first animation frame. Install both runtimes to run the WebP tests
-(`libwebp7` and `libwebpdemux2` on Debian and Ubuntu). When the required WebP
-runtime is unavailable, publishing uploads the original.
+Animated WebP publishing uses libwebpdemux to decode the first frame.
 The Linux publisher converts supported ICC-tagged stills to sRGB before
 resizing, as browser canvas does, and serves the larger variant at the
 base URL. Like browser canvas, Linux uses the first frame of animated PNG
@@ -118,7 +116,8 @@ The Windows x64 host requires Windows 10 or later, including its
 DirectWrite private font collection APIs. Building requires a native
 OCaml/MinGW opam switch, Node.js with the
 repository's JavaScript dependencies installed, Python 3, Git Bash, and
-`pkg-config` on `PATH`. Set `SDL3_DIR` to the SDL3 MinGW x64 SDK directory
+`pkg-config` on `PATH`.
+Set `SDL3_DIR` to the SDL3 MinGW x64 SDK directory
 that contains `bin/SDL3.dll`. Keep Git Bash ahead of the WSL Bash shim on
 `PATH` for the Dune rules. Set `LIBWEBP_DIR` to the MinGW x64 libwebp SDK
 prefix, such as the extracted `mingw64` directory from the MSYS2
@@ -142,11 +141,12 @@ python deps/ui/ocaml_host/build.py --build-root ../native-build
 The Windows package starts from `logseq-native/bin/LogseqNative.exe`. Keep
 the worker and DLLs in `bin` and the assets in the sibling `Resources`
 directory. WebView2 overlays require the Microsoft Edge WebView2 Runtime.
-Windows image decoding uses WIC. WebP, AVIF, and HEIC availability depends
-on the WIC codecs installed on the system.
+Animated WebP playback and WebP publishing use statically linked libwebp
+and libwebpdemux. Still WebP, AVIF, and HEIC viewing depends on the WIC
+codecs installed on the system.
 
-Responsive publishing uses WIC for PNG and JPEG and statically links
-libwebp for WebP. Publishing works without an installed WebP extension.
+Responsive publishing uses WIC for PNG and JPEG. WebP publishing works
+without an installed WebP extension.
 The host applies source orientation, caps the longest edge to the requested
 size without upscaling, and converts embedded ICC profiles to sRGB.
 APNG and animated WebP variants use the first animation frame. A separate

@@ -140,6 +140,10 @@ let block_instance_ownership () =
       if not was_open then Runtime.send Action.Toggle_right_sidebar;
       Runtime.read_model := (fun () -> {(previous_reader ()) with Model.repo = Some "sidebar-occurrence-fixture"});
       E.set (fun editor -> {editor with E.editing = None});
+      Sidebar_state.set_items state [page_panel];
+      check "sidebar page refreshes for a changed descendant"
+        (Sidebar_state.item_hits
+          [Subs_state.watch_key_uuid "entity" "instance-target"] state);
       Sidebar_state.set_items state [page_panel; block_panel];
       let page_scope = panel_scope 0 and root_scope = panel_scope 1 in
       check "sidebar repeated instances have distinct rendered owners" (page_scope <> root_scope);
@@ -251,6 +255,45 @@ let pointer_reorder ~finish () =
           Runtime.send Action.Toggle_right_sidebar;
         finish ())))
 
+let class_navigation ~finish =
+  let module M = Drive.Model in
+  let session = Test_drive.s () in
+  let st = Option.get (Sidebar_state.current ()) in
+  let was_open = (Drive.Session.read_model session).Model.left_sidebar_open in
+  let checked = Runtime.signal_get st.nav_checked in
+  let hash = Ui_services.nav_hash () in
+  let toggle () = Runtime.send Action.Toggle_left_sidebar; Runtime.flush () in
+  if not was_open then toggle ();
+  Runtime.signal_set st.nav_checked [ "tag/assets"; "tag/tasks" ];
+  Sidebar_state.load_nav_tag_uuids (Runtime.repo ()) st;
+  let rec check_links = function
+    | [] ->
+        Ui_services.nav_set_hash hash;
+        ignore (Runtime.take_nav_mark ());
+        Runtime.signal_set st.nav_checked checked;
+        if not was_open then toggle ();
+        finish ()
+    | (nav, title, uuid) :: rest ->
+        let target =
+          List.find_map (fun node ->
+            if Test_drive.has_tok node "tag-view-nav" && Test_drive.has_tok node nav then
+              List.find_opt
+                (fun child ->
+                  Hashtbl.find_opt child.M.props "press-enabled"
+                  = Some (Lui_protocol.BoolValue true))
+                (M.children session.Drive.Session.tree node.M.id)
+            else None)
+            (M.all_nodes session.Drive.Session.tree)
+        in
+        Option.iter (Test_drive.click_node) target;
+        Test_drive.after 10 (fun () ->
+          check ("Sidebar opens the " ^ title ^ " class UUID")
+            (Option.is_some target
+             && Ui_services.nav_hash () = Runtime.nav_hash ("#/page/" ^ uuid));
+          check_links rest)
+  in
+  Test_drive.after 10 (fun () -> check_links Test_drive.sidebar_classes)
+
 let run ~finish =
   (* The recording host tests preferences and remounts without a bundler.
      Supply a loaded dictionary instead of relying on a swallowed loader error. *)
@@ -277,4 +320,4 @@ let run ~finish =
   if not was_open then toggle ();
   block_instance_ownership ();
   cmdk_instance_ownership ();
-  pointer_reorder ~finish ()
+  pointer_reorder ~finish:(fun () -> class_navigation ~finish) ()

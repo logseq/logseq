@@ -1324,6 +1324,10 @@ let blocks_response = function
            reqs)
   | _ -> W.List []
 
+let sidebar_classes =
+  [ "assets", "Asset", "00000000-0000-4000-8000-000000000001"
+  ; "tasks", "Task", "00000000-0000-4000-8000-000000000002" ]
+
 let worker_handler name args : W.t =
   props_invoke_log :=
     (name ^ "@"
@@ -1336,11 +1340,16 @@ let worker_handler name args : W.t =
   | "thread-api/get-recent-pages" -> W.List [ page_summary "Recent Page" ]
   | "thread-api/favorited-page?" -> W.Bool true
   | "thread-api/pull" -> (
-      (* nav tag titles pull the class entities *)
       match List.nth_opt args 2 with
-      | Some (W.Keyword cls) ->
-          W.Map
-            [ W.Keyword "block/title", W.String cls ]
+      | Some (W.Keyword ident) ->
+          (match List.find_opt
+                   (fun (_, title, _) -> ident = "logseq.class/" ^ title)
+                   sidebar_classes with
+           | Some (_, title, uuid) ->
+               W.Map
+                 [ W.kw "block/title", W.String title
+                 ; W.kw "block/uuid", W.Uuid uuid ]
+           | None -> W.Map [])
       | _ -> W.Map [])
   | "thread-api/get-page-route-info" -> page_summary "Fav Page"
   | "thread-api/get-file-content" ->
@@ -1460,6 +1469,45 @@ let test_readonly_block_interaction () =
   run [false,"preview",true; false,"preview",false;
        true,"main",true; true,"main",false;
        true,"sidebar",true; true,"sidebar",false]
+
+let test_delayed_field_press () =
+  let previous_reader = !Runtime.read_model
+  and previous_editor = Editor_state.read ()
+  and previous_down = !Editor_keys.last_block_mousedown
+  and previous_click = !Editor_state.click_point
+  and previous_last_edit = !Editor_actions.last_edit_uuid in
+  let uuid = "field-value" in
+  let scope = "property-value-main-owner-text" in
+  let model = { Model.initial with repo = Some "field-press-fixture";
+    route = Model.Page "field-press-fixture" } in
+  Runtime.read_model := (fun () -> model);
+  let press scope =
+    let target = Web_dom.create_element "button" in
+    Web_dom.el_set_attr target "data-field-editor-scope" scope;
+    Editor_keys.on_mousedown (Ui_dom_web.ev_of (Stub_dom.make_event ~target "mousedown"))
+  in
+  let after_blur () =
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+        Web_dom.set_timeout (fun () ->
+            let value = () in
+            resolve value [@u]) 0)
+  in
+  let editing = Editor_state.mk_editing ~uuid ~scope ~buffer:"" ~base:"" () in
+  Editor_state.set (fun st -> { st with Editor_state.editing = Some editing });
+  press scope;
+  after_blur () |> Js.Promise.then_ (fun () ->
+      check "the queued press on the activating field keeps its editor open"
+        (Option.map (fun e -> e.Editor_state.scope) (Editor_state.editing ()) = Some scope);
+      press "property-value-sidebar-owner-text";
+      after_blur () |> Js.Promise.then_ (fun () ->
+          check "a press on the same field in another occurrence exits the active edit"
+            (Editor_state.editing () = None);
+          Runtime.read_model := previous_reader;
+          Editor_state.set (fun _ -> previous_editor);
+          Editor_keys.last_block_mousedown := previous_down;
+          Editor_state.click_point := previous_click;
+          Editor_actions.last_edit_uuid := previous_last_edit;
+          Js.Promise.resolve ()))
 
 let async_checks () =
   (* favorites/recents/contents land through fake-worker invocations *)
@@ -2275,6 +2323,8 @@ let props_host () : (Model.t, Action.t) Shared_scenarios_props.host =
    publish over the new route. *)
 
 let subs_publishes : Model.page list ref = ref []
+let subs_journal_publishes = ref 0
+let subs_editor_resyncs = ref 0
 let subs_held_gate = ref false
 let subs_held_release : (unit -> unit) ref = ref (fun () -> ())
 let subs_refetch : Model.page option ref = ref None
@@ -2323,9 +2373,9 @@ let install_subs_stubs () =
          apply_pending directly, so the armed fire_reload is dropped *)
       schedule = (fun _ -> ())
     ; publish_page = (fun p -> subs_publishes := !subs_publishes @ [ p ])
-    ; publish_journals = (fun _ -> ())
+    ; publish_journals = (fun _ -> incr subs_journal_publishes)
     ; refetch_page = (fun _ -> Ui_task.resolve !subs_refetch)
-    ; resync_editing = (fun () -> ()) }
+    ; resync_editing = (fun () -> incr subs_editor_resyncs) }
 
 let subs_canon uuid title =
   ( W.Uuid uuid
@@ -2333,12 +2383,13 @@ let subs_canon uuid title =
       [ W.Keyword "block/uuid", W.Uuid uuid
       ; W.Keyword "block/title", W.String title ] )
 
-let subs_delta ?(children = W.Map []) rev canon =
+let subs_delta ?(children = W.Map []) ?(affected = []) rev canon =
   W.Map
     [ W.Keyword "rev", W.Int rev
     ; W.Keyword "blocks", W.Map canon
     ; W.Keyword "deleted", W.Map []
-    ; W.Keyword "children", children ]
+    ; W.Keyword "children", children
+    ; W.Keyword "affected-keys", W.List affected ]
 
 let subs_crossed : int list ref = ref []
 let subs_order : [ `First | `Second | `Third | `Fourth ] list ref =
@@ -2346,6 +2397,8 @@ let subs_order : [ `First | `Second | `Third | `Fourth ] list ref =
 
 let test_subs_pipeline_setup () =
   subs_publishes := [];
+  subs_journal_publishes := 0;
+  subs_editor_resyncs := 0;
   install_subs_stubs ();
   (* task/promise adapters: each direction completes inside the other
      runtime's deferred queue *)
@@ -2385,16 +2438,44 @@ let test_subs_pipeline_setup () =
          subs_order := !subs_order @ [ `Fourth ];
          Ui_task.resolve ()));
   release_gate ();
-  (* a canon broadcast splices into the subscribed page and republishes
-     the merged store through the installed hooks *)
-  Subs_state.current_page :=
-    Some (page [ block "d1" "first"; block "d2" "second" ]);
+  (* The route has already applied a local save. Its broadcast still
+     invalidates another mounted view that watches the updated block. *)
+  let route_page = page [ block "d1" "first"; block "d2" "second" ] in
+  Subs_state.current_page := Some route_page;
+  let key = Subs_state.watch_key_uuid "entity" "d1" in
+  let echo = subs_delta ~affected:[key] 1 [subs_canon "d1" "first"] in
+  Page_delta.note_applied_of_delta echo;
+  let observed = ref [] in
+  let subscription =
+    Subs_state.on_sync
+      ~watch:{Subs_state.watch_all with w_all = false; w_keys = [key]}
+      (fun affected -> observed := affected)
+  in
   Subs.on_db_changes
-    (W.Map
-       [ W.Keyword "delta", subs_delta 1 [ subs_canon "d1" "first EDITED" ] ]);
-  subs_pipeline_t := Some (Subs.apply_pending ())
+    (W.Map [ W.Keyword "delta", echo ]);
+  subs_pipeline_t := Some (Ui_task.bind (Subs.apply_pending ()) (fun () ->
+    check "a local page echo refreshes only independent mounted views"
+      (!observed = [key] && !subs_publishes = [] && !subs_editor_resyncs = 0);
+    let previous_journals = !Subs_state.current_journals in
+    Subs_state.current_page := None;
+    Subs_state.current_journals := [route_page];
+    observed := [];
+    Subs.on_db_changes
+      (W.Map [ W.Keyword "delta", echo ]);
+    Ui_task.bind (Subs.apply_pending ()) (fun () ->
+      Subs_state.off_sync subscription;
+      Subs_state.current_journals := previous_journals;
+      Subs_state.current_page := Some route_page;
+      check "a local journal echo refreshes only independent mounted views"
+        (!observed = [key] && !subs_journal_publishes = 0 && !subs_editor_resyncs = 0);
+      (* A remote canonical change still updates the current route. *)
+      Subs.on_db_changes
+        (W.Map
+           [ W.Keyword "delta", subs_delta 2 [ subs_canon "d1" "first EDITED" ] ]);
+      Subs.apply_pending ())))
 
 let subs_stage_a () =
+  eqi "a remote change resyncs the live editor" 1 !subs_editor_resyncs;
   check "task/promise bridge settles inside each runtime"
     (!subs_crossed = [ 7; 9 ]);
   check "apply queue orders Ui_task arms past a rejection"
@@ -2411,7 +2492,7 @@ let subs_stage_a () =
   install_subs_stubs ();
   Subs.on_db_changes
     (W.Map
-       [ W.Keyword "delta", subs_delta 2 [ subs_canon "d2" "second EDITED" ] ]);
+       [ W.Keyword "delta", subs_delta 3 [ subs_canon "d2" "second EDITED" ] ]);
   subs_pipeline_t := Some (Subs.apply_pending ())
 
 let subs_stage_b () =
@@ -2434,7 +2515,7 @@ let subs_stage_c () =
   Subs.on_db_changes
     (W.Map
        [ ( W.Keyword "delta"
-         , subs_delta 3 []
+         , subs_delta 4 []
              ~children:
                (W.Map
                   [ ( W.Uuid "p"
@@ -2673,6 +2754,8 @@ let run ~finish =
                                (Js.Promise.then_
                                   (fun () -> test_title_refs_class_identity ())
                                   (Js.Promise.then_
-                                     (fun () -> test_readonly_block_interaction ())
+                                     (fun () ->
+                                       test_readonly_block_interaction ()
+                                       |> Js.Promise.then_ test_delayed_field_press)
                                      (test_virtualizer_first_window ()))))
                            settled)))))))

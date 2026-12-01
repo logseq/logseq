@@ -203,7 +203,7 @@ let value_cell ~(hover : bool Signal.state option) ctx row : t =
             ]
         ]
       else [])
-    @ [ V.view ~hover ctx row ])
+    @ [ V.view ~panel_indent:true ~hover ctx row ])
 
 let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?(reorder_rows = []) row : t =
  fun context parent ->
@@ -214,6 +214,7 @@ let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?(reorder_rows = []) row 
   let hover = Signal.state sched false in
   (Ui_components.with_props [Ui_components.Prop.padding_right 12]
    (Lui_elements.row ~gap:12 ~cross:`start ~grow:1.0 ~min_width:0
+    ?key:(D.row_ident row)
     ~style_class:
       ("property-pair property-panel-row"
       ^ (if D.value_empty_p (D.row_value row) then
@@ -306,7 +307,35 @@ let can_toggle_hidden (ctx : V.ctx) ~below_rows =
    [has_hidden]: while expanded the worker merges hidden rows into
    [d.rows] (carrying logseq.property/hide?) and leaves [d.hidden]
    empty — count both shapes or the toggle would disappear on expand. *)
+(* A blank autosave can move the row into hidden-properties. Keep the
+   editing occurrence mounted through that refresh. *)
+let active_hidden_row ctx editing (d : S.area_data) =
+  match editing with
+  | None -> None
+  | Some (uuid, scope) ->
+      List.find_opt (fun row ->
+        D.ref_uuid (D.row_value row) = Some uuid
+        && Option.exists (fun ident -> V.text_editor_scope ctx ident = scope)
+             (D.row_ident row))
+        d.hidden
+
+let visible_panel_rows ~show_hidden active (d : S.area_data) =
+  if show_hidden then d.rows, d.hidden
+  else match active with
+    | None -> d.rows, []
+    | Some row ->
+        let order_key row =
+          let property = D.row_prop row in
+          let order = D.gets property "block/order" in
+          Option.is_none order, order, D.ref_uuid property
+        in
+        let rows = List.stable_sort
+            (fun a b -> compare (order_key a) (order_key b))
+            (row :: d.rows) in
+        rows, []
+
 let panel_children (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle
+    ~show_hidden active
     (d : S.area_data) : t list =
   let has_hidden =
     d.hidden <> []
@@ -314,13 +343,13 @@ let panel_children (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle
          (fun r -> D.row_hidden r || D.row_hide_empty r)
          d.rows
   in
-  List.map (panel_row ctx ~owner_is_tag ~owner_title ~reorder_rows:d.rows) d.rows
-  @ (if owner_is_tag then []
-     else
-       (if !S.show_hidden && d.hidden <> [] then
-          List.map (panel_row ctx ~owner_is_tag ~owner_title ~reorder_rows:d.hidden) d.hidden
-        else [])
-       @ (if can_toggle && has_hidden then [ toggle_row () ] else []))
+  let rows, revealed = visible_panel_rows
+      ~show_hidden:(show_hidden && not owner_is_tag) active d in
+  List.map (fun row ->
+    let reorder_rows = if Some row = active then [] else d.rows in
+    panel_row ctx ~owner_is_tag ~owner_title ~reorder_rows row) rows
+  @ List.map (panel_row ctx ~owner_is_tag ~owner_title ~reorder_rows:revealed) revealed
+  @ (if not owner_is_tag && can_toggle && has_hidden then [ toggle_row () ] else [])
 
 (* Re-render when `p a` flips show_hidden even if area_data is unchanged.
    Block areas read hidden rows from render-data (show_empty always
@@ -328,12 +357,20 @@ let panel_children (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle
    refresh that republishes identical rows would otherwise no-op. *)
 let panel_view ctx ~owner_is_tag ~owner_title ~can_toggle d : t =
  fun context parent ->
+  let () = Editor_state.ensure context in
   (* show_hidden_signal already returns a Signal.signal *)
   let hidden_sig = S.show_hidden_signal context in
   (reactive
-     (fun _show ->
-       column ~gap:0 ~min_width:0 ~corner_radius:6 ~style_class:"properties-panel"
-         (panel_children ctx ~owner_is_tag ~owner_title ~can_toggle d))
+     (fun show_hidden ->
+       reactive
+         ~equal:(fun a b ->
+           (show_hidden && not owner_is_tag)
+           || active_hidden_row ctx a d = active_hidden_row ctx b d)
+         (fun editing ->
+           column ~gap:0 ~min_width:0 ~corner_radius:6 ~style_class:"properties-panel"
+             (panel_children ctx ~owner_is_tag ~owner_title ~can_toggle ~show_hidden
+                (active_hidden_row ctx editing d) d))
+         (Editor_state.editing_target_sig ()))
      hidden_sig)
     context parent
 
@@ -515,19 +552,20 @@ let block_area ~scope ~uuid : t =
  fun context parent ->
   let key = block_key uuid in
   let st = block_state context uuid in
+  let indent children =
+    Ui_components.with_props [Ui_components.Prop.padding_left 45]
+      (column ~gap:2 ~style_class:"ls-block-content-indent" children)
+  in
     (reactive
        (fun (d : S.area_data) ->
           if d.rows = [] && d.hidden = [] then
             (* reactive branch roots must keep identical props: set-prop
                diffs on stack kind (gap/style-class) are unsupported
                on native and abort the whole reconcile *)
-            column ~gap:2 ~style_class:"ls-block-content-indent"
-              ~data_attrs:[ ("style", "padding-left:45px") ] []
+            indent []
           else
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":panel:" ^ key) uuid key in
-            column ~gap:2
-              ~style_class:"ls-block-content-indent"
-              ~data_attrs:[ ("style", "padding-left:45px") ]
+            indent
               [ column ~key:("parea-" ^ uuid)
                   ~accessibility_identifier:uuid
                   ~style_class:"ls-properties-area ls-block-properties"
