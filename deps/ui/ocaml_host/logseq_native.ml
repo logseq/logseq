@@ -74,6 +74,8 @@ let dbg fmt =
   end
   else Printf.ifprintf stderr fmt
 
+let renderer_reload_pending = Atomic.make false
+
 let perf_s = Native_window.performance_time
 
 let mods_of_keymod = Native_window.mods_of_keymod
@@ -3364,25 +3366,28 @@ let () =
       Unix.create_process_env executable (Array.of_list args) env
         Unix.stdin Unix.stdout Unix.stderr
     with
-    | _pid -> Sdl.push_quit_event ()
+    | _pid -> Sdl.push_quit_event (); true
     | exception exn ->
-      warn "renderer reload failed: %s" (Printexc.to_string exn)
+      warn "renderer reload failed: %s" (Printexc.to_string exn);
+      false
   in
-  let renderer_reload_pending = ref false in
   let restart_renderer () =
     (* Match window-close semantics before replacing the renderer: submit
        the property editor, commit the live block, flush debounced autosave,
        and wait for the worker. If preparation fails, keep this renderer
        alive rather than discarding unsaved input. *)
-    if not !renderer_reload_pending then begin
-      renderer_reload_pending := true;
+    if not (Atomic.get renderer_reload_pending) then begin
+      Atomic.set renderer_reload_pending true;
       Host.enqueue (fun () ->
         ignore
           (Js.Promise.then_
-             (fun () -> launch_renderer_restart (); Js.Promise.resolve ())
+             (fun () ->
+                if not (launch_renderer_restart ()) then
+                  Atomic.set renderer_reload_pending false;
+                Js.Promise.resolve ())
              (Native_embed.prepare_window_close ())
            |> Js.Promise.catch (fun error ->
-                renderer_reload_pending := false;
+                Atomic.set renderer_reload_pending false;
                 warn "renderer reload preparation failed: %s" (Printexc.to_string error);
                 Js.Promise.resolve ())))
     end
