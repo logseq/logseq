@@ -8,6 +8,7 @@ type text_item = {
   y : float;
   text : string;
   advance : float;
+  right_overhang : float;
   ascent : float;
   descent : float;
   source_offset : int option;
@@ -83,6 +84,7 @@ let parse_item = function
             ; y = float_member json "y"
             ; text = string_member json "text"
             ; advance = float_member json "advance"
+            ; right_overhang = float_member json "rightOverhang"
             ; ascent = float_member json "ascent"
             ; descent = float_member json "descent"
             ; source_offset =
@@ -205,7 +207,8 @@ let source_offset_at layout ~x ~y =
   let x = position x layout.width in
   let y = layout.height -. position y (layout.height +. layout.depth) in
   match List.filter_map
-    (function Text item when x >= item.x && x <= item.x +. item.advance
+    (function Text item when x >= item.x
+                             && x <= item.x +. item.advance +. item.right_overhang
                              && y >= item.y -. item.descent
                              && y <= item.y +. item.ascent ->
         Some item.source_offset

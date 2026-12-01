@@ -6,7 +6,7 @@ let math_layout tex =
   | Error message -> failwith message
 
 let () =
-  let hit tex glyph =
+  let hit ?x_in_glyph tex glyph =
     let layout = math_layout tex in
     let item = List.find_map (function
       | Native_katex.Text item when item.text = glyph -> Some item
@@ -15,7 +15,8 @@ let () =
       (value *. Native_katex.raster_unit +. Native_katex.raster_pad)
         /. Native_katex.raster_extent extent
     in
-    let x = normalize (item.x +. item.advance /. 2.) layout.width in
+    let x = normalize (item.x +. Option.value x_in_glyph ~default:(item.advance /. 2.))
+      layout.width in
     let y = normalize (layout.height -. item.y -. (item.ascent -. item.descent) /. 2.)
       (layout.height +. layout.depth) in
     Native_katex.source_offset_at layout ~x ~y
@@ -30,6 +31,7 @@ let () =
         = Some (String.length "😀 **$$\\frac{x}{")
      && hit "x_1^2" "1" = Some 2 && hit "x_1^2" "2" = Some 4
      && hit "x+x" "x" = None && hit "\\alpha+z" "z" = None
+     && hit ~x_in_glyph:0.53 "f(x)" "f" = None
      && Edit_runs.math_caret "$x$ $x$" ~tex:"x" ~display:false ~offset:0 = None)
 
 let () =

@@ -301,6 +301,7 @@
           y: baseline,
           text: node.text,
           advance: symbolWidth(node),
+          rightOverhang: (node.italic || 0) * (node.maxFontSize || 1),
           ascent: (node.height || 0) * (node.maxFontSize || 1),
           descent: (node.depth || 0) * (node.maxFontSize || 1),
           insideLap: out.insideLap,
