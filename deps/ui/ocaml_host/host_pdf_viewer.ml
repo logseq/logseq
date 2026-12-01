@@ -22,6 +22,8 @@ type attrs = {
   area_mode : bool;
   colored : bool;
   dashed : bool;
+  automenu : bool;
+  last_color : string;
   popout : bool;
   labels : (string * string) list;
 }
@@ -44,10 +46,19 @@ type drag = {
   mutable y1 : float;
 }
 
+type pending_area_payload = {
+  pending_area_id : string;
+  pending_area_page : int;
+  pending_area_rect : string;
+  pending_area_png : string;
+}
+
 type menu = {
   node : int;
   hl_id : string;
   copy_text : string option;
+  pending_text : string option;
+  pending_area : pending_area_payload option;
   menu_x : float;
   menu_y : float;
 }
@@ -60,6 +71,8 @@ type viewer_state = {
   mutable drag : drag option;
   mutable menu : menu option;
   mutable key : string * string * int;
+  mutable rendered_page_w : float;
+  mutable rendered_page_h : float;
   mutable last_jump : int option;
 }
 
@@ -127,6 +140,11 @@ let attrs_of store id =
             area_mode = can_annotate && bool_string (string_member json "area_mode");
             colored = bool_string (string_member json "colored");
             dashed = bool_string (string_member json "dashed");
+            automenu = bool_string (string_member json "automenu");
+            last_color =
+              (match string_member json "last_color" with
+               | "" -> "yellow"
+               | color -> color);
             popout = bool_string (string_member json "popout");
             labels = labels_of json;
           }
@@ -144,9 +162,12 @@ let state_for id attrs =
             state.scroll_y <- 0.;
             state.drag <- None;
             state.menu <- None;
+            state.rendered_page_w <- 0.;
+            state.rendered_page_h <- 0.;
             state
         | None ->
-            { scroll_x = 0.; scroll_y = 0.; drag = None; menu = None; key; last_jump = None }
+            { scroll_x = 0.; scroll_y = 0.; drag = None; menu = None; key;
+              rendered_page_w = 0.; rendered_page_h = 0.; last_jump = None }
       in
       Hashtbl.replace states id state;
       state
@@ -410,19 +431,34 @@ let highlight_ops attrs geom alpha =
         items
   | _ -> []
 
-let menu_width ctx = 156. *. ctx.Lui_paint.scale
+let menu_width ctx = 166. *. ctx.Lui_paint.scale
 let menu_row_h ctx = 26. *. ctx.Lui_paint.scale
 
-let menu_labels menu =
-  [ "copy", "Copy reference"; "open", "Open reference" ]
-  @ (if menu.copy_text = None then [] else [ "copy-text", "Copy text" ])
-  @ [ "delete", "Delete";
-      "yellow", "Yellow"; "red", "Red"; "green", "Green"; "blue", "Blue";
-      "purple", "Purple" ]
+let color_actions = [ "yellow"; "red"; "green"; "blue"; "purple" ]
+
+let menu_actions menu =
+  let rest =
+    if menu.pending_text <> None then [ "copy-text" ]
+    else if menu.pending_area <> None then []
+    else
+      [ "copy"; "open" ]
+      @ (if menu.copy_text = None then [] else [ "copy-text" ])
+      @ [ "delete" ]
+  in
+  color_actions @ rest
+
+let menu_label attrs action =
+  match action with
+  | "copy" -> label_of attrs "copy-ref" "Copy reference"
+  | "open" -> label_of attrs "linked-ref" "Open reference"
+  | "copy-text" -> label_of attrs "copy-text" "Copy text"
+  | "delete" -> label_of attrs "delete" "Delete"
+  | "yellow" | "red" | "green" | "blue" | "purple" -> label_of attrs action action
+  | _ -> action
 
 let menu_frame ctx frame menu =
   let width = menu_width ctx in
-  let height = menu_row_h ctx *. float (List.length (menu_labels menu)) in
+  let height = menu_row_h ctx *. float (List.length (menu_actions menu)) in
   let x = Float.min menu.menu_x (frame.x +. frame.w -. width -. 4.) in
   let y = Float.min menu.menu_y (frame.y +. frame.h -. height -. 4.) in
   rect (Float.max (frame.x +. 4.) x) (Float.max (frame.y +. 4.) y) width height
@@ -432,9 +468,7 @@ let menu_hit ctx frame menu x y =
   if not (inside outer x y) then None
   else
     let row = int_of_float ((y -. outer.y) /. menu_row_h ctx) in
-    match List.nth_opt (menu_labels menu) row with
-    | Some (action, _) -> Some action
-    | None -> None
+    List.nth_opt (menu_actions menu) row
 
 let highlight_at attrs geom x y =
   let rec first = function
@@ -518,7 +552,7 @@ let label_ops ctx node_id r label fg alpha =
       | other -> other)
     ops
 
-let menu_ops ctx node_id frame menu fg alpha =
+let menu_ops ctx node_id frame attrs menu fg alpha =
   let dark = Theme_vars.current_dark () in
   let outer = menu_frame ctx frame menu in
   let bg = if dark then color 39 39 42 245 else color 255 255 255 245 in
@@ -527,7 +561,7 @@ let menu_ops ctx node_id frame menu fg alpha =
   :: solid_fill bg
        (rect (outer.x +. 1.) (outer.y +. 1.) (outer.w -. 2.) (outer.h -. 2.)) alpha
   :: List.concat_map
-       (fun (row, (action, label)) ->
+       (fun (row, action) ->
          let y = outer.y +. (float row *. menu_row_h ctx) in
          let r = rect (outer.x +. 8.) y (outer.w -. 16.) (menu_row_h ctx) in
          let color swatch =
@@ -543,8 +577,8 @@ let menu_ops ctx node_id frame menu fg alpha =
            | "purple" -> [ color (highlight_color "purple") ]
            | _ -> []
          in
-         swatches @ label_ops ctx node_id r label fg alpha)
-       (List.mapi (fun index item -> (index, item)) (menu_labels menu))
+         swatches @ label_ops ctx node_id r (menu_label attrs action) fg alpha)
+       (List.mapi (fun index item -> (index, item)) (menu_actions menu))
 
 
 let paint ctx store node frame =
@@ -554,6 +588,23 @@ let paint ctx store node frame =
   | Some attrs ->
       let state = state_for id attrs in
       let geom = geometry ctx attrs frame in
+      if state.rendered_page_w > 0. && state.rendered_page_h > 0.
+         && (Float.abs (geom.page_rect.w -. state.rendered_page_w) > 0.01
+             || Float.abs (geom.page_rect.h -. state.rendered_page_h) > 0.01)
+      then begin
+        let rescale_scroll offset old_page new_page viewport =
+          let visible = Float.max 0. (viewport -. (2. *. geom.page_margin)) in
+          let old_max = Float.max 0. (old_page -. visible) in
+          let new_max = Float.max 0. (new_page -. visible) in
+          if old_max <= 0. then 0. else offset /. old_max *. new_max
+        in
+        state.scroll_x <-
+          rescale_scroll state.scroll_x state.rendered_page_w geom.page_rect.w geom.content.w;
+        state.scroll_y <-
+          rescale_scroll state.scroll_y state.rendered_page_h geom.page_rect.h geom.content.h
+      end;
+      state.rendered_page_w <- geom.page_rect.w;
+      state.rendered_page_h <- geom.page_rect.h;
       apply_highlight_jump state attrs geom;
       clamp_scroll state geom;
       let dark = Theme_vars.current_dark () in
@@ -625,19 +676,24 @@ let paint ctx store node frame =
       let leftmost_button =
         List.fold_left (fun acc (_, r) -> Float.min acc r.x) (frame.x +. frame.w) buttons
       in
+      let pager_width = 70. *. ctx.scale in
+      let pager_gap = 76. *. ctx.scale in
       let pager_rect =
-        rect (Float.max (frame.x +. 8.) (leftmost_button -. (76. *. ctx.scale)))
-          frame.y (70. *. ctx.scale) geom.toolbar_h
+        rect (leftmost_button -. pager_gap) frame.y pager_width geom.toolbar_h
+      in
+      let pager_ops =
+        if leftmost_button -. pager_gap < frame.x +. 8. then []
+        else label_ops ctx id pager_rect page_label fg alpha
       in
       let overlay_ops =
         match state.menu with
         | Some menu when menu.node = id ->
-            menu_ops ctx id frame menu fg alpha
+            menu_ops ctx id frame attrs menu fg alpha
         | _ -> []
       in
       base @ [ clip ] @ page_ops @ highlight_ops @ drag_ops @ [ Pop_clip ]
       @ toolbar_ops
-      @ label_ops ctx id pager_rect page_label fg alpha
+      @ pager_ops
       @ overlay_ops
 
 let json_escape text =
@@ -686,20 +742,78 @@ let highlight_text attrs hl_id =
         items
   | _ -> None
 
-let run_menu_action store node_id action hl_id =
+let replace_payload_color payload color =
+  match json_parse payload with
+  | Some (`Assoc fields) ->
+      let found = List.exists (fun (key, _) -> key = "color") fields in
+      let fields =
+        if found then
+          List.map
+            (fun (key, value) -> if key = "color" then (key, `String color) else (key, value))
+            fields
+        else ("color", `String color) :: fields
+      in
+      Some (Yojson.Safe.to_string (`Assoc fields))
+  | _ -> None
+
+let payload_text payload =
+  match json_parse payload with
+  | Some (`Assoc fields) -> (
+      match List.assoc_opt "text" fields with
+      | Some (`String text) when String.trim text <> "" -> Some text
+      | _ -> None)
+  | _ -> None
+
+let emit_pending_area store node_id color area =
+  emit store node_id "pdf-hl-area"
+    [ "\"id\":\"" ^ area.pending_area_id ^ "\"";
+      "\"page\":" ^ string_of_int area.pending_area_page;
+      "\"color\":\"" ^ color ^ "\"";
+      "\"text\":\"\"";
+      "\"bounding\":" ^ area.pending_area_rect;
+      "\"rects\":[" ^ area.pending_area_rect ^ "]";
+      "\"png\":\"" ^ area.pending_area_png ^ "\"" ]
+
+let run_menu_action store node_id action ?menu hl_id =
+  let pending_text = Option.bind menu (fun menu -> menu.pending_text) in
+  let pending_area = Option.bind menu (fun menu -> menu.pending_area) in
   match action with
   | "copy" -> emit_hl store node_id "pdf-hl-ref" hl_id []
   | "open" -> emit_hl store node_id "pdf-hl-link" hl_id []
   | "copy-text" ->
-      (match attrs_of store node_id with
-       | Some attrs ->
-           Option.iter (fun text -> ignore (Lui_shell.clipboard_write text))
-             (highlight_text attrs hl_id)
-       | None -> ())
+      let text =
+        match pending_text with
+        | Some payload -> payload_text payload
+        | None -> (
+            match attrs_of store node_id with
+            | Some attrs -> highlight_text attrs hl_id
+            | None -> None)
+      in
+      Option.iter (fun text -> ignore (Lui_shell.clipboard_write text)) text
   | "delete" -> emit_hl store node_id "pdf-hl-del" hl_id []
-  | "yellow" | "red" | "green" | "blue" | "purple" ->
-      emit_hl store node_id "pdf-hl-color" hl_id
-        [ "\"color\":\"" ^ action ^ "\"" ]
+  | "yellow" | "red" | "green" | "blue" | "purple" -> (
+      match pending_text, pending_area with
+      | Some payload, None ->
+          Option.iter
+            (fun payload ->
+              Native_embed.platform_event ("pdf-hl-add
+" ^
+                (match json_parse payload with
+                 | Some (`Assoc fields) -> (
+                     match attrs_of store node_id with
+                     | Some attrs ->
+                         let common =
+                           [ ("repo", `String attrs.repo); ("identity", `String attrs.identity);
+                             ("instance", `String attrs.instance); ("nodeId", `Int node_id) ]
+                         in
+                         Yojson.Safe.to_string (`Assoc (fields @ common))
+                     | None -> payload)
+                 | _ -> payload)))
+            (replace_payload_color payload action)
+      | None, Some area -> emit_pending_area store node_id action area
+      | _ ->
+          emit_hl store node_id "pdf-hl-color" hl_id
+            [ "\"color\":\"" ^ action ^ "\"" ])
   | _ -> ()
 
 let hit_button ctx attrs frame x y =
@@ -765,7 +879,7 @@ let selection_payload attrs geom state x0 y0 x1 y1 =
           let additions =
             [ ("id", `String (Host.random_uuid ()));
               ("page", `Int attrs.page);
-              ("color", `String "yellow") ]
+              ("color", `String attrs.last_color) ]
           in
           let cleaned = List.filter (fun (key, _) -> not (List.mem key [ "id"; "page"; "color" ])) fields in
           Some (Yojson.Safe.to_string (`Assoc (additions @ scale_position_fields geom cleaned)))
@@ -837,15 +951,21 @@ let native_pdf_menu store node_id attrs hl_id ~x ~y =
         (json_escape label) tag extra
     in
     let dot hex = Printf.sprintf ",\"dot\":\"%s\"" hex in
+    let copy_text_item =
+      match highlight_text attrs hl_id with
+      | Some _ -> [ item 7 (label_of attrs "copy-text" "Copy text") "" ]
+      | None -> []
+    in
     let items =
-      [ item 0 (label_of attrs "copy-ref" "Copy reference") ""
-      ; item 1 (label_of attrs "linked-ref" "Open reference") ""
-      ; item 2 (label_of attrs "delete" "Delete") ""
-      ; item 3 (label_of attrs "yellow" "Yellow") (dot "#facc15")
-      ; item 4 (label_of attrs "red" "Red") (dot "#ef4444")
-      ; item 5 (label_of attrs "green" "Green") (dot "#22c55e")
-      ; item 6 (label_of attrs "blue" "Blue") (dot "#3b82f6")
-      ; item 7 (label_of attrs "purple" "Purple") (dot "#a855f7") ]
+      [ item 0 (label_of attrs "yellow" "Yellow") (dot "#facc15")
+      ; item 1 (label_of attrs "red" "Red") (dot "#ef4444")
+      ; item 2 (label_of attrs "green" "Green") (dot "#22c55e")
+      ; item 3 (label_of attrs "blue" "Blue") (dot "#3b82f6")
+      ; item 4 (label_of attrs "purple" "Purple") (dot "#a855f7")
+      ; item 5 (label_of attrs "copy-ref" "Copy reference") ""
+      ; item 6 (label_of attrs "linked-ref" "Open reference") "" ]
+      @ copy_text_item
+      @ [ item 8 (label_of attrs "delete" "Delete") "" ]
     in
     let spec =
       Printf.sprintf
@@ -853,14 +973,15 @@ let native_pdf_menu store node_id attrs hl_id ~x ~y =
         (x +. 72.) y y (String.concat "," items)
     in
     match native_menu_popup spec with
-    | 0 -> run_menu_action store node_id "copy" hl_id; true
-    | 1 -> run_menu_action store node_id "open" hl_id; true
-    | 2 -> run_menu_action store node_id "delete" hl_id; true
-    | 3 -> run_menu_action store node_id "yellow" hl_id; true
-    | 4 -> run_menu_action store node_id "red" hl_id; true
-    | 5 -> run_menu_action store node_id "green" hl_id; true
-    | 6 -> run_menu_action store node_id "blue" hl_id; true
-    | 7 -> run_menu_action store node_id "purple" hl_id; true
+    | 0 -> run_menu_action store node_id "yellow" hl_id; true
+    | 1 -> run_menu_action store node_id "red" hl_id; true
+    | 2 -> run_menu_action store node_id "green" hl_id; true
+    | 3 -> run_menu_action store node_id "blue" hl_id; true
+    | 4 -> run_menu_action store node_id "purple" hl_id; true
+    | 5 -> run_menu_action store node_id "copy" hl_id; true
+    | 6 -> run_menu_action store node_id "open" hl_id; true
+    | 7 -> run_menu_action store node_id "copy-text" hl_id; true
+    | 8 -> run_menu_action store node_id "delete" hl_id; true
     | _ -> true
   end
 
@@ -916,8 +1037,10 @@ let handle_input store ~scale ~rect_of ~hit_path input =
               let geom = geometry { Lui_paint.hooks = Lui_paint.default_hooks; scale; viewport = frame; deferred = Queue.create () } attrs frame in
               let shifted = visible_page_rect state geom in
               let hit =
-                highlight_at attrs { geom with page_rect = shifted }
-                  (x *. scale) (y *. scale)
+                if inside geom.content (x *. scale) (y *. scale) then
+                  highlight_at attrs { geom with page_rect = shifted }
+                    (x *. scale) (y *. scale)
+                else None
               in
               state.menu <-
                 (match hit with
@@ -926,7 +1049,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                      else
                        Some
                          { node = id; hl_id; copy_text = highlight_text attrs hl_id;
-                           menu_x = x *. scale; menu_y = y *. scale }
+                           pending_text = None; pending_area = None; menu_x = x *. scale; menu_y = y *. scale }
                  | None -> None);
               true))
   | Lui_window.Input.Button_up (x, y, Lui_window.Input.Left, _) -> (
@@ -955,7 +1078,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                        | Some menu when menu.node = id ->
                            state.menu <- None;
                            (match menu_hit host_ctx frame menu dx dy with
-                            | Some action -> run_menu_action store id action menu.hl_id
+                            | Some action -> run_menu_action store id action ~menu menu.hl_id
                             | None -> ());
                            true
                        | _ -> false
@@ -964,14 +1087,16 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                      else
                        let visible_page = visible_page_rect state geom in
                        let hl_hit =
-                         highlight_at attrs { geom with page_rect = visible_page } dx dy
+                         if inside geom.content dx dy then
+                           highlight_at attrs { geom with page_rect = visible_page } dx dy
+                         else None
                        in
                        match hl_hit with
                        | Some hl_id ->
                            state.menu <-
                              Some
                                { node = id; hl_id; copy_text = highlight_text attrs hl_id;
-                                 menu_x = dx; menu_y = dy }
+                                 pending_text = None; pending_area = None; menu_x = dx; menu_y = dy }
                        | None ->
                        let hit = hit_button host_ctx attrs frame dx dy in
                        match hit with
@@ -1005,14 +1130,20 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                              let left = Float.min nx0 nx1 and right = Float.max nx0 nx1 in
                              let top = Float.min ny0 ny1 and bottom = Float.max ny0 ny1 in
                              let rect_json = master_rect_json geom left top right bottom in
-                             emit store id "pdf-hl-area"
-                               [ "\"id\":\"" ^ Host.random_uuid () ^ "\"";
-                                 "\"page\":" ^ string_of_int attrs.page;
-                                 "\"color\":\"yellow\"";
-                                 "\"text\":\"\"";
-                                 "\"bounding\":" ^ rect_json;
-                                 "\"rects\":[" ^ rect_json ^ "]";
-                                 "\"png\":\"" ^ png ^ "\"" ]
+                             let area_id = Host.random_uuid () in
+                             state.menu <-
+                               Some
+                                 { node = id; hl_id = ""; copy_text = None;
+                                   pending_text = None;
+                                   pending_area =
+                                     Some
+                                       { pending_area_id = area_id;
+                                         pending_area_page = attrs.page;
+                                         pending_area_rect = rect_json;
+                                         pending_area_png = png };
+                                   menu_x = dx; menu_y = dy };
+                             emit store id "pdf-mode"
+                               [ "\"name\":\"area\""; "\"on\":\"false\"" ]
                          | None -> ()
                        end else if attrs.highlight_mode then begin
                          match selection_payload attrs geom state drag.x0 drag.y0 dx dy with
@@ -1027,6 +1158,15 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                                     Yojson.Safe.to_string (`Assoc (fields @ common))
                                 | _ -> payload)
                              )
+                         | None -> ()
+                       end else if attrs.automenu then begin
+                         match selection_payload attrs geom state drag.x0 drag.y0 dx dy with
+                         | Some payload ->
+                             state.menu <-
+                               Some
+                                 { node = id; hl_id = ""; copy_text = payload_text payload;
+                                   pending_text = Some payload; pending_area = None;
+                                   menu_x = dx; menu_y = dy }
                          | None -> ()
                        end
                      end
