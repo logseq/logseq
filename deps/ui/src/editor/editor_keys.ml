@@ -2574,16 +2574,22 @@ let on_mousedown (ev : Ui_services.ev) =
         | _ ->
             if Editor_commands.click_guard () then ()
             else if not (A.draft_contains_target ev.Ui_services.target) then begin
-              (* Native press activation can be applied before the originating
-                 mousedown reaches this document handler. That mousedown is the
-                 gesture which opened the comments title editor, not an outside
-                 click, so it must not immediately blur the editor it created. *)
-              let activating_comments_title =
-                match closest ".ls-comments-label" ev.Ui_services.target, S.editing () with
-                | Some el, Some e -> el.Ui_services.attr "data-area-uuid" = Some e.S.uuid
-                | _ -> false
+              (* A native press can open an editor before its queued
+                 mousedown reaches this handler. Keep the editor opened by
+                 that same control, including the matching field occurrence. *)
+              let activating_editor =
+                match S.editing () with
+                | None -> false
+                | Some e ->
+                    let matches selector attr value =
+                      match closest selector ev.Ui_services.target with
+                      | Some el -> el.Ui_services.attr attr = Some value
+                      | None -> false
+                    in
+                    matches ".ls-comments-label" "data-area-uuid" e.S.uuid
+                    || matches "[data-field-editor-scope]" "data-field-editor-scope" e.S.scope
               in
-              if not activating_comments_title then A.schedule_blur_commit ()
+              if not activating_editor then A.schedule_blur_commit ()
             end)
   end
 

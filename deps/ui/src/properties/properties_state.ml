@@ -321,19 +321,27 @@ let drop_row ~owner_uuid ~title =
           (drop_title_of (Runtime.signal_get a.a_state) title))
     areas
 
-(* Debounced global refresh: collapses bursts of tx broadcasts into one
-   round of get-display-properties calls. *)
-let refresh_pending = ref false
+let area_owner key =
+  match String.index_opt key ':' with
+  | Some i -> String.sub key (i + 1) (String.length key - i - 1)
+  | None -> key
 
-(* does the batch's affected-keys touch this area — the area's own
-   entity/display-properties keys plus the global property/schema tags
-   (renames via page-lookup reach value chips; property-config and
-   class-tree can reshape any area). [] = no info -> refresh all *)
-let area_hit affected key =
+let area_displays_value area uuid =
+  let rec references = function
+    | W.Array values | W.List values | W.Set values ->
+        List.exists references values
+    | value -> D.ref_uuid value = Some uuid
+  in
+  let data = Runtime.signal_get area.a_state in
+  let row_hit row = references (D.row_effective_value row) in
+  List.exists (List.exists row_hit)
+    [ data.left; data.right; data.below; data.rows; data.hidden; data.class_rows ]
+
+(* A backing text value can change without the property owner changing.
+   Match entity updates against the displayed references as well. *)
+let area_hit affected key area =
   let uuid =
-    match String.index_opt key ':' with
-    | Some i -> String.sub key (i + 1) (String.length key - i - 1)
-    | None -> key
+    area_owner key
   in
   List.exists
     (fun k ->
@@ -341,44 +349,39 @@ let area_hit affected key =
       | W.Keyword ("property-config" | "class-tree" | "page-lookup")
         :: _ ->
           true
-      | W.Keyword ("entity" | "display-properties") :: W.Uuid u :: _ ->
-          u = uuid
+      | W.Keyword "display-properties" :: W.Uuid u :: _ -> u = uuid
+      | W.Keyword "entity" :: W.Uuid u :: _ ->
+          u = uuid || area_displays_value area u
       | _ -> false)
     affected
 
 (* Local editor commands need their own chips immediately. Keep unrelated
    property panels on the coalesced broadcast refresh. *)
 let refresh_entity uuid =
-  let affected = [ W.Array [ W.Keyword "entity"; W.Uuid uuid ] ] in
   Hashtbl.iter
-    (fun key a -> if area_hit affected key then ignore (guarded a.a_fetch))
+    (fun key a -> if area_owner key = uuid then ignore (guarded a.a_fetch))
     areas
 
-let refresh_all () =
-  if !refresh_pending then ()
-  else (
-    refresh_pending := true;
-    ignore
-      (Ui_services.timers_timeout (fun () ->
-           refresh_pending := false;
-           List.iter (fun a -> ignore (guarded a.a_fetch)) (live_areas ()))
-         150))
+(* Debounce transaction bursts without dropping later affected keys.
+   An empty key list requests a refresh of every mounted area. *)
+let pending_affected = ref None
 
-(* sync-sub entry: same debounce, but only refetches areas whose key
-   the delta actually touched *)
 let refresh_affected affected =
-  if !refresh_pending then ()
-  else if affected = [] then refresh_all ()
-  else (
-    refresh_pending := true;
-    ignore
-      (Ui_services.timers_timeout (fun () ->
-           refresh_pending := false;
-           Hashtbl.iter
-             (fun key a ->
-               if area_hit affected key then ignore (guarded a.a_fetch))
-             areas)
-         150))
+  match !pending_affected with
+  | Some pending ->
+      pending_affected :=
+        Some (if pending = [] || affected = [] then []
+              else List.rev_append affected pending)
+  | None ->
+      pending_affected := Some affected;
+      ignore (Ui_services.timers_timeout (fun () ->
+        let changed = Option.get !pending_affected in
+        pending_affected := None;
+        Hashtbl.iter (fun key a ->
+          if changed = [] || area_hit changed key a then
+            ignore (guarded a.a_fetch)) areas) 150)
+
+let refresh_all () = refresh_affected []
 
 (* immediate rebuild for commit paths (sdk writes) — skips the 150ms
    debounce so callers observe applied property changes *)

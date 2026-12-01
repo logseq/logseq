@@ -1268,6 +1268,48 @@ let bottom_pills_fixture ?source ?(overlays = false) profile initial_rows =
   S.flush session;
   session, Option.get !rows
 
+let mounted_property_value_refresh ~profile =
+  let value_uuid = "00000000-0000-4000-8000-000000000033" in
+  let rows title =
+    let value = Wire.Map [Wire.kw "block/uuid", Wire.Uuid value_uuid;
+                          Wire.kw "block/title", Wire.String title] in
+    [Properties_data.row_with_value (List.hd (bottom_pills_rows ())) value]
+  in
+  let source = ref (rows "Prior value") in
+  let owner = "00000000-0000-4000-8000-000000000030" in
+  let states = ref [] in
+  let session = S.mount ~profile ~initial:Model.initial ~reducer:(fun model () -> model)
+    ~view:(fun context _ _ ->
+      let subscribe key =
+        Properties_state.area_state context ~key ~fetch:(fun publish ->
+          publish {Properties_state.empty_area_data with rows= !source};
+          Js.Promise.resolve ())
+      in
+      states := List.map subscribe [Properties_area.block_key owner; Properties_area.page_key owner];
+      Lui_elements.column []) () in
+  let titles () =
+    List.map (fun state ->
+      let area = Runtime.signal_get state in
+      List.map (fun row -> Properties_data.ref_title (Properties_data.row_value row))
+        area.Properties_state.rows) !states
+  in
+  let window : Js.Json.t = Stub_dom.get_field Stub_dom.global "window" in
+  let previous_timeout : Js.Json.t = Stub_dom.get_field window "setTimeout" in
+  let timers = Queue.create () in
+  Fun.protect ~finally:(fun () ->
+    Stub_dom.set_field window "setTimeout" previous_timeout;
+    ignore (Lui_app.dispose session.S.app)) (fun () ->
+    Stub_dom.set_field window "setTimeout" (fun callback _ ->
+      Queue.add callback timers; Queue.length timers);
+    check "Mounted property areas show the prior value" (titles () = [["Prior value"]; ["Prior value"]]);
+    source := rows "Committed value";
+    let changed uuid = [Wire.Array [Wire.kw "entity"; Wire.Uuid uuid]] in
+    Properties_state.refresh_affected (changed "00000000-0000-4000-8000-000000000034");
+    Properties_state.refresh_affected (changed value_uuid);
+    while not (Queue.is_empty timers) do Queue.take timers () done;
+    check "Mounted property areas refresh when a displayed value block changes"
+      (titles () = [["Committed value"]; ["Committed value"]]))
+
 let bottom_pills ~profile =
   let previous_flush = !Runtime.app_flush in
   let previous_editor = !Editor_state.st and previous_fields = !Editor_state.field_sigs_opt
