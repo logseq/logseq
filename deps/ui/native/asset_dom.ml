@@ -63,7 +63,7 @@ let find_by_checksum ~repo checksum k =
    in
    k v)
 
-let asset_of_source ~upload ~first (name, read) =
+let asset_of_source ~upload ~seen ~first (name, read) =
   Editor_actions.check_asset_upload upload;
   let repo = upload.Editor_actions.upload_repo in
   let ext = ext_of_name name in
@@ -80,7 +80,7 @@ let asset_of_source ~upload ~first (name, read) =
         Editor_actions.check_asset_upload upload;
         let* checksum = Asset_store.sha256_hex u8 in
         Editor_actions.check_asset_upload upload;
-        find_by_checksum ~repo checksum (function
+        let accept = function
           | Some (uuid, t) ->
               if Editor_actions.asset_upload_current upload then
                 Toast.warning (I18n.asset_already_exists t uuid);
@@ -96,10 +96,15 @@ let asset_of_source ~upload ~first (name, read) =
                 Asset_store.write_asset ~repo
                   ~name:(block_id ^ "." ^ ext) ~u8
               in
+              Hashtbl.add seen checksum (block_id, title);
               Js.Promise.resolve
                 (Some
                    (asset_block_map ~block_id ~title ~ext
-                      ~size:(Bytes.length u8) ~checksum)))
+                      ~size:(Bytes.length u8) ~checksum))
+        in
+        match Hashtbl.find_opt seen checksum with
+        | Some _ as duplicate -> accept duplicate
+        | None -> find_by_checksum ~repo checksum accept
 
 (* cljs db-based-save-assets! — target = edit block when it exists, else
    current page, else today's journal *)
@@ -108,10 +113,11 @@ let upload_sources ?upload sources =
     | None -> Editor_actions.capture_asset_upload () in
   match upload with
   | Some upload when sources <> [] && Editor_actions.asset_upload_current upload ->
+    let seen = Hashtbl.create 8 in
     let rec go acc = function
       | [] -> Js.Promise.resolve (List.rev acc)
       | source :: tl ->
-          let* v = asset_of_source ~upload ~first:(acc = []) source in
+          let* v = asset_of_source ~upload ~seen ~first:(acc = []) source in
           (match v with
            | Some b -> go (b :: acc) tl
            | None -> go acc tl)
