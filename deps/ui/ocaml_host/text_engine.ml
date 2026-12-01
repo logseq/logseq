@@ -1347,7 +1347,7 @@ let control_text_ops t ~ui ~color_of id region foreground text =
       else []
     in
     let active_line =
-      if code && first = last then
+      if code && first = last && Logseq_codemirror.has_focus ~node:id then
         let ink =
           if !Theme_vars.mode = Lui_theme.Dark then color 255 255 255 15
           else color 0 0 0 15
