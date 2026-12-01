@@ -1195,7 +1195,7 @@ let on_normal_key ev =
       (* Let Tab leave the title so the next key belongs to the newly
          focused control. Return can still reopen a selected title. *)
       A.clear_selection ()
-  | "Tab" when selected () ->
+  | "Tab" when selected () && not (mods ev || alt) ->
       ev.Ui_services.prevent_default ();
       A.indent_or_outdent ~indent:(not shift)
   | "Enter" when mods ev ->
