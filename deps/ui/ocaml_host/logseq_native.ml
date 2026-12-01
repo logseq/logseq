@@ -669,6 +669,11 @@ let () =
   let prefer_metal =
     Host_platform.is_macos && not use_cpu && not use_cocoa && env <> "gl" && env <> "opengl"
   in
+  (* SDL versions before 3.4 accept the hint but still install the early
+     drawable-size watcher. Keep the existing present path on those versions. *)
+  let stabilize_metal_resize =
+    prefer_metal && Sdl3.Sdl.Version.get () >= 3_004_000
+  in
   (* Register Inter and KaTeX before the app or resource workers shape text. *)
   let exe_dir = Filename.dirname
     (if Host_platform.is_macos then Unix.realpath Sys.executable_name
@@ -718,8 +723,10 @@ let () =
       (* LUI sets drawableSize when it queues a scene. SDL's early resize
          watcher can otherwise change it before the render queue acquires
          that scene's drawable. *)
-      let priority = Sdl3.T.(hint_priority_to_enum HINT_OVERRIDE) in
-      sdl_ok (Sdl3.Sdl.Hint.set_with_priority "SDL_VIDEO_METAL_AUTO_RESIZE_DRAWABLE" "0" priority);
+      if stabilize_metal_resize then begin
+        let priority = Sdl3.T.(hint_priority_to_enum HINT_OVERRIDE) in
+        sdl_ok (Sdl3.Sdl.Hint.set_with_priority "SDL_VIDEO_METAL_AUTO_RESIZE_DRAWABLE" "0" priority)
+      end;
       match Lui_metal.init_window (Sdl.unsafe_ptr_of_window !win) with
       | Ok m -> Some m
       | Error _ ->
@@ -840,14 +847,16 @@ let () =
             (fun s ->
                let submitted = Host_interaction.present presentation
                  ~ready:(Lui_metal.ready m) ~submit:(fun s ->
-                 let scale, clear = s.Lui_scene.scale, s.clear in
-                 (match !layer_style with
-                  | Some (previous_scale, previous_clear)
-                    when previous_scale = scale && previous_clear = clear -> ()
-                  | _ ->
-                    Native_window.set_metal_layer_style (Sdl.get_window_id !win)
-                      scale (clear.r, clear.g, clear.b, clear.a);
-                    layer_style := Some (scale, clear));
+                 if stabilize_metal_resize then begin
+                   let scale, clear = s.Lui_scene.scale, s.clear in
+                   match !layer_style with
+                   | Some (previous_scale, previous_clear)
+                     when previous_scale = scale && previous_clear = clear -> ()
+                   | _ ->
+                     Native_window.set_metal_layer_style (Sdl.get_window_id !win)
+                       scale (clear.r, clear.g, clear.b, clear.a);
+                     layer_style := Some (scale, clear)
+                 end;
                  let completed_ms = Lui_metal.gpu_ms m in
                  if completed_ms > 0. then Renderer_metrics.record_phase metrics Gpu_execute completed_ms;
                  let started = perf_s () in
@@ -4107,10 +4116,12 @@ let () =
       win_w := w; win_h := h;
       apply_actions (handle_input (Input.Resize (w,h)))
     end;
-    (* Paint submits asynchronously on Metal. Waiting for its drawable here
-       would block AppKit's tracking loop and delay the next resize event. *)
-    if memory_replay || Native_window.presentable (Sdl.get_window_id !win) then
-      paint_frame ()
+    if memory_replay || Native_window.presentable (Sdl.get_window_id !win) then begin
+      paint_frame ();
+      (* When SDL still resizes the drawable, retain the drain to limit
+         size races. Otherwise waiting would block AppKit's tracking loop. *)
+      if not stabilize_metal_resize then Option.iter Lui_metal.present metal
+    end
     else host_req_repaint := true;
     Renderer_metrics.record_phase metrics Active_frame ((perf_s () -. started) *. 1000.)
   in
