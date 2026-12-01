@@ -1249,6 +1249,10 @@ output devices, and `afplay` failed with `AudioQueueStart failed (-66680)`.
 Continuous audio playback and audible output still require verification
 on a Mac with an audio device.
 
+The packaged app uses macOS App Transport Security defaults. The HTTP
+fixture was loopback. Public media endpoints need HTTPS when App Transport
+Security blocks their cleartext URLs.
+
 ## iOS simulator hosted YouTube playback
 
 An initial standalone WKWebView run on iOS Simulator 26.5 loaded the privacy-enhanced

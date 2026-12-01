@@ -239,8 +239,8 @@ let escape_html s =
   Buffer.contents b
 
 let http_source s =
-  (String.length s > 8 && String.sub s 0 8 = "https://")
-  || (String.length s > 7 && String.sub s 0 7 = "http://")
+  (String.length s > 8 && Str_util.starts_with_ci s "https://")
+  || (String.length s > 7 && Str_util.starts_with_ci s "http://")
 
 let youtube_driver frame_id start =
   let start_script =
