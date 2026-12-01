@@ -6,6 +6,11 @@ open Datascript
 (* op entries: [:op-kw [arg1 arg2 ...]] as Wire.t *)
 exception Invalid_outliner_op of string
 
+let insert_blocks_input = "logseq.outliner/insert-blocks-input"
+
+let canonical_op_name op =
+  if op = insert_blocks_input then "insert-blocks" else op
+
 (* op-construct/semantic-outliner-ops *)
 let semantic_outliner_op_names =
   [ "save-block"; "insert-blocks"; "apply-template"; "move-blocks"
@@ -170,30 +175,63 @@ let attach_title_page_refs (conn : conn) (block : Block_map.t) : Block_map.t =
   in
   Endpoint_block.wrap_parse_block ~preserve_relations:true db block
 
+let prepare_plain_insert_block db block =
+  let display_attr = "logseq.property.node/display-type" in
+  let uuid =
+    match Block_map.attr_value block "block/uuid" with
+    | Some (Uuid uuid) -> uuid
+    | _ -> raise (Invalid_outliner_op "insert-blocks-input requires a block UUID")
+  in
+  let display_type =
+    match Block_map.attr_value block display_attr with
+    | Some Nil -> false
+    | Some _ -> true
+    | None ->
+        Option.fold ~none:false
+          ~some:(fun e -> Option.is_some (Seq.uncons (datoms db Eavt ~e ~a:display_attr ())))
+          (Endpoint_block.uuid_eid_of_string db uuid)
+  in
+  (* Match logseq.outliner.input/plain-input? without interpreting markup. *)
+  (match Block_map.string_attr block "block/title" with
+   | Some title when Unicode.trim title <> "" && not display_type
+       && not (String.exists (String.contains "#`~$:{}()\\\r\n*_<>!|=^]-") title) -> ()
+   | _ -> raise (Invalid_outliner_op "insert-blocks-input requires a plain text title"));
+  (match Block_map.attr_value block "block/tags" with
+   | None | Some (Nil | Vector [] | List [] | Set []) -> ()
+   | _ -> raise (Invalid_outliner_op "insert-blocks-input does not support explicit tags"));
+  (* Raw refs come from the title, which has no references in this subset. *)
+  Block_map.put (Block_map.put block "block/refs" (Vector [])) "block/tags" (Vector [])
+
 (* apply-insert-blocks-op! *)
-let apply_insert_blocks_op conn result_ref (blocks : Wire.t list)
-    (target_block_id : Wire.t) (opts : Wire.t) : unit =
-  match Option.bind (uuid_of_wire target_block_id) (entity_of_uuid (Conn.db conn)) with
-  | None -> ()
+let apply_insert_blocks_op ~raw_input conn (blocks : Wire.t list)
+    (target_block_id : Wire.t) (opts : Wire.t) : Wire.t option =
+  let db = Conn.db conn in
+  match Option.bind (uuid_of_wire target_block_id) (entity_of_uuid db) with
+  | None when raw_input ->
+      raise (Invalid_outliner_op "insert-blocks-input target does not exist")
+  | None -> None
   | Some target_block ->
       (* cljs insert-block-tree runs every incoming block through
          wrap-parse-block ([[name]] -> :block/refs placeholders +
          uuid-rewritten title) before the insert-blocks op. API callers
          (insertBatchBlock) send only titles, so extract refs here. *)
-      let blocks =
-        List.map
-          (fun b -> attach_title_page_refs conn (block_map_of_wire b))
-          blocks
+      let prepare =
+        if raw_input then prepare_plain_insert_block db else attach_title_page_refs conn
       in
+      let blocks = List.map (fun b -> prepare (block_map_of_wire b)) blocks in
       let target_bm = Block_map.of_entity target_block in
+      let parsed_opts = insert_opts_of opts in
+      let insert_opts =
+        (* The implicit blank-target replacement would consume the first UUID. *)
+        if raw_input && parsed_opts.keep_uuid && not parsed_opts.replace_empty_target_specified
+        then { parsed_opts with replace_empty_target_specified = true }
+        else parsed_opts
+      in
       let r =
         Outliner_core.insert_blocks_conn conn blocks target_bm
-          (insert_opts_of opts) (block_map_of_wire opts)
+          insert_opts (block_map_of_wire opts)
       in
-      result_ref :=
-        Option.map
-          (fun (r, bms) -> Outliner_core.insert_blocks_result_map r bms)
-          r
+      Option.map (fun (r, bms) -> Outliner_core.insert_blocks_result_map r bms) r
 
 (* template-children-blocks — cljs takes rest of get-block-and-children
    (children only); the first child carries
@@ -392,7 +430,7 @@ let validate_ops (raw_entries : Wire.t list) : unit =
     (fun entry ->
       match op_of_entry entry with
       | Some (op, args) ->
-          (match List.assoc_opt op op_args_spec with
+          (match List.assoc_opt (canonical_op_name op) op_args_spec with
            | Some specs
              when List.length args = List.length specs
                   && List.for_all2 arg_ok specs args ->
@@ -429,12 +467,11 @@ let apply_op ?(orphan_cleanup = Outliner_core.Immediate)
               (save_opts_of opts_map) (block_map_of_wire opts_map))
        with (Outliner_validate.Notification _ as e) -> raise e);
       None
-  | "insert-blocks", [ blocks; target_block_id; opts ] ->
-      let result_ref = ref None in
-      apply_insert_blocks_op conn result_ref (get_block_ids blocks)
+  | op, [ blocks; target_block_id; opts ]
+      when canonical_op_name op = "insert-blocks" ->
+      apply_insert_blocks_op ~raw_input:(op = insert_blocks_input) conn (get_block_ids blocks)
         target_block_id
-        (match opts with Wire.Map _ -> opts | _ -> Cljs_map.empty_map);
-      !result_ref
+        (match opts with Wire.Map _ -> opts | _ -> Cljs_map.empty_map)
   | "apply-template", [ template_id; target_block_id; opts ] ->
       let result_ref = ref None in
       apply_template_op conn result_ref template_id target_block_id
@@ -758,8 +795,21 @@ let apply_ops (conn : conn) (ops : Wire.t) (opts : Wire.t) : Wire.t =
   in
   validate_ops raw_entries;
   let op_entries = List.filter_map op_of_entry raw_entries in
+  if List.exists (fun (op, _) -> op = insert_blocks_input) op_entries then begin
+    (* History replay prefers semantic ops over the batch's datoms. Reject
+       companion writes that would otherwise disappear during replay. *)
+    List.iter
+      (fun (op, _) ->
+        if not (List.mem (canonical_op_name op) semantic_outliner_op_names) then
+          raise (Invalid_outliner_op ("insert-blocks-input cannot replay " ^ op)))
+      op_entries;
+    match Cljs_map.get opts "additional-tx" with
+    | Some (Wire.Array (_ :: _) | Wire.List (_ :: _)) ->
+        raise (Invalid_outliner_op "insert-blocks-input does not support additional-tx")
+    | _ -> ()
+  end;
   let single_op_outliner_op =
-    match op_entries with [ (op, _) ] -> Some op | _ -> None
+    match op_entries with [ (op, _) ] -> Some (canonical_op_name op) | _ -> None
   in
   let import_edn_op =
     List.exists (fun (op, _) -> op = "batch-import-edn") op_entries
@@ -830,15 +880,16 @@ let apply_ops (conn : conn) (ops : Wire.t) (opts : Wire.t) : Wire.t =
         List.iter
           (fun entry ->
             match op_of_entry entry with
-            | Some (op, args) -> (
-                let result = apply_op ~orphan_cleanup temp opts' op args in
+            | Some (wire_op, args) -> (
+                let result = apply_op ~orphan_cleanup temp opts' wire_op args in
+                let history_op = canonical_op_name wire_op in
                 (match result with
                  | Some v -> result_ref := v
                  | None -> ());
                 (* cljs rewrites the op entry from the result's
                    :tx-meta :outliner-ops before conj *)
                 let op_entry' =
-                  match op with
+                  match history_op with
                   | "insert-blocks" ->
                       Option.map
                         (fun result ->
@@ -868,7 +919,7 @@ let apply_ops (conn : conn) (ops : Wire.t) (opts : Wire.t) : Wire.t =
                   | _ -> Some entry
                 in
                 match op_entry' with
-                | Some e when List.mem op semantic_outliner_op_names ->
+                | Some e when List.mem history_op semantic_outliner_op_names ->
                     semantic_ops := e :: !semantic_ops
                 | _ -> ())
             | None -> ())
