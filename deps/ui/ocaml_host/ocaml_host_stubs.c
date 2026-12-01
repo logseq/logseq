@@ -860,6 +860,39 @@ CAMLprim value logseq_native_window_presentable(value id_v) {
   return Val_bool((state & (1UL << 1)) != 0);
 }
 
+CAMLprim value logseq_native_set_metal_layer_style(value id_v, value scale_v, value rgba_v) {
+  SDL_Window *window = SDL_GetWindowFromID(Int_val(id_v));
+  id native_window = (id)logseq_cocoa_window(window);
+  if (!native_window) caml_invalid_argument("Metal layer style requires a Cocoa window");
+  SDL_PropertiesID props = SDL_GetWindowProperties(window);
+  long tag = SDL_GetNumberProperty(props, SDL_PROP_WINDOW_COCOA_METAL_VIEW_TAG_NUMBER, 0);
+  id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+  id content = send(native_window, sel_registerName("contentView"));
+  id view = tag ? ((id (*)(id, SEL, long))objc_msgSend)(content, sel_registerName("viewWithTag:"), tag) : nil;
+  id layer = send(view, sel_registerName("layer"));
+  if (!layer) caml_failwith("Cannot find the SDL Metal layer");
+
+  /* SDL's disabled size watcher also set contentsScale. Keep that in step
+     with the submitted scene so backing-scale changes still take effect. */
+  ((void (*)(id, SEL, double))objc_msgSend)(layer, sel_registerName("setContentsScale:"), Double_val(scale_v));
+
+  /* Keep the last frame at its own scale as AppKit resizes the view.
+     Fill any newly exposed area with the same opaque clear as the scene. */
+  extern const CFStringRef kCAGravityTopLeft, kCAGravityResize;
+  CGColorRef color = NULL;
+  if (Int_val(Field(rgba_v, 3)) == 255) {
+    color = CGColorCreateSRGB(Int_val(Field(rgba_v, 0)) / 255.,
+                              Int_val(Field(rgba_v, 1)) / 255.,
+                              Int_val(Field(rgba_v, 2)) / 255., 1.);
+  }
+  ((void (*)(id, SEL, CGColorRef))objc_msgSend)(
+      layer, sel_registerName("setBackgroundColor:"), color);
+  ((void (*)(id, SEL, CFStringRef))objc_msgSend)(
+      layer, sel_registerName("setContentsGravity:"), color ? kCAGravityTopLeft : kCAGravityResize);
+  if (color) CGColorRelease(color);
+  return Val_unit;
+}
+
 /* A bare binary never goes through LaunchServices so the NSApp can end
    up registered-but-inactive: raise_window reorders the window yet the
    server still routes clicks only after the process activates, which on
@@ -3428,6 +3461,11 @@ CAMLprim value logseq_native_window_presentable(value id_v) {
   if (!window) caml_invalid_argument("Presentation requires a live window");
   SDL_WindowFlags flags = SDL_GetWindowFlags(window);
   return Val_bool(!(flags & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)));
+}
+
+CAMLprim value logseq_native_set_metal_layer_style(value id_v, value scale_v, value rgba_v) {
+  (void)id_v; (void)scale_v; (void)rgba_v;
+  caml_failwith("Metal layer style requires macOS");
 }
 
 CAMLprim value logseq_native_input_chain(value id_v) {
