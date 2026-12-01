@@ -189,7 +189,8 @@ libpng, libjpeg and runtime-loaded libwebp with Little CMS
 ([#14361](https://github.com/logseq/logseq/pull/14361)). Both platforms apply
 EXIF orientation and embedded ICC-to-sRGB conversion, then generate same-MIME
 variants with 1024- and 1600-pixel longest-edge caps without upscaling.
-Both publish the first animation frame on the full canvas, matching Chromium.
+macOS, Windows, and Linux publish the first animation frame on the full
+canvas, matching Chromium.
 APNG IDAT counts only when it is the first animation frame. Pixels outside a
 partial first frame stay transparent. A separate APNG poster and a WebP
 animation background contribute zero pixels. The base UUID uses the larger
