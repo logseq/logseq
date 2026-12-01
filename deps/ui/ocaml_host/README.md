@@ -95,9 +95,9 @@ For hosted YouTube playback, install the system GStreamer libav plugin
 Linux native text uses grayscale antialiasing by default. Set
 `LUI_TEXT_ANTIALIAS=rgb` before launch to use horizontal RGB subpixel
 antialiasing on a matching panel.
-Building the Linux host requires `libwebp-dev`. Install the system
-libwebp and libwebpdemux runtimes (`libwebp7` and `libwebpdemux2`
-on Debian and Ubuntu) to play WebP in the host. Animated WebP
+Building the Linux host requires `libwebp-dev`. Launching it requires
+the system libwebp and libwebpdemux runtimes (`libwebp7` and
+`libwebpdemux2` on Debian and Ubuntu). Animated WebP
 publishing uses libwebpdemux to decode the first frame.
 The Linux publisher converts supported ICC-tagged stills to sRGB before
 resizing, as browser canvas does, and serves the larger variant at the

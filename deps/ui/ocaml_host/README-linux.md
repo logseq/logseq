@@ -3,7 +3,7 @@
 Keep the bundle together and launch it with `./bin/LogseqNative`.
 The bundle includes the Little CMS runtime used to convert ICC-tagged
 still images to sRGB for publishing.
-WebP playback and publishing use the system libwebp and libwebpdemux
+The host requires the system libwebp and libwebpdemux
 runtimes (`libwebp7` and `libwebpdemux2` on Debian and Ubuntu).
 
 ## Inline input method composition on X11
