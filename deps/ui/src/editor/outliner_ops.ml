@@ -300,7 +300,7 @@ let normalized_title uuid title =
       strip_markdown_heading title lvl
   | _ -> title
 
-let insert_blocks ?(bottom = false) ?(replace_empty_target = false)
+let insert_blocks ?(bottom = false) ?replace_empty_target
     blocks target_uuid ~sibling =
   op "insert-blocks"
     [ Wire.List blocks
@@ -311,9 +311,8 @@ let insert_blocks ?(bottom = false) ?(replace_empty_target = false)
          ; kw "bottom?" (Wire.Bool bottom)
          ; kw "outliner-op" (Wire.Keyword "insert-blocks")
          ]
-        @ if replace_empty_target then
-            [ kw "replace-empty-target?" (Wire.Bool true) ]
-          else [])
+        @ Option.to_list (Option.map (fun replace ->
+              kw "replace-empty-target?" (Wire.Bool replace)) replace_empty_target))
     ]
 
 let delete_blocks uuids =

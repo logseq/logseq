@@ -171,13 +171,20 @@ def windows_sdl_pkg_config(sdl_dir):
     return config_path
 
 
-def bundle_windows_webp(binaries, resources, environment):
-    prefix = Path(subprocess.check_output(
-        ["pkg-config", "--variable=prefix", "libwebpdemux"],
-        text=True, env=environment).strip())
-    for library in ("libwebpdemux-2.dll", "libwebp-7.dll", "libsharpyuv-0.dll"):
-        shutil.copy2(prefix / "bin" / library, binaries)
-    shutil.copy2(prefix / "share/licenses/libwebp/COPYING", resources / "libwebp-LICENSE.txt")
+def windows_webp_dir():
+    sdk_path = os.environ.get("LIBWEBP_DIR")
+    if not sdk_path:
+        raise ValueError("Set LIBWEBP_DIR to the MinGW x64 libwebp SDK directory")
+    sdk = Path(sdk_path).resolve()
+    required = (
+        "include/webp/decode.h", "include/webp/encode.h", "include/webp/demux.h",
+        "lib/libwebp.a", "lib/libwebpdemux.a", "lib/libsharpyuv.a",
+        "lib/pkgconfig/libwebp.pc", "lib/pkgconfig/libwebpdemux.pc", "lib/pkgconfig/libsharpyuv.pc",
+        "share/licenses/libwebp/COPYING",
+    )
+    if any(not (sdk / name).is_file() for name in required):
+        raise ValueError("LIBWEBP_DIR must point to a complete MinGW x64 libwebp SDK")
+    return sdk
 
 
 def dune_build(project, target, environment, build_dir):
@@ -199,10 +206,12 @@ def build(output, lui_source=None, build_root=None):
     sdl_dir = None
     if windows:
         sdl_dir = windows_sdl_dir()
+        webp_dir = windows_webp_dir()
         pkg_config = windows_sdl_pkg_config(sdl_dir)
-        build_environment["PKG_CONFIG_PATH"] = str(pkg_config) + (
-            os.pathsep + build_environment["PKG_CONFIG_PATH"]
-            if build_environment.get("PKG_CONFIG_PATH") else "")
+        pkg_paths = [str(pkg_config), str(webp_dir / "lib/pkgconfig")]
+        if build_environment.get("PKG_CONFIG_PATH"):
+            pkg_paths.append(build_environment["PKG_CONFIG_PATH"])
+        build_environment["PKG_CONFIG_PATH"] = os.pathsep.join(pkg_paths)
     if lui_source is not None:
         lui_source = lui_source.resolve()
         lui_build = dune_build(lui_source, "lui.install", build_environment,
@@ -266,9 +275,11 @@ def build(output, lui_source=None, build_root=None):
             run("patchelf", "--add-rpath", "$ORIGIN/../lib", host, env=build_environment)
             shutil.copy2(HERE / "README-linux.md", staged / "README.md")
         elif windows:
-            bundle_windows_webp(binaries, resources, build_environment)
             bundle_pdfium(PDFIUM_WINDOWS_ARCHIVES, "bin/pdfium.dll", binaries, resources)
             bundle_webview2_loader(binaries, resources)
+            libwebp_licenses = resources / "licenses/libwebp"
+            libwebp_licenses.mkdir(parents=True)
+            shutil.copy2(webp_dir / "share/licenses/libwebp/COPYING", libwebp_licenses)
             info["webview2_sdk_version"] = WEBVIEW2_SDK
         if sys.platform in {"linux", "win32"}:
             info["pdf_runtime"] = "PDFium"

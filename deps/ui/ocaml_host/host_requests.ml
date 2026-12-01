@@ -1593,6 +1593,54 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
 
 let clipboard_write_id = ref 0
 
+let clipboard_file_paths ?(gnome = false) payload =
+  let lines = List.map String.trim (String.split_on_char '\n' payload) in
+  let lines =
+    if gnome then
+      match lines with ("copy" | "cut") :: rest -> rest | _ -> []
+    else lines
+  in
+  List.filter_map (fun line ->
+    if line = "" || String.starts_with ~prefix:"#" line then None
+    else
+      let uri = Uri.of_string line in
+      match Uri.scheme uri, Uri.host uri, Uri.userinfo uri, Uri.port uri with
+      | Some "file", (None | Some "" | Some "localhost"), None, None
+        when Uri.verbatim_query uri = None && Uri.fragment uri = None
+             && String.starts_with ~prefix:"/" (Uri.path uri) ->
+          let path = Platform_native.file_uri_path uri in
+          if String.contains path '\x00' then None else Some path
+      | _ -> None) lines
+
+external clipboard_read_sdl : string -> string option
+  = "logseq_native_clipboard_read_sdl"
+
+let linux_clipboard_paths () =
+  match Option.fold ~none:[] ~some:clipboard_file_paths (clipboard_read_sdl "text/uri-list") with
+  | [] ->
+      Option.fold ~none:[] ~some:(clipboard_file_paths ~gnome:true)
+        (clipboard_read_sdl "x-special/gnome-copied-files")
+  | paths -> paths
+
+let linux_clipboard_image () =
+  List.find_map (fun (mime, name) ->
+    Option.map (Ui_dom_native.clipboard_memory_file ~name ~mime)
+      (clipboard_read_sdl mime))
+    [ "image/png", "image.png"; "image/jpeg", "image.jpg"
+    ; "image/webp", "image.webp" ]
+
+external open_confirmed_clipboard_file : string -> Unix.file_descr option
+  = "logseq_native_open_confirmed_clipboard_file"
+
+let prepare_confirmed_clipboard_file ~repo path =
+  Asset_dom.prepare_path_asset ~repo (fun () ->
+    Option.map Unix.in_channel_of_descr (open_confirmed_clipboard_file path))
+
+let open_linux_picked_file path =
+  match Unix.realpath path with
+  | resolved -> open_confirmed_clipboard_file resolved
+  | exception Unix.Unix_error _ -> None
+
 external clipboard_write_png_call : string -> bool
   = "logseq_native_clipboard_write_png"
 
@@ -1733,12 +1781,15 @@ let handle ?(keyboard_focus = false) (envelope : string) =
             end
             else ignore (Lui_shell.open_url url)
           | "ui-state" ->
-            let data = J.from_string payload |> J.Util.member "data" in
+            let state = J.from_string payload in
+            let data = J.Util.member "data" state in
             (match jstr_opt "theme" data with
              | None -> ()
              | Some name ->
                Theme_vars.set_dark (Ui_theme.mode_of_string name = Ui_theme.Dark));
             Option.iter Theme_vars.set_accent (jstr_opt "color" data);
+            Option.iter (fun uses_radix -> Theme_vars.code_uses_radix := uses_radix)
+              (jbool_opt "code-uses-radix" state);
             e.repaint ()
           | "theme-snapshot" ->
             Theme_vars.install_snapshot payload;

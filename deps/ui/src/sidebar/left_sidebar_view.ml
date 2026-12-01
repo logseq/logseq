@@ -368,14 +368,18 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
   let tail =
     match shortcut with Some s -> [ shortcut_hint hov s ] | None -> []
   in
+  let foreground = "hsl(var(--foreground))" in
   let icon =
     Ui_components.with_props
-      [ Ui_components.Prop.margin_left 0; Ui_components.Prop.margin_right 8 ]
+      [ Ui_components.Prop.margin_left 0
+      ; Ui_components.Prop.margin_right 8
+      ; Ui_components.Prop.foreground foreground
+      ; Ui_components.Prop.opacity 0.7 ]
       (icon_ icon_name)
   in
   let leading =
     [ icon
-    ; text ~grow:1. ~foreground:"hsl(var(--foreground))" ~white_space:`nowrap
+    ; text ~grow:1. ~foreground ~white_space:`nowrap
         ~text_overflow:`ellipsis ~value:title [] ]
   in
   box ~key ~style_class:(class_ ^ act)

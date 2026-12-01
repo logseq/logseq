@@ -131,14 +131,19 @@ let file_size (f : Js.Json.t) : float =
 let file_buffer (f : Js.Json.t) : Js.Typed_array.Uint8Array.t Js.Promise.t =
   try
     let data =
-      match Dom_ext.str_prop "data-b64" f with
-      | Some data -> Transit.base64_decode data
-      | None ->
+      match Dom_ext.str_prop "data-raw" f, Dom_ext.str_prop "data-b64" f with
+      | Some data, _ -> data
+      | None, Some data -> Transit.base64_decode data
+      | None, None ->
           (match Dom_ext.str_prop "path" f with
            | Some path ->
-               let ic = open_in_bin path in
+               let fd = Unix.openfile path [Unix.O_RDONLY; Unix.O_NONBLOCK] 0 in
+               let ic = Unix.in_channel_of_descr fd in
                Fun.protect ~finally:(fun () -> close_in_noerr ic)
-                 (fun () -> In_channel.input_all ic)
+                 (fun () ->
+                   if (Unix.fstat fd).st_kind <> Unix.S_REG then
+                     failwith "File snapshot path is not a regular file";
+                   In_channel.input_all ic)
            | None -> failwith "File snapshot has neither bytes nor a host path")
     in
     Js.Promise.resolve (Bytes.of_string data)

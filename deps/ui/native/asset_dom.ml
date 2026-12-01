@@ -63,7 +63,149 @@ let find_by_checksum ~repo checksum k =
    in
    k v)
 
-let asset_of_source ~upload ~seen ~first (name, read) =
+type prepared_asset = {
+  size : int;
+  checksum : string;
+  stage : unit -> bool Js.Promise.t;
+  write : name:string -> unit Js.Promise.t;
+  release : unit -> unit;
+}
+
+let staging_lock = Mutex.create ()
+let staging_outputs = Hashtbl.create 8
+let staging_stopped = ref false
+
+let remove_staging_output path output =
+  close_out_noerr output;
+  try Sys.remove path with Sys_error _ -> ()
+
+let release_staged_asset path =
+  Mutex.protect staging_lock (fun () ->
+    Option.iter (remove_staging_output path) (Hashtbl.find_opt staging_outputs path);
+    Hashtbl.remove staging_outputs path)
+
+let stop_staging () =
+  Mutex.protect staging_lock (fun () ->
+    staging_stopped := true;
+    Hashtbl.iter remove_staging_output staging_outputs;
+    Hashtbl.clear staging_outputs)
+
+let () = at_exit stop_staging
+
+let read_asset_input ?output input =
+  let buffer = Bytes.create (64 * 1024) in
+  let rec read size digest =
+    let count = In_channel.input input buffer 0 (Bytes.length buffer) in
+    if count = 0 then size, Digestif.SHA256.(to_hex (get digest))
+    else (
+      Option.iter (fun channel -> Out_channel.output channel buffer 0 count) output;
+      read (size + count) (Digestif.SHA256.feed_bytes digest ~len:count buffer))
+  in
+  read 0 Digestif.SHA256.empty
+
+let stage_asset_input ~repo ~expected input =
+  let directory = Asset_store.asset_dir repo in
+  Daemon_client.mkdir_p directory;
+  let staged, output = Mutex.protect staging_lock (fun () ->
+    if !staging_stopped then failwith "Asset staging has stopped";
+    let path, output = Filename.open_temp_file ~temp_dir:directory
+        ~mode:[Open_binary] ".asset-" ".tmp" in
+    Hashtbl.add staging_outputs path output;
+    path, output) in
+  try
+    let actual = read_asset_input ~output input in
+    close_out output;
+    if actual = expected then Some staged
+    else (release_staged_asset staged; None)
+  with error ->
+    release_staged_asset staged;
+    raise error
+
+let asset_io work =
+  let promise, resolve, reject = Js.Promise.pending () in
+  ignore (Thread.create (fun () ->
+    let result = try Ok (work ()) with error -> Error error in
+    Host.enqueue (fun () ->
+      match result with Ok file -> resolve file | Error error -> reject error)) ());
+  promise
+
+let pending_uploads = Hashtbl.create 8
+
+let with_upload_lock upload work =
+  let repo = upload.Editor_actions.upload_repo in
+  let directory = Filename.concat (Daemon_client.lifecycle_dir ())
+      (Daemon_client.encode_graph repo) in
+  let lock_path = Filename.concat directory "asset-import.lock" in
+  let previous = match Hashtbl.find_opt pending_uploads lock_path with
+    | Some previous -> previous
+    | None -> Js.Promise.resolve () in
+  let finished, signal, _ = Js.Promise.pending () in
+  Hashtbl.replace pending_uploads lock_path finished;
+  let finish () =
+    (match Hashtbl.find_opt pending_uploads lock_path with
+     | Some pending when pending == finished -> Hashtbl.remove pending_uploads lock_path
+     | _ -> ());
+    signal () in
+  (* POSIX record locks are per process. Queue uploads within each window
+     process as well as taking the shared lock across native windows. *)
+  let run () =
+    if not (Editor_actions.asset_upload_current upload) then Js.Promise.resolve ()
+    else
+      let* fd = asset_io (fun () ->
+        Daemon_client.mkdir_p directory;
+        let fd = Unix.openfile lock_path [Unix.O_RDWR; Unix.O_CREAT; Unix.O_CLOEXEC] 0o600 in
+        try Unix.lockf fd Unix.F_LOCK 0; fd
+        with error -> Unix.close fd; raise error) in
+      let result = Js.Promise.then_ (fun () ->
+        if Editor_actions.asset_upload_current upload then work ()
+        else Js.Promise.resolve ()) (Js.Promise.resolve ()) in
+      Js.Promise.chain result
+        (fun () -> Unix.close fd; Js.Promise.resolve ())
+        (fun error -> Unix.close fd; Js.Promise.reject error)
+  in
+  Js.Promise.chain (Js.Promise.then_ run previous)
+    (fun () -> finish (); Js.Promise.resolve ())
+    (fun error -> finish (); Js.Promise.reject error)
+
+let prepare_path_asset ~repo open_input =
+  let read_input work =
+    asset_io (fun () ->
+      Option.bind (open_input ()) (fun input ->
+        Fun.protect ~finally:(fun () -> close_in_noerr input)
+          (fun () -> work input))) in
+  let* metadata = read_input (fun input -> Some (read_asset_input input)) in
+  Js.Promise.resolve (Option.map (fun ((size, checksum) as expected) ->
+    let staged = ref None in
+    (* Check for duplicates before taking disk space. Read the confirmed path
+       again and verify its checksum before retaining the staged copy. *)
+    let stage () =
+      let* path = read_input (stage_asset_input ~repo ~expected) in
+      staged := path;
+      Js.Promise.resolve (Option.is_some path) in
+    let release () =
+      Option.iter release_staged_asset !staged;
+      staged := None in
+    let write ~name =
+      let path = Option.get !staged in
+      Mutex.protect staging_lock (fun () ->
+        Unix.rename path (Asset_store.asset_path repo name);
+        Hashtbl.remove staging_outputs path);
+      staged := None;
+      Js.Promise.resolve () in
+    {size; checksum; stage; write; release}) metadata)
+
+let prepare_bytes ~repo read () =
+  let* payload = read () in
+  match payload with
+  | None -> Js.Promise.resolve None
+  | Some u8 ->
+      let* checksum = Asset_store.sha256_hex u8 in
+      Js.Promise.resolve (Some { size = Bytes.length u8; checksum
+        ; stage = (fun () -> Js.Promise.resolve true)
+        ; write = (fun ~name -> Asset_store.write_asset ~repo ~name ~u8)
+        ; release = (fun () -> ()) })
+
+let prepare_asset_source ~upload ~seen ~retain (name, prepare) =
   Editor_actions.check_asset_upload upload;
   let repo = upload.Editor_actions.upload_repo in
   let ext = ext_of_name name in
@@ -73,38 +215,37 @@ let asset_of_source ~upload ~seen ~first (name, read) =
     Js.Promise.resolve None
   end
   else
-    let* payload = read () in
-    match payload with
+    let* prepared = prepare ~repo () in
+    match prepared with
     | None -> Js.Promise.resolve None
-    | Some u8 ->
-        Editor_actions.check_asset_upload upload;
-        let* checksum = Asset_store.sha256_hex u8 in
-        Editor_actions.check_asset_upload upload;
-        let accept = function
-          | Some (uuid, t) ->
-              if Editor_actions.asset_upload_current upload then
-                Toast.warning (I18n.asset_already_exists t uuid);
-              Js.Promise.resolve None
-          | None ->
-              Editor_actions.check_asset_upload upload;
-              let block_id =
-                match first, upload.upload_empty with
-                | true, true -> upload.upload_target
-                | _ -> Platform.random_uuid ()
-              in
-              let* () =
-                Asset_store.write_asset ~repo
-                  ~name:(block_id ^ "." ^ ext) ~u8
-              in
-              Hashtbl.add seen checksum (block_id, title);
-              Js.Promise.resolve
-                (Some
-                   (asset_block_map ~block_id ~title ~ext
-                      ~size:(Bytes.length u8) ~checksum))
-        in
-        match Hashtbl.find_opt seen checksum with
-        | Some _ as duplicate -> accept duplicate
-        | None -> find_by_checksum ~repo checksum accept
+    | Some asset ->
+        let checksum = asset.checksum in
+        let lookup = Js.Promise.then_ (fun () ->
+          Editor_actions.check_asset_upload upload;
+          if Hashtbl.mem seen checksum then
+            Js.Promise.resolve (Some (`Duplicate checksum))
+          else find_by_checksum ~repo checksum (function
+            | Some (uuid, previous_title) ->
+                if Editor_actions.asset_upload_current upload then
+                  Toast.warning (I18n.asset_already_exists previous_title uuid);
+                Js.Promise.resolve None
+            | None -> Js.Promise.resolve (Some (`Asset (title, ext, asset)))))
+          (Js.Promise.resolve ()) in
+        Js.Promise.chain lookup
+          (fun candidate ->
+            match candidate with
+            | Some (`Asset _) ->
+                Editor_actions.check_asset_upload upload;
+                let* ready = asset.stage () in
+                if ready then (
+                  Hashtbl.add seen checksum ();
+                  retain asset;
+                  Js.Promise.resolve candidate)
+                else (asset.release (); Js.Promise.resolve None)
+            | Some (`Duplicate _) | None ->
+                asset.release ();
+                Js.Promise.resolve candidate)
+          (fun error -> asset.release (); Js.Promise.reject error)
 
 (* cljs db-based-save-assets! — target = edit block when it exists, else
    current page, else today's journal *)
@@ -114,37 +255,141 @@ let upload_sources ?upload sources =
   match upload with
   | Some upload when sources <> [] && Editor_actions.asset_upload_current upload ->
     let seen = Hashtbl.create 8 in
-    let rec go acc = function
+    let retained = ref [] in
+    let retain asset = retained := asset :: !retained in
+    let release () = List.iter (fun asset -> asset.release ()) !retained in
+    let rec prepare acc = function
       | [] -> Js.Promise.resolve (List.rev acc)
       | source :: tl ->
-          let* v = asset_of_source ~upload ~seen ~first:(acc = []) source in
-          (match v with
-           | Some b -> go (b :: acc) tl
-           | None -> go acc tl)
+          let* candidate = prepare_asset_source ~upload ~seen ~retain source in
+          let acc = match candidate with Some asset -> asset :: acc | None -> acc in
+          prepare acc tl
     in
-        (let* blocks = go [] sources in
-         Editor_actions.commit_uploaded_assets upload blocks)
-        |> Js.Promise.catch (fun error ->
-             Ui_services.log_error ("Asset upload failed", error);
-             if Editor_actions.asset_upload_current upload then
-               Toast.error (I18n.t1 "ui/error-boundary-error" "asset-upload:failed");
-             Js.Promise.resolve ())
-        |> ignore
+    let write candidates refreshed =
+      let written = Hashtbl.create (Hashtbl.length seen) in
+      let rec loop acc = function
+        | [] -> Js.Promise.resolve (List.rev acc)
+        | `Duplicate checksum :: rest ->
+            let uuid, title = Hashtbl.find written checksum in
+            Toast.warning (I18n.asset_already_exists title uuid);
+            loop acc rest
+        | `Asset (title, ext, asset) :: rest ->
+            let checksum = asset.checksum in
+            let block_id =
+              if acc = [] && refreshed.Editor_actions.upload_empty
+              then refreshed.upload_target else Platform.random_uuid () in
+            let* () = asset.write ~name:(block_id ^ "." ^ ext) in
+            Hashtbl.add written checksum (block_id, title);
+            let block = asset_block_map ~block_id ~title ~ext ~size:asset.size ~checksum in
+            loop (block :: acc) rest
+      in
+      loop [] candidates
+    in
+    let imported = with_upload_lock upload (fun () ->
+      let prepared = Js.Promise.then_ (fun () ->
+        let* candidates = prepare [] sources in
+        match candidates with
+        | [] -> Js.Promise.resolve ()
+        | _ -> Editor_actions.commit_prepared_asset_upload upload (write candidates))
+        (Js.Promise.resolve ()) in
+      Js.Promise.chain prepared
+        (fun () -> release (); Js.Promise.resolve ())
+        (fun error -> release (); Js.Promise.reject error)) in
+    Js.Promise.catch
+      (fun error ->
+        Ui_services.log_error ("Asset upload failed", error);
+        if Editor_actions.asset_upload_current upload then
+          Toast.error (I18n.t1 "ui/error-boundary-error" "asset-upload:failed");
+        Js.Promise.resolve ())
+      imported
+    |> ignore
   | _ -> ()
 
-let upload_paths ?upload paths =
-  upload_sources ?upload (List.map (fun path ->
-    Filename.basename path, (fun () ->
-      Js.Promise.resolve
-        (if Sys.file_exists path then
-           Some (In_channel.with_open_bin path In_channel.input_all |> Bytes.unsafe_of_string)
-         else None))) paths)
+let open_regular_file path =
+  try
+    if (Unix.stat path).st_kind <> Unix.S_REG then None
+    else
+      let fd = Unix.openfile path [Unix.O_RDONLY; Unix.O_NONBLOCK; Unix.O_CLOEXEC] 0 in
+      (match Unix.fstat fd with
+       | { Unix.st_kind = Unix.S_REG; _ } -> Some fd
+       | _ -> Unix.close fd; None
+       | exception error -> Unix.close fd; raise error)
+  with Unix.Unix_error _ -> None
+
+let open_upload_file = ref open_regular_file
+
+let install_upload_file_opener open_file = open_upload_file := open_file
 
 let upload_file_snapshots files =
+  let read file () =
+    let* payload = Subs_state.promise_of_task (file.Ui_services.file_binary ()) in
+    Js.Promise.resolve (Some (Bytes.unsafe_of_string payload)) in
   upload_sources (List.map (fun file ->
-    file.Ui_services.file_name, (fun () ->
-      let* payload = Subs_state.promise_of_task (file.Ui_services.file_binary ()) in
-      Js.Promise.resolve (Some (Bytes.unsafe_of_string payload)))) files)
+    file.Ui_services.file_name, (fun ~repo -> prepare_bytes ~repo (read file))) files)
+
+let display_clipboard_path path =
+  let buffer = Buffer.create (String.length path + 2) in
+  Buffer.add_char buffer '"';
+  let rec add_from offset =
+    if offset < String.length path then begin
+      let decoded = String.get_utf_8_uchar path offset in
+      let length = Uchar.utf_decode_length decoded in
+      let code = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+      (* Keep readable Unicode while making line breaks and direction changes
+         visible in the confirmation prompt. *)
+      if not (Uchar.utf_decode_is_valid decoded) then
+        for i = offset to offset + length - 1 do
+          Printf.bprintf buffer "\\x%02X" (Char.code path.[i])
+        done
+      else if code = 0x22 || code = 0x5c then begin
+        Buffer.add_char buffer '\\';
+        Buffer.add_char buffer path.[offset]
+      end
+      else if code < 0x20 || (code >= 0x7f && code <= 0x9f)
+           || code = 0x061c || code = 0x200e || code = 0x200f
+           || (code >= 0x2028 && code <= 0x202e)
+           || (code >= 0x2066 && code <= 0x206f) then
+        Printf.bprintf buffer "\\u%04X" code
+      else Buffer.add_substring buffer path offset length;
+      add_from (offset + length)
+    end
+  in
+  add_from 0;
+  Buffer.add_char buffer '"';
+  Buffer.contents buffer
+
+let upload_path_sources ~upload ~prepare paths =
+  upload_sources ~upload (List.map (fun path ->
+    Filename.basename path, (fun ~repo () ->
+      let warn () =
+        if Editor_actions.asset_upload_current upload then
+          Toast.warning (I18n.t1 "asset/import-file-warning" (display_clipboard_path path)) in
+      let* candidate = prepare ~repo path in
+      match candidate with
+      | None -> warn (); Js.Promise.resolve None
+      | Some asset ->
+          let stage () =
+            let* ready = asset.stage () in
+            if not ready then warn ();
+            Js.Promise.resolve ready in
+          Js.Promise.resolve (Some { asset with stage }))) paths)
+
+let confirm_clipboard_paths ~upload ~prepare paths =
+  if Editor_actions.asset_upload_current upload then
+    Dialogs_state.ask
+      ~title:(I18n.t "asset/paste-files-confirm-title")
+      ~desc:(I18n.t "asset/paste-files-confirm-description")
+      ~details:(String.concat "\n" (List.map display_clipboard_path paths))
+      ~autofocus_confirm:false
+      ~on_confirm:(fun () -> upload_path_sources ~upload ~prepare paths) ()
+
+let upload_paths ?upload paths =
+  let upload = match upload with Some _ -> upload
+    | None -> Editor_actions.capture_asset_upload () in
+  let prepare ~repo path =
+    prepare_path_asset ~repo (fun () ->
+      Option.map Unix.in_channel_of_descr (!open_upload_file path)) in
+  Option.iter (fun upload -> upload_path_sources ~upload ~prepare paths) upload
 
 (* The file picker is imperative — the "upload" editor command calls
    Browser_ui.open_file_picker (host NSOpenPanel) and feeds the picked

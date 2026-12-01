@@ -116,12 +116,15 @@ The Windows x64 host requires Windows 10 or later, including its
 DirectWrite private font collection APIs. Building requires a native
 OCaml/MinGW opam switch, Node.js with the
 repository's JavaScript dependencies installed, Python 3, Git Bash, and
-`pkg-config` on `PATH`. Install the MinGW x64 libwebp development package
-(`mingw-w64-x86_64-libwebp` in MSYS2) and expose its pkg-config directory.
-The builder includes its runtime DLLs in the Windows package.
+`pkg-config` on `PATH`.
 Set `SDL3_DIR` to the SDL3 MinGW x64 SDK directory
 that contains `bin/SDL3.dll`. Keep Git Bash ahead of the WSL Bash shim on
-`PATH` for the Dune rules. The pinned LUI SDK includes the Windows UI
+`PATH` for the Dune rules. Set `LIBWEBP_DIR` to the MinGW x64 libwebp SDK
+prefix, such as the extracted `mingw64` directory from the MSYS2
+`mingw-w64-x86_64-libwebp` package. The package builder adds its
+`lib/pkgconfig` to the build environment. For direct Dune builds and tests,
+add that directory to `PKG_CONFIG_PATH` alongside the SDL3 configuration.
+The pinned LUI SDK includes the Windows UI
 Automation, DirectWrite, and WebView2 fixes from
 [LUI #446](https://github.com/logseq/lui/pull/446),
 [LUI #447](https://github.com/logseq/lui/pull/447), and
@@ -138,9 +141,17 @@ python deps/ui/ocaml_host/build.py --build-root ../native-build
 The Windows package starts from `logseq-native/bin/LogseqNative.exe`. Keep
 the worker and DLLs in `bin` and the assets in the sibling `Resources`
 directory. WebView2 overlays require the Microsoft Edge WebView2 Runtime.
-Animated WebP playback uses the bundled libwebp libraries. Still WebP,
-AVIF, and HEIC availability depends on the WIC codecs installed on the
-system.
+Animated WebP playback and WebP publishing use statically linked libwebp
+and libwebpdemux. Still WebP, AVIF, and HEIC viewing depends on the WIC
+codecs installed on the system.
+
+Responsive publishing uses WIC for PNG and JPEG. WebP publishing works
+without an installed WebP extension.
+The host applies source orientation, caps the longest edge to the requested
+size without upscaling, and converts embedded ICC profiles to sRGB.
+APNG and animated WebP variants use the first animation frame. A separate
+APNG poster is skipped, and partial first frames are composited on a
+transparent canvas. The base asset uses the bytes of the larger variant.
 
 At startup the Windows host registers the Inter and KaTeX font files in
 `Resources/fonts` with an app-private DirectWrite collection. The native

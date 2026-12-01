@@ -1279,9 +1279,6 @@ let control_text_ops t ~ui ~color_of id region foreground text =
       | Some color -> color
       | None -> Option.get (color_of "foreground")
     in
-    let selection_color =
-      Option.get (color_of "var(--ls-selection-background-color)")
-    in
     let display, offset, first, last, marked, folding = input_display ui id in
     let g = input_layout ?folding t id region display in
     let caret = input_caret t g offset in
@@ -1299,7 +1296,22 @@ let control_text_ops t ~ui ~color_of id region foreground text =
           if rect_empty r then None else Some r)
         (input_selection t g first last)
     in
-    let selected = List.map (input_fill selection_color) selected_regions in
+    let selected =
+      match selected_regions with
+      | [] -> []
+      | _ ->
+          let token =
+            if not code then "var(--ls-selection-background-color)"
+            else
+              (* Match the web editor's Solarized and lsradix selections. *)
+              match !Theme_vars.code_uses_radix, !Theme_vars.mode with
+              | false, Lui_theme.Light -> "#eee8d5"
+              | false, Lui_theme.Dark -> "#073642"
+              | true, Lui_theme.Light -> "var(--lx-gray-06, #eee8d5)"
+              | true, Lui_theme.Dark -> "var(--lx-gray-06, rgb(4 38 47 / 99%))"
+          in
+          List.map (input_fill (Option.get (color_of token))) selected_regions
+    in
     let ink =
       if code then display
       else if display = "" && marked = None then text

@@ -24,10 +24,11 @@ val close_animation : animation -> unit
 
 val supports_publish_variants : bool
 
-(* Encode an orientation-correct PNG, JPEG or WebP thumbnail on macOS or
-   Linux. [size] caps the longest edge without upscaling. Return [None] when
-   the publisher should keep the original. Animated PNG and WebP use their
-   first animation frame on a transparent canvas when their codecs are available. *)
+(* Encode an orientation-correct thumbnail in the requested PNG, JPEG or WebP
+   format. [size] caps the longest edge without upscaling. Return [None] when
+   the publisher should retain the original. Animated PNG and WebP use their
+   first animation frame on a transparent canvas when their codecs are
+   available. *)
 val publish_variant : mime:string -> size:int -> bytes -> bytes option
 
 (* Return the actual pixel width of the encoded variant along with its bytes. *)

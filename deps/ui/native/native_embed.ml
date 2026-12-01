@@ -787,6 +787,9 @@ let rec prepare_window_close () =
     Worker_client.await_idle ()
   end
 
+let enqueue_platform_event name payload =
+  Host.enqueue (fun () -> Platform.emit_event name payload)
+
 let platform_event payload =
   (* Swift -> OCaml event channel (window resize, appearance change,
      dom-op results, menu commands). Payload is "name\njson". *)
@@ -895,7 +898,7 @@ let platform_event payload =
                  Platform.note_clipboard_result (Error (Failure message))
              | _ -> invalid_arg "Invalid clipboard-read result")
         | _ -> invalid_arg "Invalid clipboard-read result")
-      else Host.enqueue (fun () -> Platform.emit_event name json)
+      else enqueue_platform_event name json
   | None -> ()
 
 let document_event name payload =
