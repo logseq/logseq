@@ -243,25 +243,31 @@ let title_editor (page : Model.page) : t =
             let after_refresh () =
               if !select_after_refresh then Editor_actions.select_single u
             in
-            let write = Page_ops.rename ~finish_title_edit ~after_refresh u value in
+            let write =
+              let rejected = ref None in
+              let* () = Page_ops.rename ~finish_title_edit ~after_refresh
+                  ~on_rejected:(fun title -> rejected := Some title) u value in
+              Js.Promise.resolve !rejected
+            in
             saving := Some write;
             ignore
               (write
-               |> Js.Promise.then_ (fun () ->
+               |> Js.Promise.then_ (fun _ ->
                  saving := None;
                  Js.Promise.resolve ())
                |> Js.Promise.catch (fun _ ->
-                 (* The worker reports rejected names. Keep the draft open. *)
+                 (* Keep the draft open when a write fails. *)
                  saving := None;
                  Js.Promise.resolve ()));
             write
         | Some u when !saved_title <> page.page_title ->
             discard ();
-            Page_ops.refresh_renamed_title u ~after_refresh:(fun () ->
-              if select then Editor_actions.select_single u)
+            let* () = Page_ops.refresh_renamed_title u ~after_refresh:(fun () ->
+              if select then Editor_actions.select_single u) in
+            Js.Promise.resolve None
         | _ ->
             discard ~select ();
-            Js.Promise.resolve ()
+            Js.Promise.resolve None
   in
   (* Enter/Escape both exit selecting the title block (cljs parity);
      built-in pages discard via [commit] without renaming. Blur exits
@@ -310,7 +316,18 @@ let title_editor (page : Model.page) : t =
   in
   let id = "editor-edit-block-" ^ uuid in
   if Lui_ui.host ctx = Lui_protocol.GenericHost then begin
-    let commit_on_leave () = commit () in
+    let rec commit_on_leave () =
+      commit ()
+      |> Js.Promise.then_ (function
+        | None -> Js.Promise.resolve true
+        | Some title when Ui_effect.alive scope ->
+            (* Leave on deliberate navigation, but save any draft typed
+               while the rejected request was in flight first. *)
+            if draft () = title then Js.Promise.resolve true
+            else commit_on_leave ()
+        | Some _ -> Js.Promise.resolve false)
+      |> Js.Promise.catch (fun _ -> Js.Promise.resolve false)
+    in
     Page_ops.register_title_commit ~scope ~editor_id:id commit_on_leave
   end;
   (Ui_parts.editor_wrapper ~key:"pt-edit" ~id

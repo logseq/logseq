@@ -6,7 +6,7 @@ let repo = Runtime.repo
 
 let reload () = Router.resolve ()
 
-let active_title_commit : (unit -> unit Js.Promise.t) option ref = ref None
+let active_title_commit : (unit -> bool Js.Promise.t) option ref = ref None
 
 let register_title_commit ~scope ~editor_id commit =
   active_title_commit := Some commit;
@@ -37,9 +37,9 @@ let after_title_edit navigate =
             Runtime.nav_hash ("#/page/" ^ uuid)
         | _ -> origin
       in
-      ignore (commit () |> Js.Promise.then_ (fun () ->
+      ignore (commit () |> Js.Promise.then_ (fun can_leave ->
         let hash = Ui_services.nav_hash () in
-        if Ui_effect.is_current title_navigation request
+        if can_leave && Ui_effect.is_current title_navigation request
            && repo () = graph && (hash = origin || hash = renamed_origin)
         then navigate ();
         Js.Promise.resolve ())
@@ -86,7 +86,8 @@ let refresh_renamed_title uuid ~after_refresh =
     Js.Promise.resolve ()
   end
 
-let rename ?(finish_title_edit = fun _ -> None) ?(after_refresh = fun () -> ()) uuid new_title =
+let rename ?(finish_title_edit = fun _ -> None) ?(after_refresh = fun () -> ())
+    ?on_rejected uuid new_title =
   if String.trim new_title = "" then Js.Promise.resolve ()
   else
     let graph = repo () and route = Runtime.route ()
@@ -103,22 +104,34 @@ let rename ?(finish_title_edit = fun _ -> None) ?(after_refresh = fun () -> ()) 
       && (live_hash = hash || live_hash = renamed_hash)
     in
     let rec write title =
-      let* _ =
-        Sdk_util.apply_ops_for_repo ~refresh:false graph
-          [ Wire.Array [ Wire.Keyword "rename-page"
-                       ; Wire.Array [ Wire.Uuid uuid; Wire.String title ] ] ]
-          (Wire.Map [])
+      let completed =
+        let* _ =
+          Sdk_util.apply_ops_for_repo ~refresh:false graph
+            [ Wire.Array [ Wire.Keyword "rename-page"
+                         ; Wire.Array [ Wire.Uuid uuid; Wire.String title ] ] ]
+            (Wire.Map [])
+        in
+        (* Keep the current history entry resolvable after any accepted
+           write. Defer the route refresh until the draft editor closes. *)
+        if current () && Ui_services.nav_hash () <> renamed_hash then
+          Ui_services.nav_replace_hash renamed_hash;
+        Js.Promise.resolve true
       in
-      (* Keep the current history entry resolvable after any accepted
-         write. Defer the route refresh until the draft editor closes. *)
-      if current () && Ui_services.nav_hash () <> renamed_hash then
-        Ui_services.nav_replace_hash renamed_hash;
-      match finish_title_edit title with
-      | Some newer_title -> write newer_title
-      | None -> Js.Promise.resolve ()
+      let* accepted =
+        match on_rejected with
+        | None -> completed
+        | Some notify -> Worker_client.recover_validation_error (fun () ->
+            notify title;
+            Js.Promise.resolve false) completed
+      in
+      if not accepted then Js.Promise.resolve false
+      else
+        match finish_title_edit title with
+        | Some newer_title -> write newer_title
+        | None -> Js.Promise.resolve true
     in
-    let* () = write new_title in
-    if current () then refresh_renamed_title uuid ~after_refresh
+    let* accepted = write new_title in
+    if accepted && current () then refresh_renamed_title uuid ~after_refresh
     else Js.Promise.resolve ()
 
 let delete uuid =

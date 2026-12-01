@@ -9,6 +9,8 @@
 
 open Promise_ext
 
+exception Validation_error of string
+
 (* ---------- paths ---------- *)
 
 let home () =
@@ -768,19 +770,17 @@ let post_invoke (base_url : string) (name : string) (args : Wire.t list)
              | None -> false
            in
            if not ok then
-             let message =
-               match json_field "error" j with
-               | Some e -> (
-                   match json_field "message" e with
-                   | Some m ->
-                       Option.value (Js.Json.decodeString m) ~default:""
-                   | None -> "")
-               | None -> ""
+             let field name =
+               Option.bind (json_field "error" j)
+                 (fun e -> Option.bind (json_field name e) Js.Json.decodeString)
              in
+             let message = Option.value (field "message") ~default:"" in
              prerr_endline ("[daemon] invoke " ^ name ^ " failed: " ^ message);
+             let detail = "db-worker daemon " ^ name ^ ": " ^ message in
              Host.enqueue (fun () ->
-                 reject
-                   (Failure ("db-worker daemon " ^ name ^ ": " ^ message)))
+                 match field "code" with
+                 | Some "validation-error" -> reject (Validation_error detail)
+                 | _ -> reject (Failure detail))
            else
              let result =
                match json_field "resultTransit" j with
