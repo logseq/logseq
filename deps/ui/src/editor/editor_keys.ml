@@ -914,6 +914,15 @@ let stroke_of ev =
           else if binding_known physical_stroke then Some physical_stroke
           else Some semantic
 
+let title_only_selection () =
+  S.selection_scope () = "main"
+  && (let selected = S.selected () in
+      match S.String_set.choose_opt selected with
+      | Some uuid ->
+          S.String_set.equal selected (S.String_set.singleton uuid)
+          && A.anchor_is_page_title uuid
+      | None -> false)
+
 (* gate per cljs category: editor/* ids are owned by the per-mode key
    paths (on_editor_key / on_normal_key) — the chord layer only needs
    them when a sequence crosses into chords those paths can't see;
@@ -922,8 +931,8 @@ let stroke_of ev =
 let chord_may_run ~target ~control editing cid =
   if editing && (cid = "editor/copy" || cid = "editor/cut") then false
   else if cid = "editor/indent" || cid = "editor/outdent" then
-    not control && (S.editing () <> None || not (S.String_set.is_empty (S.selected ()))
-                    || !S.pending_focus <> None)
+    not control && (S.editing () <> None || !S.pending_focus <> None
+                    || (S.selection_active () && not (title_only_selection ())))
   else if control && cid = "editor/select-all-blocks" then false
   else if cid = "editor/select-parent" then
     not control
@@ -1179,6 +1188,10 @@ let on_normal_key ev =
   | "ArrowDown" when selected () ->
       ev.Ui_services.prevent_default ();
       A.move_selection_focus false
+  | "Tab" when title_only_selection () ->
+      (* Let Tab leave the title so the next key belongs to the newly
+         focused control. Return can still reopen a selected title. *)
+      A.clear_selection ()
   | "Tab" when selected () ->
       ev.Ui_services.prevent_default ();
       A.indent_or_outdent ~indent:(not shift)
