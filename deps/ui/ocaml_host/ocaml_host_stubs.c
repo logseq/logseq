@@ -5702,6 +5702,14 @@ CAMLprim value logseq_native_media_error(value handle_v) { CAMLparam1(handle_v);
 
 #endif
 
+CAMLprim value logseq_native_http_media_resume(value handle_v) {
+  CAMLparam1(handle_v);
+#if defined(__APPLE__)
+  logseq_av_action(logseq_av_player(handle_v), "play");
+#endif
+  CAMLreturn(Val_unit);
+}
+
 CAMLprim value logseq_native_media_set_muted(value handle_v, value muted_v) {
   CAMLparam2(handle_v, muted_v);
 #if defined(__APPLE__)
