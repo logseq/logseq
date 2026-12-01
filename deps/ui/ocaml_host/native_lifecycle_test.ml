@@ -82,6 +82,37 @@ let () =
           layout.items)
 
 let () =
+  let position layout glyph =
+    List.find_map
+      (function Native_katex.Text part when part.text = glyph -> Some (part.x, part.y)
+        | _ -> None)
+      layout.Native_katex.items |> Option.get
+  in
+  let integral = math_layout "\\int\\limits_{0}^{1}x" in
+  let lower_x, lower_y = position integral "0" in
+  let upper_x, upper_y = position integral "1" in
+  let sum = math_layout "\\sum_{n=0}^{123456}x" in
+  let sum_x, _ = position sum "∑" in
+  check "Operator limits should center in their stack and stay inside the image"
+    (Float.abs (lower_x -. 0.103) < 0.01 && lower_y < 0.
+     && Float.abs (upper_x -. 0.547) < 0.01 && upper_y > 0.
+     && Float.abs (sum_x -. 0.328) < 0.01);
+  let nested = math_layout "\\sum_{\\xrightarrow{y}}^{n}x" in
+  let shaft = List.find_map
+      (function Native_katex.Svg part -> Some part | _ -> None)
+      nested.items |> Option.get in
+  let _, label_y = position nested "y" in
+  check "An arrow inside a limit should scale its viewport below its label"
+    (Float.abs (shaft.sw -. 1.0283) < 0.01
+     && Float.abs (shaft.sh -. 0.3654) < 0.01 && shaft.sy < label_y);
+  let wide = math_layout "\\Huge\\smallint\\limits_{W}^{1}" in
+  let wide_lower_x, _ = position wide "W" in
+  let wide_integral_x, _ = position wide "∫" in
+  check "An overhanging lower limit should fit in the bitmap"
+    (wide_lower_x >= 0. && wide_integral_x -. wide_lower_x > 0.5
+     && Float.abs (wide.width -. 2.2468) < 0.01)
+
+let () =
   List.iter
     (fun (tex, glyphs, font) ->
       let layout = math_layout tex in

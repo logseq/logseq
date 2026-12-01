@@ -33,10 +33,10 @@
     return 0;
   }
 
-  function horizontalExtra(node, scale) {
+  function horizontalExtra(node, scale, styleScale) {
     var s = node.style || {};
-    return em(s.marginLeft) + em(s.marginRight) +
-      em(s.paddingLeft) + em(s.paddingRight) +
+    return styleScale * (em(s.marginLeft) + em(s.marginRight) +
+      em(s.paddingLeft) + em(s.paddingRight)) +
       arrowPadding(node, scale, "left") + arrowPadding(node, scale, "right");
   }
 
@@ -164,24 +164,29 @@
     return false;
   }
 
-  function widthOf(node, inheritedScale) {
+  function widthOf(node, inheritedScale, operatorMetrics) {
     if (!node || isInvisible(node)) return 0;
-    if (isSymbol(node)) return symbolWidth(node);
+    if (isSymbol(node)) {
+      /* KaTeX emits the italic correction as a CSS margin on the glyph. */
+      return symbolWidth(node) + (operatorMetrics ? node.italic * (node.maxFontSize || 0) : 0);
+    }
     if (isZeroWidthBox(node) || isLine(node) || isStretchySvg(node)) return 0;
-    if (isSvg(node)) return em((node.attributes || {}).width);
+    if (isSvg(node)) return em((node.attributes || {}).width) * (operatorMetrics ? inheritedScale : 1);
     if (has(node, "nulldelimiter")) return 0.12;
     if (has(node, "frac-line") || has(node, "overline-line") ||
         has(node, "underline-line") || has(node, "hline")) return 0;
-    var fixed = explicitWidth(node);
     var children = node.children || [];
     var scale = fontScaleOf(node, inheritedScale);
+    operatorMetrics = operatorMetrics || has(node, "op-limits");
+    var styleScale = operatorMetrics ? scale : 1;
+    var fixed = explicitWidth(node) * styleScale;
     var i, total = 0;
     if (has(node, "vlist") || has(node, "vlist-r") || has(node, "vlist-t")) {
-      for (i = 0; i < children.length; i++) total = Math.max(total, widthOf(children[i], scale));
+      for (i = 0; i < children.length; i++) total = Math.max(total, widthOf(children[i], scale, operatorMetrics));
     } else {
-      for (i = 0; i < children.length; i++) total += widthOf(children[i], scale);
+      for (i = 0; i < children.length; i++) total += widthOf(children[i], scale, operatorMetrics);
     }
-    total += horizontalExtra(node, scale);
+    total += horizontalExtra(node, scale, styleScale);
     /* Explicit spaces can contain a nonbreaking space or use a negative kern. */
     if (has(node, "mspace")) return total;
     if (has(node, "root")) total += 5 / 18 - 10 / 18;
@@ -212,19 +217,21 @@
     if (!node || isInvisible(node)) return;
     var i, children, cursor, child, width;
     var scale = fontScaleOf(node, ctx.fontScale);
+    var operatorMetrics = ctx.operatorMetrics || has(node, "op-limits");
+    var styleScale = operatorMetrics ? scale : 1;
     x += em((node.style || {}).left);
 
     if (has(node, "llap") || has(node, "rlap") || has(node, "clap")) {
       children = node.children || [];
       for (i = 0; i < children.length; i++) {
         if (has(children[i], "inner")) {
-          var innerWidth = widthOf(children[i], scale);
+          var innerWidth = widthOf(children[i], scale, operatorMetrics);
           var innerX = x;
           if (has(node, "llap")) innerX = x - innerWidth;
           else if (has(node, "clap")) innerX = x - innerWidth / 2;
           layout(children[i], innerX, baseline, out,
             {width: innerWidth, align: ctx.align, svgHeight: ctx.svgHeight,
-              fontScale: scale, delimiterSize: ctx.delimiterSize});
+              fontScale: scale, delimiterSize: ctx.delimiterSize, operatorMetrics: operatorMetrics});
           return;
         }
       }
@@ -272,6 +279,11 @@
 
     if (isSymbol(node)) {
       if (node.text && node.text !== "\u200b" && (node.style || {}).color !== "transparent") {
+        if (operatorMetrics) {
+          /* A centered limit can overhang the formula's advance. */
+          out.limitMinX = Math.min(out.limitMinX, x);
+          out.limitMaxX = Math.max(out.limitMaxX, x + symbolWidth(node));
+        }
         out.items.push({
           type: "text",
           x: x,
@@ -314,7 +326,7 @@
       });
       if (paths.length) {
         var box = (node.attributes && node.attributes.viewBox || "0 0 0 0").split(/\s+/).map(Number);
-        var svgHeight = em((node.attributes || {}).height) || ctx.svgHeight || 1;
+        var svgHeight = em((node.attributes || {}).height) * styleScale || ctx.svgHeight || 1;
         var preserve = (node.attributes || {}).preserveAspectRatio || "xMidYMid meet";
         /* KaTeX emits separate xMin/xMid/xMax slices for stretchy arrows and
            braces. Flattened items have no parent clipping, so crop each very
@@ -356,18 +368,25 @@
         if (!child) continue;
         /* makeVList stores top = -pstrut - bottom - depth, so the child
            baseline is simply -top - pstrut in positive-up coordinates. */
-        var childBaseline = baseline - em(ws.top) - pstrut;
-        var childWidth = widthOf(child, scale);
-        var offset = em(ws.marginLeft);
+        var childBaseline = baseline - (em(ws.top) + pstrut) * styleScale;
+        var childWidth = widthOf(child, scale, operatorMetrics);
+        var offset = em(ws.marginLeft) * styleScale;
         var stretchChild = has(child, "stretchy") ||
           has(child, "frac-line") || has(child, "overline-line") ||
           has(child, "underline-line") || has(child, "hline") || has(child, "hide-tail") || isLine(child) || isStretchySvg(child);
         var rowAlign = has(wrapper, "svg-align") ? "left" : ctx.align;
-        if (!stretchChild && rowAlign === "center") offset += Math.max(0, (ctx.width - childWidth) / 2);
+        /* CSS centers the margin box, even when a negative slant margin
+           makes the row's advance negative. */
+        if (rowAlign === "operator") {
+          var rowWidth = childWidth + horizontalExtra(wrapper, scale, styleScale);
+          offset += (ctx.width - rowWidth) / 2;
+        } else if (!stretchChild && rowAlign === "center") offset += Math.max(0, (ctx.width - childWidth) / 2);
         else if (!stretchChild && rowAlign === "right") offset += Math.max(0, ctx.width - childWidth);
         /* Alignment positions this row. Nested stacks align their own rows. */
-        var nextCtx = {width: ctx.width, align: "left", svgHeight: ctx.svgHeight, fontScale: scale};
-        if (has(child, "hide-tail")) nextCtx.svgHeight = em((child.style || {}).height) || node.height || 1;
+        var nextCtx = {width: ctx.width, align: "left", svgHeight: ctx.svgHeight,
+          fontScale: scale, operatorMetrics: operatorMetrics};
+        if (has(child, "hide-tail")) nextCtx.svgHeight =
+          (em((child.style || {}).height) || node.height) * styleScale || 1;
         layout(child, x + offset, childBaseline, out, nextCtx);
       }
       return;
@@ -406,19 +425,20 @@
     children = node.children || [];
     var arrowLeft = arrowPadding(node, scale, "left");
     var arrowRight = arrowPadding(node, scale, "right");
-    var startX = x + em((node.style || {}).marginLeft) + em((node.style || {}).paddingLeft) +
+    var startX = x + styleScale * (em((node.style || {}).marginLeft) + em((node.style || {}).paddingLeft)) +
       arrowLeft + (has(node, "root") ? 5 / 18 : 0);
     cursor = startX;
     var lineBaseline = childBaseline;
-    var ownWidth = widthOf(node, scale) - arrowLeft - arrowRight;
+    var ownWidth = widthOf(node, scale, operatorMetrics) - arrowLeft - arrowRight;
     if (ownWidth === 0 && (containsLine(node) || containsStretchySvg(node)) && ctx.width > 0) ownWidth = ctx.width;
-    var nodeSvgHeight = em((node.style || {}).height) || ctx.svgHeight;
+    var nodeSvgHeight = em((node.style || {}).height) * styleScale || ctx.svgHeight;
     if (has(node, "stretchy")) {
       var stretchyWidth = Math.max(ownWidth, ctx.width);
       for (i = 0; i < children.length; i++) {
         var slice = stretchySlice(children[i]);
         layout(children[i], startX + slice[0] * stretchyWidth, childBaseline, out,
-          {width: slice[1] * stretchyWidth, align: align, svgHeight: nodeSvgHeight, fontScale: scale});
+          {width: slice[1] * stretchyWidth, align: align, svgHeight: nodeSvgHeight, fontScale: scale,
+            operatorMetrics: operatorMetrics});
       }
       return;
     }
@@ -431,11 +451,12 @@
         lineBaseline -= 1;
         continue;
       }
-      width = widthOf(child, scale);
+      width = widthOf(child, scale, operatorMetrics);
       var childCtx = {width: width, align: align, svgHeight: nodeSvgHeight, fontScale: scale,
-        delimiterSize: delimiterSize};
+        delimiterSize: delimiterSize, operatorMetrics: operatorMetrics};
       if (has(node, "vlist") || has(node, "mfrac")) childCtx.width = ownWidth;
-      if (has(node, "hide-tail")) childCtx.width = ctx.width;
+      if (has(node, "op-limits") && has(child, "vlist-t")) childCtx.align = "operator";
+      else if (has(node, "hide-tail")) childCtx.width = ctx.width;
       else if (has(child, "frac-line") || has(child, "overline-line") ||
           has(child, "underline-line") || has(child, "hline") ||
           has(child, "hide-tail") || containsLine(child) ||
@@ -459,7 +480,7 @@
   function layoutTree(node) {
     var html = findHtml(node);
     if (!html) throw new Error("KaTeX HTML tree is missing");
-    var out = {items: []};
+    var out = {items: [], limitMinX: 0, limitMaxX: 0};
     var width = widthOf(html, 1);
     layout(html, 0, 0, out, {width: width, align: "left", svgHeight: 1, fontScale: 1});
     var newlineCount = 0;
@@ -468,8 +489,8 @@
     });
     var height = node.height || html.height || 0;
     var depth = (node.depth || html.depth || 0) + newlineCount;
-    var minX = 0;
-    var maxX = width;
+    var minX = out.limitMinX;
+    var maxX = Math.max(width, out.limitMaxX);
     var maxY = height;
     var minY = -depth;
     out.items.forEach(function (item) {
