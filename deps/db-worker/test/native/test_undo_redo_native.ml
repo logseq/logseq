@@ -1692,6 +1692,34 @@ let test_plain_insert_input_commits_and_replays_one_batch () =
       check "one redo restores the same block" (block_title inserted_uuid = Some title);
       check "the same redo restores the save" (block_title existing_uuid = Some "neighbor edit"))
 
+let test_plain_insert_input_keeps_uuids_after_blank_child () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let _, parent_uuid, last_child_uuid = seed_page_parent_child () in
+      save_block_title conn last_child_uuid "";
+      let first_uuid = Uuid_gen.uuid () and second_uuid = Uuid_gen.uuid () in
+      let tx_id = Uuid_gen.uuid () in
+      let block uuid title =
+        Printf.sprintf "{:block/uuid %s :block/title %s}" (uuid_lit uuid) (qstr title)
+      in
+      ignore
+        (Outliner_op.apply_ops conn
+           (edn_wire
+              (Printf.sprintf
+                 "[[:logseq.outliner/insert-blocks-input [[%s %s] %s {:keep-uuid? true :bottom? true}]]]"
+                 (block first_uuid "first title") (block second_uuid "second title")
+                 (uuid_lit parent_uuid)))
+           (edn_wire (Printf.sprintf "{:db-sync/tx-id %s}" (uuid_lit tx_id))));
+      let title uuid = Option.bind (ent_at_uuid (db_of conn) uuid) ent_title_of in
+      check "blank child was retained" (title last_child_uuid = Some "");
+      check "both requested UUIDs were used"
+        (title first_uuid = Some "first title" && title second_uuid = Some "second title");
+      match Sync_client_op.get_local_tx_entry test_repo tx_id with
+      | Some entry ->
+          check "single insert defaults to canonical history"
+            (entry.outliner_op = Some "insert-blocks")
+      | None -> Alcotest.fail "missing persisted insert history")
+
 let test_undo_insert_retracts_added_entity_cleanly () =
   with_worker_conns (fun () ->
       Undo_redo.clear_history test_repo;
@@ -2978,6 +3006,8 @@ let cases =
       `Quick test_undo_history_records_forward_ops_for_save_block
   ; Alcotest.test_case "plain-insert-input-commits-and-replays-one-batch" `Quick
       test_plain_insert_input_commits_and_replays_one_batch
+  ; Alcotest.test_case "plain-insert-input-keeps-uuids-after-blank-child" `Quick
+      test_plain_insert_input_keeps_uuids_after_blank_child
   ; Alcotest.test_case "undo-insert-retracts-added-entity-cleanly-test" `Quick
       test_undo_insert_retracts_added_entity_cleanly
   ; Alcotest.test_case "repeated-save-block-content-undo-redo-test" `Quick

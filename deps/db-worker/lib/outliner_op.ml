@@ -220,9 +220,16 @@ let apply_insert_blocks_op ~raw_input conn (blocks : Wire.t list)
       in
       let blocks = List.map (fun b -> prepare (block_map_of_wire b)) blocks in
       let target_bm = Block_map.of_entity target_block in
+      let parsed_opts = insert_opts_of opts in
+      let insert_opts =
+        (* The implicit blank-target replacement would consume the first UUID. *)
+        if raw_input && parsed_opts.keep_uuid && not parsed_opts.replace_empty_target_specified
+        then { parsed_opts with replace_empty_target_specified = true }
+        else parsed_opts
+      in
       let r =
         Outliner_core.insert_blocks_conn conn blocks target_bm
-          (insert_opts_of opts) (block_map_of_wire opts)
+          insert_opts (block_map_of_wire opts)
       in
       Option.map (fun (r, bms) -> Outliner_core.insert_blocks_result_map r bms) r
 
