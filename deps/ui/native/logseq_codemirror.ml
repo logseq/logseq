@@ -603,6 +603,7 @@ let sync_model_text ui store (current : mounted) value =
   let module Text = State.Text in
   let module Utf16 = State.Utf16 in
   let view = Textarea.editor current.editor in
+  let state = View.state view in
   let doc = editor_doc current.editor and next = document value in
   if not (Text.equal doc next) then begin
     (* Keep the unchanged text out of the transaction so folds and selection
@@ -628,11 +629,21 @@ let sync_model_text ui store (current : mounted) value =
       else count
     in
     let tail = suffix 0 in
-    let changes = State.Change_set.Edit
-        { from; to_ = Some (old_length - tail);
-          insert = Some (State.Change_set.Text (Text.slice next ~from ~to_:(new_length - tail) ())) } in
+    let to_ = old_length - tail in
+    let changes = State.Editor_state.changes state
+        (State.Change_set.Edit
+           { from; to_ = Some to_;
+             insert = Some (State.Change_set.Text (Text.slice next ~from ~to_:(new_length - tail) ())) }) in
+    (* Reveal edits to hidden text. Replacing the character at either
+       boundary may also invalidate the syntax that defined the fold. *)
+    let effects = unfold_effects (Fold.folded_ranges state) ~from ~to_
+        (fun first last ->
+          if from = to_ then first < from && from < last
+          else first <= to_ && from <= last) in
+    let effects = State.State_effect.map_effects effects (State.Change_set.desc changes) in
     let annotations = [ State.Annotation.of_ State.Transaction.add_to_history false ] in
-    match View.dispatch_specs view [State.Transaction.spec ~changes ~annotations ()] with
+    match View.dispatch_specs view
+        [State.Transaction.spec ~changes:(State.Change_set.Set changes) ~effects ~annotations ()] with
     | Ok () -> Ui.sync_textarea ui store ~node:current.node
     | Error _ -> failwith "Could not synchronize the mounted CodeMirror document"
   end

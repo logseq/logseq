@@ -13763,17 +13763,24 @@ let () = with_test_entry (fun () ->
     fold ();
     ignore (W.Ui.set_selection ui store node ~anchor:0 ~caret:0);
     fold ();
+    let refresh value =
+      ignore (Lui_app.send app value);
+      ignore (Lui_app.flush app);
+      connect ()
+    in
     let refreshed = "\n" ^ source in
-    ignore (Lui_app.send app refreshed);
-    ignore (Lui_app.flush app);
-    connect ();
-    let shown () = Option.map Native_code_folding.text
-        (Logseq_codemirror.folding ~node refreshed) in
+    refresh refreshed;
+    let shown value = Option.map Native_code_folding.text
+        (Logseq_codemirror.folding ~node value) in
     check "An external edit outside a native fold remaps its placeholder"
-      (shown () = Some "\n{…}");
+      (shown refreshed = Some "\n{…}");
     Logseq_codemirror.unfold_placeholder ~node ~first:2;
     check "Unfolding the outer range preserves the remapped inner fold"
-      (shown () = Some "\n{\n  \"café 😀\": {…}\n}"));
+      (shown refreshed = Some "\n{\n  \"café 😀\": {…}\n}");
+    let changed = "\n{\n  \"café 😀\": {\n    \"value\": 2\n  }\n}" in
+    refresh changed;
+    check "An external edit inside a native fold reveals the updated source"
+      (shown changed = None && W.Ui.shadow ui = changed));
   print_endline "native code-fold deletion boundary: OK")
 
 let () = with_test_entry (fun () ->
