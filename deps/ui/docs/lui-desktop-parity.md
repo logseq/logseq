@@ -310,6 +310,22 @@ Chromium refactor had applied 0.8 opacity to both the outer link and the
 navigation row, giving 0.64 at rest. The navigation row now supplies the
 single 0.8 factor, matching Chromium master.
 
+The leading navigation icons now use the label's theme foreground and
+apply their own 0.7 opacity inside the row. The refactor Web stylesheet
+already gave them both through CSS inheritance and the icon selector.
+In the 1280 × 960 SDL/Metal 1× fixture, the sum of absolute sRGB channel
+differences against refactor Chromium across the Journals, Flashcards
+and Pages icon crops fell from 29,999 to 10,326 in light mode and from
+9,986 to 8,819 in dark mode. All 330 light and 324 dark pixels changed
+by the native fix were inside these icon crops. The two refactor Web
+before/after captures were pixel-identical in both themes.
+
+Legacy Chromium master applied `brightness(0.8)` to dark sidebar SVGs.
+The dark crop error against that build rose from 14,469 to 17,748. With
+the legacy filter disabled in Chromium, the three Web icon crops agreed
+within a total of two channel levels in dark mode. The shared properties
+match refactor Web's icon styling in both themes.
+
 With the spacing and opacity correction, the thresholded Pages ink started
 at y=203 on Metal and y=202 on both Chromium builds. Screenshot coverage
 in light/dark was 180.229/214.950 on Metal, 176.368/211.558 on Chromium
