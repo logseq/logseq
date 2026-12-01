@@ -95,7 +95,7 @@ These differences are deliberate desktop-host behavior. They should not be count
 | Medium | Remote-image redirect/private-network policy | Web/Electron uses ordinary browser image loading with no Logseq-level private-network or redirect restriction. Native libcurl validates only the initial URL against its documented public-host policy, then follows redirects internally without revalidating each hop. | Security/product decision required. Strictly revalidating every redirect closes the bypass but diverges from web for LAN/private images; matching web improves parity but weakens the existing native security boundary. Do not implement until that tradeoff is decided. |
 | Low | Online status | The Linux and macOS hosts sample active non-loopback interface addresses, emit `online`/`offline` transitions, and preserve the last good value if the OS interface read fails. The Windows SDL host reads the Windows Network List Manager connection state. | Linux runtime validation covered loopback-only, IPv4, IPv6-only, down, and no-address transitions. The macOS host build and tests passed. An app-local Windows probe dispatched both transition events. Live OS-level Windows connectivity transitions remain unverified. |
 | Low | Share/public URLs | Native has no public origin/pathname, so generated share URLs degrade to graph fragments. | Source-confirmed; user impact depends on host/share design. |
-| Medium | Math/KaTeX fidelity | Native math is bitmap/raster output rather than browser text layout. Common inline/display math now matches web closely, but horizontal spacing for complex constructs can diverge, bitmap math is not selectable/copyable as text, click-to-edit caret placement cannot yet map bitmap coordinates back to exact source offsets, and unsupported or out-of-bounds input falls back to raw TeX. | Improved in this branch; residual renderer fidelity limitation. |
+| Medium | Math/KaTeX fidelity | Native rasterizes KaTeX into one image per formula. The inline display placement and labeled arrow spacing differ from Web. The bitmap lacks selectable terms and interior source offsets. | Chemistry and stretchy brace fixes merged in [#14321](https://github.com/logseq/logseq/pull/14321). See [the measured comparison](#math-and-katex-parity). |
 | Low | CSS animation/transform behavior | Native disables CSS-transform icons and CSS animations. | Source-confirmed platform limitation; specific visual impact uncertain. |
 | Low | Comments | Native comment titles and comment draft input use the shared editor surface. | Comment-title editing, empty-block conversion, immediate full-width conversion rendering, post-conversion reply autofocus, and comment-list bottom scrolling are fixed and validated on real native hosts. Comment body painting is fixed in this branch: the top-trailing action alignment is now inside the reactive actions branch so reactive reconciliation cannot drop it and stretch the opaque action row over the comment text; real macOS validation confirmed visible timestamps/bodies and small trailing action geometry (`88x34` rather than the previous full-row overlay). |
 | Low | Content layout details | Native uses simplified hard-coded padding/margins and bottom spacing; web uses CSS container classes and bottom padding. Wide-mode max-width behavior itself is fixed in this branch. Collapsible-block disclosure caret visibility is fixed in this branch: native rows now use the same row-hover visibility contract instead of showing expanded carets at rest. Native block-row vertical pitch is fixed in this branch by moving the 2px vertical block-shell padding to typed props on all backends. | Disclosure caret behavior passes paired native/web validation: hidden at rest, visible on row hover, visible while collapsed, and collapse/expand clicks work. Real wide-mode validation showed native/web row pitch exactly matching (`28,29,27,28...25`), exact text-top alignment after browser chrome offset, continuous indent guides, and preserved collapse/edit hit-testing; nested bullet centroids remain about 1px higher relative to text in native. The remaining nested-guide difference is only contrast, not geometry: both backends paint 1px guides at the same x positions, while native is six RGB levels darker; whether to adjust theme contrast is uncertain and intentionally unchanged. Other residual spacing impact is only partially verified. |
@@ -174,6 +174,124 @@ Follow-up runtime results:
 - On the post-merge Linux X11 host, a full Logseq Cloze answer passed pyatspi unchecked→checked→unchecked while preserving independent activation of a nested page link and a graph-relative PDF asset. In the same fixture, an absolute `file://` PDF link failed through both AT-SPI activation and pointer input.
 - The absolute local PDF fix merged as `8ba408048b56` in [#14300](https://github.com/logseq/logseq/pull/14300). In the isolated Linux SDL3/X11 PR validation, plain, percent-encoded, and `localhost` file URIs rendered page 1 through both pointer input and AT-SPI activation. The graph-relative control rendered before and after the fix. The absolute PDF supported zoom and page navigation. Annotation controls require a backing graph asset, and the graph-backed control retained a new area highlight and thumbnail after reopening. Both Windows drive URI forms passed the native host tests on Linux. macOS and Web were compared in source, and runtime interaction on macOS and Windows remains unverified for this fix.
 - Focused Wayland WPE embeds receive SDL text input after [Logseq #14270](https://github.com/logseq/logseq/pull/14270) and [LUI #460](https://github.com/logseq/lui/pull/460). The merged path passed under software Weston with injected SDL events. Hardware-backed Wayland and event ordering with a real desktop IME remain unverified.
+
+## Math and KaTeX parity
+
+The paired audit used isolated graphs on a `VirtualMac2,1` running macOS
+`26.6.2` (`25G83`). The baseline was Logseq `371cfaa060` on SDL3/Metal
+(SDL `3.4.20`) and the same Logseq source on Chromium `158.0.8127.90`.
+The native candidate was `7c9832f7a0` from [#14321](https://github.com/logseq/logseq/pull/14321),
+which merged as `3822e7acc3`.
+Both native builds used LUI `18417af4f1e66f0159f06d2bc99c3af43d79dc3a`.
+The candidate used the pinned CodeMirror/native modes `b8e1c440` and reused
+the unchanged baseline worker binary. The earlier baseline used the installed
+CodeMirror `dcd5dbe7`. The interaction fixture used the ordinary block editor.
+The master comparison was a Chromium fixture using the ordinary-outline
+render options and KaTeX, CSS, fonts, and mhchem `0.16.45` from master
+`08b9489ecf`. Full master app interaction remains unverified.
+
+Native QuickJS flattens KaTeX's internal tree into text, rule, and SVG paint
+items. The macOS host shapes and rasterizes the bundled KaTeX fonts through
+LUI's CoreText backend, then paints the result as one image. Chromium lays
+out the KaTeX DOM using its CSS and font engine. The candidate loads the
+same mhchem extension as Web, restores the percentage positions and widths
+of stretchy SVG slices, confines annotation alignment to its own vertical
+list, and rounds SVG rectangle edges together. On SDL/Metal,
+`\ce{H2O}` changed from literal source to H₂O, `\overbrace{a+b+c}^{n}`
+covered the full expression with a centered annotation, and the exponent
+in `\overbrace{x_{abcdefgh}^{2}+y}^{n}` stayed beside `x`.
+The narrow brace in `a+\overbrace{x+y}` looked continuous at scale 1.
+In a bounds calculation at the 2× raster scale, the center slice's
+exclusive right edge moved from pixel 129 to 130, where the next slice
+starts. The source PNG's edge pixels were not directly measured.
+[QuickJS layout](../native/katex_layout.js) · [Native rasterizer](../ocaml_host/host_math.ml)
+
+The table compares **layout advance**, excluding native PNG padding, at
+default settings. Native values come from the candidate layout in ems times
+`18.15` logical px/em (`15 × 1.21`). Browser values are Chromium CSS px
+from the formula's KaTeX HTML box, or its inner content for display math.
+The running Web app used `19.36` px/em (`16 × 1.21`). The master fixture
+used the same `18.15` px/em as native. This measure is distinct from the
+visible ink bounds and baseline.
+
+| TeX | Native at 18.15 px/em | Web at 19.36 px/em | Master fixture at 18.15 px/em |
+| --- | ---: | ---: | ---: |
+| `x^2+1` | 48.89 | 52.16 | 48.92 |
+| `a\!+\,b` | 39.57 | 42.22 | 39.59 |
+| `a\qquad b` | 53.68 | 57.28 | 53.70 |
+| `\displaystyle\sum_{i=1}^{n}\frac{1}{i^2}` | 47.11 | 50.23 | 47.11 |
+| `\left(\begin{matrix}a&b\\c&d\end{matrix}\right)` | 63.91 | 68.17 | 63.91 |
+| `\begin{aligned} a&=b+c\\ d&=e \end{aligned}` | 71.62 | 76.42 | 71.64 |
+| `\overbrace{a+b+c}^{n}` | 69.60 | 74.27 | 69.64 |
+| `\xrightarrow{long\ label}` | 49.30 | 70.84 | 66.42 |
+| `\ce{H2O}` | 34.99 | 37.33 | 35.02 |
+| `a\phantom{A}b` | 31.00 | 33.09 | 31.03 |
+
+- **Font metrics and ink.** On 1× screenshots, the bounding boxes of dark
+  formula pixels (RGB channels below 128) measured `46 × 17`, `50 × 17`,
+  and `47 × 14` px for `x^2+1` in native, Web, and the master fixture,
+  respectively. The full overbrace measured `69 × 35`, `74 × 36`, and
+  `70 × 35` px. The bottom ink of the numeral `1` was 1 px above adjacent
+  prose's `O` in native and level in both Chromium captures. This is a
+  screenshot proxy for baseline alignment. The matrix's left parenthesis
+  was 18 px high in native before and after the chemistry fix, 46 px in
+  Web, and 43 px in the master fixture. The native layout advance already
+  matched the master fixture. KaTeX puts `.delimsizing.size3` on the
+  parent span. The native walker previously looked for the sizing class
+  on the symbol and painted it in `KaTeX_Main`. On the same macOS host
+  at scale 1.00, the delimiter fix candidate `e1ca03d9b7` inherited
+  `KaTeX_Size3` and measured 43 px. The complete matrix was enclosed, and
+  ordinary parentheses in `(x+1)` still rendered at normal size.
+  [Delimiter fix #14324](https://github.com/logseq/logseq/pull/14324)
+  [QuickJS layout](../native/katex_layout.js)
+- **Spacing and display placement.** The native tree walker reads inline styles
+  and currently omits the browser stylesheet's `.x-arrow-pad` side padding.
+  It also uses only `marginRight` for an `.mspace` node, so the nonbreaking
+  space inside an explicit `\ ` contributes no advance. Both are
+  implementation gaps. The lower `i` in
+  `\overbrace{\int\limits_{i}^{n} f(x)}` starts at `−0.4445 em` in both
+  the baseline and candidate layouts, where the image can clip it. Native
+  omits the CSS that centers rows in an `.op-limits` stack.
+  The sum and aligned equation inside a labeled
+  `$$...$$` outline line stayed beside the label in SDL/Metal and moved to the
+  next row in both Chromium cases. The parser passes `block:false` and
+  `display:true` for this inline token. Native renders an image in the inline
+  flow while Web also applies the CSS for KaTeX's display wrapper.
+  Standalone display blocks have a separate centered native layout.
+  [Inline parser](../src/render/render_inline.ml) · [KaTeX component](../src/extension/logseq_katex.ml)
+- **Selection and copy.** Dragging across a rendered formula in the two running
+  Logseq apps and using Cmd+C returned a block reference. Entering the editor,
+  selecting the whole block, and using Cmd+C copied the exact raw source,
+  including both delimiters and the emoji in
+  `Caret: 😀 Alpha $x^2+1$ between $a+b$ Omega`.
+  Chromium's **Copy selections as text** (Cmd+Shift+C) copied the same
+  source when the whole block was selected. It left the clipboard unchanged
+  after a rendered-math drag opened the editor. The explicit command in
+  native and master DOM selection remain unverified.
+  Native term-level selection would need a selectable layout or a retained
+  mapping from rendered terms to source. The bitmap exposes one image and the
+  editor models the entire math token as one atomic source range.
+  [Inline parser](../src/render/render_inline.ml)
+- **Click-to-source.** At default scale, click, insert `!`, copy the raw
+  editor text, and undo gave zero-based UTF-16 offsets of **16 / 17**
+  at the two tested edges of `x^2+1` in native and **17 / 17** in Chromium.
+  Offset 16 is before the opening dollar sign, and 17 is before `x`.
+  The plain-text control gave offset 21 in both apps. Clicks inside
+  `between` gave 28 in native and 27 in Chromium, and inside `Omega`
+  gave 41 in both. These points were selected relative to the visible text
+  on each backend. Both editors support opening the raw source. Chromium's
+  DOM hit test and native's shaped-text hit test both resolve math
+  through a shared atomic run. Neither had term-level offsets in this
+  flow. Native bitmap-to-source mapping would need a retained source map.
+  [Native hit test](../ocaml_host/host_requests.ml) · [Web hit test](../src/extension/logseq_editor.ml)
+- **Scale.** Native used output scale 1.00 on this Mac. The PNG generator
+  uses a fixed 2× backing bitmap. Chromium page zoom from 100% to 110% raised
+  `devicePixelRatio` from 1 to 1.1 and kept the simple inline formula near
+  52.16 CSS px, increasing its device-pixel width from about 52 to 57.
+  Native **Window → Zoom** resized the window while the formula scale
+  stayed the same. The current native host lacks a content-zoom command.
+  Native Retina output, other native platforms, and full master app zoom
+  remain unverified.
 
 ## Linux Wayland hosted YouTube playback
 
