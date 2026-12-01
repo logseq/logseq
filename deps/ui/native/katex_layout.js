@@ -331,7 +331,8 @@
         var rowAlign = has(wrapper, "svg-align") ? "left" : ctx.align;
         if (!stretchChild && rowAlign === "center") offset += Math.max(0, (ctx.width - childWidth) / 2);
         else if (!stretchChild && rowAlign === "right") offset += Math.max(0, ctx.width - childWidth);
-        var nextCtx = {width: ctx.width, align: rowAlign, svgHeight: ctx.svgHeight};
+        /* Alignment positions this row. Nested stacks align their own rows. */
+        var nextCtx = {width: ctx.width, align: "left", svgHeight: ctx.svgHeight};
         if (has(child, "hide-tail")) nextCtx.svgHeight = em((child.style || {}).height) || node.height || 1;
         layout(child, x + offset, childBaseline, out, nextCtx);
       }

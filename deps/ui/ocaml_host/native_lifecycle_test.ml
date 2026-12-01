@@ -31,6 +31,21 @@ let () =
          && n.x > middle.sx && n.x < right.sx)
   | _ -> failwith "KaTeX did not produce the three overbrace slices"
 
+let () =
+  let exponent_offset tex =
+    let layout = math_layout tex in
+    let x value =
+      List.find_map
+        (function Native_katex.Text part when part.text = value -> Some part.x | _ -> None)
+        layout.items |> Option.get
+    in
+    x "2" -. x "x"
+  in
+  let bare = exponent_offset "x_{abcdefgh}^{2}" in
+  let braced = exponent_offset "\\overbrace{x_{abcdefgh}^{2}+y}^{n}" in
+  check "Overbrace centering should preserve the argument's exponent position"
+    (Float.abs (braced -. bare) < 0.000001)
+
 let () = Native_embed.with_entry_lock (fun () ->
   let previous_host = !Host.host_op in
   Fun.protect ~finally:(fun () -> Host.host_op := previous_host) (fun () ->
