@@ -13873,6 +13873,13 @@ let () =
      fn probe(value: &str, other: Option<UserType>) -> i32 {\n\
        let Some(UserType(_)) = other else { return 0; };\n\
        let result = if true { Ok(Some(1)) } else { Err(0) };\n\
+       let mut buffer = result;\n\
+       let (left, right) = buffer;\n\
+       let /* comment */ after_comment = right;\n\
+       let mut\n\
+         split = left;\n\
+       if let mut matched @ Some(_) = other { use_value(matched); }\n\
+       while let mut repeated @ Some(_) = other { use_value(repeated); }\n\
        match other { Some(_) => (), None => () }; // None\n\
        let\n\
          None = other else { return 0; };\n\
@@ -13889,14 +13896,21 @@ let () =
     |> List.filter_map (fun (span : Highlight.span) ->
         match String.sub source span.first (span.last - span.first) with
         | ("str" | "i32" | "u64" | "Option" | "UserType"
-          | "Some" | "None" | "Ok" | "Err" | "// None") as token ->
+          | "Some" | "None" | "Ok" | "Err" | "// None"
+          | "result" | "buffer" | "left" | "right" | "after_comment" | "split"
+          | "matched" | "repeated") as token ->
             Some (token, span.style)
         | _ -> None) in
-  check "Rust types and builtin variants match Web syntax ink"
+  check "Rust types, builtin variants and let bindings match Web syntax ink"
     (types = ["UserType", "def"; "i32", "atom"; "i32", "def"; "u64", "atom";
               "i32", "atom"; "str", "atom"; "Option", "atom"; "UserType", "variable";
               "i32", "atom"; "Some", "def"; "UserType", "variable";
-              "Ok", "builtin"; "Some", "builtin"; "Err", "builtin";
+              "result", "def"; "Ok", "builtin"; "Some", "builtin"; "Err", "builtin";
+              "buffer", "def"; "result", "variable"; "left", "variable"; "right", "variable";
+              "buffer", "variable"; "after_comment", "variable"; "right", "variable";
+              "split", "variable"; "left", "variable";
+              "matched", "def"; "Some", "builtin"; "matched", "variable";
+              "repeated", "def"; "Some", "builtin"; "repeated", "variable";
               "Some", "builtin"; "None", "builtin"; "// None", "comment";
               "None", "builtin"; "Some", "builtin";
               "i32", "def"; "i32", "atom"; "i32", "atom"]);
@@ -13926,6 +13940,40 @@ let () =
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
+  let source =
+    "type Record struct { Name string }\n\
+     func count(values []int) int {\n\
+       // len string\n\
+       _ = \"len\"\n\
+       _ = make([]int, 0)\n\
+       _ = new(struct{})\n\
+       goto len\n\
+     len:\n\
+       return len(append(values, minimum(values)))\n\
+     }" in
+  let expected = ["Name", "property"; "string", "keyword"; "count", "variable";
+                  "int", "keyword"; "int", "keyword"; "// len string", "comment";
+                  "\"len\"", "string"; "make", "atom"; "int", "keyword";
+                  "new", "atom"; "len", "atom"; "len", "atom";
+                  "len", "atom"; "append", "atom";
+                  "minimum", "variable"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source
+      |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          let token = String.sub source span.first (span.last - span.first) in
+          if List.mem_assoc token expected then Some (token, span.style) else None) in
+    check ("Go predeclared-name highlighting in " ^ language) (styles = expected))
+    ["Go", source; "Markdown", "```go\n" ^ source ^ "\n```"];
+  print_endline "native Go predeclared-name highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
   let source = "// 😀 -> =>\nfn arrow() -> Range { match 0 { _ => 3 }; 1..2 }" in
   let state = State.Editor_state.create
       ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
@@ -13941,6 +13989,39 @@ let () =
   check "Rust return and match arrows receive operator ink"
     (operators = [return_arrow, return_arrow + 2; match_arrow, match_arrow + 2]);
   print_endline "native Rust arrow highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
+  let source =
+    "#![doc = include_str!(\"README.md\")]\n\
+     fn main() {\n\
+       println!(\"😀\"); std::format!(\"value\"); let items = vec![1];\n\
+       println /* gap */ !(); Some!(); union!(); let value = !ready;\n\
+       // println!\n\
+     }" in
+  let expected = ["println!", "variable-3"; "format!", "variable-3"; "vec!", "variable-3";
+                  "println", "variable"; "/* gap */", "comment"; "!", "operator";
+                  "Some", "builtin"; "!", "operator"; "union", "keyword";
+                  "!", "operator"; "// println!", "comment"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source
+      |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+           let token = String.sub source span.first (span.last - span.first) in
+           match token with
+           | "!" when span.last < String.length source && source.[span.last] <> '(' ->
+               Some ("non-invocation bang", span.style)
+           | "include_str" | "include_str!" | "union!" -> Some (token, span.style)
+           | _ when List.mem_assoc token expected -> Some (token, span.style)
+           | _ -> None) in
+    check ("Rust macro invocation ink in " ^ language) (styles = expected))
+    ["Rust", source; "Markdown", "```rust\n" ^ source ^ "\n```"];
+  print_endline "native Rust macro highlighting: OK"
 
 let () = with_test_entry (fun () ->
   let module W = Lui_window in

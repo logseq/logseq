@@ -74,16 +74,20 @@ let syntax_classes =
     ; [meta], "meta"
     ]
 
-let rust_data = lazy (Option.map Language.data (Logseq_native_modes.find "rust"))
+let language_scope name =
+  let language_data = lazy (Option.map Language.data (Logseq_native_modes.find name)) in
+  fun node_type ->
+    match Lezer_common.Node_type.prop node_type Language.language_data_prop,
+          Lazy.force language_data with
+    | Some data, Some expected -> data == expected
+    | _ -> false
 
-let is_rust node_type =
-  match Lezer_common.Node_type.prop node_type Language.language_data_prop,
-        Lazy.force rust_data with
-  | Some data, Some rust -> data == rust
-  | _ -> false
+let is_rust = language_scope "rust"
+let is_go = language_scope "go"
 
 let highlighter =
-  Lezer.Highlighter.of_tags ~scope:(fun top -> not (is_rust top)) syntax_classes
+  Lezer.Highlighter.of_tags
+    ~scope:(fun top -> not (is_rust top || is_go top)) syntax_classes
 
 let rust_arrow_highlighter =
   let open Lezer in
@@ -92,14 +96,31 @@ let rust_arrow_highlighter =
       | [tag] when Tag.equal tag Tags.punctuation -> Some "rust-punctuation"
       | _ -> None) ()
 
+let rust_macro_invocation tree start =
+  let module Node = Lezer_common.Syntax_node in
+  let token = Lezer_common.Tree.resolve_inner ~side:Right tree start in
+  let parent = Node.parent token in
+  let invocation =
+    match parent with
+    | Some scope when Node.name scope = "ScopedIdentifier" -> Node.parent scope
+    | _ -> parent
+  in
+  match invocation with
+  | Some macro ->
+      Node.name macro = "MacroInvocation"
+      && not (Node.match_context macro ["InnerAttribute"; "MetaItem"])
+  | None -> false
+
 let rust_highlighter =
   let open Lezer.Tags in
   Lezer.Highlighter.of_tags ~scope:is_rust
     (syntax_classes
      @ [ [function_ (definition variable_name)], "def"
+       ; [definition variable_name], "rust-bound"
        ; [type_name], "rust-type"
        ; [namespace], "rust-namespace"
-       ; [variable_name], "rust-variable" ])
+       ; [variable_name], "rust-variable"
+       ; [macro_name], "rust-macro" ])
 
 (* Primitive spellings in the CodeMirror 5 Rust mode's atom rule. *)
 let is_rust_primitive = function
@@ -108,31 +129,32 @@ let is_rust_primitive = function
   | "f16" | "f32" | "f64" -> true
   | _ -> false
 
-let is_rust_definition_at tree ~line_start start =
+let rust_definition_keyword_at tree ~line_start start =
   let module Syntax_node = Lezer_common.Syntax_node in
   let token = Lezer_common.Tree.resolve_inner ~side:Right tree start in
-  let rec follows_definition_keyword node =
+  let rec previous_sibling node =
     match Syntax_node.prev_sibling node with
-    | Some keyword ->
-        (* The Web mode recognizes the declaration within a single line. *)
-        Syntax_node.from keyword >= line_start
-        && (match Syntax_node.name keyword with
-            | "type" | "struct" | "enum" | "union" | "let" | "mod" -> true
-            | "mut" when Syntax_node.match_context node ["LetDeclaration"] ->
-                (match Syntax_node.prev_sibling keyword with
-                 | Some let_keyword ->
-                     Syntax_node.name let_keyword = "let"
-                     && Syntax_node.from let_keyword >= line_start
-                 | None -> false)
-            | _ -> false)
+    | Some _ as sibling -> sibling
     | None ->
-        (* A pattern can wrap the first name following the declaration keyword. *)
+        (* Patterns may wrap the name or the mut modifier in a conditional binding. *)
         match Syntax_node.parent node with
-        | Some parent when Syntax_node.from parent = start ->
-            follows_definition_keyword parent
-        | _ -> false
+        | Some parent when Syntax_node.from parent = Syntax_node.from node ->
+            previous_sibling parent
+        | _ -> None
   in
-  follows_definition_keyword token
+  (* The Web mode recognizes the declaration within a single line. *)
+  match previous_sibling token with
+  | Some keyword when Syntax_node.from keyword >= line_start ->
+      (match Syntax_node.name keyword with
+       | ("type" | "struct" | "enum" | "union" | "let" | "mod") as name -> Some name
+       | "mut" ->
+           (match previous_sibling keyword with
+            | Some let_keyword
+              when Syntax_node.name let_keyword = "let"
+                   && Syntax_node.from let_keyword >= line_start -> Some "let"
+            | _ -> None)
+       | _ -> None)
+  | _ -> None
 
 let rust_reference_ink style token =
   match token with
@@ -141,6 +163,55 @@ let rust_reference_ink style token =
   | ("Self" | "Option") when style = "rust-type" -> Some "atom"
   | _ when style = "rust-type" -> Some "variable"
   | _ -> None
+
+let go_highlighter =
+  let open Lezer.Tags in
+  let tagged = Lezer.Highlighter.of_tags
+      (syntax_classes
+       @ [ [type_name], "go-type"
+         ; [variable_name], "go-variable"
+         ; [property_name], "go-property"
+         ; [label_name], "go-label" ]) in
+  Lezer.Highlighter.make ~scope:is_go
+    ~style:(function [] -> Some "go-untagged"
+                    | tags -> Lezer.Highlighter.style tagged tags) ()
+
+(* The Web CodeMirror 5 Go mode classifies these by spelling. *)
+let go_predeclared_ink = function
+  | "any" | "bool" | "byte" | "comparable" | "complex64" | "complex128"
+  | "error" | "float32" | "float64" | "int" | "int8" | "int16" | "int32"
+  | "int64" | "rune" | "string" | "uint" | "uint8" | "uint16" | "uint32"
+  | "uint64" | "uintptr" -> Some "keyword"
+  | "append" | "cap" | "close" | "complex" | "copy" | "delete" | "imag"
+  | "iota" | "len" | "make" | "new" | "panic" | "print" | "println"
+  | "real" | "recover" -> Some "atom"
+  | _ -> None
+
+let go_special_builtins tree text ~start ~first ~last ~add =
+  let module Tree = Lezer_common.Tree in
+  let module Node = Tree.Syntax_node in
+  (* Lezer uses untagged keyword nodes for calls with a type argument. *)
+  let rec scan offset byte =
+    if byte + 3 <= last then begin
+      let name =
+        match text.[byte] with
+        | 'm' | 'n' ->
+            let node = Tree.resolve_inner ~side:Right tree offset in
+            if Node.from node = offset then Node.name node else ""
+        | _ -> ""
+      in
+      match name with
+      | ("make" | "new") when byte + String.length name <= last ->
+          let length = String.length name in
+          add byte (byte + length);
+          scan (offset + length) (byte + length)
+      | _ ->
+          let scalar = String.get_utf_8_uchar text byte in
+          let width = if Uchar.to_int (Uchar.utf_decode_uchar scalar) > 0xffff then 2 else 1 in
+          scan (offset + width) (byte + Uchar.utf_decode_length scalar)
+    end
+  in
+  scan start first
 
 let spans tree text =
   let byte = ref 0 and unit = ref 0 and line_start = ref 0 in
@@ -165,15 +236,56 @@ let spans tree text =
     let last = byte_at stop in
     if first < last then
       let add ink = spans := { first; last; style = ink } :: !spans in
+      if style = "rust-macro" then begin
+        if rust_macro_invocation tree start then
+          if text.[first] = '!' then begin
+            (* Web includes the adjacent bang in the macro name token. *)
+            match !spans with
+            | ({ style = "variable-3"; last = name_end; _ } as name) :: rest
+              when name_end = first ->
+                spans := { name with last } :: rest
+            | _ -> add "operator"
+          end else begin
+            let name = String.sub text first (last - first) in
+            match name, rust_reference_ink "rust-type" name with
+            | "union", _ -> add "keyword"
+            | _, Some ("atom" | "builtin" as ink) -> add ink
+            | _ ->
+                let adjacent_bang = last < String.length text && text.[last] = '!' in
+                let ascii_name = String.for_all (function
+                  | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' -> true
+                  | _ -> false) name in
+                add (if adjacent_bang && ascii_name then "variable-3" else "variable")
+          end
+      end else
       match style with
-      | "rust-type" | "rust-namespace" | "rust-variable" ->
+      | "rust-type" | "rust-namespace" | "rust-variable" | "rust-bound" ->
           let token = String.sub text first (last - first) in
           (match rust_reference_ink style token with
            | Some ink ->
-               add (if is_rust_definition_at tree ~line_start:start_of_line start
+               add (if Option.is_some
+                         (rust_definition_keyword_at tree ~line_start:start_of_line start)
                     then "def" else ink)
+           | None when style = "rust-bound" ->
+               let ascii_name = String.for_all (function
+                 | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' -> true
+                 | _ -> false) token in
+               add (if ascii_name
+                       && rust_definition_keyword_at tree ~line_start:start_of_line start
+                          = Some "let"
+                    then "def" else "variable")
            | None when style = "rust-variable" -> add "variable"
            | None -> ())
+      | "go-type" | "go-variable" | "go-property" | "go-label" ->
+          (match go_predeclared_ink (String.sub text first (last - first)) with
+           | Some ink -> add ink
+           | None when style = "go-type" -> add "type"
+           | None when style = "go-variable" -> add "variable"
+           | None when style = "go-property" -> add "property"
+           | None -> ())
+      | "go-untagged" ->
+          go_special_builtins tree text ~start ~first ~last
+            ~add:(fun first last -> spans := { first; last; style = "atom" } :: !spans)
       | _ -> add style
   in
   let put_arrow_style first last = function
@@ -187,5 +299,5 @@ let spans tree text =
     | style -> put_style first last style
   in
   Lezer.highlight_tree ~put_style:put_arrow_style tree
-    [highlighter; rust_highlighter; rust_arrow_highlighter];
+    [highlighter; rust_highlighter; rust_arrow_highlighter; go_highlighter];
   Array.of_list (List.rev !spans)

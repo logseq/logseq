@@ -517,7 +517,9 @@ let with_hl id f =
 let set_flag name value =
   (match name with
    | "dashed" -> Pdf_state.set_area_dashed (value = "true")
-   | "colored" -> Pdf_state.set_hl_colored (value = "true")
+   | "colored" ->
+       Pdf_state.set_hl_colored (value = "true");
+       (try Ui_services.doc_reload () with _ -> ())
    | "automenu" -> Pdf_state.set_auto_open_ctx (value = "true")
    | "theme" -> Pdf_state.set_viewer_theme value
    | _ -> ());
@@ -751,7 +753,9 @@ let viewer_el : Lui_elements.t =
           Logseq_el.el ~tag:"pdf"
             ~events
             ~on_dom_event
-            ~ext_props:[ "grow", Lui_protocol.FloatValue 1. ]
+            ~ext_props:
+              [ "grow", Lui_protocol.FloatValue 1.
+              ; "font-size", Lui_protocol.FloatValue 12. ]
             ~attrs_signal_v:
               (Logseq_el.attrs_signal view_s (fun vo ->
                    match vo with
