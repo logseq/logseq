@@ -40,6 +40,11 @@
       arrowPadding(node, scale, "left") + arrowPadding(node, scale, "right");
   }
 
+  function horizontalStyleScale(node, scale, operatorMetrics) {
+    /* KaTeX emits spacing-node dimensions in the current font's ems. */
+    return operatorMetrics || has(node, "mspace") ? scale : 1;
+  }
+
   function explicitWidth(node) {
     var s = node.style || {};
     if (s.width) return em(s.width);
@@ -178,7 +183,7 @@
     var children = node.children || [];
     var scale = fontScaleOf(node, inheritedScale);
     operatorMetrics = operatorMetrics || has(node, "op-limits");
-    var styleScale = operatorMetrics ? scale : 1;
+    var styleScale = horizontalStyleScale(node, scale, operatorMetrics);
     var fixed = explicitWidth(node) * styleScale;
     var i, total = 0;
     if (has(node, "vlist") || has(node, "vlist-r") || has(node, "vlist-t")) {
@@ -219,6 +224,9 @@
     var scale = fontScaleOf(node, ctx.fontScale);
     var operatorMetrics = ctx.operatorMetrics || has(node, "op-limits");
     var styleScale = operatorMetrics ? scale : 1;
+    if (!out.insideLap && has(node, "mspace") && horizontalExtra(node, scale, scale) < 0) {
+      out.hasNegativeSpace = true;
+    }
     x += em((node.style || {}).left);
 
     if (has(node, "llap") || has(node, "rlap") || has(node, "clap")) {
@@ -229,9 +237,12 @@
           var innerX = x;
           if (has(node, "llap")) innerX = x - innerWidth;
           else if (has(node, "clap")) innerX = x - innerWidth / 2;
+          var wasInsideLap = out.insideLap;
+          out.insideLap = true;
           layout(children[i], innerX, baseline, out,
             {width: innerWidth, align: ctx.align, svgHeight: ctx.svgHeight,
               fontScale: scale, delimiterSize: ctx.delimiterSize, operatorMetrics: operatorMetrics});
+          out.insideLap = wasInsideLap;
           return;
         }
       }
@@ -292,6 +303,7 @@
           advance: symbolWidth(node),
           ascent: (node.height || 0) * (node.maxFontSize || 1),
           descent: (node.depth || 0) * (node.maxFontSize || 1),
+          insideLap: out.insideLap,
           font: fontOf(node, ctx.delimiterSize),
           size: node.maxFontSize || 1,
           italic: has(node, "mathnormal") || has(node, "mathit") || has(node, "boldsymbol") ||
@@ -428,7 +440,8 @@
     children = node.children || [];
     var arrowLeft = arrowPadding(node, scale, "left");
     var arrowRight = arrowPadding(node, scale, "right");
-    var startX = x + styleScale * (em((node.style || {}).marginLeft) + em((node.style || {}).paddingLeft)) +
+    var startX = x + horizontalStyleScale(node, scale, operatorMetrics) *
+      (em((node.style || {}).marginLeft) + em((node.style || {}).paddingLeft)) +
       arrowLeft + (has(node, "root") ? 5 / 18 : 0);
     cursor = startX;
     var lineBaseline = childBaseline;
@@ -497,7 +510,10 @@
     var maxY = height;
     var minY = -depth;
     out.items.forEach(function (item) {
-      if (item.type === "svg" || item.type === "rule") {
+      if (item.type === "text" && out.hasNegativeSpace && !item.insideLap) {
+        minX = Math.min(minX, item.x);
+        maxX = Math.max(maxX, item.x + item.advance);
+      } else if (item.type === "svg" || item.type === "rule") {
         minX = Math.min(minX, item.x);
         maxX = Math.max(maxX, item.x + item.w);
         if (item.type === "svg") {
