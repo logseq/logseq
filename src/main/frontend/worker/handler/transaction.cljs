@@ -107,12 +107,12 @@
       (let [started-at (perf-time-ms)
             perf-id (:ui/perf-id opts)
             editor-row-uuids (:editor-row-uuids opts)
-            created-block-uuids (:created-block-uuids opts)
+            created-block-uuids (:cli/created-block-uuids opts)
             stress-uuids (:stress/create-tree-uuids opts)
             operation-opts (dissoc opts
                                    :affected-block-uuids
                                    :editor-row-uuids
-                                   :created-block-uuids
+                                   :cli/created-block-uuids
                                    :pending-editor-info
                                    :return-updated-blocks?
                                    :stress/create-tree-uuids)
@@ -143,7 +143,7 @@
             response (cond-> {:result (worker-plain/worker-plain-value
                                        db-after operation-result)}
                        (seq created-block-uuids)
-                       (assoc :created-block-ids
+                       (assoc :cli/created-block-ids
                               (mapv #(d/entid db-after [:block/uuid %]) created-block-uuids))
                        stress-snapshot (assoc :stress/create-tree-apply stress-snapshot)
                        delta (assoc :delta delta)

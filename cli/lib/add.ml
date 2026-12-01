@@ -476,7 +476,7 @@ let apply_outliner_ops ?(created_uuids = Vec.empty) ?stress_uuids config repo op
     if Vec.is_empty created_uuids then options
     else
       Vec.push_back options
-        (kw "created-block-uuids", Edn_util.vector_vec (Vec.map Edn_util.uuid created_uuids))
+        (kw "cli/created-block-uuids", Edn_util.vector_vec (Vec.map Edn_util.uuid created_uuids))
   in
   let options =
     match stress_uuids with
@@ -865,7 +865,7 @@ let create_tree_error_context ~target_uuid ~apply_snapshot ~uuids ~failed_uuid
 let resolve_created_ids ?stress_trace config repo response uuids =
   let open Cli_effect in
   let ids =
-    Option.bind (Edn_util.get response "created-block-ids") Edn_util.as_vector
+    Option.bind (Edn_util.get response "cli/created-block-ids") Edn_util.as_vector
     |> Option.value ~default:Vec.empty
   in
   let rec loop acc index remaining =

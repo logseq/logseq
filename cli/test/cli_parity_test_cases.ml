@@ -4033,7 +4033,7 @@ let () =
                   Js.String.includes ~search:"thread-api/apply-outliner-ops"
                     body
                 then
-                  "[\"^ \",\"~:created-block-ids\",[801,"
+                  "[\"^ \",\"~:cli/created-block-ids\",[801,"
                   ^ (if missing_child then "null" else "802")
                   ^ "],\"~:result\",[" ^ entity 801 root_uuid ^ ","
                   ^ entity 899 "00000000-0000-4000-8000-000000000899" ^ "]]"

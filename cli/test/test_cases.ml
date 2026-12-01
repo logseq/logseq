@@ -2015,7 +2015,7 @@ let () =
                   fail_test ("missing inline property ident: " ^ body);
                 if not (Js.String.includes ~search:"First note" body) then
                   fail_test ("missing inline property value: " ^ body);
-                "[\"^ \",\"~:created-block-ids\",[10]]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
@@ -2079,7 +2079,7 @@ let () =
                   fail_test ("missing closed value entity id: " ^ body);
                 if Js.String.includes ~search:"block/name" body then
                   fail_test ("unresolved name lookup leaked: " ^ body);
-                "[\"^ \",\"~:created-block-ids\",[10]]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
@@ -2143,7 +2143,7 @@ let () =
                   fail_test ("missing raw property value: " ^ body);
                 if Js.String.includes ~search:"block/name" body then
                   fail_test ("name lookup leaked into op: " ^ body);
-                "[\"^ \",\"~:created-block-ids\",[10]]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
@@ -2198,7 +2198,7 @@ let () =
                   fail_test ("missing Child block title: " ^ body);
                 if Js.String.includes ~search:"-\\tParent" body then
                   fail_test ("markdown leaked as literal title: " ^ body);
-                "[\"^ \",\"~:created-block-ids\",[10,11]]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10,11]]"
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
@@ -2244,7 +2244,7 @@ let () =
               when Js.String.includes ~search:"thread-api/apply-outliner-ops"
                      body ->
                 captured_apply_body := Some body;
-                "[\"^ \",\"~:created-block-ids\",[10]]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
@@ -2441,7 +2441,7 @@ let () =
                 if Js.String.includes ~search:ref_uuid body then
                   fail_test
                     ("unresolved block uuid leaked into property op: " ^ body);
-                "[\"^ \",\"~:created-block-ids\",[10]]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
@@ -2508,7 +2508,7 @@ let () =
                 if Js.String.includes ~search:ref_uuid body then
                   fail_test
                     ("unresolved block uuid leaked into property op: " ^ body);
-                "[\"^ \",\"~:created-block-ids\",[10]]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
@@ -2580,7 +2580,7 @@ let () =
                 if Js.String.includes ~search:"2026-09-23" body then
                   fail_test
                     ("unresolved journal name leaked into property op: " ^ body);
-                "[\"^ \",\"~:created-block-ids\",[10]]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test ("unexpected request: " ^ body);
                 "")
@@ -2638,7 +2638,7 @@ let () =
                 if Js.String.includes ~search:"2026-09-23" body then
                   fail_test
                     ("unparsed datetime string leaked into property op: " ^ body);
-                "[\"^ \",\"~:created-block-ids\",[10]]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
@@ -2763,7 +2763,7 @@ let () =
                   fail_test
                     ("insert target was not rewritten to created page uuid: "
                    ^ body);
-                "[\"^ \",\"~:created-block-ids\",[10]]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
@@ -2915,7 +2915,7 @@ let () =
                   fail_test ("insert target is not the live page: " ^ body);
                 if Js.String.includes ~search:dead_uuid body then
                   fail_test ("recycled page uuid leaked into ops: " ^ body);
-                "[\"^ \",\"~:created-block-ids\",[10]]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test ("unexpected request: " ^ body);
                 "")
@@ -2968,7 +2968,7 @@ let () =
                   fail_test ("literal hashtag dropped from title: " ^ body);
                 if Js.String.includes ~search:"block/tags" body then
                   fail_test ("--content gained tag metadata: " ^ body);
-                "[\"^ \",\"~:created-block-ids\",[10]]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test ("unexpected request: " ^ body);
                 "")
@@ -3128,7 +3128,7 @@ let () =
                        body
                     && Js.String.includes ~search:"png" body)
                 then fail_test "missing asset type metadata";
-                "[\"^ \",\"~:created-block-ids\",[10]]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
