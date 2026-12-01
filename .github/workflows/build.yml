@@ -129,6 +129,12 @@ jobs:
           cli: ${{ env.CLOJURE_VERSION }}
           bb: ${{ env.BABASHKA_VERSION }}
 
+      - &reuse-clojure-tools
+        name: Reuse installed Clojure tools in Babashka
+        run: |
+          echo "DEPS_CLJ_TOOLS_DIR=$CLOJURE_INSTALL_DIR" >> "$GITHUB_ENV"
+          echo "DEPS_CLJ_TOOLS_VERSION=$CLOJURE_VERSION" >> "$GITHUB_ENV"
+
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@v3
         with:
@@ -159,10 +165,7 @@ jobs:
         run: pnpm --dir cli install --frozen-lockfile --ignore-workspace
 
       - name: Run CLI E2E tests
-        run: |
-          export DEPS_CLJ_TOOLS_DIR="$CLOJURE_INSTALL_DIR"
-          export DEPS_CLJ_TOOLS_VERSION="$CLOJURE_VERSION"
-          opam exec -- bb dev:cli-e2e --jobs 1 --verbose
+        run: opam exec -- bb dev:cli-e2e --jobs 1 --verbose
 
   lint:
     runs-on: ubuntu-22.04
@@ -182,6 +185,8 @@ jobs:
         with:
           cli: ${{ env.CLOJURE_VERSION }}
           bb: ${{ env.BABASHKA_VERSION }}
+
+      - *reuse-clojure-tools
 
       - name: Cache Maven dependencies
         uses: actions/cache@v4
@@ -248,6 +253,8 @@ jobs:
         with:
           cli: ${{ env.CLOJURE_VERSION }}
           bb: ${{ env.BABASHKA_VERSION }}
+
+      - *reuse-clojure-tools
 
       - name: Cache Maven dependencies
         uses: actions/cache@v4
