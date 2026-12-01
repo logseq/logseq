@@ -3238,9 +3238,10 @@ let test_move_block_chord (h : host) =
               stop_propagation = (fun () -> ()); stop_immediate = (fun () -> ()) });
         let* () = h.wait_ms 25 in
         let* () = settle h 40 in
+        let expected_move = moves && not (mac && meta && editing) in
         check (Printf.sprintf "move chord mac=%b meta=%b alt=%b editing=%b up=%b"
             mac meta alt editing up)
-          (List.mem (Ops.move_up_down [ "b2" ] up) !ops = moves);
+          (List.mem (Ops.move_up_down [ "b2" ] up) !ops = expected_move);
         reset_editor ();
         run rest
   in run cases

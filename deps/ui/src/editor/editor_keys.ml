@@ -505,7 +505,17 @@ let move_block_chord ~shift ~alt ~meta ~ctrl =
 let edit_arrows ~route ~conduit uuid (kev : Edit_model.key_event)
     (m : Edit_model.t) =
   let up = kev.Edit_model.key = "ArrowUp" in
-  if move_block_chord ~shift:kev.shift ~alt:kev.alt ~meta:kev.meta ~ctrl:kev.ctrl then (
+  let mac_doc_selection_chord =
+    Ui_services.env_is_mac () && kev.shift && kev.meta
+    && not (kev.alt || kev.ctrl)
+  in
+  if mac_doc_selection_chord then
+    (* Inside a text caret, macOS cmd+shift+up/down extends the text
+       selection to the document boundary. Block movement remains the
+       same chord outside editing, where there is no text-selection
+       conflict. *)
+    Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false))
+  else if move_block_chord ~shift:kev.shift ~alt:kev.alt ~meta:kev.meta ~ctrl:kev.ctrl then (
     A.move_blocks_up_down ~uuid up;
     Edit_model.clear_vertical_goal m)
   else if kev.meta || kev.ctrl then (
