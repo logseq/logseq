@@ -121,6 +121,22 @@ Both pages were unpublished. The native UI signed out, the matching Logseq
 Keychain entries were confirmed absent, the owned processes exited, and
 disposable local state was removed.
 
+Follow-up tracing confirmed that the original PNG upload and anonymous retrieval
+both returned HTTP 200, and the retrieved bytes matched the local file. The
+browser selected the advertised `@1024` URL. Both variants still returned 404
+about 92 seconds after publication because the native client had uploaded only
+the base asset. [#14352](https://github.com/logseq/logseq/pull/14352) adds both
+variant sizes for still PNG, JPEG and WebP on macOS. Animated PNG and WebP keep
+the original at the base URL.
+
+Linux and Windows still upload only the base image. Linux can build on the
+bundled PNG encoder, linked libjpeg and runtime-loaded libwebp. Windows can use
+WIC for PNG and JPEG, with a bundled WebP codec for consistent availability.
+Both ports need the same orientation, dimensions, format and upload checks as
+macOS. The public renderer also needs to advertise only uploaded variants with
+verified widths. This covers original-only clients and animated files, and avoids
+using a longest-edge cap as the width of an image with missing dimensions.
+
 ## Outline and titlebar measurements
 
 The macOS SDL3/Metal host and Chromium master (`08b9489e`) rendered the
