@@ -1366,6 +1366,13 @@ let () =
     Ui.set_scroll_cap_x ui id x
   in
   let geometry_nodes = Host_interaction.geometry_nodes () in
+  let windowed_nodes store =
+    match Lui_store.find_identifier store "all-pages-window",
+          Lui_store.find_identifier store "main-content-container" with
+    | Some list, Some scroll -> Some (list, scroll)
+    | _ -> None in
+  let windowed_offset store list =
+    Option.bind (Lui_query.data_attr store list "data-window-offset") float_of_string_opt in
   let previous_scroll_scale = ref None in
   let scroll_scale_ratio () =
     match !previous_scroll_scale with
@@ -1378,12 +1385,17 @@ let () =
     previous_scroll_scale := None;
     if ratio <> 1. then begin
       Ui.notify_layout ui;
+      let windowed_target = Option.bind (windowed_nodes store) (fun (list, scroll) ->
+        Option.map (fun offset -> scroll, offset *. !scale_cell) (windowed_offset store list)) in
       Host_interaction.Node_ids.iter (fun id ->
         let x = Ui.scroll_offset_x ui id and y = Ui.scroll_offset ui id in
-        if x > 0. || y > 0. then begin
+        let target_y = match windowed_target with
+          | Some (scroll, pixel) when id = scroll -> pixel
+          | _ -> y *. ratio in
+        if x > 0. || y > 0. || target_y > 0. then begin
           (* Preserve logical offsets and clamp against the freshly laid out range. *)
           update_scroll_caps id;
-          let vertical = Ui.scroll_to ui store id (y *. ratio) in
+          let vertical = Ui.scroll_to ui store id target_y in
           let horizontal = Ui.scroll_to ~axis:Ui.X ui store id (x *. ratio) in
           dpi_scroll_actions := List.rev_append horizontal
             (List.rev_append vertical !dpi_scroll_actions)
@@ -3137,11 +3149,6 @@ let () =
         main_scroller := 0;
         0
   in
-  let windowed_nodes () =
-    match Lui_store.find_identifier store "all-pages-window",
-          Lui_store.find_identifier store "main-content-container" with
-    | Some list, Some scroll -> Some (list, scroll)
-    | _ -> None in
   let window_target = ref None and window_drag = ref None in
   let window_request = ref None and window_geometry = ref None in
   let painted_window = ref None in
@@ -3168,19 +3175,20 @@ let () =
   let sync_windowed_scroll () =
     (* The offset lives on the same patch as the rows. Apply it before
        painting the new row positions and scrollbar. *)
-    Option.bind (windowed_nodes ()) (fun (list, scroll) ->
+    Option.bind (windowed_nodes store) (fun (list, scroll) ->
       Option.map (fun offset ->
         let pixel = offset *. !scale_cell in
-        if abs_float (Ui.scroll_offset ui scroll -. pixel) >= 0.5 then
+        (* A pending DPI relayout applies this offset against the new range. *)
+        if scroll_scale_ratio () = 1. && abs_float (Ui.scroll_offset ui scroll -. pixel) >= 0.5 then
           apply_actions (Ui.scroll_to ui store scroll pixel);
         (match !window_thumb with
          | Some (id, _, goal) when id = list && abs_float (goal -. offset) < 0.5 ->
              window_thumb := None
          | _ -> ());
         list, offset)
-        (Option.bind (Lui_query.data_attr store list "data-window-offset") float_of_string_opt)) in
+        (windowed_offset store list)) in
   let handle_windowed_input input =
-    match windowed_nodes () with
+    match windowed_nodes store with
     | None -> window_target := None; window_drag := None; false
     | Some (list, scroll) ->
       let cap = Ui.scroll_cap ui scroll in
@@ -4498,7 +4506,7 @@ let () =
     let dpi_actions = List.rev !dpi_scroll_actions in
     dpi_scroll_actions := [];
     apply_actions dpi_actions;
-    (match windowed_nodes () with
+    (match windowed_nodes store with
      | Some nodes -> emit_window_request nodes None
      | None -> window_geometry := None);
     Host_requests.flush_pending_scroll_tops ();
@@ -4741,7 +4749,7 @@ let () =
        List.iter (Lui_host.note_paint host) ids;
        host_req_repaint := true);
     if drain_events ~open_link_block_menu () > 0 then last_busy := t0;
-    (match !window_request, windowed_nodes () with
+    (match !window_request, windowed_nodes store with
      | Some (list, offset), Some ((id, _) as nodes) when id = list ->
          emit_window_request nodes (Some offset)
      | _ -> ());
