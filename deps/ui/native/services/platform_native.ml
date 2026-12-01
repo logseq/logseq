@@ -480,6 +480,7 @@ let push_ui_state () =
          [ "lang", `String !lang
          ; "root-classes", `String (classes root_classes)
          ; "body-classes", `String (classes body_classes)
+         ; "code-uses-radix", `Bool (Option.is_some (local_storage_get "radix-color"))
          ; ( "data"
            , `Assoc (Hashtbl.fold (fun k v acc -> (k, `String v) :: acc) doc_data [])
            ) ]))

@@ -1733,12 +1733,15 @@ let handle ?(keyboard_focus = false) (envelope : string) =
             end
             else ignore (Lui_shell.open_url url)
           | "ui-state" ->
-            let data = J.from_string payload |> J.Util.member "data" in
+            let state = J.from_string payload in
+            let data = J.Util.member "data" state in
             (match jstr_opt "theme" data with
              | None -> ()
              | Some name ->
                Theme_vars.set_dark (Ui_theme.mode_of_string name = Ui_theme.Dark));
             Option.iter Theme_vars.set_accent (jstr_opt "color" data);
+            Option.iter (fun uses_radix -> Theme_vars.code_uses_radix := uses_radix)
+              (jbool_opt "code-uses-radix" state);
             e.repaint ()
           | "theme-snapshot" ->
             Theme_vars.install_snapshot payload;
