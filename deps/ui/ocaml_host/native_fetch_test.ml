@@ -131,12 +131,17 @@ let test_publish_password_retry () =
         ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
       let app = Lui_app.create backend model (fun old () -> old)
           (fun _ models _ -> Dialogs_view.render models) in
+      let toasts = ref [] in
       Fun.protect ~finally:(fun () ->
         ignore (Lui_app.dispose app);
         Runtime.app_flush := ignore;
+        Runtime.app_send := (fun _ -> false);
         Runtime.worker := None) (fun () ->
         let flush () = ignore (Lui_app.flush app) in
         Runtime.app_flush := flush;
+        Runtime.app_send := (fun action ->
+          (match action with Action.Toast_push toast -> toasts := toast :: !toasts | _ -> ());
+          true);
         ignore (Lui_app.start app);
         let send event = ignore (Lui_app.dispatch_event app event); flush () in
         let open_dialog () =
@@ -170,7 +175,12 @@ let test_publish_password_retry () =
         check "Editing the password clears its error" (not (error_visible ()));
         send (Submit field);
         wait_for_publish ();
-        check "Successful retry closes the publish dialog" (not (open_ ()));
+        check "Successful retry reports the published URL and closes the dialog"
+          (not (open_ ()) &&
+           match !toasts with
+           | [{ Model.toast_kind = "success"; toast_code = Some (Model.Link url); _ }] ->
+               url = base ^ "/p/test"
+           | _ -> false);
         let field = open_dialog () in
         send (Submit field);
         wait_for_publish ();
