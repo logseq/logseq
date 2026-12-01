@@ -207,23 +207,39 @@ let pull args =
          | None -> invalid_arg "pull requires a selector"
        in
        let id_t = match List.nth_opt args 2 with Some t -> t | None -> invalid_arg "pull requires an id" in
+       let db = Datascript.db conn in
+       let stress_uuids = Wire.get "stress/create-tree-uuids" id_t in
+       let lookup =
+         match stress_uuids with
+         | None -> id_t
+         | Some _ ->
+             (match Wire.get "stress/lookup" id_t with
+              | Some lookup -> lookup
+              | None -> invalid_arg "traced pull requires a lookup")
+       in
        let pull_by eref =
-         match Datascript.pull_string (Datascript.db conn) selector_edn eref with
-         | Some pulled ->
-             Db_worker_effect.pure
-               (Common_initial_data.with_parent (Datascript.db conn)
-                  (Ds_wire.transit_of_pulled pulled))
-         | None -> Db_worker_effect.pure Wire.nil
+         match Datascript.pull_string db selector_edn eref with
+         | Some pulled -> Common_initial_data.with_parent db (Ds_wire.transit_of_pulled pulled)
+         | None -> Wire.nil
        in
        (* cljs special-case: [:block/name "x"] resolves through get-page;
           (vector? id) only — any length, (second id) is the page name *)
-       (match id_t with
-        | Wire.Array (Wire.Keyword "block/name" :: name_v :: _) ->
-            (match Ldb.get_page (Datascript.db conn) (Ds_wire.value_of_transit name_v) with
-             | Some page -> pull_by (Entity_id page.id)
-             | None -> Db_worker_effect.pure Wire.nil)
-        | Wire.Array [ Wire.Keyword "block/name" ] -> Db_worker_effect.pure Wire.nil
-        | _ -> pull_by (Ds_wire.entity_ref_of_transit id_t)))
+       let result =
+         match lookup with
+         | Wire.Array (Wire.Keyword "block/name" :: name_v :: _) ->
+             (match Ldb.get_page db (Ds_wire.value_of_transit name_v) with
+              | Some page -> pull_by (Entity_id page.id)
+              | None -> Wire.nil)
+         | Wire.Array [ Wire.Keyword "block/name" ] -> Wire.nil
+         | _ -> pull_by (Ds_wire.entity_ref_of_transit lookup)
+       in
+       Db_worker_effect.pure
+         (match stress_uuids with
+          | Some uuids ->
+              Wire.Map
+                ((Wire.keyword "stress/entity", result)
+                 :: Plain_value.stress_uuid_snapshot db uuids)
+          | None -> result))
 
 let () = Dispatcher.register "thread-api/pull" pull
 

@@ -9518,6 +9518,68 @@ let test_fix_duplicate_orders_after_rebase () =
           check "orders present" (o1 <> None && o2 <> None);
           check "orders distinct" (o1 <> o2)))
 
+let test_pending_child_follows_remote_page_move () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let conn, ops, parent, _child1, _child2, _child3 = setup_parent_child () in
+      let parent_ref = block_uuid_lookup (Wire.Uuid (ent_block_uuid parent)) in
+      let old_page = Option.get (Ldb.ref_ent parent "block/page") in
+      let new_page_uuid = fresh_uuid () in
+      page_create conn "Moved parent page" ~uuid:new_page_uuid ();
+      let new_page_ref = block_uuid_lookup (Wire.Uuid new_page_uuid) in
+      let child_uuid = fresh_uuid () in
+      mark_graph_remote conn;
+      with_datascript_conns conn (Some ops) (fun () ->
+          let tx = Wire.Array
+              [ db_add (Wire.String child_uuid) "block/uuid" (Wire.Uuid child_uuid)
+              ; db_add (Wire.String child_uuid) "block/title" (Wire.String "Offline child")
+              ; db_add (Wire.String child_uuid) "block/parent" parent_ref
+              ; db_add (Wire.String child_uuid) "block/page"
+                  (block_uuid_lookup (Wire.Uuid (ent_block_uuid old_page)))
+              ; db_add (Wire.String child_uuid) "block/order" (Wire.String "aQ")
+              ; db_add (Wire.String child_uuid) "block/created-at" (Wire.Int 1760000000000)
+              ; db_add (Wire.String child_uuid) "block/updated-at" (Wire.Int 1760000000000) ]
+          in
+          seed_client_op_txs test_repo
+            [ seed_tx (fresh_uuid ()) ~created_at:1 ~outliner_op:"insert-blocks"
+                ~tx_data_v:tx ];
+          await_unit
+            (Sync_replay.apply_remote_tx test_repo (mk_client ())
+               [ db_add parent_ref "block/parent" new_page_ref
+               ; db_add parent_ref "block/page" new_page_ref ]);
+          let display = Option.get (Worker_state.datascript_conn test_repo) in
+          let child = Option.get (ent_by_block_uuid (Conn.db display) child_uuid) in
+          check "pending child follows its parent's remote page move"
+            (Option.map ent_block_uuid (Ldb.ref_ent child "block/page")
+             = Some new_page_uuid)))
+
+let test_pending_order_repair_keeps_remote_move () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let conn, ops, _parent, child1, _child2, _child3 = setup_parent_child () in
+      let uuid = ent_block_uuid child1 in
+      let block = block_uuid_lookup (Wire.Uuid uuid) in
+      let tx_id = fresh_uuid () in
+      mark_graph_remote conn;
+      with_datascript_conns conn (Some ops) (fun () ->
+          seed_client_op_txs test_repo
+            [ seed_tx tx_id ~created_at:1 ~outliner_op:"fix"
+                ~tx_data_v:(Wire.Array [ db_add block "block/order" (Wire.String "aR") ])
+                ~reversed_tx_data:(Wire.Array
+                    [ db_add block "block/order"
+                        (Ds_wire.transit_of_value (Option.get (Ldb.value child1 "block/order"))) ]) ];
+          await_unit
+            (Sync_replay.apply_remote_tx test_repo (mk_client ())
+               [ db_add block "block/order" (Wire.String "aQ") ]);
+          let display = Option.get (Worker_state.datascript_conn test_repo) in
+          let moved = Option.get (ent_by_block_uuid (Conn.db display) uuid) in
+          check "remote order survives pending repair replay"
+            (Ldb.value moved "block/order" = Some (String "aQ"));
+          check "stale repair cannot upload"
+            (match Sync_apply.pending_tx_by_id test_repo tx_id with
+             | None -> true
+             | Some entry -> entry.tx = Wire.Array [])))
+
 (* cljs create-today-journal-does-not-rewrite-existing-journal-timestamps-test *)
 let test_create_today_journal_keeps_existing_timestamps () =
   preserve_state (fun () ->
@@ -16377,6 +16439,10 @@ let () =
             test_cut_paste_parent_with_child_keeps_child_parent
         ; Alcotest.test_case "fix-duplicate-orders-after-rebase" `Quick
             test_fix_duplicate_orders_after_rebase
+        ; Alcotest.test_case "pending-order-repair-keeps-remote-move" `Quick
+            test_pending_order_repair_keeps_remote_move
+        ; Alcotest.test_case "pending-child-follows-remote-page-move" `Quick
+            test_pending_child_follows_remote_page_move
         ; Alcotest.test_case
             "create-today-journal-keeps-existing-timestamps" `Quick
             test_create_today_journal_keeps_existing_timestamps

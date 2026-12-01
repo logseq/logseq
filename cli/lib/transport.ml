@@ -122,9 +122,16 @@ let repo_value repo = Edn_util.string (Cli_primitive.string_of_repo repo)
 let thread_api_apply_outliner_ops config ~(repo : Cli_primitive.repo)
     ~(ops : Melange_edn_melange.vector Melange_edn_melange.t)
     ~(options : Melange_edn_melange.map Melange_edn_melange.t) =
+  let options = Edn_util.any options in
+  (* Workers without the ID response must reject before applying the write. *)
+  let method_ =
+    if Option.is_some (Edn_util.get options "cli/created-block-uuids") then
+      "apply-outliner-ops-with-created-ids"
+    else "apply-outliner-ops"
+  in
   invoke config
-    (thread_api_method "apply-outliner-ops")
-    (Vec.of_array [| repo_value repo; Edn_util.any ops; Edn_util.any options |])
+    (thread_api_method method_)
+    (Vec.of_array [| repo_value repo; Edn_util.any ops; options |])
 
 let thread_api_backup_db_sqlite config ~(repo : Cli_primitive.repo) ~path =
   invoke config

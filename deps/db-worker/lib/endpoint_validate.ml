@@ -52,53 +52,15 @@ let checksum_diagnostics repo =
 (* :thread-api/recompute-checksum-diagnostics [repo] *)
 let recompute_checksum_diagnostics args =
   let repo = repo_of args in
-  match Worker_state.datascript_conn repo with
+  match Sync_state.confirmed_conn repo with
   | None -> Db_worker_effect.pure Wire.Nil
-  | Some _ ->
-      (* the stored checksum is computed over the confirmed conn — on a
-         remote graph datascript_conn is the display projection, whose
-         pending-inclusive db and display-domain max_tx would corrupt
-         the stored checksum and covered_tx *)
-      let conn = Option.get (Sync_state.confirmed_conn repo) in
+  | Some conn ->
+      (* The cached checksum covers the confirmed graph, before pending edits. *)
       let local, remote = checksum_diagnostics repo in
-      let result =
-        Worker_db_validate.recompute_checksum_diagnostics repo conn
-          (Ds_wire.value_of_transit local)
-          (Ds_wire.value_of_transit remote)
-      in
-      let recomputed =
-        match result with
-        | Wire.Map kvs -> List.assoc_opt (Wire.keyword "recomputed-checksum") kvs
-        | _ -> None
-      in
-      (match recomputed with
-       | Some (Wire.String checksum)
-         when not (Sync_client_op.checksum_exempted repo) ->
-           (* skip the write-back once exempt writes exist: the stored
-              checksum is a server image (gc'd ghosts stay counted) that
-              a local recompute cannot reproduce *)
-           (match Sync_state.client_ops_conn_opt repo with
-            | Some _client_ops_conn ->
-                Sync_client_op.update_local_checksum repo checksum
-                  (Datascript.db conn).max_tx
-            | None -> ())
-       | _ -> ());
-      let result =
-        match recomputed with
-        | Some (Wire.String _) ->
-            (match result with
-             | Wire.Map kvs ->
-                 Wire.Map
-                   (List.map
-                      (fun (k, v) ->
-                        if k = Wire.keyword "local-checksum" then
-                          (k, Option.get recomputed)
-                        else (k, v))
-                      kvs)
-             | _ -> result)
-        | _ -> result
-      in
-      Db_worker_effect.pure result
+      Db_worker_effect.pure
+        (Worker_db_validate.recompute_checksum_diagnostics repo conn
+           (Ds_wire.value_of_transit local)
+           (Ds_wire.value_of_transit remote))
 
 let () =
   Dispatcher.register "thread-api/recompute-checksum-diagnostics"

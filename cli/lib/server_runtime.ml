@@ -239,10 +239,7 @@ let invoke_config_of_server config server =
     profile_session = config.profile_session;
   }
 
-(* Within one CLI process, a second ensure must reuse the runtime the first
-   ensure started: the lifecycle protocol retires any established (non-pending)
-   worker on each start, so re-ensuring would kill the worker mid-command and
-   leave earlier invoke_config values pointing at a dead port. *)
+(* Reuse the worker verified earlier in the same CLI command. *)
 let ensured_servers : (string, Transport.invoke_config) Hashtbl.t =
   Hashtbl.create 4
 

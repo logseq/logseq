@@ -422,7 +422,7 @@ let invoke_error_message (error : exn) (kvs : (Wire.t * Wire.t) list) : string =
   | None ->
       (match error with
        | Dispatcher.Exn_info (msg, _) -> msg
-       | _ -> Printexc.to_string error)
+       | _ -> Dispatcher.exn_message error)
 
 let exn_data (e : exn) : (Wire.t * Wire.t) list =
   match e with

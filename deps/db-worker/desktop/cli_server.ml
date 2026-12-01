@@ -55,6 +55,7 @@ module Lifecycle = struct
     env:string Js.Dict.t ->
     owner:string ->
     createEmpty:bool ->
+    revision:string ->
     extraArgs:string array ->
     unit ->
     start_options = ""
@@ -578,6 +579,7 @@ let ensure_server_started_once (config : config) (repo : string) : server E.t =
           (Lifecycle.start_options ?generation:config.generation
              ~storage:(resolve_storage config) ~repo
              ~script:(db_worker_script_path ()) ?binary ~env ~owner
+             ~revision:(expected_revision config)
              ~createEmpty:config.create_empty_db ~extraArgs:extra_args ())))
 
 (* stop-server-target! — repo is the requested repo string (cljs keys

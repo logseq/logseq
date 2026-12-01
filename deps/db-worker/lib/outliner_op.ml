@@ -38,6 +38,16 @@ let entity_of_uuid db (u : string) : entity option =
 let entities_of_uuids db (ws : Wire.t list) : entity list =
   List.filter_map (fun w -> Option.bind (uuid_of_wire w) (entity_of_uuid db)) ws
 
+let tree_target_of_wire db value =
+  match Option.bind (uuid_of_wire value) (entity_of_uuid db) with
+  | Some target
+    when not
+           (Ldb.is_page target
+            || Option.is_some (Ldb.value target "block/name")
+            || Option.is_some (Ldb.value target "block/page")) ->
+      raise (Invalid_outliner_op "Block target is not a page or block")
+  | target -> target
+
 let block_map_of_wire (w : Wire.t) : Block_map.t =
   match Ds_wire.value_of_transit w with
   | Map kvs ->
@@ -148,7 +158,7 @@ let toggle_reaction (conn : conn) (target_uuid : string) (emoji_id : string)
 (* apply-insert-blocks-op! *)
 let apply_insert_blocks_op conn result_ref (blocks : Wire.t list)
     (target_block_id : Wire.t) (opts : Wire.t) : unit =
-  match Option.bind (uuid_of_wire target_block_id) (entity_of_uuid (Conn.db conn)) with
+  match tree_target_of_wire (Conn.db conn) target_block_id with
   | None -> ()
   | Some target_block ->
       let blocks = List.map block_map_of_wire blocks in
@@ -186,7 +196,7 @@ let template_children_blocks (db : db) (template_id : Wire.t)
 (* apply-template-op! *)
 let apply_template_op conn result_ref (template_id : Wire.t)
     (target_block_id : Wire.t) (opts : Wire.t) : unit =
-  match Option.bind (uuid_of_wire target_block_id) (entity_of_uuid (Conn.db conn)) with
+  match tree_target_of_wire (Conn.db conn) target_block_id with
   | None -> ()
   | Some target ->
       let db = Conn.db conn in
@@ -593,9 +603,7 @@ let apply_op (conn : conn) (opts' : Wire.t) (op : string) (args : Wire.t list)
       None
   | "move-blocks", [ block_ids; target_block_id; opts ] ->
       let blocks = entities_of_uuids (db ()) (get_block_ids block_ids) in
-      (match
-         Option.bind (uuid_of_wire target_block_id) (entity_of_uuid (db ()))
-       with
+      (match tree_target_of_wire (db ()) target_block_id with
        | Some target_block when blocks <> [] ->
            Outliner_core.move_blocks_conn conn blocks target_block
              (insert_opts_of
