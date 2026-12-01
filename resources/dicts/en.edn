@@ -1326,6 +1326,7 @@
  :pdf/page-label "Page {1}"
  :pdf/password-protected-desc "This document is password protected. Please enter a password:"
  :pdf/password-required "Password required"
+ :pdf/register-local-asset-description "Create a graph asset linked to this PDF to save annotations."
  :pdf/search "Search"
  :pdf/search-placeholder "search"
  :pdf/toggle-dashed "Dashed style for area highlight"
