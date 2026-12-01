@@ -425,23 +425,23 @@ let record_last_repo (repo : string) : unit =
     Unix.close fd
   with _ -> ()
 
-let ensure_attached (repo : string) : string =
+let ensure_attached (repo : string) : string * bool =
   Mutex.lock attach_mu;
   Fun.protect ~finally:(fun () -> Mutex.unlock attach_mu) (fun () ->
       let key = attachment_key repo in
       match Hashtbl.find_opt attached key with
-      | Some (pid, port, base) when probe_daemon ~pid ~port ~key -> base
+      | Some (pid, port, base) when probe_daemon ~pid ~port ~key -> base, false
       | cached ->
           if Option.is_some cached then Hashtbl.remove attached key;
-          let pid, port, base =
+          let (pid, port, base), spawned =
             match find_live_daemon key with
             | Some (pid, port, base) ->
                 boot_mark ("reuse daemon " ^ base);
-                (pid, port, base)
-            | None -> spawn_daemon repo
+                (pid, port, base), false
+            | None -> spawn_daemon repo, true
           in
           Hashtbl.replace attached key (pid, port, base);
-          base)
+          base, spawned)
 
 (* Cold-start overlap: spawn the graph's daemon on a background thread
    while the app is still booting, so the runtime ipc later attaches to
@@ -583,11 +583,13 @@ let ipc (args : Wire.t list) : Wire.t Js.Promise.t =
       | [ Wire.String "db-worker-runtime"; Wire.String repo; options ] ->
           boot_mark ("ipc db-worker-runtime " ^ repo);
           let background = Wire.get options "background?" = Some (Wire.Bool true) in
-          let base = ensure_attached repo in
+          let base, spawned = ensure_attached repo in
           if not background then record_last_repo repo;
           Host.enqueue (fun () ->
               resolve
-                (Wire.Map [ (Wire.kw "base-url", Wire.String base) ]));
+                (Wire.Map
+                   [ Wire.kw "base-url", Wire.String base
+                   ; Wire.kw "spawned?", Wire.Bool spawned ]));
           (* launchctl calls take ~300ms — keep them off the ipc
              resolution path *)
           if not background then ensure_login_daemon repo
@@ -748,11 +750,8 @@ let json_field (name : string) (j : Js.Json.t) : Js.Json.t option =
       | None -> None)
   | _ -> None
 
-let post_invoke (base_url : string) (name : string) (args : Wire.t list)
-    : Wire.t Js.Promise.t =
-  let p, resolve, reject = Js.Promise.pending () in
+let host_port base_url =
   (* host:port from base-url like http://127.0.0.1:PORT *)
-  let host, port =
     match
       String.split_on_char '/'
         (String.sub base_url 7 (String.length base_url - 7))
@@ -762,7 +761,11 @@ let post_invoke (base_url : string) (name : string) (args : Wire.t list)
         | [ h; ps ] -> (h, Option.value (int_of_string_opt ps) ~default:0)
         | _ -> ("127.0.0.1", 0))
     | _ -> ("127.0.0.1", 0)
-  in
+
+let post_invoke (base_url : string) (name : string) (args : Wire.t list)
+    : Wire.t Js.Promise.t =
+  let p, resolve, reject = Js.Promise.pending () in
+  let host, port = host_port base_url in
   let body =
     Yojson.Safe.to_string
       (`Assoc
@@ -853,17 +856,7 @@ let sse_thread ~host ~port ~state ~on_ready ~emit =
          | None -> ()))
 
 let subscribe_events base_url ~emit =
-  let host, port =
-    match
-      String.split_on_char '/'
-        (String.sub base_url 7 (String.length base_url - 7))
-    with
-    | hp :: _ -> (
-        match String.split_on_char ':' hp with
-        | [ h; ps ] -> (h, Option.value (int_of_string_opt ps) ~default:0)
-        | _ -> ("127.0.0.1", 0))
-    | _ -> ("127.0.0.1", 0)
-  in
+  let host, port = host_port base_url in
   let state = { stopped = Atomic.make false; mutex = Mutex.create (); socket = None } in
   let ready, resolve, reject = Js.Promise.pending () in
   ignore (Thread.create (fun () ->
@@ -907,15 +900,33 @@ let flush_pending (t : transport) : unit Js.Promise.t =
   in
   loop ()
 
-let runtime_base repo options =
+let runtime_attachment repo options =
   let* runtime = ipc [ Wire.String "db-worker-runtime"; Wire.String repo; options ] in
-  match Wire.map_get_string runtime "base-url" with
-  | Some base when base <> "" -> Js.Promise.resolve base
+  match Wire.map_get_string runtime "base-url", Wire.get runtime "spawned?" with
+  | Some base, Some (Wire.Bool spawned) when base <> "" ->
+      Js.Promise.resolve (base, spawned)
   | _ -> Js.Promise.reject (Failure ("db-worker-runtime returned no base-url for " ^ repo))
+
+let runtime_base repo options =
+  let* base, _ = runtime_attachment repo options in
+  Js.Promise.resolve base
 
 let graph_db_exists repo =
   Filename.concat (Filename.concat (graphs_dir ()) (encode_graph repo)) "db.sqlite"
   |> Sys.file_exists
+
+let shutdown_download_worker base =
+  let complete, resolve, reject = Js.Promise.pending () in
+  let host, port = host_port base in
+  ignore (Thread.create (fun () ->
+      try
+        let status, _ = http_post ~host ~port ~path:"/v1/shutdown" ~body:"" in
+        if status <> 200 then failwith "Download worker shutdown rejected";
+        Host.enqueue (fun () -> resolve ())
+      with error -> Host.enqueue (fun () -> reject error)) ());
+  Js.Promise.catch (fun error ->
+      prerr_endline ("[daemon] download worker cleanup failed: " ^ Printexc.to_string error);
+      Js.Promise.resolve ()) complete
 
 let download_remote_graph t repo args app_state config =
   if Option.is_some t.download_requests then
@@ -928,13 +939,28 @@ let download_remote_graph t repo args app_state config =
     t.download_requests <- Some requests;
     Hashtbl.replace t.importing repo None;
     let events = ref None in
+    let spawned_worker = ref None in
+    let waiting_for_completion = ref false in
     let finish () =
       Option.iter stop_events !events;
       Hashtbl.remove t.importing repo;
-      t.download_requests <- None
+      t.download_requests <- None;
+      (* The invoke response may arrive ahead of the final SSE log. *)
+      if !waiting_for_completion then
+        t.sink "rtc-log"
+          (Wire.Map
+             [ Wire.kw "type", Wire.kw "rtc.log/download"
+             ; Wire.kw "sub-type", Wire.kw "download-completed" ])
+    in
+    let cleanup_failed_worker () =
+      Option.iter stop_events !events;
+      match !spawned_worker with
+      | Some base when not (graph_db_exists repo) -> shutdown_download_worker base
+      | _ -> Js.Promise.resolve ()
     in
     (let options = Wire.Map [ Wire.kw "background?", Wire.Bool true ] in
-     let* base = runtime_base repo options in
+     let* base, spawned = runtime_attachment repo options in
+     if spawned then spawned_worker := Some base;
      (* The active graph keeps its event stream. Replies to password
         and Keychain requests go back to the daemon that asked. *)
      let emit kind payload =
@@ -943,7 +969,12 @@ let download_remote_graph t repo args app_state config =
            Option.iter (fun id -> Hashtbl.replace requests id base)
              (Wire.map_get_string payload "request-id");
            t.sink kind payload
-       | "rtc-log" -> t.sink kind payload
+       | "rtc-log" ->
+           (match Wire.get payload "type", Wire.get payload "sub-type" with
+            | Some (Wire.Keyword "rtc.log/download"), Some (Wire.Keyword sub_type) ->
+                waiting_for_completion := sub_type <> "download-completed"
+            | _ -> ());
+           t.sink kind payload
        | _ -> ()
      in
      let state, ready = subscribe_events base ~emit in
@@ -951,10 +982,20 @@ let download_remote_graph t repo args app_state config =
      let* () = ready in
      let* _ = post_invoke base "thread-api/sync-app-state" [ app_state ] in
      let* _ = post_invoke base "thread-api/set-db-sync-config" [ config ] in
-     let* result = post_invoke base "thread-api/db-sync-download-graph-by-id" args in
+     let* result =
+       post_invoke base "thread-api/db-sync-download-graph-by-id"
+         (args @ [ Wire.Bool true ])
+     in
+     (* Worker operation failures can arrive as error transit in an HTTP 200. *)
+     let* () =
+       match result with
+       | Wire.Tagged (("error" | "js/Error"), _) -> cleanup_failed_worker ()
+       | _ -> Js.Promise.resolve ()
+     in
      finish ();
      Js.Promise.resolve result)
     |> Js.Promise.catch (fun error ->
+           let* () = cleanup_failed_worker () in
            finish ();
            Js.Promise.reject error)
   end
