@@ -358,6 +358,8 @@ let shortcut_hint hov binding =
                    ~value:((String.uppercase_ascii k)))
                keys) ] ]
 
+let sidebar_foreground = "hsl(var(--foreground))"
+
 (* cljs sidebar-item: wrapper div gets the nav class (+ `active`), the
    inner `a.item` also gets `active` when the route matches *)
 let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?href ?link_id ~on_click
@@ -368,18 +370,17 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
   let tail =
     match shortcut with Some s -> [ shortcut_hint hov s ] | None -> []
   in
-  let foreground = "hsl(var(--foreground))" in
   let icon =
     Ui_components.with_props
       [ Ui_components.Prop.margin_left 0
       ; Ui_components.Prop.margin_right 8
-      ; Ui_components.Prop.foreground foreground
+      ; Ui_components.Prop.foreground sidebar_foreground
       ; Ui_components.Prop.opacity 0.7 ]
       (icon_ icon_name)
   in
   let leading =
     [ icon
-    ; text ~grow:1. ~foreground ~white_space:`nowrap
+    ; text ~grow:1. ~foreground:sidebar_foreground ~white_space:`nowrap
         ~text_overflow:`ellipsis ~value:title [] ]
   in
   box ~key ~style_class:(class_ ^ act)
@@ -533,6 +534,7 @@ let nav_group ms st =
                                as a section header, not a button *)
                             text ~font_size:"0.75rem"
                               ~line_height:"1rem"
+                              ~foreground:sidebar_foreground
                               ~value:(t "sidebar.left/navigations") [] ]) ]
                ; row ~key:"nav-more" ~style_class:"b" ~cross:`center
                    ~width:28 ~height:32 ~main:`center
@@ -781,6 +783,7 @@ let content_group st ~key ~class_ ~label ~items_sig ~li_class ~ul_class
                                      sm:text-xs (12px/16px) *)
                                   text ~font_size:"0.75rem"
                                     ~line_height:"1rem"
+                                    ~foreground:sidebar_foreground
                                     ~value:label [] ]) ]
                      ; row ~key:(key ^ "-b") ~style_class:"b" ~cross:`center
                          ~width:28 ~height:32 ~main:`center
