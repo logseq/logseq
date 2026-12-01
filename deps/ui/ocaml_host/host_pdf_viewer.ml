@@ -254,11 +254,12 @@ let pdf_point_scrolled state geom ~x ~y =
 let inside rect x y =
   x >= rect.x && x <= rect.x +. rect.w && y >= rect.y && y <= rect.y +. rect.h
 
-let image_cache : (string * int * int, image) Hashtbl.t = Hashtbl.create 16
+let image_cache : (string * int * int * bool, image) Hashtbl.t = Hashtbl.create 16
 
 let page_image attrs geom ctx =
   let raster_scale = geom.pdf_scale *. ctx.Lui_paint.scale in
-  let key = (attrs.path, attrs.page, int_of_float (raster_scale *. 1000.)) in
+  let dark_theme = attrs.theme = "dark" in
+  let key = (attrs.path, attrs.page, int_of_float (raster_scale *. 1000.), dark_theme) in
   match Hashtbl.find_opt image_cache key with
   | Some image -> Some image
   | None ->
@@ -266,6 +267,16 @@ let page_image attrs geom ctx =
          let ppm = Host_pdf.render_ppm attrs.path attrs.page raster_scale in
          match Host_image.decode ppm with
          | Ok image ->
+             if dark_theme then begin
+               (* cljs applies filter: invert(100%) to .pdfViewer .page in
+                  the dark PDF theme. PDF rasters are opaque, so channel
+                  inversion preserves the premultiplied representation. *)
+               for offset = 0 to Bytes.length image.ipix - 1 do
+                 if offset mod 4 <> 3 then
+                   Bytes.set image.ipix offset
+                     (Char.chr (255 - Char.code (Bytes.get image.ipix offset)))
+               done
+             end;
              if Hashtbl.length image_cache > 4 then Hashtbl.reset image_cache;
              Hashtbl.replace image_cache key image;
              Some image
