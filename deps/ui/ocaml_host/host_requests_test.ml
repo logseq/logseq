@@ -1627,6 +1627,7 @@ let test_display_math () =
       (before.y +. before.h <= math.y && math.y +. math.h <= after.y
        && Float.abs (math.x +. math.w /. 2. -. center) < 1.))
     [ "before $$x^2$$ after", false, true
+    ; "before\n$$x^2$$\nafter", false, true
     ; "before $$x^2$$ after {{youtube M7lc1UVf-VE}}", false, false
     ; "**_<u>before $$x^2$$ after</u>_**", true, true ];
   with_title_layout "$$x^2$$" (fun _ _ _ math ->

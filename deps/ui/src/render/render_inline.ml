@@ -1909,7 +1909,7 @@ let rec lift_flow_boundaries ~hard_breaks = function
 
 (* Size the column from its contents so the math rows share the same
    stretch width as the surrounding prose. *)
-let display_math_text_flow pieces =
+let display_math_rows pieces =
   let rec split run rows = function
     | [] -> List.rev (flush run rows)
     | Display_math tex :: rest ->
@@ -1925,21 +1925,35 @@ let display_math_text_flow pieces =
     | [] -> rows
     | _ -> row ~flex_wrap:`wrap (List.rev run) :: rows
   in
-  column ~cross:`stretch (split [] [] pieces)
+  split [] [] pieces
 
 let hard_break_text_flow render pieces =
-  let line run =
-    let children =
-      match run with [] -> [ text ~value:" " [] ] | _ -> render (List.rev run)
-    in
-    row ~flex_wrap:`wrap children
+  let add_line run lines =
+    match run with
+    | [] -> row [ text ~value:" " [] ] :: lines
+    | _ -> List.rev_append (render (List.rev run)) lines
   in
   let rec split run lines = function
-    | [] -> List.rev (line run :: lines)
-    | Hard_break :: rest -> split [] (line run :: lines) rest
+    | [] -> List.rev (add_line run lines)
+    | Hard_break :: rest -> split [] (add_line run lines) rest
     | piece :: rest -> split (piece :: run) lines rest
   in
   column ~cross:`stretch (split [] [] pieces)
+
+let render_native_flow ~display_math_row ~hard_breaks pieces =
+  let text_width =
+    display_math_row = `Text_width
+    && List.exists (function Display_math _ -> true | _ -> false) pieces
+    && List.exists (function Inline _ | Styled _ -> true | _ -> false) pieces
+  in
+  let render = List.map (render_phrasing ~display_math_row:true) in
+  if hard_breaks && List.exists (function Hard_break -> true | _ -> false) pieces then
+    let line = if text_width then display_math_rows
+      else fun run -> [ row ~flex_wrap:`wrap (render run) ]
+    in
+    [ hard_break_text_flow line pieces ]
+  else if text_width then [ column ~cross:`stretch (display_math_rows pieces) ]
+  else render pieces
 
 let rec parse ?(refs = []) ?(self = "") ?(table = false)
     ?(display_math_row = `Inline) ?(hard_breaks = false) ?highlight s =
@@ -1947,18 +1961,8 @@ let rec parse ?(refs = []) ?(self = "") ?(table = false)
   if not Platform.desktop || display_math_row = `Inline then
     List.map (render_phrasing ~display_math_row:false) pieces
   else
-    let pieces = List.concat_map (lift_flow_boundaries ~hard_breaks) pieces in
-    let render_line pieces =
-      match display_math_row with
-      | `Text_width
-        when List.exists (function Display_math _ -> true | _ -> false) pieces
-          && List.exists (function Display_math _ -> false | _ -> true) pieces ->
-          [ display_math_text_flow pieces ]
-      | _ -> List.map (render_phrasing ~display_math_row:true) pieces
-    in
-    if hard_breaks && List.exists (function Hard_break -> true | _ -> false) pieces
-    then [ hard_break_text_flow render_line pieces ]
-    else render_line pieces
+    List.concat_map (lift_flow_boundaries ~hard_breaks) pieces
+    |> render_native_flow ~display_math_row ~hard_breaks
 
 and parse_phrasing ~refs ~self ~table ?highlight s =
   let find = substring_finder s in
