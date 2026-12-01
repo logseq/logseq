@@ -1559,9 +1559,10 @@ release outside the bar left it at the initial seek. The macOS host now
 keeps the press on its original player, updates the timeline as the
 pointer moves, and clamps at either end. If the player was running, it
 pauses during the drag and resumes on release below the end. A paused
-player stays paused. The hostname HTTP video fallback and cleartext
-HTTP audio have a Tab-focusable playback control. Local media has no
-corresponding keyboard seek binding.
+player stays paused. On macOS, the self-drawn player for local media,
+hostname HTTP fallback video, and cleartext HTTP audio accepts Tab
+focus. Space or Return toggles playback, the left and right arrows
+seek five seconds, and Home and End seek to the ends of the timeline.
 
 The signed macOS 26.6.2 (`25G83`) validation used SDL 3.4.20, Metal,
 LUI `270f835d97`, and an isolated graph and worker. All comparisons
