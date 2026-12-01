@@ -122,7 +122,8 @@ let push_sync_config url =
   Js.Promise.resolve ()
 
 let url_editor_body ~key ~storage_key ~title ~desc ~placeholder
-    ~saved_msg ~cleared_msg ~validate ~invalid_error ?prepare ~on_saved
+    ~saved_msg ~cleared_msg ?(validate = valid_url)
+    ?(invalid_error = T.t "settings.sync-server/url-invalid-error") ?prepare ~on_saved
     (_ms : Model.t Signal.signal) : t =
  fun ctx parent ->
   let url = Signal.state ctx.ui_scheduler (Option.value (get_url storage_key) ~default:"") in
@@ -226,7 +227,6 @@ let sync_body model =
     ~title:(T.t "settings.sync-server/url") ~desc:(T.t "settings.sync-server/url-desc")
     ~placeholder:default_sync_http ~saved_msg:(T.t "settings.sync-server/save-success")
     ~cleared_msg:(T.t "settings.sync-server/clear-success")
-    ~validate:valid_url ~invalid_error:(T.t "settings.sync-server/url-invalid-error")
     ~prepare:push_sync_config ~on_saved:(fun () -> ())) model
 
 let publish_body model =
