@@ -100,9 +100,11 @@ static ULONG STDMETHODCALLTYPE notify_release(IMFMediaEngineNotify *notify) {
 
 static HRESULT STDMETHODCALLTYPE notify_event(IMFMediaEngineNotify *notify,
     DWORD event, DWORD_PTR arg, DWORD detail) {
+  /* The host polls playback state and does not request stable-state notifications. */
   (void)notify;
+  (void)event;
+  (void)arg;
   (void)detail;
-  if (event == MF_MEDIA_ENGINE_EVENT_NOTIFYSTABLESTATE && arg) SetEvent((HANDLE)arg);
   return S_OK;
 }
 
