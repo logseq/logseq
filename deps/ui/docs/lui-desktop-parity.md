@@ -95,7 +95,7 @@ These differences are deliberate desktop-host behavior. They should not be count
 | Medium | Remote-image redirect/private-network policy | Web/Electron uses ordinary browser image loading with no Logseq-level private-network or redirect restriction. Native libcurl validates only the initial URL against its documented public-host policy, then follows redirects internally without revalidating each hop. | Security/product decision required. Strictly revalidating every redirect closes the bypass but diverges from web for LAN/private images; matching web improves parity but weakens the existing native security boundary. Do not implement until that tradeoff is decided. |
 | Low | Online status | The Linux and macOS hosts sample active non-loopback interface addresses, emit `online`/`offline` transitions, and preserve the last good value if the OS interface read fails. The Windows SDL host reads the Windows Network List Manager connection state. | Linux runtime validation covered loopback-only, IPv4, IPv6-only, down, and no-address transitions. The macOS host build and tests passed. An app-local Windows probe dispatched both transition events. Live OS-level Windows connectivity transitions remain unverified. |
 | Medium | Publish page/share URLs | Native builds the page payload, attempts to upload page assets and custom `logseq/publish.css`/`publish.js`, posts publish metadata, stores the returned published URL, and supports unpublish. | [#14317](https://github.com/logseq/logseq/pull/14317) passed the loopback checks. Production authentication, guest access, custom CSS/JS, and unpublish passed on macOS SDL/Metal. A verified PNG in the publish payload returned HTTP 404 to the guest browser. The Published URL row required a page revisit in one of two successful runs. See [production publish validation](#production-publish-validation). |
-| Medium | Math/KaTeX fidelity | Native rasterizes KaTeX into one image per formula. The bitmap lacks selectable terms and interior source offsets. Operator limits can clip. | Merged fixes cover chemistry and stretchy braces ([#14321](https://github.com/logseq/logseq/pull/14321)), labeled arrow spacing and stacked delimiter fonts ([#14328](https://github.com/logseq/logseq/pull/14328)), and display placement in wrapping outline titles, headings, and video titles ([#14330](https://github.com/logseq/logseq/pull/14330)). Display math inside emphasis still stays inline. See [the measured comparison](#math-and-katex-parity). |
+| Medium | Math/KaTeX fidelity | Native rasterizes KaTeX into one image per formula. The bitmap lacks selectable terms and interior source offsets. | Fixes cover chemistry and stretchy braces ([#14321](https://github.com/logseq/logseq/pull/14321)), labeled arrow spacing and stacked delimiter fonts ([#14328](https://github.com/logseq/logseq/pull/14328)), operator-limit clipping and centering ([#14341](https://github.com/logseq/logseq/pull/14341)), and display placement in wrapping outline titles, headings, and video titles ([#14330](https://github.com/logseq/logseq/pull/14330)), including display math inside emphasis. See [the measured comparison](#math-and-katex-parity). |
 | Low | CSS animation/transform behavior | Native disables CSS-transform icons and CSS animations. | Source-confirmed platform limitation; specific visual impact uncertain. |
 | Low | Comments | Native comment titles and comment draft input use the shared editor surface. | Comment-title editing, empty-block conversion, immediate full-width conversion rendering, post-conversion reply autofocus, and comment-list bottom scrolling are fixed and validated on real native hosts. Comment body painting is fixed in this branch: the top-trailing action alignment is now inside the reactive actions branch so reactive reconciliation cannot drop it and stretch the opaque action row over the comment text; real macOS validation confirmed visible timestamps/bodies and small trailing action geometry (`88x34` rather than the previous full-row overlay). |
 | Low | Content layout details | Native uses simplified hard-coded padding/margins and bottom spacing; web uses CSS container classes and bottom padding. Wide-mode max-width behavior itself is fixed in this branch. Collapsible-block disclosure caret visibility is fixed in this branch: native rows now use the same row-hover visibility contract instead of showing expanded carets at rest. Native block-row vertical pitch is fixed in this branch by moving the 2px vertical block-shell padding to typed props on all backends. | Disclosure caret behavior passes paired native/web validation: hidden at rest, visible on row hover, visible while collapsed, and collapse/expand clicks work. Real wide-mode validation showed native/web row pitch exactly matching (`28,29,27,28...25`), exact text-top alignment after browser chrome offset, continuous indent guides, and preserved collapse/edit hit-testing; nested bullet centroids remain about 1px higher relative to text in native. The shared flat outliner paints the 1px guide beside the 4px collapse rail so the rail's opacity affects only its hover paint. On macOS the guide lands 1px right of Chromium master. See [Outline and titlebar measurements](#outline-and-titlebar-measurements). |
@@ -580,14 +580,20 @@ visible ink bounds and baseline.
   surrounding text had 0 CSS px of y separation and no KaTeX node.
   The current shared parser recognizes a display formula inside emphasis.
   A fixture mirroring current Web markup measured 75.28125 CSS px of
-  separation at a 430 CSS px outline width. The native host recognized
-  and painted the formula inline, with 0 pt of y separation before and
-  after the operator patch for all four emphasis markers
-  (`**`, `*`, `__`, `_`). The unstyled native display control separated
-  the surrounding text by 74 pt. These are different syntax and placement
-  behaviors. The operator fix preserves both the current parser and the
-  native emphasis layout. Full current Web and master application runs
-  remain unverified for these cases.
+  separation at a 430 CSS px outline width. The earlier native capture at
+  `695e9d4de3` plus the operator-limit patch measured 0 pt for all four
+  markers (`**`, `*`, `__`, `_`). In macOS 26.6.2 / SDL3 3.4.20 /
+  Metal at 1×, the candidate at `07300b5f73` plus the emphasis change
+  measured 74 pt between the starts of the surrounding text, matching
+  the unstyled native display control. The formula centered at x=735
+  within the 914 pt outline span and x=386 within the 648 pt span.
+  Nested Markdown and HTML emphasis retained styling on both sides of
+  the formula. Single-dollar math stayed inline. The change keeps
+  shared delimiter recognition and lifts display formulas out of
+  emphasis at the native title-rendering boundary. The current Web
+  comparison uses a source-derived Chromium fixture because the local
+  browser build lacked worker modules. Full current Web and master
+  application runs remain unverified for these cases.
   [Inline parser](../src/render/render_inline.ml) · [Native KaTeX component](../native/logseq_katex.ml)
 - **Selection and copy.** Dragging across a rendered formula in the two running
   Logseq apps and using Cmd+C returned a block reference. Entering the editor,
