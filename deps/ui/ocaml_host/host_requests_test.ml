@@ -13511,6 +13511,8 @@ let () = with_test_entry (fun () ->
         [ Logseq_codemirror.cm ~uuid:"code-indent" ~lang:"JavaScript" ~value:source
             ~on_event ()
         ; Logseq_codemirror.cm ~uuid:"plain-indent" ~value:"  first\nx"
+            ~on_event ()
+        ; Logseq_codemirror.cm ~uuid:"python-indent" ~lang:"Python" ~value:"if True"
             ~on_event () ]) in
   Fun.protect ~finally:(fun () ->
     Logseq_codemirror.dispose_mounted ();
@@ -13547,6 +13549,18 @@ let () = with_test_entry (fun () ->
       key (W.Input.Other 4) ctrl;
       ignore (W.Ui.handle ui store rects (W.Input.Paste text))
     in
+    let brace = "function café() {" in
+    replace_source (brace ^ "\n  return 1;\n}");
+    let before_enter = !published in
+    let end_of_line = String.length brace in
+    ignore (W.Ui.set_selection ui store node
+      ~anchor:end_of_line ~caret:end_of_line);
+    key W.Input.Return plain;
+    let after_enter = brace ^ "\n  \n  return 1;\n}" in
+    expect node (Printf.sprintf "Enter after an opening brace inserts an indented line (got %S)"
+      (W.Ui.shadow ui)) after_enter;
+    check "Enter leaves the caret after its indentation and publishes one edit"
+      (W.Ui.caret ui = end_of_line + 3 && !published = after_enter :: before_enter);
     replace_source "function f() {\n \n}";
     ignore (W.Ui.set_selection ui store node ~anchor:16 ~caret:16);
     key W.Input.Tab shift;
@@ -13568,7 +13582,25 @@ let () = with_test_entry (fun () ->
     W.Ui.set_focused ui store plain_node;
     ignore (W.Ui.set_selection ui store plain_node ~anchor:9 ~caret:9);
     key W.Input.Tab shift;
-    expect plain_node "Shift-Tab without a language copies previous indentation" "  first\n  x");
+    expect plain_node "Shift-Tab without a language copies previous indentation" "  first\n  x";
+    let python_node = List.find
+      (fun id -> id <> node && id <> plain_node && Lui_store.kind store id = "textarea")
+      (Lui_store.preorder store) in
+    W.Ui.set_focused ui store python_node;
+    key W.Input.End plain;
+    ignore (W.Ui.handle ui store rects (W.Input.Text_input ":"));
+    key W.Input.Return plain;
+    let python_body = "if True:\n  " in
+    expect python_node "Enter indents the Python body after a header" python_body;
+    check "Python Enter puts the caret before the body"
+      (W.Ui.caret ui = String.length python_body);
+    key (W.Input.Other 29) ctrl;
+    expect python_node "Undo groups Enter with adjacent typing" "if True";
+    ignore (W.Ui.handle ui store rects (W.Input.Paste ":"));
+    key W.Input.Return plain;
+    expect python_node "Enter indents after paste" python_body;
+    key (W.Input.Other 29) ctrl;
+    expect python_node "Undo of Enter preserves the preceding paste" "if True:");
   print_endline "native code indentation: OK")
 
 let () = with_test_entry (fun () ->
