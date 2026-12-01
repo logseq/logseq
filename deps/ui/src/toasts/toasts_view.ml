@@ -41,7 +41,7 @@ let toast_item (t : Model.toast) : t =
       ~width:32 ~height:32 ~corner_radius:6
       ~foreground:"color-mix(in oklab, var(--lui-c-foreground) 50%, transparent)"
       ~label:(I18n.t "ui/close") ~on_press:(fun _ -> dismiss ()) ~icon:(`app "x") [] in
-  let content =
+  let content, body_action =
     match t.toast_code with
     | None when reserved ->
         (match String.split_on_char '\n' t.toast_text with
@@ -53,24 +53,23 @@ let toast_item (t : Model.toast) : t =
                       row ~key:(string_of_int i) ~gap:9 ~cross:`start
                         [ text ~value:{js|◦|js} []
                         ; text ~grow:1. ~min_width:0 ~value:line [] ])
-                      rows) ]
+                       rows) ], None
          | [] -> assert false)
     | None ->
         text ~key:"ti-desc" ~white_space:`pre_line
-          ~foreground:"var(--ls-primary-text-color)" ~value:t.toast_text []
+          ~foreground:"var(--ls-primary-text-color)" ~value:t.toast_text [], None
     | Some (Model.Link url) ->
         link ~url ~target:`blank ~label:t.toast_text
-          [text ~grow:1. ~min_width:0 ~value:t.toast_text []]
+          [text ~grow:1. ~min_width:0 ~value:t.toast_text []], None
     | Some (Model.Code code) ->
-        let content =
+        let code_view =
           text ~as_:`Pre ~key:"ti-data" ~style_class:"code"
             ~white_space:`pre_wrap [text ~value:t.toast_text []] in
         let copy =
           Ui_components.button ~variant:`default ~size:`sm
             ~text:(I18n.t "ui/copy-to-clipboard")
             ~on_press:(fun _ -> Ui_services.clipboard_copy code.code_text) [] in
-        column ~key:"ti-code" ~gap:12
-          (if code.code_copy_first then [copy; content] else [content; copy]) in
+        code_view, Some (if code.code_copy_first then `Before copy else `After copy) in
   let body = Ui_components.with_props
       [ Ui_components.Prop.font_size "0.875rem"
       ; Ui_components.Prop.line_height "1.25rem"
@@ -78,7 +77,7 @@ let toast_item (t : Model.toast) : t =
   toast ~key:("toast-" ^ string_of_int t.toast_id)
     ~padding:12 ~data_attrs:["role", "dialog"] ~duration ~label:t.toast_text
     ~on_dismiss:dismiss ~style_class:kind
-    [toast_content ~status ~close [column ~padding_vertical:6 [body]]]
+    [toast_content ~status ~close ?body_action [column ~padding_vertical:6 [body]]]
 
 let render (ms : Model.t Signal.signal) : t =
   keyed ~source:(reactive (fun m -> List.rev m.Model.toasts) ms)
