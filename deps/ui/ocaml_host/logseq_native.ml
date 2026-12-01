@@ -3286,12 +3286,39 @@ let () =
      reload cannot be an in-place DOM refresh. Restart this window's host
      process with the current hash and geometry; the graph daemon keeps the
      repository admitted while the new process mounts fresh UI state. *)
+  let set_hash_graph_id hash uuid =
+    let before_query, query =
+      match String.index_opt hash '?' with
+      | Some index ->
+          (String.sub hash 0 index,
+           String.sub hash (index + 1) (String.length hash - index - 1))
+      | None -> hash, ""
+    in
+    let replaced = ref false in
+    let pair pair =
+      let key =
+        match String.index_opt pair '=' with
+        | Some index -> String.sub pair 0 index
+        | None -> pair
+      in
+      if key = "graph-id" then begin
+        replaced := true;
+        "graph-id=" ^ uuid
+      end else pair
+    in
+    let pairs =
+      if query = "" then []
+      else List.map pair (String.split_on_char '&' query)
+    in
+    let pairs = if !replaced then pairs else pairs @ ["graph-id=" ^ uuid] in
+    before_query ^ "?" ^ String.concat "&" pairs
+  in
   let restart_renderer () =
     let hash =
       let hash = Platform_native.location_hash () in
-      match !(Runtime.current_graph_uuid), Platform_native.hash_query_param "graph-id" with
-      | Some uuid, (None | Some "")
-        when uuid <> "" && hash <> "" -> Runtime.nav_hash hash
+      match !(Runtime.current_graph_uuid) with
+      | Some uuid when uuid <> "" && hash <> "" ->
+          set_hash_graph_id hash uuid
       | _ -> hash
     in
     let tail =
