@@ -8,14 +8,40 @@ let reload () = Router.resolve ()
 
 let active_title_commit : (unit -> unit Js.Promise.t) option ref = ref None
 
-let register_title_commit ~scope commit =
+let register_title_commit ~scope ~editor_id commit =
   active_title_commit := Some commit;
   Signal.on_dispose scope (fun () ->
     match !active_title_commit with
     | Some active when active == commit -> active_title_commit := None
-    | _ -> ())
+    | _ -> ());
+  Ui_services.dom_subscribe_document_event ~scope ~capture:true "click" (fun ev ->
+    if ev.Ui_services.button = 0
+       && not (Option.exists (fun target ->
+         Option.is_some (target.Ui_services.closest ("#" ^ editor_id))) ev.target)
+    then ignore (commit ()))
 
-let commit_title_edit () = Option.map (fun commit -> commit ()) !active_title_commit
+let title_navigation = Ui_effect.request ()
+let cancel_title_navigation () = ignore (Ui_effect.issue title_navigation)
+
+let after_title_edit navigate =
+  let request = Ui_effect.issue title_navigation in
+  match !active_title_commit with
+  | None -> navigate ()
+  | Some commit ->
+      let graph = repo () and origin = Ui_services.nav_hash () in
+      let renamed_origin =
+        match Runtime.route (), (Runtime.model ()).Model.route_page with
+        | Model.Page _, Some { Model.page_uuid = Some uuid; _ } ->
+            Runtime.nav_hash ("#/page/" ^ uuid)
+        | _ -> origin
+      in
+      ignore (commit () |> Js.Promise.then_ (fun () ->
+        let hash = Ui_services.nav_hash () in
+        if Ui_effect.is_current title_navigation request
+           && repo () = graph && (hash = origin || hash = renamed_origin)
+        then navigate ();
+        Js.Promise.resolve ())
+        |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
 
 let copy_url uuid =
   match uuid with

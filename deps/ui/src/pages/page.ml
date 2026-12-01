@@ -311,17 +311,7 @@ let title_editor (page : Model.page) : t =
   let id = "editor-edit-block-" ^ uuid in
   if Lui_ui.host ctx = Lui_protocol.GenericHost then begin
     let commit_on_leave () = commit () in
-    Page_ops.register_title_commit ~scope commit_on_leave;
-    (* A retained button can navigate on press before the synthesized
-       document click. Start on mouse down and also handle AX clicks. *)
-    let commit_outside ev =
-      if ev.Ui_services.button = 0
-         && not (Option.exists (fun target ->
-           Option.is_some (target.Ui_services.closest ("#" ^ id))) ev.target)
-      then ignore (commit_on_leave ())
-    in
-    Ui_services.dom_subscribe_document_event ~scope ~capture:true "mousedown" commit_outside;
-    Ui_services.dom_subscribe_document_event ~scope ~capture:true "click" commit_outside
+    Page_ops.register_title_commit ~scope ~editor_id:id commit_on_leave
   end;
   (Ui_parts.editor_wrapper ~key:"pt-edit" ~id
      ~on_appear:(fun _ ->

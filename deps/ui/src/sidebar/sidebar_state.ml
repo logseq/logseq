@@ -1487,32 +1487,13 @@ let page_ref_destination el =
       | Some u when u <> "" -> Some u
       | _ -> el.Ui_services.attr "data-ref"
 
-let page_ref_activation = Ui_effect.request ()
-
 let activate_page_ref st ev ref_ =
-  let request = Ui_effect.issue page_ref_activation in
   (* cljs open-page-ref: Shift opens in the sidebar. *)
-  if ev.Ui_services.shift then open_ref st ref_
-  else begin
-    let repo = Runtime.repo () and origin = Ui_services.nav_hash () in
-    (* The rename can canonicalize a title-based route to its UUID. *)
-    let renamed_origin =
-      match Runtime.route (), (Runtime.model ()).Model.route_page with
-      | Model.Page _, Some { Model.page_uuid = Some uuid; _ } ->
-          Runtime.nav_hash ("#/page/" ^ uuid)
-      | _ -> origin
-    in
-    match Page_ops.commit_title_edit () with
-    | None -> navigate_to_page ref_
-    | Some write ->
-        ignore (Js.Promise.then_ (fun () ->
-          let hash = Ui_services.nav_hash () in
-          if Ui_effect.is_current page_ref_activation request
-             && Runtime.repo () = repo && (hash = origin || hash = renamed_origin)
-          then navigate_to_page ref_;
-          Js.Promise.resolve ()) write
-          |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
-  end
+  if ev.Ui_services.shift then begin
+    Page_ops.cancel_title_navigation ();
+    open_ref st ref_
+  end else
+    Page_ops.after_title_edit (fun () -> navigate_to_page ref_)
 
 let on_doc_click st ev =
   (* in-app anchors all render href="#" (page-ref, tag, link-item,

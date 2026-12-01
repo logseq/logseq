@@ -421,8 +421,9 @@ let nav_route ~sched ~class_ ~active ~title ~icon_name ?shortcut hash =
     ?shortcut
     ?href:(if hash = "#/all-pages" then Some (Runtime.nav_hash hash) else None)
     ~on_click:(fun () ->
-      Ui_services.nav_set_hash (Runtime.nav_hash hash);
-      Ui_services.dom_dispatch "ls:navigate")
+      Page_ops.after_title_edit (fun () ->
+        Ui_services.nav_set_hash (Runtime.nav_hash hash);
+        Ui_services.dom_dispatch "ls:navigate"))
     ()
 
 let tag_nav ~sched ~active_route class_ label titles =
@@ -432,7 +433,8 @@ let tag_nav ~sched ~active_route class_ label titles =
         (nav_link ~sched ~key:("tag-" ^ class_) ~class_:("tag-view-nav " ^ class_)
            ~active:(active_route = Model.Page title)
            ~title:(t label) ~icon_name:"hash"
-           ~on_click:(fun () -> Sidebar_state.navigate_to_page title)
+           ~on_click:(fun () ->
+             Page_ops.after_title_edit (fun () -> Sidebar_state.navigate_to_page title))
            ())
   | None -> None
 
