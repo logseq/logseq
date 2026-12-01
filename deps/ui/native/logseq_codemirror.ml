@@ -372,7 +372,7 @@ let indent_newline =
           selection := Transaction.new_selection indent));
       dispatch (Editor_state.update state
         [Transaction.spec ~changes:(State.Change_set.Set !changes) ~selection:!selection
-           ~user_event:"input" ~scroll_into_view:true ()]))
+           ~user_event:"input.type" ~scroll_into_view:true ()]))
   in
   Commands.Command_view.of_state command
 

@@ -13593,7 +13593,9 @@ let () = with_test_entry (fun () ->
     let python_body = "if True:\n  " in
     expect python_node "Enter indents the Python body after a header" python_body;
     check "Python Enter puts the caret before the body"
-      (W.Ui.caret ui = String.length python_body));
+      (W.Ui.caret ui = String.length python_body);
+    key (W.Input.Other 29) ctrl;
+    expect python_node "Undo groups Enter with adjacent typing" "if True");
   print_endline "native code indentation: OK")
 
 let () = with_test_entry (fun () ->
