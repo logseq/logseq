@@ -70,12 +70,37 @@ type prepared_asset = {
   release : unit -> unit;
 }
 
+let staging_lock = Mutex.create ()
+let staging_outputs = Hashtbl.create 8
+let staging_stopped = ref false
+
+let remove_staging_output path output =
+  close_out_noerr output;
+  try Sys.remove path with Sys_error _ -> ()
+
+let release_staged_asset path =
+  Mutex.protect staging_lock (fun () ->
+    Option.iter (remove_staging_output path) (Hashtbl.find_opt staging_outputs path);
+    Hashtbl.remove staging_outputs path)
+
+let stop_staging () =
+  Mutex.protect staging_lock (fun () ->
+    staging_stopped := true;
+    Hashtbl.iter remove_staging_output staging_outputs;
+    Hashtbl.clear staging_outputs)
+
+let () = at_exit stop_staging
+
 let stage_asset_input ~repo input =
   let directory = Asset_store.asset_dir repo in
   Daemon_client.mkdir_p directory;
-  let staged, output = Filename.open_temp_file ~temp_dir:directory
-      ~mode:[Open_binary] ".asset-" ".tmp" in
-  let release () = try Sys.remove staged with Sys_error _ -> () in
+  let staged, output = Mutex.protect staging_lock (fun () ->
+    if !staging_stopped then failwith "Asset staging has stopped";
+    let path, output = Filename.open_temp_file ~temp_dir:directory
+        ~mode:[Open_binary] ".asset-" ".tmp" in
+    Hashtbl.add staging_outputs path output;
+    path, output) in
+  let release () = release_staged_asset staged in
   let buffer = Bytes.create (64 * 1024) in
   let rec copy size digest =
     let count = In_channel.input input buffer 0 (Bytes.length buffer) in
@@ -92,6 +117,7 @@ let stage_asset_input ~repo input =
         result) in
     let write ~name =
       Unix.rename staged (Asset_store.asset_path repo name);
+      release ();
       Js.Promise.resolve () in
     {size; checksum; write; release}
   with error ->
