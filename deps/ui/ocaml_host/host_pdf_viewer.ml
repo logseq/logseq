@@ -705,6 +705,38 @@ let switch_ops ctx r on alpha =
   [ rounded_fill track (h /. 2.) (rect x y w h) alpha;
     rounded_fill (color 255 255 255 245) ((h -. (4. *. s)) /. 2.) (rect knob_x (y +. (2. *. s)) (h -. (4. *. s)) (h -. (4. *. s))) alpha ]
 
+let utf8_length s =
+  let count = ref 0 in
+  String.iter (fun c -> if Char.code c land 0xc0 <> 0x80 then incr count) s;
+  !count
+
+let wrap_balanced_label value =
+  let total = utf8_length value in
+  if total <= 30 then value
+  else begin
+    let best = ref None in
+    let best_distance = ref max_int in
+    let seen = ref 0 in
+    String.iteri
+      (fun index c ->
+        if Char.code c land 0xc0 <> 0x80 then begin
+          if c = ' ' then begin
+            let distance = abs ((2 * !seen) - total) in
+            if !seen > 0 && distance < !best_distance then begin
+              best := Some index;
+              best_distance := distance
+            end
+          end;
+          incr seen
+        end)
+      value;
+    match !best with
+    | Some space ->
+        String.sub value 0 space ^ "\n"
+        ^ String.sub value (space + 1) (String.length value - space - 1)
+    | None -> value
+  end
+
 let settings_ops ctx node_id frame attrs fg alpha =
   let dark = Theme_vars.current_dark () in
   let outer = settings_frame ctx frame in
@@ -744,13 +776,7 @@ let settings_ops ctx node_id frame attrs fg alpha =
            let clip = Push_clip { crect = label_r; cradii = (0., 0., 0., 0.); ccontinuous = false } in
            let label =
              let value = label_of attrs name name in
-             if name = "automenu" && String.length value > 28 then
-               let limit = min 24 (String.length value - 1) in
-               match String.rindex_from_opt value limit ' ' with
-               | Some space when space > 0 ->
-                   String.sub value 0 space ^ "\n" ^ String.sub value (space + 1) (String.length value - space - 1)
-               | _ -> value
-             else value
+             if name = "automenu" then wrap_balanced_label value else value
            in
            [ clip ]
            @ label_ops ctx node_id label_r label popup_fg alpha
