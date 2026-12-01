@@ -652,6 +652,25 @@ Follow-up runtime results:
 - Native Create asset offers editable title and URL fields with the current PDF as the default and a platform file picker for choosing another PDF. The form accepts readable local PDFs by absolute path or file URL. The graph Asset links to the original file.
 - Focused Wayland WPE embeds receive SDL text input after [Logseq #14270](https://github.com/logseq/logseq/pull/14270) and [LUI #460](https://github.com/logseq/lui/pull/460). The merged path passed under software Weston with injected SDL events. Hardware-backed Wayland and event ordering with a real desktop IME remain unverified.
 
+## macOS clipboard and local media validation
+
+These checks used isolated DB graphs in the macOS SDL/Metal host and
+isolated profiles for the `refactor/lui` Chromium comparison.
+
+| Path | Observed result |
+| --- | --- |
+| External Markdown paste on macOS | A three-level list, a page link, and a `[[UUID]]` reference to an image were preserved. One Undo removed the pasted tree and restored the original blank block. |
+| Same-graph block copy on macOS | Same-window and cross-window paste preserved nested blocks, page and image references, a numeric property, a checkbox, multiple text values, and a page-reference property. The fixture kept its Doing status and Task tag. The cross-window paste was undone and repeated, then verified after restarting the host and worker. |
+| Image, video, and audio import on macOS | Finder file paste and the file picker imported PNG, MP4, and WAV fixtures. Asset SHA-256 values matched the source files. A bitmap-only PNG clipboard rendered immediately, and a TIFF clipboard was converted to PNG with matching decoded pixels. Image rendering and media controls survived a cold restart. MP4 time advanced. WAV decoding passed in a standalone AVFoundation control, while audible playback remained unverified on the VM with no Core Audio output device. [Clipboard import](https://github.com/logseq/logseq/pull/14377) |
+| Image, video, and audio import on Chromium | Clipboard and file-picker imports preserved PNG, MP4, and WAV bytes. All seven imported references survived restart with matching SHA-256 values, and both MP4 and WAV playback advanced. Missing or corrupt audio and video left disabled controls at 0:00. The macOS native player now reports local load failures separately. [Native error handling](https://github.com/logseq/logseq/pull/14388) |
+| Same-graph PNG cut and paste on macOS | The worker at `95c14a9ff3` restored the original asset UUID, file, and numeric metadata through paste and Redo, even when the size and width matched the source entity ID. The pasted image also rendered after a cold restart. [Asset paste fix](https://github.com/logseq/logseq/pull/14379) |
+
+Asset-link Redo restores the direct `block/link` and the image can render.
+It omits the derived `block/refs` edge from the initial paste, so the
+backlink is absent. A master outliner history probe at `f082a8891c`
+reproduced the same transactions.
+[Paste, Undo, and Redo evidence](https://github.com/logseq/logseq/pull/14379)
+
 ## Animated WebP and image sequences
 
 The native image service completes each URL load with one RGBA bitmap.
