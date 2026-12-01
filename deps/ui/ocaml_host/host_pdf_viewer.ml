@@ -369,11 +369,7 @@ let apply_highlight_jump state attrs geom =
 let highlight_is_area fields =
   match List.assoc_opt "type" fields with
   | Some (`String "area") -> true
-  | Some (`String "text") -> false
-  | _ ->
-      (match List.assoc_opt "image" fields with
-       | Some (`String path) when path <> "" -> true
-       | _ -> false)
+  | _ -> false
 
 let with_alpha tint alpha = color tint.r tint.g tint.b alpha
 
@@ -796,8 +792,7 @@ let run_menu_action store node_id action ?menu hl_id =
       | Some payload, None ->
           Option.iter
             (fun payload ->
-              Native_embed.platform_event ("pdf-hl-add
-" ^
+              Native_embed.platform_event ("pdf-hl-add\n" ^
                 (match json_parse payload with
                  | Some (`Assoc fields) -> (
                      match attrs_of store node_id with
