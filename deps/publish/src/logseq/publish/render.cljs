@@ -881,18 +881,19 @@
   [graph-uuid asset-uuid asset-type variant]
   (str "/asset/" graph-uuid "/" asset-uuid "@" variant "." asset-type))
 
-(defn- variant-width
-  [block size]
-  (let [asset-width (:logseq.property.asset/width block)
-        asset-height (:logseq.property.asset/height block)]
-    (if (and (number? asset-width)
-             (number? asset-height)
-             (pos? asset-width)
-             (pos? asset-height))
-      (let [max-dim (max asset-width asset-height)
-            scale (min 1 (/ size max-dim))]
-        (js/Math.round (* asset-width scale)))
-      size)))
+(defn- asset-srcset
+  [graph-uuid asset-uuid asset-type variants]
+  (let [candidates (keep (fn [size]
+                           (let [width (get variants size)]
+                             (when (and (int? width) (<= 1 width size))
+                               {:size size :width width})))
+                         publish-image-variant-sizes)]
+    (when (seq candidates)
+      (->> candidates
+           (common-util/distinct-by :width)
+           (map (fn [{:keys [size width]}]
+                  (str (asset-variant-url graph-uuid asset-uuid asset-type size) " " width "w")))
+           (string/join ", ")))))
 
 (defn- asset-node [block ctx]
   (let [asset-type (:logseq.property.asset/type block)
@@ -907,14 +908,8 @@
                       asset-uuid
                       (contains? publish-image-variant-types ext))
         srcset (when variant?
-                 (->> publish-image-variant-sizes
-                      (map (fn [size]
-                             (let [width (variant-width block size)]
-                               (str (asset-variant-url graph-uuid asset-uuid asset-type size)
-                                    " "
-                                    width
-                                    "w"))))
-                      (string/join ", ")))]
+                 (asset-srcset graph-uuid asset-uuid asset-type
+                               (get (:image-variants ctx) (str asset-uuid))))]
     (when asset-url'
       (cond
         (contains? #{"png" "jpg" "jpeg" "gif" "webp" "svg" "bmp" "avif" "jxl"} ext)
@@ -1198,6 +1193,7 @@
         ctx {:uuid->title uuid->title
              :name->uuid name->uuid
              :graph-uuid graph-uuid
+             :image-variants (:image-variants payload)
              :property-title-by-ident property-title-by-ident
              :property-type-by-ident property-type-by-ident
              :property-hidden-by-ident property-hidden-by-ident

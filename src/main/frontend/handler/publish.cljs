@@ -177,6 +177,7 @@
                                           blob' (<canvas->blob canvas content-type publish-image-quality)]
                                     (when blob'
                                       {:variant size
+                                       :width (.-width canvas)
                                        :blob blob'})))
                                 publish-image-variant-sizes)
           variants (p/then (p/all variant-promises)
@@ -187,9 +188,11 @@
             largest (last sorted)
             uploads (vec (concat [(assoc largest :variant nil)] sorted))]
         (p/all
-         (map (fn [{:keys [variant blob]}]
+         (map (fn [{:keys [variant width blob]}]
                 (p/let [checksum (<blob-checksum blob)]
                   {:asset_uuid (asset-uuid-with-variant asset-uuid variant)
+                   :variant variant
+                   :width width
                    :asset_type asset-type
                    :content_type content-type
                    :checksum checksum
@@ -255,6 +258,22 @@
                    (and (:logseq.property.asset/type entity)
                         (:block/uuid entity)))))))
 
+(defn- <upload-image-variants!
+  [graph-uuid token asset-uuid uploads]
+  (p/let [results (p/all
+                   (map (fn [{:keys [variant width] :as upload}]
+                          (-> (p/let [resp (<upload-blob-asset! graph-uuid token upload)]
+                                (if (.-ok resp)
+                                  (when variant [variant width])
+                                  (js/console.warn "Asset publish failed"
+                                                   {:asset asset-uuid :status (.-status resp)})))
+                              (p/catch (fn [error]
+                                         (js/console.warn "Asset publish error" error)))))
+                        uploads))
+          variants (into {} (keep identity) results)]
+    (when (seq variants)
+      [asset-uuid variants])))
+
 (defn- <upload-asset!
   [repo graph-uuid asset]
   (let [asset-type (:logseq.property.asset/type asset)
@@ -271,13 +290,7 @@
           (p/let [blob (js/Blob. (array content) (clj->js {:type content-type}))
                   uploads (<build-image-uploads asset-uuid asset-type (:block/title asset) blob content-type)]
             (if (seq uploads)
-              (p/let [responses (p/all (map (fn [upload]
-                                              (<upload-blob-asset! graph-uuid token upload))
-                                            uploads))]
-                (doseq [resp responses]
-                  (when-not (.-ok resp)
-                    (js/console.warn "Asset publish failed" {:asset asset-uuid :status (.-status resp)})))
-                (last responses))
+              (<upload-image-variants! graph-uuid token asset-uuid uploads)
               (p/let [meta {:graph graph-uuid
                             :asset_uuid asset-uuid
                             :asset_type asset-type
@@ -286,8 +299,7 @@
                             :title (:block/title asset)}
                       resp (<upload-raw-asset! token meta content-type content)]
                 (when-not (.-ok resp)
-                  (js/console.warn "Asset publish failed" {:asset asset-uuid :status (.-status resp)}))
-                resp)))
+                  (js/console.warn "Asset publish failed" {:asset asset-uuid :status (.-status resp)})))))
           (p/let [meta {:graph graph-uuid
                         :asset_uuid asset-uuid
                         :asset_type asset-type
@@ -296,18 +308,17 @@
                         :title (:block/title asset)}
                   resp (<upload-raw-asset! token meta content-type content)]
             (when-not (.-ok resp)
-              (js/console.warn "Asset publish failed" {:asset asset-uuid :status (.-status resp)}))
-            resp))))))
+              (js/console.warn "Asset publish failed" {:asset asset-uuid :status (.-status resp)}))))))))
 
 (defn- <upload-assets!
   [repo graph-uuid payload]
   (let [assets (asset-entities-from-payload payload)]
-    (when (seq assets)
-      (p/all (map (fn [asset]
-                    (p/catch (<upload-asset! repo graph-uuid asset)
-                             (fn [error]
-                               (js/console.warn "Asset publish error" error))))
-                  assets)))))
+    (p/let [results (p/all (map (fn [asset]
+                                (p/catch (<upload-asset! repo graph-uuid asset)
+                                         (fn [error]
+                                           (js/console.warn "Asset publish error" error))))
+                              assets))]
+      (into {} (keep identity) results))))
 
 (defn- <upload-custom-publish-assets!
   [repo graph-uuid]
@@ -391,10 +402,10 @@
         (if payload
           (p/let [graph-id (or (:graph-uuid payload)
                                (<get-graph-uuid repo))]
-            (-> (p/let [_ (<upload-assets! repo graph-id payload)
+            (-> (p/let [image-variants (<upload-assets! repo graph-id payload)
                         custom-assets (<upload-custom-publish-assets! repo graph-id)]
-                  (<post-publish! payload {:password password
-                                           :custom-assets custom-assets}))
+                  (<post-publish! (assoc payload :image-variants image-variants)
+                                  {:password password :custom-assets custom-assets}))
                 (p/then (fn [resp]
                           (p/let [json (.json resp)
                                   data (bean/->clj json)]
