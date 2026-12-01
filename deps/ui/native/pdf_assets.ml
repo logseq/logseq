@@ -299,9 +299,6 @@ let register_external_pdf ~context ~source ~title =
       if not (context.current ()) then Js.Promise.resolve None
       else
         let uuid = Platform.random_uuid () in
-        (* Match the URL-derived title on desktop and keep filename
-           punctuation out of the outliner's markup parser. *)
-        let title = Uri.pct_encode ~component:`Generic title in
         let block =
           W.Map
             [ W.String "block/uuid", W.Uuid uuid

@@ -228,6 +228,105 @@ let docinfo_view (di : Dialogs_state.docinfo) : t =
                           Dialogs_state.close_docinfo ()) [] ] ] ] ]
     ; dialog_close ~key:"di-close" Dialogs_state.close_docinfo ]
 
+let pdf_asset_view (form : Dialogs_state.pdf_asset_form) : t =
+ fun ctx parent ->
+  let scheduler = ctx.Lui_ui.ui_scheduler in
+  let title = Signal.state scheduler form.title in
+  let source = Signal.state scheduler form.source in
+  let error = Signal.state scheduler "" in
+  let saving = Signal.state scheduler false in
+  let current () =
+    match (Dialogs_state.value ()).pdf_asset with
+    | Some active -> active == form
+    | None -> false
+  in
+  let update field value =
+    Signal.set field value;
+    Signal.set error ""
+  in
+  let submit () =
+    let title = String.trim (Runtime.signal_get title) in
+    let source = String.trim (Runtime.signal_get source) in
+    if current () && not (Runtime.signal_get saving)
+       && title <> "" && source <> "" then begin
+      Signal.set saving true;
+      Signal.set error "";
+      ignore
+        (Js.Promise.then_
+           (fun result ->
+             if current () then begin
+               match result with
+               | Ok uuid ->
+                   Dialogs_state.close_pdf_asset ();
+                   Option.iter form.on_created uuid
+               | Error message ->
+                   Signal.set saving false;
+                   Signal.set error message
+             end;
+             Js.Promise.resolve ())
+           (form.create ~current ~title ~source))
+    end
+  in
+  let title_label = I18n.t "asset/title-label" in
+  let source_label = I18n.t "asset/external-url-label" in
+  let clipped_field ?grow field =
+    (* The native renderer can draw long values beyond the input. Leave
+       room for its focus ring inside the clip. *)
+    Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
+      (column ?grow ~min_width:0 ~cross:`stretch ~padding:4 [ field ])
+  in
+  let node =
+    Ui_components.dialog ~key:"dlg-pdf-asset" ~width:(fun _ -> 520.)
+      ~text:(I18n.t "asset/create-title")
+      ~on_dismiss:(fun _ -> Dialogs_state.close_pdf_asset ())
+      [ column ~key:"pdf-asset-form" ~cross:`stretch ~gap:12
+          [ heading ~key:"pdf-asset-heading" ~level:`h2 ~font_size:"1.125rem"
+              ~font_weight:600 ~value:(I18n.t "asset/create-title") []
+          ; paragraph ~key:"pdf-asset-warning"
+              ~value:(I18n.t "pdf/register-local-asset-description") []
+          ; column ~gap:4 ~cross:`stretch
+              [ text ~value:title_label []
+              ; clipped_field
+                  (Ui_components.form_input ~key:"pdf-asset-title" ~height:36
+                     ~min_width:0 ~label:title_label ~autofocus:true
+                     ~text:(reactive (Signal.value title))
+                     ~disabled:(reactive (Signal.value saving))
+                     ~on_input:(update title) ~on_submit:(fun _ -> submit ()) []) ]
+          ; column ~gap:4 ~cross:`stretch
+              [ text ~value:source_label []
+              ; row ~gap:8 ~cross:`center
+                  [ clipped_field ~grow:1.
+                      (Ui_components.form_input ~key:"pdf-asset-source" ~height:36
+                         ~min_width:0 ~label:source_label
+                         ~text:(reactive (Signal.value source))
+                         ~disabled:(reactive (Signal.value saving))
+                         ~on_input:(update source) ~on_submit:(fun _ -> submit ()) [])
+                  ; Ui_components.button ~key:"pdf-asset-picker" ~size:`sm
+                      ~min_width:144
+                      ~variant:`outline ~text:(I18n.t "asset/select-from-disk")
+                      ~disabled:(reactive (Signal.value saving))
+                      ~on_press:(fun _ ->
+                        form.pick_source (fun path ->
+                            if current () && not (Runtime.signal_get saving) then
+                              update source path)) [] ] ]
+          ; if_ ~test:(reactive (( <> ) "") (Signal.value error))
+              (paragraph ~key:"pdf-asset-error"
+                 ~data_attrs:[ "role", "alert" ]
+                 ~value:(reactive (Signal.value error)) [])
+          ; row ~main:`end_ ~gap:8
+              [ Ui_components.button ~key:"pdf-asset-cancel" ~size:`sm
+                  ~variant:`outline ~text:(I18n.t "ui/cancel")
+                  ~on_press:(fun _ -> Dialogs_state.close_pdf_asset ()) []
+              ; Ui_components.button ~key:"pdf-asset-create" ~size:`sm
+                  ~variant:`primary ~text:(I18n.t "ui/create")
+                  ~disabled:(reactive (fun title source saving ->
+                      saving || String.trim title = "" || String.trim source = "")
+                    (Signal.value title) (Signal.value source) (Signal.value saving))
+                  ~on_press:(fun _ -> submit ()) [] ] ]
+      ; dialog_close ~key:"pdf-asset-close" Dialogs_state.close_pdf_asset ]
+  in
+  node ctx parent
+
 let render (ms : Model.t Signal.signal) : t =
  fun ctx parent ->
   Dialogs_state.ensure ctx;
@@ -241,6 +340,7 @@ let render (ms : Model.t Signal.signal) : t =
         | Dialogs_state.Named name -> Dialogs_state.close_named name
         | Dialogs_state.Confirm -> Dialogs_state.close_confirm ()
         | Dialogs_state.Prompt -> Dialogs_state.close_prompt ()
+        | Dialogs_state.Pdf_asset -> Dialogs_state.close_pdf_asset ()
         | Dialogs_state.Ui_request -> Dialogs_state.close_top ()
         | Dialogs_state.Docinfo -> Dialogs_state.close_docinfo ()
       in
@@ -256,6 +356,11 @@ let render (ms : Model.t Signal.signal) : t =
                     ~on_dismiss:(fun _ -> Dialogs_state.close_prompt ())
                     [ prompt_body p
                     ; dialog_close ~key:"prmt-close" Dialogs_state.close_prompt ]
+              | None -> Logseq_el.nothing) ds
+      | Dialogs_state.Pdf_asset ->
+          reactive ~equal:(fun a b -> a.Dialogs_state.pdf_asset == b.Dialogs_state.pdf_asset)
+            (fun d -> match d.Dialogs_state.pdf_asset with
+              | Some form -> pdf_asset_view form
               | None -> Logseq_el.nothing) ds
       | Dialogs_state.Docinfo ->
           reactive ~equal:(fun a b -> a.Dialogs_state.docinfo == b.Dialogs_state.docinfo)

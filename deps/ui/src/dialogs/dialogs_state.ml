@@ -19,6 +19,16 @@ type prompt =
   ; on_submit : string -> unit (* handler closes via close_prompt *)
   }
 
+type pdf_asset_form =
+  { title : string
+  ; source : string
+  ; pick_source : (string -> unit) -> unit
+  ; create :
+      current:(unit -> bool) -> title:string -> source:string ->
+      (string option, string) result Js.Promise.t
+  ; on_created : string -> unit
+  }
+
 (* db-worker/ui-request layer: the worker asks the UI for an e2ee
    password (request-e2ee-password). ur_reject reports cancellation
    back to the worker; the resolver lives in ui_requests.ml. *)
@@ -36,19 +46,20 @@ type docinfo =
   ; di_text : string
   }
 
-type layer = Named of string | Confirm | Prompt | Ui_request | Docinfo
+type layer = Named of string | Confirm | Prompt | Pdf_asset | Ui_request | Docinfo
 
 type t =
   { order : layer list (* bottom..top *)
   ; dialogs : string list
   ; confirm : confirm option
   ; prompt : prompt option
+  ; pdf_asset : pdf_asset_form option
   ; ui_request : ui_request option
   ; docinfo : docinfo option
   }
 
 let initial =
-  { order = []; dialogs = []; confirm = None; prompt = None
+  { order = []; dialogs = []; confirm = None; prompt = None; pdf_asset = None
   ; ui_request = None; docinfo = None }
 
 include State_cell.Make (struct
@@ -63,6 +74,7 @@ let sync_layers (d : t) =
       | Named name -> List.mem name d.dialogs
       | Confirm -> Option.is_some d.confirm
       | Prompt -> Option.is_some d.prompt
+      | Pdf_asset -> Option.is_some d.pdf_asset
       | Ui_request -> Option.is_some d.ui_request
       | Docinfo -> Option.is_some d.docinfo) d.order }
 
@@ -75,7 +87,7 @@ let focus_returns : (layer * Ui_services.el option) list ref = ref []
 let has_layer (d : t) =
   d.dialogs <> [] || Option.is_some d.confirm
   || Option.is_some d.prompt || Option.is_some d.ui_request
-  || Option.is_some d.docinfo
+  || Option.is_some d.docinfo || Option.is_some d.pdf_asset
 
 let set f =
   let before = value () in
@@ -114,6 +126,7 @@ let close_top () =
    | _ -> ());
   set (fun d -> match List.rev d.order with
       | Prompt :: _ -> { d with prompt = None }
+      | Pdf_asset :: _ -> { d with pdf_asset = None }
       | Confirm :: _ -> { d with confirm = None }
       | Ui_request :: _ -> { d with ui_request = None }
       | Docinfo :: _ -> { d with docinfo = None }
@@ -161,6 +174,12 @@ let submit_prompt v =
   | None -> ()
 
 let close_prompt () = set (fun d -> { d with prompt = None })
+
+let open_pdf_asset form =
+  set (fun d -> { d with pdf_asset = Some form;
+    order = push_layer Pdf_asset d.order })
+
+let close_pdf_asset () = set (fun d -> { d with pdf_asset = None })
 
 (* pdf_toolbar opens the docinfo modal once get_metadata resolves — the
    metadata json is flattened to run pairs there so the layer carries
