@@ -293,12 +293,12 @@ visible ink bounds and baseline.
   the same macOS VM with LUI `fc489ea6e582255e1525b6da076700589dc10382`,
   CodeMirror/native modes `b8e1c44069f928f92922c6b10594ee6212d101ea`,
   SDL `3.4.20`, Metal, and output scale 1.00. Both builds used separate
-  disposable graphs and the same worker binary. The native walker now uses
-  the stylesheet's script-size padding and includes the nonbreaking space
-  inside an explicit `\ ` node. It centers the labels over the shaft and
-  selects the KaTeX Size1 or Size4 font for pieces that meet the SVG connectors
-  in stacked delimiters. At `18.15` px/em the single arrow's native layout advance
-  increased from `49.30` to `65.18` logical px. The earlier Logseq Web
+  disposable graphs and the same worker binary. The #14328 candidate walker
+  uses the stylesheet's script-size padding and includes the nonbreaking
+  space inside an explicit `\ ` node. It centers the labels over the shaft
+  and selects the KaTeX Size1 or Size4 font for pieces that meet the SVG
+  connectors in stacked delimiters. At `18.15` px/em the single arrow's native
+  layout advance increased from `49.30` to `65.18` logical px. The earlier Logseq Web
   Chromium reference measured `70.84` CSS px at `19.36` px/em, and the
   master-derived fixture measured `66.42` CSS px at `18.15` px/em.
   In 1× native screenshots of `\xrightarrow[long\ label]{k}`, the shaft's
@@ -323,6 +323,13 @@ visible ink bounds and baseline.
   wrapped to three lines and the following text stayed below the formula.
   Both revisions kept the display formula inside bold or italic text inline.
   Ordinary `$...$` stayed inline, and the standalone sum stayed centered.
+  In a follow-up video-title fixture, `34d75e85` left-aligned the formula.
+  Combined candidate `c15eb44c07620dcf8a49d090f82316de152473e8` includes
+  #14330 revision `6c7cf75fe752affc6e936f67f690778aa1dd7760`, which adds
+  explicit display row placement for each title's outer text flow. On the
+  same native runtime, the formula centered in a 914 pt video title and
+  in an 884 pt nested title. Bold and italic formulas stayed inline.
+  Video playback was outside this layout check.
   Both hosts exited normally and both graph databases passed SQLite
   `quick_check`. Chromium at DPR 1 rendered the unstyled comparison on three
   rows in a 1,376 CSS px outline centered at x=720 using the fixture derived
