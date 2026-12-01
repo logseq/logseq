@@ -187,8 +187,12 @@ unexplained. The test signed out and verified local cleanup.
 Linux generates still-image variants with libpng, libjpeg and runtime-loaded
 libwebp. Little CMS converts embedded ICC colors to sRGB before scaling,
 matching the browser canvas color space. Linux publishes the first animation
-frame of APNG and animated WebP, matching the browser canvas. WebP falls back
-to the original if a required runtime library is missing.
+frame of APNG and animated WebP on the full image canvas, matching Chromium.
+For APNG, the IDAT image counts only if it is also the first animation frame.
+Pixels outside a partial first frame stay transparent. Neither a separate
+APNG poster nor a WebP animation background contributes pixels. The base URL
+uses the largest still variant. WebP falls back to the original if a required
+runtime library is missing.
 Windows still uploads only the base image. The public renderer needs to
 advertise only uploaded variants with verified widths. This covers original-only
 clients and files, and avoids using a longest-edge cap as the width of an image

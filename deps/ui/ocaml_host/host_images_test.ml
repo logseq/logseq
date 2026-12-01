@@ -283,26 +283,67 @@ let test_publish_image_variants () =
           (Host_image.publish_variant ~mime ~size:1024 source = None))
       ["image/png", animated_png; "image/webp", animated_webp]
   else begin
-    (* Opaque red poster. The animation starts with a green pixel offset
-       one pixel from the left on a transparent canvas. *)
-    let distinct_poster_png = bytes_of_hex (String.concat ""
-      [ "89504e470d0a1a0a0000000d4948445200000002000000010806000000f4227f8a000000086163544c0000000200000000f"
-      ; "38d93700000000e49444154789c63f8cfc0f01f840111f703fde3c5f5ef0000001a6663544c000000000000000100000001"
-      ; "00000001000000000001000a0001ecf6df86000000116664415400000001789c6360f8cff01f00040101ff1e86cc4700000"
-      ; "01a6663544c00000002000000010000000100000000000000000001000a0001c0eed3af000000116664415400000003789c"
-      ; "636060f8ff1f00030201ff687444a10000000049454e44ae426082" ]) in
-    List.iter (fun (mime, source, separate_poster) ->
-        let label = "Published first animation frame " ^ mime in
-        let image = Host_image.publish_variant ~mime ~size:1024 source
+    (* Exact fixtures from the Chromium createImageBitmap/canvas comparison.
+       They all use a 4 by 4 canvas. The offset frame is a green 2 by 2
+       rectangle in the bottom-right corner. *)
+    let chromium_fixtures =
+      [ "APNG default image is the first frame", "image/png", `Red,
+        String.concat ""
+          [ "89504e470d0a1a0a0000000d4948445200000004000000040806000000a9f19e7e000000086163544c000000020000"
+          ; "0000f38d93700000001a6663544c00000000000000040000000400000000000000000001000500005c2e44dc000000"
+          ; "1249444154789c63f8cfc0f01f1933902e00003c401fe1e08177b40000001a6663544c000000010000000400000004"
+          ; "0000000000000000000100050000c75dae08000000156664415400000002789c636060f8ff1f15932c00001c601fe1"
+          ; "5b4a7d490000000049454e44ae426082" ]
+      ; "APNG distinct poster", "image/png", `Green,
+        String.concat ""
+          [ "89504e470d0a1a0a0000000d4948445200000004000000040806000000a9f19e7e000000086163544c000000020000"
+          ; "0000f38d93700000001249444154789c63f8cfc0f01f1933902e00003c401fe1e08177b40000001a6663544c000000"
+          ; "00000000040000000400000000000000000001000500005c2e44dc000000136664415400000001789c6360f88f0649"
+          ; "1700002c501fe11a8f64f90000001a6663544c0000000200000004000000040000000000000000000100050000b1b8"
+          ; "9735000000156664415400000003789c636060f8ff1f15932c00001c601fe1b418cba80000000049454e44ae426082" ]
+      ; "APNG distinct poster with offset SOURCE", "image/png", `Offset_green,
+        String.concat ""
+          [ "89504e470d0a1a0a0000000d4948445200000004000000040806000000a9f19e7e000000086163544c000000020000"
+          ; "0000f38d93700000001249444154789c63f8cfc0f01f1933902e00003c401fe1e08177b40000001a6663544c000000"
+          ; "00000000020000000200000002000000020001000500002cfb33d5000000126664415400000001789c6360f80f8530"
+          ; "060043ce07f9cf154da00000001a6663544c0000000200000004000000040000000000000000000100050000b1b897"
+          ; "35000000156664415400000003789c636060f8ff1f15932c00001c601fe1b418cba80000000049454e44ae426082" ]
+      ; "APNG distinct poster with offset OVER", "image/png", `Offset_green,
+        String.concat ""
+          [ "89504e470d0a1a0a0000000d4948445200000004000000040806000000a9f19e7e000000086163544c000000020000"
+          ; "0000f38d93700000001249444154789c63f8cfc0f01f1933902e00003c401fe1e08177b40000001a6663544c000000"
+          ; "00000000020000000200000002000000020001000500015bfc0343000000126664415400000001789c6360f80f8530"
+          ; "060043ce07f9cf154da00000001a6663544c0000000200000004000000040000000000000000000100050000b1b897"
+          ; "35000000156664415400000003789c636060f8ff1f15932c00001c601fe1b418cba80000000049454e44ae426082" ]
+      ; "WebP with opaque red animation background", "image/webp", `Offset_green,
+        String.concat ""
+          [ "524946468400000057454250565038580a00000002000000030000030000414e494d060000000000ffff0000414e4d"
+          ; "4628000000010000010000010000010000c80000005650384c0f0000002f0140000007d0ff88fe0722a2ff0100414e"
+          ; "4d4628000000000000000000030000030000c80000025650384c0f0000002f03c000000710d1fffe0722a2ff0100" ] ] in
+    List.iter (fun (label, mime, first_frame, source) ->
+      let source = bytes_of_hex source in
+      List.iter (fun size ->
+        let label = Printf.sprintf "%s @%d" label size in
+        let image = Host_image.publish_variant ~mime ~size source
           |> Option.get |> decode_variant label in
-        check_dimensions label image 2 1;
-        let channel = Bytes.get_uint8 image.ipix in
-        check (label ^ " preserves canvas placement and colors")
-          (if separate_poster then
-             channel 3 = 0 && channel 4 = 0 && channel 5 = 255 && channel 7 = 255
-           else channel 0 > 200 && channel 1 < 30 && channel 2 < 30 && channel 3 = 255))
-      [ "image/png", animated_png, false; "image/png", distinct_poster_png, true
-      ; "image/webp", animated_webp, false ]
+        check_dimensions label image 4 4;
+        let pixel index =
+          let offset = index * 4 in
+          let channel delta = Bytes.get_uint8 image.ipix (offset + delta) in
+          let r, g, b, a = channel 0, channel 1, channel 2, channel 3 in
+          let green =
+            a = 255 && (if mime = "image/png" then (r, g, b) = (0, 255, 0)
+                        else g > 150 && g > r + 75 && g > b + 75) in
+          match first_frame with
+          | `Red -> (r, g, b, a) = (255, 0, 0, 255)
+          | `Green -> green
+          | `Offset_green when index mod 4 >= 2 && index / 4 >= 2 -> green
+          | `Offset_green -> (r, g, b, a) = (0, 0, 0, 0)
+        in
+        check (label ^ " matches Chromium frame and canvas pixels")
+          (List.for_all pixel (List.init 16 Fun.id)))
+        [1024; 1600])
+      chromium_fixtures
   end
 
 let () = begin
