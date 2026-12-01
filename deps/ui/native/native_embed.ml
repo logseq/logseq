@@ -701,8 +701,11 @@ let extension_event node identifier name values =
       perf_mark "ext.total" t0;
       out)
 
-let editor_model block_id =
-  with_entry_lock (fun () -> Editor_actions.edit_model block_id)
+let editor_model ?sink block_id =
+  with_entry_lock (fun () ->
+    match Option.bind sink Edit_view.standalone_editor with
+    | Some editor -> Some (editor.read_model ())
+    | None -> Editor_actions.edit_model block_id)
 
 let enter_block_editor ~scope block_id =
   with_entry_lock (fun () ->
@@ -713,24 +716,27 @@ let enter_block_editor ~scope block_id =
       end) !current_app;
     take_patches_dbg "editor-entry")
 
-let update_editor_model ?(typing = true) block_id update =
+let update_editor_model ?sink ?(typing = true) block_id update =
   with_entry_lock (fun () ->
       Option.iter (fun app ->
-        let before_model = Editor_actions.edit_model block_id in
-        let before = Option.map (fun (model : Edit_model.t) -> model.Edit_model.source)
-            before_model in
-        Editor_actions.update_model block_id update;
-        (match before, Editor_state.editing () with
-         | Some before, Some editing
-           when editing.Editor_state.uuid = block_id
-             && editing.Editor_state.buffer <> before
-             && not (Editor_state.is_draft editing) ->
-           Outliner_ops.schedule_save block_id editing.Editor_state.buffer;
-           Popups_state.on_model_input ?before:before_model ~typing ~deleted:false block_id
-         | _ -> ());
-        ignore (Lui_app.flush app);
-        ignore (Editor_actions.refresh_overlay block_id);
-        Editor_actions.focus_pending ();
+        (match Option.bind sink Edit_view.standalone_editor with
+         | Some editor -> editor.update_model update
+         | None ->
+           let before_model = Editor_actions.edit_model block_id in
+           let before = Option.map (fun (model : Edit_model.t) -> model.Edit_model.source)
+               before_model in
+           Editor_actions.update_model block_id update;
+           (match before, Editor_state.editing () with
+            | Some before, Some editing
+              when editing.Editor_state.uuid = block_id
+                && editing.Editor_state.buffer <> before
+                && not (Editor_state.is_draft editing) ->
+              Outliner_ops.schedule_save block_id editing.Editor_state.buffer;
+              Popups_state.on_model_input ?before:before_model ~typing ~deleted:false block_id
+            | _ -> ());
+           ignore (Lui_app.flush app);
+           ignore (Editor_actions.refresh_overlay block_id);
+           Editor_actions.focus_pending ());
         ignore (Lui_app.flush app)) !current_app;
       take_patches_dbg "editor")
 

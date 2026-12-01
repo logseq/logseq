@@ -281,38 +281,39 @@ let title_editor (page : Model.page) : t =
     ; focused = (fun _ -> ())
     ; menu = (fun _ -> ()) }
   in
+  let read_model () = Runtime.signal_get model_st in
+  let update_model apply =
+    let conduit = Option.value (Editor_sink.conduit uuid) ~default:Edit_input.no_conduit in
+    let m = read_model () in
+    let m' = apply conduit m in
+    if m' != m then begin
+      Signal.update model_st (fun _ -> m');
+      (* Flush before measuring the updated text and selection. *)
+      Runtime.flush ()
+    end;
+    let m2 =
+      match conduit.Edit_input.line_ranges () with
+      | rs when Editor_actions.measured_partitions m'.Edit_model.source rs ->
+          Edit_model.set_lines m' rs
+      | _ -> m'
+    in
+    if m2 != m' then begin
+      Signal.update model_st (fun _ -> m2);
+      Runtime.flush ()
+    end;
+    Signal.update frame (fun _ -> Edit_input.measure conduit m2)
+  in
   let on_input ev =
     (match ev with Edit_input.Focus | Edit_input.Blur -> () | _ -> placing_click := false);
-    let m = Runtime.signal_get model_st in
     match ev with
     | Edit_input.Blur -> ignore (commit ())
-    | _ ->
-        let conduit =
-          Option.value (Editor_sink.conduit uuid)
-            ~default:Edit_input.no_conduit
-        in
-        let m' = Edit_input.handle ~route ~conduit m ev in
-        if m' != m then begin
-          Signal.update model_st (fun _ -> m');
-          (* flush now so the conduit measures the freshly painted
-             runs — a stale read would re-emit the old line ranges and
-             clamp the just-inserted text out of view *)
-          Runtime.flush ()
-        end;
-        let m2 =
-          match conduit.Edit_input.line_ranges () with
-          | rs
-            when Editor_actions.measured_partitions
-                   m'.Edit_model.source
-                   rs ->
-              Edit_model.set_lines m' rs
-          | _ -> m'
-        in
-        if m2 != m' then begin
-          Signal.update model_st (fun _ -> m2);
-          Runtime.flush ()
-        end;
-        Signal.update frame (fun _ -> Edit_input.measure conduit m2)
+    | _ -> update_model (fun conduit m -> Edit_input.handle ~route ~conduit m ev)
+  in
+  let standalone =
+    { Edit_view.read_model
+    ; update_model = (fun update ->
+        placing_click := false;
+        update_model (fun _ -> update)) }
   in
   let id = "editor-edit-block-" ^ uuid in
   if Lui_ui.host ctx = Lui_protocol.GenericHost then begin
@@ -336,9 +337,9 @@ let title_editor (page : Model.page) : t =
        List.iter (fun delay ->
          ignore (Ui_effect.timeout ~scope:ctx.Lui_ui.ui_scope delay place_click))
          [0; 40; 120; 300])
-     [ Edit_view.view
+     [ Edit_view.standalone_view
          ~model:(Signal.value (model_st))
-         ~frame:(Signal.value (frame)) ~block_id:uuid ~on_input ~cls:""
+         ~standalone ~frame:(Signal.value (frame)) ~block_id:uuid ~on_input ~cls:""
      ])
     ctx parent
 

@@ -3349,6 +3349,7 @@ let () =
     then Lui_store.string_prop store id "block-id"
     else None
   in
+  let macos_editor_sink id = if Host_platform.is_macos then Some id else None in
   let ax_rect_node id =
     match editor_block id with
     | Some _ -> Option.value (Lui_store.parent store id) ~default:id
@@ -3662,7 +3663,8 @@ let () =
       in
       let editor = Option.bind focus (fun id ->
         Option.bind (editor_block id) (fun bid ->
-          Option.map (fun model -> id, bid, model) (Native_embed.editor_model bid))) in
+          Option.map (fun model -> id, bid, model)
+            (Native_embed.editor_model ?sink:(macos_editor_sink id) bid))) in
       let line_starts, bounds =
         match editor with
         | Some (sink, block_id, model) when layout_current && model.composition = None ->
@@ -3715,10 +3717,10 @@ let () =
         apply_patches (Native_embed.enter_block_editor ~scope uuid)
       end
     in
-    let edit_block id update =
+    let edit_text id update =
       if Ui.focused ui = id && not (Keyboard_capture.active ()) then
         Option.iter (fun bid ->
-          apply_patches (Native_embed.update_editor_model bid
+          apply_patches (Native_embed.update_editor_model ?sink:(macos_editor_sink id) bid
             (fun (model : Edit_model.t) ->
               if model.composition = None then update model else model)))
           (editor_block id)
@@ -3794,18 +3796,18 @@ let () =
               && Lui_query.event_supported store id event then
              apply_action (Dispatch event)
          | Set_value value when Option.is_some (editor_block id) ->
-           edit_block id (fun model ->
+           edit_text id (fun model ->
              if model.source = value then model
              else Edit_model.insert_text (Edit_model.select_all model) value)
          | Set_text_selection { source; location; length } ->
-           edit_block id (fun model ->
+           edit_text id (fun model ->
              if source <> model.source then model
              else match Lui_ax.utf8_offset_of_utf16 source location,
                         Lui_ax.utf8_offset_of_utf16 source (location + length) with
                | Some anchor, Some focus -> Edit_model.select model ~anchor ~focus
                | _ -> model)
          | Replace_text_selection replacement ->
-           edit_block id (fun model ->
+           edit_text id (fun model ->
              let anchor = Option.value model.Edit_model.anchor ~default:model.Edit_model.caret in
              let lo = min anchor model.Edit_model.caret
              and hi = max anchor model.Edit_model.caret in
