@@ -4512,7 +4512,8 @@ let test_copy_paste_asset_keeps_blank_parents_children () =
 let test_cut_paste_restores_asset_identity () =
   let conn, find, source = copy_paste_asset_fixture [] in
   ldb_transact conn ~outliner_op:"save-block"
-    [ Add (Entity_id source.id, "block/tags", Ref_to (Ident "logseq.class/Asset")) ];
+    [ Add (Entity_id source.id, "block/tags", Ref_to (Ident "logseq.class/Asset"))
+    ; Add (Entity_id source.id, "logseq.property.asset/size", Int64 (Int64.of_int source.id)) ];
   let asset = find "Image" in
   let uuid = uuid_of asset in
   let clipboard = List.remove_assoc "block/uuid" (clipboard_block (db_of conn) asset) in
@@ -4560,6 +4561,9 @@ let test_cut_paste_restores_asset_identity () =
   check "paste replay restores the asset in place of the placeholder"
     (Option.exists Ldb.asset (entity_by_uuid replay uuid)
      && entity_by_uuid replay target_uuid = None);
+  check "paste replay preserves the numeric asset size"
+    (Ldb.value (entity_by_uuid_exn replay uuid) "logseq.property.asset/size"
+     = Ldb.value asset "logseq.property.asset/size");
   paste uuid false;
   let dest = entity_by_uuid_exn conn (uuid_of dest) in
   match Ldb.get_children dest with

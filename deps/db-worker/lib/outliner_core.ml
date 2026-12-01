@@ -2231,20 +2231,14 @@ let insert_blocks_aux (db : db) (blocks : Block_map.t list)
   , id_to_new_uuid
   , uuid_map )
 
-(* rewrite full-tx: entities -> eids, maps lose :block/level *)
+(* Rewrite entity references in the full transaction. Block_map has already
+   converted numeric IDs on ref attributes into typed references. *)
 let rec rewrite_value (id_to_new_uuid : (entity_id * string) list) (v : value)
     : value =
   match v with
   | Ref id -> (
       match List.assoc_opt id id_to_new_uuid with
       | Some u -> Ref_to (Lookup_ref ("block/uuid", Uuid u))
-      | None -> v)
-  | Int64 id -> (
-      match Datascript.Util.int64_to_int id with
-      | Some id -> (
-          match List.assoc_opt id id_to_new_uuid with
-          | Some u -> Ref_to (Lookup_ref ("block/uuid", Uuid u))
-          | None -> v)
       | None -> v)
   | Ref_to _ -> v
   | Map kvs ->
