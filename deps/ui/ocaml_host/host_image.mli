@@ -13,3 +13,6 @@ val supports_publish_variants : bool
    first animation frame on a transparent canvas when their codecs are
    available. *)
 val publish_variant : mime:string -> size:int -> bytes -> bytes option
+
+(* Return the actual pixel width of the encoded variant along with its bytes. *)
+val publish_variant_with_width : mime:string -> size:int -> bytes -> (int * bytes) option
