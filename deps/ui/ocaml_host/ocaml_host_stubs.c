@@ -4460,13 +4460,16 @@ static int logseq_decode_jpeg_linux(const unsigned char *data, size_t data_lengt
   jpeg_create_decompress(&state->decoder);
   jpeg_mem_src(&state->decoder, data, data_length);
   jpeg_read_header(&state->decoder, TRUE);
-  state->decoder.out_color_space = JCS_RGB;
+  bool cmyk = state->decoder.jpeg_color_space == JCS_CMYK ||
+    state->decoder.jpeg_color_space == JCS_YCCK;
+  bool inverted_cmyk = cmyk && state->decoder.saw_Adobe_marker;
+  state->decoder.out_color_space = cmyk ? JCS_CMYK : JCS_RGB;
   jpeg_start_decompress(&state->decoder);
 
   size_t source_width = state->decoder.output_width;
   size_t source_height = state->decoder.output_height;
   int components = state->decoder.output_components;
-  if (!source_width || !source_height || (components != 1 && components != 3))
+  if (!source_width || !source_height || components != (cmyk ? 4 : 3))
     logseq_jpeg_fail(&state->error, "Unsupported JPEG dimensions or color channels");
   int orientation = logseq_jpeg_exif_orientation(data, data_length);
   int transpose = orientation >= 5;
@@ -4494,9 +4497,14 @@ static int logseq_decode_jpeg_linux(const unsigned char *data, size_t data_lengt
       logseq_jpeg_fail(&state->error, "Incomplete JPEG scanline data");
     for (size_t x = 0; x < source_width; x++) {
       const unsigned char *source = state->row + x * (size_t)components;
-      unsigned char red = source[0];
-      unsigned char green = components == 1 ? source[0] : source[1];
-      unsigned char blue = components == 1 ? source[0] : source[2];
+      unsigned char red = source[0], green = source[1], blue = source[2];
+      /* Adobe CMYK and YCCK store inverted components. */
+      if (cmyk) {
+        unsigned int black = inverted_cmyk ? source[3] : 255 - source[3];
+        red = ((inverted_cmyk ? red : 255 - red) * black + 127) / 255;
+        green = ((inverted_cmyk ? green : 255 - green) * black + 127) / 255;
+        blue = ((inverted_cmyk ? blue : 255 - blue) * black + 127) / 255;
+      }
       size_t dx, dy;
       switch (orientation) {
       case 2: dx = source_width - 1 - x; dy = y; break;
