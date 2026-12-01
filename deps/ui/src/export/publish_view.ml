@@ -410,6 +410,8 @@ let ghost_btn ctx =
    alternative; the eye icon is just a prop flip -> ~icon_signal *)
 let toggle_pw ctx =
   let st_sig = (Signal.value (st ctx)) in
+  let has_password =
+    Signal.map (fun (s : pst) -> Str_util.trim s.password <> "") st_sig in
   let pw_input ~key ~visible =
     let value_sig = Signal.map (fun (s : pst) -> s.password) st_sig in
     let on_input password =
@@ -417,23 +419,24 @@ let toggle_pw ctx =
     in
     let placeholder = I18n.t "publish/password-optional-placeholder" in
     if visible then
-      Ui_components.input ~key ~style_class:"ui__input" ~placeholder
+      Ui_components.input ~key ~grow:1 ~style_class:"ui__input" ~placeholder
         ~text_signal:value_sig ~on_input
         ~on_submit:(fun _ -> submit ctx) []
     else
-      Ui_components.secure_field ~key ~style_class:"ui__input" ~placeholder
+      Ui_components.secure_field ~key ~grow:1 ~style_class:"ui__input" ~placeholder
         ~text_signal:value_sig ~on_input
         ~on_submit:(fun _ -> submit ctx)
         []
   in
-  overlay ~key:"pub-pw-wrap" ~alignment:`trailing
+  (* Keep the visibility control mounted so typing the first character
+     does not trigger a structural patch while the field has focus. *)
+  row ~key:"pub-pw-wrap" ~cross:`center ~gap:8
     ~style_class:"ls-toggle-password-input"
-    [ reactive
+    [ reactive ~equal:Bool.equal
         (fun visible -> pw_input ~key:"pub-pw" ~visible)
         (Signal.map (fun (s : pst) -> s.visible) st_sig)
-    ; if_
-        ~test:
-          (Signal.map (fun (s : pst) -> Str_util.trim s.password <> "") st_sig)
+    ; Ui_parts.prop_signal Lui_protocol.OpacityValue has_password
+        (fun active -> if active then 1. else 0.)
         (Ui_parts.prop_signal Lui_protocol.AccessibilityLabel
            (Signal.map (fun (s : pst) -> s.visible) st_sig)
            (fun v ->
@@ -442,6 +445,7 @@ let toggle_pw ctx =
            (Ui_components.icon_button ~key:"pub-eye" ~variant:`ghost ~size:`sm
               ~label:(I18n.t "publish/show-password")
               ~style_class:"ui__button as-ghost"
+              ~disabled:(reactive not has_password)
               ~icon:(reactive
                    (fun (s : pst) ->
                      if s.visible then `app "eye-off" else `app "eye")
