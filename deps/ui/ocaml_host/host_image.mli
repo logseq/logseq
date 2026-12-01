@@ -5,7 +5,9 @@
    decode. No native decoder object is retained. *)
 val decode : bytes -> (Lui_scene.image, string) result
 
+val supports_publish_variants : bool
+
 (* Encode an orientation-correct thumbnail in the requested PNG, JPEG or WebP
-   format on macOS. [size] caps the longest edge without upscaling. Return
-   [None] for an animated source so the publisher can keep the original. *)
+   format. [size] caps the longest edge without upscaling. Return [None] when
+   the publisher should retain the original, for example for animated sources. *)
 val publish_variant : mime:string -> size:int -> bytes -> bytes option

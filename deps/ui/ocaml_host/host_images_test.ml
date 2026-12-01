@@ -214,6 +214,13 @@ let test_publish_image_variants () =
           let encoded = Option.get (Host_image.publish_variant ~mime ~size source) in
           let label = Printf.sprintf "%s @%d" mime size in
           check (label ^ " has the advertised format") (matches_format encoded);
+          let encoded =
+            if Sys.win32 && mime = "image/webp" then
+              (* WIC display decoding can require the optional Windows WebP
+                 extension. Publishing supplies its own WebP decoder. *)
+              Option.get (Host_image.publish_variant ~mime:"image/png" ~size:1600 encoded)
+            else encoded
+          in
           check_dimensions (label ^ " preserves aspect ratio") encoded size height)
         [1024, 512; 1600, 800])
     [ "image/png", (fun b -> Bytes.starts_with ~prefix:(bytes_of_hex "89504e470d0a1a0a") b)
@@ -233,12 +240,32 @@ let test_publish_image_variants () =
     ; "414e4d4628000000000000000000010000000000640000025650384c0f0000002f010000000710fd8ffe0722a2ff0100"
     ; "414e4d4628000000000000000000010000000000640000005650384c0f0000002f0100000007d0ff88fe0722a2ff0100" ]) in
   List.iter (fun (mime, source) ->
-      check ("Publishing skips still variants for animated " ^ mime)
-        (Host_image.publish_variant ~mime ~size:1024 source = None))
-    ["image/png", animated_png; "image/webp", animated_webp]
+      if Sys.win32 then (
+        let encoded = Option.get (Host_image.publish_variant ~mime ~size:1024 source) in
+        let png = if mime = "image/png" then encoded else
+            Option.get (Host_image.publish_variant ~mime:"image/png" ~size:1024 encoded) in
+        check_dimensions ("Publishing flattens animated " ^ mime) png 2 1
+      ) else
+        check ("Publishing skips still variants for animated " ^ mime)
+          (Host_image.publish_variant ~mime ~size:1024 source = None))
+    ["image/png", animated_png; "image/webp", animated_webp];
+  if Sys.win32 then (
+    (* The default PNG image is red and precedes the green animation frame. *)
+    let with_poster = bytes_of_hex (String.concat ""
+      [ "89504e470d0a1a0a0000000d4948445200000002000000010806000000f4227f8a000000086163544c0000000200000000f3"
+      ; "8d93700000001149444154789c63fccfc0f09f81818101000d050200e0076b020000001a6663544c00000000000000020000"
+      ; "000100000000000000000001000a0000f929b679000000156664415400000001789c6364f8cff09f81818101000c06020083"
+      ; "a7474c0000001a6663544c00000002000000020000000100000000000000000001000a000014bf6590000000156664415400"
+      ; "000003789c636460f8ff9f81818101000b070200a74105ac0000000049454e44ae426082" ]) in
+    let encoded = Option.get (Host_image.publish_variant ~mime:"image/png" ~size:1024 with_poster) in
+    check "Publishing starts APNG at its animation frame when it has a distinct poster"
+      (match Host_image.decode encoded with
+       | Ok image -> Bytes.sub_string image.Lui_scene.ipix 0 4 = "\000\255\000\255"
+       | Error _ -> false)
+  )
 
 let () = begin
-  if Host_platform.is_macos then test_publish_image_variants ();
+  if Host_image.supports_publish_variants then test_publish_image_variants ();
   let errors=ref [] in
   let expect message condition=if not condition then errors:=message::!errors in
   let colors=[|(240,20,30);(20,220,40);(30,40,230);(230,220,30)|] in

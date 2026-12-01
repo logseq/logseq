@@ -110,7 +110,12 @@ OCaml/MinGW opam switch, Node.js with the
 repository's JavaScript dependencies installed, Python 3, Git Bash, and
 `pkg-config` on `PATH`. Set `SDL3_DIR` to the SDL3 MinGW x64 SDK directory
 that contains `bin/SDL3.dll`. Keep Git Bash ahead of the WSL Bash shim on
-`PATH` for the Dune rules. The pinned LUI SDK includes the Windows UI
+`PATH` for the Dune rules. Set `LIBWEBP_DIR` to the MinGW x64 libwebp SDK
+prefix, such as the extracted `mingw64` directory from the MSYS2
+`mingw-w64-x86_64-libwebp` package. The package builder adds its
+`lib/pkgconfig` to the build environment. For direct Dune builds and tests,
+add that directory to `PKG_CONFIG_PATH` alongside the SDL3 configuration.
+The pinned LUI SDK includes the Windows UI
 Automation, DirectWrite, and WebView2 fixes from
 [LUI #446](https://github.com/logseq/lui/pull/446),
 [LUI #447](https://github.com/logseq/lui/pull/447), and
@@ -129,6 +134,12 @@ the worker and DLLs in `bin` and the assets in the sibling `Resources`
 directory. WebView2 overlays require the Microsoft Edge WebView2 Runtime.
 Windows image decoding uses WIC. WebP, AVIF, and HEIC availability depends
 on the WIC codecs installed on the system.
+
+Responsive publishing uses WIC for PNG and JPEG and statically links
+libwebp for WebP. Publishing works without an installed WebP extension.
+The host applies source orientation, caps the longest edge to the requested
+size without upscaling, and converts embedded ICC profiles to sRGB.
+APNG and animated WebP variants use the first animation frame.
 
 At startup the Windows host registers the Inter and KaTeX font files in
 `Resources/fonts` with an app-private DirectWrite collection. The native
