@@ -3855,6 +3855,15 @@ let () =
               Some (Input.Text_input "")
             | converted, _ -> converted
         in
+        let input =
+          if Atomic.get renderer_reload_pending then
+            match input with
+            | Some (Input.Move _ | Input.Button_down _ | Input.Button_up _
+                   | Input.Wheel _ | Input.Wheel_mods _ | Input.Key_down _
+                   | Input.Text_input _ | Input.Text_editing _ | Input.Paste _) -> None
+            | _ -> input
+          else input
+        in
         let webview_handled = event.window_id = Sdl.get_window_id !win
           && Host_webviews.forward_sdl_event webviews
                ~hit_path:(fun ~x ~y -> dom_hit_path ~x:(window_to_layout x) ~y:(window_to_layout y) ())
