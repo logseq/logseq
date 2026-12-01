@@ -5564,7 +5564,7 @@ CAMLprim value logseq_native_media_frame(value handle_v, value seen_generation_v
   caml_failwith("Native HTTP audio has no video frames");
 }
 
-#elif !defined(__linux__)
+#elif !defined(__linux__) && !defined(_WIN32)
 
 CAMLprim value logseq_native_media_open(value source_v, value video_v) {
   caml_failwith("Native media playback is unsupported on this platform");
