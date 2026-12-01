@@ -1155,8 +1155,7 @@ let set_tags_dlg s current =
         Js.Promise.resolve ()) |> Js.Promise.catch (fun _ ->
           if current () then Toast.error (I.t "view/error"); Js.Promise.resolve ()))
 
-(* Keep the selection column available while bulk actions cover the header. *)
-let action_bar ?(in_table_header = false) inst : t =
+let action_bar ?header_inset inst : t =
  fun ctx parent ->
   let scope = ctx.Lui_ui.ui_scope in
   let isig = sig_of inst in
@@ -1199,9 +1198,9 @@ let action_bar ?(in_table_header = false) inst : t =
             | _ -> ())) [])] in
   let placement =
     let open Ui_components.Prop in
-    if in_table_header then
-      [ position `absolute; inset_left 32.; inset_top 1.; z_index 9 ]
-    else [ margin_left 32; margin_top 1 ]
+    match header_inset with
+    | Some left -> [ position `absolute; inset_left left; inset_top 1.; z_index 9 ]
+    | None -> [ margin_left 32; margin_top 1 ]
   in
   if_
     ~test:(reactive (fun s -> selected_row_count s > 0) isig)
@@ -1598,14 +1597,29 @@ let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false)
 (* the header — one static mount per body snapshot; sort arrow is a
    reactive prop off the inst signal *)
 let table_header ?rows inst cols : t =
+  let is_select c = c.V.c_id = "select" in
   let cell_item c =
     let cell = header_cell ?rows inst c in
-    if c.V.c_id = "select" then
+    if is_select c then
       box ~accessibility_identifier:"Select" [ cell ]
     else box [ cell ]
   in
   let pinned, free =
     List.partition (fun c -> is_pinned (V.get inst) c) cols
+  in
+  let selection, pinned = List.partition is_select pinned in
+  let selection_width =
+    List.fold_left (fun width c -> width + column_size c) 0 selection |> float_of_int
+  in
+  let sticky_group ~left ~layer cells =
+    Ui_components.with_props
+      [ Ui_components.Prop.position `sticky
+      ; Ui_components.Prop.inset_left left
+      ; Ui_components.Prop.z_index layer ]
+      (row ~style_class:"sticky-columns"
+         ~background:
+           "var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
+         cells)
   in
   let add_property =
     if Ui_services.env_publishing () then None else show_add_property inst
@@ -1647,22 +1661,23 @@ let table_header ?rows inst cols : t =
     row ~grow:1. items
   in
   Ui_components.with_props
-    [ Ui_components.Prop.padding_top 1
+    [ Ui_components.Prop.position `relative
+    ; Ui_components.Prop.padding_top 1
     ; Ui_components.Prop.padding_bottom 1
     ; Ui_components.Prop.shadow
         "inset 0 1px 0 hsl(var(--border)), inset 0 -1px 0 hsl(var(--border))" ]
   (row ~style_class:"ls-table-header" ~cross:`center ~height:34
     ~background:
       "var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
-    [ Ui_components.with_props
-        [ Ui_components.Prop.position `sticky
-        ; Ui_components.Prop.inset_left 0.
-        ; Ui_components.Prop.z_index 8 ]
-        (row ~style_class:"sticky-columns"
-           ~background:
-             "var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
-           (List.map cell_item pinned @ [ dnd_described "0"; dnd_live "0" ]))
-    ; free_row ])
+    ((match selection with
+      | [] -> []
+      | _ -> [ sticky_group ~left:0. ~layer:10 (List.map cell_item selection) ])
+     @ [ sticky_group ~left:selection_width ~layer:8
+           (List.map cell_item pinned @ [ dnd_described "0"; dnd_live "0" ])
+       ; free_row
+       (* Keep actions ahead of the body in focus order. They scroll with
+          the header so narrow panes can reach its trailing actions. *)
+       ; action_bar ~header_inset:selection_width inst ]))
 
 (* footer add-new-row (cljs: property-objects always; class-objects for
    non-private classes; all-pages/query never) *)
@@ -1705,19 +1720,10 @@ let retains_flat_table inst (s : V.vstate) =
          Virt_list.enabled ~virtualize:true count || List.length rows < count
      | _ -> false
 
-let table_viewport ?grow inst content =
-  Ui_components.with_props [ Ui_components.Prop.position `relative ]
-    (overlay ~style_class:"ls-table" ?grow ~min_width:0 ~alignment:`top_leading
-       [ content
-       (* Keep the actions above the property headers and leave the
-          first 32 px clear for Select all. *)
-       ; action_bar ~in_table_header:true inst ])
-
 let table_el ?(paginate = false) inst (s : V.vstate) : t =
   let cols = visible_columns s in
-  table_viewport ~grow:1. inst
-    (* .ls-table-rows font sweep migrated to props *)
-    (
+  box ~style_class:"ls-table" ~grow:1.
+    [ (* .ls-table-rows font sweep migrated to props *)
       Ui_components.with_props
         [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.line_height "1.25rem" ]
@@ -1740,7 +1746,7 @@ let table_el ?(paginate = false) inst (s : V.vstate) : t =
                           [ ("data-testid", "virtuoso-item-list") ]
                         [ row_stream ~paginate ~live_rows:(retains_flat_table inst s)
                             inst cols (all_row_uuids s) ] ] ]
-            ; add_row_footer inst ]) ]))
+            ; add_row_footer inst ]) ]) ]
 
 (* cljs renders a full inner view-table per group — its own column
    header row plus the group's rows *)
@@ -1748,7 +1754,8 @@ let grouped_table ?(paginate = false) inst ~rows : t =
  fun ctx parent ->
   let s = V.get inst in
   let cols = visible_columns s in
-  (table_viewport inst (Ui_components.with_props
+  box ~style_class:"ls-table"
+    [ Ui_components.with_props
         [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.line_height "1.25rem" ]
         (scroll ~orientation:`horizontal
@@ -1763,7 +1770,7 @@ let grouped_table ?(paginate = false) inst ~rows : t =
                 [ row_stream ~paginate ~clip_rows:false inst cols rows ]
             ])
         ]
-    )))
+    )]
     ctx parent
 
 (* ---------- list + gallery ---------- *)

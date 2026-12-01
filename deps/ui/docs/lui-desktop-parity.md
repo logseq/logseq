@@ -140,15 +140,21 @@ Web viewport, the unpinned headers are covered even at maximum scroll.
 Both runtimes expose Unpin in the pinned column menu to recover those
 controls.
 
-The selection toolbar is anchored to the viewport above the property
-headers, with the first 32 pixels reserved for Select all. This preserves
-the bulk actions when user-pinned columns would cover them. Earlier
-shared Web and the first native sticky candidate both hid Set tags and
-Copy behind PinCode even at the left edge. In the revised macOS
-SDL3/Metal candidate, Set tags opened at both x=0 and +220 in the grouped
-fixture. On Pages, Select all selected four rows and Unset property opened
-its chooser at +220 in macOS and Chromium. Master Chromium put its
-toolbar over Select all at the same offset.
+The selection toolbar scrolls with the header and paints above pinned
+properties. The separately pinned Select all control paints above the
+toolbar. Earlier shared Web and the first native sticky candidate both
+hid Set tags and Copy behind PinCode at the left edge. A viewport-anchored
+prototype made the toolbar follow body rows in tab order and kept its
+trailing Delete button outside a 336 px pane at every scroll position.
+In the revised Chromium candidate, Tab reached Set tags before any body
+row and Delete took pointer hits at +100 and +220 in that pane. In the
+338-point macOS SDL3/Metal pane, Tab reached Set tags before the body
+and Delete took the pointer at +220. At +220 in the wider Pages fixture,
+Select all selected four rows and Unset property opened its chooser in
+both runtimes. Master Chromium put its toolbar over Select all at that
+offset. Grouped tables share a trigger key across groups, so opening
+Unset property can render a chooser in each group. The original shared
+Web source also mounts those triggers with the same key.
 
 Grouped sequential keyboard focus can still move to a link occluded by
 pinned cells. Both native and current Chromium Web reproduced this at
