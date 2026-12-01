@@ -933,60 +933,70 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
 
 and expand_block_retracts_to_descendants (db : db) (tx_data : Wire.t list)
     : Wire.t list =
-  let explicit_retracts =
-    List.filter_map
+  let roots =
+    List.map
       (fun item ->
-         match item with
-         | Wire.Array [ op; e ] | Wire.List [ op; e ]
-           when op = Wire.keyword "db/retractEntity" || op = Wire.keyword "db.fn/retractEntity" -> (
-             match entity_of_wire_ref db e with
-             | Some ent -> Some ent.id
-             | None -> None)
-         | _ -> None)
+         let root =
+           match item with
+           | Wire.Array [ op; e ] | Wire.List [ op; e ]
+             when op = Wire.keyword "db/retractEntity" || op = Wire.keyword "db.fn/retractEntity" ->
+               entity_of_wire_ref db e
+           | _ -> None
+         in
+         item, root)
       tx_data
   in
-  (* cljs block-descendants: (sort-by :block/order (:block/_raw-parent b))
-     — raw children incl. closed-value/created-from-property, order-sorted.
-     visited guards parent cycles (a moved block can temporarily close a
-     loop while an ancestor is selected). *)
-  let visited = Hashtbl.create 16 in
-  let rec descendants (block : entity) : entity list =
-    Ldb.sort_by_order (Ldb.ref_ents block "block/_parent")
-    |> List.concat_map (fun child ->
-           if Hashtbl.mem visited child.id then []
-           else begin
-             Hashtbl.add visited child.id ();
-             child :: descendants child
-           end)
+  let explicit_retracts =
+    List.fold_left
+      (fun ids (_, root) ->
+         match root with Some e -> Int_set.add e.id ids | None -> ids)
+      Int_set.empty roots
   in
-  let descendants block =
-    Hashtbl.add visited block.id ();
-    descendants block
+  let visited = Hashtbl.create 16 in
+  let children e = Ldb.sort_by_order (Ldb.ref_ents e "block/_parent") in
+  let rec descendants pending acc =
+    match pending with
+    | [] -> List.rev acc
+    | child :: rest when Hashtbl.mem visited child.id -> descendants rest acc
+    | child :: rest ->
+        Hashtbl.add visited child.id ();
+        let acc = if Int_set.mem child.id explicit_retracts then acc else child :: acc in
+        descendants (children child @ rest) acc
+  in
+  let expanded =
+    List.map
+      (fun (item, root) ->
+         let detached_candidates =
+           match root with
+           | Some root ->
+               Hashtbl.replace visited root.id ();
+               descendants (children root) []
+           | None -> []
+         in
+         item, detached_candidates)
+      roots
+  in
+  let detached =
+    List.concat_map (fun (_, es) -> List.map (fun e -> e.id) es) expanded
+    |> Delete_blocks.detached_wire_ids db ~tx_ops_of_tx_data:Db_transact.tx_ops_of_tx_data tx_data
+    |> Int_set.of_list
   in
   List.concat_map
-    (fun item ->
-       match item with
-       | Wire.Array [ op; e ] | Wire.List [ op; e ]
-         when op = Wire.keyword "db/retractEntity" || op = Wire.keyword "db.fn/retractEntity" -> (
-           match entity_of_wire_ref db e with
-           | Some root ->
-               descendants root
-               |> List.filter (fun ent ->
-                      not (List.mem ent.id explicit_retracts))
-               |> List.map (fun ent ->
-                      let ref_v =
-                        match
-                          Datascript.entity_attr ent "block/uuid"
-                        with
-                        | Some (One_value (Uuid u)) ->
-                            Wire.Array [ Wire.keyword "block/uuid"; Wire.Uuid u ]
-                        | _ -> Wire.Int ent.id
-                      in
-                      Wire.Array [ Wire.keyword "db/retractEntity"; ref_v ])
-               |> fun ds -> ds @ [ item ]
-           | None -> [ item ])
-       | _ -> [ item ])
-    tx_data
+    (fun (item, es) ->
+       List.filter_map
+         (fun ent ->
+            if Int_set.mem ent.id detached then
+              let ref_v =
+                match Datascript.entity_attr ent "block/uuid" with
+                | Some (One_value (Uuid u)) ->
+                    Wire.Array [ Wire.keyword "block/uuid"; Wire.Uuid u ]
+                | _ -> Wire.Int ent.id
+              in
+              Some (Wire.Array [ Wire.keyword "db/retractEntity"; ref_v ])
+            else None)
+         es
+       @ [ item ])
+    expanded
 
 (* ---- reverse / rebase ---- *)
 

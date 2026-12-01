@@ -312,7 +312,7 @@ let block_subtree_entities (root : entity) : entity list =
   go [ root ] Int_set.empty []
 
 (* delete-blocks/expand-delete-blocks-tx *)
-let expand_delete_blocks_tx db (txs : Wire.t list) (tx_meta : tx_meta)
+let expand_delete_blocks_tx db (txs : Wire.t list) (tx_meta : tx_meta) ~tx_ops_of_tx_data
     : Wire.t list =
   let outliner_op =
     match List.assoc_opt "outliner-op" tx_meta with
@@ -333,9 +333,10 @@ let expand_delete_blocks_tx db (txs : Wire.t list) (tx_meta : tx_meta)
     let subtree_tx =
       retracted_entities db txs
       |> List.filter block_entity
-      |> List.map block_subtree_entities
-      |> List.concat
-      |> List.map (fun e -> vec [ kw "db/retractEntity"; Wire.Int e.id ])
+      |> List.concat_map block_subtree_entities
+      |> List.map (fun e -> e.id)
+      |> Delete_blocks.detached_wire_ids db ~tx_ops_of_tx_data txs
+      |> List.map (fun id -> vec [ kw "db/retractEntity"; Wire.Int id ])
     in
     (* cljs (distinct (concat txs subtree-tx)) *)
     Common_util.distinct_by (fun x -> x) (txs @ subtree_tx)
@@ -765,7 +766,7 @@ let transact (conn : conn) (tx_data : Wire.t list) (tx_meta : tx_meta)
     : tx_report option =
   let tx_data = normalize_tx_data tx_data in
   let db = Datascript.db conn in
-  let tx_data = expand_delete_blocks_tx db tx_data tx_meta in
+  let tx_data = expand_delete_blocks_tx db tx_data tx_meta ~tx_ops_of_tx_data in
   let delete_blocks_tx = update_refs_history db tx_data in
   let tx_data = tx_data @ delete_blocks_tx in
   match tx_data with
