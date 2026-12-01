@@ -57,6 +57,36 @@ let () =
   check "Matrix delimiters should use the font for the measured delimiter size"
     (delimiters = [ "KaTeX_Size3"; "KaTeX_Size3" ])
 
+let () =
+  let layout = math_layout "\\xrightarrow[long\\ label]{k}" in
+  let shaft = List.find_map
+      (function Native_katex.Svg part -> Some part | _ -> None)
+      layout.items |> Option.get in
+  let label_x value = List.find_map
+      (function Native_katex.Text part when part.text = value -> Some part.x | _ -> None)
+      layout.items |> Option.get in
+  let label_width = (math_layout "\\scriptstyle longlabel").Native_katex.width in
+  check "Arrow labels should use script-size padding, explicit space and centered rows"
+    (Float.abs (shaft.sw -. label_width -. 0.875) < 0.000001
+     && Float.abs (label_x "l" -. shaft.sx -. 0.35) < 0.000001
+     && label_x "k" > shaft.sx +. shaft.sw /. 3.)
+
+let () =
+  List.iter
+    (fun (tex, glyphs, font) ->
+      let layout = math_layout tex in
+      let fonts = List.filter_map
+          (function
+            | Native_katex.Text part when List.mem part.text glyphs -> Some part.font
+            | _ -> None)
+          layout.items in
+      check "Stacked delimiter pieces should use the font that matches their connectors"
+        (fonts = List.map (fun _ -> font) glyphs))
+    [ "\\Bigg\\uparrow", [ "⏐"; "↑" ], "KaTeX_Size1"
+    ; "\\left\\{\\begin{matrix}a\\\\b\\\\c\\\\d\\\\e\\\\f\\end{matrix}\\right.",
+      [ "⎩"; "⎨"; "⎧" ], "KaTeX_Size4"
+    ]
+
 let () = Native_embed.with_entry_lock (fun () ->
   let previous_host = !Host.host_op in
   Fun.protect ~finally:(fun () -> Host.host_op := previous_host) (fun () ->
