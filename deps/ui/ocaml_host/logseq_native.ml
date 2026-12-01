@@ -944,7 +944,11 @@ let () =
     let w, _ = !window_size and dw, _ = !window_pixels in
     let backing = Float.max 0.01 (float dw /. float (max 1 w)) in
     let display_scale =
-      if x11 then begin
+      if Sys.win32 then
+        (* SDL window coordinates are pixels on Windows. The drawable ratio
+           therefore does not include the monitor's content scale. *)
+        Sdl3.Categories.Video.Window.get_display_scale !win
+      else if x11 then begin
         (* XRandR removal can leave SDL's cached window scale unchanged.
            Use the display under the window from SDL's current topology. *)
         let open Sdl3.Categories.Video in
@@ -958,7 +962,7 @@ let () =
     to_layout w, to_layout h
   in
   let backing, scale = window_scales () in
-  if scale <= 0. then failwith ("Initial X11 window display scale: " ^ Sdl.get_error ());
+  if scale <= 0. then failwith ("Initial window display scale: " ^ Sdl.get_error ());
   let initial_layout_width, initial_layout_height =
     layout_size ~backing ~scale !window_size in
   let dw, dh = !window_pixels in
@@ -2337,7 +2341,7 @@ let () =
         if display_scale > 0. then display_scale
         else begin
           (* A display can be unavailable during a topology change. *)
-          warn "X11 display scale unavailable; retaining %.2f" !scale_cell;
+          warn "Window display scale unavailable; retaining %.2f" !scale_cell;
           !scale_cell
         end
       in
@@ -3864,22 +3868,12 @@ let () =
         Option.map (linux_editor_snapshot id) (Native_embed.editor_model bid)
       else None)
   in
-  let ax_scale = ref (1., 1.) in
-  let update_ax_scale () =
-    let w, h = Sdl.get_window_size !win in
-    let pw, ph = Sdl.get_window_size_in_pixels !win in
-    ax_scale :=
-      (float pw /. (float (max 1 w) *. !scale_cell),
-       float ph /. (float (max 1 h) *. !scale_cell))
-  in
+  (* The scene and Windows UI Automation both use physical client pixels. *)
   let windows_ax_rect (frame : Lui_scene.rect) =
-    let sx, sy = !ax_scale in
-    Lui_ax_windows.{ x = frame.x *. sx; y = frame.y *. sy;
-                     w = frame.w *. sx; h = frame.h *. sy }
+    Lui_ax_windows.{ x = frame.x; y = frame.y; w = frame.w; h = frame.h }
   in
   let ax_window =
     if Sys.win32 then begin
-      update_ax_scale ();
       let frame_of id = Some (windows_ax_rect (ax_frame (ax_rect_node id))) in
       Some (Lui_ax_windows.attach ~frame_of ~pressable:ax_pressable a11y
         (native_ax_window (Sdl.get_window_id !win)))
@@ -4053,7 +4047,6 @@ let () =
           changed
         | None, Some bridge -> Lui_ax_windows.sync bridge
         | None, None -> [] in
-      if Sys.win32 then update_ax_scale ();
       let focus =
         let id = Ui.focused ui in
         if id <> 0 && Option.is_some (Lui_a11y.find a11y id) then Some id else None
