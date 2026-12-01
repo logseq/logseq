@@ -56,7 +56,7 @@ These differences are deliberate desktop-host behavior. They should not be count
 | High | CJK IME composition in block editing | Journal blocks accepted committed IME text but showed only a caret while composition was active; the visible inline preedit that web/native text input provides was missing. | The host now bridges SDL composition updates into the existing `logseq-editor` composition contract, routes IME commits through composition end/cancel instead of ordinary insertion, and prevents IME-owned keydowns from leaking into editor DOM-key handling. | Pass: real macOS Pinyin validation showed inline `ni hao`/`zhong wen` preedit in a journal block, exact single commits for `你好`/`中文`, correct composition Backspace and Escape cancellation, Enter committing raw `ceshi` in place without creating an extra block, normal mixed ASCII/CJK text, and ordinary Enter still creating a new block outside composition. |
 | High | Native text clarity | Small journal text looked bloated/fuzzy because glyph coverage was composited without output-gamma correction and CoreText's light-ink coverage gain was also applied to near-black text. | The earlier scene gamma fix ([lui#418](https://github.com/logseq/lui/pull/418)) improved clarity. The macOS host now composites display-encoded coverage derived from CoreText using the default scene gamma ([lui#473](https://github.com/logseq/lui/pull/473)). Linux and Windows keep their existing scene gamma and rasterizers. | Pass for body text in both macOS themes. See [Outline and titlebar measurements](#outline-and-titlebar-measurements). |
 | High | Linux native text clarity | Linux native text used grayscale-only antialiasing, making bundled Inter look thinner and less crisp than browser subpixel text at scale 1. | Linux now consumes LUI horizontal RGB subpixel coverage for monochrome glyphs while preserving color-font bitmaps. Horizontal RGB is the current assumption; users on BGR or rotated panels who see color fringes can set `LUI_TEXT_ANTIALIAS=gray` before startup to restore grayscale rendering. | Pass: isolated Linux SDL validation showed correctly tinted subpixel text in light and dark themes across GL and raster backends, correct emoji colors, and a working grayscale fallback. |
-| High | Live resize presentation | Cocoa live resize starved SDL event delivery, so the host could composite stale stretched frames and transiently expose black edges, especially during vertical resize. | The macOS Metal path now repaints from the display-link live-resize callback while SDL is blocked in its runtime-lock-releasing wait, then rethrows any callback failure on the main loop. | Pass: real SDL/Metal validation showed continued GPU submissions at about 56-58/s during vertical/diagonal drags; no black-edge or stale-stretch regression reproduced on the test display. |
+| High | Live resize presentation | Cocoa live resize starved SDL event delivery, so the host could composite stale stretched frames and transiently expose black edges, especially during vertical resize. | The macOS Metal path repaints from the display-link live-resize callback while SDL is blocked in its runtime-lock-releasing wait, then rethrows any callback failure on the main loop. | Partial pass. The black edge did not reproduce, and diagonal drags can still briefly stretch the content. See [macOS live resize follow-up](#macos-live-resize-follow-up). |
 | Medium | Tooltip stability | Native element snapshots reported `connected=true` forever, so tooltip timers could measure/show against stale detached nodes after UI refreshes. | Native DOM snapshots now ask the embedding runtime whether their node is still live; unresolved bare ref handles keep browser-like optimistic connectedness. | Pass: toggle-sidebar tooltip appeared after the normal delay, remained stable, switched/hid correctly, re-armed after UI refresh, and typing continued to work. |
 | Medium | Built-in query disclosure | Built-in journal queries used static chevrons and instant mount/unmount rather than master foldable animation. | They now use shared foldable structure, 200ms grid/opacity animation on web, rotating caret, hover visibility, and delayed unmount; hosts without CSS animations collapse immediately. | Pass: browser recording showed progressive expansion/collapse, stable rapid toggles, caret rotation, and interactive results. |
 | High | View toolbar popup dismissal | Filter/sort/view-type/more popups closed and immediately reopened when their trigger was pressed again. | These anchored toolbar popups now opt into trigger toggling instead of unconditional reopen. | Pass: browser validation for all four triggers, outside dismissal, and item selection. |
@@ -268,16 +268,49 @@ the heading box in the earlier Metal capture. The remaining dark gap comes
 from the mixed h2 edge. At y=447 the maximum channel delta was 39 on
 Metal and 2 in Chromium, while both had strong ink at y=448.
 
-An offline CoreText probe reconstructed the atlas glyph masks at the new
-positions. Disabling font smoothing increased the pixel error against
-Chromium refactor in both themes for Pages and all three sampled headings.
-A fixed black reference with smoothing reduced the error for some h2
-samples and increased it for dark Pages and plain h3. The native host
-continues to composite platform-produced glyph masks from its atlas.
-Equivalent font files and closer baseline placement still allow
-rasterizer-specific antialiasing and coverage. This runtime comparison
-covers macOS at 1×. Linux, Windows and higher-DPR native rendering remain
-unverified.
+### macOS glyph coverage follow-up
+
+On the macOS SDL/Metal 1× fixture, reconstructing Pages and three headings
+from the atlas in sRGB matched all 37,730 screenshot pixels across both
+themes. Drawing directly with CoreText using the actual foreground and
+background still produced the 39-level dark h2 edge at y=447, before
+atlas extraction. Chromium was at 2. The build used
+[Logseq `113fcf3844`][macos-parity-logseq] and [LUI `7ab3514669`][macos-parity-lui].
+
+In the offline probe, changing both coverage extraction and blending to
+linear RGB reduced the edge only to 38 and increased fixed-crop Pages RGB
+error against Chromium from 9,515 to 10,390 in light mode and from 11,542 to
+11,645 in dark mode. These are sums of absolute channel differences.
+Disabling font smoothing removed the edge and increased the error for Pages
+and all three sampled headings. A fixed black reference with smoothing
+reduced the error for some h2 samples and increased it for dark Pages and
+plain h3. The result covers the 1× fixture, with CoreText rasterization and
+the bitmap atlas still in use.
+
+[macos-parity-logseq]: https://github.com/logseq/logseq/commit/113fcf3844ff69e7d4eda3c9578e0b9f761e3141
+[macos-parity-lui]: https://github.com/logseq/lui/commit/7ab3514669e0eb82b7e3f6e4475b8c6f8b0efba6
+
+### macOS live resize follow-up
+
+On the same SDL/Metal build, vertical, horizontal and diagonal drags showed
+no black edge. A 60 fps recording caught a diagonal drag briefly changing
+the title width from 265 to 258 and back to 265 px alongside the sidebar and
+outline. The restored 1280×960 screenshot matched the starting PNG
+byte-for-byte.
+
+A same-binary comparison scanned three matched drag passes. It measured
+ink bounding boxes below grayscale level 105 in fixed crops of the title,
+Pages label and outline guide. Relative to the idle capture, a scaling
+candidate required a title width change of at least 2 px plus either a
+title-top or Pages width/top change of at least 1 px or a guide width
+change of at least 2 px. This flagged 3 of 2,222 default frames and 197 of
+2,247 frames with a scratch Core Animation transaction-based presentation
+path. A crop had no detectable ink in another 463 experimental frames.
+
+One experimental capture still showed a 310 px title at about 655 ms
+after mouse-up even though the window was back at 1280×960. Both paths
+eventually restored the same idle frame. The experiment was discarded, and
+the presentation timing of the original one-frame stretch remains unresolved.
 
 ## Additional runtime smoke results after the fixes
 
