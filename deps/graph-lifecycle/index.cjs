@@ -557,7 +557,7 @@ function sameTarget(first, second) {
     .every(([key, value]) => second[key] === value);
 }
 
-async function upgradeGraph(ctx, revision, initialScan, registeredOnly, observedTarget) {
+async function upgradeGraph(ctx, revision, initialScan, registeredOnly) {
   const retired = [];
   const deadline = Date.now() + 30000;
   const checkDeadline = () => {
@@ -565,7 +565,7 @@ async function upgradeGraph(ctx, revision, initialScan, registeredOnly, observed
   };
   let waitingTicket;
   let publicationDeadline;
-  let generation = observedTarget?.generation;
+  let generation;
   let scan = initialScan;
   for (;;) {
     checkDeadline();
@@ -577,7 +577,6 @@ async function upgradeGraph(ctx, revision, initialScan, registeredOnly, observed
       generation = current.generation;
       retired.push(...await legacy.retireGraph(ctx, current, scan));
       const { targets } = await discover(ctx, current, scan, registeredOnly);
-      if (observedTarget && !targets.some(target => sameTarget(observedTarget, target))) return [];
       const available = ownershipAvailable(ctx);
       const live = [];
       for (const target of targets) {
@@ -792,24 +791,26 @@ async function cancelStartup(ctx, record) {
     writeJSON(ctx.stateFile, current);
   });
 }
-async function startGraph(options) {
-  const { storage, repo, script, owner = 'cli', createEmpty = false, generation, extraArgs = [], revision } = options;
+async function startGraph({ storage, repo, script, owner = 'cli', createEmpty = false, generation, extraArgs = [], revision }) {
   const ctx = context(storage, repo);
   // Capture the instance before queuing for exclusion, not after a delete/recreate.
   const observed = snapshot(storage, repo)?.generation;
   let created;
-  try {
-    const record = await withLease(ctx, 'start', async () => {
+  const startOrJoin = (previous, outdated) =>
+    withLease(ctx, 'start', async () => {
       const current = state(ctx);
-      requireAvailable(ctx, current, generation || observed);
+      requireAvailable(ctx, current, previous?.generation || generation || observed);
       await legacy.retireGraph(ctx, current);
       const { targets } = await discover(ctx, current);
       const available = ownershipAvailable(ctx);
       const live = targets.filter(target => pidExists(target.pid) && (!available || pending(target)));
       if (!available && !live.length) fail('Graph ownership is locked without a registered worker', 'repo-locked');
       if (live.length > 1) fail('Multiple live graph workers', 'server-start-failed');
-      if (live.length) return live[0];
-      for (const target of targets) await terminate(ctx, target, false);
+      const existing = live[0];
+      if (existing && (!outdated || !sameTarget(outdated, existing))) return existing;
+      if (previous && !existing) fail('Worker stopped before becoming ready', 'server-start-failed');
+      // Retire only the verified worker and register its successor under the same lease.
+      for (const target of targets) await terminate(ctx, target, false, target === existing);
       await cleanup(ctx, current, targets);
       const ticket = id();
       const args = [script, '--repo', `logseq_db_${ctx.repo}`, '--root-dir', ctx.root, '--graphs-dir', ctx.graphsDir, '--lifecycle-dir', ctx.lifecycleDir, '--owner-source', owner,
@@ -838,30 +839,36 @@ async function startGraph(options) {
       created = spawned;
       return spawned;
     });
+  try {
+    let record = await startOrJoin();
     // The wall clock jumps across system sleep, so budget only the time each poll observed.
     let budget = 30000;
     let last = Date.now();
     for (;;) {
-      checkAdmission({ ...ctx, ...record });
-      if (!pidExists(record.pid)) fail('Worker exited before becoming ready', 'server-start-failed');
-      const runtime = readRuntime(ctx, record);
-      const port = runtime?.port || record.port;
-      if (port) {
-        let value;
-        try {
-          value = await health(ctx, record, port, Math.max(1, Math.min(budget, HEALTH_PROBE_BUDGET)));
-        } catch (error) {
-          if (!ignorableDiscoveryError(error)) throw error;
-          if (budget <= 0) throw contextualError(error, { phase: 'startup-health', repo: ctx.repo, pid: record.pid, port });
-        }
-        if (value?.status === 'ready') {
-          // A concurrent start may still be opening the graph. Use the same
-          // readiness check to discover its revision before considering retirement.
-          if (!created && revision && value.revision !== revision) {
-            await upgradeGraph(ctx, revision, publicationScan(), true, { ...record, port });
-            return startGraph({ ...options, generation: record.generation, revision: undefined });
+      const current = readJSON(ctx.stateFile);
+      requireAvailable(ctx, current, record.generation);
+      const stillRegistered = registered(current, record);
+      if (!stillRegistered || !pidExists(record.pid)) {
+        if (created || !revision)
+          fail(stillRegistered ? 'Worker exited before becoming ready' : 'Worker admission registration changed', 'server-start-failed');
+        // An upgrade may have replaced the worker while this caller was polling it.
+        // Rejoin under the lease so an explicit stop cannot cause a new spawn.
+        record = await startOrJoin(record);
+      } else {
+        const runtime = readRuntime(ctx, record);
+        const port = runtime?.port || record.port;
+        if (port) {
+          let value;
+          try {
+            value = await health(ctx, record, port, Math.max(1, Math.min(budget, HEALTH_PROBE_BUDGET)));
+          } catch (error) {
+            if (!ignorableDiscoveryError(error)) throw error;
+            if (budget <= 0) throw contextualError(error, { phase: 'startup-health', repo: ctx.repo, pid: record.pid, port });
           }
-          return { ...value, generation: record.generation };
+          if (value?.status === 'ready') {
+            if (created || !revision || value.revision === revision) return { ...value, generation: record.generation };
+            record = await startOrJoin(record, { ...record, port });
+          }
         }
       }
       if (budget <= 0) fail('Worker failed to become ready', 'server-start-failed');
