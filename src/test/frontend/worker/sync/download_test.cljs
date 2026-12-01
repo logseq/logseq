@@ -55,7 +55,7 @@
            (set! js/fetch
                  (fn [_url _opts]
                    (swap! calls conj :snapshot-stream)
-                   (js/Promise.resolve #js {:ok true})))
+                   (js/Promise.resolve (js/Response.))))
            (-> (p/with-redefs [sync-download/fetch-json (fn [_url _opts schema]
                                                           (case schema
                                                             :sync/snapshot-download
