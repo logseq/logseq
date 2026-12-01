@@ -415,6 +415,62 @@ zero candidates in 142 post-release samples, and each idle image matched
 its start after excluding the diagnostic marker. Neither change was
 retained.
 
+#### Resize callback and drawable timing
+
+On Logseq `c9d014ec38`, LUI `b67b1684693` and SDL 3.4.20, an instrumented
+signed build correlated SDL event-watch and dequeue timestamps, store and
+layout revisions, paint and drawable IDs, and AppKit model and presentation
+layer samples. SDL's event watch ran within 0.002 ms at p95. The six
+resize events observed at dequeue arrived after release, 92–105 ms after
+their event timestamps. During the drag, resize callbacks used current
+SDL sizes and layout invalidations advanced without a store revision change
+across the flagged frames.
+
+Capture 1690 shows the 1174×900 scene and matching Metal frame 1692.
+Relative to that frame's queue timestamp, Metal acquired its drawable at
++0.68 ms, encoded present at +0.94 ms, and completed GPU rendering at
++4.54 ms. SDL reported 1179×903 at +3.64 ms and 1182×904 at +16.73 ms.
+AppKit sampled both layer bounds at 1179×903 at +16.01 ms. Capture 1690 at
++30.19 ms still showed frame 1692 and a 263 px title between two 265 px
+samples. The presented-handler event carries a zero `presentedTime` in this
+VM, leaving the exact compositor latch ordering unobserved.
+
+In the longest synchronous drain, the callback waited 17.6 ms, almost all
+of it for the queue's `nextDrawable`. Async present took the drawable before
+the drain ran. For the three matched diagonal runs below, pointer offsets
+are the maximum right and bottom AppKit window-frame deviations from the
+2 px corner grab offset during movement. The corresponding p95 offsets
+were 3 and 2 px in all three runs. The baseline model and presentation
+layers also differed by up to 8 px in width and 5 px in height.
+
+| Path | Held scaling candidates | Scene/texture mismatches | Max pointer offset, right / bottom |
+| --- | ---: | ---: | ---: |
+| Default | 2 / 2,146 | 0 / 2,385 | 42 / 24 px |
+| Skip synchronous drain | 29 / 2,178 | 1,667 / 2,415 | 6 / 3 px |
+| Skip drain and disable SDL's early drawable-size update | 19 / 2,166 | 0 / 2,413 | 8 / 4 px |
+
+With the drain removed, SDL updated the drawable between queue and
+acquisition. For example, frame 46 queued at 1236×935 and acquired
+1233×933 about 7 ms later. The renderer owned drawable sizing when the
+SDL update was disabled and the mismatch disappeared. The remaining
+scaling candidates are consistent with reuse of a drawable at changed
+window bounds. A separate, wider diagonal drag on the default path
+flagged 14 of 2,168 samples with every scene/texture pair matching.
+
+Fast single-axis drags changed width by 408 px or height by 260 px with
+each stroke taking about 0.4 seconds. In the 60 fps comparison, two
+drawable slots flagged 2 of 351 horizontal and 0 of 358 vertical samples.
+Three slots flagged 188 of 357 and 115 of 357, respectively, with matching
+scene/texture dimensions in both runs. The vertical scan requires the
+title-to-guide and title-to-Pages spacing to shift in the same direction.
+Either spacing must also change by at least 2 px, or the title height must
+change by at least 1 px. Drain wait p95 rose from
+7.9 ms to 10.2 ms with three slots. After release, all six runs had zero
+scaling candidates. The moving right/bottom interior strips and center
+of the light fixture had zero black-background candidates (at least half
+the crop below grayscale level 43). The reported black background remains
+unreproduced in these regions. None of the tested changes was retained.
+
 ## Additional runtime smoke results after the fixes
 
 Passed:
