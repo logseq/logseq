@@ -819,13 +819,9 @@ let () =
     let backing = Float.max 0.01 (float dw /. float (max 1 w)) in
     (* X11 uses pixels for window coordinates even when desktop content
        is scaled. SDL reports that scale independently of drawable size. *)
-    let scale =
-      if x11 then begin
-        let display = Sdl3.Categories.Video.Window.get_display_scale !win in
-        if display <= 0. then failwith ("X11 window display scale: " ^ Sdl.get_error ());
-        display
-      end else backing in
-    backing, scale
+    let display_scale =
+      if x11 then Sdl3.Categories.Video.Window.get_display_scale !win else backing in
+    backing, display_scale
   in
   let layout_size ~backing ~scale (w, h) =
     let to_layout pixels =
@@ -833,6 +829,7 @@ let () =
     to_layout w, to_layout h
   in
   let backing, scale = window_scales () in
+  if scale <= 0. then failwith ("Initial X11 window display scale: " ^ Sdl.get_error ());
   let layout_width, layout_height = layout_size ~backing ~scale !window_size in
   let dw, dh = !window_pixels in
   (* The CoreGraphics surface view is created lazily by the renderer. Create
@@ -2193,10 +2190,19 @@ let () =
           | Ok () -> ()
           | Error m -> warn "blit resize: %s" m)
        | None -> ());
-      let backing, scale = window_scales () in
-      let width, height = layout_size ~backing ~scale !window_size in
-      win_w := width;
-      win_h := height;
+      let backing, display_scale = window_scales () in
+      let scale =
+        if display_scale > 0. then display_scale
+        else begin
+          (* After display removal, SDL can report zero until it attaches
+             the window to another display and sends a window event. *)
+          warn "X11 display scale unavailable; retaining %.2f" !scale_cell;
+          !scale_cell
+        end
+      in
+      let layout_width, layout_height = layout_size ~backing ~scale !window_size in
+      win_w := layout_width;
+      win_h := layout_height;
       backing_scale := backing;
       scale_cell := scale;
       Ui.set_scale ui scale;
