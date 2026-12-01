@@ -46,6 +46,9 @@ let () =
          asset.Model.pdf_url = path
          && asset.Model.pdf_block_external_url = Some (Platform_native.resource_url path)
      | None -> false);
+  check "Windows Zotero PDFs preserve explicitly selected share paths"
+    (Pdf_assets.windows_zotero_share_path "file://%5C%5Cserver%5Cshare/a%20b.pdf"
+     = Some "\\\\server\\share\\a b.pdf");
   Pdf_state.set_current None;
   print_endline "native Zotero file path handling: OK"
 

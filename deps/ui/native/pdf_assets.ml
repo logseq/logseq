@@ -82,9 +82,27 @@ let external_pdf_path source =
 let show_external_pdf path =
   show_pdf ~external_url:(Platform_native.resource_url path) path
 
-(* Zotero supplies file URLs through the direct-open hook. *)
+(* Zotero's path builder can percent-encode the leading backslashes of a
+   Windows share inside the file URL. Keep those explicit opens view-only. *)
+let windows_zotero_share_path source =
+  let prefix = "file://" in
+  if not (String.starts_with ~prefix source) then None
+  else
+    let offset = String.length prefix in
+    let path = Uri.pct_decode (String.sub source offset (String.length source - offset)) in
+    let path = String.map (function '/' -> '\\' | c -> c) path in
+    match String.split_on_char '\\' path with
+    | "" :: "" :: server :: share :: _ :: _
+      when server <> "" && server <> "." && server <> "?" && share <> ""
+           && not (String.contains path '\000') ->
+        Some path
+    | _ -> None
+
 let open_pdf_path source =
-  Option.iter show_external_pdf (external_pdf_path source)
+  match external_pdf_path source with
+  | Some path -> show_external_pdf path
+  | None when Sys.win32 -> Option.iter show_pdf (windows_zotero_share_path source)
+  | None -> ()
 
 let asset_path ~repo ~uuid ~ext ~external_url =
   match Option.bind external_url external_pdf_path with
