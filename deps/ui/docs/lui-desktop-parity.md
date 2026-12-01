@@ -1007,18 +1007,18 @@ On the earlier signed baseline, an AVIF with an `avis` brand and a
 five-frame, five-second AV1 track held its first frame in the outline
 and lightbox. Chromium played both colors from the same file.
 
-An ImageIO prototype on `1f48e3a5cf` reused the GIF scheduler in the
-signed SDL3/Metal host on macOS 26.6.2. The red/blue sequence played in
-the outline and lightbox, including after the host and bundled worker
-both exited and reopened the same isolated graph. All five asset
-hashes matched. A second AVIF had a separate alpha track and ImageIO
-decoded each frame as a full canvas. Transparent pixels cleared the
-preceding color, translucent blue blended over the background, and
-the third frame held after two plays. A 2,050 × 2,050 sequence showed
-its orange first frame. A separate host probe verified a still
-fallback when two distinct, individually eligible sequences exceeded
-the shared animation budget. Retiring a decoder freed room for a
-subsequent animation.
+An ImageIO prototype on `1f48e3a5cf` with LUI `e05b5904` reused the GIF
+scheduler in the signed SDL3/Metal host on macOS 26.6.2. The red/blue
+sequence played in the outline and lightbox, including after a cold
+restart of the host and bundled worker on the same isolated graph.
+All five asset hashes matched. A second AVIF had a separate alpha
+track and ImageIO decoded each frame as a full canvas. Transparent
+pixels cleared the preceding color, translucent blue blended over the
+background, and the third frame held after two plays. A 2,050 × 2,050
+sequence showed its orange first frame. A separate host probe verified
+a still fallback when two distinct, individually eligible sequences
+exceeded the shared animation budget. Retiring a decoder freed room
+for a subsequent animation.
 
 Frame timing blocked shipping the prototype. Chromium's ImageDecoder
 reported the three AVIF frames at 520, 1,240 and 330 ms and one repeat
@@ -1050,7 +1050,9 @@ identified it as `public.heics` and decoded five 96 × 64 frames from
 its HEVC track. Each frame had a one-second delay and the sequence
 reported one total play.
 
-[Signed AVIF and HEIF evidence](https://app.devin.ai/sessions/1b270ce9732e481f869211815c018246?testRecording=24d153f2-608f-4a87-a4bb-0b47c6858e98)
+[Signed AVIF and HEIF evidence](https://app.devin.ai/sessions/1b270ce9732e481f869211815c018246?testRecording=24d153f2-608f-4a87-a4bb-0b47c6858e98) ·
+[Tested ImageIO patch](https://app.devin.ai/attachments/8b2b1b9c-6b3e-4ca1-8add-c66877475811/imageio-candidate.patch) ·
+[Three-frame AVIF fixture](https://app.devin.ai/attachments/c86790cb-560d-4654-beb7-f37b3cd182cd/alpha-two-plays.avif)
 
 ### Full-page PNG export after scrolling
 
