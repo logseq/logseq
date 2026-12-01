@@ -1039,7 +1039,11 @@ let cm_popover (st : S.t) : t =
 let in_popups el = S.inside el;;
 
 let cm_highlight st (el : Ui_services.el) =
-  S.highlight_cm st
+  match (S.get st).S.cm with
+  | Some { S.entries = [S.Ci_item (_, _, "edit-block")]; _ } ->
+      (* The only item keeps keyboard focus when the pointer leaves the menu. *)
+      ()
+  | _ -> S.highlight_cm st
     (match
        el.Ui_services.closest
          ".ui__dropdown-menu-item, .ui__dropdown-menu-sub-trigger"
@@ -1308,6 +1312,10 @@ let menu_keydown st (ev : Ui_services.ev) =
      || not (match ev.Ui_services.key with
         | Some ("ArrowDown" | "ArrowUp" | "ArrowLeft" | "ArrowRight"
                | "Home" | "End" | "Enter" | "Tab") -> true
+        | Some " " ->
+            (match (S.get st).S.cm with
+             | Some { S.entries = [S.Ci_item (_, _, "edit-block")]; _ } -> true
+             | _ -> false)
         | _ -> false)
   then false
   else
