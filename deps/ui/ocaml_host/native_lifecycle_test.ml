@@ -46,6 +46,17 @@ let () =
   check "Overbrace centering should preserve the argument's exponent position"
     (Float.abs (braced -. bare) < 0.000001)
 
+let () =
+  let layout = math_layout "\\left(\\begin{matrix}a&b\\\\c&d\\end{matrix}\\right)" in
+  let delimiters =
+    List.filter_map (function
+      | Native_katex.Text part when part.text = "(" || part.text = ")" -> Some part.font
+      | _ -> None)
+      layout.items
+  in
+  check "Matrix delimiters should use the font for the measured delimiter size"
+    (delimiters = [ "KaTeX_Size3"; "KaTeX_Size3" ])
+
 let () = Native_embed.with_entry_lock (fun () ->
   let previous_host = !Host.host_op in
   Fun.protect ~finally:(fun () -> Host.host_op := previous_host) (fun () ->
