@@ -145,17 +145,17 @@ let rust_reference_ink style token =
 
 let rust_macro_invocation tree start =
   let module Node = Lezer_common.Syntax_node in
-  let node = Lezer_common.Tree.resolve_inner ~side:Right tree start in
-  let parent = Node.parent node in
+  let token = Lezer_common.Tree.resolve_inner ~side:Right tree start in
+  let parent = Node.parent token in
   let invocation =
     match parent with
     | Some scope when Node.name scope = "ScopedIdentifier" -> Node.parent scope
     | _ -> parent
   in
   match invocation with
-  | Some node ->
-      Node.name node = "MacroInvocation"
-      && not (Node.match_context node ["InnerAttribute"; "MetaItem"])
+  | Some macro ->
+      Node.name macro = "MacroInvocation"
+      && not (Node.match_context macro ["InnerAttribute"; "MetaItem"])
   | None -> false
 
 let spans tree text =
