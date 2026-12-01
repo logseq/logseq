@@ -795,6 +795,19 @@ let apply_ops (conn : conn) (ops : Wire.t) (opts : Wire.t) : Wire.t =
   in
   validate_ops raw_entries;
   let op_entries = List.filter_map op_of_entry raw_entries in
+  if List.exists (fun (op, _) -> op = insert_blocks_input) op_entries then begin
+    (* History replay prefers semantic ops over the batch's datoms. Reject
+       companion writes that would otherwise disappear during replay. *)
+    List.iter
+      (fun (op, _) ->
+        if not (List.mem (canonical_op_name op) semantic_outliner_op_names) then
+          raise (Invalid_outliner_op ("insert-blocks-input cannot replay " ^ op)))
+      op_entries;
+    match Cljs_map.get opts "additional-tx" with
+    | Some (Wire.Array (_ :: _) | Wire.List (_ :: _)) ->
+        raise (Invalid_outliner_op "insert-blocks-input does not support additional-tx")
+    | _ -> ()
+  end;
   let single_op_outliner_op =
     match op_entries with [ (op, _) ] -> Some (canonical_op_name op) | _ -> None
   in
@@ -867,16 +880,16 @@ let apply_ops (conn : conn) (ops : Wire.t) (opts : Wire.t) : Wire.t =
         List.iter
           (fun entry ->
             match op_of_entry entry with
-            | Some (op, args) -> (
-                let result = apply_op ~orphan_cleanup temp opts' op args in
-                let op = canonical_op_name op in
+            | Some (wire_op, args) -> (
+                let result = apply_op ~orphan_cleanup temp opts' wire_op args in
+                let history_op = canonical_op_name wire_op in
                 (match result with
                  | Some v -> result_ref := v
                  | None -> ());
                 (* cljs rewrites the op entry from the result's
                    :tx-meta :outliner-ops before conj *)
                 let op_entry' =
-                  match op with
+                  match history_op with
                   | "insert-blocks" ->
                       Option.map
                         (fun result ->
@@ -906,7 +919,7 @@ let apply_ops (conn : conn) (ops : Wire.t) (opts : Wire.t) : Wire.t =
                   | _ -> Some entry
                 in
                 match op_entry' with
-                | Some e when List.mem op semantic_outliner_op_names ->
+                | Some e when List.mem history_op semantic_outliner_op_names ->
                     semantic_ops := e :: !semantic_ops
                 | _ -> ())
             | None -> ())

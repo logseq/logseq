@@ -1654,15 +1654,23 @@ let test_plain_insert_input_commits_and_replays_one_batch () =
       let block_title uuid = Option.bind (entity uuid) ent_title_of in
       let original_title = block_title existing_uuid in
       check "fixture has an existing block title" (Option.is_some original_title);
-      let rejected_tx = Uuid_gen.uuid () in
-      (try
-         ignore (apply rejected_tx [ insert page_uuid; insert (Uuid_gen.uuid ()) ]);
-         Alcotest.fail "batch with a missing target succeeded"
-       with Outliner_op.Invalid_outliner_op _ -> ());
-      check "missing target rolls back earlier insert" (entity inserted_uuid = None);
-      check "failed batch has no sync entry"
-        (Sync_client_op.get_local_tx_entry test_repo rejected_tx = None);
-      check "failed batch has no undo entry" (latest_undo_history_data () = None);
+      let tag = Option.get (Datascript.entity (db_of conn) (Ident "logseq.class/Task")) in
+      let set_tag =
+        Printf.sprintf "[:batch-set-property [[%s] :block/tags %d {}]]"
+          (uuid_lit inserted_uuid) tag.id
+      in
+      List.iter
+        (fun trailing_op ->
+          let rejected_tx = Uuid_gen.uuid () in
+          (try
+             ignore (apply rejected_tx [ insert page_uuid; trailing_op ]);
+             Alcotest.fail "batch with an unsupported operation succeeded"
+           with Outliner_op.Invalid_outliner_op _ -> ());
+          check "failed batch leaves no inserted block" (entity inserted_uuid = None);
+          check "failed batch has no sync entry"
+            (Sync_client_op.get_local_tx_entry test_repo rejected_tx = None);
+          check "failed batch has no undo entry" (latest_undo_history_data () = None))
+        [ insert (Uuid_gen.uuid ()); set_tag ];
       let committed_tx = Uuid_gen.uuid () in
       let save_neighbor =
         Printf.sprintf "[:save-block [{:block/uuid %s :block/title %s} {}]]"
