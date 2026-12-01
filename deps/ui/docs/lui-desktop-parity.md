@@ -400,6 +400,23 @@ channel delta from 39 to 0. The same toggle reduced direct-draw Pages
 coverage from 180.724 / 214.375 to 159.493 / 158.300 and increased dark
 mixed h2 RGB error against Chromium from 56,574 to 103,611.
 
+On Logseq `678275c473` at 1×, Metal and Chromium 158 used the same heading
+line heights (22.08 px for h3 and 33.12 px for h2) and the same 600 and 900
+Inter weights. Chromium's baseline positions (429.078 and 467.125 px)
+round to Metal's measured device baselines (429 and 467 px). The h2 box
+top and height differ by 0.125 px. Both paint the rule at y=479.
+Moving the h2 in Chromium from −0.50 to +0.375 CSS px
+left its glyph pixels identical. At +0.50 px, the ink moved down one row.
+
+With smoothing enabled, applying Chromium's fractional baseline offsets
+in a CoreText replay reduced the dark top-row channel delta from 39 to
+19 and kept the gap at 13 px. Moving only the Metal h2 down 0.25 px
+produced a 14 px gap at a maximum-channel delta threshold of 10. The shift
+increased the sum of absolute RGB channel differences across the h2 from
+56,553 to 62,796 in dark mode and from 71,637 to 121,464 in light mode.
+These measurements locate the extra ink row in the smoothed glyph mask
+at the aligned baseline, so keep the current heading placement.
+
 Keep font smoothing enabled in the macOS [CoreText rasterizer]. This
 keeps the 13 px dark ink gap measured with WebKit's default smoothing and
 preserves Pages coverage. Logseq's device-pixel baseline rounding is
@@ -515,6 +532,41 @@ scaling candidates. The moving right/bottom interior strips and center
 of the light fixture had zero black-background candidates (at least half
 the crop below grayscale level 43). The reported black background remains
 unreproduced in these regions. None of the tested changes was retained.
+
+#### SDL version guard follow-up
+
+On Logseq `678275c473` and LUI `b67b1684693`, signed arm64 builds paired
+the same host code with SDL 3.2.30 and 3.4.20. The 3.2.30 path retains
+SDL's drawable-size watcher and the synchronous drain. On 3.4.20 the
+host disables the watcher, leaves drawable sizing to Metal, anchors the
+layer contents at the top left over the theme clear color, and skips
+the drain. At 1×, each held pass repeated the same corner drag six times
+with 408 px horizontal and/or 260 px vertical travel in about 0.4 s
+per stroke. The 60 fps scan counted these scaling candidates.
+
+| SDL and theme | Horizontal | Vertical | Diagonal |
+| --- | ---: | ---: | ---: |
+| 3.2.30 dark | 4 / 345 | 0 / 353 | 0 / 354 |
+| 3.2.30 light | 0 / 353 | 0 / 352 | 1 / 352 |
+| 3.4.20 dark | 0 / 346 | 0 / 353 | 0 / 358 |
+| 3.4.20 light | 0 / 354 | 0 / 357 | 0 / 353 |
+
+The horizontal dark candidates on SDL 3.2.30 had a 267 px title against
+the 265 px reference. The light diagonal candidate had a 272 px title.
+The right, bottom and interior scans found no black candidates using a
+50% crop-area threshold below grayscale level 18 (dark) or 43 (light).
+The 427 post-release samples had no scaling candidates, and all four runs
+returned to identical idle pixels at 1280×960.
+
+During diagonal movement, the p95 right and bottom deviations from the
+2 px corner grab offset were 45/29 px on 3.2.30 and 34/22 px on 3.4.20 in
+dark mode, and 46/29 px and 45/28 px in light mode. These compare each
+posted drag position with the immediately queried WindowServer bounds.
+They include input dispatch delay and are distinct from the in-process
+AppKit timing samples above. The runs validate the bundled runtime's
+scaling behavior on this fixture. They do not isolate the remaining
+edge lag to a particular stage of the compositor pipeline. Retina and
+cross-display resizing remain untested.
 
 ## Additional runtime smoke results after the fixes
 
