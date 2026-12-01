@@ -11485,7 +11485,7 @@ let () = with_test_entry (fun () ->
       expect "A rich-text paragraph must use its shared shaped line height without an extra caret-pad line"
         (abs_float (line.h/.scale-.paragraph.lay_height)<1.);
       expect "Native rich editing must retain bold text geometry"
-        (Option.value (Text_engine.inherited_int store (text_id "bold title") "font-weight")
+        (Option.value (Text_engine.inherited_weight store (text_id "bold title"))
           ~default:400>=600);
       List.iter (fun id ->
         match Lui_store.string_prop store id "style-class" with

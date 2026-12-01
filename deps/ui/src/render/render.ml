@@ -97,7 +97,7 @@ let heading_ext_props tag =
       ; ("grow", Lui_protocol.FloatValue 1.)
       ; ("shadow", Lui_protocol.StringValue heading_rule_shadow) ]
     else [ ("min-height", Lui_protocol.StringValue
-              (string_of_int compact_heading_min_height)) ]
+              (Printf.sprintf "%dpx" compact_heading_min_height)) ]
 
 let heading_typography_props tag =
   let font_size = heading_font_size tag in
