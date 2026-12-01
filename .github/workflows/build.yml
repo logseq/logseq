@@ -159,7 +159,10 @@ jobs:
         run: pnpm --dir cli install --frozen-lockfile --ignore-workspace
 
       - name: Run CLI E2E tests
-        run: opam exec -- bb dev:cli-e2e --jobs 1 --verbose
+        run: |
+          export DEPS_CLJ_TOOLS_DIR="$CLOJURE_INSTALL_DIR"
+          export DEPS_CLJ_TOOLS_VERSION="$CLOJURE_VERSION"
+          opam exec -- bb dev:cli-e2e --jobs 1 --verbose
 
   lint:
     runs-on: ubuntu-22.04
