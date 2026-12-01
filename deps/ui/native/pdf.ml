@@ -44,6 +44,7 @@ type view =
   ; hls : Model.hl list
   ; image_paths : (string * string) list (* hl id -> area png path *)
   ; page : int
+  ; page_request : int
   ; scale : string
   ; ref_hl : (string * int) option
   ; panel : panel
@@ -286,6 +287,7 @@ let attrs_of_view (v : view) : (string * string) list =
   ; "hls",
     J.stringify (J.array (Array.of_list (List.map (hl_json v.image_paths) v.hls)))
   ; "page", string_of_int v.page
+  ; "page_request", string_of_int v.page_request
   ; "scale", v.scale
   ; "ref_hl", Option.fold ~none:"" ~some:fst v.ref_hl
   ; "ref_hl_request", Option.fold ~none:"" ~some:(fun (_, n) -> string_of_int n) v.ref_hl
@@ -322,6 +324,7 @@ let attrs_of_view (v : view) : (string * string) list =
         ; "dashed", I18n.t "pdf/toggle-dashed"
         ; "colored", I18n.t "pdf/hl-block-colored"
         ; "automenu", I18n.t "pdf/auto-open-context-menu"
+        ; "metadata", I18n.t "pdf/doc-metadata"
         ; "yellow", I18n.t "color/yellow"
         ; "red", I18n.t "color/red"
         ; "green", I18n.t "color/green"
@@ -555,16 +558,20 @@ let set_mode name on =
    | _ -> ());
   update_view (fun v -> { v with rev = v.rev + 1 })
 
-let persist_page n =
+let persist_page ?(scroll = false) n =
   if n < 1 then invalid_arg "PDF page must be positive";
-  update_view (fun v -> { v with page = n });
   match get_view () with
-  | Some { asset = { Model.pdf_block_uuid = Some uuid; _ }; _ } ->
-      ignore
-        (Properties_data.set_block_property ~block_uuid:uuid
-           ~ident:"logseq.property.asset/last-visit-page"
-           ~value:(W.Int n))
-  | _ -> ()
+  | None -> ()
+  | Some v ->
+      if not scroll || v.page <> n then
+        set_view (Some { v with page = n;
+          page_request = v.page_request + (if scroll then 0 else 1) });
+      if not scroll || v.page <> n then
+        Option.iter (fun uuid ->
+          ignore
+            (Properties_data.set_block_property ~block_uuid:uuid
+               ~ident:"logseq.property.asset/last-visit-page"
+               ~value:(W.Int n))) v.asset.Model.pdf_block_uuid
 
 let persist_scale s =
   if String.trim s = "" then invalid_arg "PDF scale must not be empty";
@@ -666,8 +673,8 @@ let open_panel_highlight id =
 
 let events =
   "pdf-close pdf-hl-add pdf-hl-area pdf-hl-del pdf-hl-color \
-   pdf-hl-ref pdf-hl-link pdf-annots pdf-page pdf-scale pdf-flag \
-   pdf-mode pdf-popout pdf-panel pdf-panel-bounds pdf-panel-escape pdf-panel-outside \
+   pdf-hl-ref pdf-hl-link pdf-annots pdf-page pdf-scroll-page pdf-scale pdf-flag \
+   pdf-mode pdf-popout pdf-metadata pdf-panel pdf-panel-bounds pdf-panel-escape pdf-panel-outside \
    pdf-find-previous pdf-find-result"
 
 let on_dom_event name payload =
@@ -758,6 +765,21 @@ let on_dom_event name payload =
       match jnum j "page" with
       | Some n -> persist_page (int_of_float n)
       | None -> ())
+  | "pdf-scroll-page" ->
+      (match get_view (), jnum j "pageRequest", jnum j "page" with
+       | Some v, Some request, Some page when request = float v.page_request ->
+           persist_page ~scroll:true (int_of_float page)
+       | _ -> ())
+  | "pdf-metadata" ->
+      (match Option.bind (jobj j "rows") J.decodeObject with
+       | Some fields ->
+           let rows =
+             Js.Dict.entries fields |> Array.to_list
+             |> List.map (fun (key, value) -> (key ^ "::", "  " ^ J.stringify value))
+           in
+           Dialogs_state.open_docinfo
+             { di_rows = rows; di_text = String.concat "\n" (List.map (fun (key, value) -> key ^ value) rows) }
+       | None -> ())
   | "pdf-scale" -> (
       match jstr j "scale" with
       | Some s -> persist_scale s
@@ -835,6 +857,7 @@ let load_view (a : Model.pdf_asset) =
           ; hls
           ; image_paths
           ; page
+          ; page_request = 0
           ; scale
           ; ref_hl
           ; panel = Closed
@@ -1092,7 +1115,8 @@ let install () =
     (fun hl ->
       update_view (fun v ->
           Pdf_state.ref_hl := None;
-          { v with page = hl.Model.hl_page; ref_hl = highlight_jump hl
+          { v with page = hl.Model.hl_page; page_request = v.page_request + 1;
+              ref_hl = highlight_jump hl
           ; rev = v.rev + 1 }));
   Pdf_state.open_request :=
     (fun a ->

@@ -15,6 +15,7 @@ external render_page_ppm : document -> int -> float -> Bytes.t = "logseq_pdf_ren
 external select_json : document -> int -> float -> float -> float -> float -> string = "logseq_pdf_selection_json_bytecode" "logseq_pdf_selection_json"
 external find_page : document -> int -> string -> bool -> box list list = "logseq_pdf_search_page"
 external read_outline : document -> bookmark list = "logseq_pdf_outline"
+external read_metadata : document -> (string * string) list = "logseq_pdf_metadata"
 
 type entry = { document : document; mutable refs : int }
 
@@ -43,6 +44,7 @@ let with_document path f =
     f entry.document)
 
 let page_count path = with_document path count_pages
+let metadata path = with_document path read_metadata
 
 let page_size path page =
   if page < 1 then invalid_arg "PDF page must be positive";

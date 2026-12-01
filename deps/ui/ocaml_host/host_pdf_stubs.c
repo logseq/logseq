@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <stdint.h>
 
 #if defined(__APPLE__)
 #include <objc/objc.h>
@@ -121,6 +122,9 @@ typedef struct {
   void *(*action_dest)(void *, void *);
   int (*dest_page)(void *, void *);
   int (*dest_location)(void *, int *, int *, int *, float *, float *, float *);
+  int (*file_version)(void *, int *);
+  unsigned long (*meta_text)(void *, const char *, void *, unsigned long);
+  unsigned long (*catalog_language)(void *, unsigned short *, unsigned long);
 } pdfium_api;
 
 static pdfium_api pdfium;
@@ -171,9 +175,11 @@ static int pdfium_load(void) {
   }
 #endif
   if (!h) { pdfium_state = -1; return 0; }
+#define PDFIUM_OPTIONAL(field, symbol) \
+  (*(void **)(&pdfium.field) = pdfium_sym(h, symbol))
 #define PDFIUM_SYM(field, symbol) \
   do { \
-    *(void **)(&pdfium.field) = pdfium_sym(h, symbol); \
+    PDFIUM_OPTIONAL(field, symbol); \
     if (!pdfium.field) { pdfium_state = -1; return 0; } \
   } while (0)
   memset(&pdfium, 0, sizeof(pdfium));
@@ -212,7 +218,11 @@ static int pdfium_load(void) {
   PDFIUM_SYM(action_dest, "FPDFAction_GetDest");
   PDFIUM_SYM(dest_page, "FPDFDest_GetDestPageIndex");
   PDFIUM_SYM(dest_location, "FPDFDest_GetLocationInPage");
+  PDFIUM_OPTIONAL(file_version, "FPDF_GetFileVersion");
+  PDFIUM_OPTIONAL(meta_text, "FPDF_GetMetaText");
+  PDFIUM_OPTIONAL(catalog_language, "FPDFCatalog_GetLanguage");
 #undef PDFIUM_SYM
+#undef PDFIUM_OPTIONAL
   pdfium.init();
   pdfium_state = 1;
   return 1;
@@ -843,36 +853,42 @@ static value pdf_outline_children(id doc, id parent, unsigned depth) {
   CAMLreturn(out);
 }
 #else
+static value pdfium_utf16_string(const unsigned char *source, size_t byte_count) {
+  CAMLparam0();
+  CAMLlocal1(result);
+  /* At most 3 UTF-8 bytes per UTF-16 code unit, plus the NUL terminator. */
+  size_t units = byte_count / 2;
+  if (units > (SIZE_MAX - 2) / 3) caml_raise_out_of_memory();
+  size_t capacity = units * 3 + 2;
+  char *utf8 = calloc(capacity, 1);
+  if (!utf8) caml_raise_out_of_memory();
+  char *cur = utf8;
+  for (size_t j = 0; j + 3 < byte_count; j += 2) {
+    unsigned int u = source[j] | (source[j + 1] << 8);
+    if (u >= 0xd800 && u <= 0xdbff && j + 5 < byte_count) {
+      unsigned int low = source[j + 2] | (source[j + 3] << 8);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        u = 0x10000 + ((u - 0xd800) << 10) + (low - 0xdc00);
+        j += 2;
+      }
+    }
+    if (u >= 0xd800 && u <= 0xdfff) u = 0xfffd;
+    pdfium_utf8_append(&cur, &capacity, u);
+  }
+  result = caml_alloc_initialized_string((mlsize_t)(cur - utf8), utf8);
+  free(utf8);
+  CAMLreturn(result);
+}
+
 static value pdfium_outline_title(void *node) {
   CAMLparam0();
-  CAMLlocal1(title);
-  unsigned long bytes = pdfium.bookmark_title(node, NULL, 0);
-  if (bytes < 2) CAMLreturn(caml_copy_string(""));
-  /* At most 3 UTF-8 bytes per UTF-16 code unit, plus the NUL terminator. */
-  size_t capacity = (size_t)(bytes / 2) * 3 + 2;
-  unsigned char *utf16 = malloc(bytes);
-  char *utf8 = calloc(capacity, 1);
-  if (!utf16 || !utf8) {
-    free(utf16); free(utf8);
-    caml_raise_out_of_memory();
-  }
-  char *cur = utf8;
-  if (pdfium.bookmark_title(node, utf16, bytes) == bytes) {
-    for (unsigned long j = 0; j + 3 < bytes; j += 2) {
-      unsigned int u = utf16[j] | (utf16[j + 1] << 8);
-      if (u >= 0xd800 && u <= 0xdbff && j + 5 < bytes) {
-        unsigned int low = utf16[j + 2] | (utf16[j + 3] << 8);
-        if (low >= 0xdc00 && low <= 0xdfff) {
-          u = 0x10000 + ((u - 0xd800) << 10) + (low - 0xdc00);
-          j += 2;
-        }
-      }
-      if (u >= 0xd800 && u <= 0xdfff) u = 0xfffd;
-      pdfium_utf8_append(&cur, &capacity, u);
-    }
-  }
-  title = caml_copy_string(utf8);
-  free(utf16); free(utf8);
+  CAMLlocal2(buffer, title);
+  unsigned long size = pdfium.bookmark_title(node, NULL, 0);
+  if (size < 2) CAMLreturn(caml_copy_string(""));
+  buffer = caml_alloc_string(size);
+  if (pdfium.bookmark_title(node, Bytes_val(buffer), size) != size)
+    CAMLreturn(caml_copy_string(""));
+  title = pdfium_utf16_string(Bytes_val(buffer), size);
   CAMLreturn(title);
 }
 
@@ -943,5 +959,94 @@ CAMLprim value logseq_pdf_outline(value doc_v) {
   unsigned budget = 50000; /* Bound traversal of malformed cyclic outlines. */
   if (doc && pdfium_load()) out = pdf_outline_children(doc, NULL, 0, &budget);
 #endif
+  CAMLreturn(out);
+}
+
+#if defined(__APPLE__)
+static value pdf_metadata_value(CGPDFDictionaryRef dictionary, const char *key) {
+  CAMLparam0();
+  CAMLlocal1(text);
+  CGPDFStringRef pdf_text;
+  if (!dictionary || !CGPDFDictionaryGetString(dictionary, key, &pdf_text))
+    CAMLreturn(caml_copy_string(""));
+  CFStringRef string = CGPDFStringCopyTextString(pdf_text);
+  if (!string) CAMLreturn(caml_copy_string(""));
+  CFIndex capacity = CFStringGetMaximumSizeForEncoding(CFStringGetLength(string),
+      kCFStringEncodingUTF8) + 1;
+  char *buffer = malloc((size_t)capacity);
+  if (!buffer) {
+    CFRelease(string);
+    caml_raise_out_of_memory();
+  }
+  Boolean converted = CFStringGetCString(string, buffer, capacity, kCFStringEncodingUTF8);
+  CFRelease(string);
+  text = caml_copy_string(converted ? buffer : "");
+  free(buffer);
+  CAMLreturn(text);
+}
+#else
+static value pdf_metadata_value(void *doc, const char *key, int language) {
+  CAMLparam0();
+  CAMLlocal2(buffer, text);
+  if (language ? !pdfium.catalog_language : !pdfium.meta_text)
+    CAMLreturn(caml_copy_string(""));
+  unsigned long size = language ? pdfium.catalog_language(doc, NULL, 0)
+                                : pdfium.meta_text(doc, key, NULL, 0);
+  if (size <= 2) CAMLreturn(caml_copy_string(""));
+  buffer = caml_alloc_string(size);
+  unsigned long actual = language
+      ? pdfium.catalog_language(doc, (unsigned short *)Bytes_val(buffer), size)
+      : pdfium.meta_text(doc, key, Bytes_val(buffer), size);
+  if (actual != size) CAMLreturn(caml_copy_string(""));
+  text = pdfium_utf16_string(Bytes_val(buffer), size);
+  CAMLreturn(text);
+}
+#endif
+
+CAMLprim value logseq_pdf_metadata(value doc_v) {
+  CAMLparam1(doc_v);
+  CAMLlocal4(out, field, key, text);
+  static const char *keys[] = {
+    "PDFFormatVersion", "Language", "Title", "Author", "Subject", "Keywords",
+    "Creator", "Producer", "CreationDate", "ModDate"
+  };
+  out = Val_emptylist;
+  int major = 0, minor = 0;
+#if defined(__APPLE__)
+  id doc = (id)Nativeint_val(doc_v);
+  CGPDFDocumentRef cg_doc = doc ? (CGPDFDocumentRef)pdf_id0(doc, "documentRef") : NULL;
+  if (!cg_doc) CAMLreturn(out);
+  CGPDFDocumentGetVersion(cg_doc, &major, &minor);
+  CGPDFDictionaryRef info = CGPDFDocumentGetInfo(cg_doc);
+  CGPDFDictionaryRef catalog = CGPDFDocumentGetCatalog(cg_doc);
+#else
+  void *doc = (void *)Nativeint_val(doc_v);
+  if (!doc || !pdfium_load()) CAMLreturn(out);
+  int version;
+  if (pdfium.file_version && pdfium.file_version(doc, &version)) {
+    major = version / 10;
+    minor = version % 10;
+  }
+#endif
+  for (size_t i = sizeof(keys) / sizeof(keys[0]); i-- > 0;) {
+    if (i == 0) {
+      if (!major) continue;
+      char version_text[32];
+      snprintf(version_text, sizeof(version_text), "%d.%d", major, minor);
+      text = caml_copy_string(version_text);
+    } else {
+#if defined(__APPLE__)
+      text = i == 1 ? pdf_metadata_value(catalog, "Lang") : pdf_metadata_value(info, keys[i]);
+#else
+      text = pdf_metadata_value(doc, keys[i], i == 1);
+#endif
+    }
+    if (caml_string_length(text) == 0) continue;
+    key = caml_copy_string(keys[i]);
+    field = caml_alloc_tuple(2);
+    Store_field(field, 0, key);
+    Store_field(field, 1, text);
+    out = pdf_cons(field, out);
+  }
   CAMLreturn(out);
 }
