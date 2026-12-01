@@ -902,12 +902,22 @@ let show_image_lightbox ~sources ~start ~alt =
        ~view:(image_lightbox_view ~sources ~start ~alt)
        ~on_escape:clear_lightbox_handlers)
 
-let open_image_lightbox ~selector ~clicked ~source ~alt =
+let open_image_lightbox ~numbering ~selector ~clicked ~source ~alt =
   let images = lightbox_images selector in
-  match Option.bind clicked (fun clicked ->
-      Array.find_index (fun (id, _) -> id = Some clicked) images) with
-  | Some start -> show_image_lightbox ~sources:(Array.map snd images) ~start ~alt
-  | None -> show_image_lightbox ~sources:[| source |] ~start:0 ~alt
+  let clicked_index =
+    Option.bind clicked (fun clicked ->
+        Array.find_index (fun (id, _) -> id = Some clicked) images)
+  in
+  match clicked_index, numbering with
+  | Some start, `Document_order ->
+      show_image_lightbox ~sources:(Array.map snd images) ~start ~alt
+  | Some first, `From_clicked ->
+      let count = Array.length images in
+      let sources =
+        Array.init count (fun offset -> snd images.((first + offset) mod count))
+      in
+      show_image_lightbox ~sources ~start:0 ~alt
+  | None, _ -> show_image_lightbox ~sources:[| source |] ~start:0 ~alt
 
 (* minimal asset render — the asset extension tag carries the block
    uuid + stored file path so the Swift renderer can resolve it *)
@@ -949,7 +959,8 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
          if image_extension ext then begin
            let clicked = ref None in
            let open_ () =
-             open_image_lightbox ~selector:".asset-container img"
+             open_image_lightbox ~numbering:`From_clicked
+               ~selector:".asset-container img"
                ~clicked:!clicked ~source ~alt:file in
            Ui_parts.pressable
              ~on_press:(fun _ -> open_ ())
