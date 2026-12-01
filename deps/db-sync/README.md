@@ -156,6 +156,7 @@ pnpm test:node-adapter
 | DB_SYNC_PORT | HTTP server port |
 | DB_SYNC_BASE_URL | External base URL for asset links |
 | DB_SYNC_ADMIN_TOKEN | Admin-only token (header `x-db-sync-admin-token`): passes the graph access check on sync and asset routes, and the operator graph deletion endpoints |
+| DB_SYNC_ALLOWED_USER_IDS | Optional owner allowlist: comma or space separated Cognito `sub` ids. When set, only these users authenticate (HTTP, WebSocket and personal access tokens); everyone else is treated as unauthenticated (401). An allowlisted user also skips the Logseq sync-group check when creating personal access tokens. Unset means no restriction; a value that names no ids (blank, or only separators) allows nobody |
 | DB_SYNC_DATA_DIR | Data directory for sqlite + assets |
 | DB_SYNC_STORAGE_DRIVER | Storage backend selection (sqlite) |
 | DB_SYNC_ASSETS_DRIVER | Assets backend selection (filesystem) |

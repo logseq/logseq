@@ -38,6 +38,8 @@
               (aset "COGNITO_JWKS_URL" (:cognito-jwks-url cfg)))]
     (when (some? allow-unverified-jwt-claims)
       (aset env "DB_SYNC_ALLOW_UNVERIFIED_JWT_CLAIMS" allow-unverified-jwt-claims))
+    (when-let [allowed (some-> js/process .-env (aget "DB_SYNC_ALLOWED_USER_IDS"))]
+      (aset env "DB_SYNC_ALLOWED_USER_IDS" allowed))
     (when (seq admin-token)
       (aset env "DB_SYNC_ADMIN_TOKEN" admin-token))
     env))
