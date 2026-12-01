@@ -49,6 +49,11 @@ let el ?key ~block ~display ~tex () : Lui_elements.t =
         if block then
           Lui_elements.row ~grow:1. ~main:`center ~cross:`center
             ~margin_vertical:8 [ image ]
+        else if display then
+          (* KaTeX's display wrapper occupies a full line, even in a
+             block title that has text before and after the formula. *)
+          Lui_elements.row ~container_relative_frame:`horizontal
+            ~main:`center ~cross:`center ~margin_vertical:15 [ image ]
         else image
       in
       source context parent
