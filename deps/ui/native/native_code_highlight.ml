@@ -92,6 +92,21 @@ let rust_arrow_highlighter =
       | [tag] when Tag.equal tag Tags.punctuation -> Some "rust-punctuation"
       | _ -> None) ()
 
+let rust_macro_invocation tree start =
+  let module Node = Lezer_common.Syntax_node in
+  let token = Lezer_common.Tree.resolve_inner ~side:Right tree start in
+  let parent = Node.parent token in
+  let invocation =
+    match parent with
+    | Some scope when Node.name scope = "ScopedIdentifier" -> Node.parent scope
+    | _ -> parent
+  in
+  match invocation with
+  | Some macro ->
+      Node.name macro = "MacroInvocation"
+      && not (Node.match_context macro ["InnerAttribute"; "MetaItem"])
+  | None -> false
+
 let rust_highlighter =
   let open Lezer.Tags in
   Lezer.Highlighter.of_tags ~scope:is_rust
@@ -142,21 +157,6 @@ let rust_reference_ink style token =
   | ("Self" | "Option") when style = "rust-type" -> Some "atom"
   | _ when style = "rust-type" -> Some "variable"
   | _ -> None
-
-let rust_macro_invocation tree start =
-  let module Node = Lezer_common.Syntax_node in
-  let token = Lezer_common.Tree.resolve_inner ~side:Right tree start in
-  let parent = Node.parent token in
-  let invocation =
-    match parent with
-    | Some scope when Node.name scope = "ScopedIdentifier" -> Node.parent scope
-    | _ -> parent
-  in
-  match invocation with
-  | Some macro ->
-      Node.name macro = "MacroInvocation"
-      && not (Node.match_context macro ["InnerAttribute"; "MetaItem"])
-  | None -> false
 
 let spans tree text =
   let byte = ref 0 and unit = ref 0 and line_start = ref 0 in
