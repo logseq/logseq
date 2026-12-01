@@ -640,12 +640,14 @@ let () =
   let prefer_metal =
     Host_platform.is_macos && not use_cpu && not use_cocoa && env <> "gl" && env <> "opengl"
   in
-  (* Register Inter and KaTeX before the app or resource workers shape text.
-     Candidates mirror daemon_bin's bundled, in-tree, and repo-root paths. *)
-  let exe_dir = Filename.dirname Sys.executable_name in
-  [ Filename.concat exe_dir "../Resources/fonts"
-  ; Filename.concat exe_dir "../../../assets/fonts"
-  ; Filename.concat (Sys.getcwd ()) "deps/ui/assets/fonts" ]
+  (* Register Inter and KaTeX before the app or resource workers shape text. *)
+  let exe_dir = Filename.dirname
+    (if Host_platform.is_macos then Unix.realpath Sys.executable_name
+     else Sys.executable_name) in
+  let bundled = Filename.concat exe_dir "../Resources/fonts" in
+  let in_tree = Filename.concat exe_dir "../../../assets/fonts" in
+  (if Host_platform.is_macos then [bundled; in_tree]
+   else [bundled; in_tree; Filename.concat (Sys.getcwd ()) "deps/ui/assets/fonts"])
   |> List.filter Sys.file_exists
   |> Host_platform.register_font_directories;
   (* The embedded app's bootstrap (~70ms) is pure OCaml work — it
