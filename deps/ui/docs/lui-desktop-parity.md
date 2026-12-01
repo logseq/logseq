@@ -847,10 +847,11 @@ visible ink bounds and baseline.
   (literal glyphs, groups, scripts and fractions) and assigns a source
   position only when the literal is unique in both the parse tree and
   paint list. The editor resolves that position within a single matching
-  math token. Padding, unsupported syntax, overlapping hit regions, repeated
-  glyphs and repeated tokens use the ordinary click placement. Right-clicking
-  a native formula offers **Copy to clipboard** for its TeX body, without
-  entering edit mode.
+  math token or the complete source of a math block. Padding, unsupported
+  syntax, overlapping glyph bounds, grouped paint items, repeated glyphs,
+  repeated tokens and macro output use ordinary click placement.
+  Right-clicking a native formula offers **Copy to clipboard** for its
+  TeX body without entering edit mode.
 
   In an isolated macOS 26.6.2 graph with SDL3 3.4.20 and Metal at 1×,
   clicking the `2` and `1` in the same emoji-prefixed inline fixture

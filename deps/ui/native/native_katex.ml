@@ -218,17 +218,19 @@ let source_offset_at layout ~x ~y =
   | [ Some offset ] -> Some offset
   | _ -> None
 
+let resource_prefix = "logseq-math:"
+let is_resource_url = String.starts_with ~prefix:resource_prefix
+
 let resource_url ~tex ~display ~dark =
-  Printf.sprintf "logseq-math:%s:%s:%s" (if display then "1" else "0")
+  Printf.sprintf "%s%s:%s:%s" resource_prefix (if display then "1" else "0")
     (if dark then "1" else "0")
     (Uri.pct_encode ~component:`Query_value tex)
 
 let resource_of_url url =
-  let prefix = "logseq-math:" in
-  let i = String.length prefix in
+  let i = String.length resource_prefix in
   let n = String.length url in
   let flag c = c = '0' || c = '1' in
-  if String.starts_with ~prefix url && n > i + 4
+  if is_resource_url url && n > i + 4
      && flag url.[i] && url.[i + 1] = ':'
      && flag url.[i + 2] && url.[i + 3] = ':'
   then Some (Uri.pct_decode (String.sub url (i + 4) (n - i - 4)), url.[i] = '1')
