@@ -561,23 +561,27 @@ let nav_group ms st =
                             ~title:name
                             ~icon_name:"home" ~shortcut:"g h"
                             ~on_click:(fun () ->
-                              Ui_services.nav_set_hash (Runtime.nav_hash "#/");
-                              Ui_services.dom_dispatch "ls:navigate") ()
+                              Page_ops.after_title_edit (fun () ->
+                                Ui_services.nav_set_hash (Runtime.nav_hash "#/");
+                                Ui_services.dom_dispatch "ls:navigate")) ()
                       | _ -> nav_link ~sched:ctx.Lui_ui.ui_scheduler ~key:"nl-journals"
                        ~class_:"journals-nav"
                        ~active:(route = Model.Journals || route = Model.Home)
                        ~title:(t "nav/journals") ~icon_name:"calendar"
                        ~shortcut:"g j"
-                       ~on_shift_click:(fun () -> Sidebar_state.open_today_journal st)
+                       ~on_shift_click:(fun () ->
+                         Page_ops.cancel_title_navigation ();
+                         Sidebar_state.open_today_journal st)
                        ~on_click:(fun () ->
-                         ignore
-                           (Js.Promise.then_
-                              (fun h ->
-                                Ui_services.nav_set_hash
-                                  (Runtime.nav_hash h);
-                                Ui_services.dom_dispatch "ls:navigate";
-                                Js.Promise.resolve ())
-                              (Router.go_to_journals_target ())))
+                         Page_ops.after_title_edit (fun () ->
+                           ignore
+                             (Js.Promise.then_
+                                (fun h ->
+                                  Ui_services.nav_set_hash
+                                    (Runtime.nav_hash h);
+                                  Ui_services.dom_dispatch "ls:navigate";
+                                  Js.Promise.resolve ())
+                                (Router.go_to_journals_target ()))))
                        ())
                     :: nav_items ~sched:ctx.Lui_ui.ui_scheduler ~active_route:route
                          (checked, tag_titles)
