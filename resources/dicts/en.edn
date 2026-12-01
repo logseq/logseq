@@ -94,7 +94,7 @@
  :asset/edit-title "Edit asset"
  :asset/external-url-label "Asset external URL:"
  :asset/file-extension-placeholder "e.g. mp3"
- :asset/import-file-skipped "Could not import {1}. The file is unavailable or is not a regular file at that path."
+ :asset/import-file-warning "Could not import {1}. The file is unavailable or is not a regular file at that path."
  :asset/invalid-ext-error "The file \"{1}\" has no extension."
  :asset/maximize "Maximize image"
  :asset/media-file-missing "Media file missing."

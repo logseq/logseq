@@ -94,7 +94,7 @@
  :asset/edit-title "编辑附件"
  :asset/external-url-label "附件外部链接："
  :asset/file-extension-placeholder "例如：mp3"
- :asset/import-file-skipped "无法导入 {1}。该文件不可访问，或该路径下没有普通文件。"
+ :asset/import-file-warning "无法导入 {1}。该文件不可访问，或该路径下没有普通文件。"
  :asset/invalid-ext-error "文件“{1}”没有扩展名。"
  :asset/maximize "最大化显示图片"
  :asset/media-file-missing "媒体文件已丢失。"

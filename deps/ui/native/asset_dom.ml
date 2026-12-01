@@ -363,7 +363,7 @@ let upload_path_sources ~upload ~prepare paths =
     Filename.basename path, (fun ~repo () ->
       let warn () =
         if Editor_actions.asset_upload_current upload then
-          Toast.warning (I18n.t1 "asset/import-file-skipped" (display_clipboard_path path)) in
+          Toast.warning (I18n.t1 "asset/import-file-warning" (display_clipboard_path path)) in
       let* candidate = prepare ~repo path in
       match candidate with
       | None -> warn (); Js.Promise.resolve None
