@@ -141,40 +141,40 @@ let area_display (b : Model.block) context : Lui_elements.t =
 let prefix_el (b : Model.block) : Lui_elements.t =
  fun context parent ->
   let revision = colored_revision context in
-  (reactive (fun _ ->
-       let area = b.Model.block_hl_type = Some "area" in
-       let color_prefix =
-         if Pdf_state.hl_colored () then
-           match b.Model.block_hl_color with
-           | Some "green" -> "🟢 "
-           | Some "purple" -> "🟣 "
-           | Some "blue" -> "🔵 "
-           | Some "yellow" -> "🟡 "
-           | Some "red" -> "🔴 "
-           | _ -> ""
-         else ""
-       in
-       let page =
-         color_prefix
-         ^ (match b.Model.block_hl_page with
-            | Some p -> "P" ^ string_of_int p
-            | None -> "P?")
-       in
-       (* pointerdown reads the event target's class via pointer_detail *)
-       Lui_elements.text ~key:"pf"
-         ~on_pointer_down:(fun d ->
-           let blank =
-             d.Lui_protocol.target_class
-             |> String.split_on_char ' '
-             |> List.mem "blank"
-           in
-           if not (area && blank) then Pdf_assets.open_block_ref b)
-         ([ Lui_elements.text ~key:"pfp"
-              [ Lui_elements.text ~key:"pfs" ~as_:`Strong
-                  ~value:page [] ] ]
-          @
-          if area && b.Model.block_hl_image <> None then
-            [ area_display b context ]
-          else []))
-     (Signal.value revision))
+  let area = b.Model.block_hl_type = Some "area" in
+  let page_part =
+    match b.Model.block_hl_page with
+    | Some p -> "P" ^ string_of_int p
+    | None -> "P?"
+  in
+  (* pointerdown reads the event target's class via pointer_detail *)
+  Lui_elements.text ~key:"pf"
+    ~on_pointer_down:(fun d ->
+      let blank =
+        d.Lui_protocol.target_class
+        |> String.split_on_char ' '
+        |> List.mem "blank"
+      in
+      if not (area && blank) then Pdf_assets.open_block_ref b)
+    ([ Lui_elements.text ~key:"pfp"
+         [ Lui_elements.text ~key:"pfs" ~as_:`Strong
+             ~value:(reactive (fun _ ->
+                 let color_prefix =
+                   if Pdf_state.hl_colored () then
+                     match b.Model.block_hl_color with
+                     | Some "green" -> "🟢 "
+                     | Some "purple" -> "🟣 "
+                     | Some "blue" -> "🔵 "
+                     | Some "yellow" -> "🟡 "
+                     | Some "red" -> "🔴 "
+                     | _ -> ""
+                   else ""
+                 in
+                 color_prefix ^ page_part)
+                (Signal.value revision))
+             [] ] ]
+     @
+     if area && b.Model.block_hl_image <> None then
+       [ area_display b context ]
+     else [])
     context parent
