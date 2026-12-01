@@ -125,11 +125,13 @@ let is_rust_definition_at tree start =
   in
   follows_definition_keyword token
 
-(* The Web mode gives these names a class before its identifier rule. *)
-let rust_type_reference_ink = function
-  | "Self" | "Option" -> "atom"
-  | "Some" | "None" | "Ok" | "Err" -> "builtin"
-  | _ -> "variable"
+let rust_reference_ink style token =
+  match token with
+  | "Some" | "None" | "Ok" | "Err" -> Some "builtin"
+  | _ when is_rust_primitive token -> Some "atom"
+  | ("Self" | "Option") when style = "rust-type" -> Some "atom"
+  | _ when style = "rust-type" -> Some "variable"
+  | _ -> None
 
 let spans tree text =
   let byte = ref 0 and unit = ref 0 in
@@ -155,12 +157,11 @@ let spans tree text =
       match style with
       | "rust-type" | "rust-namespace" | "rust-variable" ->
           let token = String.sub text first (last - first) in
-          if is_rust_primitive token then
-            add (if is_rust_definition_at tree start then "def" else "atom")
-          else if style = "rust-type" then
-            add (if is_rust_definition_at tree start then "def"
-                 else rust_type_reference_ink token)
-          else if style = "rust-variable" then add "variable"
+          (match rust_reference_ink style token with
+           | Some ink ->
+               add (if is_rust_definition_at tree start then "def" else ink)
+           | None when style = "rust-variable" -> add "variable"
+           | None -> ())
       | _ -> add style
   in
   let put_arrow_style first last = function
