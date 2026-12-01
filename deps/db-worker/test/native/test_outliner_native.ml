@@ -6344,7 +6344,42 @@ let test_page_updated_at_bumps_on_child_delete () =
   check "Deleting a child block must bump the page :block/updated-at"
     (page_updated_at conn page > before)
 
+let test_move_rejects_property_history_target () =
+  let conn =
+    create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "page1" };
+            blocks = [ { default_block with b_title = Some "source" } ] } ]
+      ()
+  in
+  let source = find_block conn "source" in
+  let history_uuid = gen_uuid () in
+  let status = ident_ent_exn (db_of conn) "logseq.property/status" in
+  ignore
+    (Datascript.transact_conn conn
+       [ Entity
+           { db_id = None
+           ; attrs =
+               [ "block/uuid", One_value (Uuid history_uuid)
+               ; "block/created-at", One_value (Int64 1760000000000L)
+               ; "logseq.property.history/block", One_value (Ref source.id)
+               ; "logseq.property.history/property", One_value (Ref status.id)
+               ; "logseq.property.history/scalar-value", One_value (String "Todo") ] } ]);
+  let before = db_of conn in
+  Alcotest.check_raises "history record is not a block target"
+    (Outliner_op.Invalid_outliner_op "Block target is not a page or block")
+    (fun () ->
+       apply_ops conn
+         [ Wire.Array
+             [ Wire.Keyword "move-blocks"
+             ; Wire.Array
+                 [ Wire.Array [ Wire.Uuid (uuid_of source) ]
+                 ; Wire.Uuid history_uuid
+                 ; Wire.Map [] ] ] ]);
+  check "move leaves the graph unchanged" (db_of conn == before)
+
 let page_updated_at_cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "page-updated-at-bumps-on-child-insert-reorder-and-move" `Quick test_page_updated_at_child_insert_reorder_and_move;
     Alcotest.test_case "page-updated-at-bumps-source-page-on-keep-uuid-reparent" `Quick test_page_updated_at_source_page_on_keep_uuid_reparent;
-    Alcotest.test_case "page-updated-at-bumps-on-child-delete" `Quick test_page_updated_at_bumps_on_child_delete ]
+    Alcotest.test_case "page-updated-at-bumps-on-child-delete" `Quick test_page_updated_at_bumps_on_child_delete;
+    Alcotest.test_case "move-rejects-property-history-target" `Quick test_move_rejects_property_history_target ]
