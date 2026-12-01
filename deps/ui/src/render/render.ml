@@ -61,6 +61,10 @@ let heading_rule_shadow =
 
 let heading_has_rule tag = tag = "h1" || tag = "h2"
 
+let heading_rule_bottom_padding () =
+  (* Reserve the layout space of Web's 1px border when painting an inset rule. *)
+  if Ui_services.env_native_block_controls () then 5 else 4
+
 let heading_font_size_px tag =
   match tag with
   | "h1" -> 32.
@@ -84,7 +88,8 @@ let heading_ext_props tag =
   @ if heading_has_rule tag then
       [ ("margin-top", Lui_protocol.StringValue "4")
       ; ("margin-bottom", Lui_protocol.StringValue "8")
-      ; ("padding-bottom", Lui_protocol.StringValue "4")
+      ; ("padding-bottom", Lui_protocol.StringValue
+           (string_of_int (heading_rule_bottom_padding ())))
       ; ("grow", Lui_protocol.FloatValue 1.)
       ; ("shadow", Lui_protocol.StringValue heading_rule_shadow) ]
     else []
@@ -96,7 +101,8 @@ let heading_typography_props tag =
   ; Ui_components.Prop.line_height (heading_line_height tag)
   ; Ui_components.Prop.margin_top (if heading_has_rule tag then 4 else 0)
   ; Ui_components.Prop.margin_bottom (if heading_has_rule tag then 8 else 0)
-  ; Ui_components.Prop.padding_bottom (if heading_has_rule tag then 4 else 0) ]
+  ; Ui_components.Prop.padding_bottom
+      (if heading_has_rule tag then heading_rule_bottom_padding () else 0) ]
   @ if heading_has_rule tag && Ui_services.env_native_block_controls () then
       [ Ui_components.Prop.grow 1.; Ui_components.Prop.shadow heading_rule_shadow ]
     else []

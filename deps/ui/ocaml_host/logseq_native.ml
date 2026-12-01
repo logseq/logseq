@@ -27,8 +27,8 @@ external native_titlebar_blend : unit -> unit
 
 external native_metal_noanim : int -> unit = "logseq_native_metal_noanim"
 
-(* ocaml_host_stubs.c: Electron-parity trafficLightPosition {16,16} plus
-   the leading inset (height, left, right) the header must reserve. *)
+(* Align the macOS window buttons with the app header and read the
+   titlebar insets (height, left, right). *)
 external native_titlebar_insets : int -> float * float * float
   = "logseq_native_titlebar_insets"
 
@@ -1407,14 +1407,12 @@ let () =
       ~renderer:renderer_live ~width:dw ~height:dh ~scale ()
   in
   host_cell := Some host;
-  (* Native scenes composite into gamma-encoded window surfaces. Correct
-     glyph coverage for that output gamma; uncorrected linear coverage makes
-     small text look bloated and fuzzy. *)
   let scene = Lui_host.scene host in
-  scene.Lui_scene.text <-
-    { Lui_scene.gamma_ratios = Lui_scene.gamma_ratios 2.2;
-      contrast = 0.;
-      subpixel_contrast = 0. };
+  (* CoreText coverage is already display-encoded. Other text backends
+     need gamma correction when compositing onto the window surface. *)
+  if not Host_platform.is_macos then
+    scene.Lui_scene.text <-
+      { Lui_scene.default_text_params with gamma_ratios = Lui_scene.gamma_ratios 2.2 };
   let store = Lui_host.store host in
   let code_editor_window_focused = ref true in
   Lui_host.set_anchor_shift host (Ui.anchor_shift ui store);
