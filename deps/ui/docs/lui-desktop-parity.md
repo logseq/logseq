@@ -461,9 +461,10 @@ Fast single-axis drags changed width by 408 px or height by 260 px with
 each stroke taking about 0.4 seconds. In the 60 fps comparison, two
 drawable slots flagged 2 of 351 horizontal and 0 of 358 vertical samples.
 Three slots flagged 188 of 357 and 115 of 357, respectively, with matching
-scene/texture dimensions in both runs. The vertical scan checks same-direction
-changes in title-to-guide and title-to-Pages spacing of at least 2 px in
-one pair or a concurrent change in title height. Drain wait p95 rose from
+scene/texture dimensions in both runs. The vertical scan requires the
+title-to-guide and title-to-Pages spacing to shift in the same direction.
+Either spacing must also change by at least 2 px, or the title height must
+change by at least 1 px. Drain wait p95 rose from
 7.9 ms to 10.2 ms with three slots. After release, all six runs had zero
 scaling candidates. The moving right/bottom interior strips and center
 of the light fixture had zero black-background candidates (at least half
