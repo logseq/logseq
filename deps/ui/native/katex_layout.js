@@ -40,15 +40,20 @@
       has(node, "pstrut") || has(node, "vlist-s");
   }
 
-  function fontOf(node) {
+  function fixedDelimiterSize(node) {
+    if (has(node, "delimsizing")) {
+      for (var size = 1; size <= 4; size++) {
+        if (has(node, "size" + size)) return size;
+      }
+    }
+    return 0;
+  }
+
+  function fontOf(node, inheritedDelimiterSize) {
     if (has(node, "large-op")) return "KaTeX_Size2";
     if (has(node, "small-op")) return "KaTeX_Size1";
-    if (has(node, "delimsizing")) {
-      if (has(node, "size4")) return "KaTeX_Size4";
-      if (has(node, "size3")) return "KaTeX_Size3";
-      if (has(node, "size2")) return "KaTeX_Size2";
-      if (has(node, "size1")) return "KaTeX_Size1";
-    }
+    var delimiterSize = fixedDelimiterSize(node) || inheritedDelimiterSize;
+    if (delimiterSize) return "KaTeX_Size" + delimiterSize;
     if (has(node, "mathbb") || has(node, "textbb") || has(node, "amsrm")) return "KaTeX_AMS";
     if (has(node, "mathnormal") || has(node, "boldsymbol")) return "KaTeX_Math";
     if (has(node, "mathsf") || has(node, "textsf") || has(node, "mathsfit") ||
@@ -64,12 +69,8 @@
   function metricFontOf(node) {
     if (has(node, "large-op")) return "Size2-Regular";
     if (has(node, "small-op")) return "Size1-Regular";
-    if (has(node, "delimsizing")) {
-      if (has(node, "size4")) return "Size4-Regular";
-      if (has(node, "size3")) return "Size3-Regular";
-      if (has(node, "size2")) return "Size2-Regular";
-      if (has(node, "size1")) return "Size1-Regular";
-    }
+    var delimiterSize = fixedDelimiterSize(node);
+    if (delimiterSize) return "Size" + delimiterSize + "-Regular";
     if (has(node, "mathbb") || has(node, "textbb") || has(node, "amsrm")) return "AMS-Regular";
     if (has(node, "mathnormal")) return "Math-Italic";
     if (has(node, "boldsymbol")) return "Math-BoldItalic";
@@ -243,7 +244,7 @@
           x: x,
           y: baseline,
           text: node.text,
-          font: fontOf(node),
+          font: fontOf(node, ctx.delimiterSize),
           size: node.maxFontSize || 1,
           italic: has(node, "mathnormal") || has(node, "mathit") || has(node, "boldsymbol") ||
             has(node, "mathsfit") || has(node, "mathitsf") || has(node, "textitsf"),
@@ -385,6 +386,8 @@
       }
       return;
     }
+    /* KaTeX sets the delimiter font on the span enclosing the glyph. */
+    var delimiterSize = fixedDelimiterSize(node) || ctx.delimiterSize;
     for (i = 0; i < children.length; i++) {
       child = children[i];
       if (has(child, "newline")) {
@@ -393,7 +396,7 @@
         continue;
       }
       width = widthOf(child);
-      var childCtx = {width: width, align: align, svgHeight: nodeSvgHeight};
+      var childCtx = {width: width, align: align, svgHeight: nodeSvgHeight, delimiterSize: delimiterSize};
       if (has(node, "vlist") || has(node, "mfrac")) childCtx.width = ownWidth;
       if (has(node, "hide-tail")) childCtx.width = ctx.width;
       else if (has(child, "frac-line") || has(child, "overline-line") ||
