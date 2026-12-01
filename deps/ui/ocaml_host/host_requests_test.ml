@@ -1488,15 +1488,20 @@ let () =
       block_asset_type = Some "mp4"; block_asset_url = Some source }
     in
     let app =
-      Lui_app.create_with_extensions backend registry () (fun () () -> ())
-        (fun _ _ _ ->
-           let button text = Lui_elements.button ~text ~on_press:ignore [] in
-           Lui_elements.column
-             [ button "Before"; Asset_dom.content_view uuid block; button "After" ])
+      Lui_app.create_with_extensions backend registry false (fun _ () -> true)
+        (fun _ rebuilt _ ->
+          let button text = Lui_elements.button ~text ~on_press:ignore [] in
+          reactive
+            (fun rebuilt -> Lui_elements.column
+              [ button "Before"; Asset_dom.content_view uuid block
+              ; button (if rebuilt then "After rebuild" else "After") ])
+            rebuilt)
     in
     let previous_control = !Asset_dom.on_native_media_control in
+    let previous_failed = !Asset_dom.local_media_failed in
     Fun.protect ~finally:(fun () ->
       Asset_dom.on_native_media_control := previous_control;
+      Asset_dom.local_media_failed := previous_failed;
       ignore (Lui_app.dispose app)) (fun () ->
       ignore (Lui_app.start app);
       ignore (Lui_app.flush app);
@@ -1523,6 +1528,13 @@ let () =
       ignore (Lui_app.flush app);
       check "Tab must skip both controls after local video fails to open"
         (focusables () = [before; after]);
+      Asset_dom.local_media_failed := (fun id checked_source ->
+        id = media && checked_source = source);
+      ignore (Lui_app.send app ());
+      ignore (Lui_app.flush app);
+      check "The rebuilt view must retain the failed player and skip its controls"
+        (find "src" source = media
+         && focusables () = [find "text" "Before"; find "text" "After rebuild"]);
       print_endline "native local media keyboard focus: OK"))
 
 let test_published_url_refresh () =
