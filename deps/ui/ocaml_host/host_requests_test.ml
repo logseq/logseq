@@ -21,6 +21,8 @@ let () =
     [ base ^ "/s/short-id", target
     ; base ^ "/page/" ^ graph ^ "/" ^ page, target
     ; base ^ "/page/" ^ local ^ "/" ^ page, Some (base ^ "/pages/" ^ local ^ "/" ^ page)
+    ; "http://publish.example/site/page/" ^ graph ^ "/" ^ page, target
+    ; "http://elsewhere.example/site/page/" ^ graph ^ "/" ^ page, None
     ; base ^ "/page/" ^ graph ^ "/" ^ other, None
     ; base ^ "/page/" ^ other ^ "/" ^ page, None
     ; "https://elsewhere.example/site/s/short-id", None ]

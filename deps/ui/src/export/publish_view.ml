@@ -253,14 +253,22 @@ let post_payload ~base ~token ~owner_sub ~owner_username ~password
 let published_url_ident = "logseq.property.publish/published-url"
 
 let unpublish_endpoint ~base ~graph_uuid ~local_graph_uuid ~page_uuid url =
-  let prefix = base ^ "/" in
   let suffix = String.to_seq url |> Seq.take_while (fun c -> c <> '?' && c <> '#') in
   let unqualified = String.of_seq suffix in
-  let path =
-    if String.starts_with ~prefix unqualified then
+  let path_for_base base =
+    if String.starts_with ~prefix:(base ^ "/") unqualified then
       Some (String.sub unqualified (String.length base) (String.length unqualified - String.length base))
-    else if String.starts_with ~prefix:"/" unqualified
-         && not (String.starts_with ~prefix:"//" unqualified) then
+    else None
+  in
+  let path =
+    match path_for_base base with
+    | Some _ as path -> path
+    | None when String.starts_with ~prefix:"http://" unqualified
+             && String.starts_with ~prefix:"https://" base ->
+        (* An older share link may predate the server's HTTPS upgrade. *)
+        path_for_base ("http://" ^ String.sub base 8 (String.length base - 8))
+    | None when String.starts_with ~prefix:"/" unqualified
+             && not (String.starts_with ~prefix:"//" unqualified) ->
       let origin_start = match Str_util.index_of base "://" with
         | Some offset -> offset + 3
         | None -> 0 in
@@ -271,7 +279,7 @@ let unpublish_endpoint ~base ~graph_uuid ~local_graph_uuid ~page_uuid url =
         Some (String.sub unqualified (String.length base_path)
           (String.length unqualified - String.length base_path))
       else None
-    else None
+    | None -> None
   in
   let short_id id =
     id <> "" && String.for_all (function
