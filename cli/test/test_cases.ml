@@ -10,6 +10,30 @@ let unicode_text codepoints =
     (Vec.map Js.String.fromCodePoint (Vec.of_array codepoints))
 
 let () =
+  test "Journal bot resumes edits after restarting without replaying a published turn"
+    (fun () ->
+      let directory = temp_dir "logseq-cli-bot-restart-" in
+      Fun.protect ~finally:(fun () -> remove_tree directory) (fun () ->
+          let store = Bot_store.{ directory; authored_directory = directory } in
+          let root = "11111111-1111-4111-8111-111111111111" in
+          let session = "22222222-2222-4222-8222-222222222222" in
+          let open Bot_state in
+          let result =
+            { session; reply = None; memory = []; memory_revision = "memory";
+              response_id = "33333333-3333-4333-8333-333333333333";
+              memory_id = "44444444-4444-4444-8444-444444444444" }
+          in
+          let state = Bot_store.load store root in
+          let running = (step state (Observed "original")).next in
+          let ready = (step running (Completed result)).next in
+          Bot_store.save store root (step ready Published).next;
+          let restored = Bot_store.load store root in
+          match ((step restored (Observed "original")).effects,
+                 (step restored (Observed "edited")).effects) with
+          | [], [ Execute (Some id) ] when id = session -> ()
+          | _ -> fail_test "Expected no replay and one resumed turn for the edit"))
+
+let () =
   test "json output renders transit quoted uuid as string" (fun () ->
       let uuid = "11111111-1111-4111-8111-111111111111" in
       let value =
