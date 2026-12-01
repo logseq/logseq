@@ -217,7 +217,7 @@ let boot_mark msg =
 (* spawn main.exe for [repo] (canonical "logseq_db_<name>"), wait for it
    to publish its port. Returns base-url. Blocking — caller runs this on
    a systhread. *)
-let spawn_daemon (repo : string) : int * int * string =
+let spawn_daemon (repo : string) =
   boot_mark ("spawn_daemon " ^ repo);
   mkdir_p (root_dir ());
   mkdir_p (graphs_dir ());
@@ -249,14 +249,22 @@ let spawn_daemon (repo : string) : int * int * string =
   Unix.close devnull;
   Unix.close log_fd;
   let pid = Platform_native.process_id process in
+  let exited = Atomic.make false in
   (* Reap daemon children that exit while this host is still running;
      the waiter does not otherwise affect the daemon's intentional
      independent lifetime. *)
   ignore
     (Thread.create
        (fun () ->
-          try ignore (Unix.waitpid [] process)
-          with Unix.Unix_error _ -> ())
+          let rec reap () =
+            try
+              ignore (Unix.waitpid [] process);
+              Atomic.set exited true
+            with
+            | Unix.Unix_error (Unix.EINTR, _, _) -> reap ()
+            | Unix.Unix_error (Unix.ECHILD, _, _) -> Atomic.set exited true
+          in
+          reap ())
        ());
   (* poll server-list for our pid *)
   let deadline = Unix.gettimeofday () +. 15. in
@@ -277,7 +285,7 @@ let spawn_daemon (repo : string) : int * int * string =
           poll ()
         end
   in
-  poll ()
+  poll (), exited
 
 (* ---------- daemon reuse ---------- *)
 
@@ -425,20 +433,22 @@ let record_last_repo (repo : string) : unit =
     Unix.close fd
   with _ -> ()
 
-let ensure_attached (repo : string) : string * bool =
+let ensure_attached (repo : string) =
   Mutex.lock attach_mu;
   Fun.protect ~finally:(fun () -> Mutex.unlock attach_mu) (fun () ->
       let key = attachment_key repo in
       match Hashtbl.find_opt attached key with
-      | Some (pid, port, base) when probe_daemon ~pid ~port ~key -> base, false
+      | Some (pid, port, base) when probe_daemon ~pid ~port ~key -> base, None
       | cached ->
           if Option.is_some cached then Hashtbl.remove attached key;
           let (pid, port, base), spawned =
             match find_live_daemon key with
             | Some (pid, port, base) ->
                 boot_mark ("reuse daemon " ^ base);
-                (pid, port, base), false
-            | None -> spawn_daemon repo, true
+                (pid, port, base), None
+            | None ->
+                let daemon, exited = spawn_daemon repo in
+                daemon, Some exited
           in
           Hashtbl.replace attached key (pid, port, base);
           base, spawned)
@@ -583,13 +593,10 @@ let ipc (args : Wire.t list) : Wire.t Js.Promise.t =
       | [ Wire.String "db-worker-runtime"; Wire.String repo; options ] ->
           boot_mark ("ipc db-worker-runtime " ^ repo);
           let background = Wire.get options "background?" = Some (Wire.Bool true) in
-          let base, spawned = ensure_attached repo in
+          let base, _ = ensure_attached repo in
           if not background then record_last_repo repo;
           Host.enqueue (fun () ->
-              resolve
-                (Wire.Map
-                   [ Wire.kw "base-url", Wire.String base
-                   ; Wire.kw "spawned?", Wire.Bool spawned ]));
+              resolve (Wire.Map [ Wire.kw "base-url", Wire.String base ]));
           (* launchctl calls take ~300ms — keep them off the ipc
              resolution path *)
           if not background then ensure_login_daemon repo
@@ -900,28 +907,40 @@ let flush_pending (t : transport) : unit Js.Promise.t =
   in
   loop ()
 
-let runtime_attachment repo options =
+let runtime_base repo options =
   let* runtime = ipc [ Wire.String "db-worker-runtime"; Wire.String repo; options ] in
-  match Wire.map_get_string runtime "base-url", Wire.get runtime "spawned?" with
-  | Some base, Some (Wire.Bool spawned) when base <> "" ->
-      Js.Promise.resolve (base, spawned)
+  match Wire.map_get_string runtime "base-url" with
+  | Some base when base <> "" -> Js.Promise.resolve base
   | _ -> Js.Promise.reject (Failure ("db-worker-runtime returned no base-url for " ^ repo))
 
-let runtime_base repo options =
-  let* base, _ = runtime_attachment repo options in
-  Js.Promise.resolve base
+let attach_download_worker repo =
+  let complete, resolve, reject = Js.Promise.pending () in
+  ignore (Thread.create (fun () ->
+      try
+        let worker = ensure_attached repo in
+        Host.enqueue (fun () -> resolve worker)
+      with error -> Host.enqueue (fun () -> reject error)) ());
+  complete
 
 let graph_db_exists repo =
   Filename.concat (Filename.concat (graphs_dir ()) (encode_graph repo)) "db.sqlite"
   |> Sys.file_exists
 
-let shutdown_download_worker base =
+let shutdown_download_worker base exited =
   let complete, resolve, reject = Js.Promise.pending () in
   let host, port = host_port base in
   ignore (Thread.create (fun () ->
       try
         let status, _ = http_post ~host ~port ~path:"/v1/shutdown" ~body:"" in
         if status <> 200 then failwith "Download worker shutdown rejected";
+        (* Shutdown acknowledges before releasing graph ownership. Keep
+           the download reserved until the owned child has exited. *)
+        let deadline = Unix.gettimeofday () +. 15. in
+        while not (Atomic.get exited) do
+          if Unix.gettimeofday () > deadline then
+            failwith "Download worker did not exit after shutdown";
+          Unix.sleepf 0.01
+        done;
         Host.enqueue (fun () -> resolve ())
       with error -> Host.enqueue (fun () -> reject error)) ());
   Js.Promise.catch (fun error ->
@@ -955,12 +974,12 @@ let download_remote_graph t repo args app_state config =
     let cleanup_failed_worker () =
       Option.iter stop_events !events;
       match !spawned_worker with
-      | Some base when not (graph_db_exists repo) -> shutdown_download_worker base
+      | Some (base, exited) when not (graph_db_exists repo) ->
+          shutdown_download_worker base exited
       | _ -> Js.Promise.resolve ()
     in
-    (let options = Wire.Map [ Wire.kw "background?", Wire.Bool true ] in
-     let* base, spawned = runtime_attachment repo options in
-     if spawned then spawned_worker := Some base;
+    (let* base, exited = attach_download_worker repo in
+     spawned_worker := Option.map (fun exited -> base, exited) exited;
      (* The active graph keeps its event stream. Replies to password
         and Keychain requests go back to the daemon that asked. *)
      let emit kind payload =
