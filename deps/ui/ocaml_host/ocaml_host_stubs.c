@@ -151,6 +151,17 @@ CAMLprim value logseq_native_performance_time(value unit_v) {
 #if defined(_WIN32)
 extern LRESULT lui_axw_return_provider(HWND hwnd, WPARAM wp, LPARAM lp);
 
+static HWND logseq_window_hwnd(int id) {
+  SDL_Window *window = SDL_GetWindowFromID(id);
+  return window ? SDL_GetPointerProperty(SDL_GetWindowProperties(window),
+                                         SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL) : NULL;
+}
+
+CAMLprim value logseq_native_window_hwnd(value id_v) {
+  CAMLparam1(id_v);
+  CAMLreturn(caml_copy_nativeint((intnat)(uintptr_t)logseq_window_hwnd(Int_val(id_v))));
+}
+
 static LRESULT CALLBACK logseq_ax_wndproc(HWND hwnd, UINT message, WPARAM wp,
                                         LPARAM lp, UINT_PTR subclass, DWORD_PTR data) {
   (void)data;
@@ -167,9 +178,7 @@ static LRESULT CALLBACK logseq_ax_wndproc(HWND hwnd, UINT message, WPARAM wp,
 CAMLprim value logseq_native_ax_window(value id_v) {
   CAMLparam1(id_v);
 #if defined(_WIN32)
-  SDL_Window *window = SDL_GetWindowFromID(Int_val(id_v));
-  HWND hwnd = window ? SDL_GetPointerProperty(SDL_GetWindowProperties(window),
-                                             SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL) : NULL;
+  HWND hwnd = logseq_window_hwnd(Int_val(id_v));
   if (!hwnd || !SetWindowSubclass(hwnd, logseq_ax_wndproc, 0, 0))
     caml_failwith("Cannot install the Windows accessibility window procedure");
   CAMLreturn(caml_copy_nativeint((intnat)(uintptr_t)hwnd));

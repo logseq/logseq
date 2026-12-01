@@ -1231,9 +1231,13 @@ let () =
   let scale_cell = ref scale in
   let backing_scale = ref backing in
   let window_to_layout v = v *. (!backing_scale /. !scale_cell) in
+  let window_coverage () =
+    Host_platform.display_coverage ~software_window (Sdl.get_window_id !win)
+  in
+  let display_coverage = ref (window_coverage ()) in
   let text_engine =
-    Text_engine.create_with_rasterizer
-      ~rasterize:(Host_platform.display_rasterizer ~software_window)
+    Text_engine.create_with_coverage
+      ~coverage:(fun () -> !display_coverage)
       ~scene:(fun () -> Lui_host.scene (Option.get !host_cell))
       ~scale:(fun () -> !scale_cell)
       ~store:(fun () -> Lui_host.store (Option.get !host_cell))
@@ -3498,6 +3502,19 @@ let () =
         incr n;
         component_input := false;
         let event = Sdl.Event.value e in
+        (if Sys.win32 && software_window &&
+            (match event.kind with
+             | Sdl.Event.Display_changed -> true
+             | Sdl.Event.Window ((Display_changed | Focus_gained), _, _) ->
+               event.window_id = Sdl.get_window_id !win
+             | _ -> false) then begin
+           let coverage = window_coverage () in
+           if coverage <> !display_coverage then begin
+             display_coverage := coverage;
+             Lui_host.invalidate_paint host;
+             host_req_repaint := true
+           end
+         end);
         (match event.kind with
          | Sdl.Event.Window ((Focus_gained | Focus_lost as focus), _, _)
            when event.window_id = Sdl.get_window_id !win ->
