@@ -1156,7 +1156,7 @@ let set_tags_dlg s current =
           if current () then Toast.error (I.t "view/error"); Js.Promise.resolve ()))
 
 (* Keep the selection column available while bulk actions cover the header. *)
-let action_bar inst : t =
+let action_bar ?(in_table_header = false) inst : t =
  fun ctx parent ->
   let scope = ctx.Lui_ui.ui_scope in
   let isig = sig_of inst in
@@ -1197,9 +1197,16 @@ let action_bar inst : t =
                 Properties_dialog.open_at ~remove ~phase:Properties_dialog.Prop_select
                   (Properties_dialog.Trigger key) target
             | _ -> ())) [])] in
+  let placement =
+    let open Ui_components.Prop in
+    if in_table_header then
+      [ position `absolute; inset_left 32.; inset_top 1.; z_index 1 ]
+    else [ margin_left 32; margin_top 1 ]
+  in
   if_
     ~test:(reactive (fun s -> selected_row_count s > 0) isig)
-    (box ~key:"tac" ~margin_left:32 ~margin_top:1
+    (Ui_components.with_props placement
+     (box ~key:"tac"
        [
          toolbar ~style_class:"table-action-bar" ~orientation:`horizontal
            ~label:(I.t "view.table/selection-actions-label")
@@ -1228,7 +1235,7 @@ let action_bar inst : t =
                ~icon:(`app "trash") ~width:31 ~corner_radius:6
                (fun () -> with_full_selection inst ~scope (fun s current -> delete_selected inst s current ()));
            ];
-       ]) ctx parent
+       ])) ctx parent
 
 (* ---------- table ---------- *)
 
@@ -1640,7 +1647,8 @@ let table_header ?rows inst cols : t =
     row ~grow:1. items
   in
   Ui_components.with_props
-    [ Ui_components.Prop.padding_top 1
+    [ Ui_components.Prop.position `relative
+    ; Ui_components.Prop.padding_top 1
     ; Ui_components.Prop.padding_bottom 1
     ; Ui_components.Prop.shadow
         "inset 0 1px 0 hsl(var(--border)), inset 0 -1px 0 hsl(var(--border))" ]
@@ -1655,7 +1663,10 @@ let table_header ?rows inst cols : t =
            ~background:
              "var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
            (List.map cell_item pinned @ [ dnd_described "0"; dnd_live "0" ]))
-    ; free_row ])
+    ; free_row
+    (* Keep the toolbar in the pinned group's paint order so Select all
+       stays reachable when the toolbar scrolls underneath it. *)
+    ; action_bar ~in_table_header:true inst ])
 
 (* footer add-new-row (cljs: property-objects always; class-objects for
    non-private classes; all-pages/query never) *)
@@ -1712,12 +1723,7 @@ let table_el ?(paginate = false) inst (s : V.vstate) : t =
             ; Ui_components.Prop.padding_bottom
                 (if inst.V.kind = V.KAllPages then 0 else 38) ]
             (column
-            [ (* cljs .table-action-bar.absolute.top-0.left-8 floats over
-                 the header inside the same relative box — overlay carries
-                 the placement (style_class utility tokens are pruned) *)
-              overlay
-                [ table_header inst cols
-                ; align `top_leading (action_bar inst) ]
+            [ overlay [ table_header inst cols ]
             ; (* cljs Virtuoso mounts the rows under
                  [data-testid=virtuoso-item-list] inside two bare wrapper
                  divs; each row sits in a bare item div *)
@@ -1747,9 +1753,7 @@ let grouped_table ?(paginate = false) inst ~rows : t =
             [ Ui_components.Prop.position `relative
             ; Ui_components.Prop.padding_bottom 38 ]
             (column ~min_width:0
-            [ overlay
-                [ table_header ~rows inst cols
-                ; align `top_leading (action_bar inst) ]
+            [ overlay [ table_header ~rows inst cols ]
             ; box ~accessibility_identifier:"virtuoso-item-list"
                 ~data_attrs:[ ("data-testid", "virtuoso-item-list") ]
                 [ row_stream ~paginate ~clip_rows:false inst cols rows ]

@@ -1648,8 +1648,11 @@ references, block hover, block context menu), slash menu, #tag popup,
   `.ls-property-dropdown` popup is capped at
   `max-height: innerHeight - top - 8` with `overflow-y:auto` (radix
   available-height) so trailing items scroll instead of overflowing
-  the viewport. Still missing vs cljs: the Pin/Unpin item — LUI has no
-  `logseq.property.table/pinned-columns` rendering support yet.
+  the viewport. Pin and Unpin update
+  `logseq.property.table/pinned-columns`; the shared table renders pinned
+  columns before the unpinned columns. See the
+  [desktop parity matrix](lui-desktop-parity.md#native-sticky-positioning)
+  for horizontal scrolling behavior.
 - **Dynamic overlay containers**: cmdk conditional mounts inside a
   keyed `box` and app overlays inside a keyed `.cp__overlays` div —
   keeps dynamic segments off `#app-container`'s child list so
