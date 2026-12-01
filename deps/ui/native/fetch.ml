@@ -12,14 +12,16 @@ module BodyInit = struct
 end
 
 type http_method = Get | Post | Put | Delete
+type request_redirect = Follow | Error
 
 module RequestInit = struct
   type t =
     { http_method : http_method
     ; headers : HeadersInit.t
-    ; body : BodyInit.t option }
-  let make ?(method_ = Get) ?(headers = [||]) ?body () : t =
-    { http_method = method_; headers; body }
+    ; body : BodyInit.t option
+    ; redirect : request_redirect }
+  let make ?(method_ = Get) ?(headers = [||]) ?body ?(redirect = Follow) () : t =
+    { http_method = method_; headers; body; redirect }
 end
 
 module Response = struct
@@ -31,15 +33,20 @@ module Response = struct
     with e -> Js.Promise.reject e
 end
 
-let request ~(meth : string) ~(headers : (string * string) array)
+let request ?(follow_redirects = true) ~(meth : string) ~(headers : (string * string) array)
     ~(body : string option) (url : string) : Response.t Js.Promise.t =
   let promise,resolve,reject=Js.Promise.pending () in
   let request={ (Lui_plugin_fetch.request url) with
-    meth;headers=Array.to_list headers;body=Option.value ~default:"" body } in
+    meth;headers=Array.to_list headers;body=Option.value ~default:"" body;
+    follow_redirects } in
   ignore (Thread.create (fun () ->
     let result=try Lui_plugin_fetch.perform request
       with error -> Error (Printexc.to_string error) in
     Host.enqueue (fun () -> match result with
+      | Ok response when not follow_redirects
+          && List.mem response.status [301; 302; 303; 307; 308]
+          && List.exists (fun (name, _) -> String.lowercase_ascii name = "location") response.headers ->
+          reject (Failure "Unexpected Fetch redirect")
       | Ok response -> resolve {Response.status=response.status;body=response.body}
       | Error message -> reject (Failure message))) ());
   promise
@@ -50,7 +57,8 @@ let fetchWithInit (url : string) (init : RequestInit.t)
     match init.RequestInit.http_method with
     | Get -> "GET" | Post -> "POST" | Put -> "PUT" | Delete -> "DELETE"
   in
-  request ~meth ~headers:init.headers ~body:init.body url
+  request ~follow_redirects:(init.redirect = Follow) ~meth
+    ~headers:init.headers ~body:init.body url
 
 let fetch (url : string) : Response.t Js.Promise.t =
   request ~meth:"GET" ~headers:[||] ~body:None url

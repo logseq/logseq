@@ -25,4 +25,8 @@ let warning msg = show ~kind:"warning" msg
 let reserved_graph_name_key = "reserved-graph-name"
 let code ?(prefix = "") ?(copy_first = false) msg =
   show ~kind:"success"
-    ~code:{Model.code_text = msg; code_copy_first = copy_first} (prefix ^ msg)
+    ~code:(Model.Code {code_text = msg; code_copy_first = copy_first})
+    (prefix ^ msg)
+
+let link ~label url =
+  show ~kind:"success" ~duration:0 ~code:(Model.Link url) label
