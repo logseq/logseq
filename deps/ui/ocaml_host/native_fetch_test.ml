@@ -102,10 +102,26 @@ let test_publish_image_uploads () =
         let datom attr value = Array [Int 1; kw attr; value; Int 1; Bool true] in
         Map [kw "datoms", Array [datom "block/uuid" (Uuid uuid);
           datom "logseq.property.asset/type" (String "png")]] in
-      let tagged = not Host_platform.is_macos && not Sys.win32 in
+      let tagged = not Host_platform.is_macos in
       let color = if tagged then "\180\075\055\255" else "\255\255\255\255" in
-      let pixels = Bytes.init (2048 * 8 * 4) (fun i -> color.[i mod 4]) in
-      let original = Host_png.encode_compressed ~w:2048 ~h:8 pixels in
+      let original =
+        if Sys.win32 then begin
+          (* A palette PNG with a transparent right half. *)
+          let png = Buffer.create 1024 in
+          Buffer.add_string png "\x89PNG\r\n\x1a\n";
+          Host_png.chunk png "IHDR"
+            (Bytes.of_string "\000\000\008\000\000\000\000\008\008\003\000\000\000");
+          Host_png.chunk png "PLTE" (Bytes.of_string "\180\075\055\000\000\000");
+          Host_png.chunk png "tRNS" (Bytes.of_string "\255\000");
+          let pixels = Bytes.init (8 * 2049)
+              (fun i -> if i mod 2049 > 1024 then '\001' else '\000') in
+          Host_png.chunk png "IDAT" (Bytes.of_string (Host_png.deflate_stored pixels));
+          Host_png.chunk png "IEND" Bytes.empty;
+          Buffer.contents png
+        end else
+          let pixels = Bytes.init (2048 * 8 * 4) (fun i -> color.[i mod 4]) in
+          Host_png.encode_compressed ~w:2048 ~h:8 pixels
+      in
       let original =
         if not tagged then original else
           (* A deflated Display P3 ICC profile. In sRGB, (180, 75, 55) becomes
@@ -146,6 +162,9 @@ let test_publish_image_uploads () =
               (List.for_all (fun (index, expected) ->
                  abs (Bytes.get_uint8 image.Lui_scene.ipix index - expected) <= 2)
                  [0, 195; 1, 66; 2, 46; 3, 255]);
+          if Sys.win32 then
+            check "Published palette PNG preserves transparency"
+              (Bytes.get_uint8 image.ipix (image.iw * 4 - 1) = 0);
           Yojson.Safe.Util.to_string (field "asset_uuid"), ((image.Lui_scene.iw, image.ih), body))
         requests in
       check "Published PNG reaches the base and both responsive URLs"

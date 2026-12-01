@@ -5668,13 +5668,27 @@ static HRESULT logseq_publish_srgb(IWICImagingFactory *factory, IWICBitmapSource
   WICColorContextType type;
   HRESULT status = IWICColorContext_GetType(profile, &type);
   if (FAILED(status) || type != WICColorContextProfile) return status;
+  WICPixelFormatGUID format;
+  status = IWICBitmapSource_GetPixelFormat(source, &format);
+  if (FAILED(status)) return status;
+  IWICFormatConverter *palette = NULL;
+  if (IsEqualGUID(&format, &GUID_WICPixelFormat1bppIndexed) ||
+      IsEqualGUID(&format, &GUID_WICPixelFormat2bppIndexed) ||
+      IsEqualGUID(&format, &GUID_WICPixelFormat4bppIndexed) ||
+      IsEqualGUID(&format, &GUID_WICPixelFormat8bppIndexed)) {
+    /* WIC color transforms require expanded colors for indexed sources.
+       Keep their palette alpha and leave higher-precision formats intact. */
+    status = logseq_wic_convert(factory, source, &GUID_WICPixelFormat32bppBGRA, &palette);
+    source = (IWICBitmapSource *)palette;
+  }
   IWICColorContext *srgb = NULL;
-  status = IWICImagingFactory_CreateColorContext(factory, &srgb);
+  if (SUCCEEDED(status)) status = IWICImagingFactory_CreateColorContext(factory, &srgb);
   if (SUCCEEDED(status)) status = IWICColorContext_InitializeFromExifColorSpace(srgb, 1);
   if (SUCCEEDED(status)) status = IWICImagingFactory_CreateColorTransformer(factory, transform);
   if (SUCCEEDED(status)) status = IWICColorTransform_Initialize(*transform, source, profile,
       srgb, &GUID_WICPixelFormat32bppBGRA);
   if (srgb) IWICColorContext_Release(srgb);
+  if (palette) IWICFormatConverter_Release(palette);
   return status;
 }
 
