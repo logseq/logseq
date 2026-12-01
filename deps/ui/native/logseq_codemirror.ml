@@ -365,13 +365,13 @@ let indent_newline =
     (* Keep the break and its indentation in the same typing transaction. *)
     Commands.Command_state.insert_newline ~state ~dispatch:(fun newline ->
       let changes = ref (Transaction.changes newline) in
-      let selection = ref (Transaction.new_selection newline) in
+      let next_selection = ref (Transaction.new_selection newline) in
       ignore (tab_command ~smart:true ~simulated_indent ~state:(Transaction.state newline)
         ~dispatch:(fun indent ->
           changes := State.Change_set.compose !changes (Transaction.changes indent);
-          selection := Transaction.new_selection indent));
+          next_selection := Transaction.new_selection indent));
       dispatch (Editor_state.update state
-        [Transaction.spec ~changes:(State.Change_set.Set !changes) ~selection:!selection
+        [Transaction.spec ~changes:(State.Change_set.Set !changes) ~selection:!next_selection
            ~user_event:"input.type" ~scroll_into_view:true ()]))
   in
   Commands.Command_view.of_state command
@@ -441,6 +441,13 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
   let extensions = State.Extension.group
       [ State.Facet.of_ State.Editor_state.read_only_facet read_only
       ; Commands.History.history ()
+      ; State.Facet.of_ State.Editor_state.transaction_extender (fun tr ->
+          (* Keep subsequent typing separate from paste, as in the web editor. *)
+          if State.Transaction.is_user_event tr "input.paste" then
+            Some { added_effects = [];
+                   added_annotations =
+                     [State.Annotation.of_ Commands.History.isolate_history After] }
+          else None)
       ; Close_brackets.close_brackets ()
       ; State.Compartment.of_ language (Native_code_highlight.extension mount.lang)
       ; State.Facet.of_ View.update_listener update

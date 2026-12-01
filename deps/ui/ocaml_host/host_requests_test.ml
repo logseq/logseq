@@ -13595,7 +13595,11 @@ let () = with_test_entry (fun () ->
     check "Python Enter puts the caret before the body"
       (W.Ui.caret ui = String.length python_body);
     key (W.Input.Other 29) ctrl;
-    expect python_node "Undo groups Enter with adjacent typing" "if True");
+    expect python_node "Undo groups Enter with adjacent typing" "if True";
+    ignore (W.Ui.handle ui store rects (W.Input.Paste ":"));
+    key W.Input.Return plain;
+    key (W.Input.Other 29) ctrl;
+    expect python_node "Undo of Enter preserves the preceding paste" "if True:");
   print_endline "native code indentation: OK")
 
 let () = with_test_entry (fun () ->
