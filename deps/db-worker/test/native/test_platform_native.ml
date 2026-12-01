@@ -180,8 +180,8 @@ let test_native_secret_delete_requires_host () =
       check "legacy value preserved" (await (Idb.get key) = Some "legacy-value"))
 
 (* (deftest kv-store-preserves-uint8array-values-across-reloads-test ...)
-   — Uint8Array <-> raw bytes; two reads emulate the second platform
-   instance reload (the store is file-backed, no in-memory cache). *)
+   — Uint8Array <-> raw bytes; switching roots exercises reload and
+   checks that updates in one root leave the other root's values alone. *)
 let test_kv_store_preserves_uint8array_values_across_reloads () =
   with_tmp_dir (fun kv_dir ->
       with_env "LOGSEQ_WORKER_KV_DIR" (Some kv_dir) (fun () ->
@@ -189,6 +189,14 @@ let test_kv_store_preserves_uint8array_values_across_reloads () =
           let value = "\001\002\003\255" in
           await (Idb.set_binary key value);
           let loaded_a = await (Idb.get_binary key) in
+          with_tmp_dir (fun other_dir ->
+              with_env "LOGSEQ_WORKER_KV_DIR" (Some other_dir) (fun () ->
+                  check "other root starts without the key"
+                    (await (Idb.get_binary key) = None);
+                  let other_value = "\004\005" in
+                  await (Idb.set_binary key other_value);
+                  check "other root has its own value"
+                    (await (Idb.get_binary key) = Some other_value)));
           let loaded_b = await (Idb.get_binary key) in
           check "loaded a" (loaded_a = Some value);
           check "loaded b" (loaded_b = Some value)))
@@ -208,6 +216,21 @@ let test_get_on_binary_key_returns_b64_wrapped () =
               check "b64 prefix" true;
               check "round-trip" (await (Idb.get_binary key) = Some value)
           | _ -> check "b64-wrapped binary" false))
+
+let test_kv_update_preserves_unreadable_state () =
+  with_tmp_dir (fun kv_dir ->
+      with_env "LOGSEQ_WORKER_KV_DIR" (Some kv_dir) (fun () ->
+          let path = Filename.concat kv_dir "kv-store.json" in
+          let invalid_transit = "not transit JSON" in
+          await (File_sys.write_text path invalid_transit);
+          let outcome =
+            Db_worker_effect.catch
+              (Db_worker_effect.map (fun () -> Ok ()) (Idb.set "new-key" "value"))
+              (fun exn -> Db_worker_effect.pure (Error exn))
+          in
+          check "update rejects existing invalid data" (Result.is_error (await outcome));
+          check "existing bytes survive the failed update"
+            (await (File_sys.read_text path) = invalid_transit)))
 
 (* ---------- sqlite ops ---------- *)
 
@@ -497,4 +520,6 @@ let cases =
     ; "asset-path-uses-encoded-graph-dir"
     , test_asset_path_uses_encoded_graph_dir
     ; "remove-vfs-clears-graph-resources"
-    , test_remove_vfs_clears_graph_resources ]
+    , test_remove_vfs_clears_graph_resources
+    ; "kv-update-preserves-unreadable-state"
+    , test_kv_update_preserves_unreadable_state ]
