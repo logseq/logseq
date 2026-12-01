@@ -95,7 +95,7 @@ These differences are deliberate desktop-host behavior. They should not be count
 | Medium | Remote-image redirect/private-network policy | Web/Electron uses ordinary browser image loading with no Logseq-level private-network or redirect restriction. Native libcurl validates only the initial URL against its documented public-host policy, then follows redirects internally without revalidating each hop. | Security/product decision required. Strictly revalidating every redirect closes the bypass but diverges from web for LAN/private images; matching web improves parity but weakens the existing native security boundary. Do not implement until that tradeoff is decided. |
 | Low | Online status | The Linux and macOS hosts sample active non-loopback interface addresses, emit `online`/`offline` transitions, and preserve the last good value if the OS interface read fails. The Windows SDL host reads the Windows Network List Manager connection state. | Linux runtime validation covered loopback-only, IPv4, IPv6-only, down, and no-address transitions. The macOS host build and tests passed. An app-local Windows probe dispatched both transition events. Live OS-level Windows connectivity transitions remain unverified. |
 | Low | Publish page/share URLs | Native now follows master's publish flow: it builds the page payload, uploads page assets and custom `logseq/publish.css`/`publish.js`, posts publish metadata, stores the returned published URL on the page, and supports unpublish. | Fixed in [#14317](https://github.com/logseq/logseq/pull/14317). Real macOS SDL/Metal validation passed against a loopback publish server with synthetic credentials and payloads. Production authentication and public-link access remain untested; narrow toast clipping and the empty-password eye icon remain cosmetic follow-ups. |
-| Medium | Math/KaTeX fidelity | Native rasterizes KaTeX into one image per formula. The inline display placement and labeled arrow spacing differ from Web. The bitmap lacks selectable terms and interior source offsets. | Chemistry and stretchy brace fixes merged in [#14321](https://github.com/logseq/logseq/pull/14321). See [the measured comparison](#math-and-katex-parity). |
+| Medium | Math/KaTeX fidelity | Native rasterizes KaTeX into one image per formula. The bitmap lacks selectable terms and interior source offsets. Operator limits can clip. | Chemistry and stretchy brace fixes merged in [#14321](https://github.com/logseq/logseq/pull/14321). Native candidates improve labeled arrows and stacked delimiter fonts in [#14328](https://github.com/logseq/logseq/pull/14328) and display placement in wrapping outline titles and headings in [#14330](https://github.com/logseq/logseq/pull/14330). Display math inside emphasis still stays inline. See [the measured comparison](#math-and-katex-parity). |
 | Low | CSS animation/transform behavior | Native disables CSS-transform icons and CSS animations. | Source-confirmed platform limitation; specific visual impact uncertain. |
 | Low | Comments | Native comment titles and comment draft input use the shared editor surface. | Comment-title editing, empty-block conversion, immediate full-width conversion rendering, post-conversion reply autofocus, and comment-list bottom scrolling are fixed and validated on real native hosts. Comment body painting is fixed in this branch: the top-trailing action alignment is now inside the reactive actions branch so reactive reconciliation cannot drop it and stretch the opaque action row over the comment text; real macOS validation confirmed visible timestamps/bodies and small trailing action geometry (`88x34` rather than the previous full-row overlay). |
 | Low | Content layout details | Native uses simplified hard-coded padding/margins and bottom spacing; web uses CSS container classes and bottom padding. Wide-mode max-width behavior itself is fixed in this branch. Collapsible-block disclosure caret visibility is fixed in this branch: native rows now use the same row-hover visibility contract instead of showing expanded carets at rest. Native block-row vertical pitch is fixed in this branch by moving the 2px vertical block-shell padding to typed props on all backends. | Disclosure caret behavior passes paired native/web validation: hidden at rest, visible on row hover, visible while collapsed, and collapse/expand clicks work. Real wide-mode validation showed native/web row pitch exactly matching (`28,29,27,28...25`), exact text-top alignment after browser chrome offset, continuous indent guides, and preserved collapse/edit hit-testing; nested bullet centroids remain about 1px higher relative to text in native. The shared flat outliner paints the 1px guide beside the 4px collapse rail so the rail's opacity affects only its hover paint. On macOS the guide lands 1px right of Chromium master. See [Outline and titlebar measurements](#outline-and-titlebar-measurements). |
@@ -303,7 +303,7 @@ starts. The source PNG's edge pixels were not directly measured.
 [QuickJS layout](../native/katex_layout.js) · [Native rasterizer](../ocaml_host/host_math.ml)
 
 The table compares **layout advance**, excluding native PNG padding, at
-default settings. Native values come from the candidate layout in ems times
+default settings. Native values come from the initial candidate layout in ems times
 `18.15` logical px/em (`15 × 1.21`). Browser values are Chromium CSS px
 from the formula's KaTeX HTML box, or its inner content for display math.
 The running Web app used `19.36` px/em (`16 × 1.21`). The master fixture
@@ -340,21 +340,64 @@ visible ink bounds and baseline.
   ordinary parentheses in `(x+1)` still rendered at normal size.
   [Delimiter fix #14324](https://github.com/logseq/logseq/pull/14324)
   [QuickJS layout](../native/katex_layout.js)
-- **Spacing and display placement.** The native tree walker reads inline styles
-  and currently omits the browser stylesheet's `.x-arrow-pad` side padding.
-  It also uses only `marginRight` for an `.mspace` node, so the nonbreaking
-  space inside an explicit `\ ` contributes no advance. Both are
-  implementation gaps. The lower `i` in
+- **Labeled arrows and stacked delimiters.** The follow-up compared
+  native baseline `1050289b09158ec44a04523d7c82620c0a1855d1` and
+  combined candidate `55bc1b04f3412e134837be2773ece37443aec4c7` on
+  the same macOS VM with LUI `fc489ea6e582255e1525b6da076700589dc10382`,
+  CodeMirror/native modes `b8e1c44069f928f92922c6b10594ee6212d101ea`,
+  SDL `3.4.20`, Metal, and output scale 1.00. Both builds used separate
+  disposable graphs and the same worker binary. The #14328 candidate walker
+  uses the stylesheet's script-size padding and includes the nonbreaking
+  space inside an explicit `\ ` node. It centers the labels over the shaft
+  and selects the KaTeX Size1 or Size4 font for pieces that meet the SVG
+  connectors in stacked delimiters. At `18.15` px/em the single arrow's native
+  layout advance increased from `49.30` to `65.18` logical px. The earlier Logseq Web
+  Chromium reference measured `70.84` CSS px at `19.36` px/em, and the
+  master-derived fixture measured `66.42` CSS px at `18.15` px/em.
+  In 1× native screenshots of `\xrightarrow[long\ label]{k}`, the shaft's
+  dark ink grew from 49 to 65 px. The center of the upper label's ink moved
+  from 20.5 px left of the shaft center to within 0.5 px. The joins of the
+  six-row matrix braces looked continuous after the change.
+  Both harpoons and `\Bigg\uparrow` looked connected. Ordinary overbraces
+  and two-row matrix parentheses remained readable. The screenshot
+  comparison leaves subpixel and source-raster continuity unverified. The
+  later arrow revision `c6986c593dab3d879ba4a13a707df7124db30595` adds a
+  regression check for a lapped scriptscript arrow at the paint-item boundary.
+  That formula was not exercised in the live retest.
+  [Arrow and stacked delimiter fix #14328](https://github.com/logseq/logseq/pull/14328)
+  [QuickJS layout](../native/katex_layout.js)
+- **Display-marked inline placement.** In `Before $$\sum_{i=1}^{n}i$$ after`
+  the baseline showed a single line. The native candidate centered the
+  formula between the surrounding text on its own row at outline widths
+  of 914 and 776 pt. The retest used combined candidate
+  `34d75e85908235bf0ba2a3b68b115eaadfea88ef` with the same baseline, SDK,
+  worker, and isolation. At both widths, display math in a heading also
+  centered on its own row. In the narrow window, the long preceding text
+  wrapped to three lines and the following text stayed below the formula.
+  Both revisions kept the display formula inside bold or italic text inline.
+  Ordinary `$...$` stayed inline, and the standalone sum stayed centered.
+  In a follow-up video-title fixture, `34d75e85` left-aligned the formula.
+  Combined candidate `c15eb44c07620dcf8a49d090f82316de152473e8` includes
+  #14330 revision `6c7cf75fe752affc6e936f67f690778aa1dd7760`, which adds
+  explicit display row placement for each title's outer text flow. On the
+  same native runtime, the formula centered in a 914 pt video title and
+  in an 884 pt nested title. Bold and italic formulas stayed inline.
+  Video playback was outside this layout check.
+  Both hosts exited normally and both graph databases passed SQLite
+  `quick_check`. Chromium at DPR 1 rendered the unstyled comparison on three
+  rows in a 1,376 CSS px outline centered at x=720 using the fixture derived
+  from master `08b9489ecf` and KaTeX `0.16.45`. The prior Logseq Web
+  measurements are from `371cfaa060`. A fresh build of the latest Logseq Web,
+  full master app interaction, Retina output, and other native platforms
+  remain unverified for this follow-up.
+  [Native retest](https://app.devin.ai/sessions/e57c2de462b54cce9819d0dd40325538?testRecording=9286c62b-3621-4c2d-813b-775e452e9e66)
+  [Display placement fix #14330](https://github.com/logseq/logseq/pull/14330)
+  [Inline parser](../src/render/render_inline.ml) · [Native KaTeX component](../native/logseq_katex.ml)
+- **Operator limits.** The lower `i` in
   `\overbrace{\int\limits_{i}^{n} f(x)}` starts at `−0.4445 em` in both
-  the baseline and candidate layouts, where the image can clip it. Native
-  omits the CSS that centers rows in an `.op-limits` stack.
-  The sum and aligned equation inside a labeled
-  `$$...$$` outline line stayed beside the label in SDL/Metal and moved to the
-  next row in both Chromium cases. The parser passes `block:false` and
-  `display:true` for this inline token. Native renders an image in the inline
-  flow while Web also applies the CSS for KaTeX's display wrapper.
-  Standalone display blocks have a separate centered native layout.
-  [Inline parser](../src/render/render_inline.ml) · [KaTeX component](../src/extension/logseq_katex.ml)
+  layouts in the initial audit, where the image can clip it. Native omits
+  the CSS that centers rows in an `.op-limits` stack.
+  [QuickJS layout](../native/katex_layout.js)
 - **Selection and copy.** Dragging across a rendered formula in the two running
   Logseq apps and using Cmd+C returned a block reference. Entering the editor,
   selecting the whole block, and using Cmd+C copied the exact raw source,
