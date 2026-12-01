@@ -157,13 +157,16 @@ let bytes_of_hex value =
   Bytes.init (String.length value / 2) (fun index ->
     Char.chr (int_of_string ("0x" ^ String.sub value (index * 2) 2)))
 
-let () =
+let animation_fixture () =
   (* A red canvas, a partial blue patch disposed to transparency, then
      a disjoint green patch. Frame delays are 150, 250 and 350 ms. *)
-  let encoded = bytes_of_hex (String.concat ""
+  bytes_of_hex (String.concat ""
     [ "52494646b400000057454250565038580a000000020000000f00000f0000414e494d06000000000000000200414e4d46280000000000000000000f00000f0000"
     ; "960000025650384c0f0000002f0fc003000710fd8ffe0722a2ff0100414e4d4628000000040000020000030000030000fa0000015650384c0f0000002f03c000"
-    ; "000710d1fffe0722a2ff0100414e4d46280000000000000000000300000300005e0100025650384c0f0000002f03c0000007d0ff88fe0722a2ff0100" ]) in
+    ; "000710d1fffe0722a2ff0100414e4d46280000000000000000000300000300005e0100025650384c0f0000002f03c0000007d0ff88fe0722a2ff0100" ])
+
+let () =
+  let encoded = animation_fixture () in
   let executor, pump = Lui_resource.executor_queued () in
   let ready = ref [] and painted = ref [] and visible = ref [1; 2] in
   let images = Host_images.create ~executor
@@ -220,6 +223,40 @@ let () =
       (tick 62. = infinity && Host_images.resource_count images = 0
        && retired.iversion = 1));
   print_endline "native shared animation pause, disposal and retirement: OK"
+
+let () =
+  let old_temp_dir = Filename.get_temp_dir_name () in
+  let temp_dir = Filename.temp_dir "logseq-webp-export-test-" "" in
+  Fun.protect ~finally:(fun () ->
+    Filename.set_temp_dir_name old_temp_dir;
+    Array.iter (fun name -> Sys.remove (Filename.concat temp_dir name))
+      (Sys.readdir temp_dir);
+    Sys.rmdir temp_dir) (fun () ->
+    Filename.set_temp_dir_name temp_dir;
+    let encoded = animation_fixture () in
+    let executor, pump = Lui_resource.executor_queued () in
+    let images = Host_images.create ~executor ~defer_webp:true
+      ~source:(fun _ -> Lui_resource_loaders.Bytes encoded)
+      ~on_change:(fun _ -> ()) () in
+    Fun.protect ~finally:(fun () -> Host_images.dispose images) (fun () ->
+      let store = Lui_store.create () in
+      let patch = batch (add 1 "animation" @ add 2 "animation") in
+      Lui_store.apply_batch store patch;
+      Host_images.sync_batch images store patch;
+      ignore (pump ());
+      Host.drain ();
+      let resolve = Option.get (Host_images.export_image_resolver images) in
+      List.iter (fun id ->
+        let placeholder = Option.get (Host_images.image_of images id) in
+        let image = Option.get (resolve placeholder) in
+        check "each occurrence of a deferred WebP resolves to its first frame"
+          (image.iw = 16 && image.ih = 16
+           && Bytes.sub_string image.ipix ((4 * image.iw + 8) * 4) 4
+              = "\xff\x00\x00\xff"))
+        [1; 2]);
+    check "disposing the image cache removes its staged previews"
+      (Sys.readdir temp_dir = [||]));
+  print_endline "native repeated deferred WebP preview and cleanup: OK"
 
 let () =
   (* A 4 by 2, two-frame WebP with EXIF orientation 6. *)
