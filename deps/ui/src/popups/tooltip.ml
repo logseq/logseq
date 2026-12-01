@@ -136,13 +136,15 @@ let show_for (trig : Ui_services.el) =
       let binding = trig.Ui_services.attr "data-tooltip-binding" in
       let rec mount measure_attempts =
         if !layer_blocks_tip () || not (trig.Ui_services.connected ()) then hide ()
-        else
-          let tx, ty, tw, th = trig.Ui_services.rect () in
+        else begin
+          (* Reading a native rect consumes its completed measurement. Check
+             readiness first so a retry can use the result it waited for. *)
           if trig.Ui_services.rect_pending () then
             if measure_attempts > 0 then
               schedule 16 (fun () -> mount (measure_attempts - 1))
             else hide ()
           else begin
+            let tx, ty, tw, th = trig.Ui_services.rect () in
             let trig_cx = tx +. (tw /. 2.) in
             let trig_bottom = ty +. th in
             (* provisional mount; arrow starts centred until measured *)
@@ -218,7 +220,7 @@ let show_for (trig : Ui_services.el) =
             in
             schedule 16 (fun () -> place 8)
           end
-      in
+        end in
       mount 8
 
 (* content: label span + kbd cells mirroring cmdk's shui-shortcut-key.
