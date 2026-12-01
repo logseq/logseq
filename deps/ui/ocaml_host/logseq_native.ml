@@ -155,8 +155,7 @@ module Host_media = struct
     Host_platform.is_macos && local_media_source source
 
   let cleartext_macos_audio ~is_video source =
-    Host_platform.is_macos && not is_video
-    && Host_webviews.http_source source && Str_util.starts_with_ci source "http://"
+    not is_video && Asset_dom.cleartext_macos_audio source
 
   let use_webview ~is_video source =
     (is_video || Host_platform.is_macos) && Host_webviews.http_source source
@@ -542,6 +541,24 @@ module Host_media = struct
          state.playing <- media_playing state.handle
        end);
     state.refresh_until <- Unix.gettimeofday () +. 2.
+
+  let keyboard_control id action =
+    match Hashtbl.find_opt states id with
+    | Some state when not (show_media_error state) ->
+      (match action with
+       | `Toggle -> toggle id state
+       | `Navigate navigation ->
+         let seek_by delta_ms =
+           if state.duration_ms > 0 then
+             seek state (float (state.position_ms + delta_ms) /. float state.duration_ms)
+         in
+         match navigation with
+         | Lui_elements.Key { key = "Home"; _ } -> seek state 0.
+         | Lui_elements.Key { key = "End"; _ } -> seek state 1.
+         | Lui_elements.Key { key = "ArrowLeft"; _ } -> seek_by (-5000)
+         | Lui_elements.Key { key = "ArrowRight"; _ } -> seek_by 5000
+         | _ -> ())
+    | _ -> ()
 
   let handle_input store ~scale ~rect_of ~hit_path input =
     match input with
@@ -1495,6 +1512,7 @@ let () =
     { Lui_paint.paint = Host_media.paint_video webviews };
   Lui_paint.register_extension ~identifier:"logseq-audio"
     { Lui_paint.paint = Host_media.paint_audio webviews };
+  Asset_dom.on_native_audio_control := Host_media.keyboard_control;
   Lui_paint.register_extension ~identifier:"logseq-iframe"
     { Lui_paint.paint = Host_webviews.paint webviews };
   let measure_memo : (int * string * float * float, (float * float) option) Hashtbl.t =
