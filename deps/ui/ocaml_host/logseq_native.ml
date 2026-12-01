@@ -3146,7 +3146,7 @@ let () =
         block_context_menu_key_target ()
       | _ -> false
   in
-  let on_dom_key ?(before_default = false) ?(keycode = 0) ~down ~scancode ~keymod ~repeat () =
+  let on_dom_key ?(before_default = false) ?(keycode = 0) ?(modified_keycode = 0) ~down ~scancode ~keymod ~repeat () =
     let key = Input.key_of_sdl_scancode scancode in
     if not down && Hashtbl.mem overlay_key_releases key then
       Hashtbl.remove overlay_key_releases key
@@ -3163,16 +3163,23 @@ let () =
       if (not Host_platform.is_macos) && primary_shortcut && not mods.Input.alt then
         (* SDL keycodes follow the active keyboard layout; scancodes remain the
            fallback for keypad keys and synthetic events without a keycode. *)
-        match keycode with
-        | 43 (* '+' *) | 61 (* '=' *) -> Some `In
-        | 45 (* '-' *) -> Some `Out
-        | 48 (* '0' *) -> Some `Reset
-        | _ ->
-            (match dom_key scancode with
-             | "=" | "+" -> Some `In
-             | "-" -> Some `Out
-             | "0" -> Some `Reset
-             | _ -> None)
+        let zoom_of_keycode = function
+          | 43 (* '+' *) | 61 (* '=' *) -> Some `In
+          | 45 (* '-' *) -> Some `Out
+          | 48 (* '0' *) -> Some `Reset
+          | _ -> None
+        in
+        (match zoom_of_keycode modified_keycode with
+         | Some direction -> Some direction
+         | None ->
+             (match zoom_of_keycode keycode with
+              | Some direction -> Some direction
+              | None ->
+                  (match dom_key scancode with
+                   | "=" | "+" -> Some `In
+                   | "-" -> Some `Out
+                   | "0" -> Some `Reset
+                   | _ -> None)))
       else None
     in
     (match zoom_key with
@@ -3281,7 +3288,7 @@ let () =
         ~rx:(window_to_layout motion.xrel) ~ry:(window_to_layout motion.yrel)
         ~mods:(Native_window.current_modifiers input_state)
     | Key_down key ->
-      on_dom_key ~keycode:key.keycode ~down:true ~scancode:key.scancode ~keymod:key.keymod ~repeat:key.repeat ()
+      on_dom_key ~keycode:key.keycode ~modified_keycode:key.modified_keycode ~down:true ~scancode:key.scancode ~keymod:key.keymod ~repeat:key.repeat ()
     | Key_up key ->
       (* Space activates Edit block on release. Apply the resulting editor
          focus before processing any subsequent text in this SDL batch. *)
