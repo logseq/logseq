@@ -205,12 +205,12 @@ Chromium refactor had applied 0.8 opacity to both the outer link and the
 navigation row, giving 0.64 at rest. The navigation row now supplies the
 single 0.8 factor, matching Chromium master.
 
-With that correction, the thresholded Pages ink starts at y=203 on Metal
-and y=202 on both Chromium builds. Screenshot coverage in light/dark was
-180.229/214.950 on Metal, 176.368/211.558 on Chromium refactor, and
-158.899/159.124 on Chromium master. All three had the same peak text color
-in each theme. The master and refactor coverage estimates describe their
-respective rendered paths.
+With the spacing and opacity correction, the thresholded Pages ink started
+at y=203 on Metal and y=202 on both Chromium builds. Screenshot coverage
+in light/dark was 180.229/214.950 on Metal, 176.368/211.558 on Chromium
+refactor, and 158.899/159.124 on Chromium master. All three had the same
+peak text color in each theme. The master and refactor coverage estimates
+describe their respective rendered paths.
 
 Recompositing the five Pages glyphs from the native atlas with the scene
 foreground, row opacity and backdrop reproduced all 2,352 screenshot
@@ -221,11 +221,46 @@ sample. The bundled Inter and Web Inter assets have matching glyph
 outlines and font metrics. This check covers the label at 1× on macOS.
 The CoreText mask generation and bitmap atlas remain in use.
 
-The mixed h2-to-h3 ink gap stayed at 22px in both renderers. The mixed
-h3-to-h2 gap stayed at 15px in native light and 14px in native dark,
-compared with 14px in both Chromium themes. The plain h2-to-h3 gap stayed
-at 22px on native and 23px on Chromium. These are thresholded ink
-measurements. The compact h3 carriers remain 24px.
+### Native text baseline snapping
+
+The native Logseq host snaps the final glyph baseline to the nearest
+device pixel for standalone text, rich text flows and code line numbers.
+Previously it snapped toward increasing y. On macOS SDL/Metal at 1×,
+the unsnapped Pages baseline was y=213.093. Matching the CoreText glyph
+bitmaps to the Metal atlas put the painted baseline at y=214 before and
+y=213 after. Chromium's CSS baseline was y=213 at both 1× and 2×. The
+first row of Pages ink moved from y=203 to y=202, matching both Chromium
+builds. Moving the baseline left the label's per-glyph masks and total
+coverage unchanged.
+
+The first mixed h2 and h3 baselines moved from y=330 and y=374 to y=329
+and y=373. The corresponding Chromium CSS baselines were y=329 and
+y=373.078. The plain h2 baseline moved from y=522 to y=521, and the
+plain h3 baseline stayed at y=565. The compact h3 carriers stayed 24px.
+
+| Ink gap at 1× | Metal before (light/dark) | Metal after (light/dark) | Chromium master and refactor (light/dark) |
+| --- | ---: | ---: | ---: |
+| Mixed h2 to h3 | 22/22 | 22/22 | 22/22 |
+| Mixed h3 to h2 | 14/13 | 14/13 | 14/14 |
+| Plain h2 to h3 | 22/22 | 23/23 | 23/23 |
+| Ordinary body control | 11/11 | 11/11 | 11/11 |
+
+The table counts empty pixel rows at a minimum channel delta of 10 from
+the background. It includes the full h3 descenders, which extended past
+the heading box in the earlier Metal capture. The remaining dark gap comes
+from the mixed h2 edge. At y=447 the maximum channel delta was 39 on
+Metal and 2 in Chromium, while both had strong ink at y=448.
+
+An offline CoreText probe reconstructed the atlas glyph masks at the new
+positions. Disabling font smoothing increased the pixel error against
+Chromium refactor in both themes for Pages and all three sampled headings.
+A fixed black reference with smoothing reduced the error for some h2
+samples and increased it for dark Pages and plain h3. The native host
+continues to composite platform-produced glyph masks from its atlas.
+Equivalent font files and closer baseline placement still allow
+rasterizer-specific antialiasing and coverage. This runtime comparison
+covers macOS at 1×. Linux, Windows and higher-DPR native rendering remain
+unverified.
 
 ## Additional runtime smoke results after the fixes
 
