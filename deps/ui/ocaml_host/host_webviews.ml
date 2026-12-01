@@ -33,6 +33,7 @@ type state = {
   mutable player_poll_at : float;
   mutable http_video_fallback : bool;
   mutable video_source_rejected : bool;
+  mutable cache_bypass_requested : bool;
   mutable load_generation : int;
 }
 
@@ -301,6 +302,59 @@ let media_html ~tag ~attributes source =
   ^ tag ^ " controls" ^ attributes ^ " preload=\"metadata\" src=\""
   ^ escape_html source ^ "\"></" ^ tag ^ "></body></html>"
 
+let windows_video_error_script = {|const media = document.querySelector('video');
+const failure = document.querySelector('#media-failure');
+const retry = failure.querySelector('button');
+let retryPending = false;
+
+function showError() {
+  const wasFocused = document.activeElement === media;
+  media.hidden = true;
+  failure.hidden = false;
+  if (wasFocused) retry.focus();
+}
+
+media.addEventListener('error', showError);
+if (media.error) showError();
+
+retry.addEventListener('click', () => {
+  if (retryPending) return;
+  retryPending = true;
+  retry.setAttribute('aria-disabled', 'true');
+  window.chrome.webview.postMessage('logseq-retry-video');
+});
+
+window.logseqRetryVideo = () => {
+  if (!retryPending) return;
+  const wasFocused = document.activeElement === retry;
+  retryPending = false;
+  retry.removeAttribute('aria-disabled');
+  media.hidden = false;
+  failure.hidden = true;
+  if (wasFocused) media.focus();
+  media.load();
+};|}
+
+let windows_video_html source =
+  (* SHA-256 of [windows_video_error_script], the only script allowed here. *)
+  let script_hash = "M5d1QHbninKVonUxQPBqPLhxoe4ZpyyxRZYxWa6KBmU=" in
+  "<!doctype html><html><head><meta charset=\"utf-8\">\
+   <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; \
+   media-src http: https:; style-src 'unsafe-inline'; script-src 'sha256-"
+  ^ script_hash
+  ^ "'\"><style>html,body{margin:0;height:100%;background:#000;color:#fff}\
+   video{display:block;width:100%;height:100%}\
+   #media-failure{display:grid;place-content:center;justify-items:center;\
+   gap:.5em;box-sizing:border-box;height:100%;padding:.5em;text-align:center;font:menu}\
+   [hidden]{display:none!important}</style></head><body>\
+   <video controls playsinline preload=\"metadata\" tabindex=\"0\" src=\""
+  ^ escape_html source
+  ^ "\"></video><div id=\"media-failure\" hidden><span role=\"alert\">"
+  ^ escape_html (I18n.t "asset/media-open-error")
+  ^ "</span><button type=\"button\">"
+  ^ escape_html (I18n.t "asset/media-retry")
+  ^ "</button></div><script>" ^ windows_video_error_script ^ "</script></body></html>"
+
 let base_url = "https://logseq.com/"
 
 let json_string_member_opt json key =
@@ -361,6 +415,7 @@ let window_rect scale (r : rect) =
   Lui_webview.rect (r.x /. scale) (r.y /. scale) (r.w /. scale) (r.h /. scale)
 
 let close_view state =
+  state.cache_bypass_requested <- false;
   match state.view with
   | Some view ->
     state.view <- None;
@@ -369,6 +424,7 @@ let close_view state =
 
 let webview_source source = function
   | Audio -> Lui_webview.Html (media_html ~tag:"audio" ~attributes:"" source, "")
+  | Video when Sys.win32 -> Lui_webview.Html (windows_video_html source, "")
   | Video -> Lui_webview.Html (media_html ~tag:"video" ~attributes:" playsinline" source, "")
   | Embed sandbox ->
     match hosted_youtube source sandbox with
@@ -551,7 +607,8 @@ let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
           { id; source = ""; content; view = None; composited = false
         ; input_frame = None; image = None; error = ""; painted_frame = 0
         ; player_ready = false; playback_seconds = 0.; playback_state = -1; playback_rate = 1.; playback_wall_at = 0.; player_poll_at = 0.
-        ; http_video_fallback = false; video_source_rejected = false; load_generation = 0 }
+        ; http_video_fallback = false; video_source_rejected = false
+        ; cache_bypass_requested = false; load_generation = 0 }
         in
         Hashtbl.replace t.states id state;
         state
@@ -587,6 +644,13 @@ let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
     if passive then ()
     else if rect_empty clipped || visible.w < 1. || visible.h < 1. || occluded then hide t state
     else begin
+      (* WebView2 keeps the cache setting until the controller is destroyed. *)
+      if state.cache_bypass_requested
+         && (state.source <> source || state.content <> content) then begin
+        hide t state;
+        close_view state;
+        state.image <- None
+      end;
       state.http_video_fallback <-
         content = Video && Lui_store.string_prop store id "http-video-fallback" = Some "available";
       ensure t state source content
@@ -673,6 +737,22 @@ let watch_video_source_error state view =
           state.video_source_rejected <- true)
   with exn -> log "video error observer failed: %s" (Printexc.to_string exn)
 
+let retry_windows_video state view =
+  let generation = state.load_generation in
+  let reload bypassed =
+    if state.load_generation = generation
+       && Option.exists (fun current -> current == view) state.view then begin
+      if not bypassed then log "webview video retry cache bypass failed id=%d" state.id;
+      try Lui_webview.eval view "window.logseqRetryVideo?.()"
+      with exn -> log "webview video retry failed: %s" (Printexc.to_string exn)
+    end
+  in
+  state.cache_bypass_requested <- true;
+  try Lui_webview.bypass_http_cache view reload
+  with exn ->
+    log "webview video retry cache bypass failed: %s" (Printexc.to_string exn);
+    reload false
+
 let drain_state state =
   match state.view with
   | Some view ->
@@ -699,6 +779,9 @@ let drain_state state =
                 with exn ->
                   log "youtube driver install failed: %s" (Printexc.to_string exn))
            | None -> ())
+        | Lui_webview.Script_message "logseq-retry-video"
+          when Sys.win32 && state.content = Video ->
+          retry_windows_video state view
         | Lui_webview.Did_navigate _ | Lui_webview.Did_commit _
         | Lui_webview.Script_message _ ->
           ())
