@@ -26,39 +26,6 @@ let inflate ~uuid ~db_id ~external_url ~path : Model.pdf_asset =
   ; pdf_original_path = path
   }
 
-(* Zotero macros carry file:// URLs. The host pdf loader expects the
-   underlying filesystem path, while the asset key can remain the original
-   identity used by annotation lookups. *)
-let percent_decode s =
-  let n = String.length s in
-  let buf = Buffer.create n in
-  let hex c =
-    match c with
-    | '0' .. '9' -> Char.code c - Char.code '0'
-    | 'a' .. 'f' -> 10 + Char.code c - Char.code 'a'
-    | 'A' .. 'F' -> 10 + Char.code c - Char.code 'A'
-    | _ -> -1
-  in
-  let rec go i =
-    if i < n then begin
-      (match s.[i] with
-       | '%' when i + 2 < n ->
-           let hi = hex s.[i + 1] and lo = hex s.[i + 2] in
-           if hi >= 0 && lo >= 0 then begin
-             Buffer.add_char buf (Char.chr ((hi lsl 4) lor lo));
-             go (i + 3)
-           end else begin
-             Buffer.add_char buf '%';
-             go (i + 1)
-           end
-       | c ->
-           Buffer.add_char buf c;
-           go (i + 1))
-    end
-  in
-  go 0;
-  Buffer.contents buf
-
 let windows_drive_file_path path =
   String.length path >= 4
   && path.[0] = '/'
@@ -70,21 +37,6 @@ let windows_drive_file_path path =
 let show_pdf ?external_url path =
   Pdf_state.set_current
     (Some (inflate ~uuid:None ~db_id:None ~external_url ~path))
-
-let open_pdf_path path =
-  let local_path =
-    if Str_util.starts_with path "file://" then
-      percent_decode (String.sub path 7 (String.length path - 7))
-    else path
-  in
-  let local_path =
-    if Sys.os_type = "Win32" && windows_drive_file_path local_path then
-      Str_util.replace_all
-        (String.sub local_path 1 (String.length local_path - 1))
-        ~pat:"/" ~rep:"\\"
-    else local_path
-  in
-  show_pdf local_path
 
 let inline_pdf_reference ~windows src =
   let uri =
@@ -127,6 +79,13 @@ let external_pdf_path source =
       if Filename.is_relative source || String.contains source '\000'
       then None else Some source
 
+let show_external_pdf path =
+  show_pdf ~external_url:(Platform_native.resource_url path) path
+
+(* Zotero supplies file URLs through the direct-open hook. *)
+let open_pdf_path source =
+  Option.iter show_external_pdf (external_pdf_path source)
+
 let asset_path ~repo ~uuid ~ext ~external_url =
   match Option.bind external_url external_pdf_path with
   | Some path -> path
@@ -142,9 +101,7 @@ let open_pdf_file ~uuid ~ext ~(b : Model.block) : unit =
 let open_inline_pdf ~src =
   match inline_pdf_reference ~windows:Sys.win32 src with
   | `Local_file uri ->
-      Option.iter
-        (fun path -> show_pdf ~external_url:(Platform_native.resource_url path) path)
-        (local_link_path uri)
+      Option.iter show_external_pdf (local_link_path uri)
   | `Graph_asset path ->
       let name =
         match Str_util.index_of path "/assets/" with
