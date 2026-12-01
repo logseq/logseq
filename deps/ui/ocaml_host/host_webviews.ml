@@ -8,6 +8,7 @@ open Lui_scene
 
 type env = {
   host_window : unit -> Lui_webview.host_window;
+  backing_scale : unit -> float;
   clip_of : int -> rect -> rect;
   occluded : int -> rect -> bool;
 }
@@ -351,7 +352,7 @@ let permanent_backend_error message =
     ; "no webview backend"; "WebView2Loader.dll not found"
     ; "cannot initialize the WPE shared-memory backend" ]
 
-let logical_rect scale (r : rect) =
+let window_rect scale (r : rect) =
   Lui_webview.rect (r.x /. scale) (r.y /. scale) (r.w /. scale) (r.h /. scale)
 
 let close_view state =
@@ -565,15 +566,16 @@ let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
         | None -> frame, id
     in
     let clipped = rect_intersect (t.env.clip_of id frame) ctx.viewport in
-    let logical = logical_rect ctx.scale clipped in
+    let scale = t.env.backing_scale () in
+    let visible = window_rect scale clipped in
     let occluded = t.input_capture || t.env.occluded id clipped in
     if passive then ()
-    else if rect_empty clipped || logical.w < 1. || logical.h < 1. || occluded then hide t state
+    else if rect_empty clipped || visible.w < 1. || visible.h < 1. || occluded then hide t state
     else begin
       ensure t state source content
-        ~frame:(logical_rect ctx.scale frame) ~clipped:logical;
+        ~frame:(window_rect scale frame) ~clipped:visible;
       if state.composited then begin
-        state.input_frame <- Some (logical, hit_id);
+        state.input_frame <- Some (visible, hit_id);
         t.painted <- state :: t.painted
       end
     end;

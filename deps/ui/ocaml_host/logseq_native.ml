@@ -810,14 +810,33 @@ let () =
     if software_window then Sdl.get_window_size !win
     else Sdl.get_window_size_in_pixels !win
   in
-  let dw, dh = drawable () in
+  let x11 = Host_platform.platform_code = 4
+      && Sdl3.Categories.Video.Video.get_current_driver () = "x11" in
+  let window_size = ref (Sdl.get_window_size !win) in
+  let window_pixels = ref (drawable ()) in
+  let window_scales () =
+    let w, _ = !window_size and dw, _ = !window_pixels in
+    let backing = Float.max 0.01 (float dw /. float (max 1 w)) in
+    (* X11 uses pixels for window coordinates even when desktop content
+       is scaled. SDL reports that scale independently of drawable size. *)
+    let display =
+      if x11 then Sdl3.Categories.Video.Window.get_display_scale !win else backing in
+    backing, (if display > 0. then display else backing)
+  in
+  let layout_size ~backing ~scale (w, h) =
+    let to_layout pixels =
+      max 1 (int_of_float (Float.round (float pixels *. (backing /. scale)))) in
+    to_layout w, to_layout h
+  in
+  let backing, scale = window_scales () in
+  let width, height = layout_size ~backing ~scale !window_size in
+  let dw, dh = !window_pixels in
   (* The CoreGraphics surface view is created lazily by the renderer. Create
      it before the first scene paint so webview overlays added by extension
      paint hooks stay above it in the content-view hierarchy. *)
   if use_cocoa then
     Native_window.software_begin (Sdl.get_window_id !win)
       (dw, dh, Lui_raster.Tile_renderer.band_height);
-  let scale = Float.max 0.01 (float dw /. float width) in
   let unavailable_renderer message =
     if Host_platform.is_macos then failwith message
     else failwith
@@ -1020,6 +1039,8 @@ let () =
   let ui = Ui.create () in
   Ui.set_scale ui scale;
   let scale_cell = ref scale in
+  let backing_scale = ref backing in
+  let window_to_layout v = v *. (!backing_scale /. !scale_cell) in
   let text_engine =
     Text_engine.create
       ~scene:(fun () -> Lui_host.scene (Option.get !host_cell))
@@ -1157,6 +1178,7 @@ let () =
   let webviews =
     Host_webviews.create
       { Host_webviews.host_window = (fun () -> Lazy.force webview_host_window)
+      ; backing_scale = (fun () -> !backing_scale)
       ; clip_of = clip_webview_frame
       ; occluded = webview_occluded }
   in
@@ -1628,9 +1650,15 @@ let () =
   let content_width () =
     Renderer_metrics.content_width metrics (float !win_w)
   in
+  let resize_scene () =
+    let dw, dh = !window_pixels in
+    let width = if metrics.panel_open then
+        int_of_float (content_width () *. !scale_cell)
+      else dw in
+    Lui_host.resize host ~width ~height:dh ~scale:!scale_cell
+  in
   let resize_metrics_split () =
-    Lui_host.resize host ~width:(int_of_float (content_width () *. !scale_cell))
-      ~height:(int_of_float (float !win_h *. !scale_cell)) ~scale:!scale_cell;
+    resize_scene ();
     Native_embed.platform_event
       (Printf.sprintf "window-size\n{\"width\":%d,\"height\":%d}"
          (int_of_float (content_width ())) !win_h)
@@ -1679,7 +1707,7 @@ let () =
   let metrics_labels = Hashtbl.create 24 in
   let draw_metrics (scene : Lui_scene.t) =
     let sc = !scale_cell in
-    scene.width <- int_of_float (float !win_w *. sc);
+    scene.width <- fst !window_pixels;
     if not metrics.panel_open then [] else
     let fg = Option.get (Theme_vars.color_of "foreground") in
     let bg = Option.get (Theme_vars.color_of "background") in
@@ -1761,7 +1789,7 @@ let () =
         Ui.set_scroll_cap_x ui id x) geometry_nodes.scrollables;
       let drag_regions = Native_window.drag_regions ~candidates:geometry_nodes.drag_candidates
         ~store ~rect_of:engine_rect
-        ~scale:!scale_cell ~blocked:[] in
+        ~scale:!backing_scale ~blocked:[] in
       if !previous_drag_regions <> Some drag_regions then begin
         Native_window.set_drag_regions (Sdl.get_window_id !win) drag_regions;
         previous_drag_regions := Some drag_regions
@@ -1987,7 +2015,7 @@ let () =
   in
   let set_ime_rect (r : Lui_scene.rect) =
     if not (Host_webviews.has_keyboard_focus webviews) then begin
-      let s = !scale_cell in
+      let s = !backing_scale in
       Sdl.set_text_input_area !win
         (Some
            (Sdl.Rect.create
@@ -2153,16 +2181,22 @@ let () =
        | None -> ())
     | Resize_host _ ->
       let dw, dh = drawable () in
+      window_pixels := (dw, dh);
+      window_size := Sdl.get_window_size !win;
       (match !blit_cell with
        | Some b ->
          (match Lui_blit.resize b ~w:dw ~h:dh with
           | Ok () -> ()
           | Error m -> warn "blit resize: %s" m)
        | None -> ());
-      scale_cell := float dw /. float (max 1 !win_w);
-      Ui.set_scale ui !scale_cell;
-      Lui_host.resize host ~width:(int_of_float (content_width () *. !scale_cell))
-        ~height:dh ~scale:!scale_cell;
+      let backing, scale = window_scales () in
+      let width, height = layout_size ~backing ~scale !window_size in
+      win_w := width;
+      win_h := height;
+      backing_scale := backing;
+      scale_cell := scale;
+      Ui.set_scale ui scale;
+      resize_scene ();
       (* Drop the retained fragment cache on resize: its shift fast path
          re-emits old-geometry ops alongside the new frame, which shows
          as doubled text during live-resize. *)
@@ -2777,15 +2811,16 @@ let () =
   let emit_dom_event e =
     match (Sdl.Event.value e).kind with
     | Sdl.Event.Mouse_button_down button ->
-      on_dom_button_down ~x:button.x ~y:button.y
+      on_dom_button_down ~x:(window_to_layout button.x) ~y:(window_to_layout button.y)
         ~btn:(Input.button_of_sdl button.button) ~clicks:button.clicks
         ~mods:(Native_window.current_modifiers input_state)
     | Mouse_button_up button ->
-      on_dom_button_up ~x:button.x ~y:button.y
+      on_dom_button_up ~x:(window_to_layout button.x) ~y:(window_to_layout button.y)
         ~btn:(Input.button_of_sdl button.button)
         ~mods:(Native_window.current_modifiers input_state)
     | Mouse_motion motion ->
-      on_dom_motion ~x:motion.x ~y:motion.y ~rx:motion.xrel ~ry:motion.yrel
+      on_dom_motion ~x:(window_to_layout motion.x) ~y:(window_to_layout motion.y)
+        ~rx:(window_to_layout motion.xrel) ~ry:(window_to_layout motion.yrel)
         ~mods:(Native_window.current_modifiers input_state)
     | Key_down key ->
       on_dom_key ~down:true ~scancode:key.scancode ~keymod:key.keymod ~repeat:key.repeat ()
@@ -3244,6 +3279,13 @@ let () =
             Some (Input.Resize (width, height))
           else
             match Native_window.input_of_event input_state e, event.kind with
+            | Some (Input.Move (x, y)), _ ->
+                Some (Input.Move (window_to_layout x, window_to_layout y))
+            | Some (Input.Button_down (x, y, button, clicks, mods)), _ ->
+                Some (Input.Button_down
+                  (window_to_layout x, window_to_layout y, button, clicks, mods))
+            | Some (Input.Button_up (x, y, button, mods)), _ ->
+                Some (Input.Button_up (window_to_layout x, window_to_layout y, button, mods))
             | None, Sdl.Event.Window (Focus_lost, _, _)
               when (Ui.ime ui).Lui_ime.marked_text <> "" ->
               (* macOS does not reliably resume the IME candidate session
@@ -3255,7 +3297,9 @@ let () =
             | converted, _ -> converted
         in
         let webview_handled = event.window_id = Sdl.get_window_id !win
-          && Host_webviews.forward_sdl_event webviews ~hit_path:(fun ~x ~y -> dom_hit_path ~x ~y ()) e event in
+          && Host_webviews.forward_sdl_event webviews
+               ~hit_path:(fun ~x ~y -> dom_hit_path ~x:(window_to_layout x) ~y:(window_to_layout y) ())
+               e event in
         if event.window_id = Sdl.get_window_id !win && event.kind = Sdl.Event.User 0x4c535750 then
           emit_dom "ls:webview-press" 0 []
         else if webview_handled then begin
@@ -3339,9 +3383,7 @@ let () =
          | Some (Input.Move _) -> last_presentation_input := perf_s ()
          | _ -> ());
         (match input with
-         | Some (Input.Resize (w, h)) when backing_changed || w <> !win_w || h <> !win_h ->
-           win_w := w;
-           win_h := h;
+         | Some (Input.Resize (w, h)) when backing_changed || (w, h) <> !window_size ->
            apply_actions
              (handle_input (Input.Resize (w, h)))
          | Some (Input.Resize _) -> ()
@@ -3766,7 +3808,7 @@ let () =
   let linux_a11y =
     Host_platform.Accessibility.start ~ui ~store ~tree:a11y
       ~rect:(fun id -> linux_ax_rect (ax_rect_node id)) ~edit:linux_edit
-      ~scale:(fun () -> !scale_cell) ~window:(fun () -> !win)
+      ~scale:(fun () -> !backing_scale) ~window:(fun () -> !win)
       ~dispatch:(fun event -> apply_action (Dispatch event))
       ~pressable:(fun node -> Option.is_some (linux_block_edit_target node))
       ~press:(fun (node : Lui_a11y.node_a11y) ->
@@ -4264,7 +4306,7 @@ let () =
                    let bounds = match linux_ax_rect (ax_rect_node id) with
                      | None -> []
                      | Some clip ->
-                       let pixel p = int_of_float (Float.round (p /. !scale_cell)) in
+                       let pixel p = int_of_float (Float.round (p /. !backing_scale)) in
                        Host_requests.accessibility_bounds e ctx ~clip ~caret:model.caret
                        |> List.map (fun (a, b, (r : Lui_scene.rect)) ->
                          let x = pixel r.x and y = pixel r.y in
@@ -4295,10 +4337,8 @@ let () =
     Host_interaction.advance_frame ui host ~now:started
       ~reduced_motion:(Native_window.reduced_motion ());
     let w,h = Sdl.get_window_size !win in
-    if w <> !win_w || h <> !win_h then begin
-      win_w := w; win_h := h;
-      apply_actions (handle_input (Input.Resize (w,h)))
-    end;
+    if (w, h) <> !window_size then
+      apply_actions (handle_input (Input.Resize (w, h)));
     if memory_replay || Native_window.presentable (Sdl.get_window_id !win) then begin
       paint_frame ();
       (* When SDL still resizes the drawable, retain the drain to limit
