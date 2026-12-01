@@ -108,14 +108,23 @@ let is_rust_primitive = function
   | "f16" | "f32" | "f64" -> true
   | _ -> false
 
-let is_rust_definition_at tree start =
+let is_rust_definition_at tree ~line_start start =
   let module Syntax_node = Lezer_common.Syntax_node in
   let token = Lezer_common.Tree.resolve_inner ~side:Right tree start in
   let rec follows_definition_keyword node =
-    match Option.map Syntax_node.name (Syntax_node.prev_sibling node) with
-    | Some ("type" | "struct" | "enum" | "union" | "let" | "mod") -> true
-    | Some "mut" -> Syntax_node.match_context node ["LetDeclaration"]
-    | Some _ -> false
+    match Syntax_node.prev_sibling node with
+    | Some keyword ->
+        (* The Web mode recognizes the declaration within a single line. *)
+        Syntax_node.from keyword >= line_start
+        && (match Syntax_node.name keyword with
+            | "type" | "struct" | "enum" | "union" | "let" | "mod" -> true
+            | "mut" when Syntax_node.match_context node ["LetDeclaration"] ->
+                (match Syntax_node.prev_sibling keyword with
+                 | Some let_keyword ->
+                     Syntax_node.name let_keyword = "let"
+                     && Syntax_node.from let_keyword >= line_start
+                 | None -> false)
+            | _ -> false)
     | None ->
         (* A pattern can wrap the first name following the declaration keyword. *)
         match Syntax_node.parent node with
@@ -134,23 +143,25 @@ let rust_reference_ink style token =
   | _ -> None
 
 let spans tree text =
-  let byte = ref 0 and unit = ref 0 in
+  let byte = ref 0 and unit = ref 0 and line_start = ref 0 in
   let rec byte_at offset =
     if !unit >= offset || !byte >= String.length text then !byte
     else
       let decode = String.get_utf_8_uchar text !byte in
-      let uchar = Uchar.utf_decode_uchar decode in
-      let width = if Uchar.to_int uchar > 0xffff then 2 else 1 in
+      let codepoint = Uchar.to_int (Uchar.utf_decode_uchar decode) in
+      let width = if codepoint > 0xffff then 2 else 1 in
       if !unit + width > offset then !byte
       else begin
         byte := !byte + Uchar.utf_decode_length decode;
         unit := !unit + width;
+        if codepoint = 0x0a || codepoint = 0x0d then line_start := !unit;
         byte_at offset
       end
   in
   let spans = ref [] in
   let put_style start stop style =
     let first = byte_at start in
+    let start_of_line = !line_start in
     let last = byte_at stop in
     if first < last then
       let add ink = spans := { first; last; style = ink } :: !spans in
@@ -159,7 +170,8 @@ let spans tree text =
           let token = String.sub text first (last - first) in
           (match rust_reference_ink style token with
            | Some ink ->
-               add (if is_rust_definition_at tree start then "def" else ink)
+               add (if is_rust_definition_at tree ~line_start:start_of_line start
+                    then "def" else ink)
            | None when style = "rust-variable" -> add "variable"
            | None -> ())
       | _ -> add style

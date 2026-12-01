@@ -13874,6 +13874,10 @@ let () =
        let Some(UserType(_)) = other else { return 0; };\n\
        let result = if true { Ok(Some(1)) } else { Err(0) };\n\
        match other { Some(_) => (), None => () }; // None\n\
+       let\n\
+         None = other else { return 0; };\n\
+       let\n\
+         mut Some = other;\n\
        let mut i32 = vec![0 as i32]; i32::MAX\n\
      }" in
   let state = State.Editor_state.create
@@ -13894,6 +13898,7 @@ let () =
               "i32", "atom"; "Some", "def"; "UserType", "variable";
               "Ok", "builtin"; "Some", "builtin"; "Err", "builtin";
               "Some", "builtin"; "None", "builtin"; "// None", "comment";
+              "None", "builtin"; "Some", "builtin";
               "i32", "def"; "i32", "atom"; "i32", "atom"]);
   print_endline "native Rust type highlighting: OK"
 
