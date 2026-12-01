@@ -18,6 +18,19 @@
  (action (copy host_platform.windows.ml.in %{target})))
 
 (rule
+ (target native_font_data.ml)
+ (enabled_if (= %{system} macosx))
+ (deps embed_fonts.py
+  (:files (glob_files ../assets/fonts/*.ttf)
+          (glob_files ../assets/fonts/*.LICENSE.txt)))
+ (action (with-stdout-to %{target} (run python3 embed_fonts.py %{files}))))
+
+(rule
+ (target native_font_data.ml)
+ (enabled_if (<> %{system} macosx))
+ (action (write-file %{target} "let files = []\n")))
+
+(rule
  (target host_c_flags.sexp)
  (action
   (with-stdout-to %{target}
@@ -40,7 +53,8 @@
 (library
  (name logseq_ocaml_host_platform)
  (wrapped false)
- (modules host_platform)
+ (modules host_platform native_font_data)
+ (private_modules native_font_data)
  (libraries logseq_native_entry lui.text lui.text_pango lui.text_dwrite
    lui.shell lui.shell_linux lui.shell_windows lui.a11y lui.ax_linux
    lui.window_linux unix)

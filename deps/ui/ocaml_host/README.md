@@ -188,6 +188,12 @@ To smoke-test the Metal host, launch a local app bundle with fresh
 `LOGSEQ_ROOT_DIR` and `LOGSEQ_UI_STATE_DIR` directories, the explicit native
 `LOGSEQ_DB_WORKER_BIN` path, and `LOGSEQ_NO_LOGIN_DAEMON=1`.
 
+On macOS, the host registers Inter and KaTeX from the app's
+`Contents/Resources/fonts` or the executable-relative development font
+directory. A standalone executable with neither directory registers the
+same bundled faces from a private temporary directory. Font discovery is
+independent of the launch directory.
+
 1. In Accessibility Inspector, select the experimental Logseq process. Inspect
    the main window for Search, the sidebar controls, and journal content.
 2. Point to Search and verify the inspector identifies the button. Activate
