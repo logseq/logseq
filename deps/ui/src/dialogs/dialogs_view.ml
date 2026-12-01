@@ -310,7 +310,7 @@ let pdf_asset_view (form : Dialogs_state.pdf_asset_form) : t =
                   ~on_press:(fun _ -> Dialogs_state.close_pdf_asset ()) []
               ; Ui_components.button ~key:"pdf-asset-create" ~size:`sm
                   ~variant:`primary ~text:(I18n.t "ui/create")
-                  ~disabled:(reactive (fun (title, source, saving) ->
+                  ~disabled:(reactive (fun title source saving ->
                       saving || String.trim title = "" || String.trim source = "")
                     (Signal.value title) (Signal.value source) (Signal.value saving))
                   ~on_press:(fun _ -> submit ()) [] ] ]
