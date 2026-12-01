@@ -3641,14 +3641,25 @@ let () =
       if !ax_geometry <> Some geometry || changed <> [] then begin
         ax_geometry := Some geometry;
         let hit_order = ref [] in
-        (* The sink borrows its painted parent's frame. Put it above the
-           text runs in that surface, before any later overlay or sibling. *)
+        let editor_links = ref None in
+        (* The sink covers the surface's text runs. Its links take priority
+           within that surface, and later siblings and overlays still win. *)
         let after = Option.map (fun (surface, sink) ->
-          surface, (fun () -> hit_order := sink :: !hit_order)) editor_hit in
+          surface, (fun () ->
+            let links = Option.value ~default:[] !editor_links in
+            hit_order := links @ (sink :: !hit_order);
+            editor_links := None)) editor_hit in
         collect_visible_ax_frames ~on_frame:(fun id ->
-          if Option.is_some ax_bridge && Option.is_some (Lui_a11y.find a11y id)
-             && not (Option.exists (fun (_, sink) -> id = sink) editor_hit)
-          then hit_order := id :: !hit_order) ?after ax_frames;
+          if Option.is_some ax_bridge then begin
+            if Option.exists (fun (surface, _) -> id = surface) editor_hit then
+              editor_links := Some [];
+            if not (Option.exists (fun (_, sink) -> id = sink) editor_hit) then
+              match Lui_a11y.find a11y id, !editor_links with
+              | Some { role = Link; _ }, Some links ->
+                editor_links := Some (id :: links)
+              | Some _, _ -> hit_order := id :: !hit_order
+              | None, _ -> ()
+          end) ?after ax_frames;
         let merge_bounds (a : Lui_scene.rect) (b : Lui_scene.rect) =
           let x = min a.x b.x and y = min a.y b.y in
           let right = max (a.x +. a.w) (b.x +. b.w) in
