@@ -1674,7 +1674,7 @@ let () =
   let spatial_index () = Host_interaction.hit_index hit_cache
     ~store ~rects ~epoch:!hit_epoch in
   let component_input = ref false in
-  let window_position_epoch = ref 0 in
+  let window_screen_epoch = ref 0 in
   let on_component_input () = component_input := true in
   let editor_pointer = Host_requests.editor_pointer () in
   let fold_press = ref None in
@@ -3020,12 +3020,20 @@ let () =
         dbg "sdl event window=%d" event.window_id;
         metrics.event_count <- metrics.event_count + 1;
         (match event.kind with
-         | Sdl.Event.Display_changed | Sdl.Event.Window (Display_changed, _, _) ->
+         | Sdl.Event.Display_changed ->
+             update_replay_interval ();
+             if Host_platform.is_macos then begin
+               (* Display topology can change screen coordinates without
+                  changing the window's drawable size. *)
+               incr window_screen_epoch;
+               host_req_repaint := true
+             end
+         | Sdl.Event.Window (Display_changed, _, _) ->
              update_replay_interval ()
          | _ -> ());
         let backing_changed = match event.kind with
-          | Sdl.Event.Window (Moved, _, _) -> incr window_position_epoch; true
-          | Sdl.Event.Window ((Pixel_size_changed | Display_scale_changed | Display_changed), _, _) -> true
+          | Sdl.Event.Window ((Moved | Pixel_size_changed | Display_scale_changed | Display_changed), _, _) ->
+              incr window_screen_epoch; true
           | _ -> false in
         let input =
           if backing_changed then
@@ -3552,6 +3560,8 @@ let () =
     Native_window.accessibility_publishing true;
     Fun.protect f ~finally:(fun () -> Native_window.accessibility_publishing false)
   in
+  let published_ax_frames = Hashtbl.create 64 in
+  let ax_view_geometry = ref None in
   let ax_bridge =
     if Host_platform.is_macos then begin
       let view, flipped = Native_window.install_accessibility (Sdl.get_window_id !win) in
@@ -3561,7 +3571,13 @@ let () =
         if flipped then r else Lui_ax.y_flip ~container_height:(float !win_h) r
       in
       let frame_of id =
-        Some (view_rect (ax_frame (ax_rect_node id)))
+        let frame = view_rect (ax_frame (ax_rect_node id)) in
+        (* Returning None leaves the bridge's existing frame untouched. *)
+        match Hashtbl.find_opt published_ax_frames id with
+        | Some previous when previous = frame -> None
+        | _ ->
+          Hashtbl.replace published_ax_frames id frame;
+          Some frame
       in
       let bridge = publish_accessibility (fun () ->
         Lui_ax.attach ~frame_of ~pressable:ax_pressable a11y view) in
@@ -3575,11 +3591,23 @@ let () =
     | None, None -> ()
     | _ ->
       let changed = match ax_bridge, ax_window with
-        | Some (bridge, _), _ -> publish_accessibility (fun () -> Lui_ax.sync bridge)
+        | Some (bridge, _), _ ->
+          (* AX stores screen coordinates. A window move or display change
+             can change them even when the view-relative boxes are equal. *)
+          let geometry = !window_screen_epoch, !win_w, !win_h, !scale_cell in
+          if !ax_view_geometry <> Some geometry then begin
+            ax_view_geometry := Some geometry;
+            Hashtbl.clear published_ax_frames
+          end;
+          let changed = publish_accessibility (fun () -> Lui_ax.sync bridge) in
+          List.iter (fun id ->
+            if Option.is_none (Lui_a11y.find a11y id) then
+              Hashtbl.remove published_ax_frames id) changed;
+          changed
         | None, Some bridge -> Lui_ax_windows.sync bridge
         | None, None -> [] in
       if Sys.win32 then update_ax_scale ();
-      let geometry = ax_geometry_epoch (), !window_position_epoch, !ax_scale in
+      let geometry = ax_geometry_epoch (), !window_screen_epoch, !ax_scale in
       let edit_label = I18n.t "editor/edit-block" in
       let edit_action_key = Lui_store.revision store, edit_label in
       if !ax_geometry <> Some geometry || changed <> [] then begin
