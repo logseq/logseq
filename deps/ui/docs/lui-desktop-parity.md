@@ -383,8 +383,37 @@ path. A crop had no detectable ink in another 463 experimental frames.
 
 One experimental capture still showed a 310 px title at about 655 ms
 after mouse-up even though the window was back at 1280×960. Both paths
-eventually restored the same idle frame. The experiment was discarded, and
-the presentation timing of the original one-frame stretch remains unresolved.
+eventually restored the same idle frame. The experiment was discarded.
+
+A follow-up on Logseq `82cabd1822`, LUI `b67b1684693` and SDL 3.4.20
+matched each 60 fps capture to its Metal frame using a marker painted into
+the scene. During the drag, SDL's early pixel-size watcher updated
+`CAMetalLayer.drawableSize` before the host dequeued the resize events.
+Expose and display-link callbacks read current SDL sizes and laid out the
+scene during the drag. The main loop dequeued logical and pixel resize
+events after mouse-up. Every submitted scene matched its acquired texture
+size in the trace.
+
+In one stretch, the captured title grew from 265 to 267 px while the same
+1161×893 Metal frame remained visible. SDL and the host had reached
+1179×903 by the flagged sample. The next drawable took 36.2 ms to render,
+and newer callbacks hit the renderer's busy gate. In the default path,
+the queue runs acquisition and rendering before a separate present
+command buffer. The async present consumed the drawable before the
+callback's synchronous drain, so the drain had no drawable to present.
+The ordering hypothesis is that the compositor can apply new window
+bounds while still using a drawable for an earlier size. Metal reported
+zero `presentedTime` in this VM, leaving the exact compositor latch timing
+unverified.
+
+Using the same signed build and three identical pointer trajectories,
+the scan flagged 2 of 2,164 held frames on the default path. Routing
+callback frames directly through the existing Metal present-and-wait
+entry flagged 95 of 2,161. Disabling SDL's early drawable-size update
+flagged 3 of 2,172 with the default presentation order. Each path had
+zero candidates in 142 post-release samples, and each idle image matched
+its start after excluding the diagnostic marker. Neither change was
+retained.
 
 ## Additional runtime smoke results after the fixes
 
