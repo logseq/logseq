@@ -641,20 +641,27 @@ module Host_media = struct
        end
 
   let check_http_audio_output state =
-    let position, _ = media_position state.handle in
-    let check () =
-      state.audio_output_check <- None;
-      let current, duration = media_position state.handle in
-      (* AVPlayer can start without an output device for some assets. Warn
-         only after it had time to start and the ready item stayed paused. *)
-      if duration > 0 && current < duration && current = position
-         && not (media_playing state.handle) && media_error state.handle = ""
-         && missing_audio_output ()
-      then
-        Toast.show ~key:"asset/audio-output-unavailable" ~kind:"warning"
-          (I18n.t "asset/audio-output-unavailable")
+    let position, duration = media_position state.handle in
+    (* A Play attempt at the end seeks back to zero before playing. *)
+    let start = if duration > 0 && position >= duration then 0 else position in
+    let rec check () =
+      if media_pending state.handle then schedule ()
+      else begin
+        state.audio_output_check <- None;
+        let current, duration = media_position state.handle in
+        (* AVPlayer can start without an output device for some assets. Warn
+           only after the ready item stayed paused at its start position. *)
+        if duration > 0 && current < duration && current = start
+           && not (media_playing state.handle) && media_error state.handle = ""
+           && missing_audio_output ()
+        then
+          Toast.show ~key:"asset/audio-output-unavailable" ~kind:"warning"
+            (I18n.t "asset/audio-output-unavailable")
+      end
+    and schedule () =
+      state.audio_output_check <- Some (Host.set_timeout check 1000)
     in
-    state.audio_output_check <- Some (Host.set_timeout check 1000)
+    schedule ()
 
   let toggle id state =
     media_log "media toggle playing=%b pos=%d src=%s" state.playing state.position_ms state.source;
