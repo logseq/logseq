@@ -5582,6 +5582,19 @@ CAMLprim value logseq_native_media_error(value handle_v) { CAMLparam1(handle_v);
 
 #endif
 
+CAMLprim value logseq_native_media_pending(value handle_v) {
+#if defined(__APPLE__)
+  id player = logseq_av_player(handle_v);
+  id item = logseq_av_object(player, "currentItem");
+  /* AVPlayerItemStatusUnknown is 0. A player failure also ends loading. */
+  return Val_bool(logseq_av_integer(item, "status") == 0 &&
+    logseq_av_integer(player, "status") != 2);
+#else
+  (void)handle_v;
+  return Val_false;
+#endif
+}
+
 /* Binary clipboard payloads are retained by SDL until another owner replaces
    them. Each write gets an independent allocation so replacement cleanup can
    never release memory still being served to a paste request. */

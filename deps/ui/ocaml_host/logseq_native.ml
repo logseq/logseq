@@ -89,6 +89,7 @@ module Host_media = struct
   external media_seek_ratio : int -> float -> unit = "logseq_native_media_seek_ratio"
   external media_frame : int -> int -> int * int * int * bytes = "logseq_native_media_frame"
   external media_error : int -> string = "logseq_native_media_error"
+  external media_pending : int -> bool = "logseq_native_media_pending"
 
   type state = {
     source : string;
@@ -103,6 +104,7 @@ module Host_media = struct
     mutable duration_ms : int;
     mutable error : string;
     mutable pending_seek_ratio : float option;
+    mutable awaiting_metadata : bool;
     mutable refresh_until : float;
     mutable last_seen : float;
     mutable last_paint_log : float;
@@ -191,7 +193,9 @@ module Host_media = struct
       let local_macos = local_macos_source state.source in
       let remote_macos = cleartext_macos_audio ~is_video:state.is_video state.source in
       let open_backend () =
-        try state.handle <- media_open state.source state.is_video
+        try
+          state.handle <- media_open state.source state.is_video;
+          state.awaiting_metadata <- remote_macos
         with Failure message | Invalid_argument message ->
           state.handle <- -1;
           state.error <-
@@ -241,6 +245,7 @@ module Host_media = struct
         image = None; generation = 0;
         playing = false; position_ms = 0; duration_ms = 0; error = "";
         pending_seek_ratio = None;
+        awaiting_metadata = false;
         refresh_until = now +. 8.; last_seen = now; last_paint_log = 0.;
       } in
       Hashtbl.replace states id state;
@@ -260,7 +265,8 @@ module Host_media = struct
 
   let state_active now state =
     (state.handle >= 0 || Option.is_some state.audio_player || Option.is_some state.video_player)
-    && (state.playing || now < state.refresh_until)
+    && (state.playing || now < state.refresh_until
+        || (state.awaiting_metadata && not (media_pending state.handle)))
 
   let active_ids () =
     let now = Unix.gettimeofday () in
@@ -377,6 +383,8 @@ module Host_media = struct
     | _ ->
       if state.handle >= 0 then begin
         (try
+          if state.awaiting_metadata then
+            state.awaiting_metadata <- media_pending state.handle;
           let position, duration = media_position state.handle in
           state.position_ms <- max 0 position;
           state.duration_ms <- max 0 duration;
@@ -390,7 +398,8 @@ module Host_media = struct
             match state.pending_seek_ratio with
             | Some ratio when state.duration_ms > 0 ->
               state.pending_seek_ratio <- None;
-              media_seek_ratio state.handle ratio
+              media_seek_ratio state.handle ratio;
+              state.refresh_until <- Unix.gettimeofday () +. 3.
             | _ -> ()
           end else if backend_error <> "" && backend_error <> state.error then begin
             media_log "media backend error: %s" backend_error;
