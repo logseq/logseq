@@ -297,9 +297,11 @@
 
 (defn- tx-meta-outliner-op
   [tx-meta]
-  (or (:outliner-op tx-meta)
-      (when (:db-migrate? tx-meta)
-        :db-migrate)))
+  (if (= :fix (:original-outliner-op tx-meta))
+    :fix
+    (or (:outliner-op tx-meta)
+        (when (:db-migrate? tx-meta)
+          :db-migrate))))
 
 (defn- apply-tx-meta
   [remote-tx]
@@ -1647,12 +1649,26 @@
       (when-let [tx-data (seq tx-data)]
         (ldb/transact! conn tx-data tx-meta)))))
 
+(defn- reapply-order-repair!
+  [conn tx-data]
+  (let [db @conn
+        order-datoms (keep (fn [[op entity attr]]
+                             (when (and (= :db/add op) (= :block/order attr))
+                               (when-let [eid (d/entid db entity)]
+                                 (first (d/datoms db :eavt eid :block/order)))))
+                           tx-data)]
+    (sync-order/fix-duplicate-orders! conn order-datoms {:gen-undo-ops? false})))
+
 (defn- rebase-local-op!
   [_repo conn local-tx rebase-db-before]
-  (if (= :fix (:outliner-op local-tx))
+  ;; Built-in schema repairs are queued for upload without changing the DB.
+  (if (and (= :fix (:outliner-op local-tx))
+           (empty? (:reversed-tx local-tx)))
     {:tx-id (:tx-id local-tx)
      :status :kept}
-    (let [{:keys [forward-ops inverse-ops]} (rebase-history-ops local-tx rebase-db-before)
+    (let [order-repair? (= :fix (:outliner-op local-tx))
+          {:keys [forward-ops inverse-ops]} (when-not order-repair?
+                                            (rebase-history-ops local-tx rebase-db-before))
           tx-meta (cond-> {:outliner-op :rebase
                            :original-outliner-op (:outliner-op local-tx)
                            :db-sync/rebased-local? true
@@ -1665,20 +1681,25 @@
                     ;; pipeline's effects for the original tx.
                     (not (seq forward-ops))
                     (assoc :db-sync/replayed-tx-data? true))
-          forward-ops' (if (seq forward-ops)
-                         forward-ops
-                         (let [tx-data (-> (:tx local-tx) normalize-tx-data-for-rebase)]
-                           [[:transact [tx-data (assoc tx-meta
-                                                       :db-sync/suppress-stale-rebase-transact-failed-log?
-                                                       true)]]]))]
+          forward-ops' (when-not order-repair?
+                         (or forward-ops
+                             (let [tx-data (normalize-tx-data-for-rebase (:tx local-tx))]
+                               [[:transact [tx-data (assoc tx-meta :db-sync/suppress-stale-rebase-transact-failed-log? true)]]])))]
       (try
         (let [rebase-tx-report
               (ldb/batch-transact-with-temp-conn!
                conn
                tx-meta
-               (fn [conn]
-                 (doseq [op forward-ops']
-                   (replay-canonical-outliner-op! conn op rebase-db-before))))
+               (fn [conn *datoms]
+                 ;; Remote edits can move a repaired block or resolve the
+                 ;; collision. Recheck its current siblings before repairing.
+                 (if order-repair?
+                   (reapply-order-repair! conn (:tx local-tx))
+                   (do
+                     (doseq [op forward-ops']
+                       (replay-canonical-outliner-op! conn op rebase-db-before))
+                     (when-let [fixups (seq (tx-sanitize/derive-block-page-fixups @conn @*datoms))]
+                       (ldb/transact! conn fixups {:db-sync/replayed-tx-data? true}))))))
               status (if rebase-tx-report :rebased :no-op)]
           {:tx-id (:tx-id local-tx)
            :status status})

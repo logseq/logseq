@@ -37,6 +37,7 @@
    [logseq.db :as ldb]
    [logseq.db-sync.checksum :as sync-checksum]
    [logseq.db-sync.node.storage :as sync-node-storage]
+   [logseq.db-sync.order :as sync-order]
    [logseq.db-sync.storage :as sync-storage]
    [logseq.db-sync.tx-sanitize :as tx-sanitize]
    [logseq.db-sync.worker.handler.sync :as sync-handler]
@@ -5461,7 +5462,7 @@
                 (str (:errors validation)))))))))
 
 (deftest rebase-insert-indent-save-sequence-keeps-structural-state-test
-  (testing "rebasing insert -> indent -> save keeps parent linkage and local page attrs stable"
+  (testing "rebasing insert -> indent -> save follows a parent moved to a different page"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
                  [{:page {:block/title "page 1"}
@@ -5502,7 +5503,7 @@
             (is (some? block-after))
             (is (= "121" (:block/title block-after)))
             (is (= parent-uuid (-> block-after :block/parent :block/uuid)))
-            (is (= (:block/uuid page-1) (-> block-after :block/page :block/uuid)))))))))
+            (is (= (:block/uuid page-2) (-> block-after :block/page :block/uuid)))))))))
 
 (deftest rebase-keeps-local-insert-and-save-when-sibling-target-deleted-test
   (testing "local insert followed by save should survive when remote deletes only the sibling insert target"
@@ -6715,6 +6716,93 @@
           (let [pending (#'sync-apply/pending-txs test-repo)]
             (is (= local-title (:block/title (d/entity @conn [:block/uuid block-uuid]))))
             (is (= 1 (count pending)))))))))
+
+(deftest rebase-raw-pending-insert-follows-parent-to-new-page-test
+  (let [conn (db-test/create-conn-with-blocks
+              {:pages-and-blocks [{:page {:block/title "page 1"}
+                                   :blocks [{:block/title "parent"}]}
+                                  {:page {:block/title "page 2"}}]})
+        parent (db-test/find-block-by-content @conn "parent")
+        source [:block/uuid (:block/uuid (:block/page parent))]
+        destination [:block/uuid (:block/uuid (db-test/find-page-by-title @conn "page 2"))]
+        parent-ref [:block/uuid (:block/uuid parent)]
+        child-uuid (random-uuid)
+        child-ref [:block/uuid child-uuid]
+        server-conn (d/conn-from-db @conn)
+        local-insert [[:db/add "offline-child" :block/uuid child-uuid]
+                      [:db/add "offline-child" :block/title "offline child"]
+                      [:db/add "offline-child" :block/created-at 100]
+                      [:db/add "offline-child" :block/updated-at 100]
+                      [:db/add "offline-child" :block/parent parent-ref]
+                      [:db/add "offline-child" :block/page source]
+                      [:db/add "offline-child" :block/order "a0"]]
+        remote-move [[:db/add parent-ref :block/parent destination]
+                     [:db/add parent-ref :block/page destination]]]
+    (d/transact! conn local-insert)
+    (d/transact! server-conn remote-move)
+    (with-datascript-conns conn (new-client-ops-db)
+      (fn []
+        (seed-client-op-txs! test-repo
+                             [{:db-sync/tx-id (random-uuid)
+                               :db-sync/outliner-op :rebase
+                               :db-sync/normalized-tx-data local-insert
+                               :db-sync/reversed-tx-data [[:db/retractEntity child-ref]]}])
+        (#'sync-apply/apply-remote-txs! test-repo nil [{:tx-data remote-move}])
+        (let [pending (#'sync-apply/pending-txs test-repo)
+              child (d/entity @conn child-ref)]
+          (is (= 1 (count pending)))
+          (is (= (second parent-ref) (-> child :block/parent :block/uuid)))
+          (is (= (second destination) (-> child :block/page :block/uuid)))
+          (doseq [{:keys [tx]} pending]
+            (d/transact! server-conn (tx-sanitize/sanitize-tx @server-conn tx)))
+          (is (= (sync-checksum/recompute-checksum @server-conn)
+                 (sync-checksum/recompute-checksum @conn))))))))
+
+(deftest rebase-preserves-pending-order-repair-test
+  (doseq [remote-move? [false true]]
+    (testing (if remote-move? "the remote move resolves the duplicate" "the duplicate still needs repair")
+      (let [{:keys [conn client-ops-conn a-child-1 parent-b]} (setup-two-parents)
+            child2 (db-test/find-block-by-content @conn "a child 2")
+            child1-ref [:block/uuid (:block/uuid a-child-1)]
+            child2-ref [:block/uuid (:block/uuid child2)]
+            parent-ref [:block/uuid (:block/uuid parent-b)]
+            move-order "az"
+            collision (d/transact! conn [[:db/add child1-ref :block/order "a0"]
+                                         [:db/add child2-ref :block/order "a0"]])
+            server-conn (d/conn-from-db @conn)
+            repair (sync-order/fix-duplicate-orders! conn (:tx-data collision) {:outliner-op :fix})
+            orders (fn [db] (mapv #(:block/order (d/entity db %)) [child1-ref child2-ref]))
+            repaired-orders (orders @conn)
+            {:keys [normalized-tx-data reversed-datoms]} (sync-apply/normalize-rebased-pending-tx repair)
+            remote-edit (if remote-move?
+                          [[:db/add child1-ref :block/parent parent-ref]
+                           [:db/add child1-ref :block/order move-order]]
+                          [[:db/add child2-ref :block/title "remote child"]])
+            tx-id (random-uuid)]
+        (with-datascript-conns conn client-ops-conn
+          (fn []
+            (seed-client-op-txs!
+             test-repo
+             [{:db-sync/tx-id tx-id
+               :db-sync/outliner-op :fix
+               :db-sync/normalized-tx-data normalized-tx-data
+               :db-sync/reversed-tx-data reversed-datoms}])
+            (d/transact! server-conn remote-edit)
+            (#'sync-apply/apply-remote-txs! test-repo nil [{:tx-data remote-edit}])
+            (let [pending (#'sync-apply/pending-txs test-repo)]
+              (if remote-move?
+                (do
+                  (is (empty? pending))
+                  (is (= (:block/uuid parent-b)
+                         (:block/uuid (:block/parent (d/entity @conn child1-ref)))))
+                  (is (= [move-order "a0"] (orders @conn))))
+                (do
+                  (is (= [[tx-id :fix]] (mapv (juxt :tx-id :outliner-op) pending)))
+                  (is (= repaired-orders (orders @conn)))
+                  (doseq [{:keys [tx]} pending]
+                    (d/transact! server-conn tx))))
+              (is (= (sync-checksum/recompute-checksum @server-conn)
+                     (sync-checksum/recompute-checksum @conn))))))))))
 
 (deftest rebase-keeps-fix-pending-tx-with-empty-reversed-data-test
   (testing "schema fix txs with no reverse data should not be replayed as local rebases"

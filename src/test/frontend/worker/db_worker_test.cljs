@@ -458,7 +458,7 @@
                                         (swap! rows-db-closed* inc))}]
               (reset! worker-state/*db-sync-config {:http-base "https://sync.example.test"})
               (set! js/fetch (fn [_url _opts]
-                               (p/resolved #js {:ok true})))
+                               (p/resolved (js/Response. ""))))
               (-> (p/with-redefs [rtc-log-and-state/rtc-log (fn [& _] nil)
                                   sync-download/fetch-json (fn [_url _opts schema]
                                                              (case schema

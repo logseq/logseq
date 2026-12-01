@@ -12,6 +12,10 @@
                           e.g. {:db/ident :logseq.kv/xxx :kv/value value}"})
 
 (defkeywords
+  :cli/created-block-uuids {:doc "Block UUIDs requested by the CLI in the apply-outliner-ops call."}
+  :cli/created-block-ids {:doc "IDs of the requested blocks in the write response, in UUID request order."})
+
+(defkeywords
   :publish/password-too-long {:doc "Publishing failed because the password is too long to submit through the unlock form."})
 
 (defkeywords
