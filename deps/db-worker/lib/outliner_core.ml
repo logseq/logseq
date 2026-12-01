@@ -2487,46 +2487,55 @@ let asset_block_map block =
   | None | Some Nil -> false
   | Some _ -> true
 
-let link_copied_assets db blocks (target : entity) ~sibling =
+let filter_unavailable_copied_assets db blocks =
+  let assets = Hashtbl.create 8 in
+  let blocks =
+    List.filter (fun block ->
+        if not (asset_block_map block) then true
+        else
+          match mget_uuid block "block/uuid" with
+          | Some uuid -> (
+              match entity db (Lookup_ref ("block/uuid", Uuid uuid)) with
+              | Some asset when Ldb.asset asset && not (Ldb.recycled asset) ->
+                  Hashtbl.replace assets uuid asset.id;
+                  true
+              | _ -> false)
+          | None -> false)
+      blocks
+  in
+  blocks, (if Hashtbl.length assets = 0 then None else Some assets)
+
+let link_copied_assets db blocks (target : entity) ~sibling assets =
   let ancestors = Hashtbl.create 8 in
   if not sibling then Hashtbl.add ancestors target.id ();
   Option.iter (fun uuid ->
       Ldb.get_block_parents db uuid
       |> List.iter (fun (parent : entity) -> Hashtbl.add ancestors parent.id ()))
     (Ldb.uuid_value target "block/uuid");
-  let copied_asset_uuids = Hashtbl.create 8 in
-  List.iter (fun block ->
-      if asset_block_map block then
-        Option.iter (fun uuid -> Hashtbl.replace copied_asset_uuids uuid ())
-          (mget_uuid block "block/uuid"))
-    blocks;
   let rec loop acc embedded_level = function
     | [] -> List.rev acc
     | block :: rest ->
         let level = Option.get (mget_int block "block/level") in
         if Option.fold ~none:false ~some:(fun parent -> level > parent) embedded_level
         then loop acc embedded_level rest
-        else if asset_block_map block then
+        else if asset_block_map block then begin
           let uuid = Option.get (mget_uuid block "block/uuid") in
-          let source = entity db (Lookup_ref ("block/uuid", Uuid uuid)) in
-          (match source with
-           | Some asset when Ldb.asset asset && not (Ldb.recycled asset)
-                             && not (Hashtbl.mem ancestors asset.id) ->
-               (* Keep the source IDs for parent remapping. A UUID lookup
-                  keeps the link pointed at the file-owning entity. *)
-               let link = List.filter (fun (attr, _) ->
-                   List.mem attr [ "db/id"; "block/uuid"; "block/title";
-                                   "block/parent"; "block/order" ]) block in
-               let link = Block_map.put link "block/link"
-                   (Ref_to (Lookup_ref ("block/uuid", Uuid uuid))) in
-               loop (link :: acc) (Some level) rest
-           | _ -> raise Invalid_outliner_data)
-        else
+          if Hashtbl.mem ancestors (Hashtbl.find assets uuid)
+          then raise Invalid_outliner_data;
+          (* Keep the source IDs for parent remapping. A UUID lookup
+             keeps the link pointed at the file-owning entity. *)
+          let link = List.filter (fun (attr, _) ->
+              List.mem attr [ "db/id"; "block/uuid"; "block/title";
+                              "block/parent"; "block/order" ]) block in
+          let link = Block_map.put link "block/link"
+              (Ref_to (Lookup_ref ("block/uuid", Uuid uuid))) in
+          loop (link :: acc) (Some level) rest
+        end else
           let block =
             match mget block "block/link" with
             | Some (Vector [ Keyword "block/uuid"; Uuid uuid ]
                    | List [ Keyword "block/uuid"; Uuid uuid ])
-              when Hashtbl.mem copied_asset_uuids uuid ->
+              when Hashtbl.mem assets uuid ->
                 (* Resolve directly to the asset instead of its new wrapper. *)
                 Block_map.put block "block/link"
                   (Ref_to (Lookup_ref ("block/uuid", Uuid uuid)))
@@ -2588,15 +2597,14 @@ let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_ma
         else Some b)
       blocks
   in
-  let copy_assets =
-    opts.outliner_op = Some "paste" && not opts.keep_uuid && not opts.insert_template
-    && List.exists asset_block_map blocks
-  in
-  let blocks =
+  let blocks, copied_assets =
     if (opts.outliner_op = Some "paste" && opts.keep_uuid) || opts.insert_template then
-      List.filter (fun block -> not (asset_block_map block)) blocks
-    else blocks
+      List.filter (fun block -> not (asset_block_map block)) blocks, None
+    else if opts.outliner_op = Some "paste" && List.exists asset_block_map blocks then
+      filter_unavailable_copied_assets db blocks
+    else blocks, None
   in
+  let copy_assets = Option.is_some copied_assets in
   let target_entity =
     match mget_int target_block "db/id" with
     | Some id -> Ldb.ent_of_id db id
@@ -2615,8 +2623,9 @@ let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_ma
             copy_assets && Option.fold ~none:false ~some:asset_block_map (List.nth_opt blocks 0)
           in
           let blocks =
-            if copy_assets then link_copied_assets db blocks target_block ~sibling
-            else blocks
+            match copied_assets with
+            | Some assets -> link_copied_assets db blocks target_block ~sibling assets
+            | None -> blocks
           in
           let target_title = Ldb.string_value target_block "block/title" in
           let title_blank =

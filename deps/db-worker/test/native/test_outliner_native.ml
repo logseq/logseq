@@ -4431,6 +4431,35 @@ let test_copy_paste_links_nested_asset () =
          && outline_child_titles (entity_by_uuid_exn conn (uuid_of asset)) = [ "Caption" ])
   | _ -> Alcotest.fail "expected two asset links under the copied parent"
 
+let test_copy_paste_skips_unavailable_asset () =
+  List.iter (fun permanently_delete ->
+      let conn, find, asset = copy_paste_asset_fixture [] in
+      let parent = find "Parent" in
+      insert_blocks_bang conn
+        [ [ "block/uuid", Uuid (Common_uuid.new_block_id ())
+          ; "block/title", String "Ordinary child" ] ]
+        (target_bm asset)
+        ~opts:{ Outliner_core.default_insert_opts with sibling = true } ();
+      let copied = copied_blocks_for (db_of conn) parent true in
+      let asset_uuid = uuid_of asset in
+      ldb_transact conn ~outliner_op:"delete-blocks"
+        (Outliner_recycle.recycle_blocks_tx_data (db_of conn) [ asset ] ());
+      if permanently_delete then
+        check "asset removed from the destination graph"
+          (Outliner_recycle.permanently_delete conn asset_uuid)
+      else
+        check "asset is recycled"
+          (Ldb.recycled (entity_by_uuid_exn conn asset_uuid));
+      paste_copied_tree_bang conn copied (find "Target") Outliner_core.default_insert_opts;
+      let destination = Option.get (find_page conn "Destination") in
+      match Ldb.get_children destination with
+      | [ _; pasted ] ->
+          check "the ordinary parent and child paste without an asset"
+            (ent_title pasted = Some "Parent"
+             && outline_child_titles pasted = [ "Ordinary child" ])
+      | _ -> Alcotest.fail "expected the target and the pasted parent")
+    [ false; true ]
+
 let test_copy_paste_asset_keeps_blank_parents_children () =
   let conn, find, asset = copy_paste_asset_fixture [] in
   let target = find "Target" in
@@ -4465,6 +4494,8 @@ let copy_paste_cases : unit Alcotest.test_case list =
     Alcotest.test_case "paste-page-entity-links-to-existing-page" `Quick test_paste_page_entity_links_to_existing_page;
     Alcotest.test_case "paste-copied-blocks-consumes-empty-target" `Quick test_paste_copied_blocks_consumes_empty_target;
     Alcotest.test_case "copy-paste-links-nested-asset" `Quick test_copy_paste_links_nested_asset
+  ; Alcotest.test_case "copy-paste-skips-unavailable-asset" `Quick
+      test_copy_paste_skips_unavailable_asset
   ; Alcotest.test_case "copy-paste-asset-keeps-blank-parents-children" `Quick
       test_copy_paste_asset_keeps_blank_parents_children ]
 
