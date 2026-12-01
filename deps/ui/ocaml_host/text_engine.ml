@@ -1200,10 +1200,18 @@ let code_ink ~color_of ~node ~foreground ~folding text =
 
 let gutter_ops t ~color_of ~foreground ~folding region g source =
   let scene = t.scene () and scale = t.scale () in
-  let face = Option.value ~default:(color 232 233 235 255)
-      (color_of "var(--lx-gray-03, #e8e9eb)") in
-  let ink = Option.value ~default:foreground
-      (color_of "var(--lx-gray-09, #839496)") in
+  (* Match CodeMirror's Solarized and lsradix line-number gutters. *)
+  let face_token, ink_token =
+    match !Theme_vars.code_uses_radix, !Theme_vars.mode with
+    | false, Lui_theme.Light -> "#eee8d5", "#839496"
+    | false, Lui_theme.Dark -> "#073642", "#586e75"
+    | true, Lui_theme.Light ->
+        "var(--lx-gray-03, hsl(var(--secondary)))", "var(--lx-gray-09, #839496)"
+    | true, Lui_theme.Dark ->
+        "var(--lx-gray-03, hsl(var(--secondary)))", "var(--lx-gray-09, #586e75)"
+  in
+  let face = Option.value ~default:(color 232 233 235 255) (color_of face_token) in
+  let ink = Option.value ~default:foreground (color_of ink_token) in
   let right = g.inner.x -. (5. *. scale) in
   let gutter = rect (region.x +. scale) (region.y +. scale)
       (max 0. (right -. region.x -. scale)) (max 0. (region.h -. (2. *. scale))) in

@@ -1885,7 +1885,7 @@ let rec view ?(jump_target = true) ?(positioned = false) ?(table_view = false)
         else scalar_edit_cell ~jump_target ~bottom_pill ctx row'
     | "date" | "datetime" ->
         date_view ~jump_target ~bottom_pill ~raw_value:(D.row_value row) ~hover ctx row'
-    | "url" -> url_view ~jump_target ctx row'
+    | "url" -> url_view ~jump_target ~panel_indent ctx row'
     | "node" | "asset" | "page" | "class" | "property" ->
         if ident = "logseq.property.class/extends" then
           extends_view ~jump_target ~table_view ctx row'
@@ -2002,11 +2002,7 @@ and block_value_wrap ?(panel_indent = false) (inner : t) : t =
             ; Lui_elements.column ~grow:1.0 ~min_width:0
                 [ inner ] ] ] ])
 
-(* cljs url values render the external-link inline inside the plain
-   property-value cell (no .property-block-container / .ls-block wrap);
-   click navigates (target=_blank), editing goes through the property
-   menu. empty values keep the press-to-edit affordance *)
-and url_view ~jump_target ctx row : t =
+and url_view ~jump_target ~panel_indent ctx row : t =
   let value = D.row_value row in
   let url = String.trim (D.value_display value) in
   if url = "" then scalar_edit_cell ~jump_target ctx row
@@ -2024,4 +2020,5 @@ and url_view ~jump_target ctx row : t =
         [url_link; Ui_components.button ~variant:`ghost ~size:`sm
             ~text:(I18n.t "publish/unpublish")
             ~on_press:(fun _ -> Publish_view.unpublish ~page_uuid:ctx.block_uuid url) []]
+    else if panel_indent then block_value_wrap ~panel_indent url_link
     else url_link

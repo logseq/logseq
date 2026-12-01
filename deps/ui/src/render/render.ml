@@ -4,10 +4,10 @@
 
      title : string -> Lui_elements.t list
        Render a raw block title string ("has a [[page]] and #tag") into
-       elements to mount inside .block-content.  The first element is
-       always the .block-title-wrap (span, or h1..h6 for markdown
-       headings); block-level constructs (code blocks, query results,
-       embeds) append sibling elements after it.
+       elements to mount inside .block-content. Inline titles use a
+       .block-title-wrap (span, or h1..h6 for headings). A multiline
+       native heading groups that wrapper with its body continuation.
+       Block-level constructs can emit separate elements.
 
    DOM contract: docs/e2e-contract.md §3.1 "Rich content".
    Inline markup lives in render_inline.ml; shared element helpers in
@@ -116,11 +116,22 @@ let heading_typography_props tag =
 
 let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
     ?(video_macros = [])
-    ?(wrap_attrs = []) ?(prefix : t option = None) ?highlight s : t =
+    ?(wrap_attrs = []) ?(prefix : t option = None) ?highlight ?parsed s : t =
   let plain_text s =
-    match highlight with
-    | Some _ -> None
-    | None -> Render_inline.plain_text s
+    match highlight, parsed with
+    | None, None ->
+        (* The native text shaper preserves hard breaks within a text value.
+           Separate inline children are laid out next to one another. *)
+        let allow_newlines =
+          Platform.desktop && tag = "span" && Option.is_none prefix
+        in
+        Render_inline.plain_text ~allow_newlines s
+    | _ -> None
+  in
+  let inline_children display_math_row ~hard_breaks =
+    match parsed with
+    | Some children -> children
+    | None -> Render_inline.parse ~self ~display_math_row ~hard_breaks ?highlight s
   in
   if tag = "div" then
     (* cljs uses div.block-title-wrap.has-video-embed for video titles —
@@ -175,7 +186,7 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
         D.el ~key:("btw-c-" ^ tag) ~tag ~style_class:cls ~attrs:wrap_attrs
           ~ext_props:(heading_ext_props tag)
           ((match prefix with Some p -> [ p ] | None -> [])
-           @ Render_inline.parse ~self ~display_math_row:`Outline_width ?highlight s)
+           @ inline_children `Outline_width ~hard_breaks:false)
   else
     match plain_text s, prefix with
     | Some v, None ->
@@ -192,7 +203,7 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
            katex slots) which a standard text node cannot admit *)
         D.el ~key:("btw-c-" ^ tag) ~tag ~style_class:cls ~attrs:wrap_attrs
           ((match prefix with Some p -> [ p ] | None -> [])
-           @ Render_inline.parse ~self ~display_math_row:`Text_width ?highlight s)
+           @ inline_children `Text_width ~hard_breaks:(Option.is_none prefix))
 
 (* #..###### markdown heading at title start *)
 let heading_level s =
@@ -625,9 +636,29 @@ let content ?(heading : int option) ?(self = "") ?(wrap_attrs = [])
   else
     match lvl with
     | Some lvl ->
-        wrap ~tag:("h" ^ string_of_int lvl)
-          ~cls:"block-title-wrap as-heading" ~self ~wrap_attrs ~prefix
-          ?highlight rest
+        let heading_line =
+          wrap ~tag:("h" ^ string_of_int lvl)
+            ~cls:"block-title-wrap as-heading" ~self ~wrap_attrs ~prefix
+            ?highlight
+        in
+        (match (if Platform.desktop then String.index_opt rest '\n' else None) with
+         | None -> heading_line rest
+         | Some i ->
+             (* Master renders the text after the first break as block body. *)
+             let with_body heading body =
+               column ~grow:1. ~min_width:0 ~cross:`stretch [ heading; body ]
+             in
+             (match highlight, Render_inline.plain_text ~allow_newlines:true rest with
+              | None, Some _ ->
+                  let body = String.sub rest (i + 1) (String.length rest - i - 1) in
+                  with_body (heading_line (String.sub rest 0 i))
+                    (wrap ~cls:"block-body" body)
+              | _ ->
+                  let first, body = Render_inline.native_heading_lines ~self ?highlight rest in
+                  let heading = heading_line ~parsed:first "" in
+                  match body with
+                  | None -> heading
+                  | Some body -> with_body heading (wrap ~cls:"block-body" ~parsed:body "")))
     | None ->
         if rest = "" then
           D.el ~key:"btw-empty" ~tag:"span"
