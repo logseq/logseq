@@ -107,8 +107,7 @@ while the rows scroll beneath it. AppKit point queries in Chromium can
 return the covered link or the header ancestor, depending on the point.
 
 Logseq enables native sticky placement for the left-sidebar group
-headers. Native flat-table pinned columns retain their previous behavior
-until table header and row clipping can be validated together.
+headers and table pinned-column groups.
 The native flex pass preserves the header's flow slot and the scroll
 extent. The nearest scrollport determines where the header pins, and
 the containing block limits its translation. Retained paint, scroll
@@ -118,6 +117,51 @@ tree order. A native window test covers release at the containing
 block boundary with a section following the sticky header.
 [Implementation](https://github.com/logseq/lui/pull/480) ·
 [Runtime evidence](https://app.devin.ai/sessions/080ddc2ca5e04e0e9b04ce829fb74951)
+
+#### Pinned table columns
+
+The shared column menu persists pinned property identities. Tables render
+pinned columns first even on the native baseline (`36408e58d9`, LUI
+`ff1e6b5bd2`), where the host had enabled sticky placement only for sidebar
+headers. In exact Chromium builds of master `2ccc54b0c0` and shared Web
+`36408e58d9`, scrolling the same table 300 CSS px moved the unpinned
+columns by 300 px. Flat query and Pages headers stayed in place while their
+body cells scrolled. Grouped query headers and body cells both stayed in
+place. All of those native header and body cells scrolled on the baseline.
+
+The native table uses the existing left-inset placement. The clipped body
+rows of flat queries and Pages establish their own sticky scrollport.
+Unclipped grouped rows use the table's horizontal viewport. In the six-row
+grouped fixture, the native header and body pinned groups stayed at x=401
+through the right edge (+1,411 points). Shared Web kept the header at
+x=381, but its body pinned group moved to x=-320 at the same offset.
+With a 572-point/pixel pinned group in a 508-point native or 512-pixel
+Web viewport, the unpinned headers are covered even at maximum scroll.
+Both runtimes expose Unpin in the pinned column menu to recover those
+controls.
+
+The selection toolbar scrolls with the header and paints above pinned
+properties. The separately pinned Select all control paints above the
+toolbar. Earlier shared Web and the first native sticky candidate both
+hid Set tags and Copy behind PinCode at the left edge. A viewport-anchored
+prototype made the toolbar follow body rows in tab order and kept its
+trailing Delete button outside a 336 px pane at every scroll position.
+In the revised Chromium candidate, Tab reached Set tags before any body
+row and Delete took pointer hits at +100 and +220 in that pane. In the
+338-point macOS SDL3/Metal pane, Tab reached Set tags before the body
+and Delete took the pointer at +220. At +220 in the wider Pages fixture,
+Select all selected four rows and Unset property opened its chooser in
+both runtimes. Master Chromium put its toolbar over Select all at that
+offset. Grouped tables share a trigger key across groups, so opening
+Unset property can render a chooser in each group. The original shared
+Web source also mounts those triggers with the same key.
+
+Grouped sequential keyboard focus can still move to a link occluded by
+pinned cells. Both native and current Chromium Web reproduced this at
++220 with the unpinned `#StickyFixture` link behind pinned `PinCode`. Scrolling
+left revealed the same focus. Master rendered that text as a non-focusable
+span, and ArrowRight from PinCode to Name moved the scroll position from
+220 to 0. The table change uses the existing focus behavior.
 
 ### Other confirmed gaps
 

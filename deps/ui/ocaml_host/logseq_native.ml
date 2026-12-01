@@ -1783,7 +1783,13 @@ let () =
       ~renderer:renderer_live ~width:dw ~height:dh ~scale ()
   in
   host_cell := Some host;
-  Lui_host.set_scroll_offsets host ~sticky:sidebar_sticky ~epoch:(fun () -> Ui.scroll_epoch ui)
+  let sticky_enabled store id =
+    sidebar_sticky store id
+    (* A clipped flat row is its own sticky scrollport. Only the table
+       header and unclipped grouped rows pin to the horizontal viewport. *)
+    || Lui_store.string_prop store id "style-class" = Some "sticky-columns"
+  in
+  Lui_host.set_scroll_offsets host ~sticky:sticky_enabled ~epoch:(fun () -> Ui.scroll_epoch ui)
     ~x:(Ui.scroll_offset_x ui) ~y:(Ui.scroll_offset ui);
   Ui.set_presented_rect ui ~frame:(Lui_host.presented_frame host)
     ~reveal_below_sticky:(Lui_host.reveal_below_sticky host)
