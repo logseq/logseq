@@ -13963,7 +13963,11 @@ let () =
       |> Array.to_list
       |> List.filter_map (fun (span : Highlight.span) ->
            let token = String.sub source span.first (span.last - span.first) in
-           if List.mem_assoc token expected then Some (token, span.style) else None) in
+           match token with
+           | "!" when span.last < String.length source && source.[span.last] <> '(' ->
+               Some ("non-invocation bang", span.style)
+           | _ when List.mem_assoc token expected -> Some (token, span.style)
+           | _ -> None) in
     check ("Rust macro invocation ink in " ^ language) (styles = expected))
     ["Rust", source; "Markdown", "```rust\n" ^ source ^ "\n```"];
   print_endline "native Rust macro highlighting: OK"
