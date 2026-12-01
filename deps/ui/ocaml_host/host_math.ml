@@ -1,13 +1,17 @@
 (* Rasterize KaTeX layout commands produced by the trusted embedded
    QuickJS runtime. Coordinates arrive in root ems with y positive up. *)
 
+module Lui_text = Host_platform.Text
+
 type ink = { r : int; g : int; b : int }
 
-(* Image resources load on worker domains. Serialize the raster pass so
-   concurrent math resources cannot race the font engine cache. *)
+(* Serialize rasterization and access to the PNG cache. *)
 let raster_mutex = Mutex.create ()
 
 let clamp255 v = max 0 (min 255 (int_of_float (v +. 0.5)))
+
+let unpremultiply alpha channel =
+  clamp255 (float channel *. 255. /. float (max 1 alpha))
 
 let blend_pixel image x y r g b alpha =
   if x >= 0 && y >= 0 && x < image.Image.width && y < image.Image.height && alpha > 0 then begin
@@ -32,21 +36,24 @@ let fill_rect image ink x0 y0 x1 y1 =
   done
 
 let draw_mask image ink baseline pen bitmap =
-  let stride = bitmap.Lui_text.w * (if bitmap.Lui_text.color then 4 else 1) in
+  let bytes_per_pixel = if bitmap.Lui_text.color then 4 else 1 in
+  let stride = bitmap.Lui_text.w * bytes_per_pixel in
   for yy = 0 to bitmap.Lui_text.h - 1 do
     for xx = 0 to bitmap.Lui_text.w - 1 do
-      let offset = (yy * stride) + (xx * if bitmap.Lui_text.color then 4 else 1) in
-      let alpha, cr, cg, cb =
-        if bitmap.Lui_text.color then
-          (Char.code (Bytes.get bitmap.Lui_text.pixels (offset + 3)),
-           Char.code (Bytes.get bitmap.Lui_text.pixels offset),
-           Char.code (Bytes.get bitmap.Lui_text.pixels (offset + 1)),
-           Char.code (Bytes.get bitmap.Lui_text.pixels (offset + 2)))
-        else (Char.code (Bytes.get bitmap.Lui_text.pixels offset), ink.r, ink.g, ink.b)
-      in
-      if alpha > 0 then
+      let offset = (yy * stride) + (xx * bytes_per_pixel) in
+      let alpha = Bytes.get_uint8 bitmap.Lui_text.pixels (offset + bytes_per_pixel - 1) in
+      if alpha > 0 then begin
+        let cr, cg, cb =
+          if bitmap.Lui_text.color then
+            let channel index =
+              unpremultiply alpha (Bytes.get_uint8 bitmap.Lui_text.pixels (offset + index))
+            in
+            channel 0, channel 1, channel 2
+          else ink.r, ink.g, ink.b
+        in
         blend_pixel image (int_of_float pen + bitmap.Lui_text.left + xx)
           (int_of_float baseline + bitmap.Lui_text.top + yy) cr cg cb alpha
+      end
     done
   done
 
@@ -108,14 +115,11 @@ let draw_svg image ink ~unit ~pad ~layout_height (item : Native_katex.svg_item) 
             let offset = (yy * rendered.Lui_scene.iw * 4) + (xx * 4) in
             let a = Char.code (Bytes.get rendered.Lui_scene.ipix (offset + 3)) in
             if a > 0 then begin
-              let unpremul channel =
-                clamp255 (float channel *. 255. /. float (max 1 a))
+              let channel index =
+                unpremultiply a (Bytes.get_uint8 rendered.Lui_scene.ipix (offset + index))
               in
               blend_pixel image (left + xx) (top + yy)
-                (unpremul (Char.code (Bytes.get rendered.Lui_scene.ipix offset)))
-                (unpremul (Char.code (Bytes.get rendered.Lui_scene.ipix (offset + 1))))
-                (unpremul (Char.code (Bytes.get rendered.Lui_scene.ipix (offset + 2))))
-                a
+                (channel 0) (channel 1) (channel 2) a
             end
           done
         done
