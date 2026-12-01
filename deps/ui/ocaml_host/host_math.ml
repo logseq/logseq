@@ -129,11 +129,10 @@ let png_bytes_with_ink ~dark ~tex ~display =
   match Native_katex.layout ~tex ~display with
   | Error _ -> None
   | Ok layout ->
-      let scale = 2. in
-      let unit = Native_katex.body_size *. scale in
-      let pad = 4. in
-      let width = max 1 (int_of_float (Float.ceil (layout.width *. unit +. (2. *. pad)))) in
-      let height = max 1 (int_of_float (Float.ceil ((layout.height +. layout.depth) *. unit +. (2. *. pad)))) in
+      let unit = Native_katex.raster_unit in
+      let pad = Native_katex.raster_pad in
+      let width = int_of_float (Native_katex.raster_extent layout.width) in
+      let height = int_of_float (Native_katex.raster_extent (layout.height +. layout.depth)) in
       let image = Image.create_rgb ~alpha:true ~max_val:255 width height in
       Image.fill_rgb ~alpha:0 image 0 0 0;
       let ink = if dark then { r = 235; g = 235; b = 235 } else { r = 32; g = 32; b = 32 } in

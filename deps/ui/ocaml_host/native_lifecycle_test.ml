@@ -6,6 +6,33 @@ let math_layout tex =
   | Error message -> failwith message
 
 let () =
+  let hit tex glyph =
+    let layout = math_layout tex in
+    let item = List.find_map (function
+      | Native_katex.Text item when item.text = glyph -> Some item
+      | _ -> None) layout.items |> Option.get in
+    let normalize value extent =
+      (value *. Native_katex.raster_unit +. Native_katex.raster_pad)
+        /. Native_katex.raster_extent extent
+    in
+    let x = normalize (item.x +. item.advance /. 2.) layout.width in
+    let y = normalize (layout.height -. item.y -. (item.ascent -. item.descent) /. 2.)
+      (layout.height +. layout.depth) in
+    Native_katex.source_offset_at layout ~x ~y
+  in
+  let tex = "\\frac{x}{y}" in
+  let source = "😀 **$$" ^ tex ^ "$$** and $z$" in
+  let offset = hit tex "y" in
+  check "Native math clicks should map to the glyph's exact source byte position"
+    (hit tex "x" = Some 6 && offset = Some 9
+     && Option.bind offset (fun offset ->
+         Edit_runs.math_caret source ~tex ~display:true ~offset)
+        = Some (String.length "😀 **$$\\frac{x}{")
+     && hit "x_1^2" "1" = Some 2 && hit "x_1^2" "2" = Some 4
+     && hit "x+x" "x" = None && hit "\\alpha+z" "z" = None
+     && Edit_runs.math_caret "$x$ $x$" ~tex:"x" ~display:false ~offset:0 = None)
+
+let () =
   match (math_layout "\\ce{H2O}").Native_katex.items with
   | [ Text h; Text two; Text o ] ->
       check "mhchem should emit H and O on the baseline with a subscript 2"
@@ -300,7 +327,8 @@ let () = Native_embed.with_entry_lock (fun () ->
   let cm : Popups_state.cm =
     {epoch=0;cx=0.;cy=0.;atop=0.;flip=false;block_id="context-fixture";scope="main";
      multi=false;entries=[Ci_item ("Action",None,"fixture-action")];
-     sub_open=(-1);sub_xy=(0.,0.);sub_focus_first=false;highlighted=None;tag=None} in
+     sub_open=(-1);sub_xy=(0.,0.);sub_focus_first=false;highlighted=None;tag=None;
+     math_tex=None} in
   Signal.set context.vs {ac=None;cm=Some cm;pv=None};
   Signal.stabilize scheduler;
   List.iter (fun key ->

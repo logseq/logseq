@@ -118,6 +118,16 @@ let runs s : run list =
   let sb = Bytes.of_string s in
   merge_plains (List.rev (seg [] sb 0 (String.length s) ~cls:""))
 
+(* Math hits carry ASCII TeX offsets. Add them to the source run's byte offset. *)
+let math_caret source ~tex ~display ~offset =
+  let delim = if display then "$$" else "$" in
+  let token = delim ^ tex ^ delim in
+  if offset < 0 || offset >= String.length tex then None
+  else
+    match List.filter (fun run -> run.kind = Atomic && run.text = token) (runs source) with
+    | [ run ] -> Some (run.start_off + String.length delim + offset)
+    | _ -> None
+
 (* Debug/test helper: concatenate the source slices back — must equal
    the original string. *)
 let recompose rs =

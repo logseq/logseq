@@ -1477,6 +1477,13 @@ let handle_contextmenu st (ev : Ui_services.ev) =
           Editor_actions.selected_uuids ()
         else []
       in
+      match Logseq_katex.source_of_element el with
+      | Some (tex, _) ->
+          ev.Ui_services.prevent_default ();
+          ev.Ui_services.stop_propagation ();
+          let ax, atop, abot = S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y in
+          S.open_cm_edit ~math_tex:tex st ~scope ~ax ~atop ~abot ~block_id:""
+      | None ->
       match el.Ui_services.closest ".block-tag[data-tag-uuid]" with
       | Some chip -> (
           (* cljs block-tag popup: its own menu, not the block/page menu *)
