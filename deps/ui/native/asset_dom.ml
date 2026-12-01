@@ -80,7 +80,7 @@ let prepare_bytes ~repo read () =
         ; write = (fun ~name -> Asset_store.write_asset ~repo ~name ~u8)
         ; release = (fun () -> ()) })
 
-let prepare_asset_source ~upload ~retain (name, prepare) =
+let prepare_asset_source ~upload ~seen ~retain (name, prepare) =
   Editor_actions.check_asset_upload upload;
   let repo = upload.Editor_actions.upload_repo in
   let ext = ext_of_name name in
@@ -94,14 +94,25 @@ let prepare_asset_source ~upload ~retain (name, prepare) =
     match prepared with
     | None -> Js.Promise.resolve None
     | Some asset ->
-        retain asset;
-        Editor_actions.check_asset_upload upload;
-        find_by_checksum ~repo asset.checksum (function
-          | Some (uuid, t) ->
-              if Editor_actions.asset_upload_current upload then
-                Toast.warning (I18n.asset_already_exists t uuid);
-              Js.Promise.resolve None
-          | None -> Js.Promise.resolve (Some (title, ext, asset)))
+        let checksum = asset.checksum in
+        let lookup = Js.Promise.then_ (fun () ->
+          Editor_actions.check_asset_upload upload;
+          if Hashtbl.mem seen checksum then
+            Js.Promise.resolve (Some (`Duplicate checksum))
+          else find_by_checksum ~repo checksum (function
+            | Some (uuid, previous_title) ->
+                if Editor_actions.asset_upload_current upload then
+                  Toast.warning (I18n.asset_already_exists previous_title uuid);
+                Js.Promise.resolve None
+            | None -> Js.Promise.resolve (Some (`Asset (title, ext, asset)))))
+          (Js.Promise.resolve ()) in
+        Js.Promise.chain lookup
+          (fun candidate ->
+            (match candidate with
+             | Some (`Asset _) -> Hashtbl.add seen checksum (); retain asset
+             | Some (`Duplicate _) | None -> asset.release ());
+            Js.Promise.resolve candidate)
+          (fun error -> asset.release (); Js.Promise.reject error)
 
 (* cljs db-based-save-assets! — target = edit block when it exists, else
    current page, else today's journal *)
@@ -110,34 +121,34 @@ let upload_sources ?upload sources =
     | None -> Editor_actions.capture_asset_upload () in
   match upload with
   | Some upload when sources <> [] && Editor_actions.asset_upload_current upload ->
+    let seen = Hashtbl.create 8 in
     let retained = ref [] in
     let retain asset = retained := asset :: !retained in
     let release () = List.iter (fun asset -> asset.release ()) !retained in
     let rec prepare acc = function
       | [] -> Js.Promise.resolve (List.rev acc)
       | source :: tl ->
-          let* candidate = prepare_asset_source ~upload ~retain source in
+          let* candidate = prepare_asset_source ~upload ~seen ~retain source in
           let acc = match candidate with Some asset -> asset :: acc | None -> acc in
           prepare acc tl
     in
     let write candidates refreshed =
-      let seen = Hashtbl.create 8 in
+      let written = Hashtbl.create (Hashtbl.length seen) in
       let rec loop acc = function
         | [] -> Js.Promise.resolve (List.rev acc)
-        | (title, ext, asset) :: rest ->
+        | `Duplicate checksum :: rest ->
+            let uuid, title = Hashtbl.find written checksum in
+            Toast.warning (I18n.asset_already_exists title uuid);
+            loop acc rest
+        | `Asset (title, ext, asset) :: rest ->
             let checksum = asset.checksum in
-            match Hashtbl.find_opt seen checksum with
-            | Some (uuid, previous_title) ->
-                Toast.warning (I18n.asset_already_exists previous_title uuid);
-                loop acc rest
-            | None ->
-                let block_id =
-                  if acc = [] && refreshed.Editor_actions.upload_empty
-                  then refreshed.upload_target else Platform.random_uuid () in
-                let* () = asset.write ~name:(block_id ^ "." ^ ext) in
-                Hashtbl.add seen checksum (block_id, title);
-                let block = asset_block_map ~block_id ~title ~ext ~size:asset.size ~checksum in
-                loop (block :: acc) rest
+            let block_id =
+              if acc = [] && refreshed.Editor_actions.upload_empty
+              then refreshed.upload_target else Platform.random_uuid () in
+            let* () = asset.write ~name:(block_id ^ "." ^ ext) in
+            Hashtbl.add written checksum (block_id, title);
+            let block = asset_block_map ~block_id ~title ~ext ~size:asset.size ~checksum in
+            loop (block :: acc) rest
       in
       loop [] candidates
     in
