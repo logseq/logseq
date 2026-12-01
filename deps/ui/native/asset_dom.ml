@@ -70,6 +70,47 @@ type prepared_asset = {
   release : unit -> unit;
 }
 
+let stage_asset_input ~repo input =
+  let directory = Asset_store.asset_dir repo in
+  Daemon_client.mkdir_p directory;
+  let staged, output = Filename.open_temp_file ~temp_dir:directory
+      ~mode:[Open_binary] ".asset-" ".tmp" in
+  let release () = try Sys.remove staged with Sys_error _ -> () in
+  let buffer = Bytes.create (64 * 1024) in
+  let rec copy size digest =
+    let count = In_channel.input input buffer 0 (Bytes.length buffer) in
+    if count = 0 then size, Digestif.SHA256.(to_hex (get digest))
+    else (
+      Out_channel.output output buffer 0 count;
+      copy (size + count) (Digestif.SHA256.feed_bytes digest ~len:count buffer))
+  in
+  try
+    let size, checksum =
+      Fun.protect ~finally:(fun () -> close_out_noerr output) (fun () ->
+        let result = copy 0 Digestif.SHA256.empty in
+        close_out output;
+        result) in
+    let write ~name =
+      Unix.rename staged (Asset_store.asset_path repo name);
+      Js.Promise.resolve () in
+    {size; checksum; write; release}
+  with error ->
+    release ();
+    raise error
+
+let prepare_path_asset ~repo open_input =
+  let promise, resolve, reject = Js.Promise.pending () in
+  ignore (Thread.create (fun () ->
+    let result =
+      try Ok (Option.map (fun input ->
+        Fun.protect ~finally:(fun () -> close_in_noerr input) (fun () ->
+          stage_asset_input ~repo input)) (open_input ()))
+      with error -> Error error
+    in
+    Host.enqueue (fun () ->
+      match result with Ok file -> resolve file | Error error -> reject error)) ());
+  promise
+
 let prepare_bytes ~repo read () =
   let* payload = read () in
   match payload with
@@ -170,13 +211,9 @@ let upload_sources ?upload sources =
   | _ -> ()
 
 let upload_paths ?upload paths =
-  let read path () =
-    Js.Promise.resolve
-      (if Sys.file_exists path then
-         Some (In_channel.with_open_bin path In_channel.input_all |> Bytes.unsafe_of_string)
-       else None) in
-  upload_sources ?upload (List.map (fun path ->
-    Filename.basename path, (fun ~repo -> prepare_bytes ~repo (read path))) paths)
+  let prepare path ~repo () = prepare_path_asset ~repo (fun () ->
+    if Sys.file_exists path then Some (open_in_bin path) else None) in
+  upload_sources ?upload (List.map (fun path -> Filename.basename path, prepare path) paths)
 
 let upload_file_snapshots files =
   let read file () =

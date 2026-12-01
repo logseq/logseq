@@ -1632,49 +1632,9 @@ let linux_clipboard_image () =
 external open_confirmed_clipboard_file : string -> Unix.file_descr option
   = "logseq_native_open_confirmed_clipboard_file"
 
-let stage_confirmed_clipboard_file ~repo path =
-  match open_confirmed_clipboard_file path with
-  | None -> None
-  | Some fd ->
-  let input = Unix.in_channel_of_descr fd in
-  Fun.protect ~finally:(fun () -> close_in_noerr input) (fun () ->
-    let directory = Asset_store.asset_dir repo in
-    Daemon_client.mkdir_p directory;
-    let staged, output = Filename.open_temp_file ~temp_dir:directory
-        ~mode:[Open_binary] ".clipboard-" ".tmp" in
-    let release () = try Sys.remove staged with Sys_error _ -> () in
-    let buffer = Bytes.create (64 * 1024) in
-    let rec copy size digest =
-      let count = In_channel.input input buffer 0 (Bytes.length buffer) in
-      if count = 0 then size, Digestif.SHA256.(to_hex (get digest))
-      else (
-        Out_channel.output output buffer 0 count;
-        copy (size + count) (Digestif.SHA256.feed_bytes digest ~len:count buffer))
-    in
-    try
-      let size, checksum =
-        Fun.protect ~finally:(fun () -> close_out_noerr output) (fun () ->
-          let result = copy 0 Digestif.SHA256.empty in
-          close_out output;
-          result) in
-      let write ~name =
-        Unix.rename staged (Asset_store.asset_path repo name);
-        Js.Promise.resolve () in
-      Some {Asset_dom.size; checksum; write; release}
-    with error ->
-      release ();
-      raise error)
-
 let prepare_confirmed_clipboard_file ~repo path =
-  let promise, resolve, reject = Js.Promise.pending () in
-  ignore (Thread.create (fun () ->
-    let result =
-      try Ok (stage_confirmed_clipboard_file ~repo path)
-      with error -> Error error
-    in
-    Host.enqueue (fun () ->
-      match result with Ok file -> resolve file | Error error -> reject error)) ());
-  promise
+  Asset_dom.prepare_path_asset ~repo (fun () ->
+    Option.map Unix.in_channel_of_descr (open_confirmed_clipboard_file path))
 
 external clipboard_write_png_call : string -> bool
   = "logseq_native_clipboard_write_png"
