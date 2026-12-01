@@ -36,9 +36,11 @@ let open_dialog uuid db_id =
   end
 
 let api_base () =
-  match Option.map String.trim (Ui_services.storage_get "publish-server-url") with
-  | Some url when url <> "" -> Str_util.strip_trailing_slashes url
-  | _ -> "https://logseq.io"
+  match Settings_url_view.get_url "publish-server-url" with
+  | None -> Some Settings_url_view.default_publish_base
+  | Some url when Settings_url_view.valid_publish_url url ->
+      Some (Str_util.strip_trailing_slashes url)
+  | Some _ -> None
 
 let json_header fields =
   let json_value = function
@@ -87,7 +89,7 @@ let authorization token =
 let post ~token ~url ~content_type ~meta_header ~meta body =
   let headers = ("content-type", content_type) :: (meta_header, json_header meta)
       :: authorization token in
-  let init = Fetch.RequestInit.make ~method_:Post ~body
+  let init = Fetch.RequestInit.make ~method_:Post ~redirect:Fetch.Error ~body
       ~headers:(Fetch.HeadersInit.makeWithArray (Array.of_list headers)) () in
   Fetch.fetchWithInit url init
 
@@ -296,9 +298,8 @@ let unpublish ~page_uuid url =
   let show_error () = Toast.error (I18n.t "publish/unpublish-error") in
   if page_uuid = "" then Toast.error (I18n.t "publish/unpublish-missing-page-id")
   else
-    match (Runtime.model ()).Model.repo with
-    | Some repo ->
-        let base = api_base () in
+    match (Runtime.model ()).Model.repo, api_base () with
+    | Some repo, Some base ->
         let token = session_token () in
         ignore ((let* () = Js.Promise.resolve () in
           let* graph_uuid = graph_uuid_for_repo repo in
@@ -319,10 +320,10 @@ let unpublish ~page_uuid url =
               Toast.show ~kind:"success" ~duration:0 (I18n.t "publish/unpublished");
               Js.Promise.resolve ())
           |> Js.Promise.catch (fun _ -> show_error (); Js.Promise.resolve ()))
-    | None -> show_error ()
+    | _, None -> Toast.error (I18n.t "settings-page/publish-server-url-invalid-error")
+    | None, Some _ -> show_error ()
 
-let publish ~repo ~page_db_id ~page_uuid:expected_uuid ~password =
-  let base = api_base () in
+let publish ~base ~repo ~page_db_id ~page_uuid:expected_uuid ~password =
   let token = session_token () in
   let owner_sub = Rtc_flows.user_uuid () in
   let owner_username = Rtc_flows.username () in
@@ -364,9 +365,12 @@ let submit ctx =
       Js.Promise.resolve ()
     in
     let request =
-      match (Runtime.model ()).Model.repo, cur.page_db_id, cur.page_uuid with
-      | Some repo, Some page_db_id, Some page_uuid ->
-          publish ~repo ~page_db_id ~page_uuid ~password:cur.password
+      match (Runtime.model ()).Model.repo, cur.page_db_id, cur.page_uuid, api_base () with
+      | Some repo, Some page_db_id, Some page_uuid, Some base ->
+          publish ~base ~repo ~page_db_id ~page_uuid ~password:cur.password
+      | _, _, _, None ->
+          Toast.error (I18n.t "settings-page/publish-server-url-invalid-error");
+          Js.Promise.resolve ()
       | _ ->
           Toast.error (I18n.t "publish/invalid-page-error");
           Js.Promise.resolve ()
