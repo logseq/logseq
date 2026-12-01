@@ -3007,9 +3007,12 @@ let () =
         in
         let webview_handled = event.window_id = Sdl.get_window_id !win
           && Host_webviews.forward_sdl_event webviews ~hit_path:(fun ~x ~y -> dom_hit_path ~x ~y ()) e event in
-        if webview_handled then begin
+        if event.window_id = Sdl.get_window_id !win && event.kind = Sdl.Event.User 0x4c535750 then
+          emit_dom "ls:webview-press" 0 []
+        else if webview_handled then begin
           match input with
           | Some (Input.Button_down (x, y, button, clicks, mods)) ->
+            if button = Input.Left then emit_dom "ls:webview-press" 0 [];
             (* Let document listeners commit an outside editor without arming
                a Logseq pointer gesture owned by the embedded page. *)
             emit_dom "mousedown" (dom_hit ~x ~y ())

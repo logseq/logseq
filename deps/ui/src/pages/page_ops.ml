@@ -18,7 +18,9 @@ let register_title_commit ~scope ~editor_id commit =
     if ev.Ui_services.button = 0
        && not (Option.exists (fun target ->
          Option.is_some (target.Ui_services.closest ("#" ^ editor_id))) ev.target)
-    then ignore (commit ()))
+    then ignore (commit ()));
+  Ui_services.dom_subscribe_document_event ~scope ~capture:true "ls:webview-press"
+    (fun _ -> ignore (commit ()))
 
 let title_navigation = Ui_effect.request ()
 let cancel_title_navigation () = ignore (Ui_effect.issue title_navigation)
