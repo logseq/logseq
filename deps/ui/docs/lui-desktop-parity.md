@@ -78,6 +78,49 @@ These differences are deliberate desktop-host behavior. They should not be count
 
 ## Remaining confirmed gaps or architectural differences
 
+### Native sticky positioning
+
+Logseq sets `position: sticky`, a top inset of `-4px`, and a higher stacking
+order on the Recent sidebar header. Native LUI scrolls the header with the
+list. To reproduce on macOS, open the sidebar in an isolated graph with
+at least 15 recent pages, shorten the window, and scroll the sidebar down.
+
+The signed SDL/Metal build at Logseq `117d7486d4` with LUI `76ba3b54`
+reported these AppKit frames in screen points as `(x, y, width, height)`.
+
+| Scroll checkpoint | Recent header | First row |
+| --- | --- | --- |
+| Before | `(92, 392, 221, 32)` | `(92, 424, 221, 32)` |
+| Partly clipped | `(92, 352, 221, 28)` | `(92, 380, 221, 32)` |
+| Header out of view | `(80, 124, 0, 0)` | `(92, 352, 221, 16)` |
+
+At the partly clipped checkpoint, the header's AppKit frame ended where
+the first row's frame began. Screenshots before and after scrolling show
+the header disappear while the rows remain visible. No test point fell
+within both reported frames, so accessibility hit ordering under a pinned
+header remains unverified.
+[Runtime evidence](https://app.devin.ai/sessions/080ddc2ca5e04e0e9b04ce829fb74951)
+
+The native flex pass keeps sticky nodes in flow, but the display geometry
+only subtracts ancestor scroll offsets. Sticky placement also needs the
+nearest scrollport and the containing block's live bounds. The scrollport
+determines when the box starts pinning, and the containing block limits
+where it stops. The resulting translation must apply to the header's
+descendants without moving its flow slot or changing the scroll extent.
+
+The LUI window driver and Logseq's SDL host currently compute scroll-shifted
+rectangles independently. Logseq also maintains separate full and incremental
+hit-rectangle refreshes. A paint-only change in LUI would leave Logseq's
+pointer and AppKit geometry in the old locations. A shared placement pass
+would need to publish the same translated geometry to retained paint,
+clipping, hit testing, and popup anchors, and invalidate descendants when
+an ancestor's bounds change. AppKit would also need the painted hit order
+where the pinned header and a row overlap. Its current frame-based walk
+visits semantic children in tree order. An SDK pin alone cannot supply these
+changes to the SDL host, so the native sticky implementation is deferred.
+
+### Other confirmed gaps
+
 | Severity | Area | Current native behavior | Status |
 | --- | --- | --- | --- |
 | Medium | Accessibility tree | macOS application content is exposed through the AppKit accessibility tree; Linux exposes AT-SPI objects with live component bounds and editable text interfaces. The Windows SDL host exposes UI Automation through the window handle. | Basic editable-block activation, keyboard editing persistence, link-only secondary edit actions, and editor text/selection interfaces are implemented across macOS, Linux AT-SPI, and Windows UIA. Remaining gaps include the ordinary keyboard route to the Windows secondary action, first-click focus in cross-site WebView2 iframes, live read-only event nuances, native page-title draft persistence, GTK chooser lifetime, and hardware-backed Wayland validation. |
@@ -94,7 +137,7 @@ These differences are deliberate desktop-host behavior. They should not be count
 | Low | Markdown-to-HTML conversion | Native `markdown_to_html` returns input unchanged. The only real callers are plugin marketplace descriptions and plugin READMEs, so this is deliberately deferred while plugins remain out of scope; a correct fix needs markdown rendering plus sanitization decisions. | Deliberate deferred dependency/architecture decision, not a current supported-surface UX gap. |
 | Medium | Remote-image redirect/private-network policy | Web/Electron uses ordinary browser image loading with no Logseq-level private-network or redirect restriction. Native libcurl validates only the initial URL against its documented public-host policy, then follows redirects internally without revalidating each hop. | Security/product decision required. Strictly revalidating every redirect closes the bypass but diverges from web for LAN/private images; matching web improves parity but weakens the existing native security boundary. Do not implement until that tradeoff is decided. |
 | Low | Online status | The Linux and macOS hosts sample active non-loopback interface addresses, emit `online`/`offline` transitions, and preserve the last good value if the OS interface read fails. The Windows SDL host reads the Windows Network List Manager connection state. | Linux runtime validation covered loopback-only, IPv4, IPv6-only, down, and no-address transitions. The macOS host build and tests passed. An app-local Windows probe dispatched both transition events. Live OS-level Windows connectivity transitions remain unverified. |
-| Medium | Publish page/share URLs | Native builds the page payload, attempts to upload page assets and custom `logseq/publish.css`/`publish.js`, posts publish metadata, stores the returned published URL, and supports unpublish. | [#14317](https://github.com/logseq/logseq/pull/14317) passed the loopback checks. Production authentication, guest access, custom CSS/JS, and unpublish passed on macOS SDL/Metal. A verified PNG in the publish payload returned HTTP 404 to the guest browser. The Published URL row required a page revisit in one of two successful runs. See [production publish validation](#production-publish-validation). |
+| Medium | Publish page/share URLs | Native builds the page payload, attempts to upload page assets and custom `logseq/publish.css`/`publish.js`, posts publish metadata, stores the returned published URL, and supports unpublish. | macOS SDL/Metal production validation passed for guest access, responsive PNGs, custom CSS/JS, same-page Published URL refresh, and unpublish. Linux and Windows still upload only the base image. See [production publish validation](#production-publish-validation). |
 | Medium | Math/KaTeX fidelity | Native rasterizes KaTeX into one image per formula. The bitmap lacks selectable terms and interior source offsets. | Fixes cover chemistry and stretchy braces ([#14321](https://github.com/logseq/logseq/pull/14321)), labeled arrow spacing and stacked delimiter fonts ([#14328](https://github.com/logseq/logseq/pull/14328)), operator-limit clipping and centering ([#14341](https://github.com/logseq/logseq/pull/14341)), and display placement in wrapping outline titles, headings, and video titles ([#14330](https://github.com/logseq/logseq/pull/14330)), and display rows inside emphasis ([#14347](https://github.com/logseq/logseq/pull/14347)). Native and Web still center emphasized display formulas differently when the prose is narrower than the outline. See [the measured comparison](#math-and-katex-parity). |
 | Low | CSS animation/transform behavior | Native disables CSS-transform icons and CSS animations. | Source-confirmed platform limitation; specific visual impact uncertain. |
 | Low | Comments | Native comment titles and comment draft input use the shared editor surface. | Comment-title editing, empty-block conversion, immediate full-width conversion rendering, post-conversion reply autofocus, and comment-list bottom scrolling are fixed and validated on real native hosts. Comment body painting is fixed in this branch: the top-trailing action alignment is now inside the reactive actions branch so reactive reconciliation cannot drop it and stretch the opaque action row over the comment text; real macOS validation confirmed visible timestamps/bodies and small trailing action geometry (`88x34` rather than the previous full-row overlay). |
@@ -114,7 +157,7 @@ fresh Chromium contexts without cookies.
 | --- | --- |
 | Sign in and publish | Native sign-in and publishing succeeded in both runs. An initial attempt with a substituted GUI home stopped at “Keychain Not Found” before publishing. A benign create/read/delete preflight passed with the normal GUI home before retrying. |
 | Guest page and custom assets | The returned public link served HTTP 200 and rendered the exact synthetic marker. In the asset run, both custom files returned HTTP 200. The CSS custom property and the JS-set data attribute were present in the guest browser. |
-| Guest PNG | An attached 64 × 40 px PNG rendered locally. The worker's `build-publish-page-payload` contained its UUID and type, and the 170-byte graph asset matched the source byte for byte. The guest page rendered an image element for the same UUID, but its request returned HTTP 404 and the browser reported 0 × 0 natural dimensions. The failing stage between upload and public retrieval remains unverified. |
+| Guest PNG | An attached 64 × 40 px PNG rendered locally. The worker's `build-publish-page-payload` contained its UUID and type, and the 170-byte graph asset matched the source byte for byte. The guest page rendered an image element for the same UUID, but its request returned HTTP 404 and the browser reported 0 × 0 natural dimensions. Follow-up tracing isolated the failure to the missing responsive uploads. |
 | Unpublish | The success toast showed the share link immediately. The Published URL row and Unpublish action appeared after a page revisit in the first run and immediately in the asset run. Unpublish cleared the row in both runs, and a fresh guest context got HTTP 404 on each former share link. |
 
 Both pages were unpublished. The native UI signed out, the matching Logseq
@@ -129,6 +172,18 @@ the base asset. [#14352](https://github.com/logseq/logseq/pull/14352) adds both
 variant sizes for still PNG, JPEG and WebP on macOS. Animated PNG and WebP keep
 the original at the base URL.
 
+The macOS SDL/Metal build at `cf6a74d3fd` published a synthetic 2048 × 1280
+PNG. In a fresh Chromium context, the page and its custom CSS and JS loaded,
+and the browser successfully selected `@1024`. The base, `@1024`, and
+`@1600` requests all returned HTTP 200 and decoded at 1600 × 1000,
+1024 × 640, and 1600 × 1000 pixels respectively.
+With [#14348](https://github.com/logseq/logseq/pull/14348), Published URL and
+Unpublish were visible without navigating when checked about 5.2 seconds
+after submit. Unpublishing cleared the controls and a fresh guest received
+HTTP 404 for the page. The production build restored a Keychain session
+created during diagnostic sign-in. The initial generic sign-in error remains
+unexplained. The test signed out and verified local cleanup.
+
 Linux now generates the same still-image variants with libpng, libjpeg and
 runtime-loaded libwebp. Animated PNG and WebP and ICC-tagged images keep their
 original bytes at the base URL. Without libwebp, Linux uploads the original WebP.
@@ -136,6 +191,9 @@ Windows still uploads only the base image. The public renderer needs to
 advertise only uploaded variants with verified widths. This covers original-only
 clients and files, and avoids using a longest-edge cap as the width of an image
 with missing dimensions.
+The original-image fallback at variant URLs was closed in
+[#14346](https://github.com/logseq/logseq/pull/14346) because it could serve
+images whose widths differed from their descriptors.
 
 ## Outline and titlebar measurements
 
@@ -435,14 +493,78 @@ sequence brands, and the bundled GIF decoder also returns one image
 through the common API. Linux and Windows sequence playback were
 inspected in source.
 
-The blocker spans decoding and presentation. The resource cache shares
-one image result per URL, and image-load completion publishes natural
-size and triggers layout once. Playback needs composited canvas frames,
-per-frame durations and loop counts; a bounded frame/texture cache; and
-owner-scoped frame deadlines that repaint visible image nodes without
-publishing a new natural size or recomputing layout on every tick.
-The outline and lightbox consume the same image service. A platform
-decoder change alone would leave the host painting a single bitmap.
+### Decoder follow-up
+
+A three-frame lossless WebP probed disposal as well as frame enumeration.
+Its canvas was 16 × 16 with a transparent background and two plays.
+The first frame filled the canvas red for 150 ms. The second blended a
+4 × 4 blue patch at (8, 4) for 250 ms and disposed it to the background.
+The third replaced a 4 × 4 patch at (0, 0) with green for 350 ms.
+ImageIO on macOS 26.6.2 returned three full-canvas frames and the expected
+delays and loop metadata. On the third frame it returned opaque black
+(`000000ff` RGBA) at (9, 5) where the blue patch had been. Chromium
+158.0.8127.90's WebCodecs image decoder and libwebpdemux 1.6.0 both
+returned transparent black (`00000000`) at that pixel. Chromium also
+reported three frames, the three original delays and one repeat after
+the initial play. The unchanged corner stayed red in every ImageIO and
+Chromium frame. This is a decoder probe on the tested OS, alongside
+the separate app playback capture above.
+
+### Work required for playback
+
+1. **Decode and ship composited WebP frames.** An implementation can use
+   `WebPAnimDecoder` across desktop targets for consistent blend and
+   disposal results. Add it to the supported native package builds.
+   Linux needs `libwebpdemux` in addition to its existing still decoder.
+   macOS needs the new runtime library bundled with its dependent dylibs.
+   Windows needs a bundled or linked build of libwebp with animation
+   demuxing. Its current WIC path would need codec-specific tests for
+   frame count, composition, timing and loop metadata to be an
+   alternative. Set libwebpdemux's `color_mode` to `MODE_rgbA` for
+   full-canvas premultiplied RGBA, matching the native renderer's
+   image format. Frame timestamps are cumulative end times in
+   milliseconds. The buffer from `WebPAnimDecoderGetNext` is borrowed
+   until the next decode, reset or destruction. Copy the pixels before
+   those operations or before handing them to the main thread. Leave
+   still decoding on its current path and treat GIF and HEIF/AVIF
+   sequences as separate decoder work.
+2. **Keep one bounded animation resource per source.** Extend
+   `Host_image` and `Host_images` to carry the canvas, frame timings and
+   loop count alongside the current image. The outline and lightbox
+   already share a resource when they reference the same source. Attach
+   both owner scopes to a single playback clock. Bound decoded memory by
+   canvas size, queued frames and a total budget across active resources.
+   A sequential decoder can keep the current frame and a bounded queue
+   of upcoming frames instead of storing every RGBA canvas. Decode off
+   the UI thread, poll cancellation between frames, and limit concurrent
+   decode work. Use the resource generation and retirement callbacks to
+   discard late completions after a URL change or final owner disposal.
+   Cancel queued work on disposal and free decoder state after its
+   worker stops using it.
+3. **Advance frames through the host event loop.** Publish canvas size
+   on load through the existing natural-size callback. On a monotonic
+   animation deadline, advance each due resource once, apply its frame
+   delay and loop count (zero is infinite), and hold the final frame
+   after a finite run. Update a stable `Lui_scene.image` on the host
+   thread and call `Lui_scene.image_changed`. Metal and GL already use
+   its version to refresh the existing texture. Call
+   `Lui_host.note_paint` for each visible owner and request a frame
+   without reporting a new natural size or invalidating layout. Include
+   the earliest deadline in the host's SDL wait. Use clipped paint
+   visibility and window presentability to stop scheduling when no
+   owner can display the image. Re-arm on visibility changes. The
+   lazy-load prefetch margin also includes offscreen nodes.
+
+Playback acceptance still requires SDL runtime samples on the supported
+desktop targets. Use the same bytes in Chromium and native to check
+unequal delays, two plays, infinite looping, and transparent disposal
+for partial frames. Compare translucent pixels over contrasting
+backgrounds to catch missing or double premultiplication. Check an
+outline image and its open lightbox sharing one timeline, scrolling out
+and back into view, final owner removal during decoding, and unchanged
+layout and natural-size event counts as
+frames advance. Include a still-image control and measure memory with
+multiple animations visible.
 [Decoder](../ocaml_host/host_image.ml) ·
 [Platform codecs](../ocaml_host/ocaml_host_stubs.c) ·
 [Image resources](../ocaml_host/host_images.ml) ·
@@ -652,8 +774,17 @@ visible ink bounds and baseline.
   Web text container was 127.5 CSS px wide and the formula centered at
   x=421.75. The 914 CSS px outline had its midpoint at x=815. Longer
   prose filled the Web outline and the formula centered across it.
-  Native centers both cases across the outline because the display row
-  belongs to the title flow.
+  The native title now sizes the separate prose and formula rows as
+  one column. On macOS 26.6.2 with SDL 3.4.20, Metal at 1× and LUI
+  `2a674070`, the short bold-star case centered 64 pt from the start
+  of the text in both wide and narrow windows, compared with 63.75 CSS
+  px in Chromium and 457 pt in the earlier 914 pt native outline.
+  The long case reflowed from three to five lines with 15 pt of formula
+  clearance. The native text layout sizes to the longest wrapped line,
+  leaving the formula center 2 pt and 9 pt left of the outline midpoint
+  at the two tested widths. The short case retained its 74 pt separation
+  between prose starts. Heading and video-title controls still centered
+  across the outline in the native run.
   The master application was not run.
   [Inline parser](../src/render/render_inline.ml) · [Native KaTeX component](../native/logseq_katex.ml)
 - **Selection and copy.** Dragging across a rendered formula in the two running
@@ -737,6 +868,8 @@ GL, compositing, sandbox settings, and host binaries stayed the same.
 The exact codec selected by YouTube remains unverified.
 
 ## Surfaces not tested or only partially tested
+
+- Audible VoiceOver during the macOS editor audit at Logseq `ab868e2290` with LUI `2a674070` remains unverified. macOS and AVFoundation listed no audio device. The VoiceOver capture and a spoken `say` control through the same capture path both measured `-91 dB` peak. VoiceOver captions identified editing and navigation targets, and an external AppKit observer recorded focus returning to the window on editor close. The audible effect of the offscreen title-close value notification remains unverified. [Runtime evidence](https://app.devin.ai/sessions/080ddc2ca5e04e0e9b04ce829fb74951)
 
 - macOS Japanese inline preedit, conversion candidates, exact commit, and cancellation passed. Korean inline composition and Escape behavior also passed. Switching from ABC to Korean 2-Set through the system input menu produced composed `가나다라` on the first attempt and a repeat in TextEdit, Chromium, and a fresh native block editor. An earlier native run that switched input sources programmatically committed `rkskekfk` first and `ㄱㅏㄴㅏㄷㅏㄹㅏ` after reopening the block. The system-menu run did not reproduce those results, and the cause of the programmatic-switch result remains open.
 - A Japanese IME retest on macOS SDL/Metal at Logseq `6f74a9af6e` with LUI `ae2353d7` used an isolated block with 327 committed UTF-16 units across three visual lines. The first explicit Space conversion selected `良い` without moving the segment, and the candidate panel anchored below `良` at the end of line 3 while `い` wrapped to line 4. Automatic Live Conversion suggestions during typing remain unverified. A separate diagnostic build observed AppKit's `firstRectForCharacterRange:actualRange:` request before SDL/OCaml received the updated selection. The request and actual range both reported `(2,11)` with a matching snapshot. A request for `(0,11)` returned `(0,1)` at the soft wrap. After Escape cleared AppKit's mark, the host rejected its stale snapshot before OCaml received the SDL empty edit. [#14272](https://github.com/logseq/logseq/pull/14272) · [Runtime evidence](https://app.devin.ai/sessions/080ddc2ca5e04e0e9b04ce829fb74951)
