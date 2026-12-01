@@ -344,6 +344,25 @@ let expand_empty_brackets =
   in
   Commands.Command_view.of_state command
 
+let indent_newline =
+  let command ~state ~dispatch =
+    let module Transaction = State.Transaction in
+    (* CodeMirror 5 indents the new line after inserting it. Combine both
+       changes so the host publishes and undoes them as one edit. *)
+    Commands.Command_state.insert_newline ~state ~dispatch:(fun newline ->
+      let result = ref newline in
+      ignore (tab_command ~smart:true ~state:(Transaction.state newline)
+        ~dispatch:(fun indent ->
+          let changes = State.Change_set.compose
+              (Transaction.changes newline) (Transaction.changes indent) in
+          result := State.Editor_state.update state
+              [Transaction.spec ~changes:(State.Change_set.Set changes)
+                 ~selection:(Transaction.new_selection indent)
+                 ~user_event:"input" ~scroll_into_view:true ()]));
+      dispatch !result)
+  in
+  Commands.Command_view.of_state command
+
 let unfold_effects folds ~from ~to_ should_unfold =
   let effects = ref [] in
   State.Range_set.between folds ~from ~to_ (fun first last _ ->
@@ -576,7 +595,7 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
             true
         | Input.Return when not (read_only || mods.shift || mods.ctrl || mods.meta || mods.alt) ->
             let previous = (Textarea.snapshot editor).text in
-            let handled = expand_empty_brackets view in
+            let handled = expand_empty_brackets view || indent_newline view in
             if handled then publish_change previous;
             handled
         | (Input.Backspace | Input.Delete) when not read_only ->

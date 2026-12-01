@@ -13547,6 +13547,18 @@ let () = with_test_entry (fun () ->
       key (W.Input.Other 4) ctrl;
       ignore (W.Ui.handle ui store rects (W.Input.Paste text))
     in
+    let brace = "function café() {" in
+    replace_source (brace ^ "\n  return 1;\n}");
+    let before_enter = !published in
+    let end_of_line = String.length brace in
+    ignore (W.Ui.set_selection ui store node
+      ~anchor:end_of_line ~caret:end_of_line);
+    key W.Input.Return plain;
+    let after_enter = brace ^ "\n  \n  return 1;\n}" in
+    expect node (Printf.sprintf "Enter after an opening brace inserts an indented line (got %S)"
+      (W.Ui.shadow ui)) after_enter;
+    check "Enter leaves the caret after its indentation and publishes one edit"
+      (W.Ui.caret ui = end_of_line + 3 && !published = after_enter :: before_enter);
     replace_source "function f() {\n \n}";
     ignore (W.Ui.set_selection ui store node ~anchor:16 ~caret:16);
     key W.Input.Tab shift;
