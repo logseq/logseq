@@ -474,6 +474,13 @@ let caret_line m =
 let first_line m = caret_line m = 0
 let last_line m = caret_line m = List.length m.lines - 1
 
+let line_bounds_at m off =
+  match
+    List.find_opt (fun (lo, hi) -> off >= lo && off <= hi) m.lines
+  with
+  | Some b -> b
+  | None -> (0, String.length m.source)
+
 let line_bounds m =
   match List.nth_opt m.lines (caret_line m) with
   | Some b -> b

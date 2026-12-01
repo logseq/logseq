@@ -91,7 +91,7 @@ type event =
   | Focus
   | Blur
   | Pointer of int * bool (* byte off hit-tested host-side, extend *)
-  | Dblclick of int (* byte off — select the word under the point *)
+  | Dblclick of int * int (* byte off, click count — word/line selection *)
   | Menu of string
 
 let delete_kind_of_string = function
@@ -165,7 +165,7 @@ let decode name fields : event option =
       | None -> None)
   | "dblclick" -> (
       match int_field fields "offset" with
-      | Some off -> Some (Dblclick off)
+      | Some off -> Some (Dblclick (off, int_field fields "clicks" |> Option.value ~default:2))
       | None -> None)
   | "menu" -> Option.map (fun n -> Menu n) (str_field fields "name")
   | _ -> None
@@ -269,8 +269,11 @@ let handle ~route ~conduit m (ev : event) : Edit_model.t =
         else off
       in
       Edit_model.select m ~anchor ~focus:off
-  | Dblclick off ->
-      let anchor, focus = Edit_model.word_bounds m.Edit_model.units m.Edit_model.source off in
+  | Dblclick (off, clicks) ->
+      let anchor, focus =
+        if clicks >= 3 then Edit_model.line_bounds_at m off
+        else Edit_model.word_bounds m.Edit_model.units m.Edit_model.source off
+      in
       Edit_model.select m ~anchor ~focus
   | Menu name -> route.menu name; m
 

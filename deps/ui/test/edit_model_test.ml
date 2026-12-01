@@ -372,20 +372,21 @@ let test_source_replacement () =
 
 let test_double_click () =
   List.iter
-    (fun (source, offset, expected) ->
+    (fun (source, offset, clicks, expected) ->
       let m = Edit_input.handle ~route:Edit_input.no_route
           ~conduit:Edit_input.no_conduit (M.create source)
-          (Edit_input.Dblclick offset) in
+          (Edit_input.Dblclick (offset, clicks)) in
       check (Printf.sprintf "double click %S at %d" source offset)
         (M.selection_range m = expected))
-    [ "one two", 0, Some (0, 3)
-    ; "one two", 3, Some (3, 4)
-    ; "one two", 4, Some (4, 7)
-    ; "one two", 7, Some (4, 7)
-    ; "one.two", 3, Some (3, 4)
-    ; "one  two", 4, Some (3, 5)
-    ; "", 0, None
-    ; "中文 word", 7, Some (7, 11)
+    [ "one two", 0, 2, Some (0, 3)
+    ; "one two", 3, 2, Some (3, 4)
+    ; "one two", 4, 2, Some (4, 7)
+    ; "one two", 7, 2, Some (4, 7)
+    ; "one.two", 3, 2, Some (3, 4)
+    ; "one  two", 4, 2, Some (3, 5)
+    ; "", 0, 2, None
+    ; "中文 word", 7, 2, Some (7, 11)
+    ; "one two", 4, 3, Some (0, 7)
     ]
 
 let run () =
