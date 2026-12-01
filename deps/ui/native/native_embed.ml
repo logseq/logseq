@@ -780,6 +780,11 @@ let rec prepare_window_close () =
     let* () = Worker_client.await_idle () in
     let* () =
       match Editor_state.editing () with
+      | Some e when Editor_state.is_draft e ->
+          (* Explicit drafts own their persistence (comment drafts write
+             through their owner as they change); they are not block
+             autosaves and must not reject close preparation. *)
+          Js.Promise.resolve ()
       | Some e -> Editor_actions.commit_result e.uuid (Editor_actions.live_buffer e.uuid)
       | None -> Js.Promise.resolve ()
     in
