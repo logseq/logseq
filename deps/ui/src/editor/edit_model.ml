@@ -475,9 +475,13 @@ let first_line m = caret_line m = 0
 let last_line m = caret_line m = List.length m.lines - 1
 
 let line_bounds_at m off =
-  match
-    List.find_opt (fun (lo, hi) -> off >= lo && off <= hi) m.lines
-  with
+  let rec go = function
+    | [] -> None
+    | (_, hi) :: ((next, _) :: _ as tl) when off = hi && hi = next -> go tl
+    | (lo, hi) :: _ when off >= lo && off <= hi -> Some (lo, hi)
+    | _ :: tl -> go tl
+  in
+  match go m.lines with
   | Some b -> b
   | None -> (0, String.length m.source)
 

@@ -1053,8 +1053,16 @@ let on_global_key ev =
           in
           let control = control_target ev in
           let title_tab = title_tab_traversal ev in
+          let mac_doc_selection_chord =
+            Ui_services.env_is_mac () && ev.Ui_services.shift
+            && ev.Ui_services.meta && not (ev.Ui_services.alt || ev.Ui_services.ctrl)
+            && (ev_key ev = "ArrowUp" || ev_key ev = "ArrowDown")
+          in
           let tbl = List.filter (fun (binding, cid) ->
             (is_prefix cand binding || is_prefix single binding)
+            && not
+                 (mac_doc_selection_chord && editing
+                  && (cid = "editor/move-block-up" || cid = "editor/move-block-down"))
             && chord_may_run ~target:ev.Ui_services.target ~control
                  ~title_tab:(title_tab && binding = single) editing cid) tbl in
           let tbl = if palette_open () then
@@ -1757,9 +1765,16 @@ let dispatch_command cid =
   | editing, ("editor/move-block-up" | "editor/move-block-down") ->
       let uuid = Option.map (fun editing -> editing.S.uuid) editing in
       A.move_blocks_up_down ?uuid (cid = "editor/move-block-up")
-  | _, ("editor/collapse-block-children" | "editor/expand-block-children") ->
+  | editing, ("editor/collapse-block-children" | "editor/expand-block-children") ->
+      (match editing with
+       | Some e -> A.update_model e.S.uuid Edit_model.clear_vertical_goal
+       | None -> ());
       A.collapse_expand ~collapse:(cid = "editor/collapse-block-children") ()
-  | _, "editor/toggle-block-children" -> A.toggle_children_collapse ()
+  | editing, "editor/toggle-block-children" ->
+      (match editing with
+       | Some e -> A.update_model e.S.uuid Edit_model.clear_vertical_goal
+       | None -> ());
+      A.toggle_children_collapse ()
   | editing, ("editor/select-up" | "editor/select-down") ->
       let up = cid = "editor/select-up" in
       (match editing with

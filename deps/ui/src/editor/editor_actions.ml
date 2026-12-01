@@ -3079,6 +3079,8 @@ let paste_into_editor ~clipboard ev =
       if text <> "" then (
         ev.Ui_services.prevent_default ();
         ev.Ui_services.stop_immediate ();
+        if String.trim text = "" then splice_clipboard_text e.uuid text
+        else
         let text =
           if markdown_blocks text then text
           else if has_paragraph_break text then
