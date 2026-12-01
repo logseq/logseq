@@ -41,9 +41,18 @@ pin_git() {
 # code free of native-only externals such as Marshal.*. Bump deliberately
 # when upstream lands wanted changes.
 DATASCRIPT_SHA=9f2e87f0498cd5bd5b7d2472642c6a91b863e238
-opam pin add -y -n datascript_ocaml.dev "git+https://github.com/logseq/datascript-ocaml.git#${DATASCRIPT_SHA}"
-opam pin add -y -n datascript-ocaml-melange.dev "git+https://github.com/logseq/datascript-ocaml.git#${DATASCRIPT_SHA}"
-opam pin add -y -n datascript-ocaml-native.dev "git+https://github.com/logseq/datascript-ocaml.git#${DATASCRIPT_SHA}"
+pin_datascript() {
+  # The explicit pins below cover DataScript's pin-depends. With a lock,
+  # let those pins select the revisions without fetching a floating
+  # ref first or replacing a restored switch's immutable pins.
+  if [ -n "${OPAM_PIN_LOCK:-}" ]; then
+    set -- --ignore-pin-depends "$@"
+  fi
+  opam pin add -y -n "$@" "git+https://github.com/logseq/datascript-ocaml.git#${DATASCRIPT_SHA}"
+}
+pin_datascript datascript_ocaml.dev
+pin_datascript datascript-ocaml-melange.dev
+pin_datascript datascript-ocaml-native.dev
 pin_git persistent_sorted_set_ocaml git+https://github.com/logseq/persistent-sorted-set-ocaml.git#main
 pin_git melange-edn-core git+https://github.com/logseq/melange-edn.git#main
 pin_git melange-edn-melange git+https://github.com/logseq/melange-edn.git#main
