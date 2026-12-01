@@ -1303,6 +1303,23 @@ let build_inverse_save_block db_before (block : Wire.t) (opts : Wire.t)
           :: List.map (inverse_entry_of_entity db_before before_ent)
                keys_to_restore)
       in
+      let retract =
+        [ "logseq.property/heading"; "logseq.property.node/display-type"
+        ; "logseq.property.code/lang" ]
+        |> List.filter (fun attr ->
+               List.mem attr keys_to_restore && Ldb.value before_ent attr = None)
+        |> List.map Wire.keyword
+      in
+      let opts =
+        if retract = [] then opts
+        else
+          let existing =
+            Option.fold ~none:[] ~some:Wire.as_seq
+              (Cljs_map.get opts "retract-attribute-list")
+          in
+          Cljs_map.assoc opts "retract-attribute-list"
+            (Wire.Array (Common_util.distinct_by Fun.id (existing @ retract)))
+      in
       Some (op_entry "save-block" [ inverse_block; opts ])
 
 (* op-construct/build-insert-block-payload *)

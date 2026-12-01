@@ -1776,6 +1776,8 @@ let test_raw_input_saves_canonical_content () =
         = [ Some (Wire.Keyword "save-block") ]);
       ignore (Undo_redo.undo test_repo);
       check "undo restores the original block" (ent_title_of (source_entity ()) = initial_title);
+      check "undo restores the original heading state"
+        (Ldb.int_value (source_entity ()) "logseq.property/heading" = None);
       check "undo keeps the previously existing reference target"
         (ent_at_uuid (db_of conn) alpha <> None);
       ignore (Undo_redo.redo test_repo);
