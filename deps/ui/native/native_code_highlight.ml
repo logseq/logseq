@@ -85,6 +85,13 @@ let is_rust node_type =
 let highlighter =
   Lezer.Highlighter.of_tags ~scope:(fun top -> not (is_rust top)) syntax_classes
 
+let rust_arrow_highlighter =
+  let open Lezer in
+  Highlighter.make ~scope:is_rust
+    ~style:(function
+      | [tag] when Tag.equal tag Tags.punctuation -> Some "rust-punctuation"
+      | _ -> None) ()
+
 let rust_highlighter =
   let open Lezer.Tags in
   Lezer.Highlighter.of_tags ~scope:is_rust
@@ -138,5 +145,15 @@ let spans tree text =
           else if style = "rust-variable" then add "variable"
       | _ -> add style
   in
-  Lezer.highlight_tree ~put_style tree [highlighter; rust_highlighter];
+  let put_arrow_style first last = function
+    | "rust-punctuation" ->
+        (* Lezer shares this tag with ranges and match arrows. *)
+        let first = byte_at first in
+        let last = byte_at last in
+        if last - first = 2 && text.[first] = '-' && text.[first + 1] = '>' then
+          spans := { first; last; style = "operator" } :: !spans
+    | style -> put_style first last style
+  in
+  Lezer.highlight_tree ~put_style:put_arrow_style tree
+    [highlighter; rust_highlighter; rust_arrow_highlighter];
   Array.of_list (List.rev !spans)
