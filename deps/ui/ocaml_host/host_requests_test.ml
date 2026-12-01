@@ -13926,6 +13926,34 @@ let () =
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
+  let source =
+    "type Record struct { Name string }\n\
+     func count(values []int) int {\n\
+       // len string\n\
+       _ = \"len\"\n\
+       return len(append(values, minimum(values)))\n\
+     }" in
+  let expected = ["Name", "property"; "string", "keyword"; "count", "variable";
+                  "int", "keyword"; "int", "keyword"; "// len string", "comment";
+                  "\"len\"", "string"; "len", "atom"; "append", "atom";
+                  "minimum", "variable"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source
+      |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          let token = String.sub source span.first (span.last - span.first) in
+          if List.mem_assoc token expected then Some (token, span.style) else None) in
+    check ("Go predeclared-name highlighting in " ^ language) (styles = expected))
+    ["Go", source; "Markdown", "```go\n" ^ source ^ "\n```"];
+  print_endline "native Go predeclared-name highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
   let source = "// 😀 -> =>\nfn arrow() -> Range { match 0 { _ => 3 }; 1..2 }" in
   let state = State.Editor_state.create
       ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))

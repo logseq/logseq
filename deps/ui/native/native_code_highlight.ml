@@ -74,16 +74,20 @@ let syntax_classes =
     ; [meta], "meta"
     ]
 
-let rust_data = lazy (Option.map Language.data (Logseq_native_modes.find "rust"))
+let language_scope name =
+  let language_data = lazy (Option.map Language.data (Logseq_native_modes.find name)) in
+  fun node_type ->
+    match Lezer_common.Node_type.prop node_type Language.language_data_prop,
+          Lazy.force language_data with
+    | Some data, Some expected -> data == expected
+    | _ -> false
 
-let is_rust node_type =
-  match Lezer_common.Node_type.prop node_type Language.language_data_prop,
-        Lazy.force rust_data with
-  | Some data, Some rust -> data == rust
-  | _ -> false
+let is_rust = language_scope "rust"
+let is_go = language_scope "go"
 
 let highlighter =
-  Lezer.Highlighter.of_tags ~scope:(fun top -> not (is_rust top)) syntax_classes
+  Lezer.Highlighter.of_tags
+    ~scope:(fun top -> not (is_rust top || is_go top)) syntax_classes
 
 let rust_arrow_highlighter =
   let open Lezer in
@@ -142,6 +146,29 @@ let rust_reference_ink style token =
   | _ when style = "rust-type" -> Some "variable"
   | _ -> None
 
+let go_highlighter =
+  let open Lezer.Tags in
+  Lezer.Highlighter.of_tags ~scope:is_go
+    (syntax_classes
+     @ [ [type_name], "go-type"
+       ; [variable_name], "go-variable"
+       ; [property_name], "go-property" ])
+
+(* The Web CodeMirror 5 Go mode classifies these by spelling. *)
+let go_identifier_ink style = function
+  | "any" | "bool" | "byte" | "comparable" | "complex64" | "complex128"
+  | "error" | "float32" | "float64" | "int" | "int8" | "int16" | "int32"
+  | "int64" | "rune" | "string" | "uint" | "uint8" | "uint16" | "uint32"
+  | "uint64" | "uintptr" -> "keyword"
+  | "append" | "cap" | "close" | "complex" | "copy" | "delete" | "imag"
+  | "iota" | "len" | "make" | "new" | "panic" | "print" | "println"
+  | "real" | "recover" -> "atom"
+  | _ ->
+      match style with
+      | "go-type" -> "type"
+      | "go-property" -> "property"
+      | _ -> "variable"
+
 let spans tree text =
   let byte = ref 0 and unit = ref 0 and line_start = ref 0 in
   let rec byte_at offset =
@@ -174,6 +201,8 @@ let spans tree text =
                     then "def" else ink)
            | None when style = "rust-variable" -> add "variable"
            | None -> ())
+      | "go-type" | "go-variable" | "go-property" ->
+          add (go_identifier_ink style (String.sub text first (last - first)))
       | _ -> add style
   in
   let put_arrow_style first last = function
@@ -187,5 +216,5 @@ let spans tree text =
     | style -> put_style first last style
   in
   Lezer.highlight_tree ~put_style:put_arrow_style tree
-    [highlighter; rust_highlighter; rust_arrow_highlighter];
+    [highlighter; rust_highlighter; rust_arrow_highlighter; go_highlighter];
   Array.of_list (List.rev !spans)
