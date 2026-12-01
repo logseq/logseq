@@ -88,7 +88,9 @@ let highlighter =
 let rust_highlighter =
   let open Lezer.Tags in
   Lezer.Highlighter.of_tags ~scope:is_rust
-    (([function_ (definition variable_name)], "def") :: syntax_classes)
+    (([function_ (definition variable_name)], "def")
+     :: ([punctuation], "rust-punctuation")
+     :: syntax_classes)
 
 let spans tree text =
   let byte = ref 0 and unit = ref 0 in
@@ -109,7 +111,13 @@ let spans tree text =
   let put_style first last style =
     let first = byte_at first in
     let last = byte_at last in
-    if first < last then spans := { first; last; style } :: !spans
+    if first < last then
+      match style with
+      | "rust-punctuation" ->
+          (* Lezer shares this tag with ranges, separators and match arrows. *)
+          if last - first = 2 && text.[first] = '-' && text.[first + 1] = '>' then
+            spans := { first; last; style = "operator" } :: !spans
+      | _ -> spans := { first; last; style } :: !spans
   in
   Lezer.highlight_tree ~put_style tree [highlighter; rust_highlighter];
   Array.of_list (List.rev !spans)

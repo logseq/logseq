@@ -13872,6 +13872,23 @@ let () =
     (alpha_styles "Go" "package main\nfunc alpha() {}" = ["variable"]);
   print_endline "native function declaration highlighting: OK"
 
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
+  let source = "// 😀 ->\nfn arrow() -> Range { 1..2 }" in
+  let state = State.Editor_state.create
+      ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+      ~extensions:(Highlight.extension "Rust") () in
+  let tree = Codemirror_ml_language.Language.syntax_tree state in
+  let operators = Highlight.spans tree source
+    |> Array.to_list
+    |> List.filter_map (fun (span : Highlight.span) ->
+        if span.style = "operator" then Some (span.first, span.last) else None) in
+  let arrow = String.index_from source (String.index source '\n') '-' in
+  check "Only the Rust return arrow receives operator ink"
+    (operators = [arrow, arrow + 2]);
+  print_endline "native Rust return arrow highlighting: OK"
+
 let () = with_test_entry (fun () ->
   let module W = Lui_window in
   let store = Lui_store.create () in
