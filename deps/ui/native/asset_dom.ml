@@ -967,6 +967,10 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
  fun context parent ->
   let ext = Option.value b.Model.block_asset_type ~default:"" in
   let is_pdf = ext = "pdf" in
+  let open_pdf mod_click =
+    if mod_click then Pdf_assets.open_pdf_file_in_new_window ~uuid ~ext ~b
+    else Pdf_assets.open_pdf_file ~uuid ~ext ~b
+  in
   (* TODO(component): the logseq-div extension element + its
      click event carry the native asset-resolution contract — the
      attrs could ride ~data_attrs but the extension tag itself has no
@@ -987,8 +991,7 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
               else Ui_dom_native.jbool "ctrlKey" (Js.Json.parseExn event)
           | None -> false
         in
-        if mod_click then Pdf_assets.open_pdf_file_in_new_window ~uuid ~ext ~b
-        else Pdf_assets.open_pdf_file ~uuid ~ext ~b)
+        open_pdf mod_click)
     [ (if is_pdf then
          Lui_elements.text ~value:(uuid ^ "." ^ ext)
            ~on_press_detail:(fun detail ->
@@ -997,8 +1000,7 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
                  if Ui_services.env_is_mac () then detail.Lui_protocol.modifiers land 4 <> 0
                  else detail.Lui_protocol.modifiers land 1 <> 0
                in
-               if mod_click then Pdf_assets.open_pdf_file_in_new_window ~uuid ~ext ~b
-               else Pdf_assets.open_pdf_file ~uuid ~ext ~b)
+               open_pdf mod_click)
            []
        else
          let file = uuid ^ "." ^ ext in
