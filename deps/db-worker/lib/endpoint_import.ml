@@ -127,7 +127,7 @@ let read_import_asset_payload (file : BM.t) : string option Eff.t =
 
 (* <read-and-copy-import-asset — payload -> checksum + edn-handler ->
    assets[asset-name] + asset write unless pdf-annotation *)
-let read_and_copy_import_asset (repo : string) (file : BM.t)
+let read_and_copy_import_asset (repo : string option) (file : BM.t)
     (assets : (string, BM.t) Hashtbl.t)
     (buffer_handler : string -> (BM.t -> BM.t) * bool) : unit Eff.t =
   read_import_asset_payload file
@@ -165,11 +165,12 @@ let read_and_copy_import_asset (repo : string) (file : BM.t)
     (match asset_name with
      | Some name -> Hashtbl.replace assets name asset_data
      | None -> Hashtbl.replace assets "" asset_data);
-    if not pdf_annotation then
+    match repo with
+    | Some repo when not pdf_annotation ->
       Asset_store.write_bytes ~repo
         ~name:(Sync_assets.asset_file_name asset_id asset_type)
         payload
-    else Eff.pure ()
+    | _ -> Eff.pure ()
 
 (* set-import-ui-state! — node posts to the host event-fn; browser goes
    through invoke-main-thread (invoke_remote is stubbed, so it degrades
@@ -229,7 +230,7 @@ let decode_user_options (m : BM.t) : Gp_exporter.user_options =
 
 (* opts (a transit map) -> Gp_exporter.options; notify_user accumulates
    notifications into the ref. *)
-let options_of_opts (repo : string) (opts : BM.t)
+let options_of_opts (repo : string option) (opts : BM.t)
     (notifications : BM.t list ref) : Gp_exporter.options =
   let base = Gp_exporter.default_options () in
   let getv k = BM.attr_value opts k in
@@ -303,6 +304,53 @@ let compact_error_notification (n : BM.t) : Wire.t =
       , match BM.attr_value n "level" with
         | Some v -> Ds_wire.transit_of_value v
         | None -> Wire.Nil ) ]
+
+let truncate_import_text limit text =
+  if Unicode.js_length text <= limit then text
+  else Unicode.js_sub text 0 limit ^ "..."
+
+let import_value_text = function
+  | String text -> text
+  | value -> Ds_wire.edn_of_transit (Ds_wire.transit_of_value value)
+
+let compact_ignored_item item =
+  let text limit value =
+    Wire.String (truncate_import_text limit (import_value_text value))
+  in
+  Gp_exporter.bm_of_value (Some item)
+  |> List.filter_map (fun (attr, value) ->
+         match attr, value with
+         | ("path" | "property"), (String _ | Keyword _) ->
+             Some (attr, Ds_wire.transit_of_value value)
+         | "reason", Keyword reason -> Some (attr, Wire.Keyword reason)
+         | "reason", value -> Some (attr, text 300 value)
+         | "schema", Nil | "location", Nil -> None
+         | "schema", value -> Some (attr, text 300 value)
+         | "location", Map pairs ->
+             Some (attr, Wire.Map (List.map (fun (key, v) ->
+                 Ds_wire.transit_of_value key, text 200 v) pairs))
+         | "location", value -> Some (attr, text 200 value)
+         | _ -> None)
+  |> Wire.kw_map
+
+let compact_validation_error db (error : Db_validate.grouped_error) =
+  let title =
+    List.find_map (fun key -> Malli.map_get key error.ge_entity)
+      [ "block/title"; "block/name"; "db/ident"; "db/id" ]
+    |> Option.fold ~none:"" ~some:import_value_text
+  in
+  let page =
+    match Malli.map_get "block/page" error.ge_entity with
+    | Some (Ref eid) ->
+        Option.bind (Ldb.ent_of_id db eid) (fun e -> Ldb.string_value e "block/name")
+    | _ -> None
+  in
+  let errors = Malli.humanize error.ge_errors |> import_value_text in
+  Wire.kw_map
+    [ "title", Wire.String (truncate_import_text 200 title)
+    ; "page", Option.fold ~none:Wire.Nil ~some:Wire.string page
+    ; "dispatch-key", Wire.Keyword error.ge_dispatch_key
+    ; "errors", Wire.String (truncate_import_text 500 errors) ]
 
 let compact_import_result (result : BM.t) (notifications : BM.t list)
     (validation : Wire.t) : Wire.t =
@@ -383,6 +431,9 @@ let compact_import_result (result : BM.t) (notifications : BM.t list)
     ; ("ignored-files-count", Wire.Int (List.length ignored_files))
     ; ("ignored-assets-count", Wire.Int (List.length ignored_assets))
     ; ("ignored-properties-count", Wire.Int (List.length ignored_props))
+    ; ("ignored-files-detail", Wire.Array (List.map compact_ignored_item ignored_files))
+    ; ("ignored-assets-detail", Wire.Array (List.map compact_ignored_item ignored_assets))
+    ; ("ignored-properties-detail", Wire.Array (List.map compact_ignored_item ignored_props))
     ; ("validation-error-count", Wire.Int (List.length validation_errors))
     ; ( "notifications"
       , Wire.Array
@@ -437,6 +488,13 @@ let terminal_import_result (run_id : string) (compact : Wire.t) : Wire.t =
 
 (* ---- <import-file-graph! ---- *)
 
+let export_file_graph conn repo config_file files opts =
+  let notifications = ref [] in
+  let files = List.map wire_bm (Wire.as_seq files) in
+  let options = options_of_opts repo (wire_bm opts) notifications in
+  Gp_exporter.export_file_graph conn conn (wire_bm config_file) files options
+  |> Eff.map (fun result -> (result, List.rev !notifications))
+
 let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
   let args =
     match args with
@@ -449,18 +507,8 @@ let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
      | None -> Eff.pure Wire.nil
      | Some conn ->
        let run_id = Uuid_gen.uuid () in
-       let notifications = ref [] in
-       let config_file = wire_bm config_file_t in
-       let files =
-         match files_t with
-         | Wire.Array fs | Wire.List fs -> List.map wire_bm fs
-         | Wire.Nil -> []
-         | _ -> []
-       in
-       let opts = wire_bm opts_t in
-       let options = options_of_opts repo opts notifications in
-       Gp_exporter.export_file_graph conn conn config_file files options
-       >>= fun result ->
+       export_file_graph conn (Some repo) config_file_t files_t opts_t
+       >>= fun (result, notifications) ->
        set_import_ui_state [ "graph/importing-state"; "step" ]
          (Keyword "validating");
        set_import_ui_state [ "graph/importing-state"; "label" ]
@@ -470,9 +518,35 @@ let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
        let validation = Worker_db_validate.validate_db ~fix:false conn in
        Eff.pure
          (terminal_import_result run_id
-            (compact_import_result result (List.rev !notifications)
-               validation)))
+            (compact_import_result result notifications validation)))
   | _ -> invalid_arg "import-file-graph expects (repo config-file files opts)"
 
+let scan_file_graph = function
+  | [ config_file; files; opts ] ->
+      let conn = Sqlite_export.create_conn () in
+      let initial_max_eid = (Conn.db conn).max_eid in
+      Eff.finally
+        (export_file_graph conn None config_file files opts
+         >>= fun (result, notifications) ->
+         let db = Conn.db conn in
+         let validation = Worker_db_validate.validate_db_result db in
+         let errors = Wire.Array (List.map (compact_validation_error db) validation.dr_errors) in
+         let compact = compact_import_result result notifications (Wire.kw_map [ "errors", errors ]) in
+         let imported_count attr =
+           datoms db Aevt ~a:attr ()
+           |> Seq.fold_left (fun n (d : datom) -> if d.e > initial_max_eid then n + 1 else n) 0
+           |> Wire.int
+         in
+         Eff.pure (Wire.Map (Wire.as_map compact @ Wire.as_map (Wire.kw_map
+           [ "page-count", imported_count "block/name"
+           ; "journal-count", imported_count "block/journal-day"
+           ; "block-count", imported_count "block/page"
+           ; "validation-errors-detail", errors ]))))
+        (fun () ->
+          Db_tx.release_flags conn;
+          Eff.pure ())
+  | _ -> invalid_arg "scan-file-graph expects (config-file files opts)"
+
 let () =
-  Dispatcher.register "thread-api/import-file-graph" import_file_graph
+  Dispatcher.register "thread-api/import-file-graph" import_file_graph;
+  Dispatcher.register "thread-api/scan-file-graph" scan_file_graph

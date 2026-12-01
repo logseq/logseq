@@ -335,7 +335,8 @@ let non_repo_methods =
   ; "thread-api/verify-and-save-e2ee-password"
   ; "thread-api/resolve-ui-request"
   ; "thread-api/reject-ui-request"
-  ; "thread-api/cancel-ui-requests" ]
+  ; "thread-api/cancel-ui-requests"
+  ; "thread-api/scan-file-graph" ]
 
 let repo_arg (args : Wire.t) : Wire.t =
   match args with
