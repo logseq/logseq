@@ -96,6 +96,8 @@ module Host_media = struct
   external http_video_pending : int -> bool = "logseq_native_http_video_pending"
   external windows_media_shutdown : unit -> unit = "logseq_native_windows_media_shutdown"
 
+  type audio_output_check = Waiting_for_metadata of int | Scheduled of int
+
   type state = {
     source : string;
     is_video : bool;
@@ -110,7 +112,7 @@ module Host_media = struct
     mutable position_ms : int;
     mutable duration_ms : int;
     mutable error : string;
-    mutable audio_output_check : int option;
+    mutable audio_output_check : audio_output_check option;
     mutable pending_seek_ratio : float option;
     mutable awaiting_metadata : bool;
     mutable refresh_until : float;
@@ -153,8 +155,25 @@ module Host_media = struct
     if handle >= 0 then try media_close handle with _ -> ()
 
   let cancel_audio_output_check state =
-    Option.iter Host.clear_timeout state.audio_output_check;
+    (match state.audio_output_check with
+     | Some (Scheduled timer) -> Host.clear_timeout timer
+     | _ -> ());
     state.audio_output_check <- None
+
+  let schedule_audio_output_check state start =
+    let check () =
+      state.audio_output_check <- None;
+      let current, duration = media_position state.handle in
+      (* Some assets start without an output device. Give the ready item
+         time to start and warn only if it stayed paused at its start position. *)
+      if duration > 0 && current < duration && current = start
+         && not (media_playing state.handle) && media_error state.handle = ""
+         && missing_audio_output ()
+      then
+        Toast.show ~key:"asset/audio-output-unavailable" ~kind:"warning"
+          (I18n.t "asset/audio-output-unavailable")
+    in
+    state.audio_output_check <- Some (Scheduled (Host.set_timeout check 1000))
 
   let close_state state =
     cancel_audio_output_check state;
@@ -470,6 +489,11 @@ module Host_media = struct
           state.duration_ms <- max 0 duration;
           state.playing <- media_playing state.handle;
           let backend_error = media_error state.handle in
+          (match state.audio_output_check with
+           | Some (Waiting_for_metadata start) when not state.awaiting_metadata ->
+             if backend_error = "" then schedule_audio_output_check state start
+             else state.audio_output_check <- None
+           | _ -> ());
           if remote_macos_media state then begin
             if backend_error <> "" && state.error = "" then begin
               media_log "media backend error: %s" backend_error;
@@ -644,24 +668,9 @@ module Host_media = struct
     let position, duration = media_position state.handle in
     (* A Play attempt at the end seeks back to zero before playing. *)
     let start = if duration > 0 && position >= duration then 0 else position in
-    let rec check () =
-      if media_pending state.handle then schedule ()
-      else begin
-        state.audio_output_check <- None;
-        let current, duration = media_position state.handle in
-        (* AVPlayer can start without an output device for some assets. Warn
-           only after the ready item stayed paused at its start position. *)
-        if duration > 0 && current < duration && current = start
-           && not (media_playing state.handle) && media_error state.handle = ""
-           && missing_audio_output ()
-        then
-          Toast.show ~key:"asset/audio-output-unavailable" ~kind:"warning"
-            (I18n.t "asset/audio-output-unavailable")
-      end
-    and schedule () =
-      state.audio_output_check <- Some (Host.set_timeout check 1000)
-    in
-    schedule ()
+    if state.awaiting_metadata then
+      state.audio_output_check <- Some (Waiting_for_metadata start)
+    else schedule_audio_output_check state start
 
   let toggle id state =
     media_log "media toggle playing=%b pos=%d src=%s" state.playing state.position_ms state.source;
