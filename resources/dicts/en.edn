@@ -1726,6 +1726,7 @@
  :publish/invalid-page-error "Publish failed: invalid page."
  :publish/page-not-found-error "The page to publish could not be found."
  :publish/password-optional-placeholder "Optional password"
+ :publish/password-too-long-error "This page password is too long. Enter a shorter password."
  :publish/publish-error "Publish failed."
  :publish/published-to "Published to: {1}"
  :publish/publishing "Publishing..."
