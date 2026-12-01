@@ -6107,10 +6107,22 @@ let export_doc_file (file : BM.t) (conn : conn) (options : options)
 
 
 (* sequential Eff composition (cljs p/doseq / p/loop) *)
-let rec seq_eff (f : 'a -> unit Eff.t) (xs : 'a list) : unit Eff.t =
-  match xs with
-  | [] -> Eff.pure ()
-  | x :: rest -> Eff.sleep 0. >>= fun () -> f x >>= fun () -> seq_eff f rest
+let seq_eff (f : 'a -> unit Eff.t) (xs : 'a list) : unit Eff.t =
+  let rec loop n = function
+    | [] -> Eff.pure ()
+    | x :: rest ->
+        let yield =
+          (* Melange runs already-resolved callbacks synchronously, so periodic
+             zero-time yields are the cancellation interleaving points. Keep
+             them bounded instead of paying a timer round trip per file. *)
+          if n mod 8 = 0 then Eff.sleep 0. else Eff.pure ()
+        in
+        yield >>= fun () -> f x >>= fun () -> loop (n + 1) rest
+  in
+  loop 0 xs
+
+let cancellation_checkpoint (options : options) : unit Eff.t =
+  Eff.sleep 0. >>= fun () -> check_import_cancelled options; Eff.pure ()
 
 (* export-doc-files *)
 let export_doc_files (conn : conn) (raw_doc_files : BM.t list)
@@ -6155,6 +6167,7 @@ let export_doc_files (conn : conn) (raw_doc_files : BM.t list)
      (fun f ->
        match get_string f "path" with
        | Some path ->
+         check_import_cancelled options;
          import_hls_linked_pdf_assets path options
          >>= fun tx ->
          if tx = [] then Eff.pure ()
@@ -6784,10 +6797,16 @@ let export_file_graph_steps (conn : conn) (config : (attr * value) list)
   Gp_exporter_finalize.set_finishing_import_ui options.set_ui_state;
   import_progress doc_options [ ("step", kw "favorites") ];
   export_favorites_from_config_edn conn config options;
+  cancellation_checkpoint options
+  >>= fun () ->
   import_progress doc_options [ ("step", kw "class-properties") ];
   ignore (export_class_properties conn (Conn.db conn) doc_options);
+  cancellation_checkpoint options
+  >>= fun () ->
   import_progress doc_options [ ("step", kw "move-to-library") ];
   ignore (move_top_parent_pages_to_library conn doc_options);
+  cancellation_checkpoint options
+  >>= fun () ->
   import_progress doc_options [ ("phase", kw "finalize-imported-graph") ];
   let finalize_start =
     if options.log_fn != noop_log_fn then Some (Import_profile.now_ms ())
@@ -6795,6 +6814,8 @@ let export_file_graph_steps (conn : conn) (config : (attr * value) list)
   in
   ignore (Gp_exporter_finalize.finalize_imported_graph conn);
   log_phase_ms options "finalize-imported-graph" finalize_start [];
+  cancellation_checkpoint options
+  >>= fun () ->
   Eff.pure partitioned.pf_files
 
 (* export-file-graph — the entry point *)

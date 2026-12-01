@@ -534,7 +534,8 @@ let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
        set_import_ui_state [ "graph/importing-state"; "current-page" ]
          Nil;
        let validation = Worker_db_validate.validate_db ~fix:false conn in
-          Eff.pure
+       if import_is_cancelled repo then raise Gp_exporter.Import_cancelled;
+       Eff.pure
             (terminal_import_result run_id
                (compact_import_result result (List.rev !notifications)
                   validation)))
