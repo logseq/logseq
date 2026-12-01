@@ -13,6 +13,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -56,7 +58,15 @@ def pdfium_archive(archives):
     archive = HERE.parent / "_build/pdfium" / PDFIUM_RELEASE.replace("/", "-") / name
     url = ("https://github.com/bblanchon/pdfium-binaries/releases/download/"
            + urllib.parse.quote(PDFIUM_RELEASE, safe="") + "/" + name)
-    return download_archive(url, archive, digest)
+    try:
+        return download_archive(url, archive, digest)
+    except urllib.error.HTTPError as error:
+        if (error.code != 618
+                or urllib.parse.urlsplit(error.url).hostname != "release-assets.githubusercontent.com"):
+            raise
+        error.close()
+        # Request a fresh signed redirect when a cache serves an expired one.
+        return download_archive(f"{url}?retry={time.time_ns()}", archive, digest)
 
 
 def bundle_pdfium(archives, runtime, binary_directory, resources):
