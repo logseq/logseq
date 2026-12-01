@@ -1214,8 +1214,7 @@ let () =
              match !host_cell with
              | Some h -> Lui_host.layout_mounted_children h id
              | None -> None);
-        layout =
-          (fun id -> Lui_paint.placement_of_rect (shifted_rect id));
+        layout = Lui_paint.default_hooks.layout;
         state_of = interaction_state;
         scroll_of =
           (fun id ->
