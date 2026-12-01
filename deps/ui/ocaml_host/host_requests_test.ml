@@ -13914,7 +13914,7 @@ let () =
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
-  let source = "// 😀 ->\nfn arrow() -> Range { match 0 { _ => 3 }; 1..2 }" in
+  let source = "// 😀 -> =>\nfn arrow() -> Range { match 0 { _ => 3 }; 1..2 }" in
   let state = State.Editor_state.create
       ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
       ~extensions:(Highlight.extension "Rust") () in
@@ -13923,10 +13923,12 @@ let () =
     |> Array.to_list
     |> List.filter_map (fun (span : Highlight.span) ->
         if span.style = "operator" then Some (span.first, span.last) else None) in
-  let arrow = String.index_from source (String.index source '\n') '-' in
-  check "Only the Rust return arrow receives operator ink"
-    (operators = [arrow, arrow + 2]);
-  print_endline "native Rust return arrow highlighting: OK"
+  let first_line_break = String.index source '\n' in
+  let return_arrow = String.index_from source first_line_break '-' in
+  let match_arrow = String.index_from source return_arrow '=' in
+  check "Rust return and match arrows receive operator ink"
+    (operators = [return_arrow, return_arrow + 2; match_arrow, match_arrow + 2]);
+  print_endline "native Rust arrow highlighting: OK"
 
 let () = with_test_entry (fun () ->
   let module W = Lui_window in
