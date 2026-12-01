@@ -1062,6 +1062,17 @@ In the same macOS run, the separate hosted YouTube embed reported ready
 at its requested 30-second offset. YouTube showed its sign-in challenge
 after Play, so this run did not verify advancing YouTube playback.
 
+## iOS simulator hosted YouTube control
+
+A standalone WKWebView on iOS Simulator 26.5 loaded the privacy-enhanced
+YouTube embed with `playsinline=1`, `start=30`, and the
+`Referer: https://logseq.com/` request header. The view had
+`allowsInlineMediaPlayback` enabled, matching the mobile player
+configuration. Navigation returned HTTP 200. YouTube displayed a
+sign-in challenge on Play in both the simulator and a desktop Chrome
+control. The simulator video stayed paused at 0:00. Playback in the
+Logseq iOS app and on physical devices remains unverified.
+
 ## Linux Wayland hosted YouTube playback
 
 On Ubuntu 22.04.5 LTS with nested software Weston (Pixman, XWayland disabled, and `DISPLAY` unset in the clients), the hosted YouTube player stayed black with the stock GStreamer plugins. Adding Ubuntu's `gstreamer1.0-libav` to the test processes restored playback without rebuilding Logseq or WPE.
