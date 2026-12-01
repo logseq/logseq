@@ -206,6 +206,18 @@ Windows publishes the same semantic tree through UI Automation. Inspect
 the SDL window with a UI Automation client and repeat the control,
 editor, and geometry checks above.
 
+## Local PDF annotations
+
+Native and Electron both require a graph Asset to save annotations. For an
+absolute local PDF, use Annotations or choose a highlight tool to register it.
+The graph stores a link to the existing file. Reopen the Asset to save text or
+area annotations. Native also resolves the `assets://localhost/logseq__file/`
+URLs that Electron can store for local PDFs.
+
+Native offers a confirmation with a title and URL derived from the open PDF.
+Electron's Create asset dialog also shows a warning and lets the user edit
+the title and URL or select a file from disk.
+
 ## Packaging
 
 LUI already provides `lui package --exe PATH --no-build`, including

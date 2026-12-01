@@ -1,5 +1,5 @@
-(* Native annotation persistence and ref-block lifecycle. Assets live
-   under the graph's assets dir; area images arrive as host-rendered bytes. *)
+(* Native annotation persistence and ref-block lifecycle. Area images
+   arrive as host-rendered bytes and live under the graph's assets dir. *)
 
 open Promise_ext
 module W = Wire
@@ -26,54 +26,6 @@ let inflate ~uuid ~db_id ~external_url ~path : Model.pdf_asset =
   ; pdf_original_path = path
   }
 
-(* cljs open_pdf_file — an asset block's open affordance *)
-let open_pdf_file_direct ~uuid ~ext ~(b : Model.block) : unit =
-  let path =
-    Filename.concat
-      (Asset_store.asset_dir (Runtime.repo ()))
-      (uuid ^ "." ^ ext)
-  in
-  Pdf_state.set_current
-    (Some
-       (inflate ~uuid:b.Model.block_uuid ~db_id:b.block_db_id
-          ~external_url:b.Model.block_asset_url ~path))
-
-let open_pdf_file ~uuid ~ext ~(b : Model.block) : unit =
-  open_pdf_file_direct ~uuid ~ext ~b
-
-(* Zotero macros carry file:// URLs. The host pdf loader expects the
-   underlying filesystem path, while the asset key can remain the original
-   identity used by annotation lookups. *)
-let percent_decode s =
-  let n = String.length s in
-  let buf = Buffer.create n in
-  let hex c =
-    match c with
-    | '0' .. '9' -> Char.code c - Char.code '0'
-    | 'a' .. 'f' -> 10 + Char.code c - Char.code 'a'
-    | 'A' .. 'F' -> 10 + Char.code c - Char.code 'A'
-    | _ -> -1
-  in
-  let rec go i =
-    if i < n then begin
-      (match s.[i] with
-       | '%' when i + 2 < n ->
-           let hi = hex s.[i + 1] and lo = hex s.[i + 2] in
-           if hi >= 0 && lo >= 0 then begin
-             Buffer.add_char buf (Char.chr ((hi lsl 4) lor lo));
-             go (i + 3)
-           end else begin
-             Buffer.add_char buf '%';
-             go (i + 1)
-           end
-       | c ->
-           Buffer.add_char buf c;
-           go (i + 1))
-    end
-  in
-  go 0;
-  Buffer.contents buf
-
 let windows_drive_file_path path =
   String.length path >= 4
   && path.[0] = '/'
@@ -82,24 +34,9 @@ let windows_drive_file_path path =
    ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))
    && path.[2] = ':' && path.[3] = '/')
 
-let show_pdf path =
+let show_pdf ?external_url path =
   Pdf_state.set_current
-    (Some (inflate ~uuid:None ~db_id:None ~external_url:None ~path))
-
-let open_pdf_path path =
-  let local_path =
-    if Str_util.starts_with path "file://" then
-      percent_decode (String.sub path 7 (String.length path - 7))
-    else path
-  in
-  let local_path =
-    if Sys.os_type = "Win32" && windows_drive_file_path local_path then
-      Str_util.replace_all
-        (String.sub local_path 1 (String.length local_path - 1))
-        ~pat:"/" ~rep:"\\"
-    else local_path
-  in
-  show_pdf local_path
+    (Some (inflate ~uuid:None ~db_id:None ~external_url ~path))
 
 let inline_pdf_reference ~windows src =
   let uri =
@@ -120,11 +57,69 @@ let inline_pdf_reference ~windows src =
   | None, None -> `Graph_asset path
   | _ -> `Unsupported
 
+let local_link_path uri =
+  let path = Platform_native.file_uri_path uri in
+  if String.contains path '\000' then None else Some path
+
+let external_pdf_path source =
+  (* Electron can store its assets-protocol wrapper around the file URL. *)
+  let prefix = "/logseq__file/" in
+  let uri = Uri.of_string source in
+  let path = Uri.path uri in
+  let source =
+    if Uri.scheme uri = Some "assets" && Uri.host uri = Some "localhost"
+       && String.starts_with ~prefix path
+    then Uri.pct_decode (String.sub path (String.length prefix)
+                           (String.length path - String.length prefix))
+    else source
+  in
+  match inline_pdf_reference ~windows:Sys.win32 source with
+  | `Local_file uri -> local_link_path uri
+  | _ ->
+      if Filename.is_relative source || String.contains source '\000'
+      then None else Some source
+
+let show_external_pdf path =
+  show_pdf ~external_url:(Platform_native.resource_url path) path
+
+(* Zotero's path builder can percent-encode the leading backslashes of a
+   Windows share inside the file URL. Keep those explicit opens view-only. *)
+let windows_zotero_share_path source =
+  let prefix = "file://" in
+  if not (String.starts_with ~prefix source) then None
+  else
+    let offset = String.length prefix in
+    let path = Uri.pct_decode (String.sub source offset (String.length source - offset)) in
+    let path = String.map (function '/' -> '\\' | c -> c) path in
+    match String.split_on_char '\\' path with
+    | "" :: "" :: server :: share :: _ :: _
+      when server <> "" && server <> "." && server <> "?" && share <> ""
+           && not (String.contains path '\000') ->
+        Some path
+    | _ -> None
+
+let open_pdf_path source =
+  match external_pdf_path source with
+  | Some path -> show_external_pdf path
+  | None when Sys.win32 -> Option.iter show_pdf (windows_zotero_share_path source)
+  | None -> ()
+
+let asset_path ~repo ~uuid ~ext ~external_url =
+  match Option.bind external_url external_pdf_path with
+  | Some path -> path
+  | None -> Asset_store.asset_path repo (uuid ^ "." ^ ext)
+
+(* cljs open_pdf_file — an asset block's open affordance *)
+let open_pdf_file ~uuid ~ext ~(b : Model.block) : unit =
+  let external_url = b.Model.block_asset_url in
+  let path = asset_path ~repo:(repo ()) ~uuid ~ext ~external_url in
+  Pdf_state.set_current
+    (Some (inflate ~uuid:b.block_uuid ~db_id:b.block_db_id ~external_url ~path))
+
 let open_inline_pdf ~src =
   match inline_pdf_reference ~windows:Sys.win32 src with
   | `Local_file uri ->
-      let path = Platform_native.file_uri_path uri in
-      if not (String.contains path '\000') then show_pdf path
+      Option.iter show_external_pdf (local_link_path uri)
   | `Graph_asset path ->
       let name =
         match Str_util.index_of path "/assets/" with
@@ -149,7 +144,7 @@ let set_open_pdf_file_in_new_window_hook hook =
 let open_pdf_file_in_new_window ~uuid ~ext ~(b : Model.block) : unit =
   match !open_pdf_file_in_new_window_hook with
   | Some hook -> hook ~uuid ~ext ~b
-  | None -> open_pdf_file_direct ~uuid ~ext ~b
+  | None -> open_pdf_file ~uuid ~ext ~b
 
 (* ---------- hl <-> wire ---------- *)
 
@@ -257,6 +252,72 @@ let apply_for context ?(opts = W.Map []) ops =
   if current () then
     Outliner_ops.refresh_via_delta result
   else Js.Promise.resolve ()
+
+let find_external_pdf ~context source =
+  let* existing =
+    q_for context
+      "[:find ?uuid . :in $ ?url :where [?b :logseq.property.asset/external-url ?url] \
+       [?b :logseq.property.asset/type \"pdf\"] [?b :block/uuid ?uuid]]"
+      [ W.String source ]
+  in
+  match W.as_uuid existing, external_pdf_path source with
+  | Some uuid, _ -> Js.Promise.resolve (Some uuid)
+  | None, None -> Js.Promise.resolve None
+  | None, Some path ->
+      (* PDFs registered on desktop or imported from file graphs may use a
+         different URL representation for the same local path. *)
+      let* rows =
+        q_for context
+          "[:find ?url ?uuid :where [?b :logseq.property.asset/type \"pdf\"] \
+           [?b :logseq.property.asset/external-url ?url] [?b :block/uuid ?uuid]]"
+          []
+      in
+      Js.Promise.resolve
+        (List.find_map
+           (fun row ->
+             match W.elems row with
+             | [ W.String url; uuid ] when external_pdf_path url = Some path ->
+                 W.as_uuid uuid
+             | _ -> None)
+           (W.elems rows))
+
+let register_external_pdf ~context ~source ~title =
+  let* existing = find_external_pdf ~context source in
+  match existing with
+  | Some uuid -> Js.Promise.resolve (Some uuid)
+  | None ->
+      let* asset_page =
+        invoke_for context "pull"
+          [ W.String "[:block/uuid]"; W.Keyword "logseq.class/Asset" ]
+      in
+      let page_uuid =
+        match W.map_get_uuid asset_page "block/uuid" with
+        | Some uuid -> uuid
+        | None -> failwith "PDF asset class page is missing"
+      in
+      let* checksum = Asset_store.sha256_hex (Bytes.of_string source) in
+      if not (context.current ()) then Js.Promise.resolve None
+      else
+        let uuid = Platform.random_uuid () in
+        (* Match the URL-derived title on desktop and keep filename
+           punctuation out of the outliner's markup parser. *)
+        let title = Uri.pct_encode ~component:`Generic title in
+        let block =
+          W.Map
+            [ W.String "block/uuid", W.Uuid uuid
+            ; W.String "block/title", W.String title
+            ; W.String "block/tags", W.Set [ W.Keyword "logseq.class/Asset" ]
+            ; W.String "logseq.property.asset/type", W.String "pdf"
+            ; W.String "logseq.property.asset/size", W.Int 0
+            ; W.String "logseq.property.asset/checksum", W.String checksum
+            ; W.String "logseq.property.asset/external-url", W.String source ]
+        in
+        let* () =
+          apply_for context ~opts:(Outliner_ops.op_opts "insert-blocks")
+            [ Outliner_ops.insert_blocks ~bottom:true [ block ] page_uuid
+                ~sibling:false ]
+        in
+        Js.Promise.resolve (Some uuid)
 
 let entity_of ref_wire =
   let* w = Properties_data.entity ref_wire in
@@ -500,27 +561,19 @@ let goto_annotations_page ?id (asset : Model.pdf_asset) =
 let open_block_ref (b : Model.block) =
   match b.Model.block_asset_ref, b.block_hl with
   | Some asset_dbid, Some hl ->
+      let repo = repo () in
       ignore
         (let* aw = entity_of (W.Int asset_dbid) in
          match W.map_get_uuid aw "block/uuid" with
-         | None -> Js.Promise.resolve ()
-         | Some uuid ->
-             let path =
-               Filename.concat
-                 (Asset_store.asset_dir (repo ()))
-                 (uuid ^ ".pdf")
-             in
-             if not (Sys.file_exists path) then Js.Promise.resolve ()
-             else begin
-               let external_url =
-                 W.map_get_string aw
-                   "logseq.property.asset/external-url"
-               in
+         | Some uuid when Runtime.repo () = repo ->
+             let external_url = W.map_get_string aw "logseq.property.asset/external-url" in
+             let path = asset_path ~repo ~uuid ~ext:"pdf" ~external_url in
+             if Sys.file_exists path then
                Pdf_state.open_highlight
                  (inflate ~uuid:(Some uuid) ~db_id:(Some asset_dbid)
                     ~external_url ~path) hl;
-               Js.Promise.resolve ()
-             end)
+             Js.Promise.resolve ()
+         | _ -> Js.Promise.resolve ())
   | _ -> ()
 
 (* cljs goto the hl-image asset block (asset-action-bar ref button) *)

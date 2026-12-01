@@ -15,6 +15,7 @@ type attrs = {
   ref_hl : string;
   ref_hl_request : int option;
   can_annotate : bool;
+  can_register : bool;
   highlight_mode : bool;
   area_mode : bool;
   colored : bool;
@@ -116,6 +117,7 @@ let attrs_of store id =
             ref_hl = string_member json "ref_hl";
             ref_hl_request = int_of_string_opt (string_member json "ref_hl_request");
             can_annotate;
+            can_register = bool_string (string_member json "can_register");
             highlight_mode = can_annotate && bool_string (string_member json "hl_mode");
             area_mode = can_annotate && bool_string (string_member json "area_mode");
             colored = bool_string (string_member json "colored");
@@ -409,7 +411,8 @@ let button_rects ctx attrs r =
   let right = r.x +. r.w -. (8. *. s *. fit) in
   let names =
     [ "close"; "popout" ]
-    @ (if attrs.can_annotate then [ "annots"; "area"; "highlight" ] else [])
+    @ (if attrs.can_annotate || attrs.can_register
+       then [ "annots"; "area"; "highlight" ] else [])
     @ [ "zoom-in"; "zoom-out"; "next"; "prev" ]
   in
   List.mapi

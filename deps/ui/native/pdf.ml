@@ -162,18 +162,16 @@ let popout_page () =
   end
 
 let open_popout_asset uuid =
+  let external_url = argv_value "--pdf-external-url" in
   match argv_value "--pdf-path" with
   | Some path when Sys.file_exists path ->
       Pdf_state.set_current
         (Some
-           (Pdf_assets.inflate ~uuid:None ~db_id:None ~external_url:None ~path));
+           (Pdf_assets.inflate ~uuid:None ~db_id:None ~external_url ~path));
       Js.Promise.resolve true
   | _ ->
-      let path =
-        Filename.concat
-          (Asset_store.asset_dir (Runtime.repo ()))
-          (uuid ^ ".pdf")
-      in
+      let path = Pdf_assets.asset_path ~repo:(Runtime.repo ()) ~uuid ~ext:"pdf"
+          ~external_url in
       if not (Sys.file_exists path) then Js.Promise.resolve false
       else begin
         let db_id =
@@ -182,9 +180,9 @@ let open_popout_asset uuid =
           | None -> None
         in
         Pdf_state.set_current
-          (Some
+           (Some
              (Pdf_assets.inflate ~uuid:(Some uuid) ~db_id
-                ~external_url:(argv_value "--pdf-external-url") ~path));
+                ~external_url ~path));
         Js.Promise.resolve true
       end
 
@@ -259,6 +257,10 @@ let open_pdf_file_in_new_window ~uuid ~ext:_ ~(b : Model.block) =
 let can_annotate (asset : Model.pdf_asset) =
   Option.is_some asset.pdf_block_uuid && Option.is_some asset.pdf_block_db_id
 
+let can_register (v : view) =
+  v.repo <> "" && v.asset.pdf_block_uuid = None
+  && Option.is_some v.asset.pdf_block_external_url
+
 let attrs_of_view (v : view) : (string * string) list =
   [ "path", v.asset.Model.pdf_url
   ; "identity", v.asset.Model.pdf_identity
@@ -267,6 +269,7 @@ let attrs_of_view (v : view) : (string * string) list =
   ; "instance", string_of_int v.instance
   ; "block_uuid", Option.value v.asset.Model.pdf_block_uuid ~default:""
   ; "can_annotate", bool_str (can_annotate v.asset)
+  ; "can_register", bool_str (can_register v)
   ; "filename", v.asset.Model.pdf_filename
   ; "hls",
     J.stringify (J.array (Array.of_list (List.map (hl_json v.image_paths) v.hls)))
@@ -377,6 +380,47 @@ let write_for accepted f =
           Pdf_assets.capture_write_context ~current:(view_current accepted) ()
         in
         f context))
+
+let registering_external = ref false
+
+let ask_to_register_source accepted source =
+  let on_confirm () =
+    if view_current accepted () && not !registering_external then begin
+      registering_external := true;
+      let register =
+        let* context =
+          Pdf_assets.capture_write_context ~current:(view_current accepted) ()
+        in
+        let* uuid =
+          Pdf_assets.register_external_pdf ~context ~source
+            ~title:accepted.asset.pdf_filename
+        in
+        if context.current () then
+          Option.iter (fun uuid ->
+              Pdf_state.set_current None;
+              Platform.set_location_hash (Runtime.nav_hash ("#/page/" ^ uuid)))
+            uuid;
+        Js.Promise.resolve ()
+      in
+      ignore
+        (track_write register
+         |> Js.Promise.then_ (fun () ->
+                registering_external := false;
+                Js.Promise.resolve ())
+         |> Js.Promise.catch (fun error ->
+                registering_external := false;
+                Ui_services.log_error ("Cannot register PDF asset", error);
+                if view_current accepted () then
+                  Toast.error (I18n.t "ui/save-changes-error");
+                Js.Promise.resolve ()))
+    end
+  in
+  Dialogs_state.ask ~title:(I18n.t "asset/create-title")
+    ~desc:(I18n.t "pdf/register-local-asset-description") ~on_confirm ()
+
+let ask_to_register accepted =
+  if can_register accepted && not !registering_external then
+    Option.iter (ask_to_register_source accepted) accepted.asset.pdf_block_external_url
 
 let copy_hl_ref accepted hl =
   write_for accepted (fun context ->
@@ -556,9 +600,10 @@ let on_dom_event name payload =
       | None -> ())
   | "pdf-annots" -> (
       match get_view () with
-      | Some v ->
+      | Some v when can_annotate v.asset ->
           Pdf_assets.goto_annotations_page v.asset;
           if popout_mode () then Pdf_state.set_current None
+      | Some v -> ask_to_register v
       | None -> ())
   | "pdf-page" -> (
       match jnum j "page" with
@@ -574,9 +619,10 @@ let on_dom_event name payload =
       | _ -> ())
   | "pdf-mode" -> (
       match jstr j "name", jstr j "on" with
-      | Some n, Some value ->
+      | Some (("area" | "highlight") as mode), Some value ->
           (match get_view () with
-           | Some v when can_annotate v.asset -> set_mode n (value = "true")
+           | Some v when can_annotate v.asset -> set_mode mode (value = "true")
+           | Some v when value = "true" -> ask_to_register v
            | _ -> ())
       | _ -> ())
   | _ -> ()

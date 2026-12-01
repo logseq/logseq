@@ -55,9 +55,21 @@ let () =
     (Pdf_assets.windows_drive_file_path "/C:/Zotero/a.pdf");
   check "Zotero macro arguments parse realistic quoted filenames"
     (Render_inline.zotero_edn_string "\"quoted file.pdf\"" = "quoted file.pdf");
-  check "Native Zotero file URLs decode percent-encoded local paths"
-    (Pdf_assets.percent_decode "/tmp/zotero/a%20b/%23hash%20file.pdf"
-     = "/tmp/zotero/a b/#hash file.pdf");
+  let path =
+    if Sys.win32 then "C:\\Zotero\\a b\\#hash file.pdf"
+    else "/tmp/zotero/a b/#hash file.pdf"
+  in
+  Pdf_assets.open_pdf_path (Render_inline.zotero_file_url path);
+  check "Native Zotero PDFs retain their decoded path and registration source"
+    (match !Pdf_state.current with
+     | Some asset ->
+         asset.Model.pdf_url = path
+         && asset.Model.pdf_block_external_url = Some (Platform_native.resource_url path)
+     | None -> false);
+  check "Windows Zotero PDFs preserve explicitly selected share paths"
+    (Pdf_assets.windows_zotero_share_path "file://%5C%5Cserver%5Cshare/a%20b.pdf"
+     = Some "\\\\server\\share\\a b.pdf");
+  Pdf_state.set_current None;
   print_endline "native Zotero file path handling: OK"
 
 let () =

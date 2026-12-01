@@ -1323,6 +1323,7 @@
  :pdf/page-label "第 {1} 页"
  :pdf/password-protected-desc "此文档受密码保护，请输入密码："
  :pdf/password-required "需要密码"
+ :pdf/register-local-asset-description "创建链接到此 PDF 的图谱资产以保存注释。"
  :pdf/search "搜索"
  :pdf/search-placeholder "搜索"
  :pdf/toggle-dashed "区域选取为虚线"
