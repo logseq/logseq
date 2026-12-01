@@ -175,9 +175,11 @@ static int pdfium_load(void) {
   }
 #endif
   if (!h) { pdfium_state = -1; return 0; }
+#define PDFIUM_OPTIONAL(field, symbol) \
+  (*(void **)(&pdfium.field) = pdfium_sym(h, symbol))
 #define PDFIUM_SYM(field, symbol) \
   do { \
-    *(void **)(&pdfium.field) = pdfium_sym(h, symbol); \
+    PDFIUM_OPTIONAL(field, symbol); \
     if (!pdfium.field) { pdfium_state = -1; return 0; } \
   } while (0)
   memset(&pdfium, 0, sizeof(pdfium));
@@ -216,10 +218,11 @@ static int pdfium_load(void) {
   PDFIUM_SYM(action_dest, "FPDFAction_GetDest");
   PDFIUM_SYM(dest_page, "FPDFDest_GetDestPageIndex");
   PDFIUM_SYM(dest_location, "FPDFDest_GetLocationInPage");
-  PDFIUM_SYM(file_version, "FPDF_GetFileVersion");
-  PDFIUM_SYM(meta_text, "FPDF_GetMetaText");
-  PDFIUM_SYM(catalog_language, "FPDFCatalog_GetLanguage");
+  PDFIUM_OPTIONAL(file_version, "FPDF_GetFileVersion");
+  PDFIUM_OPTIONAL(meta_text, "FPDF_GetMetaText");
+  PDFIUM_OPTIONAL(catalog_language, "FPDFCatalog_GetLanguage");
 #undef PDFIUM_SYM
+#undef PDFIUM_OPTIONAL
   pdfium.init();
   pdfium_state = 1;
   return 1;
@@ -985,6 +988,8 @@ static value pdf_metadata_value(CGPDFDictionaryRef dictionary, const char *key) 
 static value pdf_metadata_value(void *doc, const char *key, int language) {
   CAMLparam0();
   CAMLlocal2(buffer, text);
+  if (language ? !pdfium.catalog_language : !pdfium.meta_text)
+    CAMLreturn(caml_copy_string(""));
   unsigned long size = language ? pdfium.catalog_language(doc, NULL, 0)
                                 : pdfium.meta_text(doc, key, NULL, 0);
   if (size <= 2) CAMLreturn(caml_copy_string(""));
@@ -1018,7 +1023,7 @@ CAMLprim value logseq_pdf_metadata(value doc_v) {
   void *doc = (void *)Nativeint_val(doc_v);
   if (!doc || !pdfium_load()) CAMLreturn(out);
   int version;
-  if (pdfium.file_version(doc, &version)) {
+  if (pdfium.file_version && pdfium.file_version(doc, &version)) {
     major = version / 10;
     minor = version % 10;
   }
