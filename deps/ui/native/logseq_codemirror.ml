@@ -600,12 +600,37 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
     size = (1., 1.); revealed = None; highlighting = None; folding = None }
 
 let sync_model_text ui store (current : mounted) value =
+  let module Text = State.Text in
+  let module Utf16 = State.Utf16 in
   let view = Textarea.editor current.editor in
   let doc = editor_doc current.editor and next = document value in
-  if not (State.Text.equal doc next) then begin
+  if not (Text.equal doc next) then begin
+    (* Keep the unchanged text out of the transaction so folds and selection
+       can map across the model update. Match complete Unicode scalars. *)
+    let before = Text.to_string doc and after = Text.to_string next in
+    let old_length = Utf16.length before and new_length = Utf16.length after in
+    let limit = min old_length new_length in
+    let low_surrogate text offset =
+      let unit = Utf16.get text offset in
+      0xdc00 <= unit && unit <= 0xdfff
+    in
+    let rec prefix i =
+      if i < limit && Utf16.get before i = Utf16.get after i then prefix (i + 1)
+      else if i < old_length && low_surrogate before i then i - 1
+      else i
+    in
+    let from = prefix 0 in
+    let rec suffix count =
+      let old_end = old_length - count and new_end = new_length - count in
+      if count < limit - from && Utf16.get before (old_end - 1) = Utf16.get after (new_end - 1)
+      then suffix (count + 1)
+      else if count > 0 && low_surrogate before old_end then count - 1
+      else count
+    in
+    let tail = suffix 0 in
     let changes = State.Change_set.Edit
-        { from = 0; to_ = Some (State.Text.length doc);
-          insert = Some (State.Change_set.Text next) } in
+        { from; to_ = Some (old_length - tail);
+          insert = Some (State.Change_set.Text (Text.slice next ~from ~to_:(new_length - tail) ())) } in
     let annotations = [ State.Annotation.of_ State.Transaction.add_to_history false ] in
     match View.dispatch_specs view [State.Transaction.spec ~changes ~annotations ()] with
     | Ok () -> Ui.sync_textarea ui store ~node:current.node

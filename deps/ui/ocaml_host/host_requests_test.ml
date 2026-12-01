@@ -13706,19 +13706,24 @@ let () = with_test_entry (fun () ->
                 ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
   let registry = Lui_extension.registry () in
   Logseq_codemirror.register registry;
-  let source = "{\n  \"café 😀\": 1\n}" in
-  let app = Lui_app.create_with_extensions backend registry ()
-      (fun () _ -> ())
-      (fun _ _ _ -> Lui_elements.row
-        [Logseq_codemirror.cm ~uuid:"fold-boundary" ~lang:"JSON"
-           ~value:source ~source_role:"block" ()]) in
+  let source = "{\n  \"café 😀\": {\n    \"value\": 1\n  }\n}" in
+  let app = Lui_app.create_with_extensions backend registry source
+      (fun _ next -> next)
+      (fun _ model _ ->
+        let open Lui_elements in
+        row [reactive (fun value ->
+          Logseq_codemirror.cm ~uuid:"fold-boundary" ~lang:"JSON"
+            ~value ~source_role:"block" ()) model]) in
+  let connect () =
+    Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+      ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ())
+  in
   Fun.protect ~finally:(fun () ->
     Logseq_codemirror.dispose_mounted ();
     ignore (Lui_app.dispose app)) (fun () ->
     ignore (Lui_app.start app);
     ignore (Lui_app.flush app);
-    Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
-      ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ());
+    connect ();
     let node = List.find (fun id -> Lui_store.kind store id = "textarea")
         (Lui_store.preorder store) in
     W.Ui.set_focused ui store node;
@@ -13753,7 +13758,22 @@ let () = with_test_entry (fun () ->
     key W.Input.Backspace plain;
     check "Backspace after crossing a native fold reveals the hidden text"
       (caret = last - 1 && W.Ui.caret ui = caret && W.Ui.shadow ui = source
-       && Logseq_codemirror.folding ~node source = None));
+       && Logseq_codemirror.folding ~node source = None);
+    ignore (W.Ui.set_selection ui store node ~anchor:2 ~caret:2);
+    fold ();
+    ignore (W.Ui.set_selection ui store node ~anchor:0 ~caret:0);
+    fold ();
+    let refreshed = "\n" ^ source in
+    ignore (Lui_app.send app refreshed);
+    ignore (Lui_app.flush app);
+    connect ();
+    let shown () = Option.map Native_code_folding.text
+        (Logseq_codemirror.folding ~node refreshed) in
+    check "An external edit outside a native fold remaps its placeholder"
+      (shown () = Some "\n{…}");
+    Logseq_codemirror.unfold_placeholder ~node ~first:2;
+    check "Unfolding the outer range preserves the remapped inner fold"
+      (shown () = Some "\n{\n  \"café 😀\": {…}\n}"));
   print_endline "native code-fold deletion boundary: OK")
 
 let () = with_test_entry (fun () ->
