@@ -165,37 +165,34 @@
                (conj result entity)))
       result)))
 
-(defn- existing-entity-id
-  [db entity-ref]
-  (when-not (or (string? entity-ref)
-                (and (number? entity-ref) (neg? entity-ref)))
-    (some-> (d/entity db entity-ref) :db/id)))
+(defn parent-op?
+  "Whether a transaction item explicitly changes `:block/parent`."
+  [tx]
+  (cond
+    (map? tx)
+    (contains? tx :block/parent)
 
-(defn- tx-reparented-ids
-  "Ids of existing entities whose `:block/parent` `txs` change."
-  [db txs]
-  (into #{}
-        (keep (fn [tx]
-                (cond
-                  (and (map? tx) (contains? tx :block/parent))
-                  (existing-entity-id db (or (:db/id tx)
-                                             (some->> (:block/uuid tx) (vector :block/uuid))))
+    (vector? tx)
+    (and (contains? #{:db/add :db/retract :db/cas :db.fn/cas} (first tx))
+         (= :block/parent (nth tx 2 nil)))
 
-                  (and (vector? tx)
-                       (contains? #{:db/add :db/retract :db/cas :db.fn/cas} (first tx))
-                       (= :block/parent (nth tx 2 nil)))
-                  (existing-entity-id db (second tx)))))
-        txs))
+    :else false))
 
 (defn- attached-to-page?
-  [db eid]
-  (loop [entity (d/entity db eid)
-         seen #{}]
-    (cond
-      (nil? entity) false
-      (or (entity-util/page? entity) (:block/name entity) (:db/ident entity)) true
-      (contains? seen (:db/id entity)) false
-      :else (recur (:block/parent entity) (conj seen (:db/id entity))))))
+  [db attached-by-id eid]
+  (let [[attached? path]
+        (loop [id eid path #{}]
+          (cond
+            (nil? id) [false path]
+            (contains? @attached-by-id id) [(get @attached-by-id id) path]
+            (contains? path id) [false path]
+            :else (let [entity (d/entity db id)
+                        path (conj path id)]
+                    (if (entity-util/page-anchor? entity)
+                      [true path]
+                      (recur (-> entity :block/parent :db/id) path)))))]
+    (vswap! attached-by-id into (map #(vector % attached?)) path)
+    attached?))
 
 (defn detached-ids
   "Returns the ids in `candidate-ids` that have no path to a page once `txs`
@@ -203,9 +200,10 @@
   merge moves the merged block's children to the previous block in the same tx,
   so they stay attached and are not returned."
   [db txs candidate-ids]
-  (if (some (tx-reparented-ids db txs) candidate-ids)
-    (let [db-after (:db-after (d/with db txs))]
-      (remove #(attached-to-page? db-after %) candidate-ids))
+  (if (and (seq candidate-ids) (some parent-op? txs))
+    (let [db-after (:db-after (d/with db txs))
+          attached-by-id (volatile! {})]
+      (into [] (remove (partial attached-to-page? db-after attached-by-id)) candidate-ids))
     candidate-ids))
 
 (defn expand-delete-blocks-tx
