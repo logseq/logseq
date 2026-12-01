@@ -728,11 +728,14 @@ let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ctx row : t =
      ])
     context parent
 
+let text_editor_scope ctx ident =
+  "property-value-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid ^ "-" ^ ident
+
 let text_edit_cell ?(jump_target = true) ctx row : t =
  fun context parent ->
   Editor_state.ensure context;
   let ident = Option.get (D.row_ident row) in
-  let scope = "property-value-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid ^ "-" ^ ident in
+  let scope = text_editor_scope ctx ident in
   let value = D.row_value row in
   let initial = D.ref_title (D.row_effective_value row) in
   let current = Runtime.repo (), Runtime.route () in
