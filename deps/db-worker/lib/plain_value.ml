@@ -14,6 +14,24 @@ let has_key k pairs = Option.is_some (map_get k pairs)
 
 let assoc k v pairs = (Wire.keyword k, v) :: List.remove_assoc (Wire.keyword k) pairs
 
+let stress_uuid_snapshot db uuids =
+  let first_three =
+    match Wire.as_seq uuids with
+    | a :: b :: c :: _ -> [ a; b; c ]
+    | shorter -> shorter
+  in
+  let present =
+    List.map
+      (function
+        | Wire.Uuid uuid ->
+            Wire.Bool
+              (Option.is_some (entid_ref db (Lookup_ref ("block/uuid", Uuid uuid))))
+        | _ -> Wire.Bool false)
+      first_three
+  in
+  [ field "stress/present" (Wire.Array present)
+  ; field "stress/at-ms" (Wire.Int64 (Date_time_util.time_ms ())) ]
+
 (* class-extends-summaries — ancestor class idents for renderer card
    detection (Card + structured children) *)
 let class_extends_summaries (e : entity) : Wire.t list =
