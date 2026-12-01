@@ -1878,28 +1878,28 @@ let highlight_segments ~query text : t list =
 type phrasing =
   | Inline of t
   | Display_math of string
-  | Emphasis of string * phrasing list
+  | Styled of string * phrasing list
 
 let rec render_phrasing ~display_math_row = function
   | Inline element -> element
   | Display_math tex ->
       katex_el ~display_row:display_math_row ~block:false ~display:true tex
-  | Emphasis (tag, children) ->
+  | Styled (tag, children) ->
       emph tag (List.map (render_phrasing ~display_math_row:false) children)
 
 (* A native emphasis box wraps its own children. Place each display
    formula in the enclosing title flow, retaining the emphasis on the
    adjacent runs. Web keeps the nested markup and uses KaTeX's block CSS. *)
 let rec lift_display_math = function
-  | Emphasis (_, []) as piece -> [ piece ]
-  | Emphasis (tag, children) ->
+  | Styled (_, []) as piece -> [ piece ]
+  | Styled (tag, children) ->
       let rec split run rows = function
         | [] -> List.rev (flush run rows)
         | (Display_math _ as math) :: rest ->
             split [] (math :: flush run rows) rest
         | piece :: rest -> split (piece :: run) rows rest
       and flush run rows =
-        match run with [] -> rows | _ -> Emphasis (tag, List.rev run) :: rows
+        match run with [] -> rows | _ -> Styled (tag, List.rev run) :: rows
       in
       split [] [] (List.concat_map lift_display_math children)
   | piece -> [ piece ]
@@ -2530,7 +2530,7 @@ and try_emphasis ~refs ~self ~table marker s i =
   match find_sub s (i + len) delim with
   | j when j > i + len ->
       let children = parse_phrasing ~refs ~self ~table (sub s (i + len) (j - i - len)) in
-      Some (Emphasis (tag, children), j + len - i, Rs_wrapped (len, len, true, cls, false))
+      Some (Styled (tag, children), j + len - i, Rs_wrapped (len, len, true, cls, false))
   | _ -> None
 
 (* ~~strike~~ *)
@@ -2646,8 +2646,8 @@ and try_html_tag ~refs ~self ~table s i =
           let dom_tag = match t with "ins" -> "u" | "s" -> "del" | x -> x in
           let piece =
             match dom_tag with
-            | "b" | "strong" | "i" | "em" ->
-                Emphasis (dom_tag, parse_phrasing ~refs ~self ~table inner)
+            | "b" | "strong" | "i" | "em" | "u" ->
+                Styled (dom_tag, parse_phrasing ~refs ~self ~table inner)
             | _ -> Inline (emph dom_tag (parse ~refs ~self ~table inner))
           in
           Some
