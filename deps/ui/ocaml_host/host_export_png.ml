@@ -114,8 +114,15 @@ let render (env : env) ~(target : [ `Page | `Block of string ]) ~transparent
                for completion so the snapshot matches a fully scrolled
                page *)
             let export_images =
-              Host_images.create ~executor:(fun job -> job ())
-                ~visible:(fun _ -> true)
+              let executor job =
+                try Lui_resource.executor_domain job with
+                | Failure _ ->
+                    (* Domain exhaustion must not abort the export after some
+                       images have already started. Fall back to the old
+                       synchronous behavior for the remaining job. *)
+                    job ()
+              in
+              Host_images.create ~executor ~visible:(fun _ -> true)
                 ~on_change:(fun _ -> ()) ()
             in
             (* prefer freshly preloaded bitmaps, fall back to whatever the

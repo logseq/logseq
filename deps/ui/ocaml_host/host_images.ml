@@ -29,7 +29,11 @@ let source_of_url url =
     let uri = Uri.of_string url in
     match Uri.scheme uri, Uri.host uri with
     | Some "file", (None | Some "" | Some "localhost") -> Loaders.Path (Platform_native.file_uri_path uri)
-    | _ -> Loaders.url url
+    | _ ->
+        (* Browser image loading in master does not impose a Logseq-level
+           private-network policy. Match it for remote image content; general
+           application fetches keep their stricter default. *)
+        Loaders.Fetch { (Lui_plugin_fetch.request url) with allow_private = true }
 
 let create ?(executor=Resource.executor_domain) ?(source=source_of_url) ?(visible=fun _ -> true) ~on_change () =
   let publish=ref (fun () -> invalid_arg "Image cache is not initialized") in
