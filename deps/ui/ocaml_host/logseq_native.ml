@@ -1352,6 +1352,8 @@ let () =
   Ui.set_scale ui scale;
   let scale_cell = ref scale in
   let backing_scale = ref backing in
+  let display_scale_cell = ref scale in
+  let content_zoom = ref 1. in
   let window_to_layout v = v *. (!backing_scale /. !scale_cell) in
   let window_coverage () =
     Host_platform.display_coverage ~software_window (Sdl.get_window_id !win)
@@ -2042,6 +2044,32 @@ let () =
       (Printf.sprintf "window-size\n{\"width\":%d,\"height\":%d}"
          (int_of_float (content_width ())) !win_h)
   in
+  let sync_display_scale ~preserve_scroll () =
+    let backing, display_scale = window_scales () in
+    if display_scale > 0. then display_scale_cell := display_scale
+    else warn "Window display scale unavailable; retaining %.2f" !display_scale_cell;
+    let scale = !display_scale_cell *. !content_zoom in
+    let layout_width, layout_height = layout_size ~backing ~scale !window_size in
+    win_w := layout_width;
+    win_h := layout_height;
+    backing_scale := backing;
+    if (preserve_scroll || Sys.win32) && scale <> !scale_cell
+       && !previous_scroll_scale = None then
+      previous_scroll_scale := Some !scale_cell;
+    scale_cell := scale;
+    Ui.set_scale ui scale
+  in
+  let set_content_zoom zoom =
+    let zoom = Float.max 0.5 (Float.min 3. zoom) in
+    if zoom <> !content_zoom then begin
+      content_zoom := zoom;
+      sync_display_scale ~preserve_scroll:true ();
+      resize_metrics_split ();
+      Lui_host.invalidate_layout host;
+      Lui_host.invalidate_paint host;
+      host_req_repaint := true
+    end
+  in
   let published_performance = ref None in
   (* Unchanged scene submissions can occupy the drawable an input frame needs.
      On slower displays, give the previous frame a refresh interval first. *)
@@ -2586,23 +2614,7 @@ let () =
           | Ok () -> ()
           | Error m -> warn "blit resize: %s" m)
        | None -> ());
-      let backing, display_scale = window_scales () in
-      let scale =
-        if display_scale > 0. then display_scale
-        else begin
-          (* A display can be unavailable during a topology change. *)
-          warn "Window display scale unavailable; retaining %.2f" !scale_cell;
-          !scale_cell
-        end
-      in
-      let layout_width, layout_height = layout_size ~backing ~scale !window_size in
-      win_w := layout_width;
-      win_h := layout_height;
-      backing_scale := backing;
-      if Sys.win32 && scale <> !scale_cell && !previous_scroll_scale = None then
-        previous_scroll_scale := Some !scale_cell;
-      scale_cell := scale;
-      Ui.set_scale ui scale;
+      sync_display_scale ~preserve_scroll:false ();
       resize_scene ();
       (* Drop the retained fragment cache on resize: its shift fast path
          re-emits old-geometry ops alongside the new frame, which shows
@@ -3130,6 +3142,28 @@ let () =
     let recording = Keyboard_capture.active () in
     let mods = mods_of_keymod keymod in
     let target = dom_key_target () in
+    let primary_shortcut =
+      if Host_platform.is_macos then mods.Input.meta && not mods.Input.ctrl
+      else mods.Input.ctrl && not mods.Input.meta
+    in
+    let zoom_key =
+      if primary_shortcut && not mods.Input.alt then
+        match dom_key scancode with
+        | "=" | "+" -> Some `In
+        | "-" -> Some `Out
+        | "0" -> Some `Reset
+        | _ -> None
+      else None
+    in
+    (match zoom_key with
+     | Some direction when not recording ->
+         if down && not repeat then
+           set_content_zoom
+             (match direction with
+              | `In -> !content_zoom *. 1.1
+              | `Out -> !content_zoom /. 1.1
+              | `Reset -> 1.)
+     | _ ->
     dbg "dom key down=%b key=%s target=%d identifier=%s" down (dom_key scancode) target
       (Option.value (Lui_store.string_prop store target "accessibility-identifier") ~default:"-");
     let fields =
@@ -3171,10 +3205,6 @@ let () =
          on_paste) hang off those, not the keydown; a paste event
          carries the OS clipboard as clipboardData.text like the
          browser's *)
-      let primary_shortcut =
-        if Host_platform.is_macos then mods.Input.meta && not mods.Input.ctrl
-        else mods.Input.ctrl && not mods.Input.meta
-      in
       if down && not recording && (not repeat) && primary_shortcut
          && not (mods.Input.alt || mods.Input.shift)
       then
@@ -3214,6 +3244,7 @@ let () =
                emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
          | _ -> ())
     end
+    )
   in
   let emit_dom_event e =
     match (Sdl.Event.value e).kind with
@@ -3299,6 +3330,9 @@ let () =
     | 23 -> Native_embed.platform_event "menu-toggle-wide-mode\n{}"
     | 24 ->
       Native_embed.platform_event "menu-open-settings\n{\"tab\":\"keymap\"}"
+    | 25 -> set_content_zoom (!content_zoom *. 1.1)
+    | 26 -> set_content_zoom (!content_zoom /. 1.1)
+    | 27 -> set_content_zoom 1.
     | _ -> ()
   in
   Callback.register "ocaml_host_menu_command" menu_command;
