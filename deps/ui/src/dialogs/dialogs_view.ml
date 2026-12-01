@@ -269,6 +269,12 @@ let pdf_asset_view (form : Dialogs_state.pdf_asset_form) : t =
   in
   let title_label = I18n.t "asset/title-label" in
   let source_label = I18n.t "asset/external-url-label" in
+  let clipped_field ?grow field =
+    (* The native renderer can draw long values beyond the input. Leave
+       room for its focus ring inside the clip. *)
+    Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
+      (column ?grow ~min_width:0 ~cross:`stretch ~padding:4 [ field ])
+  in
   let node =
     Ui_components.dialog ~key:"dlg-pdf-asset" ~width:(fun _ -> 520.)
       ~text:(I18n.t "asset/create-title")
@@ -280,19 +286,21 @@ let pdf_asset_view (form : Dialogs_state.pdf_asset_form) : t =
               ~value:(I18n.t "pdf/register-local-asset-description") []
           ; column ~gap:4 ~cross:`stretch
               [ text ~value:title_label []
-              ; Ui_components.form_input ~key:"pdf-asset-title" ~height:36
-                  ~label:title_label ~autofocus:true
-                  ~text:(reactive (Signal.value title))
-                  ~disabled:(reactive (Signal.value saving))
-                  ~on_input:(update title) ~on_submit:(fun _ -> submit ()) [] ]
+              ; clipped_field
+                  (Ui_components.form_input ~key:"pdf-asset-title" ~height:36
+                     ~min_width:0 ~label:title_label ~autofocus:true
+                     ~text:(reactive (Signal.value title))
+                     ~disabled:(reactive (Signal.value saving))
+                     ~on_input:(update title) ~on_submit:(fun _ -> submit ()) []) ]
           ; column ~gap:4 ~cross:`stretch
               [ text ~value:source_label []
               ; row ~gap:8 ~cross:`center
-                  [ Ui_components.form_input ~key:"pdf-asset-source" ~height:36
-                      ~min_width:0 ~grow:1. ~label:source_label
-                      ~text:(reactive (Signal.value source))
-                      ~disabled:(reactive (Signal.value saving))
-                      ~on_input:(update source) ~on_submit:(fun _ -> submit ()) []
+                  [ clipped_field ~grow:1.
+                      (Ui_components.form_input ~key:"pdf-asset-source" ~height:36
+                         ~min_width:0 ~label:source_label
+                         ~text:(reactive (Signal.value source))
+                         ~disabled:(reactive (Signal.value saving))
+                         ~on_input:(update source) ~on_submit:(fun _ -> submit ()) [])
                   ; Ui_components.button ~key:"pdf-asset-picker" ~size:`sm
                       ~variant:`outline ~text:(I18n.t "asset/select-from-disk")
                       ~disabled:(reactive (Signal.value saving))
