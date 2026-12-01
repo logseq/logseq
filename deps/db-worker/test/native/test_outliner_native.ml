@@ -4384,6 +4384,39 @@ let test_paste_page_entity_links_to_existing_page () =
        | None -> ())
    | None -> ())
 
+let test_copy_paste_links_nested_asset () =
+  let conn = create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "Source" }
+          ; blocks = [ { default_block with b_title = Some "Parent"
+                         ; b_children = [ { default_block with b_title = Some "Image"
+                           ; b_children = [ { default_block with b_title = Some "Caption" } ] } ] } ] }
+        ; { page = { default_page with pg_title = Some "Destination" }
+          ; blocks = [ { default_block with b_title = Some "Target" } ] } ] () in
+  let find title = Option.get (find_block_by_content (db_of conn) title) in
+  let asset = find "Image" in
+  ldb_transact conn ~outliner_op:"save-block"
+    [ Add (Entity_id asset.id, "logseq.property.asset/type", String "png")
+    ; Add (Entity_id asset.id, "logseq.property.asset/size", Int64 1L)
+    ; Add (Entity_id asset.id, "logseq.property.asset/checksum", String "abc") ];
+  let target = find "Target" in
+  insert_blocks_bang conn (copied_blocks_for (db_of conn) (find "Parent") true)
+    (target_bm target)
+    ~opts:{ Outliner_core.default_insert_opts with
+            sibling = true; outliner_op = Some "paste" } ();
+  let dest = Option.get (find_page conn "Destination") in
+  let copied_parent =
+    List.find (fun block -> ent_title block = Some "Parent") (Ldb.get_children dest) in
+  match Ldb.get_children copied_parent with
+  | [ link ] ->
+      check "copied asset links to the original file-owning block"
+        (uuid_of link <> uuid_of asset && not (Ldb.asset link)
+         && Option.map uuid_of (Ldb.ref_ent link "block/link") = Some (uuid_of asset));
+      check "caption stays under the source and is not duplicated"
+        (Ldb.get_children link = []
+         && outline_child_titles (entity_by_uuid_exn conn (uuid_of asset)) = [ "Caption" ])
+  | _ -> Alcotest.fail "expected one asset link under the copied parent"
+
 let copy_paste_cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "copy-paste-keeps-original-children-when-uuids-still-exist" `Quick test_copy_paste_keeps_original_children_when_uuids_still_exist;
     Alcotest.test_case "copy-paste-keeps-original-children-when-pasting-beside-existing-block" `Quick test_copy_paste_keeps_original_children_when_pasting_beside_existing_block;
@@ -4392,7 +4425,8 @@ let copy_paste_cases : unit Alcotest.test_case list =
     Alcotest.test_case "non-paste-keep-uuid-reuses-live-child-identities" `Quick test_non_paste_keep_uuid_reuses_live_child_identities;
     Alcotest.test_case "undo-restore-keeps-live-child-uuid" `Quick test_undo_restore_keeps_live_child_uuid;
     Alcotest.test_case "paste-page-entity-links-to-existing-page" `Quick test_paste_page_entity_links_to_existing_page;
-    Alcotest.test_case "paste-copied-blocks-consumes-empty-target" `Quick test_paste_copied_blocks_consumes_empty_target ]
+    Alcotest.test_case "paste-copied-blocks-consumes-empty-target" `Quick test_paste_copied_blocks_consumes_empty_target;
+    Alcotest.test_case "copy-paste-links-nested-asset" `Quick test_copy_paste_links_nested_asset ]
 
 (* ---------- cut_paste_property_test.cljs ---------- *)
 
