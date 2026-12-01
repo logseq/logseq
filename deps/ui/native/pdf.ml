@@ -519,7 +519,7 @@ let set_flag name value =
    | "dashed" -> Pdf_state.set_area_dashed (value = "true")
    | "colored" ->
        Pdf_state.set_hl_colored (value = "true");
-       (try Ui_services.doc_reload () with _ -> ())
+       Pdf_annotation.bump_colored_revision ()
    | "automenu" -> Pdf_state.set_auto_open_ctx (value = "true")
    | "theme" -> Pdf_state.set_viewer_theme value
    | _ -> ());

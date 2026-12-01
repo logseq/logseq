@@ -14,6 +14,21 @@ type hl_img = { src : string; width : int option; asset_uuid : string }
 let hl_img_sigs : (string, hl_img option Signal.state) Hashtbl.t =
   Hashtbl.create 8
 
+let colored_revision_sig : int Signal.state option ref = ref None
+
+let colored_revision context =
+  match !colored_revision_sig with
+  | Some st -> st
+  | None ->
+      let st = Signal.state context.Lui_ui.ui_scheduler 0 in
+      colored_revision_sig := Some st;
+      st
+
+let bump_colored_revision () =
+  match !colored_revision_sig with
+  | Some st -> Signal.update st succ
+  | None -> ()
+
 let hl_img_sig (b : Model.block) context =
   let uuid = Option.value b.Model.block_uuid ~default:"" in
   let cache_key = Runtime.repo () ^ "\000" ^ uuid in
@@ -125,39 +140,41 @@ let area_display (b : Model.block) context : Lui_elements.t =
    (unless the click lands on a .blank span inside an area hl) *)
 let prefix_el (b : Model.block) : Lui_elements.t =
  fun context parent ->
-  let area = b.Model.block_hl_type = Some "area" in
-  let color_prefix =
-    if Pdf_state.hl_colored () then
-      match b.Model.block_hl_color with
-      | Some "green" -> "🟢 "
-      | Some "purple" -> "🟣 "
-      | Some "blue" -> "🔵 "
-      | Some "yellow" -> "🟡 "
-      | Some "red" -> "🔴 "
-      | _ -> ""
-    else ""
-  in
-  let page =
-    color_prefix
-    ^ (match b.Model.block_hl_page with
-       | Some p -> "P" ^ string_of_int p
-       | None -> "P?")
-  in
-  (* pointerdown reads the event target's class via pointer_detail *)
-  (Lui_elements.text ~key:"pf" 
-     ~on_pointer_down:(fun d ->
+  let revision = colored_revision context in
+  (reactive (fun _ ->
+       let area = b.Model.block_hl_type = Some "area" in
+       let color_prefix =
+         if Pdf_state.hl_colored () then
+           match b.Model.block_hl_color with
+           | Some "green" -> "🟢 "
+           | Some "purple" -> "🟣 "
+           | Some "blue" -> "🔵 "
+           | Some "yellow" -> "🟡 "
+           | Some "red" -> "🔴 "
+           | _ -> ""
+         else ""
+       in
+       let page =
+         color_prefix
+         ^ (match b.Model.block_hl_page with
+            | Some p -> "P" ^ string_of_int p
+            | None -> "P?")
+       in
+       (* pointerdown reads the event target's class via pointer_detail *)
+       Lui_elements.text ~key:"pf"
+         ~on_pointer_down:(fun d ->
            let blank =
              d.Lui_protocol.target_class
              |> String.split_on_char ' '
              |> List.mem "blank"
            in
            if not (area && blank) then Pdf_assets.open_block_ref b)
-     ([ Lui_elements.text ~key:"pfp" 
-          [ Lui_elements.text ~key:"pfs" ~as_:`Strong
-               ~value:page [] ]
-      ]
-      @
-      if area && b.Model.block_hl_image <> None then
-        [ area_display b context ]
-      else []))
+         ([ Lui_elements.text ~key:"pfp"
+              [ Lui_elements.text ~key:"pfs" ~as_:`Strong
+                  ~value:page [] ] ]
+          @
+          if area && b.Model.block_hl_image <> None then
+            [ area_display b context ]
+          else []))
+     (Signal.value revision))
     context parent
