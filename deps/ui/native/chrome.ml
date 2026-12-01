@@ -17,6 +17,9 @@
 
 open Lui_elements
 
+let header_height = 48
+let leading_controls_width = 64
+
 (* the web twin mounts #skip-to-main (a11y skip link, CSS-hidden until
    :focus) — dropped here: the native host has no tab-focus reveal
    and the button
@@ -179,14 +182,12 @@ let leading_spacer (ms : Model.t Signal.signal) : t =
   Ui_parts.int_prop Lui_protocol.WidthValue
     ~value:(reactive
        (fun (m : Model.t) inset ->
-          64 + if m.left_sidebar_open then 0 else inset)
+          leading_controls_width + if m.left_sidebar_open then 0 else inset)
        ms inset)
-    (spacer ~key:"head-leading" ~height:48 ~min_height:48 []) context parent
+    (spacer ~key:"head-leading" ~height:header_height ~min_height:header_height []) context parent
 
-let leading_overlay (_ms : Model.t Signal.signal) : t =
+let leading_overlay inset : t =
  fun context parent ->
-  let inset = Host.titlebar_left_signal
-    ~scheduler:context.Lui_ui.ui_scheduler ~scope:context.Lui_ui.ui_scope in
   Ui_parts.int_prop Lui_protocol.MarginLeft
     ~value:(reactive Fun.id inset)
     (Ui_components.with_props
@@ -194,14 +195,14 @@ let leading_overlay (_ms : Model.t Signal.signal) : t =
        ; Ui_components.Prop.inset_top 0.
        ; Ui_components.Prop.inset_left 0.
        ; Ui_components.Prop.z_index 30 ]
-       (row ~key:"leading-overlay" ~width:64 ~height:48 ~min_height:48
+       (row ~key:"leading-overlay" ~width:leading_controls_width ~height:header_height ~min_height:header_height
           ~cross:`center ~padding_horizontal:0 (leading_controls ()))) context parent
 
 let topbar (ms : Model.t Signal.signal) : t =
  fun context parent ->
   row ~key:"head" ~accessibility_identifier:"head"
       ~style_class:"cp__header" ~cross:`center ~main:`space_between
-      ~height:48 ~min_height:48
+      ~height:header_height ~min_height:header_height
       ~data_attrs:[ ("data-window-titlebar", "true") ]
       [ leading_spacer ms
       ; Ui_components.with_props [Ui_components.Prop.overflow `hidden;Ui_components.Prop.padding_right 6]
@@ -543,18 +544,23 @@ let not_found_page : t =
 let shell_contents (ms : Model.t Signal.signal) : t =
  fun context parent ->
   let st = Sidebar_state.ensure ms in
+  let inset = Host.titlebar_left_signal
+    ~scheduler:context.Lui_ui.ui_scheduler ~scope:context.Lui_ui.ui_scope in
+  let toolbar_left =
+    Logseq_el.own context (Signal.map (fun left -> left + leading_controls_width) inset) in
+  let pdf = Pdf.container_el ~key:"asc" ~id:"app-single-container" ~toolbar_left in
   stack ~key:"shell-content"
-    [ leading_overlay ms
+    [ leading_overlay inset
     ; Ui_components.with_props [Ui_components.Prop.width_viewport 1.;Ui_components.Prop.height_viewport 1.]
         (column ~key:"app" ~accessibility_identifier:"app-container" ~grow:1. ~min_height:0 ~gap:0
            [ row ~key:"panes" ~grow:1. ~min_height:0 ~cross:`stretch
                (if Pdf.popout_mode () then
-                  [Pdf.container_el ~key:"asc" ~id:"app-single-container";
+                  [pdf;
                    if_ ~test:(reactive (fun asset -> asset = None) (Pdf.asset_signal context))
                      (right_split ms st (left_split ms st (detail_column ms)) (right_sidebar ms));
                    Host_metrics.panel ()]
                 else
-                  [Pdf.container_el ~key:"asc" ~id:"app-single-container";
+                  [pdf;
                    right_split ms st (left_split ms st (detail_column ms)) (right_sidebar ms);
                    Host_metrics.panel ()])
            ; performance_bar () ])

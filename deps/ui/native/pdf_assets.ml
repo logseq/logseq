@@ -8,6 +8,21 @@ let t = Lui_elements.spacer ~key:"pdf-assets" []
 
 let repo () = Runtime.repo ()
 
+let current_asset_state : Model.pdf_asset option Signal.state option ref = ref None
+
+let current_asset_signal context =
+  match !current_asset_state with
+  | Some state -> Signal.value state
+  | None ->
+      let state = Signal.state context.Lui_ui.ui_scheduler !Pdf_state.current in
+      current_asset_state := Some state;
+      Signal.value state
+
+let publish_current_asset asset =
+  match !current_asset_state with
+  | Some state -> Runtime.signal_set state asset
+  | None -> ()
+
 let q query inputs =
   Runtime.invoke2 "thread-api/q" (W.String (repo ()))
     (W.Array ([ W.String query ] @ inputs))
