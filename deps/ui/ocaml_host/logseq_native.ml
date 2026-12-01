@@ -2059,12 +2059,36 @@ let () =
     scale_cell := scale;
     Ui.set_scale ui scale
   in
+  let last_titlebar_insets = ref None in
+  let emit_titlebar_insets () =
+    if Host_platform.is_macos then begin
+      let height, left, right =
+        native_titlebar_insets (Sdl.get_window_id !win) Chrome.header_height
+      in
+      (* AppKit measures the traffic-light inset in window points; LUI
+         lengths are zoomed CSS units. Convert with the same backing/scene
+         ratio as pointer input so zooming out cannot move controls back
+         under the native buttons. *)
+      let next =
+        (window_to_layout height, window_to_layout left, window_to_layout right)
+      in
+      if !last_titlebar_insets <> Some next then begin
+        last_titlebar_insets := Some next;
+        let height, left, right = next in
+        Native_embed.platform_event
+          (Printf.sprintf
+             "window-titlebar\n{\"height\":%.3f,\"left\":%.3f,\"right\":%.3f}"
+             height left right)
+      end
+    end
+  in
   let set_content_zoom zoom =
     let zoom = Float.max 0.5 (Float.min 3. zoom) in
     if zoom <> !content_zoom then begin
       content_zoom := zoom;
       sync_display_scale ~preserve_scroll:true ();
       resize_metrics_split ();
+      emit_titlebar_insets ();
       Lui_host.invalidate_layout host;
       Lui_host.invalidate_paint host;
       host_req_repaint := true
@@ -2627,22 +2651,10 @@ let () =
     | Ime_rect r -> set_ime_rect r
     | Quit -> quit := true
   and apply_actions acts = List.iter apply_action acts
-  and last_titlebar_insets = ref None
   and push_titlebar_insets () =
     (* Re-apply every call: AppKit resets traffic lights on layout.
-       Only emit window-titlebar when the measured inset changes. *)
-    if Host_platform.is_macos then
-      let height, left, right =
-        native_titlebar_insets (Sdl.get_window_id !win) Chrome.header_height
-      in
-      let next = (height, left, right) in
-      if !last_titlebar_insets <> Some next then begin
-        last_titlebar_insets := Some next;
-        Native_embed.platform_event
-          (Printf.sprintf
-             "window-titlebar\n{\"height\":%.0f,\"left\":%.0f,\"right\":%.0f}"
-             height left right)
-      end
+       Only emit window-titlebar when the converted inset changes. *)
+    emit_titlebar_insets ()
   and push_window_size () =
     (* Logical viewport size — Web_dom.win_inner_* drives the
        virtualizer and window-edge popup anchoring. *)
