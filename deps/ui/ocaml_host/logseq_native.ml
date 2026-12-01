@@ -5051,8 +5051,9 @@ let () =
     let accessible_focus =
       if !window_has_focus && not webview_focused then Ui.focused ui else 0 in
     Host_platform.Accessibility.pump linux_a11y ~focused:accessible_focus
-      ~visibility_changed:(if Host_platform.Accessibility.active linux_a11y
-        then take_fitting_visibility_changes () else [])
+      ~visibility_changed:(match ax_bridge, ax_window with
+        | None, None -> take_fitting_visibility_changes ()
+        | _ -> [])
       ~link_actions:linux_link_actions
       ~editor:(fun () ->
         Option.map (fun model -> accessible_focus, linux_editor_snapshot accessible_focus model)
