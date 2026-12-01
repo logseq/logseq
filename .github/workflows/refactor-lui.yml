@@ -290,11 +290,6 @@ jobs:
             deps/ui/pnpm-lock.yaml
             libs/pnpm-lock.yaml
 
-      - name: Set up OCaml
-        uses: ocaml/setup-ocaml@v3
-        with:
-          ocaml-compiler: ${{ env.OCAML_VERSION }}
-
       - name: Checkout lui at pinned revision
         id: lui
         run: |
@@ -305,8 +300,6 @@ jobs:
           git -C "$RUNNER_TEMP/lui" checkout "$lui_ref"
           test "$(git -C "$RUNNER_TEMP/lui" rev-parse HEAD)" = "$lui_ref"
           echo "commit=$(git -C "$RUNNER_TEMP/lui" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "sdl-script-sha=$(shasum -a 256 "$RUNNER_TEMP/lui/tooling/install_sdl3.py" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
-          echo "LUI_SOURCE=$RUNNER_TEMP/lui" >> "$GITHUB_ENV"
 
       - name: Resolve floating opam pin revisions
         id: opam-pins
@@ -338,6 +331,25 @@ jobs:
           echo "fingerprint=$(shasum -a 256 "$pin_revisions" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
           echo "OPAM_PIN_LOCK=$pin_revisions" >> "$GITHUB_ENV"
 
+      - name: Fingerprint macOS opam cache compatibility
+        id: opam-compat
+        shell: bash
+        run: |
+          # A partial restore can cross source revisions when every pin will
+          # be reapplied. Keep package recipes and native toolchains separate.
+          fingerprint=$(
+            {
+              printf '%s\n' "$ImageOS"
+              xcodebuild -version
+              xcrun --show-sdk-version
+              brew list --versions pkg-config sqlite3 gmp libffi dylibbundler sdl3 | sort
+              cat "$RUNNER_TEMP/lui/lui.opam" deps/db-worker/logseq-db-worker.opam deps/ui/dune-project
+              sed -E 's/#[0-9a-f]{40}([^0-9a-f]|$)/#<commit>\1/g; s/^(DATASCRIPT_SHA=)[0-9a-f]{40}$/\1<commit>/' \
+                deps/db-worker/dune-project deps/db-worker/scripts/install-opam-deps.sh deps/ui/scripts/install-opam-deps.sh
+            } | shasum -a 256 | awk '{print $1}'
+          )
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+
       - name: Restore opam switch cache
         id: opam-cache
         uses: actions/cache/restore@v4
@@ -345,9 +357,15 @@ jobs:
           path: |
             ~/.opam
             _opam
-          key: ${{ runner.os }}-opam-rlui-${{ env.OCAML_VERSION }}-${{ steps.lui.outputs.commit }}-${{ steps.opam-pins.outputs.fingerprint }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-opam-rlui-v2-${{ env.OCAML_VERSION }}-${{ steps.opam-compat.outputs.fingerprint }}-${{ steps.opam-pins.outputs.fingerprint }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
           restore-keys: |
-            ${{ runner.os }}-opam-rlui-${{ env.OCAML_VERSION }}-
+            ${{ runner.os }}-${{ runner.arch }}-opam-rlui-v2-${{ env.OCAML_VERSION }}-${{ steps.opam-compat.outputs.fingerprint }}-
+
+      - name: Set up OCaml
+        uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: ${{ env.OCAML_VERSION }}
+          cache: ${{ steps.opam-cache.outputs.cache-matched-key == '' }}
 
       - name: Root pnpm deps
         run: pnpm install --frozen-lockfile
@@ -356,6 +374,8 @@ jobs:
 
       - name: opam deps (db-worker + ui)
         if: steps.opam-cache.outputs.cache-hit != 'true'
+        env:
+          OPAM_INSTALL_LOCKED_PINS: '1'
         run: |
           (cd deps/db-worker && sh scripts/install-opam-deps.sh)
           (cd deps/ui && sh scripts/install-opam-deps.sh)
