@@ -1411,7 +1411,7 @@ let test_published_url_refresh () =
   let first = "10000000-0000-4000-8000-000000000011"
   and target = "10000000-0000-4000-8000-000000000012" in
   let url = "https://publish.example/s/new-page" in
-  let published = ref false in
+  let published = ref false and departed_fetched = ref false in
   let model uuid =
     { Model.initial with phase = Ready; repo = Some "publish-refresh-test"
     ; route = Page uuid; route_page = Some (make_page uuid) }
@@ -1436,6 +1436,11 @@ let test_published_url_refresh () =
       { Worker_client.invoke_fn = (fun name args ->
           let rows =
             match name, args with
+            | "thread-api/get-display-properties", [_; request]
+              when !published &&
+                W.get request "block" = Some (Properties_data.uuid_ref first) ->
+                departed_fetched := true;
+                []
             | "thread-api/get-display-properties", [_; request]
               when !published &&
                 W.get request "block" = Some (Properties_data.uuid_ref target) ->
@@ -1472,7 +1477,8 @@ let test_published_url_refresh () =
       ignore (Properties_state.refresh_all_now ());
       flush ();
       check "A published URL appears on the current page without revisiting"
-        (has_url ())))
+        (has_url ());
+      check "Property refresh skips the departed page" (not !departed_fetched)))
 
 let () = with_test_entry (fun () ->
   let previous = !Platform.host_request and requests = ref [] in
