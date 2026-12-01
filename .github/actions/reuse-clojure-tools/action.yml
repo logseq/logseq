@@ -5,7 +5,7 @@ runs:
   steps:
     - shell: bash
       run: |
-        tools_dir="$(clojure -Sdescribe | bb -I -e '(-> *input* first :install-dir println)')"
+        tools_dir="$(clojure -Sdescribe | sed -n 's/^[[:space:]]*:install-dir "\(.*\)"$/\1/p')"
         test -f "$tools_dir/libexec/clojure-tools-$CLOJURE_VERSION.jar"
         echo "DEPS_CLJ_TOOLS_DIR=$tools_dir" >> "$GITHUB_ENV"
         echo "DEPS_CLJ_TOOLS_VERSION=$CLOJURE_VERSION" >> "$GITHUB_ENV"
