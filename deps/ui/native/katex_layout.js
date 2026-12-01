@@ -171,21 +171,22 @@
       return symbolWidth(node) + (operatorMetrics ? node.italic * (node.maxFontSize || 0) : 0);
     }
     if (isZeroWidthBox(node) || isLine(node) || isStretchySvg(node)) return 0;
-    if (isSvg(node)) return em((node.attributes || {}).width);
+    if (isSvg(node)) return em((node.attributes || {}).width) * (operatorMetrics ? inheritedScale : 1);
     if (has(node, "nulldelimiter")) return 0.12;
     if (has(node, "frac-line") || has(node, "overline-line") ||
         has(node, "underline-line") || has(node, "hline")) return 0;
-    var fixed = explicitWidth(node);
     var children = node.children || [];
     var scale = fontScaleOf(node, inheritedScale);
     operatorMetrics = operatorMetrics || has(node, "op-limits");
+    var styleScale = operatorMetrics ? scale : 1;
+    var fixed = explicitWidth(node) * styleScale;
     var i, total = 0;
     if (has(node, "vlist") || has(node, "vlist-r") || has(node, "vlist-t")) {
       for (i = 0; i < children.length; i++) total = Math.max(total, widthOf(children[i], scale, operatorMetrics));
     } else {
       for (i = 0; i < children.length; i++) total += widthOf(children[i], scale, operatorMetrics);
     }
-    total += horizontalExtra(node, scale, operatorMetrics ? scale : 1);
+    total += horizontalExtra(node, scale, styleScale);
     /* Explicit spaces can contain a nonbreaking space or use a negative kern. */
     if (has(node, "mspace")) return total;
     if (has(node, "root")) total += 5 / 18 - 10 / 18;
@@ -320,7 +321,7 @@
       });
       if (paths.length) {
         var box = (node.attributes && node.attributes.viewBox || "0 0 0 0").split(/\s+/).map(Number);
-        var svgHeight = em((node.attributes || {}).height) || ctx.svgHeight || 1;
+        var svgHeight = em((node.attributes || {}).height) * styleScale || ctx.svgHeight || 1;
         var preserve = (node.attributes || {}).preserveAspectRatio || "xMidYMid meet";
         /* KaTeX emits separate xMin/xMid/xMax slices for stretchy arrows and
            braces. Flattened items have no parent clipping, so crop each very
@@ -379,7 +380,8 @@
         /* Alignment positions this row. Nested stacks align their own rows. */
         var nextCtx = {width: ctx.width, align: "left", svgHeight: ctx.svgHeight,
           fontScale: scale, operatorMetrics: operatorMetrics};
-        if (has(child, "hide-tail")) nextCtx.svgHeight = em((child.style || {}).height) || node.height || 1;
+        if (has(child, "hide-tail")) nextCtx.svgHeight =
+          (em((child.style || {}).height) || node.height) * styleScale || 1;
         layout(child, x + offset, childBaseline, out, nextCtx);
       }
       return;
@@ -424,7 +426,7 @@
     var lineBaseline = childBaseline;
     var ownWidth = widthOf(node, scale, operatorMetrics) - arrowLeft - arrowRight;
     if (ownWidth === 0 && (containsLine(node) || containsStretchySvg(node)) && ctx.width > 0) ownWidth = ctx.width;
-    var nodeSvgHeight = em((node.style || {}).height) || ctx.svgHeight;
+    var nodeSvgHeight = em((node.style || {}).height) * styleScale || ctx.svgHeight;
     if (has(node, "stretchy")) {
       var stretchyWidth = Math.max(ownWidth, ctx.width);
       for (i = 0; i < children.length; i++) {
