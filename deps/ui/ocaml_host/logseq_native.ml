@@ -4523,7 +4523,8 @@ let () =
            A screenshot alone cannot distinguish missing scene operations
            from stale backing pixels or incomplete theme delivery. *)
         let nodes = List.map (fun id ->
-          id, hooks.layout id, hooks.state_of id, Ui.hidden ui store id,
+          id, Lui_paint.placement_of_rect (shifted_rect id),
+          hooks.state_of id, Ui.hidden ui store id,
           hooks.mounted_children id, hooks.scroll_of id)
           (Lui_store.preorder store) in
         let vars = Hashtbl.fold (fun name value values -> (name,value)::values)
