@@ -2037,7 +2037,12 @@ let on_native_pointerup ev =
       match Drag.source !drag_state with
       | None -> ()
       | Some source ->
-          let target, _ = native_drag_target ev source in
+          let target, pending = native_drag_target ev source in
+          let target =
+            match target, pending, Drag.preview !drag_state with
+            | None, true, Some (_, preview_target) -> preview_target
+            | _ -> target
+          in
           let next, drop = Drag.release ~context:(drag_context ())
             ~target !drag_state in
           drag_state := next;
