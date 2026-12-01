@@ -63,7 +63,7 @@ let find_by_checksum ~repo checksum k =
    in
    k v)
 
-let asset_of_source ~upload ~idx (name, read) =
+let asset_of_source ~upload ~first (name, read) =
   Editor_actions.check_asset_upload upload;
   let repo = upload.Editor_actions.upload_repo in
   let ext = ext_of_name name in
@@ -88,7 +88,7 @@ let asset_of_source ~upload ~idx (name, read) =
           | None ->
               Editor_actions.check_asset_upload upload;
               let block_id =
-                match idx = 0, upload.upload_empty with
+                match first, upload.upload_empty with
                 | true, true -> upload.upload_target
                 | _ -> Platform.random_uuid ()
               in
@@ -108,16 +108,15 @@ let upload_sources ?upload sources =
     | None -> Editor_actions.capture_asset_upload () in
   match upload with
   | Some upload when sources <> [] && Editor_actions.asset_upload_current upload ->
-    let rec go i sources acc =
-      match sources with
+    let rec go acc = function
       | [] -> Js.Promise.resolve (List.rev acc)
       | source :: tl ->
-          let* v = asset_of_source ~upload ~idx:i source in
+          let* v = asset_of_source ~upload ~first:(acc = []) source in
           (match v with
-           | Some b -> go (i + 1) tl (b :: acc)
-           | None -> go (i + 1) tl acc)
+           | Some b -> go (b :: acc) tl
+           | None -> go acc tl)
     in
-        (let* blocks = go 0 sources [] in
+        (let* blocks = go [] sources in
          Editor_actions.commit_uploaded_assets upload blocks)
         |> Js.Promise.catch (fun error ->
              Ui_services.log_error ("Asset upload failed", error);
