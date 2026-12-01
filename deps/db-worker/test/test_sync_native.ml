@@ -228,6 +228,23 @@ let () =
          && Sync_client_op.get_local_checksum_covered_tx repo = Some 41))
 
 let () =
+  let repo = "repo-checksum-diagnostics" in
+  with_client_ops_db repo (fun _db ->
+      let conn = asset_conn (fresh_uuid ()) in
+      Worker_state.set_datascript_conn repo conn;
+      Sync_client_op.update_local_checksum repo "cached-mismatch" 41;
+      let result =
+        await (Endpoint_validate.recompute_checksum_diagnostics [ Wire.String repo ])
+      in
+      check "checksum diagnostics preserve and report a mismatched cache"
+        (wire_get "local-checksum" result = Some (Wire.String "cached-mismatch")
+         && (match wire_get "recomputed-checksum" result with
+             | Some (Wire.String checksum) -> checksum <> "cached-mismatch"
+             | _ -> false)
+         && Sync_client_op.get_local_checksum repo = Some "cached-mismatch"
+         && Sync_client_op.get_local_checksum_covered_tx repo = Some 41))
+
+let () =
   let repo = "repo-asset" in
   let asset_uuid = fresh_uuid () in
   let op op_type t =
@@ -691,7 +708,7 @@ let () =
 
 let () =
   List.iter
-    (fun cursor ->
+    (fun (cursor, headers, expected_cursor) ->
        let requests = ref [] in
        Sync_deps.fetch_json :=
          Some
@@ -704,20 +721,23 @@ let () =
                    ; kw "url", Wire.String "https://sync.example.test/snapshot" ]));
        Sync_deps.http_send_stream :=
          Some (fun _req on_response ->
-           on_response 200 [] (fun () -> Db_worker_effect.pure None));
+           on_response 200 headers (fun () -> Db_worker_effect.pure None));
        Fun.protect
          (fun () ->
             set_sync_config "https://sync.example.test";
             set_auth_token ();
             let result = await (Sync_download.download_graph_by_id "repo" "graph-1" false) in
             check "download uses snapshot journal position without pull"
-              (wire_get "remote-tx" result = Some cursor
+              (wire_get "remote-tx" result = Some expected_cursor
                && List.rev !requests = [ "https://sync.example.test/sync/graph-1/snapshot/download" ]))
          ~finally:clear_sync_hooks)
-    [ Wire.Int 0; Wire.Int 42 ];
+    [ Wire.Int 0, [], Wire.Int 0
+    ; Wire.Int 42, [], Wire.Int 42
+    ; Wire.Int 42, [ "X-Snapshot-T", "43" ], Wire.Int 43
+    ; Wire.Nil, [ "x-snapshot-t", "43" ], Wire.Int 43 ];
   List.iter
-    (fun cursor ->
-       let stream_started = ref false in
+    (fun (cursor, headers) ->
+       let rows_read = ref false in
        Sync_deps.fetch_json :=
          Some
            (fun _url ?meth:_ ?headers:_ ?body:_ ?response_schema:_
@@ -728,16 +748,18 @@ let () =
                    ; kw "url", Wire.String "https://sync.example.test/snapshot" ]));
        Sync_deps.http_send_stream :=
          Some (fun _req on_response ->
-           stream_started := true;
-           on_response 200 [] (fun () -> Db_worker_effect.pure None));
+           on_response 200 headers (fun () ->
+               rows_read := true;
+               Db_worker_effect.pure None));
        Fun.protect
          (fun () ->
             set_sync_config "https://sync.example.test";
             set_auth_token ();
             ignore (await_error (Sync_download.download_graph_by_id "repo" "graph-1" false));
-            check "invalid snapshot position fails before streaming" (not !stream_started))
+            check "invalid snapshot position fails before reading rows" (not !rows_read))
          ~finally:clear_sync_hooks)
-    [ Wire.Nil; Wire.Int (-1); Wire.Float 1.5; Wire.String "42" ]
+    [ Wire.Nil, []; Wire.Int (-1), []; Wire.Float 1.5, []; Wire.String "42", []
+    ; Wire.Int 42, [ "x-snapshot-t", "invalid" ] ]
 
 (* ---- assets_test.cljs ---- *)
 

@@ -643,8 +643,8 @@ let download_graph_by_id repo graph_id graph_e2ee : Wire.t Db_worker_effect.t =
            (base ^ "/sync/" ^ graph_id ^ "/snapshot/download")
            ~response_schema:"sync/snapshot-download" ()
          >>= fun snapshot_resp ->
-         let remote_tx =
-           match Wire.get "t" snapshot_resp with
+         let snapshot_tx_of value =
+           match value with
            | Some (Wire.Int t) when t >= 0 -> t
            | Some (Wire.Int64 t) when t >= 0L && t <= Int64.of_int max_int ->
                Int64.to_int t
@@ -656,6 +656,7 @@ let download_graph_by_id repo graph_id graph_e2ee : Wire.t Db_worker_effect.t =
                     ; Wire.Keyword "remote-tx"
                     , Option.value v ~default:Wire.Nil ])
          in
+         let snapshot_tx = ref None in
          (if graph_e2ee then begin
             stage := "prepare-e2ee";
             Sync_deps.require "fetch_graph_aes_key_for_download"
@@ -700,6 +701,17 @@ let download_graph_by_id repo graph_id graph_e2ee : Wire.t Db_worker_effect.t =
                   (Sync_util.ex_info "snapshot download failed"
                      [ Wire.Keyword "repo", Wire.String repo
                      ; Wire.Keyword "status", Wire.Int status ]);
+              let cursor =
+                match List.find_opt
+                        (fun (name, _) -> String.lowercase_ascii name = "x-snapshot-t")
+                        headers with
+                | Some (_, value) ->
+                    (match int_of_string_opt (String.trim value) with
+                     | Some t -> Some (Wire.Int t)
+                     | None -> Some (Wire.String value))
+                | None -> Wire.get "t" snapshot_resp
+              in
+              snapshot_tx := Some (snapshot_tx_of cursor);
               let ensure_import () : string Db_worker_effect.t =
                 match !import_id_cell with
                 | Some id -> Db_worker_effect.pure id
@@ -724,6 +736,7 @@ let download_graph_by_id repo graph_id graph_e2ee : Wire.t Db_worker_effect.t =
                    import_rows_chunk rows graph_id import_id >>= fun _ ->
                    Db_worker_effect.pure ()))
          >>= fun () ->
+         let remote_tx = Option.get !snapshot_tx in
          rtc_download_log
            (Wire.Map
               [ Wire.Keyword "sub-type", Wire.Keyword "download-completed"

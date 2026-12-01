@@ -256,13 +256,19 @@ let apply_outliner_ops args : Wire.t Db_worker_effect.t =
        | Some (Wire.Array xs) | Some (Wire.List xs) -> xs
        | _ -> []
      in
+     let created_block_uuids =
+       match Cljs_map.get opts "cli/created-block-uuids" with
+       | Some (Wire.Array xs) | Some (Wire.List xs) -> xs
+       | _ -> []
+     in
      let operation_opts =
        Cljs_map.dissoc_list opts
          [ "affected-block-uuids"; "editor-row-uuids"; "pending-editor-info"
-         ; "return-updated-blocks?" ]
+         ; "return-updated-blocks?"; "cli/created-block-uuids" ]
      in
      let apply_started_at = perf_time_ms () in
      let operation_result = Outliner_op.apply_ops conn ops operation_opts in
+     let db_after = Conn.db conn in
      let applied_at = perf_time_ms () in
      let delta = Db_listener.take_outliner_op_delta perf_id in
      let listener_perf = Db_listener.take_outliner_op_perf perf_id in
@@ -293,7 +299,25 @@ let apply_outliner_ops args : Wire.t Db_worker_effect.t =
          | None -> Wire.Map []
      in
      let response =
-       [ (Wire.keyword "result", operation_result) ]
+       let result = [ (Wire.keyword "result", operation_result) ] in
+       match created_block_uuids with
+       | [] -> result
+       | _ ->
+           let ids =
+             List.map
+               (function
+                 | Wire.Uuid uuid ->
+                     (match Datascript.entid_ref db_after
+                              (Lookup_ref ("block/uuid", Uuid uuid)) with
+                      | Some id -> Wire.Int id
+                      | None -> Wire.Nil)
+                 | _ -> Wire.Nil)
+               created_block_uuids
+           in
+           (Wire.keyword "cli/created-block-ids", Wire.Array ids) :: result
+     in
+     let response =
+       response
        |> (fun m ->
           match delta with
           | Some d -> m @ [ (Wire.keyword "delta", d) ]
@@ -333,7 +357,9 @@ let apply_outliner_ops args : Wire.t Db_worker_effect.t =
        else response
      in
      Db_worker_effect.pure (Wire.Map response)
-   with e ->
+   with
+   | Outliner_op.Invalid_outliner_op message -> failwith message
+   | e ->
      (match notification_data e with
       | Some payload ->
           broadcast_notification payload;

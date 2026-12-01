@@ -1354,10 +1354,59 @@ let pending_tx_unresolvable db ~created (items : Wire.t list) : bool =
        | _ -> false)
     items
 
+let order_repair_items items =
+  items <> []
+  && List.for_all
+       (function
+         | Wire.Array (op :: _ :: Wire.Keyword "block/order" :: _)
+         | Wire.List (op :: _ :: Wire.Keyword "block/order" :: _) ->
+             op = Wire.keyword "db/add" || op = Wire.keyword "db/retract"
+         | _ -> false)
+       items
+
+let replay_order_repair repo (conn : conn)
+    (local_tx : Sync_client_op.pending_tx_row) items =
+  let db = Conn.db conn in
+  let orders =
+    List.filter_map
+      (function
+        | Wire.Array (Wire.Keyword "db/add" :: subject :: _)
+        | Wire.List (Wire.Keyword "db/add" :: subject :: _) ->
+            let entity_ref =
+              match subject with
+              | Wire.String uuid when Sync_state.uuid_string uuid ->
+                  Some (Lookup_ref ("block/uuid", Uuid (Datascript.Util.uuid_canonicalize uuid)))
+              | _ -> Db_transact.entity_ref_of_wire subject
+            in
+            Option.bind entity_ref
+              (fun ref_ ->
+                 Option.bind (Datascript.entid_ref db ref_)
+                   (fun e ->
+                      Datascript.find_datom db Eavt ~e ~a:"block/order" ()))
+        | _ -> None)
+      items
+  in
+  let fixes = Db_sync_order.dup_order_fix_ops db orders in
+  let resolved =
+    match fixes with
+    | [] -> []
+    | _ ->
+        let report =
+          Datascript.transact_conn conn fixes
+            ~tx_meta:[ "outliner-op", Keyword "fix"; "gen-undo-ops?", Bool false ]
+        in
+        normalize_tx_data report.db_after report.db_before report.tx_data
+  in
+  let tx = Wire.Array resolved in
+  if tx <> local_tx.tx then
+    Sync_client_op.update_local_tx_resolved repo local_tx.tx_id tx
+
 let replay_pending_entry repo (conn : conn)
     (local_tx : Sync_client_op.pending_tx_row) : unit =
   let db = Conn.db conn in
   match normalize_tx_data_for_rebase local_tx.tx with
+  | items when local_tx.outliner_op = Some "fix" && order_repair_items items ->
+      replay_order_repair repo conn local_tx items
   | _ :: _ as tx_data ->
       let replay_created = tx_self_created tx_data in
       if pending_tx_unresolvable db ~created:replay_created tx_data then
@@ -1370,19 +1419,35 @@ let replay_pending_entry repo (conn : conn)
           List.map (resolve_temp_id ~replay_created db) tx_data
           |> drop_cycle_parent_edges db
         in
-        ignore
-          (Db_transact.transact conn tx_data
-             [ ( "outliner-op"
-               , match local_tx.outliner_op with
-                 | Some o -> Keyword o
-                 | None -> Nil )
-             ; (* recorded tx-data already carries the original tx's
-                  pipeline effects — skip re-running them *)
-                "db-sync/replayed-tx-data?", Bool true ])
+        let tx_meta =
+          [ ( "outliner-op"
+            , match local_tx.outliner_op with
+              | Some o -> Keyword o
+              | None -> Nil )
+          ; "db-sync/replayed-tx-data?", Bool true ]
+        in
+        Option.iter
+          (fun (report : tx_report) ->
+             let hierarchy =
+               List.filter_map
+                 (fun (d : datom) ->
+                    if d.added && (d.a = "block/parent" || d.a = "block/page")
+                    then Some (Vector [ Keyword "db/add"; Ref d.e; Keyword d.a; d.v ])
+                    else None)
+                 report.tx_data
+             in
+             let fixups =
+               Db_sync_tx_sanitize.derive_block_page_fixups report.db_after
+                 hierarchy Int_set.empty
+               |> List.map Ds_wire.transit_of_value
+             in
+             if fixups <> [] then
+               ignore (Db_transact.transact conn fixups tx_meta))
+          (Db_transact.transact conn tx_data tx_meta)
   | [] -> ()
 
-(* Replays the pending queue verbatim, in order. An entry that can't
-   land whole on the current base defers — it stays pending and the
+(* Replays the pending queue in order. An entry that can't land on
+   the current base defers: it stays pending and the
    upload-time rebase pass decides whether its ops still produce a tx.
    Nothing here marks entries failed, so a single pass suffices. *)
 let replay_pending_txs repo (conn : conn) : unit =
