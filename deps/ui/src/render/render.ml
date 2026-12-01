@@ -123,7 +123,9 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
     | None ->
         (* The native text shaper preserves hard breaks within a text value.
            Separate inline children are laid out next to one another. *)
-        let allow_newlines = Platform.desktop && Option.is_none prefix in
+        let allow_newlines =
+          Platform.desktop && tag = "span" && Option.is_none prefix
+        in
         Render_inline.plain_text ~allow_newlines s
   in
   if tag = "div" then
@@ -196,7 +198,8 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
            katex slots) which a standard text node cannot admit *)
         D.el ~key:("btw-c-" ^ tag) ~tag ~style_class:cls ~attrs:wrap_attrs
           ((match prefix with Some p -> [ p ] | None -> [])
-           @ Render_inline.parse ~self ~display_math_row:`Text_width ?highlight s)
+           @ Render_inline.parse ~self ~display_math_row:`Text_width
+               ~hard_breaks:(Option.is_none prefix) ?highlight s)
 
 (* #..###### markdown heading at title start *)
 let heading_level s =
@@ -629,9 +632,19 @@ let content ?(heading : int option) ?(self = "") ?(wrap_attrs = [])
   else
     match lvl with
     | Some lvl ->
-        wrap ~tag:("h" ^ string_of_int lvl)
-          ~cls:"block-title-wrap as-heading" ~self ~wrap_attrs ~prefix
-          ?highlight rest
+        let heading_line =
+          wrap ~tag:("h" ^ string_of_int lvl)
+            ~cls:"block-title-wrap as-heading" ~self ~wrap_attrs ~prefix
+            ?highlight
+        in
+        (match (if Platform.desktop then String.index_opt rest '\n' else None) with
+         | None -> heading_line rest
+         | Some i ->
+             (* Master renders the text after the first break as block body. *)
+             let body = String.sub rest (i + 1) (String.length rest - i - 1) in
+             column ~grow:1. ~min_width:0 ~cross:`stretch
+               [ heading_line (String.sub rest 0 i)
+               ; wrap ~cls:"block-body" ~self ?highlight body ])
     | None ->
         if rest = "" then
           D.el ~key:"btw-empty" ~tag:"span"

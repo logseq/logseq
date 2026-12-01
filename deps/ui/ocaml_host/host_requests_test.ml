@@ -3039,28 +3039,49 @@ let () = with_test_entry (fun () ->
   Logseq_katex.register registry;
   Logseq_codemirror.register registry;
   Logseq_editor.register registry;
-  let title = "First line\nSecond line" in
   let app =
     Lui_app.create_with_extensions backend registry () (fun () () -> ())
       (fun _ _ _ ->
         Lui_elements.column
-          [ Render.content title
-          ; Render.content ("### " ^ title)
-          ; Render.content ~heading:2 title
+          [ Render.content "First line\nSecond line"
+          ; Render.content "### Markdown heading\nMarkdown body"
+          ; Render.content ~heading:2 "Property heading\nProperty body"
           ; Render.content "Before break\n**Bold after break**" ])
   in
   Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
     ignore (Lui_app.start app);
     ignore (Lui_app.flush app);
-    let matches text =
-      List.filter (fun id -> Lui_store.string_prop store id "text" = Some text)
+    let node text =
+      List.find_opt (fun id -> Lui_store.string_prop store id "text" = Some text)
         (Lui_store.preorder store)
     in
-    check "Native plain titles and headings retain both lines"
-      (List.length (matches title) = 3);
-    check "Native titles still render markup after a line break"
-      (List.exists (fun id -> Text_engine.inherited_weight store id = Some 700)
-         (matches "Bold after break")));
+    let layout = Lui_layout.create () in
+    Lui_layout.sync ~scale:1. ~width:800. ~height:600.
+      ~measure:(fun _ text _ _ ->
+        let lines = String.split_on_char '\n' text in
+        let longest = List.fold_left (fun acc line -> max acc (String.length line)) 0 lines in
+        Some (float_of_int longest *. 8., float_of_int (List.length lines) *. 24.))
+      layout store;
+    let rect id = Lui_layout.rect layout id in
+    let below first second weight =
+      match node first, node second with
+      | Some first, Some second ->
+          (match rect first, rect second with
+           | Some a, Some b ->
+               b.Lui_scene.y >= a.Lui_scene.y +. a.Lui_scene.h -. 0.01
+               && Text_engine.inherited_weight store second = weight
+           | _ -> false)
+      | _ -> false
+    in
+    check "A native plain title keeps the newline in one text value"
+      (Option.is_some (node "First line\nSecond line"));
+    check "A native title lays out formatted text below a hard break"
+      (below "Before break" "Bold after break" (Some 700));
+    List.iter (fun (heading, body) ->
+      check "Only the first line of a native heading uses heading typography"
+        (Option.bind (node heading) (Text_engine.inherited_weight store) = Some 600
+         && below heading body None))
+      [ "Markdown heading", "Markdown body"; "Property heading", "Property body" ]);
   print_endline "native multiline title text: OK")
 
 let () = with_test_entry (fun () ->

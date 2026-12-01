@@ -1877,31 +1877,34 @@ let highlight_segments ~query text : t list =
 
 type phrasing =
   | Inline of t
+  | Hard_break
   | Display_math of string
   | Styled of string * phrasing list
 
 let rec render_phrasing ~display_math_row = function
   | Inline element -> element
+  | Hard_break -> text ~value:"\n" []
   | Display_math tex ->
       katex_el ~display_row:display_math_row ~block:false ~display:true tex
   | Styled (tag, children) ->
       emph tag (List.map (render_phrasing ~display_math_row:false) children)
 
-(* A native emphasis box wraps its own children. Place each display
-   formula in the enclosing title flow, retaining the emphasis on the
-   adjacent runs. Web keeps the nested markup and uses KaTeX's block CSS. *)
-let rec lift_display_math = function
+(* Native emphasis boxes wrap their own children. Lift line boundaries
+   into the enclosing flow while preserving style on either side. *)
+let rec lift_flow_boundaries ~hard_breaks = function
   | Styled (_, []) as piece -> [ piece ]
   | Styled (tag, children) ->
       let rec split run rows = function
         | [] -> List.rev (flush run rows)
         | (Display_math _ as math) :: rest ->
             split [] (math :: flush run rows) rest
+        | Hard_break :: rest when hard_breaks ->
+            split [] (Hard_break :: flush run rows) rest
         | piece :: rest -> split (piece :: run) rows rest
       and flush run rows =
         match run with [] -> rows | _ -> Styled (tag, List.rev run) :: rows
       in
-      split [] [] (List.concat_map lift_display_math children)
+      split [] [] (List.concat_map (lift_flow_boundaries ~hard_breaks) children)
   | piece -> [ piece ]
 
 (* Size the column from its contents so the math rows share the same
@@ -1924,19 +1927,38 @@ let display_math_text_flow pieces =
   in
   column ~cross:`stretch (split [] [] pieces)
 
+let hard_break_text_flow render pieces =
+  let line run =
+    let children =
+      match run with [] -> [ text ~value:" " [] ] | _ -> render (List.rev run)
+    in
+    row ~flex_wrap:`wrap children
+  in
+  let rec split run lines = function
+    | [] -> List.rev (line run :: lines)
+    | Hard_break :: rest -> split [] (line run :: lines) rest
+    | piece :: rest -> split (piece :: run) lines rest
+  in
+  column ~cross:`stretch (split [] [] pieces)
+
 let rec parse ?(refs = []) ?(self = "") ?(table = false)
-    ?(display_math_row = `Inline) ?highlight s =
+    ?(display_math_row = `Inline) ?(hard_breaks = false) ?highlight s =
   let pieces = parse_phrasing ~refs ~self ~table ?highlight s in
   if not Platform.desktop || display_math_row = `Inline then
     List.map (render_phrasing ~display_math_row:false) pieces
   else
-    let pieces = List.concat_map lift_display_math pieces in
-    match display_math_row with
-    | `Text_width
-      when List.exists (function Display_math _ -> true | _ -> false) pieces
-        && List.exists (function Display_math _ -> false | _ -> true) pieces ->
-        [ display_math_text_flow pieces ]
-    | _ -> List.map (render_phrasing ~display_math_row:true) pieces
+    let pieces = List.concat_map (lift_flow_boundaries ~hard_breaks) pieces in
+    let render_line pieces =
+      match display_math_row with
+      | `Text_width
+        when List.exists (function Display_math _ -> true | _ -> false) pieces
+          && List.exists (function Display_math _ -> false | _ -> true) pieces ->
+          [ display_math_text_flow pieces ]
+      | _ -> List.map (render_phrasing ~display_math_row:true) pieces
+    in
+    if hard_breaks && List.exists (function Hard_break -> true | _ -> false) pieces
+    then [ hard_break_text_flow render_line pieces ]
+    else render_line pieces
 
 and parse_phrasing ~refs ~self ~table ?highlight s =
   let find = substring_finder s in
@@ -1982,6 +2004,7 @@ and try_match ~find ~refs ~self ~table s i :
   | '_' -> try_emphasis ~refs ~self ~table "_" s i
   | '$' -> try_math s i
   | '<' -> try_lt ~refs ~self ~table s i
+  | '\n' -> Some (Hard_break, 1, Rs_plain)
   | _ ->
     Option.map (fun (element, len, spec) -> Inline element, len, spec)
       (try_inline ~find ~refs ~self ~table s i)
@@ -2004,7 +2027,6 @@ and try_inline ~find ~refs ~self ~table s i =
   | '{' -> try_macro ~refs ~self ~table s i
   | ':' -> try_emoji s i
   | 'h' -> try_url s i
-  | '\n' -> Some (text ~value:"\n" [], 1, Rs_plain)
   | _ -> None
 
 (* [[page]] / [label]([[page]]) / [label](url) *)
