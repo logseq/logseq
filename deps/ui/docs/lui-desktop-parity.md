@@ -94,10 +94,11 @@ reported these AppKit frames in screen points as `(x, y, width, height)`.
 | Partly clipped | `(92, 352, 221, 28)` | `(92, 380, 221, 32)` |
 | Header out of view | `(80, 124, 0, 0)` | `(92, 352, 221, 16)` |
 
-At the partly clipped checkpoint, the header ended exactly where the first
-row began. Once the header scrolled away, the rows were still visible. The
-header and rows did not share a painted point, leaving accessibility hit
-ordering under a pinned header unverified.
+At the partly clipped checkpoint, the header's AppKit frame ended where
+the first row's frame began. Screenshots before and after scrolling show
+the header disappear while the rows remain visible. No test point fell
+within both reported frames, so accessibility hit ordering under a pinned
+header remains unverified.
 [Runtime evidence](https://app.devin.ai/sessions/080ddc2ca5e04e0e9b04ce829fb74951)
 
 The native flex pass keeps sticky nodes in flow, but the display geometry
