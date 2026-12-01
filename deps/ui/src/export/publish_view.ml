@@ -428,15 +428,14 @@ let toggle_pw ctx =
         ~on_submit:(fun _ -> submit ctx)
         []
   in
-  (* Keep the visibility control mounted so typing the first character
-     does not trigger a structural patch while the field has focus. *)
+  (* Keep the control mounted while typing. The disabled opacity takes
+     precedence over the base opacity, so hide the blank state there. *)
   row ~key:"pub-pw-wrap" ~cross:`center ~gap:8
     ~style_class:"ls-toggle-password-input"
     [ reactive ~equal:Bool.equal
         (fun visible -> pw_input ~key:"pub-pw" ~visible)
         (Signal.map (fun (s : pst) -> s.visible) st_sig)
-    ; Ui_parts.float_prop Lui_protocol.Opacity
-        ~value_signal:(Signal.map (fun active -> if active then 1. else 0.) has_password)
+    ; Ui_components.with_props [ Ui_components.Prop.disabled_opacity 0. ]
         (Ui_parts.prop_signal Lui_protocol.AccessibilityLabel
            (Signal.map (fun (s : pst) -> s.visible) st_sig)
            (fun v ->
