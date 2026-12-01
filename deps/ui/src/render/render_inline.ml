@@ -1928,7 +1928,9 @@ let display_math_rows pieces =
     | [] -> List.rev (flush run rows)
     | Display_math (tex, styles) :: rest ->
         let math =
-          row ~main:`center ~cross:`center ~margin_vertical:15
+          (* Web reserves a line box even for short equations. Match its
+             56 px minimum including margins while taller images size the row. *)
+          row ~main:`center ~cross:`center ~min_height:26 ~margin_vertical:15
             [ styled_formula tex styles ]
         in
         split [] (math :: flush run rows) rest
