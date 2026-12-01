@@ -155,13 +155,16 @@ let watch bot config tag =
     (* Start each poll after the previous one settles so a long-lived listener
        does not build a chain of pending effects. *)
     let step = Cli_effect.pure () >>= poll in
-    Cli_effect.on_any step (fun () -> loop ()) (Cli_effect.reject resolver)
+    Cli_effect.on_any step (fun () -> loop ()) (Cli_effect.wakeup resolver)
   in
   loop ();
-  Cli_effect.finally finished (fun () -> !stop_watching ())
+  Cli_effect.finally (finished >>= Cli_effect.error) (fun () -> !stop_watching ())
 
 let listen cli_config bot =
   let finished, resolver = Cli_effect.wait () in
+  let fail exn =
+    Cli_effect.wakeup resolver (Error (Error.make Error.Exception (Printexc.to_string exn)))
+  in
   let rec run ~started =
     let connected = ref started in
     let watch_graph =
@@ -180,9 +183,8 @@ let listen cli_config bot =
         let message = Printexc.to_string exn in
         if !connected then (
           warn bot ("Graph scan failed. Retrying in 5 seconds. " ^ message);
-          Cli_effect.on_any (Cli_effect.sleep 5_000.) (fun () -> run ~started:true)
-            (Cli_effect.reject resolver))
-        else Cli_effect.wakeup resolver (Error (Error.make Error.Exception message)))
+          Cli_effect.on_any (Cli_effect.sleep 5_000.) (fun () -> run ~started:true) fail)
+        else fail exn)
   in
   run ~started:false;
   finished
