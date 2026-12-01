@@ -4118,12 +4118,12 @@ let upload_file_snapshots files =
   match capture_asset_upload () with
   | Some upload
     when Ui_services.env_native_block_controls () || Option.is_some (Platform.pfs_handle ()) ->
-      let rec collect i acc = function
+      let rec collect acc = function
         | [] -> commit_uploaded_assets upload (List.rev acc)
         | file :: rest ->
-            let* block = save_one_asset upload ~first:(i = 0) file in
-            collect (i + 1) (match block with Some block -> block :: acc | None -> acc) rest in
-      ignore (collect 0 [] files |> Js.Promise.catch (fun error ->
+            let* block = save_one_asset upload ~first:(acc = []) file in
+            collect (match block with Some block -> block :: acc | None -> acc) rest in
+      ignore (collect [] files |> Js.Promise.catch (fun error ->
         Ui_services.log_error ("Asset upload failed", error);
         if asset_upload_current upload then
           Toast.error (I18n.t1 "ui/error-boundary-error" "asset-upload:failed");
