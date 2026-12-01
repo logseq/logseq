@@ -1722,6 +1722,17 @@ let test_plain_insert_input_keeps_uuids_after_blank_child () =
       check "blank child was retained" (title last_child_uuid = Some "");
       check "both requested UUIDs were used"
         (title first_uuid = Some "first title" && title second_uuid = Some "second title");
+      let parent =
+        match ent_at_uuid (db_of conn) parent_uuid with
+        | Some entity -> entity
+        | None -> Alcotest.fail "missing parent after raw insert"
+      in
+      let child_uuids =
+        Ldb.ref_ents parent "block/_parent" |> Ldb.sort_by_order |> List.map ent_uuid_of
+      in
+      Alcotest.(check (list string))
+        "new blocks follow the blank child in input order"
+        [ last_child_uuid; first_uuid; second_uuid ] child_uuids;
       match Sync_client_op.get_local_tx_entry test_repo tx_id with
       | Some entry ->
           check "single insert defaults to canonical history"
