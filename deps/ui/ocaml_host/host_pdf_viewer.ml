@@ -528,20 +528,40 @@ let button_names attrs =
   @ [ "popout"; "pager-space"; "prev"; "next"; "close" ]
 
 let button_width scale fit = function
-  | "pager-space" -> 58. *. scale *. fit
+  | "pager-space" -> 68. *. scale *. fit
   | "close" -> 48. *. scale *. fit
   | _ -> 28. *. scale *. fit
 
 let button_rects ctx attrs r =
   let s = ctx.Lui_paint.scale in
-  let names = button_names attrs in
-  let fit = Float.min 1. (r.w /. (430. *. s)) in
-  let size = 28. *. s *. fit in
-  let gap = 4. *. s *. fit in
+  let fit = 1. in
+  let size = 28. *. s in
+  let gap = 4. *. s in
+  let total_width names =
+    let widths = List.map (button_width s fit) names in
+    List.fold_left ( +. ) 0. widths +. (gap *. float_of_int (max 0 (List.length names - 1)))
+  in
+  let drop_priority =
+    [ "settings"; "annots"; "zoom-out"; "zoom-in"; "auto-fit"; "popout"; "area"; "highlight" ]
+  in
+  let remove_first name items =
+    let rec loop acc = function
+      | [] -> List.rev acc
+      | item :: rest when item = name -> List.rev_append acc rest
+      | item :: rest -> loop (item :: acc) rest
+    in
+    loop [] items
+  in
+  let rec responsive names =
+    let removable = List.find_opt (fun name -> List.mem name names) drop_priority in
+    if total_width names +. (16. *. s) <= r.w || removable = None then names
+    else responsive (remove_first (Option.get removable) names)
+  in
+  let names = responsive (button_names attrs) in
   let widths = List.map (button_width s fit) names in
-  let total = List.fold_left ( +. ) 0. widths +. (gap *. float_of_int (max 0 (List.length names - 1))) in
+  let total = total_width names in
   let y = r.y +. ((40. *. s -. size) /. 2.) in
-  let start = r.x +. r.w -. (8. *. s *. fit) -. total in
+  let start = r.x +. r.w -. (8. *. s) -. total in
   let rec place x remaining widths acc =
     match remaining, widths with
     | name :: rest, width :: width_rest ->
