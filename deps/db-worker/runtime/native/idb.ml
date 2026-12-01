@@ -6,50 +6,34 @@
 let kv_path () =
   let dir =
     match Runtime_env.env "LOGSEQ_WORKER_KV_DIR" with
-    | Some d -> d
-    | None -> "./.worker-kv"
+    | Some d when d <> "" -> d
+    | _ -> "./.worker-kv"
   in
   Filename.concat dir "kv-store.json"
 
-let kv_state : (string * Wire.t) list option ref = ref None
-
-let load_kv () =
-  match !kv_state with
-  | Some m -> Db_worker_effect.pure m
-  | None ->
-      Db_worker_effect.catch
-        (Db_worker_effect.bind (File_sys.read_text (kv_path ()))
-           (fun text ->
-             let m =
-               match Transit_codec.of_string text with
-               | Wire.Map kvs ->
-                   List.filter_map
-                     (fun (k, v) ->
-                       match Wire.as_string k with
-                       | Some ks -> Some (ks, v)
-                       | None -> None)
-                     kvs
-               | _ -> []
-             in
-             kv_state := Some m;
-             Db_worker_effect.pure m))
-        (fun _exn ->
-          kv_state := Some [];
-          Db_worker_effect.pure [])
+let load_kv path =
+  Db_worker_effect.catch
+    (Db_worker_effect.map
+       (fun text ->
+         match Transit_codec.of_string text with
+         | Wire.Map kvs ->
+             List.filter_map
+               (fun (k, v) -> Option.map (fun key -> key, v) (Wire.as_string k))
+               kvs
+         | _ -> [])
+       (File_sys.read_text path))
+    (fun _exn -> Db_worker_effect.pure [])
 
 let write_kv key value_opt =
-  Db_worker_effect.bind (load_kv ()) (fun m ->
+  let path = kv_path () in
+  Db_worker_effect.bind (load_kv path) (fun m ->
       let m =
         match value_opt with
         | Some v -> (key, v) :: List.remove_assoc key m
         | None -> List.remove_assoc key m
       in
-      kv_state := Some m;
       let wire = Wire.Map (List.map (fun (k, v) -> Wire.String k, v) m) in
-      Db_worker_effect.bind
-        (File_sys.mkdir_p (Filename.dirname (kv_path ())))
-        (fun () ->
-          File_sys.write_text (kv_path ()) (Transit_codec.to_string wire)))
+      File_sys.write_text_atomic path (Transit_codec.to_string wire))
 
 (* cljs kv-transit-writer "uint8array" handler — Uint8Array <-> vector
    of byte ints under a custom transit tag. *)
@@ -110,11 +94,11 @@ let get key =
                 | Some b -> Some ("b64:" ^ b64_encode b)
                 | None -> None))
       | None -> None)
-    (load_kv ())
+    (load_kv (kv_path ()))
 
 let set key value = write_kv key (Some (Wire.String value))
 let delete key = write_kv key None
-let keys () = Db_worker_effect.map (fun m -> List.map fst m) (load_kv ())
+let keys () = Db_worker_effect.map (fun m -> List.map fst m) (load_kv (kv_path ()))
 
 (* cljs idb/init! — no-op on file stores. *)
 let init () = Db_worker_effect.pure ()
@@ -128,7 +112,7 @@ let get_binary key =
            | Some b -> Some b
            | None -> Wire.as_string v)
       | None -> None)
-    (load_kv ())
+    (load_kv (kv_path ()))
 
 let set_binary key value =
   write_kv key

@@ -35,10 +35,8 @@
      reads via the browser's pfs in-memory fs seam; the native asset
      store is file-backed.
 
-   The keychain tests keep their cljs names: on native every owner
-   source uses the kv-file secret store (runtime/native/secret_store.ml
-   documents this as the CLI_E2E_TEST code path), so both tests assert
-   the same file-backed round-trip. *)
+   The keychain tests keep their cljs names. The native CLI E2E mode
+   uses the file-backed secret store for these round-trips. *)
 
 let check (name : string) (ok : bool) =
   Alcotest.(check bool) name true ok
@@ -75,6 +73,12 @@ let with_tmp_dir f =
   Fun.protect (fun () -> f dir)
     ~finally:(fun () -> ignore (File_sys.remove dir |> await))
 
+let with_file_secret_store f =
+  with_tmp_dir (fun kv_dir ->
+      with_env "LOGSEQ_WORKER_KV_DIR" (Some kv_dir) (fun () ->
+          with_env "LOGSEQ_OWNER_SOURCE" (Some "cli") (fun () ->
+              with_env "CLI_E2E_TEST" (Some "1") f)))
+
 (* ---------- platform_test.cljs ---------- *)
 
 (* (deftest kv-get-normalizes-undefined-to-nil-test ...) — js/undefined
@@ -87,8 +91,9 @@ let test_kv_get_normalizes_undefined_to_nil () =
 (* (deftest read-secret-text-normalizes-undefined-to-nil-test ...) —
    same normalize contract through the secret-store surface. *)
 let test_read_secret_text_normalizes_undefined_to_nil () =
-  check "missing secret is None"
-    (await (Secret_store.read ~key:"test-only-missing-secret") = None)
+  with_file_secret_store (fun () ->
+      check "missing secret is None"
+        (await (Secret_store.read ~key:"test-only-missing-secret") = None))
 
 (* ---------- platform_node_test.cljs ---------- *)
 
@@ -157,34 +162,35 @@ let test_node_platform_writes_text_atomically_and_deletes_files () =
       check "no .tmp- leftovers" (leftovers = []))
 
 (* (deftest node-platform-cli-owner-bypasses-keychain-in-cli-e2e-test ...)
-   — on native the kv file IS the secret store (no keychain binding), so
-   the test asserts the same observable round-trip through kv-get /
-   read-secret-text / delete. *)
+   — the opt-in native CLI store shares the ordinary KV values. *)
 let test_node_platform_cli_owner_bypasses_keychain () =
-  with_tmp_dir (fun kv_dir ->
-      with_env "LOGSEQ_WORKER_KV_DIR" (Some kv_dir) (fun () ->
-          await (Secret_store.save ~key:"secret-key" "secret-value");
-          check "kv-value" (await (Idb.get "secret-key") = Some "secret-value");
-          check "secret-value"
-            (await (Secret_store.read ~key:"secret-key")
-             = Some "secret-value");
-          await (Secret_store.delete ~key:"secret-key");
-          check "kv cleared" (await (Idb.get "secret-key") = None)))
+  with_file_secret_store (fun () ->
+      await (Secret_store.save ~key:"secret-key" "secret-value");
+      check "kv-value" (await (Idb.get "secret-key") = Some "secret-value");
+      check "secret-value"
+        (await (Secret_store.read ~key:"secret-key") = Some "secret-value");
+      with_tmp_dir (fun other_dir ->
+          with_env "LOGSEQ_WORKER_KV_DIR" (Some other_dir) (fun () ->
+              check "another root has no secret"
+                (await (Secret_store.read ~key:"secret-key") = None);
+              await (Secret_store.save ~key:"secret-key" "other-value");
+              check "another root has its own value"
+                (await (Idb.get "secret-key") = Some "other-value")));
+      check "reopening the first root restores its value"
+        (await (Secret_store.read ~key:"secret-key") = Some "secret-value");
+      await (Secret_store.delete ~key:"secret-key");
+      check "kv cleared" (await (Idb.get "secret-key") = None))
 
 (* (deftest node-platform-cli-owner-uses-keychain-when-keychain-present ...)
-   — native has no OS keychain; the kv file backs secrets on every
-   owner, so this asserts the same save/read/delete round-trip without
-   CLI_E2E_TEST set. *)
+   — exercise the same storage contract with the native CLI E2E backend. *)
 let test_node_platform_cli_owner_uses_keychain_when_present () =
-  with_tmp_dir (fun kv_dir ->
-      with_env "LOGSEQ_WORKER_KV_DIR" (Some kv_dir) (fun () ->
-          await (Secret_store.save ~key:"secret-key" "secret-value");
-          check "secret-value"
-            (await (Secret_store.read ~key:"secret-key")
-             = Some "secret-value");
-          await (Secret_store.delete ~key:"secret-key");
-          check "deleted value"
-            (await (Secret_store.read ~key:"secret-key") = None)))
+  with_file_secret_store (fun () ->
+      await (Secret_store.save ~key:"secret-key" "secret-value");
+      check "secret-value"
+        (await (Secret_store.read ~key:"secret-key") = Some "secret-value");
+      await (Secret_store.delete ~key:"secret-key");
+      check "deleted value"
+        (await (Secret_store.read ~key:"secret-key") = None))
 
 (* (deftest kv-store-preserves-uint8array-values-across-reloads-test ...)
    — Uint8Array <-> raw bytes; two reads emulate the second platform
