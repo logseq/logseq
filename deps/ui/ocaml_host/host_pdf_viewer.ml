@@ -671,6 +671,7 @@ let settings_ops ctx node_id frame attrs fg alpha =
   let outer = settings_frame ctx frame in
   let bg = if dark then color 39 39 42 245 else color 255 255 255 245 in
   let line = if dark then color 82 82 91 160 else color 199 199 199 180 in
+  let popup_fg = if dark then color 228 228 231 255 else color 63 63 70 255 in
   let theme_ops =
     List.concat
       (List.mapi
@@ -682,7 +683,7 @@ let settings_ops ctx node_id frame attrs fg alpha =
              | "dark" -> color 10 66 81 255
              | _ -> color 255 255 255 255
            in
-           let check_color = if theme = "dark" then color 255 255 255 255 else fg in
+           let check_color = if theme = "dark" then color 255 255 255 255 else popup_fg in
            rounded_fill line (r.w /. 2.) r alpha
            :: rounded_fill swatch ((r.w -. 2.) /. 2.)
                 (rect (r.x +. 1.) (r.y +. 1.) (r.w -. 2.) (r.h -. 2.)) alpha
@@ -701,7 +702,7 @@ let settings_ops ctx node_id frame attrs fg alpha =
              | _ -> attrs.automenu
            in
            let label_r = rect r.x r.y (r.w -. 36.) r.h in
-           label_ops ctx node_id label_r (label_of attrs name name) fg alpha @ switch_ops r on alpha)
+           label_ops ctx node_id label_r (label_of attrs name name) popup_fg alpha @ switch_ops r on alpha)
          flag_names)
   in
   solid_fill line outer alpha
@@ -793,7 +794,7 @@ let paint ctx store node frame =
             in
             let bg = if active then color 59 130 246 90 else color 0 0 0 0 in
             let chrome =
-              if name = "close" then label_ops ctx id br (button_label name) fg alpha
+              if name = "close" then label_ops ctx id br (label_of attrs "close" "Close") fg alpha
               else if name = "pager-space" then []
               else
                 icon_ops br
