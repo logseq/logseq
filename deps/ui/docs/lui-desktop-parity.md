@@ -184,13 +184,19 @@ HTTP 404 for the page. The production build restored a Keychain session
 created during diagnostic sign-in. The initial generic sign-in error remains
 unexplained. The test signed out and verified local cleanup.
 
-Linux and Windows still upload only the base image. Linux can build on the
-bundled PNG encoder, linked libjpeg and runtime-loaded libwebp. Windows can use
-WIC for PNG and JPEG, with a bundled WebP codec for consistent availability.
-Both ports need the same orientation, dimensions, format and upload checks as
-macOS. The public renderer also needs to advertise only uploaded variants with
-verified widths. This covers original-only clients and animated files, and avoids
-using a longest-edge cap as the width of an image with missing dimensions.
+Linux generates still-image variants with libpng, libjpeg and runtime-loaded
+libwebp. Little CMS converts embedded ICC colors to sRGB before scaling,
+matching the browser canvas color space. Linux publishes the first animation
+frame of APNG and animated WebP on the full image canvas, matching Chromium.
+For APNG, the IDAT image counts only if it is also the first animation frame.
+Pixels outside a partial first frame stay transparent. Neither a separate
+APNG poster nor a WebP animation background contributes pixels. The base URL
+uses the largest still variant. WebP falls back to the original if a required
+runtime library is missing.
+Windows still uploads only the base image. The public renderer needs to
+advertise only uploaded variants with verified widths. This covers original-only
+clients and files, and avoids using a longest-edge cap as the width of an image
+with missing dimensions.
 The original-image fallback at variant URLs was closed in
 [#14346](https://github.com/logseq/logseq/pull/14346) because it could serve
 images whose widths differed from their descriptors.
