@@ -5,8 +5,7 @@ module Lui_text = Host_platform.Text
 
 type ink = { r : int; g : int; b : int }
 
-(* Image resources load on worker domains. Serialize the raster pass so
-   concurrent math resources cannot race the font engine cache. *)
+(* Serialize rasterization and access to the PNG cache. *)
 let raster_mutex = Mutex.create ()
 
 let clamp255 v = max 0 (min 255 (int_of_float (v +. 0.5)))
