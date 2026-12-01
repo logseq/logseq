@@ -1470,6 +1470,61 @@ let with_test_entry run =
       Editor_state.st := previous; Editor_state.field_sigs_opt := fields;
       Settings_state.st := preferences) run)
 
+let () =
+  if Platform.is_mac () then with_test_entry (fun () ->
+    let store = Lui_store.create () in
+    let backend =
+      { backend_profile = profile MacOS GenericHost
+      ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) }
+    in
+    let registry = Lui_extension.registry () in
+    Logseq_el.register_all registry;
+    Logseq_katex.register registry;
+    Logseq_codemirror.register registry;
+    Logseq_editor.register registry;
+    let source = "file:///media/local-video.mp4" in
+    let uuid = "10000000-0000-4000-8000-000000000013" in
+    let block = { (Model.empty_block ~uuid ~title:"Video" ~is_page:false) with
+      block_asset_type = Some "mp4"; block_asset_url = Some source }
+    in
+    let app =
+      Lui_app.create_with_extensions backend registry () (fun () () -> ())
+        (fun _ _ _ ->
+           let button text = Lui_elements.button ~text ~on_press:ignore [] in
+           Lui_elements.column
+             [ button "Before"; Asset_dom.content_view uuid block; button "After" ])
+    in
+    let previous_control = !Asset_dom.on_native_media_control in
+    Fun.protect ~finally:(fun () ->
+      Asset_dom.on_native_media_control := previous_control;
+      ignore (Lui_app.dispose app)) (fun () ->
+      ignore (Lui_app.start app);
+      ignore (Lui_app.flush app);
+      let find key value =
+        List.find (fun id -> Lui_store.string_prop store id key = Some value)
+          (Lui_store.preorder store)
+      in
+      let media = find "src" source in
+      let transport = find "accessibility-label" (uuid ^ ".mp4") in
+      let before = find "text" "Before" and after = find "text" "After" in
+      let focusables () = Lui_focus.focusables store ~scope:None in
+      check "Tab must reach the local video transport before the next control"
+        (match focusables () with
+         | first :: second :: _mute :: [last] ->
+           first = before && second = transport && last = after
+         | _ -> false);
+      let activated = ref None in
+      Asset_dom.on_native_media_control := (fun id action -> activated := Some (id, action));
+      ignore (Lui_app.dispatch_event app (Press transport));
+      ignore (Lui_app.flush app);
+      check "Activating the transport must toggle the local video"
+        (!activated = Some (media, `Toggle));
+      Asset_dom.notify_local_media_failure media source;
+      ignore (Lui_app.flush app);
+      check "Tab must skip both controls after local video fails to open"
+        (focusables () = [before; after]);
+      print_endline "native local media keyboard focus: OK"))
+
 let test_published_url_refresh () =
   let module W = Wire in
   let previous_worker = !Runtime.worker and previous_read = !Runtime.read_model

@@ -442,6 +442,14 @@ let media_uses_webview ~is_video source =
 
 let on_native_media_control = ref (fun (_ : int) (_ : [ `Toggle | `Navigate of Lui_elements.navigation ]) -> ())
 
+let local_media_failed = ref (fun (_ : int) (_ : string) -> false)
+let local_media_failure_targets = Hashtbl.create 8
+
+let notify_local_media_failure id source =
+  Hashtbl.to_seq_values local_media_failure_targets
+  |> Seq.exists (fun disable -> disable id source)
+  |> ignore
+
 let http_video_fallback_targets = Hashtbl.create 8
 
 let activate_http_video_fallback id source =
@@ -478,6 +486,8 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
   let has_native_controls =
     using_native_video || (Platform.is_mac () && not (media_uses_webview ~is_video source))
   in
+  let local_controls = has_native_controls && not (macos_http_media source) in
+  let controls_disabled = Signal.state context.Lui_ui.ui_scheduler false in
   let media_node = ref 0 in
   let live_media_node () =
     Lui_runtime.canonical_node context.Lui_ui.ui_application !media_node
@@ -500,6 +510,21 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
         [] view_context view_parent
     in
     media_node := id;
+    if local_controls then begin
+      let scope = view_context.Lui_ui.ui_scope in
+      let disable target expected_source =
+        if expected_source = source && not (Signal.scope_is_disposed scope)
+           && target = live_media_node () then begin
+          Runtime.signal_set controls_disabled true;
+          true
+        end else false
+      in
+      Hashtbl.replace local_media_failure_targets id disable;
+      Signal.on_dispose scope (fun () ->
+        match Hashtbl.find_opt local_media_failure_targets id with
+        | Some current when current == disable -> Hashtbl.remove local_media_failure_targets id
+        | _ -> ())
+    end;
     (match mode with
      | Some mode when not using_native_video ->
       let scope = view_context.Lui_ui.ui_scope in
@@ -524,6 +549,9 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
       let controls_key = if is_video then "vd-controls-" else "au-controls-" in
       Lui_elements.button ~key:(controls_key ^ uuid)
         ~variant:`ghost ~padding:0 ~text:"" ~label
+        (* The player paints its error message inside the transport. *)
+        ~style:(Lui_elements.Slot_style.make ~disabled_opacity:1. ())
+        ~disabled_signal:(Signal.value controls_disabled)
         ~on_press:(fun () -> control `Toggle)
         ~on_navigate:(fun navigation -> control (`Navigate navigation))
         [ media ]
@@ -535,8 +563,11 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
     (* Reconciliation may retain the live player while rebuilding its controls.
        Read its state after the runtime maps this mount's IDs to the live IDs. *)
     Signal.enqueue_effect context.Lui_ui.ui_scheduler (fun () ->
-      if not (Signal.scope_is_disposed context.Lui_ui.ui_scope) then
-        Option.iter (Signal.set muted) (mute `Read));
+      if not (Signal.scope_is_disposed context.Lui_ui.ui_scope) then begin
+        if local_controls && !local_media_failed (live_media_node ()) source then
+          Signal.set controls_disabled true;
+        Option.iter (Signal.set muted) (mute `Read)
+      end);
     let label muted =
       I18n.t (if muted then "asset/unmute" else "asset/mute")
     in
@@ -546,6 +577,7 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
         (Lui_elements.icon_button ~key:"mute" ~variant:`ghost ~size:`icon
         ~width:28 ~height:28 ~padding:0 ~margin_right:6 ~margin_bottom:4
         ~label:(label false)
+        ~disabled_signal:(Signal.value controls_disabled)
         ~tooltip:(reactive label (Signal.value muted))
         ~foreground:"#fff" ~background:"rgba(255,255,255,0.14)"
         ~icon:(reactive

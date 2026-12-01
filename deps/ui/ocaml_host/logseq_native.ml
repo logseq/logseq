@@ -273,8 +273,16 @@ module Host_media = struct
   let open_state id state =
     if state.handle = -3 then begin
       (if Sys.win32 then open_windows_player id state else open_posix_player id state);
+      if state.handle = -1 && local_macos_source state.source then
+        Asset_dom.notify_local_media_failure id state.source;
       media_log "media open id=%d video=%b handle=%d audio=%b native-video=%b src=%s" id state.is_video state.handle (Option.is_some state.audio_player) (Option.is_some state.video_player) state.source
     end
+
+  let local_media_failed id source =
+    match Hashtbl.find_opt states id with
+    | Some state ->
+      state.source = source && state.handle = -1 && local_macos_source source
+    | None -> false
 
   let state_for id source is_video http_video =
     let now = Unix.gettimeofday () in
@@ -1769,6 +1777,7 @@ let () =
     { Lui_paint.paint = Host_media.paint_audio webviews };
   Asset_dom.on_native_media_control := Host_media.keyboard_control;
   Asset_dom.on_native_media_mute := Host_media.mute_control;
+  Asset_dom.local_media_failed := Host_media.local_media_failed;
   Lui_paint.register_extension ~identifier:"logseq-iframe"
     { Lui_paint.paint = Host_webviews.paint webviews };
   let measure_memo : (int * string * float * float, (float * float) option) Hashtbl.t =
