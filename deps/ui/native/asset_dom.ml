@@ -434,10 +434,13 @@ let macos_http_media source =
 
 let cleartext_macos_audio = macos_http_media
 
+let http_media_url source =
+  (String.length source > 8 && Str_util.starts_with_ci source "https://")
+  || (String.length source > 7 && Str_util.starts_with_ci source "http://")
+
 let media_uses_webview ~is_video source =
   (is_video || Platform.is_mac ())
-  && ((String.length source > 8 && Str_util.starts_with_ci source "https://")
-      || (String.length source > 7 && Str_util.starts_with_ci source "http://"))
+  && http_media_url source
   && (is_video || not (cleartext_macos_audio source))
 
 let on_native_media_control = ref (fun (_ : int) (_ : [ `Toggle | `Navigate of Lui_elements.navigation ]) -> ())
@@ -562,6 +565,12 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
   else base context parent
 
 let media_player ~uuid ~source ~label ~is_video b : Lui_elements.t =
+  let source =
+    if Platform.is_mac () then
+      let url = String.trim source in
+      if http_media_url url then url else source
+    else source
+  in
   let can_fallback =
     is_video && macos_http_media source
     && Option.fold ~none:false
