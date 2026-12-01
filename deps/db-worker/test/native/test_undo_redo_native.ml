@@ -1828,6 +1828,21 @@ let test_raw_input_inventory_and_additional_tx () =
         (Some (Printf.sprintf "[[%s]] #[[%s]] [[%s]]" page tag journal)) (query "block/title");
       check "journal uses the desktop default title"
         (Ldb.get_page (db_of conn) (String "Nov 11th, 2026") <> None);
+      let _, upper_tag = Outliner_page.create_bang conn "Foo"
+          ~opts:(fun () -> Outliner_page.create (db_of conn) "Foo" ~class_:true ()) () in
+      let upper_tag = Option.get upper_tag in
+      check "fixture contains distinct case-sensitive tags" (upper_tag <> tag);
+      check "fixture contains a same-name page and tag" (page <> upper_tag);
+      apply [ save "[[Foo]] #Foo #foo" ] "{}";
+      Alcotest.(check (option string)) "page syntax and exact-case hashtags keep distinct identities"
+        (Some (Printf.sprintf "[[%s]] #[[%s]] #[[%s]]" page upper_tag tag)) (query "block/title");
+      let block = Option.get (ent_at_uuid (db_of conn) source) in
+      let ref_uuids = Ldb.ref_ents block "block/refs" |> List.map ent_uuid_of in
+      check "both tags and the page are indexed as references"
+        (List.for_all (fun uuid -> List.mem uuid ref_uuids) [ page; upper_tag; tag ]);
+      let tag_uuids = Ldb.ref_ents block "block/tags" |> List.map ent_uuid_of in
+      Alcotest.(check (list string)) "only the two classes are stored as tags"
+        (List.sort String.compare [ upper_tag; tag ]) (List.sort String.compare tag_uuids);
       apply [ save "first"; save "second" ] (Printf.sprintf
           "{:additional-tx [[:db.fn/cas [:block/uuid %s] :block/title \"second\" \"after cut/paste\"]]}"
           (uuid_lit source));

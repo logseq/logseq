@@ -224,81 +224,80 @@ let resolve_input_refs conn parsed refs cached inline_ast =
         Option.iter (fun name -> Hashtbl.replace cached_tags name ref_)
           (Clj_value.map_get_str ref_ "block/title")) cached;
   if refs <> [] || Hashtbl.length cached_tags > 0 then
-    ignore (Gp_block.prewalk (fun form ->
-        (match Gp_block.get_page_reference form "markdown" with
-         | Some (String name) -> Hashtbl.replace names name ()
-         | _ -> ());
-        (match form with
-         | Vector [ String "Link"; data ] ->
-             (match Clj_value.map_get data "url" with
-              | Vector [ String "Search"; String target ]
-                when String.starts_with ~prefix:"#" target ->
-                  let name = Gp_text.page_ref_un_brackets
-                      (String.sub target 1 (String.length target - 1)) in
-                  Option.iter (fun ref_ -> hashtag_links := ref_ :: !hashtag_links)
-                    (Hashtbl.find_opt cached_tags name)
-              | _ -> ())
-         | _ -> ());
-        form) (Lazy.force inline_ast));
+    ignore (Gp_block.prewalk (function
+        | Vector (String "Tag" :: _) -> Nil
+        | form ->
+            (match Gp_block.get_page_reference form "markdown" with
+             | Some (String name) -> Hashtbl.replace names name ()
+             | _ -> ());
+            (match form with
+             | Vector [ String "Link"; data ] ->
+                 (match Clj_value.map_get data "url" with
+                  | Vector [ String "Search"; String target ]
+                    when String.starts_with ~prefix:"#" target ->
+                      let name = Gp_text.page_ref_un_brackets
+                          (String.sub target 1 (String.length target - 1)) in
+                      Option.iter (fun ref_ -> hashtag_links := ref_ :: !hashtag_links)
+                        (Hashtbl.find_opt cached_tags name)
+                  | _ -> ())
+             | _ -> ());
+            form) (Lazy.force inline_ast));
   List.iter (fun ref_ ->
       let parent = Clj_value.map_get ref_ "block/namespace" in
       Option.iter (fun name -> Hashtbl.replace ancestors name ())
         (Clj_value.map_get_str parent "block/name")) refs;
-  let resolved = Hashtbl.create 8 in
-  let refs =
+  let resolve_page ?uuid ~class_ name title =
+    Option.map (fun entity ->
+        Clj_value.map_assoc (input_ref_summary entity)
+          "block.temp/original-page-name" (String name))
+      (input_page conn ?uuid ~class_ title)
+  in
+  let page_refs =
     Endpoint_block.dedupe_refs (refs @ List.rev !hashtag_links)
     |> List.filter_map (fun ref_ ->
-        let store name value =
-          Hashtbl.replace resolved name value;
-          Some value
-        in
         match input_ref_name ref_, Clj_value.map_get_str ref_ "block/title" with
-        | Some name, Some title when Ldb.is_uuid_string title ->
-            store name (Vector [ Keyword "block/uuid"; Uuid title ])
+        | Some name, Some title when Hashtbl.mem class_names name ->
+            (* The extractor can combine a page link and a tag with the
+               same spelling. Keep the page lookup independent of tags. *)
+            if Hashtbl.mem names name then resolve_page ~class_:false name title
+            else None
+        | _, Some title when Ldb.is_uuid_string title ->
+            Some (Vector [ Keyword "block/uuid"; Uuid title ])
         | Some name, Some title when Outliner_core.new_page_ref ref_ ->
-            let class_ = Hashtbl.mem class_names name in
             let generated_parent =
               Option.fold ~none:false ~some:(Hashtbl.mem ancestors)
                 (Clj_value.map_get_str ref_ "block/name")
-              && not (Hashtbl.mem names title || class_)
+              && not (Hashtbl.mem names title)
             in
             if generated_parent then None
-            else
-              let uuid = Outliner_core.uuid_of_value ref_ in
-              Option.bind (input_page conn ?uuid ~class_ title) (fun page ->
-                  store name (Clj_value.map_assoc (input_ref_summary page)
-                      "block.temp/original-page-name" (String name)))
-        | Some name, _ -> store name ref_
+            else resolve_page ?uuid:(Outliner_core.uuid_of_value ref_) ~class_:false name title
         | _ -> Some ref_)
   in
   let inline_tags =
     List.map (fun tag ->
-        match Option.bind (input_ref_name tag) (Hashtbl.find_opt resolved) with
-        | Some resolved -> resolved
-        | None -> tag) inline_tags
-  in
-  (* Page names are case-insensitive, but tags have their own exact-case
-     inventory. Resolve the two spellings independently in the title. *)
-  let non_tag_names = Hashtbl.create 8 in
-  List.iter (fun ref_ ->
-      match input_ref_name ref_ with
-      | Some name when not (Hashtbl.mem class_names name) ->
-          Hashtbl.replace non_tag_names (Ldb.page_name_sanity_lc name) ()
-      | _ -> ()) refs;
-  let page_refs =
-    List.filter (fun ref_ ->
-        match input_ref_name ref_ with
-        | Some name when Hashtbl.mem class_names name ->
-            not (Hashtbl.mem non_tag_names (Ldb.page_name_sanity_lc name))
-        | _ -> true) refs
+        match input_ref_name tag, Clj_value.map_get_str tag "block/title" with
+        | _, Some uuid when Ldb.is_uuid_string uuid ->
+            Vector [ Keyword "block/uuid"; Uuid uuid ]
+        | Some name, Some title ->
+            resolve_page ?uuid:(Outliner_core.uuid_of_value tag) ~class_:true name title
+            |> Option.value ~default:tag
+        | _ -> tag) inline_tags
   in
   let title = Db_content.title_ref_to_id_ref ~replace_tag:false title page_refs in
   let title = List.fold_left (fun title tag ->
       match input_ref_name tag, Outliner_core.uuid_of_value tag with
-      | Some name, Some uuid -> Db_content.replace_tag_ref title name uuid
+      | Some name, Some uuid -> Db_content.replace_tag_ref ~caseless:false title name uuid
       | _ -> title) title inline_tags
   in
-  let parsed = Block_map.put parsed "block/tags" (Vector inline_tags) in
+  (* Hand the outliner resolved UUIDs so its title-based tag repair
+     cannot conflate pages and classes with the same name. *)
+  let by_uuid ref_ =
+    match Outliner_core.uuid_of_value ref_ with
+    | Some uuid -> Vector [ Keyword "block/uuid"; Uuid uuid ]
+    | None -> ref_
+  in
+  let parsed = Block_map.put parsed "block/tags" (Vector (List.map by_uuid inline_tags)) in
+  let refs = Endpoint_block.dedupe_refs (List.map by_uuid (page_refs @ inline_tags)) in
   Block_map.put parsed "block/title" (String title), refs
 
 let prepare_input_block conn parse_options block =
