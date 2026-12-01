@@ -12,17 +12,41 @@ let kv_path () =
   Filename.concat dir "kv-store.json"
 
 let load_kv path =
-  Db_worker_effect.catch
-    (Db_worker_effect.map
-       (fun text ->
-         match Transit_codec.of_string text with
+  try
+    match Unix.openfile path [ Unix.O_RDONLY; Unix.O_CLOEXEC ] 0 with
+    | exception Unix.Unix_error (Unix.ENOENT, _, _) -> Db_worker_effect.pure []
+    | fd ->
+        let input = Unix.in_channel_of_descr fd in
+        let text =
+          Fun.protect ~finally:(fun () -> close_in_noerr input) (fun () ->
+              In_channel.set_binary_mode input true;
+              In_channel.input_all input)
+        in
+        (match Transit_codec.of_string text with
          | Wire.Map kvs ->
-             List.filter_map
-               (fun (k, v) -> Option.map (fun key -> key, v) (Wire.as_string k))
-               kvs
-         | _ -> [])
-       (File_sys.read_text path))
-    (fun _exn -> Db_worker_effect.pure [])
+             Db_worker_effect.pure
+               (List.filter_map
+                  (fun (k, v) -> Option.map (fun key -> key, v) (Wire.as_string k))
+                  kvs)
+         | _ -> Db_worker_effect.error (Failure "Invalid native KV store"))
+  with exn -> Db_worker_effect.error exn
+
+let write_private_atomic path text =
+  let dir = Filename.dirname path in
+  Db_worker_effect.bind (File_sys.mkdir_p dir) (fun () ->
+      let tmp, output =
+        Filename.open_temp_file ~temp_dir:dir ~mode:[ Open_binary ] ~perms:0o600
+          ".kv-store-" ".tmp"
+      in
+      let replace =
+        try
+          Fun.protect ~finally:(fun () -> close_out_noerr output) (fun () ->
+              output_string output text;
+              close_out output);
+          File_sys.rename tmp path
+        with exn -> Db_worker_effect.error exn
+      in
+      Db_worker_effect.finally replace (fun () -> File_sys.remove tmp))
 
 let write_kv key value_opt =
   let path = kv_path () in
@@ -33,7 +57,7 @@ let write_kv key value_opt =
         | None -> List.remove_assoc key m
       in
       let wire = Wire.Map (List.map (fun (k, v) -> Wire.String k, v) m) in
-      File_sys.write_text_atomic path (Transit_codec.to_string wire))
+      write_private_atomic path (Transit_codec.to_string wire))
 
 (* cljs kv-transit-writer "uint8array" handler — Uint8Array <-> vector
    of byte ints under a custom transit tag. *)

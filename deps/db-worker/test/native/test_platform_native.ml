@@ -222,6 +222,21 @@ let test_get_on_binary_key_returns_b64_wrapped () =
               check "round-trip" (await (Idb.get_binary key) = Some value)
           | _ -> check "b64-wrapped binary" false))
 
+let test_kv_update_preserves_unreadable_state () =
+  with_tmp_dir (fun kv_dir ->
+      with_env "LOGSEQ_WORKER_KV_DIR" (Some kv_dir) (fun () ->
+          let path = Filename.concat kv_dir "kv-store.json" in
+          let invalid_transit = "not transit JSON" in
+          await (File_sys.write_text path invalid_transit);
+          let outcome =
+            Db_worker_effect.catch
+              (Db_worker_effect.map (fun () -> Ok ()) (Idb.set "new-key" "value"))
+              (fun exn -> Db_worker_effect.pure (Error exn))
+          in
+          check "update rejects existing invalid data" (Result.is_error (await outcome));
+          check "existing bytes survive the failed update"
+            (await (File_sys.read_text path) = invalid_transit)))
+
 (* ---------- sqlite ops ---------- *)
 
 let open_test_db name =
@@ -510,4 +525,6 @@ let cases =
     ; "asset-path-uses-encoded-graph-dir"
     , test_asset_path_uses_encoded_graph_dir
     ; "remove-vfs-clears-graph-resources"
-    , test_remove_vfs_clears_graph_resources ]
+    , test_remove_vfs_clears_graph_resources
+    ; "kv-update-preserves-unreadable-state"
+    , test_kv_update_preserves_unreadable_state ]
