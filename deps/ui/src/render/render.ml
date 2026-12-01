@@ -260,9 +260,8 @@ let src_block_with_save s =
           Buffer.contents buffer
         end else value
       in
-      let blank = String.trim value = "" in
       let separator =
-        if blank then ""
+        if value = "" then ""
         else if suffix <> "" && markdown_fence then line_separator
         else if suffix = ""
              || (String.length value > 0 && value.[String.length value - 1] = '\n')
