@@ -216,6 +216,7 @@ let title_editor (page : Model.page) : t =
   in
   let saving = ref None and select_on_save = ref false in
   let saved_title = ref page.page_title in
+  let select_after_refresh = ref false in
   let draft () = String.trim (Runtime.signal_get model_st).Edit_model.source in
   let finish_title_edit saved =
     saved_title := saved;
@@ -224,7 +225,8 @@ let title_editor (page : Model.page) : t =
       let value = draft () in
       if value <> "" && value <> saved then Some value
       else begin
-        discard ~select:!select_on_save ();
+        select_after_refresh := !select_on_save;
+        discard ();
         None
       end
   in
@@ -238,7 +240,10 @@ let title_editor (page : Model.page) : t =
         match page.page_uuid with
         | Some u when not page.page_built_in && value <> "" && value <> !saved_title ->
             select_on_save := select;
-            let write = Page_ops.rename ~finish_title_edit u value in
+            let after_refresh () =
+              if !select_after_refresh then Editor_actions.select_single u
+            in
+            let write = Page_ops.rename ~finish_title_edit ~after_refresh u value in
             saving := Some write;
             ignore
               (write
@@ -250,6 +255,10 @@ let title_editor (page : Model.page) : t =
                  saving := None;
                  Js.Promise.resolve ()));
             write
+        | Some u when !saved_title <> page.page_title ->
+            discard ();
+            Page_ops.refresh_renamed_title u ~after_refresh:(fun () ->
+              if select then Editor_actions.select_single u)
         | _ ->
             discard ~select ();
             Js.Promise.resolve ()

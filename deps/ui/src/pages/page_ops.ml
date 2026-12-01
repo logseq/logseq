@@ -42,16 +42,38 @@ let set_public uuid value =
   if repo () = graph then reload ();
   Js.Promise.resolve ()
 
-let rename ?(finish_title_edit = fun _ -> None) uuid new_title =
+let refresh_renamed_title uuid ~after_refresh =
+  let graph = repo () and hash = Ui_services.nav_hash () in
+  let uuid_route = Model.Page uuid in
+  if Runtime.route () <> uuid_route && Router.parse_hash () = uuid_route then begin
+    (* Commit the equivalent UUID route before selecting the title. A
+       navigation commit clears the previous page's selection. *)
+    let* () = Router.navigate uuid_route in
+    if repo () = graph && Runtime.route () = uuid_route
+       && Ui_services.nav_hash () = hash then after_refresh ();
+    Js.Promise.resolve ()
+  end else begin
+    reload ();
+    after_refresh ();
+    Js.Promise.resolve ()
+  end
+
+let rename ?(finish_title_edit = fun _ -> None) ?(after_refresh = fun () -> ()) uuid new_title =
   if String.trim new_title = "" then Js.Promise.resolve ()
   else
     let graph = repo () and route = Runtime.route ()
     and hash = Ui_services.nav_hash () in
-    let current_page = match (Runtime.model ()).Model.route_page with
-      | Some page -> page.Model.page_uuid = Some uuid
-      | None -> false in
-    (* Finish the editor transaction before refreshing data or replacing
-       the route, either of which can unmount the title editor. *)
+    let renamed_hash =
+      match route, (Runtime.model ()).Model.route_page with
+      | Model.Page _, Some { Model.page_uuid = Some current_uuid; _ }
+        when current_uuid = uuid -> Runtime.nav_hash ("#/page/" ^ uuid)
+      | _ -> hash
+    in
+    let current () =
+      let live_hash = Ui_services.nav_hash () in
+      repo () = graph && Runtime.route () = route
+      && (live_hash = hash || live_hash = renamed_hash)
+    in
     let rec write title =
       let* _ =
         Sdk_util.apply_ops_for_repo ~refresh:false graph
@@ -59,25 +81,17 @@ let rename ?(finish_title_edit = fun _ -> None) uuid new_title =
                        ; Wire.Array [ Wire.Uuid uuid; Wire.String title ] ] ]
           (Wire.Map [])
       in
+      (* Keep the current history entry resolvable after any accepted
+         write. Defer the route refresh until the draft editor closes. *)
+      if current () && Ui_services.nav_hash () <> renamed_hash then
+        Ui_services.nav_replace_hash renamed_hash;
       match finish_title_edit title with
       | Some newer_title -> write newer_title
       | None -> Js.Promise.resolve ()
     in
     let* () = write new_title in
-    if repo () <> graph || Runtime.route () <> route || Ui_services.nav_hash () <> hash
-    then Js.Promise.resolve ()
-    else begin
-      (* Master after-page-renamed!: when the current page was renamed,
-         replace-state to its uuid so the route stays resolvable. Reloading
-         the old title ref with accept_missing cleared route_page and made
-         the next undo report a false Owned_refresh_failed. *)
-      (match route with
-       | Model.Page _ when current_page ->
-           Ui_services.nav_replace_hash (Runtime.nav_hash ("#/page/" ^ uuid));
-           reload ()
-       | _ -> reload ());
-      Js.Promise.resolve ()
-    end
+    if current () then refresh_renamed_title uuid ~after_refresh
+    else Js.Promise.resolve ()
 
 let delete uuid =
   (* cljs delete-page! stays on the page route; page.cljs recycled?
