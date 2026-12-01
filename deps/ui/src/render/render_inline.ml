@@ -2007,6 +2007,9 @@ and try_match ~find ~refs ~self ~table s i :
   | '*' -> try_emphasis ~refs ~self ~table "*" s i
   | '_' -> try_emphasis ~refs ~self ~table "_" s i
   | '$' -> try_math s i
+  | '~' -> try_paired_style ~refs ~self ~table "~~" "del" "ed-strike" s i
+  | '^' -> try_paired_style ~refs ~self ~table "^^" "mark" "ed-hl" s i
+  | '=' -> try_paired_style ~refs ~self ~table "==" "mark" "ed-hl" s i
   | '<' -> try_lt ~refs ~self ~table s i
   | '\n' -> Some (Hard_break, 1, Rs_plain)
   | _ ->
@@ -2025,9 +2028,6 @@ and try_inline ~find ~refs ~self ~table s i =
   | '(' -> try_paren s i
   | '!' -> try_image s i
   | '`' -> try_code s i
-  | '~' -> try_strike ~refs ~self ~table s i
-  | '^' -> try_hl ~refs ~self ~table s i
-  | '=' -> try_eq ~refs ~self ~table s i
   | '{' -> try_macro ~refs ~self ~table s i
   | ':' -> try_emoji s i
   | 'h' -> try_url s i
@@ -2583,39 +2583,13 @@ and try_emphasis ~refs ~self ~table marker s i =
       Some (Styled (tag, children), j + len - i, Rs_wrapped (len, len, true, cls, false))
   | _ -> None
 
-(* ~~strike~~ *)
-and try_strike ~refs ~self ~table s i =
-  if Str_util.starts_at s i "~~" then
-    match find_sub s (i + 2) "~~" with
+(* ~~strike~~, ^^highlight^^ and ==highlight== *)
+and try_paired_style ~refs ~self ~table delim tag cls s i =
+  if Str_util.starts_at s i delim then
+    match find_sub s (i + 2) delim with
     | j when j > i + 2 ->
-        Some
-          ( emph "del" (parse ~refs ~self ~table (sub s (i + 2) (j - i - 2)))
-          , j + 2 - i
-          , Rs_wrapped (2, 2, true, "ed-strike", false) )
-    | _ -> None
-  else None
-
-(* ^^highlight^^ *)
-and try_hl ~refs ~self ~table s i =
-  if Str_util.starts_at s i "^^" then
-    match find_sub s (i + 2) "^^" with
-    | j when j > i + 2 ->
-        Some
-          ( emph "mark" (parse ~refs ~self ~table (sub s (i + 2) (j - i - 2)))
-          , j + 2 - i
-          , Rs_wrapped (2, 2, true, "ed-hl", false) )
-    | _ -> None
-  else None
-
-(* ==highlight== — markdown delimiter for the same mldoc Highlight *)
-and try_eq ~refs ~self ~table s i =
-  if Str_util.starts_at s i "==" then
-    match find_sub s (i + 2) "==" with
-    | j when j > i + 2 ->
-        Some
-          ( emph "mark" (parse ~refs ~self ~table (sub s (i + 2) (j - i - 2)))
-          , j + 2 - i
-          , Rs_wrapped (2, 2, true, "ed-hl", false) )
+        let children = parse_phrasing ~refs ~self ~table (sub s (i + 2) (j - i - 2)) in
+        Some (Styled (tag, children), j + 2 - i, Rs_wrapped (2, 2, true, cls, false))
     | _ -> None
   else None
 
@@ -2753,6 +2727,23 @@ and try_url s i =
     Some
       (external_link url [ D.txt url ], j - i, Rs_atomic (url, "ed-url")))
   else None
+
+(* Parse before separating heading and body. Newlines inside atomic
+   constructs (such as math) belong to the construct. *)
+let native_heading_lines ~self ?highlight s =
+  let pieces = parse_phrasing ~refs:[] ~self ~table:false ?highlight s
+    |> List.concat_map (lift_flow_boundaries ~hard_breaks:true) in
+  let render_heading = List.map (render_phrasing ~display_math_row:true) in
+  let rec split head = function
+    | [] -> render_heading (List.rev head), None
+    | Hard_break :: body ->
+        let body =
+          render_native_flow ~display_math_row:`Text_width ~hard_breaks:true body
+        in
+        render_heading (List.rev head), Some body
+    | piece :: rest -> split (piece :: head) rest
+  in
+  split [] pieces
 
 (* Edit-mode token scan over [s]: the same matcher table as [parse],
    returning positioned span tokens instead of elements (the element is

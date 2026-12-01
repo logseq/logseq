@@ -3047,7 +3047,8 @@ let () = with_test_entry (fun () ->
           [ Render.content "First line\nSecond line"
           ; Render.content "### Markdown heading\nMarkdown body"
           ; Render.content ~heading:2 "Property heading\nProperty body"
-          ; Render.content "Before break\n**Bold after break**" ])
+          ; Render.content "Before break\n**Bold after break**"
+          ; Render.content "### **Bold heading\nBold continuation**" ])
   in
   Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
     ignore (Lui_app.start app);
@@ -3082,7 +3083,10 @@ let () = with_test_entry (fun () ->
       check "Only the first line of a native heading uses heading typography"
         (Option.bind (node heading) (Text_engine.inherited_weight store) = Some 600
          && below heading body None))
-      [ "Markdown heading", "Markdown body"; "Property heading", "Property body" ]);
+      [ "Markdown heading", "Markdown body"; "Property heading", "Property body" ];
+    check "Emphasis that spans a heading break retains formatting on both lines"
+      (Option.bind (node "Bold heading") (Text_engine.inherited_weight store) = Some 900
+       && below "Bold heading" "Bold continuation" (Some 700)));
   print_endline "native multiline title text: OK")
 
 let () = with_test_entry (fun () ->
