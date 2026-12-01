@@ -358,7 +358,15 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
     if accessible_preview_bullet then
       (* The existing document click handler opens the block from this
          bullet. A link exposes the same target to AppKit's AXPress. *)
-      let title = String.trim b.Model.block_title in
+      let title =
+        Edit_runs.runs b.Model.block_title
+        |> List.filter_map (fun (run : Edit_runs.run) ->
+             match run.kind with
+             | Plain -> Some run.text
+             | Atomic when not (Wire.is_uuid_string run.display) -> Some run.display
+             | Atomic | Delim -> None)
+        |> String.concat "" |> String.trim
+      in
       let label = if title = "" then I18n.t "block/open" else title in
       fun ?background_signal ?data_attrs_signal children ->
         link ~key ~accessibility_identifier ~label ~url:"#" ~target:`self_
