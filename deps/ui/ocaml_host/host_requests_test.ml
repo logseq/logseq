@@ -13598,6 +13598,7 @@ let () = with_test_entry (fun () ->
     expect python_node "Undo groups Enter with adjacent typing" "if True";
     ignore (W.Ui.handle ui store rects (W.Input.Paste ":"));
     key W.Input.Return plain;
+    expect python_node "Enter indents after paste" python_body;
     key (W.Input.Other 29) ctrl;
     expect python_node "Undo of Enter preserves the preceding paste" "if True:");
   print_endline "native code indentation: OK")
