@@ -363,6 +363,8 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
         |> List.filter_map (fun (run : Edit_runs.run) ->
              match run.kind with
              | Plain -> Some run.text
+             | Atomic when List.mem "ed-br" (String.split_on_char ' ' run.cls) ->
+                 Some " "
              | Atomic when not (Wire.is_uuid_string run.display) -> Some run.display
              | Atomic | Delim -> None)
         |> String.concat "" |> String.trim
