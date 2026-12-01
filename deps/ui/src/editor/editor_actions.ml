@@ -4090,7 +4090,7 @@ let u8_of_binary s =
     s;
   u8
 
-let save_one_asset upload pfs ~first
+let save_one_asset upload ~first
     (f : Ui_services.file) =
   let repo = upload.upload_repo in
   let name = f.Ui_services.file_name in
@@ -4111,19 +4111,17 @@ let save_one_asset upload pfs ~first
   let u8 = u8_of_binary bin in
   let* checksum = Platform.sha256_hex u8 in
   check_asset_upload upload;
-  let dir = "/" ^ Platform.strip_db_prefix repo ^ "/assets" in
-  let* () = Platform.pfs_ensure_dir pfs dir in
-  check_asset_upload upload;
-  let* () = Platform.pfs_write_file pfs (dir ^ "/" ^ uuid ^ "." ^ ext) u8 in
+  let* () = Asset_store.write_asset ~repo ~name:(uuid ^ "." ^ ext) ~u8 in
   Js.Promise.resolve (Some (asset_block_map ~uuid ~title:(file_title name) ~ext ~size ~checksum))
 
 let upload_file_snapshots files =
-  match capture_asset_upload (), Platform.pfs_handle () with
-  | Some upload, Some pfs ->
+  match capture_asset_upload () with
+  | Some upload
+    when Ui_services.env_native_block_controls () || Option.is_some (Platform.pfs_handle ()) ->
       let rec collect i acc = function
         | [] -> commit_uploaded_assets upload (List.rev acc)
         | file :: rest ->
-            let* block = save_one_asset upload pfs ~first:(i = 0) file in
+            let* block = save_one_asset upload ~first:(i = 0) file in
             collect (i + 1) (match block with Some block -> block :: acc | None -> acc) rest in
       ignore (collect 0 [] files |> Js.Promise.catch (fun error ->
         Ui_services.log_error ("Asset upload failed", error);

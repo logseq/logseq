@@ -2090,19 +2090,35 @@ let () =
           (List.map (fun (k, v) -> jstr k ^ ":" ^ v) fields)
       ^ "}"
   in
+  let dom_target node =
+    if node > 0 then !Platform.event_target_of node else None
+  in
   let emit_dom name node fields =
     let fields =
-      match node > 0, !Platform.event_target_of node with
-      | true, Some target ->
+      match dom_target node with
+      | Some target ->
           (* DOM targets are capture-time objects. The platform event queue can
              run after press handlers have already replaced the target, so keep
              the snapshot with the event instead of resolving a live node later. *)
           fields @ [ ("target", Js.Json.stringify target) ]
-      | _ -> fields
+      | None -> fields
     in
     let body = dom_payload node fields in
     dbg "dom %s node=%d %s" name node body;
     Native_embed.platform_event (name ^ "\n" ^ body)
+  in
+  let emit_clipboard_paste node clipboard_data =
+    let fields = [ "clipboardData", clipboard_data ] in
+    let fields =
+      if node > 0 then ("nodeId", Js.Json.JNumber (float_of_int node)) :: fields
+      else fields
+    in
+    let fields = match dom_target node with
+      | Some target -> ("target", target) :: fields
+      | None -> fields
+    in
+    (* Clipboard image data stays in-process and out of JSON encoding and logs. *)
+    Native_embed.enqueue_platform_event "paste" (Js.Json.JObject fields)
   in
   let dom_root () =
     match Lui_store.root_ids store with
@@ -2560,8 +2576,13 @@ let () =
              let items = match Lui_shell.clipboard_read_format "application/logseq" with
                | Some logseq -> items @ ["application/logseq", logseq]
                | None -> items in
-             emit_dom "paste" target
-               [ ("clipboardData", Js.Json.stringify (Ui_dom_native.mime_clipboard_data items)) ]
+             let files =
+               if Host_platform.platform_code = 4 && target <> 0
+                  && Lui_store.kind store target = "extension:logseq-editor"
+               then Host_requests.linux_clipboard_files ()
+               else []
+             in
+             emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
          | _ -> ())
     end
   in

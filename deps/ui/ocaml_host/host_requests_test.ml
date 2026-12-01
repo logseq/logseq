@@ -9,6 +9,20 @@ let () =
 let check message condition = if not condition then failwith message
 
 let () =
+  if Sys.os_type = "Unix" then begin
+    let clipboard = String.concat "\r\n"
+      [ "# URI list"; "file:///tmp/caf%C3%A9%20%23.png"
+      ; "file://localhost/tmp/a%2520.webm"; "file://remote/tmp/clip.wav"
+      ; "https://example.com/clip.wav"; "file:///tmp/partial%00.wav"; "" ]
+    in
+    let expected = ["/tmp/café #.png"; "/tmp/a%20.webm"] in
+    check "File clipboard imports local paths and decodes their escaping once"
+      (Host_requests.clipboard_file_paths clipboard = expected
+       && Host_requests.clipboard_file_paths ~gnome:true ("cut\n" ^ clipboard) = expected
+       && Host_requests.clipboard_file_paths ~gnome:true clipboard = [])
+  end
+
+let () =
   let image =
     match Host_math.png_bytes ~dark:false ~tex:"x" ~display:false with
     | Some bytes ->

@@ -4843,6 +4843,23 @@ static void SDLCALL logseq_clipboard_png_cleanup(void *userdata) {
   free(payload);
 }
 
+CAMLprim value logseq_native_clipboard_read_sdl(value mime_v) {
+  CAMLparam1(mime_v);
+  CAMLlocal2(payload_v, some_v);
+  const char *mime = String_val(mime_v);
+  if (!SDL_HasClipboardData(mime)) CAMLreturn(Val_none);
+  size_t size = 0;
+  void *payload = SDL_GetClipboardData(mime, &size);
+  if (!payload || size == 0) {
+    SDL_free(payload);
+    CAMLreturn(Val_none);
+  }
+  payload_v = caml_alloc_initialized_string(size, payload);
+  SDL_free(payload);
+  some_v = caml_alloc_some(payload_v);
+  CAMLreturn(some_v);
+}
+
 CAMLprim value logseq_native_clipboard_write_png(value bytes_v) {
   CAMLparam1(bytes_v);
   size_t size = caml_string_length(bytes_v);
