@@ -771,6 +771,21 @@ all three kinds of derived edges while preserving the pasted content,
 property values, and direct asset link. The master comparison exercised
 transaction replay. [macOS runtime recording](https://app.devin.ai/sessions/1b270ce9732e481f869211815c018246?testRecording=cac073c3-bd07-4aee-a1d4-048c89e2120b)
 
+The master probe summarized its snapshots with the following output.
+The last assertion compares block UUIDs, child title, property values,
+and the direct asset link before Undo and after Redo.
+
+```text
+:canonical-ops [:insert-blocks] [:delete-blocks]
+:source-asset #uuid "f06aa50d-25bc-479e-b353-d7ce73844913"
+:columns [:phase :refs-per-block :total-refs :block/link]
+:ref-order [:root-refs :child-refs :link-refs]
+:after-paste [8 2 1] 11 #uuid "f06aa50d-25bc-479e-b353-d7ce73844913"
+:after-undo nil
+:after-redo [0 0 0] 0 #uuid "f06aa50d-25bc-479e-b353-d7ce73844913"
+:matched-non-derived-state true
+```
+
 ## Animated WebP and image sequences
 
 The native image service completes each URL load with one RGBA bitmap.
