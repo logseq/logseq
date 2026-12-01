@@ -47,27 +47,57 @@ let io_of_flow (flow : _ Eio.Flow.two_way) : io =
    tags that [Gluten_eio.Client.create] requires. *)
 let pump (type a) (module R : RUNTIME with type t = a) (t : a) (flow : io) =
   let open Eio in
-  let read_buffer = Bigstringaf.create 0x4000 in
+  let read_buffer = ref (Bigstringaf.create 0x4000) in
+  (* Limit input awaiting parser progress, independently of body size. *)
+  let max_pending_bytes = 64 * 1024 in
   let pending_off = ref 0 in
   let pending_len = ref 0 in
   let rec read_loop () =
     match R.next_read_operation t with
     | `Read when !pending_len > 0 ->
-        let consumed = R.read t read_buffer ~off:!pending_off ~len:!pending_len in
+        let consumed = R.read t !read_buffer ~off:!pending_off ~len:!pending_len in
         pending_off := !pending_off + consumed;
         pending_len := !pending_len - consumed;
         (* Response consumers run on fibers in the same loop. Let them
            drain delivered body data before observing socket EOF. *)
         Fiber.yield ();
+        (* An incomplete parser token can consume nothing. Retain it and
+           append socket input once the response consumer is ready. *)
+        if consumed = 0 && R.next_read_operation t = `Read
+        then read_more ()
+        else read_loop ()
+    | `Read -> read_more ()
+    | `Yield ->
+        let p, u = Promise.create () in
+        R.yield_reader t (fun () -> Promise.resolve u ());
+        Promise.await p;
         read_loop ()
-    | `Read ->
-        (match flow.read (Cstruct.of_bigarray read_buffer) with
+    | `Close ->
+        flow.shutdown `Receive
+  and read_more () =
+        if !pending_len = 0 then pending_off := 0;
+        let capacity = Bigstringaf.length !read_buffer in
+        if !pending_off + !pending_len = capacity then begin
+          let next_capacity =
+            if !pending_len < capacity then capacity
+            else if capacity < max_pending_bytes then capacity * 2
+            else failwith "Native HTTP response framing exceeds 64 KiB"
+          in
+          let next_buffer = Bigstringaf.create next_capacity in
+          Bigstringaf.blit !read_buffer ~src_off:!pending_off
+            next_buffer ~dst_off:0 ~len:!pending_len;
+          read_buffer := next_buffer;
+          pending_off := 0
+        end;
+        (match flow.read
+                 (Cstruct.of_bigarray ~off:(!pending_off + !pending_len) !read_buffer)
+         with
          | exception End_of_file ->
              let rec drain_eof () =
                match R.next_read_operation t with
                | `Read ->
                    let consumed =
-                     R.read_eof t read_buffer ~off:!pending_off ~len:!pending_len
+                     R.read_eof t !read_buffer ~off:!pending_off ~len:!pending_len
                    in
                    pending_off := !pending_off + consumed;
                    pending_len := !pending_len - consumed;
@@ -82,16 +112,8 @@ let pump (type a) (module R : RUNTIME with type t = a) (t : a) (flow : io) =
              in
              drain_eof ()
          | n ->
-             pending_off := 0;
-             pending_len := n;
+             pending_len := !pending_len + n;
              read_loop ())
-    | `Yield ->
-        let p, u = Promise.create () in
-        R.yield_reader t (fun () -> Promise.resolve u ());
-        Promise.await p;
-        read_loop ()
-    | `Close ->
-        flow.shutdown `Receive
   in
   let rec write_loop () =
     match R.next_write_operation t with
