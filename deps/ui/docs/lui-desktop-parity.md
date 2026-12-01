@@ -106,6 +106,9 @@ Chromium at Logseq master build `08b9489ecf` also keeps Recent visible
 while the rows scroll beneath it. AppKit point queries in Chromium can
 return the covered link or the header ancestor, depending on the point.
 
+Logseq enables native sticky placement for the left-sidebar group
+headers. Native flat-table pinned columns retain their previous behavior
+until table header and row clipping can be validated together.
 The native flex pass preserves the header's flow slot and the scroll
 extent. The nearest scrollport determines where the header pins, and
 the containing block limits its translation. Retained paint, scroll

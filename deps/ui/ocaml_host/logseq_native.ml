@@ -966,6 +966,15 @@ let () =
   let webview_overlay_epoch = ref 0 in
   let webview_overlay_cache = ref (-1, [], []) in
   let webview_stacking_cache = ref (-1, Hashtbl.create 16, []) in
+  let sidebar_sticky store id =
+    let has_class id cls =
+      match Lui_store.string_prop store id "style-class" with
+      | Some classes -> List.mem cls (String.split_on_char ' ' classes)
+      | None -> false in
+    has_class id "hd"
+    && (match Lui_store.parent store id with
+        | Some group -> has_class group "sidebar-content-group-inner"
+        | None -> false) in
   let sticky_above_embed store embed_id frame =
     let epoch, ranks, sticky = !webview_stacking_cache in
     let ranks, sticky =
@@ -976,7 +985,8 @@ let () =
         walk_visible_frames (fun id bounds ->
           incr rank;
           Hashtbl.replace ranks id !rank;
-          if Lui_store.string_prop store id "position" = Some "sticky" then
+          if Lui_store.string_prop store id "position" = Some "sticky"
+             && sidebar_sticky store id then
             sticky := (id, !rank, bounds) :: !sticky);
         webview_stacking_cache := (!webview_overlay_epoch, ranks, !sticky);
         ranks, !sticky
@@ -1422,8 +1432,9 @@ let () =
       ~renderer:renderer_live ~width:dw ~height:dh ~scale ()
   in
   host_cell := Some host;
-  Lui_host.set_scroll_offsets host ~epoch:(fun () -> Ui.scroll_epoch ui)
+  Lui_host.set_scroll_offsets host ~sticky:sidebar_sticky ~epoch:(fun () -> Ui.scroll_epoch ui)
     ~x:(Ui.scroll_offset_x ui) ~y:(Ui.scroll_offset ui);
+  Ui.set_presented_rect ui (Lui_host.presented_rect host);
   (Lui_host.scene host).Lui_scene.text <- Text_engine.scene_text_params;
   let store = Lui_host.store host in
   let code_editor_window_focused = ref true in
