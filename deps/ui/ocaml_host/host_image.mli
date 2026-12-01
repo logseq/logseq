@@ -10,6 +10,9 @@ type animation_info = { width : int; height : int; frames : int; plays : int }
 type frame = { pixels : bytes; duration : float }
 
 val animated_webp : bytes -> bool
+(* Decode only frame zero for a still export. The decoder closes before
+   publication and does not consume the live playback budget. *)
+val animated_webp_preview : bytes -> (Lui_scene.image, string) result
 val open_animation : bytes -> (animation * animation_info, string) result
 val next_frame : animation -> restart:bool -> (frame, string) result
 (* Release decoder storage while retaining the displayed canvas's reservation.

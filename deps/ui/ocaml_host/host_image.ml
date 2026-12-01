@@ -48,27 +48,40 @@ let rec reserve_animation bytes =
 let release_reservation bytes =
   ignore (Atomic.fetch_and_add animation_bytes (-bytes))
 
+let webp_dimensions encoded =
+  let width, height = webp_canvas encoded in
+  if width <= 0 || height <= 0 || width > max_canvas_bytes / 4 / height
+  then failwith "Animated WebP canvas exceeds the native size limit";
+  width, height, width * height * 4
+
+let animated_webp_preview encoded =
+  try
+    let width, height, canvas_bytes = webp_dimensions encoded in
+    let decoder, _, _ = webp_open encoded canvas_bytes in
+    let pixels, _ =
+      Fun.protect ~finally:(fun () -> webp_close decoder)
+        (fun () -> webp_next decoder false)
+    in
+    Ok (Lui_scene.new_image ~w:width ~h:height pixels)
+  with Failure message -> Error message
+
 let open_animation encoded =
   try
-    let width, height = webp_canvas encoded in
-    if width <= 0 || height <= 0 || width > max_canvas_bytes / 4 / height
-    then Error "Animated WebP canvas exceeds the native size limit"
+    let width, height, canvas_bytes = webp_dimensions encoded in
+    (* Budget the encoded copy, decoder canvases, decode scratch, and
+       the displayed and buffered frames. Never charge by frame count. *)
+    let decoder_bytes = Bytes.length encoded + 4 * canvas_bytes in
+    let reserved = decoder_bytes + canvas_bytes in
+    if not (reserve_animation reserved) then Error "Native animation memory budget exhausted"
     else
-      let canvas_bytes = width * height * 4 in
-      (* Budget the encoded copy, decoder canvases, decode scratch, and
-         the displayed and buffered frames. Never charge by frame count. *)
-      let decoder_bytes = Bytes.length encoded + 4 * canvas_bytes in
-      let reserved = decoder_bytes + canvas_bytes in
-      if not (reserve_animation reserved) then Error "Native animation memory budget exhausted"
-      else
-        match webp_open encoded canvas_bytes with
-        | decoder, frames, plays ->
-            Ok ({ decoder = Atomic.make (Available decoder); decoder_bytes;
-                  canvas_bytes = Atomic.make canvas_bytes; timestamp = 0 },
-                { width; height; frames; plays })
-        | exception exn ->
-            release_reservation reserved;
-            raise exn
+      match webp_open encoded canvas_bytes with
+      | decoder, frames, plays ->
+          Ok ({ decoder = Atomic.make (Available decoder); decoder_bytes;
+                canvas_bytes = Atomic.make canvas_bytes; timestamp = 0 },
+              { width; height; frames; plays })
+      | exception exn ->
+          release_reservation reserved;
+          raise exn
   with Failure message -> Error message
 
 let close_decoder animation decoder =

@@ -20,6 +20,7 @@ type owner={url:string;scope:Signal.scope;entry:decoded Resource.entry}
 type t={cache:decoded Resource.t;owners:(int,owner) Hashtbl.t;
   pending:(int,string) Hashtbl.t;visible:int -> bool;
   playing:(int,playback) Hashtbl.t;executor:Resource.executor;
+  animate_webp:bool;
   source:string -> Lui_resource_loaders.source;on_change:int -> unit;mutable disposed:bool}
 
 let source_of_url url =
@@ -65,7 +66,8 @@ let stop playback =
   playback.deadline <- None;
   Host_image.finish_animation playback.decoder
 
-let create ?executor ?(source=source_of_url) ?(visible=fun _ -> true) ~on_change () =
+let create ?executor ?(source=source_of_url) ?(visible=fun _ -> true)
+    ?(animate_webp=true) ~on_change () =
   let publish=ref (fun () -> invalid_arg "Image cache is not initialized") in
   let load_executor = Option.value executor ~default:Resource.executor_domain in
   let executor job = match executor with
@@ -83,7 +85,7 @@ let create ?executor ?(source=source_of_url) ?(visible=fun _ -> true) ~on_change
   let cache=Resource.create ~executor:load ~retire () in
   publish:=(fun () -> ignore (Resource.drain cache));
   {cache;owners=Hashtbl.create 16;pending=Hashtbl.create 8;visible;playing;executor;
-   source;on_change;disposed=false}
+   animate_webp;source;on_change;disposed=false}
 
 let detach retired id owner =
   (match Resource.state owner.entry with
@@ -99,12 +101,14 @@ let release t retired id =
       Hashtbl.remove t.owners id;
       detach retired id owner
 
-let decode task encoded =
+let decode ~animate_webp task encoded =
   if Resource.task_cancelled task then Error "cancelled"
   else if not (Host_image.animated_webp encoded) then
     Result.map (fun image -> Still image) (Host_image.decode encoded)
   else decode_animation (fun () ->
     if Resource.task_cancelled task then Error "cancelled"
+    else if not animate_webp then
+      Result.map (fun image -> Still image) (Host_image.animated_webp_preview encoded)
     else Result.bind (Host_image.open_animation encoded) (fun (decoder, info) ->
       let first =
         if Resource.task_cancelled task then Error "cancelled"
@@ -146,7 +150,7 @@ let sync_node t retired store id =
             let load task =
               match Loaders.bytes_of_source task source with
               | Error _ as error -> error
-              | Ok encoded -> decode task encoded
+              | Ok encoded -> decode ~animate_webp:t.animate_webp task encoded
             in
             let entry =
               Resource.request t.cache ~scope ~load

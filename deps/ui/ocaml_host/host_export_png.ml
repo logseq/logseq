@@ -122,7 +122,7 @@ let render (env : env) ~(target : [ `Page | `Block of string ]) ~transparent
                        synchronous behavior for the remaining job. *)
                     job ()
               in
-              Host_images.create ~executor ~visible:(fun _ -> true)
+              Host_images.create ~executor ~visible:(fun _ -> true) ~animate_webp:false
                 ~on_change:(fun _ -> ()) ()
             in
             (* prefer freshly preloaded bitmaps, fall back to whatever the
