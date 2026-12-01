@@ -39,8 +39,6 @@ let fill_rect image ink x0 y0 x1 y1 =
 let draw_mask image ink baseline pen bitmap =
   let bytes_per_pixel = if bitmap.Lui_text.color then 4 else 1 in
   let stride = bitmap.Lui_text.w * bytes_per_pixel in
-  (* CoreText returns RGBA, while Pango and DirectWrite return BGRA. *)
-  let red, blue = if Host_platform.is_macos then 0, 2 else 2, 0 in
   for yy = 0 to bitmap.Lui_text.h - 1 do
     for xx = 0 to bitmap.Lui_text.w - 1 do
       let offset = (yy * stride) + (xx * bytes_per_pixel) in
@@ -51,7 +49,7 @@ let draw_mask image ink baseline pen bitmap =
             let channel index =
               unpremultiply alpha (Bytes.get_uint8 bitmap.Lui_text.pixels (offset + index))
             in
-            channel red, channel 1, channel blue
+            channel 0, channel 1, channel 2
           else ink.r, ink.g, ink.b
         in
         blend_pixel image (int_of_float pen + bitmap.Lui_text.left + xx)
