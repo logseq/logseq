@@ -113,6 +113,11 @@ let rec await_idle () =
 let invoke1 t name a = invoke t name [ a ]
 let invoke2 t name a b = invoke t name [ a; b ]
 
+let recover_validation_error recover promise =
+  Js.Promise.catch (function
+    | Daemon_client.Validation_error _ -> recover ()
+    | error -> Js.Promise.reject error) promise
+
 (* wired by the app layer at boot *)
 let notify_worker_failure = ref (fun () -> ())
 

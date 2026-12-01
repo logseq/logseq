@@ -37,7 +37,7 @@ pin_git() {
 if [ -n "${LUI_SOURCE:-}" ]; then
   opam pin add --kind=git -y -n lui "$LUI_SOURCE"
 else
-  opam pin add -y -n lui git+https://github.com/logseq/lui.git#fc489ea6e582255e1525b6da076700589dc10382
+opam pin add -y -n lui git+https://github.com/logseq/lui.git#91203b530b4bc23d4d3530e35b5f14f6d262d9f6
 fi
 codemirror_source=git+https://github.com/logseq/codemirror-ml.git#b8e1c44069f928f92922c6b10594ee6212d101ea
 pin_git codemirror-ml "$codemirror_source"
@@ -50,8 +50,12 @@ pin_git melange-transit-native git+https://github.com/logseq/melange-transit.git
 pin_git melange-edn-core git+https://github.com/logseq/melange-edn.git#main
 pin_git melange-edn-melange git+https://github.com/logseq/melange-edn.git#main
 pin_git melange-edn-native git+https://github.com/logseq/melange-edn.git#main
-opam update lui ocaml-signal rrbvec melange-transit-core melange-transit-melange melange-transit-native melange-edn-core melange-edn-melange melange-edn-native
-opam upgrade -y lui ocaml-signal rrbvec melange-transit-core melange-transit-melange melange-transit-native melange-edn-core melange-edn-melange melange-edn-native
+if [ "${OPAM_INSTALL_LOCKED_PINS:-}" = 1 ]; then
+  : "${OPAM_PIN_LOCK:?OPAM_INSTALL_LOCKED_PINS requires OPAM_PIN_LOCK}"
+else
+  opam update lui ocaml-signal rrbvec melange-transit-core melange-transit-melange melange-transit-native melange-edn-core melange-edn-melange melange-edn-native
+  opam upgrade -y lui ocaml-signal rrbvec melange-transit-core melange-transit-melange melange-transit-native melange-edn-core melange-edn-melange melange-edn-native
+fi
 opam install -y lui codemirror-ml logseq-native-modes ocaml-signal rrbvec melange-webapi melange-fetch \
   melange-transit-core melange-transit-melange melange-transit-native \
   melange-edn-core melange-edn-melange melange-edn-native \

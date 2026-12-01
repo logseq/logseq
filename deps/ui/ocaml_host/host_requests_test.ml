@@ -1419,11 +1419,56 @@ let () = with_test_entry (fun () ->
        | _ -> false));
   print_endline "native keychain completion and Unicode account: OK")
 
+let test_display_math () =
+  let measure_title source =
+    let store = Lui_store.create () in
+    let backend =
+      { backend_profile = profile MacOS GenericHost
+      ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) }
+    in
+    let registry = Lui_extension.registry () in
+    Logseq_el.register_all registry;
+    Logseq_katex.register registry;
+    Logseq_codemirror.register registry;
+    Logseq_editor.register registry;
+    let app = Lui_app.create_with_extensions backend registry Model.initial
+      (fun model () -> model)
+      (fun _ _ _ -> Lui_elements.column [ Render.content source ])
+    in
+    Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+      ignore (Lui_app.start app);
+      ignore (Lui_app.flush app);
+      let layout = Lui_layout.create () in
+      Lui_layout.sync ~width:600. ~height:300.
+        ~measure:(fun _ text _ _ ->
+          Some (float_of_int (String.length text) *. 8., 24.)) layout store;
+      let rect prop matches =
+        List.find_map (fun id ->
+          match Lui_store.string_prop store id prop with
+          | Some value when matches value -> Lui_layout.rect layout id
+          | _ -> None) (Lui_store.preorder store) |> Option.get
+      in
+      let text content = rect "text" (fun value -> String.trim value = content) in
+      text "before", rect "url" (String.starts_with ~prefix:"logseq-math:"), text "after")
+  in
+  List.iter (fun source ->
+    let before, math, after = measure_title source in
+    check ("Display math should center between the title's text lines: " ^ source)
+      (before.y +. before.h <= math.y && math.y +. math.h <= after.y
+       && Float.abs (math.x +. math.w /. 2. -. 300.) < 1.))
+    [ "before $$x^2$$ after"
+    ; "before $$x^2$$ after {{youtube M7lc1UVf-VE}}" ];
+  let before, math, after = measure_title "**before $$x^2$$ after**" in
+  check "Display math inside emphasis should preserve the surrounding inline text"
+    (before.x +. before.w <= math.x && math.x +. math.w <= after.x
+     && before.w >= 47. && after.w >= 47.)
+
 let () = with_test_entry (fun () ->
   Platform.install_ui_services ~paints_caret:true ~assert_owner:Native_embed.assert_entry_owner
     ~request_flush:Runtime.flush
     ~dom:{Ui_dom_native.ops with by_id=(fun identifier -> !fixture_element_by_id identifier)}
     ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
+  test_display_math ();
   let zotero_config =
     Wire.Map
       [ ( Wire.String "research"
@@ -10199,6 +10244,66 @@ let () = with_test_entry (fun () ->
     check "Native graph page typography, colors and spacing" (!failures=[]);
     print_endline "native graph page theme typography and spacing: OK"))
 
+
+let () = with_test_entry (fun () ->
+  let previous_state = !Dialogs_state.st
+  and previous_focus = !Dialogs_state.focus_returns
+  and previous_flush = !Runtime.app_flush in
+  Dialogs_state.st := None;
+  Dialogs_state.focus_returns := [];
+  let store = Lui_store.create () in
+  let backend =
+    { backend_profile = profile MacOS GenericHost
+    ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) }
+  in
+  let app = Lui_app.create backend Model.initial (fun model () -> model)
+      (fun _ model _ -> Dialogs_view.render model) in
+  Fun.protect ~finally:(fun () ->
+    ignore (Lui_app.dispose app);
+    Dialogs_state.st := previous_state;
+    Dialogs_state.focus_returns := previous_focus;
+    Runtime.app_flush := previous_flush) (fun () ->
+    let flush () = ignore (Lui_app.flush app) in
+    Runtime.app_flush := flush;
+    ignore (Lui_app.start app);
+    let find prop value =
+      List.find (fun id -> Lui_store.string_prop store id prop = Some value)
+        (Lui_store.preorder store)
+    in
+    let dispatch event = ignore (Lui_app.dispatch_event app event); flush () in
+    let submitted = ref None and navigated = ref None in
+    let result, complete, _ = Js.Promise.pending () in
+    let invalid = "Invalid fixture source" in
+    let form : Dialogs_state.pdf_asset_form =
+      { title = "Original"; source = "file:///original.pdf"
+      ; pick_source = (fun _ -> ())
+      ; create = (fun ~current:_ ~title ~source ->
+          submitted := Some (title, source);
+          if source = "/missing.pdf" then Js.Promise.resolve (Error invalid)
+          else result)
+      ; on_created = (fun uuid -> navigated := Some uuid) }
+    in
+    Dialogs_state.open_pdf_asset form;
+    let title = find "accessibility-label" (I18n.t "asset/title-label") in
+    let source = find "accessibility-label" (I18n.t "asset/external-url-label") in
+    dispatch (TextChanged (title, "Edited PDF"));
+    dispatch (TextChanged (source, "/missing.pdf"));
+    dispatch (Submit source);
+    ignore (find "text" invalid);
+    dispatch (TextChanged (source, "/selected.pdf"));
+    dispatch (Submit source);
+    check "PDF asset retry submits the edited title and corrected source"
+      (!submitted = Some ("Edited PDF", "/selected.pdf"));
+    dispatch (Press (find "text" (I18n.t "ui/cancel")));
+    let replacement = { form with title = "Replacement" } in
+    Dialogs_state.open_pdf_asset replacement;
+    complete (Ok (Some "saved-asset"));
+    flush ();
+    check "A dismissed PDF asset submission cannot close or navigate from its replacement"
+      (!navigated = None
+       && Option.exists (fun active -> active == replacement)
+            (Dialogs_state.value ()).pdf_asset);
+    print_endline "native PDF asset form retry and dismissal: OK"))
 
 let () = with_test_entry (fun () ->
   let previous_model = !Runtime.read_model and previous_worker = !Runtime.worker

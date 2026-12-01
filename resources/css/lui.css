@@ -689,6 +689,11 @@ body {
     @apply ring-2 ring-ring ring-offset-2 ring-offset-background;
   }
 
+  .lui-toast-body {
+    overflow-wrap: anywhere;
+    touch-action: pan-y pinch-zoom;
+  }
+
   :where(.lui-toast-viewport:not(:hover):not(:focus-within) > .lui-toast:not(:last-child)) {
     margin-bottom: -3rem;
     transform: translateY(0.5rem) scale(0.96);

@@ -1674,7 +1674,7 @@ let () =
   let spatial_index () = Host_interaction.hit_index hit_cache
     ~store ~rects ~epoch:!hit_epoch in
   let component_input = ref false in
-  let window_position_epoch = ref 0 in
+  let window_screen_epoch = ref 0 in
   let on_component_input () = component_input := true in
   let editor_pointer = Host_requests.editor_pointer () in
   let fold_press = ref None in
@@ -2795,15 +2795,13 @@ let () =
              && not (Keyboard_capture.active ())
              && Ui.open_menu ui = 0 && Ui.overlay_top ui = 0 ->
           let focused = Ui.focused ui in
-          let rec pages_link id =
-            Option.exists (fun url ->
-              url = "#/all-pages" || String.starts_with ~prefix:"#/all-pages?" url)
-              (Lui_store.string_prop store id "url")
-            || Option.fold ~none:false ~some:pages_link (Lui_store.parent store id) in
+          let focus_on_pages_link =
+            Lui_store.find_identifier store Left_sidebar_view.all_pages_nav_id
+            |> Option.exists (fun id -> focused = id || Lui_query.is_desc store focused id) in
           let focus_on_table =
             focused = 0 || ((focused = scroll || Lui_query.is_desc store focused scroll)
                              && not (text_entry (Lui_store.kind store focused)))
-            || pages_link focused in
+            || focus_on_pages_link in
           if not focus_on_table then false
           else (match key with
             | Input.Home -> request 0.
@@ -3020,12 +3018,20 @@ let () =
         dbg "sdl event window=%d" event.window_id;
         metrics.event_count <- metrics.event_count + 1;
         (match event.kind with
-         | Sdl.Event.Display_changed | Sdl.Event.Window (Display_changed, _, _) ->
+         | Sdl.Event.Display_changed ->
+             update_replay_interval ();
+             if Host_platform.is_macos then begin
+               (* Display topology can change screen coordinates without
+                  changing the window's drawable size. *)
+               incr window_screen_epoch;
+               host_req_repaint := true
+             end
+         | Sdl.Event.Window (Display_changed, _, _) ->
              update_replay_interval ()
          | _ -> ());
         let backing_changed = match event.kind with
-          | Sdl.Event.Window (Moved, _, _) -> incr window_position_epoch; true
-          | Sdl.Event.Window ((Pixel_size_changed | Display_scale_changed | Display_changed), _, _) -> true
+          | Sdl.Event.Window ((Moved | Pixel_size_changed | Display_scale_changed | Display_changed), _, _) ->
+              incr window_screen_epoch; true
           | _ -> false in
         let input =
           if backing_changed then
@@ -3045,9 +3051,12 @@ let () =
         in
         let webview_handled = event.window_id = Sdl.get_window_id !win
           && Host_webviews.forward_sdl_event webviews ~hit_path:(fun ~x ~y -> dom_hit_path ~x ~y ()) e event in
-        if webview_handled then begin
+        if event.window_id = Sdl.get_window_id !win && event.kind = Sdl.Event.User 0x4c535750 then
+          emit_dom "ls:webview-press" 0 []
+        else if webview_handled then begin
           match input with
           | Some (Input.Button_down (x, y, button, clicks, mods)) ->
+            if button = Input.Left then emit_dom "ls:webview-press" 0 [];
             (* Let document listeners commit an outside editor without arming
                a Logseq pointer gesture owned by the embedded page. *)
             emit_dom "mousedown" (dom_hit ~x ~y ())
@@ -3552,6 +3561,8 @@ let () =
     Native_window.accessibility_publishing true;
     Fun.protect f ~finally:(fun () -> Native_window.accessibility_publishing false)
   in
+  let published_ax_frames = Hashtbl.create 64 in
+  let ax_view_geometry = ref None in
   let ax_bridge =
     if Host_platform.is_macos then begin
       let view, flipped = Native_window.install_accessibility (Sdl.get_window_id !win) in
@@ -3561,7 +3572,13 @@ let () =
         if flipped then r else Lui_ax.y_flip ~container_height:(float !win_h) r
       in
       let frame_of id =
-        Some (view_rect (ax_frame (ax_rect_node id)))
+        let frame = view_rect (ax_frame (ax_rect_node id)) in
+        (* Returning None leaves the bridge's existing frame untouched. *)
+        match Hashtbl.find_opt published_ax_frames id with
+        | Some previous when previous = frame -> None
+        | _ ->
+          Hashtbl.replace published_ax_frames id frame;
+          Some frame
       in
       let bridge = publish_accessibility (fun () ->
         Lui_ax.attach ~frame_of ~pressable:ax_pressable a11y view) in
@@ -3575,11 +3592,23 @@ let () =
     | None, None -> ()
     | _ ->
       let changed = match ax_bridge, ax_window with
-        | Some (bridge, _), _ -> publish_accessibility (fun () -> Lui_ax.sync bridge)
+        | Some (bridge, _), _ ->
+          (* AX stores screen coordinates. A window move or display change
+             can change them even when the view-relative boxes are equal. *)
+          let geometry = !window_screen_epoch, !win_w, !win_h, !scale_cell in
+          if !ax_view_geometry <> Some geometry then begin
+            ax_view_geometry := Some geometry;
+            Hashtbl.clear published_ax_frames
+          end;
+          let changed = publish_accessibility (fun () -> Lui_ax.sync bridge) in
+          List.iter (fun id ->
+            if Option.is_none (Lui_a11y.find a11y id) then
+              Hashtbl.remove published_ax_frames id) changed;
+          changed
         | None, Some bridge -> Lui_ax_windows.sync bridge
         | None, None -> [] in
       if Sys.win32 then update_ax_scale ();
-      let geometry = ax_geometry_epoch (), !window_position_epoch, !ax_scale in
+      let geometry = ax_geometry_epoch (), !window_screen_epoch, !ax_scale in
       let edit_label = I18n.t "editor/edit-block" in
       let edit_action_key = Lui_store.revision store, edit_label in
       if !ax_geometry <> Some geometry || changed <> [] then begin
@@ -4332,6 +4361,8 @@ let () =
     let sync_acts = Ui.store_changed ui store in
     if sync_acts <> [] then last_busy := t0;
     apply_actions sync_acts;
+    apply_actions (Ui.tick_toasts ui store
+      ~pointer_in_window:(Sdl.has_mouse_focus !win) ~now_ms:(perf_s () *. 1000.));
     (* store_changed's dead-focus cleanup may have cleared Ui.focused
        for a remounted ed-sink with no batch pending to re-arm it *)
     let webview_focused = Host_webviews.has_keyboard_focus webviews in
@@ -4559,6 +4590,11 @@ let () =
           | None -> timeout
           | Some _ -> min timeout
               (max 1 (int_of_float (ceil ((!caret_blink_deadline -. now) *. 1000.)))) in
+        let deadline = Ui.next_input_deadline ui in
+        let timeout =
+          if Float.is_finite deadline then
+            min timeout (max 1 (int_of_float (ceil (deadline -. now *. 1000.))))
+          else timeout in
         ignore (wait_event_timeout timeout)
     | None when not vsync ->
         frame_deadline := Renderer_metrics.next_deadline ~previous:!frame_deadline ~now;

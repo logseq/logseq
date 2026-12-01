@@ -120,6 +120,9 @@ let invoke t name args =
 let invoke1 t name a = invoke t name [ a ]
 let invoke2 t name a b = invoke t name [ a; b ]
 
+(* Browser editors already commit on blur and leave navigation to the browser. *)
+let recover_validation_error _ promise = promise
+
 let set_worker_fs worker =
   let portal = Comlink.new_portal worker in
   let install name =

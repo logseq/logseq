@@ -80,7 +80,7 @@ These differences are deliberate desktop-host behavior. They should not be count
 
 | Severity | Area | Current native behavior | Status |
 | --- | --- | --- | --- |
-| Medium | Accessibility tree | macOS application content is exposed through the AppKit accessibility tree; Linux exposes AT-SPI objects with live component bounds and editable text interfaces. The Windows SDL host exposes UI Automation through the window handle. | Basic editable-block activation, keyboard editing persistence, link-only secondary edit actions, and editor text/selection interfaces are implemented across macOS, Linux AT-SPI, and Windows UIA. Remaining gaps include the ordinary keyboard route to the Windows secondary action, hosted WebView2 IME validation, live read-only event nuances, native page-title draft persistence, GTK chooser lifetime, and hardware-backed Wayland validation. |
+| Medium | Accessibility tree | macOS application content is exposed through the AppKit accessibility tree; Linux exposes AT-SPI objects with live component bounds and editable text interfaces. The Windows SDL host exposes UI Automation through the window handle. | Basic editable-block activation, keyboard editing persistence, link-only secondary edit actions, and editor text/selection interfaces are implemented across macOS, Linux AT-SPI, and Windows UIA. Remaining gaps include the ordinary keyboard route to the Windows secondary action, first-click focus in cross-site WebView2 iframes, live read-only event nuances, native page-title draft persistence, GTK chooser lifetime, and hardware-backed Wayland validation. |
 | Medium | Code editing | Native code blocks now mount CodeMirror ML behind the platform textarea bridge. CodeMirror owns document state, selection and history; LUI supplies shaping, input, accessibility, caret reveal and scrolling. Native rendering includes default left line numbers and syntax colors from the native catalog covering the audited Logseq mode modules plus Elixir. | Basic editing, saving, undo/redo, Shift-Enter, line numbers, exact language selection, and syntax highlighting passed on macOS. The merged [#14240](https://github.com/logseq/logseq/pull/14240) target at `b1ff4b15cf8f46cdbb555c2aa92729f1bb491c53` also passed the full native host suite and isolated SDL/Metal checks for `/code` input, highlighting, line numbers, and focus restoration in both code and ordinary block editors. Native fold and decoration rendering, catalog-documented dialect and embedded-language differences, and UIA `SetValue` in the Windows code editor remain open. Windows native CodeMirror editing and highlighting passed on a packaged host. Ordinary block editors intentionally do not use CodeMirror ML. |
 | Medium | Query block layout | `/query` insertion, operator/filter completion, Apply, popup dismissal, and compact control geometry now match web closely; direct query-settings tooltips failed on web because the web backend resolved the trigger to inner icon content rather than the retained button. | Native tooltip behavior was fixed in [lui#422](https://github.com/logseq/lui/pull/422) and kept within the pointer-hit allocation budget in [lui#423](https://github.com/logseq/lui/pull/423); web direct-child trigger resolution is fixed in [lui#426](https://github.com/logseq/lui/pull/426). `task: Todo` still returns `No matched result` for a matching `TODO` block in both apps, so that is a shared query-semantics question rather than a native parity mismatch. |
 | Medium | Structured block clipboard | Native now transports `text/plain`, `text/html`, and `application/logseq` through the OS clipboard and prefers the structured payload on paste. | Fixed for platform transport and validated on Linux/macOS, including cross-process macOS pasteboard reads. Linux restart persistence depends on the desktop clipboard manager: in the validation environment the owner exit removed all formats. Structured paste inside comment drafts is fixed. Mixed `th`/`td` first-row table behavior is an intentional native enhancement: native synthesizes a legal Markdown header/separator instead of reproducing web/master output that may not form a valid Markdown table. |
@@ -95,7 +95,7 @@ These differences are deliberate desktop-host behavior. They should not be count
 | Medium | Remote-image redirect/private-network policy | Web/Electron uses ordinary browser image loading with no Logseq-level private-network or redirect restriction. Native libcurl validates only the initial URL against its documented public-host policy, then follows redirects internally without revalidating each hop. | Security/product decision required. Strictly revalidating every redirect closes the bypass but diverges from web for LAN/private images; matching web improves parity but weakens the existing native security boundary. Do not implement until that tradeoff is decided. |
 | Low | Online status | The Linux and macOS hosts sample active non-loopback interface addresses, emit `online`/`offline` transitions, and preserve the last good value if the OS interface read fails. The Windows SDL host reads the Windows Network List Manager connection state. | Linux runtime validation covered loopback-only, IPv4, IPv6-only, down, and no-address transitions. The macOS host build and tests passed. An app-local Windows probe dispatched both transition events. Live OS-level Windows connectivity transitions remain unverified. |
 | Low | Publish page/share URLs | Native now follows master's publish flow: it builds the page payload, uploads page assets and custom `logseq/publish.css`/`publish.js`, posts publish metadata, stores the returned published URL on the page, and supports unpublish. | Fixed in [#14317](https://github.com/logseq/logseq/pull/14317). Real macOS SDL/Metal validation passed against a loopback publish server with synthetic credentials and payloads. Production authentication and public-link access remain untested; narrow toast clipping and the empty-password eye icon remain cosmetic follow-ups. |
-| Medium | Math/KaTeX fidelity | Native rasterizes KaTeX into one image per formula. The inline display placement and labeled arrow spacing differ from Web. The bitmap lacks selectable terms and interior source offsets. | Chemistry and stretchy brace fixes merged in [#14321](https://github.com/logseq/logseq/pull/14321). See [the measured comparison](#math-and-katex-parity). |
+| Medium | Math/KaTeX fidelity | Native rasterizes KaTeX into one image per formula. The bitmap lacks selectable terms and interior source offsets. Operator limits can clip. | Merged fixes cover chemistry and stretchy braces ([#14321](https://github.com/logseq/logseq/pull/14321)), labeled arrow spacing and stacked delimiter fonts ([#14328](https://github.com/logseq/logseq/pull/14328)), and display placement in wrapping outline titles, headings, and video titles ([#14330](https://github.com/logseq/logseq/pull/14330)). Display math inside emphasis still stays inline. See [the measured comparison](#math-and-katex-parity). |
 | Low | CSS animation/transform behavior | Native disables CSS-transform icons and CSS animations. | Source-confirmed platform limitation; specific visual impact uncertain. |
 | Low | Comments | Native comment titles and comment draft input use the shared editor surface. | Comment-title editing, empty-block conversion, immediate full-width conversion rendering, post-conversion reply autofocus, and comment-list bottom scrolling are fixed and validated on real native hosts. Comment body painting is fixed in this branch: the top-trailing action alignment is now inside the reactive actions branch so reactive reconciliation cannot drop it and stretch the opaque action row over the comment text; real macOS validation confirmed visible timestamps/bodies and small trailing action geometry (`88x34` rather than the previous full-row overlay). |
 | Low | Content layout details | Native uses simplified hard-coded padding/margins and bottom spacing; web uses CSS container classes and bottom padding. Wide-mode max-width behavior itself is fixed in this branch. Collapsible-block disclosure caret visibility is fixed in this branch: native rows now use the same row-hover visibility contract instead of showing expanded carets at rest. Native block-row vertical pitch is fixed in this branch by moving the 2px vertical block-shell padding to typed props on all backends. | Disclosure caret behavior passes paired native/web validation: hidden at rest, visible on row hover, visible while collapsed, and collapse/expand clicks work. Real wide-mode validation showed native/web row pitch exactly matching (`28,29,27,28...25`), exact text-top alignment after browser chrome offset, continuous indent guides, and preserved collapse/edit hit-testing; nested bullet centroids remain about 1px higher relative to text in native. The shared flat outliner paints the 1px guide beside the 4px collapse rail so the rail's opacity affects only its hover paint. On macOS the guide lands 1px right of Chromium master. See [Outline and titlebar measurements](#outline-and-titlebar-measurements). |
@@ -205,14 +205,21 @@ Chromium refactor had applied 0.8 opacity to both the outer link and the
 navigation row, giving 0.64 at rest. The navigation row now supplies the
 single 0.8 factor, matching Chromium master.
 
+With that correction, the thresholded Pages ink starts at y=203 on Metal
+and y=202 on both Chromium builds. Screenshot coverage in light/dark was
+180.229/214.950 on Metal, 176.368/211.558 on Chromium refactor, and
+158.899/159.124 on Chromium master. All three had the same peak text color
+in each theme. The master and refactor coverage estimates describe their
+respective rendered paths.
+
 Recompositing the five Pages glyphs from the native atlas with the scene
 foreground, row opacity and backdrop reproduced all 2,352 screenshot
 pixels in the two label crops. The masks sum to 180.188 (light) and
 215.024 (dark) full-opacity pixels before final output rounding. The
-coverage difference against Chromium is already present in the masks.
-The bundled Inter and Web Inter assets have matching glyph outlines and
-font metrics. This check covers the label at 1× on macOS. The CoreText
-mask generation and bitmap atlas remain in use.
+difference in coverage is already present in the native masks for this
+sample. The bundled Inter and Web Inter assets have matching glyph
+outlines and font metrics. This check covers the label at 1× on macOS.
+The CoreText mask generation and bitmap atlas remain in use.
 
 The mixed h2-to-h3 ink gap stayed at 22px in both renderers. The mixed
 h3-to-h2 gap stayed at 15px in native light and 14px in native dark,
@@ -286,13 +293,15 @@ Follow-up runtime results:
 - Windows link-only edit entry merged in [#14295](https://github.com/logseq/logseq/pull/14295) as `52e59af0f6`, using [LUI #469](https://github.com/logseq/lui/pull/469) at `cc9c8b76`. On the final clean Windows package (`5410c81937` / `cc9c8b76`), an external UI Automation client navigated a link-only block through the link's default Invoke action, invoked the separate nonfocusable **Edit block** companion control, typed in the resulting editor, and confirmed persistence. ControlViewWalker found the companion beside the hyperlink, and negative mixed-content cases did not expose it. Narrator scan mode reached and activated the companion twice on merged `55ea57e859`; ordinary Tab/Shift+F10 keyboard reachability and spoken output remain unverified because ordinary navigation does not focus the companion and the validation VM had no audio endpoint.
 - On macOS SDL/Metal, [#14274](https://github.com/logseq/logseq/pull/14274) added VoiceOver's **Edit block** action for blocks that contain a single link. On PR head `426d1a8350`, VoiceOver listed **Edit block**, invoking it focused the original Markdown, and adding ordinary text removed the action while preserving standard link activation. A separate navigation retest used the same isolated page-link fixture before the merge (Logseq `624475ed8a`, LUI `c911ab98`) and at the merge (Logseq `6f74a9af6e`, LUI `ae2353d7`). With the Quartz hover preview open and VoiceOver focused on the source AXLink, one VO+Space left the preview open and the journal route unchanged on both builds. After moving the pointer away to close the preview, VO+Space opened the target page on the merged build. The pre-merge build stayed in the journal. [Runtime evidence](https://app.devin.ai/sessions/080ddc2ca5e04e0e9b04ce829fb74951)
 - The macOS hover-preview accessibility fix merged as `55ea57e859` in [#14298](https://github.com/logseq/logseq/pull/14298). On the tested SDL/Metal PR head `f765ad4c` with LUI `0a47d982`, both VO+Space and direct AXPress on the source AXLink opened the full Quartz page and closed its hover preview with the pointer held in place. In the same isolated graph on baseline `7fa9d06a` with the same SDK, the preview covered the source link's center and the host's pointer hit test dropped its AXPress. Chromium on `7fa9d06a` opened the preview below the source and navigated through VO+Space on retry, direct AXPress, and Enter. Chromium on master `08b9489e` also opened the preview below the source and focused the preview's AXGroup. The source anchor lacked an href and exposed no source AXLink for the equivalent AXPress. On both tested native revisions, accessibility navigation with the preview closed lost uncommitted page-title drafts. [Runtime evidence](https://app.devin.ai/sessions/080ddc2ca5e04e0e9b04ce829fb74951)
-- Windows native inline IME composition merged in [#14305](https://github.com/logseq/logseq/pull/14305) as `199fcd3149`. The exact packaged candidate `ac879ee7ed` with LUI `cc9c8b76` passed Microsoft Japanese IME inline preedit, candidate placement at a wrapped caret, cancellation, blur, and single insertion of printable keys and commits. External UI Automation verified the committed text and both read-only transitions. Explicit `SDL_IME_IMPLEMENTED_UI` launcher settings still take precedence. Hosted WebView2 IME remains unverified because the validation fixture did not mount its local textarea or child window.
+- Windows native inline IME composition merged in [#14305](https://github.com/logseq/logseq/pull/14305) as `199fcd3149`. The exact packaged candidate `ac879ee7ed` with LUI `cc9c8b76` passed Microsoft Japanese IME inline preedit, candidate placement at a wrapped caret, cancellation, blur, and single insertion of printable keys and commits. External UI Automation verified the committed text and both read-only transitions. Explicit `SDL_IME_IMPLEMENTED_UI` launcher settings still take precedence. On the merged build, giving the iframe fixture a measurable parent mounted its WebView2 overlay. The hosted textarea passed Japanese IME preedit, candidate placement, and single insertion of ASCII and the IME commit.
+- Windows WebView2 first-click focus remains open. Evergreen `158.0.4370.45` reproduced it in an isolated Logseq `728d6e2d7c` package with LUI `18417af4f1` and in a plain Win32 WebView2 host independent of Logseq, LUI, and SDL. In the plain host, the iframe wrapper at `http://localhost:8765` loaded the textarea from `http://127.0.0.1:8765`. After one click, the textarea logged focus then blur and lost the next keystroke. Changing only the parent hostname to `127.0.0.1` retained focus in two trials. Direct navigation to the textarea also passed. Those trials used fresh browser profiles, and external UI Automation checked textarea focus and value only after typing. The browser-internal blur trigger and a safe production fix remain unconfirmed. [Runtime evidence](https://app.devin.ai/sessions/978d91b67ac346efb4ea87a40102afc2?testRecording=e7e886ab-b9ba-4e1c-8791-6c1d448d3a7d)
 - Linux AT-SPI block edit entry merged as `01efaf2440` in [#14275](https://github.com/logseq/logseq/pull/14275), using [LUI #463](https://github.com/logseq/lui/pull/463). The final PR head `e9884e8613` passed Ubuntu and macOS CI. The Linux native build, host tests, and 24 focused LUI bridge tests also passed. In isolated SDL/X11 graphs, a pyatspi client activated an ordinary block and a plain-text heading, and keyboard edits persisted to the correct blocks. Date and tag labels and zero-width placeholders retained their static text interfaces. A separate libatspi probe observed the Action interface change on the same object across enable and disable transitions.
 - Linux block-editor Text and EditableText merged as Logseq `2a7d414b15` with LUI `687d9d6b21`. The isolated Xvfb and private D-Bus run verified Unicode ranges, hard and wrapped lines, visible geometry, caret, selection, all six EditableText operations, and interface changes on the same object after blur and focus. Partial edits inside a collapsed reference were rejected. Literal `[[` survived, native typing replaced an AT-SPI selection, and an immutable SQLite read verified the saved text in the source block. Hardware-backed Wayland and real desktop IME remain unverified. [Logseq #14280](https://github.com/logseq/logseq/pull/14280) · [LUI #464](https://github.com/logseq/lui/pull/464)
 - Linux AT-SPI exposes **Edit block** for single-link blocks after Logseq `b2831190b5`. The isolated Xvfb and pyatspi run verified default activation, action ordering, and editor focus with persisted edits for the original blocks. The action disappeared after adding text around a link. The focused Linux build and host tests passed on PR head `346d6573fd`, which pins LUI `fffd1391c5`. The runtime SDK candidate had the same source tree as that pin. [Logseq #14287](https://github.com/logseq/logseq/pull/14287) · [LUI #467](https://github.com/logseq/lui/pull/467)
 - On the post-merge Linux X11 host, a full Logseq Cloze answer passed pyatspi unchecked→checked→unchecked while preserving independent activation of a nested page link and a graph-relative PDF asset. In the same fixture, an absolute `file://` PDF link failed through both AT-SPI activation and pointer input.
 - The absolute local PDF fix merged as `8ba408048b56` in [#14300](https://github.com/logseq/logseq/pull/14300). In the isolated Linux SDL3/X11 PR validation, plain, percent-encoded, and `localhost` file URIs rendered page 1 through both pointer input and AT-SPI activation. The graph-relative control rendered before and after the fix. The absolute PDF supported zoom and page navigation. At that revision, annotation controls required a backing graph asset; [#14318](https://github.com/logseq/logseq/pull/14318) added a registration flow that can create that backing asset for an absolute local PDF.
-- Absolute local PDF annotation registration merged as `d21085bd72` in [#14318](https://github.com/logseq/logseq/pull/14318). Native now derives the PDF filename, reuses an existing external asset for equivalent local references (including Electron's asset-protocol wrapper), or prompts before registering a graph-backed external Asset without copying the PDF. After registration it navigates to the asset page so master-compatible text and area annotations can be created and reopened. Linux SDL/X11 validation passed cold-start reopen, deduplication, Electron-wrapped URLs, encoded filenames, text/area highlight creation, and annotation-link navigation. Master's external-asset dialog additionally offers editable title/URL fields and an Electron file picker; native currently uses a confirmation with a derived title and URL, so that form-level UX remains a documented follow-up. Windows validation remains platform-specific follow-up evidence.
+- Absolute local PDF annotation registration merged as `d21085bd72` in [#14318](https://github.com/logseq/logseq/pull/14318). Native reuses an existing external asset for equivalent local references, including Electron's asset-protocol wrapper. After registration it navigates to the asset page so master-compatible text and area annotations can be created and reopened. Linux SDL/X11 validation passed cold-start reopen, deduplication, Electron-wrapped URLs, encoded filenames, text and area highlight creation, and annotation-link navigation.
+- Native Create asset offers editable title and URL fields with the current PDF as the default and a platform file picker for choosing another PDF. The form accepts readable local PDFs by absolute path or file URL. The graph Asset links to the original file.
 - Focused Wayland WPE embeds receive SDL text input after [Logseq #14270](https://github.com/logseq/logseq/pull/14270) and [LUI #460](https://github.com/logseq/lui/pull/460). The merged path passed under software Weston with injected SDL events. Hardware-backed Wayland and event ordering with a real desktop IME remain unverified.
 
 ## Math and KaTeX parity
@@ -327,7 +336,7 @@ starts. The source PNG's edge pixels were not directly measured.
 [QuickJS layout](../native/katex_layout.js) · [Native rasterizer](../ocaml_host/host_math.ml)
 
 The table compares **layout advance**, excluding native PNG padding, at
-default settings. Native values come from the candidate layout in ems times
+default settings. Native values come from the initial candidate layout in ems times
 `18.15` logical px/em (`15 × 1.21`). Browser values are Chromium CSS px
 from the formula's KaTeX HTML box, or its inner content for display math.
 The running Web app used `19.36` px/em (`16 × 1.21`). The master fixture
@@ -364,21 +373,73 @@ visible ink bounds and baseline.
   ordinary parentheses in `(x+1)` still rendered at normal size.
   [Delimiter fix #14324](https://github.com/logseq/logseq/pull/14324)
   [QuickJS layout](../native/katex_layout.js)
-- **Spacing and display placement.** The native tree walker reads inline styles
-  and currently omits the browser stylesheet's `.x-arrow-pad` side padding.
-  It also uses only `marginRight` for an `.mspace` node, so the nonbreaking
-  space inside an explicit `\ ` contributes no advance. Both are
-  implementation gaps. The lower `i` in
+- **Labeled arrows and stacked delimiters.** The follow-up compared
+  native baseline `1050289b09158ec44a04523d7c82620c0a1855d1` and
+  combined candidate `55bc1b04f3412e134837be2773ece37443aec4c7` on
+  the same macOS VM with LUI `fc489ea6e582255e1525b6da076700589dc10382`,
+  CodeMirror/native modes `b8e1c44069f928f92922c6b10594ee6212d101ea`,
+  SDL `3.4.20`, Metal, and output scale 1.00. Both builds used separate
+  disposable graphs and the same worker binary. The #14328 candidate walker
+  uses the stylesheet's script-size padding and includes the nonbreaking
+  space inside an explicit `\ ` node. It centers the labels over the shaft
+  and selects the KaTeX Size1 or Size4 font for pieces that meet the SVG
+  connectors in stacked delimiters. At `18.15` px/em the single arrow's
+  native layout advance increased from `49.30` to `65.18` logical px. The earlier Logseq Web
+  Chromium reference measured `70.84` CSS px at `19.36` px/em, and the
+  master-derived fixture measured `66.42` CSS px at `18.15` px/em.
+  In 1× native screenshots of `\xrightarrow[long\ label]{k}`, the shaft
+  grew from 50 to 66 px of ink on the densest shaft row, using an RGB
+  maximum below 200. The center of the upper label's ink moved from 21.5 px
+  left of the shaft center to within 0.5 px. The joins of the
+  six-row matrix braces looked continuous after the change.
+  Both harpoons and `\Bigg\uparrow` looked connected. Ordinary overbraces
+  and two-row matrix parentheses remained readable. The screenshot
+  comparison leaves subpixel and source-raster continuity unverified.
+  A separate SDL3/Metal 1× run compared the same baseline with combined
+  candidate `c15eb44c07620dcf8a49d090f82316de152473e8`. The arrow walker
+  was byte-identical in both combined candidates and merged PR head
+  `c6986c593dab3d879ba4a13a707df7124db30595`. The image rectangles for
+  `\xrightarrow{long\ label}` and `\xrightarrow{longlabel}` were both 54 pt
+  on the baseline and 70 and 67 pt on the candidate, which showed a
+  visible word gap. In `\scriptscriptstyle a\mathrlap{\xrightarrow{k}}b`,
+  both builds showed the tiny arrow and label above adjacent `a` and `b`.
+  The paint-item regression covers the invalid coordinates from the
+  intermediate implementation. Both live hosts exited normally and both
+  graph databases passed SQLite `quick_check`.
+  [Arrow and stacked delimiter fix #14328](https://github.com/logseq/logseq/pull/14328)
+  [QuickJS layout](../native/katex_layout.js)
+- **Display-marked inline placement.** In `Before $$\sum_{i=1}^{n}i$$ after`
+  the baseline showed a single line. The native candidate centered the
+  formula between the surrounding text on its own row at outline widths
+  of 914 and 776 pt. The retest used combined candidate
+  `34d75e85908235bf0ba2a3b68b115eaadfea88ef` with the same baseline, SDK,
+  worker, and isolation. At both widths, display math in a heading also
+  centered on its own row. In the narrow window, the long preceding text
+  wrapped to three lines and the following text stayed below the formula.
+  Both revisions kept the display formula inside bold or italic text inline.
+  Ordinary `$...$` stayed inline, and the standalone sum stayed centered.
+  In a follow-up video-title fixture, `34d75e85` left-aligned the formula.
+  Combined candidate `c15eb44c07620dcf8a49d090f82316de152473e8` includes
+  #14330 revision `6c7cf75fe752affc6e936f67f690778aa1dd7760`, which adds
+  explicit display row placement for each title's outer text flow. On the
+  same native runtime, the formula centered in a 914 pt video title and
+  in an 884 pt nested title. Bold and italic formulas stayed inline.
+  Video playback was outside this layout check.
+  Both hosts exited normally and both graph databases passed SQLite
+  `quick_check`. Chromium at DPR 1 rendered the unstyled comparison on three
+  rows in a 1,376 CSS px outline centered at x=720 using the fixture derived
+  from master `08b9489ecf` and KaTeX `0.16.45`. The prior Logseq Web
+  measurements are from `371cfaa060`. A fresh build of the latest Logseq Web,
+  full master app interaction, Retina output, and other native platforms
+  remain unverified for this follow-up.
+  [Native retest](https://app.devin.ai/sessions/e57c2de462b54cce9819d0dd40325538?testRecording=9286c62b-3621-4c2d-813b-775e452e9e66)
+  [Display placement fix #14330](https://github.com/logseq/logseq/pull/14330)
+  [Inline parser](../src/render/render_inline.ml) · [Native KaTeX component](../native/logseq_katex.ml)
+- **Operator limits.** The lower `i` in
   `\overbrace{\int\limits_{i}^{n} f(x)}` starts at `−0.4445 em` in both
-  the baseline and candidate layouts, where the image can clip it. Native
-  omits the CSS that centers rows in an `.op-limits` stack.
-  The sum and aligned equation inside a labeled
-  `$$...$$` outline line stayed beside the label in SDL/Metal and moved to the
-  next row in both Chromium cases. The parser passes `block:false` and
-  `display:true` for this inline token. Native renders an image in the inline
-  flow while Web also applies the CSS for KaTeX's display wrapper.
-  Standalone display blocks have a separate centered native layout.
-  [Inline parser](../src/render/render_inline.ml) · [KaTeX component](../src/extension/logseq_katex.ml)
+  layouts in the initial audit, where the image can clip it. Native omits
+  the CSS that centers rows in an `.op-limits` stack.
+  [QuickJS layout](../native/katex_layout.js)
 - **Selection and copy.** Dragging across a rendered formula in the two running
   Logseq apps and using Cmd+C returned a block reference. Entering the editor,
   selecting the whole block, and using Cmd+C copied the exact raw source,

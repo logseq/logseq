@@ -29,7 +29,7 @@ let fallback ?key ~block ~tex context parent =
     else Lui_elements.text ?key ~style_class:"latex-inline" ~value:tex []
   in source context parent
 
-let el ?key ~block ~display ~tex () : Lui_elements.t =
+let el ?key ?(display_row = false) ~block ~display ~tex () : Lui_elements.t =
  fun context parent ->
   match Native_katex.layout ~tex ~display with
   | Ok layout when layout.Native_katex.items <> [] ->
@@ -49,6 +49,9 @@ let el ?key ~block ~display ~tex () : Lui_elements.t =
         if block then
           Lui_elements.row ~grow:1. ~main:`center ~cross:`center
             ~margin_vertical:8 [ image ]
+        else if display && display_row then
+          Lui_elements.row ~container_relative_frame:`horizontal
+            ~main:`center ~cross:`center ~margin_vertical:15 [ image ]
         else image
       in
       source context parent

@@ -384,42 +384,53 @@ let write_for accepted f =
 let registering_external = ref false
 
 let ask_to_register_source accepted source =
-  let on_confirm () =
-    if view_current accepted () && not !registering_external then begin
-      registering_external := true;
-      let register =
-        let* context =
-          Pdf_assets.capture_write_context ~current:(view_current accepted) ()
-        in
-        let* uuid =
-          Pdf_assets.register_external_pdf ~context ~source
-            ~title:accepted.asset.pdf_filename
-        in
-        if context.current () then
-          Option.iter (fun uuid ->
-              Pdf_state.set_current None;
-              Platform.set_location_hash (Runtime.nav_hash ("#/page/" ^ uuid)))
-            uuid;
-        Js.Promise.resolve ()
-      in
-      ignore
-        (track_write register
-         |> Js.Promise.then_ (fun () ->
-                registering_external := false;
-                Js.Promise.resolve ())
-         |> Js.Promise.catch (fun error ->
-                registering_external := false;
-                Ui_services.log_error ("Cannot register PDF asset", error);
-                if view_current accepted () then
-                  Toast.error (I18n.t "ui/save-changes-error");
-                Js.Promise.resolve ()))
+  let title = Uri.pct_encode ~component:`Generic accepted.asset.pdf_filename in
+  let is_readable_pdf path =
+    try
+      String.lowercase_ascii (Filename.extension path) = ".pdf"
+      && (Unix.stat path).st_kind = Unix.S_REG
+      && (Unix.access path [ Unix.R_OK ]; true)
+    with Unix.Unix_error _ -> false
+  in
+  let pick_source set_source =
+    Browser_ui.open_file_picker ~accept:".pdf" (fun files ->
+        if Array.length files > 0 then
+          Option.iter
+            (fun path -> set_source (Platform_native.resource_url path))
+            (Dom_ext.str_prop "path" files.(0)))
+  in
+  let create ~current ~title ~source =
+    let current () = current () && view_current accepted () in
+    if not (current ()) || !registering_external then
+      Js.Promise.resolve (Ok None)
+    else
+      match Pdf_assets.external_pdf_path source with
+      | Some path when is_readable_pdf path ->
+          registering_external := true;
+          track_write
+            (let* context = Pdf_assets.capture_write_context ~current () in
+             Pdf_assets.register_external_pdf ~context ~source ~title)
+          |> Js.Promise.then_ (fun uuid ->
+                 registering_external := false;
+                 Js.Promise.resolve (Ok (if current () then uuid else None)))
+          |> Js.Promise.catch (fun error ->
+                 registering_external := false;
+                 Ui_services.log_error ("Cannot register PDF asset", error);
+                 Js.Promise.resolve (Error (I18n.t "ui/save-changes-error")))
+      | _ ->
+          Js.Promise.resolve (Error (I18n.t "pdf/register-local-asset-invalid-url"))
+  in
+  let on_created uuid =
+    if view_current accepted () then begin
+      Pdf_state.set_current None;
+      Platform.set_location_hash (Runtime.nav_hash ("#/page/" ^ uuid))
     end
   in
-  Dialogs_state.ask ~title:(I18n.t "asset/create-title")
-    ~desc:(I18n.t "pdf/register-local-asset-description") ~on_confirm ()
+  Dialogs_state.open_pdf_asset { title; source; pick_source; create; on_created }
 
 let ask_to_register accepted =
-  if can_register accepted && not !registering_external then
+  if can_register accepted && not !registering_external
+     && Option.is_none (Dialogs_state.value ()).pdf_asset then
     Option.iter (ask_to_register_source accepted) accepted.asset.pdf_block_external_url
 
 let copy_hl_ref accepted hl =
