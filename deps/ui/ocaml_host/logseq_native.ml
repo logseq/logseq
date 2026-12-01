@@ -562,23 +562,26 @@ module Host_media = struct
          | _ -> ())
     | _ -> ()
 
-  let toggle_mute id =
+  let mute_control id source action =
     match Hashtbl.find_opt states id with
-    | Some state when not (show_media_error state) ->
-      let muted = not state.muted in
-      let volume = if muted then 0. else 1. in
-      let applied =
-        match state.audio_player, state.video_player with
-        | Some player, None -> Lui_media.set_volume player volume; true
-        | None, Some video -> Lui_media.video_set_volume video volume; true
-        | _ when state.handle >= 0 -> media_set_muted state.handle muted; true
-        | _ -> false
-      in
-      if applied then begin
-        state.muted <- muted;
-        media_log "media mute id=%d video=%b muted=%b" id state.is_video muted;
-        Some muted
-      end else None
+    | Some state when state.source = source && not (show_media_error state) ->
+      (match action with
+       | `Read -> Some state.muted
+       | `Toggle ->
+         let muted = not state.muted in
+         let volume = if muted then 0. else 1. in
+         let applied =
+           match state.audio_player, state.video_player with
+           | Some player, None -> Lui_media.set_volume player volume; true
+           | None, Some video -> Lui_media.video_set_volume video volume; true
+           | _ when state.handle >= 0 -> media_set_muted state.handle muted; true
+           | _ -> false
+         in
+         if applied then begin
+           state.muted <- muted;
+           media_log "media mute id=%d video=%b muted=%b" id state.is_video muted;
+           Some muted
+         end else None)
     | _ -> None
 
   let handle_input store ~scale ~rect_of ~hit_path input =
@@ -1555,7 +1558,7 @@ let () =
   Lui_paint.register_extension ~identifier:"logseq-audio"
     { Lui_paint.paint = Host_media.paint_audio webviews };
   Asset_dom.on_native_audio_control := Host_media.keyboard_control;
-  Asset_dom.on_native_media_mute := Host_media.toggle_mute;
+  Asset_dom.on_native_media_mute := Host_media.mute_control;
   Lui_paint.register_extension ~identifier:"logseq-iframe"
     { Lui_paint.paint = Host_webviews.paint webviews };
   let measure_memo : (int * string * float * float, (float * float) option) Hashtbl.t =

@@ -440,7 +440,8 @@ let media_uses_webview ~is_video source =
 
 let on_native_audio_control = ref (fun (_ : int) (_ : [ `Toggle | `Navigate of Lui_elements.navigation ]) -> ())
 
-let on_native_media_mute = ref (fun (_ : int) -> None)
+let on_native_media_mute =
+  ref (fun (_ : int) (_ : string) (_ : [ `Read | `Toggle ]) -> None)
 
 let video_extension ext =
   List.mem (String.lowercase_ascii ext)
@@ -469,6 +470,9 @@ let media_player ~uuid ~source ~label ~is_video b : Lui_elements.t =
     Platform.is_mac () && not (media_uses_webview ~is_video source)
   in
   let media_node = ref 0 in
+  let live_media_node () =
+    Lui_runtime.canonical_node context.Lui_ui.ui_application !media_node
+  in
   let tag, key, style_class =
     if is_video then "video", "vd-", "asset-video" else "audio", "au-", ""
   in
@@ -485,7 +489,7 @@ let media_player ~uuid ~source ~label ~is_video b : Lui_elements.t =
   in
   let base =
     if not is_video && cleartext_macos_audio source then
-      let control action = !on_native_audio_control !media_node action in
+      let control action = !on_native_audio_control (live_media_node ()) action in
       Lui_elements.button ~key:("au-controls-" ^ uuid)
         ~variant:`ghost ~padding:0 ~text:"" ~label
         ~on_press:(fun () -> control `Toggle)
@@ -495,6 +499,12 @@ let media_player ~uuid ~source ~label ~is_video b : Lui_elements.t =
   in
   if has_mute then
     let muted = Signal.state context.Lui_ui.ui_scheduler false in
+    let mute action = !on_native_media_mute (live_media_node ()) source action in
+    (* Reconciliation may retain the live player while rebuilding its controls.
+       Read its state after the runtime maps this mount's IDs to the live IDs. *)
+    Signal.enqueue_effect context.Lui_ui.ui_scheduler (fun () ->
+      if not (Signal.scope_is_disposed context.Lui_ui.ui_scope) then
+        Option.iter (Signal.set muted) (mute `Read));
     let label muted =
       I18n.t (if muted then "asset/unmute" else "asset/mute")
     in
@@ -510,7 +520,7 @@ let media_player ~uuid ~source ~label ~is_video b : Lui_elements.t =
                  (fun muted -> `app (if muted then "volume-off" else "volume"))
                  (Signal.value muted))
         ~on_press:(fun () ->
-          Option.iter (Runtime.signal_set muted) (!on_native_media_mute !media_node))
+          Option.iter (Runtime.signal_set muted) (mute `Toggle))
         [])
     in
     (* The overlay accepts standard kinds, while the player is an extension. *)
