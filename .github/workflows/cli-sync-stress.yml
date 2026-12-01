@@ -162,7 +162,8 @@ jobs:
 
       - name: Run CLI sync stress
         env:
-          LOGSEQ_CHECKSUM_TRACE: '2'
+          LOGSEQ_CHECKSUM_ASSERT: ${{ matrix.trial == 1 && '1' || '0' }}
+          LOGSEQ_CHECKSUM_TRACE: ${{ matrix.trial == 1 && '1' || '2' }}
           LOGSEQ_BIN: ${{ github.workspace }}/tmp/cli-sync-stress/logseq
           LOGSEQ_CLI_ROOT_DIR: ${{ github.workspace }}/tmp/cli-sync-stress/root
           HOME: ${{ github.workspace }}/tmp/cli-sync-stress/home

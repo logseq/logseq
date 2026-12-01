@@ -463,3 +463,29 @@
                                              state-after-removals
                                              added)]
         (state->checksum state-after-additions)))))
+
+(defn trace-delta
+  [{:keys [db-before db-after tx-data]}]
+  (let [e2ee? (ldb/get-graph-rtc-e2ee? db-after)
+        {:keys [added removed]} (net-tuple-delta db-before db-after e2ee? tx-data)
+        before (frequencies (db-checksum-tuples db-before e2ee?))
+        after (frequencies (db-checksum-tuples db-after e2ee?))
+        tuples (set/union (set (keys before)) (set (keys after)) (set (keys added)) (set (keys removed)))
+        differences (keep (fn [tuple]
+                            (let [expected (- (get after tuple 0) (get before tuple 0))
+                                  actual (- (get added tuple 0) (get removed tuple 0))]
+                              (when (not= expected actual)
+                                {:tuple tuple :expected expected :actual actual})))
+                          tuples)
+        uuids (set (map (comp first :tuple) differences))]
+    {:differences (vec (take 60 differences))
+     :before (->> uuids
+                  (mapcat #(eids-by-block-uuid db-before %))
+                  (mapcat #(d/datoms db-before :eavt %))
+                  (take 240)
+                  vec)
+     :after (->> uuids
+                 (mapcat #(eids-by-block-uuid db-after %))
+                 (mapcat #(d/datoms db-after :eavt %))
+                 (take 240)
+                 vec)}))

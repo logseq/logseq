@@ -57,6 +57,7 @@
   (true? (some-> db (ldb/get-key-value :logseq.kv/graph-remote?))))
 
 (defonce ^:private *checksum-trace-reports (volatile! {}))
+(defonce ^:private *previous-checksum-assert (volatile! {}))
 
 (defn- checksum-trace-enabled?
   []
@@ -73,7 +74,7 @@
                                   (when-not (= after expected-after)
                                     [report before after expected-after])))
                               reports)]
-        (if-let [[{:keys [db-before db-after tx-meta tx-data]} before after expected-after] first-drift]
+        (if-let [[{:keys [db-before db-after tx-meta tx-data] :as report} before after expected-after] first-drift]
           (prn :first-checksum-trace
                {:repo repo
                 :pid (.-pid js/process)
@@ -85,6 +86,7 @@
                 :expected-after expected-after
                 :tx-meta tx-meta
                 :tx-count (count tx-data)
+                :delta (sync-checksum/trace-delta report)
                 :tx-data (vec (take 160 tx-data))})
           (prn :first-checksum-trace
                {:repo repo
@@ -112,7 +114,11 @@
           new-checksum (sync-checksum/update-checksum current-checksum tx-report)]
       (when (and (exists? js/process)
                  (= "1" (aget (.-env js/process) "LOGSEQ_CHECKSUM_ASSERT")))
-        (let [recomputed-checksum (sync-checksum/recompute-checksum (:db-after tx-report))]
+        (let [recomputed-checksum (sync-checksum/recompute-checksum db-after)
+              previous (get @*previous-checksum-assert repo)]
+          (vswap! *previous-checksum-assert assoc repo {:db db-after
+                                                       :checksum recomputed-checksum
+                                                       :tx-meta (:tx-meta tx-report)})
           (when-not (= new-checksum recomputed-checksum)
             (let [{:keys [tx-meta tx-data]} tx-report]
               (log/error :db-sync/checksum-incremental-drift
@@ -130,11 +136,15 @@
                       :after (:max-tx db-after)
                       :covered (client-op/get-local-checksum-covered-tx repo)
                       :cached current-checksum
+                      :previous (some-> previous (dissoc :db) (assoc :max-tx (:max-tx (:db previous))
+                                                                    :identical-db? (identical? db-before (:db previous))
+                                                                    :expected-now (sync-checksum/recompute-checksum (:db previous))))
                       :expected-before (sync-checksum/recompute-checksum db-before)
                       :incremental new-checksum
                       :expected-after recomputed-checksum
                       :tx-meta tx-meta
                       :tx-count (count tx-data)
+                      :delta (sync-checksum/trace-delta tx-report)
                       :tx-data (vec (take 160 tx-data))})
                 (aset (.-env js/process) "LOGSEQ_CHECKSUM_ASSERT" "0"))))))
       (client-op/update-local-checksum repo new-checksum (:max-tx db-after))
