@@ -1,5 +1,36 @@
 let check message condition = if not condition then failwith message
 
+let math_layout tex =
+  match Native_katex.layout ~tex ~display:true with
+  | Ok layout -> layout
+  | Error message -> failwith message
+
+let () =
+  match (math_layout "\\ce{H2O}").Native_katex.items with
+  | [ Text h; Text two; Text o ] ->
+      check "mhchem should emit H and O on the baseline with a subscript 2"
+        (h.text = "H" && two.text = "2" && o.text = "O"
+         && h.x < two.x && two.x < o.x && h.y = o.y && two.y < h.y)
+  | _ -> failwith "mhchem did not produce a typeset water formula"
+
+let () =
+  let layout = math_layout "x+\\overbrace{a+b+c}^{n}+y" in
+  let brace = List.filter_map (function Native_katex.Svg part -> Some part | _ -> None)
+      layout.items in
+  let text value =
+    List.find_map (function Native_katex.Text part when part.text = value -> Some part | _ -> None)
+      layout.items |> Option.get
+  in
+  match brace with
+  | [ left; middle; right ] ->
+      let a = text "a" and c = text "c" and n = text "n" and y = text "y" in
+      let brace_end = right.sx +. right.sw in
+      check "Stretchy brace should span its argument and center its annotation"
+        (left.sx = a.x && left.sx < middle.sx && middle.sx < right.sx
+         && c.x < brace_end && brace_end < y.x
+         && n.x > middle.sx && n.x < right.sx)
+  | _ -> failwith "KaTeX did not produce the three overbrace slices"
+
 let () = Native_embed.with_entry_lock (fun () ->
   let previous_host = !Host.host_op in
   Fun.protect ~finally:(fun () -> Host.host_op := previous_host) (fun () ->
