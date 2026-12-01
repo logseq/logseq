@@ -31,6 +31,9 @@ type state = {
   mutable playback_rate : float;
   mutable playback_wall_at : float;
   mutable player_poll_at : float;
+  mutable http_video_fallback : bool;
+  mutable video_source_rejected : bool;
+  mutable load_generation : int;
 }
 
 type t = {
@@ -158,7 +161,9 @@ let reset_player state =
   state.playback_state <- -1;
   state.playback_rate <- 1.;
   state.playback_wall_at <- 0.;
-  state.player_poll_at <- 0.
+  state.player_poll_at <- 0.;
+  state.load_generation <- state.load_generation + 1;
+  state.video_source_rejected <- false
 
 let perform_seek view seconds =
   let js =
@@ -446,6 +451,14 @@ let hide t state =
   | Some view -> Lui_webview.set_visible view false
   | None -> ()
 
+let discard t id =
+  match Hashtbl.find_opt t.states id with
+  | Some state ->
+    hide t state;
+    close_view state;
+    Hashtbl.remove t.states id
+  | None -> ()
+
 let set_input_capture t capture =
   if t.input_capture <> capture then begin
     t.input_capture <- capture;
@@ -537,7 +550,8 @@ let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
         let state =
           { id; source = ""; content; view = None; composited = false
         ; input_frame = None; image = None; error = ""; painted_frame = 0
-        ; player_ready = false; playback_seconds = 0.; playback_state = -1; playback_rate = 1.; playback_wall_at = 0.; player_poll_at = 0. }
+        ; player_ready = false; playback_seconds = 0.; playback_state = -1; playback_rate = 1.; playback_wall_at = 0.; player_poll_at = 0.
+        ; http_video_fallback = false; video_source_rejected = false; load_generation = 0 }
         in
         Hashtbl.replace t.states id state;
         state
@@ -573,6 +587,8 @@ let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
     if passive then ()
     else if rect_empty clipped || visible.w < 1. || visible.h < 1. || occluded then hide t state
     else begin
+      state.http_video_fallback <-
+        content = Video && Lui_store.string_prop store id "http-video-fallback" = Some "available";
       ensure t state source content
         ~frame:(window_rect scale frame) ~clipped:visible;
       if state.composited then begin
@@ -640,6 +656,23 @@ let playback_time t id =
         Runtime.Playback_time (max 0 (int_of_float (floor seconds)))
   | _ -> Runtime.No_video
 
+let watch_video_source_error state view =
+  let generation = state.load_generation in
+  try
+    Lui_webview.call_async view
+      {|const video = document.querySelector('video');
+        if (!video || video.readyState > 0) return 0;
+        if (video.error) return video.error.code;
+        return new Promise(resolve => {
+          video.addEventListener('loadedmetadata', () => resolve(0), {once: true});
+          video.addEventListener('error', () => resolve(video.error?.code ?? 0), {once: true});
+        });|}
+      (fun result ->
+        if result = "4" && state.load_generation = generation
+           && Option.exists (fun current -> current == view) state.view then
+          state.video_source_rejected <- true)
+  with exn -> log "video error observer failed: %s" (Printexc.to_string exn)
+
 let drain_state state =
   match state.view with
   | Some view ->
@@ -651,6 +684,7 @@ let drain_state state =
           log "webview load error id=%d url=%s error=%s" state.id url message
         | Lui_webview.Did_finish url ->
           log "webview finish id=%d url=%s" state.id url;
+          if state.http_video_fallback then watch_video_source_error state view;
           (match (match state.content with
                   | Embed sandbox -> hosted_youtube state.source sandbox
                   | Audio | Video -> None) with
@@ -671,27 +705,40 @@ let drain_state state =
       (Lui_webview.drain view)
   | None -> ()
 
-let pump t =
+let pump t store =
   if Hashtbl.length t.states = 0 then []
   else begin
     Lui_webview.pump ();
-    Hashtbl.fold
-      (fun id state changed ->
-        drain_state state;
-        match state.view with
-        | None -> changed
-        | Some view ->
-          poll_player t state view;
-          match Lui_webview.take_rgba_frame view with
+    let fallback = ref [] in
+    let changed =
+      Hashtbl.fold
+        (fun id state changed ->
+          drain_state state;
+          if state.video_source_rejected
+             && Lui_store.mem store id && source_of store id = state.source
+             && Lui_store.string_prop store id "http-video-fallback" = Some "available" then
+            fallback := (id, state.source) :: !fallback;
+          match state.view with
           | None -> changed
-          | Some (w, h, pixels) ->
-            (match state.image with
-             | Some image when image.iw = w && image.ih = h ->
-               Bytes.blit pixels 0 image.ipix 0 (Bytes.length pixels);
-               image_changed image
-             | _ -> state.image <- Some (new_image ~w ~h pixels));
-            id :: changed)
-      t.states []
+          | Some view ->
+            poll_player t state view;
+            match Lui_webview.take_rgba_frame view with
+            | None -> changed
+            | Some (w, h, pixels) ->
+              (match state.image with
+               | Some image when image.iw = w && image.ih = h ->
+                 Bytes.blit pixels 0 image.ipix 0 (Bytes.length pixels);
+                 image_changed image
+               | _ -> state.image <- Some (new_image ~w ~h pixels));
+              id :: changed)
+        t.states []
+    in
+    List.fold_left (fun changed (id, source) ->
+      if Asset_dom.activate_http_video_fallback id source then begin
+        log "webview video source rejected id=%d src=%s" id source;
+        discard t id;
+        id :: changed
+      end else changed) changed !fallback
   end
 
 let end_frame t store =
