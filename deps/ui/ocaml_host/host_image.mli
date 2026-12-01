@@ -15,6 +15,8 @@ val animated_webp_dimensions : bytes -> (int * int, string) result
    publication and does not consume the live playback budget. *)
 val animated_webp_preview : bytes -> (Lui_scene.image, string) result
 val open_animation : bytes -> (animation * animation_info, string) result
+val uses_native_gif : bytes -> bool
+val open_gif_animation : bytes -> ((animation * animation_info) option, string) result
 val next_frame : animation -> restart:bool -> (frame, string) result
 (* Release decoder storage while retaining the displayed canvas's reservation.
    An active decode releases the decoder when it leaves the codec. *)

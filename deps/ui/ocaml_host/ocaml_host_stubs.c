@@ -6913,6 +6913,131 @@ CAMLprim value logseq_native_webp_close(value animation_v) {
   return Val_unit;
 }
 
+#if defined(__APPLE__)
+#define GifSource_val(v) (*(CGImageSourceRef *)Data_custom_val(v))
+
+static void logseq_free_gif_animation(value animation_v) {
+  CGImageSourceRef source = GifSource_val(animation_v);
+  if (source) CFRelease(source);
+  GifSource_val(animation_v) = NULL;
+}
+
+static struct custom_operations logseq_gif_animation_ops = {
+  "logseq.gif.animation",
+  logseq_free_gif_animation,
+  custom_compare_default,
+  custom_hash_default,
+  custom_serialize_default,
+  custom_deserialize_default,
+  custom_compare_ext_default,
+  custom_fixed_length_default
+};
+
+static double logseq_gif_property(CFDictionaryRef properties, CFStringRef key,
+                                  double absent) {
+  CFDictionaryRef gif = properties ? CFDictionaryGetValue(properties, kCGImagePropertyGIFDictionary) : NULL;
+  if (!gif || CFGetTypeID(gif) != CFDictionaryGetTypeID()) return absent;
+  CFNumberRef number = CFDictionaryGetValue(gif, key);
+  double value;
+  return number && CFGetTypeID(number) == CFNumberGetTypeID()
+    && CFNumberGetValue(number, kCFNumberDoubleType, &value) && isfinite(value)
+    ? value : absent;
+}
+#endif
+
+CAMLprim value logseq_native_gif_open(value encoded_v) {
+  CAMLparam1(encoded_v);
+#if defined(__APPLE__)
+  CAMLlocal2(animation_v, result_v);
+  size_t length = caml_string_length(encoded_v);
+  animation_v = caml_alloc_custom_mem(&logseq_gif_animation_ops, sizeof(CGImageSourceRef), length);
+  GifSource_val(animation_v) = NULL;
+  CFDataRef data = CFDataCreate(NULL, (const UInt8 *)Bytes_val(encoded_v), length);
+  if (!data) caml_raise_out_of_memory();
+  caml_enter_blocking_section();
+  CGImageSourceRef source = CGImageSourceCreateWithData(data, NULL);
+  CFRelease(data);
+  size_t frames = source ? CGImageSourceGetCount(source) : 0;
+  double plays = 1;
+  bool complete = true;
+  if (frames > 1) {
+    complete = CGImageSourceGetStatus(source) == kCGImageStatusComplete;
+    if (complete) {
+      CFDictionaryRef properties = CGImageSourceCopyProperties(source, NULL);
+      /* ImageIO reports total plays, with zero meaning unlimited. */
+      plays = logseq_gif_property(properties, kCGImagePropertyGIFLoopCount, 1);
+      if (properties) CFRelease(properties);
+    }
+  }
+  caml_leave_blocking_section();
+  GifSource_val(animation_v) = source;
+  if (frames <= 1) {
+    logseq_free_gif_animation(animation_v);
+    CAMLreturn(Val_none);
+  }
+  if (!complete || frames > Max_long || plays < 0 || plays > 65536) {
+    logseq_free_gif_animation(animation_v);
+    caml_failwith("Cannot open animated GIF");
+  }
+  result_v = caml_alloc_tuple(3);
+  Store_field(result_v, 0, animation_v);
+  Store_field(result_v, 1, Val_long(frames));
+  Store_field(result_v, 2, Val_long((int)plays));
+  CAMLreturn(caml_alloc_some(result_v));
+#else
+  CAMLreturn(Val_none);
+#endif
+}
+
+CAMLprim value logseq_native_gif_frame(value animation_v, value index_v,
+                                     value width_v, value height_v) {
+  CAMLparam4(animation_v, index_v, width_v, height_v);
+#if defined(__APPLE__)
+  CAMLlocal3(result_v, pixels_v, delay_v);
+  CGImageSourceRef source = GifSource_val(animation_v);
+  if (!source) caml_invalid_argument("Animated GIF decoder is closed");
+  size_t index = Long_val(index_v), width = Long_val(width_v), height = Long_val(height_v);
+  caml_enter_blocking_section();
+  CFDictionaryRef properties = CGImageSourceCopyPropertiesAtIndex(source, index, NULL);
+  double delay = logseq_gif_property(properties, kCGImagePropertyGIFUnclampedDelayTime,
+    logseq_gif_property(properties, kCGImagePropertyGIFDelayTime, 0));
+  if (properties) CFRelease(properties);
+  CFDictionaryRef options = CFDictionaryCreate(NULL,
+    (const void *[]){kCGImageSourceShouldCache}, (const void *[]){kCFBooleanFalse}, 1,
+    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  CGImageRef image = options ? CGImageSourceCreateImageAtIndex(source, index, options) : NULL;
+  if (options) CFRelease(options);
+  /* ImageIO decodes partial GIF frames onto the full logical canvas. */
+  CGContextRef context = image && CGImageGetWidth(image) == width && CGImageGetHeight(image) == height
+    ? logseq_srgb_bitmap(width, height) : NULL;
+  if (context) {
+    CGContextSetBlendMode(context, kCGBlendModeCopy);
+    CGContextDrawImage(context, CGRectMake(0, 0, width, height), image);
+  }
+  if (image) CGImageRelease(image);
+  caml_leave_blocking_section();
+  if (!context) caml_failwith("Cannot decode animated GIF frame");
+  pixels_v = caml_alloc_initialized_string(width * height * 4, CGBitmapContextGetData(context));
+  CGContextRelease(context);
+  delay_v = caml_copy_double(delay);
+  result_v = caml_alloc_tuple(2);
+  Store_field(result_v, 0, pixels_v);
+  Store_field(result_v, 1, delay_v);
+  CAMLreturn(result_v);
+#else
+  caml_failwith("Animated GIF is not supported on this host");
+#endif
+}
+
+CAMLprim value logseq_native_gif_close(value animation_v) {
+#if defined(__APPLE__)
+  logseq_free_gif_animation(animation_v);
+#else
+  (void)animation_v;
+#endif
+  return Val_unit;
+}
+
 /* Still image I/O owns its input and decoding objects entirely within the
    worker call. Only a tightly packed, top-left RGBA bitmap crosses into OCaml. */
 CAMLprim value logseq_native_decode_platform(value encoded_v) {
