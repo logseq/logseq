@@ -1203,7 +1203,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                      else
                        let visible_page = visible_page_rect state geom in
                        let hl_hit =
-                         if inside geom.content dx dy then
+                         if (not state.settings_open) && inside geom.content dx dy then
                            highlight_at attrs { geom with page_rect = visible_page } dx dy
                          else None
                        in
