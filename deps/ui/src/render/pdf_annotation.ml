@@ -188,10 +188,22 @@ let area_display (b : Model.block) context : t =
 let prefix_el (b : Model.block) : t =
  fun context parent ->
   let area = b.Model.block_hl_type = Some "area" in
+  let color_prefix =
+    if Pdf_state.hl_colored () then
+      match b.Model.block_hl_color with
+      | Some "green" -> "🟢 "
+      | Some "purple" -> "🟣 "
+      | Some "blue" -> "🔵 "
+      | Some "yellow" -> "🟡 "
+      | Some "red" -> "🔴 "
+      | _ -> ""
+    else ""
+  in
   let page =
-    match b.Model.block_hl_page with
-    | Some p -> "P" ^ string_of_int p
-    | None -> "P?"
+    color_prefix
+    ^ (match b.Model.block_hl_page with
+       | Some p -> "P" ^ string_of_int p
+       | None -> "P?")
   in
   (* pointerdown reads the event target's class via pointer_detail
      (deepest hit element's class list) *)
