@@ -859,6 +859,12 @@ contained 32,384 red, 32,384 green and 17,968 magenta pixels from the
 two images. The clipped export used frame zero while the live outline
 showed the blue frame. Deep-scroll export was not repeated on that build.
 
+The signed `07f5c691f6` package with LUI `b81c7665` reproduced both
+cases. When the viewport showed markers 20–40, the PNG contained markers
+14–40 and omitted both image rows and their labels. Text export still
+contained all 41 markers.
+[SDL3/Metal retest](https://app.devin.ai/sessions/e57c2de462b54cce9819d0dd40325538?testRecording=c965371d-b781-4031-b3ac-595d49b335a0)
+
 Chromium 158.0.8127.90 on master `f082a8891c` and `refactor/lui`
 `aaabd947cf` retained all 41 markers and both image elements in the DOM
 after deep scrolling the same fixture. Their page Text previews included
@@ -883,6 +889,13 @@ each. Peak process RSS fell from 287.1 MiB on `878039bd18` to 65.6 MiB
 with deferred decoding and LUI `b142a109`. The 96 × 1296 PNG was
 byte-for-byte identical, with all 24 frame-zero colors present. The
 export's temporary directory was empty after completion.
+
+The same probe on Logseq `73ef1ddfed` with the merged LUI
+commit `e2766d874658063d9ddd489094e331ad6b66e2d4` used 67.8 MiB peak
+RSS. The PNG matched the baseline byte-for-byte and the staging directory
+was empty after export. The native host suite also verified that both
+occurrences of a shared WebP resolve to frame zero and that disposing
+the image cache removes the staged file.
 
 ## Math and KaTeX parity
 
