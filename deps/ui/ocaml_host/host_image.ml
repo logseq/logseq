@@ -110,26 +110,29 @@ let open_animation encoded =
   with Failure message -> Error message
 
 let open_gif_animation encoded =
-  try
-    match gif_open encoded with
-    | None -> Ok None
-    | Some (handle, frames, plays) ->
-        let width = Bytes.get_uint16_le encoded 6 in
-        let height = Bytes.get_uint16_le encoded 8 in
-        let fail message = gif_close handle; Error message in
-        if width = 0 || height = 0 || width > max_canvas_bytes / 4 / height then
-          fail "Animated GIF canvas exceeds the native size limit"
-        else
-          let canvas_bytes = width * height * 4 in
-          let decoder_bytes = Bytes.length encoded + 4 * canvas_bytes in
-          if not (reserve_animation (decoder_bytes + canvas_bytes)) then
-            fail "Native animation memory budget exhausted"
-          else
-            let decoder = Gif { handle; width; height; index = 0 } in
-            Ok (Some ({ decoder = Atomic.make (Available decoder); decoder_bytes;
-                        canvas_bytes = Atomic.make canvas_bytes },
-                      { width; height; frames; plays }))
-  with Failure message -> Error message
+  let width = Bytes.get_uint16_le encoded 6 in
+  let height = Bytes.get_uint16_le encoded 8 in
+  if width = 0 || height = 0 || width > max_canvas_bytes / 4 / height then Ok None
+  else
+    let canvas_bytes = width * height * 4 in
+    let decoder_bytes = Bytes.length encoded + 4 * canvas_bytes in
+    let reserved = decoder_bytes + canvas_bytes in
+    (* Reserve before ImageIO copies the input. Outside the animation
+       budget the caller can still use the existing first-frame decoder. *)
+    if not (reserve_animation reserved) then Ok None
+    else
+      match gif_open encoded with
+      | None ->
+          release_reservation reserved;
+          Ok None
+      | Some (handle, frames, plays) ->
+          let decoder = Gif { handle; width; height; index = 0 } in
+          Ok (Some ({ decoder = Atomic.make (Available decoder); decoder_bytes;
+                      canvas_bytes = Atomic.make canvas_bytes },
+                    { width; height; frames; plays }))
+      | exception exn ->
+          release_reservation reserved;
+          match exn with Failure message -> Error message | _ -> raise exn
 
 let close_decoder animation decoder =
   (match decoder with
