@@ -129,6 +129,44 @@ let asset_io work =
       match result with Ok file -> resolve file | Error error -> reject error)) ());
   promise
 
+let pending_uploads = Hashtbl.create 8
+
+let with_upload_lock upload work =
+  let repo = upload.Editor_actions.upload_repo in
+  let directory = Filename.concat (Daemon_client.lifecycle_dir ())
+      (Daemon_client.encode_graph repo) in
+  let lock_path = Filename.concat directory "asset-import.lock" in
+  let previous = match Hashtbl.find_opt pending_uploads lock_path with
+    | Some previous -> previous
+    | None -> Js.Promise.resolve () in
+  let finished, signal, _ = Js.Promise.pending () in
+  Hashtbl.replace pending_uploads lock_path finished;
+  let finish () =
+    (match Hashtbl.find_opt pending_uploads lock_path with
+     | Some pending when pending == finished -> Hashtbl.remove pending_uploads lock_path
+     | _ -> ());
+    signal () in
+  (* POSIX record locks are per process. Queue uploads within each window
+     process as well as taking the shared lock across native windows. *)
+  let run () =
+    if not (Editor_actions.asset_upload_current upload) then Js.Promise.resolve ()
+    else
+      let* fd = asset_io (fun () ->
+        Daemon_client.mkdir_p directory;
+        let fd = Unix.openfile lock_path [Unix.O_RDWR; Unix.O_CREAT; Unix.O_CLOEXEC] 0o600 in
+        try Unix.lockf fd Unix.F_LOCK 0; fd
+        with error -> Unix.close fd; raise error) in
+      let result = Js.Promise.then_ (fun () ->
+        if Editor_actions.asset_upload_current upload then work ()
+        else Js.Promise.resolve ()) (Js.Promise.resolve ()) in
+      Js.Promise.chain result
+        (fun () -> Unix.close fd; Js.Promise.resolve ())
+        (fun error -> Unix.close fd; Js.Promise.reject error)
+  in
+  Js.Promise.chain (Js.Promise.then_ run previous)
+    (fun () -> finish (); Js.Promise.resolve ())
+    (fun error -> finish (); Js.Promise.reject error)
+
 let prepare_path_asset ~repo open_input =
   let read_input work =
     asset_io (fun () ->
@@ -247,20 +285,23 @@ let upload_sources ?upload sources =
       in
       loop [] candidates
     in
-    let imported = Js.Promise.then_ (fun () ->
-      let* candidates = prepare [] sources in
-      match candidates with
-      | [] -> Js.Promise.resolve ()
-      | _ -> Editor_actions.commit_prepared_asset_upload upload (write candidates))
+    let imported = with_upload_lock upload (fun () ->
+      let prepared = Js.Promise.then_ (fun () ->
+        let* candidates = prepare [] sources in
+        match candidates with
+        | [] -> Js.Promise.resolve ()
+        | _ -> Editor_actions.commit_prepared_asset_upload upload (write candidates))
         (Js.Promise.resolve ()) in
-    Js.Promise.chain imported
-      (fun () -> release (); Js.Promise.resolve ())
+      Js.Promise.chain prepared
+        (fun () -> release (); Js.Promise.resolve ())
+        (fun error -> release (); Js.Promise.reject error)) in
+    Js.Promise.catch
       (fun error ->
-        release ();
         Ui_services.log_error ("Asset upload failed", error);
         if Editor_actions.asset_upload_current upload then
           Toast.error (I18n.t1 "ui/error-boundary-error" "asset-upload:failed");
         Js.Promise.resolve ())
+      imported
     |> ignore
   | _ -> ()
 
