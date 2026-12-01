@@ -2,12 +2,12 @@ open Bot_state
 
 type t = { directory : string; authored_directory : string }
 
+let graph_directory config repo =
+  Filename.concat (Server_runtime.resolve_root_dir config)
+    (Filename.concat "graphs" (Graph_dir.graph_dir_name_of_repo repo))
+
 let make config repo name =
-  let directory =
-    Filename.concat (Server_runtime.resolve_root_dir config)
-      (Filename.concat "graphs" (Graph_dir.graph_dir_name_of_repo repo))
-    |> Fun.flip Filename.concat ".journal-bots"
-  in
+  let directory = Filename.concat (graph_directory config repo) ".journal-bots" in
   let authored_directory = Filename.concat directory "authored" in
   let directory = Filename.concat directory ("bot-" ^ name) in
   List.iter Cli_unix.mkdir_p [ directory; authored_directory ];

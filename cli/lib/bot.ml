@@ -40,7 +40,7 @@ let execute action config =
   Cli_effect.catch
     (Cli_effect.pure () >>= fun () ->
      if Option.is_none config.Cli_config.base_url
-        && not (Graph.graph_exists config (Cli_config.repo_to_graph action.repo))
+        && not (Cli_unix.is_directory (Bot_store.graph_directory config action.repo))
      then Cli_effect.pure (finish (Error (Error.make Error.Graph_not_exists "graph not exists")))
      else
      let store = Bot_store.make config action.repo action.name in
