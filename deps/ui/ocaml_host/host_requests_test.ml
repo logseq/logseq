@@ -13875,7 +13875,7 @@ let () =
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
-  let source = "// 😀 ->\nfn arrow() -> Range { 1..2 }" in
+  let source = "// 😀 ->\nfn arrow() -> Range { match 0 { _ => 3 }; 1..2 }" in
   let state = State.Editor_state.create
       ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
       ~extensions:(Highlight.extension "Rust") () in
