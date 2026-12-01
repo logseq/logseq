@@ -3,6 +3,9 @@
    their PDFium adapter is linked. *)
 
 type document = nativeint
+type box = float * float * float * float
+type destination = int * float * float
+type bookmark = { title : string; destination : destination option; children : bookmark list }
 
 external open_document : string -> document = "logseq_pdf_open"
 external close_document : document -> unit = "logseq_pdf_close"
@@ -10,6 +13,8 @@ external count_pages : document -> int = "logseq_pdf_page_count"
 external size_of_page : document -> int -> float * float = "logseq_pdf_page_size"
 external render_page_ppm : document -> int -> float -> Bytes.t = "logseq_pdf_render_ppm"
 external select_json : document -> int -> float -> float -> float -> float -> string = "logseq_pdf_selection_json_bytecode" "logseq_pdf_selection_json"
+external find_page : document -> int -> string -> bool -> box list list = "logseq_pdf_search_page"
+external read_outline : document -> bookmark list = "logseq_pdf_outline"
 
 type entry = { document : document; mutable refs : int }
 
@@ -54,6 +59,34 @@ let selection_json path page x1 y1 x2 y2 =
   if not (List.for_all finite [ x1; y1; x2; y2 ]) then invalid_arg "PDF selection coordinates must be finite";
   with_document path (fun document ->
     select_json document (page - 1) x1 y1 x2 y2)
+
+let search path ~query ~match_case ~cancelled =
+  let utf16 = Buffer.create (2 * String.length query + 2) in
+  let rec encode offset =
+    if offset < String.length query then (
+      let decoded = String.get_utf_8_uchar query offset in
+      Buffer.add_utf_16le_uchar utf16 (Uchar.utf_decode_uchar decoded);
+      encode (offset + Uchar.utf_decode_length decoded))
+  in
+  encode 0;
+  Buffer.add_string utf16 "\000\000";
+  let encoded = Buffer.contents utf16 in
+  let count = page_count path in
+  let rec scan index hits =
+    if cancelled () then [||]
+    else if index = count then Array.of_list (List.rev hits)
+    else
+      let page_hits =
+        with_document path (fun doc -> find_page doc index encoded match_case)
+      in
+      let hits = List.fold_right (fun boxes rest -> (index + 1, List.rev boxes) :: rest)
+          page_hits hits in
+      Thread.yield ();
+      scan (index + 1) hits
+  in
+  if query = "" then [||] else scan 0 []
+
+let outline path = with_document path read_outline
 
 let reset_for_tests () =
   Mutex.lock mutex;

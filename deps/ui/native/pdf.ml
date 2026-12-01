@@ -15,8 +15,26 @@ module J = Js.Json
 
 let load_generation = ref 0
 
-let current_sig : Model.pdf_asset option Signal.state option ref =
-  ref None
+type panel_bounds = { top : int; width : int; height : int }
+type finder = {
+  draft : string;
+  match_case : bool;
+  result : (int * int) option;
+}
+type bookmark = {
+  title : string;
+  destination : (int * float * float) option;
+  children : bookmark list;
+}
+type outline = {
+  bookmarks : bookmark list;
+  highlights_tab : bool;
+  active_highlight : string option;
+}
+type panel =
+  | Closed
+  | Finder of panel_bounds * finder
+  | Outline of panel_bounds * outline
 
 (* mounted viewer state — None until load_hls_data resolves *)
 type view =
@@ -28,6 +46,8 @@ type view =
   ; page : int
   ; scale : string
   ; ref_hl : (string * int) option
+  ; panel : panel
+  ; command : (int * J.t) option
   ; rev : int (* bump to force an attrs re-publish *)
   }
 
@@ -57,17 +77,8 @@ let update_view f =
   | Some v -> set_view (Some (f v))
   | None -> ()
 
-(* created lazily inside the view where ui_scheduler exists; before
-   that, set_current's write to S.current is picked up on first read *)
-let asset_signal context : Model.pdf_asset option Signal.signal =
-  match !current_sig with
-  | Some s -> Signal.value (s)
-  | None ->
-      let s =
-        Signal.state context.Lui_ui.ui_scheduler !Pdf_state.current
-      in
-      current_sig := Some s;
-      (Signal.value (s))
+let asset_signal = Pdf_assets.current_asset_signal
+
 let view_signal context : view option Signal.signal =
   match !view_sig with
   | Some s -> Signal.value (s)
@@ -278,6 +289,12 @@ let attrs_of_view (v : view) : (string * string) list =
   ; "scale", v.scale
   ; "ref_hl", Option.fold ~none:"" ~some:fst v.ref_hl
   ; "ref_hl_request", Option.fold ~none:"" ~some:(fun (_, n) -> string_of_int n) v.ref_hl
+  ; "panel", (match v.panel with Closed -> "" | Finder _ -> "search" | Outline _ -> "outline")
+  ; "command", Option.fold ~none:"" ~some:(fun (_, command) -> J.stringify command) v.command
+  ; "find_result",
+    (match v.panel with
+     | Finder (_, { result = Some (current, total); _ }) -> Printf.sprintf "%d/%d" current total
+     | _ -> "")
   ; "theme", Pdf_state.viewer_theme ()
   ; "dashed", bool_str (Pdf_state.area_dashed ())
   ; "colored", bool_str (Pdf_state.hl_colored ())
@@ -293,6 +310,8 @@ let attrs_of_view (v : view) : (string * string) list =
         ; "zoom-in", I18n.t "pdf/zoom-in"
         ; "zoom-out", I18n.t "pdf/zoom-out"
         ; "auto-fit", I18n.t "pdf/auto-fit"
+        ; "search", I18n.t "pdf/search"
+        ; "outline", I18n.t "pdf/outline"
         ; "highlight", I18n.t "pdf/highlight-selection"
         ; "hl_mode", I18n.t "pdf/highlight-mode"
         ; "area_mode", I18n.t "pdf/area-highlight-mode"
@@ -555,10 +574,101 @@ let persist_scale s =
       Pdf_state.set_stored_scale id s
   | _ -> ()
 
+let command v action fields =
+  let serial = Option.fold ~none:1 ~some:(fun (n, _) -> n + 1) v.command in
+  let json = J.object_list
+      (("serial", J.number (float serial)) :: ("action", J.string action) :: fields) in
+  { v with command = Some (serial, json) }
+
+let empty_finder = { draft = ""; match_case = false; result = None }
+
+let clear_finder v =
+  command
+    (match v.panel with
+     | Finder (bounds, finder) ->
+         { v with panel = Finder (bounds, { finder with draft = ""; result = None }) }
+     | _ -> v)
+    "clear" []
+
+let close_panel v =
+  let v = match v.panel with Finder _ -> clear_finder v | _ -> v in
+  { v with panel = Closed }
+
+let escape_panel v =
+  match v.panel with
+  | Finder (_, f) when String.trim f.draft <> "" -> clear_finder v
+  | _ -> close_panel v
+
+let search_view v ~previous ~toggle_case =
+  match v.panel with
+  | Finder (bounds, f) ->
+      let f = if toggle_case then { f with match_case = not f.match_case } else f in
+      let v = { v with panel = Finder (bounds, f) } in
+      if String.trim f.draft = "" then v
+      else
+        command v "find"
+          [ "query", J.string f.draft; "case", J.boolean f.match_case;
+            "previous", J.boolean previous ]
+  | _ -> v
+
+let submit_search ~previous =
+  update_view (fun v -> search_view v ~previous ~toggle_case:false)
+
+let rec bookmark_of_json j =
+  let destination =
+    match jarr j "destination" with
+    | [ page; x; y ] ->
+        (match J.decodeNumber page, J.decodeNumber x, J.decodeNumber y with
+         | Some page, Some x, Some y when page >= 1. -> Some (int_of_float page, x, y)
+         | _ -> None)
+    | _ -> None
+  in
+  { title = Option.value (jstr j "title") ~default:"";
+    destination;
+    children = List.map bookmark_of_json (jarr j "children") }
+
+let panel_bounds_of_json j =
+  let read key = Option.fold ~none:0 ~some:int_of_float (jnum j key) in
+  { top = read "top"; width = read "width"; height = read "height" }
+
+let toggle_panel j v =
+  let bounds = panel_bounds_of_json j in
+  match jstr j "name", v.panel with
+  | Some "search", Finder _ | Some "outline", Outline _ -> close_panel v
+  | Some "search", _ -> { v with panel = Finder (bounds, empty_finder) }
+  | Some "outline", _ ->
+      let v = close_panel v in
+      { v with
+        panel = Outline (bounds,
+          { bookmarks = List.map bookmark_of_json (jarr j "bookmarks");
+            highlights_tab = false; active_highlight = None }) }
+  | _ -> v
+
+let goto_bookmark (page, x, y) =
+  persist_page page;
+  update_view (fun v ->
+    command v "bookmark" [ "page", J.number (float page); "x", J.number x; "y", J.number y ])
+
+let goto_panel_highlight id =
+  with_hl id (fun _ hl ->
+    persist_page hl.Model.hl_page;
+    update_view (fun v ->
+      match v.panel with
+      | Outline (bounds, outline) ->
+          { v with ref_hl = highlight_jump hl;
+              panel = Outline (bounds, { outline with active_highlight = Some id }) }
+      | _ -> v))
+
+let open_panel_highlight id =
+  with_hl id (fun accepted hl ->
+    write_for accepted (fun context ->
+      Pdf_assets.goto_block_ref_for ~close_after:(popout_mode ()) context accepted.asset hl))
+
 let events =
   "pdf-close pdf-hl-add pdf-hl-area pdf-hl-del pdf-hl-color \
    pdf-hl-ref pdf-hl-link pdf-annots pdf-page pdf-scale pdf-flag \
-   pdf-mode pdf-popout"
+   pdf-mode pdf-popout pdf-panel pdf-panel-bounds pdf-panel-escape pdf-panel-outside \
+   pdf-find-previous pdf-find-result"
 
 let on_dom_event name payload =
   let j =
@@ -612,11 +722,31 @@ let on_dom_event name payload =
       | None -> ())
   | "pdf-hl-link" -> (
       match jstr j "id" with
-      | Some id -> with_hl id (fun accepted hl ->
-          write_for accepted (fun context ->
-              Pdf_assets.goto_block_ref_for ~close_after:(popout_mode ())
-                context accepted.asset hl))
+      | Some id -> open_panel_highlight id
       | None -> ())
+  | "pdf-panel" -> update_view (toggle_panel j)
+  | "pdf-panel-bounds" ->
+      let bounds = panel_bounds_of_json j in
+      update_view (fun v ->
+        match v.panel with
+        | Finder (old, f) when old <> bounds -> { v with panel = Finder (bounds, f) }
+        | Outline (old, outline) when old <> bounds -> { v with panel = Outline (bounds, outline) }
+        | _ -> v)
+  | "pdf-panel-escape" -> update_view escape_panel
+  | "pdf-panel-outside" ->
+      update_view (fun v ->
+        match v.panel with
+        | Outline _ -> close_panel v
+        | Finder (_, f) when String.trim f.draft = "" -> close_panel v
+        | _ -> v)
+  | "pdf-find-previous" -> submit_search ~previous:true
+  | "pdf-find-result" ->
+      update_view (fun v ->
+        match v.panel, v.command, jnum j "serial", jnum j "current", jnum j "total" with
+        | Finder (bounds, f), Some (serial, json), Some received, Some current, Some total
+          when float serial = received && jstr json "query" = Some f.draft ->
+            { v with panel = Finder (bounds, { f with result = Some (int_of_float current, int_of_float total) }) }
+        | _ -> v)
   | "pdf-annots" -> (
       match get_view () with
       | Some v when can_annotate v.asset ->
@@ -707,6 +837,8 @@ let load_view (a : Model.pdf_asset) =
           ; page
           ; scale
           ; ref_hl
+          ; panel = Closed
+          ; command = None
           ; rev = 0
           }));
      Js.Promise.resolve ())
@@ -733,7 +865,177 @@ let refresh_hls_from_worker () =
          Js.Promise.resolve ())
   | _ -> ()
 
-let viewer_el : Lui_elements.t =
+let panel_surface = "var(--lx-gray-01, var(--rx-gray-01))"
+let panel_border = "var(--lx-gray-06, var(--rx-gray-06))"
+let panel_active = "var(--lx-gray-05, var(--rx-gray-05))"
+
+let bounds_of_view = function
+  | Some { panel = (Finder (bounds, _) | Outline (bounds, _)); _ } -> bounds
+  | _ -> { top = 0; width = 0; height = 0 }
+
+let panel_box source width children =
+  let open Lui_elements in
+  align `top_trailing
+    (Ui_parts.int_prop Lui_protocol.WidthValue
+       ~value:(reactive (fun v -> min width (bounds_of_view v).width) source)
+       (Ui_parts.int_prop Lui_protocol.MarginTop
+          ~value:(reactive (fun v -> (bounds_of_view v).top) source)
+          (column ~key:"pdf-panel" ~accessibility_identifier:"native-pdf-panel"
+             ~margin_right:6 ~background:panel_surface ~border_color:panel_border
+             ~border_width:1 ~corner_radius:8 ~padding:8 ~gap:4 children)))
+
+let panel_icon ?(width = 26) name label on_press =
+  Lui_elements.button ~key:name ~text:"" ~variant:`ghost ~width ~height:26
+    ~padding:0 ~label ~tooltip:label ~on_press
+    [ Icons.icon ~size:15. name ]
+
+let finder_of_view = function
+  | Some { panel = Finder (_, finder); _ } -> finder
+  | _ -> empty_finder
+
+let finder_el source =
+  let open Lui_elements in
+  let update_draft text =
+    update_view (fun v ->
+      match v.panel with
+      | Finder (bounds, f) when text <> f.draft ->
+          { v with panel = Finder (bounds, { f with draft = text; result = None }) }
+      | _ -> v)
+  in
+  let result = function
+    | Some { panel = Finder (_, { result = Some (_, 0); _ }); _ } ->
+        text ~key:"pdf-find-empty" ~font_size:"12px" ~foreground:"var(--lx-red-11, #dc2626)"
+          ~value:(I18n.t "pdf/not-found") []
+    | Some { panel = Finder (_, { result = Some (pos, total); draft; _ }); _ } ->
+        text ~key:"pdf-find-count" ~font_size:"12px"
+          ~value:(I18n.sub (I18n.t "pdf/find-results") [ string_of_int pos; string_of_int total; draft ]) []
+    | _ -> spacer ~height:0 []
+  in
+  panel_box source 346
+    [ row ~cross:`center ~gap:2
+        [ Ui_components.input ~key:"pdf-find-input"
+            ~accessibility_identifier:"native-pdf-find-input"
+            ~label:(I18n.t "pdf/search") ~placeholder:(I18n.t "pdf/search-placeholder")
+            ~grow:1. ~min_width:40 ~height:28 ~padding_horizontal:6 ~autofocus:true
+            ~text:(reactive (fun v -> (finder_of_view v).draft) source)
+            ~on_input:update_draft ~on_submit:(fun _ -> submit_search ~previous:false) []
+        ; if_ ~test:(reactive (fun v -> String.trim (finder_of_view v).draft <> "") source)
+            (panel_icon "arrow-back" (I18n.t "pdf/enter-to-search") (fun () -> submit_search ~previous:false))
+        ; button ~key:"pdf-find-case" ~text:"Aa" ~variant:`ghost ~width:28 ~height:26 ~padding:0
+            ~label:(I18n.t "search.find-in-page/match-case")
+            ~tooltip:(I18n.t "search.find-in-page/match-case")
+            ~selected:(reactive (fun v -> (finder_of_view v).match_case) source)
+            ~background:(reactive (fun v -> if (finder_of_view v).match_case then panel_active else "transparent") source)
+            ~on_press:(fun () -> update_view (fun v -> search_view v ~previous:false ~toggle_case:true)) []
+        ; panel_icon "chevron-up" (I18n.t "ui/previous") (fun () -> submit_search ~previous:true)
+        ; panel_icon "chevron-down" (I18n.t "ui/next") (fun () -> submit_search ~previous:false)
+        ; panel_icon "x" (I18n.t "ui/close") (fun () -> update_view close_panel)
+        ]
+    ; reactive result source
+    ]
+
+let rec bookmark_rows depth bookmarks =
+  List.mapi
+    (fun index bookmark ->
+      fun context parent ->
+        let open Lui_elements in
+        let expanded = Signal.state context.Lui_ui.ui_scheduler false in
+        let expanded_s = Signal.value expanded in
+        Signal.on_dispose context.Lui_ui.ui_scope (fun () -> Signal.dispose_signal expanded_s);
+        let arrow =
+          if bookmark.children = [] then spacer ~width:26 ~grow:0. []
+          else
+            button ~key:"toggle" ~text:"" ~variant:`ghost ~width:26 ~height:26 ~padding:0
+              ~label:bookmark.title
+              ~on_press:(fun () -> Signal.set expanded (not (Signal.get_state expanded)))
+              [ reactive (fun expanded -> Icons.icon ~size:14.
+                    (if expanded then "chevron-down" else "chevron-right")) expanded_s ]
+        in
+        let title =
+          match bookmark.destination with
+          | Some target ->
+              button ~key:"destination" ~text:bookmark.title ~text_alignment:`start
+                ~variant:`ghost ~grow:1. ~height:26 ~padding_horizontal:4
+                ~on_press:(fun () -> goto_bookmark target) []
+          | None -> text ~key:"title" ~padding_horizontal:4 ~font_size:"12px" ~value:bookmark.title []
+        in
+        column ~key:(string_of_int index)
+          [ row ~cross:`center ~margin_left:(min 128 (depth * 14)) [ arrow; title ]
+          ; if_ ~test:expanded_s
+              (column ~key:"children" (bookmark_rows (depth + 1) bookmark.children))
+          ] context parent)
+    bookmarks
+
+let highlight_outline_items view_s =
+  let highlights = function
+      | Some v ->
+          List.filter_map
+            (fun (hl : Model.hl) ->
+              Option.map (fun id -> id, hl, List.assoc_opt id v.image_paths) hl.hl_id)
+            (List.stable_sort (fun (a : Model.hl) b -> Int.compare a.hl_page b.hl_page) v.hls)
+      | None -> []
+  in
+  Lui_elements.keyed ~source:(reactive highlights view_s) ~key:(fun (id, _, _) -> id) ~cmp:String.compare
+    ~mount:(fun item_s ->
+      reactive (fun (id, hl, image_path) ->
+        let open Lui_elements in
+        let color = Option.value hl.Model.hl_color ~default:"yellow" in
+        let page = I18n.sub (I18n.t "pdf/page-label") [ string_of_int hl.hl_page ] in
+        list_item ~key:id ~padding:7
+          ~background:(reactive (function
+              | Some { panel = Outline (_, { active_highlight = Some active; _ }); _ } when id = active -> panel_active
+              | _ -> "transparent") view_s)
+          ~on_press:(fun () -> goto_panel_highlight id)
+          ~on_double_press:(fun () -> open_panel_highlight id)
+          [ column ~gap:4
+            [ row ~gap:6 ~cross:`center
+              [ box ~width:8 ~height:8 ~corner_radius:4
+                  ~background:("var(--ls-highlight-color-" ^ color ^ ", #fef2a4)") []
+              ; text ~grow:1. ~font_size:"12px" ~value:page []
+              ; panel_icon "external-link" (I18n.t "pdf/linked-ref") (fun () -> open_panel_highlight id)
+              ]
+          ; (match hl.hl_image, image_path with
+             | Some _, Some path ->
+                 Lui_elements.image ~url:(Platform_native.resource_url path)
+                   ~max_height:120 ~alt:page []
+             | Some _, None -> spacer ~height:0 []
+             | None, _ -> text ~font_size:"12px" ~value:hl.hl_text [])
+            ] ])
+        item_s)
+
+let outline_el source bookmarks =
+  let open Lui_elements in
+  let is_highlights = function
+    | Some { panel = Outline (_, o); _ } -> o.highlights_tab
+    | _ -> false
+  in
+  let tab key label show_highlights =
+    button ~key ~text:(I18n.t label) ~variant:`ghost ~height:28 ~grow:1.
+      ~selected:(reactive (fun v -> is_highlights v = show_highlights) source)
+      ~background:(reactive (fun v -> if is_highlights v = show_highlights then panel_active else "transparent") source)
+      ~on_press:(fun () ->
+        update_view (fun v ->
+          match v.panel with
+          | Outline (bounds, o) -> { v with panel = Outline (bounds, { o with highlights_tab = show_highlights }) }
+          | _ -> v)) []
+  in
+  panel_box source 318
+    [ row ~gap:4
+        [ tab "contents" "page/contents" false; tab "highlights" "pdf/highlights" true ]
+    ; reactive ~equal:(fun before after -> is_highlights before = is_highlights after) (fun view ->
+        let highlights = is_highlights view in
+        Ui_parts.int_prop Lui_protocol.HeightValue
+          ~value:(reactive (fun v -> max 48 (min 358 ((bounds_of_view v).height - 48))) source)
+          (scroll
+             [ column ~gap:2
+                 (if highlights then [ highlight_outline_items source ]
+                  else if bookmarks = [] then
+                    [ text ~padding:8 ~font_size:"12px" ~value:(I18n.t "pdf/no-outlines") [] ]
+                  else bookmark_rows 0 bookmarks) ]))
+        source
+    ]
+
+let viewer_el ~toolbar_left : Lui_elements.t =
  fun context parent ->
   let view_s = view_signal context in
   (reactive (fun ao ->
@@ -745,31 +1047,43 @@ let viewer_el : Lui_elements.t =
           (match get_view () with
            | Some v when v.asset = a -> ()
            | _ -> load_view a);
-          (* the whole viewer — canvas, toolbar, sidebar, popovers — is
-             the native logseq-pdf component; OCaml supplies only data
-             (hls/page/scale/modes/flags) and receives annotation events *)
-          (* TODO(component): logseq-pdf native extension widget —
-             events + on_dom_event have no component equivalent *)
-          Logseq_el.el ~tag:"pdf"
-            ~events
-            ~on_dom_event
-            ~ext_props:
-              [ "grow", Lui_protocol.FloatValue 1.
-              ; "font-size", Lui_protocol.FloatValue 11. ]
-            ~attrs_signal_v:
-              (Logseq_el.attrs_signal view_s (fun vo ->
-                   match vo with
-                   | Some v -> attrs_of_view v
-                   | None -> [ "path", a.Model.pdf_url ]))
-            []) (asset_signal context))
+          let attrs = Logseq_el.own context (Signal.map2 (fun view left ->
+              let fields = match view with
+                | Some v -> attrs_of_view v
+                | None -> [ "path", a.Model.pdf_url ]
+              in
+              Lui_protocol.StringValue
+                (Logseq_el.attrs_json (("toolbar_left", string_of_int left) :: fields)))
+              view_s toolbar_left) in
+          let canvas =
+            Logseq_el.el ~tag:"pdf" ~events ~on_dom_event
+              ~ext_props:
+                [ "grow", Lui_protocol.FloatValue 1.
+                ; "font-size", Lui_protocol.FloatValue 11. ]
+              ~attrs_signal_v:attrs
+              []
+          in
+          let panel_shape = function
+            | Some { panel = Finder _; _ } -> `Finder
+            | Some { panel = Outline (_, outline); _ } -> `Outline outline.bookmarks
+            | _ -> `Closed
+          in
+          Lui_elements.overlay ~key:"pdf-viewer" ~grow:1.
+            [ Lui_elements.column ~grow:1. [ canvas ]
+            ; reactive ~equal:(fun before after -> panel_shape before = panel_shape after) (fun view -> match panel_shape view with
+                | `Closed -> Lui_elements.spacer ~height:0 []
+                | `Finder -> finder_el view_s
+                | `Outline bookmarks -> outline_el view_s bookmarks)
+                view_s
+            ]) (asset_signal context))
     context parent
 
-let container_el ~key ~id : Lui_elements.t =
+let container_el ~key ~id ~toolbar_left : Lui_elements.t =
  fun context ->
   (Lui_elements.column ~key ~accessibility_identifier:id
      ~grow:(reactive (fun ao -> if Option.is_some ao then (if popout_mode () then 1. else 0.72) else 0.)
               (asset_signal context))
-     [ viewer_el ])
+     [ viewer_el ~toolbar_left ])
     context
 
 let install () =
@@ -784,12 +1098,7 @@ let install () =
     (fun a ->
       incr load_generation;
       set_view None;
-      match !current_sig with
-      | Some s ->
-          let unchanged = Runtime.signal_get s = a in
-          Runtime.signal_set s a;
-          if unchanged then Option.iter load_view a
-      | None -> ());
+      Pdf_assets.publish_current_asset a);
   Render_inline.pdf_link_press := Pdf_assets.open_inline_pdf;
   Render_inline.zotero_pdf_press :=
     (fun ~path -> Pdf_assets.open_pdf_path path);

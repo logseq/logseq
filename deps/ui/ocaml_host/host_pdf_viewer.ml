@@ -25,7 +25,10 @@ type attrs = {
   automenu : bool;
   last_color : string;
   popout : bool;
+  toolbar_left : int;
   labels : (string * string) list;
+  panel : string;
+  command : Yojson.Safe.t option;
 }
 
 type geometry = {
@@ -65,6 +68,15 @@ type menu = {
 
 let last_pointer = ref (0., 0.)
 
+type search = {
+  query : string;
+  match_case : bool;
+  hits : (int * Host_pdf.box list) array;
+  mutable selected : int;
+}
+
+type reveal = Search_hit of Host_pdf.box list | Bookmark of float * float
+
 type viewer_state = {
   mutable scroll_x : float;
   mutable scroll_y : float;
@@ -75,6 +87,11 @@ type viewer_state = {
   mutable rendered_page_w : float;
   mutable rendered_page_h : float;
   mutable last_jump : int option;
+  mutable search : search option;
+  mutable search_job : bool Atomic.t option;
+  mutable last_command : int option;
+  mutable reveal : (int * reveal) option;
+  mutable panel_bounds : (int * int * int) option;
 }
 
 let states : (int, viewer_state) Hashtbl.t = Hashtbl.create 4
@@ -147,8 +164,27 @@ let attrs_of store id =
                | "" -> "yellow"
                | color -> color);
             popout = bool_string (string_member json "popout");
+            toolbar_left = Option.value ~default:0
+                (int_of_string_opt (string_member json "toolbar_left"));
             labels = labels_of json;
+            panel = string_member json "panel";
+            command = json_parse (string_member json "command");
           }
+
+let emit_fields id attrs name fields =
+  let identity =
+    [ "repo", `String attrs.repo; "identity", `String attrs.identity;
+      "instance", `String attrs.instance; "nodeId", `Int id ]
+  in
+  Native_embed.platform_event (name ^ "\n" ^ Yojson.Safe.to_string (`Assoc (identity @ fields)))
+
+let clear_search state =
+  Option.iter (fun flag -> Atomic.set flag true) state.search_job;
+  state.search_job <- None;
+  state.search <- None;
+  match state.reveal with
+  | Some (_, Search_hit _) -> state.reveal <- None
+  | _ -> ()
 
 let state_for id attrs =
   let key = (attrs.instance, attrs.path, attrs.page) in
@@ -157,7 +193,8 @@ let state_for id attrs =
   | state_opt ->
       let state =
         match state_opt with
-        | Some state ->
+        | Some state when (let instance, path, _ = state.key in
+                           instance = attrs.instance && path = attrs.path) ->
             state.key <- key;
             state.scroll_x <- 0.;
             state.scroll_y <- 0.;
@@ -167,9 +204,12 @@ let state_for id attrs =
             state.rendered_page_w <- 0.;
             state.rendered_page_h <- 0.;
             state
-        | None ->
+        | old ->
+            Option.iter clear_search old;
             { scroll_x = 0.; scroll_y = 0.; drag = None; menu = None; settings_open = false; key;
-              rendered_page_w = 0.; rendered_page_h = 0.; last_jump = None }
+              rendered_page_w = 0.; rendered_page_h = 0.; last_jump = None;
+              search = None; search_job = None; last_command = None; reveal = None;
+              panel_bounds = None }
       in
       Hashtbl.replace states id state;
       state
@@ -190,6 +230,7 @@ let button_names attrs =
   [ "settings" ]
   @ annotation
   @ [ "zoom-out"; "zoom-in"; "auto-fit" ]
+  @ [ "outline"; "search" ]
   @ annots
   @ [ "popout"; "pager-space"; "prev"; "next"; "close" ]
 
@@ -202,23 +243,24 @@ let button_rows ctx attrs width =
   let s = ctx.Lui_paint.scale in
   let gap = 4. *. s in
   let max_width = Float.max 0. (width -. (16. *. s)) in
+  let first_width = Float.max 0. (max_width -. (float attrs.toolbar_left *. s)) in
   let width_of items =
     List.fold_left (fun sum (_, width) -> sum +. width) 0. items
     +. (gap *. float_of_int (max 0 (List.length items - 1)))
   in
-  let rec wrap current current_width rows = function
+  let rec wrap available current current_width rows = function
     | [] ->
         if current = [] then List.rev rows else List.rev (List.rev current :: rows)
     | (name, width) :: rest ->
         let next_width =
           if current = [] then width else current_width +. gap +. width
         in
-        if current <> [] && next_width > max_width then
-          wrap [] 0. (List.rev current :: rows) ((name, width) :: rest)
-        else wrap ((name, width) :: current) next_width rows rest
+        if next_width > available && (current <> [] || available < max_width) then
+          wrap max_width [] 0. (List.rev current :: rows) ((name, width) :: rest)
+        else wrap available ((name, width) :: current) next_width rows rest
   in
   let items = List.map (fun name -> name, button_width s 1. name) (button_names attrs) in
-  if width_of items <= max_width then [ items ]
+  if width_of items <= first_width then [ items ]
   else
     let rec split before = function
       | [] -> (List.rev before, [])
@@ -226,12 +268,23 @@ let button_rows ctx attrs width =
       | item :: rest -> split (item :: before) rest
     in
     let actions, pager = split [] items in
-    wrap [] 0. [] actions @ wrap [] 0. [] pager
+    wrap first_width [] 0. [] actions @ wrap max_width [] 0. [] pager
+
+let toolbar_row_pitch = 32.
 
 let toolbar_height ctx attrs width =
   let s = ctx.Lui_paint.scale in
   let rows = max 1 (List.length (button_rows ctx attrs width)) in
-  (40. +. (float (rows - 1) *. 32.)) *. s
+  (float Chrome.header_height +. (float (rows - 1) *. toolbar_row_pitch)) *. s
+
+let panel_bounds ctx frame toolbar_h =
+  let scale = ctx.Lui_paint.scale in
+  ( int_of_float (toolbar_h /. scale) + 2,
+    max 0 (int_of_float (frame.w /. scale) - 12),
+    max 0 (int_of_float ((frame.h -. toolbar_h) /. scale) - 12) )
+
+let panel_bounds_fields (top, width, height) =
+  [ "top", `Int top; "width", `Int width; "height", `Int height ]
 
 let geometry ctx attrs r =
   let s = ctx.Lui_paint.scale in
@@ -388,6 +441,33 @@ let highlight_rect page value =
         (Float.max 1. ((y2 -. y1) *. page.h)))
     (rect_of_json value)
 
+let locate_box page (x1, y1, x2, y2) =
+  rect (page.x +. x1 *. page.w) (page.y +. y1 *. page.h)
+    ((x2 -. x1) *. page.w) ((y2 -. y1) *. page.h)
+
+let apply_reveal state attrs geom =
+  match state.reveal with
+  | Some (page, target) when page = attrs.page ->
+      state.reveal <- None;
+      let viewport = geom.content in
+      let page_rect = geom.page_rect in
+      (match target with
+       | Search_hit boxes ->
+           (match boxes with
+            | box :: _ ->
+                let r = locate_box page_rect box in
+                if r.x -. state.scroll_x < viewport.x
+                   || r.x +. r.w -. state.scroll_x > viewport.x +. viewport.w then
+                  state.scroll_x <- r.x +. (r.w -. viewport.w) /. 2. -. viewport.x;
+                state.scroll_y <- r.y +. (r.h -. viewport.h) /. 2. -. viewport.y
+            | [] ->
+                state.scroll_x <- 0.;
+                state.scroll_y <- 0.)
+       | Bookmark (x, y) ->
+           state.scroll_x <- x *. page_rect.w;
+           state.scroll_y <- y *. page_rect.h)
+  | _ -> ()
+
 let apply_highlight_jump state attrs geom =
   match attrs.ref_hl_request, attrs.hls_json with
   | Some request, `List highlights
@@ -436,6 +516,29 @@ let highlight_is_area fields =
   | _ -> false
 
 let with_alpha tint alpha = color tint.r tint.g tint.b alpha
+
+let search_highlight_ops state attrs page =
+  match state.search with
+  | Some search ->
+      let hits = search.hits in
+      let rec first lo hi =
+        if lo = hi then lo else
+          let mid = lo + (hi - lo) / 2 in
+          if fst hits.(mid) < attrs.page then first (mid + 1) hi else first lo mid
+      in
+      let rec draw index passive active =
+        if index >= Array.length hits || fst hits.(index) <> attrs.page then
+          List.rev_append passive active
+        else
+          let current = index = search.selected in
+          let tint = if current then color 244 130 22 145 else color 254 211 54 90 in
+          let boxes = snd hits.(index) in
+          let ops = List.map (fun box -> solid_fill tint (locate_box page box) 1.) boxes in
+          if current then draw (index + 1) passive ops
+          else draw (index + 1) (List.rev_append ops passive) active
+      in
+      draw (first 0 (Array.length hits)) [] []
+  | None -> []
 
 let dashed_border_ops tint r alpha =
   let thickness = 3. and dash = 7. and gap = 4. in
@@ -576,7 +679,8 @@ let button_rects ctx attrs r =
       List.fold_left (fun sum (_, width) -> sum +. width) 0. row
       +. (gap *. float_of_int (max 0 (List.length row - 1)))
     in
-    let y = r.y +. (6. *. s) +. (float row_index *. 32. *. s) in
+    let y = r.y +. ((float Chrome.header_height *. s -. size) /. 2.)
+            +. (float row_index *. toolbar_row_pitch *. s) in
     let start = r.x +. r.w -. (8. *. s) -. total in
     let rec loop x acc = function
       | (name, width) :: rest ->
@@ -653,34 +757,33 @@ let menu_ops ctx node_id frame attrs menu fg alpha =
 let theme_names = [ "light"; "warm"; "dark" ]
 let flag_names = [ "dashed"; "colored"; "automenu" ]
 
-let settings_frame ctx frame =
+let settings_frame ctx attrs frame =
   let s = ctx.Lui_paint.scale in
   let w = 260. *. s in
-  rect (frame.x +. frame.w -. w -. (10. *. s)) (frame.y +. (44. *. s)) w (150. *. s)
+  rect (frame.x +. frame.w -. w -. (10. *. s))
+    (frame.y +. toolbar_height ctx attrs frame.w +. (4. *. s)) w (150. *. s)
 
-let theme_picker_rect ctx frame =
-  let outer = settings_frame ctx frame in
+let theme_picker_rect ctx outer =
   rect (outer.x +. (10. *. ctx.Lui_paint.scale)) (outer.y +. (12. *. ctx.Lui_paint.scale))
     (outer.w -. (20. *. ctx.Lui_paint.scale)) (30. *. ctx.Lui_paint.scale)
 
-let theme_circle_rect ctx frame index =
-  let picker = theme_picker_rect ctx frame in
+let theme_circle_rect ctx outer index =
+  let picker = theme_picker_rect ctx outer in
   let s = ctx.Lui_paint.scale in
   let diameter = 30. *. s in
   let center = picker.x +. (picker.w *. (float index +. 0.5) /. 3.) in
   rect (center -. (diameter /. 2.)) (picker.y +. ((picker.h -. diameter) /. 2.)) diameter diameter
 
-let settings_flag_rect ctx frame index =
-  let outer = settings_frame ctx frame in
+let settings_flag_rect ctx outer index =
   let s = ctx.Lui_paint.scale in
   let h = if index = 2 then 34. else 22. in
   rect (outer.x +. (10. *. s)) (outer.y +. (56. *. s) +. (float index *. 25. *. s))
     (outer.w -. (20. *. s)) (h *. s)
 
-let settings_hit ctx frame x y =
-  let outer = settings_frame ctx frame in
+let settings_hit ctx attrs frame x y =
+  let outer = settings_frame ctx attrs frame in
   if inside outer x y then
-    let picker = theme_picker_rect ctx frame in
+    let picker = theme_picker_rect ctx outer in
     if inside picker x y then
       let index = min 2 (max 0 (int_of_float (((x -. picker.x) /. picker.w) *. 3.))) in
       Some ("theme:" ^ List.nth theme_names index)
@@ -688,7 +791,7 @@ let settings_hit ctx frame x y =
       let rec find index = function
         | [] -> Some "inside"
         | name :: rest ->
-            if inside (settings_flag_rect ctx frame index) x y then Some ("flag:" ^ name)
+            if inside (settings_flag_rect ctx outer index) x y then Some ("flag:" ^ name)
             else find (index + 1) rest
       in
       find 0 flag_names
@@ -739,7 +842,7 @@ let wrap_balanced_label value =
 
 let settings_ops ctx node_id frame attrs fg alpha =
   let dark = Theme_vars.current_dark () in
-  let outer = settings_frame ctx frame in
+  let outer = settings_frame ctx attrs frame in
   let bg = if dark then color 39 39 42 245 else color 255 255 255 245 in
   let line = if dark then color 82 82 91 160 else color 199 199 199 180 in
   let popup_fg = if dark then color 228 228 231 255 else color 63 63 70 255 in
@@ -747,7 +850,7 @@ let settings_ops ctx node_id frame attrs fg alpha =
     List.concat
       (List.mapi
          (fun index theme ->
-           let r = theme_circle_rect ctx frame index in
+           let r = theme_circle_rect ctx outer index in
            let swatch =
              match theme with
              | "warm" -> color 249 239 219 255
@@ -765,7 +868,7 @@ let settings_ops ctx node_id frame attrs fg alpha =
     List.concat
       (List.mapi
          (fun index name ->
-           let r = settings_flag_rect ctx frame index in
+           let r = settings_flag_rect ctx outer index in
            let on =
              match name with
              | "dashed" -> attrs.dashed
@@ -789,13 +892,102 @@ let settings_ops ctx node_id frame attrs fg alpha =
        (rect (outer.x +. 1.) (outer.y +. 1.) (outer.w -. 2.) (outer.h -. 2.)) alpha
   :: theme_ops @ flag_ops
 
+let publish_match id attrs state serial search =
+  let total = Array.length search.hits in
+  if total > 0 then (
+    let page, boxes = search.hits.(search.selected) in
+    state.reveal <- Some (page, Search_hit boxes);
+    if page <> attrs.page then emit_fields id attrs "pdf-page" [ "page", `Int page ]);
+  emit_fields id attrs "pdf-find-result"
+    [ "serial", `Int serial; "current", `Int (search.selected + 1); "total", `Int total ]
+
+let start_search store id attrs state serial query match_case previous =
+  clear_search state;
+  let cancelled = Atomic.make false in
+  state.search_job <- Some cancelled;
+  let run () =
+    let result =
+      try Ok (Host_pdf.search attrs.path ~query ~match_case
+                ~cancelled:(fun () -> Atomic.get cancelled))
+      with exn -> Error exn
+    in
+    if not (Atomic.get cancelled) then Host.enqueue (fun () ->
+      match attrs_of store id with
+      | Some current when current.instance = attrs.instance && current.path = attrs.path
+                          && not (Atomic.get cancelled) && current.panel = "search"
+                          && state.last_command = Some serial ->
+          state.search_job <- None;
+          (match result with
+           | Error exn ->
+               Printf.eprintf "PDF search failed: %s\n%!" (Printexc.to_string exn);
+               emit_fields id current "pdf-find-result"
+                 [ "serial", `Int serial; "current", `Int 0; "total", `Int 0 ]
+           | Ok hits ->
+               let total = Array.length hits in
+               let rec starting_at index =
+                 if index < 0 then total - 1
+                 else if index >= total then 0
+                 else
+                   let page = fst hits.(index) in
+                   if previous && page > current.page then starting_at (index - 1)
+                   else if not previous && page < current.page then starting_at (index + 1)
+                   else index
+               in
+               let selected = starting_at (if previous then total - 1 else 0) in
+               let search = { query; match_case; hits; selected } in
+               state.search <- Some search;
+               publish_match id current state serial search)
+      | _ -> ())
+  in
+  ignore (Thread.create run ())
+
+let apply_command store id attrs state =
+  if attrs.panel <> "search" && (state.search <> None || state.search_job <> None) then
+    clear_search state;
+  match attrs.command with
+  | Some (`Assoc fields) ->
+      (match List.assoc_opt "serial" fields with
+       | Some (`Int serial) when state.last_command <> Some serial ->
+           state.last_command <- Some serial;
+           (match List.assoc_opt "action" fields with
+            | Some (`String "clear") -> clear_search state
+            | Some (`String "find") when attrs.panel = "search" ->
+                let query = string_member (`Assoc fields) "query" in
+                let match_case = List.assoc_opt "case" fields = Some (`Bool true) in
+                let previous = List.assoc_opt "previous" fields = Some (`Bool true) in
+                (match state.search with
+                 | Some search when search.query = query && search.match_case = match_case ->
+                     let count = Array.length search.hits in
+                     if count > 0 then
+                       search.selected <- (search.selected + count + (if previous then -1 else 1)) mod count;
+                     publish_match id attrs state serial search
+                 | _ -> start_search store id attrs state serial query match_case previous)
+            | Some (`String "bookmark") ->
+                (match List.assoc_opt "page" fields, List.assoc_opt "x" fields, List.assoc_opt "y" fields with
+                 | Some (`Int page), Some x, Some y when page > 0 ->
+                     let coord = function `Int n -> float n | `Float n -> n | _ -> 0. in
+                     state.reveal <- Some (page, Bookmark (coord x, coord y))
+                 | _ -> ())
+            | _ -> ())
+       | _ -> ())
+  | _ -> ()
+
 let paint ctx store node frame =
   let id = Lui_store.node_id node in
   match attrs_of store id with
   | None -> []
   | Some attrs ->
       let state = state_for id attrs in
+      apply_command store id attrs state;
       let geom = geometry ctx attrs frame in
+      let bounds =
+        if attrs.panel = "" then None else Some (panel_bounds ctx frame geom.toolbar_h)
+      in
+      if bounds <> state.panel_bounds then begin
+        state.panel_bounds <- bounds;
+        Option.iter (fun bounds ->
+          emit_fields id attrs "pdf-panel-bounds" (panel_bounds_fields bounds)) bounds
+      end;
       if state.rendered_page_w > 0. && state.rendered_page_h > 0.
          && (Float.abs (geom.page_rect.w -. state.rendered_page_w) > 0.01
              || Float.abs (geom.page_rect.h -. state.rendered_page_h) > 0.01)
@@ -814,6 +1006,7 @@ let paint ctx store node frame =
       state.rendered_page_w <- geom.page_rect.w;
       state.rendered_page_h <- geom.page_rect.h;
       apply_highlight_jump state attrs geom;
+      apply_reveal state attrs geom;
       clamp_scroll state geom;
       let dark = Theme_vars.current_dark () in
       let surface, toolbar_bg, fg =
@@ -852,6 +1045,7 @@ let paint ctx store node frame =
             @ label_ops ctx id page_dst "PDF unavailable" fg alpha
       in
       let highlight_ops = highlight_ops attrs { geom with page_rect = page_dst } alpha in
+      let find_ops = search_highlight_ops state attrs page_dst in
       let drag_ops =
         match state.drag with
         | None -> []
@@ -870,6 +1064,7 @@ let paint ctx store node frame =
             let active =
               (name = "highlight" && attrs.highlight_mode)
               || (name = "area" && attrs.area_mode)
+              || ((name = "search" || name = "outline") && name = attrs.panel)
             in
             let bg = if active then color 59 130 246 90 else color 0 0 0 0 in
             let chrome =
@@ -899,7 +1094,7 @@ let paint ctx store node frame =
          | _ -> [])
         @ if state.settings_open then settings_ops ctx id frame attrs fg alpha else []
       in
-      base @ [ clip ] @ page_ops @ highlight_ops @ drag_ops @ [ Pop_clip ]
+      base @ [ clip ] @ page_ops @ highlight_ops @ find_ops @ drag_ops @ [ Pop_clip ]
       @ toolbar_ops
       @ pager_ops
       @ overlay_ops
@@ -1192,6 +1387,74 @@ let native_pdf_menu store node_id attrs hl_id ~x ~y =
     | _ -> true
   end
 
+let pdf_context scale frame =
+  { Lui_paint.hooks = Lui_paint.default_hooks; scale; viewport = frame; deferred = Queue.create () }
+
+let panel_identifier store id =
+  Lui_store.string_prop store id "accessibility-identifier" = Some "native-pdf-panel"
+
+let rec focus_in_panel store id =
+  id <> 0 && Lui_store.mem store id
+  && (panel_identifier store id
+      || Option.fold ~none:false ~some:(focus_in_panel store) (Lui_store.parent store id))
+
+let current_viewer store f =
+  Hashtbl.fold
+    (fun id _ found ->
+      if found = None && Lui_store.mem store id then
+        Option.bind (attrs_of store id) (fun attrs -> f id attrs)
+      else found)
+    states None
+
+let toggle_panel id attrs ctx frame panel =
+  let rec encode_bookmark (item : Host_pdf.bookmark) =
+    `Assoc
+      [ "title", `String item.title;
+        "destination",
+          (match item.destination with
+           | None -> `Null
+           | Some (page, x, y) -> `List [ `Int page; `Float x; `Float y ]);
+        "children", `List (List.map encode_bookmark item.children) ]
+  in
+  let bounds = panel_bounds ctx frame (toolbar_height ctx attrs frame.w) in
+  let bookmarks =
+    if panel <> "outline" || attrs.panel = panel then []
+    else
+      try Host_pdf.outline attrs.path |> List.map encode_bookmark
+      with exn ->
+        Printf.eprintf "PDF outline could not be loaded: %s\n%!" (Printexc.to_string exn);
+        []
+  in
+  emit_fields id attrs "pdf-panel"
+    ([ "name", `String panel; "bookmarks", `List bookmarks ] @ panel_bounds_fields bounds)
+
+let handle_key store ~scale ~rect_of ~focused input =
+  let in_panel = focus_in_panel store focused in
+  let in_finder =
+    focused <> 0 && Lui_store.mem store focused
+    && Lui_store.string_prop store focused "accessibility-identifier" = Some "native-pdf-find-input"
+  in
+  let handle f = Option.is_some (current_viewer store f) in
+  match input with
+  | Lui_window.Input.Key_down (Lui_window.Input.Escape, _, false) when in_panel ->
+      handle (fun id attrs ->
+        emit_fields id attrs "pdf-panel-escape" [];
+        Some ())
+  | Lui_window.Input.Key_down (Lui_window.Input.Return, mods, false)
+    when in_finder && mods.shift && not (mods.ctrl || mods.alt || mods.meta) ->
+      handle (fun id attrs ->
+        emit_fields id attrs "pdf-find-previous" [];
+        Some ())
+  | Lui_window.Input.Key_down (Lui_window.Input.Other scancode, mods, false)
+    when Lui_window.Input.char_of_scancode scancode = Some 'f'
+         && mods.alt && not (mods.ctrl || mods.shift || mods.meta)
+         && (in_panel || not (Lui_text_input.editable store focused)) ->
+      handle (fun id attrs ->
+        let frame = rect_of id in
+        toggle_panel id attrs (pdf_context scale frame) frame "search";
+        Some ())
+  | _ -> false
+
 let handle_input store ~scale ~rect_of ~hit_path input =
   let find_pdf x y =
     let rec find = function
@@ -1204,6 +1467,20 @@ let handle_input store ~scale ~rect_of ~hit_path input =
   in
   match input with
   | Lui_window.Input.Button_down (x, y, Lui_window.Input.Left, _, _) -> (
+      let dx = x *. scale and dy = y *. scale in
+      let path = hit_path ~x:dx ~y:dy in
+      if not (List.exists (panel_identifier store) path) then
+        ignore (current_viewer store (fun id attrs ->
+          if attrs.panel = "" then None else
+          let frame = rect_of id in
+          let is_trigger =
+            List.mem id path
+            && match hit_button (pdf_context scale frame) attrs frame dx dy with
+               | Some (("search" | "outline"), _) -> true
+               | _ -> false
+          in
+          if not is_trigger then emit_fields id attrs "pdf-panel-outside" [];
+          Some ()));
       match find_pdf x y with
       | None -> false
       | Some id -> (
@@ -1306,7 +1583,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                                  pending_text = None; pending_area = None; menu_x = dx; menu_y = dy }
                        | None ->
                        if state.settings_open then (
-                         match settings_hit host_ctx frame dx dy with
+                         match settings_hit host_ctx attrs frame dx dy with
                          | Some action ->
                              (match String.split_on_char ':' action with
                               | [ "theme"; value ] ->
@@ -1328,6 +1605,8 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                        | Some ("close", _) -> emit store id "pdf-close" []
                        | Some ("popout", _) -> emit store id "pdf-popout" []
                        | Some ("settings", _) -> state.settings_open <- not state.settings_open
+                       | Some (("search" | "outline") as panel, _) ->
+                           toggle_panel id attrs host_ctx frame panel
                        | Some ("annots", _) -> emit store id "pdf-annots" []
                        | Some ("highlight", _) ->
                            emit store id "pdf-mode"
