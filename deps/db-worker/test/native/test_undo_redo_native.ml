@@ -1632,6 +1632,66 @@ let test_undo_history_records_forward_ops_for_save_block () =
              | Some e -> ent_title_of e = Some "saved via apply-ops"
              | None -> false))
 
+let test_plain_insert_input_commits_and_replays_one_batch () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let page_uuid, _, existing_uuid = seed_page_parent_child () in
+      let inserted_uuid = Uuid_gen.uuid () in
+      let title = "  exact plain title  " in
+      let insert target =
+        Printf.sprintf
+          "[:logseq.outliner/insert-blocks-input [[{:block/uuid %s :block/title %s}] %s {:keep-uuid? true :bottom? true}]]"
+          (uuid_lit inserted_uuid) (qstr title) (uuid_lit target)
+      in
+      let apply tx_id ops =
+        Outliner_op.apply_ops conn
+          (edn_wire ("[" ^ String.concat " " ops ^ "]"))
+          (edn_wire
+             (Printf.sprintf "{:outliner-op :apply-outliner-ops :db-sync/tx-id %s}"
+                (uuid_lit tx_id)))
+      in
+      let entity uuid = ent_at_uuid (db_of conn) uuid in
+      let block_title uuid = Option.bind (entity uuid) ent_title_of in
+      let original_title = block_title existing_uuid in
+      check "fixture has an existing block title" (Option.is_some original_title);
+      let rejected_tx = Uuid_gen.uuid () in
+      (try
+         ignore (apply rejected_tx [ insert page_uuid; insert (Uuid_gen.uuid ()) ]);
+         Alcotest.fail "batch with a missing target succeeded"
+       with Outliner_op.Invalid_outliner_op _ -> ());
+      check "missing target rolls back earlier insert" (entity inserted_uuid = None);
+      check "failed batch has no sync entry"
+        (Sync_client_op.get_local_tx_entry test_repo rejected_tx = None);
+      check "failed batch has no undo entry" (latest_undo_history_data () = None);
+      let committed_tx = Uuid_gen.uuid () in
+      let save_neighbor =
+        Printf.sprintf "[:save-block [{:block/uuid %s :block/title %s} {}]]"
+          (uuid_lit existing_uuid) (qstr "neighbor edit")
+      in
+      ignore (apply committed_tx [ insert page_uuid; save_neighbor ]);
+      check "insert keeps exact title and UUID" (block_title inserted_uuid = Some title);
+      check "later op committed with the insert"
+        (block_title existing_uuid = Some "neighbor edit");
+      let history =
+        match Sync_client_op.get_local_tx_entry test_repo committed_tx with
+        | Some entry -> entry
+        | None -> Alcotest.fail "missing persisted batch history"
+      in
+      let op_names ops = List.map (fun op -> wire_get_in op [ `I 0 ]) ops in
+      check "persisted forward history uses canonical operations"
+        (op_names history.forward_outliner_ops
+        = [ Some (Wire.Keyword "insert-blocks"); Some (Wire.Keyword "save-block") ]);
+      check "persisted inverse history removes the insert and restores the save"
+        (List.sort compare (op_names history.inverse_outliner_ops)
+        = [ Some (Wire.Keyword "delete-blocks"); Some (Wire.Keyword "save-block") ]);
+      ignore (Undo_redo.undo test_repo);
+      check "one undo removes the insert" (entity inserted_uuid = None);
+      check "the same undo reverts the save" (block_title existing_uuid = original_title);
+      check "there is no second undo for the batch" (latest_undo_history_data () = None);
+      ignore (Undo_redo.redo test_repo);
+      check "one redo restores the same block" (block_title inserted_uuid = Some title);
+      check "the same redo restores the save" (block_title existing_uuid = Some "neighbor edit"))
+
 let test_undo_insert_retracts_added_entity_cleanly () =
   with_worker_conns (fun () ->
       Undo_redo.clear_history test_repo;
@@ -2916,6 +2976,8 @@ let cases =
       test_apply_template_repeated_undo_redo_uses_latest_history_tx_id
   ; Alcotest.test_case "undo-history-records-forward-ops-for-save-block-test"
       `Quick test_undo_history_records_forward_ops_for_save_block
+  ; Alcotest.test_case "plain-insert-input-commits-and-replays-one-batch" `Quick
+      test_plain_insert_input_commits_and_replays_one_batch
   ; Alcotest.test_case "undo-insert-retracts-added-entity-cleanly-test" `Quick
       test_undo_insert_retracts_added_entity_cleanly
   ; Alcotest.test_case "repeated-save-block-content-undo-redo-test" `Quick
