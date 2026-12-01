@@ -448,38 +448,46 @@ let run_process_with_input ~cwd ~input ~env ~on_stdout command args =
   let stdout_buffer = Buffer.create 4096 in
   let stderr_buffer = Buffer.create 256 in
   let failure = ref None in
+  let record_failure exn =
+    if Option.is_none !failure then failure := Some exn
+  in
   let collect stream buffer on_chunk =
     set_encoding stream "utf8";
     on_data stream "data" (fun chunk ->
         if Buffer.length buffer + String.length chunk > 4_000_000 then (
-          failure := Some "Worker output exceeded its limit";
+          record_failure (Failure "Worker output exceeded its limit");
           ignore (kill child "SIGKILL"))
         else (
           Buffer.add_string buffer chunk;
           try on_chunk chunk with exn ->
-            failure := Some (Printexc.to_string exn);
+            record_failure exn;
             ignore (kill child "SIGKILL")))
   in
   let timer =
     Js.Global.setTimeout
       ~f:(fun () ->
-        failure := Some "Worker exceeded its time limit";
+        record_failure (Failure "Worker exceeded its time limit");
         ignore (kill child "SIGKILL"))
       1_800_000
   in
-  on_error child "error" (fun error -> failure := Js.Exn.message error);
+  on_error child "error" (fun _ ->
+      record_failure (Failure ("Could not start " ^ command)));
   on_close child "close" (fun code ->
       Js.Global.clearTimeout timer;
-      Cli_effect.wakeup resolver
-        {
-          status = (match !failure with Some _ -> 1 | None -> Option.value ~default:1 (Js.Nullable.toOption code));
-          stdout = Buffer.contents stdout_buffer;
-          stderr = Option.value ~default:(Buffer.contents stderr_buffer) !failure;
-        });
+      match !failure with
+      | Some exn -> Cli_effect.reject resolver exn
+      | None ->
+          Cli_effect.wakeup resolver
+            {
+              status = Option.value ~default:1 (Js.Nullable.toOption code);
+              stdout = Buffer.contents stdout_buffer;
+              stderr = Buffer.contents stderr_buffer;
+            });
   collect (output child) stdout_buffer on_stdout;
   collect (errors child) stderr_buffer ignore;
   let input_stream = stdin child in
-  stream_error input_stream "error" (fun error -> failure := Js.Exn.message error);
+  stream_error input_stream "error" (fun _ ->
+      record_failure (Failure "Could not send input to the worker"));
   end_input input_stream input;
   pending
 
