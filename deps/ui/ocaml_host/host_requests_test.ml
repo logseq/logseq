@@ -13777,7 +13777,11 @@ let () = with_test_entry (fun () ->
     Logseq_codemirror.unfold_placeholder ~node ~first:2;
     check "Unfolding the outer range preserves the remapped inner fold"
       (shown refreshed = Some "\n{\n  \"café 😀\": {…}\n}");
-    let changed = "\n{\n  \"café 😀\": {\n    \"value\": 2\n  }\n}" in
+    let outside = "\n{\n  \"café 😁\": {\n    \"value\": 1\n  }\n}\n" in
+    refresh outside;
+    check "Disjoint external edits preserve the fold between them"
+      (shown outside = Some "\n{\n  \"café 😁\": {…}\n}\n");
+    let changed = "\n{\n  \"café 😁\": {\n    \"value\": 2\n  }\n}\n" in
     refresh changed;
     check "An external edit inside a native fold reveals the updated source"
       (shown changed = None && W.Ui.shadow ui = changed));
