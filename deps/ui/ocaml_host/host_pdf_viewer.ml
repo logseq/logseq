@@ -70,6 +70,7 @@ type viewer_state = {
   mutable scroll_y : float;
   mutable drag : drag option;
   mutable menu : menu option;
+  mutable settings_open : bool;
   mutable key : string * string * int;
   mutable rendered_page_w : float;
   mutable rendered_page_h : float;
@@ -162,11 +163,12 @@ let state_for id attrs =
             state.scroll_y <- 0.;
             state.drag <- None;
             state.menu <- None;
+            state.settings_open <- false;
             state.rendered_page_w <- 0.;
             state.rendered_page_h <- 0.;
             state
         | None ->
-            { scroll_x = 0.; scroll_y = 0.; drag = None; menu = None; key;
+            { scroll_x = 0.; scroll_y = 0.; drag = None; menu = None; settings_open = false; key;
               rendered_page_w = 0.; rendered_page_h = 0.; last_jump = None }
       in
       Hashtbl.replace states id state;
@@ -180,9 +182,60 @@ let numeric_scale value =
 
 let logical ctx value = value *. ctx.Lui_paint.scale
 
+let button_names attrs =
+  let annotation =
+    if attrs.can_annotate || attrs.can_register then [ "area"; "highlight" ] else []
+  in
+  let annots = if attrs.can_annotate || attrs.can_register then [ "annots" ] else [] in
+  [ "settings" ]
+  @ annotation
+  @ [ "zoom-out"; "zoom-in"; "auto-fit" ]
+  @ annots
+  @ [ "popout"; "pager-space"; "prev"; "next"; "close" ]
+
+let button_width scale fit = function
+  | "pager-space" -> 68. *. scale *. fit
+  | "close" -> 48. *. scale *. fit
+  | _ -> 28. *. scale *. fit
+
+let button_rows ctx attrs width =
+  let s = ctx.Lui_paint.scale in
+  let gap = 4. *. s in
+  let max_width = Float.max 0. (width -. (16. *. s)) in
+  let width_of items =
+    List.fold_left (fun sum (_, width) -> sum +. width) 0. items
+    +. (gap *. float_of_int (max 0 (List.length items - 1)))
+  in
+  let rec wrap current current_width rows = function
+    | [] ->
+        if current = [] then List.rev rows else List.rev (List.rev current :: rows)
+    | (name, width) :: rest ->
+        let next_width =
+          if current = [] then width else current_width +. gap +. width
+        in
+        if current <> [] && next_width > max_width then
+          wrap [] 0. (List.rev current :: rows) ((name, width) :: rest)
+        else wrap ((name, width) :: current) next_width rows rest
+  in
+  let items = List.map (fun name -> name, button_width s 1. name) (button_names attrs) in
+  if width_of items <= max_width then [ items ]
+  else
+    let rec split before = function
+      | [] -> (List.rev before, [])
+      | (("pager-space", _) as item) :: rest -> (List.rev before, item :: rest)
+      | item :: rest -> split (item :: before) rest
+    in
+    let actions, pager = split [] items in
+    wrap [] 0. [] actions @ wrap [] 0. [] pager
+
+let toolbar_height ctx attrs width =
+  let s = ctx.Lui_paint.scale in
+  let rows = max 1 (List.length (button_rows ctx attrs width)) in
+  (40. +. (float (rows - 1) *. 32.)) *. s
+
 let geometry ctx attrs r =
   let s = ctx.Lui_paint.scale in
-  let toolbar_h = 40. *. s in
+  let toolbar_h = toolbar_height ctx attrs r.w in
   let margin = 12. *. s in
   let content = rect r.x (r.y +. toolbar_h) r.w (Float.max 0. (r.h -. toolbar_h)) in
   let page_width, page_height =
@@ -252,11 +305,12 @@ let pdf_point_scrolled state geom ~x ~y =
 let inside rect x y =
   x >= rect.x && x <= rect.x +. rect.w && y >= rect.y && y <= rect.y +. rect.h
 
-let image_cache : (string * int * int, image) Hashtbl.t = Hashtbl.create 16
+let image_cache : (string * int * int * bool, image) Hashtbl.t = Hashtbl.create 16
 
 let page_image attrs geom ctx =
   let raster_scale = geom.pdf_scale *. ctx.Lui_paint.scale in
-  let key = (attrs.path, attrs.page, int_of_float (raster_scale *. 1000.)) in
+  let dark_theme = attrs.theme = "dark" in
+  let key = (attrs.path, attrs.page, int_of_float (raster_scale *. 1000.), dark_theme) in
   match Hashtbl.find_opt image_cache key with
   | Some image -> Some image
   | None ->
@@ -264,6 +318,16 @@ let page_image attrs geom ctx =
          let ppm = Host_pdf.render_ppm attrs.path attrs.page raster_scale in
          match Host_image.decode ppm with
          | Ok image ->
+             if dark_theme then begin
+               (* cljs applies filter: invert(100%) to .pdfViewer .page in
+                  the dark PDF theme. PDF rasters are opaque, so channel
+                  inversion preserves the premultiplied representation. *)
+               for offset = 0 to Bytes.length image.ipix - 1 do
+                 if offset mod 4 <> 3 then
+                   Bytes.set image.ipix offset
+                     (Char.chr (255 - Char.code (Bytes.get image.ipix offset)))
+               done
+             end;
              if Hashtbl.length image_cache > 4 then Hashtbl.reset image_cache;
              Hashtbl.replace image_cache key image;
              Some image
@@ -505,35 +569,26 @@ let highlight_at attrs geom x y =
 
 let button_rects ctx attrs r =
   let s = ctx.Lui_paint.scale in
-  let fit = Float.min 1. (r.w /. (342. *. s)) in
-  let size = 28. *. s *. fit in
-  let gap = 6. *. s *. fit in
-  let y = r.y +. ((40. *. s -. size) /. 2.) in
-  let right = r.x +. r.w -. (8. *. s *. fit) in
-  let names =
-    [ "close"; "next"; "prev"; "popout" ]
-    @ (if attrs.can_annotate || attrs.can_register
-       then [ "annots" ] else [])
-    @ [ "auto-fit"; "zoom-in"; "zoom-out" ]
-    @ (if attrs.can_annotate || attrs.can_register
-       then [ "highlight"; "area" ] else [])
+  let size = 28. *. s in
+  let gap = 4. *. s in
+  let place_row row_index row =
+    let total =
+      List.fold_left (fun sum (_, width) -> sum +. width) 0. row
+      +. (gap *. float_of_int (max 0 (List.length row - 1)))
+    in
+    let y = r.y +. (6. *. s) +. (float row_index *. 32. *. s) in
+    let start = r.x +. r.w -. (8. *. s) -. total in
+    let rec loop x acc = function
+      | (name, width) :: rest ->
+          loop (x +. width +. gap) ((name, rect x y width size) :: acc) rest
+      | [] -> List.rev acc
+    in
+    loop start [] row
   in
-  List.mapi
-    (fun index name ->
-      name, rect (right -. size -. (float_of_int index *. (size +. gap))) y size size)
-    names
+  List.concat (List.mapi place_row (button_rows ctx attrs r.w))
 
 let button_label = function
-  | "close" -> "×"
-  | "popout" -> "↗"
-  | "annots" -> "≡"
-  | "area" -> "▣"
-  | "highlight" -> "H"
-  | "zoom-in" -> "+"
-  | "zoom-out" -> "−"
-  | "auto-fit" -> "⛶"
-  | "next" -> "›"
-  | "prev" -> "‹"
+  | "close" -> "Close"
   | _ -> ""
 
 let label_ops ctx node_id r label fg alpha =
@@ -547,6 +602,24 @@ let label_ops ctx node_id r label fg alpha =
       | Image image -> Image { image with iopacity = image.iopacity *. alpha }
       | other -> other)
     ops
+
+let icon_ops frame_rect name fg alpha =
+  let pad = Float.max 4. (frame_rect.w *. 0.18) in
+  let size = Float.max 1. (frame_rect.w -. (2. *. pad)) in
+  let icon_name = if name = "popout" then "window-maximize" else name in
+  match Host_pdf_icons.render icon_name (max 1 (int_of_float (Float.ceil size))) fg with
+  | None -> []
+  | Some image ->
+      [ Image
+          {
+            irect2 = rect (frame_rect.x +. pad) (frame_rect.y +. pad) size size;
+            iradii = (0., 0., 0., 0.);
+            icontinuous = false;
+            iimage = image;
+            isrc = rect 0. 0. (float image.iw) (float image.ih);
+            igrayscale = false;
+            iopacity = alpha;
+          } ]
 
 let menu_ops ctx node_id frame attrs menu fg alpha =
   let dark = Theme_vars.current_dark () in
@@ -576,6 +649,108 @@ let menu_ops ctx node_id frame attrs menu fg alpha =
          swatches @ label_ops ctx node_id r (menu_label attrs action) fg alpha)
        (List.mapi (fun index item -> (index, item)) (menu_actions menu))
 
+
+let theme_names = [ "light"; "warm"; "dark" ]
+let flag_names = [ "dashed"; "colored"; "automenu" ]
+
+let settings_frame ctx frame =
+  let s = ctx.Lui_paint.scale in
+  let w = 260. *. s in
+  rect (frame.x +. frame.w -. w -. (10. *. s)) (frame.y +. (44. *. s)) w (142. *. s)
+
+let theme_picker_rect ctx frame =
+  let outer = settings_frame ctx frame in
+  rect (outer.x +. (10. *. ctx.Lui_paint.scale)) (outer.y +. (12. *. ctx.Lui_paint.scale))
+    (outer.w -. (20. *. ctx.Lui_paint.scale)) (30. *. ctx.Lui_paint.scale)
+
+let theme_circle_rect ctx frame index =
+  let picker = theme_picker_rect ctx frame in
+  let s = ctx.Lui_paint.scale in
+  let diameter = 30. *. s in
+  let center = picker.x +. (picker.w *. (float index +. 0.5) /. 3.) in
+  rect (center -. (diameter /. 2.)) (picker.y +. ((picker.h -. diameter) /. 2.)) diameter diameter
+
+let settings_flag_rect ctx frame index =
+  let outer = settings_frame ctx frame in
+  let s = ctx.Lui_paint.scale in
+  rect (outer.x +. (10. *. s)) (outer.y +. (56. *. s) +. (float index *. 25. *. s))
+    (outer.w -. (20. *. s)) (22. *. s)
+
+let settings_hit ctx frame x y =
+  let outer = settings_frame ctx frame in
+  if inside outer x y then
+    let picker = theme_picker_rect ctx frame in
+    if inside picker x y then
+      let index = min 2 (max 0 (int_of_float (((x -. picker.x) /. picker.w) *. 3.))) in
+      Some ("theme:" ^ List.nth theme_names index)
+    else
+      let rec find index = function
+        | [] -> Some "inside"
+        | name :: rest ->
+            if inside (settings_flag_rect ctx frame index) x y then Some ("flag:" ^ name)
+            else find (index + 1) rest
+      in
+      find 0 flag_names
+  else None
+
+let switch_ops ctx r on alpha =
+  let s = ctx.Lui_paint.scale in
+  let h = Float.min (16. *. s) (r.h -. (4. *. s)) in
+  let w = 30. *. s in
+  let x = r.x +. r.w -. w in
+  let y = r.y +. ((r.h -. h) /. 2.) in
+  let track = if on then color 59 130 246 220 else color 120 120 128 90 in
+  let knob_x = if on then x +. w -. h +. (2. *. s) else x +. (2. *. s) in
+  [ rounded_fill track (h /. 2.) (rect x y w h) alpha;
+    rounded_fill (color 255 255 255 245) ((h -. (4. *. s)) /. 2.) (rect knob_x (y +. (2. *. s)) (h -. (4. *. s)) (h -. (4. *. s))) alpha ]
+
+let settings_ops ctx node_id frame attrs fg alpha =
+  let dark = Theme_vars.current_dark () in
+  let outer = settings_frame ctx frame in
+  let bg = if dark then color 39 39 42 245 else color 255 255 255 245 in
+  let line = if dark then color 82 82 91 160 else color 199 199 199 180 in
+  let popup_fg = if dark then color 228 228 231 255 else color 63 63 70 255 in
+  let theme_ops =
+    List.concat
+      (List.mapi
+         (fun index theme ->
+           let r = theme_circle_rect ctx frame index in
+           let swatch =
+             match theme with
+             | "warm" -> color 249 239 219 255
+             | "dark" -> color 10 66 81 255
+             | _ -> color 255 255 255 255
+           in
+           let check_color = if theme = "dark" then color 255 255 255 255 else popup_fg in
+           rounded_fill line (r.w /. 2.) r alpha
+           :: rounded_fill swatch ((r.w -. 2.) /. 2.)
+                (rect (r.x +. 1.) (r.y +. 1.) (r.w -. 2.) (r.h -. 2.)) alpha
+           :: if attrs.theme = theme then label_ops ctx node_id r "✓" check_color alpha else [])
+         theme_names)
+  in
+  let flag_ops =
+    List.concat
+      (List.mapi
+         (fun index name ->
+           let r = settings_flag_rect ctx frame index in
+           let on =
+             match name with
+             | "dashed" -> attrs.dashed
+             | "colored" -> attrs.colored
+             | _ -> attrs.automenu
+           in
+           let label_r = rect r.x r.y (r.w -. (36. *. ctx.Lui_paint.scale)) r.h in
+           let clip = Push_clip { crect = label_r; cradii = (0., 0., 0., 0.); ccontinuous = false } in
+           [ clip ]
+           @ label_ops ctx node_id label_r (label_of attrs name name) popup_fg alpha
+           @ [ Pop_clip ]
+           @ switch_ops ctx r on alpha)
+         flag_names)
+  in
+  solid_fill line outer alpha
+  :: rounded_fill bg (8. *. ctx.Lui_paint.scale)
+       (rect (outer.x +. 1.) (outer.y +. 1.) (outer.w -. 2.) (outer.h -. 2.)) alpha
+  :: theme_ops @ flag_ops
 
 let paint ctx store node frame =
   let id = Lui_store.node_id node in
@@ -660,32 +835,32 @@ let paint ctx store node frame =
               || (name = "area" && attrs.area_mode)
             in
             let bg = if active then color 59 130 246 90 else color 0 0 0 0 in
-            rounded_fill bg (6. *. ctx.Lui_paint.scale) br alpha
-            :: label_ops ctx id br
-                 (if name = "popout" && attrs.popout then "↙" else button_label name)
-                 fg alpha)
+            let chrome =
+              if name = "close" then label_ops ctx id br (label_of attrs "close" "Close") fg alpha
+              else if name = "pager-space" then []
+              else
+                icon_ops br
+                  (if name = "popout" && attrs.popout then "window-minimize" else name)
+                  fg alpha
+            in
+            rounded_fill bg (6. *. ctx.Lui_paint.scale) br alpha :: chrome)
           (button_rects ctx attrs frame)
       in
       let page_count = try Host_pdf.page_count attrs.path with _ -> attrs.page in
       let page_label = Printf.sprintf "%d / %d" attrs.page page_count in
       let buttons = button_rects ctx attrs frame in
-      let leftmost_button =
-        List.fold_left (fun acc (_, r) -> Float.min acc r.x) (frame.x +. frame.w) buttons
-      in
-      let pager_width = 70. *. ctx.scale in
-      let pager_gap = 76. *. ctx.scale in
-      let pager_rect =
-        rect (leftmost_button -. pager_gap) frame.y pager_width geom.toolbar_h
-      in
       let pager_ops =
-        if leftmost_button -. pager_gap < frame.x +. 8. then []
-        else label_ops ctx id pager_rect page_label fg alpha
+        match List.assoc_opt "pager-space" buttons with
+        | Some pager_rect when pager_rect.x >= frame.x +. (4. *. ctx.scale) ->
+            label_ops ctx id pager_rect page_label fg alpha
+        | _ -> []
       in
       let overlay_ops =
-        match state.menu with
-        | Some menu when menu.node = id ->
-            menu_ops ctx id frame attrs menu fg alpha
-        | _ -> []
+        (match state.menu with
+         | Some menu when menu.node = id ->
+             menu_ops ctx id frame attrs menu fg alpha
+         | _ -> [])
+        @ if state.settings_open then settings_ops ctx id frame attrs fg alpha else []
       in
       base @ [ clip ] @ page_ops @ highlight_ops @ drag_ops @ [ Pop_clip ]
       @ toolbar_ops
@@ -1082,7 +1257,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                      else
                        let visible_page = visible_page_rect state geom in
                        let hl_hit =
-                         if inside geom.content dx dy then
+                         if (not state.settings_open) && inside geom.content dx dy then
                            highlight_at attrs { geom with page_rect = visible_page } dx dy
                          else None
                        in
@@ -1093,10 +1268,30 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                                { node = id; hl_id; copy_text = highlight_text attrs hl_id;
                                  pending_text = None; pending_area = None; menu_x = dx; menu_y = dy }
                        | None ->
+                       if state.settings_open then (
+                         match settings_hit host_ctx frame dx dy with
+                         | Some action ->
+                             state.settings_open <- false;
+                             (match String.split_on_char ':' action with
+                              | [ "theme"; value ] ->
+                                  emit store id "pdf-flag" [ "\"name\":\"theme\""; "\"value\":\"" ^ value ^ "\"" ]
+                              | [ "flag"; name ] ->
+                                  let current =
+                                    match name with
+                                    | "dashed" -> attrs.dashed
+                                    | "colored" -> attrs.colored
+                                    | _ -> attrs.automenu
+                                  in
+                                  emit store id "pdf-flag"
+                                    [ "\"name\":\"" ^ name ^ "\""; "\"value\":\"" ^ (if current then "false" else "true") ^ "\"" ]
+                              | _ -> ())
+                         | None -> state.settings_open <- false)
+                       else
                        let hit = hit_button host_ctx attrs frame dx dy in
                        match hit with
                        | Some ("close", _) -> emit store id "pdf-close" []
                        | Some ("popout", _) -> emit store id "pdf-popout" []
+                       | Some ("settings", _) -> state.settings_open <- not state.settings_open
                        | Some ("annots", _) -> emit store id "pdf-annots" []
                        | Some ("highlight", _) ->
                            emit store id "pdf-mode"
