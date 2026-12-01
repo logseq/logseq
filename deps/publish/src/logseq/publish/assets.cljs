@@ -37,15 +37,15 @@
 
 (defn <get-asset [env graph-uuid asset-uuid asset-type]
   (let [r2 (aget env "PUBLISH_R2")
-        get-object (fn [id] (.get r2 (asset-storage-key graph-uuid id asset-type)))]
-    (p/let [^js exact (get-object asset-uuid)
+        <get-object (fn [id] (.get r2 (asset-storage-key graph-uuid id asset-type)))]
+    (p/let [^js exact (<get-object asset-uuid)
             ;; Published HTML can request these variants even if the
             ;; publisher only had an original to upload.
             original-id (when (and (nil? exact)
                                    (contains? #{"png" "jpg" "jpeg" "webp"}
                                               (string/lower-case asset-type)))
                           (second (re-matches #"([^@]+)@(?:1024|1600)" asset-uuid)))
-            ^js object (if original-id (get-object original-id) exact)]
+            ^js object (if original-id (<get-object original-id) exact)]
       (if-not object
         (publish-common/not-found)
         (let [headers (publish-common/merge-headers

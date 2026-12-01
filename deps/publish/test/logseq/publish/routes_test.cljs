@@ -210,14 +210,14 @@
           objects {"publish/assets/g/image.png" #js {:body original}
                    "publish/assets/g/image@1600.png" #js {:body variant}}
           env #js {"PUBLISH_R2" #js {:get #(js/Promise.resolve (get objects %))}}
-          request (fn [name]
-                    (routes/handle-fetch
-                     (js/Request. (str "https://publish.example/asset/g/" name)) env))]
-      (-> (p/let [fallback (request "image@1024.png")
+          <request (fn [name]
+                     (routes/handle-fetch
+                      (js/Request. (str "https://publish.example/asset/g/" name)) env))]
+      (-> (p/let [fallback (<request "image@1024.png")
                   fallback-body (.text fallback)
-                  stored (request "image@1600.png")
+                  stored (<request "image@1600.png")
                   stored-body (.text stored)
-                  missing (request "missing@1024.png")]
+                  missing (<request "missing@1024.png")]
             (is (= 200 (.-status fallback)))
             (is (= original fallback-body))
             (is (= "image/png" (.get (.-headers fallback) "content-type")))
