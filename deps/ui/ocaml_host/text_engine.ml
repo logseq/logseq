@@ -1127,18 +1127,24 @@ let input_fill color region =
       fopacity = 1.;
     }
 
-let code_color = function
-  | "header" -> Some "var(--lx-gray-11, #586e75)"
-  | "keyword" | "bracket" -> Some "var(--rx-orange-11, #cb4b16)"
-  | "atom" | "number" | "builtin" -> Some "var(--rx-pink-11, #d33682)"
-  | "def" | "property" | "attribute" -> Some "var(--rx-sky-11, #2aa198)"
-  | "variable" -> Some "var(--lx-gray-12, #839496)"
-  | "variable-2" | "string-2" | "qualifier" -> Some "var(--rx-yellow-11, #b58900)"
+let code_ink_token variable solarized =
+  if !Theme_vars.code_uses_radix then "var(" ^ variable ^ ", " ^ solarized ^ ")"
+  else solarized
+
+let code_color style =
+  let ink variable solarized = Some (code_ink_token variable solarized) in
+  match style with
+  | "header" -> ink "--lx-gray-11" "#586e75"
+  | "keyword" | "bracket" -> ink "--rx-orange-11" "#cb4b16"
+  | "atom" | "number" | "builtin" -> ink "--rx-pink-11" "#d33682"
+  | "def" | "property" | "attribute" -> ink "--rx-sky-11" "#2aa198"
+  | "variable" -> ink "--lx-gray-12" "#839496"
+  | "variable-2" | "string-2" | "qualifier" -> ink "--rx-yellow-11" "#b58900"
   | "variable-3" | "type" | "operator" | "special" ->
-      Some "var(--rx-purple-11, #6c71c4)"
-  | "comment" | "quote" | "tag" | "link" | "error" | "invalidchar" ->
-      Some "var(--lx-gray-10, #586e75)"
-  | "string" | "meta" -> Some "var(--rx-grass-11, #859900)"
+      ink "--rx-purple-11" "#6c71c4"
+  | "comment" | "error" | "invalidchar" -> ink "--lx-gray-10" "#586e75"
+  | "quote" | "tag" | "link" -> ink "--lx-gray-10" "#93a1a1"
+  | "string" | "meta" -> ink "--rx-grass-11" "#859900"
   | _ -> None
 
 let code_ink ~color_of ~node ~foreground ~folding text =
@@ -1146,10 +1152,8 @@ let code_ink ~color_of ~node ~foreground ~folding text =
   let bracket_ink =
     Logseq_codemirror.bracket_marks ~node text
     |> List.filter_map (fun (first, last, matched) ->
-         let token =
-           if matched then "var(--rx-grass-11, #859900)"
-           else "var(--rx-red-11, #dc322f)"
-         in
+         (* CodeMirror's core bracket selectors override both themes. *)
+         let token = if matched then "#00bb00" else "#aa2222" in
          Option.map (fun color ->
            (Lui_text.byte_of_utf16 text first, Lui_text.byte_of_utf16 text last, color))
            (color_of token))
