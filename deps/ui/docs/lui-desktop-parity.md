@@ -184,13 +184,19 @@ HTTP 404 for the page. The production build restored a Keychain session
 created during diagnostic sign-in. The initial generic sign-in error remains
 unexplained. The test signed out and verified local cleanup.
 
-Linux and Windows still upload only the base image. Linux can build on the
-bundled PNG encoder, linked libjpeg and runtime-loaded libwebp. Windows can use
-WIC for PNG and JPEG, with a bundled WebP codec for consistent availability.
-Both ports need the same orientation, dimensions, format and upload checks as
-macOS. The public renderer also needs to advertise only uploaded variants with
-verified widths. This covers original-only clients and animated files, and avoids
-using a longest-edge cap as the width of an image with missing dimensions.
+Linux generates still-image variants with libpng, libjpeg and runtime-loaded
+libwebp. Little CMS converts embedded ICC colors to sRGB before scaling,
+matching the browser canvas color space. Linux publishes the first animation
+frame of APNG and animated WebP on the full image canvas, matching Chromium.
+For APNG, the IDAT image counts only if it is also the first animation frame.
+Pixels outside a partial first frame stay transparent. Neither a separate
+APNG poster nor a WebP animation background contributes pixels. The base URL
+uses the largest still variant. WebP falls back to the original if a required
+runtime library is missing.
+Windows still uploads only the base image. The public renderer needs to
+advertise only uploaded variants with verified widths. This covers original-only
+clients and files, and avoids using a longest-edge cap as the width of an image
+with missing dimensions.
 The original-image fallback at variant URLs was closed in
 [#14346](https://github.com/logseq/logseq/pull/14346) because it could serve
 images whose widths differed from their descriptors.
@@ -600,6 +606,7 @@ Follow-up runtime results:
 
 - Code-block slash-command focus is fixed in this branch: native now installs the textarea-backed code-editor focus provider, so choosing Code block focuses the mounted editor and immediate typing lands without an extra click. Real macOS validation also preserved ordinary editing focus, middle/blank hit testing, and Escape blur. Code blocks now use CodeMirror ML; remaining richness gaps are limited to folds/decorations and catalog-documented dialect differences.
 - Passed on Linux: WAV/MP3 playback, pause, seek, and live time/progress repaint render through native media controls in an isolated graph. MP4/H.264 continuous playback passes after slaving the pipeline to the system clock; the earlier stall was the frozen PulseAudio clock on the headless validation host, not a decoder problem. Remaining caveat: MP4 playback startup took about 2–3 seconds in the headless PulseAudio validation VM; the Windows platform backend remains unimplemented; macOS video plays visually through LUI media and its audio track is now routed through the merged AVPlayer-backed transport; physical audible output remains unverified on the headless validation host.
+- A macOS VM with no Core Audio output device imported a valid eight-second PCM WAV byte for byte. Standalone AVFoundation opened the same file and decoded PCM. Its output node reported zero channels at 0 Hz, and starting AVAudioEngine failed with code 560227702 (`canPerformIO`). The native player now distinguishes missing media files, load failures, and unavailable audio output. When output is unavailable, the audio engine reports that condition before attempting to decode the file.
 - Failed: custom CSS text entry accepted `body { background: red !important; }`, but no visual change occurred.
 - Passed with caveat: block context-menu ArrowDown/Enter opened `Open in sidebar`. The later ArrowLeft/ArrowRight, Shift+Tab, and repeated-Tab failures in this bullet were historical pre-fix results; they are superseded by the fixed context-menu keyboard row above. Restoration of the previously focused element is fixed; deeper non-picker nested-list traversal is validated for the single level this surface exposes (see the context-menu keyboard row).
 - Failed before later fixes: math remained raw `x^2` and calculator showed only a shell without evaluation; both results are superseded by the fixed rows above. The later macro matrix also superseded the initial `{{youtube abcdef12345}}` probe: macro parsing is shared, shell geometry/warning/icon visibility fixes are runtime-verified, and provider playback itself is covered by the embedded-video row.

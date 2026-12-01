@@ -10,6 +10,7 @@ type pst = {
   password : string;
   visible : bool;
   publishing : bool;
+  password_error : bool;
   instance : unit ref;
 }
 
@@ -25,6 +26,7 @@ let st ctx =
     ; password = ""
     ; visible = false
     ; publishing = false
+    ; password_error = false
     ; instance = ref () }
 
 let pending : (string * int option) option ref = ref None
@@ -239,7 +241,16 @@ let post_payload ~base ~token ~owner_sub ~owner_username ~password
   let body = Fetch.BodyInit.make (Transit.to_string (W.Map (payload @ [W.kw "meta", body_meta]))) in
   let* resp = post ~token ~url:(base ^ "/pages") ~content_type:"application/transit+json"
       ~meta_header:"x-publish-meta" ~meta body in
-  if not (Fetch.Response.ok resp) then Js.Promise.reject (Failure "Page publish request failed")
+  if Fetch.Response.status resp = 400 then
+    let* code =
+      (let* response = Fetch.Response.json resp in
+       Js.Promise.resolve (Option.bind (Js.Json.decodeObject response) (fun obj ->
+           Option.bind (Js.Dict.get obj "code") Js.Json.decodeString)))
+      |> Js.Promise.catch (fun _ -> Js.Promise.resolve None)
+    in
+    if code = Some "password-too-long" then Js.Promise.resolve (Error `Password_too_long)
+    else Js.Promise.reject (Failure "Page publish request failed")
+  else if not (Fetch.Response.ok resp) then Js.Promise.reject (Failure "Page publish request failed")
   else
     let* response = Fetch.Response.json resp in
     let short_url = Option.bind (Js.Json.decodeObject response) (fun obj ->
@@ -248,7 +259,7 @@ let post_payload ~base ~token ~owner_sub ~owner_username ~password
       | Some path when String.starts_with ~prefix:"/" path -> base ^ path
       | _ -> base ^ "/page/" ^ graph_uuid ^ "/" ^ page_uuid
     in
-    Js.Promise.resolve url
+    Js.Promise.resolve (Ok url)
 
 let published_url_ident = "logseq.property.publish/published-url"
 
@@ -358,12 +369,15 @@ let publish ~base ~repo ~page_db_id ~page_uuid:expected_uuid ~password =
       in
       let* () = upload_page_assets ~repo ~base ~token ~graph_uuid payload in
       let* custom_assets = upload_custom_assets ~repo ~base ~token ~graph_uuid in
-      let* url = post_payload ~base ~token ~owner_sub ~owner_username ~password
+      let* result = post_payload ~base ~token ~owner_sub ~owner_username ~password
           ~graph_uuid ~page_uuid ~custom_assets fields in
-      let* _ = Sdk_util.apply_op_for_repo repo "set-block-property"
-          [W.Uuid page_uuid; W.kw published_url_ident; W.String url] in
-      Toast.link ~label:(I18n.t1 "publish/published-to" url) url;
-      Js.Promise.resolve ()
+      (match result with
+       | Error _ as error -> Js.Promise.resolve error
+       | Ok url ->
+           let* _ = Sdk_util.apply_op_for_repo repo "set-block-property"
+               [W.Uuid page_uuid; W.kw published_url_ident; W.String url] in
+           Toast.link ~label:(I18n.t1 "publish/published-to" url) url;
+           Js.Promise.resolve (Ok ()))
   | _ -> Js.Promise.reject (Failure "Missing publish payload")
 
 let submit ctx =
@@ -372,10 +386,12 @@ let submit ctx =
   if not cur.publishing then begin
     Signal.update state (fun s -> { s with publishing = true });
     Runtime.flush ();
-    let finish () =
+    let finish ~password_error =
       if (Runtime.signal_get state).instance == cur.instance then begin
-        Signal.update state (fun s -> { s with publishing = false; password = "" });
-        Dialogs_state.close_named "publish-page"
+        Signal.update state (fun s ->
+            { s with publishing = false; password_error
+            ; password = if password_error then s.password else "" });
+        if not password_error then Dialogs_state.close_named "publish-page"
       end;
       Js.Promise.resolve ()
     in
@@ -385,15 +401,15 @@ let submit ctx =
           publish ~base ~repo ~page_db_id ~page_uuid ~password:cur.password
       | _, _, _, None ->
           Toast.error (I18n.t "publish/server-url-invalid-error");
-          Js.Promise.resolve ()
+          Js.Promise.resolve (Ok ())
       | _ ->
           Toast.error (I18n.t "publish/invalid-page-error");
-          Js.Promise.resolve ()
+          Js.Promise.resolve (Ok ())
     in
-    let request = request |> Js.Promise.catch (fun _ ->
-        Toast.error (I18n.t "publish/publish-error");
-        Js.Promise.resolve ()) in
-    ignore (let* () = request in finish ())
+    ignore ((let* result = request in finish ~password_error:(Result.is_error result))
+      |> Js.Promise.catch (fun _ ->
+          Toast.error (I18n.t "publish/publish-error");
+          finish ~password_error:false))
   end
 
 let ghost_btn ctx =
@@ -405,6 +421,8 @@ let ghost_btn ctx =
       Dialogs_state.close_named "publish-page")
     []
 
+let password_error_id = "publish-password-error"
+
 (* password input + trailing visibility toggle — the field kind itself
    swaps (secure_field <-> input), a structural branch, so if_ mounts the
    alternative; the eye icon is just a prop flip -> ~icon_signal *)
@@ -415,15 +433,19 @@ let toggle_pw ctx =
   let pw_input ~key ~visible =
     let value_sig = Signal.map (fun (s : pst) -> s.password) st_sig in
     let on_input password =
-      Signal.update (st ctx) (fun s -> { s with password })
+      Signal.update (st ctx) (fun s -> { s with password; password_error = false })
     in
     let placeholder = I18n.t "publish/password-optional-placeholder" in
     if visible then
-      Ui_components.input ~key ~grow:1. ~style_class:"ui__input" ~placeholder
+      Ui_components.input ~key ~grow:1. ~height:29 ~style_class:"ui__input" ~placeholder
+        ~data_attrs:["aria-describedby", password_error_id]
+        ~read_only:(reactive (fun (s : pst) -> s.publishing) st_sig)
         ~text_signal:value_sig ~on_input
         ~on_submit:(fun _ -> submit ctx) []
     else
-      Ui_components.secure_field ~key ~grow:1. ~style_class:"ui__input" ~placeholder
+      Ui_components.secure_field ~key ~grow:1. ~height:29 ~style_class:"ui__input" ~placeholder
+        ~data_attrs:["aria-describedby", password_error_id]
+        ~read_only:(reactive (fun (s : pst) -> s.publishing) st_sig)
         ~text_signal:value_sig ~on_input
         ~on_submit:(fun _ -> submit ctx)
         []
@@ -469,13 +491,19 @@ let body (_ms : Model.t Signal.signal) : t =
         ; password = ""
         ; visible = false
         ; publishing = false
+        ; password_error = false
         ; instance = ref () });
     (* cljs <form onsubmit> -> column; Enter submits through the
        field's ~on_submit *)
     column ~key:"publish" ~gap:16 ~padding:8
       [ text ~key:"pub-t" ~value:(I18n.t "publish/dialog-title") []
       ; text ~key:"pub-d" ~value:(I18n.t "publish/dialog-desc") []
-      ; toggle_pw ctx
+      ; column
+          [ toggle_pw ctx
+          ; box ~accessibility_identifier:password_error_id ~data_attrs:["role", "alert"]
+              [ if_ ~test:(reactive (fun (s : pst) -> s.password_error) (Signal.value st))
+                  (text ~key:"pub-pw-error" ~font_size:"0.875rem" ~margin_top:8
+                     ~value:(I18n.t "publish/password-too-long-error") []) ] ]
       ; row ~key:"pub-btns" ~main:`end_ ~gap:8
           [ ghost_btn ctx
           ; Ui_components.button ~key:"pub-submit" ~variant:`primary

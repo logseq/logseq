@@ -1,6 +1,10 @@
 # Logseq experimental native host for Linux
 
 Keep the bundle together and launch it with `./bin/LogseqNative`.
+The bundle includes the Little CMS runtime used to convert ICC-tagged
+still images to sRGB for publishing.
+WebP publishing uses the system libwebp runtime (`libwebp7` on Debian
+and Ubuntu). Install `libwebpdemux2` as well for animated WebP publishing.
 
 ## Inline input method composition on X11
 

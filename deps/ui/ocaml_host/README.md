@@ -84,15 +84,25 @@ no SDL2 or development-machine dependencies remain, and signs the bundle.
 End users do not need to install SDL3. Credential requests use the macOS Keychain; Linux
 currently reports credential storage as unsupported instead of leaving promises pending.
 
-Linux needs the development packages listed in the workflow, including
-Pango, Cairo, Fontconfig, SDL3, OpenGL, SQLite, libjpeg, libffi, and GMP.
+Linux needs the tools and development packages listed in the workflow,
+including Pango, Cairo, Fontconfig, SDL3, OpenGL, SQLite, libjpeg, libpng,
+Little CMS, libffi, and GMP. The bundle builder uses `patchelf` to find
+the included Little CMS runtime relative to the executable. For a custom
+Little CMS build, set `LCMS2_LICENSE_FILE` to its license notice.
 For hosted YouTube playback, install the system GStreamer libav plugin
 (`gstreamer1.0-libav` on Debian and Ubuntu). The Linux bundle includes
 [these runtime instructions](README-linux.md) as its top-level README.
 Linux native text uses grayscale antialiasing by default. Set
 `LUI_TEXT_ANTIALIAS=rgb` before launch to use horizontal RGB subpixel
 antialiasing on a matching panel.
-Still-WebP decoding and its tests also need the runtime libwebp shared library, which the host loads dynamically.
+WebP publishing loads libwebp dynamically and uses libwebpdemux to decode
+the first animation frame. Install both runtimes to run the WebP tests
+(`libwebp7` and `libwebpdemux2` on Debian and Ubuntu). When the required WebP
+runtime is unavailable, publishing uploads the original.
+The Linux publisher converts supported ICC-tagged stills to sRGB before
+resizing, as browser canvas does, and serves the larger variant at the
+base URL. Like browser canvas, Linux uses the first frame of animated PNG
+and WebP for the base image and both sizes.
 AVIF/HEIC decoding and its tests also need the runtime libheif shared library, which the host loads dynamically. On plugin-split distributions such as Ubuntu 24.04, HEIC decoding also needs the libde265 plugin package.
 On macOS, install `pkg-config sqlite3 sdl3 libffi gmp webp` with Homebrew.
 The macOS publisher uses Image I/O for PNG and JPEG variants and libwebp for WebP.

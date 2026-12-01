@@ -43,6 +43,45 @@ let with_server ?(requests=1) respond run =
   check "Native Fetch reaches the real server" (!error=None);
   value,List.rev !received
 
+let test_publish_linear_png () =
+  (* Deflated linear RGB ICC profile. These source samples all round to zero
+     at eight bits, but the sRGB transfer function distinguishes them. *)
+  let profile = Transit.base64_decode
+      "eJx1kT9IQlEUxj9TMVKowKGhQaKiQUEqyKGGdBBCwqygouV5fWrw3uvx3pNwbmkMWluK5qhRGmx0D2qJ\
+       2qMhCFpCbt/NSIk8l3vPj4/z3T/nAgMpQ5huIAmYlucUsunY1vZOLPSCCHwIYgIJTbj2cj6fQ9/4uGct\
+       4y6h9upf92+ES7orAN8geV7YjkdeJOcOPFvxETkqqlqJfEqOO7wguaX0YocfFVc6/KbY2ShkgIEAeaTS\
+       w8UeFlXHJEfJk6ZREz/3US+J6NbmOvMY5zgKyCKNGIqoYQ8GPCSYrT6e5LdnFft0CK426nBYX0GVzjjV\
+       GlzozGXqOoeBuur531665bnZzu6RNBB8kvJ9CgidAO1jKT/PpGyfA36+/dbq+g+fgaWmlPKmq82kgNEw\
+       0Gp0tZUmcL0ADDVszdF+f4Nnd/rC8Kvlkv1ZewUyD8DVBTBdBoZ3vwBQ/GTO" in
+  let png = Buffer.create 512 in
+  Buffer.add_string png "\x89PNG\r\n\x1a\n";
+  Host_png.chunk png "IHDR" (Bytes.of_string "\000\000\000\003\000\000\000\002\016\006\000\000\000");
+  Host_png.chunk png "iCCP" (Bytes.of_string ("Linear RGB\000\000" ^ profile));
+  let pixels = Bytes.make 50 '\000' in
+  let write_row row alpha values =
+    List.iteri (fun x value ->
+      let offset = row * 25 + 1 + x * 8 in
+      for channel = 0 to 2 do
+        Bytes.set_uint16_be pixels (offset + channel * 2) value
+      done;
+      Bytes.set_uint16_be pixels (offset + 6) alpha) values
+  in
+  write_row 0 65535 [0; 64; 128];
+  write_row 1 32768 [65535; 0; 65535];
+  Host_png.chunk png "IDAT" (Bytes.of_string (Host_png.deflate_stored pixels));
+  Host_png.chunk png "IEND" Bytes.empty;
+  let encoded = Host_image.publish_variant ~mime:"image/png" ~size:1024
+      (Buffer.to_bytes png) |> Option.get in
+  let image = Result.fold ~ok:Fun.id ~error:failwith (Host_image.decode encoded) in
+  check "Published 16-bit linear PNG preserves sRGB shadow detail"
+    (List.for_all (fun (index, expected) ->
+       abs (Bytes.get_uint8 image.Lui_scene.ipix index - expected) <= 1)
+       [0, 0; 4, 3; 8, 6]);
+  check "Published 16-bit linear PNG preserves the second row and its alpha"
+    (image.Lui_scene.iw = 3 && image.ih = 2 &&
+     List.for_all (fun (index, expected) -> Bytes.get_uint8 image.ipix index = expected)
+       [12, 128; 15, 128; 16, 0; 19, 128; 20, 128; 23, 128])
+
 let test_publish_image_uploads () =
   Asset_store.install_image_variant_encoder Host_image.publish_variant;
   let marker = Filename.temp_file "native-publish" ".tmp" in
@@ -63,8 +102,26 @@ let test_publish_image_uploads () =
         let datom attr value = Array [Int 1; kw attr; value; Int 1; Bool true] in
         Map [kw "datoms", Array [datom "block/uuid" (Uuid uuid);
           datom "logseq.property.asset/type" (String "png")]] in
-      let pixels = Bytes.make (2048 * 8 * 4) '\255' in
+      let tagged = not Host_platform.is_macos && not Sys.win32 in
+      let color = if tagged then "\180\075\055\255" else "\255\255\255\255" in
+      let pixels = Bytes.init (2048 * 8 * 4) (fun i -> color.[i mod 4]) in
       let original = Host_png.encode_compressed ~w:2048 ~h:8 pixels in
+      let original =
+        if not tagged then original else
+          (* A deflated Display P3 ICC profile. In sRGB, (180, 75, 55) becomes
+             (195, 66, 46). The color difference detects ignored profiles. *)
+          let profile = Transit.base64_decode
+              "eJx1kD1IQlEUx3+pYaQRkURDg4NFQ0FfUEMN6WCEhFlBVos+vwKfPd5TwrmlMWhtKYK2qFEabHQMglqi9miIgpaQ23kZ\
+                GJHncu/58T/nf7n3gGMhr+mWawz0QtGMhYP+9fiG3/2Mlzba6WM8oVnGfDQaoWV83EmvxO2ofVfrvn/Dk0pbGrR1CE9p\
+                hlkUnhWO7BYNm/eFfVoukRI+Eh4x5YHCNVtPNvjB5myDX202V2MhcLiE/dlfnPzFWs7UhQPCAT1f0n7eY//Emy6srUju\
+                lz1AjDBB/CQpsU2eIqOSCy08Y9+eJXbEoclpUMaU/iw5cY6IWsIiLTkjelpWnrI987+ztDKTE43bvUFof1TqfRDch1A/\
+                UOrzWKn6CTjl79eFpn/vCeaqSqmrpjY8Az0eqFWa2mIVLqehs2IkzMS35JTtyGTg7Qy64tB7I/XNxpx+6pz7YPkFQvdw\
+                cQpD0t+99QVVFmkt" in
+          let chunk = Buffer.create 400 in
+          Host_png.chunk chunk "iCCP" (Bytes.of_string ("Display P3\000\000" ^ profile));
+          String.sub original 0 33 ^ Buffer.contents chunk ^
+            String.sub original 33 (String.length original - 33)
+      in
       ignore (Asset_store.write_asset ~repo ~name ~u8:(Bytes.of_string original));
       let response, requests = with_server ~requests:3 (fun _ _ _ -> 200,"","")
           (fun base -> await (Publish_view.upload_page_assets ~repo ~base ~token:None
@@ -82,6 +139,11 @@ let test_publish_image_uploads () =
              && field "checksum" = `String Digestif.SHA256.(to_hex (digest_string body)));
           let image = Result.fold ~ok:Fun.id ~error:failwith
               (Host_image.decode (Bytes.of_string body)) in
+          if tagged then
+            check "Published PNG converts Display P3 colors to sRGB"
+              (List.for_all (fun (index, expected) ->
+                 abs (Bytes.get_uint8 image.Lui_scene.ipix index - expected) <= 2)
+                 [0, 195; 1, 66; 2, 46; 3, 255]);
           Yojson.Safe.Util.to_string (field "asset_uuid"), (image.Lui_scene.iw, body))
         requests in
       check "Published PNG reaches the base and both responsive URLs"
@@ -89,6 +151,148 @@ let test_publish_image_uploads () =
          = [uuid, 1600; uuid ^ "@1024", 1024; uuid ^ "@1600", 1600]);
       check "The base PNG has the same bytes as the larger variant"
         (List.assoc_opt uuid uploads = List.assoc_opt (uuid ^ "@1600") uploads))
+
+let test_publish_password_retry () =
+  if Sys.getenv_opt "LOGSEQ_UI_STATE_DIR" = None then
+    failwith "The publish dialog test requires an isolated LOGSEQ_UI_STATE_DIR";
+  let module W = Wire in
+  let oversized_password = String.make 17_000 'a' in
+  let uuid = "10000000-0000-4000-8000-000000000001" in
+  let repo = "publish-password-test" in
+  let model = { Model.initial with repo = Some repo } in
+  let payload = W.Map
+      [ W.kw "page-uuid", W.Uuid uuid
+      ; W.kw "graph-uuid", W.Uuid "10000000-0000-4000-8000-000000000002"
+      ; W.kw "block-count", W.Int 1
+      ; W.kw "schema-version", W.Int 1 ] in
+  let responses = ref
+      [ 400, {|{"code":"password-too-long"}|}
+      ; 200, {|{"short_url":"/p/test"}|}
+      ; 400, {|{"error":"other error"}|} ] in
+  let respond _ _ _ =
+    match !responses with
+    | (status, body) :: rest ->
+        responses := rest;
+        status, "Content-Type: application/json\r\n", body
+    | [] -> failwith "Unexpected publish request"
+  in
+  let (), requests = with_server ~requests:3 respond (fun base ->
+    Native_embed.with_entry_lock (fun () ->
+      Platform.install_ui_services ~paints_caret:false
+        ~assert_owner:Native_embed.assert_entry_owner ~request_flush:Runtime.flush
+        ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
+      Ui_services.storage_set "publish-server-url" base;
+      Runtime.read_model := (fun () -> model);
+      let saved_urls = ref [] in
+      Runtime.worker := Some
+          { Worker_client.invoke_fn = (fun name args ->
+                match name, args with
+                | "thread-api/build-publish-page-payload", _ ->
+                    Js.Promise.resolve payload
+                | "thread-api/apply-outliner-ops",
+                  [ W.String graph; W.Array
+                      [ W.Array [ W.Keyword "set-block-property";
+                                  W.Array [W.Uuid page; W.Keyword property; W.String url] ] ]; _ ]
+                  when graph = repo && page = uuid
+                    && property = Publish_view.published_url_ident ->
+                    saved_urls := url :: !saved_urls;
+                    Js.Promise.resolve W.Nil
+                | "thread-api/apply-outliner-ops", _ ->
+                    Js.Promise.reject (Failure "Unexpected publish property write")
+                | _ -> Js.Promise.resolve W.Nil)
+          ; on_message = (fun _ _ -> ())
+          ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+      let store = Lui_store.create () in
+      let backend =
+        { Lui_protocol.backend_profile = Lui_protocol.profile MacOS GenericHost
+        ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+      let app = Lui_app.create backend model (fun old () -> old)
+          (fun _ models _ -> Dialogs_view.render models) in
+      let toasts = ref [] in
+      Fun.protect ~finally:(fun () ->
+        ignore (Lui_app.dispose app);
+        Runtime.app_flush := ignore;
+        Runtime.app_send := (fun _ -> false);
+        Runtime.worker := None) (fun () ->
+        let flush () = ignore (Lui_app.flush app) in
+        Runtime.app_flush := flush;
+        Runtime.app_send := (fun action ->
+          (match action with Action.Toast_push toast -> toasts := toast :: !toasts | _ -> ());
+          true);
+        ignore (Lui_app.start app);
+        let send event = ignore (Lui_app.dispatch_event app event); flush () in
+        let open_dialog () =
+          Publish_view.open_dialog uuid (Some 1);
+          flush ();
+          List.find (fun id -> Lui_store.kind store id = "secure-field")
+            (Lui_store.preorder store)
+        in
+        let error_visible () =
+          Lui_store.preorder store |> List.exists (fun id ->
+            Lui_store.string_prop store id "text"
+            = Some (I18n.t "publish/password-too-long-error"))
+        in
+        let open_ () = Dialogs_state.is_open "publish-page" in
+        let wait_for_publish () =
+          let deadline = Unix.gettimeofday () +. 2. in
+          while (Publish_view.value ()).publishing && Unix.gettimeofday () < deadline do
+            Host.drain (); flush (); Thread.delay 0.001
+          done;
+          check "Publish request settles" (not (Publish_view.value ()).publishing)
+        in
+        let field = open_dialog () in
+        send (TextChanged (field, oversized_password));
+        send (Submit field);
+        wait_for_publish ();
+        check "Password rejection keeps the dialog and its editable value"
+          (open_ () && error_visible ()
+           && Lui_store.string_prop store field "text" = Some oversized_password
+           && not (Lui_store.bool_prop store field "read-only"));
+        let check_single_line label field =
+          let layout = Lui_layout.create () in
+          Lui_layout.sync ~width:900. ~height:600.
+            ~measure:(fun id _ _ _ -> Some (160., if id = field then 600. else 20.))
+            layout store;
+          check label
+            (Lui_store.string_prop store field "text" = Some oversized_password &&
+             match Lui_layout.rect layout field with
+             | Some rect -> rect.Lui_scene.h > 0. && rect.h <= 40.
+             | None -> false)
+        in
+        check_single_line "The oversized masked password fits in a single-line field" field;
+        let show_password =
+          List.find (fun id ->
+            Lui_store.string_prop store id "accessibility-label" =
+              Some (I18n.t "publish/show-password"))
+            (Lui_store.preorder store)
+        in
+        send (Press show_password);
+        check "Revealing the password keeps its error visible" (error_visible ());
+        let field = List.find (fun id -> Lui_store.kind store id = "input")
+            (Lui_store.preorder store) in
+        check_single_line "The oversized revealed password fits in a single-line field" field;
+        send (TextChanged (field, "retry"));
+        check "Editing the password clears its error" (not (error_visible ()));
+        send (Submit field);
+        wait_for_publish ();
+        check "Successful retry saves and reports the published URL and closes the dialog"
+          (not (open_ ()) &&
+           !saved_urls = [base ^ "/p/test"] &&
+           match !toasts with
+           | [{ Model.toast_kind = "success"; toast_code = Some (Model.Link url); _ }] ->
+               url = base ^ "/p/test"
+           | _ -> false);
+        let field = open_dialog () in
+        send (Submit field);
+        wait_for_publish ();
+        check "Unrelated HTTP 400 dismisses the dialog" (not (open_ ()))))) in
+  check "Publish requests contain the original and corrected passwords"
+    (List.map (fun (path, _, body) ->
+       path, Option.bind (W.get (Transit.of_string body) "page-password") W.as_string)
+       requests =
+     [ "POST /pages HTTP/1.1", Some oversized_password
+     ; "POST /pages HTTP/1.1", Some "retry"
+     ; "POST /pages HTTP/1.1", None ])
 
 let () =
   let owner=Thread.id (Thread.self ()) in
@@ -166,6 +370,8 @@ let () =
           response.status (String.length response.body)
     | Error failure -> incr failures;Printf.eprintf "Handbook HTTPS: %s\n%!" (Printexc.to_string failure)
   end;
-  if Host_platform.is_macos then test_publish_image_uploads ();
+  if Host_image.supports_publish_variants then test_publish_image_uploads ();
+  test_publish_password_retry ();
+  if not Host_platform.is_macos && not Sys.win32 then test_publish_linear_png ();
   Printf.printf "native Fetch: %d failures\n%!" !failures;
   if !failures<>0 then exit 1

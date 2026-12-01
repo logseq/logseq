@@ -9340,7 +9340,8 @@ let () =
                 Lui_elements.box ~accessibility_identifier:"password-sample"
                   [
                     (fun context parent ->
-                      Publish_view.toggle_pw context context parent);
+                      let model = Signal.constant context.Lui_ui.ui_scheduler Model.initial in
+                      Publish_view.body model context parent);
                   ];
                 Ui_components.search_row ~key:"standard-search"
                   ~placeholder:"Search" ~text_signal:value ~on_text:ignore ();
