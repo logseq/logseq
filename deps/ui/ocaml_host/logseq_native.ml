@@ -3313,7 +3313,7 @@ let () =
     let pairs = if !replaced then pairs else pairs @ ["graph-id=" ^ uuid] in
     before_query ^ "?" ^ String.concat "&" pairs
   in
-  let restart_renderer () =
+  let launch_renderer_restart () =
     let hash =
       let hash = Platform_native.location_hash () in
       match !(Runtime.current_graph_uuid) with
@@ -3367,6 +3367,25 @@ let () =
     | _pid -> Sdl.push_quit_event ()
     | exception exn ->
       warn "renderer reload failed: %s" (Printexc.to_string exn)
+  in
+  let renderer_reload_pending = ref false in
+  let restart_renderer () =
+    (* Match window-close semantics before replacing the renderer: submit
+       the property editor, commit the live block, flush debounced autosave,
+       and wait for the worker. If preparation fails, keep this renderer
+       alive rather than discarding unsaved input. *)
+    if not !renderer_reload_pending then begin
+      renderer_reload_pending := true;
+      Host.enqueue (fun () ->
+        ignore
+          (Js.Promise.then_
+             (fun () -> launch_renderer_restart (); Js.Promise.resolve ())
+             (Native_embed.prepare_window_close ())
+           |> Js.Promise.catch (fun error ->
+                renderer_reload_pending := false;
+                warn "renderer reload preparation failed: %s" (Printexc.to_string error);
+                Js.Promise.resolve ())))
+    end
   in
   let menu_command tag =
     dbg "menu-command %d" tag;
