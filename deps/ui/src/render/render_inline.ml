@@ -2003,25 +2003,26 @@ and parse_phrasing ~refs ~self ~table ?highlight s =
 
 and try_match ~find ~refs ~self ~table s i :
     (phrasing * int * run_spec) option =
-  match s.[i] with
-  | '*' -> try_emphasis ~refs ~self ~table "*" s i
-  | '_' -> try_emphasis ~refs ~self ~table "_" s i
-  | '$' -> try_math s i
-  | '~' -> try_paired_style ~refs ~self ~table "~~" "del" "ed-strike" s i
-  | '^' -> try_paired_style ~refs ~self ~table "^^" "mark" "ed-hl" s i
-  | '=' -> try_paired_style ~refs ~self ~table "==" "mark" "ed-hl" s i
-  | '<' -> try_lt ~refs ~self ~table s i
-  | '\n' -> Some (Hard_break, 1, Rs_plain)
-  | _ ->
-    Option.map (fun (element, len, spec) -> Inline element, len, spec)
-      (try_inline ~find ~refs ~self ~table s i)
-
-and try_inline ~find ~refs ~self ~table s i =
   match Str_util.source_fence_at s i with
   | Some fence ->
       let value = sub s fence.body_start (fence.body_end - fence.body_start) in
-      Some (text ~as_:`Pre ~style_class:"code" ~value [], fence.stop - i, Rs_plain)
+      Some (Inline (text ~as_:`Pre ~style_class:"code" ~value []),
+            fence.stop - i, Rs_plain)
   | None ->
+      match s.[i] with
+      | '*' -> try_emphasis ~refs ~self ~table "*" s i
+      | '_' -> try_emphasis ~refs ~self ~table "_" s i
+      | '$' -> try_math s i
+      | '~' -> try_paired_style ~refs ~self ~table "~~" "del" "ed-strike" s i
+      | '^' -> try_paired_style ~refs ~self ~table "^^" "mark" "ed-hl" s i
+      | '=' -> try_paired_style ~refs ~self ~table "==" "mark" "ed-hl" s i
+      | '<' -> try_lt ~refs ~self ~table s i
+      | '\n' -> Some (Hard_break, 1, Rs_plain)
+      | _ ->
+          Option.map (fun (element, len, spec) -> Inline element, len, spec)
+            (try_inline ~find ~refs ~self ~table s i)
+
+and try_inline ~find ~refs ~self ~table s i =
   match s.[i] with
   | '[' -> try_bracket ~find ~refs ~self ~table s i
   | '#' -> try_hash ~refs ~self s i
