@@ -452,20 +452,22 @@ let image_cache_bytes = ref 0
 let image_cache_clock = ref 0
 let image_cache_limit = 64 * 1024 * 1024
 
-let cache_page key image =
-  let bytes = Bytes.length image.ipix in
-  if bytes <= image_cache_limit then begin
-    while !image_cache_bytes + bytes > image_cache_limit do
-      let evict = Hashtbl.fold (fun key page oldest ->
-        match oldest with
-        | Some (_, current) when current.used_at <= page.used_at -> oldest
-        | _ -> Some (key, page)) image_cache None in
-      let key, page = Option.get evict in
-      Hashtbl.remove image_cache key;
-      image_cache_bytes := !image_cache_bytes - Bytes.length page.image.ipix
-    done;
-    Hashtbl.add image_cache key { image; used_at = !image_cache_clock };
-    image_cache_bytes := !image_cache_bytes + bytes
+let trim_image_cache ~before =
+  (* The visible working set can exceed the budget at high zoom. Evict
+     only older rasters so adjacent visible pages can be reused together. *)
+  if !image_cache_bytes > image_cache_limit then begin
+    let older = Hashtbl.fold (fun key page pages ->
+      if page.used_at <= before then (key, page) :: pages else pages)
+        image_cache [] in
+    let older = List.sort (fun (_, a) (_, b) -> Int.compare a.used_at b.used_at) older in
+    let rec evict = function
+      | (key, page) :: rest when !image_cache_bytes > image_cache_limit ->
+          Hashtbl.remove image_cache key;
+          image_cache_bytes := !image_cache_bytes - Bytes.length page.image.ipix;
+          evict rest
+      | _ -> ()
+    in
+    evict older
   end
 
 let page_image attrs page raster_scale =
@@ -491,7 +493,8 @@ let page_image attrs page raster_scale =
                      (Char.chr (255 - Char.code (Bytes.get image.ipix offset)))
                done
              end;
-             cache_page key image;
+             Hashtbl.add image_cache key { image; used_at = !image_cache_clock };
+             image_cache_bytes := !image_cache_bytes + Bytes.length image.ipix;
              Some image
          | Error _ -> None
        with _ -> None)
@@ -1208,7 +1211,10 @@ let paint ctx store node frame =
          | _ -> [])
         @ if state.settings_open then settings_ops ctx id frame attrs fg alpha else []
       in
-      base @ [ clip ] @ List.concat_map page_ops pages @ drag_ops @ [ Pop_clip ]
+      let before = !image_cache_clock in
+      let page_ops = List.concat_map page_ops pages in
+      trim_image_cache ~before;
+      base @ [ clip ] @ page_ops @ drag_ops @ [ Pop_clip ]
       @ toolbar_ops
       @ pager_ops
       @ overlay_ops
