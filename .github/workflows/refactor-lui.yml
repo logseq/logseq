@@ -25,7 +25,7 @@ jobs:
       - name: Resolve APT package revisions
         id: apt-packages
         run: |
-          packages="pkg-config libsqlite3-dev libffi-dev libgmp-dev libpango1.0-dev libcairo2-dev libfontconfig1-dev fontconfig fonts-noto-cjk libjpeg-dev libwebp7 libheif1 libheif-plugin-libde265 libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev xvfb xauth libwayland-dev wayland-protocols libasound2-dev libpulse-dev libudev-dev"
+          packages="pkg-config patchelf libsqlite3-dev libffi-dev libgmp-dev libpango1.0-dev libcairo2-dev libfontconfig1-dev fontconfig fonts-noto-cjk libjpeg-dev libpng-dev liblcms2-dev libwebp-dev libheif1 libheif-plugin-libde265 libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev xvfb xauth libwayland-dev wayland-protocols libasound2-dev libpulse-dev libudev-dev"
           printf '%s\n' $packages > "$RUNNER_TEMP/apt-packages"
           sudo apt-get update
           fingerprint=$(sudo apt-get --print-uris -y install $packages | sort | shasum -a 256 | awk '{print $1}')
@@ -257,6 +257,15 @@ jobs:
 
       - name: CSS build
         run: pnpm gulp:build
+
+      - name: Check the bundled Little CMS runtime
+        run: |
+          output="$RUNNER_TEMP/logseq-native-package"
+          python3 deps/ui/ocaml_host/build.py --output "$output"
+          bundle="$output/logseq-native"
+          lcms_path=$(ldd "$bundle/bin/LogseqNative" | awk '$1 == "liblcms2.so.2" && $2 == "=>" { print $3 }')
+          test "$lcms_path" -ef "$bundle/lib/liblcms2.so.2"
+          test -s "$bundle/Resources/licenses/lcms2/LICENSE"
 
   macos:
     name: Experimental native host (macOS)

@@ -184,13 +184,19 @@ HTTP 404 for the page. The production build restored a Keychain session
 created during diagnostic sign-in. The initial generic sign-in error remains
 unexplained. The test signed out and verified local cleanup.
 
-Linux and Windows still upload only the base image. Linux can build on the
-bundled PNG encoder, linked libjpeg and runtime-loaded libwebp. Windows can use
-WIC for PNG and JPEG, with a bundled WebP codec for consistent availability.
-Both ports need the same orientation, dimensions, format and upload checks as
-macOS. The public renderer also needs to advertise only uploaded variants with
-verified widths. This covers original-only clients and animated files, and avoids
-using a longest-edge cap as the width of an image with missing dimensions.
+Linux generates still-image variants with libpng, libjpeg and runtime-loaded
+libwebp. Little CMS converts embedded ICC colors to sRGB before scaling,
+matching the browser canvas color space. Linux publishes the first animation
+frame of APNG and animated WebP on the full image canvas, matching Chromium.
+For APNG, the IDAT image counts only if it is also the first animation frame.
+Pixels outside a partial first frame stay transparent. Neither a separate
+APNG poster nor a WebP animation background contributes pixels. The base URL
+uses the largest still variant. WebP falls back to the original if a required
+runtime library is missing.
+Windows still uploads only the base image. The public renderer needs to
+advertise only uploaded variants with verified widths. This covers original-only
+clients and files, and avoids using a longest-edge cap as the width of an image
+with missing dimensions.
 The original-image fallback at variant URLs was closed in
 [#14346](https://github.com/logseq/logseq/pull/14346) because it could serve
 images whose widths differed from their descriptors.
@@ -400,6 +406,23 @@ channel delta from 39 to 0. The same toggle reduced direct-draw Pages
 coverage from 180.724 / 214.375 to 159.493 / 158.300 and increased dark
 mixed h2 RGB error against Chromium from 56,574 to 103,611.
 
+On Logseq `678275c473` at 1×, Metal and Chromium 158 used the same heading
+line heights (22.08 px for h3 and 33.12 px for h2) and the same 600 and 900
+Inter weights. Chromium's baseline positions (429.078 and 467.125 px)
+round to Metal's measured device baselines (429 and 467 px). The h2 box
+top and height differ by 0.125 px. Both paint the rule at y=479.
+Moving the h2 in Chromium from −0.50 to +0.375 CSS px
+left its glyph pixels identical. At +0.50 px, the ink moved down one row.
+
+With smoothing enabled, applying Chromium's fractional baseline offsets
+in a CoreText replay reduced the dark top-row channel delta from 39 to
+19 and kept the gap at 13 px. Moving only the Metal h2 down 0.25 px
+produced a 14 px gap at a maximum-channel delta threshold of 10. The shift
+increased the sum of absolute RGB channel differences across the h2 from
+56,553 to 62,796 in dark mode and from 71,637 to 121,464 in light mode.
+These measurements locate the extra ink row in the smoothed glyph mask
+at the aligned baseline, so keep the current heading placement.
+
 Keep font smoothing enabled in the macOS [CoreText rasterizer]. This
 keeps the 13 px dark ink gap measured with WebKit's default smoothing and
 preserves Pages coverage. Logseq's device-pixel baseline rounding is
@@ -516,6 +539,104 @@ of the light fixture had zero black-background candidates (at least half
 the crop below grayscale level 43). The reported black background remains
 unreproduced in these regions. None of the tested changes was retained.
 
+#### SDL version guard follow-up
+
+On Logseq `678275c473` and LUI `b67b1684693`, signed arm64 builds paired
+the same host code with SDL 3.2.30 and 3.4.20. The 3.2.30 path retains
+SDL's drawable-size watcher and the synchronous drain. On 3.4.20 the
+host disables the watcher, leaves drawable sizing to Metal, anchors the
+layer contents at the top left over the theme clear color, and skips
+the drain. At 1×, each held pass repeated the same corner drag six times
+with 408 px horizontal and/or 260 px vertical travel in about 0.4 s
+per stroke. The 60 fps scan counted these scaling candidates.
+
+| SDL and theme | Horizontal | Vertical | Diagonal |
+| --- | ---: | ---: | ---: |
+| 3.2.30 dark | 4 / 345 | 0 / 353 | 0 / 354 |
+| 3.2.30 light | 0 / 353 | 0 / 352 | 1 / 352 |
+| 3.4.20 dark | 0 / 346 | 0 / 353 | 0 / 358 |
+| 3.4.20 light | 0 / 354 | 0 / 357 | 0 / 353 |
+
+The horizontal dark candidates on SDL 3.2.30 had a 267 px title against
+the 265 px reference. The light diagonal candidate had a 272 px title.
+The right, bottom and interior scans found no black candidates using a
+50% crop-area threshold below grayscale level 18 (dark) or 43 (light).
+The 427 post-release samples had no scaling candidates, and all four runs
+returned to identical idle pixels at 1280×960.
+
+During diagonal movement, the p95 right and bottom deviations from the
+2 px corner grab offset were 45/29 px on 3.2.30 and 34/22 px on 3.4.20 in
+dark mode, and 46/29 px and 45/28 px in light mode. These compare each
+posted drag position with the immediately queried WindowServer bounds.
+They include input dispatch delay and are distinct from the in-process
+AppKit timing samples above. The runs validate the bundled runtime's
+scaling behavior on this fixture. They do not isolate the remaining
+edge lag to a particular stage of the compositor pipeline. Retina and
+cross-display resizing remain untested.
+
+#### Fast diagonal pointer-to-edge timing
+
+The timing audit used Logseq `70df5ab246`, LUI `b67b1684693` and
+SDL 3.4.20 on the 1600×1200 1× macOS VM. Each run posts 876 drags over
+two six-cycle passes using the diagonal stroke above. A per-process
+CGEvent tap marks input routing, a
+4 ms probe samples the cursor and WindowServer bounds, and a full-display
+ScreenCaptureKit stream samples the composed window against a contrasting
+background at up to 60 fps. An empty resizable AppKit window serves as a
+reference. The two traced Logseq runs tag scenes with an on-screen Metal
+frame ID. Four runs of the same signed Logseq build disable the trace.
+
+| Edge difference, p95 right / bottom in px | AppKit reference (2 runs) | Logseq trace off (4 runs) | Logseq traced (dark / light runs) |
+| --- | ---: | ---: | ---: |
+| Cursor to AppKit model | 23 / 15 | — | 12 / 8 in both |
+| Cursor to WindowServer bounds | 23–33 / 15–21 | 34–45 / 22–29 | 44 / 28 in both |
+| Cursor to captured edge | 45–46 / 29–30 | 56–57 / 36 | 57 / 36 and 56 / 36 |
+| WindowServer bounds to captured edge | 23 / 15 | 23–33 / 15–21 | 24 / 16 and 23 / 15 |
+| Drawable size to captured edge | — | — | 13 / 9 and 23 / 14 |
+
+Edge differences are absolute and remove the 2 px grab offset. The probe
+sample nearest each screen frame supplies the cursor and WindowServer
+observations. Timing pairs use the same requested dimensions within a
+stroke whenever the stage exposes dimensions. Coalescing and sampling
+mean only 187–215 of the 876 drags in each traced/reference run have an
+exact size match in the captured frames. Each p95 describes its own
+matched sample set.
+
+| Timing, p95 in ms | AppKit reference | Logseq traced dark / light |
+| --- | ---: | ---: |
+| CGEvent timestamp to target routing tap | 0.56–0.63 | 0.26 / 0.25 |
+| Routing tap to SDL logical resize watch | — | 9.71 / 9.56 |
+| SDL watch to AppKit resize notification | — | 0.04 / 0.04 |
+| SDL watch to host resize callback | — | 6.37 / 7.96 |
+| Host paint start to scene submit, including layout | — | 9.93 / 9.52 |
+| Scene submit to Metal queue | — | 0.72 / 0.69 |
+| Metal drawable acquisition | — | 13.14 / 12.82 |
+| Render command commit to GPU completion callback | — | 3.33 / 3.13 |
+| Metal present command commit to frame ID in capture | — | 32.77 / 32.79 |
+| AppKit resize notification to sampled WindowServer bounds | 10.95–21.24 | 28.46 / 29.89 |
+| Sampled WindowServer bounds to captured edge | 28.61–28.75 | 30.77 / 30.97 |
+
+The SDL watch ran within 2 µs p95 of the SDL event timestamp. The host
+painted during the drag with no live resize dequeues in its main loop.
+Measured layout passes within the visible paints took 1.96 / 1.86 ms p95.
+In one dark shrink frame, the cursor and AppKit model already indicated
+1126×862 and WindowServer reported 1148×876. The screen still showed
+1170×890, and its tagged Metal drawable was also 1170×890. A 44 / 28 px
+gap existed with content and visible window size in agreement.
+
+The largest observed edge lag in the Logseq trace builds after AppKit
+has registered the new size. The empty AppKit window also exhibits
+substantial lag and gives a platform reference for the delay between
+WindowServer bounds and the captured edge. Logseq exhibits an additional
+visible gap under this fixture, with measurable time in paint and drawable
+acquisition. These stages overlap window updates, and the source of the
+extra gap remains unisolated. All 1,710
+Metal presented handlers reported a zero `presentedTime`. The capture
+timestamp identifies the sampled frame and leaves the exact WindowServer
+latch time and physical display time unresolved. The four trace-off runs
+returned to pixel-identical idle screenshots. No measured production
+improvement emerged from this audit.
+
 ## Additional runtime smoke results after the fixes
 
 Passed:
@@ -548,6 +669,7 @@ Follow-up runtime results:
 
 - Code-block slash-command focus is fixed in this branch: native now installs the textarea-backed code-editor focus provider, so choosing Code block focuses the mounted editor and immediate typing lands without an extra click. Real macOS validation also preserved ordinary editing focus, middle/blank hit testing, and Escape blur. Code blocks now use CodeMirror ML; remaining richness gaps are limited to folds/decorations and catalog-documented dialect differences.
 - Passed on Linux: WAV/MP3 playback, pause, seek, and live time/progress repaint render through native media controls in an isolated graph. MP4/H.264 continuous playback passes after slaving the pipeline to the system clock; the earlier stall was the frozen PulseAudio clock on the headless validation host, not a decoder problem. Remaining caveat: MP4 playback startup took about 2–3 seconds in the headless PulseAudio validation VM; the Windows platform backend remains unimplemented; macOS video plays visually through LUI media and its audio track is now routed through the merged AVPlayer-backed transport; physical audible output remains unverified on the headless validation host.
+- A macOS VM with no Core Audio output device imported a valid eight-second PCM WAV byte for byte. Standalone AVFoundation opened the same file and decoded PCM. Its output node reported zero channels at 0 Hz, and starting AVAudioEngine failed with code 560227702 (`canPerformIO`). The native player now distinguishes missing media files, load failures, and unavailable audio output. When output is unavailable, the audio engine reports that condition before attempting to decode the file.
 - Failed: custom CSS text entry accepted `body { background: red !important; }`, but no visual change occurred.
 - Passed with caveat: block context-menu ArrowDown/Enter opened `Open in sidebar`. The later ArrowLeft/ArrowRight, Shift+Tab, and repeated-Tab failures in this bullet were historical pre-fix results; they are superseded by the fixed context-menu keyboard row above. Restoration of the previously focused element is fixed; deeper non-picker nested-list traversal is validated for the single level this surface exposes (see the context-menu keyboard row).
 - Failed before later fixes: math remained raw `x^2` and calculator showed only a shell without evaluation; both results are superseded by the fixed rows above. The later macro matrix also superseded the initial `{{youtube abcdef12345}}` probe: macro parsing is shared, shell geometry/warning/icon visibility fixes are runtime-verified, and provider playback itself is covered by the embedded-video row.

@@ -10,6 +10,7 @@ type pst = {
   password : string;
   visible : bool;
   publishing : bool;
+  password_error : bool;
   instance : unit ref;
 }
 
@@ -25,6 +26,7 @@ let st ctx =
     ; password = ""
     ; visible = false
     ; publishing = false
+    ; password_error = false
     ; instance = ref () }
 
 let pending : (string * int option) option ref = ref None
@@ -151,8 +153,9 @@ let asset_fields payload =
 let upload_asset ~base ~token ~content_type ~meta body =
   let* resp = post ~token ~url:(base ^ "/assets") ~content_type
       ~meta_header:"x-asset-meta" ~meta body in
-  if not (Fetch.Response.ok resp) then Ui_services.log_error_message "Publish asset upload failed";
-  Js.Promise.resolve ()
+  let ok = Fetch.Response.ok resp in
+  if not ok then Ui_services.log_error_message "Publish asset upload failed";
+  Js.Promise.resolve ok
 
 let upload_page_assets ~repo ~base ~token ~graph_uuid payload =
   let upload (uuid, ext, asset) =
@@ -170,28 +173,51 @@ let upload_page_assets ~repo ~base ~token ~graph_uuid payload =
        | "png" | "jpg" | "jpeg" | "webp" -> Asset_store.publish_image_variants ~mime:content_type data
        | _ -> Js.Promise.resolve []
      in
+     let send_original () =
+       send uuid [ "checksum", field "logseq.property.asset/checksum"
+                 ; "size", field "logseq.property.asset/size" ] data
+     in
      match List.rev variants with
      | [] ->
-         send uuid [ "checksum", field "logseq.property.asset/checksum"
-                   ; "size", field "logseq.property.asset/size" ] data
-     | (_, largest) :: _ ->
-         let send_variant (id, data) =
-           let* checksum = Asset_store.sha256_hex data in
-           send id [ "checksum", W.String checksum
+         let* _ = send_original () in
+         Js.Promise.resolve []
+     | (_, base_width, largest) :: _ ->
+         let send_encoded id data =
+           (let* checksum = Asset_store.sha256_hex data in
+            send id [ "checksum", W.String checksum
                    ; "size", W.Int (Js.Typed_array.Uint8Array.length data)
-                   ; "content_type", W.String content_type ] data
+                   ; "content_type", W.String content_type ] data)
+           |> Js.Promise.catch (fun _ ->
+                Ui_services.log_error_message "Publish asset upload failed";
+                Js.Promise.resolve false)
          in
-         let images = (uuid, largest) :: List.map
-             (fun (size, data) -> (uuid ^ "@" ^ string_of_int size, data)) variants in
-         let* _ = Js.Promise.all (Array.of_list (List.map send_variant images)) in
-         Js.Promise.resolve ())
+         let send_variant (size, width, data) =
+           let* ok = send_encoded (uuid ^ "@" ^ string_of_int size) data in
+           Js.Promise.resolve (if ok then Some (W.Int size, W.Int width) else None)
+         in
+         let base_upload = send_encoded uuid largest in
+         let* results = Js.Promise.all (Array.of_list (List.map send_variant variants)) in
+         let confirmed = List.filter_map Fun.id (Array.to_list results) in
+         let* base_ok = base_upload in
+         if base_ok then Js.Promise.resolve ((W.String "base", W.Int base_width) :: confirmed)
+         else
+           let* _ = send_original () |> Js.Promise.catch (fun _ ->
+               Ui_services.log_error_message "Publish asset upload failed";
+               Js.Promise.resolve false) in
+           Js.Promise.resolve confirmed)
     |> Js.Promise.catch (fun _ ->
          Ui_services.log_error_message "Could not read or upload a page asset";
-         Js.Promise.resolve ())
+         Js.Promise.resolve [])
   in
   (* Read and upload one original at a time to bound memory use. *)
-  Seq.fold_left (fun ready asset -> let* () = ready in upload asset)
-    (Js.Promise.resolve ()) (asset_fields payload)
+  let* images = Seq.fold_left (fun ready ((uuid, _, _) as asset) ->
+      let* images = ready in
+      let* variants = upload asset in
+      Js.Promise.resolve (match variants with
+        | [] -> images
+        | _ -> (W.String uuid, W.Map variants) :: images))
+    (Js.Promise.resolve []) (asset_fields payload) in
+  Js.Promise.resolve (W.Map images)
 
 let upload_custom_assets ~repo ~base ~token ~graph_uuid =
   let upload (ext, content_type, key) =
@@ -204,7 +230,7 @@ let upload_custom_assets ~repo ~base ~token ~graph_uuid =
         let meta = [ "graph", W.String graph_uuid; "asset_uuid", W.String "publish"
                    ; "asset_type", W.String ext; "content_type", W.String content_type
                    ; "checksum", W.String checksum; "title", W.String name ] in
-        let* () = upload_asset ~base ~token ~content_type ~meta (Fetch.BodyInit.make content) in
+        let* _ = upload_asset ~base ~token ~content_type ~meta (Fetch.BodyInit.make content) in
         Js.Promise.resolve (Some (key, W.String checksum))
     | _ -> Js.Promise.resolve None
   in
@@ -239,7 +265,16 @@ let post_payload ~base ~token ~owner_sub ~owner_username ~password
   let body = Fetch.BodyInit.make (Transit.to_string (W.Map (payload @ [W.kw "meta", body_meta]))) in
   let* resp = post ~token ~url:(base ^ "/pages") ~content_type:"application/transit+json"
       ~meta_header:"x-publish-meta" ~meta body in
-  if not (Fetch.Response.ok resp) then Js.Promise.reject (Failure "Page publish request failed")
+  if Fetch.Response.status resp = 400 then
+    let* code =
+      (let* response = Fetch.Response.json resp in
+       Js.Promise.resolve (Option.bind (Js.Json.decodeObject response) (fun obj ->
+           Option.bind (Js.Dict.get obj "code") Js.Json.decodeString)))
+      |> Js.Promise.catch (fun _ -> Js.Promise.resolve None)
+    in
+    if code = Some "password-too-long" then Js.Promise.resolve (Error `Password_too_long)
+    else Js.Promise.reject (Failure "Page publish request failed")
+  else if not (Fetch.Response.ok resp) then Js.Promise.reject (Failure "Page publish request failed")
   else
     let* response = Fetch.Response.json resp in
     let short_url = Option.bind (Js.Json.decodeObject response) (fun obj ->
@@ -248,7 +283,7 @@ let post_payload ~base ~token ~owner_sub ~owner_username ~password
       | Some path when String.starts_with ~prefix:"/" path -> base ^ path
       | _ -> base ^ "/page/" ^ graph_uuid ^ "/" ^ page_uuid
     in
-    Js.Promise.resolve url
+    Js.Promise.resolve (Ok url)
 
 let published_url_ident = "logseq.property.publish/published-url"
 
@@ -356,14 +391,18 @@ let publish ~base ~repo ~page_db_id ~page_uuid:expected_uuid ~password =
         | Some id -> Js.Promise.resolve id
         | None -> graph_uuid_for_repo repo
       in
-      let* () = upload_page_assets ~repo ~base ~token ~graph_uuid payload in
+      let* image_variants = upload_page_assets ~repo ~base ~token ~graph_uuid payload in
       let* custom_assets = upload_custom_assets ~repo ~base ~token ~graph_uuid in
-      let* url = post_payload ~base ~token ~owner_sub ~owner_username ~password
-          ~graph_uuid ~page_uuid ~custom_assets fields in
-      let* _ = Sdk_util.apply_op_for_repo repo "set-block-property"
-          [W.Uuid page_uuid; W.kw published_url_ident; W.String url] in
-      Toast.link ~label:(I18n.t1 "publish/published-to" url) url;
-      Js.Promise.resolve ()
+      let page_fields = (W.kw "image-variants", image_variants) :: fields in
+      let* result = post_payload ~base ~token ~owner_sub ~owner_username ~password
+          ~graph_uuid ~page_uuid ~custom_assets page_fields in
+      (match result with
+       | Error _ as error -> Js.Promise.resolve error
+       | Ok url ->
+           let* _ = Sdk_util.apply_op_for_repo repo "set-block-property"
+               [W.Uuid page_uuid; W.kw published_url_ident; W.String url] in
+           Toast.link ~label:(I18n.t1 "publish/published-to" url) url;
+           Js.Promise.resolve (Ok ()))
   | _ -> Js.Promise.reject (Failure "Missing publish payload")
 
 let submit ctx =
@@ -372,10 +411,12 @@ let submit ctx =
   if not cur.publishing then begin
     Signal.update state (fun s -> { s with publishing = true });
     Runtime.flush ();
-    let finish () =
+    let finish ~password_error =
       if (Runtime.signal_get state).instance == cur.instance then begin
-        Signal.update state (fun s -> { s with publishing = false; password = "" });
-        Dialogs_state.close_named "publish-page"
+        Signal.update state (fun s ->
+            { s with publishing = false; password_error
+            ; password = if password_error then s.password else "" });
+        if not password_error then Dialogs_state.close_named "publish-page"
       end;
       Js.Promise.resolve ()
     in
@@ -385,15 +426,15 @@ let submit ctx =
           publish ~base ~repo ~page_db_id ~page_uuid ~password:cur.password
       | _, _, _, None ->
           Toast.error (I18n.t "publish/server-url-invalid-error");
-          Js.Promise.resolve ()
+          Js.Promise.resolve (Ok ())
       | _ ->
           Toast.error (I18n.t "publish/invalid-page-error");
-          Js.Promise.resolve ()
+          Js.Promise.resolve (Ok ())
     in
-    let request = request |> Js.Promise.catch (fun _ ->
-        Toast.error (I18n.t "publish/publish-error");
-        Js.Promise.resolve ()) in
-    ignore (let* () = request in finish ())
+    ignore ((let* result = request in finish ~password_error:(Result.is_error result))
+      |> Js.Promise.catch (fun _ ->
+          Toast.error (I18n.t "publish/publish-error");
+          finish ~password_error:false))
   end
 
 let ghost_btn ctx =
@@ -405,6 +446,8 @@ let ghost_btn ctx =
       Dialogs_state.close_named "publish-page")
     []
 
+let password_error_id = "publish-password-error"
+
 (* password input + trailing visibility toggle — the field kind itself
    swaps (secure_field <-> input), a structural branch, so if_ mounts the
    alternative; the eye icon is just a prop flip -> ~icon_signal *)
@@ -415,15 +458,19 @@ let toggle_pw ctx =
   let pw_input ~key ~visible =
     let value_sig = Signal.map (fun (s : pst) -> s.password) st_sig in
     let on_input password =
-      Signal.update (st ctx) (fun s -> { s with password })
+      Signal.update (st ctx) (fun s -> { s with password; password_error = false })
     in
     let placeholder = I18n.t "publish/password-optional-placeholder" in
     if visible then
-      Ui_components.input ~key ~grow:1. ~style_class:"ui__input" ~placeholder
+      Ui_components.input ~key ~grow:1. ~height:29 ~style_class:"ui__input" ~placeholder
+        ~data_attrs:["aria-describedby", password_error_id]
+        ~read_only:(reactive (fun (s : pst) -> s.publishing) st_sig)
         ~text_signal:value_sig ~on_input
         ~on_submit:(fun _ -> submit ctx) []
     else
-      Ui_components.secure_field ~key ~grow:1. ~style_class:"ui__input" ~placeholder
+      Ui_components.secure_field ~key ~grow:1. ~height:29 ~style_class:"ui__input" ~placeholder
+        ~data_attrs:["aria-describedby", password_error_id]
+        ~read_only:(reactive (fun (s : pst) -> s.publishing) st_sig)
         ~text_signal:value_sig ~on_input
         ~on_submit:(fun _ -> submit ctx)
         []
@@ -469,13 +516,19 @@ let body (_ms : Model.t Signal.signal) : t =
         ; password = ""
         ; visible = false
         ; publishing = false
+        ; password_error = false
         ; instance = ref () });
     (* cljs <form onsubmit> -> column; Enter submits through the
        field's ~on_submit *)
     column ~key:"publish" ~gap:16 ~padding:8
       [ text ~key:"pub-t" ~value:(I18n.t "publish/dialog-title") []
       ; text ~key:"pub-d" ~value:(I18n.t "publish/dialog-desc") []
-      ; toggle_pw ctx
+      ; column
+          [ toggle_pw ctx
+          ; box ~accessibility_identifier:password_error_id ~data_attrs:["role", "alert"]
+              [ if_ ~test:(reactive (fun (s : pst) -> s.password_error) (Signal.value st))
+                  (text ~key:"pub-pw-error" ~font_size:"0.875rem" ~margin_top:8
+                     ~value:(I18n.t "publish/password-too-long-error") []) ] ]
       ; row ~key:"pub-btns" ~main:`end_ ~gap:8
           [ ghost_btn ctx
           ; Ui_components.button ~key:"pub-submit" ~variant:`primary

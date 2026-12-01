@@ -200,21 +200,32 @@ let oriented_jpeg encoded orientation =
   Bytes.set_uint8 header 28 orientation;
   Bytes.concat Bytes.empty [Bytes.sub encoded 0 2;header;Bytes.sub encoded 2 (Bytes.length encoded-2)]
 
+let oriented_webp () =
+  bytes_of_hex "524946465200000057454250565038580a000000080000000100000000005650384c110000002f010000000fb0fff31ff31f1532a2ff0100455849461a00000049492a0008000000010012010300010000000600000000000000"
+
 let test_publish_image_variants () =
   let w, h = 2001, 1001 in
   let pixels = Bytes.make (w * h * 4) '\128' in
   let source = Bytes.of_string (Host_png.encode_compressed ~w ~h pixels) in
-  let check_dimensions label encoded w h =
-    check label (match Host_image.decode encoded with
-      | Ok image -> image.Lui_scene.iw = w && image.ih = h
-      | Error _ -> false)
+  let decode_variant label encoded =
+    match Host_image.decode encoded with
+    | Ok image -> image
+    | Error error -> failwith (label ^ ": " ^ error)
+  in
+  let check_dimensions label image w h =
+    check label (image.Lui_scene.iw = w && image.ih = h)
   in
   List.iter (fun (mime, matches_format) ->
       List.iter (fun (size, height) ->
           let encoded = Option.get (Host_image.publish_variant ~mime ~size source) in
           let label = Printf.sprintf "%s @%d" mime size in
           check (label ^ " has the advertised format") (matches_format encoded);
-          check_dimensions (label ^ " preserves aspect ratio") encoded size height)
+          let image = decode_variant label encoded in
+          check_dimensions (label ^ " preserves aspect ratio") image size height;
+          if mime <> "image/jpeg" then
+            check (label ^ " preserves translucent pixels")
+              (Bytes.get_uint8 image.ipix 3 = 128
+               && abs (Bytes.get_uint8 image.ipix 0 - 64) <= 4))
         [1024, 512; 1600, 800])
     [ "image/png", (fun b -> Bytes.starts_with ~prefix:(bytes_of_hex "89504e470d0a1a0a") b)
     ; "image/jpeg", (fun b -> Bytes.starts_with ~prefix:(bytes_of_hex "ffd8ff") b)
@@ -222,23 +233,141 @@ let test_publish_image_variants () =
         Bytes.sub_string b 0 4 = "RIFF" && Bytes.sub_string b 8 4 = "WEBP") ];
   let source = oriented_jpeg (jpeg_baseline ()) 6 in
   let encoded = Option.get (Host_image.publish_variant ~mime:"image/jpeg" ~size:1024 source) in
-  check_dimensions "Publishing preserves the orientation and size of a small JPEG" encoded 8 16;
-  let animated_png = bytes_of_hex (String.concat ""
-    [ "89504e470d0a1a0a0000000d4948445200000002000000010806000000f4227f8a"
-    ; "000000086163544c0000000200000000f38d93700000001a6663544c00000000000000020000000100000000000000000001000a0000f929b679"
-    ; "0000000e49444154789c63f8cfc0f01f840111f703fde3c5f5ef0000001a6663544c00000001000000020000000100000000000000000001000a0000625a5cad"
-    ; "000000106664415400000002789c6360f80f81000ff903fdb80f5e590000000049454e44ae426082" ]) in
-  let animated_webp = bytes_of_hex (String.concat ""
-    [ "524946468400000057454250565038580a00000002000000010000000000414e494d06000000ffffffff0000"
-    ; "414e4d4628000000000000000000010000000000640000025650384c0f0000002f010000000710fd8ffe0722a2ff0100"
-    ; "414e4d4628000000000000000000010000000000640000005650384c0f0000002f0100000007d0ff88fe0722a2ff0100" ]) in
-  List.iter (fun (mime, source) ->
-      check ("Publishing skips still variants for animated " ^ mime)
-        (Host_image.publish_variant ~mime ~size:1024 source = None))
-    ["image/png", animated_png; "image/webp", animated_webp]
+  check_dimensions "Publishing preserves the orientation and size of a small JPEG"
+    (decode_variant "oriented JPEG" encoded) 8 16;
+  if not Host_platform.is_macos && not Sys.win32 then begin
+    let cmyk_jpeg = bytes_of_hex
+      "ffd8ffee000e41646f626500640000000002ffdb0043000302020302020303030304030304050805050404050a070706080c\
+      0a0c0c0b0a0b0b0d0e12100d0e110e0b0b1016101113141515150c0f171816141812141514ffdb0043010304040504050905\
+      0509140d0b0d1414141414141414141414141414141414141414141414141414141414141414141414141414141414141414\
+      141414141414ffc00014080008080004011100021101031101041100ffc40016000101010000000000000000000000000000\
+      0708ffc40014100100000000000000000000000000000000ffc400160101010100000000000000000000000000000609ffc4\
+      0014110100000000000000000000000000000000ffda000e040100021103110400003f00aaad599edaa00000000000000000\
+      0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\
+      0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\
+      0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\
+      0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\
+      000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000fffd9" in
+    let webp = bytes_of_hex
+      "524946468600000057454250565038207a000000300a009d012a000808003e31188b44a221a1102400200304b4b770bb008f\
+      6e0000159bd1570832086aa935db68b84190435549aedb45c20c821aaa4d76da2e106410d5526bb6d170832086aa935db68b\
+      84190435549aedb459c000feff8a4ffffd6a6463e8c5ffffeb60fff5b07ffad83ffad000000000000000" in
+    List.iter (fun (mime, source) ->
+        List.iter (fun (size, height) ->
+            let label = Printf.sprintf "Resized source %s @%d" mime size in
+            let encoded = Option.get (Host_image.publish_variant ~mime ~size source) in
+            let image = decode_variant label encoded in
+            check_dimensions label image size height;
+            let channel = Bytes.get_uint8 image.ipix in
+            check (label ^ " preserves the red source color")
+              (channel 0 > 185 && channel 1 < 50 && channel 2 < 80))
+          [1024, 4; 1600, 6])
+      [ "image/jpeg", cmyk_jpeg; "image/webp", webp ];
+    let source = png () in
+    (* Insert a valid eXIf chunk with orientation 6 after IHDR. *)
+    let exif = bytes_of_hex "0000001a6558496649492a0008000000010012010300010000000600000000000000b7481129" in
+    let oriented_png = Bytes.concat Bytes.empty
+      [ Bytes.sub source 0 33; exif; Bytes.sub source 33 (Bytes.length source - 33) ] in
+    List.iter (fun (mime, original, w, h) ->
+        let encoded = Option.get (Host_image.publish_variant ~mime ~size:1024 original) in
+        check_dimensions ("Publishing preserves orientation and size for " ^ mime)
+          (decode_variant mime encoded) w h)
+      [ "image/png", oriented_png, 3, 4; "image/webp", oriented_webp (), 1, 2 ]
+  end;
+  begin
+    (* Exact fixtures from the Chromium createImageBitmap/canvas comparison.
+       They all use a 4 by 4 canvas. The offset frame is a green 2 by 2
+       rectangle in the bottom-right corner. *)
+    let chromium_fixtures =
+      [ "APNG default image is the first frame", "image/png", `Red,
+        String.concat ""
+          [ "89504e470d0a1a0a0000000d4948445200000004000000040806000000a9f19e7e000000086163544c000000020000"
+          ; "0000f38d93700000001a6663544c00000000000000040000000400000000000000000001000500005c2e44dc000000"
+          ; "1249444154789c63f8cfc0f01f1933902e00003c401fe1e08177b40000001a6663544c000000010000000400000004"
+          ; "0000000000000000000100050000c75dae08000000156664415400000002789c636060f8ff1f15932c00001c601fe1"
+          ; "5b4a7d490000000049454e44ae426082" ]
+      ; "APNG distinct poster", "image/png", `Green,
+        String.concat ""
+          [ "89504e470d0a1a0a0000000d4948445200000004000000040806000000a9f19e7e000000086163544c000000020000"
+          ; "0000f38d93700000001249444154789c63f8cfc0f01f1933902e00003c401fe1e08177b40000001a6663544c000000"
+          ; "00000000040000000400000000000000000001000500005c2e44dc000000136664415400000001789c6360f88f0649"
+          ; "1700002c501fe11a8f64f90000001a6663544c0000000200000004000000040000000000000000000100050000b1b8"
+          ; "9735000000156664415400000003789c636060f8ff1f15932c00001c601fe1b418cba80000000049454e44ae426082" ]
+      ; "APNG distinct poster with offset SOURCE", "image/png", `Offset_green,
+        String.concat ""
+          [ "89504e470d0a1a0a0000000d4948445200000004000000040806000000a9f19e7e000000086163544c000000020000"
+          ; "0000f38d93700000001249444154789c63f8cfc0f01f1933902e00003c401fe1e08177b40000001a6663544c000000"
+          ; "00000000020000000200000002000000020001000500002cfb33d5000000126664415400000001789c6360f80f8530"
+          ; "060043ce07f9cf154da00000001a6663544c0000000200000004000000040000000000000000000100050000b1b897"
+          ; "35000000156664415400000003789c636060f8ff1f15932c00001c601fe1b418cba80000000049454e44ae426082" ]
+      ; "APNG distinct poster with offset OVER", "image/png", `Offset_green,
+        String.concat ""
+          [ "89504e470d0a1a0a0000000d4948445200000004000000040806000000a9f19e7e000000086163544c000000020000"
+          ; "0000f38d93700000001249444154789c63f8cfc0f01f1933902e00003c401fe1e08177b40000001a6663544c000000"
+          ; "00000000020000000200000002000000020001000500015bfc0343000000126664415400000001789c6360f80f8530"
+          ; "060043ce07f9cf154da00000001a6663544c0000000200000004000000040000000000000000000100050000b1b897"
+          ; "35000000156664415400000003789c636060f8ff1f15932c00001c601fe1b418cba80000000049454e44ae426082" ]
+      ; "WebP with opaque red animation background", "image/webp", `Offset_green,
+        String.concat ""
+          [ "524946468400000057454250565038580a00000002000000030000030000414e494d060000000000ffff0000414e4d"
+          ; "4628000000010000010000010000010000c80000005650384c0f0000002f0140000007d0ff88fe0722a2ff0100414e"
+          ; "4d4628000000000000000000030000030000c80000025650384c0f0000002f03c000000710d1fffe0722a2ff0100" ] ] in
+    List.iter (fun (label, mime, first_frame, source) ->
+      let source = bytes_of_hex source in
+      List.iter (fun size ->
+        let label = Printf.sprintf "%s @%d" label size in
+        let image = Host_image.publish_variant ~mime ~size source
+          |> Option.get |> decode_variant label in
+        check_dimensions label image 4 4;
+        let pixel index =
+          let offset = index * 4 in
+          let channel delta = Bytes.get_uint8 image.ipix (offset + delta) in
+          let r, g, b, a = channel 0, channel 1, channel 2, channel 3 in
+          let green =
+            a = 255 && (if mime = "image/png" then (r, g, b) = (0, 255, 0)
+                        else g > 150 && g > r + 75 && g > b + 75) in
+          match first_frame with
+          | `Red -> (r, g, b, a) = (255, 0, 0, 255)
+          | `Green -> green
+          | `Offset_green when index mod 4 >= 2 && index / 4 >= 2 -> green
+          | `Offset_green -> (r, g, b, a) = (0, 0, 0, 0)
+        in
+        check (label ^ " matches Chromium frame and canvas pixels")
+          (List.for_all pixel (List.init 16 Fun.id)))
+        [1024; 1600])
+      chromium_fixtures
+  end;
+  if Host_platform.is_macos then begin
+    (* A 1700×16 APNG with EXIF orientation 6 before acTL, a red poster,
+       and a 16×4 green first frame at (417, 8). Chromium rotates the canvas
+       and its partial frame, then downsizes the result. *)
+    let rotated = bytes_of_hex (String.concat ""
+        [ "89504e470d0a1a0a0000000d49484452000006a4000000100806000000705b1e610000001a6558496649492a0008000000"
+        ; "010012010300010000000600000000000000b7481129000000086163544c0000000200000000f38d93700000009d494441"
+        ; "5478daedd92101000008c0b0f72f0d29404dacc0ed9b1a000000000000b892080000000000001852000000000000185200"
+        ; "00000000006048010000000000604801000000000060480100000000008021050000000000802105000000000080210500"
+        ; "00000000008614000000000000861400000000000086140000000000001852000000000000185200000000000060480100"
+        ; "00000000f065014cb9b7dee400ad360000001a6663544c000000000000001000000004000001a100000008000100050000"
+        ; "3ebd15b400000014666441540000000178da6360f84f211cfa06000084047f81799904cc0000001a6663544c0000000200"
+        ; "00001000000004000001a100000008000100050000d32bc65d00000016666441540000000378da636060f8ff9f323ce40d"
+        ; "000044447f8146f4c4b00000000049454e44ae426082" ]) in
+    List.iter (fun (size, width, probe_x) ->
+        let encoded = Option.get (Host_image.publish_variant ~mime:"image/png" ~size rotated) in
+        let image = Result.fold ~ok:Fun.id ~error:failwith (Host_image.decode encoded) in
+        let pixel x y = Bytes.sub_string image.Lui_scene.ipix ((y * image.iw + x) * 4) 4 in
+        check (Printf.sprintf "APNG EXIF rotation and scaled transparent canvas @%d" size)
+          (image.iw = width && image.ih = size
+           && pixel 0 0 = "\000\000\000\000"
+           && pixel (width - 1) (size / 4) = "\000\000\000\000"
+           && pixel probe_x (3 * size / 4) = "\000\000\000\000"
+           && let green = pixel probe_x (size / 4) in
+              green.[0] = '\000' && Char.code green.[1] > 220 && green.[2] = '\000'
+                && Char.code green.[3] > 220))
+      [1024, 10, 3; 1600, 15, 5]
+  end
 
 let () = begin
-  if Host_platform.is_macos then test_publish_image_variants ();
+  if Host_image.supports_publish_variants then test_publish_image_variants ();
   let errors=ref [] in
   let expect message condition=if not condition then errors:=message::!errors in
   let colors=[|(240,20,30);(20,220,40);(30,40,230);(230,220,30)|] in
@@ -308,7 +437,7 @@ let () = begin
     let local=try Some (Host_icons.file_image path) with _ -> None in
     expect "Local file images use the same JPEG decoder"
       (match local with Some image -> image.Lui_scene.iw=16 && image.ih=8 | None -> false));
-  let oriented_webp=bytes_of_hex "524946465200000057454250565038580a000000080000000100000000005650384c110000002f010000000fb0fff31ff31f1532a2ff0100455849461a00000049492a0008000000010012010300010000000600000000000000" in
+  let oriented_webp=oriented_webp () in
   (* Base Windows installations do not guarantee a WIC WebP codec. *)
   if not Sys.win32 then begin
     let webp=bytes_of_hex "52494646220000005745425056503820160000003001009d012a010001000ec0fe25a400037000000000" in

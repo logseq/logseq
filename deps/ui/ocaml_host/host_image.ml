@@ -2,6 +2,8 @@ external decode_platform : bytes -> int * int * bytes = "logseq_native_decode_pl
 external publish_variant : mime:string -> size:int -> bytes -> bytes option
   = "logseq_native_publish_image_variant"
 
+let supports_publish_variants = not Sys.win32
+
 let platform_decode encoded =
   try
     let width,height,pixels=decode_platform encoded in
@@ -54,3 +56,9 @@ let decode encoded =
   | Some _ -> Result.map Lui_image.to_scene_image (Lui_image.decode encoded)
   | None when Host_platform.is_macos || sniff_webp encoded || sniff_heif encoded -> platform_decode encoded
   | None -> Result.map Lui_image.to_scene_image (Lui_image.decode encoded)
+
+let publish_variant_with_width ~mime ~size source =
+  Option.bind (publish_variant ~mime ~size source) (fun encoded ->
+      match decode encoded with
+      | Ok image -> Some (image.Lui_scene.iw, encoded)
+      | Error _ -> None)

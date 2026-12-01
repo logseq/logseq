@@ -34,6 +34,8 @@
 #include <SDL3/SDL.h>
 #if defined(__linux__)
 #include <jpeglib.h>
+#include <lcms2.h>
+#include <png.h>
 #include <setjmp.h>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -41,11 +43,13 @@
 #include <unistd.h>
 #include <limits.h>
 #include <pthread.h>
+#include <webp/demux.h>
 #endif
 #if defined(__APPLE__)
 #include <limits.h>
 #include <Security/Security.h>
 #include <webp/decode.h>
+#include <webp/demux.h>
 #include <webp/encode.h>
 #endif
 
@@ -3797,7 +3801,33 @@ struct logseq_jpeg_decode_state {
   struct logseq_jpeg_error error;
   unsigned char *pixels;
   unsigned char *row;
+  unsigned char *srgb_row;
+  cmsHTRANSFORM to_srgb;
 };
+
+/* Canvas publishes into sRGB. Transform straight color channels before
+   scaling so tagged samples are not reinterpreted as sRGB at the base URL. */
+static cmsHTRANSFORM logseq_color_to_srgb(const void *profile, size_t length,
+    cmsUInt32Number input, cmsUInt32Number output, cmsUInt32Number flags) {
+  if (!profile || !length || length > UINT32_MAX) return NULL;
+  cmsHPROFILE source = cmsOpenProfileFromMem(profile, (cmsUInt32Number)length);
+  if (!source) return NULL;
+  cmsHPROFILE srgb = cmsCreate_sRGBProfile();
+  cmsHTRANSFORM transform = srgb ? cmsCreateTransform(source, input, srgb, output,
+    INTENT_RELATIVE_COLORIMETRIC, flags) : NULL;
+  if (srgb) cmsCloseProfile(srgb);
+  cmsCloseProfile(source);
+  return transform;
+}
+
+static void logseq_jpeg_decode_cleanup(struct logseq_jpeg_decode_state *state) {
+  jpeg_destroy_decompress(&state->decoder);
+  if (state->to_srgb) cmsDeleteTransform(state->to_srgb);
+  free(state->srgb_row);
+  free(state->row);
+  free(state->pixels);
+  free(state);
+}
 
 static void logseq_jpeg_error_exit(j_common_ptr cinfo) {
   struct logseq_jpeg_error *error = (struct logseq_jpeg_error *)cinfo->err;
@@ -3808,7 +3838,9 @@ static void logseq_jpeg_error_exit(j_common_ptr cinfo) {
 static void logseq_jpeg_output_message(j_common_ptr cinfo) {
   (void)cinfo;
 }
+#endif
 
+#if defined(__APPLE__) || defined(__linux__)
 static uint16_t logseq_exif_u16(const unsigned char *at, int little) {
   return little ? (uint16_t)(at[0] | (at[1] << 8))
                 : (uint16_t)((at[0] << 8) | at[1]);
@@ -3845,42 +3877,43 @@ static int logseq_tiff_exif_orientation(const unsigned char *tiff, size_t tiff_l
   return 1;
 }
 
-/* The WebP EXIF chunk contains a TIFF stream. Some encoders include the
-   JPEG-style Exif\0\0 prefix even though the container spec does not require
-   it, so accept both forms without trusting chunk sizes or TIFF offsets. */
-static int logseq_webp_exif_orientation(const unsigned char *data, size_t length) {
-  if (length < 12) return 1;
-  uint32_t riff_size = (uint32_t)data[4] | ((uint32_t)data[5] << 8) |
-    ((uint32_t)data[6] << 16) | ((uint32_t)data[7] << 24);
+static const uint8_t *logseq_webp_chunk(const uint8_t *data, size_t length,
+    const char type[4], uint8_t feature, size_t *length_out) {
+  if (length < 30 || memcmp(data + 12, "VP8X", 4) != 0 || !(data[20] & feature))
+    return NULL;
+  uint32_t riff_size = logseq_exif_u32(data + 4, 1);
   uint64_t declared_end = 8 + (uint64_t)riff_size;
   size_t end = declared_end > length ? length : (size_t)declared_end;
   size_t position = 12;
-  int exif_enabled = 0;
-  while (position + 8 <= end) {
-    size_t chunk_length = (size_t)data[position + 4] |
-      ((size_t)data[position + 5] << 8) |
-      ((size_t)data[position + 6] << 16) |
-      ((size_t)data[position + 7] << 24);
+  while (position <= end && end - position >= 8) {
+    size_t chunk_length = logseq_exif_u32(data + position + 4, 1);
     size_t payload_offset = position + 8;
     if (chunk_length > end - payload_offset) break;
-    const unsigned char *payload = data + payload_offset;
-    if (memcmp(data + position, "VP8X", 4) == 0 && chunk_length >= 10)
-      exif_enabled = (payload[0] & 0x08) != 0;
-    else if (exif_enabled && memcmp(data + position, "EXIF", 4) == 0) {
-      size_t payload_length = chunk_length;
-      if (payload_length >= 6 && memcmp(payload, "Exif\0\0", 6) == 0) {
-        payload += 6;
-        payload_length -= 6;
-      }
-      return logseq_tiff_exif_orientation(payload, payload_length);
+    if (memcmp(data + position, type, 4) == 0) {
+      *length_out = chunk_length;
+      return data + payload_offset;
     }
     size_t padded_length = chunk_length + (chunk_length & 1);
     if (padded_length > end - payload_offset) break;
     position = payload_offset + padded_length;
   }
-  return 1;
+  return NULL;
 }
 
+/* Accept the optional JPEG-style prefix used by some WebP EXIF writers. */
+static int logseq_webp_exif_orientation(const unsigned char *data, size_t length) {
+  size_t payload_length;
+  const uint8_t *payload = logseq_webp_chunk(data, length, "EXIF", 0x08, &payload_length);
+  if (!payload) return 1;
+  if (payload_length >= 6 && memcmp(payload, "Exif\0\0", 6) == 0) {
+    payload += 6;
+    payload_length -= 6;
+  }
+  return logseq_tiff_exif_orientation(payload, payload_length);
+}
+#endif
+
+#if defined(__linux__)
 static int logseq_apply_rgba_orientation(unsigned char **pixels_io,
     size_t *width_io, size_t *height_io, int orientation,
     char *error_out, size_t error_size) {
@@ -3891,7 +3924,7 @@ static int logseq_apply_rgba_orientation(unsigned char **pixels_io,
   unsigned char *source = *pixels_io;
   unsigned char *transformed = malloc(size);
   if (!transformed) {
-    snprintf(error_out, error_size, "Cannot allocate oriented WebP bitmap");
+    snprintf(error_out, error_size, "Cannot allocate oriented bitmap");
     return -1;
   }
   int transpose = orientation >= 5;
@@ -3920,10 +3953,10 @@ static int logseq_apply_rgba_orientation(unsigned char **pixels_io,
   return 0;
 }
 
-/* Read EXIF orientation without trusting marker or TIFF offsets. Invalid or
-   absent metadata means orientation 1, matching browser/Image I/O behavior. */
-static int logseq_jpeg_exif_orientation(const unsigned char *data, size_t length) {
-  if (length < 4 || data[0] != 0xff || data[1] != 0xd8) return 1;
+static const uint8_t *logseq_jpeg_find_marker(const uint8_t *data, size_t length,
+    uint8_t wanted, const char *signature, size_t signature_length, size_t min_payload,
+    size_t *payload_bytes) {
+  if (length < 4 || data[0] != 0xff || data[1] != 0xd8) return NULL;
   size_t position = 2;
   while (position + 4 <= length) {
     if (data[position] != 0xff) break;
@@ -3937,13 +3970,21 @@ static int logseq_jpeg_exif_orientation(const unsigned char *data, size_t length
     if (segment_length < 2 || segment_length > length - position) break;
     const unsigned char *payload = data + position + 2;
     size_t payload_length = segment_length - 2;
-    if (marker == 0xe1 && payload_length >= 14 &&
-        memcmp(payload, "Exif\0\0", 6) == 0) {
-      return logseq_tiff_exif_orientation(payload + 6, payload_length - 6);
+    if (marker == wanted && payload_length >= signature_length + min_payload &&
+        memcmp(payload, signature, signature_length) == 0) {
+      *payload_bytes = payload_length - signature_length;
+      return payload + signature_length;
     }
     position += segment_length;
   }
-  return 1;
+  return NULL;
+}
+
+/* Invalid or absent EXIF metadata means orientation 1. */
+static int logseq_jpeg_exif_orientation(const unsigned char *data, size_t length) {
+  size_t tiff_length;
+  const uint8_t *tiff = logseq_jpeg_find_marker(data, length, 0xe1, "Exif\0\0", 6, 8, &tiff_length);
+  return tiff ? logseq_tiff_exif_orientation(tiff, tiff_length) : 1;
 }
 
 static void logseq_jpeg_fail(struct logseq_jpeg_error *error, const char *message) {
@@ -4477,7 +4518,7 @@ CAMLprim value logseq_native_media_error(value handle_v) {
    copying rows. JPEG has no alpha channel, so opaque RGBA is already the
    premultiplied representation. Decode state lives outside the setjmp frame:
    automatic variables modified before a longjmp are indeterminate after it. */
-static int logseq_decode_jpeg_linux(const unsigned char *data, size_t data_length,
+static int logseq_decode_jpeg_linux(const unsigned char *data, size_t data_length, bool color_manage,
     unsigned char **pixels_out, size_t *width_out, size_t *height_out,
     size_t *size_out, char *error_out, size_t error_size) {
   struct logseq_jpeg_decode_state *state = calloc(1, sizeof(*state));
@@ -4495,23 +4536,36 @@ static int logseq_decode_jpeg_linux(const unsigned char *data, size_t data_lengt
       state->error.message[0] ? state->error.message : "Cannot decode JPEG");
     /* libjpeg keeps mem NULL until its memory manager is usable, so destroy
        is safe even when initialization raised partway through creation. */
-    jpeg_destroy_decompress(&state->decoder);
-    free(state->row);
-    free(state->pixels);
-    free(state);
+    logseq_jpeg_decode_cleanup(state);
     return -1;
   }
 
   jpeg_create_decompress(&state->decoder);
   jpeg_mem_src(&state->decoder, data, data_length);
+  if (color_manage) jpeg_save_markers(&state->decoder, JPEG_APP0 + 2, 0xffff);
   jpeg_read_header(&state->decoder, TRUE);
-  state->decoder.out_color_space = JCS_RGB;
+  bool cmyk = state->decoder.jpeg_color_space == JCS_CMYK ||
+    state->decoder.jpeg_color_space == JCS_YCCK;
+  bool gray = state->decoder.jpeg_color_space == JCS_GRAYSCALE;
+  bool inverted_cmyk = cmyk && state->decoder.saw_Adobe_marker;
+  if (color_manage) {
+    JOCTET *profile = NULL;
+    unsigned int length = 0;
+    if (jpeg_read_icc_profile(&state->decoder, &profile, &length)) {
+      cmsUInt32Number input = cmyk ? (inverted_cmyk ? TYPE_CMYK_8_REV : TYPE_CMYK_8) :
+        (gray ? TYPE_GRAY_8 : TYPE_RGB_8);
+      state->to_srgb = logseq_color_to_srgb(profile, length, input, TYPE_RGB_8, 0);
+    }
+    free(profile);
+  }
+  bool gray_input = gray && state->to_srgb;
+  state->decoder.out_color_space = cmyk ? JCS_CMYK : (gray_input ? JCS_GRAYSCALE : JCS_RGB);
   jpeg_start_decompress(&state->decoder);
 
   size_t source_width = state->decoder.output_width;
   size_t source_height = state->decoder.output_height;
   int components = state->decoder.output_components;
-  if (!source_width || !source_height || (components != 1 && components != 3))
+  if (!source_width || !source_height || components != (cmyk ? 4 : (gray_input ? 1 : 3)))
     logseq_jpeg_fail(&state->error, "Unsupported JPEG dimensions or color channels");
   int orientation = logseq_jpeg_exif_orientation(data, data_length);
   int transpose = orientation >= 5;
@@ -4529,7 +4583,8 @@ static int logseq_decode_jpeg_linux(const unsigned char *data, size_t data_lengt
 
   state->pixels = calloc(1, size);
   state->row = malloc(row_size);
-  if (!state->pixels || !state->row)
+  if (state->to_srgb) state->srgb_row = malloc(source_width * 3);
+  if (!state->pixels || !state->row || (state->to_srgb && !state->srgb_row))
     logseq_jpeg_fail(&state->error, "Cannot allocate JPEG bitmap");
 
   while (state->decoder.output_scanline < state->decoder.output_height) {
@@ -4537,11 +4592,19 @@ static int logseq_decode_jpeg_linux(const unsigned char *data, size_t data_lengt
     size_t y = state->decoder.output_scanline;
     if (jpeg_read_scanlines(&state->decoder, rows, 1) != 1)
       logseq_jpeg_fail(&state->error, "Incomplete JPEG scanline data");
+    if (state->to_srgb)
+      cmsDoTransform(state->to_srgb, state->row, state->srgb_row, (cmsUInt32Number)source_width);
     for (size_t x = 0; x < source_width; x++) {
-      const unsigned char *source = state->row + x * (size_t)components;
-      unsigned char red = source[0];
-      unsigned char green = components == 1 ? source[0] : source[1];
-      unsigned char blue = components == 1 ? source[0] : source[2];
+      const unsigned char *source = state->srgb_row ? state->srgb_row + x * 3 :
+        state->row + x * (size_t)components;
+      unsigned char red = source[0], green = source[1], blue = source[2];
+      /* Adobe CMYK and YCCK store inverted components. */
+      if (cmyk && !state->to_srgb) {
+        unsigned int black = inverted_cmyk ? source[3] : 255 - source[3];
+        red = ((inverted_cmyk ? red : 255 - red) * black + 127) / 255;
+        green = ((inverted_cmyk ? green : 255 - green) * black + 127) / 255;
+        blue = ((inverted_cmyk ? blue : 255 - blue) * black + 127) / 255;
+      }
       size_t dx, dy;
       switch (orientation) {
       case 2: dx = source_width - 1 - x; dy = y; break;
@@ -4565,26 +4628,27 @@ static int logseq_decode_jpeg_linux(const unsigned char *data, size_t data_lengt
     logseq_jpeg_fail(&state->error, "Incomplete JPEG image data");
   if (state->error.base.num_warnings > 0)
     logseq_jpeg_fail(&state->error, "Truncated or corrupt JPEG data");
-  jpeg_destroy_decompress(&state->decoder);
-  free(state->row);
   *pixels_out = state->pixels;
   *width_out = width;
   *height_out = height;
   *size_out = size;
-  free(state);
+  state->pixels = NULL;
+  logseq_jpeg_decode_cleanup(state);
   return 0;
 }
 
-/* WebP is loaded at runtime so the Linux executable keeps its existing
-   dependency footprint on hosts without libwebp. Only still images are
-   accepted here; animated WebP remains an explicit unsupported case. */
+/* Keep libwebp optional for the Linux host. */
 typedef int (*LogseqWebPGetInfo)(const uint8_t *, size_t, int *, int *);
 typedef uint8_t *(*LogseqWebPDecodeRGBAInto)(const uint8_t *, size_t, uint8_t *, size_t, int);
+typedef size_t (*LogseqWebPEncodeRGBA)(const uint8_t *, int, int, int, float, uint8_t **);
+typedef void (*LogseqWebPFree)(void *);
 
 static struct {
   void *library;
   LogseqWebPGetInfo get_info;
   LogseqWebPDecodeRGBAInto decode_rgba_into;
+  LogseqWebPEncodeRGBA encode_rgba;
+  LogseqWebPFree free_buffer;
 } logseq_webp;
 
 static void logseq_webp_load(void) {
@@ -4596,6 +4660,8 @@ static void logseq_webp_load(void) {
   if (!logseq_webp.library) return;
   logseq_webp.get_info = (LogseqWebPGetInfo)dlsym(logseq_webp.library, "WebPGetInfo");
   logseq_webp.decode_rgba_into = (LogseqWebPDecodeRGBAInto)dlsym(logseq_webp.library, "WebPDecodeRGBAInto");
+  logseq_webp.encode_rgba = (LogseqWebPEncodeRGBA)dlsym(logseq_webp.library, "WebPEncodeRGBA");
+  logseq_webp.free_buffer = (LogseqWebPFree)dlsym(logseq_webp.library, "WebPFree");
 }
 
 static pthread_once_t logseq_webp_once = PTHREAD_ONCE_INIT;
@@ -4604,11 +4670,13 @@ static int logseq_is_webp(const unsigned char *data, size_t data_length) {
   return data_length >= 12 && memcmp(data, "RIFF", 4) == 0 && memcmp(data + 8, "WEBP", 4) == 0;
 }
 
-static int logseq_webp_animated(const unsigned char *data, size_t data_length) {
-  return data_length >= 21 && memcmp(data + 12, "VP8X", 4) == 0 && (data[20] & 0x02) != 0;
+enum { LOGSEQ_WEBP_ANIMATION = 0x02, LOGSEQ_WEBP_ICC = 0x20 };
+
+static uint8_t logseq_webp_flags(const uint8_t *data, size_t data_length) {
+  return data_length >= 21 && memcmp(data + 12, "VP8X", 4) == 0 ? data[20] : 0;
 }
 
-static int logseq_decode_webp_linux(const unsigned char *data, size_t data_length,
+static int logseq_decode_webp_linux(const unsigned char *data, size_t data_length, bool premultiply,
     unsigned char **pixels_out, size_t *width_out, size_t *height_out,
     size_t *size_out, char *error_out, size_t error_size) {
   if (pthread_once(&logseq_webp_once, logseq_webp_load) != 0 ||
@@ -4616,7 +4684,7 @@ static int logseq_decode_webp_linux(const unsigned char *data, size_t data_lengt
     snprintf(error_out, error_size, "WebP decoding requires libwebp");
     return -1;
   }
-  if (logseq_webp_animated(data, data_length)) {
+  if (logseq_webp_flags(data, data_length) & LOGSEQ_WEBP_ANIMATION) {
     snprintf(error_out, error_size, "Animated WebP is unsupported");
     return -1;
   }
@@ -4653,12 +4721,12 @@ static int logseq_decode_webp_linux(const unsigned char *data, size_t data_lengt
     free(pixels);
     return -1;
   }
-  for (size_t offset = 0; offset < size; offset += 4) {
-    unsigned int alpha = pixels[offset + 3];
-    pixels[offset] = (unsigned char)((pixels[offset] * alpha + 127) / 255);
-    pixels[offset + 1] = (unsigned char)((pixels[offset + 1] * alpha + 127) / 255);
-    pixels[offset + 2] = (unsigned char)((pixels[offset + 2] * alpha + 127) / 255);
-  }
+  if (premultiply)
+    for (size_t offset = 0; offset < size; offset += 4) {
+      unsigned int alpha = pixels[offset + 3];
+      for (size_t channel = 0; channel < 3; channel++)
+        pixels[offset + channel] = (uint8_t)((pixels[offset + channel] * alpha + 127) / 255);
+    }
   *pixels_out = pixels;
   *width_out = width;
   *height_out = height;
@@ -4834,15 +4902,501 @@ static int logseq_decode_platform_linux(const unsigned char *data, size_t data_l
     unsigned char **pixels_out, size_t *width_out, size_t *height_out,
     size_t *size_out, char *error_out, size_t error_size) {
   if (logseq_is_webp(data, data_length))
-    return logseq_decode_webp_linux(data, data_length, pixels_out, width_out, height_out,
+    return logseq_decode_webp_linux(data, data_length, true, pixels_out, width_out, height_out,
       size_out, error_out, error_size);
   /* Host_image routes only positively sniffed JPEG, WebP, or HEIF input here.
      Keep the HEIF container brand parser in OCaml rather than duplicating it in C. */
   if (data_length < 3 || data[0] != 0xff || data[1] != 0xd8 || data[2] != 0xff)
     return logseq_decode_heif_linux(data, data_length, pixels_out, width_out, height_out,
       size_out, error_out, error_size);
-  return logseq_decode_jpeg_linux(data, data_length, pixels_out, width_out, height_out,
+  return logseq_decode_jpeg_linux(data, data_length, false, pixels_out, width_out, height_out,
     size_out, error_out, error_size);
+}
+
+enum logseq_publish_format { LOGSEQ_PUBLISH_PNG, LOGSEQ_PUBLISH_JPEG, LOGSEQ_PUBLISH_WEBP };
+
+enum logseq_publish_status { LOGSEQ_PUBLISH_FAILED, LOGSEQ_PUBLISH_ENCODED, LOGSEQ_PUBLISH_ORIGINAL };
+
+struct logseq_png_metadata {
+  int orientation;
+  bool has_profile;
+  size_t idat;
+  size_t first_frame;
+};
+
+/* For APNG with a separate poster, fcTL follows the first IDAT. When fcTL
+   precedes IDAT, the default libpng image already is the first frame. */
+static struct logseq_png_metadata logseq_publish_png_metadata(const uint8_t *data,
+    size_t length) {
+  struct logseq_png_metadata info = { .orientation = 1 };
+  bool animated = false, found_frame = false;
+  for (size_t offset = 8; length - offset >= 12;) {
+    size_t chunk_length = logseq_exif_u32(data + offset, 0);
+    if (chunk_length > length - offset - 12) break;
+    const uint8_t *type = data + offset + 4;
+    const uint8_t *payload = type + 4;
+    if (memcmp(type, "iCCP", 4) == 0) info.has_profile = true;
+    if (memcmp(type, "acTL", 4) == 0 && !info.idat && chunk_length == 8 &&
+        logseq_exif_u32(payload, 0) > 0)
+      animated = true;
+    if (memcmp(type, "IDAT", 4) == 0 && !info.idat) info.idat = offset;
+    if (animated && !found_frame && memcmp(type, "fcTL", 4) == 0) {
+      found_frame = true;
+      if (info.idat) info.first_frame = offset;
+    }
+    if (memcmp(type, "eXIf", 4) == 0)
+      info.orientation = logseq_tiff_exif_orientation(payload, chunk_length);
+    if (memcmp(type, "IEND", 4) == 0) break;
+    offset += chunk_length + 12;
+  }
+  return info;
+}
+
+static void logseq_png_store_u32(uint8_t *out, uint32_t value) {
+  for (int i = 0; i < 4; i++) out[i] = (uint8_t)(value >> (24 - 8 * i));
+}
+
+static bool logseq_png_check_crc(const uint8_t *chunk, size_t length) {
+  return SDL_crc32(0, chunk + 4, length + 4) == logseq_exif_u32(chunk + 8 + length, 0);
+}
+
+struct logseq_png_frame {
+  uint32_t width, height, x, y;
+};
+
+/* Turn the animation's first fdAT frame into a regular PNG, reusing the
+   poster's palette and color metadata. The caller restores the canvas. */
+static uint8_t *logseq_publish_apng_frame(const uint8_t *data, size_t length,
+    struct logseq_png_metadata info, struct logseq_png_frame *frame, size_t *out_length) {
+  const uint8_t *control = data + info.first_frame;
+  if (info.idat < 33 || logseq_exif_u32(data + 8, 0) != 13 ||
+      memcmp(data + 12, "IHDR", 4) != 0 || !logseq_png_check_crc(data + 8, 13) ||
+      length - info.first_frame < 38 || logseq_exif_u32(control, 0) != 26 ||
+      !logseq_png_check_crc(control, 26) || logseq_exif_u32(control + 8, 0) != 0)
+    return NULL;
+  *frame = (struct logseq_png_frame) {
+    .width = logseq_exif_u32(control + 12, 0), .height = logseq_exif_u32(control + 16, 0),
+    .x = logseq_exif_u32(control + 20, 0), .y = logseq_exif_u32(control + 24, 0)
+  };
+  uint32_t width = logseq_exif_u32(data + 16, 0), height = logseq_exif_u32(data + 20, 0);
+  if (frame->width == 0 || frame->height == 0 || frame->width > width ||
+      frame->height > height || frame->x > width - frame->width ||
+      frame->y > height - frame->height || control[32] > 2 || control[33] > 1)
+    return NULL;
+  uint8_t *png = malloc(length);
+  if (!png) return NULL;
+  memcpy(png, data, 33);
+  size_t written = 33;
+  for (size_t offset = 33; offset < info.idat;) {
+    size_t chunk_size = (size_t)logseq_exif_u32(data + offset, 0) + 12;
+    if (memcmp(data + offset + 4, "acTL", 4) != 0) {
+      memcpy(png + written, data + offset, chunk_size);
+      written += chunk_size;
+    }
+    offset += chunk_size;
+  }
+  logseq_png_store_u32(png + 16, frame->width);
+  logseq_png_store_u32(png + 20, frame->height);
+  logseq_png_store_u32(png + 29, SDL_crc32(0, png + 12, 17));
+  size_t header_length = written;
+  uint32_t sequence = 1;
+  for (size_t offset = info.first_frame + 38; length - offset >= 12;) {
+    const uint8_t *chunk = data + offset;
+    size_t chunk_length = logseq_exif_u32(chunk, 0);
+    if (chunk_length > length - offset - 12) break;
+    if (memcmp(chunk + 4, "fcTL", 4) == 0 || memcmp(chunk + 4, "IEND", 4) == 0) {
+      if (written == header_length) break;
+      static const uint8_t iend[] = {0, 0, 0, 0, 'I', 'E', 'N', 'D', 174, 66, 96, 130};
+      memcpy(png + written, iend, sizeof(iend));
+      *out_length = written + sizeof(iend);
+      return png;
+    }
+    if (memcmp(chunk + 4, "fdAT", 4) == 0) {
+      if (chunk_length < 4 || logseq_exif_u32(chunk + 8, 0) != sequence++ ||
+          !logseq_png_check_crc(chunk, chunk_length))
+        break;
+      size_t payload = chunk_length - 4;
+      logseq_png_store_u32(png + written, (uint32_t)payload);
+      memcpy(png + written + 4, "IDAT", 4);
+      memcpy(png + written + 8, chunk + 12, payload);
+      logseq_png_store_u32(png + written + 8 + payload,
+        SDL_crc32(0, png + written + 4, payload + 4));
+      written += payload + 12;
+    }
+    offset += chunk_length + 12;
+  }
+  free(png);
+  return NULL;
+}
+
+struct logseq_publish_png_reader {
+  const uint8_t *next;
+  size_t remaining;
+  uint8_t *pixels;
+  png_bytep *rows;
+  uint8_t *srgb_row;
+  cmsHTRANSFORM to_srgb;
+};
+
+static void logseq_png_read(png_structp png, png_bytep buffer, png_size_t size) {
+  struct logseq_publish_png_reader *reader = png_get_io_ptr(png);
+  if (size > reader->remaining) png_error(png, "Truncated PNG");
+  memcpy(buffer, reader->next, size);
+  reader->next += size;
+  reader->remaining -= size;
+}
+
+/* The simplified libpng reader applies gamma conversion. Read tagged PNGs
+   without that conversion so Little CMS receives the original samples. */
+static uint8_t *logseq_publish_read_tagged_png(const uint8_t *data, size_t length,
+    size_t *width, size_t *height, bool *invalid_profile) {
+  struct logseq_publish_png_reader *reader = calloc(1, sizeof(*reader));
+  if (!reader) return NULL;
+  png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+  png_infop info = png ? png_create_info_struct(png) : NULL;
+  uint8_t *result = NULL;
+  if (!info || setjmp(png_jmpbuf(png))) goto cleanup;
+  reader->next = data;
+  reader->remaining = length;
+  png_set_read_fn(png, reader, logseq_png_read);
+  png_read_info(png, info);
+  png_uint_32 w, h;
+  int depth, type;
+  if (!png_get_IHDR(png, info, &w, &h, &depth, &type, NULL, NULL, NULL) ||
+      w == 0 || w > INT_MAX / 4 || h == 0 || h > INT_MAX ||
+      h > SIZE_MAX / ((size_t)w * 4) || h > SIZE_MAX / sizeof(*reader->rows))
+    goto cleanup;
+  bool gray = type == PNG_COLOR_TYPE_GRAY || type == PNG_COLOR_TYPE_GRAY_ALPHA;
+  bool wide = depth == 16;
+  cmsUInt32Number input = gray ? TYPE_GRAYA_8 : TYPE_RGBA_8;
+  cmsUInt32Number flags = cmsFLAGS_COPY_ALPHA;
+  if (wide) {
+    input = gray ? TYPE_GRAYA_16 : TYPE_RGBA_16;
+    if (SDL_BYTEORDER == SDL_LIL_ENDIAN) png_set_swap(png);
+    /* The optimized 16-to-8 transform can flatten linear RGB shadows. */
+    flags |= cmsFLAGS_NOOPTIMIZE;
+  }
+  png_charp name;
+  png_bytep profile;
+  png_uint_32 profile_length;
+  int compression;
+  if (png_get_iCCP(png, info, &name, &compression, &profile, &profile_length))
+    reader->to_srgb = logseq_color_to_srgb(profile, profile_length,
+      input, TYPE_RGBA_8, flags);
+  if (!reader->to_srgb) {
+    *invalid_profile = true;
+    goto cleanup;
+  }
+  if (type == PNG_COLOR_TYPE_PALETTE) png_set_palette_to_rgb(png);
+  if (gray && depth < 8) png_set_expand_gray_1_2_4_to_8(png);
+  if (png_get_valid(png, info, PNG_INFO_tRNS)) png_set_tRNS_to_alpha(png);
+  else if (!(type & PNG_COLOR_MASK_ALPHA)) png_set_filler(png, 0xffff, PNG_FILLER_AFTER);
+  png_set_interlace_handling(png);
+  png_read_update_info(png, info);
+  size_t stride = (size_t)w * 4;
+  size_t input_pixel_bytes = (gray ? 2 : 4) * (wide ? 2 : 1);
+  if (w > SIZE_MAX / input_pixel_bytes) goto cleanup;
+  size_t input_stride = (size_t)w * input_pixel_bytes;
+  size_t row_capacity = input_stride > stride ? input_stride : stride;
+  if (png_get_rowbytes(png, info) != input_stride || h > SIZE_MAX / row_capacity)
+    goto cleanup;
+  reader->pixels = calloc(h, row_capacity);
+  reader->rows = malloc((size_t)h * sizeof(*reader->rows));
+  bool needs_scratch = gray || wide;
+  if (needs_scratch) reader->srgb_row = malloc(stride);
+  if (!reader->pixels || !reader->rows || (needs_scratch && !reader->srgb_row)) goto cleanup;
+  for (png_uint_32 y = 0; y < h; y++)
+    reader->rows[y] = reader->pixels + y * row_capacity;
+  png_read_image(png, reader->rows);
+  png_read_end(png, NULL);
+  for (png_uint_32 y = 0; y < h; y++) {
+    uint8_t *row = reader->rows[y];
+    /* Pack output rows towards the start after converting at source precision. */
+    cmsDoTransform(reader->to_srgb, row, needs_scratch ? reader->srgb_row : row, w);
+    if (needs_scratch) memcpy(reader->pixels + y * stride, reader->srgb_row, stride);
+  }
+  *width = w;
+  *height = h;
+  result = reader->pixels;
+  reader->pixels = NULL;
+cleanup:
+  if (png) png_destroy_read_struct(&png, &info, NULL);
+  if (reader->to_srgb) cmsDeleteTransform(reader->to_srgb);
+  free(reader->pixels);
+  free(reader->rows);
+  free(reader->srgb_row);
+  free(reader);
+  return result;
+}
+
+static uint8_t *logseq_publish_read_png(const uint8_t *data, size_t length,
+    size_t *width, size_t *height) {
+  png_image image = { .version = PNG_IMAGE_VERSION };
+  uint8_t *pixels = NULL;
+  if (png_image_begin_read_from_memory(&image, data, length) &&
+      image.width > 0 && image.width <= INT_MAX / 4 &&
+      image.height > 0 && image.height <= INT_MAX &&
+      image.height <= SIZE_MAX / ((size_t)image.width * 4)) {
+    image.format = PNG_FORMAT_RGBA;
+    pixels = malloc(PNG_IMAGE_SIZE(image));
+    if (pixels && !png_image_finish_read(&image, NULL, pixels, 0, NULL)) {
+      free(pixels);
+      pixels = NULL;
+    }
+    *width = image.width;
+    *height = image.height;
+  }
+  png_image_free(&image);
+  return pixels;
+}
+
+static uint8_t *logseq_publish_read_png_frame(const uint8_t *data, size_t length,
+    struct logseq_png_metadata info, size_t *width, size_t *height) {
+  uint8_t *png = NULL;
+  struct logseq_png_frame frame = {0};
+  const uint8_t *encoded = data;
+  if (info.first_frame) {
+    png = logseq_publish_apng_frame(data, length, info, &frame, &length);
+    if (!png) return NULL;
+    encoded = png;
+  }
+  bool invalid_profile = false;
+  uint8_t *pixels = info.has_profile
+    ? logseq_publish_read_tagged_png(encoded, length, width, height, &invalid_profile) : NULL;
+  if (!info.has_profile || invalid_profile)
+    pixels = logseq_publish_read_png(encoded, length, width, height);
+  free(png);
+  if (!pixels || !info.first_frame) return pixels;
+
+  size_t canvas_width = logseq_exif_u32(data + 16, 0);
+  size_t canvas_height = logseq_exif_u32(data + 20, 0);
+  if (*width == canvas_width && *height == canvas_height) return pixels;
+  uint8_t *canvas = NULL;
+  if (canvas_width <= INT_MAX / 4 && canvas_height <= INT_MAX &&
+      canvas_height <= SIZE_MAX / (canvas_width * 4)) {
+    size_t stride = canvas_width * 4;
+    canvas = calloc(canvas_height, stride);
+    if (canvas) {
+      for (size_t y = 0; y < *height; y++)
+        memcpy(canvas + (frame.y + y) * stride + (size_t)frame.x * 4,
+          pixels + y * *width * 4, *width * 4);
+      *width = canvas_width;
+      *height = canvas_height;
+    }
+  }
+  free(pixels);
+  return canvas;
+}
+
+/* The animation decoder composites the first frame onto a transparent canvas. */
+static struct {
+  void *library;
+  __typeof__(&WebPAnimDecoderNewInternal) create;
+  __typeof__(&WebPAnimDecoderGetInfo) get_info;
+  __typeof__(&WebPAnimDecoderGetNext) get_next;
+  __typeof__(&WebPAnimDecoderDelete) destroy;
+} logseq_webp_anim;
+
+static void logseq_webp_anim_load(void) {
+  logseq_webp_anim.library = dlopen("libwebpdemux.so.2", RTLD_NOW | RTLD_LOCAL);
+  if (!logseq_webp_anim.library)
+    logseq_webp_anim.library = dlopen("libwebpdemux.so", RTLD_NOW | RTLD_LOCAL);
+  if (!logseq_webp_anim.library) return;
+  logseq_webp_anim.create = dlsym(logseq_webp_anim.library, "WebPAnimDecoderNewInternal");
+  logseq_webp_anim.get_info = dlsym(logseq_webp_anim.library, "WebPAnimDecoderGetInfo");
+  logseq_webp_anim.get_next = dlsym(logseq_webp_anim.library, "WebPAnimDecoderGetNext");
+  logseq_webp_anim.destroy = dlsym(logseq_webp_anim.library, "WebPAnimDecoderDelete");
+}
+
+static pthread_once_t logseq_webp_anim_once = PTHREAD_ONCE_INIT;
+
+static bool logseq_webp_has_animation_decoder(void) {
+  return pthread_once(&logseq_webp_anim_once, logseq_webp_anim_load) == 0 &&
+    logseq_webp_anim.create && logseq_webp_anim.get_info &&
+    logseq_webp_anim.get_next && logseq_webp_anim.destroy;
+}
+
+static uint8_t *logseq_publish_read_webp_frame(const uint8_t *data, size_t length,
+    size_t *width, size_t *height) {
+  WebPData input = { data, length };
+  WebPAnimDecoder *decoder = logseq_webp_anim.create(&input, NULL, WEBP_DEMUX_ABI_VERSION);
+  if (!decoder) return NULL;
+  WebPAnimInfo info;
+  uint8_t *frame, *pixels = NULL;
+  int timestamp;
+  if (logseq_webp_anim.get_info(decoder, &info) &&
+      info.canvas_width > 0 && info.canvas_width <= INT_MAX / 4 &&
+      info.canvas_height > 0 && info.canvas_height <= INT_MAX &&
+      info.canvas_height <= SIZE_MAX / ((size_t)info.canvas_width * 4) &&
+      logseq_webp_anim.get_next(decoder, &frame, &timestamp)) {
+    size_t size = (size_t)info.canvas_width * info.canvas_height * 4;
+    pixels = malloc(size);
+    if (pixels) {
+      memcpy(pixels, frame, size);
+      *width = info.canvas_width;
+      *height = info.canvas_height;
+    }
+  }
+  logseq_webp_anim.destroy(decoder);
+  return pixels;
+}
+
+static size_t logseq_publish_write_png(SDL_Surface *surface, uint8_t **output) {
+  png_image image = { .version = PNG_IMAGE_VERSION, .width = surface->w,
+    .height = surface->h, .format = PNG_FORMAT_RGBA };
+  png_alloc_size_t length = PNG_IMAGE_PNG_SIZE_MAX(image);
+  uint8_t *buffer = malloc(length);
+  if (!buffer) return 0;
+  int ok = png_image_write_to_memory(&image, buffer, &length, 0,
+    surface->pixels, surface->pitch, NULL);
+  png_image_free(&image);
+  if (!ok) {
+    free(buffer);
+    return 0;
+  }
+  *output = buffer;
+  return length;
+}
+
+struct logseq_jpeg_encode_state {
+  struct jpeg_compress_struct encoder;
+  struct logseq_jpeg_error error;
+  char *data;
+  size_t length;
+};
+
+static size_t logseq_publish_write_jpeg(SDL_Surface *surface, uint8_t **output) {
+  SDL_Surface *rgb = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_RGB24);
+  if (!rgb) return 0;
+  struct logseq_jpeg_encode_state *state = calloc(1, sizeof(*state));
+  FILE *stream = state ? open_memstream(&state->data, &state->length) : NULL;
+  bool ok = false;
+  if (stream) {
+    state->encoder.err = jpeg_std_error(&state->error.base);
+    state->error.base.error_exit = logseq_jpeg_error_exit;
+    state->error.base.output_message = logseq_jpeg_output_message;
+    if (setjmp(state->error.jump) == 0) {
+      jpeg_create_compress(&state->encoder);
+      jpeg_stdio_dest(&state->encoder, stream);
+      state->encoder.image_width = rgb->w;
+      state->encoder.image_height = rgb->h;
+      state->encoder.input_components = 3;
+      state->encoder.in_color_space = JCS_RGB;
+      jpeg_set_defaults(&state->encoder);
+      jpeg_set_quality(&state->encoder, 90, TRUE);
+      jpeg_start_compress(&state->encoder, TRUE);
+      while (state->encoder.next_scanline < state->encoder.image_height) {
+        JSAMPROW row = (uint8_t *)rgb->pixels + (size_t)state->encoder.next_scanline * rgb->pitch;
+        jpeg_write_scanlines(&state->encoder, &row, 1);
+      }
+      jpeg_finish_compress(&state->encoder);
+      ok = true;
+    }
+    jpeg_destroy_compress(&state->encoder);
+    if (fclose(stream) != 0) ok = false;
+  }
+  SDL_DestroySurface(rgb);
+  size_t length = 0;
+  if (ok) {
+    *output = (uint8_t *)state->data;
+    length = state->length;
+  } else if (state) {
+    free(state->data);
+  }
+  free(state);
+  return length;
+}
+
+static SDL_Surface *logseq_publish_scale(SDL_Surface *source, int max_edge) {
+  int longest = source->w > source->h ? source->w : source->h;
+  if (longest <= max_edge) return source;
+  int width = (int)(((int64_t)source->w * max_edge + longest / 2) / longest);
+  int height = (int)(((int64_t)source->h * max_edge + longest / 2) / longest);
+  if (!SDL_SetSurfaceBlendMode(source, SDL_BLENDMODE_NONE) ||
+      !SDL_PremultiplySurfaceAlpha(source, false)) return NULL;
+  SDL_Surface *scaled = SDL_ScaleSurface(source, width > 0 ? width : 1,
+    height > 0 ? height : 1, SDL_SCALEMODE_LINEAR);
+  if (!scaled) return NULL;
+  /* Filter premultiplied pixels, then restore straight alpha for the codecs. */
+  for (int y = 0; y < scaled->h; y++) {
+    uint8_t *row = (uint8_t *)scaled->pixels + (size_t)y * scaled->pitch;
+    for (int x = 0; x < scaled->w; x++, row += 4) {
+      unsigned int alpha = row[3];
+      if (alpha > 0 && alpha < 255)
+        for (size_t channel = 0; channel < 3; channel++)
+          row[channel] = (uint8_t)((row[channel] * 255 + alpha / 2) / alpha);
+    }
+  }
+  return scaled;
+}
+
+static enum logseq_publish_status logseq_publish_image_linux(const uint8_t *data,
+    size_t length, enum logseq_publish_format format, int max_edge,
+    uint8_t **output, size_t *output_length) {
+  uint8_t *pixels = NULL;
+  size_t width = 0, height = 0, size = 0;
+  char error[128];
+  if (length >= 8 && png_sig_cmp(data, 0, 8) == 0) {
+    struct logseq_png_metadata info = logseq_publish_png_metadata(data, length);
+    pixels = logseq_publish_read_png_frame(data, length, info, &width, &height);
+    if (pixels && logseq_apply_rgba_orientation(&pixels, &width, &height,
+        info.orientation, error, sizeof(error)) != 0) {
+      free(pixels);
+      return LOGSEQ_PUBLISH_FAILED;
+    }
+  } else if (logseq_is_webp(data, length)) {
+    if (logseq_webp_flags(data, length) & LOGSEQ_WEBP_ANIMATION) {
+      if (!logseq_webp_has_animation_decoder()) return LOGSEQ_PUBLISH_ORIGINAL;
+      pixels = logseq_publish_read_webp_frame(data, length, &width, &height);
+      if (!pixels || logseq_apply_rgba_orientation(&pixels, &width, &height,
+          logseq_webp_exif_orientation(data, length), error, sizeof(error)) != 0) {
+        free(pixels);
+        return LOGSEQ_PUBLISH_FAILED;
+      }
+    } else if (logseq_decode_webp_linux(data, length, false, &pixels, &width, &height,
+        &size, error, sizeof(error)) != 0) return LOGSEQ_PUBLISH_FAILED;
+    size_t profile_length = 0;
+    const uint8_t *profile = logseq_webp_chunk(data, length, "ICCP", LOGSEQ_WEBP_ICC,
+      &profile_length);
+    cmsHTRANSFORM to_srgb = logseq_color_to_srgb(profile, profile_length, TYPE_RGBA_8,
+      TYPE_RGBA_8, cmsFLAGS_COPY_ALPHA);
+    if (to_srgb) {
+      for (size_t y = 0; y < height; y++) {
+        uint8_t *row = pixels + y * width * 4;
+        cmsDoTransform(to_srgb, row, row, (cmsUInt32Number)width);
+      }
+      cmsDeleteTransform(to_srgb);
+    }
+  } else if (length >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff) {
+    if (logseq_decode_jpeg_linux(data, length, true, &pixels, &width, &height,
+        &size, error, sizeof(error)) != 0) return LOGSEQ_PUBLISH_FAILED;
+  }
+  if (!pixels) return LOGSEQ_PUBLISH_FAILED;
+  SDL_Surface *source = NULL;
+  if (width <= INT_MAX / 4 && height <= INT_MAX)
+    source = SDL_CreateSurfaceFrom((int)width, (int)height, SDL_PIXELFORMAT_RGBA32,
+      pixels, (int)(width * 4));
+  SDL_Surface *scaled = source ? logseq_publish_scale(source, max_edge) : NULL;
+  if (scaled) {
+    switch (format) {
+    case LOGSEQ_PUBLISH_PNG:
+      *output_length = logseq_publish_write_png(scaled, output);
+      break;
+    case LOGSEQ_PUBLISH_JPEG:
+      *output_length = logseq_publish_write_jpeg(scaled, output);
+      break;
+    case LOGSEQ_PUBLISH_WEBP:
+      if (pthread_once(&logseq_webp_once, logseq_webp_load) == 0 &&
+          logseq_webp.encode_rgba && logseq_webp.free_buffer)
+        *output_length = logseq_webp.encode_rgba(scaled->pixels,
+          scaled->w, scaled->h, scaled->pitch, 90., output);
+      break;
+    }
+  }
+  if (scaled != source) SDL_DestroySurface(scaled);
+  SDL_DestroySurface(source);
+  free(pixels);
+  return *output_length > 0 ? LOGSEQ_PUBLISH_ENCODED : LOGSEQ_PUBLISH_FAILED;
 }
 
 #endif
@@ -5060,6 +5614,232 @@ static CGImageRef logseq_imageio_thumbnail(CGImageSourceRef source, size_t index
   return image;
 }
 
+struct logseq_animation_frame {
+  size_t width, height, x, y;
+  int orientation;
+};
+
+static CGContextRef logseq_srgb_bitmap(size_t width, size_t height) {
+  if (!width || !height || width > SIZE_MAX / 4 || height > SIZE_MAX / (width * 4))
+    return NULL;
+  CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGContextRef context = color ? CGBitmapContextCreate(NULL, width, height, 8,
+    width * 4, color, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big) : NULL;
+  if (color) CGColorSpaceRelease(color);
+  return context;
+}
+
+/* The rectangle uses top-left canvas coordinates, as in APNG and WebP. */
+static CGImageRef logseq_animation_thumbnail(CGImageRef image,
+    struct logseq_animation_frame canvas, int64_t max_edge) {
+  double w = canvas.width, h = canvas.height;
+  bool transpose = canvas.orientation >= 5;
+  double ow = transpose ? h : w, oh = transpose ? w : h;
+  double scale = fmin(1., max_edge / fmax(w, h));
+  size_t width = (size_t)fmax(1., round(ow * scale));
+  size_t height = (size_t)fmax(1., round(oh * scale));
+  CGContextRef context = logseq_srgb_bitmap(width, height);
+  if (!context) return NULL;
+  CGContextClearRect(context, CGRectMake(0, 0, width, height));
+  size_t frame_width = CGImageGetWidth(image), frame_height = CGImageGetHeight(image);
+  CGImageRef composed = NULL;
+  CGRect draw_rect = CGRectMake(0, 0, w, h);
+  if (frame_width != canvas.width || frame_height != canvas.height) {
+    /* Keep transparent padding around the frame so interpolation can sample
+       across its edges. Space beyond four output pixels is already clear. */
+    double padding = ceil(4 * fmax(ow / width, oh / height));
+    double x = canvas.x, y = h - canvas.y - frame_height;
+    double left = fmax(0, x - padding), bottom = fmax(0, y - padding);
+    double right = fmin(w, x + frame_width + padding);
+    double top = fmin(h, y + frame_height + padding);
+    draw_rect = CGRectMake(left, bottom, right - left, top - bottom);
+    CGContextRef padded = logseq_srgb_bitmap(right - left, top - bottom);
+    if (padded) {
+      CGContextClearRect(padded, CGRectMake(0, 0, right - left, top - bottom));
+      CGContextSetBlendMode(padded, kCGBlendModeCopy);
+      CGContextDrawImage(padded, CGRectMake(x - left, y - bottom, frame_width, frame_height),
+        image);
+      composed = CGBitmapContextCreateImage(padded);
+      CGContextRelease(padded);
+    }
+    if (!composed) {
+      CGContextRelease(context);
+      return NULL;
+    }
+    image = composed;
+  }
+  CGContextScaleCTM(context, width / ow, height / oh);
+  const CGAffineTransform transforms[] = {
+    {1, 0, 0, 1, 0, 0}, {-1, 0, 0, 1, w, 0},
+    {-1, 0, 0, -1, w, h}, {1, 0, 0, -1, 0, h},
+    {0, -1, -1, 0, h, w}, {0, -1, 1, 0, 0, w},
+    {0, 1, 1, 0, 0, 0}, {0, 1, -1, 0, h, 0}
+  };
+  CGContextConcatCTM(context, transforms[canvas.orientation - 1]);
+  CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
+  CGContextSetBlendMode(context, kCGBlendModeCopy);
+  CGContextDrawImage(context, draw_rect, image);
+  CGImageRef thumbnail = CGBitmapContextCreateImage(context);
+  CGContextRelease(context);
+  if (composed) CGImageRelease(composed);
+  return thumbnail;
+}
+
+static uint32_t logseq_png_read_u32(const uint8_t *data) {
+  return ((uint32_t)data[0] << 24) | ((uint32_t)data[1] << 16) |
+    ((uint32_t)data[2] << 8) | data[3];
+}
+
+static void logseq_png_write_u32(uint8_t *data, uint32_t value) {
+  for (int i = 0; i < 4; i++) data[i] = (uint8_t)(value >> (24 - 8 * i));
+}
+
+static bool logseq_png_valid_crc(const uint8_t *chunk, size_t length) {
+  return SDL_crc32(0, chunk + 4, length + 4) == logseq_png_read_u32(chunk + 8 + length);
+}
+
+/* ImageIO's APNG indices are not Chromium's animation frame indices. Rebuild
+   the first frame as a still PNG and keep IDAT only when it is that frame. */
+static CFDataRef logseq_apng_first_frame(CFDataRef data,
+    struct logseq_animation_frame *canvas, bool *animated) {
+  const uint8_t *bytes = CFDataGetBytePtr(data);
+  size_t size = (size_t)CFDataGetLength(data);
+  if (size < 33 || memcmp(bytes, "\x89PNG\r\n\x1a\n", 8) != 0 ||
+      logseq_png_read_u32(bytes + 8) != 13 || memcmp(bytes + 12, "IHDR", 4) != 0)
+    return NULL;
+  size_t idat = 0, control = 0;
+  canvas->width = logseq_png_read_u32(bytes + 16);
+  canvas->height = logseq_png_read_u32(bytes + 20);
+  canvas->orientation = 1;
+  for (size_t offset = 33; size - offset >= 12;) {
+    const uint8_t *chunk = bytes + offset;
+    size_t length = logseq_png_read_u32(chunk);
+    if (length > size - offset - 12) return NULL;
+    if (!idat && memcmp(chunk + 4, "acTL", 4) == 0 && length == 8 &&
+        logseq_png_valid_crc(chunk, length) && logseq_png_read_u32(chunk + 8) > 0)
+      *animated = true;
+    if (!idat && memcmp(chunk + 4, "IDAT", 4) == 0) idat = offset;
+    if (*animated && memcmp(chunk + 4, "fcTL", 4) == 0 && !control) control = offset;
+    if (memcmp(chunk + 4, "eXIf", 4) == 0 &&
+        logseq_png_valid_crc(chunk, length))
+      canvas->orientation = logseq_tiff_exif_orientation(chunk + 8, length);
+    if (memcmp(chunk + 4, "IEND", 4) == 0) break;
+    offset += length + 12;
+  }
+  if (!(*animated && idat && control) || !logseq_png_valid_crc(bytes + 8, 13) ||
+      size - control < 38 || logseq_png_read_u32(bytes + control) != 26 ||
+      !logseq_png_valid_crc(bytes + control, 26) ||
+      logseq_png_read_u32(bytes + control + 8) != 0)
+    return NULL;
+  size_t width = logseq_png_read_u32(bytes + control + 12);
+  size_t height = logseq_png_read_u32(bytes + control + 16);
+  canvas->x = logseq_png_read_u32(bytes + control + 20);
+  canvas->y = logseq_png_read_u32(bytes + control + 24);
+  bool default_is_frame = control < idat;
+  if (!width || !height || width > canvas->width || height > canvas->height ||
+      canvas->x > canvas->width - width || canvas->y > canvas->height - height ||
+      (default_is_frame && (width != canvas->width || height != canvas->height)) ||
+      bytes[control + 32] > 2 || bytes[control + 33] > 1)
+    return NULL;
+  CFMutableDataRef frame = CFDataCreateMutable(NULL, 0);
+  if (!frame) return NULL;
+  uint8_t header[33];
+  memcpy(header, bytes, sizeof(header));
+  logseq_png_write_u32(header + 16, (uint32_t)width);
+  logseq_png_write_u32(header + 20, (uint32_t)height);
+  logseq_png_write_u32(header + 29, SDL_crc32(0, header + 12, 17));
+  CFDataAppendBytes(frame, header, sizeof(header));
+  for (size_t offset = sizeof(header); offset < idat;) {
+    const uint8_t *chunk = bytes + offset;
+    size_t length = logseq_png_read_u32(chunk);
+    if (memcmp(chunk + 4, "acTL", 4) != 0 && memcmp(chunk + 4, "fcTL", 4) != 0)
+      CFDataAppendBytes(frame, chunk, length + 12);
+    offset += length + 12;
+  }
+  bool has_pixels = false;
+  uint32_t sequence = 1;
+  for (size_t offset = default_is_frame ? idat : control + 38; size - offset >= 12;) {
+    const uint8_t *chunk = bytes + offset;
+    size_t length = logseq_png_read_u32(chunk);
+    if (length > size - offset - 12) break;
+    if (memcmp(chunk + 4, "fcTL", 4) == 0 || memcmp(chunk + 4, "IEND", 4) == 0) {
+      if (!has_pixels) break;
+      static const uint8_t iend[] = {0, 0, 0, 0, 'I', 'E', 'N', 'D', 174, 66, 96, 130};
+      CFDataAppendBytes(frame, iend, sizeof(iend));
+      return frame;
+    }
+    if (default_is_frame && memcmp(chunk + 4, "IDAT", 4) == 0) {
+      CFDataAppendBytes(frame, chunk, length + 12);
+      has_pixels = true;
+    } else if (!default_is_frame && memcmp(chunk + 4, "fdAT", 4) == 0) {
+      if (length < 4 || !logseq_png_valid_crc(chunk, length) ||
+          logseq_png_read_u32(chunk + 8) != sequence++) break;
+      size_t payload = length - 4;
+      uint8_t idat_header[] = {0, 0, 0, 0, 'I', 'D', 'A', 'T'};
+      uint8_t crc[4];
+      logseq_png_write_u32(idat_header, (uint32_t)payload);
+      logseq_png_write_u32(crc,
+        SDL_crc32(SDL_crc32(0, idat_header + 4, 4), chunk + 12, payload));
+      CFDataAppendBytes(frame, idat_header, sizeof(idat_header));
+      CFDataAppendBytes(frame, chunk + 12, payload);
+      CFDataAppendBytes(frame, crc, sizeof(crc));
+      has_pixels = true;
+    }
+    offset += length + 12;
+  }
+  CFRelease(frame);
+  return NULL;
+}
+
+static CGImageRef logseq_webp_animation_thumbnail(CFDataRef data, int64_t max_edge) {
+  WebPData input = {CFDataGetBytePtr(data), (size_t)CFDataGetLength(data)};
+  WebPDemuxer *demux = WebPDemux(&input);
+  if (!demux) return NULL;
+  CGImageRef thumbnail = NULL;
+  WebPIterator frame;
+  if (WebPDemuxGetFrame(demux, 1, &frame)) {
+    int width, height;
+    uint8_t *pixels = WebPDecodeRGBA(frame.fragment.bytes, frame.fragment.size, &width, &height);
+    if (pixels) {
+      struct logseq_animation_frame canvas = {
+        WebPDemuxGetI(demux, WEBP_FF_CANVAS_WIDTH),
+        WebPDemuxGetI(demux, WEBP_FF_CANVAS_HEIGHT),
+        frame.x_offset, frame.y_offset, logseq_webp_exif_orientation(input.bytes, input.size)
+      };
+      CGColorSpaceRef color = NULL;
+      WebPChunkIterator profile;
+      if (WebPDemuxGetChunk(demux, "ICCP", 1, &profile)) {
+        CFDataRef icc = CFDataCreate(NULL, profile.chunk.bytes, profile.chunk.size);
+        if (icc) {
+          color = CGColorSpaceCreateWithICCData(icc);
+          CFRelease(icc);
+        }
+        WebPDemuxReleaseChunkIterator(&profile);
+      }
+      if (color && CGColorSpaceGetModel(color) != kCGColorSpaceModelRGB) {
+        CGColorSpaceRelease(color);
+        color = NULL;
+      }
+      if (!color) color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+      CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, pixels,
+        (size_t)width * height * 4, NULL);
+      CGImageRef image = color && provider ? CGImageCreate(width, height, 8, 32,
+        (size_t)width * 4, color, kCGImageAlphaLast | kCGBitmapByteOrder32Big,
+        provider, NULL, true, kCGRenderingIntentDefault) : NULL;
+      if (image) {
+        thumbnail = logseq_animation_thumbnail(image, canvas, max_edge);
+        CGImageRelease(image);
+      }
+      if (provider) CGDataProviderRelease(provider);
+      if (color) CGColorSpaceRelease(color);
+      WebPFree(pixels);
+    }
+    WebPDemuxReleaseIterator(&frame);
+  }
+  WebPDemuxDelete(demux);
+  return thumbnail;
+}
+
 static size_t logseq_encode_webp(CGImageRef image, uint8_t **output) {
   size_t width = CGImageGetWidth(image), height = CGImageGetHeight(image);
   size_t stride = width * 4;
@@ -5201,27 +5981,43 @@ CAMLprim value logseq_native_publish_image_variant(value mime_v, value size_v, v
   size_t length = 0;
   caml_enter_blocking_section();
   WebPBitstreamFeatures features;
-  bool animated = !type &&
+  bool animated_webp =
     WebPGetFeatures(CFDataGetBytePtr(data), (size_t)CFDataGetLength(data),
       &features) == VP8_STATUS_OK && features.has_animation;
-  CGImageSourceRef source = CGImageSourceCreateWithData(data, NULL);
-  animated = animated || (source && CGImageSourceGetCount(source) > 1);
-  if (!animated && source && CGImageSourceGetStatus(source) == kCGImageStatusComplete) {
-    CGImageRef image = logseq_imageio_thumbnail(source, 0, max_edge);
-    if (image) {
-      if (type) {
-        encoded = logseq_encode_imageio(image, type);
-        if (encoded) length = (size_t)CFDataGetLength(encoded);
-      } else {
-        length = logseq_encode_webp(image, &webp);
+  CGImageRef image = NULL;
+  if (animated_webp) {
+    image = logseq_webp_animation_thumbnail(data, max_edge);
+  } else {
+    struct logseq_animation_frame canvas = {0};
+    bool apng = false;
+    CFDataRef frame = logseq_apng_first_frame(data, &canvas, &apng);
+    CGImageSourceRef source = (frame || !apng)
+      ? CGImageSourceCreateWithData(frame ? frame : data, NULL) : NULL;
+    if (source && CGImageSourceGetStatus(source) == kCGImageStatusComplete) {
+      if (apng) {
+        CGImageRef decoded = CGImageSourceCreateImageAtIndex(source, 0, NULL);
+        if (decoded) {
+          image = logseq_animation_thumbnail(decoded, canvas, max_edge);
+          CGImageRelease(decoded);
+        }
+      } else if (CGImageSourceGetCount(source) == 1) {
+        image = logseq_imageio_thumbnail(source, 0, max_edge);
       }
-      CGImageRelease(image);
     }
+    if (source) CFRelease(source);
+    if (frame) CFRelease(frame);
   }
-  if (source) CFRelease(source);
+  if (image) {
+    if (type) {
+      encoded = logseq_encode_imageio(image, type);
+      if (encoded) length = (size_t)CFDataGetLength(encoded);
+    } else {
+      length = logseq_encode_webp(image, &webp);
+    }
+    CGImageRelease(image);
+  }
   CFRelease(data);
   caml_leave_blocking_section();
-  if (animated) CAMLreturn(Val_none);
   if (length == 0) {
     if (encoded) CFRelease(encoded);
     if (webp) WebPFree(webp);
@@ -5231,6 +6027,36 @@ CAMLprim value logseq_native_publish_image_variant(value mime_v, value size_v, v
   result_v = caml_alloc_initialized_string(length, (const char *)output);
   if (encoded) CFRelease(encoded);
   if (webp) WebPFree(webp);
+  CAMLreturn(caml_alloc_some(result_v));
+#elif defined(__linux__)
+  CAMLlocal1(result_v);
+  const char *mime = String_val(mime_v);
+  enum logseq_publish_format format;
+  if (strcmp(mime, "image/png") == 0) format = LOGSEQ_PUBLISH_PNG;
+  else if (strcmp(mime, "image/jpeg") == 0) format = LOGSEQ_PUBLISH_JPEG;
+  else if (strcmp(mime, "image/webp") == 0) format = LOGSEQ_PUBLISH_WEBP;
+  else caml_invalid_argument("Unsupported publish image type");
+  intnat max_edge = Long_val(size_v);
+  if (max_edge < 1 || max_edge > 1600) caml_invalid_argument("Invalid publish image size");
+  size_t bytes = caml_string_length(encoded_v);
+  uint8_t *data = malloc(bytes ? bytes : 1);
+  if (!data) caml_raise_out_of_memory();
+  memcpy(data, Bytes_val(encoded_v), bytes);
+  uint8_t *output = NULL;
+  size_t length = 0;
+  caml_enter_blocking_section();
+  enum logseq_publish_status status = logseq_publish_image_linux(
+    data, bytes, format, (int)max_edge, &output, &length);
+  free(data);
+  caml_leave_blocking_section();
+  if (status == LOGSEQ_PUBLISH_ENCODED)
+    result_v = caml_alloc_initialized_string(length, (const char *)output);
+  if (output) {
+    if (format == LOGSEQ_PUBLISH_WEBP) logseq_webp.free_buffer(output);
+    else free(output);
+  }
+  if (status == LOGSEQ_PUBLISH_ORIGINAL) CAMLreturn(Val_none);
+  if (status != LOGSEQ_PUBLISH_ENCODED) caml_failwith("Cannot encode published image");
   CAMLreturn(caml_alloc_some(result_v));
 #else
   caml_failwith("Published image encoding is not supported on this host");

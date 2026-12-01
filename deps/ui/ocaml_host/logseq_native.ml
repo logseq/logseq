@@ -149,40 +149,67 @@ module Host_media = struct
     || (source <> "" && source.[0] = '/')
     || not (String.contains source ':')
 
+  let local_macos_source source =
+    Host_platform.is_macos && local_media_source source
+
+  let open_native_player ~is_video path =
+    let load_error message = `Load_error message in
+    if is_video then
+      if Lui_media.video_available () then
+        Lui_media.video_open path
+        |> Result.map (fun player -> `Video player)
+        |> Result.map_error load_error
+      else Error `Unavailable
+    else if Lui_media.audio_available () then
+      match Lui_media.player_create () with
+      | Error message -> Error (load_error message)
+      | Ok player ->
+        (match Lui_media.load player path with
+         | Ok () -> Ok (`Audio player)
+         | Error message -> Error (load_error message))
+    else Error `Unavailable
+
+  let local_macos_player ~is_video path =
+    match Unix.stat path with
+    | stat when stat.Unix.st_kind = Unix.S_REG -> open_native_player ~is_video path
+    | _ -> Error (`Load_error "expected a regular file")
+    | exception Unix.Unix_error ((Unix.ENOENT | Unix.ENOTDIR), _, _) -> Error `Missing
+    | exception Unix.Unix_error (error, _, _) ->
+      Error (`Load_error (Unix.error_message error))
+
   let open_state id state =
     if state.handle <> -3 then ()
     else begin
       let media_path = media_file_path state.source in
-      let audio_player =
-        if (not state.is_video) && Lui_media.audio_available () then
-          match Lui_media.player_create () with
-          | Error _ -> None
-          | Ok player ->
-            (match Lui_media.load player media_path with
-             | Ok () -> Some player
-             | Error _ -> None)
-        else None
+      let local_macos = local_macos_source state.source in
+      let native_player =
+        if local_macos then local_macos_player ~is_video:state.is_video media_path
+        else open_native_player ~is_video:state.is_video media_path
       in
-      let video_player =
-        if state.is_video && Lui_media.video_available () then
-          match Lui_media.video_open media_path with
-          | Ok video -> Some video
-          | Error _ -> None
-        else None
-      in
-      let handle, error =
-        if Option.is_some audio_player || Option.is_some video_player then -2, ""
-        else
-          try media_open state.source state.is_video, ""
-          with
-          | Failure message -> -1, message
-          | Invalid_argument message -> -1, message
-      in
-      state.audio_player <- audio_player;
-      state.video_player <- video_player;
-      state.handle <- handle;
-      state.error <- error;
-      media_log "media open id=%d video=%b handle=%d audio=%b native-video=%b src=%s" id state.is_video handle (Option.is_some audio_player) (Option.is_some video_player) state.source
+      (match native_player with
+       | Ok (`Audio player) ->
+         state.audio_player <- Some player;
+         state.handle <- -2
+       | Ok (`Video player) ->
+         state.video_player <- Some player;
+         state.handle <- -2
+       | Error error ->
+         let handle, message =
+           if local_macos then
+             -1, (match error with
+               | `Missing -> I18n.t "asset/media-file-missing"
+               | `Unavailable when not state.is_video -> I18n.t "asset/audio-output-unavailable"
+               | `Unavailable -> I18n.t "asset/media-open-error"
+               | `Load_error detail ->
+                 media_log "media open error id=%d: %s" id detail;
+                 I18n.t "asset/media-open-error")
+           else
+             try media_open state.source state.is_video, ""
+             with Failure message | Invalid_argument message -> -1, message
+         in
+         state.handle <- handle;
+         state.error <- message);
+      media_log "media open id=%d video=%b handle=%d audio=%b native-video=%b src=%s" id state.is_video state.handle (Option.is_some state.audio_player) (Option.is_some state.video_player) state.source
     end
 
   let state_for id source is_video =
@@ -386,6 +413,15 @@ module Host_media = struct
       let track_bg = color 255 255 255 70 in
       let track_fg = color 96 165 250 255 in
       let base = [ solid_fill black frame alpha ] in
+      if state.handle = -1 && local_macos_source source then
+        let inset = 8. *. s in
+        let label = rect (frame.x +. inset) frame.y
+            (Float.max 0. (frame.w -. (2. *. inset))) (Float.min frame.h (bar_height ctx)) in
+        let clip = Push_clip
+            { crect = label; cradii = (0., 0., 0., 0.); ccontinuous = false } in
+        base @ (clip :: (ctx.Lui_paint.hooks.text_ops id label
+          (color 252 165 165 255) state.error @ [ Pop_clip ]))
+      else
       let frame_ops =
         if is_video then
           match state.image with
@@ -475,6 +511,7 @@ module Host_media = struct
       | Some id -> (
         match Hashtbl.find_opt states id with
         | None -> true
+        | Some state when state.handle = -1 && local_macos_source state.source -> true
         | Some state ->
           let frame = rect_of id in
           let ctx_scale = scale in
@@ -520,8 +557,8 @@ let clipboard_files () =
                     ; "data-b64", JString (Platform_native.base64_encode png) ]))
 
 let () =
-  if Host_platform.is_macos then
-    Asset_store.install_image_variant_encoder Host_image.publish_variant;
+  if Host_image.supports_publish_variants then
+    Asset_store.install_image_variant_encoder Host_image.publish_variant_with_width;
   if Host_platform.platform_code = 4 then
     Asset_dom.install_upload_file_opener Host_requests.open_linux_picked_file;
   (* Keep desktop heap slack small while collecting incrementally. *)
