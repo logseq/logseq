@@ -61,6 +61,9 @@ let heading_rule_shadow =
 
 let heading_has_rule tag = tag = "h1" || tag = "h2"
 
+(* Compact block headings keep a full 24px box even when the line is shorter. *)
+let compact_heading_min_height = 24
+
 let heading_rule_bottom_padding () =
   (* Reserve the layout space of Web's 1px border when painting an inset rule. *)
   if Ui_services.env_native_block_controls () then 5 else 4
@@ -84,6 +87,7 @@ let heading_ext_props tag =
   ; ("font-weight", Lui_protocol.IntValue 600)
   ; ("line-height", Lui_protocol.FloatValue line_height)
   ; ("orientation", Lui_protocol.StringValue "horizontal")
+  ; ("cross", Lui_protocol.StringValue "center")
   ; ("flex-wrap", Lui_protocol.StringValue "wrap") ]
   @ if heading_has_rule tag then
       [ ("margin-top", Lui_protocol.StringValue "4")
@@ -92,7 +96,8 @@ let heading_ext_props tag =
            (string_of_int (heading_rule_bottom_padding ())))
       ; ("grow", Lui_protocol.FloatValue 1.)
       ; ("shadow", Lui_protocol.StringValue heading_rule_shadow) ]
-    else []
+    else [ ("min-height", Lui_protocol.StringValue
+              (string_of_int compact_heading_min_height)) ]
 
 let heading_typography_props tag =
   let font_size = heading_font_size tag in
@@ -103,7 +108,9 @@ let heading_typography_props tag =
   ; Ui_components.Prop.margin_bottom (if heading_has_rule tag then 8 else 0)
   ; Ui_components.Prop.padding_bottom
       (if heading_has_rule tag then heading_rule_bottom_padding () else 0) ]
-  @ if heading_has_rule tag && Ui_services.env_native_block_controls () then
+  @ if not (heading_has_rule tag) then
+      [ Ui_components.Prop.min_height compact_heading_min_height ]
+    else if Ui_services.env_native_block_controls () then
       [ Ui_components.Prop.grow 1.; Ui_components.Prop.shadow heading_rule_shadow ]
     else []
 

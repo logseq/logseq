@@ -374,7 +374,9 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
       (icon_ icon_name)
   in
   let leading =
-    [ icon; text ~grow:1. ~white_space:`nowrap ~text_overflow:`ellipsis ~value:title [] ]
+    [ icon
+    ; text ~grow:1. ~foreground:"hsl(var(--foreground))" ~white_space:`nowrap
+        ~text_overflow:`ellipsis ~value:title [] ]
   in
   box ~key ~style_class:(class_ ^ act)
     [ (match href, on_shift_click with
