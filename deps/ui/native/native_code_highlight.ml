@@ -187,7 +187,8 @@ let spans tree text =
                 | _ -> false) name in
               add (if adjacent_bang && ascii_name then "variable-3" else "variable")
         end
-      else match style with
+      else
+      match style with
       | "rust-type" | "rust-namespace" | "rust-variable" ->
           let token = String.sub text first (last - first) in
           (match rust_reference_ink style token with
