@@ -4,6 +4,10 @@ module P = Outliner_projection
 
 type guide = { ancestor : P.ancestor; inset : int }
 
+let guide_key guide =
+  P.scoped_key guide.ancestor.ancestor_scope
+    (P.block_identity guide.ancestor.ancestor_block)
+
 let guides ~library (row : P.block_row) =
   let _, reversed = List.fold_left (fun (inset, guides) ancestor ->
     let next = inset + Tree.children_indent in
@@ -106,8 +110,7 @@ let block_row ~state ~library ~source : t =
       ~data_attrs:(reactive (fun row -> block_attrs (block_of_row row)) source)
       [ Outline_viewport_state.row_occurrence state ~key:(P.key (P.Block initial))
         (keyed ~source:(reactive (fun row -> guides ~library (block_of_row row)) source)
-          ~key:(fun guide -> P.scoped_key guide.ancestor.ancestor_scope
-            (P.block_identity guide.ancestor.ancestor_block)) ~cmp:String.compare
+          ~key:guide_key ~cmp:String.compare
           ~mount:(fun guide ->
             Ui_components.with_props
               [ Ui_components.Prop.position `absolute
@@ -115,7 +118,7 @@ let block_row ~state ~library ~source : t =
               ; Ui_components.Prop.inset_bottom 0. ]
               (Ui_parts.float_prop Lui_protocol.InsetLeft
                 ~value:(reactive (fun guide -> float_of_int (guide.inset - 2)) guide)
-                (box ~key:"guide" ~width:4
+                (box ~key:(guide_key (Signal.get guide)) ~width:4
                   (* Keep the line outside the translucent hover and click rail. *)
                   [ Ui_components.with_props
                       [ Ui_components.Prop.position `absolute
