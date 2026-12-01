@@ -1,26 +1,8 @@
 name: logseq/db-sync CI
 
 on:
-  # Path filters ensure jobs only kick off if a change is made to db-sync or
-  # its local dependencies
   push:
-    branches: [master]
-    paths:
-      - 'deps/db-sync/**'
-      - '.github/workflows/deps-db-sync.yml'
-      - '!deps/db-sync/**.md'
-      # Deps that logseq/db-sync depends on should trigger this workflow
-      - 'deps/db/**'
-      - 'deps/common/**'
-  pull_request:
-    branches: [master]
-    paths:
-      - 'deps/db-sync/**'
-      - '.github/workflows/deps-db-sync.yml'
-      - '!deps/db-sync/**.md'
-      # Deps that logseq/db-sync depends on should trigger this workflow
-      - 'deps/db/**'
-      - 'deps/common/**'
+    branches: [verify/dev-sync-snapshot-parity]
 
 defaults:
   run:

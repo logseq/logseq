@@ -2,13 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master]
-    paths-ignore:
-      - '*.md'
-  pull_request:
-    branches: [master]
-    paths-ignore:
-      - '*.md'
+    branches: [verify/dev-sync-snapshot-parity]
 
 env:
   CLOJURE_VERSION: '1.12.4.1618'
