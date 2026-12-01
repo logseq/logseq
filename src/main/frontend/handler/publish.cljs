@@ -137,24 +137,31 @@
 (defn- <canvas-from-blob
   [blob max-dim]
   (if (exists? js/createImageBitmap)
-    (p/let [bitmap (js/createImageBitmap blob #js {:imageOrientation "from-image"})
-            width (.-width bitmap)
-            height (.-height bitmap)
-            scale (min 1 (/ max-dim (max width height)))
-            target-width (js/Math.round (* width scale))
-            target-height (js/Math.round (* height scale))
-            canvas (js/document.createElement "canvas")
-            ctx ^js (.getContext canvas "2d")]
-      (set! (.-width canvas) target-width)
-      (set! (.-height canvas) target-height)
-      (set! (.-imageSmoothingEnabled ctx) true)
-      (set! (.-imageSmoothingQuality ctx) "high")
-      (.drawImage ctx bitmap 0 0 target-width target-height)
-      (when (.-close bitmap)
-        (.close bitmap))
-      canvas)
+    (p/let [bitmap (p/catch (js/createImageBitmap blob #js {:imageOrientation "from-image"})
+                            (fn [error]
+                              (when-not (= "InvalidStateError" (.-name error))
+                                (throw error))))]
+      (when bitmap
+        (try
+          (let [width (.-width bitmap)
+                height (.-height bitmap)
+                scale (min 1 (/ max-dim (max width height)))
+                target-width (js/Math.round (* width scale))
+                target-height (js/Math.round (* height scale))
+                canvas (js/document.createElement "canvas")
+                ctx ^js (.getContext canvas "2d")]
+            (when ctx
+              (set! (.-width canvas) target-width)
+              (set! (.-height canvas) target-height)
+              (set! (.-imageSmoothingEnabled ctx) true)
+              (set! (.-imageSmoothingQuality ctx) "high")
+              (.drawImage ctx bitmap 0 0 target-width target-height)
+              canvas))
+          (finally
+            (when (.-close bitmap)
+              (.close bitmap))))))
     (p/create
-     (fn [resolve reject]
+     (fn [resolve _reject]
        (let [img (js/Image.)
              url (js/URL.createObjectURL blob)]
          (set! (.-onload img)
@@ -166,20 +173,21 @@
                                         max-dim
                                         max-dim)))
          (set! (.-onerror img)
-               (fn [error]
+               (fn [_error]
                  (js/URL.revokeObjectURL url)
-                 (reject error)))
+                 (resolve nil)))
          (set! (.-src img) url))))))
 
 (defn- <build-image-uploads
   [asset-uuid asset-type title blob content-type]
   (p/let [variant-promises (map (fn [size]
-                                  (p/let [canvas (<canvas-from-blob blob size)
-                                          blob' (<canvas->blob canvas content-type publish-image-quality)]
-                                    (when blob'
-                                      {:variant size
-                                       :width (.-width canvas)
-                                       :blob blob'})))
+                                  (p/let [canvas (<canvas-from-blob blob size)]
+                                    (when canvas
+                                      (p/let [blob' (<canvas->blob canvas content-type publish-image-quality)]
+                                        (when blob'
+                                          {:variant size
+                                           :width (.-width canvas)
+                                           :blob blob'})))))
                                 publish-image-variant-sizes)
           variants (p/then (p/all variant-promises)
                            (fn [entries]
@@ -308,9 +316,7 @@
                                      (p/catch log-error)))]
           (if (image-asset? asset-type)
             (p/let [blob (js/Blob. (array content) (clj->js {:type content-type}))
-                    uploads (p/catch (<build-image-uploads asset-uuid asset-type (:block/title asset)
-                                                           blob content-type)
-                                     log-error)]
+                    uploads (<build-image-uploads asset-uuid asset-type (:block/title asset) blob content-type)]
               (if (seq uploads)
                 (<upload-image-variants! graph-uuid token asset-uuid uploads upload-original!)
                 (upload-original!)))
