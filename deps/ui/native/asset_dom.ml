@@ -428,6 +428,12 @@ let audio_extension ext =
   List.mem (String.lowercase_ascii ext)
     [ "mp3"; "ogg"; "mpeg"; "wav"; "m4a"; "flac"; "wma"; "aac" ]
 
+let cleartext_macos_audio source =
+  Platform.is_mac () && String.length source > 7
+  && Str_util.starts_with_ci source "http://"
+
+let on_native_audio_control = ref (fun (_ : int) (_ : [ `Toggle | `Navigate of Lui_elements.navigation ]) -> ())
+
 let video_extension ext =
   List.mem (String.lowercase_ascii ext)
     [ "mp4"; "webm"; "mov"; "flv"; "avi"; "mkv" ]
@@ -840,10 +846,25 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
                     clicked := Some node;
                     node) ])
          end
-         else if audio_extension ext then
-           Logseq_el.el ~key:("au-" ^ uuid) ~tag:"audio"
-             ~ext_props:(( "src", Lui_protocol.StringValue source ) :: media_props b false)
-             []
+         else if audio_extension ext then begin
+           let audio =
+             Logseq_el.el ~key:("au-" ^ uuid) ~tag:"audio"
+               ~ext_props:(("src", Lui_protocol.StringValue source) :: media_props b false)
+               [] in
+           if cleartext_macos_audio source then
+             let audio_node = ref 0 in
+             let control action = !on_native_audio_control !audio_node action in
+             let label = if b.Model.block_title = "" then file else b.Model.block_title in
+             Lui_elements.button ~key:("au-controls-" ^ uuid)
+               ~variant:`ghost ~padding:0 ~text:"" ~label
+               ~on_press:(fun () -> control `Toggle)
+               ~on_navigate:(fun navigation -> control (`Navigate navigation))
+               [ (fun context parent ->
+                   let id = audio context parent in
+                   audio_node := id;
+                   id) ]
+           else audio
+         end
          else if video_extension ext then
            Logseq_el.el ~key:("vd-" ^ uuid) ~tag:"video"
              ~style_class:"asset-video"
