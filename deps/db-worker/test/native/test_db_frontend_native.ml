@@ -950,16 +950,19 @@ let task_priority_db () =
              blocks =
                [ { default_block with
                    b_title = Some "doing task";
+                   b_tags = [ "logseq.class/Task" ];
                    b_properties =
                      [ "logseq.property/status",
                        Kw "logseq.property/status.doing" ] };
                  { default_block with
                    b_title = Some "review task";
+                   b_tags = [ "logseq.class/Task" ];
                    b_properties =
                      [ "logseq.property/status",
                        Kw "logseq.property/status.in-review" ] };
                  { default_block with
                    b_title = Some "waiting task";
+                   b_tags = [ "logseq.class/Task" ];
                    b_properties =
                      [ "logseq.property/status",
                        build_page_ref ~title:"QA Ready" () ] };
