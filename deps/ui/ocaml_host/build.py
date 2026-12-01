@@ -80,7 +80,7 @@ def bundle_pdfium(archives, runtime, binary_directory, resources):
         raise ValueError(f"The PDFium archive does not contain {runtime}")
 
 
-def bundle_little_cms(host, libraries, resources, env):
+def bundle_little_cms(libraries, resources, env):
     libdir = subprocess.check_output(
         ["pkg-config", "--variable=libdir", "lcms2"], text=True, env=env).strip()
     runtime = Path(libdir) / "liblcms2.so.2"
@@ -98,8 +98,40 @@ def bundle_little_cms(host, libraries, resources, env):
     licenses = resources / "licenses/lcms2"
     licenses.mkdir(parents=True)
     shutil.copy2(license_file, licenses / "LICENSE")
-    host.chmod(host.stat().st_mode | 0o200)
-    run("patchelf", "--add-rpath", "$ORIGIN/../lib", host, env=env)
+
+
+def bundle_linux_webp(libraries, resources, env):
+    def pkg_variable(package, variable):
+        return Path(subprocess.check_output(
+            ["pkg-config", f"--variable={variable}", package], text=True, env=env).strip())
+
+    runtime_dir = pkg_variable("libwebp", "libdir")
+    runtimes = [
+        runtime_dir / "libwebp.so.7",
+        pkg_variable("libwebpdemux", "libdir") / "libwebpdemux.so.2",
+    ]
+    needed = subprocess.check_output(
+        ["patchelf", "--print-needed", runtimes[0]], text=True, env=env).splitlines()
+    runtimes.extend(runtime_dir / name for name in needed if name.startswith("libsharpyuv.so."))
+    for runtime in runtimes:
+        target = libraries / runtime.name
+        shutil.copy2(runtime, target)
+        target.chmod(target.stat().st_mode | 0o200)
+        # The host's RUNPATH does not apply to indirect dependencies.
+        run("patchelf", "--set-rpath", "$ORIGIN", target, env=env)
+
+    license_override = env.get("LIBWEBP_LICENSE_FILE")
+    candidates = [Path(license_override)] if license_override else [
+        Path("/usr/share/doc/libwebp-dev/copyright"),
+        Path("/usr/share/licenses/libwebp/COPYING"),
+        pkg_variable("libwebp", "prefix") / "share/licenses/libwebp/COPYING",
+    ]
+    license_file = next((path for path in candidates if path.is_file()), None)
+    if license_file is None:
+        raise ValueError("Set LIBWEBP_LICENSE_FILE to the license notice for the WebP runtimes")
+    licenses = resources / "licenses/libwebp"
+    licenses.mkdir(parents=True)
+    shutil.copy2(license_file, licenses / "LICENSE")
 
 
 def bundle_webview2_loader(binaries, resources):
@@ -228,7 +260,10 @@ def build(output, lui_source=None, build_root=None):
                     ["git", "status", "--porcelain"], cwd=ROOT, text=True))}
         if sys.platform == "linux":
             bundle_pdfium(PDFIUM_LINUX_ARCHIVES, "lib/libpdfium.so", staged / "lib", resources)
-            bundle_little_cms(host, staged / "lib", resources, build_environment)
+            bundle_little_cms(staged / "lib", resources, build_environment)
+            bundle_linux_webp(staged / "lib", resources, build_environment)
+            host.chmod(host.stat().st_mode | 0o200)
+            run("patchelf", "--add-rpath", "$ORIGIN/../lib", host, env=build_environment)
             shutil.copy2(HERE / "README-linux.md", staged / "README.md")
         elif windows:
             bundle_windows_webp(binaries, resources, build_environment)

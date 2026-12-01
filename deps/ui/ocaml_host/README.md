@@ -86,19 +86,17 @@ currently reports credential storage as unsupported instead of leaving promises 
 
 Linux needs the tools and development packages listed in the workflow,
 including Pango, Cairo, Fontconfig, SDL3, OpenGL, SQLite, libjpeg, libpng,
-Little CMS, libffi, and GMP. The bundle builder uses `patchelf` to find
-the included Little CMS runtime relative to the executable. For a custom
-Little CMS build, set `LCMS2_LICENSE_FILE` to its license notice.
+Little CMS, libwebp-dev, libffi, and GMP. The bundle includes the Little CMS
+and WebP runtimes and uses `patchelf` to locate them relative to the executable.
+For a custom build, set `LCMS2_LICENSE_FILE` or `LIBWEBP_LICENSE_FILE` to the
+corresponding license notice.
 For hosted YouTube playback, install the system GStreamer libav plugin
 (`gstreamer1.0-libav` on Debian and Ubuntu). The Linux bundle includes
 [these runtime instructions](README-linux.md) as its top-level README.
 Linux native text uses grayscale antialiasing by default. Set
 `LUI_TEXT_ANTIALIAS=rgb` before launch to use horizontal RGB subpixel
 antialiasing on a matching panel.
-Building the Linux host requires `libwebp-dev`. Launching it requires
-the system libwebp and libwebpdemux runtimes (`libwebp7` and
-`libwebpdemux2` on Debian and Ubuntu). Animated WebP
-publishing uses libwebpdemux to decode the first frame.
+Animated WebP publishing uses libwebpdemux to decode the first frame.
 The Linux publisher converts supported ICC-tagged stills to sRGB before
 resizing, as browser canvas does, and serves the larger variant at the
 base URL. Like browser canvas, Linux uses the first frame of animated PNG
