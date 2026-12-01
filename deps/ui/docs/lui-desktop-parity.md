@@ -229,6 +229,35 @@ extra opacity that the collapse rail applied to the guide. Rail clicks
 continued to collapse the selected branch on both hosts and the
 disclosure control reopened it.
 
+A follow-up on Logseq `d583c17f24` (LUI `e2766d8746`, SDL `3.4.20`)
+compared an isolated signed macOS host with refactor Chromium and
+Chromium master `be949fe7b1` at 1280 × 960 and 1×. At the two measured
+depths, the shared refactor guide starts at CSS x=185.5 and 215.5.
+Metal and Chromium both paint it at x=186 and 216. Master's 1px
+child-container border occupies x=185 and 215. Its border continues
+through the entire child container, while the flat outliner paints a
+segment per row.
+
+Placing the shared guide at the legacy border x coordinates changed
+168 Metal pixels in each theme, all on the old or new guide columns.
+For three 28px segments aligned by row, the sum of absolute sRGB
+channel differences against master fell from 8,988 to 84 in light mode
+and from 13,104 to zero in dark mode. Rail clicks and disclosure still
+collapsed and reopened both nesting levels in the signed host. The
+integer positions failed 32 cases in the existing 2× layout test across
+plain and heading rows, ordered and unordered lists, and both row paths.
+For a 16px bullet carrier, the guide moved from the center of the
+carrier to 1 device pixel left of center at 2×. The shared layout retains
+the bullet-centered position. The macOS VM screenshot runs used 1×,
+and the 2× result comes from the layout test.
+
+In the three-level fixture, the earlier 1px vertical bullet difference
+did not reproduce with wide mode enabled. In both themes on Metal,
+refactor Chromium and Chromium master, the bullet ink centroids were
+14px below their row tops and 30px from their row starts. The first
+text ink rows were at offsets 8, 7 and 7px at a peak-channel contrast
+threshold of 32. The same positions held with wide mode disabled.
+
 The h3 row height is 28px in both renderers. Some mixed-heading ink gaps
 still differ by 1px.
 
@@ -303,6 +332,18 @@ pixel snapping can differ at matching styles, so the remaining gaps
 and coverage values describe this fixture at 1×. Linux and Windows were
 outside this runtime comparison. See the [Windows host setup guide](../ocaml_host/README.md)
 for bundled font registration on Windows.
+
+The macOS SDL3/Metal host at Logseq `d583c17f24` was also tested with
+the bundled-font lookup from [#14367](https://github.com/logseq/logseq/pull/14367).
+The signed app selected fonts from `Contents/Resources/fonts` when
+launched from an empty working directory. A relocated executable
+launched from a separate empty directory selected the embedded copies
+materialized into a private temporary directory. The development host
+selected the repository copies. CoreText draw traces showed
+`Inter-Black` with a weight trait of 0.80, along with
+`KaTeX_Main-Regular`, `KaTeX_Math-Italic` and `KaTeX_Size2-Regular` in
+all three. The three 1280 × 960 light-mode captures were pixel-identical
+after normalization to sRGB.
 
 ### Sidebar spacing and glyph coverage
 
