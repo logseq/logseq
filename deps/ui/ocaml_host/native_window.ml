@@ -4,6 +4,8 @@ external performance_time : unit -> float = "logseq_native_performance_time"
 external reduced_motion : unit -> bool = "logseq_native_reduced_motion"
 external prefers_dark : unit -> bool option = "logseq_native_prefers_dark"
 external presentable : int -> bool = "logseq_native_window_presentable"
+external set_metal_layer_style : int -> float -> int * int * int * int -> unit
+  = "logseq_native_set_metal_layer_style"
 external memory_usage : unit -> int * int * int = "logseq_native_memory_usage"
 external software_begin : int -> int * int * int -> unit = "logseq_native_software_begin"
 external software_tile : int -> int * int * int * bytes -> unit = "logseq_native_software_tile"

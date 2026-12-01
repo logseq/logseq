@@ -9,6 +9,14 @@ let () =
   check "native platform identity"
     (Host_platform.platform_code =
      if Host_platform.is_macos then 1 else if Sys.win32 then 5 else 4);
+  if Host_platform.is_macos then begin
+    Host_platform.register_font_directories [];
+    List.iter
+      (fun family ->
+         let font = Text.create ~families:[family] ~size:16. () in
+         check ("embedded font family: " ^ family) (Text.family font = family))
+      ["Inter"; "KaTeX_Main"]
+  end;
   let font = Text.system ~size:16. () in
   let width, height = Text.measure font "Logseq" in
   check "text measurement" (width > 0. && height > 0.);

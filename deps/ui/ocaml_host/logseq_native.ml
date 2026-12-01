@@ -207,7 +207,8 @@ module Host_media = struct
   let sweep store =
     Hashtbl.filter_map_inplace
       (fun id state ->
-        if not (Lui_store.mem store id) then begin
+      if not (Lui_store.mem store id)
+         || (state.is_video && Host_webviews.http_source (media_src store id)) then begin
           media_log "media close detached id=%d src=%s" id state.source;
           close_state state;
           None
@@ -417,7 +418,11 @@ module Host_media = struct
       in
       base @ frame_ops @ control_ops @ text_ops @ error_ops
 
-  let paint_video ctx store node frame = paint true ctx store node frame
+  let paint_video webviews ctx store node frame =
+    let source = media_src store (Lui_store.node_id node) in
+    if Host_webviews.http_source source then
+      Host_webviews.paint_video webviews source ctx store node frame
+    else paint true ctx store node frame
   let paint_audio ctx store node frame = paint false ctx store node frame
 
   let seek state ratio =
@@ -459,7 +464,8 @@ module Host_media = struct
     | Lui_window.Input.Button_down (x, y, Lui_window.Input.Left, _, _) -> (
       let path = hit_path ~x:(x *. scale) ~y:(y *. scale) in
       let rec find = function
-        | id :: _ when Lui_store.kind store id = "extension:logseq-video" -> Some id
+        | id :: _ when Lui_store.kind store id = "extension:logseq-video"
+                       && not (Host_webviews.http_source (media_src store id)) -> Some id
         | id :: _ when Lui_store.kind store id = "extension:logseq-audio" -> Some id
         | _ :: rest -> find rest
         | [] -> None
@@ -489,6 +495,29 @@ module Host_media = struct
     | _ -> false
 end
 
+
+type clipboard_asset = Clipboard_file of string | Clipboard_png of string
+
+external read_clipboard_assets : unit -> clipboard_asset list
+  = "logseq_native_clipboard_assets"
+
+let clipboard_files () =
+  let open Js.Json in
+  read_clipboard_assets ()
+  |> List.filter_map (function
+    | Clipboard_file path ->
+      (match Unix.stat path with
+       | stat when stat.Unix.st_kind = Unix.S_REG ->
+         Some (JObject [ "path", JString path
+                       ; "name", JString (Filename.basename path)
+                       ; "size", JNumber (float_of_int stat.Unix.st_size)
+                       ; "last-modified", JNumber (stat.Unix.st_mtime *. 1000.) ])
+       | _ | exception Unix.Unix_error _ -> None)
+    | Clipboard_png png ->
+      Some (JObject [ "name", JString "image.png"
+                    ; "type", JString "image/png"
+                    ; "size", JNumber (float_of_int (String.length png))
+                    ; "data-b64", JString (Platform_native.base64_encode png) ]))
 
 let () =
   if Host_image.supports_publish_variants then
@@ -640,12 +669,19 @@ let () =
   let prefer_metal =
     Host_platform.is_macos && not use_cpu && not use_cocoa && env <> "gl" && env <> "opengl"
   in
-  (* Register Inter and KaTeX before the app or resource workers shape text.
-     Candidates mirror daemon_bin's bundled, in-tree, and repo-root paths. *)
-  let exe_dir = Filename.dirname Sys.executable_name in
-  [ Filename.concat exe_dir "../Resources/fonts"
-  ; Filename.concat exe_dir "../../../assets/fonts"
-  ; Filename.concat (Sys.getcwd ()) "deps/ui/assets/fonts" ]
+  (* SDL versions before 3.4 accept the hint but still install the early
+     drawable-size watcher. Keep the existing present path on those versions. *)
+  let stabilize_metal_resize =
+    prefer_metal && Sdl3.Sdl.Version.get () >= 3_004_000
+  in
+  (* Register Inter and KaTeX before the app or resource workers shape text. *)
+  let exe_dir = Filename.dirname
+    (if Host_platform.is_macos then Unix.realpath Sys.executable_name
+     else Sys.executable_name) in
+  let bundled = Filename.concat exe_dir "../Resources/fonts" in
+  let in_tree = Filename.concat exe_dir "../../../assets/fonts" in
+  (if Host_platform.is_macos then [bundled; in_tree]
+   else [bundled; in_tree; Filename.concat (Sys.getcwd ()) "deps/ui/assets/fonts"])
   |> List.filter Sys.file_exists
   |> Host_platform.register_font_directories;
   (* The embedded app's bootstrap (~70ms) is pure OCaml work — it
@@ -683,7 +719,14 @@ let () =
   in
   Daemon_client.boot_mark "window created";
   let metal =
-    if prefer_metal then
+    if prefer_metal then begin
+      (* LUI sets drawableSize when it queues a scene. SDL's early resize
+         watcher can otherwise change it before the render queue acquires
+         that scene's drawable. *)
+      if stabilize_metal_resize then begin
+        let priority = Sdl3.T.(hint_priority_to_enum HINT_OVERRIDE) in
+        sdl_ok (Sdl3.Sdl.Hint.set_with_priority "SDL_VIDEO_METAL_AUTO_RESIZE_DRAWABLE" "0" priority)
+      end;
       match Lui_metal.init_window (Sdl.unsafe_ptr_of_window !win) with
       | Ok m -> Some m
       | Error _ ->
@@ -694,7 +737,7 @@ let () =
           sdl_ok
             (Sdl.create_window app_name ~w:width ~h:height (flags true));
         None
-    else None
+    end else None
   in
   Daemon_client.boot_mark "window+gpu ctx";
   let gctx =
@@ -798,11 +841,22 @@ let () =
     | Some m ->
       log "renderer: lui_metal";
       Lui_metal.set_frame_rate m 120;
+      let layer_style = ref None in
       ( { Lui_host.name = "lui_metal";
           Lui_host.render =
             (fun s ->
                let submitted = Host_interaction.present presentation
                  ~ready:(Lui_metal.ready m) ~submit:(fun s ->
+                 if stabilize_metal_resize then begin
+                   let scale, clear = s.Lui_scene.scale, s.clear in
+                   match !layer_style with
+                   | Some (previous_scale, previous_clear)
+                     when previous_scale = scale && previous_clear = clear -> ()
+                   | _ ->
+                     Native_window.set_metal_layer_style (Sdl.get_window_id !win)
+                       scale (clear.r, clear.g, clear.b, clear.a);
+                     layer_style := Some (scale, clear)
+                 end;
                  let completed_ms = Lui_metal.gpu_ms m in
                  if completed_ms > 0. then Renderer_metrics.record_phase metrics Gpu_execute completed_ms;
                  let started = perf_s () in
@@ -1312,7 +1366,7 @@ let () =
   Lui_paint.register_extension ~identifier:"logseq-pdf"
     { Lui_paint.paint = Host_pdf_viewer.paint };
   Lui_paint.register_extension ~identifier:"logseq-video"
-    { Lui_paint.paint = Host_media.paint_video };
+    { Lui_paint.paint = Host_media.paint_video webviews };
   Lui_paint.register_extension ~identifier:"logseq-audio"
     { Lui_paint.paint = Host_media.paint_audio };
   Lui_paint.register_extension ~identifier:"logseq-iframe"
@@ -2155,9 +2209,27 @@ let () =
     dom_down_clicks := clicks;
     dom_buttons := !dom_buttons lor dom_button_bit btn;
     let button = Input.button_to_int btn in
+    let math_offset =
+      if btn <> Input.Left || not (Lui_store.mem store node)
+         || Lui_store.kind store node <> "image" then []
+      else
+        match Option.bind (Lui_store.string_prop store node "url") Native_katex.resource_of_url with
+        | Some (tex, display) ->
+            let r = Rects.get rects node in
+            let scale = !scale_cell in
+            (match Native_katex.layout ~tex ~display with
+             | Ok layout when r.Lui_scene.w > 0. && r.Lui_scene.h > 0. ->
+                 let offset = Native_katex.source_offset_at layout
+                   ~x:((x *. scale -. r.x) /. r.w) ~y:((y *. scale -. r.y) /. r.h) in
+                 (match offset with
+                  | Some offset -> [ "mathSourceOffset", string_of_int offset ]
+                  | None -> [])
+             | Ok _ | Error _ -> [])
+        | None -> []
+    in
     emit_dom "mousedown" node
       (pointer_fields ~x ~y ~button ~buttons:!dom_buttons ~mods
-         ~extra:[ ("detail", string_of_int clicks) ]);
+         ~extra:(("detail", string_of_int clicks) :: math_offset));
     emit_dom "pointerdown" node
       (pointer_fields ~x ~y ~button ~buttons:!dom_buttons ~mods
          ~extra:[ ("detail", "0") ])
@@ -2456,6 +2528,12 @@ let () =
     in_block_context_menu (dom_key_target ())
     || in_block_context_menu (Ui.overlay_top ui)
   in
+  let drain_keydown_focus ~menu_owned key =
+    (* Keyboard dismissal should restore the visible focus cue as well
+       as the element that launched the menu. *)
+    let keyboard_focus = menu_owned && (key = Input.Escape || key = Input.Tab) in
+    Host_requests.drain_dom_focus ~keyboard_focus ()
+  in
   let property_submenu_key_target () =
     in_property_submenu (dom_key_target ())
     || in_property_submenu (Ui.overlay_top ui)
@@ -2528,7 +2606,8 @@ let () =
       end
       else if before_default then begin
         let prevented, patches =
-          Native_embed.document_event "keydown" (dom_payload target fields)
+          Native_embed.document_event (if down then "keydown" else "keyup")
+            (dom_payload target fields)
         in
         apply_patches patches;
         if prevented then on_component_input ()
@@ -2560,8 +2639,11 @@ let () =
              let items = match Lui_shell.clipboard_read_format "application/logseq" with
                | Some logseq -> items @ ["application/logseq", logseq]
                | None -> items in
+             let files =
+               if Option.is_some (Editor_state.editing ()) then clipboard_files () else []
+             in
              emit_dom "paste" target
-               [ ("clipboardData", Js.Json.stringify (Ui_dom_native.mime_clipboard_data items)) ]
+               [ ("clipboardData", Js.Json.stringify (Ui_dom_native.mime_clipboard_data ~files items)) ]
          | _ -> ())
     end
   in
@@ -2581,7 +2663,14 @@ let () =
     | Key_down key ->
       on_dom_key ~down:true ~scancode:key.scancode ~keymod:key.keymod ~repeat:key.repeat ()
     | Key_up key ->
-      on_dom_key ~down:false ~scancode:key.scancode ~keymod:key.keymod ~repeat:false ()
+      (* Space activates Edit block on release. Apply the resulting editor
+         focus before processing any subsequent text in this SDL batch. *)
+      let activate_on_release =
+        Sys.win32 && dom_key key.scancode = " " && block_context_menu_key_target ()
+      in
+      on_dom_key ~before_default:activate_on_release ~down:false
+        ~scancode:key.scancode ~keymod:key.keymod ~repeat:false ();
+      if activate_on_release then Host_requests.drain_dom_focus ()
     | _ -> ()
   in
   (* ---- macOS main menu commands -----------------------------------
@@ -2880,7 +2969,7 @@ let () =
             on_dom_key ~before_default:true ~down:true ~scancode:sc ~keymod:km
               ~repeat:false ();
             if menu_owned then on_component_input ();
-            Host_requests.drain_dom_focus ()
+            drain_keydown_focus ~menu_owned key
           end;
           if down && not !component_input then
             apply_actions (handle_input (Input.Key_down (key, mods, false)));
@@ -2989,7 +3078,7 @@ let () =
   in
   let pending_composition_cancel = ref None in
   let window_has_focus = ref false in
-  let drain_events () =
+  let drain_events ~open_link_block_menu () =
     let n = ref 0 in
     let go = ref true in
     while !go do
@@ -3086,19 +3175,30 @@ let () =
          | Some (Input.Key_down _) -> Host_requests.drain_dom_focus ()
          | _ -> ());
         (match input with
+         | Some (Input.Key_down (Input.Other scancode, mods, false))
+           when Sys.win32 && event.window_id = Sdl.get_window_id !win
+             && not (mods.Input.ctrl || mods.meta || mods.alt)
+             && (match scancode with
+                 | 67 -> mods.shift (* F10 *)
+                 | 101 -> not mods.shift (* Application / context-menu key *)
+                 | _ -> false) ->
+             if open_link_block_menu () then on_component_input ()
+         | _ -> ());
+        (match input with
          | Some (Input.Key_down _ | Input.Text_input _) when not (Keyboard_capture.active ())
-             && not (block_context_menu_key_target ()) -> Host_requests.ensure_ed_focus ()
+             && not !component_input && not (block_context_menu_key_target ()) ->
+             Host_requests.ensure_ed_focus ()
          | _ -> ());
         let key_pre_dispatched =
           match input, event.kind with
           | Some (Input.Key_down (key, mods, repeat)), Sdl.Event.Key_down sdl_key
-            when shared_keydown_first key mods ->
+            when not !component_input && shared_keydown_first key mods ->
               let menu_owned = block_context_menu_key_target () in
               on_dom_key ~before_default:true ~down:true
                 ~scancode:sdl_key.scancode
                 ~keymod:sdl_key.keymod ~repeat ();
               if menu_owned then on_component_input ();
-              Host_requests.drain_dom_focus ();
+              drain_keydown_focus ~menu_owned key;
               true
           | _ -> false
         in
@@ -3510,6 +3610,25 @@ let () =
       not (Editor_keys.readonly_block_target (Some target))
       && target.Ui_services.closest Editor_keys.block_edit_exclusions_except_links = None
     | None -> false
+  in
+  let open_link_block_menu () =
+    let id = Ui.focused ui in
+    if Keyboard_capture.active () || !dom_buttons <> 0 || Ui.overlay_top ui <> 0
+       || (Ui.ime ui).Lui_ime.marked_text <> ""
+       || not (Ui.accepts_accessibility_input ui store id)
+    then false
+    else match Option.bind (Lui_a11y.find a11y id) ax_link_edit_target with
+    | Some (scope, block_id) when ax_link_is_editable id ->
+        let r = visible_press_rect id in
+        if Lui_scene.rect_empty r then false
+        else begin
+          let scale = !scale_cell in
+          apply_patches (Native_embed.open_link_block_menu ~scope ~block_id
+            ~ax:((r.x +. r.w /. 2.) /. scale)
+            ~atop:(r.y /. scale) ~abot:((r.y +. r.h) /. scale));
+          true
+        end
+    | _ -> false
   in
   let linux_enter_block_editor target (node : Lui_a11y.node_a11y) =
     match target node with
@@ -4043,11 +4162,9 @@ let () =
     end;
     if memory_replay || Native_window.presentable (Sdl.get_window_id !win) then begin
       paint_frame ();
-      (* Live-resize runs inside AppKit's tracking loop: drain the
-         present queue so this frame lands before the next size change —
-         the async path otherwise lags a beat and composites the stale
-         frame stretched under the new one. *)
-      Option.iter Lui_metal.present metal
+      (* When SDL still resizes the drawable, retain the drain to limit
+         size races. Otherwise waiting would block AppKit's tracking loop. *)
+      if not stabilize_metal_resize then Option.iter Lui_metal.present metal
     end
     else host_req_repaint := true;
     Renderer_metrics.record_phase metrics Active_frame ((perf_s () -. started) *. 1000.)
@@ -4055,8 +4172,8 @@ let () =
   Native_window.install !win repaint_exposed;
   (* Cocoa's live-resize tracking loop starves ordinary SDL event delivery.
      The Metal display link calls this registered entry once per refresh while
-     SDL is blocked in its runtime-lock-releasing wait, keeping resize frames
-     synchronized instead of compositing stretched stale content. *)
+     SDL is blocked in its runtime-lock-releasing wait, so the newest layout
+     can be submitted as the renderer becomes ready. *)
   let live_resize_error = ref None in
   Callback.register "lui_native_live_resize_frame" (fun id ->
     if id = Sdl.get_window_id !win && !live_resize_error = None then
@@ -4211,7 +4328,7 @@ let () =
      | ids ->
        List.iter (Lui_host.note_paint host) ids;
        host_req_repaint := true);
-    if drain_events () > 0 then last_busy := t0;
+    if drain_events ~open_link_block_menu () > 0 then last_busy := t0;
     (match !window_request, windowed_nodes () with
      | Some (list, offset), Some ((id, _) as nodes) when id = list ->
          emit_window_request nodes (Some offset)

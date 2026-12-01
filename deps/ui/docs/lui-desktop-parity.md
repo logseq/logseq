@@ -364,6 +364,51 @@ the bitmap atlas still in use.
 [macos-parity-logseq]: https://github.com/logseq/logseq/commit/113fcf3844ff69e7d4eda3c9578e0b9f761e3141
 [macos-parity-lui]: https://github.com/logseq/lui/commit/7ab3514669e0eb82b7e3f6e4475b8c6f8b0efba6
 
+#### WebKit comparison and rasterization controls
+
+At 1× on macOS 26.6.2, the Safari system WebKit framework rendered a
+snapshot of the Chromium fixture's DOM and styles. Replacing the Web fonts
+with the exact Inter TTFs used by Metal produced byte-identical WebKit
+screenshots in both themes. With the usual font smoothing, WebKit also
+showed the dark mixed h2 edge at y=447.
+
+| Renderer | Pages coverage, light / dark | Dark mixed h3 to h2 gap | Dark h2 edge channel delta at y=447 |
+| --- | ---: | ---: | ---: |
+| SDL/Metal | 180.229 / 214.950 | 13 px | 39 |
+| Chromium `refactor/lui` | 176.368 / 211.558 | 14 px | 2 |
+| WebKit, default smoothing | 180.544 / 214.051 | 13 px | 28 |
+| WebKit, `-webkit-font-smoothing: antialiased` | 159.244 / 158.336 | 14 px | 0 |
+
+All Chromium comparisons in this section use the `refactor/lui` capture.
+The earlier Chromium master Pages coverage was 158.899 / 159.124.
+
+At the captured Metal glyph positions, enabling Core Graphics subpixel
+quantization left both mixed h2 masks unchanged. Disabling fractional
+positioning kept the dark edge at 39 and increased Pages RGB error against
+Chromium to 20,986 / 19,545. Drawing into a transparent sRGB context kept
+Pages coverage identical and moved the dark edge to 40. Disabling
+antialiasing removed the edge but increased Pages error to 40,899 / 36,560.
+The earlier offscreen 2× Metal measurement matched the Chromium gap at
+29 device pixels. A real 2× window was unavailable.
+
+At the captured positions, the extra row in Metal comes from the dot of
+the 24 px Inter Black `i` in “heading”. At (461, 447), direct CoreText
+changes the background RGB (0, 43, 54) to (39, 76, 85). With
+the same foreground, background, and glyph positions, toggling
+`CGContextSetShouldSmoothFonts` from on to off reduced the maximum edge
+channel delta from 39 to 0. The same toggle reduced direct-draw Pages
+coverage from 180.724 / 214.375 to 159.493 / 158.300 and increased dark
+mixed h2 RGB error against Chromium from 56,574 to 103,611.
+
+Keep font smoothing enabled in the macOS [CoreText rasterizer]. This
+keeps the 13 px dark ink gap measured with WebKit's default smoothing and
+preserves Pages coverage. Logseq's device-pixel baseline rounding is
+independent of this rasterization setting. The browsers produce
+different reference pixels for the same 1× fixture, so a single output
+cannot exactly match both.
+
+[CoreText rasterizer]: https://github.com/logseq/lui/blob/b67b1684693b7af88fac992d069ebb8b43f844df/platform/native/lui_text/lui_text_coretext.c#L1057-L1084
+
 ### macOS live resize follow-up
 
 On the same SDL/Metal build, vertical, horizontal and diagonal drags showed
@@ -414,6 +459,62 @@ flagged 3 of 2,172 with the default presentation order. Each path had
 zero candidates in 142 post-release samples, and each idle image matched
 its start after excluding the diagnostic marker. Neither change was
 retained.
+
+#### Resize callback and drawable timing
+
+On Logseq `c9d014ec38`, LUI `b67b1684693` and SDL 3.4.20, an instrumented
+signed build correlated SDL event-watch and dequeue timestamps, store and
+layout revisions, paint and drawable IDs, and AppKit model and presentation
+layer samples. SDL's event watch ran within 0.002 ms at p95. The six
+resize events observed at dequeue arrived after release, 92–105 ms after
+their event timestamps. During the drag, resize callbacks used current
+SDL sizes and layout invalidations advanced without a store revision change
+across the flagged frames.
+
+Capture 1690 shows the 1174×900 scene and matching Metal frame 1692.
+Relative to that frame's queue timestamp, Metal acquired its drawable at
++0.68 ms, encoded present at +0.94 ms, and completed GPU rendering at
++4.54 ms. SDL reported 1179×903 at +3.64 ms and 1182×904 at +16.73 ms.
+AppKit sampled both layer bounds at 1179×903 at +16.01 ms. Capture 1690 at
++30.19 ms still showed frame 1692 and a 263 px title between two 265 px
+samples. The presented-handler event carries a zero `presentedTime` in this
+VM, leaving the exact compositor latch ordering unobserved.
+
+In the longest synchronous drain, the callback waited 17.6 ms, almost all
+of it for the queue's `nextDrawable`. Async present took the drawable before
+the drain ran. For the three matched diagonal runs below, pointer offsets
+are the maximum right and bottom AppKit window-frame deviations from the
+2 px corner grab offset during movement. The corresponding p95 offsets
+were 3 and 2 px in all three runs. The baseline model and presentation
+layers also differed by up to 8 px in width and 5 px in height.
+
+| Path | Held scaling candidates | Scene/texture mismatches | Max pointer offset, right / bottom |
+| --- | ---: | ---: | ---: |
+| Default | 2 / 2,146 | 0 / 2,385 | 42 / 24 px |
+| Skip synchronous drain | 29 / 2,178 | 1,667 / 2,415 | 6 / 3 px |
+| Skip drain and disable SDL's early drawable-size update | 19 / 2,166 | 0 / 2,413 | 8 / 4 px |
+
+With the drain removed, SDL updated the drawable between queue and
+acquisition. For example, frame 46 queued at 1236×935 and acquired
+1233×933 about 7 ms later. The renderer owned drawable sizing when the
+SDL update was disabled and the mismatch disappeared. The remaining
+scaling candidates are consistent with reuse of a drawable at changed
+window bounds. A separate, wider diagonal drag on the default path
+flagged 14 of 2,168 samples with every scene/texture pair matching.
+
+Fast single-axis drags changed width by 408 px or height by 260 px with
+each stroke taking about 0.4 seconds. In the 60 fps comparison, two
+drawable slots flagged 2 of 351 horizontal and 0 of 358 vertical samples.
+Three slots flagged 188 of 357 and 115 of 357, respectively, with matching
+scene/texture dimensions in both runs. The vertical scan requires the
+title-to-guide and title-to-Pages spacing to shift in the same direction.
+Either spacing must also change by at least 2 px, or the title height must
+change by at least 1 px. Drain wait p95 rose from
+7.9 ms to 10.2 ms with three slots. After release, all six runs had zero
+scaling candidates. The moving right/bottom interior strips and center
+of the light fixture had zero black-background candidates (at least half
+the crop below grayscale level 43). The reported black background remains
+unreproduced in these regions. None of the tested changes was retained.
 
 ## Additional runtime smoke results after the fixes
 
@@ -842,6 +943,34 @@ visible ink bounds and baseline.
   through a shared atomic run. Neither had term-level offsets in this
   flow. Native bitmap-to-source mapping would need a retained source map.
   [Native hit test](../ocaml_host/host_requests.ml) · [Web hit test](../src/extension/logseq_editor.ml)
+- **Native bitmap math source interaction.** The host uses the same
+  padding and rounding for PNG rasterization and pointer coordinates.
+  QuickJS reads KaTeX parse locations for a bounded ASCII TeX subset
+  (literal glyphs, groups, scripts and fractions) and assigns a source
+  position only when the literal is unique in both the parse tree and
+  paint list. The editor resolves that position within a single matching
+  math token or the complete source of a math block. Padding, unsupported
+  syntax, overlapping glyph bounds, grouped paint items, repeated glyphs,
+  repeated tokens and macro output use ordinary click placement.
+  Right-clicking a native formula offers **Copy to clipboard** for its
+  TeX body without entering edit mode.
+
+  In an isolated macOS 26.6.2 graph with SDL3 3.4.20 and Metal at 1×,
+  clicking the `2` and `1` in the same emoji-prefixed inline fixture
+  inserted a marker at UTF-16 offsets 19 and 21. Clicking the numerator
+  and denominator of `\frac{x}{y}` inserted at offsets 24 and 27
+  in the display fixture. Two identical inline formulas retained the
+  ordinary click path near their respective occurrences. The clipboard
+  held exactly the 11-byte fraction source without the dollar delimiters.
+  The browser's KaTeX DOM has independently addressable nodes and a MathML
+  source annotation. In the full Logseq Web build at `500c31159e`
+  (Chromium 158.0.8127.90), clicks on the same `2` and `1` both
+  inserted at offset 17, before `x`. Right-clicking the display fraction
+  opened Chromium's generic menu. The drag control selected the block.
+  Native read-mode drag selection inside the image requires geometry and
+  source ranges for the full rendered expression, including repeated
+  terms, command expansions and non-text paint items.
+  [QuickJS layout](../native/katex_layout.js) · [Editor source runs](../src/editor/edit_runs.ml)
 - **Scale.** Native used output scale 1.00 on this Mac. The PNG generator
   uses a fixed 2× backing bitmap. Chromium page zoom from 100% to 110% raised
   `devicePixelRatio` from 1 to 1.1 and kept the simple inline formula near
@@ -850,6 +979,30 @@ visible ink bounds and baseline.
   stayed the same. The current native host lacks a content-zoom command.
   Native Retina output, other native platforms, and full master app zoom
   remain unverified.
+
+## Direct HTTP(S) video assets
+
+Master (`f082a8891c`) and the shared Web UI give the asset URL to an
+HTML video element with browser controls. The native host at `87016ac276`
+sent the same asset to its local-file media path. Clicking Play on an
+8-second H.264 MP4 served over loopback stayed at 0:00 and sent no HTTP
+request. Referencing the identical file on disk displayed a decoded frame.
+Chromium 154 using master's video element markup passed play, pause, seek,
+resume, and end of stream against the loopback fixture.
+
+The native host now plays direct HTTP(S) video assets in an HTML video
+element inside its retained webview. On arm64 macOS 26.6.2 (25G83) with
+SDL/Metal, WKWebView requested byte ranges and displayed moving frames.
+Playback paused at 7.833 s, sought back to 4.417 s, and resumed to the end.
+Navigating away while playing destroyed the webview. Returning created a
+new player, fetched the asset again, and replayed it. The local-file control
+also played through the native decoder. Both runs used isolated graphs.
+Direct URL playback on Linux and Windows, and formats beyond the H.264
+control, remain unverified.
+
+In the same macOS run, the separate hosted YouTube embed reported ready
+at its requested 30-second offset. YouTube showed its sign-in challenge
+after Play, so this run did not verify advancing YouTube playback.
 
 ## Linux Wayland hosted YouTube playback
 
@@ -896,6 +1049,14 @@ The plugin exposed `avdec_h264` and was mapped in both WebKit web processes.
 The comparison used the same process-local override as the Weston test.
 GL, compositing, sandbox settings, and host binaries stayed the same.
 The exact codec selected by YouTube remains unverified.
+
+The experimental Linux archive delegates WebKit and GStreamer plugin
+discovery to the installed distribution stack. On Debian and Ubuntu,
+install `gstreamer1.0-libav` and verify that
+`gst-inspect-1.0 avdec_h264` reports the decoder. A future Debian package
+can declare the dependency in its package metadata. The current release
+archive has no package-manager dependency field. See the
+[Linux distribution notes](../ocaml_host/README-linux.md).
 
 ## Surfaces not tested or only partially tested
 

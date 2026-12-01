@@ -683,11 +683,11 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
   if Ui_services.env_publishing () then () else
   let context = Runtime.repo (), Runtime.route () in
   let scope = match scope with Some sc -> sc | None -> scope_of_uuid uuid in
-  let click = match !S.click_point with
-    | (Some (u, ms, x, y) as point) when u = uuid && Ui_services.time_now () -. ms < 1500. ->
+  let click, math = match !S.click_point with
+    | (Some (u, ms, x, y, math) as point) when u = uuid && Ui_services.time_now () -. ms < 1500. ->
         if !S.click_point == point then S.click_point := None;
-        Some (ms, x, y)
-    | _ -> None
+        Some (ms, x, y), math
+    | _ -> None, None
   in
   let rec enter () =
   clear_pending_blur ();
@@ -719,21 +719,24 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
             | Some origin -> Runtime.reload_origin_current origin
             | None -> false
           in
-          (* A click on web-rendered math is a coordinate in the rendered
-             representation, not in the raw source that replaces it. Native
-             math already presents raw TeX, so its click coordinate remains
-             meaningful there. *)
+          let math_block = b.Model.block_display_type = Some "math" in
+          (* Native preserves its usual click mapping where there is no
+             glyph hit. Web opens the bare source at the default caret. *)
           let click =
-            match click, b.Model.block_display_type with
-            | Some _, Some "math"
-              when not (Ui_services.env_native_block_controls ()) -> None
-            | _ -> click
+            if math_block && not (Ui_services.env_native_block_controls ())
+            then None else click
           in
           let p =
             (let* buffer = Ops.title_on_entry uuid (display_title uuid) in
             if current () then (
             (* Resolve the end position after title/reference conversion. *)
             let caret = if caret = -1 then String.length buffer else caret in
+            let caret, click =
+              match Option.bind math (fun (tex, display, offset) ->
+                Edit_runs.math_caret ~block:math_block buffer ~tex ~display ~offset) with
+              | Some offset -> offset, None
+              | None -> caret, click
+            in
             (if Lazy.force perf_keys then
                Printf.eprintf "PERF editing-set src=enter_edit uuid=%s\n%!" uuid);
             let editing = S.mk_editing ~caret ~submit_on_enter ~uuid ~buffer ~scope ~base:buffer () in
@@ -4117,17 +4120,19 @@ let save_one_asset upload pfs ~first
   let* () = Platform.pfs_write_file pfs (dir ^ "/" ^ uuid ^ "." ^ ext) u8 in
   Js.Promise.resolve (Some (asset_block_map ~uuid ~title:(file_title name) ~ext ~size ~checksum))
 
-let upload_file_snapshots files =
+let upload_web_file_snapshots files =
   match capture_asset_upload (), Platform.pfs_handle () with
   | Some upload, Some pfs ->
-      let rec collect i acc = function
+      let rec collect acc = function
         | [] -> commit_uploaded_assets upload (List.rev acc)
         | file :: rest ->
-            let* block = save_one_asset upload pfs ~first:(i = 0) file in
-            collect (i + 1) (match block with Some block -> block :: acc | None -> acc) rest in
-      ignore (collect 0 [] files |> Js.Promise.catch (fun error ->
+            let* block = save_one_asset upload pfs ~first:(acc = []) file in
+            collect (match block with Some block -> block :: acc | None -> acc) rest in
+      ignore (collect [] files |> Js.Promise.catch (fun error ->
         Ui_services.log_error ("Asset upload failed", error);
         if asset_upload_current upload then
           Toast.error (I18n.t1 "ui/error-boundary-error" "asset-upload:failed");
         Js.Promise.resolve ()))
   | _ -> ()
+
+let upload_file_snapshots = ref upload_web_file_snapshots

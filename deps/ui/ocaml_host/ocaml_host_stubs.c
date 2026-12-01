@@ -41,6 +41,7 @@
 #include <webp/encode.h>
 #endif
 #if defined(__APPLE__)
+#include <limits.h>
 #include <Security/Security.h>
 #endif
 
@@ -861,6 +862,39 @@ CAMLprim value logseq_native_window_presentable(value id_v) {
   unsigned long state = ((unsigned long (*)(id, SEL))objc_msgSend)(native_window,
                                                    sel_registerName("occlusionState"));
   return Val_bool((state & (1UL << 1)) != 0);
+}
+
+CAMLprim value logseq_native_set_metal_layer_style(value id_v, value scale_v, value rgba_v) {
+  SDL_Window *window = SDL_GetWindowFromID(Int_val(id_v));
+  id native_window = (id)logseq_cocoa_window(window);
+  if (!native_window) caml_invalid_argument("Metal layer style requires a Cocoa window");
+  SDL_PropertiesID props = SDL_GetWindowProperties(window);
+  long tag = SDL_GetNumberProperty(props, SDL_PROP_WINDOW_COCOA_METAL_VIEW_TAG_NUMBER, 0);
+  id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+  id content = send(native_window, sel_registerName("contentView"));
+  id view = tag ? ((id (*)(id, SEL, long))objc_msgSend)(content, sel_registerName("viewWithTag:"), tag) : nil;
+  id layer = send(view, sel_registerName("layer"));
+  if (!layer) caml_failwith("Cannot find the SDL Metal layer");
+
+  /* SDL's disabled size watcher also set contentsScale. Keep that in step
+     with the submitted scene so backing-scale changes still take effect. */
+  ((void (*)(id, SEL, double))objc_msgSend)(layer, sel_registerName("setContentsScale:"), Double_val(scale_v));
+
+  /* Keep the last frame at its own scale as AppKit resizes the view.
+     Fill any newly exposed area with the same opaque clear as the scene. */
+  extern const CFStringRef kCAGravityTopLeft, kCAGravityResize;
+  CGColorRef color = NULL;
+  if (Int_val(Field(rgba_v, 3)) == 255) {
+    color = CGColorCreateSRGB(Int_val(Field(rgba_v, 0)) / 255.,
+                              Int_val(Field(rgba_v, 1)) / 255.,
+                              Int_val(Field(rgba_v, 2)) / 255., 1.);
+  }
+  ((void (*)(id, SEL, CGColorRef))objc_msgSend)(
+      layer, sel_registerName("setBackgroundColor:"), color);
+  ((void (*)(id, SEL, CFStringRef))objc_msgSend)(
+      layer, sel_registerName("setContentsGravity:"), color ? kCAGravityTopLeft : kCAGravityResize);
+  if (color) CGColorRelease(color);
+  return Val_unit;
 }
 
 /* A bare binary never goes through LaunchServices so the NSApp can end
@@ -3433,6 +3467,11 @@ CAMLprim value logseq_native_window_presentable(value id_v) {
   return Val_bool(!(flags & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)));
 }
 
+CAMLprim value logseq_native_set_metal_layer_style(value id_v, value scale_v, value rgba_v) {
+  (void)id_v; (void)scale_v; (void)rgba_v;
+  caml_failwith("Metal layer style requires macOS");
+}
+
 CAMLprim value logseq_native_input_chain(value id_v) {
   (void)id_v;
   caml_failwith("logseq_native: AppKit responder inspection requires macOS");
@@ -5383,6 +5422,76 @@ static CFDataRef logseq_encode_imageio(CGImageRef image, CFStringRef type) {
   return NULL;
 }
 #endif
+
+CAMLprim value logseq_native_clipboard_assets(value unit_v) {
+  CAMLparam1(unit_v);
+  CAMLlocal4(assets, entry, payload, cell);
+  assets = Val_emptylist;
+#if defined(__APPLE__)
+  void *pool = objc_autoreleasePoolPush();
+  id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+  id (*send_arg)(id, SEL, id) = (id (*)(id, SEL, id))objc_msgSend;
+  id clipboard = send((id)objc_getClass("NSPasteboard"), sel_registerName("generalPasteboard"));
+  id items = send(clipboard, sel_registerName("pasteboardItems"));
+  unsigned long count = ((unsigned long (*)(id, SEL))objc_msgSend)(items, sel_registerName("count"));
+  while (count > 0) {
+    id item = ((id (*)(id, SEL, unsigned long))objc_msgSend)(items,
+      sel_registerName("objectAtIndex:"), --count);
+    CFStringRef url = (CFStringRef)send_arg(item, sel_registerName("stringForType:"),
+      (id)CFSTR("public.file-url"));
+    int tag;
+    if (url) {
+      CFURLRef file = CFURLCreateWithString(NULL, url, NULL);
+      if (!file) continue;
+      CFStringRef scheme = CFURLCopyScheme(file);
+      CFStringRef host = CFURLCopyHostName(file);
+      bool local = scheme && CFEqual(scheme, CFSTR("file"))
+        && (!host || CFStringGetLength(host) == 0 || CFEqual(host, CFSTR("localhost")));
+      char path[PATH_MAX];
+      bool valid = local && CFURLGetFileSystemRepresentation(file, true,
+        (UInt8 *)path, sizeof(path)) && path[0] == '/';
+      if (scheme) CFRelease(scheme);
+      if (host) CFRelease(host);
+      CFRelease(file);
+      if (!valid) continue;
+      tag = 0; /* Clipboard_file */
+      payload = caml_copy_string(path);
+    } else {
+      SEL data_for_type = sel_registerName("dataForType:");
+      CFDataRef data = (CFDataRef)send_arg(item, data_for_type, (id)CFSTR("public.png"));
+      CFDataRef converted = NULL;
+      if (!data) {
+        CFDataRef tiff = (CFDataRef)send_arg(item, data_for_type, (id)CFSTR("public.tiff"));
+        CGImageSourceRef source = tiff ? CGImageSourceCreateWithData(tiff, NULL) : NULL;
+        CGImageRef image = source ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
+        if (source) CFRelease(source);
+        if (image) {
+          converted = logseq_encode_imageio(image, CFSTR("public.png"));
+          CGImageRelease(image);
+        }
+        data = converted;
+      }
+      if (!data) continue;
+      CFIndex size = CFDataGetLength(data);
+      if (size == 0) {
+        if (converted) CFRelease(converted);
+        continue;
+      }
+      tag = 1; /* Clipboard_png */
+      payload = caml_alloc_initialized_string(size, (const char *)CFDataGetBytePtr(data));
+      if (converted) CFRelease(converted);
+    }
+    entry = caml_alloc(1, tag);
+    Store_field(entry, 0, payload);
+    cell = caml_alloc(2, 0);
+    Store_field(cell, 0, entry);
+    Store_field(cell, 1, assets);
+    assets = cell;
+  }
+  objc_autoreleasePoolPop(pool);
+#endif
+  CAMLreturn(assets);
+}
 
 CAMLprim value logseq_native_publish_image_variant(value mime_v, value size_v, value encoded_v) {
   CAMLparam3(mime_v, size_v, encoded_v);

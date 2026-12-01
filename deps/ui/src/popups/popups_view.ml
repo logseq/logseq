@@ -974,6 +974,8 @@ let cm_popover (st : S.t) : t =
               ~accessibility_identifier:"block-context-menu"
               ~on_appear:(fun _ ->
                 match (S.get st).S.cm with
+                | Some { S.entries = (S.Ci_item (_, _, "edit-block") as item) :: _; _ } ->
+                    focus_cm_item st ~sub:false 0 item
                 | Some _ when not (Ui_services.env_component_menus ()) ->
                     Option.iter
                       (fun menu -> menu.Ui_services.focus ())
@@ -1037,7 +1039,11 @@ let cm_popover (st : S.t) : t =
 let in_popups el = S.inside el;;
 
 let cm_highlight st (el : Ui_services.el) =
-  S.highlight_cm st
+  match (S.get st).S.cm with
+  | Some { S.entries = [S.Ci_item (_, _, "edit-block")]; _ } ->
+      (* The only item keeps keyboard focus when the pointer leaves the menu. *)
+      ()
+  | _ -> S.highlight_cm st
     (match
        el.Ui_services.closest
          ".ui__dropdown-menu-item, .ui__dropdown-menu-sub-trigger"
@@ -1289,7 +1295,7 @@ let pv_dyn (st : S.t) : t =
 
 (* Block context menus own this navigation. Other menu systems keep
    their own keyboard handlers and must not be intercepted here. *)
-let menu_keydown st (ev : Ui_services.ev) =
+let menu_key (st : S.t) ~down (ev : Ui_services.ev) =
   let modified_arrow =
     (ev.Ui_services.alt || ev.Ui_services.meta || ev.Ui_services.ctrl)
     && (match ev.Ui_services.key with
@@ -1305,7 +1311,13 @@ let menu_keydown st (ev : Ui_services.ev) =
   if modified_arrow || editable_caret_key
      || not (match ev.Ui_services.key with
         | Some ("ArrowDown" | "ArrowUp" | "ArrowLeft" | "ArrowRight"
-               | "Home" | "End" | "Enter" | "Tab") -> true
+               | "Home" | "End" | "Enter" | "Tab") -> down
+        | Some " " ->
+            (match (S.get st).S.cm with
+             | Some { S.entries = [S.Ci_item (_, _, "edit-block")]; _ } ->
+                 not (ev.Ui_services.alt || ev.Ui_services.meta
+                      || ev.Ui_services.ctrl || ev.Ui_services.shift)
+             | _ -> down)
         | _ -> false)
   then false
   else
@@ -1424,6 +1436,14 @@ let menu_keydown st (ev : Ui_services.ev) =
           let idx, item = List.nth items i in
           focus_cm_item st ~sub idx item;
           true
+      | Some " ", [_, S.Ci_item (_, _, "edit-block")] ->
+          (* The native host may deliver the character after keydown.
+             Keep focus in the menu until release so it cannot enter the block. *)
+          if down then (
+            if not ev.Ui_services.repeat then st.S.cm_space_epoch := Some cm.S.epoch)
+          else if !(st.S.cm_space_epoch) = Some cm.S.epoch then
+            run_cm_item st "edit-block";
+          true
       | Some ("Enter" | " "), _ :: _ -> (
           match List.find_opt
               (fun (idx, _) -> cm.S.highlighted = Some (highlight idx))
@@ -1438,7 +1458,11 @@ let menu_keydown st (ev : Ui_services.ev) =
       | _ -> false)
 ;;
 
-let handle_keydown st (ev : Ui_services.ev) =
+let menu_keydown st ev = menu_key st ~down:true ev
+
+let handle_keydown (st : S.t) (ev : Ui_services.ev) =
+  if ev.Ui_services.key <> Some " " || not ev.Ui_services.repeat then
+    st.S.cm_space_epoch := None;
   (match ev.Ui_services.key with
    | Some ("ArrowDown" | "ArrowUp" | "ArrowLeft" | "ArrowRight"
           | "Home" | "End" | "Enter" | "Escape" | "Tab") ->
@@ -1461,6 +1485,9 @@ let handle_keydown st (ev : Ui_services.ev) =
              cm_close_sub st;
              Option.iter (fun trigger -> trigger.Ui_services.focus ())
                (Ui_services.dom_by_id ("cm-sub-" ^ string_of_int cm.S.sub_open))
+         | Some { S.entries = S.Ci_item (_, _, "edit-block") :: _; _ } ->
+             S.restore_cm_focus ();
+             close_cm st
          | _ -> close_cm st);
         ev.Ui_services.prevent_default ();
         ev.Ui_services.stop_immediate ()
@@ -1477,6 +1504,13 @@ let handle_contextmenu st (ev : Ui_services.ev) =
           Editor_actions.selected_uuids ()
         else []
       in
+      match Logseq_katex.source_of_element el with
+      | Some (tex, _) ->
+          ev.Ui_services.prevent_default ();
+          ev.Ui_services.stop_propagation ();
+          let ax, atop, abot = S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y in
+          S.open_cm_edit ~math_tex:tex st ~scope ~ax ~atop ~abot ~block_id:""
+      | None ->
       match el.Ui_services.closest ".block-tag[data-tag-uuid]" with
       | Some chip -> (
           (* cljs block-tag popup: its own menu, not the block/page menu *)
@@ -1878,6 +1912,13 @@ let install_listeners context st =
     :: List.filter (fun (owner, _) -> owner != st) !cm_hover_cancellers;
   Ui_services.dom_subscribe_document_event ~scope ~capture:true "keydown"
     (handle_keydown st);
+  Ui_services.dom_subscribe_document_event ~scope ~capture:true "keyup"
+    (fun ev ->
+      if ev.Ui_services.key = Some " " && Option.is_some !(st.S.cm_space_epoch) then (
+        if not ev.Ui_services.composing && menu_key st ~down:false ev then (
+          ev.Ui_services.prevent_default ();
+          ev.Ui_services.stop_immediate ());
+        st.S.cm_space_epoch := None));
   Ui_services.dom_subscribe_document_event ~scope ~capture:true "contextmenu"
     (handle_contextmenu st);
   Ui_services.dom_subscribe_document_event ~scope ~capture:true "click"

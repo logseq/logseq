@@ -191,6 +191,18 @@ let () =
      snapshot.clipboard_items=["string","text/plain"]);
   check "Native clipboard inspection must preserve file metadata without reading contents"
     (snapshot.clipboard_files=["attachment.png","image/png",12.]);
+  let png = Js.Json.JObject
+    ["name",Js.Json.JString "image.png";"type",Js.Json.JString "image/png";
+     "size",Js.Json.JNumber 8.;"data-b64",Js.Json.JString "iVBORw0KGgo="] in
+  let file_event = Ui_dom_native.ev_of (Js.Json.JObject
+    ["clipboardData",Ui_dom_native.mime_clipboard_data ~files:[png] structured_items]) in
+  let file_snapshot = file_event.Ui_services.clipboard_snapshot () in
+  check "Native clipboard packets expose pasted files alongside structured text"
+    (file_event.Ui_services.has_files
+     && List.map (fun file -> file.Ui_services.file_name) file_event.Ui_services.files = ["image.png"]
+     && file_snapshot.clipboard_files = ["image.png","image/png",8.]
+     && List.mem ("file","image/png") file_snapshot.clipboard_items
+     && file_event.Ui_services.clipboard_get "text/html" = "<b>plain</b>");
   let empty=Ui_dom_native.ev_of (Js.Json.JObject []) in
   check "Non-clipboard native events must have empty inspection data"
     (empty.Ui_services.clipboard_snapshot ()=Ui_services.empty_clipboard_snapshot);
@@ -6585,7 +6597,8 @@ let () = with_test_entry (fun () ->
         (fun model action -> match action with
           | Action.Title_edit_done -> Update.update model action
           | _ -> model)
-        (fun _ ms _ -> let open Lui_elements in
+        (fun context ms _ -> let open Lui_elements in
+          Editor_state.ensure context;
           column [reactive (fun model -> Page.page_title_el model page) ms]) in
       Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
         ignore (Lui_app.start app);ignore (Lui_app.flush app);
@@ -6632,10 +6645,29 @@ let () = with_test_entry (fun () ->
         for _=1 to 24 do Host.drain ();ignore (Lui_app.flush app) done;
         expect "Accepted or unchanged titles leave editing; rejected changes keep their editor"
           ((Lui_app.model app).Model.editing_title=(changed && rejected));
-        if not (changed && rejected) then
+        if not (changed && rejected) then begin
           expect "Completing a title exit removes its input surface"
             (not (List.exists (fun id -> Lui_store.string_prop store id "accessibility-identifier"
-              =Some "edit-block-title-edit-owner") (Lui_store.preorder store)))
+              =Some "edit-block-title-edit-owner") (Lui_store.preorder store)));
+          if exit = "Enter" && not changed then begin
+            Editor_keys.install_once ();
+            let title_selected () = Editor_state.selection_active () in
+            let tab ~alt ~shift =
+              Platform.emit_event "keydown" (Js.Json.JObject
+                [ "key", Js.Json.JString "Tab"; "code", Js.Json.JString "Tab"
+                ; "altKey", Js.Json.JBoolean alt; "shiftKey", Js.Json.JBoolean shift ]);
+              ignore (Lui_app.flush app);
+              not !Platform.default_prevented in
+            expect "Return leaves the title selected before traversal" (title_selected ());
+            expect "Unbound Option–Tab keeps its default action"
+              (tab ~alt:true ~shift:false && title_selected ());
+            expect "Tab keeps its default action and releases title selection"
+              (tab ~alt:false ~shift:false && not (title_selected ()));
+            Editor_actions.select_single_in ~scope:"main" "title-edit-owner";
+            expect "Shift–Tab keeps its default action and releases title selection"
+              (tab ~alt:false ~shift:true && not (title_selected ()))
+          end
+        end
         else begin
           replace "Task";key "Escape";
           for _=1 to 12 do Host.drain ();ignore (Lui_app.flush app) done;
