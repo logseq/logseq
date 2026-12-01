@@ -140,6 +140,10 @@ let block_instance_ownership () =
       if not was_open then Runtime.send Action.Toggle_right_sidebar;
       Runtime.read_model := (fun () -> {(previous_reader ()) with Model.repo = Some "sidebar-occurrence-fixture"});
       E.set (fun editor -> {editor with E.editing = None});
+      Sidebar_state.set_items state [page_panel];
+      check "sidebar page refreshes for a changed descendant"
+        (Sidebar_state.item_hits
+          [Subs_state.watch_key_uuid "entity" "instance-target"] state);
       Sidebar_state.set_items state [page_panel; block_panel];
       let page_scope = panel_scope 0 and root_scope = panel_scope 1 in
       check "sidebar repeated instances have distinct rendered owners" (page_scope <> root_scope);
