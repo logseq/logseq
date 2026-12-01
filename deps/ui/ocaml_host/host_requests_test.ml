@@ -8,6 +8,26 @@ let () =
 
 let check message condition = if not condition then failwith message
 
+(* Keep the fit calculation independent of the PDF backend installed on CI. *)
+let () =
+  let module Pdf = Host_pdf_viewer in
+  let store = Lui_store.create () in
+  let id = 1 in
+  Lui_store.apply_op store (CreateNode (id, Column));
+  Lui_store.apply_op store
+    (SetExtensionProp (id, "attrs",
+       StringValue {|{"path":"auto-fit-fixture.pdf","page":"2","scale":"auto"}|}));
+  let attrs = Option.get (Pdf.attrs_of store id) in
+  let state = Pdf.state_for id attrs in
+  Hashtbl.replace state.page_sizes 1 (420., 600.);
+  Hashtbl.replace state.page_sizes 2 (1200., 600.);
+  let frame = Lui_scene.rect 0. 0. 640. 700. in
+  let geom = Pdf.geometry (Pdf.pdf_context 1. frame) attrs frame in
+  let wide_page = Pdf.unscrolled_page state attrs geom 2 in
+  Hashtbl.remove Pdf.states id;
+  check "Auto Fit keeps a landscape page after a narrower cover within the PDF viewport"
+    (wide_page.w <= frame.w -. 2. *. geom.page_margin)
+
 let () =
   let binary = "\x89PNG\r\n\x1a\n\x00\xfe\xff" in
   let file = Ui_dom_native.clipboard_memory_file ~name:"image.png" ~mime:"image/png" binary in

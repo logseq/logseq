@@ -36,8 +36,7 @@ type geometry = {
   toolbar_h : float;
   content : rect;
   page_margin : float;
-  pdf_scale : float;
-  raster_scale : float;
+  device_scale : float;
 }
 
 type drag = {
@@ -308,13 +307,16 @@ let page_size state attrs page =
       Hashtbl.add state.page_sizes page size;
       size
 
-let geometry ctx attrs state r =
+let geometry ctx attrs r =
   let s = ctx.Lui_paint.scale in
   let toolbar_h = toolbar_height ctx attrs r.w in
   let margin = 12. *. s in
   let content = rect r.x (r.y +. toolbar_h) r.w (Float.max 0. (r.h -. toolbar_h)) in
-  (* A single zoom applies to the whole document, including mixed-size pages. *)
-  let page_width, page_height = page_size state attrs 1 in
+  { toolbar_h; content; page_margin = margin; device_scale = s }
+
+let page_scale state attrs geom page =
+  let s = geom.device_scale and margin = geom.page_margin and content = geom.content in
+  let page_width, page_height = page_size state attrs page in
   let fit_width =
     if page_width > 0. && content.w > (2. *. margin) then
       (content.w -. (2. *. margin)) /. (page_width *. s)
@@ -325,8 +327,7 @@ let geometry ctx attrs state r =
       (content.h -. (2. *. margin)) /. (page_height *. s)
     else 1.
   in
-  let pdf_scale =
-    match String.trim attrs.scale_text with
+  match String.trim attrs.scale_text with
     | "page-actual" -> 1.
     | "page-width" -> fit_width
     | "page-height" -> fit_height
@@ -341,12 +342,11 @@ let geometry ctx attrs state r =
         Option.value
           (numeric_scale value |> Option.map (Float.min 5.))
           ~default:(Float.min 1.25 fit_width)
-  in
-  { toolbar_h; content; page_margin = margin; pdf_scale; raster_scale = pdf_scale *. s }
 
 let unscrolled_page state attrs geom page =
   let width, height = page_size state attrs page in
-  let w = width *. geom.raster_scale and h = height *. geom.raster_scale in
+  let scale = page_scale state attrs geom page *. geom.device_scale in
+  let w = width *. scale and h = height *. scale in
   let x = geom.content.x +. Float.max geom.page_margin ((geom.content.w -. w) /. 2.) in
   rect x (geom.content.y +. geom.page_margin) w h
 
@@ -361,13 +361,13 @@ let rec normalize_scroll state attrs geom =
     if page = 1 then state.scroll_y <- 0.
     else begin
       state.anchor_page <- page - 1;
-      let _, height = page_size state attrs (page - 1) in
-      state.scroll_y <- state.scroll_y +. height *. geom.raster_scale +. geom.page_margin;
+      let previous = unscrolled_page state attrs geom (page - 1) in
+      state.scroll_y <- state.scroll_y +. previous.h +. geom.page_margin;
       normalize_scroll state attrs geom
     end
   end else if page < state.page_count then begin
-    let _, height = page_size state attrs page in
-    let pitch = height *. geom.raster_scale +. geom.page_margin in
+    let bounds = unscrolled_page state attrs geom page in
+    let pitch = bounds.h +. geom.page_margin in
     if state.scroll_y >= pitch then begin
       state.anchor_page <- page + 1;
       state.scroll_y <- state.scroll_y -. pitch;
@@ -403,13 +403,17 @@ let pages_in_view state attrs geom =
     fst (collect ())
   end else pages
 
-let sync_zoom state geom =
-  if state.rendered_scale > 0. && state.rendered_scale <> geom.raster_scale then begin
-    let ratio = geom.raster_scale /. state.rendered_scale in
+let sync_zoom state attrs geom =
+  let raster_scale = page_scale state attrs geom state.anchor_page *. geom.device_scale in
+  if state.rendered_scale > 0. && state.rendered_scale <> raster_scale then begin
+    let ratio = raster_scale /. state.rendered_scale in
     state.scroll_x <- state.scroll_x *. ratio;
     state.scroll_y <- state.scroll_y *. ratio
   end;
-  state.rendered_scale <- geom.raster_scale
+  state.rendered_scale <- raster_scale
+
+let remember_anchor_scale state attrs geom =
+  state.rendered_scale <- page_scale state attrs geom state.anchor_page *. geom.device_scale
 
 let clamp01 value = Float.min 1. (Float.max 0. value)
 
@@ -447,8 +451,7 @@ let cache_page key image =
     image_cache_bytes := !image_cache_bytes + bytes
   end
 
-let page_image attrs geom page =
-  let raster_scale = geom.raster_scale in
+let page_image attrs page raster_scale =
   let dark_theme = attrs.theme = "dark" in
   let key = (attrs.path, page, int_of_float (raster_scale *. 1000.), dark_theme) in
   incr image_cache_clock;
@@ -1079,7 +1082,7 @@ let paint ctx store node frame =
   | Some attrs ->
       let state = state_for id attrs in
       apply_command store id attrs state;
-      let geom = geometry ctx attrs state frame in
+      let geom = geometry ctx attrs frame in
       let bounds =
         if attrs.panel = "" then None else Some (panel_bounds ctx frame geom.toolbar_h)
       in
@@ -1088,12 +1091,13 @@ let paint ctx store node frame =
         Option.iter (fun bounds ->
           emit_fields id attrs "pdf-panel-bounds" (panel_bounds_fields bounds)) bounds
       end;
-      sync_zoom state geom;
+      sync_zoom state attrs geom;
       apply_highlight_jump state attrs geom;
       apply_reveal state attrs geom;
       state.scroll_x <- Float.max 0. state.scroll_x;
       normalize_scroll state attrs geom;
       let pages = pages_in_view state attrs geom in
+      remember_anchor_scale state attrs geom;
       let dark = Theme_vars.current_dark () in
       let surface, toolbar_bg, fg =
         match attrs.theme with
@@ -1110,7 +1114,8 @@ let paint ctx store node frame =
           solid_fill toolbar_bg (rect frame.x frame.y frame.w geom.toolbar_h) alpha ]
       in
       let page_ops (page_number, page_dst) =
-        let raster = match page_image attrs geom page_number with
+        let scale = page_scale state attrs geom page_number *. geom.device_scale in
+        let raster = match page_image attrs page_number scale with
         | Some image ->
             [ solid_fill page_shadow
                 (rect (page_dst.x +. (2. *. ctx.scale)) (page_dst.y +. (3. *. ctx.scale)) page_dst.w page_dst.h)
@@ -1394,7 +1399,7 @@ let base64_encode input =
   loop 0;
   Buffer.contents output
 
-let area_png attrs geom page_number page x0 y0 x1 y1 =
+let area_png attrs page_scale page_number page x0 y0 x1 y1 =
   let nx0, ny0 = pdf_point page ~x:x0 ~y:y0 in
   let nx1, ny1 = pdf_point page ~x:x1 ~y:y1 in
   let left = Float.min nx0 nx1 and right = Float.max nx0 nx1 in
@@ -1402,7 +1407,7 @@ let area_png attrs geom page_number page x0 y0 x1 y1 =
   if right -. left < 0.005 || bottom -. top < 0.005 then None
   else
     try
-      let raster_scale = geom.pdf_scale *. 2. in
+      let raster_scale = page_scale *. 2. in
       let ppm = Host_pdf.render_ppm attrs.path page_number raster_scale in
       match Host_image.decode ppm with
       | Error _ -> None
@@ -1607,7 +1612,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
           | Some attrs ->
               let state = state_for id attrs in
               let frame = rect_of id in
-              let geom = geometry (pdf_context scale frame) attrs state frame in
+              let geom = geometry (pdf_context scale frame) attrs frame in
               let dx = x *. scale and dy = y *. scale in
               let hit = Option.bind (page_at state attrs geom dx dy)
                   (fun (number, page) -> highlight_at attrs number page dx dy) in
@@ -1636,7 +1641,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                | Some attrs ->
                    let frame = rect_of id in
                    let host_ctx = pdf_context scale frame in
-                   let geom = geometry host_ctx attrs state frame in
+                   let geom = geometry host_ctx attrs frame in
                    let dx = x *. scale and dy = y *. scale in
                    let moved =
                      Float.abs (dx -. drag.x0) > 4. || Float.abs (dy -. drag.y0) > 4.
@@ -1703,8 +1708,8 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                        | Some ("area", _) ->
                            emit store id "pdf-mode"
                              [ "\"name\":\"area\""; "\"on\":" ^ if attrs.area_mode then "\"false\"" else "\"true\"" ]
-                       | Some ("zoom-in", _) -> emit store id "pdf-scale" [ change_scale attrs geom.pdf_scale 1.1 ]
-                       | Some ("zoom-out", _) -> emit store id "pdf-scale" [ change_scale attrs geom.pdf_scale (1. /. 1.1) ]
+                       | Some ("zoom-in", _) -> emit store id "pdf-scale" [ change_scale attrs (page_scale state attrs geom current_page) 1.1 ]
+                       | Some ("zoom-out", _) -> emit store id "pdf-scale" [ change_scale attrs (page_scale state attrs geom current_page) (1. /. 1.1) ]
                        | Some ("auto-fit", _) -> emit store id "pdf-scale" [ "\"scale\":\"auto\"" ]
                        | Some ("next", _) when current_page < state.page_count ->
                            emit_fields id attrs "pdf-page" [ "page", `Int (current_page + 1) ]
@@ -1716,7 +1721,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                      | None -> ()
                      | Some (page_number, page) ->
                        if attrs.area_mode then begin
-                         match area_png attrs geom page_number page drag.x0 drag.y0 dx dy with
+                         match area_png attrs (page_scale state attrs geom page_number) page_number page drag.x0 drag.y0 dx dy with
                          | Some png ->
                              let nx0, ny0 = pdf_point page ~x:drag.x0 ~y:drag.y0 in
                              let nx1, ny1 = pdf_point page ~x:dx ~y:dy in
@@ -1775,13 +1780,14 @@ let handle_input store ~scale ~rect_of ~hit_path input =
           | Some attrs ->
               let state = state_for id attrs in
               let frame = rect_of id in
-              let geom = geometry (pdf_context scale frame) attrs state frame in
+              let geom = geometry (pdf_context scale frame) attrs frame in
               if state.drag = None && inside geom.content (x *. scale) (y *. scale) then begin
-                sync_zoom state geom;
+                sync_zoom state attrs geom;
                 state.scroll_x <- Float.max 0. (state.scroll_x +. dx *. scale);
                 state.scroll_y <- state.scroll_y -. dy *. scale;
                 normalize_scroll state attrs geom;
                 let pages = pages_in_view state attrs geom in
+                remember_anchor_scale state attrs geom;
                 let horizontal_max =
                   List.fold_left (fun limit (_, page) -> Float.max limit (horizontal_limit geom page)) 0. pages
                 in
