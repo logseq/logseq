@@ -23,6 +23,7 @@
    [logseq.db :as ldb]
    [logseq.db-sync.order :as sync-order]
    [logseq.db-sync.tx-sanitize :as tx-sanitize]
+   [logseq.db.common.delete-blocks :as delete-blocks]
    [logseq.db.common.entity-plus :as entity-plus]
    [logseq.db.common.normalize :as db-normalize]
    [logseq.db.sqlite.util :as sqlite-util]
@@ -1104,23 +1105,26 @@
 
 (defn- expand-block-retracts-to-descendants
   [db tx-data]
-  (let [explicit-retracts (->> tx-data
-                               (keep (fn [item]
-                                       (when (and (retract-entity-op? item)
-                                                  (block-ref? (second item)))
-                                         (some-> (block-entity db (second item)) :db/id))))
-                               set)]
+  (let [roots (into {}
+                    (keep (fn [item]
+                            (when (retract-entity-op? item)
+                              (let [ref (second item)]
+                                (when-let [entity (block-entity db ref)]
+                                  [ref entity])))))
+                    tx-data)
+        explicit-retracts (into #{} (map :db/id) (vals roots))
+        descendants-by-ref (update-vals roots
+                                        #(into [] (remove (comp explicit-retracts :db/id))
+                                               (block-descendants %)))
+        candidates (into #{} (comp cat (map :db/id)) (vals descendants-by-ref))
+        detached (set (delete-blocks/detached-ids db tx-data candidates))]
     (mapcat
      (fn [item]
-       (if (and (retract-entity-op? item)
-                (block-ref? (second item))
-                (block-entity db (second item)))
-         (let [root (block-entity db (second item))]
-           (concat (->> (block-descendants root)
-                        (remove #(contains? explicit-retracts (:db/id %)))
-                        (map (fn [entity]
-                               [:db/retractEntity (block-entity-ref entity)])))
-                   [item]))
+       (if (retract-entity-op? item)
+         (concat (->> (get descendants-by-ref (second item))
+                      (filter (comp detached :db/id))
+                      (map (fn [entity] [:db/retractEntity (block-entity-ref entity)])))
+                 [item])
          [item]))
      tx-data)))
 
