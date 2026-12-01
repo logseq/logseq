@@ -29,6 +29,7 @@ let () =
      && Option.bind offset (fun offset ->
          Edit_runs.math_caret source ~tex ~display:true ~offset)
         = Some (String.length "😀 **$$\\frac{x}{")
+     && Edit_runs.math_caret ~block:true tex ~tex ~display:true ~offset:9 = Some 9
      && hit "x_1^2" "1" = Some 2 && hit "x_1^2" "2" = Some 4
      && hit "x+x" "x" = None && hit "\\alpha+z" "z" = None
      && hit ~x_in_glyph:0.53 "f(x)" "f" = None

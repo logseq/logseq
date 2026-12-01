@@ -719,15 +719,12 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
             | Some origin -> Runtime.reload_origin_current origin
             | None -> false
           in
-          (* A click on web-rendered math is a coordinate in the rendered
-             representation, not in the raw source that replaces it. Native
-             math already presents raw TeX, so its click coordinate remains
-             meaningful there. *)
+          let math_block = b.Model.block_display_type = Some "math" in
+          (* Native preserves its usual click mapping where there is no
+             glyph hit. Web opens the bare source at the default caret. *)
           let click =
-            match click, b.Model.block_display_type with
-            | Some _, Some "math"
-              when not (Ui_services.env_native_block_controls ()) -> None
-            | _ -> click
+            if math_block && not (Ui_services.env_native_block_controls ())
+            then None else click
           in
           let p =
             (let* buffer = Ops.title_on_entry uuid (display_title uuid) in
@@ -736,7 +733,7 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
             let caret = if caret = -1 then String.length buffer else caret in
             let caret, click =
               match Option.bind math (fun (tex, display, offset) ->
-                Edit_runs.math_caret buffer ~tex ~display ~offset) with
+                Edit_runs.math_caret ~block:math_block buffer ~tex ~display ~offset) with
               | Some offset -> offset, None
               | None -> caret, click
             in

@@ -119,10 +119,11 @@ let runs s : run list =
   merge_plains (List.rev (seg [] sb 0 (String.length s) ~cls:""))
 
 (* Math hits carry ASCII TeX offsets. Add them to the source run's byte offset. *)
-let math_caret source ~tex ~display ~offset =
+let math_caret ?(block = false) source ~tex ~display ~offset =
   let delim = if display then "$$" else "$" in
   let token = delim ^ tex ^ delim in
   if offset < 0 || offset >= String.length tex then None
+  else if block then (if source = tex then Some offset else None)
   else
     match List.filter (fun run -> run.kind = Atomic && run.text = token) (runs source) with
     | [ run ] -> Some (run.start_off + String.length delim + offset)
