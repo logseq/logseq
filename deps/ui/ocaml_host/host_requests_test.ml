@@ -13931,11 +13931,17 @@ let () =
      func count(values []int) int {\n\
        // len string\n\
        _ = \"len\"\n\
+       _ = make([]int, 0)\n\
+       _ = new(struct{})\n\
+       goto len\n\
+     len:\n\
        return len(append(values, minimum(values)))\n\
      }" in
   let expected = ["Name", "property"; "string", "keyword"; "count", "variable";
                   "int", "keyword"; "int", "keyword"; "// len string", "comment";
-                  "\"len\"", "string"; "len", "atom"; "append", "atom";
+                  "\"len\"", "string"; "make", "atom"; "int", "keyword";
+                  "new", "atom"; "len", "atom"; "len", "atom";
+                  "len", "atom"; "append", "atom";
                   "minimum", "variable"] in
   List.iter (fun (language, source) ->
     let state = State.Editor_state.create
