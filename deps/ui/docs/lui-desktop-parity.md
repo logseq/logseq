@@ -143,6 +143,55 @@ continues to manage the standard controls in fullscreen. After fullscreen
 exit, both the baseline and candidate had a 66px gap above the app header.
 The candidate kept the buttons aligned with the header in that state.
 
+### Compact headings and sidebar text
+
+The follow-up compared signed macOS SDL 3.4.20/Metal builds at
+1280 × 960 and 1× scale on separate copies of the same outline fixture.
+The baseline was Logseq `1050289b09`, and the candidate was
+`214a6378d0`. Both native builds used LUI `fc489ea6`. Chromium master
+used `08b9489ecf`.
+
+| Sample | Native before | Native after | Chromium master |
+| --- | --- | --- | --- |
+| H3 row / content / heading height | 28 / 24 / 22 px | 28 / 24 / 24 px | 28 / 24 / 24 px |
+| Plain h3 ink bounds (top / bottom, exclusive bottom) | 551 / 570 px | 550 / 570 px | 550 / 570 px |
+| Bold word width in mixed h2 / h3 | 95 / 77 px | 98 / 79 px | 98.42 / 78.73 px |
+| Ink gaps, light | 23 / 15 / 23 / 11 px | 22 / 15 / 22 / 11 px | 22 / 14 / 23 / 11 px |
+| Ink gaps, dark | 22 / 15 / 23 / 11 px | 22 / 14 / 22 / 11 px | 22 / 14 / 23 / 11 px |
+| Pages text peak sRGB, light | (68, 68, 68) | (51, 56, 68) | (51, 56, 68) |
+| Pages text peak sRGB, dark | (132, 156, 159) | (194, 204, 207) | (194, 204, 207) |
+| Pages normalized coverage, light | 180.744 | 180.229 | 158.899 |
+| Pages normalized coverage, dark | 197.169 | 214.950 | 159.124 |
+
+Gap order is mixed h2 to h3, mixed h3 to h2, plain h2 to h3, and an
+ordinary-text control. Bounds use a 10-channel-value threshold against
+the local backdrop. All three h2 rules stayed at y=341 / 479 / 533 px.
+The 24px minimum applies to compact block heading carriers (h3–h6).
+Chromium refactor measured 23.03125px before and 24px after for
+plain and mixed h3 carriers. Its ink gaps stayed at 22 / 14 / 23 / 11 px
+in both themes. The raw heading path supplies a pixel length so both
+the Web and native layout engines accept it.
+Chromium resolves `bolder` inside a weight-600 heading to 900. In a
+controlled Chromium refactor run, forcing that run to 700 moved the
+mixed h3 ink top down by 1px and reduced the bold word width by 2.61px.
+The native bundle includes Inter Black and Black Italic decoded from the
+`inter-ui@4.1.1` Web assets.
+
+The Pages label now uses the same theme foreground token as Web. Its
+effective peak color matches in both themes after row opacity. Normal
+and active states retain 0.8 opacity, and hover raises it to 1.
+Clicking Pages opens the list and keeps the active background after
+the pointer leaves. The
+contrast-normalized coverage (the sum of estimated per-pixel ink
+opacity) remains higher on macOS and moves farther from Chromium in dark
+mode. The SDL compositor still paints cached bitmap masks shaped and
+rasterized by the platform text backend. On macOS, the CoreText atlas
+uses shade buckets and a reference backdrop, while Chromium rasterizes
+and composites text through its browser pipeline. Glyph coverage and
+pixel snapping can differ at matching styles, so the remaining gaps
+and coverage values describe this fixture at 1×. Linux and Windows
+were outside this runtime comparison.
+
 ## Additional runtime smoke results after the fixes
 
 Passed:
