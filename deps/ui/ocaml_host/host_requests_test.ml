@@ -1436,7 +1436,7 @@ let () = with_test_entry (fun () ->
   print_endline "native keychain completion and Unicode account: OK")
 
 let test_display_math () =
-  let measure_title source =
+  let measure_title ?(check_emphasis = false) source =
     let store = Lui_store.create () in
     let backend =
       { backend_profile = profile MacOS GenericHost
@@ -1458,24 +1458,34 @@ let test_display_math () =
       Lui_layout.sync ~width:600. ~height:300.
         ~measure:(fun _ text _ _ ->
           Some (float_of_int (String.length text) *. 8., 24.)) layout store;
-      let rect prop matches =
-        List.find_map (fun id ->
+      let find prop matches =
+        List.find (fun id ->
           match Lui_store.string_prop store id prop with
-          | Some value when matches value -> Lui_layout.rect layout id
-          | _ -> None) (Lui_store.preorder store) |> Option.get
+          | Some value -> matches value
+          | None -> false) (Lui_store.preorder store)
       in
-      let text content = rect "text" (fun value -> String.trim value = content) in
-      text "before", rect "url" (String.starts_with ~prefix:"logseq-math:"), text "after")
+      let rect id = Option.get (Lui_layout.rect layout id) in
+      let text content =
+        let id = find "text" (fun value -> String.trim value = content) in
+        if check_emphasis then
+          check ("Surrounding text should retain bold, italic and underline: " ^ content)
+            (Text_engine.inherited_weight store id = Some 700
+             && Text_engine.inherited_str store id "font-style" = Some "italic"
+             && Text_engine.inherited_str store id "text-decoration" = Some "underline");
+        rect id
+      in
+      text "before", rect (find "url" (String.starts_with ~prefix:"logseq-math:")), text "after")
   in
-  List.iter (fun source ->
-    let before, math, after = measure_title source in
+  List.iter (fun (source, check_emphasis) ->
+    let before, math, after = measure_title ~check_emphasis source in
     check ("Display math should center between the title's text lines: " ^ source)
       (before.y +. before.h <= math.y && math.y +. math.h <= after.y
        && Float.abs (math.x +. math.w /. 2. -. 300.) < 1.))
-    [ "before $$x^2$$ after"
-    ; "before $$x^2$$ after {{youtube M7lc1UVf-VE}}" ];
-  let before, math, after = measure_title "**before $$x^2$$ after**" in
-  check "Display math inside emphasis should preserve the surrounding inline text"
+    [ "before $$x^2$$ after", false
+    ; "before $$x^2$$ after {{youtube M7lc1UVf-VE}}", false
+    ; "**_<u>before $$x^2$$ after</u>_**", true ];
+  let before, math, after = measure_title "**before $x^2$ after**" in
+  check "Inline math inside emphasis should preserve the surrounding inline text"
     (before.x +. before.w <= math.x && math.x +. math.w <= after.x
      && before.w >= 47. && after.w >= 47.)
 
