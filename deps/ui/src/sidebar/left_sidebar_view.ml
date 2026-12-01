@@ -439,15 +439,15 @@ let nav_route ~sched ~class_ ~active ~title ~icon_name ?shortcut hash =
         Ui_services.dom_dispatch "ls:navigate"))
     ()
 
-let tag_nav ~sched ~active_route class_ label titles =
-  match List.assoc_opt class_ titles with
-  | Some title ->
+let tag_nav ~sched ~active_route class_ label uuids =
+  match List.assoc_opt class_ uuids with
+  | Some uuid ->
       Some
         (nav_link ~sched ~key:("tag-" ^ class_) ~class_:("tag-view-nav " ^ class_)
-           ~active:(active_route = Model.Page title)
+           ~active:(active_route = Model.Page uuid)
            ~title:(t label) ~icon_name:"hash"
            ~on_click:(fun () ->
-             Page_ops.after_title_edit (fun () -> Sidebar_state.navigate_to_page title))
+             Page_ops.after_title_edit (fun () -> Sidebar_state.navigate_to_page uuid))
            ())
   | None -> None
 
@@ -462,7 +462,7 @@ let due_count_badge () =
     (Cards_state.Due_count.signal ())
 
 (* active nav per route — cljs sidebar-navigations-loaded *)
-let nav_items ~sched ~active_route (checked, tag_titles) =
+let nav_items ~sched ~active_route (checked, tag_uuids) =
   List.filter_map
     (fun nav ->
       match nav with
@@ -486,9 +486,9 @@ let nav_items ~sched ~active_route (checked, tag_titles) =
             (nav_route ~sched ~class_:all_pages_nav_id
                ~active:(active_route = Model.All_pages) ~title:(t "nav.all-pages/label")
                ~icon_name:"files" "#/all-pages")
-      | "tag/tasks" -> tag_nav ~sched ~active_route "tasks" "nav/tasks" tag_titles
+      | "tag/tasks" -> tag_nav ~sched ~active_route "tasks" "nav/tasks" tag_uuids
       | "tag/assets" ->
-          tag_nav ~sched ~active_route "assets" "nav/assets" tag_titles
+          tag_nav ~sched ~active_route "assets" "nav/assets" tag_uuids
       | _ -> None)
     checked
 
@@ -558,7 +558,7 @@ let nav_group ms st =
                   a.route=b.route && a.graph_config=b.graph_config
                   && checked_a=checked_b && tags_a=tags_b && home_a=home_b
                   && Sidebar_state.home_route_active a home_a = Sidebar_state.home_route_active b home_b)
-                (fun (model : Model.t) checked tag_titles home ->
+                (fun (model : Model.t) checked tag_uuids home ->
                   let route=model.route in
                   column ~key:"navs" ~gap:2 ~margin_top:4
                     ~style_class:"sidebar-navigations"
@@ -597,9 +597,9 @@ let nav_group ms st =
                                 (Router.go_to_journals_target ()))))
                        ())
                     :: nav_items ~sched:ctx.Lui_ui.ui_scheduler ~active_route:route
-                         (checked, tag_titles)
+                         (checked, tag_uuids)
                   ))
-                ms (Signal.value st.Sidebar_state.nav_checked) (Signal.value st.nav_tag_titles)
+                ms (Signal.value st.Sidebar_state.nav_checked) (Signal.value st.nav_tag_uuids)
                   (Signal.value st.home_page)
             ]
         ]

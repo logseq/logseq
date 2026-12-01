@@ -2698,7 +2698,7 @@ let () = with_test_entry (fun () ->
         let state value = Signal.state context.Lui_ui.ui_scheduler value in
         let st : Sidebar_state.t =
           {favorites=state [];home_page=state None;favorite_drop=state None; recents=state []; nav_checked=state [];
-           nav_tag_titles=state []; items=state []; block_sources=Hashtbl.create 8;
+           nav_tag_uuids=state []; items=state []; block_sources=Hashtbl.create 8;
            open_menu=state ""; groups_collapsed=state [];
            left_width=state 246.; right_fraction=state 0.3; viewport_w=state 1440.;
            restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
@@ -6285,7 +6285,7 @@ let () = with_test_entry (fun () ->
         let state value = Signal.state context.Lui_ui.ui_scheduler value in
         let st : Sidebar_state.t =
           {favorites=state [];home_page=state None;favorite_drop=state None; recents=state []; nav_checked=state [];
-           nav_tag_titles=state []; items=state []; block_sources=Hashtbl.create 8;
+           nav_tag_uuids=state []; items=state []; block_sources=Hashtbl.create 8;
            open_menu=state ""; groups_collapsed=state [];
            left_width=state 246.; right_fraction=state 0.3; viewport_w=state 240.;
            restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
@@ -6422,7 +6422,7 @@ let () = with_test_entry (fun () ->
       let state value = Signal.state ctx.Lui_ui.ui_scheduler value in
       let st : Sidebar_state.t =
         {favorites=state [target];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];
-         nav_tag_titles=state [];items=state [];block_sources=Hashtbl.create 8;
+         nav_tag_uuids=state [];items=state [];block_sources=Hashtbl.create 8;
          open_menu=state "";groups_collapsed=state [];
          left_width=state 246.;right_fraction=state 0.3;viewport_w=state 1440.;
          restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
@@ -6932,7 +6932,7 @@ let () = with_test_entry (fun () ->
           Editor_state.ensure context;
           let state value=Signal.state context.Lui_ui.ui_scheduler value in
           let st:Sidebar_state.t={favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];
-            nav_tag_titles=state [];items=state [];block_sources=Hashtbl.create 8;open_menu=state "";groups_collapsed=state [];
+            nav_tag_uuids=state [];items=state [];block_sources=Hashtbl.create 8;open_menu=state "";groups_collapsed=state [];
             left_width=state 246.;right_fraction=state 0.3;viewport_w=state 1000.;
             restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
           sidebar:=Some st;Sidebar_state.st_ref:=Some st;Sidebar_state.model_signal:=Some ms;
@@ -7028,7 +7028,7 @@ let () = with_test_entry (fun () ->
         (fun model () -> model) (fun context model _ ->
           let state value = Signal.state context.Lui_ui.ui_scheduler value in
           let sidebar : Sidebar_state.t =
-            {favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];nav_tag_titles=state [];
+            {favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];nav_tag_uuids=state [];
              items=state [];block_sources=Hashtbl.create 8;open_menu=state "";groups_collapsed=state [];
              left_width=state 246.;right_fraction=state 0.3;viewport_w=state 1140.;
              restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
@@ -12490,7 +12490,7 @@ let () = with_test_entry (fun () ->
           Sidebar_state.model_signal:=Some model_signal;
           let state value = Signal.state ctx.Lui_ui.ui_scheduler value in
           let st : Sidebar_state.t =
-            {favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];nav_tag_titles=state [];
+            {favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];nav_tag_uuids=state [];
              items=state [];block_sources=Hashtbl.create 8;open_menu=state "";groups_collapsed=state [];
              left_width=state 246.;right_fraction=state 0.3;viewport_w=state 800.;
              restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
