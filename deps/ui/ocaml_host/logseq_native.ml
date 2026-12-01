@@ -4361,6 +4361,8 @@ let () =
     let sync_acts = Ui.store_changed ui store in
     if sync_acts <> [] then last_busy := t0;
     apply_actions sync_acts;
+    apply_actions (Ui.tick_toasts ui store
+      ~pointer_in_window:(Sdl.has_mouse_focus !win) ~now_ms:(perf_s () *. 1000.));
     (* store_changed's dead-focus cleanup may have cleared Ui.focused
        for a remounted ed-sink with no batch pending to re-arm it *)
     let webview_focused = Host_webviews.has_keyboard_focus webviews in
@@ -4588,6 +4590,11 @@ let () =
           | None -> timeout
           | Some _ -> min timeout
               (max 1 (int_of_float (ceil ((!caret_blink_deadline -. now) *. 1000.)))) in
+        let deadline = Ui.next_input_deadline ui in
+        let timeout =
+          if Float.is_finite deadline then
+            min timeout (max 1 (int_of_float (ceil (deadline -. now *. 1000.))))
+          else timeout in
         ignore (wait_event_timeout timeout)
     | None when not vsync ->
         frame_deadline := Renderer_metrics.next_deadline ~previous:!frame_deadline ~now;
