@@ -174,6 +174,8 @@ type per_file_state =
   { pfs_page_names_to_uuids : (string, string) Hashtbl.t
   ; pfs_classes_tx : BM.t list ref }
 
+exception Import_cancelled
+
 type options =
   { user_options : user_options
   ; user_config : (attr * value) list
@@ -210,6 +212,7 @@ type options =
   ; finalize_imported_graph : bool
   ; rpath_key : string
   ; import_watchdog : Import_profile.watchdog option
+  ; import_cancelled : unit -> bool
   ; import_timeout_ms : int option
   ; import_heartbeat_ms : int option
   ; default_config : (attr * value) list
@@ -254,6 +257,7 @@ let default_options () : options =
   ; finalize_imported_graph = true
   ; rpath_key = "path"
   ; import_watchdog = None
+  ; import_cancelled = (fun () -> false)
   ; import_timeout_ms = None
   ; import_heartbeat_ms = None
   ; default_config = []
@@ -6005,8 +6009,12 @@ let add_file_to_db_graph (conn : conn) (file : string) (content : string)
 (* (export-doc-file file conn {:keys [notify-user set-ui-state <read-file
    <get-file-stat <export-file] :as options}) — reads the file, stamps
    file-created/updated timestamps from the stat, then exports *)
+let check_import_cancelled (options : options) : unit =
+  if options.import_cancelled () then raise Import_cancelled
+
 let export_doc_file (file : BM.t) (conn : conn) (options : options)
     : BM.t option Eff.t =
+  check_import_cancelled options;
   let path = Option.value ~default:"" (get_string file "path") in
   let idx =
     match getv file "idx" with
@@ -6102,7 +6110,7 @@ let export_doc_file (file : BM.t) (conn : conn) (options : options)
 let rec seq_eff (f : 'a -> unit Eff.t) (xs : 'a list) : unit Eff.t =
   match xs with
   | [] -> Eff.pure ()
-  | x :: rest -> f x >>= fun () -> seq_eff f rest
+  | x :: rest -> Eff.sleep 0. >>= fun () -> f x >>= fun () -> seq_eff f rest
 
 (* export-doc-files *)
 let export_doc_files (conn : conn) (raw_doc_files : BM.t list)
@@ -6463,6 +6471,7 @@ let read_and_copy_asset_files (asset_files_in : BM.t list)
     List.mapi (fun i f -> BM.put f "idx" (Int64 (Int64.of_int i))) assets
   in
   let read_and_copy (file : BM.t) : unit Eff.t =
+    check_import_cancelled options;
     let path = Option.value ~default:"" (get_string file "path") in
     let idx =
       match getv file "idx" with Some (Int64 i) -> Option.value (Datascript.Util.int64_to_int i) ~default:0 | _ -> 0
@@ -6751,6 +6760,7 @@ let export_file_graph_steps (conn : conn) (config : (attr * value) list)
   import_progress doc_options [ ("step", kw "logseq-files") ];
   export_logseq_files conn partitioned.pf_logseq_files options
   >>= fun () ->
+  check_import_cancelled options;
   import_progress doc_options [ ("step", kw "assets") ];
   (match options.read_and_copy_asset with
    | Some rc ->
@@ -6763,12 +6773,14 @@ let export_file_graph_steps (conn : conn) (config : (attr * value) list)
        ; import_watchdog = options.import_watchdog }
    | None -> Eff.pure ())
   >>= fun () ->
+  check_import_cancelled options;
   import_progress doc_options
     [ ("step", kw "doc-files")
     ; ("total-files", Int64 (Int64.of_int (List.length partitioned.pf_doc_files))) ];
   export_doc_files conn partitioned.pf_doc_files
     { doc_options with finalize_imported_graph = false }
   >>= fun _ ->
+  check_import_cancelled options;
   Gp_exporter_finalize.set_finishing_import_ui options.set_ui_state;
   import_progress doc_options [ ("step", kw "favorites") ];
   export_favorites_from_config_edn conn config options;

@@ -63,6 +63,48 @@ let finish_import repo =
       ignore (Graphs_ops.refresh ());
       ignore (Graphs_ops.navigate_journal repo))
 
+
+type import_activity =
+  { active_repo : string
+  ; cancel_requested : bool }
+
+let active_import_cell : import_activity option Signal.state option ref = ref None
+let import_cancellations : (string, unit) Hashtbl.t = Hashtbl.create 4
+
+let active_import_st ctx =
+  match !active_import_cell with
+  | Some st -> st
+  | None ->
+      let st = Signal.state ctx.Lui_ui.ui_scheduler None in
+      active_import_cell := Some st;
+      st
+
+let set_active_import value =
+  match !active_import_cell with
+  | Some st -> Signal.set st value; Runtime.flush ()
+  | None -> ()
+
+let clear_active_import repo =
+  match !active_import_cell with
+  | Some st ->
+      (match Signal.get_state st with
+       | Some activity when activity.active_repo = repo -> set_active_import None
+       | _ -> ())
+  | None -> ()
+
+let cancel_file_graph_import ctx repo =
+  match Signal.get_state (active_import_st ctx) with
+  | Some activity when activity.active_repo = repo && not activity.cancel_requested ->
+      set_active_import (Some { activity with cancel_requested = true });
+      Hashtbl.replace import_cancellations repo ();
+      ignore
+        (Js.Promise.catch
+           (fun error ->
+              Ui_services.log_error ("Import cancellation failed", error);
+              Js.Promise.resolve Wire.Nil)
+           (Runtime.invoke1 "thread-api/cancel-import-file-graph" (Wire.String repo)))
+  | _ -> ()
+
 (* name prompt -> validate -> run import; `run` resolves true only when
    the import actually landed (it may toast a local error itself) *)
 let ask_name_and_run ?(restored=false) run =
@@ -244,6 +286,8 @@ let run_file_graph_import repo files =
         let rec read_files acc = function
           | [] -> Js.Promise.resolve (List.rev acc)
           | ((path, _) as file) :: rest ->
+              if Hashtbl.mem import_cancellations repo then
+                import_error "Import cancelled";
               stage := "read " ^ path;
               let* item = file_item file in
               read_files (item :: acc) rest
@@ -255,6 +299,8 @@ let run_file_graph_import repo files =
         stage := "create graph";
         attaching := true;
         let* _ = Graph.create_graph ~background:true (Graphs_ops.short_name repo) in
+        if Hashtbl.mem import_cancellations repo then
+          import_error "Import cancelled";
         stage := "import worker files";
         let* result =
           Runtime.invoke "thread-api/import-file-graph"
@@ -292,9 +338,12 @@ let run_file_graph_import repo files =
         Js.Promise.resolve false
   in
   run |> Js.Promise.catch (fun _error ->
-      Ui_services.log_error_message ("directory import failed during " ^ !stage);
-      if !invalid_config then Toast.error (T.t "import/invalid-edn-file")
-      else Toast.error (T.t "import/import-error");
+      let cancelled = Hashtbl.mem import_cancellations repo in
+      if not cancelled then begin
+        Ui_services.log_error_message ("directory import failed during " ^ !stage);
+        if !invalid_config then Toast.error (T.t "import/invalid-edn-file")
+        else Toast.error (T.t "import/import-error")
+      end;
       let cleanup =
         if !attaching then
           Runtime.invoke2 "thread-api/unsafe-unlink-db" (Wire.String repo)
@@ -323,7 +372,12 @@ let import_file_graph repo files =
     Js.Promise.resolve false
   end else begin
     Hashtbl.add importing_file_graphs repo ();
-    let release () = Hashtbl.remove importing_file_graphs repo in
+    set_active_import (Some { active_repo = repo; cancel_requested = false });
+    let release () =
+      Hashtbl.remove importing_file_graphs repo;
+      Hashtbl.remove import_cancellations repo;
+      clear_active_import repo
+    in
     (let* result = run_file_graph_import repo files in
      release ();
      Js.Promise.resolve result)
@@ -501,7 +555,8 @@ let desktop_font viewport large compact element =
   Ui_parts.string_prop Lui_protocol.FontSize
     ~value:(reactive (fun width -> if width>=1024. then large else compact) viewport) element
 
-let article viewport =
+let article viewport ctx =
+  let active_import = Signal.value (active_import_st ctx) in
   column ~key:"import" ~accessibility_identifier:"import-options"
     ~padding_vertical:64 ~padding_horizontal:32 ~corner_radius:20 ~cross:`stretch
     ~background:"var(--lx-gray-03, var(--ls-tertiary-background-color, var(--rx-gray-03)))"
@@ -521,7 +576,34 @@ let article viewport =
                     ~font_weight:400 ~margin:0 ~text_alignment:`center
                     ~value:(T.t "onboarding.import/desc") []))) ])
     ; column ~key:"choices" ~accessibility_identifier:"import-choices"
-        ~padding_vertical:20 ~cross:`stretch (items viewport) ]
+        ~padding_vertical:20 ~cross:`stretch (items viewport)
+    ; if_ ~test:(reactive (fun activity -> activity <> None) active_import)
+        (row ~key:"import-active" ~accessibility_identifier:"import-active"
+           ~main:`space_between ~cross:`center ~gap:12 ~padding:12
+           ~margin_horizontal:8 ~margin_bottom:10 ~corner_radius:12
+           ~background:"var(--lx-gray-06, var(--ls-quaternary-background-color, var(--rx-gray-06)))"
+           [ text ~key:"import-active-label" ~as_:`Small
+               ~value:(reactive
+                  (fun activity ->
+                     match activity with
+                     | Some activity when activity.cancel_requested -> T.t "import/loading"
+                     | Some _ -> T.t "import/loading"
+                     | None -> "")
+                  active_import)
+               []
+           ; Ui_components.button ~key:"import-cancel" ~variant:`outline ~size:`sm
+               ~text:(T.t "ui/cancel")
+               ~disabled:(reactive
+                  (fun activity ->
+                     match activity with
+                     | Some activity -> activity.cancel_requested
+                     | None -> false)
+                  active_import)
+               ~on_press:(fun _ ->
+                 match Signal.get_state (active_import_st ctx) with
+                 | Some activity -> cancel_file_graph_import ctx activity.active_repo
+                 | None -> ())
+               [] ]) ]
 
 let view () : t =
  fun ctx parent ->
@@ -539,10 +621,10 @@ let view () : t =
               (heading ~key:"subtitle" ~level:`h2 ~as_:`H2
                 ~font_weight:400 ~line_height:"1.5" ~margin_top:20 ~margin_bottom:40
                 ~text_alignment:`center ~value:(T.t "onboarding.import-option/desc") []))
-        ; article viewport ]) ctx parent
+        ; article viewport ctx ]) ctx parent
 
 let body (_ms : Model.t Signal.signal) : t =
  fun ctx parent ->
   let viewport=Ui_services.viewport_width_signal ~scheduler:ctx.Lui_ui.ui_scheduler
     ~scope:ctx.Lui_ui.ui_scope in
-  article viewport ctx parent
+  article viewport ctx ctx parent

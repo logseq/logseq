@@ -445,6 +445,57 @@ let terminal_import_result (run_id : string) (compact : Wire.t) : Wire.t =
     ; ("validation-error-count", string_of_int validation_error_count) ];
   terminal
 
+
+module String_map = Map.Make (String)
+
+type import_cancel_state = Import_active | Import_cancelled
+
+let import_cancel_states = Atomic.make String_map.empty
+
+let update_cancel_state _repo f =
+  let rec loop () =
+    let current = Atomic.get import_cancel_states in
+    let next = f current in
+    if next != current && not (Atomic.compare_and_set import_cancel_states current next) then loop ()
+  in
+  loop ()
+
+let mark_import_active repo =
+  update_cancel_state repo (fun states ->
+      match String_map.find_opt repo states with
+      | Some Import_cancelled -> states
+      | _ -> String_map.add repo Import_active states)
+
+let clear_import_state repo =
+  update_cancel_state repo (fun states -> String_map.remove repo states)
+
+let cancel_import repo =
+  let cancelled = ref false in
+  update_cancel_state repo (fun states ->
+      match String_map.find_opt repo states with
+      | Some Import_active ->
+          cancelled := true;
+          String_map.add repo Import_cancelled states
+      | Some Import_cancelled ->
+          cancelled := true;
+          states
+      | None ->
+          (* Cancellation can win the HTTP race with the import invoke itself.
+             Remember it so the importer observes the request at its first
+             cooperative checkpoint. *)
+          String_map.add repo Import_cancelled states);
+  !cancelled
+
+let import_is_cancelled repo =
+  match String_map.find_opt repo (Atomic.get import_cancel_states) with
+  | Some Import_cancelled -> true
+  | _ -> false
+
+let cancel_import_file_graph (args : Wire.t list) : Wire.t Eff.t =
+  match args with
+  | Wire.String repo :: _ -> Eff.pure (Wire.Bool (cancel_import repo))
+  | _ -> invalid_arg "cancel-import-file-graph expects (repo)"
+
 (* ---- <import-file-graph! ---- *)
 
 let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
@@ -468,9 +519,14 @@ let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
          | _ -> []
        in
        let opts = wire_bm opts_t in
-       let options = options_of_opts repo opts notifications in
-       Gp_exporter.export_file_graph conn conn config_file files options
-       >>= fun result ->
+       let options =
+         let options = options_of_opts repo opts notifications in
+         { options with Gp_exporter.import_cancelled = (fun () -> import_is_cancelled repo) }
+       in
+       mark_import_active repo;
+       Eff.finally
+         (Gp_exporter.export_file_graph conn conn config_file files options
+          >>= fun result ->
        set_import_ui_state [ "graph/importing-state"; "step" ]
          (Keyword "validating");
        set_import_ui_state [ "graph/importing-state"; "label" ]
@@ -478,11 +534,13 @@ let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
        set_import_ui_state [ "graph/importing-state"; "current-page" ]
          Nil;
        let validation = Worker_db_validate.validate_db ~fix:false conn in
-       Eff.pure
-         (terminal_import_result run_id
-            (compact_import_result result (List.rev !notifications)
-               validation)))
+          Eff.pure
+            (terminal_import_result run_id
+               (compact_import_result result (List.rev !notifications)
+                  validation)))
+         (fun () -> clear_import_state repo; Eff.pure ()))
   | _ -> invalid_arg "import-file-graph expects (repo config-file files opts)"
 
 let () =
-  Dispatcher.register "thread-api/import-file-graph" import_file_graph
+  Dispatcher.register "thread-api/import-file-graph" import_file_graph;
+  Dispatcher.register "thread-api/cancel-import-file-graph" cancel_import_file_graph
