@@ -80,7 +80,7 @@ let prepare_bytes ~repo read () =
         ; write = (fun ~name -> Asset_store.write_asset ~repo ~name ~u8)
         ; release = (fun () -> ()) })
 
-let asset_of_source ~upload ~seen ~first (name, prepare) =
+let prepare_asset_source ~upload ~retain (name, prepare) =
   Editor_actions.check_asset_upload upload;
   let repo = upload.Editor_actions.upload_repo in
   let ext = ext_of_name name in
@@ -94,34 +94,14 @@ let asset_of_source ~upload ~seen ~first (name, prepare) =
     match prepared with
     | None -> Js.Promise.resolve None
     | Some asset ->
-        let checksum = asset.checksum in
-        let accept = function
+        retain asset;
+        Editor_actions.check_asset_upload upload;
+        find_by_checksum ~repo asset.checksum (function
           | Some (uuid, t) ->
               if Editor_actions.asset_upload_current upload then
                 Toast.warning (I18n.asset_already_exists t uuid);
               Js.Promise.resolve None
-          | None ->
-              Editor_actions.check_asset_upload upload;
-              let block_id =
-                match first, upload.upload_empty with
-                | true, true -> upload.upload_target
-                | _ -> Platform.random_uuid ()
-              in
-              let* () = asset.write ~name:(block_id ^ "." ^ ext) in
-              Hashtbl.add seen checksum (block_id, title);
-              Js.Promise.resolve
-                (Some
-                   (asset_block_map ~block_id ~title ~ext
-                      ~size:asset.size ~checksum))
-        in
-        let imported = Js.Promise.then_ (fun () ->
-          Editor_actions.check_asset_upload upload;
-          match Hashtbl.find_opt seen checksum with
-          | Some _ as duplicate -> accept duplicate
-          | None -> find_by_checksum ~repo checksum accept) (Js.Promise.resolve ()) in
-        Js.Promise.chain imported
-          (fun block -> asset.release (); Js.Promise.resolve block)
-          (fun error -> asset.release (); Js.Promise.reject error)
+          | None -> Js.Promise.resolve (Some (title, ext, asset)))
 
 (* cljs db-based-save-assets! — target = edit block when it exists, else
    current page, else today's journal *)
@@ -130,23 +110,52 @@ let upload_sources ?upload sources =
     | None -> Editor_actions.capture_asset_upload () in
   match upload with
   | Some upload when sources <> [] && Editor_actions.asset_upload_current upload ->
-    let seen = Hashtbl.create 8 in
-    let rec go acc = function
+    let retained = ref [] in
+    let retain asset = retained := asset :: !retained in
+    let release () = List.iter (fun asset -> asset.release ()) !retained in
+    let rec prepare acc = function
       | [] -> Js.Promise.resolve (List.rev acc)
       | source :: tl ->
-          let* v = asset_of_source ~upload ~seen ~first:(acc = []) source in
-          (match v with
-           | Some b -> go (b :: acc) tl
-           | None -> go acc tl)
+          let* candidate = prepare_asset_source ~upload ~retain source in
+          let acc = match candidate with Some asset -> asset :: acc | None -> acc in
+          prepare acc tl
     in
-        (let* blocks = go [] sources in
-         Editor_actions.commit_uploaded_assets upload blocks)
-        |> Js.Promise.catch (fun error ->
-             Ui_services.log_error ("Asset upload failed", error);
-             if Editor_actions.asset_upload_current upload then
-               Toast.error (I18n.t1 "ui/error-boundary-error" "asset-upload:failed");
-             Js.Promise.resolve ())
-        |> ignore
+    let write candidates refreshed =
+      let seen = Hashtbl.create 8 in
+      let rec loop acc = function
+        | [] -> Js.Promise.resolve (List.rev acc)
+        | (title, ext, asset) :: rest ->
+            let checksum = asset.checksum in
+            match Hashtbl.find_opt seen checksum with
+            | Some (uuid, previous_title) ->
+                Toast.warning (I18n.asset_already_exists previous_title uuid);
+                loop acc rest
+            | None ->
+                let block_id =
+                  if acc = [] && refreshed.Editor_actions.upload_empty
+                  then refreshed.upload_target else Platform.random_uuid () in
+                let* () = asset.write ~name:(block_id ^ "." ^ ext) in
+                Hashtbl.add seen checksum (block_id, title);
+                let block = asset_block_map ~block_id ~title ~ext ~size:asset.size ~checksum in
+                loop (block :: acc) rest
+      in
+      loop [] candidates
+    in
+    let imported = Js.Promise.then_ (fun () ->
+      let* candidates = prepare [] sources in
+      match candidates with
+      | [] -> Js.Promise.resolve ()
+      | _ -> Editor_actions.commit_prepared_asset_upload upload (write candidates))
+        (Js.Promise.resolve ()) in
+    Js.Promise.chain imported
+      (fun () -> release (); Js.Promise.resolve ())
+      (fun error ->
+        release ();
+        Ui_services.log_error ("Asset upload failed", error);
+        if Editor_actions.asset_upload_current upload then
+          Toast.error (I18n.t1 "ui/error-boundary-error" "asset-upload:failed");
+        Js.Promise.resolve ())
+    |> ignore
   | _ -> ()
 
 let upload_paths ?upload paths =
