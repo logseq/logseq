@@ -849,6 +849,7 @@ let cm ?key ?(uuid = "") ?(lang = "") ?(value = "") ?(read_only = false)
     | Some p ->
         let node = editor context (Some p) in
         if native then begin
+          Lui_ui.focus_shadow context node "none";
           Lui_ui.font_family context node "Fira Code, Monaco, Menlo, Consolas, monospace";
           Lui_ui.font_size context node "14px";
           Lui_ui.line_height context node "1.45";
