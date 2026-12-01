@@ -38,6 +38,8 @@ def main():
 
     for page in ("Home", "Alpha", "Beta"):
         run("upsert", "page", "--page", page)
+    # Keep Alpha available for later UUID checks after the last link is removed.
+    run("upsert", "block", "--target-page", "Alpha", "--content", "Fixture page content")
     block_id = run("upsert", "block", "--target-page", "Home", "--content",
                    "Note on [[Alpha]] and [[Beta]]")["result"][0]
     block_uuid = query(f"[:find ?uuid . :where [{block_id} :block/uuid ?uuid]]")

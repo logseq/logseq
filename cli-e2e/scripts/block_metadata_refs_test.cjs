@@ -82,6 +82,8 @@ test('CLI metadata writes preserve named links, backlinks and recurring journal 
   async function main() {
     await command('graph', 'create');
     for (const name of ['Home', 'Alpha', 'Beta', 'T1', 'T2']) await command('upsert', 'page', '--page', name);
+    // Backlink checks need these targets after their last content link is removed.
+    for (const name of ['Alpha', 'Beta']) await command('upsert', 'block', '--target-page', name, '--content', 'Fixture page content');
     for (const name of ['Topic', 'Topic2']) await command('upsert', 'tag', '--name', name);
     for (const name of ['p1', 'p2']) await command('upsert', 'property', '--name', name, '--type', 'node');
     await refreshServer();
