@@ -301,13 +301,19 @@ the title width from 265 to 258 and back to 265 px alongside the sidebar and
 outline. The restored 1280×960 screenshot matched the starting PNG
 byte-for-byte.
 
-A same-binary comparison of three matched drag passes flagged scaling in
-3 of 2,222 frames on the default path and 660 of 2,247 frames with a scratch
-Core Animation transaction-based presentation path. One experimental
-capture still showed a 310 px title at about 655 ms after mouse-up even
-though the window was back at 1280×960. Both paths eventually restored the
-same idle frame. The experiment was discarded, and the presentation timing
-of the original one-frame stretch remains unresolved.
+A same-binary comparison scanned three matched drag passes. It measured
+ink bounding boxes below grayscale level 105 in fixed crops of the title,
+Pages label and outline guide. Relative to the idle capture, a scaling
+candidate required a title width change of at least 2 px plus either a
+title-top or Pages width/top change of at least 1 px or a guide width
+change of at least 2 px. This flagged 3 of 2,222 default frames and 197 of
+2,247 frames with a scratch Core Animation transaction-based presentation
+path. A crop had no detectable ink in another 463 experimental frames.
+
+One experimental capture still showed a 310 px title at about 655 ms
+after mouse-up even though the window was back at 1280×960. Both paths
+eventually restored the same idle frame. The experiment was discarded, and
+the presentation timing of the original one-frame stretch remains unresolved.
 
 ## Additional runtime smoke results after the fixes
 
