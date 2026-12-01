@@ -218,6 +218,7 @@ let download_remote ~name ~uuid ~e2ee =
       Rtc_ops.download repo uuid e2ee) in
   if not ok then Js.Promise.resolve ()
   else begin
+    add_repo repo;
     let* _ = list_remote_graphs () in
     let* () = navigate_journal repo in
     Rtc_ops.start repo;
