@@ -61,6 +61,48 @@ let remove_block_path_refs (db : db) : Wire.t list =
 let missing_internal_page_parent_orders (db : db) : Wire.t list =
   List.map wire_map (Db_order.missing_internal_page_parent_order_tx db)
 
+let repair_journal_titles_and_names (db : db) : Wire.t list =
+  let formatter = Ldb.journal_title_format db in
+  let proposed = Hashtbl.create 16 in
+  datoms db Aevt ~a:"block/journal-day" ()
+  |> Seq.iter (fun d ->
+         match Ldb.ent_of_id db d.e, d.v with
+         | Some page, Int64 day when Ldb.is_journal page ->
+             let day = Util.int64_to_int_exn "journal day" day in
+             let title = Ldb.journal_title_of_day day formatter in
+             Hashtbl.replace proposed d.e (page, title, Ldb.page_name_sanity_lc title)
+         | _ -> ());
+  let rec remove_occupied_names () =
+    let blocked =
+      Hashtbl.fold
+        (fun id (_, _, name) blocked ->
+           let occupied =
+             datoms db Avet ~a:"block/name" ~v:(String name) ()
+             |> Seq.exists (fun d ->
+                    d.e <> id
+                    && (match Hashtbl.find_opt proposed d.e with
+                        | Some (_, _, other) -> other = name
+                        | None -> true))
+           in
+           if occupied then id :: blocked else blocked)
+        proposed []
+    in
+    match blocked with
+    | [] -> ()
+    | _ ->
+        List.iter (Hashtbl.remove proposed) blocked;
+        remove_occupied_names ()
+  in
+  remove_occupied_names ();
+  Hashtbl.fold
+    (fun id (page, title, name) tx ->
+       List.fold_left
+         (fun tx (attr, value) ->
+            if Ldb.string_value page attr = Some value then tx
+            else Wire.Array [ Wire.keyword "db/add"; Wire.Int id; Wire.keyword attr; Wire.String value ] :: tx)
+         tx [ "block/title", title; "block/name", name ])
+    proposed []
+
 (* db-migrate/remove-position-property-from-url-properties *)
 let remove_position_property_from_url_properties (db : db) : Wire.t list =
   List.of_seq
@@ -293,7 +335,8 @@ let schema_version_updates : (string * update_spec) list =
             missing_internal_page_parent_orders) ()
   ; "65.35", update ~delete_properties:
       [ "block/scheduled"; "block/deadline"; "block/marker"; "block/priority"
-      ; "block/properties-text-values"; "block/invalid-properties" ] () ]
+      ; "block/properties-text-values"; "block/invalid-properties" ] ()
+  ; "65.36", update ~fix:("repair-journal-titles-and-names", repair_journal_titles_and_names) () ]
 
 (* cljs (sqlite-create-graph/build-db-initial-data config-content) restricted
    to what ensure-built-in-data-exists! consumes: the seed entity maps
