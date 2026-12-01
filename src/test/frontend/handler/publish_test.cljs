@@ -11,6 +11,33 @@
   (is (= "image/jxl" (#'publish-handler/asset-content-type "jxl")))
   (is (= "image/jxl" (#'publish-handler/asset-content-type "JXL"))))
 
+(deftest image-variant-manifest-follows-upload-responses
+  (async done
+    (let [asset "22222222-2222-2222-2222-222222222222"
+          uploads [{:asset_uuid asset :width 800}
+                   {:asset_uuid (str asset "@1024") :variant 1024 :width 512}
+                   {:asset_uuid (str asset "@1600") :variant 1600 :width 800}]
+          attempt (fn [rejected]
+                    (let [raw-uploads (atom 0)]
+                      (p/with-redefs [config/publish-api-base (constantly "https://publish.example")
+                                      js/fetch (fn [_ opts]
+                                                 (let [meta (js/JSON.parse
+                                                             (aget (.-headers opts) "x-asset-meta"))]
+                                                   (p/resolved (js/Response. nil
+                                                                 #js {:status (if (= rejected (.-asset_uuid meta))
+                                                                                500
+                                                                                200)}))))]
+                        (p/let [entry (#'publish-handler/<upload-image-variants!
+                                       "graph" nil asset uploads
+                                       #(p/resolved (swap! raw-uploads inc)))]
+                          [entry @raw-uploads]))))]
+      (-> (p/let [variant-failed (attempt (str asset "@1600"))
+                  base-failed (attempt asset)]
+            (is (= [[asset {"base" 800 1024 512}] 0] variant-failed))
+            (is (= [[asset {1024 512 1600 800}] 1] base-failed)))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally done)))))
+
 (deftest upload-custom-publish-assets-reads-files-through-worker-test
   (async done
     (let [repo "logseq_db_publish_worker"
