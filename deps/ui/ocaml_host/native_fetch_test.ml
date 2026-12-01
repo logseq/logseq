@@ -63,8 +63,26 @@ let test_publish_image_uploads () =
         let datom attr value = Array [Int 1; kw attr; value; Int 1; Bool true] in
         Map [kw "datoms", Array [datom "block/uuid" (Uuid uuid);
           datom "logseq.property.asset/type" (String "png")]] in
-      let pixels = Bytes.make (2048 * 8 * 4) '\255' in
+      let tagged = not Host_platform.is_macos && not Sys.win32 in
+      let color = if tagged then "\180\075\055\255" else "\255\255\255\255" in
+      let pixels = Bytes.init (2048 * 8 * 4) (fun i -> color.[i mod 4]) in
       let original = Host_png.encode_compressed ~w:2048 ~h:8 pixels in
+      let original =
+        if not tagged then original else
+          (* A deflated Display P3 ICC profile. In sRGB, (180, 75, 55) becomes
+             (195, 66, 46). The color difference detects ignored profiles. *)
+          let profile = Transit.base64_decode
+              "eJx1kD1IQlEUx3+pYaQRkURDg4NFQ0FfUEMN6WCEhFlBVos+vwKfPd5TwrmlMWhtKYK2qFEabHQMglqi9miIgpaQ23kZ\
+                GJHncu/58T/nf7n3gGMhr+mWawz0QtGMhYP+9fiG3/2Mlzba6WM8oVnGfDQaoWV83EmvxO2ofVfrvn/Dk0pbGrR1CE9p\
+                hlkUnhWO7BYNm/eFfVoukRI+Eh4x5YHCNVtPNvjB5myDX202V2MhcLiE/dlfnPzFWs7UhQPCAT1f0n7eY//Emy6srUju\
+                lz1AjDBB/CQpsU2eIqOSCy08Y9+eJXbEoclpUMaU/iw5cY6IWsIiLTkjelpWnrI987+ztDKTE43bvUFof1TqfRDch1A/\
+                UOrzWKn6CTjl79eFpn/vCeaqSqmrpjY8Az0eqFWa2mIVLqehs2IkzMS35JTtyGTg7Qy64tB7I/XNxpx+6pz7YPkFQvdw\
+                cQpD0t+99QVVFmkt" in
+          let chunk = Buffer.create 400 in
+          Host_png.chunk chunk "iCCP" (Bytes.of_string ("Display P3\000\000" ^ profile));
+          String.sub original 0 33 ^ Buffer.contents chunk ^
+            String.sub original 33 (String.length original - 33)
+      in
       ignore (Asset_store.write_asset ~repo ~name ~u8:(Bytes.of_string original));
       let response, requests = with_server ~requests:3 (fun _ _ _ -> 200,"","")
           (fun base -> await (Publish_view.upload_page_assets ~repo ~base ~token:None
@@ -82,6 +100,11 @@ let test_publish_image_uploads () =
              && field "checksum" = `String Digestif.SHA256.(to_hex (digest_string body)));
           let image = Result.fold ~ok:Fun.id ~error:failwith
               (Host_image.decode (Bytes.of_string body)) in
+          if tagged then
+            check "Published PNG converts Display P3 colors to sRGB"
+              (List.for_all (fun (index, expected) ->
+                 abs (Bytes.get_uint8 image.Lui_scene.ipix index - expected) <= 2)
+                 [0, 195; 1, 66; 2, 46; 3, 255]);
           Yojson.Safe.Util.to_string (field "asset_uuid"), (image.Lui_scene.iw, body))
         requests in
       check "Published PNG reaches the base and both responsive URLs"

@@ -184,8 +184,9 @@ HTTP 404 for the page. The production build restored a Keychain session
 created during diagnostic sign-in. The initial generic sign-in error remains
 unexplained. The test signed out and verified local cleanup.
 
-Linux now generates the same still-image variants with libpng, libjpeg and
-runtime-loaded libwebp. Animated PNG and WebP and ICC-tagged images keep their
+Linux generates still-image variants with libpng, libjpeg and runtime-loaded
+libwebp. Little CMS converts embedded ICC colors to sRGB before scaling,
+matching the browser canvas color space. Animated PNG and WebP retain their
 original bytes at the base URL. Without libwebp, Linux uploads the original WebP.
 Windows still uploads only the base image. The public renderer needs to
 advertise only uploaded variants with verified widths. This covers original-only

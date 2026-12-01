@@ -85,7 +85,8 @@ End users do not need to install SDL3. Credential requests use the macOS Keychai
 currently reports credential storage as unsupported instead of leaving promises pending.
 
 Linux needs the development packages listed in the workflow, including
-Pango, Cairo, Fontconfig, SDL3, OpenGL, SQLite, libjpeg, libpng, libffi, and GMP.
+Pango, Cairo, Fontconfig, SDL3, OpenGL, SQLite, libjpeg, libpng, Little CMS,
+libffi, and GMP.
 For hosted YouTube playback, install the system GStreamer libav plugin
 (`gstreamer1.0-libav` on Debian and Ubuntu). The Linux bundle includes
 [these runtime instructions](README-linux.md) as its top-level README.
