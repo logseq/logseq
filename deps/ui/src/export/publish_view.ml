@@ -335,7 +335,7 @@ let unpublish ~page_uuid url =
               Toast.show ~kind:"success" ~duration:0 (I18n.t "publish/unpublished");
               Js.Promise.resolve ())
           |> Js.Promise.catch (fun _ -> show_error (); Js.Promise.resolve ()))
-    | _, None -> Toast.error (I18n.t "settings-page/publish-server-url-invalid-error")
+    | _, None -> Toast.error (I18n.t "publish/server-url-invalid-error")
     | None, Some _ -> show_error ()
 
 let publish ~base ~repo ~page_db_id ~page_uuid:expected_uuid ~password =
@@ -384,7 +384,7 @@ let submit ctx =
       | Some repo, Some page_db_id, Some page_uuid, Some base ->
           publish ~base ~repo ~page_db_id ~page_uuid ~password:cur.password
       | _, _, _, None ->
-          Toast.error (I18n.t "settings-page/publish-server-url-invalid-error");
+          Toast.error (I18n.t "publish/server-url-invalid-error");
           Js.Promise.resolve ()
       | _ ->
           Toast.error (I18n.t "publish/invalid-page-error");

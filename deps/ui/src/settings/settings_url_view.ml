@@ -234,5 +234,5 @@ let publish_body model =
     ~title:(T.t "settings-page/publish-server-url") ~desc:(T.t "settings-page/publish-server-url-desc")
     ~placeholder:default_publish_base ~saved_msg:(T.t "settings-page/publish-server-url-saved")
     ~cleared_msg:(T.t "settings-page/publish-server-url-cleared")
-    ~validate:valid_publish_url ~invalid_error:(T.t "settings-page/publish-server-url-invalid-error")
+    ~validate:valid_publish_url ~invalid_error:(T.t "publish/server-url-invalid-error")
     ~on_saved:(fun () -> ())) model
