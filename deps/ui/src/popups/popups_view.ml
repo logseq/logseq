@@ -1652,6 +1652,7 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                        its native equivalent *)
                     ev.Ui_services.prevent_default ();
                     ev.Ui_services.stop_propagation ();
+                    place_editor_caret_at_point id ev.Ui_services.x ev.Ui_services.y;
                     let ax, atop, abot =
                       S.anchor_at_point ~x:ev.Ui_services.x
                         ~y:ev.Ui_services.y
