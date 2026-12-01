@@ -708,6 +708,21 @@ static bool logseq_ax_layout_group(id element) {
   return name && (strcmp(name, "AXGroup") == 0 || strcmp(name, "AXSplitGroup") == 0);
 }
 
+static bool logseq_ax_in_dialog(id element) {
+  Class bridge_element = objc_getClass("LuiAxElement");
+  SEL is_kind = sel_registerName("isKindOfClass:");
+  SEL parent = sel_registerName("accessibilityParent");
+  for (; ((BOOL (*)(id, SEL, Class))objc_msgSend)(element, is_kind, bridge_element);
+       element = ((id (*)(id, SEL))objc_msgSend)(element, parent)) {
+    id subrole = ((id (*)(id, SEL))objc_msgSend)(
+      element, sel_registerName("accessibilitySubrole"));
+    const char *name = ((const char *(*)(id, SEL))objc_msgSend)(
+      subrole, sel_registerName("UTF8String"));
+    if (name && strcmp(name, "AXDialog") == 0) return true;
+  }
+  return false;
+}
+
 /* A split pane or overlay wrapper can overlap another branch's titlebar
    controls. When the bridge hits such a group, look for a concrete element
    in the overlapping branches before returning the group itself. */
@@ -742,7 +757,8 @@ static id logseq_ax_hit_test(id view, SEL selector, CGPoint point) {
       !((BOOL (*)(id, SEL, Class))objc_msgSend)(
         native, sel_registerName("isKindOfClass:"), objc_getClass("LuiAxElement")))
     return native;
-  if (hit != view && logseq_ax_layout_group(hit)) {
+  /* Blank areas in a presented popover belong to its AXDialog subtree. */
+  if (hit != view && logseq_ax_layout_group(hit) && !logseq_ax_in_dialog(hit)) {
     id control = logseq_ax_hit_control(LuiAxTopElements(view), point);
     if (control) return control;
   }
