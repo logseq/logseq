@@ -441,9 +441,9 @@ let copy_hl_ref accepted hl =
       Pdf_assets.copy_hl_ref_for context accepted.asset hl)
 
 let add_hl hl =
-  Option.iter (fun color -> Pdf_state.last_color := color) hl.Model.hl_color;
   match get_view () with
   | Some accepted when can_annotate accepted.asset ->
+      Option.iter (fun color -> Pdf_state.last_color := color) hl.Model.hl_color;
       update_hls (fun hls -> hls @ [ hl ]);
       copy_hl_ref accepted hl
   | _ -> ()
@@ -451,6 +451,7 @@ let add_hl hl =
 let add_area_hl (j : J.t) =
   match get_view (), jstr j "png" with
   | Some accepted, Some b64 when can_annotate accepted.asset ->
+      Option.iter (fun color -> Pdf_state.last_color := color) (jstr j "color");
       let context =
         Pdf_assets.capture_write_context ~current:(view_current accepted) ()
       in
