@@ -5062,7 +5062,15 @@ let run_views ~registry ~profile ~finish =
     move (Some button);connected:=false;fire ();
     check "a detached trigger cannot display after its delay" (shown ()=None);
     connected:=true;Tooltip.hide ();pending:=[];
-    trigger_pending:=true;move (Some button);fire ();
+    let rec measured_button =
+      { button with
+        rect = (fun () ->
+          let rect = button.Ui_services.rect () in
+          (* The native host consumes a completed measurement when read. *)
+          trigger_pending := true;
+          rect)
+      ; closest = (fun _ -> Some measured_button) } in
+    trigger_pending:=true;move (Some measured_button);fire ();
     check "an unmeasured anchor never flashes a tooltip at zero coordinates"
       (shown ()=None && List.length !pending=1);
     trigger_pending:=false;fire ();
