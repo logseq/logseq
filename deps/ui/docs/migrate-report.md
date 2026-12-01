@@ -1194,13 +1194,10 @@ search may lag).
 - **Selects have no `value` attribute**: React sets `.value` as a
   property; the port emits `selected` on the matching `<option>` for
   the initial render only (browser tracks changes after).
-- **Publish asset-upload sub-flow is not ported**: cljs
-  `publish-page!` first uploads page assets to logseq.io; the port
-  POSTs `build-publish-page-payload` transit + `x-publish-meta` (with
-  the underscore-named meta keys `graph` `page_uuid` `block_count`
-  `schema_version` `format` `compression` `content_hash`
-  `content_length` `owner_sub` `owner_username` `created_at`) and
-  optional `:page-password` only.
+- **Native publish image variants**: single-page publishing uploads local assets
+  and custom `publish.css` / `publish.js` before the page request. The browser
+  creates 1024px and 1600px variants for PNG, JPEG and WebP images. The native
+  host uploads originals using the publish protocol's raw asset path.
 - **Conditional chrome uses `if_`, not `dyn`+empty `box`**: cljs
   `when`/`when-not` unmounts the checkbox check svg, the eye toggle,
   and the Copy/Save row; `if_` is the matching primitive (a `dyn`

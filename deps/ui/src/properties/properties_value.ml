@@ -2008,11 +2008,17 @@ and url_view ~jump_target ctx row : t =
   let url = String.trim (D.value_display value) in
   if url = "" then scalar_edit_cell ~jump_target ctx row
   else
-    Jump_state.target ~enabled:jump_target ~key:("url-" ^ ctx.owner_key ^ "-" ^ D.row_title row)
+    let url_link = Jump_state.target ~enabled:jump_target ~key:("url-" ^ ctx.owner_key ^ "-" ^ D.row_title row)
       ~owner:ctx.jump_owner ~activate:(fun () -> Ui_services.env_open_url url)
     (Ui_components.with_props
          [ Ui_components.Prop.text_decoration "none";
            Ui_components.Prop.white_space `normal; Ui_components.Prop.min_width 0 ]
          (link ~url ~target:`blank ~style_class:"external-link"
          ~data_attrs:[ ("data-type", "url") ]
-         ~text:url []))
+         ~text:url [])) in
+    if D.row_ident row = Some Publish_view.published_url_ident && not (Ui_services.env_publishing ()) then
+      Lui_elements.row ~gap:8
+        [url_link; Ui_components.button ~variant:`ghost ~size:`sm
+            ~text:(I18n.t "publish/unpublish")
+            ~on_press:(fun _ -> Publish_view.unpublish ~page_uuid:ctx.block_uuid url) []]
+    else url_link

@@ -42,6 +42,79 @@ external subtle_digest
 external u8_buffer : Js.Typed_array.Uint8Array.t -> Js.Typed_array.ArrayBuffer.t
   = "buffer" [@@mel.get]
 
+type text_encoder
+
+external text_encoder : unit -> text_encoder = "TextEncoder" [@@mel.new]
+
+external encode_utf8 :
+  text_encoder -> string -> Js.Typed_array.Uint8Array.t = "encode"
+  [@@mel.send]
+
+let utf8_bytes text = encode_utf8 (text_encoder ()) text
+let utf16_length = String.length
+
+external upload_source : Js.Typed_array.Uint8Array.t -> Fetch.bufferSource
+  = "%identity"
+
+let upload_body data = Fetch.BodyInit.makeWithBufferSource (upload_source data)
+
+type bitmap
+type canvas
+type canvas_context
+
+external create_bitmap :
+  Webapi.Blob.t -> Js.Json.t -> bitmap Js.Promise.t = "createImageBitmap"
+external bitmap_width : bitmap -> int = "width" [@@mel.get]
+external bitmap_height : bitmap -> int = "height" [@@mel.get]
+external close_bitmap : bitmap -> unit = "close" [@@mel.send]
+external create_canvas : string -> canvas = "createElement"
+  [@@mel.scope "document"]
+external set_canvas_width : canvas -> int -> unit = "width" [@@mel.set]
+external set_canvas_height : canvas -> int -> unit = "height" [@@mel.set]
+external canvas_context : canvas -> string -> canvas_context Js.Nullable.t = "getContext"
+  [@@mel.send]
+external set_smoothing_quality : canvas_context -> string -> unit = "imageSmoothingQuality"
+  [@@mel.set]
+external draw_bitmap : canvas_context -> bitmap -> int -> int -> int -> int -> unit
+  = "drawImage" [@@mel.send]
+external encode_canvas :
+  canvas -> (Webapi.Blob.t Js.Nullable.t -> unit) -> string -> float -> unit = "toBlob"
+  [@@mel.send]
+external blob_buffer : Webapi.Blob.t -> Js.Typed_array.ArrayBuffer.t Js.Promise.t
+  = "arrayBuffer" [@@mel.send]
+
+let publish_image_variants ~mime data =
+  let blob = Web_dom.make_blob [| data |]
+      (Web_dom.json_props ["type", Js.Json.string mime]) in
+  let render bitmap size =
+    let width = bitmap_width bitmap and height = bitmap_height bitmap in
+    let scale = min 1. (float_of_int size /. float_of_int (max width height)) in
+    let dimension n = max 1 (int_of_float (Float.round (float_of_int n *. scale))) in
+    let width = dimension width and height = dimension height in
+    let canvas = create_canvas "canvas" in
+    set_canvas_width canvas width;
+    set_canvas_height canvas height;
+    match Js.Nullable.toOption (canvas_context canvas "2d") with
+    | None -> Js.Promise.resolve None
+    | Some ctx ->
+        set_smoothing_quality ctx "high";
+        draw_bitmap ctx bitmap 0 0 width height;
+        let* blob = Js.Promise.make (fun ~resolve ~reject:_ ->
+            encode_canvas canvas (fun blob -> resolve (Js.Nullable.toOption blob) [@u]) mime 0.9) in
+        match blob with
+        | None -> Js.Promise.resolve None
+        | Some blob ->
+            let* buffer = blob_buffer blob in
+            Js.Promise.resolve (Some (size, Js.Typed_array.Uint8Array.fromBuffer buffer ()))
+  in
+  (let* () = Js.Promise.resolve () in
+   let* bitmap = create_bitmap blob (Web_dom.json_props ["imageOrientation", Js.Json.string "from-image"]) in
+   let encoded = Fun.protect ~finally:(fun () -> close_bitmap bitmap)
+       (fun () -> Array.map (render bitmap) [|1024; 1600|]) in
+   let* results = Js.Promise.all encoded in
+   Js.Promise.resolve (List.filter_map Fun.id (Array.to_list results)))
+  |> Js.Promise.catch (fun _ -> Js.Promise.resolve [])
+
 let strip_db_prefix repo =
   let prefix = "logseq_db_" in
   let n = String.length prefix in

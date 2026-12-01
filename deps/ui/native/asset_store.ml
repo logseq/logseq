@@ -65,6 +65,27 @@ let sha256_hex (u8 : Js.Typed_array.Uint8Array.t) : string Js.Promise.t =
   Js.Promise.resolve
     (Digestif.SHA256.(to_hex (digest_bytes u8)))
 
+let utf8_bytes = Bytes.of_string
+let upload_body data = Fetch.BodyInit.make (Bytes.unsafe_to_string data)
+
+let read_asset ~repo ~name =
+  try
+    let data = In_channel.with_open_bin (asset_path repo name) In_channel.input_all in
+    Js.Promise.resolve (Bytes.unsafe_of_string data)
+  with Sys_error _ | Invalid_argument _ as exn -> Js.Promise.reject exn
+
+let publish_image_variants ~mime:_ _ = Js.Promise.resolve []
+
+let utf16_length text =
+  let rec count offset length =
+    if offset >= String.length text then length
+    else
+      let decoded = String.get_utf_8_uchar text offset in
+      let width = if Uchar.to_int (Uchar.utf_decode_uchar decoded) > 0xffff then 2 else 1 in
+      count (offset + Uchar.utf_decode_length decoded) (length + width)
+  in
+  count 0 0
+
 let make_url (_ : Webapi.Blob.t) : string = ""
 
 let write_asset ~repo ~name ~u8 =
