@@ -1,6 +1,7 @@
 (ns frontend.handler.db-based.page-test
   (:require [cljs.test :refer [async deftest is]]
             [frontend.db :as db]
+            [frontend.db.async :as db-async]
             [frontend.handler.common.page :as page-common-handler]
             [frontend.handler.db-based.page :as db-page-handler]
             [frontend.handler.db-based.property :as db-property-handler]
@@ -102,32 +103,51 @@
     (let [block-id #uuid "44444444-4444-4444-4444-444444444444"
           tag-id 44
           calls (atom [])]
-      (p/with-redefs [state/get-edit-block
-                      (fn []
-                        (swap! calls conj [:get-edit-block])
-                        {:block/uuid block-id})
-                      page-common-handler/<create!
-                      (fn [& _]
-                        (throw (js/Error. "existing worker-loaded tag should not be recreated")))
-                      db-property-handler/set-block-property!
-                      (fn [& _]
-                        (throw (js/Error. "non-class tag insert should not set a tag property directly")))]
-        (-> (db-page-handler/tag-on-chosen-handler
+      (-> (p/with-redefs [state/get-edit-block
+                          (fn []
+                            (swap! calls conj [:get-edit-block])
+                            {:block/uuid block-id})
+                          page-common-handler/<create!
+                          (fn [& _]
+                            (throw (js/Error. "existing worker-loaded tag should not be recreated")))
+                          db-property-handler/set-block-property!
+                          (fn [& _]
+                            (throw (js/Error. "non-class tag insert should not set a tag property directly")))]
+            (db-page-handler/tag-on-chosen-handler
              "Tag"
              {:db/id tag-id
               :block/title "Tag"}
              nil
              "foo #Ta"
              7
-             "#Ta")
-            (p/then
-             (fn []
-               (is (= [[:get-edit-block]]
-                      @calls))))
-            (p/catch
-             (fn [error]
-               (is false (str error))))
-            (p/finally done))))))
+             "#Ta"))
+          (p/then (fn [] (is (= [[:get-edit-block]] @calls))))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally done)))))
+
+(deftest tag-on-chosen-targets-adjacent-journal-reference-test
+  (async done
+    (let [edited-id #uuid "44444444-4444-4444-4444-444444444444"
+          journal-id #uuid "55555555-5555-5555-5555-555555555555"
+          journal-title "2024-12-18 Wednesday"
+          value (str "[[Other]] [[" journal-title "]]#Tag")
+          writes (atom [])]
+      (-> (p/with-redefs [state/get-current-repo (constantly "test")
+                          state/get-edit-block (constantly {:block/uuid edited-id})
+                          state/get-edit-input-id (constantly nil)
+                          db-async/<get-case-page (constantly (p/resolved nil))
+                          db-async/<get-block (fn [_ reference _]
+                                                (p/resolved (when (= journal-title reference)
+                                                              {:block/uuid journal-id
+                                                               :block/title journal-title})))
+                          db-page-handler/add-tag (fn [_ block-id tag]
+                                                    (swap! writes conj [block-id (:db/id tag)]))
+                          notification/show! (constantly nil)]
+            (db-page-handler/tag-on-chosen-handler
+             "Tag" {:db/id 44 :block/title "Tag"} true value (count value) "#Tag"))
+          (p/then (fn [] (is (= [[journal-id 44]] @writes))))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally done)))))
 
 (deftest add-tag-shows-worker-validation-notification-test
   (async done
