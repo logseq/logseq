@@ -147,10 +147,11 @@ let spans tree text =
   in
   let put_arrow_style first last = function
     | "rust-punctuation" ->
-        (* Lezer shares this tag with ranges and match arrows. *)
+        (* Lezer shares the arrow tag with ranges and other punctuation. *)
         let first = byte_at first in
         let last = byte_at last in
-        if last - first = 2 && text.[first] = '-' && text.[first + 1] = '>' then
+        if last - first = 2 && text.[first + 1] = '>'
+           && (text.[first] = '-' || text.[first] = '=') then
           spans := { first; last; style = "operator" } :: !spans
     | style -> put_style first last style
   in
