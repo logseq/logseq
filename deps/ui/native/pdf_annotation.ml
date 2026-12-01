@@ -103,7 +103,8 @@ let area_display (b : Model.block) context : Lui_elements.t =
                       ~data_attrs:[ ("tabindex", "-1") ]
                       ~icon:(`app "maximize")
                       ~on_press:(fun _ ->
-                        Asset_dom.open_image_lightbox ~selector:".hl-area img"
+                        Asset_dom.open_image_lightbox ~numbering:`Document_order
+                          ~selector:".hl-area img"
                           ~clicked:!clicked ~source:r.src
                           ~alt:(r.asset_uuid ^ ".png"))
                       []
@@ -125,10 +126,22 @@ let area_display (b : Model.block) context : Lui_elements.t =
 let prefix_el (b : Model.block) : Lui_elements.t =
  fun context parent ->
   let area = b.Model.block_hl_type = Some "area" in
+  let color_prefix =
+    if Pdf_state.hl_colored () then
+      match b.Model.block_hl_color with
+      | Some "green" -> "🟢 "
+      | Some "purple" -> "🟣 "
+      | Some "blue" -> "🔵 "
+      | Some "yellow" -> "🟡 "
+      | Some "red" -> "🔴 "
+      | _ -> ""
+    else ""
+  in
   let page =
-    match b.Model.block_hl_page with
-    | Some p -> "P" ^ string_of_int p
-    | None -> "P?"
+    color_prefix
+    ^ (match b.Model.block_hl_page with
+       | Some p -> "P" ^ string_of_int p
+       | None -> "P?")
   in
   (* pointerdown reads the event target's class via pointer_detail *)
   (Lui_elements.text ~key:"pf" 

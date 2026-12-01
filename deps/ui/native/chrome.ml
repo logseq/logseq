@@ -588,7 +588,8 @@ let shell (ms : Model.t Signal.signal) : t =
   let body =
     Ui_parts.class_signal ms
       (fun (m : Model.t) ->
-        "theme-container-inner ls-hl-colored"
+        "theme-container-inner"
+        ^ (if Pdf_state.hl_colored () then " ls-hl-colored" else "")
         ^ if m.left_sidebar_open then " ls-left-sidebar-open" else "")
       (* Keep inherited theme props on the stable root. The inner stack
          reconciles its shell and overlay children on a locale change. *)

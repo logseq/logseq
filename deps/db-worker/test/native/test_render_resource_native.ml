@@ -3324,7 +3324,7 @@ let test_query_resource_keeps_pull_maps_without_uuid () =
   let doing_uuid = next_uuid () in
   tx conn
     (Printf.sprintf
-       "[{:block/uuid %s :block/tx-id 20 :block/title \"Doing task\" :block/page %s :block/parent %s :block/order \"z0\" :logseq.property/status :logseq.property/status.doing}]"
+       "[{:block/uuid %s :block/tx-id 20 :block/title \"Doing task\" :block/page %s :block/parent %s :block/order \"z0\" :block/tags [:logseq.class/Task] :logseq.property/status :logseq.property/status.doing}]"
        (quid doing_uuid) (uref (u "journal-a")) (uref (u "journal-a")));
   let db = db_of conn in
   let query =

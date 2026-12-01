@@ -434,10 +434,13 @@ let macos_http_media source =
 
 let cleartext_macos_audio = macos_http_media
 
+let http_media_url source =
+  (String.length source > 8 && Str_util.starts_with_ci source "https://")
+  || (String.length source > 7 && Str_util.starts_with_ci source "http://")
+
 let media_uses_webview ~is_video source =
   (is_video || Platform.is_mac ())
-  && ((String.length source > 8 && Str_util.starts_with_ci source "https://")
-      || (String.length source > 7 && Str_util.starts_with_ci source "http://"))
+  && http_media_url source
   && (is_video || not (cleartext_macos_audio source))
 
 let on_native_media_control = ref (fun (_ : int) (_ : [ `Toggle | `Navigate of Lui_elements.navigation ]) -> ())
@@ -562,13 +565,19 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
   else base context parent
 
 let media_player ~uuid ~source ~label ~is_video b : Lui_elements.t =
+  let playback_source =
+    if Platform.is_mac () then
+      let url = String.trim source in
+      if http_media_url url then url else source
+    else source
+  in
   let can_fallback =
-    is_video && macos_http_media source
+    is_video && macos_http_media playback_source
     && Option.exists
       (fun ext -> List.mem (String.lowercase_ascii ext) [ "mp4"; "mov" ])
       b.Model.block_asset_type
   in
-  let render = render_media_player ~uuid ~source ~label ~is_video b in
+  let render = render_media_player ~uuid ~source:playback_source ~label ~is_video b in
   if can_fallback then
     fun context parent ->
       let mode = Signal.state context.Lui_ui.ui_scheduler false in
@@ -903,12 +912,22 @@ let show_image_lightbox ~sources ~start ~alt =
        ~view:(image_lightbox_view ~sources ~start ~alt)
        ~on_escape:clear_lightbox_handlers)
 
-let open_image_lightbox ~selector ~clicked ~source ~alt =
+let open_image_lightbox ~numbering ~selector ~clicked ~source ~alt =
   let images = lightbox_images selector in
-  match Option.bind clicked (fun clicked ->
-      Array.find_index (fun (id, _) -> id = Some clicked) images) with
-  | Some start -> show_image_lightbox ~sources:(Array.map snd images) ~start ~alt
-  | None -> show_image_lightbox ~sources:[| source |] ~start:0 ~alt
+  let clicked_index =
+    Option.bind clicked (fun clicked ->
+        Array.find_index (fun (id, _) -> id = Some clicked) images)
+  in
+  match clicked_index, numbering with
+  | Some start, `Document_order ->
+      show_image_lightbox ~sources:(Array.map snd images) ~start ~alt
+  | Some first, `From_clicked ->
+      let count = Array.length images in
+      let sources =
+        Array.init count (fun offset -> snd images.((first + offset) mod count))
+      in
+      show_image_lightbox ~sources ~start:0 ~alt
+  | None, _ -> show_image_lightbox ~sources:[| source |] ~start:0 ~alt
 
 (* minimal asset render — the asset extension tag carries the block
    uuid + stored file path so the Swift renderer can resolve it *)
@@ -950,7 +969,8 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
          if image_extension ext then begin
            let clicked = ref None in
            let open_ () =
-             open_image_lightbox ~selector:".asset-container img"
+             open_image_lightbox ~numbering:`From_clicked
+               ~selector:".asset-container img"
                ~clicked:!clicked ~source ~alt:file in
            Ui_parts.pressable
              ~on_press:(fun _ -> open_ ())

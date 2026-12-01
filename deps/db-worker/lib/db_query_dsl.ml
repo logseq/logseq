@@ -371,6 +371,11 @@ let db_query_dsl_rules =
       ( "task",
         {|
 [(task ?b ?statuses)
+ [?task-class :db/ident :logseq.class/Task]
+ [?b :block/tags ?tc]
+ (or
+  [(= ?task-class ?tc)]
+  (class-extends ?task-class ?tc))
  (ref-property-with-default ?b :logseq.property/status ?val)
  [(str ?val) ?val-str]
  [(clojure.string/lower-case ?val-str) ?val-lower]
@@ -392,7 +397,7 @@ let rules_dependencies =
   [
     ("has-ref", [ "parent" ]);
     ("page-ref", [ "has-ref" ]);
-    ("task", [ "ref-property-with-default" ]);
+    ("task", [ "class-extends"; "ref-property-with-default" ]);
     ("priority", [ "ref-property-with-default" ]);
     ("tags", [ "class-extends" ]);
     ("has-property-or-object-property", [ "object-has-class-property" ]);

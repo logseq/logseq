@@ -98,9 +98,9 @@ module Accessibility = struct
 
   let active = Option.is_some
 
-  let pump connection ~focused ~editor ~link_actions =
+  let pump connection ~focused ~editor ~link_actions ~visibility_changed =
     Option.iter (fun bridge ->
-      Lui_ax_linux.sync bridge;
+      Lui_ax_linux.sync ~visibility_changed bridge;
       Option.iter (fun (label, ids) ->
         let action : Lui_ax_linux.custom_action =
           { action = { name = edit_block_action; description = label }; localized_name = label }
