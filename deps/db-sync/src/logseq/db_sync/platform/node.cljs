@@ -61,7 +61,8 @@
                          (catch :default _ nil))]
         (if stream
           (do
-            (.pipe stream res)
+            (let [pipeline (.-pipeline (js/require "stream"))]
+              (pipeline stream res (fn [_error])))
             (js/Promise.resolve nil))
           (p/let [buf (.arrayBuffer response)]
             (.end res (js/Buffer.from buf)))))

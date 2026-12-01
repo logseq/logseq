@@ -509,11 +509,6 @@
                     snapshot-resp (fetch-json (str base "/sync/" graph-id "/snapshot/download")
                                               {:method "GET"}
                                               :sync/snapshot-download)
-                    remote-tx (:t snapshot-resp)
-                    _ (when-not (integer? remote-tx)
-                        (throw (ex-info "non-integer remote-tx when downloading graph"
-                                        {:repo repo
-                                         :remote-tx remote-tx})))
                     _ (when graph-e2ee?
                         (reset! stage* :prepare-e2ee)
                         (sync-crypt/<fetch-graph-aes-key-for-download graph-id))
@@ -529,7 +524,12 @@
                 (throw (ex-info "snapshot download failed"
                                 {:repo repo
                                  :status (.-status resp)})))
-              (let [ensure-import! (fn []
+              (let [stream-t (.get (.-headers resp) "x-snapshot-t")
+                    remote-tx (if stream-t (js/Number stream-t) (:t snapshot-resp))
+                    _ (when-not (nat-int? remote-tx)
+                        (throw (ex-info "invalid remote-tx when downloading graph"
+                                        {:repo repo :remote-tx remote-tx})))
+                    ensure-import! (fn []
                                      (if-let [import-id @import-id*]
                                        (p/resolved import-id)
                                        (p/let [_ (reset! stage* :prepare-import)
