@@ -2494,6 +2494,12 @@ let link_copied_assets db blocks (target : entity) ~sibling =
       Ldb.get_block_parents db uuid
       |> List.iter (fun (parent : entity) -> Hashtbl.add ancestors parent.id ()))
     (Ldb.uuid_value target "block/uuid");
+  let copied_asset_uuids = Hashtbl.create 8 in
+  List.iter (fun block ->
+      if asset_block_map block then
+        Option.iter (fun uuid -> Hashtbl.replace copied_asset_uuids uuid ())
+          (mget_uuid block "block/uuid"))
+    blocks;
   let rec loop acc embedded_level = function
     | [] -> List.rev acc
     | block :: rest ->
@@ -2515,7 +2521,18 @@ let link_copied_assets db blocks (target : entity) ~sibling =
                    (Ref_to (Lookup_ref ("block/uuid", Uuid uuid))) in
                loop (link :: acc) (Some level) rest
            | _ -> raise Invalid_outliner_data)
-        else loop (block :: acc) None rest
+        else
+          let block =
+            match mget block "block/link" with
+            | Some (Vector [ Keyword "block/uuid"; Uuid uuid ]
+                   | List [ Keyword "block/uuid"; Uuid uuid ])
+              when Hashtbl.mem copied_asset_uuids uuid ->
+                (* Resolve directly to the asset instead of its new wrapper. *)
+                Block_map.put block "block/link"
+                  (Ref_to (Lookup_ref ("block/uuid", Uuid uuid)))
+            | _ -> block
+          in
+          loop (block :: acc) None rest
   in
   loop [] None (blocks_with_level blocks)
 
