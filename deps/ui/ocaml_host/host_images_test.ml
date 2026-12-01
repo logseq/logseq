@@ -250,18 +250,74 @@ let test_publish_image_variants () =
           (Host_image.publish_variant ~mime ~size:1024 source = None))
     ["image/png", animated_png; "image/webp", animated_webp];
   if Sys.win32 then (
-    (* The default PNG image is red and precedes the green animation frame. *)
-    let with_poster = bytes_of_hex (String.concat ""
-      [ "89504e470d0a1a0a0000000d4948445200000002000000010806000000f4227f8a000000086163544c0000000200000000f3"
-      ; "8d93700000001149444154789c63fccfc0f09f81818101000d050200e0076b020000001a6663544c00000000000000020000"
-      ; "000100000000000000000001000a0000f929b679000000156664415400000001789c6364f8cff09f81818101000c06020083"
-      ; "a7474c0000001a6663544c00000002000000020000000100000000000000000001000a000014bf6590000000156664415400"
-      ; "000003789c636460f8ff9f81818101000b070200a74105ac0000000049454e44ae426082" ]) in
-    let encoded = Option.get (Host_image.publish_variant ~mime:"image/png" ~size:1024 with_poster) in
-    check "Publishing starts APNG at its animation frame when it has a distinct poster"
-      (match Host_image.decode encoded with
-       | Ok image -> Bytes.sub_string image.Lui_scene.ipix 0 4 = "\000\255\000\255"
-       | Error _ -> false)
+    (* Chromium/master reference fixtures. The offset frame fills only the
+       bottom-right 2x2 square of the transparent 4x4 canvas. *)
+    let fixtures =
+      [ "APNG with distinct poster", "image/png", `Green, String.concat ""
+        [ "89504e470d0a1a0a0000000d4948445200000004000000040806000000a9f19e7e000000086163544c000000"
+        ; "0200000000f38d93700000001249444154789c63f8cfc0f01f1933902e00003c401fe1e08177b40000001a66"
+        ; "63544c00000000000000040000000400000000000000000001000500005c2e44dc0000001366644154000000"
+        ; "01789c6360f88f06491700002c501fe11a8f64f90000001a6663544c00000002000000040000000400000000"
+        ; "00000000000100050000b1b89735000000156664415400000003789c636060f8ff1f15932c00001c601fe1b4"
+        ; "18cba80000000049454e44ae426082" ]
+      ; "APNG with IDAT as its first frame", "image/png", `Red, String.concat ""
+        [ "89504e470d0a1a0a0000000d4948445200000004000000040806000000a9f19e7e000000086163544c000000"
+        ; "0200000000f38d93700000001a6663544c00000000000000040000000400000000000000000001000500005c"
+        ; "2e44dc0000001249444154789c63f8cfc0f01f1933902e00003c401fe1e08177b40000001a6663544c000000"
+        ; "0100000004000000040000000000000000000100050000c75dae08000000156664415400000002789c636060"
+        ; "f8ff1f15932c00001c601fe15b4a7d490000000049454e44ae426082" ]
+      ; "APNG with offset SOURCE frame", "image/png", `Offset_green, String.concat ""
+        [ "89504e470d0a1a0a0000000d4948445200000004000000040806000000a9f19e7e000000086163544c000000"
+        ; "0200000000f38d93700000001249444154789c63f8cfc0f01f1933902e00003c401fe1e08177b40000001a66"
+        ; "63544c00000000000000020000000200000002000000020001000500002cfb33d50000001266644154000000"
+        ; "01789c6360f80f8530060043ce07f9cf154da00000001a6663544c0000000200000004000000040000000000"
+        ; "000000000100050000b1b89735000000156664415400000003789c636060f8ff1f15932c00001c601fe1b418"
+        ; "cba80000000049454e44ae426082" ]
+      ; "APNG with offset OVER frame", "image/png", `Offset_green, String.concat ""
+        [ "89504e470d0a1a0a0000000d4948445200000004000000040806000000a9f19e7e000000086163544c000000"
+        ; "0200000000f38d93700000001249444154789c63f8cfc0f01f1933902e00003c401fe1e08177b40000001a66"
+        ; "63544c00000000000000020000000200000002000000020001000500015bfc03430000001266644154000000"
+        ; "01789c6360f80f8530060043ce07f9cf154da00000001a6663544c0000000200000004000000040000000000"
+        ; "000000000100050000b1b89735000000156664415400000003789c636060f8ff1f15932c00001c601fe1b418"
+        ; "cba80000000049454e44ae426082" ]
+      ; "WebP with opaque animation background", "image/webp", `Offset_green, String.concat ""
+        [ "524946468400000057454250565038580a00000002000000030000030000414e494d060000000000ffff0000"
+        ; "414e4d4628000000010000010000010000010000c80000005650384c0f0000002f0140000007d0ff88fe0722"
+        ; "a2ff0100414e4d4628000000000000000000030000030000c80000025650384c0f0000002f03c000000710d1"
+        ; "fffe0722a2ff0100" ]
+      ] in
+    List.iter (fun (label, mime, expected, hex) ->
+        List.iter (fun size ->
+            let label = Printf.sprintf "%s at %d" label size in
+            let encoded = Option.get (Host_image.publish_variant ~mime ~size (bytes_of_hex hex)) in
+            let webp = mime = "image/webp" in
+            let png =
+              if webp then (
+                check (label ^ " is static WebP")
+                  (Bytes.length encoded > 20 && Bytes.sub_string encoded 0 4 = "RIFF"
+                   && Bytes.sub_string encoded 8 4 = "WEBP"
+                   && (Bytes.sub_string encoded 12 4 <> "VP8X"
+                       || Bytes.get_uint8 encoded 20 land 2 = 0));
+                Option.get (Host_image.publish_variant ~mime:"image/png" ~size encoded)
+              ) else encoded
+            in
+            check (label ^ " preserves the canvas dimensions and first-frame pixels")
+              (match Host_image.decode png with
+               | Ok image when image.Lui_scene.iw = 4 && image.ih = 4 ->
+                   List.init 16 Fun.id |> List.for_all (fun index ->
+                       let pixel = Bytes.sub_string image.ipix (index * 4) 4 in
+                       match expected with
+                       | `Offset_green when index mod 4 < 2 || index / 4 < 2 ->
+                           if webp then pixel.[3] = '\000' else pixel = "\000\000\000\000"
+                       | `Red -> pixel = "\255\000\000\255"
+                       | `Green | `Offset_green ->
+                           if webp then
+                             pixel.[3] = '\255'
+                             && Char.code pixel.[1] > max (Char.code pixel.[0]) (Char.code pixel.[2])
+                           else pixel = "\000\255\000\255")
+               | _ -> false))
+          [1024; 1600])
+      fixtures
   )
 
 let () = begin

@@ -9,5 +9,5 @@ val supports_publish_variants : bool
 
 (* Encode an orientation-correct thumbnail in the requested PNG, JPEG or WebP
    format. [size] caps the longest edge without upscaling. Return [None] when
-   the publisher should retain the original, for example for animated sources. *)
+   the platform encoder needs to retain the original source. *)
 val publish_variant : mime:string -> size:int -> bytes -> bytes option

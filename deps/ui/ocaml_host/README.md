@@ -139,7 +139,9 @@ Responsive publishing uses WIC for PNG and JPEG and statically links
 libwebp for WebP. Publishing works without an installed WebP extension.
 The host applies source orientation, caps the longest edge to the requested
 size without upscaling, and converts embedded ICC profiles to sRGB.
-APNG and animated WebP variants use the first animation frame.
+APNG and animated WebP variants use the first animation frame. A separate
+APNG poster is skipped, and partial first frames are composited on a
+transparent canvas. The base asset uses the bytes of the larger variant.
 
 At startup the Windows host registers the Inter and KaTeX font files in
 `Resources/fonts` with an app-private DirectWrite collection. The native

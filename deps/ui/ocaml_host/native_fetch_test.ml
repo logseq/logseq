@@ -78,15 +78,17 @@ let test_publish_image_uploads () =
             (request = "POST /assets HTTP/1.1"
              && List.assoc "content-type" headers = "image/png"
              && field "content_type" = `String "image/png"
+             && field "asset_type" = `String "png"
+             && field "graph" = `String "10000000-0000-4000-8000-000000000002"
              && field "size" = `Int (String.length body)
              && field "checksum" = `String Digestif.SHA256.(to_hex (digest_string body)));
           let image = Result.fold ~ok:Fun.id ~error:failwith
               (Host_image.decode (Bytes.of_string body)) in
-          Yojson.Safe.Util.to_string (field "asset_uuid"), (image.Lui_scene.iw, body))
+          Yojson.Safe.Util.to_string (field "asset_uuid"), ((image.Lui_scene.iw, image.ih), body))
         requests in
       check "Published PNG reaches the base and both responsive URLs"
-        (List.map (fun (id, (width, _)) -> id, width) (List.sort compare uploads)
-         = [uuid, 1600; uuid ^ "@1024", 1024; uuid ^ "@1600", 1600]);
+        (List.map (fun (id, (dimensions, _)) -> id, dimensions) (List.sort compare uploads)
+         = [uuid, (1600, 6); uuid ^ "@1024", (1024, 4); uuid ^ "@1600", (1600, 6)]);
       check "The base PNG has the same bytes as the larger variant"
         (List.assoc_opt uuid uploads = List.assoc_opt (uuid ^ "@1600") uploads))
 
