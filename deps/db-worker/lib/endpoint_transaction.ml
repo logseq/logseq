@@ -366,4 +366,6 @@ let apply_outliner_ops args : Wire.t Db_worker_effect.t =
           raise e
       | None -> raise e))
 
-let () = Dispatcher.register "thread-api/apply-outliner-ops" apply_outliner_ops
+let () =
+  Dispatcher.register "thread-api/apply-outliner-ops" apply_outliner_ops;
+  Dispatcher.register "thread-api/apply-outliner-ops-with-created-ids" apply_outliner_ops
