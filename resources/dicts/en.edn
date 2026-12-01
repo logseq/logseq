@@ -141,6 +141,7 @@
  :block/large-block-warning "Large block will not be editable or searchable to not slow down the app, please use another editor to edit this block."
  :block/last-edited-label "Last edited: {1}"
  :block/not-found-warning "No block found"
+ :block/open "Open block"
  :block/open-block-references "Open block references"
  :block/practice "Practice"
  :block/practice-cards "Practice cards"
