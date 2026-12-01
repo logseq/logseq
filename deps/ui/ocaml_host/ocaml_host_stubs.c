@@ -512,6 +512,7 @@ CAMLprim value logseq_native_set_ime_character_rects(value id_v, value marked_v,
 #include <objc/objc.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+#include <CoreAudio/CoreAudio.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreMedia/CMTime.h>
 #include "host_http_video.h"
@@ -5717,6 +5718,24 @@ CAMLprim value logseq_native_http_media_resume(value handle_v) {
   logseq_av_action(logseq_av_player(handle_v), "play");
 #endif
   CAMLreturn(Val_unit);
+}
+
+CAMLprim value logseq_native_missing_audio_output(value unit_v) {
+  CAMLparam1(unit_v);
+#if defined(__APPLE__)
+  const AudioObjectPropertyAddress address = {
+    kAudioHardwarePropertyDefaultOutputDevice,
+    kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyElementMain
+  };
+  AudioDeviceID device = kAudioObjectUnknown;
+  UInt32 size = sizeof(device);
+  OSStatus status = AudioObjectGetPropertyData(kAudioObjectSystemObject,
+    &address, 0, NULL, &size, &device);
+  CAMLreturn(Val_bool(status == noErr && device == kAudioObjectUnknown));
+#else
+  CAMLreturn(Val_false);
+#endif
 }
 
 CAMLprim value logseq_native_media_set_muted(value handle_v, value muted_v) {

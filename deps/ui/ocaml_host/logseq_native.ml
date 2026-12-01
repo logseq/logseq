@@ -84,6 +84,7 @@ module Host_media = struct
   external media_open : string -> bool -> int = "logseq_native_media_open"
   external media_close : int -> unit = "logseq_native_media_close"
   external media_set_playing : int -> bool -> unit = "logseq_native_media_set_playing"
+  external missing_audio_output : unit -> bool = "logseq_native_missing_audio_output"
   external http_media_resume : int -> unit = "logseq_native_http_media_resume"
   external media_set_muted : int -> bool -> unit = "logseq_native_media_set_muted"
   external media_playing : int -> bool = "logseq_native_media_playing"
@@ -94,6 +95,8 @@ module Host_media = struct
   external media_pending : int -> bool = "logseq_native_media_pending"
   external http_video_pending : int -> bool = "logseq_native_http_video_pending"
   external windows_media_shutdown : unit -> unit = "logseq_native_windows_media_shutdown"
+
+  type audio_output_check = Waiting_for_metadata of int | Scheduled of int
 
   type state = {
     source : string;
@@ -109,6 +112,7 @@ module Host_media = struct
     mutable position_ms : int;
     mutable duration_ms : int;
     mutable error : string;
+    mutable audio_output_check : audio_output_check option;
     mutable pending_seek_ratio : float option;
     mutable awaiting_metadata : bool;
     mutable refresh_until : float;
@@ -150,7 +154,29 @@ module Host_media = struct
   let close_handle handle =
     if handle >= 0 then try media_close handle with _ -> ()
 
+  let cancel_audio_output_check state =
+    (match state.audio_output_check with
+     | Some (Scheduled timer) -> Host.clear_timeout timer
+     | _ -> ());
+    state.audio_output_check <- None
+
+  let schedule_audio_output_check state start =
+    let check () =
+      state.audio_output_check <- None;
+      let current, duration = media_position state.handle in
+      (* Some assets start without an output device. Give the ready item
+         time to start and warn only if it stayed paused at its start position. *)
+      if duration > 0 && current < duration && current = start
+         && not (media_playing state.handle) && media_error state.handle = ""
+         && missing_audio_output ()
+      then
+        Toast.show ~key:"asset/audio-output-unavailable" ~kind:"warning"
+          (I18n.t "asset/audio-output-unavailable")
+    in
+    state.audio_output_check <- Some (Scheduled (Host.set_timeout check 1000))
+
   let close_state state =
+    cancel_audio_output_check state;
     close_handle state.handle;
     Option.iter (fun player -> try Lui_media.unload player with _ -> ()) state.audio_player;
     Option.iter (fun video -> try Lui_media.video_close video with _ -> ()) state.video_player
@@ -297,7 +323,7 @@ module Host_media = struct
         source; is_video; http_video; handle = -3; audio_player = None; video_player = None;
         image = None; generation = 0;
         playing = false; muted = false; position_ms = 0; duration_ms = 0; error = "";
-        pending_seek_ratio = None;
+        audio_output_check = None; pending_seek_ratio = None;
         awaiting_metadata = false;
         refresh_until = now +. 8.; last_seen = now; last_paint_log = 0.;
       } in
@@ -463,6 +489,11 @@ module Host_media = struct
           state.duration_ms <- max 0 duration;
           state.playing <- media_playing state.handle;
           let backend_error = media_error state.handle in
+          (match state.audio_output_check with
+           | Some (Waiting_for_metadata start) when not state.awaiting_metadata ->
+             if backend_error = "" then schedule_audio_output_check state start
+             else state.audio_output_check <- None
+           | _ -> ());
           if remote_macos_media state then begin
             if backend_error <> "" && state.error = "" then begin
               media_log "media backend error: %s" backend_error;
@@ -605,6 +636,7 @@ module Host_media = struct
     else paint false ctx store node frame
 
   let seek state ratio =
+    cancel_audio_output_check state;
     media_log "media seek ratio=%f pos=%d src=%s" ratio state.position_ms state.source;
     if state.handle = -3
        || (remote_macos_media state && state.duration_ms = 0)
@@ -632,6 +664,14 @@ module Host_media = struct
          state.playing <- media_playing state.handle
        end
 
+  let check_http_audio_output state =
+    let position, duration = media_position state.handle in
+    (* A Play attempt at the end seeks back to zero before playing. *)
+    let start = if duration > 0 && position >= duration then 0 else position in
+    if state.awaiting_metadata then
+      state.audio_output_check <- Some (Waiting_for_metadata start)
+    else schedule_audio_output_check state start
+
   let toggle id state =
     media_log "media toggle playing=%b pos=%d src=%s" state.playing state.position_ms state.source;
     if state.handle = -3 then open_state id state;
@@ -640,7 +680,13 @@ module Host_media = struct
        state.pending_seek_ratio <- None;
        seek state ratio
      | None -> ());
-    set_playing state (not state.playing);
+    cancel_audio_output_check state;
+    let playing = not state.playing in
+    if playing && state.handle >= 0
+       && cleartext_macos_audio ~is_video:state.is_video state.source
+       && missing_audio_output ()
+    then check_http_audio_output state;
+    set_playing state playing;
     state.refresh_until <- Unix.gettimeofday () +. 2.
 
   let keyboard_control id action =
