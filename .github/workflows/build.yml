@@ -129,11 +129,7 @@ jobs:
           cli: ${{ env.CLOJURE_VERSION }}
           bb: ${{ env.BABASHKA_VERSION }}
 
-      - &reuse-clojure-tools
-        name: Reuse installed Clojure tools in Babashka
-        run: |
-          echo "DEPS_CLJ_TOOLS_DIR=$CLOJURE_INSTALL_DIR" >> "$GITHUB_ENV"
-          echo "DEPS_CLJ_TOOLS_VERSION=$CLOJURE_VERSION" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/reuse-clojure-tools
 
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@v3
@@ -186,7 +182,7 @@ jobs:
           cli: ${{ env.CLOJURE_VERSION }}
           bb: ${{ env.BABASHKA_VERSION }}
 
-      - *reuse-clojure-tools
+      - uses: ./.github/actions/reuse-clojure-tools
 
       - name: Cache Maven dependencies
         uses: actions/cache@v4
@@ -254,7 +250,7 @@ jobs:
           cli: ${{ env.CLOJURE_VERSION }}
           bb: ${{ env.BABASHKA_VERSION }}
 
-      - *reuse-clojure-tools
+      - uses: ./.github/actions/reuse-clojure-tools
 
       - name: Cache Maven dependencies
         uses: actions/cache@v4
