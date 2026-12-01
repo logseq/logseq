@@ -1782,6 +1782,24 @@ let test_raw_input_saves_canonical_content () =
       Alcotest.(check (option string)) "redo restores the same title"
         (Some expected) (ent_title_of (source_entity ())))
 
+let test_raw_input_code_preserves_leading_comment () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let _, _, source = seed_page_parent_child () in
+      let code = "# Comment\nprint(1)" in
+      let input = "```python\n" ^ code ^ "\n```" in
+      Outliner_op.apply_ops conn
+        (edn_wire (Printf.sprintf
+           "[[:logseq.outliner/save-block-input [{:block/uuid %s :block/title %s} {}]]]"
+           (uuid_lit source) (qstr input)))
+        (edn_wire "{}")
+      |> ignore;
+      let block = Option.get (ent_at_uuid (db_of conn) source) in
+      check "raw save creates a code block"
+        (Ldb.value block "logseq.property.node/display-type" = Some (Keyword "code"));
+      Alcotest.(check (option string)) "code keeps its first comment"
+        (Some code) (ent_title_of block))
+
 let test_raw_input_inventory_and_additional_tx () =
   with_worker_conns (fun () ->
       let conn = conn () in
@@ -3204,6 +3222,8 @@ let cases =
       test_raw_input_preview_isolated
   ; Alcotest.test_case "raw-input-saves-canonical-content" `Quick
       test_raw_input_saves_canonical_content
+  ; Alcotest.test_case "raw-input-code-preserves-leading-comment" `Quick
+      test_raw_input_code_preserves_leading_comment
   ; Alcotest.test_case "raw-input-inventory-and-additional-tx" `Quick
       test_raw_input_inventory_and_additional_tx
   ; Alcotest.test_case "raw-input-rolls-back-derived-pages-and-replays-metadata" `Quick
