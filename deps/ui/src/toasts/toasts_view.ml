@@ -41,7 +41,7 @@ let toast_item (t : Model.toast) : t =
       ~width:32 ~height:32 ~corner_radius:6
       ~foreground:"color-mix(in oklab, var(--lui-c-foreground) 50%, transparent)"
       ~label:(I18n.t "ui/close") ~on_press:(fun _ -> dismiss ()) ~icon:(`app "x") [] in
-  let body =
+  let content =
     match t.toast_code with
     | None when reserved ->
         (match String.split_on_char '\n' t.toast_text with
@@ -74,7 +74,7 @@ let toast_item (t : Model.toast) : t =
   let body = Ui_components.with_props
       [ Ui_components.Prop.font_size "0.875rem"
       ; Ui_components.Prop.line_height "1.25rem"
-      ; Ui_components.Prop.opacity 0.9 ] body in
+      ; Ui_components.Prop.opacity 0.9 ] content in
   toast ~key:("toast-" ^ string_of_int t.toast_id)
     ~padding:12 ~data_attrs:["role", "dialog"] ~duration ~label:t.toast_text
     ~on_dismiss:dismiss ~style_class:kind
