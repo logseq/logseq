@@ -542,7 +542,7 @@ let button_rects ctx attrs r =
     List.fold_left ( +. ) 0. widths +. (gap *. float_of_int (max 0 (List.length names - 1)))
   in
   let drop_priority =
-    [ "settings"; "annots"; "zoom-out"; "zoom-in"; "auto-fit"; "popout"; "area"; "highlight" ]
+    [ "annots"; "zoom-out"; "zoom-in"; "auto-fit"; "popout"; "area"; "highlight" ]
   in
   let remove_first name items =
     let rec loop acc = function
@@ -638,7 +638,7 @@ let flag_names = [ "dashed"; "colored"; "automenu" ]
 
 let settings_frame ctx frame =
   let s = ctx.Lui_paint.scale in
-  let w = 235. *. s in
+  let w = 260. *. s in
   rect (frame.x +. frame.w -. w -. (10. *. s)) (frame.y +. (44. *. s)) w (142. *. s)
 
 let theme_picker_rect ctx frame =
@@ -722,7 +722,11 @@ let settings_ops ctx node_id frame attrs fg alpha =
              | _ -> attrs.automenu
            in
            let label_r = rect r.x r.y (r.w -. 36.) r.h in
-           label_ops ctx node_id label_r (label_of attrs name name) popup_fg alpha @ switch_ops r on alpha)
+           let clip = Push_clip { crect = label_r; cradii = (0., 0., 0., 0.); ccontinuous = false } in
+           [ clip ]
+           @ label_ops ctx node_id label_r (label_of attrs name name) popup_fg alpha
+           @ [ Pop_clip ]
+           @ switch_ops r on alpha)
          flag_names)
   in
   solid_fill line outer alpha

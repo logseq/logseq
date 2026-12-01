@@ -751,7 +751,9 @@ let viewer_el : Lui_elements.t =
           Logseq_el.el ~tag:"pdf"
             ~events
             ~on_dom_event
-            ~ext_props:[ "grow", Lui_protocol.FloatValue 1. ]
+            ~ext_props:
+              [ "grow", Lui_protocol.FloatValue 1.
+              ; "font-size", Lui_protocol.FloatValue 12. ]
             ~attrs_signal_v:
               (Logseq_el.attrs_signal view_s (fun vo ->
                    match vo with
