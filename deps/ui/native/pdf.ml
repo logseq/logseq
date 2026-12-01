@@ -383,7 +383,7 @@ let write_for accepted f =
 
 let registering_external = ref false
 
-let ask_to_register accepted source =
+let ask_to_register_source accepted source =
   let on_confirm () =
     if view_current accepted () && not !registering_external then begin
       registering_external := true;
@@ -417,6 +417,10 @@ let ask_to_register accepted source =
   in
   Dialogs_state.ask ~title:(I18n.t "asset/create-title")
     ~desc:(I18n.t "pdf/register-local-asset-description") ~on_confirm ()
+
+let ask_to_register accepted =
+  if can_register accepted && not !registering_external then
+    Option.iter (ask_to_register_source accepted) accepted.asset.pdf_block_external_url
 
 let copy_hl_ref accepted hl =
   write_for accepted (fun context ->
@@ -599,9 +603,8 @@ let on_dom_event name payload =
       | Some v when can_annotate v.asset ->
           Pdf_assets.goto_annotations_page v.asset;
           if popout_mode () then Pdf_state.set_current None
-      | Some v when can_register v && not !registering_external ->
-          Option.iter (ask_to_register v) v.asset.pdf_block_external_url
-      | _ -> ())
+      | Some v -> ask_to_register v
+      | None -> ())
   | "pdf-page" -> (
       match jnum j "page" with
       | Some n -> persist_page (int_of_float n)
@@ -616,9 +619,10 @@ let on_dom_event name payload =
       | _ -> ())
   | "pdf-mode" -> (
       match jstr j "name", jstr j "on" with
-      | Some n, Some value ->
+      | Some (("area" | "highlight") as mode), Some value ->
           (match get_view () with
-           | Some v when can_annotate v.asset -> set_mode n (value = "true")
+           | Some v when can_annotate v.asset -> set_mode mode (value = "true")
+           | Some v when value = "true" -> ask_to_register v
            | _ -> ())
       | _ -> ())
   | _ -> ()

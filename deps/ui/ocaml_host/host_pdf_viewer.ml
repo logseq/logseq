@@ -411,8 +411,8 @@ let button_rects ctx attrs r =
   let right = r.x +. r.w -. (8. *. s *. fit) in
   let names =
     [ "close"; "popout" ]
-    @ (if attrs.can_annotate || attrs.can_register then [ "annots" ] else [])
-    @ (if attrs.can_annotate then [ "area"; "highlight" ] else [])
+    @ (if attrs.can_annotate || attrs.can_register
+       then [ "annots"; "area"; "highlight" ] else [])
     @ [ "zoom-in"; "zoom-out"; "next"; "prev" ]
   in
   List.mapi
