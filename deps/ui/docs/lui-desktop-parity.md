@@ -142,8 +142,10 @@ controls.
 
 The selection toolbar scrolls with the header and paints above pinned
 properties. The separately pinned Select all control paints above the
-toolbar. Earlier shared Web and the first native sticky candidate both
-hid Set tags and Copy behind PinCode at the left edge. A viewport-anchored
+toolbar. Its button group follows master with a 6 px outer radius and
+single 1 px dividers between square button interiors. Earlier shared Web
+and the first native sticky candidate both hid Set tags and Copy behind
+PinCode at the left edge. A viewport-anchored
 prototype made the toolbar follow body rows in tab order and kept its
 trailing Delete button outside a 336 px pane at every scroll position.
 In the revised Chromium candidate, Tab reached Set tags before any body
