@@ -288,7 +288,7 @@ let test_publish_image_variants () =
       [1024; 1600])
     chromium_fixtures;
   (* A 1700×16 APNG with EXIF orientation 6 before acTL, a red poster,
-     and a 16×4 green first frame at (842, 8). Chromium rotates the canvas
+     and a 16×4 green first frame at (417, 8). Chromium rotates the canvas
      and its partial frame, then downsizes the result. *)
   let rotated = bytes_of_hex (String.concat ""
       [ "89504e470d0a1a0a0000000d49484452000006a4000000100806000000705b1e610000001a6558496649492a0008000000"
@@ -296,9 +296,9 @@ let test_publish_image_variants () =
       ; "5478daedd92101000008c0b0f72f0d29404dacc0ed9b1a000000000000b892080000000000001852000000000000185200"
       ; "00000000006048010000000000604801000000000060480100000000008021050000000000802105000000000080210500"
       ; "00000000008614000000000000861400000000000086140000000000001852000000000000185200000000000060480100"
-      ; "00000000f065014cb9b7dee400ad360000001a6663544c0000000000000010000000040000034a00000008000100050000"
-      ; "d692afc800000014666441540000000178da6360f84f211cfa06000084047f81799904cc0000001a6663544c0000000200"
-      ; "000010000000040000034a000000080001000500003b047c2100000016666441540000000378da636060f8ff9f323ce40d"
+      ; "00000000f065014cb9b7dee400ad360000001a6663544c000000000000001000000004000001a100000008000100050000"
+      ; "3ebd15b400000014666441540000000178da6360f84f211cfa06000084047f81799904cc0000001a6663544c0000000200"
+      ; "00001000000004000001a100000008000100050000d32bc65d00000016666441540000000378da636060f8ff9f323ce40d"
       ; "000044447f8146f4c4b00000000049454e44ae426082" ]) in
   List.iter (fun (size, width, probe_x) ->
       let encoded = Option.get (Host_image.publish_variant ~mime:"image/png" ~size rotated) in
@@ -307,8 +307,9 @@ let test_publish_image_variants () =
       check (Printf.sprintf "APNG EXIF rotation and scaled transparent canvas @%d" size)
         (image.iw = width && image.ih = size
          && pixel 0 0 = "\000\000\000\000"
-         && pixel (width - 1) (size / 2) = "\000\000\000\000"
-         && let green = pixel probe_x (size / 2) in
+         && pixel (width - 1) (size / 4) = "\000\000\000\000"
+         && pixel probe_x (3 * size / 4) = "\000\000\000\000"
+         && let green = pixel probe_x (size / 4) in
             green.[0] = '\000' && Char.code green.[1] > 220 && green.[2] = '\000'
               && Char.code green.[3] > 220))
     [1024, 10, 3; 1600, 15, 5]
