@@ -36,6 +36,7 @@
 #include <pthread.h>
 #endif
 #if defined(__APPLE__)
+#include <limits.h>
 #include <Security/Security.h>
 #include <webp/decode.h>
 #include <webp/encode.h>
@@ -5021,6 +5022,74 @@ static CFDataRef logseq_encode_imageio(CGImageRef image, CFStringRef type) {
   return NULL;
 }
 #endif
+
+CAMLprim value logseq_native_clipboard_assets(value unit_v) {
+  CAMLparam1(unit_v);
+  CAMLlocal4(assets, entry, payload, cell);
+  assets = Val_emptylist;
+#if defined(__APPLE__)
+  id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+  id (*send_arg)(id, SEL, id) = (id (*)(id, SEL, id))objc_msgSend;
+  id clipboard = send((id)objc_getClass("NSPasteboard"), sel_registerName("generalPasteboard"));
+  id items = send(clipboard, sel_registerName("pasteboardItems"));
+  unsigned long count = ((unsigned long (*)(id, SEL))objc_msgSend)(items, sel_registerName("count"));
+  while (count > 0) {
+    id item = ((id (*)(id, SEL, unsigned long))objc_msgSend)(items,
+      sel_registerName("objectAtIndex:"), --count);
+    CFStringRef url = (CFStringRef)send_arg(item, sel_registerName("stringForType:"),
+      (id)CFSTR("public.file-url"));
+    int tag;
+    if (url) {
+      CFURLRef file = CFURLCreateWithString(NULL, url, NULL);
+      if (!file) continue;
+      CFStringRef scheme = CFURLCopyScheme(file);
+      CFStringRef host = CFURLCopyHostName(file);
+      bool local = scheme && CFEqual(scheme, CFSTR("file"))
+        && (!host || CFStringGetLength(host) == 0 || CFEqual(host, CFSTR("localhost")));
+      char path[PATH_MAX];
+      bool valid = local && CFURLGetFileSystemRepresentation(file, true,
+        (UInt8 *)path, sizeof(path)) && path[0] == '/';
+      if (scheme) CFRelease(scheme);
+      if (host) CFRelease(host);
+      CFRelease(file);
+      if (!valid) continue;
+      tag = 0; /* Clipboard_file */
+      payload = caml_copy_string(path);
+    } else {
+      SEL data_for_type = sel_registerName("dataForType:");
+      CFDataRef data = (CFDataRef)send_arg(item, data_for_type, (id)CFSTR("public.png"));
+      CFDataRef converted = NULL;
+      if (!data) {
+        CFDataRef tiff = (CFDataRef)send_arg(item, data_for_type, (id)CFSTR("public.tiff"));
+        CGImageSourceRef source = tiff ? CGImageSourceCreateWithData(tiff, NULL) : NULL;
+        CGImageRef image = source ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
+        if (source) CFRelease(source);
+        if (image) {
+          converted = logseq_encode_imageio(image, CFSTR("public.png"));
+          CGImageRelease(image);
+        }
+        data = converted;
+      }
+      if (!data) continue;
+      CFIndex size = CFDataGetLength(data);
+      if (size == 0) {
+        if (converted) CFRelease(converted);
+        continue;
+      }
+      tag = 1; /* Clipboard_png */
+      payload = caml_alloc_initialized_string(size, (const char *)CFDataGetBytePtr(data));
+      if (converted) CFRelease(converted);
+    }
+    entry = caml_alloc(1, tag);
+    Store_field(entry, 0, payload);
+    cell = caml_alloc(2, 0);
+    Store_field(cell, 0, entry);
+    Store_field(cell, 1, assets);
+    assets = cell;
+  }
+#endif
+  CAMLreturn(assets);
+}
 
 CAMLprim value logseq_native_publish_image_variant(value mime_v, value size_v, value encoded_v) {
   CAMLparam3(mime_v, size_v, encoded_v);

@@ -63,68 +63,61 @@ let find_by_checksum ~repo checksum k =
    in
    k v)
 
-let read_file_bytes path =
-  let ic = open_in_bin path in
-  let n = in_channel_length ic in
-  let b = really_input_string ic n in
-  close_in ic;
-  Bytes.of_string b
-
-let asset_of_path ~upload ~idx path =
+let asset_of_source ~upload ~idx (name, read) =
   Editor_actions.check_asset_upload upload;
   let repo = upload.Editor_actions.upload_repo in
-  let name = Filename.basename path in
   let ext = ext_of_name name in
   let title = title_of_name name ext in
-  if ext = "" || not (Sys.file_exists path) then begin
-    if ext = "" then Toast.error (I18n.tf "asset/invalid-ext-error" [ name ]);
+  if ext = "" then begin
+    Toast.error (I18n.tf "asset/invalid-ext-error" [ name ]);
     Js.Promise.resolve None
   end
   else
-    let u8 = read_file_bytes path in
-    let* checksum = Asset_store.sha256_hex u8 in
-    Editor_actions.check_asset_upload upload;
-    find_by_checksum ~repo checksum (function
-      | Some (uuid, t) ->
-          if Editor_actions.asset_upload_current upload then
-            Toast.warning (I18n.asset_already_exists t uuid);
-          Js.Promise.resolve None
-      | None ->
-          Editor_actions.check_asset_upload upload;
-          let block_id =
-            match idx = 0, upload.upload_empty with
-            | true, true -> upload.upload_target
-            | _ -> Platform.random_uuid ()
-          in
-          let* () =
-            Asset_store.write_asset ~repo
-              ~name:(block_id ^ "." ^ ext) ~u8
-          in
-          Js.Promise.resolve
-            (Some
-               (asset_block_map ~block_id ~title ~ext
-                  ~size:(Bytes.length u8) ~checksum)))
+    let* payload = read () in
+    match payload with
+    | None -> Js.Promise.resolve None
+    | Some u8 ->
+        Editor_actions.check_asset_upload upload;
+        let* checksum = Asset_store.sha256_hex u8 in
+        Editor_actions.check_asset_upload upload;
+        find_by_checksum ~repo checksum (function
+          | Some (uuid, t) ->
+              if Editor_actions.asset_upload_current upload then
+                Toast.warning (I18n.asset_already_exists t uuid);
+              Js.Promise.resolve None
+          | None ->
+              Editor_actions.check_asset_upload upload;
+              let block_id =
+                match idx = 0, upload.upload_empty with
+                | true, true -> upload.upload_target
+                | _ -> Platform.random_uuid ()
+              in
+              let* () =
+                Asset_store.write_asset ~repo
+                  ~name:(block_id ^ "." ^ ext) ~u8
+              in
+              Js.Promise.resolve
+                (Some
+                   (asset_block_map ~block_id ~title ~ext
+                      ~size:(Bytes.length u8) ~checksum)))
 
 (* cljs db-based-save-assets! — target = edit block when it exists, else
    current page, else today's journal *)
-let upload_paths ?upload (paths : string list) =
+let upload_sources ?upload sources =
   let upload = match upload with Some upload -> Some upload
     | None -> Editor_actions.capture_asset_upload () in
   match upload with
-  | Some upload when paths <> [] && Editor_actions.asset_upload_current upload ->
-    let rec go i paths acc =
-      match paths with
+  | Some upload when sources <> [] && Editor_actions.asset_upload_current upload ->
+    let rec go i sources acc =
+      match sources with
       | [] -> Js.Promise.resolve (List.rev acc)
-      | path :: tl ->
-          Editor_actions.check_asset_upload upload;
-          let* v =
-            asset_of_path ~upload ~idx:i path
-          in
+      | source :: tl ->
+          let* v = asset_of_source ~upload ~idx:i source in
           (match v with
            | Some b -> go (i + 1) tl (b :: acc)
            | None -> go (i + 1) tl acc)
     in
-        (let* blocks = go 0 paths [] in
+        (let* blocks = go 0 sources [] in
          Editor_actions.commit_uploaded_assets upload blocks)
         |> Js.Promise.catch (fun error ->
              Ui_services.log_error ("Asset upload failed", error);
@@ -133,6 +126,20 @@ let upload_paths ?upload (paths : string list) =
              Js.Promise.resolve ())
         |> ignore
   | _ -> ()
+
+let upload_paths ?upload paths =
+  upload_sources ?upload (List.map (fun path ->
+    Filename.basename path, (fun () ->
+      Js.Promise.resolve
+        (if Sys.file_exists path then
+           Some (In_channel.with_open_bin path In_channel.input_all |> Bytes.unsafe_of_string)
+         else None))) paths)
+
+let upload_file_snapshots files =
+  upload_sources (List.map (fun file ->
+    file.Ui_services.file_name, (fun () ->
+      let* payload = Subs_state.promise_of_task (file.Ui_services.file_binary ()) in
+      Js.Promise.resolve (Some (Bytes.unsafe_of_string payload)))) files)
 
 (* The file picker is imperative — the "upload" editor command calls
    Browser_ui.open_file_picker (host NSOpenPanel) and feeds the picked
@@ -602,6 +609,7 @@ let install () =
   if not !installed then begin
     installed := true;
     Render_inline.inline_asset_renderer := Some block_view;
+    Editor_actions.upload_file_snapshots := upload_file_snapshots;
     (* "upload" is dispatched by the shared editor command dispatcher —
        Editor_cmds calls pick_files through the installed host *)
     (* window-level file drop — the native host posts
