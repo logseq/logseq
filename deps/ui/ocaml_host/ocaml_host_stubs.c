@@ -3875,10 +3875,10 @@ static int logseq_apply_rgba_orientation(unsigned char **pixels_io,
   return 0;
 }
 
-/* Read EXIF orientation without trusting marker or TIFF offsets. Invalid or
-   absent metadata means orientation 1, matching browser/Image I/O behavior. */
-static int logseq_jpeg_exif_orientation(const unsigned char *data, size_t length) {
-  if (length < 4 || data[0] != 0xff || data[1] != 0xd8) return 1;
+static const uint8_t *logseq_jpeg_find_marker(const uint8_t *data, size_t length,
+    uint8_t wanted, const char *signature, size_t signature_length, size_t min_payload,
+    size_t *payload_bytes) {
+  if (length < 4 || data[0] != 0xff || data[1] != 0xd8) return NULL;
   size_t position = 2;
   while (position + 4 <= length) {
     if (data[position] != 0xff) break;
@@ -3892,13 +3892,21 @@ static int logseq_jpeg_exif_orientation(const unsigned char *data, size_t length
     if (segment_length < 2 || segment_length > length - position) break;
     const unsigned char *payload = data + position + 2;
     size_t payload_length = segment_length - 2;
-    if (marker == 0xe1 && payload_length >= 14 &&
-        memcmp(payload, "Exif\0\0", 6) == 0) {
-      return logseq_tiff_exif_orientation(payload + 6, payload_length - 6);
+    if (marker == wanted && payload_length >= signature_length + min_payload &&
+        memcmp(payload, signature, signature_length) == 0) {
+      *payload_bytes = payload_length - signature_length;
+      return payload + signature_length;
     }
     position += segment_length;
   }
-  return 1;
+  return NULL;
+}
+
+/* Invalid or absent EXIF metadata means orientation 1. */
+static int logseq_jpeg_exif_orientation(const unsigned char *data, size_t length) {
+  size_t tiff_length;
+  const uint8_t *tiff = logseq_jpeg_find_marker(data, length, 0xe1, "Exif\0\0", 6, 8, &tiff_length);
+  return tiff ? logseq_tiff_exif_orientation(tiff, tiff_length) : 1;
 }
 
 static void logseq_jpeg_fail(struct logseq_jpeg_error *error, const char *message) {
@@ -4571,8 +4579,10 @@ static int logseq_is_webp(const unsigned char *data, size_t data_length) {
   return data_length >= 12 && memcmp(data, "RIFF", 4) == 0 && memcmp(data + 8, "WEBP", 4) == 0;
 }
 
-static int logseq_webp_animated(const unsigned char *data, size_t data_length) {
-  return data_length >= 21 && memcmp(data + 12, "VP8X", 4) == 0 && (data[20] & 0x02) != 0;
+enum { LOGSEQ_WEBP_ANIMATION = 0x02, LOGSEQ_WEBP_ICC = 0x20 };
+
+static uint8_t logseq_webp_flags(const uint8_t *data, size_t data_length) {
+  return data_length >= 21 && memcmp(data + 12, "VP8X", 4) == 0 ? data[20] : 0;
 }
 
 static int logseq_decode_webp_linux(const unsigned char *data, size_t data_length, bool premultiply,
@@ -4583,7 +4593,7 @@ static int logseq_decode_webp_linux(const unsigned char *data, size_t data_lengt
     snprintf(error_out, error_size, "WebP decoding requires libwebp");
     return -1;
   }
-  if (logseq_webp_animated(data, data_length)) {
+  if (logseq_webp_flags(data, data_length) & LOGSEQ_WEBP_ANIMATION) {
     snprintf(error_out, error_size, "Animated WebP is unsupported");
     return -1;
   }
@@ -4814,16 +4824,18 @@ static int logseq_decode_platform_linux(const unsigned char *data, size_t data_l
 
 enum logseq_publish_format { LOGSEQ_PUBLISH_PNG, LOGSEQ_PUBLISH_JPEG, LOGSEQ_PUBLISH_WEBP };
 
-enum logseq_publish_status { LOGSEQ_PUBLISH_FAILED, LOGSEQ_PUBLISH_ENCODED, LOGSEQ_PUBLISH_ANIMATED };
+enum logseq_publish_status { LOGSEQ_PUBLISH_FAILED, LOGSEQ_PUBLISH_ENCODED, LOGSEQ_PUBLISH_ORIGINAL };
 
-/* libpng's simplified API decodes the default frame of an APNG. Inspect
-   its chunk headers first so an animated upload retains the whole source. */
-static bool logseq_publish_png_metadata(const uint8_t *data, size_t length, int *orientation) {
+/* Keep the source when the publish codecs cannot carry animation or an ICC
+   profile through a resize. In particular the largest variant replaces the
+   upload at the base URL, where losing the profile would also change colors. */
+static bool logseq_publish_png_needs_original(const uint8_t *data, size_t length, int *orientation) {
   for (size_t offset = 8; length - offset >= 12;) {
     size_t chunk_length = logseq_exif_u32(data + offset, 0);
     if (chunk_length > length - offset - 12) break;
     const uint8_t *type = data + offset + 4;
     const uint8_t *payload = type + 4;
+    if (memcmp(type, "iCCP", 4) == 0) return true;
     if (memcmp(type, "acTL", 4) == 0 && chunk_length == 8 &&
         logseq_exif_u32(payload, 0) > 0)
       return true;
@@ -4953,7 +4965,7 @@ static enum logseq_publish_status logseq_publish_image_linux(const uint8_t *data
   char error[128];
   if (length >= 8 && png_sig_cmp(data, 0, 8) == 0) {
     int orientation = 1;
-    if (logseq_publish_png_metadata(data, length, &orientation)) return LOGSEQ_PUBLISH_ANIMATED;
+    if (logseq_publish_png_needs_original(data, length, &orientation)) return LOGSEQ_PUBLISH_ORIGINAL;
     pixels = logseq_publish_read_png(data, length, &width, &height);
     if (pixels && logseq_apply_rgba_orientation(&pixels, &width, &height,
         orientation, error, sizeof(error)) != 0) {
@@ -4961,10 +4973,14 @@ static enum logseq_publish_status logseq_publish_image_linux(const uint8_t *data
       return LOGSEQ_PUBLISH_FAILED;
     }
   } else if (logseq_is_webp(data, length)) {
-    if (logseq_webp_animated(data, length)) return LOGSEQ_PUBLISH_ANIMATED;
+    if (logseq_webp_flags(data, length) & (LOGSEQ_WEBP_ANIMATION | LOGSEQ_WEBP_ICC))
+      return LOGSEQ_PUBLISH_ORIGINAL;
     if (logseq_decode_webp_linux(data, length, false, &pixels, &width, &height,
         &size, error, sizeof(error)) != 0) return LOGSEQ_PUBLISH_FAILED;
   } else if (length >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff) {
+    size_t profile_length;
+    if (logseq_jpeg_find_marker(data, length, 0xe2, "ICC_PROFILE", 12, 2, &profile_length))
+      return LOGSEQ_PUBLISH_ORIGINAL;
     if (logseq_decode_jpeg_linux(data, length, &pixels, &width, &height,
         &size, error, sizeof(error)) != 0) return LOGSEQ_PUBLISH_FAILED;
   }
@@ -5296,7 +5312,7 @@ CAMLprim value logseq_native_publish_image_variant(value mime_v, value size_v, v
     if (format == LOGSEQ_PUBLISH_WEBP) logseq_webp.free_buffer(output);
     else free(output);
   }
-  if (status == LOGSEQ_PUBLISH_ANIMATED) CAMLreturn(Val_none);
+  if (status == LOGSEQ_PUBLISH_ORIGINAL) CAMLreturn(Val_none);
   if (status != LOGSEQ_PUBLISH_ENCODED) caml_failwith("Cannot encode published image");
   CAMLreturn(caml_alloc_some(result_v));
 #else

@@ -8,6 +8,7 @@ val decode : bytes -> (Lui_scene.image, string) result
 val supports_publish_variants : bool
 
 (* Encode an orientation-correct PNG, JPEG or WebP thumbnail on macOS or
-   Linux. [size] caps the longest edge without upscaling. Return [None] for
-   an animated source so the publisher can keep the original. *)
+   Linux. [size] caps the longest edge without upscaling. Return [None] when
+   the publisher should keep the original, including animated sources and
+   ICC-tagged images on Linux. *)
 val publish_variant : mime:string -> size:int -> bytes -> bytes option

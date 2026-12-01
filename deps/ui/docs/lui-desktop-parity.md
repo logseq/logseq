@@ -130,12 +130,12 @@ variant sizes for still PNG, JPEG and WebP on macOS. Animated PNG and WebP keep
 the original at the base URL.
 
 Linux now generates the same still-image variants with libpng, libjpeg and
-runtime-loaded libwebp. Animated PNG and WebP keep their original bytes at the
-base URL. Without libwebp, Linux uploads the original WebP. Windows still
-uploads only the base image. The public renderer needs to advertise only uploaded
-variants with verified widths. This covers original-only clients and animated
-files, and avoids using a longest-edge cap as the width of an image with missing
-dimensions.
+runtime-loaded libwebp. Animated PNG and WebP and ICC-tagged images keep their
+original bytes at the base URL. Without libwebp, Linux uploads the original WebP.
+Windows still uploads only the base image. The public renderer needs to
+advertise only uploaded variants with verified widths. This covers original-only
+clients and files, and avoids using a longest-edge cap as the width of an image
+with missing dimensions.
 
 ## Outline and titlebar measurements
 

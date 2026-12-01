@@ -95,6 +95,8 @@ antialiasing on a matching panel.
 Still-WebP decoding and responsive publish variants use the runtime libwebp
 shared library, which the host loads dynamically. Install it to run the WebP
 tests. Publishing uploads the original WebP when the library is unavailable.
+The Linux publisher also keeps ICC-tagged PNG, JPEG, and WebP originals to
+preserve their color profiles at the base URL.
 AVIF/HEIC decoding and its tests also need the runtime libheif shared library, which the host loads dynamically. On plugin-split distributions such as Ubuntu 24.04, HEIC decoding also needs the libde265 plugin package.
 On macOS, install `pkg-config sqlite3 sdl3 libffi gmp webp` with Homebrew.
 The macOS publisher uses Image I/O for PNG and JPEG variants and libwebp for WebP.
