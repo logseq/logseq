@@ -194,21 +194,32 @@ let oriented_jpeg encoded orientation =
   Bytes.set_uint8 header 28 orientation;
   Bytes.concat Bytes.empty [Bytes.sub encoded 0 2;header;Bytes.sub encoded 2 (Bytes.length encoded-2)]
 
+let oriented_webp () =
+  bytes_of_hex "524946465200000057454250565038580a000000080000000100000000005650384c110000002f010000000fb0fff31ff31f1532a2ff0100455849461a00000049492a0008000000010012010300010000000600000000000000"
+
 let test_publish_image_variants () =
   let w, h = 2001, 1001 in
   let pixels = Bytes.make (w * h * 4) '\128' in
   let source = Bytes.of_string (Host_png.encode_compressed ~w ~h pixels) in
-  let check_dimensions label encoded w h =
-    check label (match Host_image.decode encoded with
-      | Ok image -> image.Lui_scene.iw = w && image.ih = h
-      | Error _ -> false)
+  let decode_variant label encoded =
+    match Host_image.decode encoded with
+    | Ok image -> image
+    | Error error -> failwith (label ^ ": " ^ error)
+  in
+  let check_dimensions label image w h =
+    check label (image.Lui_scene.iw = w && image.ih = h)
   in
   List.iter (fun (mime, matches_format) ->
       List.iter (fun (size, height) ->
           let encoded = Option.get (Host_image.publish_variant ~mime ~size source) in
           let label = Printf.sprintf "%s @%d" mime size in
           check (label ^ " has the advertised format") (matches_format encoded);
-          check_dimensions (label ^ " preserves aspect ratio") encoded size height)
+          let image = decode_variant label encoded in
+          check_dimensions (label ^ " preserves aspect ratio") image size height;
+          if mime <> "image/jpeg" then
+            check (label ^ " preserves translucent pixels")
+              (Bytes.get_uint8 image.ipix 3 = 128
+               && abs (Bytes.get_uint8 image.ipix 0 - 64) <= 4))
         [1024, 512; 1600, 800])
     [ "image/png", (fun b -> Bytes.starts_with ~prefix:(bytes_of_hex "89504e470d0a1a0a") b)
     ; "image/jpeg", (fun b -> Bytes.starts_with ~prefix:(bytes_of_hex "ffd8ff") b)
@@ -216,7 +227,20 @@ let test_publish_image_variants () =
         Bytes.sub_string b 0 4 = "RIFF" && Bytes.sub_string b 8 4 = "WEBP") ];
   let source = oriented_jpeg (jpeg_baseline ()) 6 in
   let encoded = Option.get (Host_image.publish_variant ~mime:"image/jpeg" ~size:1024 source) in
-  check_dimensions "Publishing preserves the orientation and size of a small JPEG" encoded 8 16;
+  check_dimensions "Publishing preserves the orientation and size of a small JPEG"
+    (decode_variant "oriented JPEG" encoded) 8 16;
+  if not Host_platform.is_macos && not Sys.win32 then begin
+    let source = png () in
+    (* Insert a valid eXIf chunk with orientation 6 after IHDR. *)
+    let exif = bytes_of_hex "0000001a6558496649492a0008000000010012010300010000000600000000000000b7481129" in
+    let oriented_png = Bytes.concat Bytes.empty
+      [ Bytes.sub source 0 33; exif; Bytes.sub source 33 (Bytes.length source - 33) ] in
+    List.iter (fun (mime, original, w, h) ->
+        let encoded = Option.get (Host_image.publish_variant ~mime ~size:1024 original) in
+        check_dimensions ("Publishing preserves orientation and size for " ^ mime)
+          (decode_variant mime encoded) w h)
+      [ "image/png", oriented_png, 3, 4; "image/webp", oriented_webp (), 1, 2 ]
+  end;
   let animated_png = bytes_of_hex (String.concat ""
     [ "89504e470d0a1a0a0000000d4948445200000002000000010806000000f4227f8a"
     ; "000000086163544c0000000200000000f38d93700000001a6663544c00000000000000020000000100000000000000000001000a0000f929b679"
@@ -232,7 +256,7 @@ let test_publish_image_variants () =
     ["image/png", animated_png; "image/webp", animated_webp]
 
 let () = begin
-  if Host_platform.is_macos then test_publish_image_variants ();
+  if Host_image.supports_publish_variants then test_publish_image_variants ();
   let errors=ref [] in
   let expect message condition=if not condition then errors:=message::!errors in
   let colors=[|(240,20,30);(20,220,40);(30,40,230);(230,220,30)|] in
@@ -302,7 +326,7 @@ let () = begin
     let local=try Some (Host_icons.file_image path) with _ -> None in
     expect "Local file images use the same JPEG decoder"
       (match local with Some image -> image.Lui_scene.iw=16 && image.ih=8 | None -> false));
-  let oriented_webp=bytes_of_hex "524946465200000057454250565038580a000000080000000100000000005650384c110000002f010000000fb0fff31ff31f1532a2ff0100455849461a00000049492a0008000000010012010300010000000600000000000000" in
+  let oriented_webp=oriented_webp () in
   (* Base Windows installations do not guarantee a WIC WebP codec. *)
   if not Sys.win32 then begin
     let webp=bytes_of_hex "52494646220000005745425056503820160000003001009d012a010001000ec0fe25a400037000000000" in

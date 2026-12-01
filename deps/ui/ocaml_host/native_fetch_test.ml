@@ -166,6 +166,6 @@ let () =
           response.status (String.length response.body)
     | Error failure -> incr failures;Printf.eprintf "Handbook HTTPS: %s\n%!" (Printexc.to_string failure)
   end;
-  if Host_platform.is_macos then test_publish_image_uploads ();
+  if Host_image.supports_publish_variants then test_publish_image_uploads ();
   Printf.printf "native Fetch: %d failures\n%!" !failures;
   if !failures<>0 then exit 1
