@@ -84,6 +84,7 @@ module Host_media = struct
   external media_open : string -> bool -> int = "logseq_native_media_open"
   external media_close : int -> unit = "logseq_native_media_close"
   external media_set_playing : int -> bool -> unit = "logseq_native_media_set_playing"
+  external http_media_resume : int -> unit = "logseq_native_http_media_resume"
   external media_set_muted : int -> bool -> unit = "logseq_native_media_set_muted"
   external media_playing : int -> bool = "logseq_native_media_playing"
   external media_position : int -> int * int = "logseq_native_media_position"
@@ -685,8 +686,13 @@ module Host_media = struct
 
   let finish_scrub store drag =
     scrubbing := None;
+    let state = drag.state in
     if drag.resume && drag.ratio < 1. && scrub_is_live store drag then
-      set_playing drag.state true
+      if remote_macos_media state && state.handle >= 0 then begin
+        (* The release seek may still be pending at the previous end position. *)
+        http_media_resume state.handle;
+        state.playing <- media_playing state.handle
+      end else set_playing state true
 
   let cancel_scrub store =
     match !scrubbing with
