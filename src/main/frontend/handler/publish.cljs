@@ -423,7 +423,7 @@
                                  false))))))
                 (p/catch (fn [error]
                            (if (= "password-too-long" (:code (ex-data error)))
-                             :password-too-long
+                             :publish/password-too-long
                              (do
                                (js/console.error error)
                                (notification/show! (t :publish/publish-error) :error)))))))

@@ -34,7 +34,7 @@
                     (set-publishing! true)
                     (-> (publish-handler/publish-page! page {:password password})
                         (p/then (fn [result]
-                                  (if (= :password-too-long result)
+                                  (if (= :publish/password-too-long result)
                                     (set-password-error! true)
                                     (shui/dialog-close!))))
                         (p/finally #(set-publishing! false)))))]
