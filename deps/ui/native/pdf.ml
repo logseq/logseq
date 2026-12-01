@@ -566,7 +566,7 @@ let persist_page ?(scroll = false) n =
       if not scroll || v.page <> n then
         set_view (Some { v with page = n;
           page_request = v.page_request + (if scroll then 0 else 1) });
-      if v.page <> n then
+      if not scroll || v.page <> n then
         Option.iter (fun uuid ->
           ignore
             (Properties_data.set_block_property ~block_uuid:uuid
