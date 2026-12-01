@@ -3020,13 +3020,19 @@ let () =
         dbg "sdl event window=%d" event.window_id;
         metrics.event_count <- metrics.event_count + 1;
         (match event.kind with
-         | Sdl.Event.Display_changed | Sdl.Event.Window (Display_changed, _, _) ->
+         | Sdl.Event.Display_changed ->
+             update_replay_interval ();
+             if Host_platform.is_macos then begin
+               (* Display topology can change screen coordinates without
+                  changing the window's drawable size. *)
+               incr window_screen_epoch;
+               host_req_repaint := true
+             end
+         | Sdl.Event.Window (Display_changed, _, _) ->
              update_replay_interval ()
          | _ -> ());
         let backing_changed = match event.kind with
           | Sdl.Event.Window ((Moved | Pixel_size_changed | Display_scale_changed | Display_changed), _, _) ->
-              incr window_screen_epoch; true
-          | Sdl.Event.Display_changed when Host_platform.is_macos ->
               incr window_screen_epoch; true
           | _ -> false in
         let input =
