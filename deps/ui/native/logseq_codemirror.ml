@@ -485,6 +485,13 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
             outcome.prevent_default
         | (Input.Arrow_left | Input.Arrow_right) when mods.ctrl || mods.meta || mods.alt ->
             move_across_display key mods
+        | Input.Tab when not (read_only || mods.ctrl || mods.meta || mods.alt) ->
+            let previous = (Textarea.snapshot editor).text in
+            let command = if mods.shift then Commands.Command_state.indent_selection
+              else Commands.Command_state.insert_tab in
+            ignore (Commands.Command_view.of_state command view);
+            publish_change previous;
+            true
         | Input.Return when not (read_only || mods.shift || mods.ctrl || mods.meta || mods.alt) ->
             let previous = (Textarea.snapshot editor).text in
             let handled = expand_empty_brackets view in

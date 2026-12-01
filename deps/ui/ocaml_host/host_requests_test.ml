@@ -13461,6 +13461,54 @@ let () = with_test_entry (fun () ->
 
 let () = with_test_entry (fun () ->
   let module W = Lui_window in
+  let store = Lui_store.create () in
+  let ui = W.Ui.create () and rects = W.Rects.create () in
+  let backend = { backend_profile = profile LinuxOS GenericHost
+                ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+  let registry = Lui_extension.registry () in
+  Logseq_codemirror.register registry;
+  let source = "function f() {\nreturn 1;\n}" in
+  let published = ref None in
+  let app = Lui_app.create_with_extensions backend registry ()
+      (fun () _ -> ())
+      (fun _ _ _ -> Lui_elements.row
+        [ Logseq_codemirror.cm ~uuid:"code-indent" ~lang:"JavaScript" ~value:source
+            ~on_event:(fun ~name ~value ~key:_ ->
+              if name = "input" then published := value)
+            ()
+        ; Lui_elements.button ~text:"Next" ~on_press:(fun () -> ()) [] ]) in
+  Fun.protect ~finally:(fun () ->
+    Logseq_codemirror.dispose_mounted ();
+    ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+      ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ());
+    let node = List.find (fun id -> Lui_store.kind store id = "textarea")
+        (Lui_store.preorder store) in
+    W.Ui.set_focused ui store node;
+    let key key mods = ignore (W.Ui.handle ui store rects (W.Input.Key_down (key, mods, false))) in
+    let plain = W.Input.mods_none in
+    let shift = { plain with shift = true } and ctrl = { plain with ctrl = true } in
+    let expect label text =
+      check label (W.Ui.focused ui = node && W.Ui.shadow ui = text && !published = Some text)
+    in
+    key W.Input.Home plain;
+    key W.Input.Tab plain;
+    expect "Tab inserts a literal tab at the caret" ("\t" ^ source);
+    key (W.Input.Other 29) ctrl;
+    key (W.Input.Other 4) ctrl;
+    key W.Input.Tab plain;
+    expect "Tab indents every selected line" "  function f() {\n  return 1;\n  }";
+    key W.Input.Tab shift;
+    let reindented = "function f() {\n  return 1;\n}" in
+    expect "Shift-Tab applies syntax indentation to the selection" reindented;
+    key W.Input.Tab shift;
+    expect "A no-op Shift-Tab stays in the code block" reindented);
+  print_endline "native code indentation: OK")
+
+let () = with_test_entry (fun () ->
+  let module W = Lui_window in
   let uuid = "code-autosave-caret" in
   let save_source =
     match Render.src_block_with_save "```\ninitial\n```" with
