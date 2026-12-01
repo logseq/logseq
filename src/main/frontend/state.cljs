@@ -110,7 +110,6 @@
                          graph)]
     {:client-id                             (str (random-uuid))
       :route-match                           nil
-      :today                                 nil
       :instrument/disabled?                  (storage/get "instrument-disabled")
       ;; TODO: how to detect the network reliably?
       ;; NOTE: prefer to use flows/network-online?
@@ -1454,10 +1453,6 @@ should be done through this fn in order to get global config and config defaults
    (get-saved-scroll-position js/window.location.hash))
   ([path]
    (get (get-state :ui/paths-scroll-positions) path 0)))
-
-(defn set-today!
-  [value]
-  (set-state! :today value))
 
 (defn get-me
   []

@@ -1465,6 +1465,7 @@
            (reset! persist-db/remote-runtime-state {:repo "logseq_db_graph_a"
                                                     :client old-client
                                                     :session-id session-id
+                                                    :writable-session? true
                                                     :request-failures 1
                                                     :recovery-triggered? true})
            (set! ipc/ipc (fn [channel repo]
@@ -1505,6 +1506,7 @@
                  (is (= "logseq_db_graph_a" (state/get-current-repo)))
                  (is (= new-client @persist-db/remote-db))
                  (is (= "logseq_db_graph_a" @persist-db/remote-repo))
+                 (is (true? (:writable-session? @persist-db/remote-runtime-state)))
                  (is (= wrapped-worker @state/*db-worker)))
                (p/catch (fn [e]
                           (is false (str "unexpected error: " e))))

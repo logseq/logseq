@@ -281,6 +281,79 @@ let test_client_ops_cleanup_timer_lifecycle () =
         (not
            (Hashtbl.mem Endpoint_lifecycle.client_ops_cleanup_timers repo)))
 
+let test_writable_session_creates_today_journal () =
+  with_repo_env (fun () ->
+      let repo = "test-journal-session" in
+      let open_graph opts =
+        ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo; opts ])
+      in
+      let close_graph () = ignore (invoke "thread-api/close-db" [ Wire.String repo ]) in
+      Fun.protect ~finally:close_graph (fun () ->
+          let today = Date_time_util.ms_to_journal_day (Time.epoch_ms_to_int64 (Time.now ())) in
+          let get_journal () =
+            invoke "thread-api/get-journal-page-by-day" [ Wire.String repo; Wire.Int today ]
+          in
+          let events = ref [] in
+          Broadcast.set_post_fn (fun ~kind ~payload ->
+              if kind = "today-journal-created" then events := payload :: !events);
+          open_graph Wire.Nil;
+          check "opening without a writable session leaves the journal absent"
+            (get_journal () = Wire.Nil);
+          let opts = Wire.kw_map [ "writable-session?", Wire.Bool true ] in
+          open_graph (Cljs_map.assoc opts "sync-download-graph?" (Wire.Bool true));
+          check "a sync download does not create a journal" (get_journal () = Wire.Nil);
+          let conn = Option.get (Worker_state.datascript_conn repo) in
+          ignore (Datascript.transact_conn_string conn
+                    "[[:db/add :logseq.class/Journal :logseq.property.journal/title-format \"yyyy/MM/dd\"]]");
+          open_graph opts;
+          let journal = get_journal () in
+          check "writable session creates today's journal with its day UUID"
+            (Wire.get "block/uuid" journal = Some (Wire.Uuid (Common_uuid.gen_journal_page_uuid today)));
+          check "the worker uses the graph's journal title format"
+            (Wire.get "block/title" journal = Some (Wire.String (Ldb.journal_title_of_day today "yyyy/MM/dd")));
+          open_graph opts;
+          close_graph ();
+          open_graph opts;
+          check "reopening preserves the journal" (get_journal () = journal);
+          check "only creation emits an event" (List.length !events = 1)))
+
+let test_journal_session_rolls_over_at_midnight () =
+  with_repo_env (fun () ->
+      let repo = "test-journal-midnight" in
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]);
+      let midnight = Date_time_util.journal_day_to_local_ms 20270101 in
+      let clock = ref (Int64.sub midnight 500L) in
+      let timers = ref [] in
+      Native_test_hooks.install_timers
+        ~set_timeout:(fun delay run ->
+            let handle = { Native_test_hooks.cancelled = false } in
+            timers := (delay, run, handle) :: !timers;
+            handle)
+        ~set_interval:(fun _ _ -> { Native_test_hooks.cancelled = false });
+      Fun.protect
+        ~finally:(fun () ->
+          Endpoint_lifecycle.close_db_aux repo;
+          Native_test_hooks.restore_timers ())
+        (fun () ->
+          let get_journal day =
+            invoke "thread-api/get-journal-page-by-day" [ Wire.String repo; Wire.Int day ]
+          in
+          Endpoint_lifecycle.start_journal_timer repo ~now:(fun () -> Time.epoch_ms !clock);
+          check "the current day exists before midnight" (get_journal 20261231 <> Wire.Nil);
+          check "tomorrow's journal does not exist yet" (get_journal 20270101 = Wire.Nil);
+          let _, run, _ = List.find (fun (delay, _, _) -> delay = 500) !timers in
+          clock := midnight;
+          run ();
+          check "the timer creates the next day's journal" (get_journal 20270101 <> Wire.Nil);
+          let _, next_run, next_handle = List.hd !timers in
+          Endpoint_lifecycle.close_db_aux repo;
+          check "closing the graph cancels the next midnight check" next_handle.cancelled;
+          ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]);
+          clock := Date_time_util.journal_day_to_local_ms 20270102;
+          next_run ();
+          check "a stale timer cannot write after a read-only reopen"
+            (get_journal 20270102 = Wire.Nil)))
+
 (* cljs db-wal-synchronous-normal-test — every WAL db the worker opens
    runs synchronous=NORMAL: per-commit fsyncs are skipped while WAL
    checkpoints still fsync. Native asserts the pragmas on the real
@@ -1077,6 +1150,10 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "client-ops-cleanup-timer-starts-once-and-clears-on-close-test"
       `Quick test_client_ops_cleanup_timer_lifecycle
+  ; Alcotest.test_case "writable-session-creates-today-journal" `Quick
+      test_writable_session_creates_today_journal
+  ; Alcotest.test_case "journal-session-rolls-over-at-midnight" `Quick
+      test_journal_session_rolls_over_at_midnight
   ; Alcotest.test_case "db-wal-synchronous-normal-test" `Quick
       test_db_wal_synchronous_normal
   ; Alcotest.test_case

@@ -3,6 +3,7 @@
   (:require [cljs-time.core :as t]
             [frontend.config :as config]
             [frontend.db.subs :as db-subs]
+            [frontend.handler.worker :as worker-handler]
             [frontend.persist-db :as persist-db]
             [frontend.state :as state]
             [lambdaisland.glogi :as log]
@@ -10,10 +11,12 @@
 
 (defn restore-graph!
   "Restore db from SQLite"
-  [repo & {:as opts}]
+  [repo & {:keys [import-type file-graph-import?] :as opts}]
   (state/set-state! :graph/loading? true)
   (->
    (p/let [start-time (t/now)
+           opts (merge {:writable-session? (not (or config/publishing? import-type file-graph-import?))}
+                       opts)
            {:keys [schema]} (persist-db/<open-and-fetch-schema repo opts)
            _ (when (nil? schema)
                (throw (ex-info "No valid schema found when reloading db" {:repo repo})))
@@ -26,6 +29,7 @@
            _ (state/set-current-repo! repo)
            _ (db-subs/reset-graph! repo)
            _ (state/set-sync-block-conflicts! repo conflicts-by-block)
+           _ (worker-handler/notify-pending-journal-created! repo)
            end-time (t/now)]
      (log/info ::restore-graph!
                (str "opens worker graph in "

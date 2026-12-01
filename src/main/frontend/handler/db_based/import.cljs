@@ -221,6 +221,7 @@
       (state/set-current-repo! graph)
       (persist-db/<export-db graph {})
       (<transact-import-marker! graph :sqlite-db)
+      (persist-db/<open-and-fetch-schema graph {:writable-session? true})
       (finished-ok-handler))
      (p/catch
       (fn [e]
@@ -331,6 +332,7 @@
      (repo-handler/restore-and-setup-repo! graph {:import-type :debug-transit})
      (<transact-import-marker! graph :debug-transit)
      (state/set-current-repo! graph)
+     (persist-db/<open-and-fetch-schema graph {:writable-session? true})
      (finished-ok-handler))))
 
 (defn import-from-edn-file!
@@ -366,7 +368,9 @@
                 (do
                   (notification/show! error :error)
                   (finished-error-handler))
-                (finished-ok-handler)))
+                (p/do!
+                 (persist-db/<open-and-fetch-schema graph {:writable-session? true})
+                 (finished-ok-handler))))
             (p/catch
              (fn [e]
                (js/console.error e)

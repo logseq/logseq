@@ -1,9 +1,24 @@
 (ns frontend.handler.worker-test
   (:require [cljs.test :refer [async deftest is]]
             [frontend.handler.file-graph-import :as file-graph-import]
+            [frontend.handler.plugin :as plugin-handler]
             [frontend.handler.worker :as worker-handler]
             [frontend.state :as state]
             [promesa.core :as p]))
+
+(deftest today-journal-created-notifies-plugins-test
+  (let [calls (atom [])
+        current-repo (atom "old-graph")
+        repo "logseq_db_new-graph"
+        title "jul 7th, 2026"]
+    (with-redefs [state/get-current-repo #(deref current-repo)
+                  plugin-handler/hook-plugin-app (fn [& args] (swap! calls conj args))]
+      (worker-handler/handle :today-journal-created nil {:repo repo :title title})
+      (is (empty? @calls))
+      (reset! current-repo repo)
+      (worker-handler/notify-pending-journal-created! repo)
+      (worker-handler/notify-pending-journal-created! repo)
+      (is (= [[:today-journal-created {:title title}]] @calls)))))
 
 (deftest handle-message-reports-comlink-worker-throw-with-extra-data-test
   (let [captured-events (atom [])

@@ -30,7 +30,6 @@
             [frontend.handler.editor :as editor-handler]
             [frontend.handler.events :as events]
             [frontend.handler.notification :as notification]
-            [frontend.handler.page :as page-handler]
             [frontend.handler.plugin :as plugin-handler]
             [frontend.handler.reaction :as reaction-handler]
             [frontend.handler.route :as route-handler]
@@ -110,7 +109,6 @@
    {:id :publish-server-panel :center? true :class "lg:max-w-2xl"}))
 
 (defevent! :redirect-to-home [_]
-  (page-handler/create-today-journal!)
   (when (util/capacitor?)
     (state/pub-event! [:mobile/set-tab "home"])))
 

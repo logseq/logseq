@@ -300,14 +300,80 @@ let handle_migrate_result_local_txs repo (result : Db_migrate.migrate_result) =
        | None -> ())
     result.Db_migrate.upgrade_reports
 
+type journal_session = { mutable timer : Timers.timer option }
+
 (* A registered conn is also needed by initialization's sync bookkeeping.
    Only Ready admits the open fast path; Opening callers share its outcome. *)
 type open_state =
   | Opening of Wire.t Db_worker_effect.t * Wire.t Db_worker_effect.resolver
-  | Ready
+  | Ready of journal_session option Atomic.t
   | Failed
 
 let open_states : (string, open_state) Hashtbl.t = Hashtbl.create 7
+
+let ensure_today_journal repo day =
+  match Worker_state.datascript_conn repo with
+  | None -> ()
+  | Some conn when Ldb.get_journal_page_by_day (Datascript.db conn) day = None ->
+      let title = Worker_pipeline.journal_title (Datascript.db conn) day in
+      let page_opts = Wire.kw_map [ "today-journal?", Wire.Bool true ] in
+      let ops =
+        Wire.Array
+          [ Wire.Array
+              [ Wire.keyword "create-page"
+              ; Wire.Array [ Wire.String title; page_opts ] ] ]
+      in
+      ignore (Outliner_op.apply_ops conn ops
+                (Wire.kw_map [ "create-today-journal?", Wire.Bool true ]));
+      (match Ldb.get_journal_page_by_day (Datascript.db conn) day with
+       | Some page ->
+           let title = Ldb.string_value page "block/title" |> Option.get in
+           Broadcast.to_clients ~kind:"today-journal-created"
+             ~transit_payload:
+               (Transit_codec.to_string
+                  (Wire.Array
+                     [ Wire.keyword "today-journal-created"
+                     ; Wire.kw_map
+                         [ "repo", Wire.String repo
+                         ; "title", Wire.String (Common_util.page_name_sanity_lc title) ] ]))
+       | None -> failwith "Journal creation did not produce a page for the requested day")
+  | Some _ -> ()
+
+let journal_check_delay ~now day =
+  let tomorrow = Option.get (Date_time_util.journal_day_plus day 1) in
+  let midnight = Date_time_util.journal_day_to_local_ms tomorrow in
+  max 1 (Int64.to_int (Int64.sub midnight now))
+
+let start_journal_timer ?(now = Time.now) repo =
+  match Hashtbl.find_opt open_states repo with
+  | Some (Ready journal) ->
+      let session = { timer = None } in
+      let active () =
+        match Hashtbl.find_opt open_states repo with
+        | Some (Ready current) -> current == journal
+        | _ -> false
+      in
+      let rec check_and_schedule () =
+        if active () then begin
+          let day = Date_time_util.ms_to_journal_day (Time.epoch_ms_to_int64 (now ())) in
+          let delay =
+            try
+              ensure_today_journal repo day;
+              journal_check_delay ~now:(Time.epoch_ms_to_int64 (now ())) day
+            with exn ->
+              Worker_log.error "today-journal/create-failed"
+                [ "repo", repo; "error", Printexc.to_string exn ];
+              60_000
+          in
+          if active () then begin
+            let timer = Timers.set_timeout delay check_and_schedule in
+            session.timer <- Some timer;
+            if not (active ()) then Timers.clear timer
+          end
+        end
+      in
+      if Atomic.compare_and_set journal None (Some session) then check_and_schedule ()
+  | _ -> ()
 
 let initialize_db ~ensure_open args =
   match args with
@@ -540,12 +606,16 @@ let initialize_db ~ensure_open args =
    On browser the cljs wal-checkpoint timer has no counterpart here;
    the OPFS pool pause/drop applies only on the pooled runtime. *)
 let close_db_aux repo =
-  let opening_resolver =
-    match Hashtbl.find_opt open_states repo with
-    | Some (Opening (_, resolver)) -> Some resolver
-    | Some Ready | Some Failed | None -> None
-  in
+  let previous = Hashtbl.find_opt open_states repo in
   Hashtbl.replace open_states repo Failed;
+  let opening_resolver =
+    match previous with
+    | Some (Opening (_, resolver)) -> Some resolver
+    | Some (Ready journal) ->
+        Option.iter (fun session -> Option.iter Timers.clear session.timer) (Atomic.get journal);
+        None
+    | Some Failed | None -> None
+  in
   let errors = ref [] in
   let attempt f = try f () with e -> errors := e :: !errors in
   let conns =
@@ -631,6 +701,11 @@ let create_or_open_db args =
   | Wire.String repo :: opts_rest ->
       let opts = match opts_rest with t :: _ -> t | [] -> Wire.Nil in
       let creating_remote_graph = opt_bool "creating-remote-graph?" false opts in
+      let writable_session =
+        opt_bool "writable-session?" false opts
+        && not (opt_bool "sync-download-graph?" false opts)
+        && not (Worker_state.publishing ())
+      in
       let current =
         match Worker_state.state_get "git/current-repo" with
         | Some (Wire.String r) -> Some r
@@ -644,18 +719,19 @@ let create_or_open_db args =
       (if creating_remote_graph && Sync_state.has_client_ops_conn repo
          && Sync_client_op.get_local_tx repo = None
        then Sync_client_op.update_local_tx repo 0);
-      (match Hashtbl.find_opt open_states repo, Worker_state.datascript_conn repo with
+      let opened =
+        match Hashtbl.find_opt open_states repo, Worker_state.datascript_conn repo with
        | Some (Opening (task, _)), _ -> task
-       | Some Ready, Some conn -> Db_worker_effect.pure (schema_result conn)
+       | Some (Ready _), Some conn -> Db_worker_effect.pure (schema_result conn)
        | Some Failed, _ ->
            Db_worker_effect.error (Failure "Graph resources are closing")
-       | (Some Ready | None), _ ->
+       | (Some (Ready _) | None), _ ->
            let task, resolver = Db_worker_effect.wait () in
            Hashtbl.replace open_states repo (Opening (task, resolver));
            let owns_open () =
              match Hashtbl.find_opt open_states repo with
              | Some (Opening (current, _)) -> current == task
-             | Some Ready | Some Failed | None -> false
+             | Some (Ready _) | Some Failed | None -> false
            in
            let ensure_open () =
              if not (owns_open ()) then failwith "Graph open cancelled by close"
@@ -673,7 +749,7 @@ let create_or_open_db args =
            Db_worker_effect.on_any initialization
              (fun value ->
                 if owns_open () then begin
-                  Hashtbl.replace open_states repo Ready;
+                  Hashtbl.replace open_states repo (Ready (Atomic.make None));
                   Db_worker_effect.wakeup resolver value
                 end)
              (fun exn ->
@@ -688,7 +764,11 @@ let create_or_open_db args =
                   in
                   Db_worker_effect.reject resolver error
                 end);
-           task)
+           task
+      in
+      if writable_session then
+        Db_worker_effect.map (fun schema -> start_journal_timer repo; schema) opened
+      else opened
   | _ -> invalid_arg "create-or-open-db expects (repo opts)"
 
 let () = Dispatcher.register "thread-api/create-or-open-db" create_or_open_db

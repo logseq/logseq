@@ -116,11 +116,13 @@ type service_slot =
   | Ready of Shared_service.service
 
 let service_cell : (string * service_slot) option ref = ref None
+let writable_service_graph = ref None
 
 (* cljs broadcast-data-types — slave clients forward broadcasts with
    these type strings to their own UI thread. *)
 let broadcast_data_types =
   [ "sync-db-changes"
+  ; "today-journal-created"
   ; "sync-conflicts-updated"
   ; "notification"
   ; "log"
@@ -148,6 +150,11 @@ let target (name : string) (args : Wire.t list) : Wire.t E.t =
 
 (* cljs on-become-master — runs inside the elected master client only. *)
 let on_become_master (repo : string) (start_opts : Wire.t) : unit E.t =
+  let start_opts =
+    if !writable_service_graph = Some repo then
+      Wire.kw_map [ "writable-session?", Wire.Bool true ]
+    else start_opts
+  in
   Worker_log.info "db-worker/on-become-master-start"
     [ "repo", repo
     ; "import-type", edn_of_opt (Wire.get "import-type" start_opts) ];
@@ -268,13 +275,25 @@ let remote_invoke (method_str : string) (transit_args : string)
            o)
       | _ -> (None, Wire.Nil)
     in
+    (if !writable_service_graph <> graph then writable_service_graph := None);
     E.bind (init_service graph opts) (fun service_opt ->
         match service_opt with
         | Some service ->
             post_message "record-worker-client-id"
               (Wire.Map
                  [ Wire.Keyword "client-id", Wire.String service.client_id ]);
-            via_proxy service
+            let opened = via_proxy service in
+            if Wire.get "writable-session?" opts = Some (Wire.Bool true) then
+              E.map (fun result ->
+                  (match graph, !service_cell with
+                   | Some graph, Some (current, Ready active)
+                     when current = graph && active == service ->
+                       (match Transit_codec.of_string result with
+                        | Wire.Map _ -> writable_service_graph := Some graph
+                        | _ -> ())
+                   | _ -> ());
+                  result) opened
+            else opened
         | None -> invoke method_str transit_args)
   else if method_str = "thread-api/sync-app-state" then
     invoke method_str transit_args

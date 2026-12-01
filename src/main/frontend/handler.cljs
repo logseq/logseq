@@ -109,9 +109,7 @@
          (fn []
            (log/info :event :db-restored)
 
-           (page-handler/init-commands!)
-
-           (page-handler/watch-for-date!)))
+           (page-handler/init-commands!)))
         (p/catch (fn [error]
                    (log/error :exception error)
                    (when (error/graph-absent-error? error)

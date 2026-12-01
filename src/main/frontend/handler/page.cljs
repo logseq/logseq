@@ -11,7 +11,6 @@
             [frontend.handler.db-based.property :as db-property-handler]
             [frontend.handler.editor :as editor-handler]
             [frontend.handler.notification :as notification]
-            [frontend.handler.plugin :as plugin-handler]
             [frontend.handler.property :as property-handler]
             [frontend.handler.graph :as graph-handler]
             [frontend.handler.route :as route-handler]
@@ -340,41 +339,6 @@
           (state/clear-editor-action!))
         (tag-on-chosen-handler input id pos format current-pos edit-content q))
       (page-on-chosen-handler id format q))))
-
-(defn create-today-journal!
-  []
-  (when (and
-         ;; FIXME: There are a lot of long-running actions we don't want interrupted by this fn.
-         ;; We should implement an app-wide check rather than list them all here
-         (not (:graph/loading? (state/get-state)))
-         (not (:graph/importing (state/get-state)))
-         (not config/publishing?))
-    (when-let [title (date/today)]
-      (state/set-today! title)
-      (p/let [today-page-lc-title (util/page-name-sanity-lc title)
-              page (<today-journal-page)]
-        (when-not page
-          (p/let [result (<create! title {:redirect? false
-                                          :split-namespace? false
-                                          :today-journal? true})]
-            (plugin-handler/hook-plugin-app :today-journal-created {:title today-page-lc-title})
-            result))))))
-
-(defonce ^:private *date-watch-interval (atom nil))
-
-(defn watch-for-date!
-  []
-  (when-some [interval @*date-watch-interval]
-    (js/clearInterval interval))
-  (let [*last-date (atom nil)
-        check-date! (fn []
-                      (let [today (date/today)]
-                        (when (and today (not= today @*last-date))
-                          (reset! *last-date today)
-                          (create-today-journal!))))]
-    (check-date!)
-    (reset! *date-watch-interval
-            (js/setInterval check-date! 3000))))
 
 (defn open-today-in-sidebar
   []

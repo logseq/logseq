@@ -14,6 +14,9 @@
 (defkeyword :retryable
   {:doc "Whether a db-sync transaction rejection can be retried without changing the operation."})
 
+(defkeyword :writable-session?
+  {:doc "Open a ready graph for ongoing use, enabling graph-level background writes."})
+
 (defkeywords
   :stress/create-tree-uuids {:doc "Requested block UUIDs for an opted-in CLI stress tree trace."}
   :stress/create-tree-apply {:doc "Snapshot of the worker DB immediately after the traced tree apply."}

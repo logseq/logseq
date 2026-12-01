@@ -753,7 +753,8 @@
   (let [{:keys [url]} created-repo
         active? (and url (= url (state/get-current-repo)))]
     (if (and url (transport-error? error) (import-files-finished?))
-      (p/let [_ (repo-handler/restore-and-setup-repo! url {:file-graph-import? true})]
+      (p/let [_ (repo-handler/restore-and-setup-repo!
+                 url {:file-graph-import? true :writable-session? true})]
         (<finish-file-graph-import! url {} nil))
       (do
         (clear-file-graph-importing-ui!)
@@ -815,7 +816,8 @@
                       ;; Import txs do not broadcast renderer deltas. Restore after
                       ;; import so this client sees pages and refs. Keep importing
                       ;; set so :graph/restored does not start a second search build.
-                      _ (repo-handler/restore-and-setup-repo! repo {:file-graph-import? true})]
+                      _ (repo-handler/restore-and-setup-repo!
+                         repo {:file-graph-import? true :writable-session? true})]
                 (log/info :import-file-graph {:msg (str "Import finished in " (/ (t/in-millis (t/interval start-time (t/now))) 1000) " seconds")})
                 (<finish-file-graph-import! repo import-result client-ignored-files)))))
         (p/catch (fn [error]

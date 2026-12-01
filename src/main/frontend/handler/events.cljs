@@ -11,7 +11,6 @@
             [frontend.components.rtc.download-progress :as download-progress]
             [frontend.config :as config]
             [frontend.context.i18n :refer [t]]
-            [frontend.date :as date]
             [frontend.db.async :as db-async]
             [frontend.extensions.fsrs :as fsrs]
             [frontend.handler.assets :as assets-handler]
@@ -165,9 +164,7 @@
   (ui-handler/open-new-window-or-tab! target))
 
 (defevent! :page/create [[_ page-name opts]]
-  (if (= page-name (date/today))
-    (page-handler/create-today-journal!)
-    (page-handler/<create! page-name opts)))
+  (page-handler/<create! page-name opts))
 
 (defevent! :page/deleted [[_ page-name _tx-meta]]
   (when page-name

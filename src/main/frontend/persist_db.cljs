@@ -101,6 +101,17 @@
   (and (active-runtime-session? state repo session-id)
        (identical? client (:client state))))
 
+(defn- <open-remote-graph!
+  [client repo opts]
+  (p/let [result (protocol/<open-and-fetch-schema client repo opts)]
+    (when (:writable-session? opts)
+      (swap! remote-runtime-state
+             (fn [runtime]
+               (if (identical? client (:client runtime))
+                 (assoc runtime :writable-session? true)
+                 runtime))))
+    result))
+
 (defn- pending-remote-session?
   [repo session-id]
   (let [pending @*pending-remote-session]
@@ -180,7 +191,8 @@
   decides whether the worker must be replaced; a healthy worker keeps the current
   client so its SSE reconnect path and in-flight invokes continue."
   [repo remote-client session-id]
-  (let [active? #(active-runtime-client? @remote-runtime-state repo session-id remote-client)
+  (let [writable-session? (:writable-session? @remote-runtime-state)
+        active? #(active-runtime-client? @remote-runtime-state repo session-id remote-client)
         skip! (fn [reason]
                 (log/info :event :db-worker-runtime-recovery-skipped
                           :repo repo
@@ -216,7 +228,9 @@
             (if (active?)
               (do
                 (clear-remote-runtime!)
-                (p/let [client (<ensure-remote-impl! repo {:only-if-current? true})]
+                (p/let [client (<ensure-remote-impl! repo {:only-if-current? true})
+                        _ (when (and client writable-session?)
+                            (<open-remote-graph! client repo {:writable-session? true}))]
                   (when client
                     (log/info :event :db-worker-runtime-recovered :repo repo :worker :replaced))
                   client))
@@ -509,7 +523,7 @@
        (p/let [generation (when (:sync-download-graph? opts)
                             (ipc/ipc "createGraph" repo))
                client (<ensure-remote! repo (when generation {:generation generation}))]
-         (protocol/<open-and-fetch-schema client repo opts))
+         (<open-remote-graph! client repo opts))
        (protocol/<open-and-fetch-schema (get-impl) repo opts)))))
 
 ;; FIXME: limit repo name's length and sanity

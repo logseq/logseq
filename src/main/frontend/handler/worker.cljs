@@ -8,8 +8,10 @@
             [frontend.handler.e2ee :as e2ee-handler]
             [frontend.handler.file-graph-import :as file-graph-import]
             [frontend.handler.notification :as notification]
+            [frontend.handler.plugin :as plugin-handler]
             [frontend.state :as state]
             [lambdaisland.glogi :as log]
+            [logseq.common.graph-dir :as graph-dir]
             [logseq.db :as ldb]
             [promesa.core :as p]))
 
@@ -68,6 +70,20 @@
 
 (defmethod handle :sync-db-changes [_ _worker data]
   (state/pub-event! [:db/sync-changes data]))
+
+(defonce ^:private pending-journal-notifications (atom {}))
+
+(defn notify-pending-journal-created!
+  [repo]
+  (let [repo-id (graph-dir/repo-identity repo)
+        [pending] (swap-vals! pending-journal-notifications dissoc repo-id)]
+    (doseq [title (get pending repo-id)]
+      (plugin-handler/hook-plugin-app :today-journal-created {:title title}))))
+
+(defmethod handle :today-journal-created [_ _worker {:keys [repo title]}]
+  (if (graph-dir/same-repo? repo (state/get-current-repo))
+    (plugin-handler/hook-plugin-app :today-journal-created {:title title})
+    (swap! pending-journal-notifications update (graph-dir/repo-identity repo) (fnil conj []) title)))
 
 (defmethod handle :sync-conflicts-updated [_ _worker {:keys [repo block-uuid conflicts]}]
   (when (and (seq repo) block-uuid)

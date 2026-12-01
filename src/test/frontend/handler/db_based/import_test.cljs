@@ -44,7 +44,8 @@
             (import-handler/import-from-sqlite-db! "buffer" "imported" #(swap! calls conj [:finished])))
           (p/then
            (fn []
-             (let [[import-call add-repo-call restore-call current-repo-call export-call worker-call finished-call] @calls
+             (let [[import-call add-repo-call restore-call current-repo-call export-call worker-call
+                    writable-session-call finished-call] @calls
                    [api worker-repo tx-data tx-meta context] worker-call]
                (is (= [:import-db graph "buffer"] import-call))
                (is (= [:add-repo {:url graph}] add-repo-call))
@@ -56,6 +57,8 @@
                (is (= :sqlite-db (-> tx-data first :kv/value)))
                (is (= {:import-db? true} tx-meta))
                (is (nil? context))
+               (is (= [:thread-api/create-or-open-db graph {:writable-session? true}]
+                      writable-session-call))
                (is (= [:finished] finished-call)))))
           (p/catch
            (fn [error]

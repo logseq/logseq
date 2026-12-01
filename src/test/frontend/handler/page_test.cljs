@@ -10,7 +10,6 @@
             [frontend.handler.graph :as graph-handler]
             [frontend.handler.notification :as notification]
             [frontend.handler.page :as page-handler]
-            [frontend.handler.plugin :as plugin-handler]
             [frontend.state :as state]
             [frontend.util :as util]
             [frontend.util.url :as url-util]
@@ -571,59 +570,26 @@
              (state/replace-state! previous-state)
              (done)))))))
 
-(deftest today-journal-actions-load-page-through-worker-test
+(deftest open-today-in-sidebar-loads-page-through-worker-test
   (async done
-    (let [calls (atom [])
-          journal-page-results (atom [nil {:db/id 42}])
-          created-page {:block/title "Jul 7th, 2026"}
-          previous-state (state/get-state)
-          previous-worker @state/*db-worker]
-      (state/swap-state! assoc :git/current-repo "test")
-      (reset! state/*db-worker
-              (fn [& args]
-                (if (= :thread-api/get-journal-page-by-day (first args))
-                  (let [result (first @journal-page-results)]
-                    (swap! journal-page-results rest)
-                    (swap! calls conj (vec args))
-                    (p/resolved result))
-                  (p/resolved nil))))
-      (p/with-redefs [date/today (constantly "Jul 7th, 2026")
-                      date/today-journal-day (constantly 20260707)
-                      state/set-today!
-                      (fn [title]
-                        (swap! calls conj [:set-today title]))
-                      page-handler/<create!
-                      (fn [& args]
-                        (swap! calls conj (vec args))
-                        (p/resolved created-page))
-                      plugin-handler/hook-plugin-app
-                      (fn [& args]
-                        (swap! calls conj (vec args)))
-                      state/sidebar-add-block!
-                      (fn [& args]
-                        (swap! calls conj (vec args)))]
-        (-> (p/do!
-             (page-handler/create-today-journal!)
-             (page-handler/open-today-in-sidebar))
-            (p/then
-             (fn []
-               (is (= [[:set-today "Jul 7th, 2026"]
-                       [:thread-api/get-journal-page-by-day "test" 20260707]
-                       ["Jul 7th, 2026" {:redirect? false
-                                          :split-namespace? false
-                                          :today-journal? true}]
-                       [:today-journal-created {:title "jul 7th, 2026"}]
-                       [:thread-api/get-journal-page-by-day "test" 20260707]
-                       ["test" 42 :page]]
-                      @calls))))
-            (p/catch
-             (fn [error]
-               (is false (str error))))
-            (p/finally
-             (fn []
-               (state/replace-state! previous-state)
-               (reset! state/*db-worker previous-worker)
-               (done))))))))
+    (let [calls (atom [])]
+      (-> (p/with-redefs [state/get-current-repo (constantly "test")
+                          date/today-journal-day (constantly 20260707)
+                          state/<invoke-db-worker
+                          (fn [& args]
+                            (swap! calls conj (vec args))
+                            (p/resolved {:db/id 42}))
+                          state/sidebar-add-block!
+                          (fn [& args]
+                            (swap! calls conj (vec args)))]
+            (p/let [_ (page-handler/open-today-in-sidebar)]
+              (is (= [[:thread-api/get-journal-page-by-day "test" 20260707]
+                      ["test" 42 :page]]
+                     @calls))))
+          (p/catch
+           (fn [error]
+             (is false (str error))))
+          (p/finally done)))))
 
 (deftest copy-page-url-uses-web-url-when-graph-id-is-known-test
   (let [page-uuid #uuid "33333333-3333-3333-3333-333333333333"

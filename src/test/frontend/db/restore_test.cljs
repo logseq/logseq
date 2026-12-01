@@ -21,8 +21,9 @@
           reset-graphs (atom [])]
       (reset! db-conn/conns {})
       (p/with-redefs [persist-db/<open-and-fetch-schema
-                      (fn [repo' _opts]
+                      (fn [repo' opts]
                         (is (= repo repo'))
+                        (is (true? (:writable-session? opts)))
                         (swap! calls conj [:open repo'])
                         (p/resolved {:schema db-schema/schema}))
                       state/pub-event!
