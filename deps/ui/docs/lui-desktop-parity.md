@@ -181,16 +181,20 @@ The Pages label now uses the same theme foreground token as Web. Its
 effective peak color matches in both themes after row opacity. Normal
 and active states retain 0.8 opacity, and hover raises it to 1.
 Clicking Pages opens the list and keeps the active background after
-the pointer leaves. The
-contrast-normalized coverage (the sum of estimated per-pixel ink
-opacity) remains higher on macOS and moves farther from Chromium in dark
-mode. The SDL compositor still paints cached bitmap masks shaped and
-rasterized by the platform text backend. On macOS, the CoreText atlas
+the pointer leaves. The contrast-normalized coverage (the sum of
+estimated per-pixel ink opacity) remains higher on macOS and moves
+farther from Chromium in dark mode. The SDL compositor paints cached
+bitmap masks shaped and rasterized by the platform text backend. On
+macOS, the CoreText atlas
 uses shade buckets and a reference backdrop, while Chromium rasterizes
 and composites text through its browser pipeline. Glyph coverage and
 pixel snapping can differ at matching styles, so the remaining gaps
-and coverage values describe this fixture at 1×. Linux and Windows
-were outside this runtime comparison.
+and coverage values describe this fixture at 1×. The Windows package
+copies Inter Black and Black Italic into its resources. Native host
+startup skips bundled font registration on Windows, so font selection
+depends on the faces available on the system. The selected Windows face
+and its metrics remain unverified. Linux and Windows were outside this
+runtime comparison.
 
 ## Additional runtime smoke results after the fixes
 
