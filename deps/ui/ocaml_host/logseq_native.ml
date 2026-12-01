@@ -296,9 +296,15 @@ module Host_media = struct
     let button = rect (bar.x +. (6. *. s)) (bar.y +. ((bar.h -. button_size) /. 2.)) button_size button_size in
     (* Leave room for the trailing LUI mute button, including its margin. *)
     let trailing = (if has_mute then 40. else 0.) *. s in
-    let time_w = if has_mute && bar.w < 170. *. s then 0. else 78. *. s in
     let progress_x = button.x +. button.w +. (12. *. s) in
-    let progress_end = bar.x +. bar.w -. trailing -. time_w -. (10. *. s) in
+    let controls_end = bar.x +. bar.w -. trailing -. (10. *. s) in
+    let time_width = 78. *. s in
+    let time_w =
+      if has_mute && controls_end -. progress_x < time_width +. (32. *. s)
+      then 0.
+      else time_width
+    in
+    let progress_end = controls_end -. time_w in
     let progress_w = Float.max 0. (progress_end -. progress_x) in
     let progress_h = 6. *. s in
     let progress = rect progress_x (bar.y +. ((bar.h -. progress_h) /. 2.)) progress_w progress_h in
