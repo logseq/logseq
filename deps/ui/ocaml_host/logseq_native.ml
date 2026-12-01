@@ -4332,7 +4332,8 @@ let () =
     let sync_acts = Ui.store_changed ui store in
     if sync_acts <> [] then last_busy := t0;
     apply_actions sync_acts;
-    apply_actions (Ui.tick_toasts ui store ~now_ms:(perf_s () *. 1000.));
+    apply_actions (Ui.tick_toasts ui store
+      ~pointer_in_window:(Sdl.has_mouse_focus !win) ~now_ms:(perf_s () *. 1000.));
     (* store_changed's dead-focus cleanup may have cleared Ui.focused
        for a remounted ed-sink with no batch pending to re-arm it *)
     let webview_focused = Host_webviews.has_keyboard_focus webviews in
