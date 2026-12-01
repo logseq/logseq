@@ -830,7 +830,8 @@ let () =
   in
   let backing, scale = window_scales () in
   if scale <= 0. then failwith ("Initial X11 window display scale: " ^ Sdl.get_error ());
-  let layout_width, layout_height = layout_size ~backing ~scale !window_size in
+  let initial_layout_width, initial_layout_height =
+    layout_size ~backing ~scale !window_size in
   let dw, dh = !window_pixels in
   (* The CoreGraphics surface view is created lazily by the renderer. Create
      it before the first scene paint so webview overlays added by extension
@@ -1079,7 +1080,7 @@ let () =
     Host_interaction.clip_to_scroll_ancestors ~store:(store_of ())
       ~rect_of:shifted_rect id frame
   in
-  let win_w = ref layout_width and win_h = ref layout_height in
+  let win_w = ref initial_layout_width and win_h = ref initial_layout_height in
   let webview_overlay_epoch = ref 0 in
   let webview_overlay_cache = ref (-1, [], []) in
   let webview_stacking_cache = ref (-1, Hashtbl.create 16, []) in
