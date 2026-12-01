@@ -17,19 +17,26 @@
 ;; Should this be used?
 ;; (def tabler-extension-css (resource/inline "css/tabler-extension.css"))
 
+(def ^:private unlock-form-limit (* 16 1024))
+
+(defn- password-fits-unlock-form?
+  [password]
+  (and (<= (count password) unlock-form-limit)
+       (<= (count (str (js/URLSearchParams. #js {:password password})))
+           unlock-form-limit)))
+
 (defn- <read-unlock-form
   [request]
   (p/let [body (when-let [stream (.-body request)]
                 (let [reader (.getReader stream)
-                      limit (* 16 1024)
-                      buffer (js/Uint8Array. limit)]
+                      buffer (js/Uint8Array. unlock-form-limit)]
                   (letfn [(<read [offset]
                             (p/let [chunk (.read reader)]
                               (if (.-done chunk)
                                 (.decode publish-common/text-decoder (.subarray buffer 0 offset))
                                 (let [data (.-value chunk)
                                       end (+ offset (.-byteLength data))]
-                                  (if (> end limit)
+                                  (if (> end unlock-form-limit)
                                     (p/let [_ (.cancel reader)] nil)
                                     (do
                                       (.set buffer data offset)
@@ -120,6 +127,9 @@
               (cond
                 (not (publish-common/valid-meta? meta))
                 (publish-common/bad-request "missing publish metadata")
+
+                (and (string? page-password) (not (password-fits-unlock-form? page-password)))
+                (publish-common/bad-request "page password is too long")
 
                 :else
                 ;; NOTE: DO stubs from (.get do-ns do-id) are thenable under the

@@ -113,8 +113,16 @@
     (let [url "https://publish.example/p/abc123"
           password "local synthetic + password"
           request (fn [target form-data]
-                    (js/Request. target
-                                 #js {:method "POST" :body (js/URLSearchParams. form-data)}))
+                    (let [encoded (.encode (js/TextEncoder.) (str (js/URLSearchParams. form-data)))
+                          split (quot (.-byteLength encoded) 2)
+                          stream (js/ReadableStream.
+                                  #js {:start (fn [controller]
+                                                (.enqueue controller (.subarray encoded 0 split))
+                                                (.enqueue controller (.subarray encoded split))
+                                                (.close controller))})]
+                      (js/Request. target
+                                   #js {:method "POST" :body stream :duplex "half"
+                                        :headers #js {"content-type" "application/x-www-form-urlencoded"}})))
           header (fn [response name] (.get (.-headers response) name))]
       (-> (p/let [password-hash (publish-common/hash-password password)
                   env (short-url-env password-hash)
@@ -140,6 +148,27 @@
               (is (= "private, no-store" (header response "cache-control"))))
             (is (nil? (header conditional "etag")))
             (is (= "public, max-age=300, must-revalidate" (header public "cache-control")))
+            (done))
+          (p/catch (fn [error]
+                     (is nil (str error))
+                     (done)))))))
+
+(deftest cannot-publish-a-password-too-long-for-the-unlock-form
+  (async done
+    (let [payload #js {"page-password" (.repeat "🙂" 1600)}
+          metadata #js {"page_uuid" "447eab61-037d-4feb-8358-c025c2eb0ffb"
+                        "graph" "fixture-graph"
+                        "content_hash" "fixture-hash"
+                        "owner_sub" "fixture-owner"
+                        "owner_username" "fixture-user"}
+          request (js/Request. "https://publish.example/pages"
+                               #js {:method "POST"
+                                    :headers #js {"authorization" "Bearer fixture"
+                                                  "x-publish-meta" (js/JSON.stringify metadata)}
+                                    :body (js/JSON.stringify payload)})]
+      (-> (p/let [response (p/with-redefs [authorization/verify-jwt (fn [_ _] #js {"sub" "fixture-owner"})]
+                               (routes/handle-fetch request (empty-env)))]
+            (is (= 400 (.-status response)))
             (done))
           (p/catch (fn [error]
                      (is nil (str error))
