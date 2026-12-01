@@ -381,6 +381,9 @@ let panel_view ctx ~owner_is_tag ~owner_title ~can_toggle d : t =
 let pill_view ?(expanded = false) (ctx : V.ctx) ~owner_is_tag ~owner_title prow : t =
  fun context parent ->
   let hover = Signal.state context.Lui_ui.ui_scheduler false in
+  (* The checkbox focus ring extends beyond the value row. The pill
+     still clips its contents at the outer edge. *)
+  let value_overflow = if D.row_type prow = "checkbox" then `visible else `hidden in
   let node = (Ui_components.property_pill ~expanded
     ~key:("pp-" ^ Option.value (D.row_ident prow) ~default:"x")
     [ Lui_elements.row ~gap:0 ~cross:`center ~shrink:0.
@@ -390,7 +393,7 @@ let pill_view ?(expanded = false) (ctx : V.ctx) ~owner_is_tag ~owner_title prow 
         ]
     ; Ui_components.with_props
         [ Ui_components.Prop.font_size "0.875rem"
-        ; Ui_components.Prop.overflow `hidden ]
+        ; Ui_components.Prop.overflow value_overflow ]
         (Lui_elements.row ~gap:4 ~cross:`center ~min_height:20 ~min_width:0 ~grow:1. ~shrink:1.
            ~style_class:"bottom-property-content property-value-container"
            [ V.view ~bottom_pill:true ~bottom_expanded:expanded ~hover:(Some hover) ctx prow ])
