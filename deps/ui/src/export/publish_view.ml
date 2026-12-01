@@ -421,6 +421,8 @@ let ghost_btn ctx =
       Dialogs_state.close_named "publish-page")
     []
 
+let password_error_id = "publish-password-error"
+
 (* password input + trailing visibility toggle — the field kind itself
    swaps (secure_field <-> input), a structural branch, so if_ mounts the
    alternative; the eye icon is just a prop flip -> ~icon_signal *)
@@ -436,11 +438,13 @@ let toggle_pw ctx =
     let placeholder = I18n.t "publish/password-optional-placeholder" in
     if visible then
       Ui_components.input ~key ~grow:1. ~style_class:"ui__input" ~placeholder
+        ~data_attrs:["aria-describedby", password_error_id]
         ~read_only:(reactive (fun (s : pst) -> s.publishing) st_sig)
         ~text_signal:value_sig ~on_input
         ~on_submit:(fun _ -> submit ctx) []
     else
       Ui_components.secure_field ~key ~grow:1. ~style_class:"ui__input" ~placeholder
+        ~data_attrs:["aria-describedby", password_error_id]
         ~read_only:(reactive (fun (s : pst) -> s.publishing) st_sig)
         ~text_signal:value_sig ~on_input
         ~on_submit:(fun _ -> submit ctx)
@@ -494,10 +498,12 @@ let body (_ms : Model.t Signal.signal) : t =
     column ~key:"publish" ~gap:16 ~padding:8
       [ text ~key:"pub-t" ~value:(I18n.t "publish/dialog-title") []
       ; text ~key:"pub-d" ~value:(I18n.t "publish/dialog-desc") []
-      ; toggle_pw ctx
-      ; if_ ~test:(reactive (fun (s : pst) -> s.password_error) (Signal.value st))
-          (text ~key:"pub-pw-error" ~font_size:"0.875rem"
-             ~value:(I18n.t "publish/password-too-long-error") [])
+      ; column
+          [ toggle_pw ctx
+          ; box ~data_attrs:["id", password_error_id; "role", "alert"]
+              [ if_ ~test:(reactive (fun (s : pst) -> s.password_error) (Signal.value st))
+                  (text ~key:"pub-pw-error" ~font_size:"0.875rem" ~padding_top:8
+                     ~value:(I18n.t "publish/password-too-long-error") []) ] ]
       ; row ~key:"pub-btns" ~main:`end_ ~gap:8
           [ ghost_btn ctx
           ; Ui_components.button ~key:"pub-submit" ~variant:`primary
