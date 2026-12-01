@@ -90,6 +90,99 @@ let test_publish_image_uploads () =
       check "The base PNG has the same bytes as the larger variant"
         (List.assoc_opt uuid uploads = List.assoc_opt (uuid ^ "@1600") uploads))
 
+let test_publish_password_retry () =
+  if Sys.getenv_opt "LOGSEQ_UI_STATE_DIR" = None then
+    failwith "The publish dialog test requires an isolated LOGSEQ_UI_STATE_DIR";
+  let module W = Wire in
+  let uuid = "10000000-0000-4000-8000-000000000001" in
+  let model = { Model.initial with repo = Some "publish-password-test" } in
+  let payload = W.Map
+      [ W.kw "page-uuid", W.Uuid uuid
+      ; W.kw "graph-uuid", W.Uuid "10000000-0000-4000-8000-000000000002"
+      ; W.kw "block-count", W.Int 1
+      ; W.kw "schema-version", W.Int 1 ] in
+  let responses = ref
+      [ 400, {|{"code":"password-too-long"}|}
+      ; 200, {|{"short_url":"/p/test"}|}
+      ; 400, {|{"error":"other error"}|} ] in
+  let respond _ _ _ =
+    match !responses with
+    | (status, body) :: rest ->
+        responses := rest;
+        status, "Content-Type: application/json\r\n", body
+    | [] -> failwith "Unexpected publish request"
+  in
+  let (), requests = with_server ~requests:3 respond (fun base ->
+    Native_embed.with_entry_lock (fun () ->
+      Platform.install_ui_services ~paints_caret:false
+        ~assert_owner:Native_embed.assert_entry_owner ~request_flush:Runtime.flush
+        ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
+      Ui_services.storage_set "publish-server-url" base;
+      Runtime.read_model := (fun () -> model);
+      Runtime.worker := Some
+          { Worker_client.invoke_fn = (fun name _ ->
+                Js.Promise.resolve (if name = "thread-api/build-publish-page-payload"
+                                    then payload else W.Nil))
+          ; on_message = (fun _ _ -> ())
+          ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+      let store = Lui_store.create () in
+      let backend =
+        { Lui_protocol.backend_profile = Lui_protocol.profile MacOS GenericHost
+        ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+      let app = Lui_app.create backend model (fun old () -> old)
+          (fun _ models _ -> Dialogs_view.render models) in
+      Fun.protect ~finally:(fun () ->
+        ignore (Lui_app.dispose app);
+        Runtime.app_flush := ignore;
+        Runtime.worker := None) (fun () ->
+        let flush () = ignore (Lui_app.flush app) in
+        Runtime.app_flush := flush;
+        ignore (Lui_app.start app);
+        let send event = ignore (Lui_app.dispatch_event app event); flush () in
+        let open_dialog () =
+          Publish_view.open_dialog uuid (Some 1);
+          flush ();
+          List.find (fun id -> Lui_store.kind store id = "secure-field")
+            (Lui_store.preorder store)
+        in
+        let error_visible () =
+          Lui_store.preorder store |> List.exists (fun id ->
+            Lui_store.string_prop store id "text"
+            = Some (I18n.t "publish/password-too-long-error"))
+        in
+        let open_ () = Dialogs_state.is_open "publish-page" in
+        let wait_for_publish () =
+          let deadline = Unix.gettimeofday () +. 2. in
+          while (Publish_view.value ()).publishing && Unix.gettimeofday () < deadline do
+            Host.drain (); flush (); Thread.delay 0.001
+          done;
+          check "Publish request settles" (not (Publish_view.value ()).publishing)
+        in
+        let field = open_dialog () in
+        send (TextChanged (field, "first draft"));
+        send (Submit field);
+        wait_for_publish ();
+        check "Password rejection keeps the dialog and its editable value"
+          (open_ () && error_visible ()
+           && Lui_store.string_prop store field "text" = Some "first draft"
+           && not (Lui_store.bool_prop store field "read-only"));
+        send (TextChanged (field, "retry"));
+        check "Editing the password clears its error" (not (error_visible ()));
+        send (Submit field);
+        wait_for_publish ();
+        check "Successful retry closes the publish dialog" (not (open_ ()));
+        let field = open_dialog () in
+        send (Submit field);
+        wait_for_publish ();
+        check "Unrelated HTTP 400 dismisses the dialog" (not (open_ ()))))) in
+  check "Publish requests contain the original and corrected passwords"
+    (List.map (fun (path, _, body) ->
+       path, Option.bind (W.get (Transit.of_string body) "page-password") W.as_string)
+       requests =
+     [ "POST /pages HTTP/1.1", Some "first draft"
+     ; "POST /pages HTTP/1.1", Some "retry"
+     ; "POST /pages HTTP/1.1", None ])
+
 let () =
   let owner=Thread.id (Thread.self ()) in
   let payload="{\"value\":\"café 中文 😀\"}" in
@@ -167,5 +260,6 @@ let () =
     | Error failure -> incr failures;Printf.eprintf "Handbook HTTPS: %s\n%!" (Printexc.to_string failure)
   end;
   if Host_platform.is_macos then test_publish_image_uploads ();
+  test_publish_password_retry ();
   Printf.printf "native Fetch: %d failures\n%!" !failures;
   if !failures<>0 then exit 1
