@@ -445,7 +445,13 @@ let delete_confirm_dialog context m ~close =
   in
   let title_id = "property-delete-dialog-title" in
   let description_id = "property-delete-dialog-description" in
-  Ui_components.dialog ~on_dismiss:dismiss
+  (* Native AX takes the name and help from the dialog's text and description.
+     The dialog background covers SDL's fixed-height chrome, so the visible
+     heading and wrapping prompt live in the dialog body. *)
+  let native_text, native_description =
+    if Platform.desktop then Some title, Some desc else None, None
+  in
+  Ui_components.dialog ~on_dismiss:dismiss ?text:native_text ?description:native_description
     ~data_attrs:[ ("aria-labelledby", title_id); ("aria-describedby", description_id) ]
     [ column ~gap:16 ~cross:`stretch
         [ column ~gap:4
