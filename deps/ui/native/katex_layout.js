@@ -218,11 +218,13 @@
       children = node.children || [];
       for (i = 0; i < children.length; i++) {
         if (has(children[i], "inner")) {
-          var innerWidth = widthOf(children[i]);
+          var innerWidth = widthOf(children[i], scale);
           var innerX = x;
           if (has(node, "llap")) innerX = x - innerWidth;
           else if (has(node, "clap")) innerX = x - innerWidth / 2;
-          layout(children[i], innerX, baseline, out, {width: innerWidth, align: ctx.align, svgHeight: ctx.svgHeight});
+          layout(children[i], innerX, baseline, out,
+            {width: innerWidth, align: ctx.align, svgHeight: ctx.svgHeight,
+              fontScale: scale, delimiterSize: ctx.delimiterSize});
           return;
         }
       }

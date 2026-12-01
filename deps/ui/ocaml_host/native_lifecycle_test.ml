@@ -66,10 +66,20 @@ let () =
       (function Native_katex.Text part when part.text = value -> Some part.x | _ -> None)
       layout.items |> Option.get in
   let label_width = (math_layout "\\scriptstyle longlabel").Native_katex.width in
+  let short_label_width = (math_layout "\\scriptstyle k").Native_katex.width in
   check "Arrow labels should use script-size padding, explicit space and centered rows"
     (Float.abs (shaft.sw -. label_width -. 0.875) < 0.000001
      && Float.abs (label_x "l" -. shaft.sx -. 0.35) < 0.000001
-     && label_x "k" > shaft.sx +. shaft.sw /. 3.)
+     && Float.abs (label_x "k" -. shaft.sx -. (shaft.sw -. short_label_width) /. 2.)
+        < 0.000001)
+
+let () =
+  let layout = math_layout "\\scriptscriptstyle a\\mathrlap{\\xrightarrow{k}}b" in
+  check "A lapped scriptscript arrow should keep its label and shaft"
+    (List.exists (function Native_katex.Text part -> part.text = "k" | _ -> false)
+       layout.items
+     && List.exists (function Native_katex.Svg part -> part.sw > 0. | _ -> false)
+          layout.items)
 
 let () =
   List.iter
