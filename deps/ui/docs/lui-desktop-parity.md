@@ -1276,6 +1276,11 @@ also played through the native decoder. Both runs used isolated graphs.
 Direct URL playback on Linux and Windows, and formats beyond the H.264
 control, remain unverified.
 
+During the initial macOS WKWebView playback validation, the separate
+hosted YouTube embed reported ready at its requested 30-second offset.
+YouTube showed its sign-in challenge after Play, so advancing YouTube
+playback remains unverified in that run.
+
 On signed macOS SDL/Metal `6a5dd4bb05`, WKWebView played the same
 8-second H.264 MP4 over numeric loopback with two `206` responses. The
 same bytes at `127.0.0.1.nip.io` produced an unavailable player and
@@ -1312,10 +1317,6 @@ Adjacent blocks and page navigation remained usable. A public HTTPS
 MP4 advanced to 0:03. A separate cold host and worker restart kept
 the numeric HTTP video block and URL and reset playback to paused near
 the beginning. The previous playback position was 2.800 s.
-
-In the same macOS run, the separate hosted YouTube embed reported ready
-at its requested 30-second offset. YouTube showed its sign-in challenge
-after Play, so this run did not verify advancing YouTube playback.
 
 ## Direct HTTP(S) audio assets on macOS
 
