@@ -503,11 +503,13 @@ let test_task_queries_multi_word () =
       [ ( { default_page with pg_title = Some "page1" }
         , [ { default_block with
               b_title = Some "review task"
+            ; b_tags = [ "logseq.class/Task" ]
             ; b_properties =
                 [ ( "logseq.property/status"
                   , Kw "logseq.property/status.in-review" ) ] }
           ; { default_block with
               b_title = Some "waiting task"
+            ; b_tags = [ "logseq.class/Task" ]
             ; b_properties =
                 [ ( "logseq.property/status"
                   , build_page_ref ~title:"QA Ready" () ) ] } ] ) ]
@@ -518,6 +520,38 @@ let test_task_queries_multi_word () =
   expect "in review" [ "review task" ] (q "(task \"in review\")");
   expect "QA Ready" [ "waiting task" ] (q "(task \"QA Ready\")");
   expect "qa ready" [ "waiting task" ] (q "(task \"qa ready\")")
+
+let test_task_query_requires_task_class () =
+  let conn =
+    load_test_files
+      ~pre_txs:
+        [ [ "db/ident", Kw "logseq.property/status"
+          ; "logseq.property/default-value", Kw "logseq.property/status.todo" ]
+        ; [ "db/ident", Kw "logseq.class/Task"
+          ; "logseq.property.class/properties", Set_ [ Kw "logseq.property/status" ] ] ]
+      ~classes:
+        [ "Record",
+          { default_class with
+            c_class_properties = [ "logseq.property/status" ] }
+        ; "Work", { default_class with c_extends = [ "logseq.class/Task" ] } ]
+      [ ( { default_page with
+            pg_title = Some "Record page"; pg_tags = [ "Record" ] }
+        , [] )
+      ; ( { default_page with pg_title = Some "page1" }
+        , [ task_block "TODO" "explicit todo task"
+          ; { default_block with
+              b_title = Some "implicit todo task"; b_tags = [ "logseq.class/Task" ] }
+          ; { default_block with
+              b_title = Some "work subclass task"; b_tags = [ "Work" ] }
+          ; { default_block with
+              b_title = Some "record default status"; b_tags = [ "Record" ] }
+          ; { (task_block "TODO" "record explicit todo") with
+              b_tags = [ "Record" ] } ] ) ]
+  in
+  let db = Datascript.db conn in
+  expect "Todo matches only Task instances"
+    [ "explicit todo task"; "implicit todo task"; "work subclass task" ]
+    (sort (titles (dsl_rows db "(task \"Todo\")")))
 
 (* ============ queries-with-no-data ============ *)
 
@@ -881,6 +915,8 @@ let cases =
   ; Alcotest.test_case
       "task-queries-with-multi-word-and-custom-statuses" `Quick
       test_task_queries_multi_word
+  ; Alcotest.test_case "task-query-requires-task-class" `Quick
+      test_task_query_requires_task_class
   ; Alcotest.test_case "queries-with-no-data" `Quick test_queries_with_no_data
   ; Alcotest.test_case "sample-queries" `Quick test_sample_queries
   ; Alcotest.test_case "priority-queries" `Quick test_priority_queries

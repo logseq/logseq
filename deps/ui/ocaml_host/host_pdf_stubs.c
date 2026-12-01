@@ -372,8 +372,8 @@ CAMLprim value logseq_pdf_render_ppm(value doc_v, value page_v, value scale_v) {
   unsigned char *dst = out + header_len;
   for (size_t i = 0; i < width * height; i++) {
     unsigned char *src = pixels + i * 4;
-    /* BGRA memory produced by kCGBitmapByteOrder32Big premultiplied-last. */
-    dst[0] = src[2]; dst[1] = src[1]; dst[2] = src[0];
+    /* kCGBitmapByteOrder32Big premultiplied-last stores RGBA bytes. */
+    dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2];
     dst += 3;
   }
   CGContextRelease(ctx);
