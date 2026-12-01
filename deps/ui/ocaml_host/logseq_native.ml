@@ -1367,8 +1367,7 @@ let () =
              match !host_cell with
              | Some h -> Lui_host.layout_mounted_children h id
              | None -> None);
-        layout =
-          (fun id -> Lui_paint.placement_of_rect (shifted_rect id));
+        layout = Lui_paint.default_hooks.layout;
         state_of = interaction_state;
         scroll_of =
           (fun id ->
@@ -1685,6 +1684,7 @@ let () =
   Lui_host.set_scroll_offsets host ~sticky:sidebar_sticky ~epoch:(fun () -> Ui.scroll_epoch ui)
     ~x:(Ui.scroll_offset_x ui) ~y:(Ui.scroll_offset ui);
   Ui.set_presented_rect ui ~frame:(Lui_host.presented_frame host)
+    ~reveal_below_sticky:(Lui_host.reveal_below_sticky host)
     (Lui_host.presented_rect host);
   (Lui_host.scene host).Lui_scene.text <- Text_engine.scene_text_params;
   let store = Lui_host.store host in
@@ -4719,7 +4719,8 @@ let () =
            A screenshot alone cannot distinguish missing scene operations
            from stale backing pixels or incomplete theme delivery. *)
         let nodes = List.map (fun id ->
-          id, hooks.layout id, hooks.state_of id, Ui.hidden ui store id,
+          id, Lui_paint.placement_of_rect (shifted_rect id),
+          hooks.state_of id, Ui.hidden ui store id,
           hooks.mounted_children id, hooks.scroll_of id)
           (Lui_store.preorder store) in
         let vars = Hashtbl.fold (fun name value values -> (name,value)::values)
