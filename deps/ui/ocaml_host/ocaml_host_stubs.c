@@ -5404,7 +5404,7 @@ static enum logseq_publish_status logseq_publish_image_linux(const uint8_t *data
 
 #endif
 
-#if !defined(__linux__)
+#if !defined(__linux__) && !defined(_WIN32)
 
 CAMLprim value logseq_native_media_open(value source_v, value video_v) {
   caml_failwith("Native media playback is unsupported on this platform");
