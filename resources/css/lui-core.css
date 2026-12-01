@@ -1780,7 +1780,7 @@ a.page-title {
 .ls-block :is(h1, h2),
 .editor-inner .uniline-block:is(.h1, .h2),
 .block-editor.uniline-block:is(.h1, .h2) {
-  border-bottom: 1px solid var(--lx-gray-06, var(--ls-border-color));
+  border-bottom: 1px solid var(--lx-gray-06, var(--ls-quaternary-background-color, var(--rx-gray-06)));
   margin-top: 0.25rem;
   margin-bottom: 0.5rem;
   padding-bottom: 0.25rem;
