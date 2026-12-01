@@ -143,6 +143,21 @@ let rust_reference_ink style token =
   | _ when style = "rust-type" -> Some "variable"
   | _ -> None
 
+let rust_macro_invocation tree start =
+  let module Node = Lezer_common.Syntax_node in
+  let node = Lezer_common.Tree.resolve_inner ~side:Right tree start in
+  let parent = Node.parent node in
+  let invocation =
+    match parent with
+    | Some scope when Node.name scope = "ScopedIdentifier" -> Node.parent scope
+    | _ -> parent
+  in
+  match invocation with
+  | Some node ->
+      Node.name node = "MacroInvocation"
+      && not (Node.match_context node ["InnerAttribute"; "MetaItem"])
+  | None -> false
+
 let spans tree text =
   let byte = ref 0 and unit = ref 0 and line_start = ref 0 in
   let rec byte_at offset =
@@ -166,28 +181,27 @@ let spans tree text =
     let last = byte_at stop in
     if first < last then
       let add ink = spans := { first; last; style = ink } :: !spans in
-      if style = "rust-macro" then
-        if text.[first] = '!' then begin
-          let node = Lezer_common.Tree.resolve_inner ~side:Right tree start in
-          if Lezer_common.Syntax_node.match_context node ["MacroInvocation"] then
+      if style = "rust-macro" then begin
+        if rust_macro_invocation tree start then
+          if text.[first] = '!' then begin
             (* Web includes the adjacent bang in the macro name token. *)
             match !spans with
             | ({ style = "variable-3"; last = name_end; _ } as name) :: rest
               when name_end = first ->
                 spans := { name with last } :: rest
             | _ -> add "operator"
-        end else begin
-          let name = String.sub text first (last - first) in
-          match rust_reference_ink "rust-type" name with
-          | Some ("atom" | "builtin" as ink) -> add ink
-          | _ ->
-              let adjacent_bang = last < String.length text && text.[last] = '!' in
-              let ascii_name = String.for_all (function
-                | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' -> true
-                | _ -> false) name in
-              add (if adjacent_bang && ascii_name then "variable-3" else "variable")
-        end
-      else
+          end else begin
+            let name = String.sub text first (last - first) in
+            match rust_reference_ink "rust-type" name with
+            | Some ("atom" | "builtin" as ink) -> add ink
+            | _ ->
+                let adjacent_bang = last < String.length text && text.[last] = '!' in
+                let ascii_name = String.for_all (function
+                  | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' -> true
+                  | _ -> false) name in
+                add (if adjacent_bang && ascii_name then "variable-3" else "variable")
+          end
+      end else
       match style with
       | "rust-type" | "rust-namespace" | "rust-variable" ->
           let token = String.sub text first (last - first) in

@@ -13946,7 +13946,8 @@ let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
   let source =
-    "fn main() {\n\
+    "#![doc = include_str!(\"README.md\")]\n\
+     fn main() {\n\
        println!(\"😀\"); std::format!(\"value\"); let items = vec![1];\n\
        println /* gap */ !(); Some!(); let value = !ready;\n\
        // println!\n\
@@ -13966,6 +13967,7 @@ let () =
            match token with
            | "!" when span.last < String.length source && source.[span.last] <> '(' ->
                Some ("non-invocation bang", span.style)
+           | "include_str" | "include_str!" -> Some (token, span.style)
            | _ when List.mem_assoc token expected -> Some (token, span.style)
            | _ -> None) in
     check ("Rust macro invocation ink in " ^ language) (styles = expected))
