@@ -4384,12 +4384,19 @@ let test_paste_page_entity_links_to_existing_page () =
        | None -> ())
    | None -> ())
 
-let copy_paste_asset_fixture mark_children =
+let copy_paste_asset_fixture ?url mark_children =
+  let properties, asset_properties =
+    match url with
+    | None -> [], []
+    | Some url -> [ "url", { default_property with p_type = "url" } ], [ "url", Str url ]
+  in
   let conn = create_conn_with_blocks
+      ~properties
       ~pages_and_blocks:
         [ { page = { default_page with pg_title = Some "Source" }
           ; blocks = [ { default_block with b_title = Some "Parent"
                          ; b_children = [ { default_block with b_title = Some "Image"
+                           ; b_properties = asset_properties
                            ; b_children = mark_children } ] } ] }
         ; { page = { default_page with pg_title = Some "Destination" }
           ; blocks = [ { default_block with b_title = Some "Target" } ] } ] () in
@@ -4433,9 +4440,17 @@ let test_copy_paste_links_nested_asset () =
 
 let test_copy_paste_skips_unavailable_asset () =
   List.iter (fun permanently_delete ->
+      let url = "https://example.com/image.png" in
       let conn, find, asset =
-        copy_paste_asset_fixture [ { default_block with b_title = Some "Caption" } ]
+        copy_paste_asset_fixture ~url
+          [ { default_block with b_title = Some "Nested image"
+            ; b_children = [ { default_block with b_title = Some "Caption" } ] } ]
       in
+      let nested = find "Nested image" in
+      ldb_transact conn ~outliner_op:"save-block"
+        [ Add (Entity_id nested.id, "logseq.property.asset/type", String "png")
+        ; Add (Entity_id nested.id, "logseq.property.asset/size", Int64 1L)
+        ; Add (Entity_id nested.id, "logseq.property.asset/checksum", String "nested") ];
       let parent = find "Parent" in
       let asset_uuid = uuid_of asset in
       insert_blocks_bang conn
@@ -4447,6 +4462,9 @@ let test_copy_paste_skips_unavailable_asset () =
         (target_bm asset)
         ~opts:{ Outliner_core.default_insert_opts with sibling = true } ();
       let copied = copied_blocks_for (db_of conn) parent true in
+      let url_uuid = uuid_of (Option.get (Ldb.ref_ent (find "Image") "user.property/url")) in
+      check "precondition: clipboard includes the asset's URL value"
+        (List.exists (fun b -> Block_map.uuid_attr b "block/uuid" = Some url_uuid) copied);
       ldb_transact conn ~outliner_op:"delete-blocks"
         (Outliner_recycle.recycle_blocks_tx_data (db_of conn) [ asset ] ());
       if permanently_delete then
@@ -4459,9 +4477,11 @@ let test_copy_paste_skips_unavailable_asset () =
       let destination = Option.get (find_page conn "Destination") in
       match Ldb.get_children destination with
       | [ _; pasted ] ->
-          check "the section retains the caption and ordinary child without an asset"
+          check "the section retains the caption and ordinary child in order"
             (ent_title pasted = Some "Parent"
-             && outline_child_titles pasted = [ "Caption"; "Ordinary child" ])
+             && outline_child_titles pasted = [ "Caption"; "Ordinary child" ]);
+          Alcotest.(check int) "no hidden property value under the pasted section" 2
+            (List.length (Ldb.ref_ents pasted "block/_parent"))
       | _ -> Alcotest.fail "expected the target and the pasted parent")
     [ true; false ]
 

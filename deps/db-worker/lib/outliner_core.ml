@@ -2506,7 +2506,13 @@ let filter_copied_asset_rows blocks should_skip =
       let parent = mget block "block/parent" in
       let replacement = Option.bind (Option.bind parent parent_key)
           (Hashtbl.find_opt removed_parents) in
-      if should_skip block then begin
+      (* A property value belongs to its owner, so it cannot be moved to
+         the surviving ancestor as part of the owner's outline. *)
+      let orphaned_value =
+        Option.is_some replacement
+        && Block_map.mem block "logseq.property/created-from-property"
+      in
+      if orphaned_value || should_skip block then begin
         let parent = Option.value replacement ~default:parent in
         Option.iter (fun id -> Hashtbl.replace removed_parents (Ref id) parent)
           (Option.bind (mget block "db/id") id_of_value);
