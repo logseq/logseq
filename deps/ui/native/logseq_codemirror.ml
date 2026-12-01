@@ -617,17 +617,35 @@ let sync_model_text ui store (current : mounted) value =
           insert = Some (State.Change_set.Text (Text.slice next ~from:from_b ~to_:to_b ())) })
       edits in
     let changes = State.Editor_state.changes state (State.Change_set.Specs specs) in
-    (* Reveal edits to hidden text. Replacing the character at either
-       boundary may also invalidate the syntax that defined the fold. *)
+    let mapping = State.Change_set.desc changes in
+    let annotations = [ State.Annotation.of_ State.Transaction.add_to_history false ] in
+    let refresh effects =
+      State.Editor_state.update state
+        [State.Transaction.spec ~changes:(State.Change_set.Set changes) ~effects ~annotations ()]
+    in
+    let updated = refresh [] in
+    let valid_boundary first last =
+      let next_state = State.Transaction.state updated in
+      let from = State.Change_desc.map_pos mapping ~assoc:1 first in
+      let to_ = State.Change_desc.map_pos mapping ~assoc:(-1) last in
+      let line = Text.line_bounds_at next from in
+      let end_line = Text.line_bounds_at next to_ in
+      let upto = min (Text.length next) (end_line.to_ + 1) in
+      let tree = Language.ensure_syntax_tree ~timeout_ms:5. next_state upto in
+      Fold.foldable ?tree next_state ~line_start:line.from ~line_end:line.to_
+      = Some { Fold.from; to_ }
+    in
+    (* Reveal edits to hidden text. At a boundary, preserve the fold
+       when the updated syntax still offers the same range. *)
     let folds = Fold.folded_ranges state in
     let effects = List.concat_map (fun { Diff.from_a; to_a; _ } ->
       unfold_effects folds ~from:from_a ~to_:to_a (fun first last ->
-        if from_a = to_a then first < from_a && from_a < last
-        else first <= to_a && from_a <= last)) edits in
-    let effects = State.State_effect.map_effects effects (State.Change_set.desc changes) in
-    let annotations = [ State.Annotation.of_ State.Transaction.add_to_history false ] in
-    match View.dispatch_specs view
-        [State.Transaction.spec ~changes:(State.Change_set.Set changes) ~effects ~annotations ()] with
+        (first < to_a && from_a < last)
+        || (from_a <> to_a && (first = to_a || from_a = last)
+            && not (valid_boundary first last)))) edits in
+    let effects = State.State_effect.map_effects effects mapping in
+    let transaction = if effects = [] then updated else refresh effects in
+    match View.dispatch view transaction with
     | Ok () -> Ui.sync_textarea ui store ~node:current.node
     | Error _ -> failwith "Could not synchronize the mounted CodeMirror document"
   end

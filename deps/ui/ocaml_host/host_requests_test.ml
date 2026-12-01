@@ -13707,12 +13707,12 @@ let () = with_test_entry (fun () ->
   let registry = Lui_extension.registry () in
   Logseq_codemirror.register registry;
   let source = "{\n  \"café 😀\": {\n    \"value\": 1\n  }\n}" in
-  let app = Lui_app.create_with_extensions backend registry source
+  let app = Lui_app.create_with_extensions backend registry ("JSON", source)
       (fun _ next -> next)
       (fun _ model _ ->
         let open Lui_elements in
-        row [reactive (fun value ->
-          Logseq_codemirror.cm ~uuid:"fold-boundary" ~lang:"JSON"
+        row [reactive (fun (lang, value) ->
+          Logseq_codemirror.cm ~uuid:"fold-boundary" ~lang
             ~value ~source_role:"block" ()) model]) in
   let connect () =
     Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
@@ -13763,8 +13763,8 @@ let () = with_test_entry (fun () ->
     fold ();
     ignore (W.Ui.set_selection ui store node ~anchor:0 ~caret:0);
     fold ();
-    let refresh value =
-      ignore (Lui_app.send app value);
+    let refresh ?(lang = "JSON") value =
+      ignore (Lui_app.send app (lang, value));
       ignore (Lui_app.flush app);
       connect ()
     in
@@ -13781,10 +13781,19 @@ let () = with_test_entry (fun () ->
     refresh outside;
     check "Disjoint external edits preserve the fold between them"
       (shown outside = Some "\n{\n  \"café 😁\": {…}\n}\n");
-    let changed = "\n{\n  \"café 😁\": {\n    \"value\": 2\n  }\n}\n" in
+    let changed = "\n\n{\n  \"café 😁\": {\n    \"value\": 2\n  }\n}\n" in
     refresh changed;
     check "An external edit inside a native fold reveals the updated source"
-      (shown changed = None && W.Ui.shadow ui = changed));
+      (shown changed = None && W.Ui.shadow ui = changed);
+    let python_source = "value = \"\"\"a\nb\n\"\"\"" in
+    refresh ~lang:"Python" python_source;
+    ignore (W.Ui.set_selection ui store node ~anchor:0 ~caret:0);
+    fold ();
+    check "Python folds the multiline string" (shown python_source = Some "value = \"\"\"a…");
+    let changed_visible = "value = \"\"\"c\nb\n\"\"\"" in
+    refresh ~lang:"Python" changed_visible;
+    check "Editing up to a fold boundary preserves valid Python folds"
+      (shown changed_visible = Some "value = \"\"\"c…"));
   print_endline "native code-fold deletion boundary: OK")
 
 let () = with_test_entry (fun () ->
