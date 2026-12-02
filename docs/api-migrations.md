@@ -24,11 +24,12 @@ keyboard and AT-SPI focus to the More button while it is available.
 ## Linux block context menu accessibility
 
 AT-SPI exposes a `show-menu` action with the localized label **Show block
-menu** on links inside a block outside modal content. For example, invoking
-it on a page reference opens the same block context menu as right-clicking
-the reference. The existing link activation and standalone **Edit block**
-actions retain their order. Clients can discover the stable name through
-`GetName` and invoke the corresponding index with `DoAction`.
+menu** on block links and on block text and headings that expose `press`
+for editing, outside modal content. For example, invoking `show-menu` on a
+heading opens the same block menu as right-clicking the heading. The
+existing `press` and standalone **Edit block** actions retain their order.
+Clients can discover the stable name through `GetName` and invoke the
+corresponding index with `DoAction`.
 
 ## macOS modal accessibility
 

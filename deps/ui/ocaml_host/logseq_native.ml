@@ -4841,8 +4841,6 @@ let () =
     (* The block context menu is a global popup with no modal owner. *)
     && not (in_modal_subtree node.id)
   in
-  (* A revealed cloze's focusable toggle can contain a link in the block. *)
-  let linux_ax_show_menu = ax_show_menu ~through_focusable:true in
   let ax_frames = Hashtbl.create 64 in
   let ax_frame id = Option.value (Hashtbl.find_opt ax_frames id) ~default:Rects.zero in
   let editor_block id =
@@ -5012,6 +5010,12 @@ let () =
         | None -> None)
     | _ -> None
   in
+  let linux_block_pressable node = Option.is_some (linux_block_edit_target node) in
+  let linux_ax_show_menu (node : Lui_a11y.node_a11y) =
+    (* A revealed cloze's focusable toggle can contain a link in the block. *)
+    ax_show_menu ~through_focusable:true node
+    || (linux_block_pressable node && not (in_modal_subtree node.id))
+  in
   let ax_link_is_editable id =
     match !Platform.event_target_of id with
     | Some target ->
@@ -5076,7 +5080,7 @@ let () =
       ~rect:(fun id -> linux_ax_rect (ax_rect_node id)) ~edit:linux_edit
       ~scale:(fun () -> !backing_scale) ~window:(fun () -> !win)
       ~dispatch:(fun event -> apply_action (Dispatch event))
-      ~pressable:(fun node -> Option.is_some (linux_block_edit_target node))
+      ~pressable:linux_block_pressable
       ~press:(fun (node : Lui_a11y.node_a11y) ->
         if node.role = Link then press_ax_node ~link:true ~bounds:visible_press_rect node.id
         else linux_enter_block_editor linux_block_edit_target node)
