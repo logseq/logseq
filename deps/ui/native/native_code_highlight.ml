@@ -127,16 +127,19 @@ let clojure_delimiter_at text byte =
   byte = String.length text
   || clojure_delimiter (Uchar.utf_decode_uchar (String.get_utf_8_uchar text byte))
 
-let clojure_symbol_start text first =
-  let rec scalar_start byte =
-    if byte > 0 && Char.code text.[byte] land 0xc0 = 0x80 then scalar_start (byte - 1)
+let utf8_scalar_start text byte =
+  let rec scan byte =
+    if byte > 0 && Char.code text.[byte] land 0xc0 = 0x80 then scan (byte - 1)
     else byte
   in
+  scan byte
+
+let clojure_symbol_start text first =
   let rec starts_symbol byte =
     byte = 0
     || match text.[byte - 1] with
        | '#' | '\'' -> starts_symbol (byte - 1)
-       | _ -> clojure_delimiter_at text (scalar_start (byte - 1))
+       | _ -> clojure_delimiter_at text (utf8_scalar_start text (byte - 1))
   in
   starts_symbol first
 
@@ -321,6 +324,24 @@ let spans tree text =
               let symbol_end = Node.to_ node in
               if Node.name node = "Symbol" && Node.from node = offset && symbol_end <= stop then begin
                 let last = byte_at symbol_end in
+                (* The Clojure Lezer grammar can reduce a mixed Unicode symbol
+                   to its ASCII subset. Expand that token to the delimiter-defined
+                   symbol boundary used by the Web mode. *)
+                let rec symbol_first byte =
+                  if byte = 0 then byte
+                  else
+                    let previous = utf8_scalar_start text (byte - 1) in
+                    if clojure_delimiter_at text previous then byte
+                    else symbol_first previous
+                in
+                let rec symbol_last byte =
+                  if byte < String.length text
+                     && not (clojure_delimiter_at text byte) then
+                    symbol_last (byte + Uchar.utf_decode_length (String.get_utf_8_uchar text byte))
+                  else byte
+                in
+                let first = symbol_first first in
+                let last = symbol_last last in
                 if first >= !clojure_call_end
                    && clojure_symbol_start text first && clojure_delimiter_at text last then begin
                   let symbol = String.sub text first (last - first) in
