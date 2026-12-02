@@ -761,6 +761,29 @@ let () =
           eq !save_calls [];
           reset_hooks ()));
 
+  Fest.Promise.test "grant-graph-access-rejects-missing-invitee" (fun () ->
+      let email = "invitee@example.com" in
+      stub_state ~refresh_token:None ~id_token:(Some "token") ~access_token:None ();
+      graph_e2ee_fn := (fun _ -> Some (Datascript.Bool true));
+      e2ee_base_fn := (fun () -> Some "https://example.com");
+      ensure_graph_aes_key_fn := (fun _ _ -> pure (Some (Wire.String "aes-key")));
+      fetch_user_public_key_by_email_fn :=
+        (fun _ _ -> pure (kwm [ ("public-key", Wire.String "public-key") ]));
+      import_public_key_fn := (fun _ -> pure (Wire.String "public-key"));
+      encrypt_aes_key_fn := (fun _ _ -> pure (Wire.String "wrapped-key"));
+      http_send_fn :=
+        (fun _ ->
+          pure { Http.status = 200; headers = [];
+                 body = {|{"ok":true,"missing-users":["invitee@example.com"]}|} });
+      let grant = grant_graph_access_impl "logseq_db_grant" (Some "graph") email in
+      let outcome = catch (map (fun () -> "succeeded") grant)
+          (fun error -> pure (Option.value (exn_code error) ~default:(exn_message error))) in
+      promise_of_task outcome
+      |> Js.Promise.then_ (fun outcome ->
+             reset_hooks ();
+             str_eq outcome "db-sync/incomplete-key-grant";
+             Js.Promise.resolve ()));
+
   Fest.Promise.test "ensure-graph-aes-key-uses-platform-kv-adapters-test" (fun () ->
       let graph_id = "graph-kv-adapters" in
       let expected_key = "rtc-encrypted-aes-key###" ^ graph_id in

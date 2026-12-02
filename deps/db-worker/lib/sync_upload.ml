@@ -301,23 +301,25 @@ let graph_id_uuid repo graph_id =
 
 let set_graph_sync_metadata repo graph_id graph_e2ee =
   match Worker_state.datascript_conn repo with
-  | Some conn ->
-      ignore
-        (Db_transact.transact conn
-           [ Wire.Map
-               [ Wire.Keyword "db/ident", Wire.Keyword "logseq.kv/graph-uuid"
-               ; Wire.Keyword "kv/value"
-               , Wire.Uuid (graph_id_uuid repo graph_id) ]
-           ; Wire.Map
-               [ Wire.Keyword "db/ident"
-               , Wire.Keyword "logseq.kv/graph-remote?"
-               ; Wire.Keyword "kv/value", Wire.Bool true ]
-           ; Wire.Map
-               [ Wire.Keyword "db/ident"
-               , Wire.Keyword "logseq.kv/graph-rtc-e2ee?"
-               ; Wire.Keyword "kv/value", Wire.Bool graph_e2ee ] ]
-           [ ("persist-op?", Bool false) ])
   | None -> ()
+  | Some display_conn ->
+      let metadata =
+        List.map
+          (fun (ident, value) ->
+            Wire.kw_map [ "db/ident", Wire.Keyword ident; "kv/value", value ])
+          [ "logseq.kv/graph-uuid", Wire.Uuid (graph_id_uuid repo graph_id)
+          ; "logseq.kv/graph-remote?", Wire.Bool true
+          ; "logseq.kv/graph-rtc-e2ee?", Wire.Bool graph_e2ee ]
+      in
+      let write conn =
+        ignore (Db_transact.transact conn metadata
+            [ "persist-op?", Bool false; "skip-validate-db?", Bool true ])
+      in
+      (* A new cloud graph can already have a confirmed connection. The
+         display will be rebuilt from it when sync applies or confirms changes.
+         These KV rows are independent of pending schema and content changes. *)
+      Option.iter write (Sync_state.server_conn repo);
+      write display_conn
 
 let ensure_client_graph_uuid repo graph_id =
   if graph_id <> "" then Sync_client_op.update_graph_uuid repo (Some graph_id)

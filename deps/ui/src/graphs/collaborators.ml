@@ -105,10 +105,13 @@ let invite_email ~repo ~uuid ~email =
   | Some init -> (
       let* encryption = Runtime.invoke2 "thread-api/get-key-value"
           (Wire.String repo) (Wire.kw "logseq.kv/graph-rtc-e2ee?") in
-      if Rtc_error.is_error encryption then
-        failwith "Could not read graph encryption state";
+      let encrypted =
+        match encryption with
+        | Wire.Bool encrypted -> encrypted
+        | _ -> failwith "Could not read graph encryption state"
+      in
       let* has_key =
-        if encryption <> Wire.Bool true then Js.Promise.resolve true
+        if not encrypted then Js.Promise.resolve true
         else
           match auth_init ~method_:Fetch.Get () with
           | None -> Js.Promise.reject (Failure "Missing collaborator session")
@@ -127,17 +130,15 @@ let invite_email ~repo ~uuid ~email =
       match Fetch.Response.ok resp, jstr json "error" with
       | false, Some "user not found" -> Js.Promise.resolve `unknown_user
       | true, None when Option.bind (jfield json "ok") Js.Json.decodeBoolean = Some true ->
-          let* () =
-            if encryption <> Wire.Bool true then Js.Promise.resolve ()
-            else
-              let* result =
-            Runtime.invoke3 "thread-api/db-sync-grant-graph-access"
-              (Wire.String repo) (Wire.String uuid) (Wire.String email)
-              in
-              if Rtc_error.is_error result then failwith "Could not grant graph access";
-              Js.Promise.resolve ()
-          in
-          Js.Promise.resolve `invited
+          if not encrypted then Js.Promise.resolve `invited
+          else
+            (let* result = Runtime.invoke3 "thread-api/db-sync-grant-graph-access"
+                 (Wire.String repo) (Wire.String uuid) (Wire.String email) in
+             if Rtc_error.is_error result then failwith "Could not grant graph access";
+             Js.Promise.resolve `invited)
+            |> Js.Promise.catch (fun error ->
+                 Ui_services.log_error ("Graph encryption key grant failed", error);
+                 Js.Promise.resolve `key_grant_incomplete)
       | _ -> Js.Promise.reject (Failure "Invitation request failed"))
 
 (* cljs <rtc-leave-graph!: DELETE the caller's own member row *)
@@ -264,6 +265,9 @@ let members_view ~in_settings : t =
             | `unknown_user -> Toast.warning (T.t "sync/user-doesnt-exist-yet")
             | `encryption_not_ready ->
                 Toast.warning (T.t "sync/invitee-encryption-not-ready")
+            | `key_grant_incomplete ->
+                Toast.warning (T.t "sync/invitation-key-grant-incomplete");
+                refresh ()
             | `invited ->
                 Runtime.signal_set email_st "";
                 Toast.success (T.t "sync/invitation-sent");
