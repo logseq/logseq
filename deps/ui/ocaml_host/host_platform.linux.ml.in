@@ -26,7 +26,9 @@ module Shell = struct
   external open_blank_browser : unit -> bool = "logseq_native_open_blank_browser"
 
   let open_url = function
-    | "about:blank" -> open_blank_browser ()
+    | "about:blank" as url ->
+        (* The regular launcher can use BROWSER when GIO cannot launch. *)
+        open_blank_browser () || Lui_shell_linux.open_url url
     | url -> Lui_shell_linux.open_url url
 
   external clipboard_read_sdl : string -> string option = "logseq_native_clipboard_read_sdl"
