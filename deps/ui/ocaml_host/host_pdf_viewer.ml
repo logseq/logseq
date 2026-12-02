@@ -1093,70 +1093,6 @@ let string_matches source index needle =
     loop 0
   end
 
-let pdf_name_end source index =
-  if index >= String.length source then true
-  else
-    match source.[index] with
-    | '\000' .. ' ' | '(' | ')' | '<' | '>' | '[' | ']' | '{' | '}' | '/' | '%' -> true
-    | _ -> false
-
-let pdf_name_matches source index needle =
-  string_matches source index needle
-  && pdf_name_end source (index + String.length needle)
-
-let find_pdf_name source needle start =
-  let length = String.length source in
-  let rec loop index =
-    if index >= length then None
-    else if pdf_name_matches source index needle then Some index
-    else loop (index + 1)
-  in
-  loop start
-
-let scan_metadata_positions offsets base data =
-  let check index token =
-    if (not (Hashtbl.mem offsets token)) && pdf_name_matches data index token then
-      Hashtbl.add offsets token (base + index)
-  in
-  for index = 0 to String.length data - 1 do
-    if data.[index] = '/' && index + 1 < String.length data then
-      match data.[index + 1] with
-      | 'A' ->
-          check index "/AcroForm"
-      | 'S' ->
-          check index "/SigFlags"
-      | 'C' ->
-          check index "/Collection"
-      | 'L' -> check index "/Linearized"
-      | 'E' -> check index "/Encrypt"
-      | 'X' -> check index "/XFA"
-      | _ -> ()
-  done
-
-let scan_metadata_markers path =
-  let offsets = Hashtbl.create 8 in
-  (try
-     In_channel.with_open_bin path (fun input ->
-       let chunk_size = 65536 and overlap = 31 in
-       let bytes = Bytes.create chunk_size in
-       let rec loop carry base =
-         let count = In_channel.input input bytes 0 chunk_size in
-         if count > 0 then begin
-           let chunk = Bytes.sub_string bytes 0 count in
-           let data = carry ^ chunk in
-           scan_metadata_positions offsets base data;
-           let carry_length = min overlap (String.length data) in
-           let next_base = base + String.length data - carry_length in
-           let next_carry =
-             String.sub data (String.length data - carry_length) carry_length
-           in
-           loop next_carry next_base
-         end
-       in
-       loop "" 0)
-   with _ -> ());
-  Hashtbl.find_opt offsets
-
 exception Pdf_parse_error
 
 type pdf_dict_entry = { pdf_key : string; pdf_value : string }
@@ -1339,11 +1275,6 @@ let parse_pdf_reference_value value =
   try
     Scanf.sscanf value "%d %d R" (fun object_number _generation -> Some object_number)
   with _ -> None
-
-let parse_pdf_reference entries key =
-  match List.find_opt (fun entry -> entry.pdf_key = key) entries with
-  | Some entry -> parse_pdf_reference_value entry.pdf_value
-  | None -> None
 
 let pdf_int_array value =
   let rec loop index values =
@@ -1632,14 +1563,6 @@ let collect_xref input startxref =
   in
   offsets, loop startxref 0
 
-let trailer_reference trailers key =
-  List.fold_left
-    (fun found trailer ->
-      match found with
-      | Some _ -> found
-      | None -> parse_pdf_reference trailer key)
-    None trailers
-
 let parse_object_value_start data object_number =
   let number_token, index = pdf_simple_token data 0 in
   let _generation_token, index = pdf_simple_token data index in
@@ -1647,10 +1570,6 @@ let parse_object_value_start data object_number =
   if int_of_string_opt number_token <> Some object_number || object_token <> "obj" then
     raise Pdf_parse_error;
   pdf_skip_space data index
-
-let parse_object_dictionary data object_number =
-  let dictionary_start = parse_object_value_start data object_number in
-  fst (pdf_dictionary data dictionary_start)
 
 let parse_object_value data object_number =
   let value_start = parse_object_value_start data object_number in
@@ -1664,13 +1583,6 @@ let read_object input offsets object_number =
       let data = read_range input offset (256 * 1024) in
       if data = "" then None else Some data
 
-let read_object_dictionary input offsets object_number =
-  match read_object input offsets object_number with
-  | None -> None
-  | Some data -> (
-      try Some (parse_object_dictionary data object_number)
-      with _ -> None)
-
 let read_object_value input offsets object_number =
   match read_object input offsets object_number with
   | None -> None
@@ -1681,39 +1593,22 @@ let read_object_value input offsets object_number =
 let parse_embedded_dictionary value =
   try Some (fst (pdf_dictionary value 0)) with _ -> None
 
-let dictionary_entries input offsets entries key =
-  match List.find_opt (fun entry -> entry.pdf_key = key) entries with
-  | None -> None
-  | Some entry ->
-      if String.length entry.pdf_value >= 2 && String.sub entry.pdf_value 0 2 = "<<" then
-        parse_embedded_dictionary entry.pdf_value
-      else
-        match parse_pdf_reference_value entry.pdf_value with
-        | Some object_number -> read_object_dictionary input offsets object_number
-        | None -> None
+let dictionary_value entries key =
+  List.find_map (fun entry ->
+    if entry.pdf_key = key then Some entry.pdf_value else None) entries
 
-let dictionary_has entries key =
-  List.exists (fun entry -> entry.pdf_key = key) entries
+let resolve_metadata_value input offsets = function
+  | None -> Some "null"
+  | Some value -> (
+      match parse_pdf_reference_value value with
+      | Some object_number -> read_object_value input offsets object_number
+      | None -> Some value)
 
-let dictionary_int entries key =
-  match List.find_opt (fun entry -> entry.pdf_key = key) entries with
-  | Some entry -> parse_pdf_int entry
+(* The outer option represents resolution, the inner option dictionary presence. *)
+let metadata_dictionary = function
+  | Some "null" -> Some None
+  | Some value -> Option.map Option.some (parse_embedded_dictionary value)
   | None -> None
-
-let dictionary_int_resolved input offsets entries key =
-  match List.find_opt (fun entry -> entry.pdf_key = key) entries with
-  | None -> None
-  | Some entry -> (
-      match parse_pdf_reference_value entry.pdf_value with
-      | Some object_number -> (
-          match read_object_value input offsets object_number with
-          | Some value -> (
-              try
-                let token, _ = pdf_simple_token value 0 in
-                int_of_string_opt token
-              with _ -> None)
-          | None -> None)
-      | None -> parse_pdf_int entry)
 
 let dictionary_name entries key =
   match List.find_opt (fun entry -> entry.pdf_key = key) entries with
@@ -1741,158 +1636,67 @@ let parse_linearization header file_size =
             | Some _, "obj" ->
                 let dictionary_start = pdf_skip_space header after_object in
                 let entries, _ = pdf_dictionary header dictionary_start in
-                if not (dictionary_has entries "Linearized") then false
-                else
-                  (match dictionary_int entries "L" with
-                   | Some length -> length = file_size
-                   | None -> false)
+                (match Option.bind (dictionary_value entries "Linearized") float_of_string_opt,
+                       Option.bind (dictionary_value entries "L") int_of_string_opt with
+                 | Some version, Some length ->
+                     Float.is_finite version && version > 0. && length = file_size
+                 | _ -> false)
             | _ -> locate (index + 1))
         | None -> locate (index + 1)
       with _ -> locate (index + 1)
   in
   locate 0
 
-let metadata_document_facts path =
+let metadata_structure_rows path =
   In_channel.with_open_bin path (fun input ->
-    let startxref = parse_startxref input in
-    let offsets, trailers = collect_xref input startxref in
-    let info_entries =
-      match trailer_reference trailers "Info" with
-      | Some object_number -> read_object_dictionary input offsets object_number
-      | None -> None
-    in
-    let catalog_entries =
-      match trailer_reference trailers "Root" with
-      | Some object_number -> read_object_dictionary input offsets object_number
-      | None -> None
-    in
-    let acroform_entries =
-      match catalog_entries with
-      | None -> None
-      | Some entries -> dictionary_entries input offsets entries "AcroForm"
-    in
-    let sigflags =
-      match acroform_entries with
-      | Some entries -> dictionary_int_resolved input offsets entries "SigFlags"
-      | None -> None
-    in
-    let file_size = in_channel_length input in
     let header = read_range input 0 1024 in
-    let linearized = parse_linearization header file_size in
-    let encryption_status =
-      let rec find_encrypt = function
-        | [] -> None
-        | trailer :: rest -> (
-            match List.find_opt (fun entry -> entry.pdf_key = "Encrypt") trailer with
-            | Some entry -> Some entry
-            | None -> find_encrypt rest)
+    let linearized = "IsLinearized", `Bool (parse_linearization header (in_channel_length input)) in
+    try
+      let offsets, trailers = collect_xref input (parse_startxref input) in
+      let trailer_value key = List.find_map (fun trailer -> dictionary_value trailer key) trailers in
+      let resolve = resolve_metadata_value input offsets in
+      let catalog = metadata_dictionary (resolve (trailer_value "Root")) |> Option.join in
+      let catalog_field key = Option.bind catalog (fun entries -> resolve (dictionary_value entries key)) in
+      let acroform = metadata_dictionary (catalog_field "AcroForm") in
+      let form_flag f =
+        match acroform with
+        | Some None -> Some false
+        | Some (Some entries) -> f entries
+        | None -> None
       in
-      match find_encrypt trailers with
-      | None -> `Absent
-      | Some entry -> (
-          let encrypt_entries =
-            if String.length entry.pdf_value >= 2 && String.sub entry.pdf_value 0 2 = "<<" then
-              parse_embedded_dictionary entry.pdf_value
-            else
-              match parse_pdf_reference_value entry.pdf_value with
-              | Some object_number -> read_object_dictionary input offsets object_number
-              | None -> None
-          in
-          match encrypt_entries with
-          | Some entries -> (
-              match dictionary_name entries "Filter" with
-              | Some filter -> `Filter filter
-              | None -> `Unknown)
-          | None -> `Unknown)
-    in
-    (info_entries, catalog_entries, acroform_entries, linearized, encryption_status, sigflags))
-
-let ordered_info_rows info_entries fields =
-  let standard =
-    [ "Title"; "Author"; "Subject"; "Keywords"; "Creator"; "Producer";
-      "CreationDate"; "ModDate" ]
-  in
-  let order key =
-    match info_entries with
-    | None -> max_int
-    | Some entries -> (
-        let rec loop index = function
-          | [] -> max_int
-          | entry :: rest ->
-              if entry.pdf_key = key then index else loop (index + 1) rest
-        in
-        match List.find_opt (fun entry -> entry.pdf_key = key) entries with
-        | None -> max_int
-        | Some _ -> loop 0 entries)
-  in
-  fields
-  |> List.filter (fun (key, _) -> List.mem key standard)
-  |> List.stable_sort (fun (a, _) (b, _) -> compare (order a) (order b))
+      let signatures = form_flag (fun entries ->
+        match resolve (dictionary_value entries "SigFlags") with
+        | Some "null" -> Some false
+        | value -> Option.map (fun flags -> flags land 1 <> 0) (Option.bind value int_of_string_opt))
+      in
+      let encrypt =
+        match metadata_dictionary (resolve (trailer_value "Encrypt")) with
+        | Some None -> Some `Null
+        | Some (Some entries) -> Option.map (fun filter -> `String filter) (dictionary_name entries "Filter")
+        | None -> None
+      in
+      let bool_row key value = Option.map (fun flag -> key, `Bool flag) value in
+      let xfa = form_flag (fun entries ->
+        Option.map (fun value -> value <> "null") (resolve (dictionary_value entries "XFA"))) in
+      linearized :: List.filter_map Fun.id
+        [ Option.map (fun value -> "EncryptFilterName", value) encrypt
+        ; bool_row "IsAcroFormPresent" (Option.map Option.is_some acroform)
+        ; bool_row "IsXFAPresent" xfa
+        ; bool_row "IsCollectionPresent" (Option.map Option.is_some (metadata_dictionary (catalog_field "Collection")))
+        ; bool_row "IsSignaturesPresent" signatures ]
+    with Pdf_parse_error | Sys_error _ | End_of_file -> [linearized])
 
 let metadata_rows attrs =
   try
-    let fields = Host_pdf.metadata attrs.path in
-    let lookup key =
-      match List.assoc_opt key fields with
-      | Some text when text <> "" -> `String text
-      | _ -> `Null
+    let fields = Host_pdf.metadata attrs.path |> List.map (fun (key, text) -> key, `String text) in
+    let optional key = key, Option.value ~default:`Null (List.assoc_opt key fields) in
+    let info_rows =
+      List.filter (fun (key, _) -> key <> "PDFFormatVersion" && key <> "Language") fields
     in
-    let info_entries, catalog_entries, acroform_entries, linearized, encryption_status, sigflags =
-      try metadata_document_facts attrs.path
-      with _ -> None, None, None, false, `Unknown, None
+    let structure_rows =
+      try metadata_structure_rows attrs.path with Sys_error _ | End_of_file -> []
     in
-    let acroform_needs_fallback =
-      match catalog_entries, acroform_entries with
-      | Some entries, None -> dictionary_has entries "AcroForm"
-      | _ -> false
-    in
-    let scan_needed =
-      catalog_entries = None || encryption_status = `Unknown || acroform_needs_fallback
-    in
-    let marker_offset =
-      if scan_needed then scan_metadata_markers attrs.path
-      else
-        let empty_offsets = Hashtbl.create 0 in
-        Hashtbl.find_opt empty_offsets
-    in
-    let marker_present token = scan_needed && marker_offset token <> None in
-    let catalog_present key fallback =
-      match catalog_entries with
-      | Some entries -> dictionary_has entries key
-      | None -> fallback
-    in
-    let acroform_present = catalog_present "AcroForm" (marker_present "/AcroForm") in
-    let acroform_key key =
-      match acroform_entries with
-      | Some entries -> dictionary_has entries key
-      | None -> acroform_present && marker_present ("/" ^ key)
-    in
-    let signatures_present =
-      match sigflags with
-      | Some flags -> flags land 1 <> 0
-      | None -> (
-          match acroform_entries with
-          | Some _ -> false
-          | None -> acroform_present && marker_present "/SigFlags")
-    in
-    let head =
-      [ "PDFFormatVersion", lookup "PDFFormatVersion"
-      ; "Language", lookup "Language"
-      ; "EncryptFilterName", (match encryption_status with
-          | `Filter filter -> `String filter
-          | `Absent -> if marker_present "/Encrypt" then `String "Standard" else `Null
-          | `Unknown -> if marker_present "/Encrypt" then `String "Standard" else `Null)
-      ; "IsLinearized", `Bool linearized
-      ; "IsAcroFormPresent", `Bool acroform_present
-      ; "IsXFAPresent", `Bool (acroform_key "XFA")
-      ; "IsCollectionPresent", `Bool (catalog_present "Collection" (marker_present "/Collection"))
-      ; "IsSignaturesPresent", `Bool signatures_present ]
-    in
-    let tail =
-      ordered_info_rows info_entries fields
-      |> List.map (fun (key, text) -> key, `String text)
-    in
-    Some (head @ tail
+    Some (optional "PDFFormatVersion" :: optional "Language" :: structure_rows @ info_rows
           |> List.map (fun (key, value) -> `List [ `String key; value ]))
   with exn ->
     Printf.eprintf "PDF metadata failed: %s
