@@ -413,14 +413,18 @@ let pick_files () =
     if Editor_actions.asset_upload_current upload then upload_files ~upload files))
     (Editor_actions.capture_asset_upload ())
 
-let pending_assets : ((string * string), (unit -> unit) list) Hashtbl.t =
-  Hashtbl.create 8
+type pending_asset = { file : string; listeners : (unit -> unit) list }
+
+let pending_assets : ((string * string), pending_asset) Hashtbl.t = Hashtbl.create 8
+
+let local_asset_exists repo file =
+  Sys.file_exists (Asset_store.asset_path repo file)
 
 let on_asset_write_finish ~repo' ~asset_id =
   let key = repo', asset_id in
-  let listeners = Hashtbl.find_opt pending_assets key in
+  let pending = Hashtbl.find_opt pending_assets key in
   Hashtbl.remove pending_assets key;
-  Option.iter (List.iter (fun ready -> ready ())) listeners
+  Option.iter (fun pending -> List.iter (fun ready -> ready ()) pending.listeners) pending
 
 let request_asset_download repo uuid =
   ignore
@@ -432,8 +436,13 @@ let request_asset_download repo uuid =
 
 let retry_pending () =
   let repo = Runtime.repo () in
-  Hashtbl.iter (fun (owner, uuid) _ ->
-    if owner = repo then request_asset_download repo uuid) pending_assets
+  let current_assets = Hashtbl.to_seq pending_assets |> Seq.filter_map
+      (fun ((owner, uuid), pending) ->
+        if owner = repo then Some (uuid, pending.file) else None)
+      |> List.of_seq in
+  List.iter (fun (uuid, file) ->
+    if local_asset_exists repo file then on_asset_write_finish ~repo':repo ~asset_id:uuid
+    else request_asset_download repo uuid) current_assets
 
 let asset_source file =
   Platform.resource_url (Asset_store.asset_path (Runtime.repo ()) file)
@@ -1135,28 +1144,30 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
   | Some ext, (None | Some "") when ext <> "" ->
       Lui_elements.scoped (fun ctx ->
         let repo = Runtime.repo () in
-        if repo = "" || Sys.file_exists (Asset_store.asset_path repo (uuid ^ "." ^ ext))
+        let file = uuid ^ "." ^ ext in
+        if repo = "" || local_asset_exists repo file
         then content
         else
           let ready = Signal.state ctx.ui_scheduler false in
           let listener () = Runtime.signal_set ready true in
           let key = repo, uuid in
-          let existing = Option.value (Hashtbl.find_opt pending_assets key) ~default:[] in
-          Hashtbl.replace pending_assets key (listener :: existing);
+          let existing = Hashtbl.find_opt pending_assets key in
+          let listeners = match existing with Some p -> p.listeners | None -> [] in
+          Hashtbl.replace pending_assets key { file; listeners = listener :: listeners };
           Signal.on_dispose ctx.ui_scope (fun () ->
             match Hashtbl.find_opt pending_assets key with
             | None -> ()
-            | Some listeners ->
-                match List.filter (fun f -> f != listener) listeners with
+            | Some pending ->
+                match List.filter (fun f -> f != listener) pending.listeners with
                 | [] -> Hashtbl.remove pending_assets key
-                | remaining -> Hashtbl.replace pending_assets key remaining);
-          if existing = [] then request_asset_download repo uuid;
+                | listeners -> Hashtbl.replace pending_assets key { pending with listeners });
+          if Option.is_none existing then request_asset_download repo uuid;
           reactive
             (fun ready ->
               if ready then content
               else
                 Lui_elements.text
-                  ~value:(I18n.t1 "asset/missing-file" ("assets/" ^ uuid ^ "." ^ ext)) [])
+                  ~value:(I18n.t1 "asset/missing-file" ("assets/" ^ file)) [])
             (Signal.value ready))
   | _ -> content
 

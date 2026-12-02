@@ -1,5 +1,5 @@
 (* Slash/context command consumer. popups_state dispatches
-   `ls:editor-command` CustomEvents with {command, from, to} (the slash
+   `ls:editor-command` CustomEvents with {command, block, from, to} (the slash
    trigger range inside the editing model) or {command, block, scope, value}
    (context-menu rows on unedited blocks).
    Keyboard and slash commands use the current interaction scope.
@@ -59,8 +59,6 @@ let replace_range uuid from to_ text =
       A.update_model uuid (fun _ -> m');
       (m'.Edit_model.source, caret)
   | None -> (A.live_buffer uuid, 0)
-
-let clear_range uuid from to_ = snd (replace_range uuid from to_ "")
 
 (* ---------- property batches ---------- *)
 
@@ -1554,13 +1552,13 @@ let run_editor_cmd uuid command from to_ =
   | "link" -> open_link_form false uuid from
   | "image-link" -> open_link_form true uuid from
   | _ ->
-  let caret = clear_range uuid from to_ in
-  Ops.schedule_save uuid (A.live_buffer uuid);
+  let buffer, caret = replace_range uuid from to_ "" in
+  Ops.schedule_save uuid buffer;
   match command with
   | "upload" ->
       (* cljs insert-command! restores the pre-slash input right after
          the steps run — the "/upload" trigger is wiped by the shared
-         clear_range above regardless of whether a file gets chosen *)
+         splice above regardless of whether a file gets chosen *)
       ignore
         (Editor_cmds.run ~scope:(S.interaction_scope ()) ~command
            ~block:(Some uuid) ~value:None)
@@ -1616,8 +1614,13 @@ let on_command (ev : Ui_services.ev) =
           | Some scope -> scope
           | None -> S.interaction_scope ()
         in
-        match detail_str ev "block" with
-        | Some uuid -> (
+        match detail_int ev "from", detail_int ev "to", detail_str ev "block" with
+        | Some from, Some to_, block ->
+            (match S.editing () with
+             | Some e when block = Some e.uuid ->
+                 run_editor_cmd e.uuid command from to_
+             | _ -> ())
+        | _, _, Some uuid -> (
             (* deadline/scheduled on a non-editing block (the `p d`
                chord) open the calendar anchored at the block row;
                everything else is a context-menu command Editor_cmds
@@ -1658,18 +1661,10 @@ let on_command (ev : Ui_services.ev) =
                 ignore
                   (Editor_cmds.run ~scope ~command ~block:(Some uuid)
                      ~value:(detail_str ev "value")))
-        | None -> (
-            match S.editing () with
-            | None ->
-                ignore
-                  (Editor_cmds.run ~scope ~command ~block:None
-                     ~value:(detail_str ev "value"))
-            | Some e ->
-                let from =
-                  Option.value (detail_int ev "from") ~default:0
-                in
-                let to_ = Option.value (detail_int ev "to") ~default:from in
-                run_editor_cmd e.uuid command from to_))
+        | _, _, None ->
+            ignore
+              (Editor_cmds.run ~scope ~command ~block:None
+                 ~value:(detail_str ev "value")))
 
 let run_configured_ui (checkpoint : Popups_state.configured_checkpoint) ~current action =
   let uuid = checkpoint.configured_uuid and caret = checkpoint.configured_caret in

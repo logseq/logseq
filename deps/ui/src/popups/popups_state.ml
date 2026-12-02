@@ -6,7 +6,7 @@
    - "ls:editor-insert"  CustomEvent {text, from, to, back}
      replace buffer range [from,to) (the typed trigger text) with text;
      `back` pulls the caret back (cljs backward-pos).
-   - "ls:editor-command" CustomEvent {command, from, to, block?}
+   - "ls:editor-command" CustomEvent {command, block, from?, to?}
      editor-owned side effect (heading/status/priority/color/…) consumed
      by editor/editor_commands.ml. `from`/`to` is the slash-command range
      the consumer clears before running the command.
@@ -23,7 +23,7 @@ type item_action =
   | Emit of string * int (* ls:editor-insert {text, back} *)
   | Emit_exit of string (* ls:editor-insert {text, exit} — cljs clear-edit! *)
   | Switch of ac_kind (* reopen as another autocomplete *)
-  | Editor_cmd of string (* ls:editor-command {command, from, to} *)
+  | Editor_cmd of string (* ls:editor-command {command, block, from, to} *)
   | Embed_target of int (* selected entity id *)
   | Tag_apply of string (* existing entity — cljs tag-on-chosen-handler *)
   | Tag_create of string (* "New tag" row — always creates a class *)
@@ -2767,8 +2767,9 @@ let apply_item t ac ~meta it =
            ac.tpos
        | _ ->
            ac.tpos + ac.tlen + S.length ac.query in
-      emit_cmd ~range:(ac.tpos, to_) c [];
-      close_ac t  | Plugin_slash (pid, tag) ->
+      emit_cmd ~range:(ac.tpos, to_) c [ "block", Json.String ac.auuid ];
+      close_ac t
+  | Plugin_slash (pid, tag) ->
       (* cljs handle-steps — strip the "/tag" trigger like an Emit ""
          insert, then run each step (editor/input inserts text;
          editor/hook fires the plugin's event) *)
