@@ -1596,6 +1596,11 @@ In this fixture, the idle guide columns are x=186 and x=216 in
 native and current Chromium Web, and x=185 and x=215 in Chromium
 master. Nested bullet centers and the measured row-relative text
 tops match across all four renderers.
+The current guide is centered on the parent bullet by design. On
+Web its 1px box starts at x=185.5 and x=215.5, and Chromium snaps the
+paint to integer device columns at 1×. Master paints its 1px border
+with the center half a CSS pixel left of the bullet center. The
+existing heading and ordered-list regression requires centered guides.
 
 ### Sidebar preview collapse rail feedback
 
@@ -1611,7 +1616,15 @@ and blue light and dark palettes. The idle and pointer exit frames
 are identical. Interior pressed samples match current Chromium Web
 in all four palettes, and hover samples differ by at most one RGB
 channel value. Chromium master uses the same interaction colors and
-opacity, with the preview rails 8px lower in this fixture.
+opacity.
+
+Ordinary block previews now include the 8px top margin on the page
+wrapper used by Chromium master. In the nested fixture, both rail tops
+move from y=114 and y=142 to y=122 and y=150 in current Chromium Web,
+signed Cocoa and signed Metal, matching master. The rails keep their
+original widths and heights. At 1280 × 960 and 1×, the outer rail's
+idle, hover and pressed pixels match the baseline after accounting for
+the shift across classic and blue light and dark palettes.
 
 Clicks on the rightmost rail column collapsed each tested branch in
 signed Cocoa, signed Metal and current Chromium Web. The disclosure
