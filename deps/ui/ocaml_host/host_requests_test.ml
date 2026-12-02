@@ -9,6 +9,29 @@ let () =
 let check message condition = if not condition then failwith message
 
 let () =
+  let store = Lui_store.create () in
+  let tex = "\\frac{X^2}{g_j}" in
+  let math = Result.get_ok (Native_katex.layout ~tex ~display:false) in
+  let width, height, _ = Native_katex.logical_size math in
+  List.iter (Lui_store.apply_op store)
+    [ CreateExtension (1, "logseq-span", "")
+    ; SetExtensionProp (1, "style-class", StringValue "block-title-wrap")
+    ; SetExtensionProp (1, "font-size", FloatValue 16.)
+    ; SetExtensionProp (1, "line-height", FloatValue 24.)
+    ; CreateNode (2, Text); SetProp (2, TextValue, StringValue "Before ")
+    ; CreateNode (3, Image); SetProp (3, WidthValue, IntValue width)
+    ; SetProp (3, HeightValue, IntValue height)
+    ; SetProp (3, UrlValue, StringValue (Native_katex.resource_url ~tex ~display:false ~dark:false))
+    ; CreateNode (4, Text); SetProp (4, TextValue, StringValue " after")
+    ; InsertChild (1, 2, 0); InsertChild (1, 3, 1); InsertChild (1, 4, 2) ];
+  let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Text measurement should not paint") in
+  let flow = Option.get (Text_engine.text_flow engine 1 300.) in
+  let image = List.assoc 3 flow.Lui_paint.flow_rects in
+  check "A read-mode title must contain a tall inline formula"
+    (image.Lui_scene.y >= 0. && image.y +. image.h <= flow.flow_height +. 0.001)
+
+let () =
   if Host_platform.is_macos then begin
     let uses_webview = Asset_dom.media_uses_webview ~is_video:true in
     List.iter (fun (url, expected) ->

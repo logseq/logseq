@@ -496,9 +496,43 @@ let emit_glyph t scene ~scale ~pen ~baseline ~font ~gid ~g_y ~fg =
     scene.glyphs <- gl :: scene.glyphs;
     true
 
+let math_image_source store id =
+  if Lui_store.kind store id = "image" then
+    Option.bind (Lui_store.string_prop store id "url") Native_katex.resource_of_url
+  else None
+
+let rec contains_inline_math store id =
+  match math_image_source store id with
+  | Some (_, false) -> true
+  | _ when Lui_store.kind store id = "extension:logseq-span" ->
+      List.exists (contains_inline_math store) (Lui_store.child_ids store id)
+  | _ -> false
+
+let is_title_flow store id =
+  Lui_store.string_prop store id "style-class" = Some "block-title-wrap"
+  && Lui_store.kind store id = "extension:logseq-span"
+
 let is_flow_root store id =
   Lui_store.string_prop store id "style-class" = Some "ed-line"
   || num_prop store id "line-clamp" <> None
+  || (is_title_flow store id && contains_inline_math store id)
+
+let inline_object_ascent store node height (metrics : Lui_text.metrics) =
+  let centered = (height +. metrics.ascent -. metrics.descent) /. 2. in
+  let ascent =
+    match math_image_source store node with
+    | Some (tex, false) ->
+        (match Native_katex.layout ~tex ~display:false with
+         | Ok layout ->
+             let padded_ascent =
+               Native_katex.raster_pad +. layout.height *. Native_katex.raster_unit
+             in
+             height *. padded_ascent /.
+               Native_katex.raster_extent (layout.height +. layout.depth)
+         | Error _ -> centered)
+    | _ -> centered
+  in
+  Float.max 0. (Float.min height ascent)
 
 let flow_body t id =
   let store = t.store () in
@@ -557,7 +591,7 @@ let flow_body t id =
         end in
       match atomic with
       | Some (width,height) ->
-        let ascent=max 0. (min height ((height+.metrics.ascent-.metrics.descent)/.2.)) in
+        let ascent = inline_object_ascent store node height metrics in
         let margin side=Option.value (num_prop store node ("margin-"^side))
           ~default:(Option.value (num_prop store node "margin-horizontal")
             ~default:(Option.value (num_prop store node "margin") ~default:0.)) in
@@ -585,7 +619,7 @@ let flow_body t id =
       let content_start=Buffer.length buffer in
       if visible then begin
         if node<>id && (not (List.mem (Lui_store.kind store node)
-          ["text";"row";"column";"stack";"box";"link";"paragraph";"kbd"])
+          ["text";"row";"column";"stack";"box";"link";"paragraph";"kbd";"extension:logseq-span"])
           || List.exists (fun key -> match num_prop store node key with
              | Some value -> value<>0. | None -> false) edge_keys) then supported:=false;
         let pad = match Lui_store.string_prop store node "style-class" with
@@ -630,11 +664,31 @@ let shaped_flow t id offered =
   | None -> None
   | Some body ->
     let store=t.store () in
-    let width=if Float.is_finite offered && offered>0. then offered/.t.scale () else 0. in
+    let title = is_title_flow store id in
+    let width=
+      if Float.is_finite offered && offered>0. then
+        (offered +. (if title then 1. else 0.)) /. t.scale ()
+      else 0.
+    in
+    let line_height = cached_line_height t store id in
+    let font = cached_font t store id in
     let layout=Lui_text.Cache.layout_spans (layout_cache t id) ~width
-      ?line_height:(cached_line_height t store id)
+      ?line_height:(if title then None else line_height)
       ?max_lines:(Option.map int_of_float (num_prop store id "line-clamp"))
-      (cached_font t store id) body.flow_spans in
+      font body.flow_spans in
+    let layout =
+      match title, line_height with
+      | true, Some minimum ->
+          (* The outline's line height is a minimum. Tall inline math
+             expands its own line without expanding other wrapped lines. *)
+          let lines = Array.map (fun (line : Lui_text.line_layout) ->
+            let shaped = line.ll_line in
+            { shaped with leading = shaped.leading +. Float.max 0. (minimum -. line.ll_height) })
+            layout.lay_lines
+          in
+          Lui_text.layout_of_lines ~breaks:layout.lay_breaks ~width font layout.lay_text lines
+      | _ -> layout
+    in
     Some (body,layout)
 
 let flow_span_rects layout first last =
