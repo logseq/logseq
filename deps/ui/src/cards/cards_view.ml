@@ -384,6 +384,8 @@ let modal st : t =
             ~label:(t_ "ui/close")
             ~on_press:(fun _ -> Cards_state.close st)
         ]
+      |> Ui_components.with_props
+        [ Ui_components.Prop.accessibility_label (t_ "nav/flashcards") ]
     ]))
 
 let render (ms : Model.t Signal.signal) : t =
