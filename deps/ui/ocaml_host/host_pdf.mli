@@ -16,6 +16,10 @@ val selection_json : string -> int -> float -> float -> float -> float -> string
     Endpoints are one-based pages and normalized top-left coordinates. *)
 val selection_across_pages : string -> int * (float * float) -> int * (float * float) -> string list
 
+(** One selection JSON payload per page, including empty pages, in ascending
+    order. Each payload uses the same normalized rectangles as [selection_json]. *)
+val selection_across_pages_json : string -> int * (float * float) -> int * (float * float) -> string list
+
 type box = float * float * float * float
 type destination = int * float * float
 type bookmark = { title : string; destination : destination option; children : bookmark list }

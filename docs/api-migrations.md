@@ -67,17 +67,26 @@ The SDL host publishes `pdf-pager-layout` with `top` and `right` offsets in
 logical pixels from the viewer's edges and a `pageCount`. When the pager has
 no visible slot, the event omits those fields. Submit a positive page number
 through the existing explicit navigation path, clamped to `pageCount`.
-Clicking the drawn PDF surface clears focus from the page input so PDF
-keyboard shortcuts are available again.
+Clicking the drawn PDF surface releases text-field focus so PDF keyboard
+shortcuts are available again. Focusing the search or page input routes
+text editing shortcuts back to that field.
 
 Native PDF text selection reads the range between drag endpoints in document
 order, including when the drag is reversed. Copy text and Command+C on macOS
 or Ctrl+C on Linux and Windows copy the same selection while the menu is
-open. A drag between two visible pages offers Copy text. Annotation
+open. With Auto-open context menu disabled, the selection remains painted and
+Command+C or Ctrl+C copies it. Hold Alt (Option on macOS) when releasing the
+drag, or right-click selected text, to open its menu manually. Escape, a new
+left click, an outside click, and explicit page navigation clear the selection.
+A drag between two visible pages offers Copy text. Annotation
 positions continue to be stored per page. The native `Host_pdf.selection_across_pages`
 helper accepts ascending one-based pages with normalized top-left endpoint
 coordinates and returns text fragments in document order. For example, pass
 `(1, (0.5, 0.8))` and `(2, (0.4, 0.2))` for a range from page 1 to page 2.
+`Host_pdf.selection_across_pages_json` accepts the same endpoints and returns
+one JSON selection per page, including empty pages, in ascending page order.
+Each entry contains `text`, `bounding`, and normalized top-left `rects`, using
+the same schema as `Host_pdf.selection_json`.
 
 Settings opens the shared metadata dialog through `pdf-metadata`. The `rows`
 array contains the PDF format version, catalog language, and available Info

@@ -381,9 +381,6 @@ let wrapper_attrs (it : S.item) =
 
 let row_data_attrs (it : S.item) =
   [ ("data-cmdk-item", "true")
-  ; (* cljs [data-cmdk-item]{margin-inline:2px} — no typed margin prop,
-       so it lands through the documented data-attrs style pair *)
-    ("style", "margin-left: 2px; margin-right: 2px")
   ; ("data-item-index", string_of_int it.S.idx)
   ; ("data-item-key", it.S.ikey)
   ; ( "data-highlighted"
@@ -747,11 +744,13 @@ let tip_el svs (filtered, tip) =
            | _ -> "") )
     | _ -> (parts |> String.concat "{", "")
   in
+  (* The row gap supplies the spacing around the shortcut. Native text
+     measures edge whitespace that the browser collapses at each flex item. *)
   Ui_components.cmdk_tip ~key:"tip"
-    [ text ~key:"pre" ~value:pre []
+    [ text ~key:"pre" ~value:(String.trim pre) []
     ; (if combo then combo_el svs "tipsc" keys
        else separate_el svs "tipsc" keys)
-    ; text ~key:"post" ~value:post [] ]
+    ; text ~key:"post" ~value:(String.trim post) [] ]
 
 let hint_action_of (it : S.item) =
   match it.S.act with
