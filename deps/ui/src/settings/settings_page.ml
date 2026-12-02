@@ -90,17 +90,11 @@ let theme_row ?(density = `regular) ctx =
          ~text:""
          ~text_signal:
            (reactive
-              (fun m ->
-                let effective =
-                  if m = "system" then
-                    if Ui_services.theme_prefers_dark () then "dark"
-                    else "light"
-                  else m
-                in
+              (fun effective ->
                 T.switch_to_theme
                   (if effective = "dark" then (T.t "settings.general/theme-light")
                    else (T.t "settings.general/theme-dark")))
-              (Signal.value mode))
+              (V.effective_theme_signal ctx.ui_scheduler))
          ())
     ~control:
       (row ~key:"theme-rc" ~cross:`center ~gap:8 ~min_width:0 ~flex_wrap:`wrap
