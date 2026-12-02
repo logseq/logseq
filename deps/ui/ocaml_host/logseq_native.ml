@@ -2048,6 +2048,12 @@ let () =
   in
   Lui_paint.register_extension ~identifier:"logseq-pdf"
     { Lui_paint.paint = Host_pdf_viewer.paint ~repaint:repaint_pdf };
+  Pdf.activate_toolbar_action := (fun ~node_id ~instance ~trigger action ->
+    let store = store_of () in
+    if Ui.accepts_accessibility_input ui store node_id then
+      Option.iter (fun frame ->
+        Host_pdf_viewer.activate_toolbar_action ~repaint:repaint_pdf store
+          ~scale:!scale_cell ~frame ~node_id ~instance ~trigger action) (shifted_layout_rect node_id));
   Lui_paint.register_extension ~identifier:"logseq-video"
     { Lui_paint.paint = Host_media.paint_video webviews };
   Lui_paint.register_extension ~identifier:"logseq-audio"
@@ -5643,10 +5649,13 @@ let () =
          | Lui_ax.Custom_action ->
            if not Sys.win32 || ax_link_is_editable id then
              Option.iter (enter_editor id) (ax_link_edit_target node)
-         | Lui_ax.Press when Lui_query.pressable_text store id
-             || (Host_platform.is_macos && Host_media.native_video_transport store id) ->
-           (* The center can hit a nested control or the video surface.
-              Dispatch the requested control's semantic action. *)
+         | Lui_ax.Press
+           when Lui_query.pressable_text store id
+                || (Host_platform.is_macos && Host_media.native_video_transport store id)
+                || Option.exists Pdf.is_toolbar_action_identifier
+                     (Lui_store.string_prop store id "accessibility-identifier") ->
+           (* A center click can hit a nested control, video surface, or PDF
+              canvas. Dispatch the retained accessibility target's action. *)
            if !dom_buttons = 0 && not (Keyboard_capture.active ()) then begin
              reveal id;
              List.iter (function `Dispatch event -> apply_action (Dispatch event))
