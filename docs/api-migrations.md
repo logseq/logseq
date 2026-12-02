@@ -29,8 +29,9 @@ keyboard shortcuts are available again.
 Settings opens the shared metadata dialog through `pdf-metadata`. The `rows`
 object contains available standard PDF Info fields, catalog language, file
 format version, and document flags. Native metadata resolves cross-reference
-streams compressed with FlateDecode and PNG prediction so it can retain Info
-dictionary order and look up indirect document flags.
+streams compressed with FlateDecode and PNG prediction. Type-2
+cross-references resolve metadata values in plain or FlateDecode object
+streams, preserving Info dictionary order and indirect document flags.
 
 Native Popout uses independent processes. A detached viewer starts on the
 embedded viewer's page and navigates independently. Dock closes the detached

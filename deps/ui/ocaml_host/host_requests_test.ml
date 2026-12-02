@@ -69,7 +69,7 @@ let () =
   check "PNG prediction preserves all object offsets across xref subsections"
     (Hashtbl.length offsets = 5
      && List.for_all (fun (object_number, offset) ->
-       Hashtbl.find_opt offsets object_number = Some offset)
+       Hashtbl.find_opt offsets object_number = Some (Host_pdf_viewer.Offset offset))
        [ 1, 250; 2, 259; 8, 261; 9, 519; 10, 777 ])
 
 let () =
@@ -81,7 +81,45 @@ let () =
     (String.length data) data in
   let offsets, _ = Host_pdf_viewer.parse_xref_stream stream in
   check "A null predictor defaults to plain FlateDecode"
-    (Hashtbl.find_opt offsets 1 = Some 250)
+    (Hashtbl.find_opt offsets 1 = Some (Host_pdf_viewer.Offset 250))
+
+let () =
+  let info = "<< /Producer (First) /Creator (Last) >>\n" in
+  let acroform = "<< /Fields [] /SigFlags 5 0 R >>\n" in
+  let index = Printf.sprintf "2 0 4 %d 5 %d\n"
+    (String.length info) (String.length info + String.length acroform) in
+  let compressed = Host_png.deflate_stored (Bytes.of_string (index ^ info ^ acroform ^ "2")) in
+  let header = "%PDF-1.5\n" in
+  let prologue =
+    header ^ "1 0 obj\n<< /Type /Catalog /Pages 7 0 R /AcroForm 4 0 R >>\nendobj\n"
+  in
+  let object_stream = Printf.sprintf
+    "3 0 obj\n<< /Type /ObjStm /N 3 /First %d /Filter /FlateDecode /Length %d >>\n\
+     stream\n%s\nendstream\nendobj\n"
+    (String.length index) (String.length compressed) compressed in
+  let pages = "7 0 obj\n<< /Type /Pages /Count 0 /Kids [] >>\nendobj\n" in
+  let xref_offset = String.length prologue + String.length object_stream + String.length pages in
+  let rows = Bytes.create 40 in
+  List.iteri (fun number (kind, field, member) ->
+    let start = number * 5 in
+    Bytes.set_uint8 rows start kind;
+    Bytes.set_uint16_be rows (start + 1) field;
+    Bytes.set_uint16_be rows (start + 3) member)
+    [ 0, 0, 65535; 1, String.length header, 0; 2, 3, 0; 1, String.length prologue, 0;
+      2, 3, 1; 2, 3, 2; 1, xref_offset, 0;
+      1, String.length prologue + String.length object_stream, 0 ];
+  let xref = Printf.sprintf
+    "6 0 obj\n<< /Type /XRef /Size 8 /W [1 2 2] /Info 2 0 R /Root 1 0 R /Length %d >>\n\
+     stream\n%s\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n"
+    (Bytes.length rows) (Bytes.to_string rows) xref_offset in
+  let path = Filename.temp_file "native-pdf-object-stream-" ".pdf" in
+  Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
+    Out_channel.with_open_bin path (fun output ->
+      Out_channel.output_string output (prologue ^ object_stream ^ pages ^ xref));
+    let info, _, _, _, _, sigflags = Host_pdf_viewer.metadata_document_facts path in
+    check "PDF metadata resolves compressed Info, AcroForm and SigFlags objects"
+      (Option.map (List.map (fun entry -> entry.Host_pdf_viewer.pdf_key)) info
+       = Some ["Producer"; "Creator"] && sigflags = Some 2))
 
 let () =
   let module Pdf = Host_pdf_viewer in

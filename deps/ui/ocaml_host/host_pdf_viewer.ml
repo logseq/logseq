@@ -1161,6 +1161,11 @@ exception Pdf_parse_error
 
 type pdf_dict_entry = { pdf_key : string; pdf_value : string }
 
+type xref_entry =
+  | Free
+  | Offset of int
+  | In_object_stream of { stream_number : int; index : int }
+
 let is_pdf_space = function
   | '\000' | '\009' | '\010' | '\012' | '\013' | ' ' -> true
   | _ -> false
@@ -1315,11 +1320,10 @@ let parse_xref_entries source =
           let offset_token, cursor = pdf_simple_token source cursor in
           let _generation_token, cursor = pdf_simple_token source cursor in
           let kind, cursor = pdf_simple_token source cursor in
-          if kind = "n" then
-            match int_of_string_opt offset_token with
-            | Some offset -> Hashtbl.replace table object_number offset
-            | None -> ()
-          else ();
+          (match kind, int_of_string_opt offset_token with
+           | "n", Some offset -> Hashtbl.replace table object_number (Offset offset)
+           | "f", _ -> Hashtbl.replace table object_number Free
+           | _ -> ());
           entry_loop (remaining - 1) (object_number + 1) cursor
         end
       in
@@ -1381,14 +1385,15 @@ let inflate_zlib data expected_length =
     | Ok (_, written) when written = expected_length -> Some (string_of_bigarray output written)
     | _ -> None
 
-let parse_xref_stream_object source =
-  let rec skip_tokens count index =
-    if count = 0 then index
-    else
-      let _, end_index = pdf_simple_token source index in
-      skip_tokens (count - 1) end_index
-  in
-  let dictionary_start = pdf_skip_space source (skip_tokens 3 0) in
+let parse_object_header source =
+  let number_token, index = pdf_simple_token source 0 in
+  let generation_token, index = pdf_simple_token source index in
+  let object_token, index = pdf_simple_token source index in
+  match int_of_string_opt number_token, int_of_string_opt generation_token with
+  | Some number, Some _ when object_token = "obj" -> number, pdf_skip_space source index
+  | _ -> raise Pdf_parse_error
+
+let parse_stream_object source dictionary_start =
   let entries, dictionary_end = pdf_dictionary source dictionary_start in
   let stream_start = pdf_skip_space source dictionary_end in
   if not (string_matches source stream_start "stream") then raise Pdf_parse_error;
@@ -1401,22 +1406,26 @@ let parse_xref_stream_object source =
   let length =
     match List.find_opt (fun entry -> entry.pdf_key = "Length") entries with
     | Some entry -> (
-        match parse_pdf_int entry with
+        match int_of_string_opt entry.pdf_value with
         | Some length -> length
         | None -> raise Pdf_parse_error)
     | None -> raise Pdf_parse_error
   in
-  if length < 0 || data_start + length > String.length source then raise Pdf_parse_error;
+  if length < 0 || length > String.length source - data_start then raise Pdf_parse_error;
   entries, String.sub source data_start length
 
 let read_binary_field data offset width =
   let rec loop index value =
     if index = width then value
-    else loop (index + 1) ((value lsl 8) + Char.code data.[offset + index])
+    else
+      let byte = String.get_uint8 data (offset + index) in
+      if value > (max_int - byte) / 256 then raise Pdf_parse_error;
+      loop (index + 1) (value * 256 + byte)
   in
-  if width = 0 then 0 else loop 0 0
+  loop 0 0
 
-let max_xref_inflated_length = 16 * 1024 * 1024
+let max_pdf_inflated_length = 16 * 1024 * 1024
+let max_pdf_stream_read = 8 * 1024 * 1024
 
 let xref_stream_layout entries =
   let width_entries =
@@ -1426,7 +1435,7 @@ let xref_stream_layout entries =
   in
   match width_entries with
   | [ type_width; offset_width; generation_width ] ->
-      if List.exists (fun width -> width < 0 || width > max_xref_inflated_length) width_entries
+      if List.exists (fun width -> width < 0 || width > max_pdf_inflated_length) width_entries
       then raise Pdf_parse_error;
       let row_width = type_width + offset_width + generation_width in
       let size =
@@ -1449,7 +1458,7 @@ let xref_stream_layout entries =
             (type_width, offset_width, row_width, List.rev acc, entry_count * row_width)
         | _ -> raise Pdf_parse_error
       in
-      ranges (max_xref_inflated_length / row_width) 0 [] index_entries
+      ranges (max_pdf_inflated_length / row_width) 0 [] index_entries
   | _ -> raise Pdf_parse_error
 
 let parse_xref_stream_table ~type_width ~offset_width ~row_width ranges decoded =
@@ -1460,17 +1469,25 @@ let parse_xref_stream_table ~type_width ~offset_width ~row_width ranges decoded 
       let object_type =
         if type_width = 0 then 1 else read_binary_field decoded position type_width
       in
-      if object_type = 1 then begin
-        let offset = read_binary_field decoded (position + type_width) offset_width in
-        Hashtbl.replace table object_number offset
-      end;
+      let field_start = position + type_width in
+      (match object_type with
+       | 0 -> Hashtbl.replace table object_number Free
+       | 1 ->
+           let offset = read_binary_field decoded field_start offset_width in
+           Hashtbl.replace table object_number (Offset offset)
+       | 2 ->
+           let index_start = field_start + offset_width in
+           let stream_number = read_binary_field decoded field_start offset_width in
+           let index = read_binary_field decoded index_start (row_width - type_width - offset_width) in
+           Hashtbl.replace table object_number (In_object_stream { stream_number; index })
+       | _ -> ());
       objects (remaining - 1) (object_number + 1) (position + row_width)
     end
   in
   ignore (List.fold_left (fun cursor (first, count) -> objects count first cursor) 0 ranges);
   table
 
-let single_xref_filter_value value =
+let single_stream_filter_value value =
   if string_matches value 0 "[" then begin
     let start = pdf_skip_space value 1 in
     let stop = pdf_value_end value start in
@@ -1517,22 +1534,24 @@ let decode_png_rows data ~row_bytes ~pixel_bytes ~decoded_length =
   done;
   Bytes.unsafe_to_string output
 
-let decode_flate_xref entries data decoded_length =
+let flate_parameter entries =
   let params =
     match List.find_opt (fun entry -> entry.pdf_key = "DecodeParms") entries with
     | None -> []
     | Some entry ->
-        let value = single_xref_filter_value entry.pdf_value in
+        let value = single_stream_filter_value entry.pdf_value in
         if value = "null" then [] else fst (pdf_dictionary value 0)
   in
-  let parameter key default =
+  fun key default ->
     match List.find_opt (fun entry -> entry.pdf_key = key) params with
     | None | Some { pdf_value = "null"; _ } -> default
     | Some entry ->
         match int_of_string_opt entry.pdf_value with
         | Some value -> value
         | None -> raise Pdf_parse_error
-  in
+
+let decode_flate_xref entries data decoded_length =
+  let parameter = flate_parameter entries in
   match parameter "Predictor" 1 with
   | 1 -> inflate_zlib data decoded_length
   | predictor when predictor >= 10 && predictor <= 15 ->
@@ -1549,7 +1568,7 @@ let decode_flate_xref entries data decoded_length =
       let pixel_bytes = (pixel_bits + 7) / 8 in
       let row_count = decoded_length / row_bytes in
       (* Each PNG row adds a filter byte before its encoded samples. *)
-      if decoded_length mod row_bytes <> 0 || row_count > max_xref_inflated_length - decoded_length
+      if decoded_length mod row_bytes <> 0 || row_count > max_pdf_inflated_length - decoded_length
       then raise Pdf_parse_error;
       inflate_zlib data (decoded_length + row_count)
       |> Option.map (decode_png_rows ~row_bytes ~pixel_bytes ~decoded_length)
@@ -1559,12 +1578,13 @@ let decode_xref_stream entries data decoded_length =
   match List.find_opt (fun entry -> entry.pdf_key = "Filter") entries with
   | None -> if String.length data >= decoded_length then Some data else None
   | Some entry ->
-      match single_xref_filter_value entry.pdf_value with
+      match single_stream_filter_value entry.pdf_value with
       | "/FlateDecode" | "/Fl" -> decode_flate_xref entries data decoded_length
       | _ -> None
 
 let parse_xref_stream input =
-  let entries, data = parse_xref_stream_object input in
+  let _, dictionary_start = parse_object_header input in
+  let entries, data = parse_stream_object input dictionary_start in
   let table =
     try
       let type_width, offset_width, row_width, ranges, decoded_length =
@@ -1602,7 +1622,7 @@ let parse_startxref input =
   | None -> raise Pdf_parse_error
 
 let read_xref_section input offset =
-  let data = read_range input offset (8 * 1024 * 1024) in
+  let data = read_range input offset max_pdf_stream_read in
   if data = "" then raise Pdf_parse_error;
   try
     let table, trailer = parse_xref_entries data in
@@ -1610,7 +1630,7 @@ let read_xref_section input offset =
   with _ -> parse_xref_stream data
 
 let collect_xref input startxref =
-  let offsets = Hashtbl.create 256 in
+  let locations = Hashtbl.create 256 in
   let seen = Hashtbl.create 8 in
   let rec loop offset depth =
     if depth >= 16 || offset < 0 || Hashtbl.mem seen offset then []
@@ -1618,9 +1638,9 @@ let collect_xref input startxref =
       Hashtbl.add seen offset ();
       let table, trailer = read_xref_section input offset in
       Hashtbl.iter
-        (fun object_number object_offset ->
-          if not (Hashtbl.mem offsets object_number) then
-            Hashtbl.add offsets object_number object_offset)
+        (fun object_number location ->
+          if not (Hashtbl.mem locations object_number) then
+            Hashtbl.add locations object_number location)
         table;
       let next =
         match List.find_opt (fun entry -> entry.pdf_key = "Prev") trailer with
@@ -1630,7 +1650,7 @@ let collect_xref input startxref =
       trailer :: (if next >= 0 then loop next (depth + 1) else [])
     end
   in
-  offsets, loop startxref 0
+  locations, loop startxref 0
 
 let trailer_reference trailers key =
   List.fold_left
@@ -1640,48 +1660,119 @@ let trailer_reference trailers key =
       | None -> parse_pdf_reference trailer key)
     None trailers
 
-let parse_object_value_start data object_number =
-  let number_token, index = pdf_simple_token data 0 in
-  let _generation_token, index = pdf_simple_token data index in
-  let object_token, index = pdf_simple_token data index in
-  if int_of_string_opt number_token <> Some object_number || object_token <> "obj" then
-    raise Pdf_parse_error;
-  pdf_skip_space data index
+let read_direct_object input offset max_length object_number =
+  let data = read_range input offset max_length in
+  let number, start = parse_object_header data in
+  if number <> object_number then raise Pdf_parse_error;
+  data, start
 
-let parse_object_dictionary data object_number =
-  let dictionary_start = parse_object_value_start data object_number in
-  fst (pdf_dictionary data dictionary_start)
+let inflate_object_stream data =
+  let source = bigarray_of_string data in
+  let rec inflate capacity =
+    let output = Bigarray.Array1.create Bigarray.char Bigarray.c_layout capacity in
+    match Zl.Inf.Ns.inflate source output with
+    | Ok (_, written) -> string_of_bigarray output written
+    | Error `Unexpected_end_of_output when capacity < max_pdf_inflated_length ->
+        inflate (min (2 * capacity) max_pdf_inflated_length)
+    | Error _ -> raise Pdf_parse_error
+  in
+  inflate (max 4096 (String.length data))
 
-let parse_object_value data object_number =
-  let value_start = parse_object_value_start data object_number in
-  let value_end = pdf_value_end data value_start in
-  String.sub data value_start (value_end - value_start)
+let read_object_stream input locations stream_number =
+  let offset =
+    match Hashtbl.find_opt locations stream_number with
+    | Some (Offset offset) -> offset
+    | _ -> raise Pdf_parse_error
+  in
+  let source, start = read_direct_object input offset max_pdf_stream_read stream_number in
+  let entries, data = parse_stream_object source start in
+  let field key =
+    List.find_opt (fun entry -> entry.pdf_key = key) entries
+    |> Option.map (fun entry -> entry.pdf_value)
+  in
+  if field "Type" <> Some "/ObjStm" then raise Pdf_parse_error;
+  let require_int key =
+    match Option.bind (field key) int_of_string_opt with
+    | Some value when value > 0 -> value
+    | _ -> raise Pdf_parse_error
+  in
+  let first = require_int "First" and count = require_int "N" in
+  let data =
+    match Option.map single_stream_filter_value (field "Filter") with
+    | None | Some "null" -> data
+    | Some ("/FlateDecode" | "/Fl") when flate_parameter entries "Predictor" 1 = 1 ->
+        inflate_object_stream data
+    | _ -> raise Pdf_parse_error
+  in
+  if first >= String.length data then raise Pdf_parse_error;
+  data, first, count
 
-let read_object input offsets object_number =
-  match Hashtbl.find_opt offsets object_number with
-  | None -> None
-  | Some offset ->
-      let data = read_range input offset (256 * 1024) in
-      if data = "" then None else Some data
+let read_object_stream_member (data, first, count) object_number index =
+  if index < 0 || index >= count then raise Pdf_parse_error;
+  let body_length = String.length data - first in
+  let read_pair cursor =
+    if cursor >= first then raise Pdf_parse_error;
+    let object_token, cursor = pdf_simple_token data cursor in
+    let offset_token, next = pdf_simple_token data cursor in
+    match int_of_string_opt object_token, int_of_string_opt offset_token with
+    | Some number, Some offset when next <= first && offset >= 0 && offset < body_length ->
+        number, offset, next
+    | _ -> raise Pdf_parse_error
+  in
+  let rec locate cursor previous_offset remaining =
+    let number, offset, next = read_pair cursor in
+    if offset <= previous_offset then raise Pdf_parse_error;
+    if remaining > 0 then locate next offset (remaining - 1)
+    else begin
+      if number <> object_number then raise Pdf_parse_error;
+      let stop =
+        if index = count - 1 then body_length
+        else let _, next_offset, _ = read_pair next in next_offset
+      in
+      if stop <= offset then raise Pdf_parse_error;
+      String.sub data (first + offset) (stop - offset), 0
+    end
+  in
+  locate 0 (-1) index
 
-let read_object_dictionary input offsets object_number =
-  match read_object input offsets object_number with
-  | None -> None
-  | Some data -> (
-      try Some (parse_object_dictionary data object_number)
-      with _ -> None)
+let object_reader input locations =
+  let streams = Hashtbl.create 4 in
+  let stream number =
+    match Hashtbl.find_opt streams number with
+    | Some stream -> stream
+    | None ->
+        let stream =
+          try Some (read_object_stream input locations number) with Pdf_parse_error -> None
+        in
+        Hashtbl.add streams number stream;
+        stream
+  in
+  fun object_number ->
+    match Hashtbl.find_opt locations object_number with
+    | None | Some Free -> raise Pdf_parse_error
+    | Some (Offset offset) -> read_direct_object input offset (256 * 1024) object_number
+    | Some (In_object_stream { stream_number; index }) ->
+        match stream stream_number with
+        | Some stream -> read_object_stream_member stream object_number index
+        | None -> raise Pdf_parse_error
 
-let read_object_value input offsets object_number =
-  match read_object input offsets object_number with
-  | None -> None
-  | Some data -> (
-      try Some (parse_object_value data object_number)
-      with _ -> None)
+let read_object_dictionary read_object object_number =
+  try
+    let data, start = read_object object_number in
+    Some (fst (pdf_dictionary data start))
+  with Pdf_parse_error -> None
+
+let read_object_value read_object object_number =
+  try
+    let data, start = read_object object_number in
+    let stop = pdf_value_end data start in
+    Some (String.sub data start (stop - start))
+  with Pdf_parse_error -> None
 
 let parse_embedded_dictionary value =
   try Some (fst (pdf_dictionary value 0)) with _ -> None
 
-let dictionary_entries input offsets entries key =
+let dictionary_entries read_object entries key =
   match List.find_opt (fun entry -> entry.pdf_key = key) entries with
   | None -> None
   | Some entry ->
@@ -1689,7 +1780,7 @@ let dictionary_entries input offsets entries key =
         parse_embedded_dictionary entry.pdf_value
       else
         match parse_pdf_reference_value entry.pdf_value with
-        | Some object_number -> read_object_dictionary input offsets object_number
+        | Some object_number -> read_object_dictionary read_object object_number
         | None -> None
 
 let dictionary_has entries key =
@@ -1700,13 +1791,13 @@ let dictionary_int entries key =
   | Some entry -> parse_pdf_int entry
   | None -> None
 
-let dictionary_int_resolved input offsets entries key =
+let dictionary_int_resolved read_object entries key =
   match List.find_opt (fun entry -> entry.pdf_key = key) entries with
   | None -> None
   | Some entry -> (
       match parse_pdf_reference_value entry.pdf_value with
       | Some object_number -> (
-          match read_object_value input offsets object_number with
+          match read_object_value read_object object_number with
           | Some value -> (
               try
                 let token, _ = pdf_simple_token value 0 in
@@ -1755,25 +1846,26 @@ let parse_linearization header file_size =
 let metadata_document_facts path =
   In_channel.with_open_bin path (fun input ->
     let startxref = parse_startxref input in
-    let offsets, trailers = collect_xref input startxref in
+    let locations, trailers = collect_xref input startxref in
+    let read_object = object_reader input locations in
     let info_entries =
       match trailer_reference trailers "Info" with
-      | Some object_number -> read_object_dictionary input offsets object_number
+      | Some object_number -> read_object_dictionary read_object object_number
       | None -> None
     in
     let catalog_entries =
       match trailer_reference trailers "Root" with
-      | Some object_number -> read_object_dictionary input offsets object_number
+      | Some object_number -> read_object_dictionary read_object object_number
       | None -> None
     in
     let acroform_entries =
       match catalog_entries with
       | None -> None
-      | Some entries -> dictionary_entries input offsets entries "AcroForm"
+      | Some entries -> dictionary_entries read_object entries "AcroForm"
     in
     let sigflags =
       match acroform_entries with
-      | Some entries -> dictionary_int_resolved input offsets entries "SigFlags"
+      | Some entries -> dictionary_int_resolved read_object entries "SigFlags"
       | None -> None
     in
     let file_size = in_channel_length input in
@@ -1795,7 +1887,7 @@ let metadata_document_facts path =
               parse_embedded_dictionary entry.pdf_value
             else
               match parse_pdf_reference_value entry.pdf_value with
-              | Some object_number -> read_object_dictionary input offsets object_number
+              | Some object_number -> read_object_dictionary read_object object_number
               | None -> None
           in
           match encrypt_entries with
