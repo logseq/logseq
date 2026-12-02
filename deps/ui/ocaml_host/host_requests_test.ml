@@ -81,7 +81,35 @@ let () =
   check "Blank after a wrapped styled item belongs to the source end only on the last row"
     (end_hit 65. 70. = Some true
      && end_hit 61. 70. = Some false
-     && end_hit 203. 46. = Some false)
+     && end_hit 203. 46. = Some false);
+  let wrapped = "words with space words with space words with space words" in
+  Lui_store.apply_op store (SetProp (4, TextValue, StringValue wrapped));
+  let check_final_row ~prefix y =
+    let bounds = { rect with y; h = 88. } in
+    let title = { rect with h = bounds.y +. bounds.h -. rect.y } in
+    let rect_of = function
+      | 2 when prefix -> Some { rect with w = 32.; h = 24. }
+      | 3 | 4 -> Some bounds
+      | _ -> None in
+    let layout, x0, y0 = Text_engine.text_layout engine 4 bounds wrapped in
+    let lines = layout.lay_lines in
+    check "The test fixture needs at least two bold lines" (Array.length lines > 1);
+    let last = lines.(Array.length lines - 1) in
+    let edge = x0 +. last.ll_line.width in
+    check "The test fixture needs blank space inside the bold item bounds"
+      (edge +. 2. < bounds.x +. bounds.w);
+    let final_y = y0 +. last.ll_top +. last.ll_height /. 2. in
+    let earlier_y = y0 +. lines.(0).ll_height /. 2. in
+    let hit x y = Text_engine.wrapped_title_end_hit engine 1 title ~rect_of ~x ~y in
+    hit (edge +. 2.) final_y = Some true
+    && hit (edge -. 2.) final_y = Some false
+    && hit (bounds.x +. bounds.w -. 2.) earlier_y = Some false
+  in
+  let after_prose = check_final_row ~prefix:true 34. in
+  Lui_store.apply_op store (RemoveChild (1, 2));
+  let all_bold = check_final_row ~prefix:false 10. in
+  check (Printf.sprintf "Wrapped bold final row: after prose=%b all bold=%b" after_prose all_bold)
+    (after_prose && all_bold)
 
 let () =
   if Host_platform.is_macos then begin

@@ -814,30 +814,30 @@ let wrapped_title_end_hit t id rect ~rect_of ~x ~y =
             | _, Some (r : Lui_scene.rect) when r.w > 0. && r.h > 0. -> Some (child, r)
             | _ -> None) ids
         in
-        let rec final_row child (r : Lui_scene.rect) =
-          match Lui_store.string_prop store child "text" with
+        let rec final_wrapped_row id (r : Lui_scene.rect) =
+          match Lui_store.string_prop store id "text" with
           | Some s when s <> "" ->
-              let layout, x, y = text_layout t child r s in
-              Option.value (final_shaped_row layout x y) ~default:r
+              let layout, x, y = text_layout t id r s in
+              final_shaped_row layout x y
           | _ ->
-              match List.rev (inline_items (Lui_store.child_ids store child)) with
-              | [] -> r
-              | (child, child_rect) :: _ ->
-                  let row = final_row child child_rect in
-                  { r with y = row.y; h = row.h }
+              match List.rev (inline_items (Lui_store.child_ids store id)) with
+              | [] -> None
+              | (last, last_rect) :: earlier ->
+                  (* Preserve a wrapped descendant's line edge through
+                     its containers, including a lone styled child. *)
+                  let wrapped = final_wrapped_row last last_rect in
+                  let row = Option.value wrapped ~default:last_rect in
+                  let ends_before_row (_, (r : Lui_scene.rect)) = r.y +. r.h <= row.y in
+                  if Option.is_none wrapped && not (List.exists ends_before_row earlier)
+                  then None
+                  else
+                    let right = List.fold_left (fun right (_, (r : Lui_scene.rect)) ->
+                      if r.y < row.y +. row.h && r.y +. r.h > row.y then
+                        Float.max right (r.x +. r.w)
+                      else right) (row.x +. row.w) earlier in
+                    Some { row with w = right -. row.x }
         in
-        match List.rev (inline_items children) with
-        | [] -> None
-        | (last, last_rect) :: earlier ->
-            let row = final_row last last_rect in
-            let ends_before_row (_, (r : Lui_scene.rect)) = r.y +. r.h <= row.y in
-            if not (List.exists ends_before_row earlier) then None
-            else
-              let right = List.fold_left (fun right (_, (r : Lui_scene.rect)) ->
-                if r.y < row.y +. row.h && r.y +. r.h > row.y then
-                  Float.max right (r.x +. r.w)
-                else right) (row.x +. row.w) earlier in
-              Some (hit { row with w = right -. row.x })
+        Option.map hit (final_wrapped_row id rect)
 
 let text_flow_ops t ctx id (rect:Lui_scene.rect) fg =
   Option.map (fun (body,layout,(rect:Lui_scene.rect)) ->
