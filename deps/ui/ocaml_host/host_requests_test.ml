@@ -2846,6 +2846,17 @@ let () = with_test_entry (fun () ->
       ~repeat:false "soft-wrap-line-edge" (Edit_model.key_ev "ArrowDown") at_end in
     check "Down from End followed by Home stays on the shorter wrapped row"
       (shorter.caret = 12 && (press shorter ("Home", false)).caret = 8);
+    let lines = [0, 7; 7, 12] in
+    let model = Edit_model.set_lines (Edit_model.create "plain `code`") lines in
+    let model = Edit_model.select model ~anchor:2 ~focus:2 in
+    let before_code = press model ("End", false) in
+    let select_to_code = press model ("End", true) in
+    let at_code = Edit_model.select model ~anchor:7 ~focus:7 in
+    check "End before wrapped inline code must keep its delimiters concealed"
+      (before_code.caret = 7 && select_to_code.caret = 7
+       && Edit_model.revealed_delims before_code = []
+       && Edit_model.revealed_delims select_to_code = []
+       && List.length (Edit_model.revealed_delims at_code) = 2);
     let model = { (Edit_model.create "alpha  bravo  charlie") with caret = 10 } in
     let key = Edit_model.key_ev ~ctrl:true "Delete" in
     let result =

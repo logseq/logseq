@@ -547,7 +547,17 @@ let in_reveal m (lo, hi) =
    | Some (s, e) -> s < hi && e > lo
    | None -> false)
 
-let delim_shown m (r : E.run) = r.kind = E.Delim && in_reveal m r.reveal
+let delim_shown m (r : E.run) =
+  let lo, hi = r.reveal in
+  r.kind = E.Delim && in_reveal m r.reveal
+  && not (
+    (* A hidden opening delimiter can share the wrap offset with the
+       preceding row. Revealing it there would reflow the End caret. *)
+    m.caret_upstream && lo <= m.caret && m.caret < hi
+    && Option.fold ~none:true ~some:(fun anchor -> anchor <= m.caret) m.anchor
+    && List.exists (fun (opening : E.run) ->
+         opening.kind = E.Delim && opening.start_off = lo && opening.end_off = m.caret)
+         m.runs)
 
 let atomic_expanded m (r : E.run) =
   r.kind = E.Atomic
