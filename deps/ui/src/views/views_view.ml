@@ -820,7 +820,11 @@ let configured_query ~(page : Model.page) query : t =
     Runtime.flush ()
   in
   let title = match W.get query "title", W.get query "title-key" with
-    | _, Some (W.Keyword key) -> text ~value:(I.t key) []
+    | _, Some (W.Keyword key) ->
+        let label = text ~value:(I.t key) [] in
+        (match W.map_get_string query "title-icon" with
+        | Some name -> row ~cross:`center ~gap:4 [Icons.icon name; label]
+        | None -> label)
     | Some (W.String title), _ -> row ~flex_wrap:`wrap (Render_inline.parse title)
     | Some (W.Array _ as title), _ -> column ~gap:0 (hiccup_els inst title)
     | _ -> text ~value:(I.t "block/untitled-query") [] in
