@@ -8,6 +8,7 @@ open Lui_scene
 
 type env = {
   host_window : unit -> Lui_webview.host_window;
+  on_zoom_shortcut : Lui_webview.zoom_shortcut -> unit;
   backing_scale : unit -> float;
   clip_of : int -> rect -> rect;
   occluded : int -> rect -> bool;
@@ -466,6 +467,9 @@ let ensure t state source content ~frame ~clipped =
              (Lui_webview.opts (webview_source source content))
          in
          state.view <- Some view;
+         if Sys.win32
+            && not (Lui_webview.set_on_zoom_shortcut view (Some t.env.on_zoom_shortcut))
+         then log "webview zoom shortcuts unavailable id=%d" state.id;
          state.composited <- Lui_webview.is_composited view;
          Lui_webview.layout_webview_clipped view ~frame ~clip:clipped;
          state.source <- source;
