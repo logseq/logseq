@@ -2348,13 +2348,19 @@ let toggle_panel id attrs ctx frame panel =
   emit_fields id attrs "pdf-panel"
     ([ "name", `String panel; "bookmarks", `List bookmarks ] @ panel_bounds_fields bounds)
 
-let handle_key store ~scale ~rect_of ~focused input =
+let handle_key store ~ui ~scale ~rect_of input =
+  let module Ui = Lui_window.Ui in
+  let focused = Ui.focused ui in
   let in_panel = focus_in_panel store focused in
   let in_finder =
     focused <> 0 && Lui_store.mem store focused
     && Lui_store.string_prop store focused "accessibility-identifier" = Some "native-pdf-find-input"
   in
-  let handle f = Option.is_some (current_viewer store f) in
+  let keyboard_blocked = lazy (Ui.open_menu ui <> 0 || Option.is_some (Ui.modal_scope ui store)) in
+  let handle f =
+    Option.is_some (current_viewer store (fun id attrs ->
+      if Lazy.force keyboard_blocked then None else f id attrs))
+  in
   match input with
   | Lui_window.Input.Key_down (Lui_window.Input.Escape, _, false) when in_panel ->
       handle (fun id attrs ->

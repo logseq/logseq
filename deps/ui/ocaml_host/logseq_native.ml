@@ -2506,8 +2506,7 @@ let () =
              input
          | Input.Key_down _ when not (Keyboard_capture.active ())
                                  && (Ui.ime ui).Lui_ime.marked_text = "" ->
-           Host_pdf_viewer.handle_key store ~scale:!scale_cell ~rect_of:shifted_rect
-             ~focused:(Ui.focused ui) input
+           Host_pdf_viewer.handle_key store ~ui ~scale:!scale_cell ~rect_of:shifted_rect input
          | _ -> false)
       in
       if pdf_owned then begin
