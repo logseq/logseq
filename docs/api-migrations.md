@@ -37,7 +37,10 @@ Native PDF text selection reads the range between drag endpoints in document
 order, including when the drag is reversed. Copy text and Command+C on macOS
 or Ctrl+C on Linux and Windows copy the same selection while the menu is
 open. A drag between two visible pages offers Copy text. Annotation
-positions continue to be stored per page.
+positions continue to be stored per page. The native `Host_pdf.selection_across_pages`
+helper accepts ascending one-based pages with normalized top-left endpoint
+coordinates and returns text fragments in document order. For example, pass
+`(1, (0.5, 0.8))` and `(2, (0.4, 0.2))` for a range from page 1 to page 2.
 
 Settings opens the shared metadata dialog through `pdf-metadata`. The `rows`
 array contains the PDF format version, catalog language, and available Info

@@ -114,6 +114,7 @@ typedef struct {
   int (*page_size)(void *, int, double *, double *);
   void *(*load_page)(void *, int);
   void (*close_page)(void *);
+  int (*page_bounds)(void *, pdfium_rectf *);
   int (*get_rotation)(void *);
   void (*set_rotation)(void *, int);
   void *(*bitmap_create)(int, int, int, void *, int);
@@ -214,6 +215,7 @@ static int pdfium_load(void) {
   PDFIUM_SYM(page_size, "FPDF_GetPageSizeByIndex");
   PDFIUM_SYM(load_page, "FPDF_LoadPage");
   PDFIUM_SYM(close_page, "FPDF_ClosePage");
+  PDFIUM_SYM(page_bounds, "FPDF_GetPageBoundingBox");
   PDFIUM_SYM(get_rotation, "FPDFPage_GetRotation");
   PDFIUM_SYM(set_rotation, "FPDFPage_SetRotation");
   PDFIUM_SYM(bitmap_create, "FPDFBitmap_CreateEx");
@@ -342,6 +344,16 @@ static int pdfium_caret_point(void *page, const host_point_t *point, pdfium_text
   return point && pdfium.device_to_page(page, 0, 0, PDFIUM_NORM_DEVICE, PDFIUM_NORM_DEVICE, 0,
       (int)lround(point->x * PDFIUM_NORM_DEVICE), (int)lround(point->y * PDFIUM_NORM_DEVICE),
       &caret->x, &caret->y);
+}
+
+static int pdfium_clip_char_box(pdfium_rectf *box, const pdfium_rectf *crop) {
+  if (box->right < crop->left || box->left > crop->right ||
+      box->top < crop->bottom || box->bottom > crop->top) return 0;
+  box->left = fmaxf(box->left, crop->left);
+  box->right = fminf(box->right, crop->right);
+  box->bottom = fmaxf(box->bottom, crop->bottom);
+  box->top = fminf(box->top, crop->top);
+  return 1;
 }
 #endif
 
@@ -569,6 +581,11 @@ static value pdfium_selection(void *doc, int page_index, const host_point_t *fir
   if (!doc || !pdfium_load()) caml_invalid_argument("PDF document is unavailable");
   void *page = pdfium.load_page(doc, page_index);
   if (!page) caml_invalid_argument("PDF page is unavailable");
+  pdfium_rectf crop;
+  if (!pdfium.page_bounds(page, &crop)) {
+    pdfium.close_page(page);
+    caml_failwith("PDF page bounds are unavailable");
+  }
   /* PDFium orders its text page using the display transform at load time.
      Index the unrotated text, then restore the page's display geometry
      before converting the drag points and highlight rectangles. */
@@ -596,7 +613,7 @@ static value pdfium_selection(void *doc, int page_index, const host_point_t *fir
     unsigned int u = pdfium.text_unicode(textpage, i);
     if (!u || u == '\r' || u == '\n' || (u >= 0xdc00 && u < 0xe000)) continue;
     pdfium_rectf box;
-    if (!pdfium.text_loose_char_box(textpage, i, &box) ||
+    if (!pdfium.text_loose_char_box(textpage, i, &box) || !pdfium_clip_char_box(&box, &crop) ||
         box.right <= box.left || box.top <= box.bottom) continue;
     int next = i + 1;
     if (u >= 0xd800 && u < 0xdc00 && next < count) {
@@ -633,6 +650,10 @@ static value pdfium_selection(void *doc, int page_index, const host_point_t *fir
       if (cur != text) pending_space = 1;
       continue;
     }
+    // PDFium's text layer can contain characters outside the rendered crop.
+    pdfium_rectf box;
+    int has_box = pdfium.text_loose_char_box(textpage, i, &box);
+    if (has_box && !pdfium_clip_char_box(&box, &crop)) continue;
     if (line_break) {
       if (line_has_rect && !pdfium_push_rect(&rects, &rects_cap, &rects_len, line)) { oom = 1; break; }
       if (rem > 2) { *cur++ = '\n'; rem--; *cur = 0; }
@@ -643,9 +664,8 @@ static value pdfium_selection(void *doc, int page_index, const host_point_t *fir
     if (pending_space && rem > 2) { *cur++ = ' '; rem--; *cur = 0; }
     pending_space = 0;
     pdfium_utf8_append(&cur, &rem, u);
-    pdfium_rectf box;
     pdfium_norm_rect r;
-    if (!text_only && pdfium.text_loose_char_box(textpage, i, &box) &&
+    if (!text_only && has_box &&
         pdfium_char_rect(page, &box, &r) && r.x2 > r.x1 && r.y2 > r.y1) {
       if (line_has_rect) pdfium_union_rect(&line, &r);
       else { line = r; line_has_rect = 1; }
