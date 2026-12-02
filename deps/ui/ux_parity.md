@@ -1761,6 +1761,15 @@ row fill visible and uses the same opacity as Chromium master: 40% when
 the pointer is over the title, 80% on trigger hover and 100% on press.
 The keyboard focus and expanded-menu styles still use the LUI recipe.
 
+Direct pointer hover over the Web trigger uses the secondary foreground,
+matching the Chromium master ghost-button treatment while hovering and
+pressing. In classic dark, this changes the computed foreground of both
+Favorites and Recent from RGB (164, 181, 182) to (250, 250, 250).
+In classic and blue, light and dark, all 16 hover and press comparisons
+match master's computed foreground and change 12 glyph pixels per
+trigger. Idle, title hover, keyboard focus, and menu-open trigger crops
+are pixel-identical before and after.
+
 The native trigger used to paint the SDL renderer's default hover and
 pressed surfaces over that same row highlight. The trigger now specifies
 a transparent background on the native host. At 1280×960 and 1×, the
