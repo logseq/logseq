@@ -340,17 +340,7 @@ let () = Runtime.local_graph_gone := handle_local_graph_gone
 
 let delete_graph repo =
   Hashtbl.replace locally_deleting repo ();
-  let run =
-    Editor_actions.after_pending_input (fun () ->
-    let* can_delete =
-      if is_demo repo then
-        (* Another window can remove the last other graph while the confirmation is open. *)
-        let* local_repos = refresh () in
-        Js.Promise.resolve (removable_from repo local_repos)
-      else Js.Promise.resolve true
-    in
-    if not can_delete then Js.Promise.resolve ()
-    else
+  let unlink () =
     let* ok =
       (let* w = Runtime.invoke2 "thread-api/unsafe-unlink-db" (Wire.String repo)
         (Wire.Map [ (Wire.kw "broadcast?", Wire.Bool true) ]) in
@@ -363,7 +353,16 @@ let delete_graph repo =
              Js.Promise.resolve false)
     in
     if not ok then Js.Promise.resolve ()
-    else finish_deleted_graph repo)
+    else finish_deleted_graph repo
+  in
+  let run =
+    Editor_actions.after_pending_input (fun () ->
+        if is_demo repo then
+          (* Another window can remove the last other graph while the confirmation is open. *)
+          let* local_repos = refresh () in
+          if removable_from repo local_repos then unlink ()
+          else Js.Promise.resolve ()
+        else unlink ())
   in
   (let* () = run in
    Hashtbl.remove locally_deleting repo;
