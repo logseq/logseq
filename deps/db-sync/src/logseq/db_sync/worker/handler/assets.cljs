@@ -381,26 +381,6 @@
     :else
     (p/resolved body)))
 
-(defn- sha-256-hex
-  [buf]
-  (p/let [digest (.digest (.-subtle js/crypto) "SHA-256" buf)]
-    (->> (js/Uint8Array. digest)
-         (js/Array.from)
-         (map (fn [octet] (.padStart (.toString octet 16) 2 "0")))
-         (apply str))))
-
-(defn- <verify-checksum!
-  "Checks the declared SHA-256 of a plaintext (non-E2EE) upload against the
-  bytes actually stored, so one member cannot plant different bytes under a
-  legitimate file's checksum."
-  [buf checksum]
-  (if (seq checksum)
-    (p/let [hex (sha-256-hex buf)]
-      (when (not= hex checksum)
-        (throw (ex-info "asset checksum mismatch"
-                        {:type :db-sync/asset-checksum-mismatch}))))
-    (p/resolved nil)))
-
 (defn- handle-get-asset
   [^js bucket key asset-type]
   (.then (.get bucket key)
@@ -487,29 +467,9 @@
               (<handle-upload-control request env bucket asset)
 
               "PUT"
-              (p/let [e2ee? (index/<graph-e2ee? (.-DB env) graph-id)
-                      checksum (.get (.-headers request) "x-amz-meta-checksum")]
-                (if (or e2ee? (string/blank? checksum))
-                  ;; On E2EE graphs the body is an encrypted package and the
-                  ;; declared checksum describes the plaintext: nothing to verify.
-                  (<put-sync-asset! request bucket key asset-type
-                                    (if e2ee? (encrypted-asset-size max-asset-size) max-asset-size))
-                  ;; A plaintext upload is stored only if its bytes match the
-                  ;; declared checksum, so one member cannot plant different
-                  ;; bytes under a legitimate file's checksum.
-                  (p/let [buf (.arrayBuffer request)]
-                    (if (> (.-byteLength buf) max-asset-size)
-                      (http/error-response "asset too large" 413)
-                      (-> (p/let [_ (<verify-checksum! buf checksum)
-                                  _ (.put bucket key buf
-                                          (asset-put-options (.get (.-headers request) "content-type")
-                                                             checksum
-                                                             asset-type))]
-                            (http/json-response :assets/put {:ok true} 200))
-                          (p/catch (fn [error]
-                                     (if (= :db-sync/asset-checksum-mismatch (:type (ex-data error)))
-                                       (http/bad-request "asset checksum mismatch")
-                                       (throw error)))))))))
+              (p/let [e2ee? (index/<graph-e2ee? (.-DB env) graph-id)]
+                (<put-sync-asset! request bucket key asset-type
+                                  (if e2ee? (encrypted-asset-size max-asset-size) max-asset-size)))
 
               "DELETE"
               (.then (.delete bucket key)

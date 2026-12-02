@@ -1778,9 +1778,20 @@
                                                        :block/page [:block/uuid (uuid page-id)]}])
                            :outliner-op :insert-blocks}}))))
 
+(defn- internal-url
+  "The Durable Object answers at the internal path dispatch forwards to it,
+  not at the public `/sync/<graph-id>/...` path a client uses."
+  [public-url]
+  (let [url (js/URL. public-url)]
+    (str (.-origin url)
+         (.replace (.-pathname url) #"^/sync/([^/]+)" "")
+         "?graph-id=graph-1"
+         (let [search (.-search url)]
+           (when (seq search) (str "&" (subs search 1)))))))
+
 (defn- request-url
   ([]
-   (request-url "/sync/graph-1/snapshot/download?graph-id=graph-1"))
+   (request-url "/snapshot/download?graph-id=graph-1"))
   ([path]
    (let [request (js/Request. (str "http://localhost" path)
                               #js {:method "GET"})]
@@ -1809,17 +1820,17 @@
               {:keys [request]} (request-url)]
           (-> (p/with-redefs [sync-handler/snapshot-download-batch-size 1
                               sync-handler/kvs-collection-interval 1]
-                (p/let [legacy-pull (sync-handler/handle-http self (js/Request. "http://localhost/sync/graph-1/pull?since=0"))
+                (p/let [legacy-pull (sync-handler/handle-http self (js/Request. "http://localhost/pull?since=0&graph-id=graph-1"))
                       legacy-body (json-body legacy-pull)
                       response (sync-handler/handle-http self request)
                       body (json-body response)
                       at-stream-start (apply! 1 "Snapshot content")
-                      snapshot-response (sync-handler/handle-http self (js/Request. (:url body)))
+                      snapshot-response (sync-handler/handle-http self (js/Request. (internal-url (:url body))))
                       snapshot-t (js/Number (.get (.-headers snapshot-response) "x-snapshot-t"))
                       newer (apply! 2 "After stream started")
                       payload (.arrayBuffer snapshot-response)
                       rows (snapshot/finalize-framed-buffer (js/Uint8Array. payload))
-                      followup (sync-handler/handle-http self (js/Request. (:url body)))
+                      followup (sync-handler/handle-http self (js/Request. (internal-url (:url body))))
                       _ (.arrayBuffer followup)]
                   (is (= 200 (.-status response) (.-status snapshot-response)))
                   (is (= 1 (:t accepted) (:t body) (:t legacy-body)))
