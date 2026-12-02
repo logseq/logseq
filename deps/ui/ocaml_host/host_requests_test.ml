@@ -1715,6 +1715,21 @@ let test_local_video_keyboard_focus extension =
 let () =
   if Platform.is_mac () then List.iter test_local_video_keyboard_focus ["mp4"; "webm"]
 
+let () =
+  if Platform.is_mac () then begin
+    let resource = "example.test:8080/some%20file.mp4?sig=%2b%2F%3D#t=2" in
+    List.iter (fun (source, expected) ->
+      check ("macOS media playback source for " ^ String.escaped source)
+        (Asset_dom.media_playback_source source = expected))
+      [ ("http:/" ^ resource, "http://" ^ resource)
+      ; ("http:\t//" ^ resource, "http://" ^ resource)
+      ; (" HTTPS://" ^ resource ^ " ", "https://" ^ resource)
+      ; ("file:///tmp/local%20video.mp4", "file:///tmp/local%20video.mp4")
+      ; ("note:shared.mp4", "note:shared.mp4")
+      ];
+    print_endline "native HTTP media playback sources: OK"
+  end
+
 let test_published_url_refresh () =
   let module W = Wire in
   let previous_worker = !Runtime.worker and previous_read = !Runtime.read_model
