@@ -603,7 +603,8 @@ module Media_bar = struct
   let play_button_padding = 8
   let seek_gap = 12
   let mute_reserve = 40
-  let video_controls_reserve = 74
+  let fullscreen_reserve = 38
+  let macos_video_controls_reserve = 74
   let end_inset = 10
   let clock_width = 78
   let min_seek_width = 32
@@ -614,7 +615,7 @@ module Media_bar = struct
 
   let volume_fits width =
     width >= play_inset + (height - play_button_padding) + seek_gap
-             + mute_reserve + video_controls_reserve + volume_reserve
+             + mute_reserve + macos_video_controls_reserve + volume_reserve
              + end_inset + clock_width + min_seek_width
 end
 
@@ -656,7 +657,7 @@ let video_speed_button ~disabled_signal ~rate ~set_rate =
        (Ui_components.dropdown_menu ~min_width:88
           ~foreground:"hsl(var(--popover-foreground))" items) ]
 
-let open_video_fullscreen ~id ~source ~label ~mute ~volume ~speed =
+let open_video_fullscreen ~id ~source ~label ~controls ~has_volume =
   let surface =
     Lui_elements.box ~accessibility_identifier:video_fullscreen_surface
       [ Logseq_el.el ~key:"fullscreen-video" ~tag:"video"
@@ -665,7 +666,7 @@ let open_video_fullscreen ~id ~source ~label ~mute ~volume ~speed =
             ; "presentation-source", Lui_protocol.StringValue source
             ; "mute-control", Lui_protocol.BoolValue true
             ; "fullscreen-control", Lui_protocol.BoolValue true
-            ; "volume-slider-in-bar", Lui_protocol.BoolValue true
+            ; "volume-slider-in-bar", Lui_protocol.BoolValue has_volume
             ; "width-viewport", Lui_protocol.FloatValue 1.
             ; "height-viewport", Lui_protocol.FloatValue 1. ] [] ]
   in
@@ -680,8 +681,7 @@ let open_video_fullscreen ~id ~source ~label ~mute ~volume ~speed =
             ~on_dismiss:(fun _ -> close_video_fullscreen ())
             [ native_media_controls base
                 (Lui_elements.row ~gap:Media_bar.controls_gap
-                   [ mute; volume; speed
-                   ; video_fullscreen_button ~exit:true close_video_fullscreen ]) ]))
+                   (controls @ [video_fullscreen_button ~exit:true close_video_fullscreen])) ]))
     in
     (* Centered dialogs normally leave a horizontal viewport gutter. *)
     Lui_ui.min_width_viewport context dialog 1.;
@@ -703,17 +703,19 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
   let using_local_webview =
     using_fallback && Option.is_some (local_mp4_path source)
   in
+  let is_macos = Platform.is_mac () in
+  let posix_desktop = is_macos || context.Lui_ui.ui_profile.profile_os = LinuxOS in
   let has_native_controls =
     not using_local_webview
     && (using_fallback
-        || ((Platform.is_mac () || context.Lui_ui.ui_profile.profile_os = LinuxOS)
-            && not uses_webview)
+        || (posix_desktop && not uses_webview)
         || (Sys.win32 && Option.is_some (windows_media_path source)))
   in
   let has_fullscreen =
-    is_video && has_native_controls && Platform.is_mac () && local_media_source source
+    is_video && has_native_controls && posix_desktop && local_media_source source
   in
-  let volume_in_bar = has_fullscreen && Media_bar.volume_fits (media_width b is_video) in
+  let has_video_volume = has_fullscreen && is_macos in
+  let volume_in_bar = has_video_volume && Media_bar.volume_fits (media_width b is_video) in
   let local_webview = using_local_webview || local_webm in
   let webkit_controls = webkit_audio || webkit_video in
   let webkit_video_mute = webkit_video && not using_fallback in
@@ -799,7 +801,7 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
       Option.iter (update level) (!on_native_video_volume (live_media_node ()) source action)
     in
     let mute (action : [ `Read | `Toggle ]) update =
-      if has_fullscreen then
+      if has_video_volume then
         video_volume (action :> [ `Read | `Toggle | `Set of float ]) update
       else begin
         incr request;
@@ -851,36 +853,44 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
       if webkit_mute then
         Lui_elements.row ~cross:`center ~gap:6 ~flex_wrap:`wrap [ base; button ]
       else if has_fullscreen then
-        let rate = Signal.state context.Lui_ui.ui_scheduler 1. in
-        let rate_action action update =
-          Option.iter (update rate) (!on_native_video_rate (live_media_node ()) source action)
-        in
-        Signal.enqueue_effect context.Lui_ui.ui_scheduler (fun () ->
-          if not (Signal.scope_is_disposed scope) then rate_action `Read Signal.set);
-        let speed =
-          video_speed_button ~disabled_signal:(Signal.value controls_disabled)
-            ~rate:(Signal.value rate) ~set_rate:(fun value ->
-              rate_action (`Set value) Runtime.signal_set)
-        in
-        let volume =
-          video_volume_slider ~disabled_signal:(Signal.value controls_disabled)
-            ~level:(Signal.value level) ~set_volume:(fun value ->
-              video_volume (`Set value) Runtime.signal_set)
+        let fullscreen_controls, inline_controls, raised_volume =
+          if has_video_volume then begin
+            let rate = Signal.state context.Lui_ui.ui_scheduler 1. in
+            let rate_action action update =
+              Option.iter (update rate) (!on_native_video_rate (live_media_node ()) source action)
+            in
+            Signal.enqueue_effect context.Lui_ui.ui_scheduler (fun () ->
+              if not (Signal.scope_is_disposed scope) then rate_action `Read Signal.set);
+            let speed =
+              video_speed_button ~disabled_signal:(Signal.value controls_disabled)
+                ~rate:(Signal.value rate) ~set_rate:(fun value ->
+                  rate_action (`Set value) Runtime.signal_set)
+            in
+            let volume =
+              video_volume_slider ~disabled_signal:(Signal.value controls_disabled)
+                ~level:(Signal.value level) ~set_volume:(fun value ->
+                  video_volume (`Set value) Runtime.signal_set)
+            in
+            let full = [button; volume; speed] in
+            if volume_in_bar then full, full, None
+            else full, [button; speed], Some volume
+          end else [button], [button], None
         in
         let fullscreen =
           video_fullscreen_button ~exit:false
             ~disabled_signal:(Signal.value controls_disabled)
             (fun () ->
-              open_video_fullscreen ~id:(live_media_node ()) ~source ~label ~mute:button ~volume ~speed)
+              open_video_fullscreen ~id:(live_media_node ()) ~source ~label
+                ~controls:fullscreen_controls ~has_volume:has_video_volume)
         in
         let controls_row =
           Lui_elements.row ~gap:Media_bar.controls_gap
-            (if volume_in_bar then [ button; volume; speed; fullscreen ]
-             else [ button; speed; fullscreen ])
+            (inline_controls @ [fullscreen])
         in
         native_media_controls ~width:(media_width b is_video)
-          base (if volume_in_bar then controls_row
-                else Lui_elements.column ~cross:`end_ [ volume; controls_row ])
+          base (match raised_volume with
+            | Some slider -> Lui_elements.column ~cross:`end_ [slider; controls_row]
+            | None -> controls_row)
       else native_media_controls base button
     in
     Lui_elements.mount context ?parent controls

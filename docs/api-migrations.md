@@ -179,6 +179,12 @@ transports it draws. The control applies to the current player without
 pausing or seeking. For example, muting an HTTP audio asset before pressing
 Play starts it muted. Media rendered in a WebView uses its embedded controls.
 
+Local videos played by the Linux SDL host expose **Enter fullscreen** after
+Mute in the tab order and through AT-SPI. Press **Exit fullscreen** or Escape
+to return to the inline video. Both views use the same player, so playback
+position and mute state carry across. If the player fails to open or reports
+a fatal stream error, the native media controls become unavailable.
+
 ## Native PDF viewer
 
 The SDL viewer prompts for a password before displaying protected PDFs.
@@ -801,3 +807,11 @@ While a local graph uploads to Logseq Sync, the main pane displays “Creating
 remote graph…” in place of the current page. When the upload succeeds or fails,
 the main pane shows the current route again. For example, starting an upload
 from All Graphs returns to All Graphs when the request settles.
+
+## Native toolbar graph upload
+
+The native toolbar offers “Use Logseq Sync” for the current local graph
+once its unsynced status is confirmed and the signed-in account is eligible.
+For example, opening a local graph allows you to start upload from its
+toolbar. The button opens the same confirmation as All Graphs. A same-name
+graph in the cloud list hides the toolbar button.

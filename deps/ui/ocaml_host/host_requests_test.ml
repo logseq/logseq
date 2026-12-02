@@ -13361,6 +13361,19 @@ let () = with_test_entry (fun () ->
           (Array.length context.groups=line_count
            && abs_float (Host_requests.scroll_height env context/.scale-.float line_count*.24.)<1.))
         ["";"**bold**";"hello\n\nworld";"\n"];
+      let image = "![image](../assets/fixture.png)" in
+      let source = "before\n" ^ image ^ "\nafter" in
+      let after = 8 + String.length image in
+      Signal.set (Option.get !model_cell)
+        (Edit_model.select (Edit_model.create ~units:Edit_model.Bytes source)
+           ~anchor:(after + 2) ~focus:(after + 2));
+      ignore (Lui_app.flush app);ignore (Lui_host.repaint h);
+      let context = Option.get (Host_requests.ed_ctx env "rich-editor-flow") in
+      let fragment_env = {env with text_flow = (fun _ -> None)} in
+      let ranges = Host_requests.line_ranges fragment_env context in
+      expect ("Fragment line ranges must cover the collapsed image's full source: " ^ ranges)
+        (ranges = Printf.sprintf "0,6;7,%d;%d,%d"
+           (after - 1) after (String.length source));
       let first="A **bold title** 汉字 café 👋 with enough words to overflow the entire table column" in
       let source = "$hello$" in
       let ending = String.length source in
@@ -16142,6 +16155,20 @@ let () = with_test_entry (fun () ->
     let expected = String.sub source 0 12 ^ "R" ^ String.sub source 12 4 in
     check "Cold soft-wrap geometry replays input at the moved caret"
       ((Option.get (S.editing ())).S.buffer = expected);
+    if Sys.win32 then begin
+      let uuid = "cold-home-order" in
+      line_calls := 0;
+      install uuid source conduit;
+      Editor_keys.apply_input uuid (Edit_input.Key (Edit_model.key_ev "Home", false));
+      Editor_keys.apply_input uuid (Edit_input.Insert "R");
+      for _ = 1 to 5 do
+        Unix.sleepf 0.02;
+        Host.drain ()
+      done;
+      let expected = String.sub source 0 8 ^ "R" ^ String.sub source 8 8 in
+      check "Windows Home waits for the visual row before inserting text"
+        ((Option.get (S.editing ())).S.buffer = expected)
+    end;
     let click_uuid = "cold-vertical-click" in
     let click_source = "aaaa\nbbbb" in
     let caret_calls = ref 0 in

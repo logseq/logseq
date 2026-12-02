@@ -2370,7 +2370,7 @@ let toggle_panel ?return_focus id attrs ctx frame panel =
   emit_fields id attrs "pdf-panel"
     ([ "name", `String panel; "bookmarks", `List bookmarks ] @ focus @ panel_bounds_fields bounds)
 
-let run_find_or_zoom ?return_focus id attrs state ctx frame geom = function
+let run_toolbar_action ?return_focus id attrs state ctx frame geom = function
   | "search" -> toggle_panel ?return_focus id attrs ctx frame "search"
   | ("zoom-in" | "zoom-out") as name ->
       let delta = if name = "zoom-in" then 1.1 else 1. /. 1.1 in
@@ -2379,6 +2379,7 @@ let run_find_or_zoom ?return_focus id attrs state ctx frame geom = function
       request_scale id state attrs (change_scale current fit delta)
   | "auto-fit" ->
       request_scale id state attrs "auto"
+  | "popout" -> emit_fields id attrs "pdf-popout" []
   | _ -> ()
 
 let activate_toolbar_action ~repaint store ~scale ~frame ~node_id:id ~instance ~trigger name =
@@ -2394,7 +2395,8 @@ let activate_toolbar_action ~repaint store ~scale ~frame ~node_id:id ~instance ~
       else if state.settings_open then state.settings_open <- false
       else begin
         let ctx = pdf_context scale frame in
-        run_find_or_zoom ~return_focus:trigger id attrs state ctx frame (geometry ctx attrs frame) name
+        run_toolbar_action ~return_focus:trigger id attrs state ctx frame
+          (geometry ctx attrs frame) name
       end;
       repaint id
   | _ -> ()
@@ -2660,12 +2662,11 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                        let hit = hit_button host_ctx attrs frame dx dy in
                        match hit with
                        | Some ("close", _) -> emit store id "pdf-close" []
-                       | Some ("popout", _) -> emit store id "pdf-popout" []
                        | Some ("settings", _) -> state.settings_open <- not state.settings_open
                        | Some ("outline", _) ->
                            toggle_panel id attrs host_ctx frame "outline"
-                       | Some (("search" | "zoom-in" | "zoom-out" | "auto-fit") as action, _) ->
-                           run_find_or_zoom id raw_attrs state host_ctx frame geom action
+                       | Some (action, _) when List.mem_assoc action Pdf.toolbar_actions ->
+                           run_toolbar_action id raw_attrs state host_ctx frame geom action
                        | Some ("annots", _) -> emit store id "pdf-annots" []
                        | Some ("highlight", _) ->
                            emit store id "pdf-mode"

@@ -1744,7 +1744,7 @@ At 1280×960 and 1× in classic light, the darkest native title pixel
 over the action button changes from RGB (49, 54, 66) to (2, 8, 23)
 on both Cocoa raster and Metal.
 
-### Page action pointer feedback in Favorites and Recent (Web)
+### Page action pointer feedback in Favorites and Recent
 
 The Web trigger used to paint a second surface over the hovered page
 row. In classic light, the row fill is RGB (237, 237, 237) and the
@@ -1752,8 +1752,20 @@ trigger added a patch of RGB (241, 245, 249). The trigger now keeps the
 row fill visible and uses the same opacity as Chromium master: 40% when
 the pointer is over the title, 80% on trigger hover and 100% on press.
 The keyboard focus and expanded-menu styles still use the LUI recipe.
-Cocoa raster and Metal still use the native menu-trigger paint. The
-pinned LUI schema does not admit hover background or opacity for it.
+
+The native trigger used to paint the SDL renderer's default hover and
+pressed surfaces over that same row highlight. The trigger now specifies
+a transparent background on the native host. At 1280×960 and 1×, the
+classic-light trigger sample changed from RGB (233, 233, 236) on hover
+and (221, 221, 225) on press to the row's (237, 237, 237) in both
+states. The same check passes in classic and blue, light and dark, on
+signed Cocoa raster and Metal. The idle and title-hover row crops are
+pixel-identical between builds. The changes are confined to the existing
+32×32 native trigger. The menu anchor, Escape dismissal, and
+Open in sidebar action were verified on both renderers.
+
+The Web reference uses a 40%, 80%, and 100% icon-opacity ramp.
+The native dots retain the same ink across those three pointer states.
 
 ### Favorites drop feedback and persisted order
 

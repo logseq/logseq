@@ -639,6 +639,10 @@ let vertical_text_key (key : Edit_model.key_event) =
   (key.key = "ArrowUp" || key.key = "ArrowDown")
   && (not (key.meta || key.alt || key.ctrl) || windows_paragraph_selection key)
 
+let windows_visual_line_key (key : Edit_model.key_event) =
+  windows_native && (key.key = "Home" || key.key = "End")
+  && not (key.meta || key.alt || key.ctrl)
+
 (* the Logseq layer of the editing keymap. Returns the model the key
    produces: buffer ops build it with pure Edit_model transforms, ops
    outside the buffer run their side effect and return [m]; keys the
@@ -1479,12 +1483,9 @@ let ignore_pending_insert_key uuid = function
        | None -> false)
   | _ -> false
 
-(* Native conduits answer caret-rect/offset-at asynchronously. While a
-   vertical arrow is waiting for that geometry, later input must keep
-   its physical order behind the arrow; applying it immediately would
-   type at the stale caret. The bounded retry therefore owns a small
-   input queue and releases it after the arrow resolves (or after the
-   same bounded failure the old retry had). *)
+(* Native conduits answer geometry requests asynchronously. Keep later
+   input in physical order while a caret move waits for measurement,
+   so a following character is inserted at the new caret. *)
 type vertical_phase =
   | Vmeasuring
   | Vnoop
@@ -1899,13 +1900,13 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
         | Some ranges -> Edit_model.set_lines e.S.model ranges
         | None -> e.S.model
       in
-      (* A cold native conduit cannot yet tell a soft-wrapped row from a
-         block boundary. Defer the whole vertical key instead of letting
-         the newline-only fallback choose the wrong branch. *)
-      let defer_vertical =
+      (* The newline-only fallback cannot identify a soft-wrapped row. *)
+      let defer_measured_key =
         match ev with
         | Edit_input.Key (kev, _)
-          when vertical_text_key kev && conduit_mounted && conduit.Edit_input.async_measurement
+          when (vertical_text_key kev
+                || (windows_visual_line_key kev && m0.source <> ""))
+               && conduit_mounted && conduit.Edit_input.async_measurement
                && Ui_services.env_edit_units () = `Bytes
                && not (Edit_model.composing e.S.model) ->
             measured_lines = None
@@ -1926,15 +1927,18 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
            (match kev.Edit_model.key with
             | "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" when modified ->
                 capture_nav_start ()
-            | "Home" | "End" | "PageUp" | "PageDown" ->
+            | "Home" | "End" | "PageUp" | "PageDown" when not vertical_retry ->
                 capture_nav_start ()
             | _ -> ())
        | _ -> ());
       let vertical_outcome = ref Vertical_inside in
       let m' =
         match ev with
-        | Edit_input.Key _ when defer_vertical -> m0
+        | Edit_input.Key _ when defer_measured_key -> m0
         | Edit_input.Key (kev, repeat) ->
+            (* A measured line edge can resolve without moving the caret. *)
+            if vertical_retry && windows_visual_line_key kev then
+              vertical_outcome := Vertical_noop;
             edit_key ~route ~conduit ~repeat ~vertical_outcome uuid kev m0
         | Edit_input.Insert text -> insert_autopair m0 text
         | Edit_input.Blur when S.is_draft e && Edit_model.composing m0 -> m0
@@ -1996,10 +2000,11 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
        | _ -> ());
       (match ev with
        | Edit_input.Key (kev, _)
-         when vertical_text_key kev && Ui_services.env_edit_units () = `Bytes && not vertical_retry
+         when (defer_measured_key || vertical_text_key kev)
+              && Ui_services.env_edit_units () = `Bytes && not vertical_retry
               && m'.Edit_model.caret = m0.Edit_model.caret
               && m'.Edit_model.anchor = m0.Edit_model.anchor
-              && (defer_vertical
+              && (defer_measured_key
                   || (if windows_paragraph_selection kev then
                         m0.caret <> (if kev.key = "ArrowUp" then 0 else String.length m0.source)
                       else if kev.key = "ArrowUp" then not (Edit_model.first_line m0)
