@@ -313,10 +313,11 @@ reclaimable pages can remain resident until the system needs them.
 ## Interaction metrics and acceptance
 
 The FPS overlay uses display feedback from Metal drawable presentations
-during interaction. The host presents the retained scene on frame deadlines
-between input updates, and rebuilds it when content changes. The overlay
-shows Idle between interactions and reports when a renderer cannot measure
-FPS. The dialog button opens a live metrics split.
+during interaction. Presses, typing, and scrolling keep the presentation
+cadence active. Pointer motion can repaint hover and drag feedback without
+resubmitting an unchanged frame. The overlay shows Idle between
+interactions and reports when a renderer cannot measure FPS. The dialog
+button opens a live metrics split.
 Scrollbars start hidden, appear during scrolling, and hide after 800 ms without movement.
 
 On macOS, automatic titlebar dragging is disabled before mouse input arrives.

@@ -2180,6 +2180,8 @@ let () =
         | _ -> 0.
   in
   update_replay_interval ();
+  (* Presses, typing, and scrolling renew retained-frame presentation.
+     Pointer motion requests repaint through hover and drag invalidation. *)
   let last_presentation_input = ref Float.neg_infinity in
   let note_interaction ~now ~at =
     last_presentation_input := now;
@@ -3817,8 +3819,7 @@ let () =
        | `text text -> Renderer_metrics.note_text metrics text
        | _ -> ());
       (match event with
-       | `key (false, _, _) -> ()
-       | `move _ -> last_presentation_input := perf_s ()
+       | `key (false, _, _) | `move _ -> ()
        | _ -> let now = perf_s () in note_interaction ~now ~at:now);
       match event with
       | `key (down, sc, km) ->
@@ -4139,7 +4140,6 @@ let () =
            let now = perf_s () in
            let at = now -. max 0. (Int64.to_float age_ns /. 1e9) in
            note_interaction ~now ~at
-         | Some (Input.Move _) -> last_presentation_input := perf_s ()
          | _ -> ());
         (match input with
          | Some (Input.Resize (w, h)) when backing_changed || (w, h) <> !window_size ->
