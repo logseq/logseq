@@ -1131,6 +1131,7 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
                    [ Ui_parts.string_prop Lui_protocol.AccessibilityLabel
                        ~value:(reactive zoom_label (Signal.value zoomed))
                        (Lui_elements.icon_button ~key:"lb-zoom" ~variant:`ghost ~size:`icon
+                          ~style:(Slot_style.make ~focus_shadow:"inset 0 0 0 2px #fff" ())
                           ~icon:(reactive
                                  (fun z ->
                                    if z then `app "zoom-out" else `app "zoom-in")
