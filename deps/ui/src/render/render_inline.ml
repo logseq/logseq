@@ -2024,16 +2024,17 @@ let function_macro_el ?source query_function expression =
   let source_start = match source with
     | Some (start, literal) when literal = fallback -> Some start
     | _ -> None in
-  let fallback_text start =
-    text ~style_class:"warning" ~value:fallback ~data_attrs:(read_source_attrs start) [] in
+  let source_attrs start =
+    Lui_protocol.data_attrs_encode (read_source_attrs start) in
   let result_text = function
     | Wire.String text -> text
     | value -> Edn.to_string value in
   match query_function with
   | None ->
-      (match source_start with
-       | Some start -> fallback_text start
-       | None -> D.el ~tag:"span" ~style_class:"warning" ~text:fallback [])
+      let ext_props = match source_start with
+        | Some start -> [ "data-attrs", Lui_protocol.StringValue (source_attrs start) ]
+        | None -> [] in
+      D.el ~tag:"span" ~style_class:"warning" ~text:fallback ~ext_props []
   | Some watch ->
       Lui_elements.scoped (fun context ->
         let results = watch context expression in
@@ -2041,21 +2042,18 @@ let function_macro_el ?source query_function expression =
           | Wire.Map results -> List.assoc_opt (Wire.String expression) results
           | _ -> None
         in
-        match source_start with
-        | Some start ->
-            reactive (fun results ->
-              match value results with
-              | None -> fallback_text start
-              | Some result ->
-                  text ~style_class:"function-macro-result" ~value:(result_text result) [])
-              results
-        | None ->
-            D.el ~tag:"span"
-              ~style_class_signal:(D.reactive_class (fun results ->
-                if Option.is_some (value results) then "function-macro-result" else "warning")
-                results)
-              ~text_signal:(D.reactive_text (fun results ->
-                Option.fold ~none:fallback ~some:result_text (value results)) results) [])
+        let ext_prop_signals = match source_start with
+          | Some start ->
+              [ "data-attrs", D.reactive_text (fun results ->
+                    if Option.is_none (value results) then source_attrs start else "") results ]
+          | None -> [] in
+        D.el ~tag:"span"
+          ~style_class_signal:(D.reactive_class (fun results ->
+            if Option.is_some (value results) then "function-macro-result" else "warning")
+            results)
+          ~text_signal:(D.reactive_text (fun results ->
+            Option.fold ~none:fallback ~some:result_text (value results)) results)
+          ~ext_prop_signals [])
 
 let rec parse ?(refs = []) ?(self = "") ?(table = false) ?query_function
     ?(display_math_row = `Inline) ?(hard_breaks = false) ?(source_offsets = false) ?highlight s =
