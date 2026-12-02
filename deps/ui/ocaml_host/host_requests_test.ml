@@ -2498,6 +2498,11 @@ let test_display_math () =
   with_title_layout "$$x^2$$" (fun _ _ _ math ->
     check "A formula-only title should center across the outline"
       (Float.abs (math.x +. math.w /. 2. -. 300.) < 1.));
+  let macro = "{{function UNRESOLVED}}" in
+  with_title_layout (macro ^ "$$x^2$$") (fun _ find rect math ->
+    let content = rect (find "text" (( = ) macro)) in
+    check "Display math beside a literal function macro should center on the title content"
+      (Float.abs (math.x +. math.w /. 2. -. (content.x +. content.w /. 2.)) < 1.));
   let prose = String.concat " " (List.init 16 (fun _ -> "Wrapping text with spaces")) in
   with_title_layout ~wrap_prose:true ("**" ^ prose ^ " $$x^2$$ after**")
     (fun _ find rect math ->

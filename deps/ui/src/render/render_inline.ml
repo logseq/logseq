@@ -2000,8 +2000,9 @@ let render_native_flow ?(source_offsets = false) ~display_math_row ~hard_breaks
     && List.exists (function Display_math _ -> true | _ -> false) pieces
     && List.exists
          (function
-           | Inline _ | Plain _ | Code_span _ | Timestamp _ | Styled _ | Inline_style _ -> true
-           | _ -> false)
+           | Inline _ | Plain _ | Code_span _ | Timestamp _ | Function_macro _
+           | Styled _ | Inline_style _ -> true
+           | Display_math _ | Hard_break _ -> false)
          pieces
   in
   let render = List.map (render_phrasing ~source_offsets ~display_math_row:true) in
