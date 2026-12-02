@@ -64,7 +64,7 @@ let () =
 
 let () =
   if Host_platform.is_macos then begin
-    let uses_webview = Asset_dom.media_uses_webview ~is_video:true in
+    let uses_webview = Asset_dom.video_uses_webview in
     List.iter (fun (url, expected) ->
       check ("macOS WebM playback route for " ^ url) (uses_webview url = expected))
       [ "file:///media/caf%C3%A9%20%23.WEBM", true
@@ -1705,7 +1705,7 @@ let test_media_keyboard_focus ?(audio_webm = false) ~source ~extension ~remote (
       in
       let media = find "src" source in
       if audio_webm then
-        check "A local WebM recording must use the audio player"
+        check "A WebM recording must use the audio player"
           (Lui_store.kind store media = "extension:logseq-audio");
       let before = find "text" "Before" and after = find "text" "After" in
       let focusables () = Lui_focus.focusables store ~scope:None in
@@ -1726,6 +1726,9 @@ let test_media_keyboard_focus ?(audio_webm = false) ~source ~extension ~remote (
       check "Tab must reach the media transport before the next control"
         (Lui_store.string_prop store transport "accessibility-label" = Some filename
          && last = after);
+      if audio_webm then
+        check "A WebM recording must use the WebKit keyboard transport"
+          (Host_webviews.is_media_keyboard_transport store transport);
       let activated = ref None in
       Asset_dom.on_native_media_control := (fun id action -> activated := Some (id, action));
       ignore (Lui_app.dispatch_event app (Press transport));
@@ -1763,6 +1766,8 @@ let () =
         ~source:("file:///media/local-video." ^ extension) ()) ["mp4"; "webm"];
     test_media_keyboard_focus ~audio_webm:true ~remote:false ~extension:"webm"
       ~source:"file:///media/local-recording.webm" ();
+    test_media_keyboard_focus ~audio_webm:true ~remote:true ~extension:"webm"
+      ~source:"http://example.test/recording?id=42" ();
     test_media_keyboard_focus ~remote:true ~extension:"mp4"
       ~source:"http://example.test/remote-video.mp4" ();
     test_media_keyboard_focus ~remote:true ~extension:"mp3"

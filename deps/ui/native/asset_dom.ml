@@ -487,12 +487,11 @@ let local_video_path ~extension source =
 let local_webm_path = local_video_path ~extension:".webm"
 let local_mp4_path = local_video_path ~extension:".mp4"
 
-let macos_webview_audio source =
-  macos_webview_media ~is_video:false source || Option.is_some (local_webm_path source)
+let video_uses_webview source =
+  http_media_url source || Option.is_some (local_webm_path source)
 
-let media_uses_webview ~is_video source =
-  if is_video then http_media_url source || Option.is_some (local_webm_path source)
-  else (Sys.win32 && http_media_url source) || macos_webview_audio source
+let audio_uses_webview ~webkit_audio source =
+  webkit_audio || (Sys.win32 && http_media_url source)
 
 let windows_media_path source =
   if String.length source >= 3 && source.[1] = ':'
@@ -522,7 +521,8 @@ let activate_video_fallback id source =
   |> Seq.exists (fun activate -> activate id source)
 
 let on_native_media_mute =
-  ref (fun (_ : int) (_ : string) (_ : [ `Read | `Toggle ]) (_ : bool -> unit) -> ())
+  ref (fun ~webkit_audio:(_ : bool) (_ : int) (_ : string)
+    (_ : [ `Read | `Toggle ]) (_ : bool -> unit) -> ())
 
 let video_extension ext =
   List.mem (String.lowercase_ascii ext)
@@ -545,9 +545,18 @@ let media_props (b : Model.block) video =
   [ "width", Lui_protocol.StringValue (Printf.sprintf "%dpx" width)
   ; "height", Lui_protocol.StringValue (Printf.sprintf "%dpx" height) ]
 
-let render_media_player ~uuid ~source ~label ~is_video b mode using_fallback
+let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_fallback
     : Lui_elements.t =
  Lui_elements.custom (fun context parent ->
+  let local_webm = Option.is_some (local_webm_path source) in
+  let webkit_audio =
+    not is_video
+    && (macos_webview_media ~is_video:false source || local_webm
+        || (audio_webm && macos_http_media source))
+  in
+  let uses_webview =
+    if is_video then video_uses_webview source else audio_uses_webview ~webkit_audio source
+  in
   let using_local_webview =
     using_fallback && Option.is_some (local_mp4_path source)
   in
@@ -555,12 +564,11 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_fallback
     not using_local_webview
     && (using_fallback
         || ((Platform.is_mac () || context.Lui_ui.ui_profile.profile_os = LinuxOS)
-            && not (media_uses_webview ~is_video source))
+            && not uses_webview)
         || (Sys.win32 && Option.is_some (windows_media_path source)))
   in
-  let local_webview = using_local_webview || Option.is_some (local_webm_path source) in
-  let remote_webview = macos_webview_media ~is_video source in
-  let webview_audio = not is_video && macos_webview_audio source in
+  let local_webview = using_local_webview || local_webm in
+  let webkit_controls = webkit_audio || (is_video && macos_webview_media ~is_video:true source) in
   let local_controls = local_webview || (has_native_controls && not (macos_http_media source)) in
   let controls_disabled = Signal.state context.Lui_ui.ui_scheduler false in
   let media_node = ref 0 in
@@ -580,6 +588,7 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_fallback
     let id =
       Lui_elements.mount view_context ?parent:view_parent (Logseq_el.el ~key:(key ^ uuid) ~tag ~style_class
         ~ext_props:(("src", Lui_protocol.StringValue source)
+                    :: ("webkit-audio", Lui_protocol.BoolValue webkit_audio)
                     :: ("mute-control", Lui_protocol.BoolValue has_native_controls)
                     :: (fallback @ media_props b is_video))
         [])
@@ -623,7 +632,7 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_fallback
     id)
   in
   let base =
-    if has_native_controls || local_webview || remote_webview then
+    if has_native_controls || local_webview || webkit_controls then
       let control action = !on_native_media_control (live_media_node ()) action in
       let controls_key = if is_video then "vd-controls-" else "au-controls-" in
       Lui_elements.button ~key:(controls_key ^ uuid)
@@ -636,14 +645,14 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_fallback
         [ media ]
     else media
   in
-  if has_native_controls || webview_audio then
+  if has_native_controls || webkit_audio then
     let muted = Signal.state context.Lui_ui.ui_scheduler false in
     let scope = context.Lui_ui.ui_scope in
     let request = ref 0 in
     let mute action update =
       incr request;
       let current = !request in
-      !on_native_media_mute (live_media_node ()) source action (fun value ->
+      !on_native_media_mute ~webkit_audio (live_media_node ()) source action (fun value ->
         if current = !request && not (Signal.scope_is_disposed scope) then
           update muted value)
     in
@@ -651,7 +660,7 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_fallback
        Read its state after the runtime maps this mount's IDs to the live IDs. *)
     Signal.enqueue_effect context.Lui_ui.ui_scheduler (fun () ->
       if not (Signal.scope_is_disposed scope) then
-        mute `Read (if webview_audio then Runtime.signal_set else Signal.set));
+        mute `Read (if webkit_audio then Runtime.signal_set else Signal.set));
     let label muted =
       I18n.t (if muted then "asset/unmute" else "asset/mute")
     in
@@ -660,13 +669,13 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_fallback
         ~value:(reactive label (Signal.value muted))
         (Lui_elements.icon_button ~key:"mute" ~variant:`ghost ~size:`icon
         ~width:28 ~height:28 ~padding:0
-        ?margin_right:(if webview_audio then None else Some 6)
-        ?margin_bottom:(if webview_audio then None else Some 4)
+        ?margin_right:(if webkit_audio then None else Some 6)
+        ?margin_bottom:(if webkit_audio then None else Some 4)
         ~label:(label false)
         ~disabled_signal:(Signal.value controls_disabled)
         ~tooltip:(reactive label (Signal.value muted))
-        ?foreground:(if webview_audio then None else Some "#fff")
-        ?background:(if webview_audio then None else Some "rgba(255,255,255,0.14)")
+        ?foreground:(if webkit_audio then None else Some "#fff")
+        ?background:(if webkit_audio then None else Some "rgba(255,255,255,0.14)")
         ~icon:(reactive
                  (fun muted -> `app (if muted then "volume-off" else "volume"))
                  (Signal.value muted))
@@ -674,7 +683,7 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_fallback
         [])
     in
     let controls =
-      if webview_audio then
+      if webkit_audio then
         Lui_elements.row ~cross:`center ~gap:6 ~flex_wrap:`wrap [ base; button ]
       else
         Lui_elements.overlay
@@ -706,18 +715,17 @@ let media_playback_source source =
         else scheme ^ "://" ^ String.sub url start (length - start)
       | _ -> source
 
-let media_player ~uuid ~source ~label ~is_video b : Lui_elements.t =
-  let playback_source = media_playback_source source in
+let media_player ~uuid ~source ~label ~is_video ~audio_webm b : Lui_elements.t =
   let fallback_prop =
     if not is_video then None
-    else if Option.is_some (local_mp4_path playback_source) then Some "local-video-fallback"
-    else if macos_http_media playback_source
+    else if Option.is_some (local_mp4_path source) then Some "local-video-fallback"
+    else if macos_http_media source
             && Option.exists
               (fun ext -> List.mem (String.lowercase_ascii ext) [ "mp4"; "mov" ])
               b.Model.block_asset_type then Some "http-video-fallback"
     else None
   in
-  let render = render_media_player ~uuid ~source:playback_source ~label ~is_video b in
+  let render = render_media_player ~uuid ~source ~label ~is_video ~audio_webm b in
   match fallback_prop with
   | Some prop ->
     Lui_elements.scoped (fun context ->
@@ -1151,13 +1159,16 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
                     clicked := Some node;
                     node)) ])
          end
-         else if audio_extension ext
-                 || (ext = "webm" && Str_util.starts_with b.Model.block_title "Audio-"
-                     && Option.is_some (local_webm_path source)) then
-           let label = if b.Model.block_title = "" then file else b.Model.block_title in
-           media_player ~uuid ~source ~label ~is_video:false b
-         else if video_extension ext then
-           media_player ~uuid ~source ~label:file ~is_video:true b
+         else if audio_extension ext || video_extension ext then
+           let source = media_playback_source source in
+           let audio_webm =
+             ext = "webm" && Str_util.starts_with b.Model.block_title "Audio-"
+             && Platform.is_mac ()
+             && (http_media_url source || Option.is_some (local_webm_path source))
+           in
+           let is_video = video_extension ext && not audio_webm in
+           let label = if is_video || b.Model.block_title = "" then file else b.Model.block_title in
+           media_player ~uuid ~source ~label ~is_video ~audio_webm b
          else Lui_elements.text ~value:file []) ]))
 
 let block_view uuid (b : Model.block) : Lui_elements.t =
