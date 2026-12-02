@@ -1879,6 +1879,15 @@ let execute_query_spec db (spec_kvs : (Wire.t * Wire.t) list) (kind : string)
       execute_custom_query_typed db query_forms inputs rules_forms ctx
   | _ -> []
 
+let query_macro_ref_content db id =
+  let attr_value attr =
+    Seq.uncons (datoms db Eavt ~e:id ~a:attr ())
+    |> Option.map (fun ((d : datom), _) -> d.v)
+  in
+  match attr_value "block/title" with
+  | Some title -> title
+  | None -> Option.value (attr_value "logseq.property/value") ~default:Nil
+
 (* Builder queries pull identity and ancestry for the table. Read only the
    selected rows' single-valued properties for macro evaluation. *)
 let query_macro_property_row db =
@@ -1891,15 +1900,8 @@ let query_macro_property_row db =
         Hashtbl.add many attr found;
         found
   in
-  let attr_value id attr =
-    Seq.uncons (datoms db Eavt ~e:id ~a:attr ())
-    |> Option.map (fun ((d : datom), _) -> d.v)
-  in
   let property_value = function
-    | Ref id ->
-        (match attr_value id "block/title" with
-         | Some value -> value
-         | None -> Option.value (attr_value id "logseq.property/value") ~default:Nil)
+    | Ref id -> query_macro_ref_content db id
     | value -> value
   in
   fun row ->
@@ -1996,8 +1998,14 @@ let query_result_rows db ~kind (rows : query_result list list)
               List.map (function Wire.Array [ row ] -> properties row | row -> row) rows_wire
           | _ -> rows_wire
         in
+        (* A Datalog pull can project a ref as a map containing only :db/id. *)
+        let property_ref_content ident id =
+          if Ldb.ref_attr db ident then
+            Ds_wire.transit_of_value (query_macro_ref_content db id)
+          else Wire.Nil
+        in
         let rows = Edn_eval.function_macro_rows
-          ~property_title:(query_macro_property_title db) macro_rows in
+          ~property_title:(query_macro_property_title db) ~property_ref_content macro_rows in
         let results =
           List.filter_map (function
             | Wire.String expr ->

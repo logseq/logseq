@@ -1824,7 +1824,7 @@ let apply_edn ~(entity_attr : entity_id -> attr -> value) (edn : string)
 
 (* Master macros receive the result after any result transform. Preserve
    projected properties before the query resource converts blocks to UUIDs. *)
-let function_macro_rows ~property_title rows =
+let function_macro_rows ~property_title ~property_ref_content rows =
   let properties = function
     | Wire.Map entries ->
         List.concat_map
@@ -1841,7 +1841,13 @@ let function_macro_rows ~property_title rows =
                   | Wire.Map entries ->
                       (match Plain_value.map_get "block/title" entries with
                        | Some title -> title
-                       | None -> Option.value (Plain_value.map_get "logseq.property/value" entries) ~default:Wire.Nil)
+                       | None ->
+                           (match Plain_value.map_get "logseq.property/value" entries with
+                            | Some value -> value
+                            | None ->
+                                (match Plain_value.map_get "db/id" entries with
+                                 | Some (Wire.Int id) -> property_ref_content ident id
+                                 | _ -> Wire.Nil)))
                   | _ -> value
                 in
                 let value = Ds_wire.value_of_transit value in

@@ -705,15 +705,22 @@ let test_query_macro_property_aggregates () =
                    [ "(sum :Number)"; "{:total (sum :Number)}"; "#{(sum :Number)}" ]) ] ]
   in
   let r = call_resource (db_of conn) resource_key in
-  let check_result expr expected =
+  let check_result r expr expected =
     check expr
       (match get_in r.value [ kw "function-macros"; Wire.String expr ] with
        | Some actual -> wire_eq actual expected
        | None -> false)
   in
-  check_result "(sum :Number)" (Wire.Int 20);
-  check_result "{:total (sum :Number)}" (Wire.Map [ kw "total", Wire.Int 20 ]);
-  check_result "#{(sum :Number)}" (Wire.Set [ Wire.Int 20 ])
+  check_result r "(sum :Number)" (Wire.Int 20);
+  check_result r "{:total (sum :Number)}" (Wire.Map [ kw "total", Wire.Int 20 ]);
+  check_result r "#{(sum :Number)}" (Wire.Set [ Wire.Int 20 ]);
+  let advanced = call_resource (db_of conn)
+      (wire_of_edn
+         "[:query {:kind :datalog
+                   :query [:find (pull ?b [*]) :where [?b :block/title \"Resource block\"]]
+                   :function-macros [\"(sum :Number)\"]}]")
+  in
+  check_result advanced "(sum :Number)" (Wire.Int 12)
 
 let test_query_macro_rejects_unsupported_map_arity () =
   let conn, _ = render_resource_fixture () in
