@@ -1434,6 +1434,8 @@ let () =
     let host = Option.get !host_cell in
     let store = Lui_host.store host in
     let viewport = Lui_host.viewport host in
+    let descend = { Lui_paint.b_emit = false; b_down = true; b_ctx = () } in
+    let emit = { descend with b_emit = true } in
     Lui_paint.walk ~scale:!scale_cell ~viewport store
       ~mounted:(Lui_host.layout_mounted_children host)
       ~hidden:(fun id -> Ui.hidden ui store id || Lui_host.fit_child_hidden host id)
@@ -1443,8 +1445,9 @@ let () =
         let visible = not frame.f_contents && not (Lui_scene.rect_empty clipped) in
         if visible then
           visit frame.f_id clipped;
-        let b_emit = visible && Option.exists (fun (id, _) -> id = frame.f_id) after in
-        { Lui_paint.b_emit; b_down = true; b_ctx = () })
+        match after with
+        | Some (id, _) when visible && id = frame.f_id -> emit
+        | _ -> descend)
       ~ghost_enter:(fun () _ _ -> ())
       ~leave:(fun () _ -> Option.iter (fun (_, visit) -> visit ()) after) ()
   in
@@ -1627,15 +1630,16 @@ let () =
     | _ -> Ui.scroll_offset ui id in
   let paint_states = Hashtbl.create 512 in
   let painting = ref false in
+  let read_interaction_state id =
+    match !host_cell with
+    | Some host -> Ui.state_of ui (Lui_host.store host) id
+    | None -> Lui_paint.state_neutral in
   let interaction_state id =
-    let read () = match !host_cell with
-      | Some host -> Ui.state_of ui (Lui_host.store host) id
-      | None -> Lui_paint.state_neutral in
-    if not !painting then read ()
+    if not !painting then read_interaction_state id
     else match Hashtbl.find_opt paint_states id with
       | Some state -> state
       | None ->
-          let state = read () in
+          let state = read_interaction_state id in
           Hashtbl.add paint_states id state;
           state in
   let rec hooks =
@@ -5680,6 +5684,8 @@ let () =
     match Renderer_metrics.idle_timeout ~dirty:(dirty || present_interaction) ~now ~last_busy:!last_busy with
     | Some timeout ->
         if not can_present || not presentation.pending then Option.iter Lui_metal.trim metal;
+        if now -. !last_busy >= 10. && Option.is_none !caret_last_key then
+          Option.iter Lui_raster.Tile_renderer.trim cocoa_tiles;
         (* SDL input and bridge notifications interrupt this wait. Keep the
            Linux shell pump and pending presentations at their existing
            cadence; an open metrics panel refreshes four times a second. *)
