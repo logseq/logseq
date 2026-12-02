@@ -28,8 +28,11 @@ let () =
     ~scene:(fun () -> failwith "Text measurement should not paint") in
   let flow = Option.get (Text_engine.text_flow engine 1 300.) in
   let image = List.assoc 3 flow.Lui_paint.flow_rects in
+  (* Pango rounds the inline object's ascent to units of 1/1024 px. *)
+  let edge_tolerance = 1. /. 1024. in
   check "A read-mode title must contain a tall inline formula"
-    (image.Lui_scene.y >= 0. && image.y +. image.h <= flow.flow_height +. 0.001)
+    (image.Lui_scene.y >= -. edge_tolerance
+     && image.y +. image.h <= flow.flow_height +. edge_tolerance)
 
 let () =
   let store = Lui_store.create () in
