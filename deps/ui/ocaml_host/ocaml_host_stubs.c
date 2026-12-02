@@ -3931,6 +3931,61 @@ CAMLprim value logseq_native_prefers_dark(value unit_v) {
 #endif
 }
 
+CAMLprim value logseq_native_default_browser_path(value unit_v) {
+  CAMLparam1(unit_v);
+#ifdef __APPLE__
+  CAMLlocal1(path_v);
+  id workspace = ((id (*)(Class, SEL))objc_msgSend)(objc_getClass("NSWorkspace"),
+      sel_registerName("sharedWorkspace"));
+  id https_url = ((id (*)(Class, SEL, id))objc_msgSend)(objc_getClass("NSURL"),
+      sel_registerName("URLWithString:"), menu_nsstr("https://localhost"));
+  id app_url = ((id (*)(id, SEL, id))objc_msgSend)(workspace,
+      sel_registerName("URLForApplicationToOpenURL:"), https_url);
+  const char *path = ((const char *(*)(id, SEL))objc_msgSend)(app_url,
+      sel_registerName("fileSystemRepresentation"));
+  if (path != NULL) {
+    path_v = caml_copy_string(path);
+    CAMLreturn(caml_alloc_some(path_v));
+  }
+#endif
+  CAMLreturn(Val_none);
+}
+
+CAMLprim value logseq_native_open_blank_browser(value unit_v) {
+  (void)unit_v;
+#if defined(__linux__)
+  typedef struct _GAppInfo GAppInfo;
+  typedef struct _GAppLaunchContext GAppLaunchContext;
+  typedef struct _GError GError;
+  typedef struct _GList {
+    void *data;
+    struct _GList *next, *prev;
+  } GList;
+
+  static void *gio = NULL;
+  if (gio == NULL) gio = dlopen("libgio-2.0.so.0", RTLD_NOW | RTLD_LOCAL);
+  if (gio == NULL) return Val_false;
+
+  GAppInfo *(*default_app)(const char *) =
+    dlsym(gio, "g_app_info_get_default_for_uri_scheme");
+  int (*launch_uris)(GAppInfo *, GList *, GAppLaunchContext *, GError **) =
+    dlsym(gio, "g_app_info_launch_uris");
+  void (*unref)(void *) = dlsym(gio, "g_object_unref");
+  if (!default_app || !launch_uris || !unref) return Val_false;
+
+  /* Resolve the browser by HTTPS, then give it the browser-internal URI. */
+  GAppInfo *browser = default_app("https");
+  if (browser == NULL) return Val_false;
+  char blank[] = "about:blank";
+  GList uris = { .data = blank };
+  int opened = launch_uris(browser, &uris, NULL, NULL);
+  unref(browser);
+  return Val_bool(opened);
+#else
+  return Val_false;
+#endif
+}
+
 CAMLprim value logseq_native_reduced_motion(value unit_v) {
   (void)unit_v;
 #ifdef __APPLE__

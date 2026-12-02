@@ -1173,12 +1173,16 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
             else
               let layout = input_layout t node rect text in
               let scale = t.scale () in
+              let implicit_row = explicit_rows = [] in
+              (* Explicit rows can stretch a text box past its shaped lines.
+                 The text hit test uses the nearest line in that space. *)
               if x < rect.x || x >= rect.x +. rect.w
-                 || y < layout.origin_y
-                 || y >= layout.origin_y +. layout.shaped.lay_height *. scale
+                 || y < rect.y || y >= rect.y +. rect.h
+                 || (implicit_row && (y < layout.origin_y
+                     || y >= layout.origin_y +. layout.shaped.lay_height *. scale))
               then None
               (* A one-line run can follow a soft wrap or an explicit break. *)
-              else if Array.length layout.shaped.lay_lines < 2 && explicit_rows = []
+              else if Array.length layout.shaped.lay_lines < 2 && implicit_row
                       && Option.is_none (wrapped_title_final_row t title title_rect ~rect_of)
               then None
               else Some (start + input_hit t layout ~pan:0. ~x ~y)

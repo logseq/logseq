@@ -710,6 +710,10 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
   let page_menu_items =
     lp_menu_items st ~target:lp_ref ~recent ~close:(fun () -> ())
   in
+  let css_transform = Ui_services.env_css_transform_icons () in
+  (* Web measures the 75%-scaled trigger. In native, inset the menu
+     anchor by half the 8px difference from the 32px hit box. *)
+  let menu_offset = if css_transform then 0. else -4. in
   Ui_components.with_props
     [ Ui_components.Prop.position `relative
     ; Ui_components.Prop.font_weight 500
@@ -765,12 +769,13 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
                 [ menu_trigger ~key:"sidebar-page-actions-trigger"
                   ~label:(t "ui/show-more")
                   ~accessibility_identifier:("sidebar-page-actions-" ^ lp_ref)
-                  ~icon:(if Ui_services.env_css_transform_icons ()
+                  ~icon:(if css_transform
                          then Icons.name_ref "dots" else Icons.sidebar_page_actions_icon)
                   ~style_class:"capsule sidebar-page-actions ui__button"
                   ~data_attrs:[("style", "transform:scale(0.75);font-size:0.875rem")]
-                  (Ui_components.dropdown_menu_card ~key:"sidebar-page-actions-menu"
-                      ~width:240 ~anchor:`below ~anchor_alignment:`center
+                  (Ui_components.dropdown_menu ~key:"sidebar-page-actions-menu"
+                      ~width:240
+                      ~target:(Menu_anchor {side=`below; align=`center; offset=menu_offset})
                       ~on_dismiss:(fun _ -> ()) page_menu_items) ] ])
         ])
 

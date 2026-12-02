@@ -1997,6 +1997,7 @@ let copy_highlighted_ref st =
 let open_current_item_link st =
   let warn key = st.svs.Svs.toast (st.svs.Svs.i18n key) "warning" in
   let open_link key = function
+    | Some "" -> Ui_services.env_open_url "about:blank"
     | Some link -> Ui_services.env_open_url link
     | None -> warn key in
   let v = get st in
@@ -2038,14 +2039,14 @@ let dispatch_id (cid : string) =
       | _ -> run_with_lifecycle st (st.svs.Svs.repo ()) cid)
   | None -> ()
 
-(* shift+enter opens the highlighted page/block in the right sidebar
-   (cljs cmdk on-shift-enter -> ui/open-in-right-sidebar) *)
+(* Shift opens pages and blocks in the sidebar during ordinary search.
+   Move destinations still run the move action. *)
 let run_highlighted_sidebar st =
   let v = get st in
   match highlighted_item v with
   | Some it -> (
       match it.act with
-      | Open_page uuid | Open_block uuid ->
+      | (Open_page uuid | Open_block uuid) when not v.move_mode ->
           close st;
           st.svs.Svs.sidebar_open_uuid uuid
       | _ -> run_item st it)

@@ -302,6 +302,24 @@ let check_explicit_rtl_title_row () =
       (Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
          ~node:row ~rect:row_rect ~x ~y = Some (String.length prefix + local)))
 
+let check_explicit_title_text_box_hit () =
+  let prefix = "é猫 FIRST [^note] ROWONE\nBEFORE <br>" in
+  with_read_title (prefix ^ " AFTERLONG\nFINALTAIL") (fun store engine title rows ->
+    let row = List.nth rows 1 in
+    let leaf = List.find
+      (fun id -> Lui_store.string_prop store id "text" = Some " AFTERLONG")
+      (Lui_store.child_ids store row) in
+    let title_rect = Lui_scene.{ x = 20.; y = 10.; w = 400.; h = 96. } in
+    let row_rect = { title_rect with y = 34.; h = 48. } in
+    let rect = { row_rect with x = 96.; w = 100. } in
+    let rect_of id =
+      if id = row then Some row_rect else if id = leaf then Some rect else None in
+    let hit y =
+      Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
+        ~node:leaf ~rect ~x:97. ~y in
+    check "Vertical space inside explicit title text keeps the glyph's source byte"
+      (hit 58. = Some (String.length prefix) && hit 35. = hit 58.))
+
 let check_inline_html_title_hit () =
   let prefix = "é猫 FIRST [^note] ROWONE\nBEFORE <kbd>" in
   with_read_title (prefix ^ "KBDWORD</kbd> END") (fun store engine title rows ->
@@ -2482,6 +2500,7 @@ let () = with_test_entry (fun () ->
   end;
   check_explicit_title_rows ();
   check_explicit_rtl_title_row ();
+  check_explicit_title_text_box_hit ();
   check_inline_html_title_hit ();
   check_inline_timestamp_title_hit ();
   check_display_math_prose_hits ();
@@ -14899,6 +14918,33 @@ let () =
   List.iter (fun language -> check_colors language "") ["CSS"; "SCSS"; "Less"];
   check_colors "Slim" "css:\n  ";
   print_endline "native CSS hex highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
+  let source =
+    "% 😀\n\
+     -module(example).\n\
+     -define(MSG(Name), {hello, Name}).\n\
+     hello(Name) -> {?MODULE, ?LINE, ?MSG(Name)}.\n\
+     literal() -> \"?MODULE\". % ?LINE" in
+  let expected = ["?MODULE", "variable-2"; "?LINE", "variable-2"; "?MSG", "variable-2";
+                  "\"?MODULE\"", "string"; "% ?LINE", "comment"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source
+      |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          let token = String.sub source span.first (span.last - span.first) in
+          if List.mem_assoc token expected || span.style = "variable-2" then
+            Some (token, span.style)
+          else None) in
+    check ("Erlang macro highlighting in " ^ language) (styles = expected))
+    ["Erlang", source; "Markdown", "```erlang\n" ^ source ^ "\n```"];
+  print_endline "native Erlang macro highlighting: OK"
 
 let () =
   let module State = Codemirror_ml_state in

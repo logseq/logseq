@@ -392,12 +392,52 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
           ~height:bullet_height ?background_signal ?data_attrs_signal children
   in
   let collapse_control =
-    if Ui_services.env_native_block_controls () && not has_children then
+    let native = Ui_services.env_native_block_controls () in
+    if native && not has_children then
       (* Leaf rows can never expand. Keep the control column width without
          paying for a link, two visibility wrappers and an icon that are
          always invisible in the native outliner. *)
       spacer ~key:("ctrlleaf-" ^ uuid) ~width:collapse_control_width ~height:24 []
     else
+      let key = "ctrl-" ^ uuid in
+      let accessibility_identifier = "control-" ^ uuid in
+      let children =
+        [ Ui_parts.class_signal cs
+            (fun c -> if caret_shown c true then "" else "control-hide")
+            control_shell ]
+      in
+      let control =
+        if native && (Option.is_some on_toggle || not (Ui_services.env_publishing ())) then
+          let toggle () =
+            match on_toggle with
+            | Some toggle -> toggle ()
+            | None when S.ready () ->
+                Editor_actions.exit_edit ~select:false;
+                Editor_actions.toggle_collapse ~scope:collapse_scope uuid
+            | None -> ()
+          in
+          Ui_parts.string_prop Lui_protocol.AccessibilityLabel
+            ~value:(I18n.t "block/children-label")
+            (list_item ~key ~style_class:"block-control" ~background:"transparent"
+               ~cross:`stretch
+               ~min_width:collapse_control_width ~min_height:22 ~padding:2 ~margin_top:1
+               ~accessibility_identifier ~data_attrs:[ "data-collapse-owned", "true" ]
+               ~expanded:(reactive not cs)
+               ~on_press:(fun _ -> toggle ())
+               ~on_toggle:(fun expanded ->
+                 if expanded = S.effective_collapsed ~scope:collapse_scope b then
+                   toggle ())
+               children)
+        else
+          link ~key ~style_class:"block-control"
+            ~url:"#" ~target:`self_ ~min_width:collapse_control_width ~min_height:22
+            ~padding:2 ~margin_top:1 ~accessibility_identifier
+            ?on_press:(Option.map (fun toggle -> fun _ -> toggle ()) on_toggle)
+            ~data_attrs:
+              ([ "style", "text-decoration:none" ]
+               @ if Option.is_some on_toggle then [ "data-collapse-owned", "true" ] else [])
+            children
+      in
       Ui_components.with_props
         [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.line_height "1.42857"
@@ -405,19 +445,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
         ; Ui_components.Prop.user_select `none
         ; Ui_components.Prop.opacity 0.4
         ; Ui_components.Prop.pressed_opacity 0.3 ]
-        (link ~key:("ctrl-" ^ uuid) ~style_class:"block-control"
-           ~url:"#" ~target:`self_ ~min_width:collapse_control_width ~min_height:22
-           ~padding:2 ~margin_top:1
-           ~accessibility_identifier:("control-" ^ uuid)
-           ?on_press:(Option.map (fun on_toggle -> fun _ -> on_toggle ()) on_toggle)
-           ~data_attrs:
-             ([ "style", "text-decoration:none" ]
-             @ if Option.is_some on_toggle then [ "data-collapse-owned", "true" ] else [])
-        [ Ui_parts.class_signal cs
-            (fun c ->
-              if caret_shown c true then "" else "control-hide")
-            control_shell
-        ])
+        control
   in
   let bullet_control =
     Ui_parts.class_signal cs

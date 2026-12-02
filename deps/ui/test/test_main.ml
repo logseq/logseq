@@ -1911,6 +1911,31 @@ let test_cmdk_filter_dispatch ~finish =
       Signal.stabilize scheduler;
       finish ()))) )
 
+let test_cmdk_empty_page_url ~finish =
+  let module C = Cmdk_state in
+  let capture_window_open : (string -> unit) -> (unit -> unit) =
+    [%mel.raw {|function(open) {
+      const previous = window.open;
+      window.open = open;
+      return () => { window.open = previous; };
+    }|}] in
+  let opened = ref [] in
+  let restore = capture_window_open (fun url -> opened := url :: !opened) in
+  let services =
+    { (Cmdk_host.services ()) with
+      repo = (fun () -> Some "cmdk-fixture");
+      invoke = (fun _ _ -> Ui_task.resolve (Wire.String "")) } in
+  let st = C.make ~register:false (Signal.scheduler ()) services in
+  C.set st
+    { C.initial_view with open_ = true
+    ; groups = [cmdk_group C.G_nodes [cmdk_item "URL fixture"]] };
+  C.open_current_item_link st;
+  ignore (Ui_services.timers_timeout (fun () ->
+      restore ();
+      check "An empty stored page URL opens a blank browser page"
+        (!opened = ["about:blank"] && (C.get st).open_);
+      finish ()) 0)
+
 let test_cmdk_block_reveal ~finish =
   let module C = Cmdk_state in
   let previous_services = !C.services_ref in
@@ -2113,6 +2138,36 @@ let test_cmdk_cached_filters () =
   C.services_ref := previous_services;
   check "moving blocks keeps the destination ahead of cached filters"
     ((C.get st).move_mode && first_action = Some destination)
+
+let test_cmdk_move_shift_return () =
+  let module C = Cmdk_state in
+  let selected = [ "first"; "second" ] in
+  let applied = ref [] and opened_in_sidebar = ref [] in
+  let move_op = Wire.String "move-selected-blocks" in
+  let services =
+    { (Cmdk_host.services ()) with
+      editor_ready = (fun () -> true);
+      selected_uuids = (fun () -> selected);
+      editing_uuid = (fun () -> None);
+      clear_selection = (fun () -> ());
+      matches_shortcut = (fun _ _ -> false);
+      move_blocks_bottom_op = (fun uuids target ->
+        check "move uses both selected blocks in order and the highlighted destination"
+          (uuids = selected && target = "destination");
+        move_op);
+      apply_ops = (fun ops -> applied := ops; Ui_task.resolve ());
+      sidebar_open_uuid = (fun uuid -> opened_in_sidebar := [ uuid ]) } in
+  let st = C.make ~register:false (Signal.scheduler ()) services in
+  C.set st
+    { C.initial_view with open_ = true; move_mode = true;
+      groups = [ cmdk_group C.G_nodes
+        [ cmdk_item ~act:(C.Open_page "destination") "Destination" ] ] };
+  let answer = Cmdk_view.handle_keydown st
+      { key = "Enter"; shift = true; meta = false; ctrl = false;
+        alt = false; composing = false } in
+  check "Move blocks to uses Shift+Return to move the selection"
+    (answer.prevent && answer.stop && !applied = [ move_op ]
+     && !opened_in_sidebar = [] && not (C.get st).open_)
 
 (* ---- Model.indent_blocks / outdent_blocks ---- *)
 
@@ -5620,6 +5675,7 @@ let () =
   test_cmdk_view ();
   test_cmdk_groups ();
   test_cmdk_cached_filters ();
+  test_cmdk_move_shift_return ();
   test_model_delete ();
   test_model_indent ();
   test_model_outdent ();
@@ -5693,6 +5749,7 @@ let () =
   Theme_web_test.custom_css_graph_switch ~finish:(fun () ->
   test_cmdk_filter_dispatch ~finish:(fun () ->
   test_cmdk_block_reveal ~finish:(fun () ->
+  test_cmdk_empty_page_url ~finish:(fun () ->
   Parity_drive_test.run ~finish:(fun () ->
   Test_drive.run ~finish:(fun () ->
       Handbook_scenarios.run ~check;
@@ -5703,4 +5760,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ()))))))))))
+          test_editor_cmds ())))))))))))

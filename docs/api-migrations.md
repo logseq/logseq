@@ -43,6 +43,16 @@ client can read the current draft with `GetText`, move the caret with
 `SetCaretOffset`, and insert text with `InsertText`. The title still commits
 through the editor's usual Enter or blur behavior.
 
+## Linux block disclosure accessibility
+
+The native outliner exposes the chevron for a block with children as a
+list item named **Block children**. AT-SPI clients can read its expandable
+and expanded or collapsed states with `GetState`. The `press` action still
+toggles the block. Clients can also discover the current `expand` or
+`contract` action with `GetName` and invoke it with `DoAction`. For
+example, invoking `contract` on an expanded chevron removes that block’s
+children from the accessibility tree.
+
 ## macOS modal accessibility
 
 While a native SDL modal is open, the AppKit tree exposes the active dialog
