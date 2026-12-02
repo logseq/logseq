@@ -537,10 +537,8 @@ let nav_group ms st =
                               ~value:(t "sidebar.left/navigations") [] ]) ]
                ; row ~key:"nav-more" ~style_class:"b" ~cross:`center
                    ~width:28 ~height:32 ~main:`center
-                   ~opacity_signal:
-                     (Signal.map
-                        (fun h -> if h then 0.8 else 0.)
-                        (Signal.value nav_hov))
+                   ~opacity:(reactive (fun h -> if h then 0.8 else 0.)
+                     (Signal.value nav_hov))
                    ~transition:"opacity 0.15s"
                    [ Ui_parts.pressable
                        ~on_press:(fun _ ->
@@ -548,10 +546,13 @@ let nav_group ms st =
                        (Ui_components.with_props
                           [ Ui_components.Prop.position `relative
                           ; Ui_components.Prop.inset_top (-2.)
-                          ; Ui_components.Prop.opacity 0.8 ]
+                          ; Ui_components.Prop.opacity 0.6
+                          ; Ui_components.Prop.hover_opacity 0.8 ]
                           (row ~grow:1. ~style_class:"as-edit" ~accessibility_identifier:"nav-edit-trigger"
                              [ Ui_components.with_props
-                                 [ Ui_components.Prop.margin_left 7 ]
+                                 [ Ui_components.Prop.margin_left 7
+                                 ; Ui_components.Prop.foreground sidebar_foreground
+                                 ; Ui_components.Prop.opacity 0.7 ]
                                  (icon_ ~size:14 "filter-edit") ])) ] ])
         ; box ~key:"nav-bd" ~style_class:"bd"
             [ reactive
