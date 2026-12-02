@@ -1,5 +1,6 @@
 #include <caml/mlvalues.h>
 #include <caml/alloc.h>
+#include <caml/callback.h>
 #include <caml/memory.h>
 #include <caml/intext.h>
 #include <caml/fail.h>
@@ -147,6 +148,7 @@ typedef struct {
   void (*text_close)(void *);
   int (*text_count)(void *);
   unsigned int (*text_unicode)(void *, int);
+  int (*text_is_hyphen)(void *, int);
   int (*text_loose_char_box)(void *, int, pdfium_rectf *);
   int (*page_to_device)(void *, int, int, int, int, int, double, double, int *, int *);
   int (*device_to_page)(void *, int, int, int, int, int, int, int, double *, double *);
@@ -248,6 +250,7 @@ static int pdfium_load(void) {
   PDFIUM_SYM(text_close, "FPDFText_ClosePage");
   PDFIUM_SYM(text_count, "FPDFText_CountChars");
   PDFIUM_SYM(text_unicode, "FPDFText_GetUnicode");
+  PDFIUM_OPTIONAL(text_is_hyphen, "FPDFText_IsHyphen");
   PDFIUM_SYM(text_loose_char_box, "FPDFText_GetLooseCharBox");
   PDFIUM_SYM(page_to_device, "FPDF_PageToDevice");
   PDFIUM_SYM(device_to_page, "FPDF_DeviceToPage");
@@ -951,13 +954,50 @@ static CFStringRef pdfkit_join_hyphenated_lines(CFStringRef text, CFIndex **indi
   else free(original);
   return joined;
 }
+#else
+static value pdfium_search_rects(void *page, void *text, int start, int length) {
+  CAMLparam0();
+  CAMLlocal1(rects);
+  rects = Val_emptylist;
+  int count = pdfium.text_count_rects(text, start, length);
+  for (int i = 0; i < count; i++) {
+    double left, top, right, bottom;
+    if (pdfium.text_get_rect(text, i, &left, &top, &right, &bottom)) {
+      pdfium_rectf area = { (float)left, (float)top, (float)right, (float)bottom };
+      pdfium_norm_rect box;
+      if (pdfium_char_rect(page, &area, &box))
+        rects = pdf_rect_cons(rects, box.x1, box.y1, box.x2, box.y2);
+    }
+  }
+  CAMLreturn(rects);
+}
+
+static value pdfium_find_wraps(void *text, value search) {
+  CAMLparam1(search);
+  CAMLlocal1(chars);
+  if (!pdfium.text_is_hyphen) CAMLreturn(Val_emptylist);
+  int count = pdfium.text_count(text);
+  int first = 0;
+  while (first < count && pdfium.text_is_hyphen(text, first) != 1) first++;
+  if (first >= count) CAMLreturn(Val_emptylist);
+
+  // PDFium marks discretionary hyphens separately from literal hyphen glyphs.
+  chars = caml_alloc((mlsize_t)count, 0);
+  for (int i = 0; i < count; i++) {
+    int ch = i >= first && pdfium.text_is_hyphen(text, i) == 1
+      ? -1 : (int)pdfium.text_unicode(text, i);
+    Store_field(chars, i, Val_int(ch));
+  }
+  CAMLreturn(caml_callback_exn(search, chars));
+}
 #endif
 
 /* A list of matches, each containing display-space rectangles. Results are
    built back to front and restored to document order on the OCaml side. */
-CAMLprim value logseq_pdf_search_page(value doc_v, value page_v, value query_v, value case_v) {
-  CAMLparam4(doc_v, page_v, query_v, case_v);
-  CAMLlocal2(matches, rects);
+CAMLprim value logseq_pdf_search_page(value doc_v, value page_v, value query_v,
+    value case_v, value wrap_search_v) {
+  CAMLparam5(doc_v, page_v, query_v, case_v, wrap_search_v);
+  CAMLlocal3(matches, rects, wraps);
   matches = Val_emptylist;
 #if defined(__APPLE__)
   id doc = (id)Nativeint_val(doc_v);
@@ -1029,25 +1069,40 @@ CAMLprim value logseq_pdf_search_page(value doc_v, value page_v, value query_v, 
   if (!page) CAMLreturn(matches);
   void *text = pdfium.text_load(page);
   if (text) {
+    value wrap_result = caml_string_length(query_v) > 4
+      ? pdfium_find_wraps(text, wrap_search_v) : Val_emptylist;
+    if (Is_exception_result(wrap_result)) {
+      pdfium.text_close(text);
+      pdfium.close_page(page);
+      caml_raise(Extract_exception(wrap_result));
+    }
+    wraps = wrap_result;
     void *find = pdfium.find_start(text, (const unsigned short *)String_val(query_v),
         Bool_val(case_v) ? 1 : 0, 0); /* FPDF_MATCHCASE */
-    if (find) {
-      while (pdfium.find_next(find)) {
-        int count = pdfium.text_count_rects(text, pdfium.find_index(find), pdfium.find_count(find));
-        rects = Val_emptylist;
-        for (int i = 0; i < count; i++) {
-          double left, top, right, bottom;
-          if (pdfium.text_get_rect(text, i, &left, &top, &right, &bottom)) {
-            pdfium_rectf area = { (float)left, (float)top, (float)right, (float)bottom };
-            pdfium_norm_rect box;
-            if (pdfium_char_rect(page, &area, &box))
-              rects = pdf_rect_cons(rects, box.x1, box.y1, box.x2, box.y2);
-          }
-        }
-        matches = pdf_cons(rects, matches);
+
+    // Merge the two streams before constructing highlights in reverse order.
+    int end = 0;
+    int found = find && pdfium.find_next(find);
+    while (found || wraps != Val_emptylist) {
+      int start, length;
+      if (wraps != Val_emptylist && (!found || Int_val(Field(Field(wraps, 0), 0)) < pdfium.find_index(find))) {
+        value range = Field(wraps, 0);
+        start = Int_val(Field(range, 0));
+        length = Int_val(Field(range, 1));
+        wraps = Field(wraps, 1);
+        if (found && start + length > pdfium.find_index(find)) continue;
+      } else {
+        start = pdfium.find_index(find);
+        length = pdfium.find_count(find);
+        found = pdfium.find_next(find);
       }
-      pdfium.find_close(find);
+      if (start >= end) {
+        rects = pdfium_search_rects(page, text, start, length);
+        matches = pdf_cons(rects, matches);
+        end = start + length;
+      }
     }
+    if (find) pdfium.find_close(find);
     pdfium.text_close(text);
   }
   pdfium.close_page(page);
