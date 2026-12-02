@@ -534,9 +534,64 @@ let hash_ref = ref (Option.value (initial_hash ()) ~default:"")
 (* in-memory navigation history — the native app has no browser
    history, so back/forward is a pair of hash stacks. [set_location_hash]
    pushes the previous hash; back/forward swap stacks and re-notify. *)
-let back_stack : string list ref = ref []
+let encode_history entries =
+  String.concat ""
+    (List.map (fun entry -> string_of_int (String.length entry) ^ ":" ^ entry) entries)
 
-let fwd_stack : string list ref = ref []
+let decode_history encoded =
+  let rec loop index acc =
+    if index = String.length encoded then Some (List.rev acc)
+    else
+      match String.index_from_opt encoded index ':' with
+      | None -> None
+      | Some colon -> (
+          match int_of_string_opt (String.sub encoded index (colon - index)) with
+          | Some length
+            when length >= 0 && colon + 1 + length <= String.length encoded ->
+              loop (colon + 1 + length)
+                (String.sub encoded (colon + 1) length :: acc)
+          | _ -> None)
+  in
+  loop 0 []
+
+let decode_history_exn encoded =
+  match decode_history encoded with
+  | Some entries -> entries
+  | None -> invalid_arg "Invalid native navigation history"
+
+let history_env_file name =
+  match Sys.getenv_opt name with
+  | Some path ->
+      (* Renderer reload state is one-shot launch state. Consume it so a
+         later New Window process does not inherit this window's history. *)
+      Unix.putenv name "";
+      if path = "" then None
+      else begin
+        let ic = open_in_bin path in
+        let encoded =
+          Fun.protect
+            ~finally:(fun () -> close_in_noerr ic)
+            (fun () -> In_channel.input_all ic)
+        in
+        Sys.remove path;
+        Some encoded
+      end
+  | None -> None
+
+let initial_back_stack, initial_fwd_stack =
+  match history_env_file "LOGSEQ_NAV_STATE" with
+  | None -> [], []
+  | Some encoded -> (
+      match decode_history_exn encoded with
+      | [ back; forward ] -> decode_history_exn back, decode_history_exn forward
+      | _ -> invalid_arg "Invalid native navigation history")
+
+let back_stack : string list ref = ref initial_back_stack
+
+let fwd_stack : string list ref = ref initial_fwd_stack
+
+let history_snapshot () =
+  encode_history [ encode_history !back_stack; encode_history !fwd_stack ]
 
 let hash_change_fns : (unit -> unit) list ref = ref []
 

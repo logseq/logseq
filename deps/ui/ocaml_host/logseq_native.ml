@@ -3403,31 +3403,63 @@ let () =
       | Ok (x, y) -> [ "LOGSEQ_X", string_of_int x; "LOGSEQ_Y", string_of_int y ]
       | Error _ -> []
     in
-    let replacements =
-      [ "LOGSEQ_WIDTH", string_of_int width; "LOGSEQ_HEIGHT", string_of_int height ]
-      @ position
-    in
-    let env =
-      let replace entries (name, value) =
-        let prefix = name ^ "=" in
-        let without =
-          List.filter
-            (fun entry -> not (String.starts_with ~prefix entry))
-            entries
+    let write_nav_state contents =
+      let rec attempt suffix =
+        let path =
+          Filename.concat (Filename.get_temp_dir_name ())
+            (Printf.sprintf "logseq-nav-%d-%.0f-%d" (Unix.getpid ())
+               (Unix.gettimeofday () *. 1e6) suffix)
         in
-        (name ^ "=" ^ value) :: without
+        try
+          let fd =
+            Unix.openfile path [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_EXCL ] 0o600
+          in
+          let oc = Unix.out_channel_of_descr fd in
+          (try
+             output_string oc contents;
+             close_out oc;
+             Some path
+           with exn ->
+             close_out_noerr oc;
+             raise exn)
+        with
+        | Unix.Unix_error (Unix.EEXIST, _, _) when suffix < 100 -> attempt (suffix + 1)
+        | exn ->
+          warn "renderer reload history write failed: %s" (Printexc.to_string exn);
+          None
       in
-      Array.of_list
-        (List.fold_left replace (Array.to_list (Unix.environment ())) replacements)
+      attempt 0
     in
-    match
-      Unix.create_process_env executable (Array.of_list args) env
-        Unix.stdin Unix.stdout Unix.stderr
-    with
-    | _pid -> Sdl.push_quit_event (); true
-    | exception exn ->
-      warn "renderer reload failed: %s" (Printexc.to_string exn);
-      false
+    match write_nav_state (Platform_native.history_snapshot ()) with
+    | None -> false
+    | Some nav_state_path ->
+      let replacements =
+        [ "LOGSEQ_WIDTH", string_of_int width; "LOGSEQ_HEIGHT", string_of_int height
+        ; "LOGSEQ_NAV_STATE", nav_state_path ]
+        @ position
+      in
+      let env =
+        let replace entries (name, value) =
+          let prefix = name ^ "=" in
+          let without =
+            List.filter
+              (fun entry -> not (String.starts_with ~prefix entry))
+              entries
+          in
+          (name ^ "=" ^ value) :: without
+        in
+        Array.of_list
+          (List.fold_left replace (Array.to_list (Unix.environment ())) replacements)
+      in
+      (match
+         Unix.create_process_env executable (Array.of_list args) env
+           Unix.stdin Unix.stdout Unix.stderr
+       with
+       | _pid -> Sdl.push_quit_event (); true
+       | exception exn ->
+         (try Sys.remove nav_state_path with _ -> ());
+         warn "renderer reload failed: %s" (Printexc.to_string exn);
+         false)
   in
   let restart_renderer () =
     (* Match window-close semantics before replacing the renderer: submit
