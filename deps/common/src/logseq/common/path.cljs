@@ -239,6 +239,10 @@
             ;; decode-protected-assets-schema-path); restore it before the
             ;; drive-letter rule below so it resolves to a native C:/ path
             path (string/replace path "/logseq__colon/" ":/")
+            ;; URL.pathname re-encodes; decode so spaces/non-ASCII match
+            ;; the filesystem. Do this before the Windows drive-letter
+            ;; strip so /C%3A becomes /C: then C:.
+            path (safe-decode-uri-component path)
             path (if (re-find #"(?i)^/[a-zA-Z]:" path) ;; Win path fix
                    (subs path 1)
                    path)]
