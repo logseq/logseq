@@ -14663,3 +14663,55 @@ let () = with_test_entry (fun () ->
     check "A click cancels a pending vertical move without losing ordered input"
       ((Option.get (S.editing ())).S.buffer = click_expected));
   print_endline "native cold vertical geometry input ordering: OK")
+
+let () = with_test_entry (fun () ->
+  let module S = Editor_state in
+  let module W = Wire in
+  let previous = Model.empty_block ~uuid:"preceding" ~title:"Previous café" ~is_page:false in
+  let removed uuid = Model.empty_block ~uuid ~title:"Selected" ~is_page:false in
+  let page = Option.get (Decode.page_of_summary (W.Map
+    [W.kw "block/uuid", W.Uuid "deletion-page";
+     W.kw "block/title", W.String "Deletion fixture"])) in
+  let page = { page with Model.page_blocks =
+    [previous; removed "selected-a"; removed "selected-b"] } in
+  let model = ref { Model.initial with repo = Some "deletion-fixture";
+    route = Model.Page "deletion-page"; route_page = Some page } in
+  let old_model = !Runtime.read_model and old_worker = !Runtime.worker
+  and old_send = !Runtime.app_send and old_flush = !Runtime.app_flush
+  and old_page = !Runtime.current_page and old_generation = !Runtime.load_gen in
+  Fun.protect ~finally:(fun () ->
+    Editor_actions.cancel_pending_focus ();
+    Runtime.read_model := old_model; Runtime.worker := old_worker;
+    Runtime.app_send := old_send; Runtime.app_flush := old_flush;
+    Runtime.current_page := old_page; Runtime.load_gen := old_generation)
+    (fun () ->
+      let scheduler = Signal.scheduler () in
+      S.st := Some (Signal.state scheduler S.initial);
+      Runtime.read_model := (fun () -> !model);
+      Runtime.app_send := (fun action -> model := Update.apply !model action; true);
+      Runtime.app_flush := (fun () -> Signal.stabilize scheduler);
+      Runtime.worker := Some {
+        Worker_client.invoke_fn = (fun name _ ->
+          Js.Promise.resolve (match name with
+            | "thread-api/apply-outliner-ops" | "thread-api/get-case-page"
+            | "thread-api/get-page-route-info" -> W.Nil
+            | "thread-api/get-page-blocks-tree" ->
+                W.Array [W.Map [W.kw "block/uuid", W.Uuid "preceding";
+                                W.kw "block/title", W.String previous.block_title]]
+            | "thread-api/get-render-snapshots" -> W.Map []
+            | _ -> failwith ("Unexpected selection deletion request: " ^ name)));
+        on_message = (fun _ _ -> ());
+        dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+      S.set (fun st -> { st with selected = S.String_set.of_list ["selected-a"; "selected-b"];
+        anchor = Some "selected-b" });
+      Signal.stabilize scheduler;
+      Editor_actions.delete_selection ();
+      Host.drain ();
+      check "The selected range was removed" (List.map (fun block -> block.Model.block_uuid)
+        (Option.get (!model).Model.route_page).Model.page_blocks = [Some "preceding"]);
+      check "Deleting the selection opens the previous block at its end"
+        (match S.editing () with
+         | Some e -> e.uuid = "preceding" && e.scope = "main"
+                     && e.model.Edit_model.caret = String.length previous.block_title
+                     && S.String_set.is_empty (S.selected ())
+         | None -> false)))
