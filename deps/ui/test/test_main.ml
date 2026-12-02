@@ -2070,6 +2070,31 @@ let test_cmdk_groups () =
      | [] -> false);
   Ui_services.storage_remove "commands-history"
 
+let test_cmdk_cached_filter_expansion () =
+  let module C = Cmdk_state in
+  let services =
+    { (Cmdk_host.services ()) with
+      repo = (fun () -> None)
+    ; route_is_page = (fun () -> true)
+    ; route_page_uuid = (fun () -> Some "page")
+    ; set_timeout = (fun run _ -> run ()) }
+  in
+  let previous_services = !(C.services_ref) in
+  C.services_ref := Some services;
+  let st = C.make ~register:false (Signal.scheduler ()) services in
+  C.set_in st (fun v -> { v with open_ = true });
+  C.on_input st "/";
+  C.move_hl st 1;
+  C.run_highlighted st;
+  C.on_input st "/co";
+  let nodes_active = (C.get st).filter = Some C.G_nodes in
+  Option.iter (fun group -> C.toggle_expand st group true) (C.hl_group st);
+  C.move_hl st (-1);
+  let last_action = Option.map (fun (item : C.item) -> item.act) (C.highlighted_item (C.get st)) in
+  C.services_ref := previous_services;
+  check "expanding cached Cmd+K filters makes Themes reachable"
+    (nodes_active && last_action = Some (C.Set_filter C.G_themes))
+
 (* ---- Model.indent_blocks / outdent_blocks ---- *)
 
 let uus bs =
@@ -5574,6 +5599,7 @@ let () =
   test_cmdk_rows ();
   test_cmdk_view ();
   test_cmdk_groups ();
+  test_cmdk_cached_filter_expansion ();
   test_model_delete ();
   test_model_indent ();
   test_model_outdent ();
