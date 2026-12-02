@@ -2194,7 +2194,10 @@ let test_media_keyboard_focus ?(audio_webm = false) ~source ~extension ~remote (
         check "A WebM recording must use the audio player"
           (Lui_store.kind store media = "extension:logseq-audio");
       let before = find "text" "Before" and after = find "text" "After" in
-      let focusables () = Lui_focus.focusables store ~scope:None in
+      let ui = Lui_window.Ui.create () in
+      let focusables () =
+        Lui_focus.focusables ~hidden:(Lui_window.Ui.hidden ui store) store ~scope:None
+      in
       let webkit_mute = remote || extension = "mp3" || audio_webm in
       let transport, last =
         match focusables () with
@@ -2204,9 +2207,12 @@ let test_media_keyboard_focus ?(audio_webm = false) ~source ~extension ~remote (
           transport, last
         | _ when webkit_mute ->
           failwith "Tab skipped the WebKit mute control"
-        | [first; transport; _mute; fullscreen; last]
+        | [first; transport; _mute; speed; fullscreen; last]
             when first = before && not remote && extension = "mp4" ->
-          check "Tab must reach the native fullscreen control after mute"
+          check "Tab must reach the native playback speed control"
+            (Lui_store.string_prop store speed "accessibility-label"
+             = Some (I18n.t "asset/playback-speed"));
+          check "Tab must reach the native fullscreen control after playback speed"
             (Lui_store.string_prop store fullscreen "accessibility-label"
              = Some (I18n.t "asset/enter-fullscreen"));
           transport, last

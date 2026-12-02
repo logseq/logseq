@@ -533,6 +533,9 @@ let on_native_media_mute =
   ref (fun ~webkit:(_ : bool) (_ : int) (_ : string)
     (_ : [ `Read | `Toggle ]) (_ : bool -> unit) -> ())
 
+let on_native_video_rate =
+  ref (fun (_ : int) (_ : string) (_ : [ `Read | `Set of float ]) -> (None : float option))
+
 let webkit_video_mute_targets : (int, string * (bool -> unit)) Hashtbl.t =
   Hashtbl.create 8
 
@@ -600,7 +603,24 @@ let video_fullscreen_button ?disabled_signal ~exit on_press =
     ~foreground:"#fff" ~background:"rgba(255,255,255,0.14)"
     ~icon:(`app (if exit then "minimize" else "maximize")) ~on_press []
 
-let open_video_fullscreen ~id ~source ~label ~mute =
+let video_speed_button ~disabled_signal ~rate ~set_rate =
+  let rates = [0.25; 0.5; 0.75; 1.; 1.25; 1.5; 1.75; 2.] in
+  let items =
+    List.map (fun value ->
+      let label = Printf.sprintf "%g×" value in
+      Ui_components.dropdown_menu_item ~key:label ~text:label
+        ~checked:(reactive ((=) value) rate) ~selection_placement:`leading
+        ~on_press:(fun _ -> set_rate value) []) rates
+  in
+  Lui_elements.box ~width:32 ~height:32 ~margin_bottom:2
+    ~corner_radius:4 ~background:"rgba(255,255,255,0.14)"
+    [ Lui_elements.menu_trigger ~key:"playback-speed"
+       ~label:(I18n.t "asset/playback-speed") ~foreground:"#fff"
+       ~icon:(`app "gauge") ~disabled_signal
+       (Ui_components.dropdown_menu ~min_width:88
+          ~foreground:"hsl(var(--popover-foreground))" items) ]
+
+let open_video_fullscreen ~id ~source ~label ~mute ~speed =
   let surface =
     Lui_elements.box ~accessibility_identifier:video_fullscreen_surface
       [ Logseq_el.el ~key:"fullscreen-video" ~tag:"video"
@@ -623,7 +643,7 @@ let open_video_fullscreen ~id ~source ~label ~mute =
             ~on_dismiss:(fun _ -> close_video_fullscreen ())
             [ native_media_controls base
                 (Lui_elements.row ~gap:4
-                   [ mute; video_fullscreen_button ~exit:true close_video_fullscreen ]) ]))
+                   [ mute; speed; video_fullscreen_button ~exit:true close_video_fullscreen ]) ]))
     in
     (* Centered dialogs normally leave a horizontal viewport gutter. *)
     Lui_ui.min_width_viewport context dialog 1.;
@@ -784,13 +804,24 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
       if webkit_mute then
         Lui_elements.row ~cross:`center ~gap:6 ~flex_wrap:`wrap [ base; button ]
       else if has_fullscreen then
+        let rate = Signal.state context.Lui_ui.ui_scheduler 1. in
+        let rate_action action update =
+          Option.iter (update rate) (!on_native_video_rate (live_media_node ()) source action)
+        in
+        Signal.enqueue_effect context.Lui_ui.ui_scheduler (fun () ->
+          if not (Signal.scope_is_disposed scope) then rate_action `Read Signal.set);
+        let speed =
+          video_speed_button ~disabled_signal:(Signal.value controls_disabled)
+            ~rate:(Signal.value rate) ~set_rate:(fun value ->
+              rate_action (`Set value) Runtime.signal_set)
+        in
         let fullscreen =
           video_fullscreen_button ~exit:false
             ~disabled_signal:(Signal.value controls_disabled)
-            (fun () -> open_video_fullscreen ~id:(live_media_node ()) ~source ~label ~mute:button)
+            (fun () -> open_video_fullscreen ~id:(live_media_node ()) ~source ~label ~mute:button ~speed)
         in
         native_media_controls ~width:(media_width b is_video)
-          base (Lui_elements.row ~gap:4 [ button; fullscreen ])
+          base (Lui_elements.row ~gap:4 [ button; speed; fullscreen ])
       else native_media_controls base button
     in
     Lui_elements.mount context ?parent controls

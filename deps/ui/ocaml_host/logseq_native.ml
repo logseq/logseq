@@ -451,13 +451,13 @@ module Host_media = struct
 
   let control_rects store id ~scale:s frame =
     let has_mute = Lui_store.bool_prop store id "mute-control" in
-    let has_fullscreen = Lui_store.bool_prop store id "fullscreen-control" in
+    let has_video_controls = Lui_store.bool_prop store id "fullscreen-control" in
     let h = Float.min frame.h (36. *. s) in
     let bar = rect frame.x (frame.y +. frame.h -. h) frame.w h in
     let button_size = Float.max 20. (bar.h -. (8. *. s)) in
     let button = rect (bar.x +. (6. *. s)) (bar.y +. ((bar.h -. button_size) /. 2.)) button_size button_size in
-    (* Leave room for the trailing LUI buttons, including their margins. *)
-    let trailing = ((if has_mute then 40. else 0.) +. (if has_fullscreen then 38. else 0.)) *. s in
+    (* Leave room for mute, speed and fullscreen, including their margins. *)
+    let trailing = ((if has_mute then 40. else 0.) +. (if has_video_controls then 74. else 0.)) *. s in
     let progress_x = button.x +. button.w +. (12. *. s) in
     let controls_end = bar.x +. bar.w -. trailing -. (10. *. s) in
     let time_width = 78. *. s in
@@ -824,6 +824,18 @@ module Host_media = struct
          end else None)
     | _ -> None
 
+  let video_rate_control id source action =
+    match Hashtbl.find_opt states id with
+    | Some state when state.source = source && not (show_media_error state) ->
+      Option.map (fun video ->
+        (match action with
+         | `Read -> ()
+         | `Set rate ->
+           Lui_media.video_set_rate video rate;
+           media_log "media video rate id=%d rate=%g" id rate);
+        Lui_media.video_rate video) state.video_player
+    | _ -> None
+
   let scrub_is_live store drag =
     Option.exists (fun state -> state == drag.state) (Hashtbl.find_opt states drag.id)
     && Lui_store.mem store drag.id
@@ -848,7 +860,7 @@ module Host_media = struct
     | None -> false
     | Some drag -> finish_scrub store drag; true
 
-  let handle_input store ~scale ~rect_of ~hit_path input =
+  let handle_input store ~scale ~rect_of ~hit_path ~before_press input =
     let open Lui_window.Input in
     let controls surface = control_rects store surface ~scale (rect_of surface) in
     let hit_picture state surface bar x y =
@@ -901,6 +913,7 @@ module Host_media = struct
       match find path with
       | None -> false
       | Some surface -> (
+        before_press path;
         let target =
           if Lui_store.int_prop store surface "presentation-source-id" <> None then
             presentation_target store surface
@@ -2047,6 +2060,7 @@ let () =
       Host_webviews.mute_media_control webviews id source action on_muted
     else
       Option.iter on_muted (Host_media.mute_control id source action));
+  Asset_dom.on_native_video_rate := Host_media.video_rate_control;
   Asset_dom.local_media_failed := (fun id source ->
     Host_webviews.local_media_failed webviews id source || Host_media.local_media_failed id source);
   Lui_paint.register_extension ~identifier:"logseq-iframe"
@@ -2577,6 +2591,7 @@ let () =
           Host_media.handle_input store ~scale:!scale_cell
             ~rect_of:shifted_rect
             ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
+            ~before_press:(Ui.dismiss_menu_on_outside_press ui store)
             input
         | _ -> false
       in

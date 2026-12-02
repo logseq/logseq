@@ -113,6 +113,7 @@
  :asset/picker-fallback-type "file"
  :asset/picker-open "Choose asset"
  :asset/picker-set-failed "Failed to set asset property"
+ :asset/playback-speed "Playback speed"
  :asset/ref-block "Asset ref block"
  :asset/reload-file "Reload file"
  :asset/select-file "Select Asset File"
