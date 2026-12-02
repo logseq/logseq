@@ -1,5 +1,11 @@
 # Plugin API Migrations
 
+## macOS contextual menu on block links
+
+Rendered links inside native blocks expose the AppKit `AXShowMenu` action.
+For example, VoiceOver's Control+Option+Shift+M opens the same block menu as
+right-clicking a rendered page reference.
+
 ## macOS modal accessibility
 
 While a native SDL modal is open, the AppKit tree exposes the active dialog
