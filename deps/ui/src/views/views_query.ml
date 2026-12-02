@@ -189,7 +189,8 @@ let decode_state (v : W.t) (s : V.vstate) =
         | Some w -> W.elems w
         | None -> W.elems v
       in
-      let uuids = List.filter_map W.as_uuid items in
+      let uuids =
+        List.filter_map (function W.Uuid uuid -> Some uuid | _ -> None) items in
       if items <> [] && List.length uuids = List.length items then
             { s with
               V.query_error = None
