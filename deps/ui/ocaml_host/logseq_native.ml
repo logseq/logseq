@@ -287,9 +287,18 @@ module Host_media = struct
       | Error _ -> open_backend ()
     end
 
+  let set_player_muted state muted =
+    let volume = if muted then 0. else 1. in
+    match state.audio_player, state.video_player with
+    | Some player, None -> Lui_media.set_volume player volume; true
+    | None, Some video -> Lui_media.video_set_volume video volume; true
+    | _ when state.handle >= 0 -> media_set_muted state.handle muted
+    | _ -> false
+
   let open_state id state =
     if state.handle = -3 then begin
       (if Sys.win32 then open_windows_player id state else open_posix_player id state);
+      if state.muted then ignore (set_player_muted state true);
       if state.handle = -1 && (Sys.win32 || local_macos_source state.source) then
         Asset_dom.notify_local_media_failure id state.source;
       media_log "media open id=%d video=%b handle=%d audio=%b native-video=%b src=%s" id state.is_video state.handle (Option.is_some state.audio_player) (Option.is_some state.video_player) state.source
@@ -707,15 +716,10 @@ module Host_media = struct
        | `Read -> Some state.muted
        | `Toggle ->
          let muted = not state.muted in
-         let volume = if muted then 0. else 1. in
-         let applied =
-           match state.audio_player, state.video_player with
-           | Some player, None -> Lui_media.set_volume player volume; true
-           | None, Some video -> Lui_media.video_set_volume video volume; true
-           | _ when state.handle >= 0 -> media_set_muted state.handle muted
-           | _ -> false
-         in
-         if applied then begin
+         (* Remote Linux audio opens on first Play. Keep the chosen mute state
+            so it can be applied before the pipeline starts playing. *)
+         if (Host_platform.platform_code = 4 && state.handle = -3)
+            || set_player_muted state muted then begin
            state.muted <- muted;
            media_log "media mute id=%d video=%b muted=%b" id state.is_video muted;
            Some muted
