@@ -83,7 +83,7 @@ let saved_sidebar_items saved =
   | Some (Wire.Array items | Wire.List items) -> items
   | _ -> []
 
-let right_sidebar_snapshot ~previous ~repo ~open_ (items : item list) =
+let right_sidebar_snapshot ?(save_item_order = false) ~previous ~repo ~open_ (items : item list) =
   let serialize (item : item) = Wire.Map
     [ Wire.Keyword "key", Wire.String item.key
     ; Wire.Keyword "kind", Wire.String item.kind
@@ -93,7 +93,7 @@ let right_sidebar_snapshot ~previous ~repo ~open_ (items : item list) =
     ] in
   let saved = saved_sidebar_items previous in
   let items =
-    if Wire.map_get_string previous "repo" = Some repo
+    if not save_item_order && Wire.map_get_string previous "repo" = Some repo
        && List.length saved = List.length items then
       List.map (fun entry ->
         if Wire.map_get_string entry "kind" <> Some "search" then entry
@@ -123,7 +123,7 @@ let history_snapshot st =
       if item.collapsed then Some (Wire.String item.key, Wire.Bool true) else None) items)
   ]
 
-let persist_right_sidebar st =
+let persist_right_sidebar ?save_item_order st =
   let repo = Runtime.repo () in
   if repo <> "" then begin
     let after = history_snapshot st in
@@ -136,7 +136,7 @@ let persist_right_sidebar st =
   if not !(st.restoring) && repo <> "" then begin
     let open_ = (Runtime.model ()).Model.right_sidebar_open in
     let previous = saved_right_sidebar () in
-    let saved = right_sidebar_snapshot ~previous ~repo
+    let saved = right_sidebar_snapshot ?save_item_order ~previous ~repo
         ~open_ (Runtime.signal_get st.items) in
     if saved <> previous then
       Ui_services.storage_set right_sidebar_storage_key (Edn.to_string saved)
@@ -164,7 +164,7 @@ let bind_editor_sources st (ctx : Lui_ui.ui_context) =
       (fun _ -> retire_missing_sources st) in
   Signal.on_dispose ctx.ui_scope (fun () -> Signal.dispose_subscription subscription)
 
-let set_items st items =
+let set_items ?save_item_order st items =
   let repo = Runtime.repo () in
   List.iter (fun item ->
     let scope = item_scope item in
@@ -186,7 +186,7 @@ let set_items st items =
         && not (List.exists (fun item -> item_scope item = editing.Editor_state.scope) items) ->
         Editor_actions.exit_edit ~select:false
     | _ -> ());
-  persist_right_sidebar st
+  persist_right_sidebar ?save_item_order st
 
 (* the live model signal — stored at init so document-event handlers
    read current model state without a shadow ref of their own *)
@@ -882,24 +882,28 @@ let push_item st it =
    right sidebar, one per query *)
 let add_search_item st q =
   let items = Runtime.signal_get st.items in
-  if List.exists (fun (item : item) -> item.kind = "search" && item.title = q) items then ()
-  else begin
-    ensure_right_open ();
-    push_item st
-      { key = "search-" ^ Ui_services.env_random_uuid ()
-      ; kind = "search"
-      ; uuid = None
-      ; title = q
-      ; icon = Some (Node_icon.tabler ~color:"gray" "search")
-      ; breadcrumb = []
-      ; blocks = []
-      ; linked_refs = []
-      ; page = None
-      ; props_collapsed = true
-      ; collapsed = false
-      ; page_ref = None
-      }
-  end
+  let matches, others =
+    List.partition (fun (item : item) -> item.kind = "search" && item.title = q) items
+  in
+  ensure_right_open ();
+  match matches with
+  | item :: _ ->
+      set_items ~save_item_order:true st ({ item with collapsed = false } :: others)
+  | [] ->
+      push_item st
+        { key = "search-" ^ Ui_services.env_random_uuid ()
+        ; kind = "search"
+        ; uuid = None
+        ; title = q
+        ; icon = Some (Node_icon.tabler ~color:"gray" "search")
+        ; breadcrumb = []
+        ; blocks = []
+        ; linked_refs = []
+        ; page = None
+        ; props_collapsed = true
+        ; collapsed = false
+        ; page_ref = None
+        }
 
 let update_search_query st key query =
   let items = Runtime.signal_get st.items in
@@ -1344,7 +1348,7 @@ let restore_history_state st state =
     if (Runtime.model ()).Model.right_sidebar_open <> open_ then
       Runtime.send Action.Toggle_right_sidebar;
     st.restoring := restoring;
-    persist_right_sidebar st
+    persist_right_sidebar ~save_item_order:true st
   end;
   Js.Promise.resolve ()
 

@@ -970,98 +970,6 @@ let apply_results ?(source_rows = []) ?files ?(keep_highlight = false)
         in
         { v with groups; hl; filter_results })
 
-(* ~clear:false keeps the previous groups visible while the async search
-   is in flight — cljs keeps rendering the last results during the input
-   debounce instead of blanking the list *)
-let refresh ?(clear = true) st =
-  let v = get st in
-  let gen = Ui_effect.issue st.req in
-  (* commands/filters are local — apply them synchronously so a hanging
-     worker query (e.g. repo mid-transition) can't leave stale groups *)
-  if clear then apply_results ~files:[] st v.input v.move_mode v.expanded [] 0;
-  match st.svs.Svs.repo () with
-  | None -> ()
-  | Some repo ->
-      let files =
-        match v.filter with
-        | None | Some G_files ->
-            Ui_task.catch (search_files st.svs repo v.input) (fun e ->
-                st.svs.Svs.console_error "cmdk file search failed" e;
-                Ui_task.resolve [])
-        | Some _ -> Ui_task.resolve []
-      in
-      ignore
-        ((let* (source_rows, total) =
-           if String.trim v.input = "" then Ui_task.resolve ([], 0)
-           else match v.filter with
-           | Some (G_commands | G_files | G_filters | G_themes) -> Ui_task.resolve ([], 0)
-           | Some G_current_page ->
-               (match st.svs.Svs.route_page_uuid () with
-                | None -> Ui_task.resolve ([], 0)
-                | Some uuid ->
-                    let* node = st.svs.Svs.invoke "thread-api/pull"
-                      [Wire.String repo;
-                       Wire.Array [Wire.kw "block/uuid";
-                         wmap ["block/page", Wire.Array [Wire.kw "block/uuid"]]];
-                       Wire.Array [Wire.kw "block/uuid"; Wire.Uuid uuid]] in
-                    let page = Option.bind (Wire.get node "block/page") (fun page ->
-                      match Wire.as_uuid page with
-                      | Some _ as uuid -> uuid
-                      | None -> Wire.map_get_uuid page "block/uuid") in
-                    let page = match page with
-                      | Some _ -> page
-                      | None -> Wire.map_get_uuid node "block/uuid" in
-                    match page with
-                    | None -> Ui_task.resolve ([], 0)
-                    | Some page ->
-                        if Ui_effect.is_current st.req gen && st.svs.Svs.repo () = Some repo then
-                          search_rows ~page st.svs repo v.input false (current_page_limit v.expanded)
-                        else Ui_task.resolve ([], 0))
-           | Some G_codes -> search_rows ~code_only:true st.svs repo v.input false 20
-           | _ -> search_rows st.svs repo v.input v.move_mode (nodes_limit v.move_mode v.expanded)
-         in
-         let* files = files in
-         let source_rows = List.filter (keep_cmdk_row v.input) source_rows in
-         let rows = List.mapi (fun i row -> item_of_row row i) source_rows in
-         if Ui_effect.is_current st.req gen && st.svs.Svs.repo () = Some repo then
-           apply_results ~source_rows ~files st v.input v.move_mode v.expanded rows total;
-         Ui_task.resolve ())  |> fun t -> Ui_task.catch t (fun e ->
-                st.svs.Svs.console_error "cmdk search failed" e;
-                Ui_task.resolve ()))
-
-(* the create row must not depend on the worker search resolving *)
-let upsert_create ?(source_rows = []) v =
-  let others =
-    v.groups
-    |> List.filter (fun (g : group) ->
-           g.gid <> G_create && (v.filter <> Some G_nodes || g.gid <> G_filters))
-    |> List.map (fun g ->
-           { g with gitems = List.filter (fun (it : item) -> it.gid <> G_create) g.gitems })
-  in
-  let rows = List.mapi (fun i w -> item_of_row w i) source_rows in
-  let items = if node_exists ~source_rows v.input rows then [] else create_items v.input in
-  let g =
-    { gid = G_create; gtitle = ""; gitems = items
-    ; gtotal = 0; glimit = 1; gexpanded = false; gfilter_active = false }
-  in
-  let rec before_filters before = function
-    | [] -> List.rev_append before [ g ]
-    | ({ gid = G_filters; _ } :: _ as rest) -> List.rev_append before (g :: rest)
-    | other :: rest -> before_filters (other :: before) rest
-  in
-  let groups =
-    if starts_with_slash v.input then
-      if v.filter = Some G_nodes then visible_groups v (cached_filters v) @ others
-      else others
-    else match v.filter with
-      | Some _ -> others @ [ g ]
-      | None -> before_filters [] others
-  in
-  { v with
-    groups = groups |> insert_create_after_first_match
-             |> List.filter (fun g -> g.gitems <> []) |> renumber
-  }
-
 (* cljs load-results :initial — recently-updated pages from storage ids *)
 
 (* Decode.page_of_summary in miniature: uuid + title are the only fields
@@ -1121,6 +1029,99 @@ let load_recents st repo =
          apply_results ~source_rows ~keep_highlight:true st
            v.input v.move_mode v.expanded rows !(st.source_total)));
      Ui_task.resolve ())  |> fun t -> Ui_task.catch t (fun _ -> Ui_task.resolve ()))
+
+(* ~clear:false keeps the previous groups visible while the async search
+   is in flight — cljs keeps rendering the last results during the input
+   debounce instead of blanking the list *)
+let refresh ?(clear = true) st =
+  let v = get st in
+  let gen = Ui_effect.issue st.req in
+  (* commands/filters are local — apply them synchronously so a hanging
+     worker query (e.g. repo mid-transition) can't leave stale groups *)
+  if clear then apply_results ~files:[] st v.input v.move_mode v.expanded [] 0;
+  match st.svs.Svs.repo () with
+  | None -> ()
+  | Some repo ->
+      let files =
+        match v.filter with
+        | None | Some G_files ->
+            Ui_task.catch (search_files st.svs repo v.input) (fun e ->
+                st.svs.Svs.console_error "cmdk file search failed" e;
+                Ui_task.resolve [])
+        | Some _ -> Ui_task.resolve []
+      in
+      ignore
+        ((let* (source_rows, total) =
+           if String.trim v.input = "" then Ui_task.resolve ([], 0)
+           else match v.filter with
+           | Some (G_commands | G_files | G_filters | G_themes) -> Ui_task.resolve ([], 0)
+           | Some G_current_page ->
+               (match st.svs.Svs.route_page_uuid () with
+                | None -> Ui_task.resolve ([], 0)
+                | Some uuid ->
+                    let* node = st.svs.Svs.invoke "thread-api/pull"
+                      [Wire.String repo;
+                       Wire.Array [Wire.kw "block/uuid";
+                         wmap ["block/page", Wire.Array [Wire.kw "block/uuid"]]];
+                       Wire.Array [Wire.kw "block/uuid"; Wire.Uuid uuid]] in
+                    let page = Option.bind (Wire.get node "block/page") (fun page ->
+                      match Wire.as_uuid page with
+                      | Some _ as uuid -> uuid
+                      | None -> Wire.map_get_uuid page "block/uuid") in
+                    let page = match page with
+                      | Some _ -> page
+                      | None -> Wire.map_get_uuid node "block/uuid" in
+                    match page with
+                    | None -> Ui_task.resolve ([], 0)
+                    | Some page ->
+                        if Ui_effect.is_current st.req gen && st.svs.Svs.repo () = Some repo then
+                          search_rows ~page st.svs repo v.input false (current_page_limit v.expanded)
+                        else Ui_task.resolve ([], 0))
+           | Some G_codes -> search_rows ~code_only:true st.svs repo v.input false 20
+           | _ -> search_rows st.svs repo v.input v.move_mode (nodes_limit v.move_mode v.expanded)
+         in
+         let* files = files in
+         let source_rows = List.filter (keep_cmdk_row v.input) source_rows in
+         let rows = List.mapi (fun i row -> item_of_row row i) source_rows in
+         if Ui_effect.is_current st.req gen && st.svs.Svs.repo () = Some repo then
+           apply_results ~source_rows ~files st v.input v.move_mode v.expanded rows total;
+         Ui_task.resolve ())  |> fun t -> Ui_task.catch t (fun e ->
+                st.svs.Svs.console_error "cmdk search failed" e;
+                Ui_task.resolve ()));
+      if v.sidebar && v.filter = None then load_recents st repo
+
+(* the create row must not depend on the worker search resolving *)
+let upsert_create ?(source_rows = []) v =
+  let others =
+    v.groups
+    |> List.filter (fun (g : group) ->
+           g.gid <> G_create && (v.filter <> Some G_nodes || g.gid <> G_filters))
+    |> List.map (fun g ->
+           { g with gitems = List.filter (fun (it : item) -> it.gid <> G_create) g.gitems })
+  in
+  let rows = List.mapi (fun i w -> item_of_row w i) source_rows in
+  let items = if node_exists ~source_rows v.input rows then [] else create_items v.input in
+  let g =
+    { gid = G_create; gtitle = ""; gitems = items
+    ; gtotal = 0; glimit = 1; gexpanded = false; gfilter_active = false }
+  in
+  let rec before_filters before = function
+    | [] -> List.rev_append before [ g ]
+    | ({ gid = G_filters; _ } :: _ as rest) -> List.rev_append before (g :: rest)
+    | other :: rest -> before_filters (other :: before) rest
+  in
+  let groups =
+    if starts_with_slash v.input then
+      if v.filter = Some G_nodes then visible_groups v (cached_filters v) @ others
+      else others
+    else match v.filter with
+      | Some _ -> others @ [ g ]
+      | None -> before_filters [] others
+  in
+  { v with
+    groups = groups |> insert_create_after_first_match
+             |> List.filter (fun g -> g.gitems <> []) |> renumber
+  }
 
 let on_input st q =
   let gen = Ui_effect.issue st.req in
@@ -1279,7 +1280,6 @@ let make_sidebar scheduler svs q : t =
   set_in st (fun v -> { v with input = q; edited = true; sidebar = true;
     open_ = true; persist = false });
   refresh st;
-  Option.iter (load_recents st) (svs.Svs.repo ());
   st
 
 (* cljs mod+enter -> consume-open-search-sidebar-keydown!: close the

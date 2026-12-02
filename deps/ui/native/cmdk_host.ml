@@ -316,7 +316,10 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; config_toggle = (fun name default -> Settings_state.config_toggle name ~default)
   ; sidebar_add_search =
       (fun q ->
-        with_sidebar (fun sst -> Sidebar_state.add_search_item sst q))
+        with_sidebar (fun sst ->
+          Sidebar_state.add_search_item sst q;
+          Option.iter (fun scroller -> scroller.Ui_services.set_scroll_top 0.)
+            (Ui_services.dom_query ".cp__right-sidebar-scrollable")))
   ; sidebar_open_uuid =
       (fun uuid -> with_sidebar (fun sst -> Sidebar_state.open_uuid sst uuid))
   ; sidebar_open_today = (fun () -> with_sidebar Sidebar_state.open_today_journal)

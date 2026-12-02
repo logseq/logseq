@@ -1155,6 +1155,28 @@ let sidebar_history ~registry ~profile ~finish =
         Wire.map_get_string item "key" = Some search_key
         && Wire.map_get_string item "title" = Some "Pinned during refresh")
         (Sidebar_state.saved_sidebar_items (Sidebar_state.saved_right_sidebar ())));
+    Sidebar_state.add_search_item st "Second pinned query";
+    Sidebar_state.toggle_collapsed st search_key;
+    Runtime.send Action.Toggle_right_sidebar;
+    Sidebar_state.add_search_item st "Pinned during refresh";
+    check "Re-pinning a saved search reopens, expands and moves its existing pane first"
+      ((Runtime.model ()).right_sidebar_open
+       && List.map (fun (item : Sidebar_state.item) -> item.title, item.collapsed) (items ())
+          = ["Pinned during refresh", false; "Second pinned query", false]
+       && (List.hd (items ())).Sidebar_state.key = search_key);
+    let saved_titles () =
+      List.map (fun item -> Wire.map_get_string item "title")
+        (Sidebar_state.saved_sidebar_items (Sidebar_state.saved_right_sidebar ())) in
+    let promoted = [Some "Pinned during refresh"; Some "Second pinned query"] in
+    let saved_after_pin = saved_titles () in
+    let* () = settle 8 in
+    let repin_payload = List.hd (List.rev !payloads) in
+    let* () = restore true repin_payload in
+    let saved_after_undo = saved_titles () in
+    let* () = restore false repin_payload in
+    check "The saved pane order follows re-pinning, Undo and Redo"
+      (saved_after_pin = promoted && saved_after_undo = List.rev promoted
+       && saved_titles () = promoted);
     Sidebar_state.clear_items st;
     let page = Option.get (Sidebar_state.static_item "page-missing" "page" "Missing") in
     let page = {page with Sidebar_state.uuid=Some "missing"} in
