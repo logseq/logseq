@@ -3940,6 +3940,41 @@ CAMLprim value logseq_native_default_browser_path(value unit_v) {
   CAMLreturn(Val_none);
 }
 
+CAMLprim value logseq_native_open_blank_browser(value unit_v) {
+  (void)unit_v;
+#if defined(__linux__)
+  typedef struct _GAppInfo GAppInfo;
+  typedef struct _GAppLaunchContext GAppLaunchContext;
+  typedef struct _GError GError;
+  typedef struct _GList {
+    void *data;
+    struct _GList *next, *prev;
+  } GList;
+
+  static void *gio = NULL;
+  if (gio == NULL) gio = dlopen("libgio-2.0.so.0", RTLD_NOW | RTLD_LOCAL);
+  if (gio == NULL) return Val_false;
+
+  GAppInfo *(*default_app)(const char *) =
+    dlsym(gio, "g_app_info_get_default_for_uri_scheme");
+  int (*launch_uris)(GAppInfo *, GList *, GAppLaunchContext *, GError **) =
+    dlsym(gio, "g_app_info_launch_uris");
+  void (*unref)(void *) = dlsym(gio, "g_object_unref");
+  if (!default_app || !launch_uris || !unref) return Val_false;
+
+  /* Resolve the browser by HTTPS, then give it the browser-internal URI. */
+  GAppInfo *browser = default_app("https");
+  if (browser == NULL) return Val_false;
+  char blank[] = "about:blank";
+  GList uris = { .data = blank };
+  int opened = launch_uris(browser, &uris, NULL, NULL);
+  unref(browser);
+  return Val_bool(opened);
+#else
+  return Val_false;
+#endif
+}
+
 CAMLprim value logseq_native_reduced_motion(value unit_v) {
   (void)unit_v;
 #ifdef __APPLE__

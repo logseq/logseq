@@ -23,6 +23,12 @@ let register_font_directories = List.iter register_font_directory
 module Shell = struct
   include Lui_shell_linux
 
+  external open_blank_browser : unit -> bool = "logseq_native_open_blank_browser"
+
+  let open_url = function
+    | "about:blank" -> open_blank_browser ()
+    | url -> Lui_shell_linux.open_url url
+
   external clipboard_read_sdl : string -> string option = "logseq_native_clipboard_read_sdl"
   external clipboard_read_text_sdl : unit -> string option = "logseq_native_clipboard_read_text_sdl"
   external clipboard_write_text_sdl : string -> bool = "logseq_native_clipboard_write_text_sdl"
