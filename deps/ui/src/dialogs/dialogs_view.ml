@@ -346,6 +346,16 @@ let pdf_asset_view (form : Dialogs_state.pdf_asset_form) : t =
   in
   node)
 
+let tag_view (tag : Dialogs_state.tag) : t =
+  Ui_components.dialog ~key:("tag-dialog-" ^ tag.uuid) ~padding:32
+    ~style_class:"ls-dialog-block"
+    ~on_dismiss:Dialogs_state.close_tag
+    [ column ~gap:16
+        [ heading ~level:`h1 ~value:tag.title []
+        ; Properties_area.tag_dialog_area ~scope:"tag-dialog"
+            ~uuid:tag.uuid ~title:tag.title ]
+    ; dialog_close ~key:"tag-dialog-close" Dialogs_state.close_tag ]
+
 let render (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   Dialogs_state.ensure ctx;
@@ -362,6 +372,7 @@ let render (ms : Model.t Signal.signal) : t =
         | Dialogs_state.Pdf_asset -> Dialogs_state.close_pdf_asset ()
         | Dialogs_state.Ui_request -> Dialogs_state.close_top ()
         | Dialogs_state.Docinfo -> Dialogs_state.close_docinfo ()
+        | Dialogs_state.Tag -> Dialogs_state.close_tag ()
       in
       (match layer with
       | Dialogs_state.Named name -> dialog_view name ms
@@ -386,6 +397,11 @@ let render (ms : Model.t Signal.signal) : t =
             (fun d -> match d.Dialogs_state.docinfo with
               | Some di -> docinfo_view di
               | None -> Logseq_el.nothing) ds
+      | Dialogs_state.Tag ->
+          reactive ~equal:(fun a b -> a.Dialogs_state.tag = b.Dialogs_state.tag)
+            (fun d -> match d.Dialogs_state.tag with
+            | Some tag -> tag_view tag
+            | None -> Logseq_el.nothing) ds
       | Dialogs_state.Confirm | Dialogs_state.Ui_request ->
           let view = match layer with
             | Dialogs_state.Confirm ->

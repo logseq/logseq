@@ -1028,14 +1028,14 @@ let bidi_area (p : Model.page) : t =
 (* cljs page.cljs sidebar-page-properties: tag/class pages DO mount the
    area here; a non-class page with no rows renders only the "Add
    property" button (no .ls-properties-area) *)
-let sidebar_area ~scope ~uuid ~db_id ~title ~is_tag : t =
+let compact_page_area ~tag_dialog ~scope ~uuid ~db_id ~title ~is_tag : t =
  Lui_elements.scoped (fun context ->
-  let key = "sb:" ^ uuid in
+  let key = (if tag_dialog then "tag-dialog:" else "sb:") ^ uuid in
   let st =
     S.area_state context ~key ~fetch:(fun publish ->
         let* wire =
-          D.display_props ~page_title:false ~tag_dialog:false
-            ~sidebar:true ~show_hidden:!S.show_hidden (D.uuid_ref uuid)
+          D.display_props ~tag_dialog
+            ~sidebar:(not tag_dialog) ~show_hidden:!S.show_hidden (D.uuid_ref uuid)
         in
         let rows, hidden = D.split_display wire in
         let rows = List.filter is_panel_row rows in
@@ -1090,6 +1090,11 @@ let sidebar_area ~scope ~uuid ~db_id ~title ~is_tag : t =
                       ~owner_title:title ]))
        )
        (Signal.value st)))
+
+let sidebar_area = compact_page_area ~tag_dialog:false
+
+let tag_dialog_area ~scope ~uuid ~title =
+  compact_page_area ~tag_dialog:true ~scope ~uuid ~db_id:None ~title ~is_tag:true
 
 (* A remove-block-property op commits in the worker before the debounced
    sync-db-changes refresh (~150ms) reaches the views, so an sdk caller

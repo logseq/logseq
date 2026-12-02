@@ -1422,14 +1422,13 @@ let create_page st title =
           st.svs.Svs.set_timeout (fun () -> st.svs.Svs.append_block ()) 0);
       goto_page st repo uuid)
 
-(* cljs cmdk "#tag" create: <create-class! without redirect, then the
-   tag dialog opens — there is no tag dialog surface, so navigate to the
-   new class page instead *)
 let create_tag st title =
   apply_create st
     (st.svs.Svs.create_class_op title)
     "cmdk create-tag failed"
-    (fun repo uuid -> goto_page st repo uuid)
+    (fun repo uuid ->
+      if st.svs.Svs.repo () = Some repo then
+        st.svs.Svs.open_tag_dialog ~uuid ~title)
 
 (* cljs developer/validate-db only invokes the worker; success/error
    toasts come from the worker :notification broadcast (same English
