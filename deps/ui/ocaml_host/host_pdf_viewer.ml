@@ -2405,7 +2405,7 @@ let activate_toolbar_action ~repaint store ~scale ~frame ~node_id:id ~instance ~
       repaint id
   | _ -> ()
 
-let pdf_shortcuts = ["pdf/next-page"; "pdf/previous-page"; "pdf/close"]
+let pdf_shortcuts = ["pdf/next-page"; "pdf/previous-page"; "pdf/close"; "pdf/find"]
 
 let scroll_document id attrs state geom ~dx ~dy =
   let current_attrs = zoom_attrs state attrs in
@@ -2459,8 +2459,12 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
           | Prefix -> None
           | Command command ->
               Editor_keys.cancel_pending_chord ();
-              if command = "pdf/close" then emit_fields id attrs "pdf-close" []
-              else step_page id state attrs (if command = "pdf/next-page" then 1 else -1);
+              (match command with
+               | "pdf/close" -> emit_fields id attrs "pdf-close" []
+               | "pdf/find" ->
+                   let frame = rect_of id in
+                   toggle_panel id attrs (pdf_context scale frame) frame "search"
+               | _ -> step_page id state attrs (if command = "pdf/next-page" then 1 else -1));
               Some ()))
     | _ -> false
   in
@@ -2530,14 +2534,6 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
             run_menu_action store id "copy-text" ~menu menu.hl_id;
             Some ()
         | _ -> None)
-  | Lui_window.Input.Key_down (Lui_window.Input.Other scancode, mods, false)
-    when Lui_window.Input.char_of_scancode scancode = Some 'f'
-         && mods.alt && not (mods.ctrl || mods.shift || mods.meta)
-         && not editable ->
-      handle (fun id attrs ->
-        let frame = rect_of id in
-        toggle_panel id attrs (pdf_context scale frame) frame "search";
-        Some ())
   | _ -> false
 
 let handle_pointer_press ~hit_path =

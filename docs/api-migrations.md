@@ -227,6 +227,9 @@ preserves the current page if there is no adjacent page in that direction.
 Close PDF also follows the saved binding. Alt+X (Option+X on macOS) defaults
 to the same action as the Close button and publishes the existing
 `pdf-close` event. For example, `{:pdf/close []}` disables the shortcut.
+PDF Find follows the saved `pdf/find` binding and toggles the finder through
+the existing `pdf-panel` event. Alt+F (Option+F on macOS) is the default.
+For example, `{:pdf/find ["alt+j"]}` rebinds it and `{:pdf/find []}` disables it.
 Editable fields and active modal dialogs keep keyboard input.
 A PDF shortcut prefix can also begin a global shortcut. With Next Page
 bound to `g PageDown`, `g h` can still navigate Home. A completed PDF
