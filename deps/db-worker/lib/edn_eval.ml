@@ -1864,10 +1864,20 @@ let function_macro_rows ~property_title ~property_ref_content rows =
 let eval_function_macro rows source =
   let env = env_create None in
   env_bind env "result" (V (Vector rows));
-  let sum items = apply_rt (eval_form env (Symbol "+")) (elems_of_rt items) in
-  env_bind env "sum" (Fn (function [ items ] -> sum items | _ -> eval_error "sum wants one collection"));
+  let numeric = function V Nil -> V (Int64 0L) | value -> value in
+  (* The ClojureScript helpers coerce nil in arithmetic. Unary + returns
+     its argument unchanged, so a single nil is still a nil sum. *)
+  let sum = function
+    | [ value ] -> value
+    | values -> apply_rt (eval_form env (Symbol "+")) (List.map numeric values)
+  in
+  env_bind env "sum" (Fn (function
+      | [ items ] -> sum (elems_of_rt items)
+      | _ -> eval_error "sum wants one collection"));
   env_bind env "average" (Fn (function
-      | [ items ] -> V (Float (num_of (sum items) /. float_of_int (List.length (elems_of_rt items))))
+      | [ items ] ->
+          let values = elems_of_rt items in
+          V (Float (num_of (numeric (sum values)) /. float_of_int (List.length values)))
       | _ -> eval_error "average wants one collection"));
   let properties = List.map (function
       | Map [ _, Map kvs ] -> kvs

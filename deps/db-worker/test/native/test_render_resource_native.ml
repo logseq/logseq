@@ -689,9 +689,12 @@ let test_query_macro_property_aggregates () =
     (Printf.sprintf
        "[{:db/ident :user.property/Number :db/valueType :db.type/ref
           :db/cardinality :db.cardinality/one :logseq.property/type :number}
+         {:db/ident :user.property/Decimal :db/valueType :db.type/ref
+          :db/cardinality :db.cardinality/one :logseq.property/type :number}
          {:db/id -1 :logseq.property/value 12}
          {:db/id -2 :logseq.property/value 8}
-         {:block/uuid %s :user.property/Number -1}
+         {:db/id -3 :logseq.property/value 12.5}
+         {:block/uuid %s :user.property/Number -1 :user.property/Decimal -3}
          {:block/uuid %s :user.property/Number -2}]"
        (quid (u "resource-block")) (quid (u "reference-block")));
   let resource_key =
@@ -702,7 +705,8 @@ let test_query_macro_property_aggregates () =
              ; kw "function-macros",
                Wire.Array
                  (List.map (fun x -> Wire.String x)
-                   [ "(sum :Number)"; "{:total (sum :Number)}"; "#{(sum :Number)}" ]) ] ]
+                   [ "(sum :Number)"; "{:total (sum :Number)}"; "#{(sum :Number)}"
+                   ; "(sum :Decimal)"; "(average :Decimal)" ]) ] ]
   in
   let r = call_resource (db_of conn) resource_key in
   let check_result r expr expected =
@@ -714,6 +718,11 @@ let test_query_macro_property_aggregates () =
   check_result r "(sum :Number)" (Wire.Int 20);
   check_result r "{:total (sum :Number)}" (Wire.Map [ kw "total", Wire.Int 20 ]);
   check_result r "#{(sum :Number)}" (Wire.Set [ Wire.Int 20 ]);
+  let row_count = Option.fold ~none:0 ~some:(fun rows -> List.length (Wire.as_seq rows))
+      (get_in r.value [ kw "rows" ]) in
+  check "query includes rows without Decimal" (row_count > 1);
+  check_result r "(sum :Decimal)" (Wire.Float 12.5);
+  check_result r "(average :Decimal)" (Wire.Float (12.5 /. float_of_int row_count));
   let advanced = call_resource (db_of conn)
       (wire_of_edn
          "[:query {:kind :datalog
