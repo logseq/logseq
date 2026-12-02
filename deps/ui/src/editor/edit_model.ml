@@ -271,20 +271,37 @@ let cp_class u s i =
     | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' -> Word
     | _ -> Punct
 
-let word_right u s off =
+let is_hard_break s i = s.[i] = '\n' || s.[i] = '\r'
+
+let skip_word_spaces ~stop_at_line_end u s off =
   let n = String.length s in
-  let rec skip_spaces i =
-    if i < n && cp_class u s i = Space then skip_spaces (i + cp_len u s i)
+  let rec skip i =
+    if i < n && cp_class u s i = Space
+       && not (stop_at_line_end && is_hard_break s i)
+    then skip (i + cp_len u s i)
     else i
   in
-  let i = skip_spaces off in
+  skip off
+
+let word_right ?(skip_trailing_space = false) u s off =
+  let n = String.length s in
+  let i =
+    if skip_trailing_space then off else skip_word_spaces ~stop_at_line_end:false u s off in
   if i >= n then n
+  (* Word-start movement treats each hard line ending as its own stop. *)
+  else if skip_trailing_space && is_hard_break s i then
+    if s.[i] = '\r' && i + 1 < n && s.[i + 1] = '\n' then i + 2 else i + 1
   else
     let cls = cp_class u s i in
     let rec go j =
-      if j < n && cp_class u s j = cls then go (j + cp_len u s j) else j
+      if j < n && cp_class u s j = cls
+         && not (skip_trailing_space && is_hard_break s j)
+      then go (j + cp_len u s j)
+      else j
     in
-    go i
+    let stop = go i in
+    if skip_trailing_space then skip_word_spaces ~stop_at_line_end:true u s stop
+    else stop
 
 let word_left u s off =
   let rec skip_spaces i =
@@ -623,7 +640,7 @@ let delete_word_forward m =
 type dir =
   | Left | Right | Up | Down
   | Home | End | Doc_start | Doc_end
-  | Word_left | Word_right
+  | Word_left | Word_right | Next_word_start
 
 let move_target m d ~extend =
   match d with
@@ -639,6 +656,7 @@ let move_target m d ~extend =
       | _ -> next_caret_off m.units m.source m.caret)
   | Word_left -> word_left m.units m.source m.caret
   | Word_right -> word_right m.units m.source m.caret
+  | Next_word_start -> word_right ~skip_trailing_space:true m.units m.source m.caret
   | Home -> fst (line_bounds m)
   | End -> snd (line_bounds m)
   | Doc_start -> 0
@@ -652,9 +670,19 @@ let clear_vertical_goal m =
 let set_vertical_goal m x = { m with vertical_goal_x = Some x }
 
 let move m d ~extend =
+  let target = clamp_caret m.units m.source (move_target m d ~extend) in
   let caret =
-    snap_ref m (clamp_caret m.units m.source (move_target m d ~extend))
-      ~forward:(match d with Right | Word_right | End | Doc_end | Down -> true | _ -> false)
+    snap_ref m target
+      ~forward:(match d with
+        | Right | Word_right | Next_word_start | End | Doc_end | Down -> true
+        | _ -> false)
+  in
+  (* Snapping past a collapsed reference can expose a new separator. *)
+  let caret =
+    match d with
+    | Next_word_start when caret > target ->
+        skip_word_spaces ~stop_at_line_end:true m.units m.source caret
+    | _ -> caret
   in
   let anchor =
     if extend then Some (Option.value m.anchor ~default:m.caret)
