@@ -706,7 +706,8 @@ let test_query_macro_property_aggregates () =
                Wire.Array
                  (List.map (fun x -> Wire.String x)
                    [ "(sum :Number)"; "{:total (sum :Number)}"; "#{(sum :Number)}"
-                   ; "(sum :Decimal)"; "(average :Decimal)" ]) ] ]
+                   ; "(sum :Decimal)"; "(average :Decimal)"
+                   ; "(vector (min :Decimal) (max :Decimal))" ]) ] ]
   in
   let r = call_resource (db_of conn) resource_key in
   let check_result r expr expected =
@@ -723,6 +724,8 @@ let test_query_macro_property_aggregates () =
   check "query includes rows without Decimal" (row_count > 1);
   check_result r "(sum :Decimal)" (Wire.Float 12.5);
   check_result r "(average :Decimal)" (Wire.Float (12.5 /. float_of_int row_count));
+  check_result r "(vector (min :Decimal) (max :Decimal))"
+    (Wire.Array [ Wire.Nil; Wire.Float 12.5 ]);
   let advanced = call_resource (db_of conn)
       (wire_of_edn
          "[:query {:kind :datalog
