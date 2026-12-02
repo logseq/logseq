@@ -315,7 +315,7 @@ and on_type_chosen d name ty =
    centered-card variant *)
 let async_select ~placeholder ?(compact = false) ?(presentation = Sel.Standard) ?(multiple_choices = false) ?(clear_input_on_choice = false) ?(new_case_sensitive = false) ?new_option ?on_search ?selected_keys
     fetch : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let items_st : Sel.item list option Signal.state =
     Signal.state sched None
@@ -330,8 +330,7 @@ let async_select ~placeholder ?(compact = false) ?(presentation = Sel.Standard) 
         | None -> column ~gap:2 []
         | Some items ->
             Sel.view ~placeholder ~compact ~presentation ~multiple_choices ~clear_input_on_choice ~new_case_sensitive ?new_option ?on_search ?selected_keys items)
-     (Signal.value items_st))
-    context parent
+     (Signal.value items_st)))
 
 let prop_select_view d : t =
   row ~gap:0 ~cross:`start
@@ -361,7 +360,7 @@ let prop_select_view d : t =
      Js.Promise.resolve items)])]
 
 let type_select_view d name : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let expanded = Signal.state context.Lui_ui.ui_scheduler true in
   let collapse () = Runtime.signal_set expanded false in
   let dismiss _ = collapse () in
@@ -402,7 +401,7 @@ let type_select_view d name : t =
                        ~on_press:(fun _ -> collapse ();
                          on_type_chosen d name ty) [])
                    Properties_menu.type_names)) (Signal.value expanded) ]
-     ]) context parent
+     ]))
 
 let node_tags_view d prop : t =
   async_select ~placeholder:(I18n.t "property/choose-tags")
@@ -479,7 +478,7 @@ let value_items ?closed_values ~on_pick prop wire_values =
    generic select paths would write a text-block ref or entity id
    where the icon schema requires a {:type :id} map. *)
 let icon_value_view d : t =
- fun context parent ->
+ Lui_elements.scoped (fun _ ->
   Emoji_mart.install ();
   (Ui_components.with_props
      [Ui_components.Prop.font_size "1rem"; Ui_components.Prop.line_height "1.5"]
@@ -509,11 +508,10 @@ let icon_value_view d : t =
                             | Some c -> [ (W.Keyword "color", W.String c) ]
                             | None -> [])) in
                     Js.Promise.resolve ())
-               |> finish_write d)))
-    context parent
+               |> finish_write d))))
 
 let date_value_view d prop : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let alive=ref true in
   Signal.on_dispose context.Lui_ui.ui_scope (fun () -> alive:=false);
   let many = is_many prop in
@@ -553,10 +551,10 @@ let date_value_view d prop : t =
         ~on_value:write ~on_dismiss:dismiss
         ~on_clear:(fun () ->
           write (W.Keyword "logseq.property/empty-placeholder");
-          dismiss ())) (Signal.value loaded)) context parent
+          dismiss ())) (Signal.value loaded)))
 
 let value_edit_view d prop : t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   let ty = type_of prop in
   let selected = Signal.state context.Lui_ui.ui_scheduler [] in
   let origin = Runtime.repo (), Runtime.route () in
@@ -580,9 +578,9 @@ let value_edit_view d prop : t =
     after_write (D.batch_set_property ~block_uuids:(owners d) ~ident:(ident_of prop) ~value) in
   if not (List.mem ty ["checkbox"; "date"; "datetime"])
      && ident_of prop <> "logseq.property/icon" then ignore (read_selected ());
-  if ty = "date" || ty = "datetime" then date_value_view d prop context parent
+  if ty = "date" || ty = "datetime" then Lui_elements.mount context ?parent (date_value_view d prop)
   else if ty = "checkbox" then
-    (async_select ~placeholder:(I18n.t1 "property/set-placeholder" (title_of prop))
+    Lui_elements.mount context ?parent (async_select ~placeholder:(I18n.t1 "property/set-placeholder" (title_of prop))
       ~compact:(d.d_placement <> Centered)
       (if d.d_target.uuids <> [] then
          Js.Promise.resolve (List.map (fun (key, value) ->
@@ -597,9 +595,9 @@ let value_edit_view d prop : t =
        let checked = value = W.Bool true in
        Js.Promise.resolve
          [Sel.item ~checked (title_of prop)
-            (fun () -> write_prop_value d prop (Some (W.Bool (not checked))))]))) context parent
+            (fun () -> write_prop_value d prop (Some (W.Bool (not checked))))])))
   else if ident_of prop = "logseq.property/icon" then
-    icon_value_view d context parent
+    Lui_elements.mount context ?parent (icon_value_view d)
   else
     let placeholder = I18n.t1 "property/set-placeholder" (title_of prop) in
     let closed = Option.fold ~none:[] ~some:W.elems (D.getf prop "property/closed-values") in
@@ -646,14 +644,14 @@ let value_edit_view d prop : t =
                 ~new_block_id:(Ui_services.env_random_uuid ()) ())))
     in
     if closed <> [] then
-      (async_select ~placeholder ~compact:(d.d_placement <> Centered) ~selected_keys:(Signal.value selected)
+      Lui_elements.mount context ?parent (async_select ~placeholder ~compact:(d.d_placement <> Centered) ~selected_keys:(Signal.value selected)
         (let rec eligible_for values = function
           | [] -> Js.Promise.resolve values
           | block_uuid :: rest ->
               let* values = V.closed_values_for_owner ~block_uuid values in
               eligible_for values rest in
          let* eligible = eligible_for closed (owners d) in
-         Js.Promise.resolve (value_items ~closed_values:eligible ~on_pick prop []))) context parent
+         Js.Promise.resolve (value_items ~closed_values:eligible ~on_pick prop [])))
     else if List.mem ty [ "node"; "page"; "class"; "property"; "asset" ] then
       let initial, on_search =
         V.node_items_source ~block:(D.uuid_ref d.d_target.uuid)
@@ -662,21 +660,19 @@ let value_edit_view d prop : t =
       in
       (* cljs select-node: the same node picker as a value cell —
          left checkboxes for many-cardinality, viewport-bound results *)
-      (async_select ~placeholder ~presentation:Sel.Node_picker
+      Lui_elements.mount context ?parent (async_select ~placeholder ~presentation:Sel.Node_picker
          ~multiple_choices:(is_many prop) ~clear_input_on_choice:true
          ~selected_keys:(Signal.value selected)
          ?new_option:on_new
          ~on_search:(Some on_search) initial)
-        context parent
     else
-      (async_select ~placeholder ~compact:(d.d_placement <> Centered) ~selected_keys:(Signal.value selected)
+      Lui_elements.mount context ?parent (async_select ~placeholder ~compact:(d.d_placement <> Centered) ~selected_keys:(Signal.value selected)
          ?new_option:on_new
          (let* w =
             D.property_values ~property_ident:(ident_of prop)
               ~block:(D.uuid_ref d.d_target.uuid)
           in
-          Js.Promise.resolve (value_items ~on_pick prop (W.elems w))))
-        context parent
+          Js.Promise.resolve (value_items ~on_pick prop (W.elems w)))))
 
 let date_phase = function
   | Value_edit prop -> List.mem (type_of prop) ["date";"datetime"]
@@ -687,11 +683,11 @@ let icon_phase = function
   | Prop_select | Type_select _ | Node_tags _ -> false
 
 let with_phase d render : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let phase=Signal.state context.Lui_ui.ui_scheduler d.d_phase in
   d.d_phase_sig<-Some phase;
   Signal.on_dispose context.Lui_ui.ui_scope (fun () -> d.d_phase_sig<-None);
-  render (Signal.value phase) context parent
+  (render (Signal.value phase)))
 
 let dialog_content ?compact_width ~phase d : t =
   reactive (fun p ->
@@ -724,7 +720,7 @@ let dialog_content ?compact_width ~phase d : t =
    actions, properties-area buttons); without one it stays a centered
    card like cljs's unanchored command-palette fallback *)
 let view : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   open_scope := Some context.Lui_ui.ui_scope;
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
       match !open_scope with
@@ -783,8 +779,7 @@ let view : t =
                             ~value:(reactive (fun p -> if date_phase p then 0 else 8) phase)
                             (card [ dialog_content ~phase d ])))
                   ]))
-     (Signal.value s))
-    context parent
+     (Signal.value s)))
 
 (* ---------- open ---------- *)
 
@@ -808,7 +803,7 @@ let open_dialog ?on_close ?(remove = false) ?(phase = Prop_select) ?anchor targe
 (* Retain the popup under its trigger so both renderers track layout,
    scrolling and resizing without asynchronous rectangle polling. *)
 let trigger ~key ?margin_left ~remove ~target make_button : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let state = state_signal context.Lui_ui.ui_scheduler in
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
     match !current with
@@ -853,7 +848,7 @@ let trigger ~key ?margin_left ~remove ~target make_button : t =
                     ~on_dismiss:(fun _ -> close ()) [dialog_content ~compact_width:224 ~phase d])))
            | _ -> column ~gap:0 [])
          (Signal.value state)
-     ]) context parent
+     ]))
 
 (* anchored-open helper for click triggers: measure the element and
    open the popover at its bottom-left (base-ui align=start). On

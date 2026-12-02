@@ -81,7 +81,7 @@ let preview_link inner =
    (a.tag[data-ref][data-uuid][draggable] > span; link's
    .lui-link-content satisfies the child span) *)
 let page_link ~(tag : bool) ?label ?uuid_sig name : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let name = String.trim name in
   (* SwiftUI Link activation also comes from keyboard/accessibility actions,
      where there is no document click to resolve a placeholder href. *)
@@ -145,7 +145,7 @@ let page_link ~(tag : bool) ?label ?uuid_sig name : t =
                tag_style
                @ if u = "" then base else ("data-uuid", u) :: base)
              u_sig)
-           [])) context parent
+           [])))
 
 (* ---- pull memoization ----
    Every [[name]]/uuid anchor used to fire its own thread-api/pull per
@@ -462,18 +462,17 @@ let external_link href label_els =
    thread-api/pull — lazy: the anchor mounts empty and fills when the
    pull returns *)
 let block_ref_anchor uuid : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let st =
     uuid_meta_state context uuid ~fallback:(plain_ref_meta uuid false false) ()
   in
-  Ui_components.with_props
+  (Ui_components.with_props
     [ Ui_components.Prop.position `relative ]
     (link ~url:"#" ~target:`self_ ~style_class:"page-ref"
        ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
        ~data_attrs:[ ("data-ref", uuid); ("tabindex", "0") ]
        ~text:(reactive (fun meta -> meta.title) (Signal.value st))
-       [] )
-    context parent
+       [] )))
 
 let block_ref uuid =
   D.el ~tag:"span" ~style_class:"page-reference"
@@ -486,16 +485,15 @@ let block_ref uuid =
    bitmap can provide the same intrinsic measurement. *)
 let image_el ~src ~alt =
   let src = Platform.media_url src in
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   if Lui_ui.host context = Lui_protocol.GenericHost then
-    (box ~style_class:"asset-container image normalize"
+    Lui_elements.mount context ?parent (box ~style_class:"asset-container image normalize"
        [ Ui_components.with_props
            [Ui_components.Prop.display `inline_flex; Ui_components.Prop.overflow `hidden]
            (row ~corner_radius:4 ~cross:`start
               [image ~url:src ~alt ~loading:`lazy_ ~referrer_policy:`no_referrer []]) ])
-      context parent
   else
-    (D.el ~tag:"div" ~style_class:"asset-container image normalize"
+    Lui_elements.mount context ?parent (D.el ~tag:"div" ~style_class:"asset-container image normalize"
        [ Ui_components.with_props
            [Ui_components.Prop.display `inline_flex; Ui_components.Prop.overflow `hidden]
            (row ~corner_radius:4 ~cross:`start
@@ -503,8 +501,7 @@ let image_el ~src ~alt =
                  ~attrs:
                    [ ("src", src); ("alt", alt); ("loading", "lazy")
                    ; ("referrerpolicy", "no-referrer") ]
-                 []]) ])
-      context parent
+                 []]) ]))
 
 (* cljs asset-link pdf branch: a ![alt](x.pdf) embed renders
    a.asset-ref.is-pdf whose click opens the in-app pdf viewer — an
@@ -575,9 +572,9 @@ let seconds_display seconds =
    seconds->display label; the click handler lives in Render_libs
    (delegated el_closest a.youtube-timestamp) *)
 let timestamp_el seconds : t =
- fun context parent ->
+ Lui_elements.scoped (fun _ ->
   Render_libs.ensure ();
-  Ui_components.with_props
+  (Ui_components.with_props
     [ ( Ui_components.Prop.hover_foreground
           "var(--lx-accent-12, var(--ls-link-text-hover-color))" ) ]
     (link ~url:"#" ~target:`self_ ~style_class:"youtube-timestamp"
@@ -591,8 +588,7 @@ let timestamp_el seconds : t =
         ~name:(`app "youtube-timestamp-icon") ~point_size:20 []
     ; text ~key:"ytl" ~style_class:"youtube-timestamp-label"
         ~value:(seconds_display seconds)
-        [] ])
-    context parent
+        [] ])))
 
 (* emphasis is a logseq-<tag> host, not text ~as_: its children are the
    parsed run and may carry logseq-* nodes (emoji/katex/link labels),
@@ -672,14 +668,14 @@ let cloze_answer_cue arg_str =
 
 (* {{cloze answer\\cue}} — activation toggles the cue and the inline answer. *)
 let cloze_el answer cue : t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   let open_ = Signal.state context.Lui_ui.ui_scheduler !cloze_reveal_all in
   let revealed = Signal.value open_ in
   let native = Lui_ui.host context = Lui_protocol.GenericHost in
   let activate () = Runtime.signal_set open_ (not (Runtime.signal_get open_)) in
   let hidden_text = match cue with Some c -> "(" ^ c ^ ")" | None -> "[...]" in
   let node =
-    Ui_parts.class_signal revealed
+    Lui_elements.mount context ?parent (Ui_parts.class_signal revealed
       (fun is_open -> if is_open then "cloze cloze-revealed" else "cloze")
       (text
          ?on_press:(if native then Some activate else None)
@@ -693,8 +689,7 @@ let cloze_el answer cue : t =
              (fun is_open ->
                if is_open then text (D.txt "[" :: answer @ [ D.txt "]" ])
                else D.txt hidden_text)
-             revealed ])
-      context parent
+             revealed ]))
   in
   let id = "cloze-" ^ string_of_int node in
   Lui_ui.string_property context node Lui_protocol.AccessibilityIdentifier id;
@@ -709,7 +704,7 @@ let cloze_el answer cue : t =
                  (target.closest "a, button, .is-pdf"))
         | _ -> false)
       activate;
-  node
+  node)
 
 (* ---------- macros ---------- *)
 
@@ -1217,7 +1212,7 @@ let video_embed_parent_width ~uuid ~macro_name ~macro_id ~occurrence =
 let video_embed_shell ~macro_name ~macro_id ~uuid ~arguments ~occurrence
     ?width inner =
   let initial_w = max 160 (Option.value ~default:560 width) in
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let width_state = Signal.state context.Lui_ui.ui_scheduler initial_w in
   let width_s = Signal.value width_state in
   let hovered = Signal.state context.Lui_ui.ui_scheduler false in
@@ -1351,8 +1346,7 @@ let video_embed_shell ~macro_name ~macro_id ~uuid ~arguments ~occurrence
                    hover_s resizing_s)
                  []
              ]
-         ] ])
-    context parent
+         ] ]))
 
 (* cljs macro-video-cp: provider-hint names accept bare ids; {{video}}
    requires a real URL — the warning text is literally "{{video …}}" *)
@@ -1684,9 +1678,9 @@ let hiccup_dimension attrs style name =
    through the typed image kind so the native host performs its normal
    fetch/decode, intrinsic measurement, and explicit geometry layout. *)
 let hiccup_img_el ~cls ~attrs : t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   if Lui_ui.host context <> Lui_protocol.GenericHost then
-    (D.el ~tag:"img" ~style_class:cls ~attrs []) context parent
+    Lui_elements.mount context ?parent (D.el ~tag:"img" ~style_class:cls ~attrs [])
   else
     let raw_src = List.assoc_opt "src" attrs in
     let alt = List.assoc_opt "alt" attrs in
@@ -1705,9 +1699,8 @@ let hiccup_img_el ~cls ~attrs : t =
       | _ -> None
     in
     let media_src = Option.map Platform.media_url raw_src in
-    (image ?width ?height ?url:media_src ?alt ?loading ?referrer_policy
-       ~style_class:cls [])
-      context parent
+    Lui_elements.mount context ?parent (image ?width ?height ?url:media_src ?alt ?loading ?referrer_policy
+       ~style_class:cls []))
 
 let rec hiccup_node spec rest =
   let tag, spec_id, spec_cls = split_tag_spec spec in
@@ -2123,21 +2116,20 @@ and page_ref ?(tag = false) ?label ~refs ~self ?(table = false) name =
     else resolved_ref ?label ~refs ~self ~table name
   else
     (* cljs data-ref is the resolved entity uuid, not the written name *)
-    fun context parent ->
+    Lui_elements.custom (fun context parent ->
     let st = name_uuid_state context name in
     let uuid_sig = (Signal.value st) in
     if tag then
-      preview_link (page_link ~tag:true ~uuid_sig name) context parent
+      Lui_elements.mount context ?parent (preview_link (page_link ~tag:true ~uuid_sig name))
     else
       let model_source = Runtime.model_signal () in
-      D.el ~tag:"span" ~style_class:"page-reference"
+      Lui_elements.mount context ?parent (D.el ~tag:"span" ~style_class:"page-reference"
         ~attrs_signal_v:
           (Logseq_el.attrs_signal uuid_sig
              (fun u -> [ ("data-ref", if u = "" then name else u) ]))
         [ bracket_if_shown model_source "[["
         ; preview_link (page_link ~tag:false ?label ~uuid_sig name)
-        ; bracket_if_shown model_source "]]" ]
-        context parent
+        ; bracket_if_shown model_source "]]" ]))
 
 (* [[uuid]] — resolved via thread-api/pull.  cljs drops the
    .page-reference chrome when the uuid does not resolve: the row is just
@@ -2145,7 +2137,7 @@ and page_ref ?(tag = false) ?label ~refs ~self ?(table = false) name =
    pages render their title as plain text; block titles are re-parsed
    with the ref chain extended. *)
 and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let st =
     uuid_meta_state context uuid ~fallback:(plain_ref_meta "" true false)
       ~miss:(Some (plain_ref_meta uuid true false)) ()
@@ -2227,12 +2219,11 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
             ; ("style", "border-radius:4px;transition:background 0.15s")
             ]
           children)
-    (Signal.value st))
-    context parent
+    (Signal.value st)))
 
 (* #[[uuid]] — same lazy resolution, rendered as a .tag anchor *)
 and resolved_tag_ref ~refs ~self uuid : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   ignore (refs, self);
   let st =
     uuid_meta_state context uuid ~fallback:(plain_ref_meta uuid false false) ()
@@ -2248,8 +2239,7 @@ and resolved_tag_ref ~refs ~self uuid : t =
            ; ("data-ref", String.lowercase_ascii n) ])
          title_sig)
     [ text ~value:(reactive (fun meta -> "#" ^ meta.title) title_sig)
-        ~foreground:Ui_components.tag_link_foreground [] ])))
-    context parent
+        ~foreground:Ui_components.tag_link_foreground [] ]))))
 
 and macro_warning_el value =
   (* cljs emits div.warning: a block box even inside inline title flow.
@@ -2359,7 +2349,7 @@ and zotero_open_button full_path =
     []
 
 and zotero_imported_file_el arguments : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let config_sig = zotero_config_sig context in
   (reactive
      (fun config ->
@@ -2375,11 +2365,10 @@ and zotero_imported_file_el arguments : t =
                       (zotero_join (zotero_join (zotero_join directory "storage") item_key) filename))
            | _ -> zotero_warning_el (U.t "zotero/imported-file-warning"))
        | _ -> D.txt "")
-     config_sig)
-    context parent
+     config_sig))
 
 and zotero_linked_file_el arguments : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let config_sig = zotero_config_sig context in
   (reactive
      (fun config ->
@@ -2397,8 +2386,7 @@ and zotero_linked_file_el arguments : t =
                else zotero_open_button (zotero_file_url (zotero_join directory leaf))
            | _ -> zotero_warning_el (U.t "zotero/linked-file-warning"))
        | _ -> D.txt "")
-     config_sig)
-    context parent
+     config_sig))
 
 and macro_el ~refs ~self ?(table = false) ?(video_occurrence = 0) body =
   let name, arg_str = macro_args body in
@@ -2454,7 +2442,7 @@ and macro_el ~refs ~self ?(table = false) ?(video_occurrence = 0) body =
    :macros render their expanded content through the inline renderer;
    unknown names keep the literal {{name args}} inside a warning *)
 and macro_else_el ~refs ~self ~table name arguments : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let ms_sig = macros_sig context in
   (reactive
      (fun ms ->
@@ -2473,8 +2461,7 @@ and macro_else_el ~refs ~self ~table name arguments : t =
                      , U.tf "block.macro/unsupported-name" [ name ] ) ]
                  ~text:(macro_to_text name arguments)
                  [] ])
-     ms_sig)
-    context parent
+     ms_sig))
 
 (* [:tag {:attrs} children] — cljs Inline_Hiccup; the tag is checked
    against the raw-html whitelist before the vector is read *)
@@ -2546,9 +2533,9 @@ and try_hash ~refs ~self s i =
       else
         let name = sub raw 0 k in
         let link : t =
-         fun context parent ->
+         Lui_elements.scoped (fun context ->
           let st = name_uuid_state context name in
-          page_link ~tag:true ~uuid_sig:(Signal.value st) name context parent
+          (page_link ~tag:true ~uuid_sig:(Signal.value st) name))
         in
         Some (preview_link link, k + 1, Rs_atomic ("#" ^ name, "ed-tag"))
 

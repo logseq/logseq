@@ -95,7 +95,7 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
     ?(clear_input_on_choice = false) ?(multiple_choices = false)
     ?(show_empty_result = true) ?(new_case_sensitive = false) ?new_option ?selected_keys ?(on_enter_text = None)
     ?(on_search = None) items : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let node_picker = presentation = Node_picker in
   let property_name = presentation = Property_name in
@@ -350,5 +350,4 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
          ~on_submit:(fun _ -> pick ())
          [])
      ; list_view
-     ]))
-    context parent
+     ])))

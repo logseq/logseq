@@ -43,14 +43,15 @@ let keychain_sequence = ref 0
 let keychain_pending :
     (string, string * (string option -> unit) * (exn -> unit)) Hashtbl.t = Hashtbl.create 4
 
-let secret_operation ~operation ~service ~account ?value () =
+let secret_operation ~operation ~service ~account ?(interactive = true) ?value () =
   incr keychain_sequence;
   let id = string_of_int !keychain_sequence in
   Js.Promise.make (fun ~resolve ~reject ->
       Hashtbl.add keychain_pending id (operation, resolve, reject);
       let fields =
         [ "request-id", `String id; "operation", `String operation;
-          "service", `String service; "account", `String account ]
+          "service", `String service; "account", `String account;
+          "interactive", `Bool interactive ]
         @ (match value with Some v -> [ "value", `String v ] | None -> [])
       in
       try request_host "keychain" (Yojson.Safe.to_string (`Assoc fields))
@@ -112,7 +113,7 @@ let auth_json tokens = `Assoc (List.map (fun (key, value) -> key, `String value)
 
 let restore_auth () =
   (let* stored = secret_operation ~operation:"get" ~service:auth_service
-      ~account:auth_account () in
+      ~account:auth_account ~interactive:false () in
   load_state ();
   let* tokens = match stored with
     | Some text -> Js.Promise.resolve (parse_auth_record text)
@@ -121,7 +122,7 @@ let restore_auth () =
         if tokens = [] then Js.Promise.resolve []
         else
           let* _ = secret_operation ~operation:"set" ~service:auth_service ~account:auth_account
-              ~value:(Yojson.Safe.to_string (auth_json tokens)) () in
+              ~interactive:false ~value:(Yojson.Safe.to_string (auth_json tokens)) () in
           Js.Promise.resolve tokens in
   auth_managed := stored <> None || tokens <> []
     || not (List.exists (Hashtbl.mem ls) auth_token_keys);

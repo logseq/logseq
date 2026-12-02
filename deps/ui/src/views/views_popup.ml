@@ -188,7 +188,7 @@ let is_sub it = match it with MSub _ -> true | _ -> false
    parent handler delegates into the sub's (registered under its
    focusable index) so arrows/enter always hit the deepest menu. *)
 let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list) : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let mst = Signal.state sched { mf = -1; msub = -1; sub_focus = false; mcheck = [] } in
   let msig = (Signal.value (mst)) in
@@ -290,10 +290,10 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
            of the dropdown's default 0.25rem -0.25rem *)
         if String.starts_with ~prefix:"ls-property-dropdown" cls then
           Menu_item.separator ~key:(Printf.sprintf "%s-sep-%d" scope fidx)
-            ~mv:8 ~mh:0
+            ~mv:8 ~mh:0 ()
         else
           Menu_item.separator ~key:(Printf.sprintf "%s-sep-%d" scope fidx)
-            ~mv:4 ~mh:(-4)
+            ~mv:4 ~mh:(-4) ()
     | MCustom el -> el
     | MItem (label, on) ->
         cls_of "ui__dropdown-menu-item" fidx
@@ -360,8 +360,7 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
                              focus_row fidx))
                            children ])) ]))
   in
-  box ~key:(scope ^ "-items") (List.map view_of entries)
-    context parent
+  (box ~key:(scope ^ "-items") (List.map view_of entries)))
 
 let menu_level ~pid ~cls ~register items =
   menu_level_scoped ~scope:(Printf.sprintf "vp%d" pid) ~cls ~register ~on_back:None items
@@ -375,14 +374,13 @@ let show_menu ~(anchor : U.el) ?(align_end = false) ?(cls_prefix = "")
     let id = !next_id + 1 in
     ignore
       (push ~anchor:anchor_target
-         (fun context parent ->
-           anchored_popover ~key:(Printf.sprintf "vp-menu-%d" id) ~role:`menu
+         (Lui_elements.scoped (fun _ ->
+           (anchored_popover ~key:(Printf.sprintf "vp-menu-%d" id) ~role:`menu
              ~id:(Printf.sprintf "vp-menu-%d" id) ~anchor:(Target anchor_target) ~align_end ~card:true
              ~cls:(cls_prefix ^ "ui__dropdown-menu-content")
              ~on_dismiss:(fun _ -> close_entry id)
              [ menu_level ~pid:id ~cls:cls_prefix
-                 ~register:(register_key id) items ]
-             context parent))
+                 ~register:(register_key id) items ]))))
   end
 
 (* ---------- select-style search popup ---------- *)
@@ -412,7 +410,7 @@ let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
   let toggled_closed = toggle && close_if_anchor_open anchor_target in
   if not toggled_closed then close_all ();
   let id = !next_id + 1 in
-  let view context parent =
+  let view = Lui_elements.scoped (fun context ->
     let sched = context.Lui_ui.ui_scheduler in
     let source = items context in
     let query = Signal.state sched "" in
@@ -572,12 +570,12 @@ let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
     let role, padding, cls = match surface with
       | `menu -> `menu, 4, "ui__dropdown-menu-content"
       | `popover -> `dialog, 0, "ui__popover-content" in
-    anchored_popover ~key:("vpsel-p" ^ string_of_int id) ~role ~padding
+    (anchored_popover ~key:("vpsel-p" ^ string_of_int id) ~role ~padding
       ~id:("vpsel-p" ^ string_of_int id) ~anchor:(Target anchor_target) ~align_end ~card:true
       ?max_height_viewport:(if fit_results then Some 0.75 else None)
       ~cls:(cls ^ " " ^ wrap_cls)
       ~on_dismiss:(fun _ -> close_entry id)
-      [ wrap ] context parent
+      [ wrap ]))
   in
   if not toggled_closed then ignore (push ~anchor:anchor_target view)
 
@@ -598,7 +596,7 @@ let show_dialog ~headline ~(body : t list) ~on_confirm ?(confirm_label = (I.t "u
     ?(wide = false)
     () =
   let id = !next_id + 1 in
-  let view context parent =
+  let view = Lui_elements.scoped (fun _ ->
     let compact =
       Ui_components.with_props
         [
@@ -607,7 +605,7 @@ let show_dialog ~headline ~(body : t list) ~on_confirm ?(confirm_label = (I.t "u
           Ui_components.Prop.padding_horizontal 12;
         ]
     in
-    dialog ?width:(if wide then Some 768 else None)
+    (dialog ?width:(if wide then Some 768 else None)
       ~key:(Printf.sprintf "vp-dlg-%d" id)
       ~accessibility_identifier:(Printf.sprintf "vp-dlg-%d" id)
       ~style_class:"ls-dialog-generic" ~max_width:768 ~padding:24
@@ -652,8 +650,7 @@ let show_dialog ~headline ~(body : t list) ~on_confirm ?(confirm_label = (I.t "u
             ]);
         Ui_components.dialog_close ~key:"close" ~label:(I.t "ui/close")
           ~on_press:(fun _ -> close_entry id);
-      ]
-      context parent
+      ]))
   in
   push view
 
@@ -670,11 +667,11 @@ let show_custom ~(anchor : U.el) ?(align_end = false) ?owner_scope ?(toggle = fa
   if not toggled_closed then begin
     ignore
       (push ~anchor:anchor_target
-         (fun context parent ->
-           anchored_popover ~key:(Printf.sprintf "vp-c-%d" id)
+         (Lui_elements.scoped (fun _ ->
+           (anchored_popover ~key:(Printf.sprintf "vp-c-%d" id)
              ~id:(Printf.sprintf "vp-c-%d" id) ~anchor:(Target anchor_target) ~align_end ~cls ~card:true
              ~on_dismiss:(fun _ -> close_entry id)
-             [ content ] context parent));
+             [ content ]))));
     Option.iter (fun scope ->
       Signal.on_dispose scope (fun () ->
         ignore (U.timers_timeout (fun () ->
@@ -688,7 +685,6 @@ let show_custom ~(anchor : U.el) ?(align_end = false) ?owner_scope ?(toggle = fa
    entry's view. keyed keeps one stable subtree per popup id so a
    sibling opening/closing never remounts an open menu's state. *)
 let layer : t =
- fun context parent ->
-  keyed ~source:(stack_signal context.Lui_ui.ui_scheduler) ~key:(fun p -> p.p_id)
-    ~cmp:Int.compare ~mount:(fun p_s -> (get p_s).p_view)
-    context parent
+ Lui_elements.scoped (fun context ->
+  (keyed ~source:(stack_signal context.Lui_ui.ui_scheduler) ~key:(fun p -> p.p_id)
+    ~cmp:Int.compare ~mount:(fun p_s -> (get p_s).p_view)))

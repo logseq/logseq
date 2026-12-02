@@ -7,7 +7,7 @@ open Lui_elements
 module U = I18n
 
 let body (_ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   Quick_add_state.ensure ctx;
   Editor_state.ensure ctx;
   let blocks_sig =
@@ -86,4 +86,4 @@ let body (_ms : Model.t Signal.signal) : t =
               ] ]
       ]
   in
-  node ctx parent
+  node)

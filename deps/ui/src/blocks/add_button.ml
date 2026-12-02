@@ -36,8 +36,8 @@ let previous_blank ~scope blocks collapse =
 let el ?puuid ?(scope = "main") ?(library = false)
     ?previous_blank ?previous_blank_signal
     ~(flags : 'a -> (bool * bool) Signal.signal) () : t =
- fun context parent ->
-  if Ui_services.env_publishing () then Logseq_el.nothing context parent
+ Lui_elements.custom (fun context parent ->
+  if Ui_services.env_publishing () then Lui_elements.mount context ?parent Logseq_el.nothing
   else
     let fs = flags context in
     let previous =
@@ -46,7 +46,7 @@ let el ?puuid ?(scope = "main") ?(library = false)
       | None, Some source -> source
       | _ -> invalid_arg "Add_button.el requires exactly one previous_blank source"
     in
-    (Ui_parts.pressable
+    Lui_elements.mount context ?parent (Ui_parts.pressable
        ~on_press:(fun _ ->
          Editor_actions.append_block ?for_page:puuid ~scope ~library ())
        (Ui_parts.class_signal
@@ -93,5 +93,4 @@ let el ?puuid ?(scope = "main") ?(library = false)
                               ~corner_radius:999 ~opacity:1.
                               ~background:
                                 "var(--lx-gray-09, var(--ls-block-bullet-color))"
-                              [] ] ]) ] ]))))
-      context parent
+                              [] ] ]) ] ])))))

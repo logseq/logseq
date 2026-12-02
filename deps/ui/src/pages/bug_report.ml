@@ -78,7 +78,7 @@ let action_row description key action =
   row ~main:`space_between ~cross:`center ~margin_top:8
     [text ~width:0 ~grow:1. ~min_width:0 ~value:(t description) [];control key action]
 
-let result_view ~reset value context parent =
+let result_view ~reset value = Lui_elements.scoped (fun context ->
   let alive=ref true and pending=ref None in
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
     alive:=false;Option.iter Ui_task.cancel !pending);
@@ -96,7 +96,7 @@ let result_view ~reset value context parent =
     ignore (Ui_task.bind completed (fun ok ->
       if ok && !alive then Toast.success (t "bug-report.inspector/copied");
       Ui_task.resolve ())) in
-  column ~min_width:0
+  (column ~min_width:0
     [text ~value:(t "bug-report.inspector/clipboard-desc") [];
      action_row "bug-report.inspector/copy-desc" "bug-report.inspector/copy" copy;
      action_row "bug-report.inspector/create-issue-desc" "bug-report.inspector/create-issue" open_issue;
@@ -105,19 +105,19 @@ let result_view ~reset value context parent =
        ~foreground:"var(--lx-gray-12)"
        ~line_height:"1.45em" ~background:"var(--ls-secondary-background-color)" ~white_space:`pre_wrap
        [text ~as_:`Code ~font_size:"0.85em" ~accessibility_identifier:"clipboard-inspection-result"
-         ~value []]] context parent
+         ~value []]]))
 
-let inspector () context parent =
+let inspector () = Lui_elements.custom (fun context parent ->
   let result=Signal.state context.Lui_ui.ui_scheduler None in
   Signal.on_dispose context.Lui_ui.ui_scope (fun () -> Signal.dispose_signal (Signal.value result));
   let reset ()=Runtime.signal_set result None;Runtime.flush () in
-  let initial context parent =
+  let initial = Lui_elements.scoped (fun context ->
     Paste_capture.acquire ~scope:context.Lui_ui.ui_scope (fun event ->
       Runtime.signal_set result (Some (Json.stringify_pretty (snapshot_json (event.Ui_services.clipboard_snapshot ()))));
       Runtime.flush ());
     let shortcut=if Ui_services.env_is_mac () then {js|⌘+V|js} else "Ctrl+V" in
     let instructions=I18n.tf "bug-report.inspector/desc" [shortcut] |> String.split_on_char '\n' in
-    column ~min_width:0
+    (column ~min_width:0
       (List.map (fun line -> text ~text_alignment:`center ~value:line []) instructions @
        [Ui_components.with_props
          [Prop.font_size "14px";Prop.line_height "20px";Prop.padding_left 8;Prop.padding_right 12]
@@ -125,8 +125,7 @@ let inspector () context parent =
            ~placeholder:(t "bug-report.inspector/placeholder")
            ~accessibility_identifier:"clipboard-inspector-input" []);
         action_row "bug-report.inspector/tip" "bug-report.inspector/back"
-          (fun () -> navigate "#/bug-report")]) context parent in
-  body [row ~main:`center ~cross:`center ~gap:6 ~margin_bottom:16
+          (fun () -> navigate "#/bug-report")]))) in
+  Lui_elements.mount context ?parent (body [row ~main:`center ~cross:`center ~gap:6 ~margin_bottom:16
     [Icons.icon ~size:18. "clipboard";title "bug-report.inspector/title"];
-    reactive (function None -> initial | Some value -> result_view ~reset value) (Signal.value result)]
-    context parent
+    reactive (function None -> initial | Some value -> result_view ~reset value) (Signal.value result)]))

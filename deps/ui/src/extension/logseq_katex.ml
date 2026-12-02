@@ -40,7 +40,7 @@ let source_of_element (_ : Ui_services.el) : (string * bool) option = None
    class "initial", a generated #ls-katex-* id, and an .opacity-0 child
    holding the raw tex; render_libs resolves the mount by id. *)
 let el ?key ?display_row:(_ = false) ~block ~display ~tex () : Lui_elements.t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   Render_libs.ensure ();
   let id = "ls-katex-" ^ Ui_services.env_random_uuid () in
   Render_libs.katex_register_pending id display;
@@ -66,4 +66,4 @@ let el ?key ?display_row:(_ = false) ~block ~display ~tex () : Lui_elements.t =
     (StringValue "opacity-0");
   Lui_ui.extension_property context holder "text" (StringValue tex);
   Lui_ui.append context node holder;
-  node
+  node)

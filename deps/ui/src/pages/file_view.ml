@@ -37,7 +37,7 @@ let file_ext path =
   | None -> ""
 
 let controller ~repo ~path : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let content_st = Signal.state ctx.Lui_ui.ui_scheduler "" in
   let load_st = Signal.state ctx.Lui_ui.ui_scheduler Ui_effect.Loading in
   let debounced = Ui_services.timers_debounce 500 in
@@ -103,8 +103,7 @@ let controller ~repo ~path : t =
   (column ~key:"file" ~style_class:"ls-file-page page" ~padding:16 ~grow:1.
      [ heading ~key:"ft" ~level:`h1 ~value:path ~style_class:"page-title" []
      ; editor ()
-     ])
-    ctx parent
+     ]))
 
 let view ~path (ms : Model.t Signal.signal) : t =
   let identity (model : Model.t) =

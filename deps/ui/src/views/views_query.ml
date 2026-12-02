@@ -382,15 +382,15 @@ let save_src ?(after = fun () -> ()) inst src =
    contenteditable line and reports edits over cm-event; Enter/Escape
    preventDefault applies synchronously inside the adapter listener. *)
 let cm_host inst : Lui_elements.t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   let open_sig =
     Logseq_el.own ctx
       (Signal.map
          (fun s -> s.V.query_editor_open)
          (Signal.value (inst.V.st)))
   in
-  Lui_elements.if_ ~test:open_sig
-    (fun ctx parent ->
+  Lui_elements.mount ctx ?parent (Lui_elements.if_ ~test:open_sig
+    (Lui_elements.scoped (fun _ ->
       let cur =
         match parse_src_result (V.get inst).V.qsrc with
         | Ok (QDsl s) -> s
@@ -401,7 +401,7 @@ let cm_host inst : Lui_elements.t =
          eval immediately on input (the spec carries the source; it does
          not wait for the save to land) and persist on a debounce *)
       let autosave = Ui_services.timers_debounce 300 in
-      Logseq_codemirror.cm ~key:"cm" ~source_role:"query" ~value:cur
+      (Logseq_codemirror.cm ~key:"cm" ~source_role:"query" ~value:cur
         ~style_class:"CodeMirror"
         ~on_event:(fun ~name ~value ~key ->
           match (name, key) with
@@ -419,9 +419,7 @@ let cm_host inst : Lui_elements.t =
                 (V.ops ()).V.o_refresh_src inst src;
               save_src inst src
           | _ -> ())
-        ()
-        ctx parent)
-    ctx parent
+        ())))))
 
 (* toggle the raw-source editor for `inst` — called from the
    .ls-query-setting button in the query shell *)

@@ -112,7 +112,7 @@ let pw_input ?height ?label ctx ~key ~placeholder ~autofocus ~value ~on_enter =
     ]
 
 let view (r : Dialogs_state.ui_request) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let warn = Signal.state ctx.Lui_ui.ui_scheduler false in
   let pw1 = Signal.state ctx.Lui_ui.ui_scheduler "" in
   let pw2 = Signal.state ctx.Lui_ui.ui_scheduler "" in
@@ -127,7 +127,7 @@ let view (r : Dialogs_state.ui_request) : t =
   (* dialog kind supplies the card chrome; the ls-dialog-layer cover
      popover supplies the scrim and Escape dispatch *)
   (* Shared typed spacing and width also reach the native host. *)
-  Ui_components.dialog ~key:"e2ee-dlg" ~padding:16 ~gap:32 ~width:(fun _ -> 672.)
+  (Ui_components.dialog ~key:"e2ee-dlg" ~padding:16 ~gap:32 ~width:(fun _ -> 672.)
     ~style_class:("e2ee-password-modal-content" ^ extra)
     ~data_attrs:
       [ ("aria-modal", "true"); ("aria-labelledby", "ls-e2ee-title") ]
@@ -164,5 +164,4 @@ let view (r : Dialogs_state.ui_request) : t =
                      ~on_press:(fun _ -> Dialogs_state.close_top ()) [])
               ] ]
           )
-    ]
-    ctx parent
+    ]))

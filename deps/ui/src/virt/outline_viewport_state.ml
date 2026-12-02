@@ -372,11 +372,11 @@ let register_rows ctx state root =
 (* Register application row ownership before rendering ordinary row content.
    This is retained semantic context, never a DOM or native-control proof. *)
 let row_occurrence state ~key content : Lui_elements.t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   let root = match parent with Some root -> root | None -> invalid_arg "A projected row requires its root" in
   Hashtbl.replace state.occurrences root key;
   Signal.on_dispose ctx.Lui_ui.ui_scope (fun () -> Hashtbl.remove state.occurrences root);
-  content ctx parent
+  Lui_elements.mount ctx ?parent content)
 
 (* Keyed and reactive constructors, including their mount hooks, can run
    before the returned root is attached. Native promises run synchronously,

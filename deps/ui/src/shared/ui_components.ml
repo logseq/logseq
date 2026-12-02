@@ -51,11 +51,11 @@ module Prop = Ui_parts.Prop
    (overflow, shadow, cursor, user-select, font-* on container kinds).
    Same wrap pattern as Ui_parts.pressable. *)
 let with_props (binds : Prop.t list) (elem : t) : t =
- fun ctx parent ->
-  let node = elem ctx parent in
+ Lui_elements.custom (fun ctx parent ->
+  let node = Lui_elements.mount ctx ?parent elem in
   ignore (Ui_parts.standard_kind ctx node);
   List.iter (Prop.set ctx node) binds;
-  node
+  node)
 
 let block_bullet_color =
   "var(--lx-gray-08, var(--ls-block-bullet-color, var(--rx-gray-08)))"
@@ -185,10 +185,13 @@ let button_recipe make ?style ?key ?gap ?main ?cross ?grow ?padding ?padding_hor
   let corner_radius = default corner_radius 6 in
   let text_alignment = default text_alignment (if children=[] then `center else `start) in
   let transition = default transition "background-color 150ms, color 150ms" in
-  let defaults = Slot_style.make ~white_space:`nowrap ~cursor:`pointer ~user_select:`none
-    ~font_size:font ~line_height:line ~font_weight:500
-    ~hover_background:hover ~hover_foreground:hover_ink
-    ~disabled_opacity:0.5 ~pressed_opacity:pressed () in
+  let defaults =
+    Slot_style.merge
+      (Slot_style.make ~cursor:`pointer ~hover_background:hover ~hover_foreground:hover_ink
+         ~disabled_opacity:0.5 ~pressed_opacity:pressed ())
+      (Slot_style.merge
+         (Slot_style.typography ~user_select:`none ~font_size:font ~line_height:line ~font_weight:500 ())
+         (Slot_style.text_flow ~white_space:`nowrap ())) in
   let style = match style with None -> defaults | Some style -> Slot_style.merge defaults style in
   make ?style:(Some style)
       ?key ?gap ?main ?cross ?grow ?padding ?padding_horizontal
@@ -241,19 +244,19 @@ let tag_link_appearance ?(in_block = false) element =
 (* cljs keeps the right-sidebar toggle visible down to ~500px; LUI used
    the sm/640 breakpoint which hid it too early on narrow layouts. *)
 let header_right_sidebar_toggle element : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let viewport=Ui_services.viewport_width_signal ~scheduler:ctx.Lui_ui.ui_scheduler
     ~scope:ctx.Lui_ui.ui_scope in
-  Ui_parts.string_prop P.DisplayValue
-    ~value:(reactive (fun width -> if width>=500. then "contents" else "none") viewport)
-    (box ~key:"header-right-sidebar-toggle" [element]) ctx parent
+  (Ui_parts.string_prop P.DisplayValue
+       ~value:(reactive (fun width -> if width>=500. then "contents" else "none") viewport)
+       (box ~key:"header-right-sidebar-toggle" [element])))
 
 (* Exactly one leading toolbar is interactive: the open sidebar owns it,
    otherwise the detail header does. Only the native host reserves traffic lights.
    Native titlebar insets already include the post-light gap, so callers pass
    ~padding_horizontal:0 there; web keeps the default 8. *)
 let leading_toolbar ?safe_area_signal ?(padding_horizontal = 8) ~key ~in_sidebar
-    ~safe_area ~state ~is_open ~controls : t =
+    ~safe_area ~state ~is_open ~controls () : t =
   reactive
     ~equal:(fun a b -> is_open a = is_open b)
     (fun value ->
@@ -264,9 +267,9 @@ let leading_toolbar ?safe_area_signal ?(padding_horizontal = 8) ~key ~in_sidebar
       else spacer ~key:(key ^ "-empty") []) state
 
 let native_performance ~label ~unavailable ~idle ~measuring ~format_fps () : t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   match Ui_services.native_performance () with
-  | None -> box ~display:`contents [] ctx parent
+  | None -> Lui_elements.mount ctx ?parent (box ~display:`contents [])
   | Some service ->
     let sample = Signal.state ctx.Lui_ui.ui_scheduler (service.current ()) in
     let cancel = service.subscribe (fun value ->
@@ -274,7 +277,7 @@ let native_performance ~label ~unavailable ~idle ~measuring ~format_fps () : t =
       Ui_services.request_flush ()) in
     Signal.on_dispose ctx.Lui_ui.ui_scope cancel;
     let source = Signal.value sample in
-    row ~key:"native-performance" ~gap:8 ~cross:`center ~padding_horizontal:8
+    Lui_elements.mount ctx ?parent (row ~key:"native-performance" ~gap:8 ~cross:`center ~padding_horizontal:8
       [ text ~key:"fps" ~accessibility_identifier:"native-performance-fps"
           ~font_size:"0.875rem" ~line_height:"1.25rem" ~white_space:`nowrap
           ~value:(reactive (fun (value : Ui_services.native_performance_sample) ->
@@ -287,16 +290,16 @@ let native_performance ~label ~unavailable ~idle ~measuring ~format_fps () : t =
           ~accessibility_identifier:"native-performance-toggle"
           ~selected:(reactive (fun (value : Ui_services.native_performance_sample) -> value.panel_open) source)
           ~on_press:(fun _ -> service.toggle_panel ()) []
-      ] ctx parent
+      ]))
 
 (* Post-mount reactive binds (state channels + cursor on the cmdk item
    rows). *)
 let with_signal_props (binds : Prop.s list) (elem : t) : t =
- fun ctx parent ->
-  let node = elem ctx parent in
+ Lui_elements.custom (fun ctx parent ->
+  let node = Lui_elements.mount ctx ?parent elem in
   ignore (Ui_parts.standard_kind ctx node);
   List.iter (Prop.set_signal ctx node) binds;
-  node
+  node)
 
 (* Application dialog geometry is shared by both hosts. The primitive
    owns presentation; this recipe owns the responsive card dimensions. *)
@@ -306,7 +309,7 @@ let dialog ?key ?(gap=16) ?(padding=24) ?padding_horizontal ?padding_vertical
     ?padding_top ?padding_bottom
     ?(width=dialog_width) ?(content_sized=false) ?style_class ?data_attrs
     ?text ?description ?on_dismiss children : t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   let element = with_props
     (List.filter_map Fun.id
           [ Option.map Prop.padding_top padding_top
@@ -315,14 +318,14 @@ let dialog ?key ?(gap=16) ?(padding=24) ?padding_horizontal ?padding_vertical
     ~corner_radius:8 ~background:"hsl(var(--background))" ~foreground:"inherit"
     ~border_width:1 ~border_color:"hsl(var(--border))"
     ?style_class ?data_attrs ?text ?description ?on_dismiss children) in
-  if content_sized then element ctx parent
+  if content_sized then Lui_elements.mount ctx ?parent element
   else
     let viewport = Ui_services.viewport_width_signal
       ~scheduler:ctx.Lui_ui.ui_scheduler ~scope:ctx.Lui_ui.ui_scope in
-    Ui_parts.int_prop P.WidthValue
+    Lui_elements.mount ctx ?parent (Ui_parts.int_prop P.WidthValue
       ~value:(reactive (fun viewport ->
         int_of_float (Float.max 0. (Float.min (width viewport) (viewport -. 32.)))) viewport)
-      element ctx parent
+      element))
 
 (* -- cmdk frame ------------------------------------------------------ *)
 
@@ -550,7 +553,7 @@ let cmdk_badge ?(compact=false) ~key ~value () : t =
    [min_slot] is the 20px floor combo/separate keys get; standalone
    keycaps (tooltips) stay content-sized. Inner glyphs carry typography
    only; their semantic class must not introduce another keycap cell. *)
-let keycap ~key ~boxed ~glow ?(min_slot = 20) ~value : t =
+let keycap ~key ~boxed ~glow ~min_slot ~value : t =
   let binds =
     (if boxed then
        [ ( Prop.background "var(--lx-gray-06-alpha, var(--rx-gray-06-alpha))" )
@@ -706,13 +709,13 @@ let cmdk_tip ~key children : t =
 
 (* Action hints retain the reference six-point trailing bleed and md breakpoint. *)
 let cmdk_hints_group ~key children : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let viewport=Ui_services.viewport_width_signal ~scheduler:ctx.Lui_ui.ui_scheduler
     ~scope:ctx.Lui_ui.ui_scope in
-  Ui_parts.string_prop P.DisplayValue
+  (Ui_parts.string_prop P.DisplayValue
     ~value:(reactive (fun width -> if width>=768. then "inline-flex" else "none") viewport)
     (with_props [ Prop.position `relative; Prop.inset_right (-6.) ]
-      (row ~key ~cross:`stretch ~gap:8 children)) ctx parent
+      (row ~key ~cross:`stretch ~gap:8 children))))
 
 (* Flat 28px hint button — dims to 0.8 on hover via its own channel. *)
 let cmdk_hint_button ~key ~label ~on_press children : t =
@@ -766,10 +769,10 @@ let cmdk_empty ~key children : t =
    rotated arrow transform remain CSS deco rules; pointer-events stays
    off so the bubble never steals hover from its own trigger. *)
 let tooltip_content ~key ~at ~arrow_x ~side children : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let viewport = Ui_services.viewport_width_signal
     ~scheduler:ctx.Lui_ui.ui_scheduler ~scope:ctx.Lui_ui.ui_scope in
-  Ui_parts.int_prop P.MaxWidth
+  (Ui_parts.int_prop P.MaxWidth
     ~value:(reactive (fun viewport ->
       int_of_float (Float.max 0. (Float.min 320. (viewport -. 10.)))) viewport)
     (with_props
@@ -807,7 +810,7 @@ let tooltip_content ~key ~at ~arrow_x ~side children : t =
                ~height:8 ~border_width:1
                ~border_color:"hsl(var(--border))"
                ~background:"hsl(var(--popover))" [])
-        ]))) ctx parent
+        ])))))
 
 let ls_tooltip_col ~key children : t =
   column ~key ~cross:`start ~gap:4 children
@@ -820,7 +823,7 @@ type form_density = [ `regular | `compact ]
 
 let form_row ~key ~label ?(label_extra = []) ?desc ?(side = [])
     ?(density : form_density = `regular) ?col_gap ?min_height ?(cross = `start) ~control () : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let label_height = if density=`compact then 20 else 28 in
   let col_gap = Option.value col_gap ~default:(if density=`compact then 16 else 24) in
   let min_height = Option.value min_height ~default:label_height in
@@ -833,7 +836,7 @@ let form_row ~key ~label ?(label_extra = []) ?desc ?(side = [])
         ~value:(reactive (fun viewport -> if viewport<640. then 4 else 0) viewport)
       (row ~key:(key ^ "-rc") ~min_width:0 ~cross:`center ~gap:16
         [control])) in
-  Ui_parts.int_prop P.GridColumns
+  (Ui_parts.int_prop P.GridColumns
     ~value:(reactive (fun viewport -> if viewport>=640. then 3 else 1) viewport)
     (Ui_parts.int_prop P.Gap
       ~value:(reactive (fun viewport -> if viewport>=640. then col_gap else 0) viewport)
@@ -844,7 +847,7 @@ let form_row ~key ~label ?(label_extra = []) ?desc ?(side = [])
            @ match desc with Some d -> [d] | None -> []);
         control]
        @ List.mapi (fun i content ->
-         box ~key:(key ^ "-s" ^ string_of_int i) ~min_width:0 [content]) side))) ctx parent
+         box ~key:(key ^ "-s" ^ string_of_int i) ~min_width:0 [content]) side)))))
 
 (* `.ls-label`/`.it-label` — 14px medium, 28px line, 70% opacity.
    Inside a flex-col label cell cljs uses leading-5 (20px). *)
@@ -1086,9 +1089,11 @@ let option_card ~key ~thumbnail ~label ?(min_height = 0)
 (* -- menus & overlays -------------------------------------------------- *)
 
 let menu_item_style =
-  Slot_style.make ~font_size:"0.875rem" ~line_height:"1.42857"
-    ~hover_background:"var(--lx-gray-05, hsl(var(--muted)))" ~hover_foreground:"inherit"
-    ~focus_within_background:"var(--lx-gray-05, hsl(var(--muted)))" ()
+  Slot_style.merge
+    (Slot_style.make
+       ~hover_background:"var(--lx-gray-05, hsl(var(--muted)))" ~hover_foreground:"inherit"
+       ~focus_within_background:"var(--lx-gray-05, hsl(var(--muted)))" ())
+    (Slot_style.typography ~font_size:"0.875rem" ~line_height:"1.42857" ())
 
 let destructive_menu_item_style =
   Slot_style.merge menu_item_style
@@ -1124,13 +1129,16 @@ let menu_item = styled_menu_item Lui_elements.menu_item
 let dropdown_menu_item = styled_menu_item Lui_elements.dropdown_menu_item
 
 let menu_surface_style ?max_height () =
-  Slot_style.make
-    ?max_height_viewport:(match max_height with None -> Some 1. | Some _ -> None)
-    ~collision_padding:5.
-    ~shadow:"0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)"
-    ~font_size:"0.875rem" ~line_height:"1.25rem" ~overflow:`auto ()
+  Slot_style.merge
+    (Slot_style.make
+       ?max_height_viewport:(match max_height with None -> Some 1. | Some _ -> None)
+       ~shadow:"0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)"
+       ~overflow:`auto ())
+    (Slot_style.merge
+       (Slot_style.typography ~font_size:"0.875rem" ~line_height:"1.25rem" ())
+       (Slot_style.collision ~collision_padding:5. ()))
 
-let dropdown_menu ?style ?key ?gap ?grow ?padding ?padding_horizontal ?padding_vertical ?margin ?margin_horizontal ?margin_vertical ?margin_top ?margin_right ?margin_bottom ?margin_left ?background ?foreground ?border_color ?border_width ?corner_radius ?width ?height ?min_width ?max_width ?min_height ?max_height ?container_relative_frame ?container_relative_frame_inset ?accessibility_identifier ?accessibility_identifier_signal ?foreground_signal ?background_signal ?style_class ?data_attrs ?data_attrs_signal ?on_appear ?on_pointer_enter ?on_pointer_leave ?at ?at_signal ?anchor ?anchor_alignment ?anchor_offset ?on_dismiss ?transition children =
+let dropdown_menu ?style ?key ?gap ?grow ?padding ?padding_horizontal ?padding_vertical ?margin ?margin_horizontal ?margin_vertical ?margin_top ?margin_right ?margin_bottom ?margin_left ?background ?foreground ?border_color ?border_width ?corner_radius ?width ?height ?min_width ?max_width ?min_height ?max_height ?container_relative_frame ?container_relative_frame_inset ?accessibility_identifier ?accessibility_identifier_signal ?foreground_signal ?background_signal ?style_class ?data_attrs ?data_attrs_signal ?on_appear ?on_pointer_enter ?on_pointer_leave ?target ?target_signal ?on_dismiss ?transition children =
   let default value fallback = Option.value value ~default:fallback in
   let defaults = menu_surface_style ?max_height () in
   let style = match style with None -> defaults | Some style -> Slot_style.merge defaults style in
@@ -1144,7 +1152,7 @@ let dropdown_menu ?style ?key ?gap ?grow ?padding ?padding_horizontal ?padding_v
     ?accessibility_identifier ?accessibility_identifier_signal ?foreground_signal ?background_signal
     ~style_class:("ui__dropdown-menu-content " ^ default style_class "")
     ?data_attrs ?data_attrs_signal ?on_appear ?on_pointer_enter ?on_pointer_leave
-    ?at ?at_signal ?anchor ?anchor_alignment ?anchor_offset ?on_dismiss ?transition children
+    ?target ?target_signal ?on_dismiss ?transition children
 
 (* The lui-overlay .ui__dropdown-menu-content/.ui__select-content card
    spec as props — migrated dropdown/select popups carry this chrome so
@@ -1171,7 +1179,7 @@ let menu_surface ?max_height element =
 
 let dropdown_menu_card ~key ?(cls = "") ~anchor ~anchor_alignment ~on_dismiss
     ?width ?max_height ?(data_attrs = []) items =
-  dropdown_menu ~key ~anchor ~anchor_alignment ~on_dismiss
+  dropdown_menu ~key ~target:(Menu_anchor {side=anchor; align=anchor_alignment; offset=0.}) ~on_dismiss
     ~min_width:128 ?width ?max_height
     ~gap:0 ~padding:4
     ~background:"hsl(var(--popover))" ~foreground:"inherit"
@@ -1275,10 +1283,10 @@ let alert_dialog_overlay ~key children =
        children)
 
 let alert_dialog_content ~key ~data_attrs children : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let viewport = Ui_services.viewport_width_signal
     ~scheduler:ctx.Lui_ui.ui_scheduler ~scope:ctx.Lui_ui.ui_scope in
-  Ui_parts.int_prop P.WidthValue
+  (Ui_parts.int_prop P.WidthValue
     ~value:(reactive (fun viewport ->
       int_of_float (Float.max 0. (Float.min 512. (viewport -. 32.)))) viewport)
     (with_props
@@ -1290,7 +1298,7 @@ let alert_dialog_content ~key ~data_attrs children : t =
        ~border_width:1 ~border_color:"hsl(var(--border))"
        ~background:"var(--ls-primary-background-color, var(--lui-c-background))"
        ~style_class:"ui__alert-dialog-content"
-       ~data_attrs children)) ctx parent
+       ~data_attrs children))))
 
 (* gap-2 column (the deleted rule's text-align:left is the inherited
    default — no ancestor centers) *)
@@ -1379,12 +1387,12 @@ let calendar_month_names translate =
   Array.map translate Dates.month_keys
 
 let calendar_header ~clear ~previous ~next ~month ~year : t =
- fun context parent ->
+ Lui_elements.scoped (fun _ ->
   (stack ~key:"calendar-header" ~width:276 ~height:32 ~margin_top:4
     [ row ~key:"navigation" ~width:276 ~height:32 ~main:`end_ ~cross:`center ~gap:4
         ([previous;next] @ Option.to_list clear);
       row ~key:"caption" ~width:(if clear=None then 196 else 156) ~height:32 ~cross:`center ~gap:8
-        [month;year] ]) context parent
+        [month;year] ]))
 
 let calendar_nav_button ~id ~label ~icon ~autofocus ~on_press =
   with_props
@@ -1395,7 +1403,7 @@ let calendar_nav_button ~id ~label ~icon ~autofocus ~on_press =
 
 let calendar ?initial ?(datetime=false) ?(initial_focus_day=false) ?on_clear
     ~week_starts_on ~month_label ~day_label ~translate ~on_pick () : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let initial = Dates.fields (Option.value initial ~default:(Dates.date_now ())) in
   let date =
     Signal.state context.Lui_ui.ui_scheduler
@@ -1562,7 +1570,6 @@ let calendar ?initial ?(datetime=false) ?(initial_focus_day=false) ?on_clear
                 ~on_submit:(fun _ -> submit ())
                 [];
             ]);
-        ]))
-    context parent
+        ])))
 
 let date_picker ~week_starts_on ~month_label ~day_label ~translate ~on_pick = calendar ~week_starts_on ~month_label ~day_label ~translate ~on_pick ()

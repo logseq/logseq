@@ -222,7 +222,7 @@ let members_st ctx =
 (* dialog body — cljs dialog content: [:div.p-2.-mb-8
    [:h1.text-3xl.-mt-2.-ml-2 "Members:"] (settings-collaboration)] *)
 let members_view ~in_settings : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let members_st = members_st ctx in
   let email_st = Signal.state ctx.Lui_ui.ui_scheduler "" in
   let repo = (Runtime.model ()).Model.repo in
@@ -274,7 +274,7 @@ let members_view ~in_settings : t =
   let members_src =
     Logseq_el.own ctx (Signal.map fst (Signal.value members_st))
   in
-  column ~key:"collab" ~padding:(if in_settings then 0 else 8)
+  (column ~key:"collab" ~padding:(if in_settings then 0 else 8)
     ~margin_bottom:(if in_settings then 0 else -32)
     ((if in_settings then [] else
         [ heading ~key:"collab-h" ~level:`h1 ~font_size:"1.875rem"
@@ -320,8 +320,7 @@ let members_view ~in_settings : t =
                 ]
             ]
         ]
-    ])
-    ctx parent
+    ])))
 
 let body (_ms : Model.t Signal.signal) = members_view ~in_settings:false
 let settings_body = members_view ~in_settings:true
@@ -332,7 +331,7 @@ let settings_body = members_view ~in_settings:true
    dialog; an avatar per online user (visible under the same
    rtc-indicator-visible? gate as the cloud indicator) *)
 let widget (ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let model_sig =
     Logseq_el.own ctx
       (Signal.map (fun (m : Model.t) -> (m.repo, m.rtc)) ms)
@@ -372,5 +371,4 @@ let widget (ms : Model.t Signal.signal) : t =
                 ~cmp:Stdlib.compare
                 ~mount:avatar_of
             ])
-     ])
-    ctx parent
+     ]))

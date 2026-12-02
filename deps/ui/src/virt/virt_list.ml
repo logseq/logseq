@@ -232,7 +232,7 @@ let list ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
     ?(on_projection_width = fun _ -> ())
     ?(same_item = fun (a : 'a) (b : 'a) -> a == b || a = b)
     ~key_of ~render (data : 'a array) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   ignore initial_rows;
   let st =
     Signal.state ctx.ui_scheduler
@@ -278,7 +278,7 @@ let list ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
     Logseq_virt.attach ctx st margin list_id scroll_parent_id data
       versions key_of overscan estimate_size pin_key pin_sig data_sig
       ~on_projection_measure ~on_projection_width same_item on_end);
-  Logseq_virt.container ~key:("vl-" ^ list_id) ~id:list_id
+  (Logseq_virt.container ~key:("vl-" ^ list_id) ~id:list_id
     ~style_class:list_class ~data_attrs:list_attrs
     [ Logseq_virt.spacer ~key:("vs-" ^ list_id) ~height_s
         [ keyed
@@ -286,8 +286,7 @@ let list ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
             ~key:(fun r -> row_version_key versions r)
             ~cmp:String.compare ~mount:row_mount
         ]
-    ]
-    ctx parent
+    ]))
 
 type 'a window = { first : int; count : int; items : 'a array }
 
@@ -296,16 +295,15 @@ let table_window_overscan = 5
 
 let windowed ~label ~entry_href ~row_height ~rows ~count ~offset:_ ~request
     ~on_viewport ~key_of ~render ~render_live:_ : t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   let list_id = Logseq_virt.fresh_id () in
   let height = Signal.own_signal ctx.ui_scope
       (Signal.map (fun count -> FloatValue (float count *. row_height)) count) in
   Outline_viewport_state.after_attachment ctx (fun () ->
     Logseq_virt.attach_window ctx ~list_id ~label ~entry_href ~row_height ~request ~on_viewport);
-  Logseq_virt.container ~key:("vl-" ^ list_id) ~id:list_id []
-    ctx parent
+  Lui_elements.mount ctx ?parent (Logseq_virt.container ~key:("vl-" ^ list_id) ~id:list_id [])
   |> fun list ->
-  ignore (Logseq_virt.spacer ~key:("vs-" ^ list_id) ~height_s:height
+  ignore (Lui_elements.mount ctx ~parent:list (Logseq_virt.spacer ~key:("vs-" ^ list_id) ~height_s:height
     [ keyed ~source:rows ~cmp:String.compare
         ~key:(fun (_, item) -> key_of item ^ "|" ^ string_of_int (Hashtbl.hash item))
         ~mount:(fun item_s ->
@@ -313,8 +311,8 @@ let windowed ~label ~entry_href ~row_height ~rows ~count ~offset:_ ~request
           Logseq_virt.row ~key:("vr-" ^ key_of item)
             ~index_s:(Signal.map (fun (i, _) -> IntValue i) item_s)
             ~offset_s:(Signal.map (fun (i, _) -> FloatValue (float i *. row_height)) item_s)
-            [ render item ]) ] ctx (Some list));
-  list
+            [ render item ]) ]));
+  list)
 
 (* Signal-driven row stream: feeds the items signal into [list]'s
    data_sig splice path so a delta republishes only the touched rows
@@ -325,10 +323,10 @@ let rows_sig ~key ~cmp ~mount ?(on_end = fun () -> ())
     ?(on_projection_measure = fun _ _ _ _ -> ())
     ?(on_projection_width = fun _ -> ()) ~estimate_size
     (source : 'a list Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   ignore initial_rows;
   if Ui_services.env_rtc_test_mode () && not (Logseq_virt.force_virtualized ()) then
-    keyed ~source ~key ~cmp ~mount ctx parent
+    Lui_elements.mount ctx ?parent (keyed ~source ~key ~cmp ~mount)
   else
   let module Items = Map.Make (struct
     type t = string
@@ -337,7 +335,7 @@ let rows_sig ~key ~cmp ~mount ?(on_end = fun () -> ())
   let items = Logseq_el.own ctx (Signal.map
       (List.fold_left (fun items item -> Items.add (key item) item items) Items.empty)
       source) in
-  let render initial : t = fun row_ctx row_parent ->
+  let render initial : t = Lui_elements.scoped (fun row_ctx ->
     let item_key = key initial in
     let current = ref initial in
     let item_sig = Logseq_el.own row_ctx (Signal.map (fun items ->
@@ -346,12 +344,12 @@ let rows_sig ~key ~cmp ~mount ?(on_end = fun () -> ())
          | None -> ());
         (* A removed row keeps its final value until the virtualizer retires it. *)
         !current) items) in
-    mount item_sig row_ctx row_parent
+    (mount item_sig))
   in
   let arr_sig = Logseq_el.own ctx (Signal.map Array.of_list source) in
-  list ~key_of:key ~estimate_size ~on_end ?overscan
+  Lui_elements.mount ctx ?parent (list ~key_of:key ~estimate_size ~on_end ?overscan
     ~on_projection_measure ~on_projection_width
     ~same_item:(fun a b -> cmp (key a) (key b) = 0)
     ~data_sig:(fun _ -> Some arr_sig)
     ~render
-    [||] ctx parent
+    [||]))

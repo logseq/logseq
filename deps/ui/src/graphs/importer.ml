@@ -606,10 +606,10 @@ let article viewport ctx =
                [] ]) ]
 
 let view () : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let viewport=Ui_services.viewport_width_signal ~scheduler:ctx.Lui_ui.ui_scheduler
     ~scope:ctx.Lui_ui.ui_scope in
-  Ui_components.with_props [Ui_components.Prop.padding_top 55]
+  (Ui_components.with_props [Ui_components.Prop.padding_top 55]
     (column ~key:"importer" ~accessibility_identifier:"importer" ~cross:`center
         [ desktop_font viewport "2.25rem" "1.875rem"
             (heading ~key:"title" ~level:`h1 ~as_:`H1
@@ -621,10 +621,10 @@ let view () : t =
               (heading ~key:"subtitle" ~level:`h2 ~as_:`H2
                 ~font_weight:400 ~line_height:"1.5" ~margin_top:20 ~margin_bottom:40
                 ~text_alignment:`center ~value:(T.t "onboarding.import-option/desc") []))
-        ; article viewport ctx ]) ctx parent
+        ; article viewport ctx ])))
 
 let body (_ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let viewport=Ui_services.viewport_width_signal ~scheduler:ctx.Lui_ui.ui_scheduler
     ~scope:ctx.Lui_ui.ui_scope in
-  article viewport ctx ctx parent
+  (article viewport ctx))

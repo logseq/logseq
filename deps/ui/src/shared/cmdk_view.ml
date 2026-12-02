@@ -642,15 +642,14 @@ let group_el svs (st : S.t) (group_sig : S.group Signal.signal) : t =
 (* -- palette body ---------------------------------------------------- *)
 
 let groups_body svs st : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun _ ->
   (keyed
      ~source:
        (reactive rendered_groups
           (Signal.value (st.S.vs)))
      ~key:(fun (g : S.group) -> gid_name g.S.gid)
      ~cmp:Stdlib.compare
-     ~mount:(fun g -> group_el svs st g))
-    ctx parent
+     ~mount:(fun g -> group_el svs st g)))
 
 let search_only_chip svs st (gid : S.group_id) =
   Ui_components.cmdk_search_only ~key:"search-only"
@@ -810,7 +809,7 @@ let action_hints svs st (it : S.item option) =
   Ui_components.cmdk_hints_group ~key:"actions" btns
 
 let hints svs st : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun _ ->
   (Ui_components.cmdk_hints_bar ~key:"hints"
     [ Ui_components.cmdk_hints_inner ~key:"hints-inner"
         [ Ui_components.cmdk_hints_row ~key:"hints-row"
@@ -841,8 +840,7 @@ let hints svs st : t =
                   | _ -> selected)
              | _ -> selected)
            (Signal.value (st.S.vs)))
-    ])
-    ctx parent
+    ]))
 
 let palette svs st : t =
   Ui_components.cmdk_palette ~key:"cmdk" ~owner:"modal" ~sidebar:false
@@ -1006,7 +1004,7 @@ let modal_shell svs st =
     [ Ui_components.cmdk_modal ~key:"modal" [ palette svs st ] ]
 
 let render ~(services : Svs.t) (_ms : 'a Signal.signal) : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let st = S.make context.Lui_ui.ui_scheduler services in
   services.Svs.install_listeners context.Lui_ui.ui_scope
     { Svs.key = handle_keydown st
@@ -1016,10 +1014,9 @@ let render ~(services : Svs.t) (_ms : 'a Signal.signal) : t =
   (* The keyed box gives the conditional its own reconcile-stable parent:
      spliced directly under #app-container its dynamic segment goes stale
      after navigation and later mounts emit an inconsistent op batch *)
-  box ~key:"cmdk_view"
+  (box ~key:"cmdk_view"
     [ if_
         ~test:
           (reactive (fun (v : S.view) -> v.S.open_)
              (Signal.value (st.S.vs)))
-        (modal_shell services st) ]
-    context parent
+        (modal_shell services st) ]))

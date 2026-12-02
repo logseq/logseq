@@ -19,9 +19,8 @@ let register registry = Lui_extension.register_component registry schema
 let source_of_element (el : Ui_services.el) =
   Option.bind (el.attr "src") Native_katex.resource_of_url
 
-let fallback ?key ~block ~tex context parent =
-  let source =
-    if block then
+let fallback ?key ~block ~tex () =
+  if block then
       let lines = String.split_on_char '\n' tex in
       Lui_elements.column ?key ~style_class:"latex"
         (List.map
@@ -29,11 +28,10 @@ let fallback ?key ~block ~tex context parent =
              let value = if line = "" then " " else line in
              Lui_elements.text ~white_space:`pre_wrap ~value [])
            lines)
-    else Lui_elements.text ?key ~style_class:"latex-inline" ~value:tex []
-  in source context parent
+  else Lui_elements.text ?key ~style_class:"latex-inline" ~value:tex []
 
 let el ?key ?(display_row = false) ~block ~display ~tex () : Lui_elements.t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   match Native_katex.layout ~tex ~display with
   | Ok layout when layout.Native_katex.items <> [] ->
       let width, height, _depth = Native_katex.logical_size layout in
@@ -57,5 +55,5 @@ let el ?key ?(display_row = false) ~block ~display ~tex () : Lui_elements.t =
             ~main:`center ~cross:`center ~margin_vertical:15 [ image ]
         else image
       in
-      source context parent
-  | Ok _ | Error _ -> fallback ?key ~block ~tex context parent
+      Lui_elements.mount context ?parent source
+  | Ok _ | Error _ -> Lui_elements.mount context ?parent (fallback ?key ~block ~tex ()))

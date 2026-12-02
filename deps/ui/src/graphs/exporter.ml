@@ -481,9 +481,9 @@ let auto_backup ctx =
     ]
 
 let body (_ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   load_folder ctx;
-  column ~key:"export" ~style_class:"export"
+  (column ~key:"export" ~style_class:"export"
     [ Ui_components.page_heading ~key:"ex-h" ~margin_bottom:32
         ~value:(T.t "export/title") ()
     ; column ~key:"ex-list" ~style_class:"ls-ex-list" ~gap:16
@@ -508,5 +508,4 @@ let body (_ms : Model.t Signal.signal) : t =
             ; auto_backup ctx
             ]
         ])
-    ]
-    ctx parent
+    ]))

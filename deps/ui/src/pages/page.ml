@@ -171,7 +171,7 @@ let page_icon_picker (page : Model.page) (anchor : string) =
         ~on_chosen:(fun c -> set_page_icon page c)
 
 let title_editor (page : Model.page) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let scope = ctx.Lui_ui.ui_scope in
   let uuid = Option.value page.page_uuid ~default:"" in
   (* the title's own model — block editing state lives in
@@ -341,8 +341,7 @@ let title_editor (page : Model.page) : t =
      [ Edit_view.standalone_view
          ~model:(Signal.value (model_st))
          ~standalone ~frame:(Signal.value (frame)) ~block_id:uuid ~on_input ~cls:""
-     ])
-    ctx parent
+     ]))
 
 
 (* cljs title-tag chip: .block-tag > .flex.items-center > a.hash-symbol +
@@ -503,16 +502,16 @@ let scope_of_route (r : Model.route) =
   match r with Model.Block_zoom u -> "zoom-" ^ u | _ -> "main"
 
 let page_title_el (m : Model.t) (page : Model.page) : t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   if Ui_services.env_publishing () then
-    column ~style_class:"ls-page-title title"
+    Lui_elements.mount ctx ?parent (column ~style_class:"ls-page-title title"
       [ heading ~level:`h1 ~value:page.page_title []
-      ; Properties_area.page_area ~scope:(scope_of_route m.route) page ] ctx parent
+      ; Properties_area.page_area ~scope:(scope_of_route m.route) page ])
   else
   (* title rows also render in the journals list before any block row
      mounts the editor state — the .ls-block class signal needs it *)
   let () = S.ensure ctx in
-  (
+  Lui_elements.mount ctx ?parent (
   let icon_el =
     Option.map (Icon_picker.icon_el ~size:38.) (Model.page_node_icon page)
   in
@@ -809,7 +808,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
       [ ("data-testid", "page title")
       ; ("style", "border-radius:calc(var(--radius) - 4px)") ]
     body)
-    ) ctx parent
+    ))
 
 let blocks_inner ?puuid ?(virtualize = false) ?(library = false)
     ?(scope = "main") ?(container = true) (blocks : Model.block list) : t =
@@ -881,7 +880,7 @@ let blocks_inner ?puuid ?(virtualize = false) ?(library = false)
         (box ~key:"page-blocks-inner" ~style_class:"page-blocks-inner"
            ~data_attrs:(("data-cid", scope) :: inner_attrs)
         (body
-         @ [ (fun mount_ctx mount_parent ->
+         @ [ (Lui_elements.scoped (fun mount_ctx ->
                S.ensure mount_ctx;
                let add = Add_button.el ?puuid ~scope ~library
                ~previous_blank:(reactive
@@ -889,7 +888,7 @@ let blocks_inner ?puuid ?(virtualize = false) ?(library = false)
                ~flags:(fun ctx ->
                  Signal.constant ctx.Lui_ui.ui_scheduler
                    (blocks <> [], false)) () in
-               add mount_ctx mount_parent)
+               add))
            ]))
     ]
 
@@ -985,7 +984,7 @@ let () =
    mounting the empty slot box in the wrapper column shifted the whole
    title row down by the column gap. *)
 let pagebar_slots_el (page : Model.page) : t =
- fun ctx parent -> (row ~key:"pbar" (page_plugin_slots ctx page)) ctx parent
+ Lui_elements.scoped (fun ctx -> (row ~key:"pbar" (page_plugin_slots ctx page)))
 
 (* cljs collapsed unlinked head: no .ls-view-head wrapper — .views
    (tab text, no count) + a visible add-view + directly under
@@ -1015,7 +1014,7 @@ let unlinked_references_view (m : Model.t) : t =
   match m.unlinked_exists, m.route_page with
   | true, Some p -> (
       match p.Model.page_uuid with
-      | Some uuid -> fun ctx parent ->
+      | Some uuid -> Lui_elements.scoped (fun ctx ->
           let kind = Views_state.KUnlinkedRefs and owner = Wire.Uuid uuid in
           let opening = ref false in
           let open_refs () =
@@ -1039,7 +1038,7 @@ let unlinked_references_view (m : Model.t) : t =
                 opening := false;
                 Js.Promise.resolve ())
             end in
-          column ~key:"urefs" ~style_class:"unlinked-references"
+          (column ~key:"urefs" ~style_class:"unlinked-references"
             [ column ~key:"uv1" ~gap:8
                 [ column ~key:"uv2" ~gap:8
                     [ column ~key:"uv3"
@@ -1053,7 +1052,7 @@ let unlinked_references_view (m : Model.t) : t =
                         ]
                     ]
                 ]
-            ] ctx parent
+            ]))
       | None -> Logseq_el.nothing)
   | _ -> Logseq_el.nothing
 
@@ -1079,7 +1078,7 @@ let is_today_page (m : Model.t) (page : Model.page) : bool =
   | None -> false
 
 let today_queries (page : Model.page) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun _ ->
   (if not (is_today_journal page) then Logseq_el.nothing else
   column ~accessibility_identifier:"today-queries" ~gap:0
     [ reactive ~equal:(fun a b -> a.Model.graph_config=b.Model.graph_config)
@@ -1088,7 +1087,7 @@ let today_queries (page : Model.page) : t =
             | Some queries -> Option.value (Wire.get queries "journals") ~default:Wire.Nil
             | None -> Wire.Nil in
           column ~gap:0 (List.map (Views_view.configured_query ~page) (Wire.elems queries)))
-        (Runtime.model_signal ()) ]) ctx parent
+        (Runtime.model_signal ()) ]))
 
 (* cljs page-inner wrap classes — shared by the page route and each
    journal item in the journals list *)
@@ -1101,8 +1100,8 @@ let page_wrap_cls (m : Model.t) (page : Model.page) : string =
 
 (* Section chrome is ordinary row content. Every displayed block, including
    descendants, is supplied separately by the one main outline projection. *)
-let journal_section ms ~footer ?spacing ?body_spacing ~source : t =
- fun ctx parent ->
+let journal_section ?spacing ?body_spacing ms ~footer ~source : t =
+ Lui_elements.scoped (fun ctx ->
   let section = Signal.get source in
   let p0 = section.Outliner_projection.page in
   let ps = Signal.own_signal ctx.Lui_ui.ui_scope
@@ -1179,10 +1178,10 @@ let journal_section ms ~footer ?spacing ?body_spacing ~source : t =
   in
   (Ui_parts.class_signal ps (fun page -> page_wrap_cls (Signal.get ms) page)
     (column ~key:"journal-section" ~padding_horizontal:0 ~min_width:0
-      ~data_attrs:(reactive page_wrap_attrs ps) [chrome])) ctx parent
+      ~data_attrs:(reactive page_wrap_attrs ps) [chrome])))
 
 let journals_view_ms (ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let outline = Outline_viewport_state.ensure ctx ms in
   (column ~key:"journals" ~accessibility_identifier:"journals"
     ~grow:1. ~min_width:0 ~style_class:"content"
@@ -1206,7 +1205,7 @@ let journals_view_ms (ms : Model.t Signal.signal) : t =
           journal_section ms ~footer:false ?spacing:None ?body_spacing:None ~source)
         ~footer:(fun ~source ~body_spacing ~spacing ->
           journal_section ms ~footer:true ?spacing ?body_spacing ~source)
-        ~on_end:(fun () -> ignore (!Runtime.journals_load_more ())) () ]) ctx parent
+        ~on_end:(fun () -> ignore (!Runtime.journals_load_more ())) () ]))
 
 let not_found_view name : t =
   column ~key:"not-found" ~style_class:"page"
@@ -1218,7 +1217,7 @@ let not_found_view name : t =
 
 (* cljs library/add-pages: secondary button opens a page-picker popup *)
 let library_add_pages_button : t =
- fun context parent ->
+ Lui_elements.scoped (fun _ ->
   (box ~key:"lib-add" ~padding_horizontal:4
     [ Ui_components.button ~key:"lib-add-btn" ~variant:`secondary ~icon:(`app "plus")
         ~text:(I18n.t "library/add-existing-pages")
@@ -1226,7 +1225,7 @@ let library_add_pages_button : t =
         ~on_press:(fun _ -> Runtime.send Action.Toggle_search)
         []
     ]
-  ) context parent
+  ))
 
 let empty_state () : t =
   column ~key:"empty" ~style_class:"page"
@@ -1278,7 +1277,7 @@ let blocks_sig_of (ms : Model.t Signal.signal) =
    items whose record actually changed, so a delta splice remounts the
    touched row instead of re-diffing every mounted block *)
 let blocks_area ~scope ~library ?puuid (ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   S.ensure ctx;
   let blocks_sig = Logseq_el.own ctx (blocks_sig_of ms) in
   let nonempty =
@@ -1438,8 +1437,7 @@ let blocks_area ~scope ~library ?puuid (ms : Model.t Signal.signal) : t =
                      | None -> (false, false))
                    ms)) ()
         ])
-    ])
-    ctx parent
+    ]))
 
 let title_row (m : Model.t) (page : Model.page) : t =
   title_ctx_row ~key:"page-title-row" page
@@ -1578,7 +1576,7 @@ let recycled_page_view () =
                 ~value:(I18n.t "page/moved-to-recycle") [] ] ] ]
 
 let page_view_live (ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   let m0 = Signal.get ms in
   let outline = Outline_viewport_state.ensure ctx ms in
   let scope = scope_of_route m0.route in
@@ -1596,7 +1594,7 @@ let page_view_live (ms : Model.t Signal.signal) : t =
           page_tabs_el ms ])
   in
   let footer ~source ~body_spacing:_ ~spacing : t =
-   fun context parent ->
+   Lui_elements.scoped (fun context ->
     let section = Signal.get source in
     let flags = Signal.own_signal context.Lui_ui.ui_scope
         (Signal.map (fun section ->
@@ -1626,14 +1624,14 @@ let page_view_live (ms : Model.t Signal.signal) : t =
                    ~value:(reactive (fun value -> int_of_float (Float.ceil value)) spacing)
                    (box ~key:"page-blocks-minimum-spacer" ~min_height:0 [])) ])
       ; reactive ~equal:linked_refs_eq linked_refs_el ms
-      ; reactive ~equal:unlinked_refs_eq unlinked_refs_el ms ]) context parent
+      ; reactive ~equal:unlinked_refs_eq unlinked_refs_el ms ]))
   in
-  (Ui_parts.class_signal ms page_cls
+  Lui_elements.mount ctx ?parent (Ui_parts.class_signal ms page_cls
     (column ~key:"page" ~min_width:0 ~padding_horizontal:8
       ~data_attrs:(reactive wrap_attrs_of ms)
       [ Flat_outliner.view ~state:outline ~library ~header
           ~section_minimum_height:(60. -. 28.) ~section_blocks_only:true ~footer ()
-      ; Selection_bar.view ~model:ms () ])) ctx parent
+      ; Selection_bar.view ~model:ms () ])))
 
 let page_view_ms (ms : Model.t Signal.signal) : t =
   reactive

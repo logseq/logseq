@@ -66,7 +66,7 @@ let mounted_uuids ~scope ctx =
   Signal.value projection.state
 
 let track_mounted ~scope ~uuid child : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let projection = retain_mounted ctx scope in
   let count = Option.value (Hashtbl.find_opt projection.counts uuid) ~default:0 in
   Hashtbl.replace projection.counts uuid (count + 1);
@@ -82,7 +82,7 @@ let track_mounted ~scope ~uuid child : t =
       Signal.set projection.state projection.mounted
     end else Hashtbl.replace projection.counts uuid (count - 1);
     release_mounted projection);
-  child ctx parent
+  child)
 
 
 type element = V.element
@@ -182,7 +182,7 @@ let attach ctx el_id near =
       end
 
 let lazy_children ~key ~uuid ~min_height ~render : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let near =
     Signal.state ctx.Lui_ui.ui_scheduler
       (Hashtbl.mem forced uuid || not lazy_feasible)
@@ -201,8 +201,7 @@ let lazy_children ~key ~uuid ~min_height ~render : t =
          ~test:(Logseq_el.own ctx (Signal.map (fun n -> not n) near_sig))
          (spacer ~key:"lazy-ph"
             ~min_height:(int_of_float (Float.round min_height)) [])
-     ; Lui_elements.if_ ~test:near_sig (render ()) ])
-    ctx parent
+     ; Lui_elements.if_ ~test:near_sig (render ()) ]))
 
 (* Web journal rows stay eager — the page-level virtualizer owns the
    windowing and nested per-row IO gates would fight its measurements.
@@ -216,7 +215,7 @@ let lazy_rows ?on_end:(_ : (unit -> unit) option) ?initial_rows:(_ : int option)
 
 let main_rows ~mount ~estimate_height ~estimate_block_height:_ ~active_key ~on_scroll_target
     ~on_window_target:_ ~on_end source =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let rows = Logseq_el.own ctx (Signal.map Outliner_projection.rows source) in
-  lazy_rows ~key:Outliner_projection.key ~cmp:String.compare ~mount ~active_key:(Some active_key)
-    ~estimate_height ~on_scroll_target ~on_end rows ctx parent
+  (lazy_rows ~key:Outliner_projection.key ~cmp:String.compare ~mount ~active_key:(Some active_key)
+    ~estimate_height ~on_scroll_target ~on_end rows))

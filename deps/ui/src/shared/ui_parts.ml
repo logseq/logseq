@@ -20,8 +20,8 @@ let standard_kind context node =
    PressEnabled make enable a silent no-op and the click dead — fail
    fast so an inert wrap site can never ship. *)
 let pressable ~on_press (elem : t) : t =
- fun context parent ->
-  let node = elem context parent in
+ Lui_elements.custom (fun context parent ->
+  let node = Lui_elements.mount context ?parent elem in
   let kind = standard_kind context node in
   if not (Lui_protocol.property_supported kind Lui_protocol.PressEnabled)
   then
@@ -31,66 +31,66 @@ let pressable ~on_press (elem : t) : t =
          (Lui_wire_schema.node_kind_name kind));
   enable context node Lui_protocol.PressEnabled;
   register_press context node on_press;
-  node
+  node)
 
 (* Pointer-enter adapter for container kinds whose constructors do not
    expose the event. This is still the typed PointerEnter channel; it
    only avoids changing every element constructor for menu coordination. *)
 let pointer_enter ~on_pointer_enter (elem : t) : t =
- fun context parent ->
-  let node = elem context parent in
+ Lui_elements.custom (fun context parent ->
+  let node = Lui_elements.mount context ?parent elem in
   ignore (standard_kind context node);
   Lui_ui.bool_property context node Lui_protocol.PointerEnabled true;
   Lui_ui.on_event context node (function
     | Lui_protocol.PointerEnter _ -> on_pointer_enter ()
     | _ -> ());
-  node
+  node)
 
 (* reactive style_class — kinds take only a static ~style_class, so bind
    StyleClass on the mounted node (same wrap pattern as pressable) *)
 let class_signal source f (elem : t) : t =
- fun context parent ->
-  let node = elem context parent in
+ Lui_elements.custom (fun context parent ->
+  let node = Lui_elements.mount context ?parent elem in
   ignore (standard_kind context node);
   Lui_ui.string_property_signal context node Lui_protocol.StyleClass
     (Signal.map f source);
-  node
+  node)
 
 (* reactive string prop — kinds take only a static value, so bind the
    property on the mounted node (same wrap pattern as class_signal) *)
 let prop_signal prop source f (elem : t) : t =
- fun context parent ->
-  let node = elem context parent in
+ Lui_elements.custom (fun context parent ->
+  let node = Lui_elements.mount context ?parent elem in
   ignore (standard_kind context node);
   Lui_ui.string_property_signal context node prop (Signal.map f source);
-  node
+  node)
 
 (* Integer properties share constructor-style reactive ownership. *)
 let int_prop prop ?value ?value_signal (elem : t) : t =
- fun context parent ->
-  let node = elem context parent in
+ Lui_elements.custom (fun context parent ->
+  let node = Lui_elements.mount context ?parent elem in
   ignore (standard_kind context node);
   Option.iter (Lui_ui.int_property context node prop) value;
   Option.iter (Lui_ui.int_property_signal context node prop) value_signal;
-  node
+  node)
 
 let string_prop prop ?value ?value_signal (elem : t) : t =
- fun context parent ->
-  let node = elem context parent in
+ Lui_elements.custom (fun context parent ->
+  let node = Lui_elements.mount context ?parent elem in
   ignore (standard_kind context node);
   Option.iter (Lui_ui.string_property context node prop) value;
   Option.iter (Lui_ui.string_property_signal context node prop) value_signal;
-  node
+  node)
 
 (* Float props on kinds without constructor arguments use the same
    static/signal pair as element constructors, including reactive sugar. *)
 let float_prop prop ?value ?value_signal (elem : t) : t =
- fun context parent ->
-  let node = elem context parent in
+ Lui_elements.custom (fun context parent ->
+  let node = Lui_elements.mount context ?parent elem in
   ignore (standard_kind context node);
   Option.iter (Lui_ui.float_property context node prop) value;
   Option.iter (Lui_ui.float_property_signal context node prop) value_signal;
-  node
+  node)
 
 (* cljs mock-textarea style — kept for the property default-value
    textarea in properties_menu (the block editor's caret mirror is
@@ -117,25 +117,25 @@ let ghost_btn_cls ?(extra = "") () =
    fixed+inset props pin the cover to the viewport; the viewport props
    give it the layer's full size. *)
 let viewport_cover (elem : t) : t =
- fun context parent ->
-  let node = elem context parent in
+ Lui_elements.custom (fun context parent ->
+  let node = Lui_elements.mount context ?parent elem in
   ignore (standard_kind context node);
   Lui_ui.position context node "fixed";
   Lui_ui.inset context node 0.;
   Lui_ui.width_viewport context node 1.;
   Lui_ui.height_viewport context node 1.;
-  node
+  node)
 
 (* pointer-events:none for a cover layer: on web the permanent overlay
    layer is hit-transparent so empty regions let clicks fall through to
    the app below; native hit-testing honours pointer-enabled=false the
    same way while children that register handlers still get hit. *)
 let hit_transparent (elem : t) : t =
- fun context parent ->
-  let node = elem context parent in
+ Lui_elements.custom (fun context parent ->
+  let node = Lui_elements.mount context ?parent elem in
   ignore (standard_kind context node);
   Lui_ui.bool_property context node Lui_protocol.PointerEnabled false;
-  node
+  node)
 
 
 (* The imperative side queries .mock-text/.editor-inner/.block-editor by

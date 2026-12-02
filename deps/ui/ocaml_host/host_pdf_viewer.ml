@@ -83,6 +83,7 @@ type viewer_state = {
   mutable menu : menu option;
   mutable settings_open : bool;
   key : string * string;
+  document : Host_pdf.retained option;
   mutable page_request : int;
   mutable scroll_page : int option;
   page_count : int;
@@ -99,6 +100,13 @@ type viewer_state = {
 }
 
 let states : (int, viewer_state) Hashtbl.t = Hashtbl.create 4
+
+type cached_page = { image : image; mutable used_at : int }
+
+let image_cache : (string * int * int * bool, cached_page) Hashtbl.t = Hashtbl.create 16
+let image_cache_bytes = ref 0
+let image_cache_clock = ref 0
+let image_cache_limit = 64 * 1024 * 1024
 
 let json_parse text =
   try Some (Yojson.Safe.from_string text) with _ -> None
@@ -192,6 +200,26 @@ let clear_search state =
   | Some (_, Search_hit _) -> state.reveal <- None
   | _ -> ()
 
+let dispose_state id state =
+  Hashtbl.remove states id;
+  clear_search state;
+  let _, path = state.key in
+  Option.iter Host_pdf.release state.document;
+  if not (Seq.exists (fun other -> snd other.key = path) (Hashtbl.to_seq_values states)) then
+    Hashtbl.filter_map_inplace
+      (fun (cached_path, _, _, _) page ->
+        if cached_path = path then begin
+          image_cache_bytes := !image_cache_bytes - Bytes.length page.image.ipix;
+          None
+        end else Some page)
+      image_cache
+
+let release_unmounted store =
+  let retired = Hashtbl.fold (fun id state acc ->
+    if Lui_store.mem store id && Lui_store.kind store id = "extension:logseq-pdf"
+    then acc else (id, state) :: acc) states [] in
+  List.iter (fun (id, state) -> dispose_state id state) retired
+
 let jump_to_page state page =
   state.anchor_page <- max 1 (min page state.page_count);
   state.scroll_page <- None;
@@ -211,11 +239,15 @@ let state_for id attrs =
       end;
       state
   | old ->
-      Option.iter clear_search old;
-      let page_count = try max 1 (Host_pdf.page_count attrs.path) with _ -> attrs.page in
+      Option.iter (dispose_state id) old;
+      let page_count, document =
+        match Host_pdf.retain attrs.path with
+        | count, entry -> max 1 count, Some entry
+        | exception _ -> attrs.page, None in
       let state =
         { anchor_page = min attrs.page page_count; scroll_x = 0.; scroll_y = 0.;
           drag = None; menu = None; settings_open = false; key; page_count;
+          document;
           page_request = attrs.page_request; scroll_page = None; page_sizes = Hashtbl.create 16;
           rendered_scale = 0.; pending_wheel_scale = None; last_jump = None;
           search = None; search_job = None; last_command = None; reveal = None;
@@ -495,13 +527,6 @@ let page_at state attrs geom x y =
   if inside geom.content x y then
     List.find_opt (fun (_, bounds) -> inside bounds x y) (pages_in_view state attrs geom)
   else None
-
-type cached_page = { image : image; mutable used_at : int }
-
-let image_cache : (string * int * int * bool, cached_page) Hashtbl.t = Hashtbl.create 16
-let image_cache_bytes = ref 0
-let image_cache_clock = ref 0
-let image_cache_limit = 64 * 1024 * 1024
 
 let trim_image_cache ~before =
   (* The visible working set can exceed the budget at high zoom. Evict

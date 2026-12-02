@@ -9,7 +9,7 @@ let font_family ~apple () =
     (if font.fglobal then font.ftype else "default")
 
 let view _context model_source _send : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   Runtime.model_source := Some model_source;
   Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
     match !Runtime.model_source with
@@ -31,4 +31,4 @@ let view _context model_source _send : t =
           Ui_components.Prop.font_weight Ui_theme.typography.weight_regular;
           Ui_components.Prop.line_height "var(--lx-line-height)";
         ]
-        (Chrome.shell model_source))) ctx parent
+        (Chrome.shell model_source))))

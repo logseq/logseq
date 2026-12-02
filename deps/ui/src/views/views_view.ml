@@ -192,8 +192,8 @@ let view_el inst : t =
      section once the snapshot has settled. While it is loading, or
      the wire count is still unknown (VEmpty), the head stays so the
      first rows are not gated on block-ref-count. *)
-  fun ctx parent ->
-    if inst.V.kind <> V.KLinkedRefs then inner ctx parent
+  Lui_elements.custom (fun ctx parent ->
+    if inst.V.kind <> V.KLinkedRefs then Lui_elements.mount ctx ?parent inner
     else
       let show =
         D.own ctx
@@ -211,7 +211,7 @@ let view_el inst : t =
                not settled_empty)
              (Signal.value inst.V.st))
       in
-      if_ ~test:show inner ctx parent
+      Lui_elements.mount ctx ?parent (if_ ~test:show inner))
 
 (* cljs custom-query: .views-query-inner holds [builder?; results] —
    the :view hiccup / scalar list / query-result table / loading /
@@ -782,7 +782,7 @@ let load_query_results ?(built_in=false) ?(after = fun () -> ()) inst configure 
       after ())
 
 let configured_query ~(page : Model.page) query : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let uuid = match page.Model.page_uuid with Some uuid -> uuid | None -> Ui_services.env_random_uuid () in
   let inst = V.make ~sched:ctx.Lui_ui.ui_scheduler
     ~kind:(V.KQuery {block_uuid=uuid}) ~feature:"query-result" ~owner:(W.Uuid uuid) in
@@ -918,7 +918,7 @@ let configured_query ~(page : Model.page) query : t =
   (if_ ~test:(reactive (fun s -> s.V.query_error<>None || s.V.query_rows<>[]
           || s.V.query_scalar_rows<>[]) (sig_of inst))
      (column ~style_class:"custom-query" ~min_width:0 ~gap:0 ~margin_left:2
-        [ header; results ])) ctx parent
+        [ header; results ])))
 
 let run_query ?(configure = Fun.id) inst =
   let pending = !(inst.V.pending_query_source) in
@@ -1113,14 +1113,14 @@ let ensure_default_view ?on_ready inst =
    the returned box as MCustom inside the Rename MSub; the popup layer
    focuses the input when the sub-content opens. *)
 let rename_editor_box inst (v : Wr.view_ent) : Lui_elements.t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let value = Signal.state context.Lui_ui.ui_scheduler v.Wr.vtitle in
   let commit () =
     P.close_all ();
     Db.save_block_title v.Wr.vu (Signal.get_state value) (fun () ->
         load_views inst ~on_done:(fun () -> refresh inst))
   in
-  column ~style_class:"block-title-wrap" ~padding:8 ~cross:`stretch
+  (column ~style_class:"block-title-wrap" ~padding:8 ~cross:`stretch
     [ Ui_components.with_props
         [ Ui_components.Prop.font_size "16px"
         ; Ui_components.Prop.focus_shadow "none" ]
@@ -1130,7 +1130,7 @@ let rename_editor_box inst (v : Wr.view_ent) : Lui_elements.t =
            ~foreground:"var(--ls-secondary-text-color)"
            ~on_input:(function
              | s -> Signal.set value s)
-           ~on_submit:(fun _ -> commit ()) []) ] context parent
+           ~on_submit:(fun _ -> commit ()) []) ]))
 
 let export_edn inst =
   let s =
@@ -1403,7 +1403,7 @@ let query_title_owners : (int, int) Hashtbl.t = Hashtbl.create 8
    query builder (or "Untitled query" for advanced queries) when the
    title is blank, followed by the query-setting button *)
 let query_title_el ~block_uuid ~(title : t option) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let kind = V.KQuery { block_uuid } in
   let inst, _ =
     query_inst ~sched:ctx.Lui_ui.ui_scheduler ~kind
@@ -1418,7 +1418,7 @@ let query_title_el ~block_uuid ~(title : t option) : t =
     else Hashtbl.replace query_title_owners inst.V.id (owners - 1));
   let active () = Runtime.repo () = repo && Runtime.route () = route
     && Hashtbl.mem query_title_owners inst.V.id in
-  row ~key:"query-title" ~cross:`center ~gap:4 ~min_width:0
+  (row ~key:"query-title" ~cross:`center ~gap:4 ~min_width:0
     [ (match title with
        | Some t -> t
        | None -> reactive ~equal:(fun a b ->
@@ -1426,7 +1426,7 @@ let query_title_el ~block_uuid ~(title : t option) : t =
            (query_builder_el inst ~active)
            (sig_of inst))
     ; reactive ~equal:body_eq (query_settings_el inst) (sig_of inst)
-    ] ctx parent
+    ]))
 
 type prepared =
   { kind : V.inst_kind
@@ -1471,7 +1471,7 @@ let take_prepared ~kind ~owner =
   | _ -> None
 
 let view_with_virtualization ~initial ~virtualize ~kind ~owner : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let sched = ctx.Lui_ui.ui_scheduler in
   let repo = Runtime.repo () in
   let inst, fresh =
@@ -1515,29 +1515,28 @@ let view_with_virtualization ~initial ~virtualize ~kind ~owner : t =
       | _ -> incr inst.V.data_gen; Views_builder.drop_tree inst);
   (match inst.V.kind with
    | V.KQuery _ -> query_view_el inst
-   | _ -> view_el inst)
-    ctx parent
+   | _ -> view_el inst))
 
 (* Admit result windows only after retained ownership is known. Constructors
    may be detached even inside an already mounted projected row. No result
    subtree is built before this decision, including cached query results. *)
 let view ~kind ~owner : t =
- fun ctx parent ->
-  let anchor = box ~display:`contents [] ctx parent in
+ Lui_elements.custom (fun ctx parent ->
+  let anchor = Lui_elements.mount ctx ?parent (box ~display:`contents []) in
   Outline_viewport_state.after_attachment ctx (fun () ->
     let virtualize = not (Outline_viewport_state.inside_rows ctx (Some anchor)) in
-    ignore (view_with_virtualization ~initial:None ~virtualize ~kind ~owner ctx (Some anchor)));
-  anchor
+    ignore (Lui_elements.mount ctx ~parent:anchor (view_with_virtualization ~initial:None ~virtualize ~kind ~owner)));
+  anchor)
 
 (* Route placements know their row ownership before attachment. *)
 let route_view ~virtualize ~kind ~owner : t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   match take_prepared ~kind ~owner with
-  | None -> view ~kind ~owner ctx parent
+  | None -> Lui_elements.mount ctx ?parent (view ~kind ~owner)
   | Some _ as initial ->
-      let anchor = box ~display:`contents [] ctx parent in
-      ignore (view_with_virtualization ~initial ~virtualize ~kind ~owner ctx (Some anchor));
-      anchor
+      let anchor = Lui_elements.mount ctx ?parent (box ~display:`contents []) in
+      ignore (Lui_elements.mount ctx ~parent:anchor (view_with_virtualization ~initial ~virtualize ~kind ~owner));
+      anchor)
 
 (* Toggle the raw-source editor of the cached query instance. *)
 let toggle_query_editor ~block_uuid =

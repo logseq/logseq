@@ -19,14 +19,14 @@ let t = Sidebar_state.t
 (* Container activation must opt into Press as well as pointer details;
    otherwise a passive text or icon leaf can own the native click. *)
 let arm_press ~on_press_detail (elem : Lui_elements.t) : Lui_elements.t =
- fun ctx parent ->
-  let node = elem ctx parent in
+ Lui_elements.custom (fun ctx parent ->
+  let node = Lui_elements.mount ctx ?parent elem in
   enable ctx node P.PressEnabled;
   enable ctx node P.PointerEnabled;
   ignore (on_event ctx node
     (function P.PressDetail _ -> true | _ -> false)
     (function P.PressDetail (_, detail) -> on_press_detail detail | _ -> assert false));
-  node
+  node)
 
 
 (* Sidebar glyphs use the shared canonical registry and semantic wrapper. *)
@@ -214,7 +214,7 @@ let lp_menu st =
              (Ui_services.dom_viewport_width () -. (w /. 2.) -. 5.))
       in
       Ui_components.menu_surface
-        (dropdown_menu_view (Ui_components.dropdown_menu ~key:"lp-menu" ~at:(x, if flip then atop else abot)
+        (dropdown_menu_view (Ui_components.dropdown_menu ~key:"lp-menu" ~target:(Menu_at (x, if flip then atop else abot))
            ~transition:Ui_components.popover_transition
            ~on_dismiss:(fun _ -> Sidebar_state.close_menu st)
            ~style_class:
@@ -327,7 +327,7 @@ let repos_menu st (ms : Model.t Signal.signal) : t =
         (repos_menu_content st) ms ])
 
 let menu_host st =
- fun ctx parent ->
+ Lui_elements.scoped (fun _ ->
   (reactive
     (fun menu ->
       match menu with
@@ -336,8 +336,7 @@ let menu_host st =
       | m when String.length m > 3 && String.sub m 0 3 = "lp-" ->
           lp_menu st
       | _ -> Logseq_el.nothing)
-    (Signal.value st.Sidebar_state.open_menu))
-    ctx parent
+    (Signal.value st.Sidebar_state.open_menu)))
 
 (* ---------- navigations ---------- *)
 
@@ -364,7 +363,7 @@ let sidebar_foreground = "hsl(var(--foreground))"
    inner `a.item` also gets `active` when the route matches *)
 let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?href ?link_id ~on_click
     ?(more = Logseq_el.nothing) () =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let act = if active then " active" else "" in
   let hov = Signal.state sched false in
   let tail =
@@ -383,7 +382,7 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
     ; text ~grow:1. ~foreground:sidebar_foreground ~white_space:`nowrap
         ~text_overflow:`ellipsis ~value:title [] ]
   in
-  box ~key ~style_class:(class_ ^ act)
+  (box ~key ~style_class:(class_ ^ act)
     [ (match href, on_shift_click with
        | Some url, _ -> (fun content ->
            (* cljs sidebar-item always navigates via the SPA path; web
@@ -424,7 +423,7 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
                 (if active then
                    Some "var(--lx-gray-04, var(--ls-quaternary-background-color))"
                  else None)
-              (leading @ tail @ [ more ]))) ] context parent
+              (leading @ tail @ [ more ]))) ]))
 
 let all_pages_nav_id = "all-pages-nav"
 
@@ -494,13 +493,13 @@ let nav_items ~sched ~active_route (checked, tag_uuids) =
     checked
 
 let nav_group ms st =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   (* sidebar badge cell — idle until the nav mounts it *)
   Cards_state.Due_count.mount ctx 0;
   if not (Cards_state.Due_count.ready ()) then ()
   else Cards_state.update_due_count ();
   let nav_hov = Signal.state ctx.Lui_ui.ui_scheduler false in
-  box ~key:"nav-group" ~padding_horizontal:12
+  (box ~key:"nav-group" ~padding_horizontal:12
     ~style_class:"sidebar-content-group is-expand"
     [ column ~key:"nav-inner" ~style_class:"sidebar-content-group-inner"
         [ Ui_components.with_props
@@ -605,8 +604,7 @@ let nav_group ms st =
                   (Signal.value st.home_page)
             ]
         ]
-    ]
-    ctx parent
+    ]))
 
 (* ---------- favorites / recents ---------- *)
 
@@ -657,7 +655,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
     | None -> p.Model.page_title
   in
   (* The row remains passive; the dots menu owns its own trigger and popup. *)
-  fun ctx parent ->
+  Lui_elements.scoped (fun ctx ->
    let hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
    let focused = Signal.state ctx.Lui_ui.ui_scheduler false in
    let always_visible = Ui_services.env_native_block_controls () in
@@ -669,7 +667,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
    let page_menu_items =
      lp_menu_items st ~target:lp_ref ~recent ~close:(fun () -> ())
    in
-   Ui_components.with_props
+   (Ui_components.with_props
     [ Ui_components.Prop.position `relative
     ; Ui_components.Prop.font_weight 500
     ; Ui_components.Prop.cursor `pointer
@@ -735,7 +733,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
                   (Ui_components.dropdown_menu_card ~key:"sidebar-page-actions-menu"
                       ~width:240 ~anchor:`below ~anchor_alignment:`center
                       ~on_dismiss:(fun _ -> ()) page_menu_items) ] ]))
-        ]) ctx parent
+        ])))
 
 (* cljs sidebar-content-group: .bd renders only when the group supplies a
    child — favorites passes a child only when non-empty, recent always
@@ -892,7 +890,7 @@ let plugins_toolbar (ms : Model.t Signal.signal) : t =
 
 (* cljs repo/graphs-selector: icon + graph display name + selector chevron *)
 let graphs_selector st (ms : Model.t Signal.signal) : t =
- fun context parent ->
+ Lui_elements.scoped (fun _ ->
   let name_of (m : Model.t) =
     match m.repo with
     | Some r ->
@@ -901,7 +899,7 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
         else r
     | None -> t "graph.switch/select-prompt"
   in
-  box ~key:"gsel" ~padding_horizontal:12
+  (box ~key:"gsel" ~padding_horizontal:12
     [ row ~key:"gsel-box" ~cross:`center ~main:`space_between
         ~style_class:"cp__graphs-selector"
         (* data-tooltip="" suppresses the hover tooltip: the service
@@ -964,13 +962,13 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
                           (icon_ ~size:18 "selector") ])
         ; if_ ~test:(reactive (fun menu -> menu = "repos") (Signal.value st.Sidebar_state.open_menu))
             (repos_menu st ms)
-        ] ] context parent
+        ] ]))
 ;;
 
 let contents (ms : Model.t Signal.signal) : t =
- fun context parent ->
+ Lui_elements.scoped (fun _ ->
   let st = Sidebar_state.ensure ms in
-  Ui_components.with_props
+  (Ui_components.with_props
     [ Ui_components.Prop.position `relative
     ; Ui_components.Prop.padding_top 4
     ; Ui_components.Prop.padding_left 12
@@ -979,7 +977,7 @@ let contents (ms : Model.t Signal.signal) : t =
        ~accessibility_identifier:"left-sidebar-scroll"
        ~style_class:"sidebar-contents-container"
        [ column ~key:"ls-groups" ~gap:4
-           [ favorites_group st; recents_group st ] ]) context parent
+           [ favorites_group st; recents_group st ] ])))
 
 let menus (ms : Model.t Signal.signal) : t =
   let st = Sidebar_state.ensure ms in

@@ -498,7 +498,7 @@ let media_props (b : Model.block) video =
 
 let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
     : Lui_elements.t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   let has_native_controls =
     using_native_video || (Platform.is_mac () && not (media_uses_webview ~is_video source))
   in
@@ -512,7 +512,7 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
   let tag, key, style_class =
     if is_video then "video", "vd-", "asset-video" else "audio", "au-", ""
   in
-  let media view_context view_parent =
+  let media = Lui_elements.custom (fun view_context view_parent ->
     let fallback =
       if Option.is_some mode then
         [ "http-video-fallback",
@@ -520,11 +520,11 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
       else []
     in
     let id =
-      Logseq_el.el ~key:(key ^ uuid) ~tag ~style_class
+      Lui_elements.mount view_context ?parent:view_parent (Logseq_el.el ~key:(key ^ uuid) ~tag ~style_class
         ~ext_props:(("src", Lui_protocol.StringValue source)
                     :: ("mute-control", Lui_protocol.BoolValue has_native_controls)
                     :: (fallback @ media_props b is_video))
-        [] view_context view_parent
+        [])
     in
     media_node := id;
     if local_controls then begin
@@ -562,7 +562,7 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
         | Some current when current == activate -> Hashtbl.remove http_video_fallback_targets id
         | _ -> ())
      | _ -> ());
-    id
+    id)
   in
   let base =
     if has_native_controls || local_webm then
@@ -606,10 +606,10 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
         [])
     in
     (* The overlay accepts standard kinds, while the player is an extension. *)
-    Lui_elements.overlay
+    Lui_elements.mount context ?parent (Lui_elements.overlay
       [ Lui_elements.box ~key:"player" [ base ]
-      ; Lui_elements.align `bottom_trailing button ] context parent
-  else base context parent
+      ; Lui_elements.align `bottom_trailing button ])
+  else Lui_elements.mount context ?parent base)
 
 let media_player ~uuid ~source ~label ~is_video b : Lui_elements.t =
   let playback_source =
@@ -626,9 +626,9 @@ let media_player ~uuid ~source ~label ~is_video b : Lui_elements.t =
   in
   let render = render_media_player ~uuid ~source:playback_source ~label ~is_video b in
   if can_fallback then
-    fun context parent ->
+    Lui_elements.scoped (fun context ->
       let mode = Signal.state context.Lui_ui.ui_scheduler false in
-      (reactive (render (Some mode)) (Signal.value mode)) context parent
+      (reactive (render (Some mode)) (Signal.value mode)))
   else render None false
 
 let file_cell_el (w : Wire.t) : Lui_elements.t =
@@ -693,11 +693,11 @@ let zoom_lightbox_by_wheel ~capture_anchor delta =
    dialog. Width/height viewport props still size the surface to the
    window while the host centers it. *)
 let viewport_modal_cover (elem : Lui_elements.t) : Lui_elements.t =
- fun context parent ->
-  let node = elem context parent in
+ Lui_elements.custom (fun context parent ->
+  let node = Lui_elements.mount context ?parent elem in
   Lui_ui.width_viewport context node 1.;
   Lui_ui.height_viewport context node 1.;
-  node
+  node)
 
 (* The native DOM snapshot exposes each mounted image and its source. *)
 let lightbox_images selector =
@@ -715,7 +715,7 @@ let lightbox_images selector =
    adjust zoom between 1x and 4x around the centered image. Sharing
    chrome remains a documented non-gap because web disables it. *)
 let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let count = Array.length sources in
   let index = Signal.state context.Lui_ui.ui_scheduler start in
   let zoomed = Signal.state context.Lui_ui.ui_scheduler false in
@@ -896,7 +896,7 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
       | Some "ArrowRight" -> step 1
       | _ -> ()
   in
-  viewport_modal_cover
+  (viewport_modal_cover
     (Lui_elements.dialog ~key:lightbox_key
        ~style_class:"pswp native-asset-lightbox"
        ~background:"rgba(0,0,0,0.92)" ~border_width:0 ~corner_radius:0
@@ -950,8 +950,7 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
                        ~size:`icon ~icon:(`app "x") ~label:(I18n.t "ui/close")
                        ~autofocus:true
                        ~foreground:"#fff" ~background:"rgba(0,0,0,0.35)"
-                       ~on_press:(fun _ -> close ()) [] ] ] ] ] ])
-    context parent
+                       ~on_press:(fun _ -> close ()) [] ] ] ] ] ])))
 
 let show_image_lightbox ~sources ~start ~alt =
   ignore
@@ -979,7 +978,7 @@ let open_image_lightbox ~numbering ~selector ~clicked ~source ~alt =
 (* minimal asset render — the asset extension tag carries the block
    uuid + stored file path so the Swift renderer can resolve it *)
 let block_view uuid (b : Model.block) : Lui_elements.t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   let ext = Option.value b.Model.block_asset_type ~default:"" in
   let is_pdf = ext = "pdf" in
   let filename_attr = "data-pdf-asset-filename" in
@@ -991,7 +990,7 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
      click event carry the native asset-resolution contract — the
      attrs could ride ~data_attrs but the extension tag itself has no
      kind equivalent *)
-  Logseq_el.el ~tag:"div"
+  Lui_elements.mount context ?parent (Logseq_el.el ~tag:"div"
     ~style_class:
       "asset-container"
     ~attrs:
@@ -1052,18 +1051,18 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
                   match nav.Lui_elements.key with
                   | "Enter" | " " -> open_ ()
                   | _ -> ())
-                [ (fun context parent ->
-                    let node = Lui_elements.image ~url:source
-                        ~alt:file ~container_relative_frame:`horizontal [] context parent in
+                [ (Lui_elements.custom (fun context parent ->
+                    let node = Lui_elements.mount context ?parent (Lui_elements.image ~url:source
+                        ~alt:file ~container_relative_frame:`horizontal []) in
                     clicked := Some node;
-                    node) ])
+                    node)) ])
          end
          else if audio_extension ext then
            let label = if b.Model.block_title = "" then file else b.Model.block_title in
            media_player ~uuid ~source ~label ~is_video:false b
          else if video_extension ext then
            media_player ~uuid ~source ~label:file ~is_video:true b
-         else Lui_elements.text ~value:file []) ] context parent
+         else Lui_elements.text ~value:file []) ]))
 
 let content_view = block_view
 

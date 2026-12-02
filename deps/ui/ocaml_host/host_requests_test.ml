@@ -84,6 +84,37 @@ let () =
     (Hashtbl.find_opt offsets 1 = Some 250)
 
 let () =
+  let module Pdf = Host_pdf_viewer in
+  let store = Lui_store.create () in
+  let path = "shared-raster-fixture.pdf" in
+  let mount id =
+    Lui_store.apply_op store (CreateExtension (id, "logseq-pdf", ""));
+    Lui_store.apply_op store
+      (SetExtensionProp (id, "attrs",
+         StringValue (Printf.sprintf {|{"path":%S}|} path)));
+    Pdf.state_for id (Option.get (Pdf.attrs_of store id))
+  in
+  let left = mount 1 and right = mount 2 in
+  let left_search = Atomic.make false and right_search = Atomic.make false in
+  left.search_job <- Some left_search;
+  right.search_job <- Some right_search;
+  let image = Lui_scene.new_image ~w:2 ~h:2 (Bytes.make 16 '\255') in
+  let key = path, 1, 1000, false in
+  Hashtbl.add Pdf.image_cache key { image; used_at = 1 };
+  Pdf.image_cache_bytes := 16;
+  Lui_store.apply_op store (DropNode 1);
+  Pdf.release_unmounted store;
+  check "Closing a PDF viewer cancels only its search and keeps shared pages"
+    (Atomic.get left_search && not (Atomic.get right_search)
+     && not (Hashtbl.mem Pdf.states 1) && Hashtbl.mem Pdf.image_cache key
+     && !(Pdf.image_cache_bytes) = 16);
+  Lui_store.apply_op store (DropNode 2);
+  Pdf.release_unmounted store;
+  check "Closing the final PDF viewer evicts its pages"
+    (Atomic.get right_search && not (Hashtbl.mem Pdf.states 2)
+     && not (Hashtbl.mem Pdf.image_cache key) && !(Pdf.image_cache_bytes) = 0)
+
+let () =
   let binary = "\x89PNG\r\n\x1a\n\x00\xfe\xff" in
   let file = Ui_dom_native.clipboard_memory_file ~name:"image.png" ~mime:"image/png" binary in
   match (Browser_ui.file_buffer file).Js.Promise.state with
@@ -1710,7 +1741,7 @@ let () = with_test_entry (fun () ->
     ignore (Js.Promise.catch (fun error -> result := Some (Error error); Js.Promise.resolve ())
       (Js.Promise.then_ (fun value -> result := Some (Ok value); Js.Promise.resolve ())
         (Platform.secret_operation ~operation:"get" ~service:"Logseq Native Regression"
-          ~account:(account ^ "-中文") ())));
+          ~account:(account ^ "-中文") ~interactive:false ())));
     check "Credential lookup must issue exactly one host request" (List.length !requests = 1);
     Host_requests.handle (List.hd !requests);
     Host.drain ();
@@ -1720,6 +1751,25 @@ let () = with_test_entry (fun () ->
        | true, Some (Ok None) | false, Some (Error (Platform.Credential_storage_error _)) -> true
        | _ -> false));
   print_endline "native keychain completion and Unicode account: OK")
+
+let () = with_test_entry (fun () ->
+  let previous = !Platform.host_request and requests = ref [] in
+  Fun.protect ~finally:(fun () -> Platform.host_request := previous) (fun () ->
+    Platform.host_request := (fun request -> requests := request :: !requests);
+    let result = ref None in
+    ignore (Js.Promise.then_ (fun value -> result := Some value; Js.Promise.resolve ())
+      (Platform.restore_auth ()));
+    let fields = match List.map (String.split_on_char '\n') !requests with
+      | [["keychain"; payload]] -> Yojson.Safe.from_string payload
+      | _ -> failwith "Expected one auth restore keychain request" in
+    let member key = Yojson.Safe.Util.member key fields in
+    check "Auth restore must disallow Keychain interaction" (member "interactive" = `Bool false);
+    Platform.note_keychain_result (`Assoc
+      ["request-id", member "request-id"; "status", `String "error"]);
+    Host.drain ();
+    check "Denied auth restore must resolve without a second request"
+      (!result = Some (Error ()) && List.length !requests = 1));
+  print_endline "native keychain startup restore without interaction: OK")
 
 let test_display_math () =
   let with_title_layout ?(wrap_prose = false) source inspect =
@@ -3034,14 +3084,14 @@ let lazy_row_extent mode = Native_embed.with_entry_lock (fun () ->
   Logseq_codemirror.register registry;
   let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
     (fun context _ _ ->
-      let render _ context parent =
+      let render _ = Lui_elements.scoped (fun context ->
         incr rendered;
         let resource = ref (String.make 4096 'x') and weak = Weak.create 1 in
         Weak.set weak 0 (Some resource); last_resource := Some weak;
-        Logseq_el.el ~events:"resource-check"
+        (Logseq_el.el ~events:"resource-check"
           ~on_dom_event:(fun _ _ -> ignore (Sys.opaque_identity resource))
           [Lui_elements.column ~height:40
-            [Lui_elements.text ~value:"row" []; Lui_elements.box ~height:12 []]] context parent in
+            [Lui_elements.text ~value:"row" []; Lui_elements.box ~height:12 []]])) in
       if mode=2 then Lazy_children.lazy_rows ~active_key:None
         ~key:(fun id -> "extent-row-" ^ string_of_int id) ~cmp:String.compare
         ~mount:(fun _ -> render 0) ~estimate_height:(fun _ -> 64.)
@@ -3428,13 +3478,13 @@ let warmup_row_disposal mode = Native_embed.with_entry_lock (fun () ->
   Logseq_codemirror.register registry;
   let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
     (fun context _ _ ->
-      let render id context parent =
+      let render id = Lui_elements.scoped (fun context ->
         incr rendered;
         let resource = ref (String.make 4096 'x') and weak = Weak.create 1 in
         Weak.set weak 0 (Some resource); Hashtbl.replace resources id weak;
-        Logseq_el.el ~events:"resource-check"
+        (Logseq_el.el ~events:"resource-check"
           ~on_dom_event:(fun _ _ -> ignore (Sys.opaque_identity resource))
-          [Lui_elements.column ~height:40 [Lui_elements.text ~value:"row" []]] context parent in
+          [Lui_elements.column ~height:40 [Lui_elements.text ~value:"row" []]])) in
       if mode=0 then Virt_list.list ~initial_rows:3 ~estimate_size:(fun _ -> 64.)
         ~key_of:string_of_int ~render (Array.init 10 Fun.id)
       else Virt_list.rows_sig ~initial_rows:3 ~estimate_size:(fun _ -> 64.)
@@ -3492,7 +3542,7 @@ let () = with_test_entry (fun () ->
       rows := Some items;
       Lazy_children.lazy_rows ~active_key:(Some (Signal.value active)) ~key ~cmp:String.compare
         ~initial_rows:3 ~on_end:(fun () -> incr paginated) ~estimate_height:(fun _ -> 40.)
-        ~mount:(fun _ context parent -> incr mounted; Lui_elements.column ~height:40 [] context parent)
+        ~mount:(fun _ -> Lui_elements.scoped (fun context -> incr mounted; (Lui_elements.column ~height:40 [])))
         (Signal.value items)) in
   ignore (Lui_app.start app); ignore (Lui_app.flush app);
   check "Only warmup rows should mount before viewport feedback" (!mounted=3);
@@ -9629,9 +9679,9 @@ let () =
                   ~desc_placeholder:"Description" (fun _ _ -> ());
                 Lui_elements.box ~accessibility_identifier:"password-sample"
                   [
-                    (fun context parent ->
+                    (Lui_elements.scoped (fun context ->
                       let model = Signal.constant context.Lui_ui.ui_scheduler Model.initial in
-                      Publish_view.body model context parent);
+                      (Publish_view.body model)));
                   ];
                 Ui_components.search_row ~key:"standard-search"
                   ~placeholder:"Search" ~text_signal:value ~on_text:ignore ();

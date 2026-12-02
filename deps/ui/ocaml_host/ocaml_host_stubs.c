@@ -52,18 +52,70 @@
 #endif
 #if defined(__APPLE__)
 #include <limits.h>
+#include <pthread.h>
 #include <Security/Security.h>
+#endif
+
+#if defined(__APPLE__)
+static pthread_mutex_t credential_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static OSStatus credential_operation(int operation, CFMutableDictionaryRef query,
+                                     CFDataRef input, CFTypeRef *found) {
+  if (operation == 0) {
+    CFDictionarySetValue(query, kSecReturnData, kCFBooleanTrue);
+    CFDictionarySetValue(query, kSecMatchLimit, kSecMatchLimitOne);
+    return SecItemCopyMatching(query, found);
+  }
+  if (operation == 2) return SecItemDelete(query);
+
+  const void *update_key = kSecValueData, *update_value = input;
+  CFDictionaryRef update = CFDictionaryCreate(NULL, &update_key, &update_value,
+    1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  OSStatus status = SecItemUpdate(query, update);
+  if (status == errSecItemNotFound) {
+    CFDictionarySetValue(query, kSecValueData, input);
+    CFDictionarySetValue(query, kSecAttrLabel, CFDictionaryGetValue(query, kSecAttrService));
+    status = SecItemAdd(query, NULL);
+    if (status == errSecDuplicateItem) {
+      CFDictionaryRemoveValue(query, kSecValueData);
+      CFDictionaryRemoveValue(query, kSecAttrLabel);
+      status = SecItemUpdate(query, update);
+    }
+  }
+  CFRelease(update);
+  return status;
+}
+
+static OSStatus credential_without_interaction(int operation, CFMutableDictionaryRef query,
+                                               CFDataRef input, CFTypeRef *found) {
+  /* These items live in the file-based keychain. Its UI setting is process-wide,
+     so the caller holds credential_mutex for interactive operations as well. */
+  Boolean was_allowed;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  OSStatus status = SecKeychainGetUserInteractionAllowed(&was_allowed);
+  if (status != errSecSuccess) return status;
+  if (!was_allowed) return credential_operation(operation, query, input, found);
+  status = SecKeychainSetUserInteractionAllowed(false);
+  if (status != errSecSuccess) return status;
+  status = credential_operation(operation, query, input, found);
+  OSStatus restore_status = SecKeychainSetUserInteractionAllowed(was_allowed);
+#pragma clang diagnostic pop
+  return restore_status == errSecSuccess ? status : restore_status;
+}
 #endif
 
 /* Result tags: success, absent, invalid UTF-8, OS error, unsupported. */
 CAMLprim value logseq_native_credential(value operation_v, value service_v,
-                                        value account_v, value input_v) {
-  CAMLparam4(operation_v, service_v, account_v, input_v);
+                                        value account_v, value input_v,
+                                        value interactive_v) {
+  CAMLparam5(operation_v, service_v, account_v, input_v, interactive_v);
   CAMLlocal4(result_v, option_v, text_v, some_v);
   int result = 4;
   option_v = Val_none;
 #if defined(__APPLE__)
   int operation = Int_val(operation_v);
+  bool interactive = Bool_val(interactive_v);
   if (operation < 0 || operation > 2)
     caml_invalid_argument("Unknown native credential operation");
   CFStringRef service = CFStringCreateWithBytes(NULL,
@@ -86,29 +138,12 @@ CAMLprim value logseq_native_credential(value operation_v, value service_v,
     &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
   for (int i = 0; i < 3; i++) CFDictionarySetValue(query, keys[i], values[i]);
   CFTypeRef found = NULL;
-  OSStatus status;
   caml_enter_blocking_section();
-  if (operation == 0) {
-    CFDictionarySetValue(query, kSecReturnData, kCFBooleanTrue);
-    CFDictionarySetValue(query, kSecMatchLimit, kSecMatchLimitOne);
-    status = SecItemCopyMatching(query, &found);
-  } else if (operation == 1) {
-    const void *update_key = kSecValueData, *update_value = input;
-    CFDictionaryRef update = CFDictionaryCreate(NULL, &update_key, &update_value,
-      1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    status = SecItemUpdate(query, update);
-    if (status == errSecItemNotFound) {
-      CFDictionarySetValue(query, kSecValueData, input);
-      CFDictionarySetValue(query, kSecAttrLabel, service);
-      status = SecItemAdd(query, NULL);
-      if (status == errSecDuplicateItem) {
-        CFDictionaryRemoveValue(query, kSecValueData);
-        CFDictionaryRemoveValue(query, kSecAttrLabel);
-        status = SecItemUpdate(query, update);
-      }
-    }
-    CFRelease(update);
-  } else status = SecItemDelete(query);
+  pthread_mutex_lock(&credential_mutex);
+  OSStatus status = interactive
+    ? credential_operation(operation, query, input, &found)
+    : credential_without_interaction(operation, query, input, &found);
+  pthread_mutex_unlock(&credential_mutex);
   CFRelease(query);
   CFRelease(service);
   CFRelease(account);
@@ -134,7 +169,7 @@ CAMLprim value logseq_native_credential(value operation_v, value service_v,
   }
   if (found) CFRelease(found);
 #else
-  (void)operation_v; (void)service_v; (void)account_v; (void)input_v;
+  (void)operation_v; (void)service_v; (void)account_v; (void)input_v; (void)interactive_v;
 #endif
   result_v = caml_alloc_tuple(2);
   Store_field(result_v, 0, Val_int(result));

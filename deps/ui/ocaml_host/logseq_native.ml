@@ -2074,6 +2074,7 @@ let () =
            metrics.patch_ops <- metrics.patch_ops + List.length b.Lui_protocol.ops;
            apply_batch ?event b)
         batches;
+      Host_pdf_viewer.release_unmounted store;
       Option.iter (fun app ->
         Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
           ~pending_autosave_revision:Outliner_ops.pending_autosave_revision
@@ -2627,6 +2628,8 @@ let () =
         | Lui_protocol.Press _ -> "Press"
         | LongPress _ -> "LongPress"
         | TextChanged _ -> "TextChanged"
+        | TextEdit _ -> "TextEdit"
+        | SelectionChanged _ -> "SelectionChanged"
         | Submit _ -> "Submit"
         | FocusWithinChanged _ -> "FocusWithinChanged"
         | NavigatePrevious _ -> "NavigatePrevious"
@@ -3627,6 +3630,12 @@ let () =
         main_scroller := 0;
         0
   in
+  let rec vertical_scroll_ancestor id =
+    match Lui_store.parent store id with
+    | Some parent when Ui.scrollable store parent && Ui.scroll_cap ui parent > 0. -> parent
+    | Some parent -> vertical_scroll_ancestor parent
+    | None -> 0
+  in
   let window_target = ref None and window_drag = ref None in
   let window_request = ref None and window_geometry = ref None in
   let painted_window = ref None in
@@ -4231,7 +4240,10 @@ let () =
                | _ -> false
              in
              if (not !component_input || webm_page_scroll) && not editor_owns then
-               let sc = main_scroller_id () in
+               let sc =
+                 if webm_page_scroll then vertical_scroll_ancestor fid
+                 else main_scroller_id ()
+               in
                if sc <> 0 then begin
                  let h = (Rects.get rects sc).Lui_scene.h in
                  if h > 1. then
@@ -5634,7 +5646,7 @@ let () =
        let software_bytes = if use_cocoa then
            Native_window.software_owned_bytes (Sdl.get_window_id !win) else 0 in
        Printf.eprintf
-         "[mem f=%d live=%dMB heap=%dMB free=%dMB top=%dMB nodes=%d slots=%d layouts=%d edit_layouts=%d edit_nodes=%d metric_layouts=%d metric_labels=%d snapshots=%d subtrees=%d handles=%d raster_background_domains=%d software_bytes=%d atlas_bytes=%d]\n%!"
+         "[mem f=%d live=%dMB heap=%dMB free=%dMB top=%dMB nodes=%d slots=%d layouts=%d edit_layouts=%d edit_nodes=%d metric_layouts=%d metric_labels=%d snapshots=%d subtrees=%d handles=%d raster_background_domains=%d software_bytes=%d atlas_bytes=%d pdf_raster_bytes=%d]\n%!"
          !frame
          (st.Gc.live_words * 8 / 1048576)
          (st.Gc.heap_words * 8 / 1048576)
@@ -5654,6 +5666,7 @@ let () =
          (raster_background_domains ())
          software_bytes
          (Bytes.length scene.mask_atlas.pix + Bytes.length scene.color_atlas.pix)
+         !(Host_pdf_viewer.image_cache_bytes)
      end);
     let now = perf_s () in
     match Renderer_metrics.idle_timeout ~dirty:(dirty || present_interaction) ~now ~last_busy:!last_busy with

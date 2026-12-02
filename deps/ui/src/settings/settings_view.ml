@@ -162,11 +162,11 @@ let theme_modes_ul ~st =
    position:fixed anchors it under the trigger on both platforms *)
 let lang_trigger ~(ctx : Lui_ui.ui_context) ~key ~(height : int) ~st =
   let mst = Signal.state ctx.Lui_ui.ui_scheduler false in
-  fun uctx parent ->
+  Lui_elements.scoped (fun _ ->
     (* box (stack kind) so the host anchors the dropdown_menu to the
        select trigger — the cljs combobox markup maps onto select +
        anchored menu_item children *)
-    Lui_elements.box ~key:(key ^ "-w")
+    (Lui_elements.box ~key:(key ^ "-w")
       ~style_class:"ls-select-wrap" ~width:256 ~height
       ~max_width:320 ~corner_radius:6
       [ Ui_components.with_props
@@ -185,14 +185,13 @@ let lang_trigger ~(ctx : Lui_ui.ui_context) ~key ~(height : int) ~st =
             if open_ then lang_menu ~scope:ctx.ui_scope ~key st mst
             else spacer ~key:(key ^ "-lm-x") [])
           (Signal.value mst)
-      ]
-      uctx parent
+      ]))
 
 
 (* legacy simple body — kept for non-page callers; the settings dialog now
    renders the full settings panel via Settings_page.modal_body *)
 let body (_ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let mode = Signal.state ctx.ui_scheduler (current_mode ()) in
   let lang_label =
     Signal.state ctx.ui_scheduler (lang_label_for (current_lang ()))
@@ -214,7 +213,7 @@ let body (_ms : Model.t Signal.signal) : t =
           ]
       ]
   in
-  node ctx parent
+  node)
 
 (* cljs ui/toggle-theme — resolve system first, then flip light/dark *)
 let toggle_theme () =
