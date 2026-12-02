@@ -184,8 +184,8 @@ Linux stores UI state under `$XDG_STATE_HOME/logseq`, or
 `~/.local/state/logseq` when the XDG variable is unset, empty, or relative.
 `LOGSEQ_UI_STATE_DIR` overrides this location. macOS retains its existing
 Application Support location and LaunchAgent behavior. Linux does not
-install a LaunchAgent. Automatic Linux desktop appearance detection is
-not wired yet; the app's theme preference remains available.
+install a LaunchAgent. On Linux, System mode follows the desktop color
+scheme that SDL reports at startup and while the app runs.
 Windows stores UI state under `%LOCALAPPDATA%\Logseq` and also accepts
 `LOGSEQ_UI_STATE_DIR`.
 
@@ -344,7 +344,7 @@ can wake the loop before the next display deadline; those wakeups retain the
 deadline and coalesce view updates before layout and paint. The 120 Hz pacing
 target and the platform's vsync path are unchanged. macOS reads its system
 theme directly from Core Foundation preferences without launching `defaults`.
-Linux continues to retain the application's selected theme.
+Linux reads it from SDL.
 
 Set `LOGSEQ_NATIVE_METRICS` to a JSONL file path to retain phase timings,
 actual presentation intervals, and received key/text counters. Input
