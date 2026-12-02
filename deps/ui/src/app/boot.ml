@@ -54,15 +54,18 @@ let apply_storage_env () =
     | Some el -> el.Ui_services.add_class "ls-wide-mode"
     | None -> ()
 
-(* pick the graph to open (cljs graph/resolve-startup-repo): the repo a
-   deep link's ?graph-id= resolves to (via ls-graphs-metadata), else the
-   repo this tab last had open (sessionStorage ls-tab-repo /
-   ls-tab-graph-id), else the first existing repo, else create Demo. *)
+(* Pick the graph requested by a new native window or a graph-id deep link.
+   Then try the last graph in this tab, then the first existing graph. *)
 let pick_graph repos =
   let url_target =
-    match Ui_services.nav_hash_query_param "graph-id" with
-    | Some gid -> Graphs_meta.repo_of_uuid gid
-    | None -> None
+    let window_repo =
+      if Ui_services.env_native_drag () then
+        Ui_services.nav_hash_query_param "graph-repo"
+      else None
+    in
+    match window_repo with
+    | Some repo when List.mem repo repos -> Some repo
+    | _ -> Option.bind (Ui_services.nav_hash_query_param "graph-id") Graphs_meta.repo_of_uuid
   in
   let tab_target =
     match Ui_services.session_get "ls-tab-repo" with

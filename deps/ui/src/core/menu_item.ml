@@ -32,12 +32,12 @@ let submenu_content ~label =
    content that is not an icon (extra slots shift the label) *)
 let el ?(cls = base_cls) ?(attrs = item_attrs) ~key ?(before = [])
     ?(after = []) ?(data_attrs = []) ?icon ?label ?label_signal
-    ?disabled ?disabled_signal ?checked ?checked_signal ~on_click () =
+    ?disabled ?disabled_signal ?checked ?checked_signal ?on_press_detail ~on_click () =
   ignore attrs;
   Ui_components.menu_item ~key ~style_class:cls ~data_attrs ?text:label ?text_signal:label_signal ?icon
        ?disabled ?disabled_signal ?checked ?checked_signal
        ~gap:4 ~padding_horizontal:8 ~padding_vertical:6 ~corner_radius:4
-       ~on_press:(fun _ -> on_click ())
+    ~on_press:(fun _ -> on_click ()) ?on_press_detail
        (before @ after)
 
 let dropdown_el ?(cls = base_cls) ~key ?(data_attrs = []) ?icon ?label ?label_signal ?height ?(after = [])

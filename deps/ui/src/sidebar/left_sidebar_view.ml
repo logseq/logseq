@@ -235,40 +235,60 @@ let repos_menu_content st refresh_button (m : Model.t) transfer remote_graphs : 
       (Option.value (Graphs_meta.last_seen b) ~default:0.)
       (Option.value (Graphs_meta.last_seen a) ~default:0.)
   in
-  (* cljs combine-local-&-remote-graphs merges by :url — a remote graph
-     that exists locally renders once, as the local row *)
-  let remote =
-    if Rtc_flows.logged_in () then
-      let local_names = List.map Graphs_view.short_name m.Model.repos in
-      List.filter
-        (fun (graph : Graphs_ops.remote_graph) -> not (List.mem graph.name local_names))
-        remote_graphs
-    else []
+  let remote = if Rtc_flows.logged_in () then remote_graphs else [] in
+  let local_names = List.map Graphs_view.short_name m.Model.repos in
+  let remote_only =
+    List.filter
+      (fun (graph : Graphs_ops.remote_graph) -> not (List.mem graph.name local_names))
+      remote
   in
   let switch_repos =
     List.sort by_seen
       (List.filter (fun r -> r <> cur) m.Model.repos)
   in
-  let n_repos = List.length m.Model.repos + List.length remote in
+  let n_repos = List.length m.Model.repos + List.length remote_only in
   let close () = Sidebar_state.close_menu st in
+  let remote_status ({uuid; ready; _} : Graphs_ops.remote_graph) =
+    if not ready then Some (I18n.t "graph/preparing")
+    else if transfer = Some (Graphs_ops.Downloading uuid) then
+      Some (I18n.t "graph/downloading")
+    else None
+  in
+  let remote_icon ({e2ee; _} : Graphs_ops.remote_graph) =
+    Icons.name_ref (if e2ee then "lock" else "cloud")
+  in
+  let graph_label name = function
+    | Some status -> name ^ " · " ^ status
+    | None -> name
+  in
   let repo_item repo =
-    Menu_item.el ~key:("rp-" ^ repo) ~cls:Menu_item.graphs_cls
-      ~label:(Graphs_view.short_name repo)
-      ~on_click:(fun () ->
+    let name = Graphs_view.short_name repo in
+    let cloud = List.find_opt (fun (graph : Graphs_ops.remote_graph) -> graph.name = name) remote in
+    let status = Option.bind cloud remote_status in
+    let open_new_window detail =
+      if detail.P.modifiers land 2 <> 0 then begin
         close ();
-        ignore (Graphs_ops.navigate_journal repo))
+        Graphs_view.open_in_another_tab repo
+      end
+    in
+    Menu_item.el ~key:("rp-" ^ repo) ~cls:Menu_item.graphs_cls
+      ~label:(graph_label name status) ~disabled:(Option.is_some status)
+      ?icon:(Option.map remote_icon cloud)
+      ?on_press_detail:(if Ui_services.env_native_drag () then Some open_new_window else None)
+      ~on_click:(fun () ->
+        (* Native pointer activation sends PressDetail before Press. *)
+        if Runtime.signal_get st.Sidebar_state.open_menu = "repos" then begin
+          close ();
+          ignore (Graphs_ops.navigate_journal repo)
+        end)
       ()
   in
-  let remote_item ({name; uuid; e2ee; ready; _} : Graphs_ops.remote_graph) =
-    let label =
-      if not ready then name ^ " · " ^ I18n.t "graph/preparing"
-      else if transfer = Some (Graphs_ops.Downloading uuid) then
-        name ^ " · " ^ I18n.t "graph/downloading"
-      else name
-    in
+  let remote_item ({name; uuid; e2ee; _} as graph : Graphs_ops.remote_graph) =
+    let status = remote_status graph in
+    let label = graph_label name status in
     Menu_item.el ~key:("rr-" ^ uuid) ~cls:Menu_item.graphs_cls ~label
-      ~disabled:(not ready || Option.is_some transfer)
-      ~after:[ icon_ ~size:18 (if e2ee then "lock" else "cloud") ]
+      ~disabled:(Option.is_some status || Option.is_some transfer)
+      ~icon:(remote_icon graph)
       ~on_click:(fun () ->
         close ();
         ignore (Graphs_ops.download_remote ~name ~uuid ~e2ee))
@@ -303,7 +323,7 @@ let repos_menu_content st refresh_button (m : Model.t) transfer remote_graphs : 
                ~margin_horizontal:(-8)
                [Ui_components.with_props [Ui_components.Prop.padding_bottom 8]
                  (column ~padding_horizontal:8
-                   (List.map repo_item switch_repos @ List.map remote_item remote))])
+                   (List.map repo_item switch_repos @ List.map remote_item remote_only))])
         ; (if n_repos <= 1 then Logseq_el.nothing else
              box ~key:"qa-separator" ~height:1 ~margin_horizontal:(-8)
                ~background:"hsl(var(--border))" [])

@@ -32,15 +32,15 @@ let refresh_remote ctx =
   Runtime.signal_set (remote_st ctx) !Graphs_ops.remote_graphs;
   Js.Promise.resolve ()
 
-(* cljs open-new-window-or-tab!: window.open(origin + pathname +
-   '#/?graph-id=' + uuid) *)
 let open_in_another_tab repo =
-  match Graphs_meta.uuid_of repo with
-  | Some uuid ->
+  if Ui_services.env_native_drag () then
+    (* The native launcher can open a local graph before it has a cached UUID. *)
+    Ui_services.env_open_url ("#/?graph-repo=" ^ Ui_services.uri_encode_component repo)
+  else
+    Option.iter (fun uuid ->
       Ui_services.env_open_url
-        (Ui_services.nav_origin () ^ Ui_services.nav_pathname ()
-       ^ "#/?graph-id=" ^ uuid)
-  | None -> ()
+        (Ui_services.nav_origin () ^ Ui_services.nav_pathname () ^ "#/?graph-id=" ^ uuid))
+      (Graphs_meta.uuid_of repo)
 
 let open_in_another_tab_label () =
   T.t
