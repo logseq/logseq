@@ -14428,15 +14428,17 @@ let () =
   let module Highlight = Native_code_highlight in
   let source =
     "#![doc = include_str!(\"README.md\")]\n\
+     fn fail() -> ! { panic!(); }\n\
      fn main() {\n\
        println!(\"😀\"); std::format!(\"value\"); let items = vec![1];\n\
        println /* gap */ !(); Some!(); union!(); let value = !ready;\n\
        // println!\n\
      }" in
-  let expected = ["println!", "variable-3"; "format!", "variable-3"; "vec!", "variable-3";
+  let expected = ["never-type bang", "operator";
+                  "println!", "variable-3"; "format!", "variable-3"; "vec!", "variable-3";
                   "println", "variable"; "/* gap */", "comment"; "!", "operator";
                   "Some", "builtin"; "!", "operator"; "union", "keyword";
-                  "!", "operator"; "// println!", "comment"] in
+                  "!", "operator"; "unary bang", "operator"; "// println!", "comment"] in
   List.iter (fun (language, source) ->
     let state = State.Editor_state.create
         ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
@@ -14447,12 +14449,18 @@ let () =
       |> List.filter_map (fun (span : Highlight.span) ->
            let token = String.sub source span.first (span.last - span.first) in
            match token with
-           | "!" when span.last < String.length source && source.[span.last] <> '(' ->
-               Some ("non-invocation bang", span.style)
+           | "!" when span.last < String.length source ->
+               let token = match source.[span.last] with
+                 | '(' -> "!"
+                 | ' ' -> "never-type bang"
+                 | 'r' -> "unary bang"
+                 | _ -> "unexpected bang"
+               in
+               Some (token, span.style)
            | "include_str" | "include_str!" | "union!" -> Some (token, span.style)
            | _ when List.mem_assoc token expected -> Some (token, span.style)
            | _ -> None) in
-    check ("Rust macro invocation ink in " ^ language) (styles = expected))
+    check ("Rust macro and bang operator ink in " ^ language) (styles = expected))
     ["Rust", source; "Markdown", "```rust\n" ^ source ^ "\n```"];
   print_endline "native Rust macro highlighting: OK"
 
