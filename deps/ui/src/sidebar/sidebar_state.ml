@@ -886,7 +886,7 @@ let add_search_item st q =
     List.partition (fun (item : item) -> item.kind = "search" && item.title = q) items
   in
   ensure_right_open ();
-  match matches with
+  (match matches with
   | item :: _ ->
       set_items ~save_item_order:true st ({ item with collapsed = false } :: others)
   | [] ->
@@ -903,7 +903,9 @@ let add_search_item st q =
         ; props_collapsed = true
         ; collapsed = false
         ; page_ref = None
-        }
+        });
+  Option.iter (fun scroller -> scroller.Ui_services.set_scroll_top 0.)
+    (Ui_services.dom_query ".cp__right-sidebar-scrollable")
 
 let update_search_query st key query =
   let items = Runtime.signal_get st.items in
