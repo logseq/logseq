@@ -181,6 +181,26 @@ let show_panel_bullet row =
   || D.value_empty_p (D.row_value row)
 
 let value_cell ~(hover : bool Signal.state option) ctx row : t =
+  let ctx, row =
+    if D.row_is_class_schema row then
+      (* The key configures the tag's schema. Its value edits the
+         description on the property definition. *)
+      let property = D.row_prop row in
+      let uuid = Option.get (D.entity_uuid_of property) in
+      let ctx =
+        { ctx with V.owner_key = ctx.V.owner_key ^ "-" ^ uuid
+        ; block_uuid = uuid; block_id = D.entity_id_of property }
+      in
+      let description =
+        W.Map
+          [ W.Keyword "property-id", W.Keyword D.description_ident
+          ; W.Keyword "property",
+              W.Map [ W.Keyword "logseq.property/type", W.Keyword "default" ]
+          ; W.Keyword "value", D.row_description row ]
+      in
+      ctx, description
+    else ctx, row
+  in
   let centered =
     D.value_empty_p (D.row_value row)
     || (match D.row_type row with
@@ -824,8 +844,7 @@ let title_actions ~(hover : bool Signal.state) ?(slots : t list = [])
 
 (* class-schema rows: get-class-properties returns property entities
    (db/ident is a keyword — getk, not map_get_string); each renders as
-   a row whose value is the schema config (nil — same shape
-   positioned_rows synthesizes) *)
+   a schema row with a description value cell *)
 let class_schema_row prop =
   match D.getk (D.untag prop) "db/ident" with
   | Some ident ->
@@ -833,6 +852,7 @@ let class_schema_row prop =
         (W.Map
            [ (W.Keyword "property-id", W.Keyword ident)
            ; (W.Keyword "property", prop)
+           ; (W.Keyword "schema?", W.Bool true)
            ; (W.Keyword "value", W.Nil) ])
   | None -> None
 

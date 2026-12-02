@@ -786,11 +786,16 @@ let text_edit_cell ?(jump_target = true) ctx row : t =
            when editing_uuid = uuid && editing_scope = scope ->
              Editor_surface.mount uuid scope
          | _ ->
+             let label =
+               if initial = "" && ident = D.description_ident then
+                 I18n.t "property/add-description"
+               else initial
+             in
              Jump_state.target ~enabled:jump_target
                ~key:("value-" ^ ctx.owner_key ^ "-" ^ ident)
                ~owner:ctx.jump_owner ~activate
                (value_button ~data_attrs:["data-field-editor-scope", scope]
-                  ~text:initial ~on_press:(fun _ -> activate ()) ()))
+                  ~text:label ~on_press:(fun _ -> activate ()) ()))
          (Editor_state.editing_target_sig ()) ]))
 
 let checkbox_view ?(jump_target = true) ctx row : t =
