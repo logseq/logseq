@@ -140,9 +140,10 @@ let list_remote_graphs () =
          Js.Promise.resolve !remote_graphs)
   end
 
-(* removable? = not (demo && it's the only graph) *)
-let removable repo =
-  not (is_demo repo && List.length (repos ()) = 1)
+let removable_from repo local_repos =
+  not (is_demo repo) || List.exists (( <> ) repo) local_repos
+
+let removable repo = removable_from repo (repos ())
 
 (* -- ls-graphs-metadata (localStorage EDN map, see Graphs_meta) -- *)
 
@@ -341,6 +342,15 @@ let delete_graph repo =
   Hashtbl.replace locally_deleting repo ();
   let run =
     Editor_actions.after_pending_input (fun () ->
+    let* can_delete =
+      if is_demo repo then
+        (* Another window can remove the last other graph while the confirmation is open. *)
+        let* local_repos = refresh () in
+        Js.Promise.resolve (removable_from repo local_repos)
+      else Js.Promise.resolve true
+    in
+    if not can_delete then Js.Promise.resolve ()
+    else
     let* ok =
       (let* w = Runtime.invoke2 "thread-api/unsafe-unlink-db" (Wire.String repo)
         (Wire.Map [ (Wire.kw "broadcast?", Wire.Bool true) ]) in
