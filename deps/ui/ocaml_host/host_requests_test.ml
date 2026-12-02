@@ -15569,6 +15569,38 @@ let () =
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
+  let rust = {|// 😀 "& | ^ %"
+fn demo(mut x: u8, y: u8) -> u8 {
+    let _borrowed = &x;
+    let _bits = (x & y) | (x ^ (y % 3));
+    let _logic = (x > 0 && y > 0) || x == y;
+    x &= y; x |= y; x ^= y; x %= 3;
+    x += 1;
+    x
+}|} in
+  let expected = ["// 😀 \"& | ^ %\"", "comment"; "->", "operator";
+                  "=", "operator"; "=", "operator"; "=", "operator";
+                  ">", "operator"; ">", "operator"; "==", "operator";
+                  "=", "operator"; "=", "operator"; "=", "operator"; "=", "operator";
+                  "+=", "operator"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          match span.style with
+          | "operator" | "comment" ->
+              Some (String.sub source span.first (span.last - span.first), span.style)
+          | _ -> None) in
+    check ("Rust bitwise and remainder operator ink in " ^ language) (styles = expected))
+    ["Rust", rust; "Markdown", "```rust\n" ^ rust ^ "\n```"];
+  print_endline "native Rust operator highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
   let source =
     "#![doc = include_str!(\"README.md\")]\n\
      fn fail() -> ! { panic!(); }\n\

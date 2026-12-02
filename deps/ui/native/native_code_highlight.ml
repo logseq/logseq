@@ -215,6 +215,7 @@ let rust_highlighter =
        ; [variable_name], "rust-variable"
        ; [property_name], "rust-field"
        ; [character], "rust-character"
+       ; [operator], "rust-operator"
        ; [macro_name], "rust-macro" ])
 
 (* The Web Rust mode recognizes one UTF-16 code unit or a fixed escape as a
@@ -420,7 +421,7 @@ let spans tree text =
     let start_of_line = !line_start in
     let last = byte_at stop in
     if first < last then
-      let add ink =
+      let add ?(first = first) ink =
         let first = max first !clojure_call_end in
         if first < last then spans := { first; last; style = ink } :: !spans
       in
@@ -493,6 +494,13 @@ let spans tree text =
           add (if web_rust_character (String.sub text first (last - first))
                then "string-2" else "string")
       | "meta rust-character" -> add "meta string"
+      | "rust-operator" ->
+          (* Web skips these operator glyphs and still colors the assignment equals. *)
+          (match String.sub text first (last - first) with
+           | "&" | "|" | "^" | "%" | "&&" | "||" -> ()
+           | "&=" | "|=" | "^=" | "%=" -> add ~first:(first + 1) "operator"
+           | _ -> add "operator")
+      | "meta rust-operator" -> add "meta operator"
       | "rust-type" | "rust-namespace" | "rust-variable" | "rust-bound" | "rust-field" ->
           let token = String.sub text first (last - first) in
           (match rust_reference_ink style token with
