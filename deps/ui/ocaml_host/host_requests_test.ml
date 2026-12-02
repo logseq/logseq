@@ -2977,6 +2977,7 @@ let check_pdf_page_shortcuts () =
     let frame = Lui_scene.rect 0. 0. 640. 640. in
     let geom = Pdf.geometry (Pdf.pdf_context 1. frame) attrs frame in
     let arrow_down = 81 and page_down = 78 in
+    let home = 74 and end_key = 77 in
     state.scroll_y <- 0.;
     let before_click = press arrow_down "ArrowDown" 0 in
     ignore (Pdf.handle_pointer_press ~hit_path:(fun () -> [id]));
@@ -2986,6 +2987,14 @@ let check_pdf_page_shortcuts () =
     state.scroll_y <- 0.;
     let clicked_page = press page_down "PageDown" 0 in
     let page_scroll = state.scroll_y in
+    let clicked_end = press end_key "End" 0 in
+    let last_page = Pdf.unscrolled_page state attrs geom 3 in
+    let at_bottom = state.anchor_page = 3 && state.scroll_page = Some 3
+      && Float.abs
+        (state.scroll_y -. (last_page.h +. 2. *. geom.page_margin -. geom.content.h)) < 0.5 in
+    let clicked_home = press home "Home" 0 in
+    let at_top = state.anchor_page = 1 && state.scroll_y = 0.
+      && state.scroll_page = Some 1 in
     state.drag <- Some Pdf.{ node = id; area = false; x0 = 0.; y0 = 0.; x1 = 0.; y1 = 0. };
     state.scroll_y <- 0.;
     let drag_arrow = press arrow_down "ArrowDown" 0 in
@@ -3022,6 +3031,8 @@ let check_pdf_page_shortcuts () =
         repeated_pagedown = (true, [Some (Js.Json.JNumber 3.)])
         && repeated_at_end = (true, []) && table_scrolls = table_scrolls_after_tap
       ; "A modal must prevent PDF page navigation behind it", under_dialog = no_page
+      ; "PDF Home and End should scroll to the document boundaries and update the page",
+        fst clicked_end && at_bottom && fst clicked_home && at_top
       ; "PDF keyboard scrolling should start only after clicking inside the viewer",
         before_click = no_page && outside_arrow = no_page
         && fst clicked_arrow && Float.abs (arrow_scroll -. 40.) < 0.5

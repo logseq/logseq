@@ -258,6 +258,9 @@ through the existing explicit navigation path, clamped to `pageCount`.
 Clicking the drawn PDF surface releases text-field focus so PDF keyboard
 shortcuts are available again. Focusing the search or page input routes
 text editing shortcuts back to that field.
+After clicking the PDF surface, Home and End scroll to the top or bottom of
+the document. The existing `pdf-scroll-page` event reports any change in the
+visible reading page.
 
 On macOS, a space in a PDF search query can match a line break within a page.
 For example, searching for `total due` highlights both words when one line

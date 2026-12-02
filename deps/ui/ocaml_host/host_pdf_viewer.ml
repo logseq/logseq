@@ -2407,13 +2407,21 @@ let activate_toolbar_action ~repaint store ~scale ~frame ~node_id:id ~instance ~
 
 let pdf_shortcuts = ["pdf/next-page"; "pdf/previous-page"; "pdf/close"; "pdf/find"]
 
-let scroll_document id attrs state geom ~dx ~dy =
+let scroll_document id attrs state geom ~dx vertical =
   let current_attrs = zoom_attrs state attrs in
   sync_zoom state current_attrs geom;
   let anchor_page = state.anchor_page in
   let scroll_x = state.scroll_x and scroll_y = state.scroll_y in
   state.scroll_x <- Float.max 0. (scroll_x +. dx);
-  state.scroll_y <- scroll_y +. dy;
+  (match vertical with
+   | `By dy -> state.scroll_y <- scroll_y +. dy
+   | `Start ->
+       state.anchor_page <- 1;
+       state.scroll_y <- 0.
+   | `End ->
+       let last_page = unscrolled_page state current_attrs geom state.page_count in
+       state.anchor_page <- state.page_count;
+       state.scroll_y <- last_page.h +. 2. *. geom.page_margin -. geom.content.h);
   normalize_scroll state current_attrs geom;
   let pages = pages_in_view state current_attrs geom in
   remember_anchor_scale state current_attrs geom;
@@ -2473,7 +2481,8 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
   | Lui_window.Input.Key_down
       ((Lui_window.Input.Arrow_up | Lui_window.Input.Arrow_down
        | Lui_window.Input.Arrow_left | Lui_window.Input.Arrow_right
-       | Lui_window.Input.Page_up | Lui_window.Input.Page_down) as key,
+       | Lui_window.Input.Page_up | Lui_window.Input.Page_down
+       | Lui_window.Input.Home | Lui_window.Input.End) as key,
        mods, _)
     when not (mods.ctrl || mods.alt || mods.meta || mods.shift) && not editable ->
       handle (fun id attrs ->
@@ -2485,17 +2494,19 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
           let geom = geometry (pdf_context scale frame) attrs frame in
           let line = 40. *. geom.device_scale in
           let page = 0.875 *. geom.content.h in
-          let dx, dy =
+          let dx, vertical =
             match key with
-            | Lui_window.Input.Arrow_up -> 0., -. line
-            | Lui_window.Input.Arrow_down -> 0., line
-            | Lui_window.Input.Arrow_left -> -. line, 0.
-            | Lui_window.Input.Arrow_right -> line, 0.
-            | Lui_window.Input.Page_up -> 0., -. page
-            | Lui_window.Input.Page_down -> 0., page
-            | _ -> 0., 0.
+            | Lui_window.Input.Arrow_up -> 0., `By (-. line)
+            | Lui_window.Input.Arrow_down -> 0., `By line
+            | Lui_window.Input.Arrow_left -> -. line, `By 0.
+            | Lui_window.Input.Arrow_right -> line, `By 0.
+            | Lui_window.Input.Page_up -> 0., `By (-. page)
+            | Lui_window.Input.Page_down -> 0., `By page
+            | Lui_window.Input.Home -> 0., `Start
+            | Lui_window.Input.End -> 0., `End
+            | _ -> 0., `By 0.
           in
-          scroll_document id attrs state geom ~dx ~dy;
+          scroll_document id attrs state geom ~dx vertical;
           Some ()
         end)
   | Lui_window.Input.Key_down (Lui_window.Input.Escape, _, false) when in_panel ->
@@ -2821,7 +2832,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                   (* Use the same points per SDL wheel unit as the Linux graph scroller. *)
                   let wheel_scale = if Host_platform.platform_code = 4 then 44. *. scale else scale in
                   scroll_document id attrs state geom
-                    ~dx:(dx *. wheel_scale) ~dy:(-1. *. dy *. wheel_scale)
+                    ~dx:(dx *. wheel_scale) (`By (-1. *. dy *. wheel_scale))
                 end
               end;
               true))
