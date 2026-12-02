@@ -559,6 +559,80 @@ let test_all_graphs_follows_auth_session () =
         check "Mounted All Graphs replaces cloud rows on account change"
           (visible !name && not (visible old_name)))))
 
+let test_all_graphs_refresh_button () =
+  Native_embed.with_entry_lock (fun () ->
+    let previous_tokens = !Platform.auth_tokens
+    and previous_worker = !Runtime.worker
+    and previous_model = !Runtime.read_model
+    and previous_flush = !Runtime.app_flush
+    and previous_session = !Rtc_flows.graph_session_state
+    and previous_graphs = !Graphs_ops.remote_cache
+    and previous_repos_changed = !Graphs_ops.on_repos_changed in
+    Fun.protect ~finally:(fun () ->
+      Platform.auth_tokens := previous_tokens;
+      Runtime.worker := previous_worker;
+      Runtime.read_model := previous_model;
+      Runtime.app_flush := previous_flush;
+      Rtc_flows.graph_session_state := previous_session;
+      Graphs_ops.remote_cache := previous_graphs;
+      Graphs_ops.on_repos_changed := previous_repos_changed) (fun () ->
+      let model = { Model.initial with phase = Model.Ready; route = Model.All_graphs;
+        repos = ["logseq_db_Local"] } in
+      Runtime.read_model := (fun () -> model);
+      Platform.auth_tokens := ["id-token", "fixture-refresh-account"];
+      Graphs_ops.set_remote_graphs
+        [{name = "Cached cloud graph"; uuid = "cached"; role = "manager";
+          ready = true; e2ee = false}];
+      let first_response, resolve_first, _ = Js.Promise.pending () in
+      let retry_response, resolve_retry, _ = Js.Promise.pending () in
+      let requests = ref 0 in
+      Runtime.worker := Some
+        { Worker_client.invoke_fn = (fun endpoint _ ->
+            match endpoint with
+            | "thread-api/db-sync-list-remote-graphs" ->
+                incr requests;
+                if !requests = 1 then first_response else retry_response
+            | "thread-api/list-db" -> Js.Promise.resolve (Wire.Array [])
+            | _ -> Js.Promise.reject (Failure "Unexpected worker endpoint"))
+        ; on_message = (fun _ _ -> ())
+        ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+      let store = Lui_store.create () in
+      let backend =
+        { Lui_protocol.backend_profile = Lui_protocol.profile MacOS GenericHost
+        ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+      let app = Lui_app.create backend model (fun state () -> state)
+          (fun _ models _ -> Graphs_view.view models) in
+      Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+        let flush () = ignore (Lui_app.flush app) in
+        Runtime.app_flush := flush;
+        let settle () = for _ = 1 to 8 do Host.drain (); flush () done in
+        let refresh_button () =
+          List.find (fun id ->
+            Lui_store.string_prop store id "text" = Some (I18n.t "ui/refresh"))
+            (Lui_store.preorder store) in
+        let button_enabled () = Lui_store.bool_prop store (refresh_button ()) "enabled" in
+        ignore (Lui_app.start app);
+        settle ();
+        check "All Graphs disables Refresh while its automatic cloud refresh is pending"
+          (not (button_enabled ()));
+        resolve_first (Wire.Tagged ("error", Wire.Map [Wire.kw "status", Wire.Int 503]));
+        settle ();
+        check "All Graphs re-enables Refresh after a failed cloud refresh"
+          (button_enabled ());
+        let before_click = !requests in
+        ignore (Lui_app.dispatch_event app (Press (refresh_button ())));
+        settle ();
+        check "One manual Refresh sends a single cloud list request"
+          (!requests = before_click + 1);
+        check "All Graphs disables Refresh while a retry is pending" (not (button_enabled ()));
+        resolve_retry (Wire.Array [
+          Wire.Map [Wire.kw "graph-name", Wire.String "Cached cloud graph";
+                    Wire.kw "graph-id", Wire.String "cached";
+                    Wire.kw "role", Wire.String "manager";
+                    Wire.kw "graph-e2ee?", Wire.Bool false] ]);
+        settle ();
+        check "All Graphs re-enables Refresh after a successful retry" (button_enabled ()))))
+
 let () =
   let owner=Thread.id (Thread.self ()) in
   let payload="{\"value\":\"café 中文 😀\"}" in
@@ -645,6 +719,7 @@ let () =
   test_remote_graph_encryption_default ();
   test_remote_graph_cache_after_failed_refresh ();
   test_all_graphs_follows_auth_session ();
+  test_all_graphs_refresh_button ();
   if Host_image.supports_publish_variants && not Host_platform.is_macos then
     test_publish_linear_png ();
   Printf.printf "native Fetch: %d failures\n%!" !failures;

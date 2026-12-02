@@ -266,7 +266,7 @@ let section_heading ~key ~value =
    button + rows — only rendered for a logged-in user with remote
    graphs. The refresh button stays disabled while loading (e2e
    asserts the [disabled] toggle) *)
-let remote_section graphs : t =
+let remote_section loading graphs : t =
  Lui_elements.scoped (fun ctx ->
   let refreshing = Signal.state ctx.Lui_ui.ui_scheduler false in
   (column ~key:"remote-sec"
@@ -274,28 +274,30 @@ let remote_section graphs : t =
     ; row ~key:"remote-head" ~main:`space_between ~cross:`center
         [ section_heading ~key:"rh" ~value:(T.t "graph/remote-graphs")
         ; Ui_components.button ~variant:`outline ~key:"refresh" ~text:(T.t "ui/refresh")
-            ~disabled_signal:(Signal.value refreshing)
+            ~disabled:(reactive ( || ) loading (Signal.value refreshing))
             ~on_press:(fun _ ->
-              Runtime.signal_set refreshing true;
-              ignore
-                ((let* _ = Graphs_ops.refresh () in
-                  let* _ = refresh_remote () in
-                  Runtime.signal_set refreshing false;
-                  Js.Promise.resolve ())
-                 |> Js.Promise.catch (fun _ ->
-                        Runtime.signal_set refreshing false;
-                        Js.Promise.resolve ())))
+              if not (Graphs_ops.remote_loading () || Runtime.signal_get refreshing) then begin
+                Runtime.signal_set refreshing true;
+                ignore
+                  ((let* _ = Graphs_ops.refresh ~notify:false () in
+                    let* _ = refresh_remote () in
+                    Runtime.signal_set refreshing false;
+                    Js.Promise.resolve ())
+                   |> Js.Promise.catch (fun _ ->
+                          Runtime.signal_set refreshing false;
+                          Js.Promise.resolve ()))
+              end)
             []
         ]
     ; column (List.map remote_row graphs)
     ]))
 
-let remote_sections remote_sig =
+let remote_sections loading remote_sig =
   reactive (fun graphs ->
     let owned, shared = List.partition (fun (graph : Graphs_ops.remote_graph) ->
         graph.role = "manager") graphs in
     column
-      ((if owned = [] then [] else [remote_section owned])
+      ((if owned = [] then [] else [remote_section loading owned])
        @ if shared = [] then [] else
            [ column ~key:"shared-graphs"
                (divider ~margin_top:32 []
@@ -306,6 +308,7 @@ let remote_sections remote_sig =
 let view (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let remote_sig = Graphs_ops.remote_graphs_signal ctx in
+  let loading = Graphs_ops.remote_loading_signal ctx in
   (* local repos minus the graphs the sync server also hosts — cljs
      combine-local-&-remote-graphs merges by :url so a downloaded
      remote renders once, under Remote graphs *)
@@ -362,6 +365,6 @@ let view (ms : Model.t Signal.signal) : t =
                 ~cmp:String.compare
                 ~mount:(fun rs -> graph_row (Signal.get rs))
             ]
-        ; remote_sections remote_sig
+        ; remote_sections loading remote_sig
         ])
     ]))
