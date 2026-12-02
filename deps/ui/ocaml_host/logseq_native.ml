@@ -1969,9 +1969,9 @@ let () =
   Asset_dom.on_native_media_control := (fun id action ->
     if not (Host_webviews.keyboard_media_control webviews id action) then
       Host_media.keyboard_control id action);
-  Asset_dom.on_native_media_mute := (fun ~webkit_audio id source action on_muted ->
-    if webkit_audio then
-      Host_webviews.mute_audio_control webviews id source action on_muted
+  Asset_dom.on_native_media_mute := (fun ~webkit id source action on_muted ->
+    if webkit then
+      Host_webviews.mute_media_control webviews id source action on_muted
     else
       Option.iter on_muted (Host_media.mute_control id source action));
   Asset_dom.local_media_failed := (fun id source ->

@@ -1782,17 +1782,18 @@ let test_media_keyboard_focus ?(audio_webm = false) ~source ~extension ~remote (
           (Lui_store.kind store media = "extension:logseq-audio");
       let before = find "text" "Before" and after = find "text" "After" in
       let focusables () = Lui_focus.focusables store ~scope:None in
+      let webkit_mute = remote || extension = "mp3" || audio_webm in
       let transport, last =
         match focusables () with
-        | [first; transport; mute; last] when first = before && (extension = "mp3" || audio_webm) ->
-          check "Tab must reach the WebKit audio mute control after the transport"
+        | [first; transport; mute; last] when first = before && webkit_mute ->
+          check "Tab must reach the WebKit mute control after the transport"
             (Lui_store.string_prop store mute "accessibility-label" = Some (I18n.t "asset/mute"));
           transport, last
-        | _ when extension = "mp3" || audio_webm ->
-          failwith "Tab skipped the WebKit audio mute control"
+        | _ when webkit_mute ->
+          failwith "Tab skipped the WebKit mute control"
         | [first; transport; _mute; last] when first = before && not remote && extension = "mp4" ->
           transport, last
-        | [first; transport; last] when first = before && (remote || extension = "webm") ->
+        | [first; transport; last] when first = before && extension = "webm" ->
           transport, last
         | _ -> failwith ("Tab skipped the player for " ^ source)
       in
