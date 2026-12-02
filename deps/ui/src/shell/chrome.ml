@@ -686,7 +686,7 @@ let right_toggle_button ms =
 let recent_controls_visible (model : Model.t) =
   Rtc_flows.logged_in () && Rtc_flows.rtc_group ()
   && (match List.find_opt (fun (graph : Graphs_ops.remote_graph) ->
-       model.repo = Some (Graph.full_graph_name graph.name)) !Graphs_ops.remote_graphs with
+       model.repo = Some (Graph.full_graph_name graph.name)) (Graphs_ops.remote_graphs ()) with
     | None -> false
     | Some {uuid = remote_uuid; _} ->
         !Rtc_flows.db_rtc_uuid <> None

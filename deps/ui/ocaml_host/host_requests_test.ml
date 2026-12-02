@@ -3123,17 +3123,17 @@ let () = with_test_entry (fun () ->
   Signal.set sidebar_state.open_menu "";
   ignore (Lui_app.flush app);
   let previous_auth = !Platform.auth_tokens
-  and previous_remote = !Graphs_ops.remote_graphs
+  and previous_remote = !Graphs_ops.remote_cache
   and previous_host_op = !Host.host_op in
   Fun.protect ~finally:(fun () ->
     Platform.auth_tokens := previous_auth;
-    Graphs_ops.remote_graphs := previous_remote;
+    Graphs_ops.remote_cache := previous_remote;
     Host.host_op := previous_host_op;
     Signal.set sidebar_state.open_menu "") (fun () ->
     let repo = "logseq_db_Cloud fixture & copy" in
     let name = "Cloud fixture & copy" in
     Platform.auth_tokens := ["id-token", "fixture"];
-    Graphs_ops.remote_graphs := [
+    Graphs_ops.set_remote_graphs [
       { name; uuid = "11111111-1111-4111-8111-111111111111"; e2ee = true;
         role = "manager"; ready = true }];
     let requests = ref [] in
@@ -11466,8 +11466,8 @@ let () = with_test_entry (fun () ->
 
 
 let () = with_test_entry (fun () ->
-  let previous_model = !Runtime.read_model and previous_remote = !Graphs_view.remote_st_ref
-  and previous_graphs = !Graphs_ops.remote_graphs and previous_refresh = !Graphs_ops.on_repos_changed in
+  let previous_model = !Runtime.read_model
+  and previous_graphs = !Graphs_ops.remote_cache and previous_refresh = !Graphs_ops.on_repos_changed in
   let previous_token=Hashtbl.find_opt Platform_native.ls "id-token"
   and previous_language=Hashtbl.find_opt Platform_native.ls "preferred-language"
   and previous_metadata=Hashtbl.find_opt Platform_native.ls Graphs_meta.key in
@@ -11475,8 +11475,8 @@ let () = with_test_entry (fun () ->
     | None -> Hashtbl.remove Platform_native.ls key in
   let model={Model.initial with phase=Model.Ready;route=Model.All_graphs;
     repo=Some "logseq_db_First";repos=["logseq_db_First";"logseq_db_Second"]} in
-  Runtime.read_model:=(fun () -> model);Graphs_view.remote_st_ref:=None;
-  Graphs_ops.remote_graphs:=[];Hashtbl.remove Platform_native.ls "id-token";
+  Runtime.read_model:=(fun () -> model);
+  Graphs_ops.remote_cache:=None;Hashtbl.remove Platform_native.ls "id-token";
   Hashtbl.replace Platform_native.ls "preferred-language" "\"en\"";
   List.iter (fun repo -> Graphs_meta.upsert repo [Wire.kw "created-at", Wire.Int 0]) model.repos;
   let store=Lui_store.create () in
@@ -11487,7 +11487,7 @@ let () = with_test_entry (fun () ->
       (Lui_elements.column ~foreground:"hsl(var(--foreground))" [Graphs_view.view ms])) in
   Fun.protect ~finally:(fun () ->
     ignore (Lui_app.dispose app);Runtime.read_model:=previous_model;
-    Graphs_view.remote_st_ref:=previous_remote;Graphs_ops.remote_graphs:=previous_graphs;
+    Graphs_ops.remote_cache:=previous_graphs;
     Graphs_ops.on_repos_changed:=previous_refresh;
     restore "id-token" previous_token;restore "preferred-language" previous_language;
     restore Graphs_meta.key previous_metadata;

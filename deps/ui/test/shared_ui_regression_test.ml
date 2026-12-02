@@ -1687,20 +1687,18 @@ let run_views ~registry ~profile ~finish =
   ignore (Lui_app.dispose card.S.app);
   let token = Ui_services.storage_get "id-token"
   and server = Ui_services.storage_get "sync-server-url"
-  and remotes = !Graphs_ops.remote_graphs
+  and remotes = !Graphs_ops.remote_cache
   and rtc_uuid = !Rtc_flows.db_rtc_uuid
   and rtc_repo = !Rtc_flows.db_rtc_repo
   and settings = !Settings_state.st in
   Fun.protect ~finally:(fun () ->
     restore_storage "id-token" token; restore_storage "sync-server-url" server;
-    Graphs_ops.remote_graphs := remotes; Rtc_flows.db_rtc_uuid := rtc_uuid;
+    Graphs_ops.remote_cache := remotes; Rtc_flows.db_rtc_uuid := rtc_uuid;
     Rtc_flows.db_rtc_repo := rtc_repo;
     Settings_state.st := settings) (fun () ->
     let model = {Model.initial with repo = Some (Graph.full_graph_name "Recent")} in
     Ui_services.storage_remove "id-token";
     Ui_services.storage_set "sync-server-url" "https://sync.invalid";
-    Graphs_ops.remote_graphs :=
-      [{name = "Recent"; uuid = "remote-uuid"; e2ee = false; role = "manager"; ready = true}];
     Rtc_flows.db_rtc_uuid := Some "remote-uuid";
     check "Signed-out recent highlights do not mount their controls"
       (not (Chrome.recent_controls_visible model));
@@ -1716,6 +1714,8 @@ let run_views ~registry ~profile ~finish =
        && Settings_state.Recent_blocks.is_empty (Settings_state.value ()).recent_blocks);
     ignore (Lui_app.dispose recent.S.app);
     Ui_services.storage_set "id-token" "test-token";
+    Graphs_ops.set_remote_graphs
+      [{name = "Recent"; uuid = "remote-uuid"; e2ee = false; role = "manager"; ready = true}];
     check "Eligible remote graphs can show recent controls"
       (Chrome.recent_controls_visible model);
     Rtc_flows.db_rtc_repo := model.repo;
@@ -1747,7 +1747,7 @@ let run_views ~registry ~profile ~finish =
     check "Matching RTC state enables controls before the DB UUID resolves"
       (Chrome.recent_controls_visible
         {model with rtc = Some {rtc with rtc_graph_uuid = Some "remote-uuid"}});
-    Graphs_ops.remote_graphs := [];
+    Graphs_ops.set_remote_graphs [];
     check "Signed-in local graphs still do not show recent controls"
       (not (Chrome.recent_controls_visible model)));
   let market_state = ref None in
@@ -6747,9 +6747,7 @@ let run_views ~registry ~profile ~finish =
   Cmdk_state.latest_t := current;
   Cmdk_state.latest_st := shortcuts;
   Cmdk_state.services_ref := services;
-  let remote_before = !Graphs_view.remote_st_ref in
   let repos_changed_before = !Graphs_ops.on_repos_changed in
-  Graphs_view.remote_st_ref := None;
   let visible = ref None in
   let s = mount (fun ms -> Lui_elements.scoped (fun ctx ->
       let st = Signal.state ctx.Lui_ui.ui_scheduler false in
@@ -6763,16 +6761,8 @@ let run_views ~registry ~profile ~finish =
   let sched =
     (Signal.signal_owner (Signal.value (Option.get !visible)))
   in
-  let st r default =
-    match !r with
-    | Some s -> s
-    | None ->
-        let s = Signal.state sched default in
-        r := Some s;
-        s
-  in
   let publish_work () =
-    Signal.set (st Graphs_view.remote_st_ref []) [];
+    Graphs_ops.publish_remote_graphs ();
     Signal.stabilize sched;
     let d = Signal.last_stabilization sched in
     d.Signal.stabilization_rounds + d.Signal.stabilization_dirty_tasks
@@ -6828,7 +6818,6 @@ let run_views ~registry ~profile ~finish =
   (* Logged-out graph refreshes resolve on the next web microtask. Let
      them finish against their original state before restoring globals. *)
   ignore (Js.Promise.then_ (fun () ->
-      Graphs_view.remote_st_ref := remote_before;
       Graphs_ops.on_repos_changed := repos_changed_before;
       builder_property_values_check (fun () ->
       async_selection_check (fun () -> reference_facet_check (fun () -> filter_value_check (fun () ->
