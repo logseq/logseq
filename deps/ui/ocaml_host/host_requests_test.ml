@@ -1677,6 +1677,11 @@ let test_media_keyboard_focus ~source ~extension ~remote =
       let focusables () = Lui_focus.focusables store ~scope:None in
       let transport, last =
         match focusables () with
+        | [first; transport; mute; last] when first = before && extension = "mp3" ->
+          check "Tab must reach the HTTPS audio mute control after the transport"
+            (Lui_store.string_prop store mute "accessibility-label" = Some (I18n.t "asset/mute"));
+          transport, last
+        | _ when extension = "mp3" -> failwith "Tab skipped the HTTPS audio mute control"
         | [first; transport; _mute; last] when first = before && not remote && extension = "mp4" ->
           transport, last
         | [first; transport; last] when first = before && (remote || extension = "webm") ->
