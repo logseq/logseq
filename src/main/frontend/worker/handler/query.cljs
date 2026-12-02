@@ -4,7 +4,7 @@
             [clojure.string :as string]
             [clojure.walk :as walk]
             [datascript.core :as d]
-            [datascript.db :as ds-db]
+            [datascript.db :as ddb]
             [frontend.common.thread-api :refer [def-thread-api]]
             [frontend.worker.plain-value :as worker-plain]
             [frontend.worker.query-dsl :as query-dsl]
@@ -121,7 +121,7 @@
 
 (defn block-history-summary
   [db block-id]
-  (when (and (ds-db/indexing? db :logseq.property.history/block)
+  (when (and (ddb/indexing? db :logseq.property.history/block)
              (first (d/datoms db :avet :logseq.property.history/block block-id)))
     (when-let [rows (seq (block-history-rows db block-id))]
       (let [status-id (d/entid db :logseq.property/status)
