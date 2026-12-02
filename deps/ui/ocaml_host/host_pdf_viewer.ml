@@ -1808,8 +1808,10 @@ let handle_input store ~scale ~rect_of ~hit_path input =
               let geom = geometry (pdf_context scale frame) attrs frame in
               if state.drag = None && inside geom.content (x *. scale) (y *. scale) then begin
                 sync_zoom state attrs geom;
-                state.scroll_x <- Float.max 0. (state.scroll_x +. dx *. scale);
-                state.scroll_y <- state.scroll_y -. dy *. scale;
+                (* Use the same points per SDL wheel unit as the Linux graph scroller. *)
+                let wheel_scale = if Host_platform.platform_code = 4 then 44. *. scale else scale in
+                state.scroll_x <- Float.max 0. (state.scroll_x +. dx *. wheel_scale);
+                state.scroll_y <- state.scroll_y -. dy *. wheel_scale;
                 normalize_scroll state attrs geom;
                 let pages = pages_in_view state attrs geom in
                 remember_anchor_scale state attrs geom;
