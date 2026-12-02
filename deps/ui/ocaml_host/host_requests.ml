@@ -468,7 +468,11 @@ let caret_rect_with_views ?(upstream = false) e ctx views off =
     (* A folded run's source edges are outside its padding. Its label
        range is still used for selecting the visible text. *)
     let offset =
-      if ctx.kinds.(index) = "a" then
+      if upstream && off = fst ctx.runs.(index) then
+        (* The preceding row ends before the next run's leading padding. *)
+        let range = Hashtbl.find surface.Text_engine.surface_ranges ctx.nodes.(index) in
+        range.flow_lo
+      else if ctx.kinds.(index) = "a" then
         let range = Hashtbl.find surface.Text_engine.surface_ranges ctx.nodes.(index) in
         if off >= snd ctx.runs.(index) then range.flow_hi else range.flow_lo
       else display_offset ctx surface index off in

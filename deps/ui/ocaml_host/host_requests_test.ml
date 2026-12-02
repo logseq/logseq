@@ -1918,6 +1918,27 @@ let () =
   check "Line ranges must describe every visual line"
     (List.length (String.split_on_char ';' (Host_requests.line_ranges env ctx))
        = Array.length layout.Lui_text.lay_lines);
+  let prefix = "alphabet " in
+  let edge = String.length prefix in
+  List.iter (Lui_store.apply_op store)
+    [CreateNode (6, Paragraph); SetProp (6, StyleClass, StringValue "ed-line");
+     CreateNode (7, Text); SetProp (7, TextValue, StringValue prefix);
+     CreateNode (8, Text); SetProp (8, TextValue, StringValue "code");
+     SetProp (8, PaddingHorizontal, IntValue 6);
+     InsertChild (6, 7, 0); InsertChild (6, 8, 1)];
+  let prefix_width, _ = Text_engine.measure_text engine 7 prefix in
+  let narrow = { rect with w = prefix_width +. 2. } in
+  let padded = { env with text_flow = (fun id -> Text_engine.flow_surface engine id narrow) } in
+  let padded_ctx = { ctx with runs = [|0, edge; edge, edge + 4|];
+    kinds = [|"p"; "p"|]; nodes = [|7; 8|];
+    groups = [|{Host_requests.group_node = 6; group_indices = [|0; 1|]}|] } in
+  let padded_ranges = Host_requests.line_ranges padded padded_ctx in
+  check ("Padded text fixture must wrap at the start of the padded run: " ^ padded_ranges)
+    (padded_ranges = "0,9;9,13");
+  let _, before_y, _ = Host_requests.caret_rect padded padded_ctx (edge - 1) in
+  let _, end_y, _ = Host_requests.caret_rect ~upstream:true padded padded_ctx edge in
+  check "An upstream caret before a wrapped padded run stays on the preceding row"
+    (abs_float (before_y -. end_y) < 0.01);
   (* A fragment layout can include hidden runs whose layout frame is empty. *)
   let source = "**é🧪**" in
   List.iter (Lui_store.apply_op store)
