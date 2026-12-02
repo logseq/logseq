@@ -63,6 +63,22 @@ let serialize (f : 'a -> 'b E.t) : 'a -> 'b E.t =
         E.finally task (fun () -> finish_invocation (); E.pure ())
     | `Err exn -> finish_invocation (); raise exn
 
+let with_download_lock run =
+  (* The worker can outlive its window. Hold the lock here until replay and
+     cleanup finish, and let the OS release it if the worker exits. Keep the
+     lock file so concurrent workers always lock the same inode. *)
+  let path = Filename.concat (Root_dir.worker_db_dir ()) ".graph-download.lock" in
+  let fd = Unix.openfile path [Unix.O_CREAT; Unix.O_RDWR; Unix.O_CLOEXEC] 0o600 in
+  let task =
+    try
+      (try Unix.lockf fd Unix.F_TLOCK 1 with
+       | Unix.Unix_error ((Unix.EACCES | Unix.EAGAIN), _, _) ->
+           failwith "A graph download is already in progress");
+      run ()
+    with error -> E.error error
+  in
+  E.finally task (fun () -> Unix.close fd; E.pure ())
+
 let () =
   (* parse_argv expects JS argv ([runtime, script, ...args]); native
      argv only has the executable name, so pad one slot. *)
@@ -81,6 +97,10 @@ let () =
            (* The invocation holding the gate may be waiting for one of these
               replies or cancellation requests. *)
            Worker_core.invoke method_str args_transit
+       | "thread-api/db-sync-download-graph-by-id" ->
+           serialize
+             (fun args -> with_download_lock (fun () -> Worker_core.invoke method_str args))
+             args_transit
        | _ ->
            serialize
              (fun (m, a) -> Worker_core.invoke m a)

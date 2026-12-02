@@ -100,22 +100,23 @@ let clear_import_state import_id : unit Db_worker_effect.t =
 (* ---------- rows sqlite (temp kvs for streamed snapshot rows) ---------- *)
 
 let create_import_rows_db repo : Sqlite.db Db_worker_effect.t =
-  let dir = import_temp_dir repo in
-  let path = import_rows_path repo in
-  (if Sqlite.pooled_runtime () then Db_worker_effect.pure ()
-   else
-     File_sys.mkdir_p dir >>= fun () ->
-     File_sys.exists path >>= fun exists ->
-     if exists then File_sys.remove path else Db_worker_effect.pure ())
-  >>= fun () ->
-  Sqlite.prepare_pool ~name:(Graph_dir.pool_name ("download-import-" ^ repo))
-  >>= fun () ->
-  let db =
-    Sqlite.open_db_pool ~name:(Graph_dir.pool_name ("download-import-" ^ repo))
-      ~path:(if Sqlite.pooled_runtime () then "/download-import.sqlite" else path)
+  let open_rows =
+    if Sqlite.pooled_runtime () then
+      let name = Graph_dir.pool_name ("download-import-" ^ repo) in
+      Sqlite.prepare_pool ~name >>= fun () ->
+      Db_worker_effect.pure (Sqlite.open_db_pool ~name ~path:"/download-import.sqlite")
+    else
+      (* An empty filename opens a SQLite temporary database that can spill
+         to disk and is automatically deleted when the connection closes. *)
+      Db_worker_effect.pure (Sqlite.open_db ~path:"")
   in
-  Graph_store.create_kvs_table db;
-  Db_worker_effect.pure db
+  open_rows >>= fun db ->
+  (try
+     Graph_store.create_kvs_table db;
+     Db_worker_effect.pure db
+   with error ->
+     Sqlite.close db;
+     Db_worker_effect.error error)
 
 (* import-rows-batch! — rows are (addr, content, addresses) triples *)
 let import_rows_batch (state : import_state)
@@ -459,10 +460,9 @@ let import_rows_chunk (rows : (int * string * string option) list)
       | _ -> ());
      Db_worker_effect.pure true)
     (fun e ->
-       if not (is_stale_import e) then
-         Db_worker_effect.async
-           (fun () -> clear_import_state import_id >>= fun () ->
-                      Db_worker_effect.pure ());
+       (if is_stale_import e then Db_worker_effect.pure ()
+        else clear_import_state import_id)
+       >>= fun () ->
        Db_worker_effect.error e)
 
 (* finalize-import! *)
@@ -480,10 +480,9 @@ let finalize_import repo graph_id remote_tx import_id
      complete_datoms_import repo graph_id remote_tx >>= fun () ->
      clear_import_state import_id)
     (fun e ->
-       if not (is_stale_import e) then
-         Db_worker_effect.async
-           (fun () -> clear_import_state import_id >>= fun () ->
-                      Db_worker_effect.pure ());
+       (if is_stale_import e then Db_worker_effect.pure ()
+        else clear_import_state import_id)
+       >>= fun () ->
        Db_worker_effect.error e)
 
 (* ---------- snapshot download ---------- *)
@@ -635,7 +634,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
       let stage = ref "init" in
       let import_id_cell = ref None in
       let opening_fresh_db = ref false in
-      let before_open () =
+      let check_target () =
         if not fresh then Db_worker_effect.pure ()
         else
           Sqlite.db_exists ~repo >>= fun exists ->
@@ -643,13 +642,16 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
             Db_worker_effect.error
               (Sync_util.ex_info "download target already exists"
                  [ Wire.Keyword "repo", Wire.String repo ])
-          else begin
-            opening_fresh_db := true;
-            Db_worker_effect.pure ()
-          end
+          else Db_worker_effect.pure ()
+      in
+      let before_open () =
+        check_target () >>= fun () ->
+        opening_fresh_db := fresh;
+        Db_worker_effect.pure ()
       in
       Db_worker_effect.catch
-        (rtc_download_log
+        (check_target () >>= fun () ->
+         rtc_download_log
            (Wire.Map
               [ Wire.Keyword "sub-type", Wire.Keyword "download-progress"
               ; Wire.Keyword "graph-uuid", Wire.String graph_id
@@ -752,6 +754,8 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
           | Some import_id ->
               stage := "finalize-import";
               finalize_import repo graph_id remote_tx import_id
+          | None when fresh ->
+              Db_worker_effect.error (Failure "Graph snapshot contains no rows")
           | None -> Db_worker_effect.pure ())
          >>= fun () ->
          (* clear before the fresh-image anchor lands: dying in between
@@ -775,16 +779,17 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
               ; Wire.Keyword "graph-e2ee?", Wire.Bool graph_e2ee ]))
         (fun e ->
            Db_worker_effect.catch
-             ((match !import_id_cell with
-               | Some import_id -> clear_import_state import_id
-               | None -> Db_worker_effect.pure ())
-              >>= fun () ->
-              if !opening_fresh_db then
-                let unlink_db =
-                  require_thread_fn Sync_deps.unlink_db "thread-api/unsafe-unlink-db"
-                in
-                unlink_db repo
-              else Db_worker_effect.pure ())
+             (Db_worker_effect.finally
+                (match !import_id_cell with
+                 | Some import_id -> clear_import_state import_id
+                 | None -> Db_worker_effect.pure ())
+                (fun () ->
+                   if !opening_fresh_db then
+                     let unlink_db =
+                       require_thread_fn Sync_deps.unlink_db "thread-api/unsafe-unlink-db"
+                     in
+                     unlink_db repo
+                   else Db_worker_effect.pure ()))
              (fun cleanup_error ->
                 Worker_log.error "db-sync/download-cleanup-failed"
                   [ "repo", repo; "error", Printexc.to_string cleanup_error ];
