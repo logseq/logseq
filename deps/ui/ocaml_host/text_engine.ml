@@ -1182,26 +1182,35 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
         not (Uucp.White.is_white_space (Uchar.utf_decode_uchar decoded))
         || has_visible_text text (offset + Uchar.utf_decode_length decoded) stop
       in
-      (* Use the visible rows of all text descendants. Empty rows can extend
-         the element without changing which side its painted content is on. *)
+      let add_row id ~visible top bottom =
+        if id = node && !hit_row = None && y < bottom then
+          hit_row := Some (top, bottom);
+        if visible then begin
+          first_top := min !first_top top;
+          last_bottom := max !last_bottom bottom
+        end
+      in
+      (* Images also occupy a painted row. Empty text rows only extend
+         the layout and do not contribute to the visible midpoint. *)
       Lui_store.iter_preorder ~root store (fun id ->
-        let box = if id = node then Some rect else rect_of id in
-        match Lui_store.string_prop store id "text", box with
-        | Some text, Some (box : Lui_scene.rect) when text <> "" && box.w > 0. && box.h > 0. ->
-            let layout, _, origin_y = text_layout t id box text in
-            Array.iter (fun (line : Lui_text.line_layout) ->
-              let top = origin_y +. line.ll_top *. scale in
-              let bottom = top +. line.ll_height *. scale in
-              if id = node && !hit_row = None && y < bottom then
-                hit_row := Some (top, bottom);
-              let shaped = line.ll_line in
-              if shaped.width > 0.
-                 && has_visible_text layout.lay_text shaped.start shaped.stop
-              then begin
-                first_top := min !first_top top;
-                last_bottom := max !last_bottom bottom
-              end)
-              layout.lay_lines
+        match (if id = node then Some rect else rect_of id) with
+        | Some (box : Lui_scene.rect) when box.w > 0. && box.h > 0. ->
+            if Lui_store.kind store id = "image" then
+              add_row id ~visible:true box.y (box.y +. box.h)
+            else begin
+              match Lui_store.string_prop store id "text" with
+              | Some text when text <> "" ->
+                  let layout, _, origin_y = text_layout t id box text in
+                  Array.iter (fun (line : Lui_text.line_layout) ->
+                    let top = origin_y +. line.ll_top *. scale in
+                    let bottom = top +. line.ll_height *. scale in
+                    let shaped = line.ll_line in
+                    let visible = shaped.width > 0.
+                      && has_visible_text layout.lay_text shaped.start shaped.stop in
+                    add_row id ~visible top bottom)
+                    layout.lay_lines
+              | _ -> ()
+            end
         | _ -> ());
       match !hit_row with
       | Some (top, bottom) when !first_top < !last_bottom ->

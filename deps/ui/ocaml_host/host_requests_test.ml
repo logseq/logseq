@@ -564,7 +564,28 @@ let check_hiccup_title_hit () =
       Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of ~node ~rect ~x ~y in
     check "Adjacent wrapped children choose boundaries of the complete Hiccup"
       (hit left left_box first ~last:true = Some start
-       && hit right right_box second ~last:false = Some (start + String.length token)))
+       && hit right right_box second ~last:false = Some (start + String.length token)));
+  let token = {|[:span [:img {:src "https://example.org/audit.png" :width 550 :height 120}] "CAPTION"]|} in
+  with_read_title (prefix ^ token ^ " END") (fun store engine title rows ->
+    let row = List.nth rows 1 in
+    let nodes = Lui_store.preorder store in
+    let image = List.find (fun id -> Lui_store.kind store id = "image") nodes in
+    let caption = List.find (fun id -> Lui_store.string_prop store id "text" = Some "CAPTION") nodes in
+    let parent = Option.get (Lui_store.parent store caption) in
+    let image_rect = Lui_scene.{ x = 96.; y = 34.; w = 550.; h = 120. } in
+    let caption_rect = { image_rect with y = image_rect.y +. image_rect.h; w = 80.; h = 24. } in
+    let row_rect = { image_rect with x = 20.; w = 640.; h = 144. } in
+    let title_rect = { row_rect with y = 10.; h = 168. } in
+    let geometry =
+      [ row, row_rect; parent, { image_rect with h = row_rect.h };
+        image, image_rect; caption, caption_rect ] in
+    let rect_of id = List.assoc_opt id geometry in
+    let hit node rect x y =
+      Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of ~node ~rect ~x ~y
+    in
+    let stop = Some (start + String.length token) in
+    check "The leading caption glyph keeps the trailing boundary of the image above it"
+      (hit image image_rect 570. 92. = stop && hit caption caption_rect 98. 166. = stop))
 
 let () =
   if Host_platform.is_macos then begin
