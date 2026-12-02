@@ -235,16 +235,19 @@ let query_content_key (s : V.vstate) =
       let plain_text = match source with
         | Views_query.QDsl dsl -> String.length dsl > 0 && dsl.[0] = '"'
         | _ -> false in
-      if s.V.query_error <> None then `Error (Option.get s.V.query_error)
-      else if s.V.query_view <> W.Nil then `Custom s.V.query_view
-      else if s.V.query_scalar_rows <> [] then `Scalar s.V.query_scalar_rows
-      else if plain_text || s.V.query_rows <> [] || (s.V.loading && s.V.data <> Wr.VEmpty) then `Table
-      else if s.V.loading then `Loading
-      else `Empty
+      match s.V.query_error, s.V.query_view with
+      | Some message, _ -> `Error message
+      | None, Some view -> `Custom view
+      | None, None ->
+          if s.V.query_scalar_rows <> [] then `Scalar s.V.query_scalar_rows
+          else if plain_text || s.V.query_rows <> [] || (s.V.loading && s.V.data <> Wr.VEmpty) then `Table
+          else if s.V.loading then `Loading
+          else `Empty
 
 let query_content inst (s : V.vstate) : t =
   match query_content_key s with
   | `Blank -> spacer ~key:"blank" []
+  | `Custom W.Nil -> D.nothing
   | `Custom view ->
     (* :view fn output replaces the default table (cljs custom-query) *)
     column ~min_width:0 ~gap:0 (hiccup_els inst view)
@@ -315,7 +318,9 @@ let query_view_el inst : t =
     [ column ~gap:0 ~min_width:0 ~min_height:0 ~grow:1.
         [ column ~gap:0 ~min_width:0 ~min_height:0 ~grow:1.
             [ reactive ~equal:(fun a b -> query_content_key a=query_content_key b
-                && (a.V.query_view = W.Nil || a.V.blocks == b.V.blocks))
+                && (match a.V.query_view with
+                    | None | Some W.Nil -> true
+                    | Some _ -> a.V.blocks == b.V.blocks))
                 (query_content inst) (sig_of inst)
             ]
         ]
