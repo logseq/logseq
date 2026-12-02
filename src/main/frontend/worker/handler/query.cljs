@@ -120,6 +120,9 @@
                   after-prev)
                 (inc last-done-idx)))
 
+      (seq done-idxs)
+      (subvec history 0 (inc (peek done-idxs)))
+
       :else
       history)))
 

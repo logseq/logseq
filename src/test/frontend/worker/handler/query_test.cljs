@@ -129,4 +129,15 @@
                                      {:at 20000 :status :logseq.property/status.done}
                                      {:at 21000 :status :logseq.property/status.doing}]))
       (is (= 4 (spent-seconds conn (:db/id block) 25000))
-          "now - Doing, not the previous 18s cycle"))))
+          "now - Doing, not the previous 18s cycle")))
+
+  (testing "Abandoned Doing after one completion does not mix cycles"
+    (let [conn (task-conn {:title "repeat paused second cycle" :repeated? true})
+          block (db-test/find-block-by-content @conn "repeat paused second cycle")]
+      (d/transact! conn (history-tx (:db/id block)
+                                    [{:at 0 :status :logseq.property/status.todo}
+                                     {:at 20000 :status :logseq.property/status.done}
+                                     {:at 21000 :status :logseq.property/status.doing}
+                                     {:at 26000 :status :logseq.property/status.todo}]))
+      (is (= 20 (spent-seconds conn (:db/id block) 30000))
+          "Todo→Done of the completed cycle, not completed work plus Doing→Todo"))))
