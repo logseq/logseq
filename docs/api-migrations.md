@@ -82,6 +82,9 @@ AT-SPI `Text` and supports `EditableText` when writable. For example, an
 assistive client can use `SetCaretOffset` to move within a fenced block's
 code body and `InsertText` to edit it. Accessibility edits use CodeMirror's
 undo history and the block's existing autosave path.
+Clients can also use `GetCharacterExtents`, `GetRangeExtents`, and
+`GetOffsetAtPoint` over the visible code. Offsets still refer to the full
+source, including text hidden by a fold.
 
 ## Linux block disclosure accessibility
 
