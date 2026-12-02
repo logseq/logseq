@@ -148,13 +148,7 @@ let invite_email ~repo ~uuid ~email =
 let leave_graph ~uuid : bool Js.Promise.t =
   match Rtc_flows.user_uuid () with
   | None -> Js.Promise.resolve false
-  | Some uid ->
-      let* left = remove_member ~uuid ~member_id:uid in
-      if left then
-        Graphs_ops.remote_graphs :=
-          List.filter (fun graph -> graph.Graphs_ops.uuid <> uuid)
-            !Graphs_ops.remote_graphs;
-      Js.Promise.resolve left
+  | Some uid -> remove_member ~uuid ~member_id:uid
 
 (* ---------- avatar (cljs avatar.cljs user-avatar) ---------- *)
 

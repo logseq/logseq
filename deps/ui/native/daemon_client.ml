@@ -947,15 +947,14 @@ let graph_db_exists repo =
 let account_auth_worker = ref None
 let account_auth_lock = Mutex.create ()
 
-(* A stopped child should produce EPIPE in the pipe writer. *)
-let () = if not Sys.win32 then Sys.set_signal Sys.sigpipe Sys.Signal_ignore
-
 let post_account_auth auth =
   let handle, resolve, reject = Js.Promise.pending () in
   ignore
     (Thread.create
        (fun () ->
          try
+           (* Handle a closed child pipe as EPIPE in this thread. *)
+           if not Sys.win32 then ignore (Thread.sigmask Unix.SIG_BLOCK [Sys.sigpipe]);
            let reply =
              Mutex.protect account_auth_lock (fun () ->
                  let channels =
