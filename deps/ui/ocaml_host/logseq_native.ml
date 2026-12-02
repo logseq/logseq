@@ -4509,10 +4509,9 @@ let () =
   Ui.set_content_rect ui engine_rect;
   let module Ids = Host_interaction.Node_ids in
   let ax_modal_hidden = ref Ids.empty in
-  let modal_visibility_changes () =
+  let modal_visibility_changes modal =
     let hidden =
-      if Ui.overlay_top ui = 0 then Ids.empty
-      else match Ui.modal_scope ui store with
+      match modal with
       | None -> Ids.empty
       | Some modal ->
         (* Keep the structural paths to the active modal and any popovers
@@ -4884,6 +4883,11 @@ let () =
     | None, None -> ()
     | _ ->
       let fitting_changes = take_fitting_visibility_changes () in
+      let ax_modal =
+        if Option.is_some ax_bridge && Ui.overlay_top ui <> 0
+        then Ui.modal_scope ui store
+        else None
+      in
       let changed = match ax_bridge, ax_window with
         | Some (bridge, _), _ ->
           (* AX stores screen coordinates. A window move or display change
@@ -4902,7 +4906,7 @@ let () =
               ax_open_menu := menu, panels;
               List.rev_append previous_panels panels
           in
-          let modal_changes = modal_visibility_changes () in
+          let modal_changes = modal_visibility_changes ax_modal in
           let changed = publish_accessibility (fun () ->
             Lui_ax.sync ~visibility_changed:(List.rev_append modal_changes
               (List.rev_append fitting_changes visibility_changed))
@@ -5018,8 +5022,14 @@ let () =
                let anchor = Option.value model.anchor ~default:model.caret in
                id, Lui_ax.{ text = model.source; anchor; caret = model.caret;
                             editable = model.composition = None }) editor);
-          if focus <> Lui_a11y.focused a11y then
-            match focus with
+          (* AppKit can identify the dialog before keyboard focus enters it. *)
+          let ax_focus =
+            match focus, ax_modal with
+            | None, Some id when Option.is_some (Lui_a11y.find a11y id) -> Some id
+            | _ -> focus
+          in
+          if ax_focus <> Lui_a11y.focused a11y then
+            match ax_focus with
             | Some id -> Lui_ax.set_focused bridge id
             | None -> Lui_ax.clear_focused bridge)) ax_bridge;
       Option.iter (fun bridge ->

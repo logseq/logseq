@@ -8,6 +8,10 @@ For example, VoiceOver navigation in Settings stays in the Settings controls.
 If a confirmation opens over Settings, it owns the accessibility tree and
 keyboard focus until dismissed, then returns focus to the initiating control.
 AppKit publication and actions use the same frontmost modal as native input.
+When a modal opens without focusing a control, AppKit reports the modal
+itself as focused until keyboard focus enters it. For example, Command+Comma
+exposes Settings as the initial accessibility focus, and Tab enters the
+Settings controls.
 
 ## macOS native Settings shortcut
 
