@@ -4888,7 +4888,8 @@ let () =
               let fid = Ui.focused ui in
               (* The WebKit transport leaves page navigation to its outline. *)
               let media_page_scroll =
-                !component_input && not composing_before
+                step = `Page
+                && !component_input && not composing_before
                 && Ui.open_menu ui = 0 && Ui.overlay_top ui = 0
                 && Host_webviews.is_media_keyboard_transport store fid
               in
@@ -4899,9 +4900,14 @@ let () =
                 | "textarea" | "extension:logseq-editor" -> true
                 | _ -> false
               in
-              if (not !component_input || media_page_scroll) && not editor_owns then
+              let selection_owns = step = `Line && Editor_state.selection_active () in
+              if (not !component_input || media_page_scroll) && not editor_owns
+                 && not selection_owns then
                 let sc =
                   if media_page_scroll then vertical_scroll_ancestor fid
+                  else if fid <> 0 then
+                    if Ui.scrollable store fid && Ui.scroll_cap ui fid > 0. then fid
+                    else vertical_scroll_ancestor fid
                   else main_scroller_id ()
                 in
                 (match step with
