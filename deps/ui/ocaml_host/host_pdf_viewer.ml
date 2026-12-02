@@ -2471,6 +2471,7 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
       handle (fun id attrs ->
         let state = Hashtbl.find states id in
         if not state.keyboard_scroll_armed then None
+        else if Option.is_some state.drag then Some ()
         else begin
           let frame = rect_of id in
           let geom = geometry (pdf_context scale frame) attrs frame in

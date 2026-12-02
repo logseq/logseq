@@ -2728,6 +2728,11 @@ let check_pdf_page_shortcuts () =
     state.scroll_y <- 0.;
     let clicked_page = press page_down "PageDown" 0 in
     let page_scroll = state.scroll_y in
+    state.drag <- Some Pdf.{ node = id; area = false; x0 = 0.; y0 = 0.; x1 = 0.; y1 = 0. };
+    state.scroll_y <- 0.;
+    let drag_arrow = press arrow_down "ArrowDown" 0 in
+    let drag_scroll = state.scroll_y in
+    state.drag <- None;
     ignore (Pdf.handle_pointer_press ~hit_path:(fun () -> []));
     state.scroll_y <- 0.;
     let outside_arrow = press arrow_down "ArrowDown" 0 in
@@ -2758,7 +2763,7 @@ let check_pdf_page_shortcuts () =
         before_click = no_page && outside_arrow = no_page
         && fst clicked_arrow && Float.abs (arrow_scroll -. 40.) < 0.5
         && fst clicked_page && Float.abs (page_scroll -. (0.875 *. geom.content.h)) < 0.5
-        && outside_scroll = 0. ]
+        && fst drag_arrow && snd drag_arrow = [] && drag_scroll = 0. && outside_scroll = 0. ]
     in
     check (String.concat "\n" failures) (failures = []))
 
