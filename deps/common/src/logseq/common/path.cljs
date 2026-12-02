@@ -216,6 +216,48 @@
         (path-normalize-internal path))
       (.normalize "NFC")))
 
+(defn- memory-url?
+  [s]
+  (string/starts-with? s "memory://"))
+
+(defn- url-to-path-js-url
+  "Parse a file/assets/memory URL. Pre-decode only memory:// so file://
+  `%23` is not treated as a fragment and `%2520` is not collapsed."
+  [original-url]
+  (let [url-str (cond
+                  (memory-url? original-url)
+                  (safe-decode-uri-component original-url)
+                  (string/starts-with? original-url "assets://")
+                  (string/replace original-url "assets://" "file://")
+                  :else
+                  original-url)]
+    (try
+      (js/URL. url-str)
+      (catch :default e
+        (js/console.error "Failed to construct URL in url-to-path:" original-url e)
+        nil))))
+
+(defn- url-pathname->native-path
+  "Turn URL.pathname into a native path. Decode file/assets pathnames
+  once; leave memory:// LightningFS keys encoded. Restore /logseq__colon/
+  and strip a leading / from Windows drive letters."
+  [^js url decode-pathname?]
+  (let [path (.-pathname url)
+        host (.-host url)
+        path (if (string/starts-with? path "///")
+               (subs path 2)
+               path)
+        path (string/replace path "/logseq__colon/" ":/")
+        path (cond-> path
+               decode-pathname?
+               safe-decode-uri-component)
+        path (if (re-find #"(?i)^/[a-zA-Z]:" path) ;; Win path fix
+               (subs path 1)
+               path)]
+    (if (string/blank? host)
+      path
+      (str "//" host path))))
+
 (defn url-to-path
   "Extract path part of a URL.
 
@@ -225,50 +267,11 @@
 
    The reverse operation is (path-join protocol:// path)"
   [original-url]
-  (if (is-file-url? original-url)
-    ;; NOTE: URL type is not consistent across all protocols
-    ;; Check file:// and assets://, pathname behavior is different
-    (let [memory-url? (string/starts-with? original-url "memory://")
-          ;; Pre-decode only memory://. Pre-decoding file:// would turn
-          ;; `%23` into a URL fragment and collapse `%2520` before the
-          ;; pathname decode below.
-          url-str (cond
-                    memory-url?
-                    (safe-decode-uri-component original-url)
-                    (string/starts-with? original-url "assets://")
-                    (string/replace original-url "assets://" "file://")
-                    :else
-                    original-url)]
-      (if-let [^js url (try
-                         (js/URL. url-str)
-                         (catch :default e
-                           (js/console.error "Failed to construct URL in url-to-path:" original-url e)
-                           nil))]
-        (let [path (.-pathname url)
-              host (.-host url)
-              path (if (string/starts-with? path "///")
-                     (subs path 2)
-                     path)
-              ;; assets:// URLs protect a Windows drive colon as
-              ;; /logseq__colon/ (see electron.utils/
-              ;; decode-protected-assets-schema-path); restore it before the
-              ;; drive-letter rule below so it resolves to a native C:/ path
-              path (string/replace path "/logseq__colon/" ":/")
-              ;; URL.pathname re-encodes. Decode native file/asset paths
-              ;; once so spaces and non-ASCII match the filesystem. Do
-              ;; this before the Windows drive-letter strip so /C%3A
-              ;; becomes /C: then C:. Leave memory:// encoded.
-              path (cond-> path
-                     (not memory-url?)
-                     safe-decode-uri-component)
-              path (if (re-find #"(?i)^/[a-zA-Z]:" path) ;; Win path fix
-                     (subs path 1)
-                     path)]
-          (if (string/blank? host)
-            path
-            (str "//" host path)))
-        original-url))
-    original-url))
+  (if-not (is-file-url? original-url)
+    original-url
+    (if-let [url (url-to-path-js-url original-url)]
+      (url-pathname->native-path url (not (memory-url? original-url)))
+      original-url)))
 
 (defn file-url-or-path->path
   "Converts a file URL to a local filesystem path."
