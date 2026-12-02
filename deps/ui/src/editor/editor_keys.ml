@@ -2686,9 +2686,16 @@ let on_click ev =
                                                    the tree where the click
                                                    landed mounts the editor *)
                                                 let scope = A.scope_of_el el in
-                                                A.enter_edit ~scope u
-                                                  (String.length
-                                                     (A.model_title u))
+                                                let title = A.model_title u in
+                                                if ev.Ui_services.detail "afterBlockTitle" = Some "true"
+                                                   && not (String.contains title '\n')
+                                                then begin
+                                                  (* Blank space after the read title belongs to its
+                                                     end even when the edit surface is wider. *)
+                                                  S.click_point := None;
+                                                  A.enter_edit ~scope u (-1)
+                                                end
+                                                else A.enter_edit ~scope u (String.length title)
                                             | None -> ())
                                         | None -> (
                                             (* web parity: .block-content

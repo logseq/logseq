@@ -2870,6 +2870,23 @@ let () =
     ; ("buttons", string_of_int buttons) ]
     @ mods_fields mods @ extra
   in
+  let click_after_title ~node ~x ~y =
+    let has_class id cls =
+      Option.exists (fun classes -> List.mem cls (String.split_on_char ' ' classes))
+        (Lui_store.string_prop store id "style-class")
+    in
+    let rec find_title child =
+      let id = Lui_store.node_id child in
+      if has_class id "block-title-wrap" then Some id
+      else List.find_map find_title (Lui_store.children store id)
+    in
+    has_class node "block-head-wrap"
+    && Option.exists (fun id ->
+         let r = shifted_rect id in
+         let x = x *. !scale_cell and y = y *. !scale_cell in
+         r.w > 0. && x >= r.x +. r.w && y >= r.y && y < r.y +. r.h)
+         (List.find_map find_title (Lui_store.children store node))
+  in
   let on_dom_button_down ~x ~y ~btn ~clicks ~mods =
     let node = dom_hit ~x ~y () in
     dom_down_node := node;
@@ -2916,7 +2933,10 @@ let () =
      | Input.Left ->
        if node <> 0 && node = !dom_down_node then begin
          let clicks = max 1 !dom_down_clicks in
-         emit_dom "click" node (fields ~detail:clicks);
+         let title_end =
+           if click_after_title ~node ~x ~y then [ "afterBlockTitle", "true" ] else []
+         in
+         emit_dom "click" node (fields ~detail:clicks @ title_end);
          if clicks >= 2 then emit_dom "dblclick" node (fields ~detail:clicks)
        end
      | Input.Right ->
