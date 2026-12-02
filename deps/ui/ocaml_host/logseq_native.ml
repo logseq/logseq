@@ -3900,6 +3900,127 @@ let () =
     | Some parent -> vertical_scroll_ancestor parent
     | None -> 0
   in
+  (* Browser/master text-selection and HTML5 block dragging auto-scroll a
+     scrollport while the primary button is held near its edge. Native input
+     has no UA gesture layer, so mirror that behavior for primary-drag
+     movements. The timer re-enters the normal move paths because scrolling
+     changes the document position under a stationary pointer. *)
+  let edge_scroll_node = ref 0 in
+  let edge_scroll_start = ref (0., 0.) in
+  let edge_scroll_point = ref (0., 0.) in
+  let edge_scroll_engaged = ref false in
+  let edge_scroll_speed = ref 0. in
+  let edge_scroll_timer = ref 0 in
+  let edge_scroll_generation = ref 0 in
+  let edge_scroll_last = ref 0. in
+  let edge_scroll_due = ref None in
+  let edge_scroll_clear_timer () =
+    if !edge_scroll_timer <> 0 then Host.clear_timeout !edge_scroll_timer;
+    edge_scroll_timer := 0
+  in
+  let edge_scroll_stop () =
+    incr edge_scroll_generation;
+    edge_scroll_node := 0;
+    edge_scroll_speed := 0.;
+    edge_scroll_engaged := false;
+    edge_scroll_last := 0.;
+    edge_scroll_due := None;
+    edge_scroll_clear_timer ()
+  in
+  let edge_scroll_in_gutter x scroll =
+    let scale = !scale_cell in
+    let r = shifted_rect scroll in
+    let gutter =
+      (Lui_theme.scrollbar_width +. Lui_theme.scrollbar_margin) *. scale
+    in
+    x *. scale >= r.Lui_scene.x +. r.Lui_scene.w -. gutter
+  in
+  let edge_scroll_speed_at x y scroll =
+    let scale = !scale_cell in
+    let r = shifted_rect scroll in
+    let zone = 32. *. scale in
+    let y = y *. scale in
+    let above = r.Lui_scene.y +. zone -. y in
+    let below = y -. (r.Lui_scene.y +. r.Lui_scene.h -. zone) in
+    let speed distance =
+      600. *. scale *. Float.min 1.25 (distance /. zone)
+    in
+    if edge_scroll_in_gutter x scroll then 0.
+    else if above > 0. then -. speed above
+    else if below > 0. then speed below
+    else 0.
+  in
+  let rec edge_scroll_tick generation =
+    if generation = !edge_scroll_generation
+       && !edge_scroll_node <> 0 && !edge_scroll_speed <> 0.
+       && Lui_store.mem store !edge_scroll_node then begin
+      let scroll = !edge_scroll_node in
+      let now = Unix.gettimeofday () in
+      let elapsed =
+        if !edge_scroll_last <= 0. then 0.016
+        else Float.min 0.25 (Float.max 0.001 (now -. !edge_scroll_last))
+      in
+      edge_scroll_last := now;
+      let before = Ui.scroll_offset ui scroll in
+      apply_actions
+        (Ui.scroll_by ui store scroll (!edge_scroll_speed *. elapsed));
+      let after = Ui.scroll_offset ui scroll in
+      if after <> before then begin
+        host_req_repaint := true;
+        let x, y = !edge_scroll_point in
+        apply_actions (handle_input (Input.Move (x, y)));
+        on_dom_motion ~x ~y ~rx:0. ~ry:0.
+          ~mods:(Native_window.current_modifiers input_state);
+        edge_scroll_timer := Host.set_timeout (fun () -> edge_scroll_timer_fire generation) 16
+      end
+    end
+  and edge_scroll_timer_fire generation =
+    edge_scroll_timer := 0;
+    if generation = !edge_scroll_generation then
+      edge_scroll_due := Some generation
+  in
+  let edge_scroll_schedule generation =
+    if !edge_scroll_timer = 0 && !edge_scroll_speed <> 0. then begin
+      edge_scroll_last := Unix.gettimeofday ();
+      edge_scroll_timer := Host.set_timeout (fun () -> edge_scroll_timer_fire generation) 16
+    end
+  in
+  let observe_edge_scroll input =
+    match input with
+    | Input.Button_down (x, y, Input.Left, _, _) ->
+        edge_scroll_stop ();
+        let path =
+          hit_path ~spatial:(spatial_index ()) store rects
+            ~x:(x *. !scale_cell) ~y:(y *. !scale_cell)
+        in
+        (match path with
+         | node :: _ ->
+             let scroll = vertical_scroll_ancestor node in
+             if scroll <> 0 && not (edge_scroll_in_gutter x scroll) then begin
+               edge_scroll_node := scroll;
+               edge_scroll_start := (x, y);
+               edge_scroll_point := (x, y);
+               edge_scroll_engaged := false
+             end
+         | [] -> ())
+    | Input.Move (x, y) when !edge_scroll_node <> 0 ->
+        edge_scroll_point := (x, y);
+        let start_x, start_y = !edge_scroll_start in
+        if not !edge_scroll_engaged
+           && (abs_float (x -. start_x) > 4. || abs_float (y -. start_y) > 4.)
+        then edge_scroll_engaged := true;
+        if !edge_scroll_engaged then begin
+          edge_scroll_speed :=
+            edge_scroll_speed_at x y !edge_scroll_node;
+          let generation = !edge_scroll_generation in
+          if !edge_scroll_speed = 0. then edge_scroll_clear_timer ()
+          else edge_scroll_schedule generation
+        end
+    | Input.Button_up (_, _, Input.Left, _)
+    | Input.Button_down (_, _, (Input.Middle | Input.Right), _, _) ->
+        edge_scroll_stop ()
+    | _ -> ()
+  in
   let window_target = ref None and window_drag = ref None in
   let window_request = ref None and window_geometry = ref None in
   let painted_window = ref None in
@@ -4359,6 +4480,7 @@ let () =
            window_drag := None;
            Option.iter (fun (_, scroll, _) -> set_window_thumb scroll None) !window_thumb;
            Host_requests.reset_editor_pointer editor_pointer;
+           edge_scroll_stop ();
            fold_press := None;
            backdrop_pressed := false;
            (* A button-up outside the window never reaches us — release
@@ -4452,6 +4574,7 @@ let () =
            let composing_before = marked_before <> "" in
            let target_before = editor_target () in
            apply_actions (handle_input input);
+           observe_edge_scroll input;
            (match input with
             | Input.Key_down _ when composing_before ->
               (* SDL/LUI already gave the key to the IME. Do not leak the
@@ -5755,6 +5878,14 @@ let () =
     let had_mailbox = Atomic.get Bridge.pending_wakeup in
     let pump_started = perf_s () in
     pump_all 8;
+    (* Host timer callbacks run while Native_embed.pump owns the app entry
+       lock. Perform the input re-entry here, on the normal host thread,
+       so editor extension dispatch uses the same locking path as real input. *)
+    (match !edge_scroll_due with
+     | Some generation ->
+         edge_scroll_due := None;
+         edge_scroll_tick generation
+     | None -> ());
     metrics.pump_ms <- (perf_s () -. pump_started) *. 1000.;
     if had_mailbox then Renderer_metrics.record_phase metrics Mailbox metrics.pump_ms;
     if !frame < 3 then Daemon_client.boot_mark "pumps drained";
