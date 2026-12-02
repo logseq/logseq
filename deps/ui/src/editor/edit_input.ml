@@ -81,6 +81,7 @@ type delete_kind =
   | Del_forward
   | Del_word_backward
   | Del_word_forward
+  | Del_to_next_word_start
   | Del_line_backward
   | Del_line_forward
   | Del_selection
@@ -179,6 +180,7 @@ let delete m = function
   | Del_forward -> Edit_model.delete_forward m
   | Del_word_backward -> Edit_model.delete_word_backward m
   | Del_word_forward -> Edit_model.delete_word_forward m
+  | Del_to_next_word_start -> Edit_model.delete_word_forward ~to_next_word_start:true m
   | Del_line_backward ->
       (* DOM soft/hard-line backward deletes to the visual line start *)
       let lo, _ = Edit_model.line_bounds m in

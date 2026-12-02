@@ -402,6 +402,14 @@ let snap_ref m off ~forward =
   | Some r when interior_block_ref r off -> off
   | _ -> snap_ref_strict m off ~forward
 
+let next_word_start m =
+  let target = word_right ~skip_trailing_space:true m.units m.source m.caret in
+  let target = clamp_caret m.units m.source target in
+  let snapped = snap_ref m target ~forward:true in
+  (* Snapping past a collapsed reference can expose a new separator. *)
+  if snapped > target then skip_word_spaces ~stop_at_line_end:true m.units m.source snapped
+  else snapped
+
 let rebuild m source ~caret ~anchor ~dirty =
   let next =
     { m with source; version = m.version + 1; runs = E.runs source
@@ -623,17 +631,22 @@ let delete_word_backward m =
         | None ->
           splice m (word_left m.units m.source m.caret) m.caret "")
 
-let delete_word_forward m =
+let delete_word_forward ?(to_next_word_start = false) m =
   match selection_range m with
   | Some (lo, hi) -> splice m lo hi ""
   | None -> (
       let n = String.length m.source in
       if m.caret >= n then m
       else
-        match atomic_starting_at m m.caret with
-        | Some r -> splice m r.start_off r.end_off ""
-        | None ->
-          splice m m.caret (word_right m.units m.source m.caret) "")
+        let target =
+          match atomic_starting_at m m.caret with
+          | Some r when to_next_word_start ->
+              skip_word_spaces ~stop_at_line_end:true m.units m.source r.end_off
+          | Some r -> r.end_off
+          | None when to_next_word_start -> next_word_start m
+          | None -> word_right m.units m.source m.caret
+        in
+        splice m m.caret target "")
 
 (* --- caret movement ----------------------------------------------------------- *)
 
@@ -656,7 +669,7 @@ let move_target m d ~extend =
       | _ -> next_caret_off m.units m.source m.caret)
   | Word_left -> word_left m.units m.source m.caret
   | Word_right -> word_right m.units m.source m.caret
-  | Next_word_start -> word_right ~skip_trailing_space:true m.units m.source m.caret
+  | Next_word_start -> next_word_start m
   | Home -> fst (line_bounds m)
   | End -> snd (line_bounds m)
   | Doc_start -> 0
@@ -670,19 +683,15 @@ let clear_vertical_goal m =
 let set_vertical_goal m x = { m with vertical_goal_x = Some x }
 
 let move m d ~extend =
-  let target = clamp_caret m.units m.source (move_target m d ~extend) in
-  let caret =
-    snap_ref m target
-      ~forward:(match d with
-        | Right | Word_right | Next_word_start | End | Doc_end | Down -> true
-        | _ -> false)
-  in
-  (* Snapping past a collapsed reference can expose a new separator. *)
+  let target = move_target m d ~extend in
   let caret =
     match d with
-    | Next_word_start when caret > target ->
-        skip_word_spaces ~stop_at_line_end:true m.units m.source caret
-    | _ -> caret
+    | Next_word_start -> target
+    | _ ->
+        snap_ref m (clamp_caret m.units m.source target)
+          ~forward:(match d with
+            | Right | Word_right | End | Doc_end | Down -> true
+            | _ -> false)
   in
   let anchor =
     if extend then Some (Option.value m.anchor ~default:m.caret)
