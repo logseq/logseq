@@ -1501,6 +1501,30 @@ sidebar crops, current Web arrow crops and the sampled outliner row
 are pixel-identical before and after. The sidebar collapse and reopen
 actions work on both native renderers.
 
+### Nested outline collapse rail feedback
+
+The flat outliner's 4px rail now uses the same theme token and opacity
+as Chromium for hover and press. Native stacks the guide container
+above the overlapping block, so the pointer can reach the two columns
+of the rail inside the block's bounds. The 1px idle guide is painted
+separately from the rail. Chromium keeps its existing CSS and stacking.
+
+At 1280 × 960 and 1×, signed Cocoa and Metal showed no rail pixel
+change on hover or press before the fix. Afterwards, exactly 112
+pixels changed in the sampled 4 × 28px rail segment for each state
+across the classic and blue light and dark palettes. Pressed RGB
+matched current Chromium Web in all four palettes. Hover samples
+differed by at most one channel value, with antialiasing differences
+at the rounded ends. Idle and pointer exit screenshots were
+pixel-identical. Both renderers could collapse the parent and child
+branches from the rightmost rail column and reopen them from their
+disclosure controls.
+
+In this fixture, the idle guide columns are x=186 and x=216 in
+native and current Chromium Web, and x=185 and x=215 in Chromium
+master. Nested bullet centers and the measured row-relative text
+tops match across all four renderers.
+
 ## 1. Intentional / out of scope
 
 | Surface | Difference / scope |
