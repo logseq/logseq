@@ -13,3 +13,13 @@
     (is (nil? (#'block/hashtag-search-tag-page-name "#")))
     (is (nil? (#'block/hashtag-search-tag-page-name "#[[ ]]")))
     (is (nil? (#'block/hashtag-search-tag-page-name "")))))
+
+(deftest anchor-link-label-test
+  (testing "anchor links render their label, not the empty fragment"
+    ;; Regression: "[1:30](#)" fell through to the anchor branch which
+    ;; rendered (subs s 1), an empty string, hiding the label.
+    (is (= '("1:30") (#'block/anchor-link-label {} [["Plain" "1:30"]] "#"))))
+
+  (testing "unlabeled anchors fall back to the raw fragment"
+    (is (= "foo" (#'block/anchor-link-label {} [] "#foo")))
+    (is (= "foo" (#'block/anchor-link-label {} nil "#foo")))))

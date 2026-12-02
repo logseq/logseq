@@ -1567,6 +1567,14 @@
     ;; malformed tags, not page lookups.
     (not-empty (string/trim (text/page-ref-un-brackets! (subs s 1))))))
 
+(defn- anchor-link-label
+  "Inline label for an anchor link; falls back to the raw fragment when the
+  link has no label so '[x](#)' still renders 'x' instead of an empty anchor."
+  [config label s]
+  (let [label-inline (seq (map-inline config label))]
+    (or label-inline
+        (subs s 1))))
+
 (defn- search-link-cp
   [config url s label title metadata full_text]
   (cond
@@ -1577,7 +1585,8 @@
     (page-reference config (hashtag-search-tag-page-name s) label)
 
     (= \# (first s))
-    (->elem :a {:on-click #(route-handler/jump-to-anchor! (mldoc/anchorLink (subs s 1)))} (subs s 1))
+    (->elem :a {:on-click #(route-handler/jump-to-anchor! (mldoc/anchorLink (subs s 1)))}
+            (anchor-link-label config label s))
 
     ;; FIXME: same headline, see more https://orgmode.org/manual/Internal-Links.html
     (and (= \* (first s))
