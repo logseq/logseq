@@ -15419,6 +15419,31 @@ let () =
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
+  let rust = "#[derive(Clone)]\nstruct Point { x: i32 }\nfn demo(xs: [Point; 1]) { xs[0].x; }" in
+  let before = "// 😀\n" in
+  List.iter (fun (language, prefix, suffix) ->
+    let source = prefix ^ before ^ rust ^ suffix in
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let spans = Highlight.spans tree source |> Array.to_list in
+    let attribute_end = String.index rust '\n' in
+    String.iteri (fun index -> function
+      | '(' | ')' | '[' | ']' | '{' | '}' ->
+          let byte = String.length prefix + String.length before + index in
+          let style = List.find_map (fun (span : Highlight.span) ->
+            if span.first <= byte && byte < span.last then Some span.style else None) spans in
+          let expected = if index < attribute_end then Some "meta" else None in
+          check (Printf.sprintf "Rust delimiter ink at byte %d in %s" byte language)
+            (style = expected)
+      | _ -> ()) rust)
+    ["Rust", "", ""; "Markdown", "```rust\n", "\n```"];
+  print_endline "native Rust delimiter highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
   let source =
     "// 😀\n\
      struct Point { field: i32, Option: i32, Some: i32, union: i32 }\n\
