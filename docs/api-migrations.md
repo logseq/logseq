@@ -1,5 +1,13 @@
 # Plugin API Migrations
 
+## Wayland native clipboard
+
+On native Wayland, the SDL host reads and writes text and block clipboard
+formats through its focused Wayland connection. For example, copying text
+from a Wayland text editor and pasting it into a Logseq block now inserts it
+at the caret. Logseq block copies still offer plain text, HTML, and
+`application/logseq`. The clipboard request and response formats are unchanged.
+
 ## Linux native media controls
 
 The Linux SDL host exposes Mute and Unmute for the audio and video

@@ -5881,6 +5881,81 @@ CAMLprim value logseq_native_open_confirmed_clipboard_file(value path_v) {
   CAMLreturn(Val_none);
 }
 
+#ifdef __linux__
+CAMLprim value logseq_native_wayland_video(value unit) {
+  (void)unit;
+  const char *driver = SDL_GetCurrentVideoDriver();
+  return Val_bool(driver && strcmp(driver, "wayland") == 0);
+}
+
+CAMLprim value logseq_native_clipboard_read_text_sdl(value unit) {
+  CAMLparam1(unit);
+  CAMLlocal1(text_v);
+  if (!SDL_HasClipboardText()) CAMLreturn(Val_none);
+  char *text = SDL_GetClipboardText();
+  if (!text) CAMLreturn(Val_none);
+  text_v = caml_copy_string(text);
+  SDL_free(text);
+  CAMLreturn(caml_alloc_some(text_v));
+}
+
+CAMLprim value logseq_native_clipboard_write_text_sdl(value text_v) {
+  return Val_bool(SDL_SetClipboardText(String_val(text_v)));
+}
+
+static const char *const logseq_block_clipboard_mimes[] = {
+  "text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "text/html",
+  "application/logseq"
+};
+static const size_t logseq_block_clipboard_mime_items[] = {0, 0, 0, 1, 2};
+
+typedef struct {
+  size_t offsets[4];
+  char data[];
+} logseq_block_clipboard;
+
+static const void *SDLCALL logseq_block_clipboard_data(void *userdata,
+    const char *mime, size_t *size) {
+  const logseq_block_clipboard *payload = userdata;
+  for (size_t i = 0; i < SDL_arraysize(logseq_block_clipboard_mimes); ++i) {
+    if (strcmp(mime, logseq_block_clipboard_mimes[i]) == 0) {
+      size_t item = logseq_block_clipboard_mime_items[i];
+      *size = payload->offsets[item + 1] - payload->offsets[item];
+      return payload->data + payload->offsets[item];
+    }
+  }
+  *size = 0;
+  return NULL;
+}
+
+static void SDLCALL logseq_block_clipboard_cleanup(void *userdata) {
+  free(userdata);
+}
+
+CAMLprim value logseq_native_clipboard_write_blocks_sdl(value text_v,
+    value html_v, value logseq_v) {
+  CAMLparam3(text_v, html_v, logseq_v);
+  const value items[] = {text_v, html_v, logseq_v};
+  size_t offsets[4] = {0};
+  for (size_t i = 0; i < SDL_arraysize(items); ++i) {
+    size_t size = caml_string_length(items[i]);
+    if (size >= INT_MAX || size > SIZE_MAX - sizeof(logseq_block_clipboard) - offsets[i])
+      CAMLreturn(Val_false);
+    offsets[i + 1] = offsets[i] + size;
+  }
+  logseq_block_clipboard *payload = malloc(sizeof(*payload) + offsets[3]);
+  if (!payload) caml_raise_out_of_memory();
+  memcpy(payload->offsets, offsets, sizeof(offsets));
+  for (size_t i = 0; i < SDL_arraysize(items); ++i)
+    memcpy(payload->data + offsets[i], String_val(items[i]),
+           offsets[i + 1] - offsets[i]);
+  /* SDL retains the payload via its cleanup callback. */
+  CAMLreturn(Val_bool(SDL_SetClipboardData(logseq_block_clipboard_data,
+    logseq_block_clipboard_cleanup, payload, logseq_block_clipboard_mimes,
+    SDL_arraysize(logseq_block_clipboard_mimes))));
+}
+#endif
+
 CAMLprim value logseq_native_clipboard_read_sdl(value mime_v) {
   CAMLparam1(mime_v);
   CAMLlocal2(payload_v, some_v);
