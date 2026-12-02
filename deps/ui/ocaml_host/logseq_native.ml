@@ -860,7 +860,8 @@ module Host_media = struct
     | None -> false
     | Some drag -> finish_scrub store drag; true
 
-  let handle_input store ~scale ~rect_of ~hit_path ~before_press input =
+  let handle_input store ~scale ~rect_of ~hit_path ~before_press
+      ~focus_transport input =
     let open Lui_window.Input in
     let controls surface = control_rects store surface ~scale (rect_of surface) in
     let hit_picture state surface bar x y =
@@ -883,12 +884,12 @@ module Host_media = struct
         end
       end;
       (match input with Button_up _ -> finish_scrub store drag | _ -> ());
-      true
+      Some []
     | _, Button_up (x, y, Left, _) ->
       let press = !picture_press in
       picture_press := None;
       (match press with
-       | None -> false
+       | None -> None
        | Some (id, surface, state) ->
          let dx = x *. scale and dy = y *. scale in
          if Option.exists (fun live -> live == state) (Hashtbl.find_opt states id)
@@ -899,7 +900,7 @@ module Host_media = struct
            let bar, _, _, _ = controls surface in
            if hit_picture state surface bar dx dy then toggle id state
          end;
-         true)
+         Some [])
     | _, Button_down (x, y, Left, _, _) -> (
       ignore (cancel_pointer store);
       let path = hit_path ~x:(x *. scale) ~y:(y *. scale) in
@@ -911,7 +912,7 @@ module Host_media = struct
         | [] -> None
       in
       match find path with
-      | None -> false
+      | None -> None
       | Some surface -> (
         before_press path;
         let target =
@@ -920,14 +921,24 @@ module Host_media = struct
           else Option.map (fun state -> surface, state) (Hashtbl.find_opt states surface)
         in
         match target with
-        | None -> true
-        | Some (_, state) when show_media_error state -> true
+        | None -> Some []
+        | Some (_, state) when show_media_error state -> Some []
         | Some (id, state) ->
           let bar, button, progress, _ = controls surface in
           let dx = x *. scale and dy = y *. scale in
-          if inside button dx dy then (toggle id state; true)
+          let focus () =
+            if local_macos_source state.source && Option.is_some state.video_player
+            then focus_transport path
+            else []
+          in
+          if inside button dx dy then begin
+            let actions = focus () in
+            toggle id state;
+            Some actions
+          end
           else if dy >= bar.y && dx >= progress.x && dx <= progress.x +. progress.w
                   && progress.w > 0. then begin
+            let actions = focus () in
             let ratio = (dx -. progress.x) /. progress.w in
             if Host_platform.is_macos then begin
               refresh_state id state;
@@ -936,13 +947,12 @@ module Host_media = struct
               scrubbing := Some { id; surface; state; resume; ratio }
             end;
             seek state ratio;
-            true
-          end else begin
-            if hit_picture state surface bar dx dy then
-              picture_press := Some (id, surface, state);
-            true
-          end))
-    | _ -> false
+            Some actions
+          end else if hit_picture state surface bar dx dy then begin
+            picture_press := Some (id, surface, state);
+            Some (focus_transport path)
+          end else Some []))
+    | _ -> None
 end
 
 
@@ -2551,6 +2561,14 @@ let () =
     | Some host -> Lui_host.invalidate_paint host; host_req_repaint := true
     | None -> ()
   in
+  let focus_media_transport path =
+    match Lui_query.focus_target store path with
+    | Some id when id <> Ui.focused ui && Host_media.native_video_transport store id
+                   && Ui.accepts_accessibility_input ui store id ->
+      Ui.set_focused ui store id;
+      [ Focus_changed id ]
+    | _ -> []
+  in
   let handle_pdf_key ?key_name input =
     if not (Host_pdf_viewer.has_viewer ())
        || Keyboard_capture.active ()
@@ -2591,18 +2609,19 @@ let () =
     match editor_actions,input with
     | Some actions,_ -> component_input := true;actions
     | None,input ->
-      let media_owned =
+      let media_actions =
         match input with
         | Input.Move _ | Input.Button_down _ | Input.Button_up _ ->
           Host_media.handle_input store ~scale:!scale_cell
             ~rect_of:shifted_rect
             ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
             ~before_press:(Ui.dismiss_menu_on_outside_press ui store)
+            ~focus_transport:focus_media_transport
             input
-        | _ -> false
+        | _ -> None
       in
       let pdf_owned =
-        media_owned ||
+        Option.is_none media_actions &&
         (match input with
          | Input.Move _ | Input.Button_down _ | Input.Button_up _
          | Input.Wheel _ | Input.Wheel_mods _ ->
@@ -2612,13 +2631,13 @@ let () =
              input
          | _ -> false)
       in
-      if pdf_owned then begin
+      if pdf_owned || Option.is_some media_actions then begin
         component_input := true;
         invalidate_component_paint ();
-        match input with
-        | Input.Button_down (_, _, (Input.Left | Input.Right), _, _)
-          when not media_owned
-               && Lui_text_input.editable store (Ui.focused ui) ->
+        match media_actions, input with
+        | Some actions, _ -> actions
+        | None, Input.Button_down (_, _, (Input.Left | Input.Right), _, _)
+          when Lui_text_input.editable store (Ui.focused ui) ->
             Ui.set_focused ui store 0;
             [ Focus_changed 0 ]
         | _ -> []
