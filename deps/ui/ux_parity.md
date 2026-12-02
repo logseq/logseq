@@ -1377,8 +1377,11 @@ Packaged SDL/X11 verification found that Settings blocked actions from
 background AT-SPI controls while those controls remained in the tree. The
 host now removes them from the tree and cache while the dialog is open.
 Settings and its date-format popup remain accessible, and the toolbar
-returns after dismissal. Clicking the Settings Close button still leaves
-accessibility focus unset on the tested X11 setup.
+returns after dismissal. AT-SPI now reports focus on Settings at entry
+on X11 and native Wayland under software Weston. The first Tab still
+focuses General on X11. The nested Sync Server URL dialog receives focus
+but has no accessible name. Clicking the Settings Close button still
+leaves accessibility focus unset on the tested X11 setup.
 
 ### Right sidebar Help spacing
 
