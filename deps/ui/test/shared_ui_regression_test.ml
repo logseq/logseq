@@ -916,13 +916,12 @@ let preview_reference_disclosure ~registry ~profile =
       on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
     let session = S.mount ~registry ~profile ~initial:Model.initial
       ~reducer:(fun model () -> model)
-      ~view:(fun _ _ _ context parent ->
+      ~view:(fun _ _ _ -> Lui_elements.scoped (fun context ->
         let extras = Popups_view.preview_row_extras context [root_id,0;child_id,1]
           ~open_in_sidebar:(fun uuid -> opened := uuid :: !opened)
           ~render_references:(fun uuid -> Lui_elements.text
             ~value:("references for " ^ uuid) []) in
-        Tree.block_row ~scope:"preview-reference-count-test" ~editable:false ~extras root
-          context parent) () in
+        (Tree.block_row ~scope:"preview-reference-count-test" ~editable:false ~extras root))) () in
     Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose session.S.app)) (fun () ->
       Runtime.app_flush := (fun () -> S.flush session);
       let counter uuid = List.find_opt (fun node ->
@@ -1160,13 +1159,12 @@ let preview_block_spacing ~registry ~profile =
     List.iter (fun (root_uuid,block_preview) ->
       Editor_state.st:=None; Editor_state.field_sigs_opt:=None; Settings_state.st:=None;
       let session = S.mount ~registry ~profile ~initial:Model.initial
-        ~reducer:(fun model () -> model) ~view:(fun _ _ _ context parent ->
-          Popups_view.pv_popover (Popups_state.make context.Lui_ui.ui_scheduler)
+        ~reducer:(fun model () -> model) ~view:(fun _ _ _ -> Lui_elements.scoped (fun context ->
+          (Popups_view.pv_popover (Popups_state.make context.Lui_ui.ui_scheduler)
             {Popups_state.pv_x=10.;pv_y=10.;pv_content={pc_title="Containing page";
               pc_page=Some page;pc_root_uuid=root_uuid;pc_ref_counts=None;
               pc_blocks=[Test_check.block "preview-spacing-root" "Preview parent"
-                ~children:[Test_check.block "preview-spacing-child" "Preview child"]]}}
-            context parent) () in
+                ~children:[Test_check.block "preview-spacing-child" "Preview child"]]}}))) () in
       Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose session.S.app)) (fun () ->
         let sections=List.find (fun n -> class_has n "page") (nodes session) in
         let title=List.find (fun n -> M.string_prop n "accessibility-identifier"
@@ -1194,8 +1192,8 @@ let zoom_breadcrumb_links ~registry ~profile =
   in
   let session = S.mount ~registry ~profile ~initial:Model.initial
     ~reducer:(fun model () -> model)
-    ~view:(fun _ _ _ context parent ->
-      Lui_elements.column (Page.zoom_breadcrumbs page) context parent) () in
+    ~view:(fun _ _ _ -> Lui_elements.scoped (fun _ ->
+      (Lui_elements.column (Page.zoom_breadcrumbs page)))) () in
   Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose session.S.app)) (fun () ->
     let all = nodes session in
     let links = List.filter (fun n -> n.M.kind = "link") all in
@@ -1523,10 +1521,10 @@ let run_views ~registry ~profile ~finish =
     ~finally:(fun () -> Popups_state.active := previous_popup)
     (fun () ->
       let popup_state = ref None in
-      let autocomplete = mount (fun _ context parent ->
+      let autocomplete = mount (fun _ -> Lui_elements.scoped (fun context ->
         let st = Popups_state.make context.Lui_ui.ui_scheduler in
         popup_state := Some st;
-        Popups_view.ac_popover st context parent) in
+        (Popups_view.ac_popover st))) in
       Fun.protect
         ~finally:(fun () -> ignore (Lui_app.dispose autocomplete.S.app))
         (fun () ->
@@ -1671,13 +1669,12 @@ let run_views ~registry ~profile ~finish =
       (Wire.Map [Wire.kw "ref-pages-count", Wire.Array [Wire.Array [Wire.String "Page"; Wire.Int (-1)]]]));
       false with Invalid_argument _ -> true);
   let description = "Anki Sync keeps your Logseq flashcards synchronized with Anki across all of your decks and notes." in
-  let card = mount (fun _ -> fun context parent ->
+  let card = mount (fun _ -> Lui_elements.scoped (fun context ->
     let search = Signal.state context.Lui_ui.ui_scheduler "" in
-    Plugins_view.market_card ~stats:Js.Json.null ~search_st:search
+    (Plugins_view.market_card ~stats:Js.Json.null ~search_st:search
       (Js.Json.object_ (Js.Dict.fromList
         ["id", Js.Json.string "anki"; "repo", Js.Json.string "owner/anki";
-         "title", Js.Json.string "Anki Sync"; "description", Js.Json.string description]))
-      context parent) in
+         "title", Js.Json.string "Anki Sync"; "description", Js.Json.string description]))))) in
   let paragraph = List.find (fun node -> M.string_prop node "text" = Some description) (nodes card) in
   check "Marketplace descriptions clamp an unpadded paragraph inside the card's spacing box"
     (Hashtbl.find_opt paragraph.M.props "line-clamp" = Some (P.IntValue 2)
@@ -1707,11 +1704,11 @@ let run_views ~registry ~profile ~finish =
     check "Signed-out recent highlights do not mount their controls"
       (not (Chrome.recent_controls_visible model));
     Settings_state.st := None;
-    let recent = mount (fun _ -> fun context parent ->
+    let recent = mount (fun _ -> Lui_elements.scoped (fun context ->
       Settings_state.ensure context;
       Settings_state.toggle_recent ();
       let source = Signal.state context.Lui_ui.ui_scheduler model in
-      Chrome.recent_slider (Signal.value source) context parent) in
+      (Chrome.recent_slider (Signal.value source)))) in
     check "Plain local-page shortcut mode has no Quit highlight button or slider"
       (not (List.exists (fun node -> node.M.kind = "slider"
         || button_label node = Some (I18n.t "header/quit-highlight-recent-blocks")) (nodes recent))
@@ -1722,11 +1719,11 @@ let run_views ~registry ~profile ~finish =
       (Chrome.recent_controls_visible model);
     Rtc_flows.db_rtc_repo := model.repo;
     Settings_state.st := None;
-    let remote = mount (fun _ -> fun context parent ->
+    let remote = mount (fun _ -> Lui_elements.scoped (fun context ->
       Settings_state.ensure context;
       Settings_state.toggle_recent ();
       let source = Signal.state context.Lui_ui.ui_scheduler model in
-      Chrome.recent_slider (Signal.value source) context parent) in
+      (Chrome.recent_slider (Signal.value source)))) in
     check "Eligible remote highlight mode mounts its slider"
       (List.exists (fun node -> node.M.kind = "slider") (nodes remote));
     let quit = List.find (fun node -> button_label node =
@@ -1753,7 +1750,7 @@ let run_views ~registry ~profile ~finish =
     check "Signed-in local graphs still do not show recent controls"
       (not (Chrome.recent_controls_visible model)));
   let market_state = ref None in
-  let marketplace = mount (fun _ -> fun ctx parent ->
+  let marketplace = mount (fun _ -> Lui_elements.scoped (fun ctx ->
     let filter = Signal.state ctx.Lui_ui.ui_scheduler Plugins_view.All
     and search = Signal.state ctx.ui_scheduler "" in
     market_state := Some (filter, search);
@@ -1762,7 +1759,7 @@ let run_views ~registry ~profile ~finish =
        Plugins_view.options_menu ~key:"market-filter" ~icon:"filter"
          ~label:(I18n.t "cmdk.action/filter") ~state:filter
          [Plugins_view.All, I18n.t "plugin/all";
-          Plugins_view.Installed, I18n.t "plugin/installed"]]) ctx parent) in
+          Plugins_view.Installed, I18n.t "plugin/installed"]]))) in
   let market_option label =
     let trigger = List.find (fun node -> button_label node = Some (I18n.t "cmdk.action/filter"))
       (nodes marketplace) in
@@ -1947,14 +1944,14 @@ let run_views ~registry ~profile ~finish =
       check "An unresolved footnote leaves navigation unchanged" (!jumped = ["reference"; "definition"]);
       ignore (Lui_app.dispose missing.S.app));
   let startup_error=I18n.t "graph/load-error" in
-  let failed_startup=mount (fun _ context parent ->
-    Page.region (Signal.constant context.Lui_ui.ui_scheduler
-      {Model.initial with phase=Model.Failed startup_error}) context parent) in
+  let failed_startup=mount (fun _ -> Lui_elements.scoped (fun context ->
+    (Page.region (Signal.constant context.Lui_ui.ui_scheduler
+      {Model.initial with phase=Model.Failed startup_error})))) in
   check "A failed graph startup renders its message instead of a loading placeholder"
     (List.exists (fun n -> M.string_prop n "text"=Some startup_error) (nodes failed_startup)
      && not (List.exists (fun n -> M.string_prop n "text"=Some (I18n.t "ui/loading")) (nodes failed_startup)));
   ignore (Lui_app.dispose failed_startup.S.app);
-  let neutral_controls = mount (fun _ context parent ->
+  let neutral_controls = mount (fun _ -> Lui_elements.scoped (fun context ->
     let sched = context.Lui_ui.ui_scheduler in
     let keymap = Signal.state sched
       {Settings_page.km_query="";km_filter=Keymap_data.All;km_collapsed=[];
@@ -1966,9 +1963,9 @@ let run_views ~registry ~profile ~finish =
       data=Views_wire.VFlat { rows=["neutral-row"]; count=1;
         previews=Hashtbl.create 0; qprops=[] } } in
     let table = {created with Views_state.st=Signal.state sched selected} in
-    Lui_elements.column
+    (Lui_elements.column
       [Right_sidebar_view.topbar_btn "contents" (I18n.t "page/contents") (fun () -> ());
-       Settings_page.keymap_controls keymap;Views_table.action_bar table] context parent) in
+       Settings_page.keymap_controls keymap;Views_table.action_bar table]))) in
   let neutral_buttons = List.filter (fun n -> n.M.kind="button") (nodes neutral_controls) in
   check "neutral control fixture renders sidebar, keymap and selection actions"
     (List.length neutral_buttons>=9);
@@ -2218,12 +2215,12 @@ let run_views ~registry ~profile ~finish =
   let previous_stack = !Views_popup.stack_st in
   Views_popup.stack_st := None;
   let filter_instance = ref None in
-  let delayed_filter = mount (fun _ context parent ->
+  let delayed_filter = mount (fun _ -> Lui_elements.scoped (fun context ->
       let inst = Views_state.make ~sched:context.Lui_ui.ui_scheduler
           ~kind:Views_state.KAllPages ~feature:"delayed-filter-columns"
           ~owner:Wire.Nil in
       filter_instance := Some inst;
-      popup_layer context parent) in
+      popup_layer)) in
   let filter_inst = Option.get !filter_instance in
   let options () = List.filter (fun n -> class_has n "ls-view-select-option")
       (nodes delayed_filter) in
@@ -2277,10 +2274,10 @@ let run_views ~registry ~profile ~finish =
     Runtime.read_model := (fun () -> {Model.initial with repo=Some "builder-property-values"});
     Views_popup.stack_st := None;
     let instance = ref None in
-    let selector = mount (fun _ context parent ->
+    let selector = mount (fun _ -> Lui_elements.scoped (fun context ->
       instance := Some (Views_state.make ~sched:context.Lui_ui.ui_scheduler
         ~kind:Views_state.KAllPages ~feature:"builder-property-values" ~owner:Wire.Nil);
-      popup_layer context parent) in
+      popup_layer)) in
     let inst = Option.get !instance in
     let saved = ref [] and tree = ref (Views_builder.COp ("and",[])) in
     let editor = { (Views_builder.editor_of_inst inst ~active:(fun () -> true)) with
@@ -2385,10 +2382,10 @@ let run_views ~registry ~profile ~finish =
                   [Wire.kw "block/name",Wire.String "alpha";Wire.kw "block/title",Wire.String "Alpha"]]] else [])]
             | _ -> Wire.Nil));
           let instance = ref None and scope = ref None in
-          let popup = mount (fun _ context parent ->
+          let popup = mount (fun _ -> Lui_elements.scoped (fun context ->
             instance:=Some (Views_state.make ~sched:context.Lui_ui.ui_scheduler
               ~kind:Views_state.KLinkedRefs ~feature:"linked-references" ~owner:(Wire.Uuid "facet-owner"));
-            scope:=Some context.ui_scope; popup_layer context parent) in
+            scope:=Some context.ui_scope; popup_layer)) in
           let inst = Option.get !instance in
           let open_popup () =
             Views_head.ref_filter_dialog ~owner_scope:(Option.get !scope) inst (popup_anchor ());
@@ -2455,10 +2452,10 @@ let run_views ~registry ~profile ~finish =
               Js.Promise.resolve (if name="thread-api/get-view-filter-data" then data else Wire.Nil));
             on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
           let instance = ref None in
-          let selector = mount (fun _ context parent ->
+          let selector = mount (fun _ -> Lui_elements.scoped (fun context ->
             let inst=Views_state.make ~sched:context.Lui_ui.ui_scheduler
               ~kind:Views_state.KAllPages ~feature:"filter-value-fixture" ~owner:Wire.Nil in
-            instance:=Some inst;popup_layer context parent) in
+            instance:=Some inst;popup_layer)) in
           let inst=Option.get !instance in
           Views_head.filter_value_phase inst ~anchor:(popup_anchor ()) column;
           ignore (Js.Promise.then_ (fun () ->
@@ -2585,10 +2582,10 @@ let run_views ~registry ~profile ~finish =
       Js.Promise.resolve (Wire.List results));on_message=(fun _ _ -> ());
       dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
     let instance=ref None in
-    let selector=mount (fun _ context parent ->
+    let selector=mount (fun _ -> Lui_elements.scoped (fun context ->
       let inst=Views_state.make ~sched:context.Lui_ui.ui_scheduler
         ~kind:Views_state.KAllPages ~feature:"filter-reference-fixture" ~owner:Wire.Nil in
-      instance:=Some inst;Views_head.filters_row inst context parent) in
+      instance:=Some inst;(Views_head.filters_row inst))) in
     let inst=Option.get !instance in
     let clause={Views_state.c_prop="block/tags";c_op="is";
       c_val=Some (Wire.Set [Wire.Uuid "tag-a";Wire.Uuid "tag-b"])} in
@@ -2631,14 +2628,14 @@ let run_views ~registry ~profile ~finish =
           let unlisted=initial=Wire.Set [Wire.Uuid "tag-a";Wire.Uuid "tag-c"] in
           let retained=if unlisted then [Wire.Uuid "tag-c"] else [] in
           let instance=ref None in
-          let selector=mount (fun _ context parent ->
+          let selector=mount (fun _ -> Lui_elements.scoped (fun context ->
             let inst=Views_state.make ~sched:context.Lui_ui.ui_scheduler
               ~kind:Views_state.KAllPages ~feature:"filter-edit-fixture" ~owner:Wire.Nil in
             instance:=Some inst;
             Views_state.update inst (fun state ->
               Hashtbl.replace state.ref_titles "tag-c" "Retained";
               {state with columns=[column];filters=[previous;current;following]});
-            Lui_elements.column [Views_head.filters_row inst;popup_layer] context parent) in
+            (Lui_elements.column [Views_head.filters_row inst;popup_layer]))) in
           let inst=Option.get !instance in
           let value_id="vchip-value-" ^ string_of_int inst.Views_state.id ^ "-1" in
           let button ()=List.find_opt (fun node -> M.string_prop node "accessibility-identifier"=Some value_id) (nodes selector) in
@@ -2744,11 +2741,11 @@ let run_views ~registry ~profile ~finish =
           let retire=after="number-lt" in
           let retire_on_open=after="number-gte" in
           let hydrate=operand=Some (Wire.String "hydrate") in
-          let selector=mount (fun _ context parent ->
+          let selector=mount (fun _ -> Lui_elements.scoped (fun context ->
             let inst=Views_state.make ~sched:context.Lui_ui.ui_scheduler
               ~kind:Views_state.KAllPages ~feature:"filter-operator-fixture" ~owner:Wire.Nil in
             instance:=Some inst;Views_state.update inst (fun state -> {state with filters=[previous;clause;following]});
-            Lui_elements.column [Views_head.filters_row inst;popup_layer] context parent) in
+            (Lui_elements.column [Views_head.filters_row inst;popup_layer]))) in
           let inst=Option.get !instance in
           let identifier="vchip-op-" ^ string_of_int inst.Views_state.id ^ "-1" in
           let trigger=List.find (fun node -> M.string_prop node "accessibility-identifier"=Some identifier) (nodes selector) in
@@ -2813,11 +2810,11 @@ let run_views ~registry ~profile ~finish =
         [Wire.kw "value-source",Wire.Keyword "property-values";Wire.kw "values",Wire.Array []]
        else Wire.Nil));on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
     let instance=ref None in
-    let selector=mount (fun _ context parent ->
+    let selector=mount (fun _ -> Lui_elements.scoped (fun context ->
       let inst=Views_state.make ~sched:context.Lui_ui.ui_scheduler
         ~kind:Views_state.KAllPages ~feature:"page-name-filter-fixture" ~owner:Wire.Nil in
       instance:=Some inst;Views_state.update inst (fun state -> {state with columns=[Views_table.page_title_column ()]});
-      Lui_elements.column [Views_head.filters_row inst;popup_layer] context parent) in
+      (Lui_elements.column [Views_head.filters_row inst;popup_layer]))) in
     let inst=Option.get !instance in
     Views_head.filter_popup inst (popup_anchor ());S.flush selector;
     let search=List.find (fun node -> node.M.kind="input") (nodes selector) in
@@ -2843,11 +2840,11 @@ let run_views ~registry ~profile ~finish =
       let instance=ref None in
       let previous={Views_state.c_prop="fixture/other";c_op="is";c_val=Some (Wire.Bool false)}
       and clause={Views_state.c_prop="fixture/value";c_op=operator;c_val=initial} in
-      let selector=mount (fun _ context parent ->
+      let selector=mount (fun _ -> Lui_elements.scoped (fun context ->
         let inst=Views_state.make ~sched:context.Lui_ui.ui_scheduler
           ~kind:Views_state.KAllPages ~feature:"filter-input-fixture" ~owner:Wire.Nil in
         instance:=Some inst;Views_state.update inst (fun state -> {state with filters=[previous;clause]});
-        Views_head.filters_row inst context parent) in
+        (Views_head.filters_row inst))) in
       let inst=Option.get !instance in
       let inputs ()=List.filter (fun node -> node.M.kind="input") (nodes selector) in
       let range=operator="between" in
@@ -2910,7 +2907,7 @@ let run_views ~registry ~profile ~finish =
     Runtime.read_model:=(fun () -> Model.initial);
     List.iter (fun query -> List.iter (fun operator ->
       let instance=ref None in
-      let selector=mount (fun _ context parent ->
+      let selector=mount (fun _ -> Lui_elements.scoped (fun context ->
         let inst=Views_state.make ~sched:context.Lui_ui.ui_scheduler
           ~kind:(if query then Views_state.KQuery {block_uuid="scope-query"} else Views_state.KAllPages)
           ~feature:"filter-scope-fixture" ~owner:Wire.Nil in
@@ -2918,7 +2915,7 @@ let run_views ~registry ~profile ~finish =
         Views_state.update inst (fun state -> {state with qsrc="(task TODO)";loading=false;query_rows=["scope-result"];
           data=Views_wire.VFlat {rows=[];count=0;previews=Hashtbl.create 0;qprops=[]};
           filters=[{Views_state.c_prop="fixture/value";c_op=operator;c_val=None}]});
-        Lui_elements.column [if query then Views_view.query_view_el inst else Views_view.view_el inst] context parent) in
+        (Lui_elements.column [if query then Views_view.query_view_el inst else Views_view.view_el inst]))) in
       let inst=Option.get !instance in
       let fields ()=List.filter (fun node -> match M.string_prop node "accessibility-identifier" with
         | Some id -> String.starts_with ~prefix:"vchip-input-" id | None -> false) (nodes selector) in
@@ -3191,11 +3188,11 @@ let run_views ~registry ~profile ~finish =
       | "thread-api/get-file-content", _ -> Wire.String "{}"
       | _ -> Wire.Nil));
       on_message = (fun _ _ -> ()); dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
-    let mounted = mount (fun _ context parent ->
+    let mounted = mount (fun _ -> Lui_elements.scoped (fun context ->
       let source = Signal.state context.Lui_ui.ui_scheduler !model in
       state := Some source;
       viewport := Some (Outline_viewport_state.create context (Signal.value source));
-      Lui_elements.column [] context parent) in
+      (Lui_elements.column []))) in
     Runtime.app_send := (fun action ->
       model := Update.update !model action;
       Option.iter (fun source -> Runtime.signal_set source !model) !state;
@@ -3299,12 +3296,12 @@ let run_views ~registry ~profile ~finish =
     let target projection = List.find (function Outliner_projection.Block row -> row.block == block
       | _ -> false) (Outliner_projection.rows projection) in
     let before = project section in
-    let mounted=mount (fun _ context parent ->
+    let mounted=mount (fun _ -> Lui_elements.scoped (fun context ->
       let ms=Signal.constant context.Lui_ui.ui_scheduler model in
       let state=Outline_viewport_state.ensure context ms in
       let source=Signal.state context.ui_scheduler (target before) in
       row_source := Some source;
-      Flat_outliner.block_row ~state ~library:false ~source:(Signal.value source) context parent) in
+      (Flat_outliner.block_row ~state ~library:false ~source:(Signal.value source)))) in
     let visible () = S.flush mounted;
       List.exists (fun node -> class_has node "block-refs-count") (nodes mounted) in
     let changed () = Subs_state.run_sync_subs [Wire.Array [Wire.kw "refs";Wire.Uuid "ordinary-reference-target"]] in
@@ -3368,11 +3365,11 @@ let run_views ~registry ~profile ~finish =
         | _ -> Wire.Nil));
       on_message = (fun _ _ -> ()); dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
     let block = Test_check.block "optimistic-target" "new block" in
-    let mounted = mount (fun _ context parent ->
+    let mounted = mount (fun _ -> Lui_elements.scoped (fun context ->
       let state = Signal.state context.Lui_ui.ui_scheduler block in
       source := Some state;
-      Tree.block_row_sig ~scope:"optimistic-reactions" ~editable:false
-        (Signal.value state) context parent) in
+      (Tree.block_row_sig ~scope:"optimistic-reactions" ~editable:false
+        (Signal.value state)))) in
     ignore (Js.Global.setTimeout ~f:(fun () ->
       check "Optimistic rows do not read reactions before their worker entity exists" (not !premature);
       persisted := true;
@@ -3544,10 +3541,10 @@ let run_views ~registry ~profile ~finish =
                 Wire.Map [Wire.kw "result",Wire.Nil]
             | _ -> Wire.Nil));
           let instance=ref None in
-          let mounted=mount (fun _ context parent ->
+          let mounted=mount (fun _ -> Lui_elements.scoped (fun context ->
             instance:=Some (Views_state.make ~sched:context.Lui_ui.ui_scheduler
               ~kind:Views_state.KLinkedRefs ~feature:"linked-references" ~owner:(Wire.Uuid "owner"));
-            Lui_elements.column [] context parent) in
+            (Lui_elements.column []))) in
           let inst=Option.get !instance in
           Views_view.ensure_default_view inst;
           ignore (Js.Global.setTimeout ~f:(fun () ->
@@ -3627,7 +3624,7 @@ let run_views ~registry ~profile ~finish =
           let row = Wire.Map [Wire.kw "property-id",Wire.kw ident;
             Wire.kw "value",values;Wire.kw "property",prop] in
           let owner = ref ctx.owner_key in
-          let picker = mount (fun _ context parent ->
+          let picker = mount (fun _ -> Lui_elements.scoped (fun context ->
             let cell = if not table_view then
               Properties_value.node_view ~jump_target:false ctx row
             else
@@ -3638,7 +3635,7 @@ let run_views ~registry ~profile ~finish =
                 c_prop=(if metadata then Some prop else None)} in
               let blk=Wire.Map [Wire.kw ident,values] in
               Views_table.cell_el inst ~row_uuid:ctx.block_uuid ~blk column in
-            Lui_elements.column [cell;Properties_view.overlays] context parent) in
+            (Lui_elements.column [cell;Properties_view.overlays]))) in
           if table_view && ident="block/tags" then
             check "Table Tags hide the implicit Page chip without changing stored references"
               (not (List.exists (fun n -> List.mem (button_label n) [Some "Page";Some "#Page"])
@@ -3759,9 +3756,9 @@ let run_views ~registry ~profile ~finish =
     let menu_ctx : Properties_menu.menu_ctx =
       {owner_uuid="property-owner";owner_id=Some 79;owner_is_tag=false;owner_title="";
        has_owner=true;refresh=(fun () -> ());row} in
-    let menu = mount (fun _ context parent ->
+    let menu = mount (fun _ -> Lui_elements.scoped (fun context ->
       let pane = Signal.state context.Lui_ui.ui_scheduler Properties_menu.MChoices in
-      Properties_menu.choices_pane_view menu_ctx ~set_pane:pane ~close:(fun () -> ()) context parent) in
+      (Properties_menu.choices_pane_view menu_ctx ~set_pane:pane ~close:(fun () -> ())))) in
     ignore (Js.Global.setTimeout ~f:(fun () ->
       List.iter (fun title ->
         check ("Available choices renders the saved numeric label " ^ title)
@@ -3815,7 +3812,7 @@ let run_views ~registry ~profile ~finish =
       (item_keys selected_searched = item_keys (selected @ unselected));
     let toggle_count = ref 0 and selected_signal = ref None in
     let previous_flush = !Runtime.app_flush in
-    let selector = mount (fun _ context parent ->
+    let selector = mount (fun _ -> Lui_elements.scoped (fun context ->
       let selected = Signal.state context.Lui_ui.ui_scheduler [] in
       selected_signal := Some selected;
       let choose () =
@@ -3824,11 +3821,10 @@ let run_views ~registry ~profile ~finish =
         Runtime.signal_set selected
           (if List.mem "entity-91" current then [] else ["entity-91"])
       in
-      Properties_select.view ~placeholder:"Search" ~multiple_choices:true
+      (Properties_select.view ~placeholder:"Search" ~multiple_choices:true
         ~clear_input_on_choice:true
         ~selected_keys:(Signal.value selected)
-        [Properties_select.item ~key:"entity-91" "Alpha" choose]
-        context parent)
+        [Properties_select.item ~key:"entity-91" "Alpha" choose])))
     in
     let input () = List.find (fun node -> node.M.kind = "text-field") (nodes selector) in
     let original_input = (input ()).M.id in
@@ -3962,16 +3958,16 @@ let run_views ~registry ~profile ~finish =
              d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None} in
           Properties_dialog.current := (if in_panel then None else Some d);
           if in_panel then (Properties_state.view_overlays_state := None;Properties_dialog.current_sig := None);
-          let picker = mount (fun _ context parent ->
+          let picker = mount (fun _ -> Lui_elements.custom (fun context parent ->
             let open Lui_elements in
-            if not in_panel then Properties_dialog.value_edit_view d prop context parent else
+            if not in_panel then Lui_elements.mount context ?parent (Properties_dialog.value_edit_view d prop) else
             let ctx : Properties_value.ctx = {owner_key="property-picker";block_uuid="property-owner";
               jump_owner=Jump_state.owner ~scope:"main" ~container:"property-owner";
               block_id=Some 79;refresh=(fun () -> ());is_page=false;class_schema=false} in
             let row = Wire.Map [Wire.kw "property-id",Wire.kw ident;Wire.kw "property",prop;
               Wire.kw "value",Wire.Set [first]] in
             let view = column [Properties_value.view ~hover:None ctx row;Properties_view.overlays] in
-            view context parent) in
+            Lui_elements.mount context ?parent view)) in
           if in_panel then begin
             let trigger = List.find (fun n -> n.M.kind="button"
               && (not closed || class_has n "pv-closed-value")) (nodes picker) in
@@ -4376,11 +4372,11 @@ let run_views ~registry ~profile ~finish =
       | mode::rest ->
           Views_popup.stack_st:=None;
           let instance=ref None in
-          let selector=mount (fun _ context parent ->
+          let selector=mount (fun _ -> Lui_elements.scoped (fun context ->
             let inst=Views_state.make ~sched:context.Lui_ui.ui_scheduler
               ~kind:Views_state.KAllPages ~feature:"custom-date-fixture" ~owner:Wire.Nil in
             Views_state.update inst (fun st -> {st with filters_or=true});
-            instance:=Some inst;popup_layer context parent) in
+            instance:=Some inst;popup_layer)) in
           let inst=Option.get !instance in
           Views_head.filter_value_phase inst ~anchor:(popup_anchor ()) (Views_table.created_column ());
           ignore (Js.Promise.then_ (fun () ->
@@ -4776,9 +4772,9 @@ let run_views ~registry ~profile ~finish =
       [ "settings shortcut", (fun _ -> Settings_controls.kbd_seq
           ~key:"unicode" ~binding:"custom" [value])
       ; "context menu shortcut", (fun _ -> Popups_view.cm_shortcut_el ("custom",[value]))
-      ; "journal format menu", (fun ms context parent ->
+      ; "journal format menu", (fun ms -> Lui_elements.scoped (fun context ->
           let state = Signal.state (Signal.signal_owner ms) true in
-          Settings_page.dfmt_menu ~scope:context.Lui_ui.ui_scope ~key:"unicode" state [value] value context parent) ])
+          (Settings_page.dfmt_menu ~scope:context.Lui_ui.ui_scope ~key:"unicode" state [value] value))) ])
     [ {js|中文|js}; {js|café|js}; {js|é|js}; {js|😀|js}; {js|a b|js} ];
   check "The canonical English help link preserves its Unicode arrow"
     (I18n.t "settings.editor/preferred-outdenting-tip-more" = {js|→ Learn more|js});
@@ -4979,10 +4975,10 @@ let run_views ~registry ~profile ~finish =
     (Hashtbl.find_opt standard_row.M.props "gap" = Some (P.IntValue 4)
      && Hashtbl.find_opt standard_row.M.props "padding-horizontal" = Some (P.IntValue 8));
   ignore (Lui_app.dispose standard_item.S.app);
-  let language_view _ ctx parent =
+  let language_view _ = Lui_elements.scoped (fun ctx ->
     let label = Signal.state ctx.Lui_ui.ui_scheduler "English" in
-    Settings_view.lang_trigger ~ctx ~key:"parity-language" ~height:40
-      ~st:label ctx parent
+    (Settings_view.lang_trigger ~ctx ~key:"parity-language" ~height:40
+      ~st:label))
   in
   let language = mount language_view in
   let trigger = List.find (fun n -> n.M.kind = "select") (nodes language) in
@@ -5181,10 +5177,10 @@ let run_views ~registry ~profile ~finish =
       check "Closing the surface restores normal tooltip delay and display" (shown ()<>None))
       [1;2;3]);
   let keymap_state = ref None in
-  let keymap = mount (fun _ context parent ->
+  let keymap = mount (fun _ -> Lui_elements.scoped (fun context ->
     let state = Signal.state context.Lui_ui.ui_scheduler (Settings_page.initial_keymap ()) in
     keymap_state := Some state;
-    Settings_page.keymap_pane ~state () context parent) in
+    (Settings_page.keymap_pane ~state ()))) in
   check "keycap modifier glyphs are ready for the host text runtime"
     (Keymap_record.keycaps "meta+shift+k" =
       [{js|⌘|js};{js|⇧|js};"K"]);
@@ -5656,7 +5652,7 @@ let run_views ~registry ~profile ~finish =
   let refreshes = ref 0 in
   let fold_presses = ref 0 in
   let sorting_inst = ref None in
-  let sorting = mount (fun _ context parent ->
+  let sorting = mount (fun _ -> Lui_elements.custom (fun context parent ->
       let sched = context.Lui_ui.ui_scheduler in
       let view = Option.get (Views_wire.decode_view_ent (Wire.Map
         [Wire.kw "block/uuid", Wire.Uuid "sort-parity";
@@ -5681,7 +5677,7 @@ let run_views ~registry ~profile ~finish =
          o_title_of_uuid=(fun _ uuid -> uuid); o_load_more=(fun _ -> ());
          o_full_action_rows=(fun _ reply -> reply (Error "Full action rows are not installed"))};
       Views_head.sorting_popup inst (popup_anchor ());
-      Lui_elements.column
+      Lui_elements.mount context ?parent (Lui_elements.column
         [Views_table.foldable inst ~key:"tab-fixture"
            ~title:(Views_head.render_head inst)
            ~body:(Lui_elements.spacer []);
@@ -5690,7 +5686,7 @@ let run_views ~registry ~profile ~finish =
            (Lui_elements.column ~accessibility_identifier:"table-width-fixture" []);
          Views_table.table_el inst initial;
          Views_table.grouped_table inst ~rows:[];
-         (fun context parent ->
+         (Lui_elements.scoped (fun context ->
            let grouped = Views_state.make ~sched:context.Lui_ui.ui_scheduler
              ~kind:(Views_state.KQuery {block_uuid="group-query-fixture"}) ~feature:"query" ~owner:Wire.Nil in
            let state = Views_state.empty_vstate () in
@@ -5702,7 +5698,7 @@ let run_views ~registry ~profile ~finish =
              data=Views_wire.VFlat {rows=["group-row-fixture"];count=1;
                previews=Hashtbl.create 0;qprops=[]}} in
            Signal.set grouped.Views_state.st state;
-           Lui_elements.column
+           (Lui_elements.column
              [ Lui_elements.column ~accessibility_identifier:"flat-select-fixture"
                  [Views_table.table_el grouped state]
              ; Lui_elements.column ~accessibility_identifier:"grouped-select-fixture"
@@ -5713,8 +5709,7 @@ let run_views ~registry ~profile ~finish =
                  (Wire.Map [Wire.kw "kind", Wire.Keyword "entity"; Wire.kw "uuid", Wire.Uuid "group-journal-fixture"])
              ; Views_table.table_group_heading grouped state Wire.Nil
              ; Views_table.table_group_heading grouped state
-                 (Wire.Map [Wire.kw "kind", Wire.Keyword "entity"; Wire.kw "uuid", Wire.Uuid "unavailable-group-fixture"]) ]
-             context parent);
+                 (Wire.Map [Wire.kw "kind", Wire.Keyword "entity"; Wire.kw "uuid", Wire.Uuid "unavailable-group-fixture"]) ])));
          Views_builder.clause_el (Views_builder.editor_of_inst inst ~active:(fun () -> true))
            ~tree:(ref (Views_builder.COp ("and",[]))) ~loc:[99]
            (Views_builder.CText "Wrapping clause fixture");
@@ -5722,8 +5717,7 @@ let run_views ~registry ~profile ~finish =
            ~tree:(ref (Views_builder.COp ("and", [Views_builder.CText "Alignment fixture";
              Views_builder.CText "Second alignment fixture"])));
          Views_view.query_content inst {initial with loading=false;qsrc="(between [[Nov 18th, 2026]] [[Nov 20th, 2026]])"};
-         popup_layer]
-        context parent) in
+         popup_layer]))) in
   let inst = Option.get !sorting_inst in
   let empty_query = {(Views_state.empty_vstate ()) with loading=false;qsrc="(between [[Nov 18th, 2026]] [[Nov 20th, 2026]])"} in
   check "Empty raw DSL results display Master's no-result message without a table"
@@ -6166,13 +6160,13 @@ let run_views ~registry ~profile ~finish =
     let previous_stack = !Views_popup.stack_st in
     Views_popup.stack_st:=None;
     let title_revision = ref None in
-    let owner = mount (fun _ -> fun context parent ->
+    let owner = mount (fun _ -> Lui_elements.custom (fun context parent ->
       let open Lui_elements in
       let revision = Signal.state context.Lui_ui.ui_scheduler [0] in
       title_revision:=Some revision;
-      (column [keyed ~source:(Signal.value revision) ~key:Fun.id ~cmp:Int.compare
+      Lui_elements.mount context ?parent (column [keyed ~source:(Signal.value revision) ~key:Fun.id ~cmp:Int.compare
         ~mount:(fun _ -> Views_view.query_title_el ~block_uuid:uuid ~title:None);
-        popup_layer]) context parent) in
+        popup_layer]))) in
     let previous_id : string -> Js.Json.t = Stub_dom.get_field document "getElementById" in
     let trigger = Stub_dom.make_element "button" in
     let attr : string -> string -> unit = Stub_dom.get_field trigger "setAttribute" in
@@ -6299,10 +6293,10 @@ let run_views ~registry ~profile ~finish =
     }
   in
   let footer_state = ref None in
-  let footer = mount (fun _ ctx parent ->
+  let footer = mount (fun _ -> Lui_elements.scoped (fun ctx ->
     let st = Cmdk_state.make ~register:false ctx.Lui_ui.ui_scheduler footer_services in
     footer_state := Some st;
-    Cmdk_view.hints footer_services st ctx parent) in
+    (Cmdk_view.hints footer_services st))) in
   let footer_st = Option.get !footer_state in
   List.iter (fun cid ->
     let previous = !routed_commands in
@@ -6472,9 +6466,9 @@ let run_views ~registry ~profile ~finish =
     (!footer_effects=[] && (Cmdk_state.get footer_st).open_);
   List.iter (fun (action, modifiers, expected) ->
     select [item 0 action] 0;
-    let pointer = mount (fun _ context parent ->
+    let pointer = mount (fun _ -> Lui_elements.scoped (fun context ->
       let value = Signal.state context.Lui_ui.ui_scheduler (item 0 action) in
-      Cmdk_view.item_row footer_services footer_st (Signal.value value) context parent) in
+      (Cmdk_view.item_row footer_services footer_st (Signal.value value)))) in
     let target = List.find (fun node ->
       Option.fold ~none:false ~some:(fun attrs ->
         List.assoc_opt "data-cmdk-item" (P.data_attrs_decode attrs) = Some "true")
@@ -6575,9 +6569,8 @@ let run_views ~registry ~profile ~finish =
     it.act=Cmdk_state.Run "ui/highlight-recent-blocks") (Cmdk_state.commands_items services "") in
   check "The recent-highlight command advertises Master's unmodified chord"
     (highlight.isc="t h");
-  let shortcut = mount (fun _ context parent ->
-    Cmdk_view.shortcut_slot services (Signal.constant context.Lui_ui.ui_scheduler highlight)
-      context parent) in
+  let shortcut = mount (fun _ -> Lui_elements.scoped (fun context ->
+    (Cmdk_view.shortcut_slot services (Signal.constant context.Lui_ui.ui_scheduler highlight)))) in
   check "The command palette renders t and h without Command modifiers"
     (List.exists (fun n -> M.string_prop n "text"=Some "T") (nodes shortcut)
      && List.exists (fun n -> M.string_prop n "text"=Some "H") (nodes shortcut)
@@ -6702,13 +6695,12 @@ let run_views ~registry ~profile ~finish =
   Graphs_view.remote_st_ref := None;
   Collaborators.members_sig_ref := None;
   let visible = ref None in
-  let s = mount (fun ms ctx parent ->
+  let s = mount (fun ms -> Lui_elements.scoped (fun ctx ->
       let st = Signal.state ctx.Lui_ui.ui_scheduler false in
       visible := Some st;
-      Lui_elements.column
+      (Lui_elements.column
         [ Lui_elements.if_ ~test:(Signal.value st)
-            (Lui_elements.column [ Graphs_view.view ms; Collaborators.body ms ]) ]
-        ctx parent) in
+            (Lui_elements.column [ Graphs_view.view ms; Collaborators.body ms ]) ]))) in
   (* new Signal.subscribers is an opaque linked registry — probe leaked
      downstream work instead: publishing to the sources after unmount must
      perform no more computation than it did before the views mounted *)

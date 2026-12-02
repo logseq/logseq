@@ -55,13 +55,13 @@ let submit name_st cloud e2ee creating =
       Js.Promise.resolve ()))
 
 let body (_ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let cloud = Signal.state ctx.ui_scheduler false in
   (* cljs new-db-graph-inner: graph-e2ee? defaults to true *)
   let e2ee = Signal.state ctx.ui_scheduler true in
   let creating = Signal.state ctx.ui_scheduler false in
   let name_st = Signal.state ctx.ui_scheduler "" in
-  Ui_components.with_props [Ui_components.Prop.padding_top 8;Ui_components.Prop.padding_bottom 4]
+  (Ui_components.with_props [Ui_components.Prop.padding_top 8;Ui_components.Prop.padding_bottom 4]
     (column ~key:"new-graph" ~style_class:"new-graph" ~gap:16 ~padding_horizontal:4
       [ (* cljs shui/input is h-10; .ui__input defaults to the 29px
            compact variant *)
@@ -104,5 +104,4 @@ let body (_ms : Model.t Signal.signal) : t =
              ~disabled_signal:(Signal.value creating)
              ~on_press:(fun _ -> submit name_st cloud e2ee creating)
              []
-      ])
-    ctx parent
+      ])))

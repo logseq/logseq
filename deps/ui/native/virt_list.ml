@@ -49,7 +49,7 @@ let lazy_spine ctx =
 let lazy_row ?node_key ?(style_class="") ?(pinned=fun () -> false)
     ?(visibility_changed=fun _ -> ())
     ~key ~estimate_size near ns child : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let extent = Signal.state ctx.Lui_ui.ui_scheduler (estimate_size 0) in
   (* The native viewport widget owns this binding through Logseq_el.
      A measured floating-point extent preserves scrolling coordinates
@@ -73,7 +73,7 @@ let lazy_row ?node_key ?(style_class="") ?(pinned=fun () -> false)
         visibility_changed false;
         if not (pinned ()) then Signal.set near false
       end)
-    [if_ ~test:ns child]) ctx parent
+    [if_ ~test:ns child]))
 
 let list ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
     ?(estimate_size = fun _ -> 32.) ?(initial_rows = -1) ?(list_attrs = [])
@@ -85,7 +85,7 @@ let list ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
     ~key_of ~render (data : 'a array) : t =
   ignore scroll_parent_id;
   ignore overscan;
-  fun ctx parent ->
+  Lui_elements.scoped (fun ctx ->
     let sched = ctx.Lui_ui.ui_scheduler in
     let arr_sig =
       match data_sig ctx with
@@ -198,14 +198,13 @@ let list ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
     (* TODO(component): data-virt-count could ride ~data_attrs but the
        virt-end dom-event driving pagination has no component
        equivalent *)
-    Logseq_el.el ~style_class:list_class ~events:"virt-end"
+    (Logseq_el.el ~style_class:list_class ~events:"virt-end"
       ~attrs_signal_v:attrs_sig
       ~on_dom_event:(fun _name _payload -> on_end ())
       [ Lui_elements.keyed
           ~source:(Signal.map Array.to_list source_sig)
           ~key:key_of_versioned ~cmp:String.compare
-          ~mount:(fun item_sig -> row_mount (Signal.get item_sig)) ]
-      ctx parent
+          ~mount:(fun item_sig -> row_mount (Signal.get item_sig)) ]))
 
 (* Signal-driven row stream: same [ls-virt-list] shell but children are
    a keyed collection, so a splice republishes only the touched rows —
@@ -221,7 +220,7 @@ let table_window_overscan = 2
 
 let windowed ~label:_ ~entry_href:_ ~row_height ~rows ~count ~offset ~request
     ~on_viewport ~key_of:_ ~render:_ ~render_live : t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   let height n = int_of_float (float n *. row_height) in
   let previous = ref [] and next_slot = ref 0 in
   let slots = Signal.own_signal ctx.ui_scope (Signal.map (fun rows ->
@@ -243,7 +242,7 @@ let windowed ~label:_ ~entry_href:_ ~row_height ~rows ~count ~offset ~request
     previous := List.map (fun (index, slot, _) -> index, slot) result;
     result) rows) in
   let node =
-    (column ~accessibility_identifier:"all-pages-window" ~shrink:0.
+    Lui_elements.mount ctx ?parent (column ~accessibility_identifier:"all-pages-window" ~shrink:0.
        ~data_attrs:(reactive (fun offset ->
          [ "data-window-offset", string_of_float offset ]) offset)
        [ Ui_parts.int_prop Lui_protocol.HeightValue
@@ -251,14 +250,14 @@ let windowed ~label:_ ~entry_href:_ ~row_height ~rows ~count ~offset ~request
              | (first, _) :: _ -> height first
              | [] -> 0) rows) (box ~shrink:0. [])
        ; keyed ~source:slots ~cmp:Int.compare ~key:(fun (_, slot, _) -> slot)
-           ~mount:(fun slot ctx parent ->
+           ~mount:(fun slot -> Lui_elements.scoped (fun ctx ->
              let item = Signal.own_signal ctx.ui_scope (Signal.map (fun (_, _, item) -> item) slot) in
-             render_live item ctx parent)
+             (render_live item)))
        ; Ui_parts.int_prop Lui_protocol.HeightValue
            ~value:(reactive (fun rows count ->
              let stop = List.fold_left (fun _ (i, _) -> i + 1) 0 rows in
              height (max 0 (count - stop))) rows count) (box ~shrink:0. [])
-       ]) ctx parent in
+       ]) in
   let geometry = ref None in
   Platform.register_dom_handler node ~events:"virt-window" (fun _ payload ->
     let open Js.Json in
@@ -271,14 +270,14 @@ let windowed ~label:_ ~entry_href:_ ~row_height ~rows ~count ~offset ~request
     end;
     Option.iter request (Option.bind (Js.Dict.get fields "offset") decodeNumber));
   Signal.on_dispose ctx.ui_scope (fun () -> Platform.unregister_dom_handlers node);
-  node
+  node)
 
 let rows_sig ~key ~cmp ~mount ?(on_end = fun () -> ())
     ?(initial_rows = -1) ?overscan
     ?(on_projection_measure = fun (_ : string) (_ : string) (_ : string) (_ : float) -> ())
     ?(on_projection_width = fun (_ : float) -> ()) ~estimate_size
     (source : 'a list Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   (* rows are real children on this backend; overscan is a windowing concept *)
   ignore overscan;
   ignore on_projection_measure;
@@ -329,5 +328,4 @@ let rows_sig ~key ~cmp ~mount ?(on_end = fun () -> ())
   (Logseq_el.el  ~events:"virt-end"
      ~attrs_signal_v:attrs_sig
      ~on_dom_event:(fun _name _payload -> on_end ())
-     [ Lui_elements.keyed ~source:source ~key ~cmp ~mount:row_mount ])
-    ctx parent
+     [ Lui_elements.keyed ~source:source ~key ~cmp ~mount:row_mount ]))

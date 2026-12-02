@@ -52,8 +52,8 @@ let topbar st =
       ]
     else []
   in
-  fun ctx parent ->
-    Ui_components.with_props
+  Lui_elements.scoped (fun ctx ->
+    (Ui_components.with_props
     [ Ui_components.Prop.inset_top 0.
     ; Ui_components.Prop.inset_left 0.
     ; Ui_components.Prop.inset_right 0.
@@ -79,8 +79,7 @@ let topbar st =
                   Sidebar_state.open_sticky_item st "help")
             ]
            @ dev_items)
-       ])
-    ctx parent
+       ])))
 
 (* ---------- item menus ---------- *)
 
@@ -108,7 +107,7 @@ let item_menu st (it : Sidebar_state.item) =
   let page_ =
     it.Sidebar_state.kind = "page" || it.Sidebar_state.kind = "contents"
   in
-  let sep key = Menu_item.separator ~mv:4 ~mh:0 ~key in
+  let sep key = Menu_item.separator ~mv:4 ~mh:0 ~key () in
   let surface children =
     let anchor = !Sidebar_state.im_anchor in
     match anchor with
@@ -245,7 +244,7 @@ let close_on_middle st key (detail : pointer_detail) =
       Sidebar_state.remove_item st key
 
 let item_drag st (it : Sidebar_state.item) : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let key = it.Sidebar_state.key in
   let origin = ref None and dragged = ref false in
   let request = Ui_effect.request () in
@@ -319,7 +318,7 @@ let item_drag st (it : Sidebar_state.item) : t =
                  then "rotating-arrow"
                  else "rotating-arrow-down"))
               ~point_size:16
-              ~transition:"transform 100ms ease-in" [] ]) ])) context parent
+              ~transition:"transform 100ms ease-in" [] ]) ])))
 
 let item_header st idx (it : Sidebar_state.item) =
   let n = string_of_int idx in
@@ -736,7 +735,7 @@ let item_body ?search st idx (it : Sidebar_state.item) =
                      (List.map
                         (Tree.block_row ~scope)
                         it.blocks
-                      @ [ (fun mount_ctx mount_parent ->
+                      @ [ (Lui_elements.scoped (fun mount_ctx ->
                             Editor_state.ensure mount_ctx;
                             let add = Add_button.el ?puuid:it.Sidebar_state.uuid ~scope
                             ~previous_blank:(reactive
@@ -748,7 +747,7 @@ let item_body ?search st idx (it : Sidebar_state.item) =
                             ~flags:(fun ctx ->
                               Signal.constant ctx.Lui_ui.ui_scheduler
                                 (has_children, indented)) () in
-                            add mount_ctx mount_parent)
+                            add))
                         ]))
                  ]
              ]
@@ -822,20 +821,19 @@ let inner st ms ~cap_dock_width =
                     (Signal.value st.Sidebar_state.items))
                 ~key:(fun (_, (it : Sidebar_state.item)) -> it.key)
                 ~cmp:String.compare
-                ~mount:(fun entry ctx parent ->
+                ~mount:(fun entry -> Lui_elements.scoped (fun ctx ->
                   let _, it = Signal.get entry in
                   let search = if it.Sidebar_state.kind = "search" then
                     Some (Cmdk_view.make_sidebar
                       ~services:(fun root -> Cmdk_host.services ~root ())
                       ~query:it.title ctx)
                     else None in
-                  (reactive (fun (idx, it) -> sidebar_item ?search st idx it) entry)
-                    ctx parent)
+                  (reactive (fun (idx, it) -> sidebar_item ?search st idx it) entry)))
             ]) ]
     ])
 
 let render ?(cap_dock_width=false) (ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let st = Sidebar_state.ensure ms in
   Sidebar_state.bind_editor_sources st ctx;
   (Logseq_el.fragment
@@ -848,5 +846,4 @@ let render ?(cap_dock_width=false) (ms : Model.t Signal.signal) : t =
                  (fun (m : Model.t) -> m.Model.right_sidebar_open)
                  ms))
          (inner st ms ~cap_dock_width)
-     ])
-    ctx parent
+     ]))

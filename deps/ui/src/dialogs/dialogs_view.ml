@@ -155,7 +155,7 @@ let confirm_view (c : Dialogs_state.confirm) =
 (* Prompt body — mounted inside a dialog kind in [render]; outside
    presses and Escape dismiss through ~on_dismiss. *)
 let prompt_body (p : Dialogs_state.prompt) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let value = Signal.state ctx.Lui_ui.ui_scheduler "" in
   let submit () =
     Dialogs_state.submit_prompt (Runtime.signal_get value)
@@ -201,7 +201,7 @@ let prompt_body (p : Dialogs_state.prompt) : t =
             ~variant:`primary ~text:p.submit_label
             ~on_press:(fun _ -> submit ()) []] ] )
   in
-  node ctx parent
+  node)
 
 (* pdf docinfo modal (cljs docinfo-display): `<strong>key::</strong>
    <i>json</i>` run pairs inside #pdf-docinfo; the footer Copy all
@@ -235,7 +235,7 @@ let docinfo_view (di : Dialogs_state.docinfo) : t =
     ; dialog_close ~key:"di-close" Dialogs_state.close_docinfo ]
 
 let pdf_asset_view (form : Dialogs_state.pdf_asset_form) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let scheduler = ctx.Lui_ui.ui_scheduler in
   let title = Signal.state scheduler form.title in
   let source = Signal.state scheduler form.source in
@@ -331,14 +331,14 @@ let pdf_asset_view (form : Dialogs_state.pdf_asset_form) : t =
                   ~on_press:(fun _ -> submit ()) [] ] ]
       ; dialog_close ~key:"pdf-asset-close" Dialogs_state.close_pdf_asset ]
   in
-  node ctx parent
+  node)
 
 let render (ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   Dialogs_state.ensure ctx;
   Dialogs_state.init ();
   let ds = Dialogs_state.signal () in
-  keyed ~source:(reactive (fun (d : Dialogs_state.t) -> d.order) ds)
+  (keyed ~source:(reactive (fun (d : Dialogs_state.t) -> d.order) ds)
     ~key:Fun.id ~cmp:Stdlib.compare
     ~mount:(fun layer_signal ->
       let layer = Signal.get layer_signal in
@@ -392,5 +392,4 @@ let render (ms : Model.t Signal.signal) : t =
                ?background:(if layer = Dialogs_state.Confirm then Some "transparent" else None)
                ?border_width:(if layer = Dialogs_state.Confirm then Some 0 else None)
                ~on_dismiss:(fun _ -> close ()) [ view ]))
-      )
-    ctx parent
+      )))

@@ -27,21 +27,42 @@ let path_of_url_or_path path =
     Platform_native.file_uri_path (Uri.of_string path)
   else path
 
+let open_path path =
+  let document = open_document path in
+  if document = Nativeint.zero then invalid_arg ("PDF document is unavailable: " ^ path);
+  document
+
 let with_document path f =
   let path = path_of_url_or_path path in
-  Mutex.lock mutex;
-  Fun.protect ~finally:(fun () -> Mutex.unlock mutex) (fun () ->
-    let entry =
-      match Hashtbl.find_opt documents path with
+  Mutex.protect mutex (fun () ->
+    match Hashtbl.find_opt documents path with
+    | Some entry -> f entry.document
+    | None ->
+        let document = open_path path in
+        Fun.protect ~finally:(fun () -> close_document document) (fun () -> f document))
+
+let retain path =
+  let path = path_of_url_or_path path in
+  Mutex.protect mutex (fun () ->
+    let entry = match Hashtbl.find_opt documents path with
       | Some entry -> entry
       | None ->
-          let document = open_document path in
-          if document = Nativeint.zero then invalid_arg ("PDF document is unavailable: " ^ path);
-          let entry = { document; refs = 0 } in
-          Hashtbl.replace documents path entry;
+          let entry = { document = open_path path; refs = 0 } in
+          Hashtbl.add documents path entry;
           entry
     in
-    f entry.document)
+    entry.refs <- entry.refs + 1;
+    count_pages entry.document)
+
+let release path =
+  let path = path_of_url_or_path path in
+  Mutex.protect mutex (fun () ->
+    let entry = Hashtbl.find documents path in
+    entry.refs <- entry.refs - 1;
+    if entry.refs = 0 then begin
+      Hashtbl.remove documents path;
+      close_document entry.document
+    end)
 
 let page_count path = with_document path count_pages
 let metadata path = with_document path read_metadata

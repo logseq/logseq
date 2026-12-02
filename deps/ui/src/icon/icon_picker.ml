@@ -158,7 +158,7 @@ let preset_colors =
 
 let picker_view ~(del : bool) ~(emoji_only : bool)
     ~(on_chosen : choice -> unit) ~(close : unit -> unit) : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let st =
     Signal.state sched
@@ -549,8 +549,7 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
               a.q = b.q && a.tab = b.tab && a.preset = b.preset
               && a.emoji_results = b.emoji_results)
             content_view sv
-        ; ft ])))
-    context parent
+        ; ft ]))))
 ;;
 
 (* `sub` positions the picker as a submenu (right edge of anchor);

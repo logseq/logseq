@@ -55,7 +55,7 @@ let mounted_uuids ~scope ctx =
   Signal.value projection.state
 
 let track_mounted ~scope ~uuid child : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let projection = retain_mounted ctx scope in
   let count = Option.value (Hashtbl.find_opt projection.counts uuid) ~default:0 in
   Hashtbl.replace projection.counts uuid (count + 1);
@@ -71,7 +71,7 @@ let track_mounted ~scope ~uuid child : t =
       Signal.set projection.state projection.mounted
     end else Hashtbl.replace projection.counts uuid (count - 1);
     release_mounted projection);
-  child ctx parent
+  child)
 
 
 let forced : (string, unit) Hashtbl.t = Hashtbl.create 8
@@ -99,7 +99,7 @@ let register_force ctx uuid near =
    placeholder stays a logseq-div until the spine gets a dedicated
    extension. *)
 let lazy_children ~key ~uuid ~min_height ~render : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let near =
     Signal.state ctx.Lui_ui.ui_scheduler
       (Hashtbl.mem forced uuid || not (Virt_list.lazy_spine ctx))
@@ -107,7 +107,7 @@ let lazy_children ~key ~uuid ~min_height ~render : t =
   let near_sig = (Signal.value (near)) in
   register_force ctx uuid near;
   (Virt_list.lazy_row ~node_key:key ~style_class:"block-children" ~key:uuid
-    ~estimate_size:(fun _ -> min_height) near near_sig (render ())) ctx parent
+    ~estimate_size:(fun _ -> min_height) near near_sig (render ())))
 
 (* Parse the uuids array out of a batched lazy-mount payload. *)
 let uuids_of_payload payload =
@@ -132,9 +132,9 @@ let uuids_of_payload payload =
    viewport. Nearby rows can enter through a single batched mount event. *)
 let lazy_rows ?on_end ?(on_scroll_target = fun _ _ _ -> ()) ?(initial_rows = 0)
     ~active_key ~key ~cmp ~mount ~estimate_height source : t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   if Lui_ui.host ctx <> Lui_protocol.GenericHost then
-    (Lui_elements.keyed ~source ~key ~cmp ~mount) ctx parent
+    Lui_elements.mount ctx ?parent (Lui_elements.keyed ~source ~key ~cmp ~mount)
   else begin
     let sched = ctx.Lui_ui.ui_scheduler in
     let warmup = ref (Virt_list.clamp_initial_rows ctx initial_rows) in
@@ -155,12 +155,12 @@ let lazy_rows ?on_end ?(on_scroll_target = fun _ _ _ -> ()) ?(initial_rows = 0)
     let events, attrs = match on_end with
       | Some _ -> "lazy-mount virt-end", ["data-virt-count", ""]
       | None -> "lazy-mount", [] in
-    (Logseq_el.el ~events ~attrs
+    Lui_elements.mount ctx ?parent (Logseq_el.el ~events ~attrs
        ~on_dom_event:(fun name payload ->
          if name = "virt-end" then Option.iter (fun load -> load ()) on_end
          else if name = "lazy-mount" then
            List.iter mount_key (uuids_of_payload payload))
-       [ (fun list_ctx list_parent ->
+       [ (Lui_elements.custom (fun list_ctx list_parent ->
            let list_node = Option.get list_parent in
            (* Each spacer has exactly one root. The single-node keyed
               reconciler checkpoints removed rows, so a splice preserves
@@ -179,17 +179,16 @@ let lazy_rows ?on_end ?(on_scroll_target = fun _ _ _ -> ()) ?(initial_rows = 0)
                | Some current when current == near -> Hashtbl.remove near_states uuid
                | _ -> ());
              let near_sig = Logseq_el.own row_ctx (Signal.value near) in
-             let node = Virt_list.lazy_row ~node_key:uuid ~key:uuid ~estimate_size:(fun _ -> estimate_height b)
+             let node = Lui_elements.mount row_ctx (Virt_list.lazy_row ~node_key:uuid ~key:uuid ~estimate_size:(fun _ -> estimate_height b)
                ~pinned:(fun () -> pinned uuid)
-               near near_sig (mount bs) row_ctx None in
+               near near_sig (mount bs)) in
              on_scroll_target row_ctx uuid (fun () ->
                let node = Lui_runtime.canonical_node row_ctx.Lui_ui.ui_application node in
                Dom_ext.el_scroll_into_view
                  (Js.Json.JObject ["node-id", Js.Json.JNumber (float node)]));
              node));
-           list_node) ])
-      ctx parent
-  end
+           list_node)) ])
+  end)
 
 type 'a window_entry = Window_row of 'a | Window_gap of int * float
 
@@ -221,7 +220,7 @@ type window_offsets = { mutable offset : float; mutable gap : float }
    and pinned controls have a native subtree. A gap preserves the measured
    height of each contiguous run of unmounted rows. *)
 let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_window_target ~on_end source : t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   let key = Outliner_projection.key in
   let canonical = Lui_runtime.canonical_node ctx.Lui_ui.ui_application in
   let mounted = Hashtbl.create 32 in
@@ -310,8 +309,8 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
     | Window_gap (a,x), Window_gap (b,y) -> a=b && x=y
     | _ -> false in
   let entries = own (Signal.cutoff (List.equal same_entry) (own (Signal.map2 layout rows pins))) in
-  let node = (column
-    [ (fun ctx parent ->
+  let node = Lui_elements.mount ctx ?parent (column
+    [ (Lui_elements.custom (fun ctx parent ->
         let node = Option.get parent in
         let entry_key = function
           | Window_row item -> Some (key item), 0
@@ -322,19 +321,19 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
                let height = Signal.map (function
                  | Window_gap (_, size) -> Lui_protocol.StringValue (string_of_float size)
                  | Window_row _ -> invalid_arg "Outline gap changed kind") entry in
-               Logseq_el.el ~key:("outline-gap-" ^ string_of_int index)
-                 ~ext_prop_signals:["height", height] [] row_ctx None
+               Lui_elements.mount row_ctx (Logseq_el.el ~key:("outline-gap-" ^ string_of_int index)
+                 ~ext_prop_signals:["height", height] [])
            | Window_row first ->
                let id = key first in
                let content = Signal.own_signal row_ctx.Lui_ui.ui_scope
                  (Signal.map (function Window_row item -> item
                    | Window_gap _ -> invalid_arg "Outline row changed kind") entry) in
-               let root = mount content row_ctx None in
+               let root = Lui_elements.mount row_ctx (mount content) in
                Hashtbl.replace mounted id root;
                Signal.on_dispose row_ctx.ui_scope (fun () ->
                  if Hashtbl.find_opt mounted id = Some root then Hashtbl.remove mounted id);
                root));
-        node) ]) ctx parent in
+        node)) ]) in
   let contains id = Outliner_projection.contains (Signal.get source) id in
   on_window_target ctx (fun id ->
     if contains id then begin
@@ -402,15 +401,15 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
   windows := view :: !windows;
   Signal.on_dispose ctx.ui_scope (fun () ->
     windows := List.filter (fun registered -> registered != view) !windows);
-  node
+  node)
 
 let main_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_scroll_target
     ~on_window_target ~on_end source : t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   if !windowed_rows_enabled then
-    window_rows ~mount ~estimate_height ~estimate_block_height
-      ~active_key ~on_window_target ~on_end source ctx parent
+    Lui_elements.mount ctx ?parent (window_rows ~mount ~estimate_height ~estimate_block_height
+      ~active_key ~on_window_target ~on_end source)
   else
     let rows = D.own ctx (Signal.map Outliner_projection.rows source) in
-    lazy_rows ~key:Outliner_projection.key ~cmp:String.compare ~mount ~initial_rows:16 ~active_key:(Some active_key)
-      ~estimate_height ~on_scroll_target ~on_end rows ctx parent
+    Lui_elements.mount ctx ?parent (lazy_rows ~key:Outliner_projection.key ~cmp:String.compare ~mount ~initial_rows:16 ~active_key:(Some active_key)
+      ~estimate_height ~on_scroll_target ~on_end rows))

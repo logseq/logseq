@@ -39,10 +39,10 @@ let test_loaded_asset () =
   let uuid = "loaded-image-regression" in
   let original = Test_check.block uuid "Image" in
   let b = { original with Model.block_asset_type = Some "png" } in
-  let view _context _model _send context parent =
+  let view _context _model _send = Lui_elements.scoped (fun context ->
     let ready = Asset_dom.ready_for uuid "png" context in
     Signal.set ready true;
-    Asset_dom.asset_container uuid b context parent
+    (Asset_dom.asset_container uuid b))
   in
   (try
      let s = S.mount ~profile:Logseq_editor.web_profile ~initial:()

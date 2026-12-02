@@ -52,7 +52,7 @@ let dropdown_el ?(cls = base_cls) ~key ?(data_attrs = []) ?icon ?label ?label_si
 (* retained-tree separator — the old lui-core rule carried height:1px,
    margin:0.25rem -0.25rem, background:hsl(var(--muted)); ls-property-
    dropdown menus override margins to 0.5rem 0 via ~mv:~mh *)
-let separator ?(mv = 4) ?(mh = -4) ~key =
+let separator ?(mv = 4) ?(mh = -4) ~key () =
   separator ~key ~style_class:separator_cls ~height:1
     ~margin_vertical:mv ~margin_horizontal:mh
     ~background:"hsl(var(--muted))" []
@@ -62,7 +62,7 @@ let separator ?(mv = 4) ?(mh = -4) ~key =
    member rows. [items] = (extra class, label, disabled, on_click); the
    dropdown anchors below the button (its previous sibling in the row). *)
 let dots_menu ~key ?(menu_cls = "") ?(compact = false) items : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let open_ = Signal.state ctx.Lui_ui.ui_scheduler false in
   let close () = Runtime.signal_set open_ false in
   let item i (cls, label, disabled, on_click) =
@@ -83,7 +83,7 @@ let dots_menu ~key ?(menu_cls = "") ?(compact = false) items : t =
       Ui_components.icon_button ~icon:(Icons.name_ref "dots") ?icon_signal:None
         ?icon_placement:None ~label ~size:`icon
   in
-  row ~key ?gap:(if compact then Some 0 else None)
+  (row ~key ?gap:(if compact then Some 0 else None)
     [ trigger ~key:(key ^ "-btn") ~variant:`ghost
         ?width:(if compact then Some 23 else None)
         ?padding_horizontal:(if compact then Some 4 else None)
@@ -98,8 +98,7 @@ let dots_menu ~key ?(menu_cls = "") ?(compact = false) items : t =
            ~anchor:`below ~anchor_alignment:`end_
            ~on_dismiss:(fun _ -> close ())
            (List.mapi item items))
-    ]
-    ctx parent
+    ]))
 
 (* `.menu-link` chrome for the imperative <a> anchors the e2e contract
    requires (extension nodes admit no typed props — the inline style

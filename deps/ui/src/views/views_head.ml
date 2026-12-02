@@ -72,7 +72,7 @@ let view_tab_anchor_id inst (v : Wr.view_ent) =
   "view-tab-" ^ string_of_int inst.V.id ^ "-" ^ v.Wr.vu
 
 let view_tab inst (v_sig : Wr.view_ent Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   (* icon/title/count ride v_sig — a rename or retype republishes the
      same keyed item, and a mount-time snapshot froze the tab until the
      next remount *)
@@ -87,7 +87,7 @@ let view_tab inst (v_sig : Wr.view_ent Signal.signal) : t =
   (* cljs view-tab-button is text-sm (14px), not the LUI button
      size-sm default 16px; .ls-dim (opacity-75 when not current) is the
      opacity signal *)
-  Ui_parts.float_prop Lui_protocol.Opacity
+  (Ui_parts.float_prop Lui_protocol.Opacity
     ~value:(reactive (fun cur -> if cur then 1. else 0.75) current_sig)
     (Ui_components.with_props [ Ui_components.Prop.font_size "0.875rem" ]
     (Ui_components.button ~text:"" ~variant:`ghost ~size:`sm ~label:(V.display_title v0)
@@ -175,15 +175,14 @@ let view_tab inst (v_sig : Wr.view_ent Signal.signal) : t =
                         then Printf.sprintf "%d/%d" n s.V.refs_total
                         else string_of_int n)
                       isig))
-              []) ]))
-    ctx parent
+              []) ]))))
 
 (* .views > tabs + .ls-add-view — the button rides the same
    head-hover/popup-open opacity signal as .view-actions (G7 pattern:
    Signal.state + ~opacity, no hover primitive) *)
 let tabs_el inst ~op : t =
- fun ctx parent ->
-  row ~style_class:"views" ~cross:`center ~gap:8 ~min_width:0
+ Lui_elements.scoped (fun ctx ->
+  (row ~style_class:"views" ~cross:`center ~gap:8 ~min_width:0
     [ Lui_elements.keyed
         ~source:
           (Logseq_el.own ctx
@@ -200,8 +199,7 @@ let tabs_el inst ~op : t =
            ~foreground:
              "hsl(var(--muted-foreground))"
            ~on_press:(fun _ -> (V.ops ()).V.o_create_view inst)
-           [ icon ~name:(`app "plus") ~point_size:15 [] ]) ]
-    ctx parent
+           [ icon ~name:(`app "plus") ~point_size:15 [] ]) ]))
 
 (* ---------- sorting popup ---------- *)
 
@@ -236,7 +234,7 @@ let sorting_popup inst anchor =
   let sort_order_id col_id =
     Printf.sprintf "view-%d-sort-order-%s" inst.V.id col_id
   in
-  let order_select so_s context parent =
+  let order_select so_s = Lui_elements.scoped (fun context ->
     let opened = Signal.state context.Lui_ui.ui_scheduler false in
     let close () = Runtime.signal_set opened false in
     let choose value = close (); set_asc (Signal.get so_s) value in
@@ -261,7 +259,7 @@ let sorting_popup inst anchor =
                    ~selection_placement:`leading
                    ~padding_horizontal:8 ~padding_vertical:6 ~min_height:32
                    ~on_press:(fun _ -> choose value) [])
-                 [true,(I.t "view.table/ascending"); false,(I.t "view.table/descending")])) ]) context parent
+                 [true,(I.t "view.table/ascending"); false,(I.t "view.table/descending")])) ]))
   in
   let sort_row so_s =
     let so = Signal.sample so_s in
@@ -512,7 +510,7 @@ let groupable_columns inst =
     (Views_table.page_column ()) :: cols
   else cols
 
-let gallery_custom_size inst view : t = fun ctx parent ->
+let gallery_custom_size inst view : t = Lui_elements.scoped (fun ctx ->
   let width, height = Wr.gallery_dimensions view in
   let width = Signal.state ctx.Lui_ui.ui_scheduler (string_of_int width) in
   let height = Signal.state ctx.Lui_ui.ui_scheduler (string_of_int height) in
@@ -533,7 +531,7 @@ let gallery_custom_size inst view : t = fun ctx parent ->
           ~on_input:(function text -> Signal.set draft text)
           ~on_submit:(fun _ -> commit ()) [] ]
   in
-  column ~gap:8 ~width:240 ~max_width:280 ~padding:12
+  (column ~gap:8 ~width:240 ~max_width:280 ~padding:12
     [ text ~value:(I.t "view.gallery/custom-size") []
     ; field "view.gallery/width" width
     ; field "view.gallery/height" height
@@ -541,7 +539,7 @@ let gallery_custom_size inst view : t = fun ctx parent ->
         ~disabled:(reactive (fun width height ->
           int_of_string_opt width = None || int_of_string_opt height = None)
           (Signal.value width) (Signal.value height))
-        ~on_press:(fun _ -> commit ()) [] ] ctx parent
+        ~on_press:(fun _ -> commit ()) [] ]))
 
 let gallery_menu_items inst =
   let s = V.get inst in
@@ -743,7 +741,7 @@ let search_items inst : t list =
                  | None -> ())
                0)
         end)
-  ; (fun ctx parent ->
+  ; (Lui_elements.scoped (fun ctx ->
      Ui_services.dom_subscribe_document_event ~scope:ctx.Lui_ui.ui_scope ~capture:true
        "keydown" (fun ev ->
          if ev.Ui_services.key = Some "Escape" && not ev.composing
@@ -755,7 +753,7 @@ let search_items inst : t list =
            V.update inst (fun s -> {s with V.input = ""; search_open = false; fetch_limit = 0});
            refresh inst
          end);
-     if_ ~test:(open_cond ctx)
+     (if_ ~test:(open_cond ctx)
        ((* input, not search_field: a native search box paints its own
            clear control — with the manual x ghost_btn below that made
            two *)
@@ -782,15 +780,13 @@ let search_items inst : t list =
                            load_ref_count inst;
                          refresh inst
                        end))
-             []))
-       ctx parent)
-  ; (fun ctx parent ->
-     if_ ~test:(open_cond ctx)
+             [])))))
+  ; (Lui_elements.scoped (fun ctx ->
+     (if_ ~test:(open_cond ctx)
        (ghost_btn "x" ~title_:(I.t "ui/close") ~on_click:(fun () ->
           V.update inst (fun s ->
               { s with V.input = ""; search_open = false; fetch_limit = 0 });
-          refresh inst))
-       ctx parent)
+          refresh inst)))))
   ]
 
 let search_el inst : t =
@@ -848,7 +844,7 @@ let operand_number = function
   | _ -> invalid_arg "Numeric filter operand is not a finite number"
 
 let filter_input inst idx entry editor : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let operand clause slot =
     if editor<>Range then clause.V.c_val
     else match clause.V.c_val with
@@ -887,10 +883,10 @@ let filter_input inst idx entry editor : t =
               let state=V.get inst in
               set_filters inst (List.mapi (fun index previous ->
                 if index=idx then {previous with V.c_val=value} else previous) state.V.filters) state.filters_or) []) in
-  (if editor=Range then row ~gap:0 ~cross:`center [field 0;field 1] else field 0) context parent
+  (if editor=Range then row ~gap:0 ~cross:`center [field 0;field 1] else field 0))
 
 let filter_chip inst (entry : ((string * int) * V.filter_clause) Signal.signal) : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let (_,idx),f=Signal.get entry in
   let normalization=Ui_effect.request () in
   let change_operator property operator =
@@ -925,7 +921,7 @@ let filter_chip inst (entry : ((string * int) * V.filter_clause) Signal.signal) 
     "vchip-op-" ^ string_of_int inst.V.id ^ "-" ^ string_of_int idx
   in
   let value_btn_id="vchip-value-" ^ string_of_int inst.V.id ^ "-" ^ string_of_int idx in
-  row ~cross:`center ~style_class:"ls-vf-chip"
+  (row ~cross:`center ~style_class:"ls-vf-chip"
       ~border_width:1 ~border_color:"hsl(var(--border))"
       ~corner_radius:4 ~min_width:0
       ~data_attrs:[ ("style", "max-width:100%") ]
@@ -1009,12 +1005,12 @@ let filter_chip inst (entry : ((string * int) * V.filter_clause) Signal.signal) 
               });
           V.persist_filters inst;
           refresh inst)
-        [] ] context parent
+        [] ]))
 
 let filters_row ?(margin_bottom=0) inst : t =
- fun ctx parent ->
-  if Ui_services.env_publishing () then Logseq_el.nothing ctx parent else
-  (if_ ~test:(reactive (fun state -> state.V.filters<>[]) (sig_of inst))
+ Lui_elements.custom (fun ctx parent ->
+  if Ui_services.env_publishing () then Lui_elements.mount ctx ?parent Logseq_el.nothing else
+  Lui_elements.mount ctx ?parent (if_ ~test:(reactive (fun state -> state.V.filters<>[]) (sig_of inst))
          (row ~style_class:"filters-row" ~cross:`center
              ~main:`space_between ~gap:16 ~padding_vertical:8 ~min_width:0 ~margin_bottom
              ~flex_wrap:`wrap
@@ -1048,8 +1044,7 @@ let filters_row ?(margin_bottom=0) inst : t =
                            V.persist_filters inst;
                            refresh inst)
                          [] ]))
-           ]))
-    ctx parent
+           ])))
 
 (* ---------- linked-references include/exclude (cljs
    reference_filters.cljs filter-dialog) ---------- *)
@@ -1117,7 +1112,7 @@ let ref_filter_dialog ~owner_scope inst anchor =
   let lc s = String.lowercase_ascii (Str_util.trim s) in
   P.show_custom ~anchor ~align_end:true ~owner_scope
     ~cls:"ui__dropdown-menu-content"
-    (fun context parent ->
+    (Lui_elements.scoped (fun context ->
       let sched = context.Lui_ui.ui_scheduler in
       let draft = Signal.state sched "" in
       let query = Signal.state sched "" in
@@ -1298,12 +1293,11 @@ let ref_filter_dialog ~owner_scope inst anchor =
                     []) ]
          ; (* ls-filters-refs keeps its class — the :empty rule is a
               leftover hook *)
-           box ~style_class:"ls-filters-refs" ~margin_top:16 [ ref_rows ] ])
-        context parent)
+           box ~style_class:"ls-filters-refs" ~margin_top:16 [ ref_rows ] ])))
 
 let refs_filter_btn inst : t =
- fun ctx parent ->
-  Ui_parts.string_prop L.ForegroundValue
+ Lui_elements.scoped (fun ctx ->
+  (Ui_parts.string_prop L.ForegroundValue
     ~value:(reactive (fun (s : V.vstate) (model : Model.t) ->
       match s.V.ref_includes <> [], s.V.ref_excludes <> [] with
       | true, true -> if model.Model.theme_dark then
@@ -1321,8 +1315,7 @@ let refs_filter_btn inst : t =
          with
          | Some a -> ref_filter_dialog ~owner_scope:ctx.Lui_ui.ui_scope inst a
          | None -> ())
-       [ icon ~name:(Icons.name_ref "filter-cog") ~point_size:18 [] ])
-    ctx parent
+       [ icon ~name:(Icons.name_ref "filter-cog") ~point_size:18 [] ])))
 
 (* ---------- head ---------- *)
 
@@ -1332,9 +1325,9 @@ let refs_filter_btn inst : t =
    refs sections hide actions entirely until the head is hovered or a
    popup is open (opacity-0, was .ls-refs) *)
 let render_head inst : t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   if Ui_services.env_publishing () then
-    Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
+    Lui_elements.mount ctx ?parent (Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
       (row ~style_class:"ls-view-head" ~gap:8 ~cross:`center
          ~main:`space_between ~height:28 ~min_width:0 ~grow:1.
       [ keyed ~source:(reactive (fun (s : V.vstate) -> s.V.views) (sig_of inst))
@@ -1344,7 +1337,7 @@ let render_head inst : t =
               ~text:(reactive (fun (v : Wr.view_ent) -> V.display_title v) vs)
               ~on_press:(fun _ -> (V.ops ()).V.o_select_view inst (Signal.get vs)) [])
       ; text ~value:(reactive (fun s -> I.live_query (count_of s)) (sig_of inst)) []
-      ; search_el inst ]) ctx parent
+      ; search_el inst ]))
   else
   let sched = ctx.Lui_ui.ui_scheduler in
   let is_refs =
@@ -1379,7 +1372,7 @@ let render_head inst : t =
            else 0.75)
          (Signal.value (hover)) popup_open)
   in
-  Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
+  Lui_elements.mount ctx ?parent (Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
     (row
     ~on_pointer_enter:(fun _ -> Signal.set hover true; Runtime.flush ())
     ~on_pointer_leave:(fun _ ->
@@ -1457,5 +1450,4 @@ let render_head inst : t =
          @ (if has_add_object then
               [ toolbar_ghost_btn "plus" ~title_:(I.t "node/new")
                   ~on_click:(fun () -> (V.ops ()).V.o_add_object inst) ]
-            else []))) ] ])
-    ctx parent
+            else []))) ] ])))

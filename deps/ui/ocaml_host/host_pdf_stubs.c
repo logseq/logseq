@@ -16,10 +16,22 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <ImageIO/ImageIO.h>
+#include <dlfcn.h>
+#include <pthread.h>
 
 typedef struct { double x; double y; } host_point_t;
 typedef struct { double width; double height; } host_size_t;
 typedef struct { host_point_t origin; host_size_t size; } host_rect_t;
+
+static pthread_once_t pdfkit_once = PTHREAD_ONCE_INIT;
+static Class pdf_document_class;
+
+static void load_pdfkit(void) {
+  /* Keep PDFKit loaded for the lifetime of its Objective-C classes. */
+  if (dlopen("/System/Library/Frameworks/PDFKit.framework/Versions/A/PDFKit",
+             RTLD_LAZY | RTLD_LOCAL))
+    pdf_document_class = objc_getClass("PDFDocument");
+}
 
 static id pdf_class(const char *name) { return (id)objc_getClass(name); }
 static SEL pdf_sel(const char *name) { return sel_registerName(name); }
@@ -58,7 +70,7 @@ static id pdf_document(const char *path) {
   id url = ((id (*)(id, SEL, id))objc_msgSend)(
       pdf_class("NSURL"), pdf_sel("fileURLWithPath:"), pdf_string(path));
   if (!url) return nil;
-  id doc = ((id (*)(id, SEL))objc_msgSend)(pdf_class("PDFDocument"), pdf_sel("alloc"));
+  id doc = pdf_id0((id)pdf_document_class, "alloc");
   return ((id (*)(id, SEL, id))objc_msgSend)(doc, pdf_sel("initWithURL:"), url);
 }
 static id pdf_page(id doc, long page_index) {
@@ -295,6 +307,8 @@ static int pdfium_push_rect(pdfium_norm_rect **rects, size_t *cap, size_t *len, 
 CAMLprim value logseq_pdf_open(value path_v) {
   CAMLparam1(path_v);
 #if defined(__APPLE__)
+  pthread_once(&pdfkit_once, load_pdfkit);
+  if (!pdf_document_class) caml_failwith("PDFKit framework is unavailable");
   id pool; pdf_autorelease_pool_open(&pool);
   id doc = pdf_document(String_val(path_v));
   pdf_autorelease_pool_close(pool);

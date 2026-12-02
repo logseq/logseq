@@ -130,7 +130,7 @@ let block_rows ~scope_prefix (blocks : Model.block list) : t list =
 (* Nested page group — cljs grouped-blocks-container:
    .references-blocks-item > foldable(page-cp) > blocks-container *)
 let page_group ~scope_prefix (g : group) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let collapsed = Signal.state ctx.Lui_ui.ui_scheduler false in
   let key =
     match g.page_id with
@@ -176,8 +176,7 @@ let page_group ~scope_prefix (g : group) : t =
          (column ~key:(key ^ "-body") ~style_class:"ls-foldable-content"
             [ column ~key:(key ^ "-blocks")
                 (block_rows ~scope_prefix g.blocks) ])
-     ])
-    ctx parent
+     ]))
 
 let body ~scope_prefix (groups : group list) : t =
   column ~key:"sched-body"
@@ -188,7 +187,7 @@ let body ~scope_prefix (groups : group list) : t =
 
 (* Outer section foldable — default collapsed, title is the trigger. *)
 let section ~scope_prefix (groups : group list) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let collapsed = Signal.state ctx.Lui_ui.ui_scheduler true in
   let toggle () =
     Signal.set collapsed (not (Signal.get (Signal.value collapsed)));
@@ -225,14 +224,13 @@ let section ~scope_prefix (groups : group list) : t =
      ; if_ ~test:(reactive not (Signal.value collapsed))
          (box ~key:"sched-content" ~style_class:"ls-foldable-content"
             [ body ~scope_prefix groups ])
-     ])
-    ctx parent
+     ]))
 
 (* cljs scheduled-and-deadlines: mounts for today's journal unless the
    feature flag disables it; empty results render nothing. *)
 let view (page : Model.page) : t =
- fun ctx parent ->
-  if disabled () then Logseq_el.nothing ctx parent
+ Lui_elements.custom (fun ctx parent ->
+  if disabled () then Lui_elements.mount ctx ?parent Logseq_el.nothing
   else
     match page.Model.page_journal_day with
     | Some day when day = Dates.today_journal_day () ->
@@ -250,10 +248,9 @@ let view (page : Model.page) : t =
             if !seq = my then (
               Runtime.signal_set groups_st groups;
               Runtime.flush ()));
-        (reactive
+        Lui_elements.mount ctx ?parent (reactive
            (fun groups ->
              if groups = [] then Logseq_el.nothing
              else section ~scope_prefix groups)
            (Signal.value groups_st))
-          ctx parent
-    | _ -> Logseq_el.nothing ctx parent
+    | _ -> Lui_elements.mount ctx ?parent Logseq_el.nothing)

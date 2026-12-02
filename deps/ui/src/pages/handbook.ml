@@ -150,7 +150,7 @@ let media url =
     Logseq_el.el ~tag:"video" ~attrs:["src",url;"controls","";"width","100%"] []
   else image ~url ~container_relative_frame:`horizontal []
 
-let panel ~loader ~close ~online context parent =
+let panel ~loader ~close ~online = Lui_elements.custom (fun context parent ->
   let loaded=state context Loading and current=state context {pane=Dashboard;title=t "help.handbook/title"}
   and history=state context [] and query=state context "" and selected=state context None in
   let alive=ref true in
@@ -321,11 +321,11 @@ let panel ~loader ~close ~online context parent =
            [keyed ~source:(reactive (fun value -> match (Signal.get_state current).pane with
                | Topics key -> Data.search ~within:key catalog value | _ -> Data.search catalog value) (Signal.value query))
              ~key:(fun (node:Data.node) -> node.key) ~cmp:String.compare
-             ~mount:(fun node_signal context parent ->
+             ~mount:(fun node_signal -> Lui_elements.scoped (fun _ ->
                let node=Signal.get node_signal in
                (topic_card ~selected_signal:(reactive (fun selection _query -> match selection with
                  | Some key -> key=node.key | None -> Option.map (fun (node:Data.node) -> node.key) (chosen ())=Some node.key)
-                   (Signal.value selected) (Signal.value query)) node) context parent)])]) in
+                   (Signal.value selected) (Signal.value query)) node)))])]) in
     let detail key =
       let node=Data.require catalog key in
       let navigate key=open_topic key in
@@ -364,7 +364,7 @@ let panel ~loader ~close ~online context parent =
           (fun _ -> if !alive then Toast.error (t "help.handbook/copy-link-error");Ui_task.resolve ()))
     | _ -> () in
   let viewport=Ui_services.viewport_width_signal ~scheduler:context.Lui_ui.ui_scheduler ~scope:context.Lui_ui.ui_scope in
-  Ui_parts.int_prop Lui_protocol.WidthValue
+  Lui_elements.mount context ?parent (Ui_parts.int_prop Lui_protocol.WidthValue
     ~value:(reactive (fun width -> min 420 (max 0 (int_of_float (width-.64.)))) viewport)
   (Ui_components.with_props
     [Prop.position `fixed;Prop.inset_right 32.;Prop.inset_bottom 58.;
@@ -402,9 +402,9 @@ let panel ~loader ~close ~online context parent =
              (column ~cross:`center [text ~value:(t "ui/loading") []])
          | Failed -> column ~padding:18 [text ~accessibility_identifier:"handbook-load-error"
              ~value:(t "help.handbook/load-error") []]
-         | Loaded catalog -> loaded_view catalog) (Signal.value loaded)]])) context parent
+         | Loaded catalog -> loaded_view catalog) (Signal.value loaded)]]))))
 
-let host ?(loader=default_loader) ~controls () context parent =
+let host ?(loader=default_loader) ~controls () = Lui_elements.scoped (fun context ->
   let visible=state context false and online=state context None in
   let open_ ()=Runtime.signal_set visible true;Runtime.flush ()
   and close ()=Runtime.signal_set visible false;Runtime.flush () in
@@ -418,5 +418,5 @@ let host ?(loader=default_loader) ~controls () context parent =
         (let* count=loader.online () in
          if !alive then (Runtime.signal_set online count;Runtime.flush ());Js.Promise.resolve ()))
     end in
-  Logseq_el.fragment [controls open_ close;
-    if_ ~test:(Signal.value visible) (panel ~loader ~close ~online)] context parent
+  (Logseq_el.fragment [controls open_ close;
+    if_ ~test:(Signal.value visible) (panel ~loader ~close ~online)]))

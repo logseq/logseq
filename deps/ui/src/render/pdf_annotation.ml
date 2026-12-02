@@ -186,7 +186,7 @@ let area_display (b : Model.block) context : t =
 (* cljs hl-ref prefix-link — pointerdown opens the pdf at the hl
    (unless the click lands on a .blank span inside an area hl) *)
 let prefix_el (b : Model.block) : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let area = b.Model.block_hl_type = Some "area" in
   let page =
     match b.Model.block_hl_page with
@@ -212,5 +212,4 @@ let prefix_el (b : Model.block) : t =
       @
       if area && b.Model.block_hl_image <> None then
         [ area_display b context ]
-      else []))
-    context parent
+      else [])))

@@ -70,7 +70,7 @@ let reorder_options (ctx : V.ctx) rows property_row =
     ; menu_item ~key:"property-move-down" ~text:(I18n.t "property/move-down")
         ~icon:(Icons.name_ref "arrow-down") ~disabled:(next = None)
         ~on_press:(fun _ -> move "down" next) []
-    ; Menu_item.separator ~key:"property-reorder-separator"
+    ; Menu_item.separator ~key:"property-reorder-separator" ()
     ]
 
 (* cljs property-icon: a type/ident glyph beside .property-k; falls
@@ -112,9 +112,9 @@ let property_icon row =
 let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
     ?(reorder_rows = [])
     row : t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   if Ui_services.env_publishing () then
-    text ~style_class:"property-k" ~value:(D.row_title row) [] context parent
+    Lui_elements.mount context ?parent (text ~style_class:"property-k" ~value:(D.row_title row) [])
   else
   let anchor_id = "property-key-" ^ ctx.owner_key ^ "-" ^ Option.get (D.row_ident row) in
   let icon_anchor_id = anchor_id ^ "-icon" in
@@ -144,7 +144,7 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
           ~owner_is_tag ~owner_title ~refresh:ctx.refresh
           ~more_options:(reorder_options ctx reorder_rows row) row
     | None -> () in
-  (Lui_elements.row ~gap:4 ~cross:`center ~min_height:(if icon then 28 else 0) ~min_width:0 ~grow:1.
+  Lui_elements.mount context ?parent (Lui_elements.row ~gap:4 ~cross:`center ~min_height:(if icon then 28 else 0) ~min_width:0 ~grow:1.
      ~style_class:"property-key-inner"
      [ (if icon then
           Ui_components.button ~text:"" ~variant:`ghost ~width:18 ~min_width:18
@@ -173,8 +173,7 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
          ~accessibility_identifier:anchor_id
          ~on_press:(fun _ -> open_key ())
          []))
-     ])
-    context parent
+     ]))
 
 let show_panel_bullet row =
   D.row_closed_values row <> []
@@ -206,7 +205,7 @@ let value_cell ~(hover : bool Signal.state option) ctx row : t =
     @ [ V.view ~panel_indent:true ~hover ctx row ])
 
 let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?(reorder_rows = []) row : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   (* cljs .property-panel-edit-btn reveals while the pointer is over
      the whole property-pair, so the hover signal lives at row level
@@ -235,8 +234,7 @@ let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?(reorder_rows = []) row 
         ~style_class:"property-key-panel"
         [ key_cell ctx ~owner_is_tag ~owner_title ~reorder_rows row ]
     ; value_cell ~hover:(Some hover) ctx row
-    ]))
-    context parent
+    ])))
 
 (* hidden-properties toggle row — `p a` parity. Fresh element each
    render so the label + chevron follow the current [S.show_hidden]. *)
@@ -356,7 +354,7 @@ let panel_children (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle
    false), so toggling the ref alone must invalidate the panel — a
    refresh that republishes identical rows would otherwise no-op. *)
 let panel_view ctx ~owner_is_tag ~owner_title ~can_toggle d : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let () = Editor_state.ensure context in
   (* show_hidden_signal already returns a Signal.signal *)
   let hidden_sig = S.show_hidden_signal context in
@@ -371,8 +369,7 @@ let panel_view ctx ~owner_is_tag ~owner_title ~can_toggle d : t =
              (panel_children ctx ~owner_is_tag ~owner_title ~can_toggle ~show_hidden
                 (active_hidden_row ctx editing d) d))
          (Editor_state.editing_target_sig ()))
-     hidden_sig)
-    context parent
+     hidden_sig))
 
 (* ---------- pills (block-below) ---------- *)
 
@@ -380,7 +377,7 @@ let panel_view ctx ~owner_is_tag ~owner_title ~can_toggle d : t =
    then .bottom-property-content value — all on one line *)
 let pill_view ?(expanded = false) ?(truncated = false) (ctx : V.ctx)
     ~owner_is_tag ~owner_title prow : t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   let hover = Signal.state context.Lui_ui.ui_scheduler false in
   (* The checkbox focus ring extends beyond the value row. The pill
      still clips its contents at the outer edge. *)
@@ -394,7 +391,7 @@ let pill_view ?(expanded = false) ?(truncated = false) (ctx : V.ctx)
         [value; box ~width:0 ~height:0 []]
     else value
   in
-  let node = (Ui_components.property_pill ~expanded
+  let node = Lui_elements.mount context ?parent (Ui_components.property_pill ~expanded
     ~key:("pp-" ^ Option.value (D.row_ident prow) ~default:"x")
     [ Lui_elements.row ~gap:0 ~cross:`center ~shrink:0.
         [ key_cell ctx ~owner_is_tag ~owner_title ~icon:false prow
@@ -407,19 +404,19 @@ let pill_view ?(expanded = false) ?(truncated = false) (ctx : V.ctx)
         (Lui_elements.row ~gap:4 ~cross:`center ~min_height:20 ~min_width:0 ~grow:1. ~shrink:1.
            ~style_class:"bottom-property-content property-value-container"
            [ value ])
-    ]) context parent in
+    ]) in
   Ui_components.Prop.set context node (Ui_components.Prop.pointer_enabled true);
   Lui_ui.on_event context node (function
     | Lui_protocol.PointerEnter _ -> Runtime.signal_set hover true
     | Lui_protocol.PointerLeave _ -> Runtime.signal_set hover false
     | _ -> ());
-  node
+  node)
 
 let bottom_pills_expanded = Signal.state_slot "bottom-pills-expanded"
 
 let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
  if below_rows = [] then Logseq_el.nothing else
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   (* The painted block can be reconciled after saving a value. Keep
      expansion in the occurrence's state scope across that refresh. *)
   let context = Lui_ui.child_context context ("bottom-pills:" ^ ctx.V.owner_key) in
@@ -483,7 +480,7 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
           [ Ui_components.with_props [Ui_components.Prop.width 0; Ui_components.Prop.grow 1.]
               (fitting 0 below_rows)
           ; control false ] ] in
-  Ui_components.with_props
+  (Ui_components.with_props
     [ Ui_components.Prop.font_size "0.875rem"; Ui_components.Prop.overflow `hidden ]
     (column ~gap:4 ~grow:1.0
        ~min_width:0 ~style_class:"positioned-properties block-below"
@@ -505,15 +502,15 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
                   ; control true ]
               else collapsed ()) (Signal.value expanded)]
         ]))
-    ]) context parent
+    ])))
 
 (* cljs new-property: .ls-new-property > secondary sm button with a
    plus icon *)
 let new_property_btn (ctx : V.ctx) ~for_class ~owner_title : t =
   row ~gap:0 ~style_class:"ls-new-property"
     ~margin_top:(if for_class then 0 else 8)
-    [ (fun context parent ->
-        Properties_dialog.trigger ~key:(Printf.sprintf "new-property-%d" (Option.get parent))
+    [ (Lui_elements.custom (fun context parent ->
+        Lui_elements.mount context ?parent (Properties_dialog.trigger ~key:(Printf.sprintf "new-property-%d" (Option.get parent))
           ~remove:false
           ~target:(fun () -> Some
             { Properties_dialog.uuid = ctx.block_uuid
@@ -525,7 +522,7 @@ let new_property_btn (ctx : V.ctx) ~for_class ~owner_title : t =
               ~icon:(`app "plus") ~style_class:"jtrigger"
               ~label:(I18n.t "property/add-new")
               ~text:(I18n.t "property/add-new")
-              ~on_press:(fun _ -> open_ ()) []) context parent)
+              ~on_press:(fun _ -> open_ ()) []))))
     ]
 
 (* ---------- block area ---------- *)
@@ -573,7 +570,7 @@ let block_ctx ~scope ~owner_key uuid key : V.ctx =
    separately inside .block-content ([block_below_pills]), matching cljs
    where they sit between the editor row and the reactions *)
 let block_area ~scope ~uuid : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let key = block_key uuid in
   let st = block_state context uuid in
   let indent children =
@@ -601,13 +598,12 @@ let block_area ~scope ~uuid : t =
                       d
                   ]
               ])
-       (Signal.value st))
-      context parent
+       (Signal.value st)))
 
 (* below pills: .positioned-properties.block-below mounts inside the
    block-content column below the title row *)
 let block_below_pills ~scope ~uuid : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let key = block_key uuid in
   let st = block_state context uuid in
     (reactive
@@ -618,13 +614,12 @@ let block_below_pills ~scope ~uuid : t =
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":below:" ^ key) uuid key in
             pills_view ctx ~owner_is_tag:false ~owner_title:"" d.below)
        (Signal.value st)
-       ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.below = b.below))
-      context parent
+       ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.below = b.below)))
 
 (* left chips: .positioned-properties.block-left inline in
    .block-main-content *)
-let block_left_chips ?(page_title = false) ~scope ~uuid : t =
- fun context parent ->
+let block_left_chips ~page_title ~scope ~uuid : t =
+ Lui_elements.scoped (fun context ->
   let key = block_key uuid in
   let st = block_state context uuid in
     (reactive
@@ -652,14 +647,13 @@ let block_left_chips ?(page_title = false) ~scope ~uuid : t =
                             ~hover:None ctx r) ])
                  d.left))
        (Signal.value st)
-       ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.left = b.left))
-      context parent
+       ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.left = b.left)))
 
 (* right chips: .positioned-properties.block-right inside
    .ls-block-right (cljs block-positioned-properties :block-right —
    e.g. the task priority pill) *)
 let block_right_chips ~scope ~uuid : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let key = block_key uuid in
   let st = block_state context uuid in
     (reactive
@@ -679,8 +673,7 @@ let block_right_chips ~scope ~uuid : t =
                          (V.view ~positioned:true ~hover:None ctx r) ])
                  d.right))
        (Signal.value st)
-       ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.right = b.right))
-      context parent
+       ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.right = b.right)))
 
 (* ---------- title actions ---------- *)
 
@@ -699,7 +692,7 @@ let page_key uuid = "page:" ^ uuid
    the wrapper, hovering it can leave the wrapper's bounds. *)
 let title_actions ~(hover : bool Signal.state) ?(slots : t list = [])
     (p : Model.page) : t =
- fun context parent ->
+ Lui_elements.scoped (fun _ ->
   let uuid = Option.value ~default:"" p.Model.page_uuid in
   let anchor_id = "pta-" ^ uuid in
   (* cljs shui/button sm + "px-2 py-0 h-6 text-xs text-muted-foreground":
@@ -825,8 +818,7 @@ let title_actions ~(hover : bool Signal.state) ?(slots : t list = [])
                       ; title = p.Model.page_title
                       }
                 | None -> ()))
-        ] @ slots)))
-      context parent
+        ] @ slots))))
 
 (* ---------- class schema section (tag pages) ---------- *)
 
@@ -928,17 +920,17 @@ let page_ctx ~scope (p : Model.page) key uuid : V.ctx =
    carrying .ls-properties-area.ls-page-properties, the class section
    on tag pages, or the "Add property" button elsewhere *)
 let page_area ~scope (p : Model.page) : t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   let uuid = Option.value ~default:"" p.Model.page_uuid in
   if uuid = "" then
-    (column ~gap:0 []) context parent
+    Lui_elements.mount context ?parent (column ~gap:0 [])
   else
     let () = Editor_state.ensure context in
     let key = page_key uuid in
     let st = page_state context p in
     (* cljs db-properties-cp is a child of the title .ls-block only
        while the title isn't collapsed *)
-      (reactive
+      Lui_elements.mount context ?parent (reactive
          (fun (collapse : Editor_state.collapse_view) ->
           reactive (fun (d : S.area_data) ->
             let title_collapsed =
@@ -975,12 +967,11 @@ let page_area ~scope (p : Model.page) : t =
                        ~owner_title:p.Model.page_title)
                 ])
             (Signal.value st))
-         (Editor_state.collapse_sig ()))
-        context parent
+         (Editor_state.collapse_sig ())))
 
 (* bidirectional groups — sibling of the blocks list in .page-inner *)
 let bidi_area (p : Model.page) : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let uuid = Option.value ~default:"" p.Model.page_uuid in
   let key = page_key uuid in
   let st =
@@ -1030,8 +1021,7 @@ let bidi_area (p : Model.page) : t =
                      ])
                  d.bidi))
        (Signal.map (fun (d : S.area_data) -> d) (Signal.value st))
-       ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.bidi = b.bidi))
-      context parent
+       ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.bidi = b.bidi)))
 
 (* ---------- right-sidebar page properties ---------- *)
 
@@ -1039,7 +1029,7 @@ let bidi_area (p : Model.page) : t =
    area here; a non-class page with no rows renders only the "Add
    property" button (no .ls-properties-area) *)
 let sidebar_area ~scope ~uuid ~db_id ~title ~is_tag : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let key = "sb:" ^ uuid in
   let st =
     S.area_state context ~key ~fetch:(fun publish ->
@@ -1099,8 +1089,7 @@ let sidebar_area ~scope ~uuid ~db_id ~title ~is_tag : t =
                   [ new_property_btn ctx ~for_class:false
                       ~owner_title:title ]))
        )
-       (Signal.value st))
-      context parent
+       (Signal.value st)))
 
 (* A remove-block-property op commits in the worker before the debounced
    sync-db-changes refresh (~150ms) reaches the views, so an sdk caller

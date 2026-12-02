@@ -56,7 +56,7 @@ let on_keydown (ev : Ui_services.ev) =
 (* mounted inside .cp__overlays: the view-overlay stack (confirm
    dialogs) plus the centered property dialog *)
 let overlays : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let vos = S.view_overlays context in
   (* cp__overlay-layer/cp__dialog-shell are inert on web; on the
      native host the
@@ -72,8 +72,7 @@ let overlays : t =
               (List.map (fun (v : S.view_overlay) -> v.vo_view) vos))
          vos
      ; Dialog.view
-     ])
-    context parent
+     ]))
 
 (* ---------- install ---------- *)
 

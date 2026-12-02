@@ -22,11 +22,11 @@ module P = Lui_protocol
 
 
 let skip_to_main : t =
- fun context parent ->
+ Lui_elements.scoped (fun _ ->
   (Ui_components.button ~variant:`primary ~key:"skip" ~accessibility_identifier:"skip-to-main"
     ~transition:"top 0.3s"
     ~text:(I18n.t "nav/skip-to-main-content") []
-  ) context parent
+  ))
 
 (* cljs shui/button :ghost :size :sm — semantic classes only; the button
    kind's ~variant:`ghost ~size:`icon carries the layout bundle that the
@@ -63,7 +63,7 @@ let search_button ?(key = "search-btn") () =
 (* cljs ui/tooltip (t :header/more) — .toolbar-dots-btn stays the
    imperative query_selector anchor for the dropdown position *)
 let dots_button : t =
- fun context parent ->
+ Lui_elements.scoped (fun _ ->
   (Ui_components.icon_button ~key:"dots-btn" ~variant:`ghost ~size:`icon
     ~accessibility_identifier:"toolbar-dots-btn"
     ~style_class:(ghost_btn_cls ~tail:"toolbar-dots-btn" ())
@@ -89,7 +89,7 @@ let dots_button : t =
         | None -> ()
       else Runtime.send (Action.Page_menu_set None))
     []
-  ) context parent
+  ))
 
 (* components/rtc/indicator.cljs — cloud status button + hidden rtc-tx
    element the e2e reads EDN from. Visible once the worker broadcasts
@@ -450,7 +450,7 @@ let toggle_rtc_details () =
   | None -> open_rtc_details ()
 
 let rtc_indicator (ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   (reactive
     (fun ((repo : string option), (r : Model.rtc option)) ->
       Rtc_flows.refresh_db_rtc_uuid repo;
@@ -517,15 +517,14 @@ let rtc_indicator (ms : Model.t Signal.signal) : t =
               ]
           ]))
     (Logseq_el.own ctx
-       (Signal.map (fun (m : Model.t) -> (m.repo, m.rtc)) ms)))
-    ctx parent
+       (Signal.map (fun (m : Model.t) -> (m.repo, m.rtc)) ms))))
 
 (* cljs indicator.cljs downloading-detail / uploading-detail — ghost
    buttons visible while the latest rtc.log download|upload entry's
    sub-type isn't *-completed; gated on logged-in only (header.cljs) *)
 let transfer_detail_widget ~downloading (ms : Model.t Signal.signal) : t
     =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   (reactive
     (fun (active : bool) ->
       if not (Rtc_flows.logged_in () && active) then
@@ -543,8 +542,7 @@ let transfer_detail_widget ~downloading (ms : Model.t Signal.signal) : t
        (Signal.map
           (fun (m : Model.t) ->
             if downloading then m.rtc_downloading else m.rtc_uploading)
-          ms)))
-    ctx parent
+          ms))))
 
 (* cljs header.cljs local-graph-sync-button — cloud ghost button that
    uploads the open local graph to the sync server. Visible when the
@@ -553,7 +551,7 @@ let transfer_detail_widget ~downloading (ms : Model.t Signal.signal) : t
    cljs use-db-rtc-uuid (the button can flash on a remote graph until
    the uuid resolves — cljs has the same window) *)
 let local_graph_sync_button (ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let auth = Rtc_flows.auth_signal ~scheduler:ctx.Lui_ui.ui_scheduler in
   (reactive
     (fun (((repo : string option), (repos : string list), (_rtc : Model.rtc option)),
@@ -586,8 +584,7 @@ let local_graph_sync_button (ms : Model.t Signal.signal) : t =
     (Logseq_el.own ctx
        (Signal.map2
           (fun (m : Model.t) a -> ((m.repo, m.repos, m.rtc), a))
-          ms auth)))
-    ctx parent
+          ms auth))))
 
 (* cljs components/svg.cljs loader-fn — the ui/loading spinner
    (.lui-spinner default is size-5 = the old w-5 h-5 animate-spin svg) *)
@@ -700,14 +697,14 @@ let recent_controls_visible (model : Model.t) =
                 && remote_uuid <> ""
             | None -> false))
 
-let recent_slider (ms : Model.t Signal.signal) : t = fun ctx parent ->
+let recent_slider (ms : Model.t Signal.signal) : t = Lui_elements.custom (fun ctx parent ->
   Settings_state.ensure ctx;
   let preferences = Signal.value (Settings_state.state ()) in
   let refresh () = Settings_state.refresh_recent (Lazy_children.all_mounted_uuids ctx) in
-  (if_ ~test:(reactive (fun state model ->
+  Lui_elements.mount ctx ?parent (if_ ~test:(reactive (fun state model ->
       Rtc_flows.refresh_db_rtc_uuid model.Model.repo;
       state.Settings_state.highlight_recent && recent_controls_visible model) preferences ms)
-    (fun context parent ->
+    (Lui_elements.scoped (fun context ->
      Signal.on_dispose context.Lui_ui.ui_scope Settings_state.clear_recent;
      (keyed ~source:(reactive (fun model -> [model.Model.route]) ms)
       ~key:Fun.id ~cmp:Stdlib.compare ~mount:(fun _ ->
@@ -730,9 +727,9 @@ let recent_slider (ms : Model.t Signal.signal) : t = fun ctx parent ->
             refresh ()) [])
       ; Ui_components.icon_button ~key:"recent-close" ~variant:`ghost ~size:`icon
           ~icon:(`app "x") ~label:(I18n.t "header/quit-highlight-recent-blocks")
-          ~on_press:(fun _ -> Settings_state.toggle_recent ()) [] ])) context parent)) ctx parent
+          ~on_press:(fun _ -> Settings_state.toggle_recent ()) [] ]))))))
 
-let document_mode_button : t = fun ctx parent ->
+let document_mode_button : t = Lui_elements.scoped (fun ctx ->
   Settings_state.ensure ctx;
   let preferences = Signal.value (Settings_state.state ()) in
   (if_ ~test:(reactive (fun _ -> Settings_state.document_mode ()) preferences)
@@ -742,7 +739,7 @@ let document_mode_button : t = fun ctx parent ->
         [I18n.t "editor.document-mode/title";
          I18n.tf "editor.document-mode/new-block-hint" [Keymap_data.tooltip_keys "editor/new-line"];
          I18n.tf "editor.document-mode/toggle-desc" [Keymap_data.tooltip_keys "ui/toggle-document-mode"]]]
-      ~on_press:(fun _ -> Settings_state.toggle_document_mode ()) [])) ctx parent
+      ~on_press:(fun _ -> Settings_state.toggle_document_mode ()) [])))
 
 let header_breadcrumb_items (m : Model.t) =
   (* Only UUID-routed namespace pages have a breadcrumb in the header. *)
@@ -934,7 +931,7 @@ let right_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
        first second)
 
 let main_content (ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let outline = Outline_viewport_state.ensure ctx ms in
   let all_pages =
     Signal.map (fun (m : Model.t) -> m.route = Model.All_pages) ms
@@ -1017,7 +1014,7 @@ let main_content (ms : Model.t Signal.signal) : t =
                          ])
                   ]
            ]
-       ])) ctx parent
+       ])))
 
 (* Overlay layer — cmdk palette, popups (autocomplete/slash/context
    menus), dialogs and toasts mount here (single shared container;
@@ -1082,10 +1079,10 @@ let overlays (ms : Model.t Signal.signal) =
         ]))
 
 let help_menu_popup ~open_handbook : t =
- fun context parent ->
+ Lui_elements.scoped (fun _ ->
   let close () = Runtime.send Action.Help_toggle; Runtime.flush () in
-  Right_sidebar_view.help_menu ~close
-    ~open_handbook ~open_bug_report:(fun () -> Ui_services.nav_set_hash "#/bug-report") () context parent
+  (Right_sidebar_view.help_menu ~close
+    ~open_handbook ~open_bug_report:(fun () -> Ui_services.nav_set_hash "#/bug-report") ()))
 
 let help_area (ms : Model.t Signal.signal) : t =
   Handbook.host ~controls:(fun open_handbook close_handbook -> Logseq_el.fragment
@@ -1108,7 +1105,7 @@ let help_area (ms : Model.t Signal.signal) : t =
    as a fixed overlay (remounting the whole app tree inside a reactive
    hits a retained-store crash on the swap). *)
 let not_found_page : t =
- fun context parent ->
+ Lui_elements.scoped (fun _ ->
   (Ui_components.with_props
     [ Ui_components.Prop.position `fixed
     ; Ui_components.Prop.inset 0.
@@ -1132,7 +1129,7 @@ let not_found_page : t =
         ~icon_placement:`leading ~text:(I18n.t "page/go-back-home")
         ~on_press:(fun _ -> Ui_services.nav_set_hash "#/") []
     ])
-  ) context parent
+  ))
 
 (* cljs container.cljs: the wrapper's state classes all have CSS
    consumers — :not(.ls-left-sidebar-open) collapses .cp__header > .l's
@@ -1147,7 +1144,7 @@ let not_found_page : t =
    instead: pixel-identical in both end states (80x48 at the top-left
    corner) and stable throughout the width animation. *)
 let leading_overlay : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun _ ->
   (* the buttons resolve their shortcut tooltips at construction time,
      so the element must build lazily at render, not at module init *)
   (Ui_components.with_props
@@ -1157,7 +1154,7 @@ let leading_overlay : t =
     ; Ui_components.Prop.z_index 30 ]
     (row ~key:"leading-overlay" ~height:48 ~min_height:48 ~cross:`center
        ~padding_horizontal:8
-       [ left_menu_button (); search_button () ])) ctx parent
+       [ left_menu_button (); search_button () ])))
 
 let shell (ms : Model.t Signal.signal) : t =
   let st = Sidebar_state.ensure ms in

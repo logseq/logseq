@@ -20,7 +20,7 @@ open Lui_elements
 module S = Editor_state
 
 let mount ?(cls = "") ?owner ?left_gutter uuid scope : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let accepts (e : S.editing) =
     e.S.uuid = uuid && e.S.scope = scope
     && (match owner, e.S.owner with
@@ -104,5 +104,5 @@ let mount ?(cls = "") ?owner ?left_gutter uuid scope : t =
           [ Ui_components.Prop.margin_left (-inset)
           ; Ui_components.Prop.padding_left inset ] editor
   in
-  Ui_parts.editor_wrapper ~key:("ew-" ^ uuid)
-    ~id:("editor-edit-block-" ^ uuid) [editor_with_gutter] ctx parent
+  (Ui_parts.editor_wrapper ~key:("ew-" ^ uuid)
+    ~id:("editor-edit-block-" ^ uuid) [editor_with_gutter]))

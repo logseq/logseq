@@ -507,7 +507,7 @@ let tag_picker inst ~tree ~loc ~anchor =
 let between_picker inst ~tree ~loc ~anchor =
   if inst.active () then
     ignore (P.show_custom ~anchor ~cls:"query-builder-picker"
-      (fun context parent ->
+      (Lui_elements.scoped (fun context ->
         let start = Signal.state context.Lui_ui.ui_scheduler None
         and finish = Signal.state context.Lui_ui.ui_scheduler None in
         let picking = Signal.state context.Lui_ui.ui_scheduler None in
@@ -522,7 +522,7 @@ let between_picker inst ~tree ~loc ~anchor =
               if inst.active () then
                 begin Signal.set picking (Some first); Runtime.flush () end) []
         in
-        column ~padding:16 ~gap:8 ~cross:`start
+        (column ~padding:16 ~gap:8 ~cross:`start
           [row ~cross:`center ~gap:8
             [field true (I.t "query.builder/between-start-label") start;
              text ~value:"~" [];
@@ -551,14 +551,14 @@ let between_picker inst ~tree ~loc ~anchor =
                      ~on_pick:(fun ms ->
                        if inst.active () then
                          Signal.set value (Some (Dates.journal_title_of ms));
-                       close_calendar ())]) (Signal.value picking)] context parent))
+                       close_calendar ())]) (Signal.value picking)]))))
 
 let full_text_picker inst ~tree ~loc ~anchor =
   ignore
     (P.show_custom ~anchor ~cls:"query-builder-picker"
-       (fun context parent ->
+       (Lui_elements.scoped (fun context ->
         let value = Signal.state context.Lui_ui.ui_scheduler "" in
-        Ui_components.with_props
+        (Ui_components.with_props
           [ Ui_components.Prop.font_size "0.875rem"
           ; Ui_components.Prop.line_height "1.25rem" ]
         (Ui_components.input ~style_class:"form-input"
@@ -575,7 +575,7 @@ let full_text_picker inst ~tree ~loc ~anchor =
               tree := append_at !tree loc (CText v);
               commit inst ~tree ()
             end)
-          []) context parent))
+          [])))))
 
 let sample_picker inst ~tree ~loc ~anchor =
   ignore

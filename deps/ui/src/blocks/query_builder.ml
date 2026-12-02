@@ -14,7 +14,8 @@ type state =
 
 let next_id = ref 0
 
-let block_el uuid (b : Model.block) : Lui_elements.t = fun context ->
+let block_el uuid (b : Model.block) : Lui_elements.t =
+  Lui_elements.scoped (fun context ->
   incr next_id;
   let key = "block-" ^ uuid ^ "-" ^ string_of_int !next_id in
   let scope = context.Lui_ui.ui_scope in
@@ -95,4 +96,4 @@ let block_el uuid (b : Model.block) : Lui_elements.t = fun context ->
          }
        in
        B.editor_el editor ~tree)
-     source) context
+     source))

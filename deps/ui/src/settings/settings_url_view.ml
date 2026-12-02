@@ -125,7 +125,7 @@ let url_editor_body ~key ~storage_key ~title ~desc ~placeholder
     ~saved_msg ~cleared_msg ?(validate = valid_url)
     ?(invalid_error = T.t "settings.sync-server/url-invalid-error") ?prepare ~on_saved
     (_ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let url = Signal.state ctx.ui_scheduler (Option.value (get_url storage_key) ~default:"") in
   let saving = Signal.state ctx.ui_scheduler false in
   let read_input () = Runtime.signal_get url in
@@ -220,7 +220,7 @@ let url_editor_body ~key ~storage_key ~title ~desc ~placeholder
           ]
       ]
   in
-  node ctx parent
+  node)
 
 let sync_body model =
   (url_editor_body ~key:"sync-server" ~storage_key:"sync-server-url"

@@ -349,7 +349,7 @@ let code_block_actions ~self lang =
    DOM structure matches cljs so both display and edit look identical.
    ~extra appends inside .extensions__code (the src-eval .results div). *)
 let code_block ?(self = "") ?(extra = []) ?(editable = true)
-    ?(save_source = Fun.id) lang code context parent =
+    ?(save_source = Fun.id) lang code = Lui_elements.scoped (fun context ->
   let lang =
     (* cljs src-cp aliases the fence's stored lang to clojure *)
     match lang with
@@ -388,7 +388,7 @@ let code_block ?(self = "") ?(extra = []) ?(editable = true)
              ]
             @ extra)
         ]
-    ]) context parent
+    ]))
 
 let has_sub hay needle =
   let n = String.length hay and m = String.length needle in
@@ -419,7 +419,7 @@ let src_eval_parts s =
    stays empty until the worker answers (cljs mounts the shell and fills
    the value when sci resolves) *)
 let src_eval_el ~(code : string) ~(uuid : string) : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let st = Signal.state context.Lui_ui.ui_scheduler "" in
   Render_state.with_repo (fun repo ->
       Runtime.invoke3 "thread-api/eval-string" (Wire.String repo)
@@ -439,8 +439,7 @@ let src_eval_el ~(code : string) ~(uuid : string) : t =
      ; box ~margin_top:4
          [ text ~key:"rsp" ~as_:`Pre ~style_class:"code"
              ~value_signal:(Signal.value st)
-             [] ] ])
-    context parent
+             [] ] ]))
 
 (* cljs cards-block?: logseq.class/Cards tag adds a "Practice" ghost
    button next to the title that opens the flashcards modal
@@ -809,7 +808,7 @@ let horizontal_rule s =
     scan 0 0
 
 let rule_el ~self : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let viewport = Ui_services.viewport_width_signal
     ~scheduler:ctx.Lui_ui.ui_scheduler ~scope:ctx.Lui_ui.ui_scope in
   (Ui_parts.int_prop Lui_protocol.MarginTop
@@ -819,8 +818,7 @@ let rule_el ~self : t =
    (divider ~key:("rule-" ^ self)
      ~margin_horizontal:0
      ~height:1 ~border_width:0
-     ~background:"var(--lx-gray-05, var(--ls-border-color, var(--rx-gray-05)))" [])))
-    ctx parent
+     ~background:"var(--lx-gray-05, var(--ls-border-color, var(--rx-gray-05)))" []))))
 
 let body_el ~self s : t option =
   if horizontal_rule s then Some (rule_el ~self)

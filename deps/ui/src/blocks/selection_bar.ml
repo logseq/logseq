@@ -72,7 +72,7 @@ let selection_context (model : Model.t) sel =
     resolve_parent model ~scope ~selected:sel )
 
 let with_mounted_anchor sel render : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let mounted = Lazy_children.mounted_uuids ~scope:(S.selection_scope ()) ctx in
   let anchor_of mounted =
     List.find_opt (fun uuid -> Lazy_children.Mounted_uuids.mem uuid mounted) sel
@@ -80,20 +80,19 @@ let with_mounted_anchor sel render : t =
   (reactive
      ~equal:(fun left right -> anchor_of left = anchor_of right)
      (fun mounted -> render (anchor_of mounted))
-     mounted)
-    ctx parent
+     mounted))
 
 let with_cut_eligibility model sel render : t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   let ((_, _, _, _, parent_state) as key) = selection_context model sel in
   match parent_state with
-  | Pending | Invalid _ | Unsupported_scope _ -> render None ctx parent
+  | Pending | Invalid _ | Unsupported_scope _ -> Lui_elements.mount ctx ?parent (render None)
   | Ready uuid ->
       let load =
         Ui_effect.load ~sched:ctx.Lui_ui.ui_scheduler ~scope:ctx.Lui_ui.ui_scope
           (Subs_state.task_of_promise (D.entity_by_uuid uuid))
       in
-      (reactive
+      Lui_elements.mount ctx ?parent (reactive
          (fun status ->
            let eligibility =
              match status with
@@ -107,8 +106,7 @@ let with_cut_eligibility model sel render : t =
              | Ui_effect.Loading | Ui_effect.Failed _ -> None
            in
            render eligibility)
-         load)
-        ctx parent
+         load))
 
 let parent_of (b : Model.block) =
   Option.bind b.Model.block_uuid (fun uuid ->
@@ -301,12 +299,12 @@ let rec view ~model () : t =
  (* mount-order independent: ensure creates the editor state on first
      use, so the bar works even on pages where it precedes the first
      block row (gating on S.ready here left it permanently unmounted) *)
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   S.ensure ctx;
-  node ~model () ctx parent
+  (node ~model ()))
 
 and node ~model () : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   (install_listeners ();
    let owner_scope = ctx.Lui_ui.ui_scope in
    let popup =
@@ -462,5 +460,4 @@ and node ~model () : t =
                                          item)
                                      items)));
                          ])))
-     (S.signal ()) popup cmdk (Signal.value dialog) model)
-    ctx parent
+     (S.signal ()) popup cmdk (Signal.value dialog) model))

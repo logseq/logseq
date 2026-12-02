@@ -182,7 +182,7 @@ let ac_label_el (v : S.view) (it : S.ac_item) : t =
 ;;
 
 let ac_item_el ~key (st : S.t) (item_sig : S.ac_item Signal.signal) : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   (* own the derivation: unowned map2 leaves a live subscriber on the
      shared view signal after the item unmounts *)
   let pair =
@@ -191,7 +191,7 @@ let ac_item_el ~key (st : S.t) (item_sig : S.ac_item Signal.signal) : t =
          (fun (it : S.ac_item) (v : S.view) -> (it, v))
          item_sig (Signal.value st.S.vs))
   in
-  box ~key ~style_class:"menu-link-wrap"
+  (box ~key ~style_class:"menu-link-wrap"
     [ (* cljs/e2e contract: a.menu-link[#ac-<idx>].chosen — a real
          anchor (menu_item kind emits a non-anchor node); the recipe
          paints .menu-link chrome inline and flips .chosen + the
@@ -231,8 +231,7 @@ let ac_item_el ~key (st : S.t) (item_sig : S.ac_item Signal.signal) : t =
                 pair
             ]
         ]
-    ]
-    context parent
+    ]))
 ;;
 
 let ac_empty_placeholder (v : S.view) : t =
@@ -296,9 +295,9 @@ let ac_item_fp (it : S.ac_item) =
     (o it.S.ai_info)
 
 let ac_item_static (st : S.t) (it : S.ac_item) : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let item_sig = Signal.constant context.Lui_ui.ui_scheduler it in
-  ac_item_el ~key:("ai-" ^ it.S.ai_key) st item_sig context parent
+  (ac_item_el ~key:("ai-" ^ it.S.ai_key) st item_sig))
 
 (* cljs mounts ungrouped items directly under #ui__ac-inner and wraps a
    headed group (header + items) in one bare <div>; keyed units mirror
@@ -308,7 +307,7 @@ type ac_unit =
   | AGroup of ac_group
 
 let ac_inner (st : S.t) : t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   (* the empty state is a sentinel keyed item *)
   let units_sig =
     Logseq_el.own context
@@ -358,7 +357,7 @@ let ac_inner (st : S.t) : t =
          (Signal.value st.S.vs))
   in
   let node =
-    scroll ~key:"ac-inner" ~accessibility_identifier:"ui__ac-inner"
+    Lui_elements.mount context ?parent (scroll ~key:"ac-inner" ~accessibility_identifier:"ui__ac-inner"
       ~style_class:"hide-scrollbar"
       ~data_attrs:
         [ ("style", "position:relative;-webkit-overflow-scrolling:touch") ]
@@ -378,12 +377,11 @@ let ac_inner (st : S.t) : t =
                      ~foreground:"hsl(var(--popover-foreground) / 0.2)"
                      ~value:(Option.value ~default:"" g.g_hdr)
                      []
-                   :: List.map row g.g_items)) ] ]
-      context parent
+                   :: List.map row g.g_items)) ] ])
   in
   ignore (Ui_parts.standard_kind context node);
   Lui_ui.int_property_signal context node P.MaxHeight max_height_sig;
-  node
+  node)
 ;;
 
 (* cljs base-ui anchors the popup at a 1x1 rect at the caret point, so
@@ -408,7 +406,7 @@ let ac_popover (st : S.t) : t =
   (* signals are built inside the mount closure: if_ unmounts dispose any
      derived signal bound under that scope, so an eagerly-created map would
      throw "cannot observe a disposed signal" on the next mount *)
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let vs = (Signal.value (st.S.vs)) in
   let viewport_height = Signal.state context.Lui_ui.ui_scheduler
     (Ui_services.dom_viewport_height ()) in
@@ -541,8 +539,7 @@ let ac_popover (st : S.t) : t =
                    ; text ~key:"ht"
                        ~value:(U.t "editor/display-tag-inline-hint") [] ]))
             ]))
-     ]))
-    context parent
+     ])))
 ;;
 
 (* -- context menu ---------------------------------------------------- *)
@@ -721,17 +718,17 @@ let cm_item_chrome element =
 ;;
 
 let cm_item_el (st : S.t) (entry_sig : (int * S.cm_item) Signal.signal) : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let idx = fst (Signal.get entry_sig) in
   let vs = Signal.value st.S.vs in
   (* keyed mounts run with parent=None, so the entry point must be a real
      node — wrap the dynamic branch in a box *)
-  box ~key:"cm-entry"
+  (box ~key:"cm-entry"
     [ reactive
       (function
       | S.Ci_sep ->
           box ~key:"sepw" ~opacity:0.8 ~margin_horizontal:(-4)
-            [ Menu_item.separator ~key:"sep" ~mv:4 ~mh:0 ]
+            [ Menu_item.separator ~key:"sep" ~mv:4 ~mh:0 () ]
       | S.Ci_colors -> cm_color_row st
       | S.Ci_headings -> cm_heading_row st
       | S.Ci_sub (label, _sub) ->
@@ -774,8 +771,7 @@ let cm_item_el (st : S.t) (entry_sig : (int * S.cm_item) Signal.signal) : t =
             (match scut with
              | Some s -> [ cm_shortcut_el s ]
              | None -> [])))
-        (Logseq_el.own context (Signal.map snd entry_sig)) ]
-    context parent
+        (Logseq_el.own context (Signal.map snd entry_sig)) ]))
 ;;
 
 let cm_sub_item_el (st : S.t) idx (it : S.cm_item) : t =
@@ -882,7 +878,7 @@ let cm_sub_state (st : S.t)
 ;;
 
 let cm_component_menu (st : S.t) : t =
- fun context parent ->
+ Lui_elements.scoped (fun _ ->
   let cm = Option.get (S.get st).S.cm in
   let choose_picker picker =
     let uuid = cm.S.block_id in
@@ -933,16 +929,14 @@ let cm_component_menu (st : S.t) : t =
                    ~on_press:(fun _ -> run_cm_heading st "none") [] ]))
       items
   in
-  dropdown_menu_view (Ui_components.dropdown_menu ~key:"cm" ~at:(cm.S.cx, cm.S.cy)
-    ~anchor:(if cm.S.flip then `above else `below)
+  (dropdown_menu_view (Ui_components.dropdown_menu ~key:"cm" ~target:(Menu_at (cm.S.cx, cm.S.cy))
     ~min_width:240 ~accessibility_identifier:"block-context-menu"
-    ~on_dismiss:(fun _ -> close_cm st) (entries cm.S.entries))
-    context parent
+    ~on_dismiss:(fun _ -> close_cm st) (entries cm.S.entries))))
 ;;
 
 let cm_popover (st : S.t) : t =
   (* see ac_popover: signals must be built per mount *)
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let entries_sig =
     Logseq_el.own context
       (Signal.map
@@ -1030,8 +1024,7 @@ let cm_popover (st : S.t) : t =
                           cm_sub_el st idx y block_id multi sub
                       | None -> Logseq_el.nothing)
                     (Logseq_el.own context (cm_sub_state st)) ]
-              ]))))
-    context parent
+              ])))))
 ;;
 
 (* -- delegated listeners --------------------------------------------- *)
@@ -1190,7 +1183,7 @@ let pv_track st (el : Ui_services.el) =
    ls-preview-popup (page.css: pl-6); the tippy wrapper's remaining
    inline styles live in lui-overlay.css *)
 let pv_popover (st : S.t) (p : S.pv) : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   Editor_state.ensure context;
   let content = p.S.pv_content in
   let block_preview = match content.S.pc_page with
@@ -1276,12 +1269,11 @@ let pv_popover (st : S.t) (p : S.pv) : t =
                        ])
                 ]
             ]
-        ])]))
-    context parent
+        ])])))
 
 let pv_dyn (st : S.t) : t =
   (* see ac_popover: signals must be built per mount *)
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   (reactive
      ~equal:( == )
      (fun pv ->
@@ -1290,8 +1282,7 @@ let pv_dyn (st : S.t) : t =
        | Some p -> pv_popover st p)
      (Logseq_el.own context
         (Signal.map (fun (v : S.view) -> v.S.pv)
-           (Signal.value (st.S.vs)))))
-    context parent
+           (Signal.value (st.S.vs))))))
 
 (* Block context menus own this navigation. Other menu systems keep
    their own keyboard handlers and must not be intercepted here. *)
@@ -1982,7 +1973,7 @@ let install_listeners context st =
 ;;
 
 let render (_ms : Model.t Signal.signal) : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let st = S.make context.Lui_ui.ui_scheduler in
   install_listeners context st;
   let ac_open =
@@ -2005,4 +1996,4 @@ let render (_ms : Model.t Signal.signal) : t =
       ; Tooltip.el
       ; Editor_commands.popup_view ]
   in
-  body context parent
+  body)

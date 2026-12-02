@@ -120,9 +120,9 @@ let reaction_badges uuid reactions =
                ~on_press:(fun _ -> open_reaction_picker uuid ("rx-add-" ^ uuid)) [] ])
 
 let reactions_el uuid : t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   if uuid = "" || (Runtime.model ()).Model.repo = None then
-    Logseq_el.nothing ctx parent
+    Lui_elements.mount ctx ?parent Logseq_el.nothing
   else
   let repo = Runtime.repo () in
   let state = Signal.state ctx.Lui_ui.ui_scheduler [] in
@@ -161,12 +161,12 @@ let reactions_el uuid : t =
     if remaining = [] then Hashtbl.remove reaction_refreshes registry_key
     else Hashtbl.replace reaction_refreshes registry_key remaining);
   load ();
-  (reactive (reaction_badges uuid) (Signal.value state)) ctx parent
+  Lui_elements.mount ctx ?parent (reactive (reaction_badges uuid) (Signal.value state)))
 
 (* Draft ownership survives worker-driven render remounts. *)
 let editor_box ?area_uuid ?comment_uuid ~scope ~activation ~current_activation ~asset_target ~initial
     ?on_cancel ?(show_cancel = true) ~on_saved prepare : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let draft = Signal.state_at ctx.Lui_ui.ui_scheduler ctx.ui_state_scope draft_slot initial in
   let busy = Signal.state_at ctx.Lui_ui.ui_scheduler ctx.ui_state_scope saving_slot None in
   let active = Signal.state_at ctx.Lui_ui.ui_scheduler ctx.ui_state_scope activation_slot "" in
@@ -287,7 +287,7 @@ let editor_box ?area_uuid ?comment_uuid ~scope ~activation ~current_activation ~
                ~style_class:"ls-comment-submit" ~icon:(`app "send") ~label:(I.t "ui/submit")
                ~disabled:(reactive (fun content saving -> String.trim content = "" || saving <> None)
                  (Signal.value draft) (Signal.value busy))
-               ~on_press:(fun _ -> if owns () then Editor_actions.submit_draft uuid) [] ]) ]) ctx parent
+               ~on_press:(fun _ -> if owns () then Editor_actions.submit_draft uuid) [] ]) ]))
 
 let comment_body ~scope ~area_uuid st (comment : Model.block Signal.signal) =
   let uuid = Option.value (Signal.get comment).block_uuid ~default:"" in
@@ -398,7 +398,7 @@ let comment_row ~scope ~area_uuid st (comment : Model.block Signal.signal) =
     ; reactive (fun comment -> align `top_trailing (comment_actions st comment)) comment ]
 
 let add_box ~scope area_uuid : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let opened = Signal.state_at ctx.Lui_ui.ui_scheduler ctx.ui_state_scope reply_open_slot None in
   let open_reply () = if Runtime.signal_get opened = None then
     Runtime.signal_set opened (Some (Ui_services.env_random_uuid ())) in
@@ -432,12 +432,12 @@ let add_box ~scope area_uuid : t =
             ~on_press:(fun _ ->
               ignore (Comments_ops.take_reply_focus_request area_uuid);
               open_reply ()) [])
-        (Signal.value opened) ]) ctx parent
+        (Signal.value opened) ]))
 
 let header ~scope st (block : Model.block) count : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun _ ->
   let uuid = Option.value block.block_uuid ~default:"" in
-  row ~style_class:"ls-comments-header" ~gap:8 ~cross:`center ~min_height:30
+  (row ~style_class:"ls-comments-header" ~gap:8 ~cross:`center ~min_height:30
     ~padding_horizontal:10 ~padding_vertical:5
     [ reactive (fun editing ->
         if Option.fold ~none:false
@@ -462,10 +462,10 @@ let header ~scope st (block : Model.block) count : t =
         Ui_components.button ~variant:`ghost ~height:20 ~padding:0
           ~style_class:"ls-comments-targets-toggle" ~text:(I.t "block.comments/on-those-blocks")
           ~on_press:(fun _ -> update st (fun s -> {s with targets_open = not s.targets_open})) []
-      else Logseq_el.nothing) (Signal.value st) ] ctx parent
+      else Logseq_el.nothing) (Signal.value st) ]))
 
 let load_targets st ids : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let repo = Runtime.repo () in
   let alive () = not (Signal.scope_is_disposed ctx.Lui_ui.ui_scope) && Runtime.repo () = repo in
   (let* targets = if ids = [] then Js.Promise.resolve [] else fetch_target_titles ids in
@@ -478,10 +478,10 @@ let load_targets st ids : t =
       Toast.error (I.t "block.comments/load-targets-error")
     end;
     Js.Promise.resolve ()) |> ignore;
-  Logseq_el.nothing ctx parent
+  Logseq_el.nothing)
 
 let area_el ?(scope = "main") (blocks : Model.block Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let st = Signal.state_at ctx.Lui_ui.ui_scheduler ctx.ui_state_scope area_slot
       { targets_open = false; editing = None; target_titles = None } in
   (reactive ~equal:(fun (a : Model.block) b -> a.block_uuid = b.block_uuid)
@@ -550,8 +550,7 @@ let area_el ?(scope = "main") (blocks : Model.block Signal.signal) : t =
                         (Ui_services.dom_by_id list_id)) []) blocks ] ]
       ; if Ui_services.env_publishing () then Logseq_el.nothing else
           reactive ~equal:(fun (a : Model.block) b -> a.block_uuid = b.block_uuid)
-            (fun block -> add_box ~scope (Option.value block.block_uuid ~default:"")) blocks ]) ]) blocks)
-    ctx parent
+            (fun block -> add_box ~scope (Option.value block.block_uuid ~default:"")) blocks ]) ]) blocks))
 
 let area_el_static ?scope (block : Model.block) : t =
- fun ctx parent -> area_el ?scope (Signal.constant ctx.Lui_ui.ui_scheduler block) ctx parent
+ Lui_elements.scoped (fun ctx -> (area_el ?scope (Signal.constant ctx.Lui_ui.ui_scheduler block)))

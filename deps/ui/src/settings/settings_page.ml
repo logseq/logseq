@@ -244,12 +244,12 @@ let accent_row ~modal =
     ]
 
 let panel ~key ?(style_class="panel-wrap") ?margin_bottom children : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun _ ->
   let children=match children with
     | first::rest -> Ui_components.with_props [Ui_components.Prop.padding_top 14] first :: rest
     | [] -> [] in
   (column ~key ~style_class ~gap:16 ~padding:4 ~min_width:0 ~max_width:600
-     ~container_relative_frame:`horizontal ?margin_bottom children) ctx parent
+     ~container_relative_frame:`horizontal ?margin_bottom children))
 
 let general_pane ~modal ctx =
   panel ~key:"pane-general"
@@ -583,7 +583,7 @@ let keymap_focus_recorder () =
   | None -> ()
 
 let keymap_recorder st : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let timer = ref None in
   let cancel () =
     Option.iter Ui_services.timers_clear_timeout !timer;
@@ -622,7 +622,7 @@ let keymap_recorder st : t =
                  400)
   in
   Keyboard_capture.acquire ~scope:ctx.ui_scope record;
-  popover ~key:"key-recorder" ~style_class:"shortcut-filter-popover"
+  (popover ~key:"key-recorder" ~style_class:"shortcut-filter-popover"
     ~target:(Anchor { side = `below; source = Parent;
       align = `end_; offset = 4.; align_offset = 0. }) ~width:288
     ~min_width:0 ~padding:0 ~corner_radius:8 ~border_width:1
@@ -696,8 +696,7 @@ let keymap_recorder st : t =
                 ~value:"Esc" [];
             ];
         ];
-    ]
-    ctx parent
+    ]))
 
 let keymap_key_control ?editing st =
   let open_ _ =
@@ -888,7 +887,7 @@ let keymap_th ~key ~collapsed ~on_press label =
     ])
 
 let keymap_editor st editing (r : Keymap_data.row) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let id = Keymap_data.command_id r.title in
   let draft = Signal.state ctx.Lui_ui.ui_scheduler ([], false) in
   let saved = Signal.state ctx.ui_scheduler (Keymap_data.revision (), None, "") in
@@ -961,7 +960,7 @@ let keymap_editor st editing (r : Keymap_data.row) : t =
           end
   in
   Keyboard_capture.acquire ~scope:ctx.ui_scope record;
-  popover ~key:"shortcut-customize" ~target:(Anchor { side = `below; source = Parent;
+  (popover ~key:"shortcut-customize" ~target:(Anchor { side = `below; source = Parent;
                                       align = `end_; offset = 0.; align_offset = 0. })
     ~width:288 ~min_width:0 ~padding:12 ~corner_radius:8
     ~background:"hsl(var(--background))" ~border_width:1
@@ -1044,7 +1043,7 @@ let keymap_editor st editing (r : Keymap_data.row) : t =
                        else "keymap/hint-close") ["escape"]]) ])
             (Signal.value draft) (Signal.value saved)
         ]
-    ] ctx parent
+    ]))
 
 let keymap_row st editing ~key (r : Keymap_data.row) =
   let open Keymap_data in
@@ -1086,7 +1085,7 @@ let keymap_row st editing ~key (r : Keymap_data.row) =
     ])
 
 let keymap_pane ?state ?(embedded=false) () : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let viewport = Ui_services.viewport_height_signal
       ~scheduler:context.Lui_ui.ui_scheduler ~scope:context.ui_scope in
   let width = Ui_services.viewport_width_signal
@@ -1202,8 +1201,7 @@ let keymap_pane ?state ?(embedded=false) () : t =
                   && previous.km_revision = current.km_revision)
                 rows (Signal.value st);
             ];
-        ]))
-    context parent
+        ])))
 
 (* ---- advanced pane ---- *)
 
@@ -1373,7 +1371,7 @@ module Account_settings = struct
       [caption label; Ui_components.form_input ~label ~height:36 ~text:value []]
 
   let account : t =
-   fun ctx parent ->
+   Lui_elements.scoped (fun ctx ->
     let info = Signal.state ctx.Lui_ui.ui_scheduler None in
     let logged_in = Option.fold ~none:false ~some:(fun v -> String.trim v <> "")
         (Ui_services.storage_get "refresh-token") in
@@ -1474,13 +1472,13 @@ module Account_settings = struct
                         disabled (T.t "account/delete-account")]]))
            (Signal.value info)]
     in
-    column ~padding_vertical:8 ~gap:24 view ctx parent
+    (column ~padding_vertical:8 ~gap:24 view))
 
   let menu ~key label selected options on_select : t =
-   fun ctx parent ->
+   Lui_elements.scoped (fun ctx ->
     let opened = Signal.state ctx.Lui_ui.ui_scheduler false in
     let close () = Runtime.signal_set opened false in
-    column ~key ~min_width:0 ~gap:4
+    (column ~key ~min_width:0 ~gap:4
       [caption label;
        select ~height:36 ~border_width:1 ~border_color:"var(--lx-gray-06)" ~corner_radius:6
          ~label ~text:(reactive (fun id -> Option.value ~default:"" (List.assoc_opt id options)) selected)
@@ -1490,8 +1488,7 @@ module Account_settings = struct
              ~on_dismiss:(fun _ -> close ())
              (List.map (fun (id, name) -> Ui_components.dropdown_menu_item ~key:id ~text:name
                 ~selected:(reactive ((=) id) selected)
-                ~on_press:(fun _ -> close (); on_select id) []) options))]
-      ctx parent
+                ~on_press:(fun _ -> close (); on_select id) []) options))]))
 
   let pat key = T.t ("sync.personal-access-token/" ^ key)
   let permission = function
@@ -1514,7 +1511,7 @@ module Account_settings = struct
     Printf.sprintf "%04d-%02d-%02d" date.year date.month date.day
 
   let expiration_picker value : t =
-   fun ctx parent ->
+   Lui_elements.scoped (fun ctx ->
     let opened = Signal.state ctx.Lui_ui.ui_scheduler false in
     let set = Runtime.signal_set in
     let close () = set opened false in
@@ -1535,7 +1532,7 @@ module Account_settings = struct
                if Option.is_some (expiry date) then (close (); set value date)) ()])
         (Signal.value value)
     in
-    column ~key:"pat-expiration" ~min_width:0 ~gap:4
+    (column ~key:"pat-expiration" ~min_width:0 ~gap:4
       [caption label;
        column ~cross:`stretch
          [Ui_components.button ~variant:`outline ~height:36 ~label
@@ -1545,11 +1542,10 @@ module Account_settings = struct
                 ["aria-expanded", string_of_bool expanded]) (Signal.value opened))
             ~text:(reactive Fun.id (Signal.value value))
             ~on_press:(fun _ -> set opened (not (Signal.get (Signal.value opened)))) [];
-          if_ ~test:(Signal.value opened) picker]]
-      ctx parent
+          if_ ~test:(Signal.value opened) picker]]))
 
   let tokens : t =
-   fun ctx parent ->
+   Lui_elements.scoped (fun ctx ->
     let owner = ctx.Lui_ui.ui_scheduler in
     let list_state = Signal.state owner (`Loading : [`Loading | `Error | `Tokens of Js.Json.t list]) in
     let graphs = Signal.state owner [] and graph = Signal.state owner ""
@@ -1618,7 +1614,7 @@ module Account_settings = struct
          Ui_components.button ~variant:`ghost ~text:(pat "revoke") ~icon:(`app "trash")
            ~disabled_signal:(Signal.value pending) ~on_press:(fun _ -> revoke (get "id")) []]
     in
-    column ~gap:24 ~max_width:592
+    (column ~gap:24 ~max_width:592
       [row ~gap:4 ~cross:`center [caption (pat "description");
          link ~url:"https://api.logseq.io/api-docs" ~target:`blank ~text:(pat "api-docs") []];
        column ~gap:12
@@ -1649,8 +1645,7 @@ module Account_settings = struct
             | `Loading -> caption (T.t "ui/loading")
             | `Error -> caption (pat "request-error")
             | `Tokens [] -> caption (pat "empty")
-            | `Tokens xs -> column (List.map token_row xs)) (Signal.value list_state)]]
-      ctx parent
+            | `Tokens xs -> column (List.map token_row xs)) (Signal.value list_state)]]))
 
   let encryption_key value = T.t ("encryption/" ^ value)
 
@@ -1667,7 +1662,7 @@ module Account_settings = struct
       | _ -> if b + 2 >= len then '=' else alphabet.[byte (b + 2) land 63])
 
   let encryption : t =
-   fun ctx parent ->
+   Lui_elements.custom (fun ctx parent ->
     let owner = ctx.Lui_ui.ui_scheduler in
     let keys = Signal.state owner `Loading and mode = Signal.state owner `Default
     and status = Signal.state owner None and private_key = Signal.state owner None
@@ -1730,7 +1725,7 @@ module Account_settings = struct
                button (key "copy-key") (fun () -> Ui_services.clipboard_copy key_value)]
           in
           let reveal_dialog : t =
-           fun dialog_ctx parent ->
+           Lui_elements.scoped (fun dialog_ctx ->
             let unlock = Signal.state owner "" and busy = Signal.state owner false
             and feedback = Signal.state owner None in
             let close () = set reveal_open false in
@@ -1749,7 +1744,7 @@ module Account_settings = struct
               end
             in
             let title = key "enter-password-title" in
-            Ui_components.dialog ~key:"reveal-private-key" ~width:(fun _ -> 472.)
+            (Ui_components.dialog ~key:"reveal-private-key" ~width:(fun _ -> 472.)
               ~data_attrs:["aria-labelledby", "ls-reveal-private-key-title"]
               ~padding_vertical:40 ~padding_horizontal:32 ~gap:32
               ~on_dismiss:(fun _ -> close ())
@@ -1772,8 +1767,7 @@ module Account_settings = struct
                          (Signal.value unlock) (Signal.value busy))
                        ~on_press:(fun _ -> submit ()) []]];
                Ui_components.dialog_close ~key:"reveal-close" ~label:(T.t "ui/close")
-                 ~on_press:(fun _ -> close ())]
-              dialog_ctx parent
+                 ~on_press:(fun _ -> close ())]))
           in
           let status_line = reactive (function None -> spacer [] | Some msg -> caption msg) (Signal.value status) in
           reactive (function
@@ -1824,7 +1818,7 @@ module Account_settings = struct
             (Signal.value keys)
       | _ -> spacer []
     in
-    column ~padding_vertical:8 [view] ctx parent
+    Lui_elements.mount ctx ?parent (column ~padding_vertical:8 [view]))
 end
 
 (* ---- shell ---- *)
@@ -1935,7 +1929,7 @@ let article ~modal ~keymap ms ctx =
        [reactive ~equal:same_config content (S.signal ()) ms])
 
 let inner ~modal ms : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   S.ensure ctx;
   S.activate ();
   let keymap = Signal.state ctx.Lui_ui.ui_scheduler (initial_keymap ()) in
@@ -2001,14 +1995,14 @@ let inner ~modal ms : t =
              ])
       ]
   in
-  node ctx parent
+  node)
 
 (* page entry: #/settings *)
 let view ms : t = inner ~modal:false ms
 
 (* dialog body: .settings-modal wrapper like cljs *)
 let modal_body (ms : Model.t Signal.signal) : t =
-  fun ctx parent ->
+  Lui_elements.scoped (fun _ ->
     let node =
       (* cljs general() calls (accent-color-row false) in the settings
          dialog too — modal=true is only for the compact appearance
@@ -2017,7 +2011,7 @@ let modal_body (ms : Model.t Signal.signal) : t =
         ~corner_radius:12
         [ inner ~modal:false ms ]
     in
-    node ctx parent
+    node)
 
 (* cljs settings.cljs appearance(): the header dots "Appearance" item opens
    a compact popup (id appearance_settings) anchored under
@@ -2032,7 +2026,7 @@ let appearance_rows ctx =
   ]
 
 let appearance_body ms : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   S.ensure ctx;
   let node =
     Ui_components.menu_surface
@@ -2056,4 +2050,4 @@ let appearance_body ms : t =
                   (S.signal ()) ms ]
           ])
   in
-  node ctx parent
+  node)

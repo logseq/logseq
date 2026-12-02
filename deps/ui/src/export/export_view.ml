@@ -231,10 +231,10 @@ let lower_options ctx =
     (Logseq_el.own ctx (Signal.map (fun (st : S.t) -> st.fmt) (st_sig ctx)))
 
 let body (_ms : Model.t Signal.signal) : t =
-  fun ctx parent ->
+  Lui_elements.scoped (fun ctx ->
     S.open_ ctx;
     P.regen (S.st ctx);
-    column ~key:"export-page" ~style_class:"export"
+    (column ~key:"export-page" ~style_class:"export"
       [ (* cljs .export.-m-5 > .p-6 → net 4px inner offset *)
          column ~key:"export-inner" ~padding:4 ~gap:12
           [ row ~key:"export-tabs" ~gap:16
@@ -269,5 +269,4 @@ let body (_ms : Model.t Signal.signal) : t =
                  (Signal.map
                     (fun (st : S.t) -> st.fmt) (st_sig ctx)))
           ; lower_options ctx
-          ; copy_save_row ctx ] ]
-      ctx parent
+          ; copy_save_row ctx ] ]))

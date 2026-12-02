@@ -63,7 +63,7 @@ let search_btn ?(key = "search-btn") () =
 
 (* The shared menu owns this trigger and follows its retained bounds. *)
 let dots_btn : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   (icon_btn ~key:"dots-btn" ~acc:"toolbar-dots-btn" ~icon_name:"dots"
     ~style_class:"toolbar-dots-btn"
     ~label:(I18n.t "header/more") (fun () ->
@@ -75,7 +75,7 @@ let dots_btn : t =
           let x = Host.inner_width () -. 48. in
           Runtime.send
             (Action.Page_menu_set (Some (x, 48., 48., true, None)))))
-  ) context parent
+  ))
 
 let home_btn ms =
   icon_btn ~key:"home-btn" ~acc:"home-btn" ~icon_name:"home"
@@ -176,19 +176,19 @@ let leading_controls () =
    left dock animates; reserve their width in the center header only
    when the dock is closed and the center pane starts at x=0. *)
 let leading_spacer (ms : Model.t Signal.signal) : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let inset = Host.titlebar_left_signal
     ~scheduler:context.Lui_ui.ui_scheduler ~scope:context.Lui_ui.ui_scope in
-  Ui_parts.int_prop Lui_protocol.WidthValue
+  (Ui_parts.int_prop Lui_protocol.WidthValue
     ~value:(reactive
        (fun (m : Model.t) inset ->
           leading_controls_width + if m.left_sidebar_open then 0 else inset)
        ms inset)
-    (spacer ~key:"head-leading" ~height:header_height ~min_height:header_height []) context parent
+    (spacer ~key:"head-leading" ~height:header_height ~min_height:header_height [])))
 
 let leading_overlay inset : t =
- fun context parent ->
-  Ui_parts.int_prop Lui_protocol.MarginLeft
+ Lui_elements.scoped (fun context ->
+  (Ui_parts.int_prop Lui_protocol.MarginLeft
     ~value:(reactive Fun.id inset)
     (Ui_components.with_props
        [ Ui_components.Prop.position `fixed
@@ -196,11 +196,11 @@ let leading_overlay inset : t =
        ; Ui_components.Prop.inset_left 0.
        ; Ui_components.Prop.z_index 30 ]
        (row ~key:"leading-overlay" ~width:leading_controls_width ~height:header_height ~min_height:header_height
-          ~cross:`center ~padding_horizontal:0 (leading_controls ()))) context parent
+          ~cross:`center ~padding_horizontal:0 (leading_controls ())))))
 
 let topbar (ms : Model.t Signal.signal) : t =
- fun context parent ->
-  row ~key:"head" ~accessibility_identifier:"head"
+ Lui_elements.scoped (fun context ->
+  (row ~key:"head" ~accessibility_identifier:"head"
       ~style_class:"cp__header" ~cross:`center ~main:`space_between
       ~height:header_height ~min_height:header_height
       ~data_attrs:[ ("data-window-titlebar", "true") ]
@@ -212,7 +212,7 @@ let topbar (ms : Model.t Signal.signal) : t =
             ; home_item ms
             ; back_and_forward ()
             ; dots_btn
-            ; right_toggle_btn ms ]) ] context parent
+            ; right_toggle_btn ms ]) ]))
 
 let performance_bar_height = 29
 
@@ -286,9 +286,9 @@ let hidden_chrome (ms : Model.t Signal.signal) : t =
    stays mounted — the docked split's track owns its width (0 while
    closed). *)
 let right_sidebar (ms : Model.t Signal.signal) : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let viewport=Signal.value (Sidebar_state.ensure ms).Sidebar_state.viewport_w in
-  Ui_parts.class_signal ms
+  (Ui_parts.class_signal ms
     (fun (m : Model.t) -> "cp__right-sidebar " ^ if m.right_sidebar_open then "open" else "closed")
     (Ui_parts.int_prop Lui_protocol.MinWidth
        ~value:(reactive (fun (m : Model.t) width -> if m.right_sidebar_open && width>=640. then 320 else 0) ms viewport)
@@ -300,12 +300,12 @@ let right_sidebar (ms : Model.t Signal.signal) : t =
           ~min_height:0 ~style_class:"cp__right-sidebar closed"
           [Ui_components.with_props [Ui_components.Prop.overflow `hidden]
              (row ~key:"rs-dock" ~min_height:0 ~grow:1. ~cross:`stretch
-                ~background:"muted" [Right_sidebar_view.render ~cap_dock_width:true ms])])) ) context parent
+                ~background:"muted" [Right_sidebar_view.render ~cap_dock_width:true ms])])) )))
 
 (* A stable sidebar surface uses the same dock breakpoint and inner width
    as Web. Its own split reveals the small-window panel without squeezing text. *)
 let left_sidebar (ms : Model.t Signal.signal) : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let st=Sidebar_state.ensure ms in
   let viewport=Signal.value st.Sidebar_state.viewport_w in
   (* No titlebar row here — the window-level topbar owns nav controls so
@@ -329,7 +329,7 @@ let left_sidebar (ms : Model.t Signal.signal) : t =
       if m.left_sidebar_open && width<640. then (if m.theme_dark then 0.15 else 0.7) else 0.) ms viewport)
     (Ui_parts.pressable ~on_press:(fun _ -> Runtime.send Action.Toggle_left_sidebar)
       (box ~key:"shade" ~style_class:"shade-mask" ~background:"#000000" [])) in
-  Ui_parts.class_signal ms
+  (Ui_parts.class_signal ms
     (fun (m : Model.t) -> "cp__sidebar-left-layout" ^ if m.left_sidebar_open then " is-open" else "")
     (Ui_parts.string_prop Lui_protocol.Position
        ~value:(reactive (fun width -> if width<640. then "fixed" else "relative") viewport)
@@ -351,13 +351,13 @@ let left_sidebar (ms : Model.t Signal.signal) : t =
                ~sizing:(reactive (fun (m : Model.t) width window ->
                  First_width (if window<640. then (if m.left_sidebar_open then window*.0.74 else 0.) else width))
                  ms (Signal.value st.Sidebar_state.left_width) viewport)
-               ~motion:{duration_ms=300; easing=`standard; origin=None} panel shade])))))) context parent
+               ~motion:{duration_ms=300; easing=`standard; origin=None} panel shade]))))))))
 
 (* The host advances transitions; shared state owns the pane widths. *)
 let left_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
     (content : t) : t =
- fun context parent ->
-  split ~key:"left-split" ~grow:1.
+ Lui_elements.scoped (fun context ->
+  (split ~key:"left-split" ~grow:1.
     ~gap:0 ~resize_handle_width:3 ~resize_handle_offset:0.5
     ~sizing:
       (reactive
@@ -366,7 +366,7 @@ let left_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
          ms (Signal.value st.Sidebar_state.left_width) (Signal.value st.Sidebar_state.viewport_w))
     ~motion:{duration_ms=300; easing=`standard; origin=None}
     ~on_resize:(Sidebar_state.on_left_split_resize st)
-    (left_sidebar ms) content context parent
+    (left_sidebar ms) content))
 
 let right_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
     (first : t) (second : t) : t =
@@ -390,7 +390,7 @@ let right_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
 (* #main-content-container scroll — the detail column's page area.
    The split's second pane wraps this in the titlebar column below. *)
 let main_scroll (ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let outline = Outline_viewport_state.ensure ctx ms in
   let st = Sidebar_state.ensure ms in
   Settings_state.ensure ctx;
@@ -423,12 +423,12 @@ let main_scroll (ms : Model.t Signal.signal) : t =
                     (fun (m : Model.t) ->
                       match m.route with
                       | Model.Journals | Model.Home -> spacer ~key:"content-end" []
-                      | _ -> spacer ~key:"content-end" ~height:120 []) ms ] ] ] ]) ctx parent
+                      | _ -> spacer ~key:"content-end" ~height:120 []) ms ] ] ] ]))
 
 (* The detail column contains the page and its document event carrier. *)
 let detail_column (ms : Model.t Signal.signal) : t =
- fun context parent ->
-  Ui_parts.class_signal ms
+ Lui_elements.scoped (fun context ->
+  (Ui_parts.class_signal ms
     (fun (m : Model.t) ->
       if m.left_sidebar_open then "is-left-sidebar-open" else "")
     (column ~key:"left-container"
@@ -439,7 +439,7 @@ let detail_column (ms : Model.t Signal.signal) : t =
          Logseq_el.carrier
        ; hidden_chrome ms
        ; topbar ms
-       ; main_scroll ms ]) context parent
+       ; main_scroll ms ])))
 
 (* Overlay layer — cmdk palette, popups (autocomplete/slash/context
    menus), dialogs and toasts mount here (single shared container;
@@ -522,7 +522,7 @@ let help_area (ms : Model.t Signal.signal) : t =
    as a fixed overlay (remounting the whole app tree inside a dyn
    hits a retained-store crash on the swap). *)
 let not_found_page : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   ((* .cp__not-found (shared native stylesheet) carries the
      fixed-overlay positioning the inline style used to *)
   column ~key:"nf-full" ~main:`center ~cross:`center
@@ -539,17 +539,17 @@ let not_found_page : t =
         ~icon_placement:`leading ~text:(I18n.t "page/go-back-home")
         ~on_press:(fun _ -> Platform.set_location_hash "#/") []
     ]
-  ) context parent
+  ))
 
 let shell_contents (ms : Model.t Signal.signal) : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let st = Sidebar_state.ensure ms in
   let inset = Host.titlebar_left_signal
     ~scheduler:context.Lui_ui.ui_scheduler ~scope:context.Lui_ui.ui_scope in
   let toolbar_left =
     Logseq_el.own context (Signal.map (fun left -> left + leading_controls_width) inset) in
   let pdf = Pdf.container_el ~key:"asc" ~id:"app-single-container" ~toolbar_left in
-  stack ~key:"shell-content"
+  (stack ~key:"shell-content"
     [ leading_overlay inset
     ; Ui_components.with_props [Ui_components.Prop.width_viewport 1.;Ui_components.Prop.height_viewport 1.]
         (column ~key:"app" ~accessibility_identifier:"app-container" ~grow:1. ~min_height:0 ~gap:0
@@ -574,12 +574,12 @@ let shell_contents (ms : Model.t Signal.signal) : t =
               match m.route with
               | Model.Not_found _ -> not_found_page
               | _ -> spacer ~key:"nf-none" []) ms
-    ] context parent
+    ]))
 
 (* Reconcile the mounted interface after dictionary loading while retaining
    the reducer, graph worker, editor sessions and dock state. *)
 let shell (ms : Model.t Signal.signal) : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let revision = Signal.state context.Lui_ui.ui_scheduler 0 in
   let refresh () =
     Menu_commands.refresh_labels ();
@@ -604,4 +604,4 @@ let shell (ms : Model.t Signal.signal) : t =
          (stack ~key:"wrapper" ~accessibility_identifier:"app-container-wrapper"
             [ reactive (fun _ -> shell_contents ms) (Signal.value revision) ]))
   in
-  body context parent
+  body)

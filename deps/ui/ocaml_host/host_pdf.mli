@@ -1,4 +1,9 @@
 val page_count : string -> int
+
+(** Hold the document open for a mounted viewer and return its page count. *)
+val retain : string -> int
+val release : string -> unit
+
 val page_size : string -> int -> float * float
 val render_ppm : string -> int -> float -> Bytes.t
 val selection_json : string -> int -> float -> float -> float -> float -> string

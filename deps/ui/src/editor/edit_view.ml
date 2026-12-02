@@ -456,7 +456,7 @@ let frag_view ~on_input ~start_off_of (frag_s : frag Signal.signal) : t =
         (row ~style_class:("ed-r ed-pill" ^ cls_suffix f)
            [ Render_inline.page_ref ~refs:[] ~self:"" f.display ])
   | Frag_pill when Edit_model.is_uuid_tag (Signal.sample frag_s).cls ->
-      fun context parent ->
+      Lui_elements.scoped (fun context ->
         let f = Signal.sample frag_s in
         let st =
           Render_inline.uuid_meta_state context f.display
@@ -468,8 +468,7 @@ let frag_view ~on_input ~start_off_of (frag_s : frag Signal.signal) : t =
            (text
               ~value:(reactive (fun m -> "#" ^ m.Render_inline.title) meta)
               ~style_class:("ed-r ed-pill" ^ cls_suffix f)
-              []))
-          context parent
+              [])))
   | Frag_pill ->
       (* click reveals the raw source: dropping the caret inside the
          atomic's strict interior expands it via the model *)
@@ -509,10 +508,10 @@ let same_rendered_frags before after =
 
 let keyed_nodes context parent ~source ~key ~cmp ~mount =
   ignore (Lui_dynamic.keyed context parent source key cmp
-    (fun context item -> mount item context None))
+    (fun context item -> Lui_elements.mount context (mount item)))
 
 let line_view ~on_input (line_s : line Signal.signal) : t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   (* Offset shifts update the sink's source spans, but unchanged text
      must not reconcile every following line's fragment subtree. *)
   let frags_s =
@@ -523,17 +522,16 @@ let line_view ~on_input (line_s : line Signal.signal) : t =
     let f = List.find (fun f -> f.idx = idx) (Signal.sample line_s).frags in
     f.start_off
   in
-  let line = (Ui_components.with_props
+  let line = Lui_elements.mount context ?parent (Ui_components.with_props
      [ Ui_components.Prop.display `block
      ; Ui_components.Prop.position `relative
      ; Ui_components.Prop.z_index 1
      ; Ui_components.Prop.user_select `text ]
-     (text ~white_space:`pre_wrap ~style_class:"ed-line" []))
-    context parent in
+     (text ~white_space:`pre_wrap ~style_class:"ed-line" [])) in
   keyed_nodes context line ~source:frags_s ~key:frag_key ~cmp:Stdlib.compare
     ~mount:(frag_view ~on_input ~start_off_of);
-  ignore (text ~value:pad_text ~style_class:"ed-r ed-pad" [] context (Some line));
-  line
+  ignore (Lui_elements.mount context ~parent:line (text ~value:pad_text ~style_class:"ed-r ed-pad" []));
+  line)
 
 (* --- selection overlay + caret -------------------------------------------------
    Position each decoration in logical editor coordinates. Insets move
@@ -555,21 +553,20 @@ let ed_pos_wrap rect_s =
     (row ~style_class:"ed-pos" [])))
 
 let sel_rect_view (r_s : (int * rect) Signal.signal) : t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   let rect_s = own context (Signal.map snd r_s) in
-  let wrap = (ed_pos_wrap rect_s) context parent in
+  let wrap = Lui_elements.mount context ?parent (ed_pos_wrap rect_s) in
   let bar =
-    (Ui_components.with_props
+    Lui_elements.mount context ~parent:wrap (Ui_components.with_props
        [ ( Ui_components.Prop.background "var(--ls-selection-background-color)" )
        ; Ui_components.Prop.corner_radius 2 ]
        (row ~style_class:"ed-sel" []))
-      context (Some wrap)
   in
   bind_int context bar WidthValue
     (Signal.map (fun r -> clamp_nonneg r.Edit_input.w) rect_s);
   bind_int context bar HeightValue
     (Signal.map (fun r -> clamp_nonneg r.Edit_input.h) rect_s);
-  wrap
+  wrap)
 
 type caret_observer =
   { token : unit ref
@@ -672,7 +669,7 @@ let caret_visibility context ~model ~frame ~block_id =
   visible_signal
 
 let caret_view ?visible (frame : frame Signal.signal) : t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   (* test mounts under if_ — caret is Some whenever this renders *)
   let r_s =
     own context
@@ -682,9 +679,9 @@ let caret_view ?visible (frame : frame Signal.signal) : t =
              ~default:{ x = 0; y = 0; w = 0; h = 0 })
          frame)
   in
-  let wrap = (ed_pos_wrap r_s) context parent in
+  let wrap = Lui_elements.mount context ?parent (ed_pos_wrap r_s) in
   let bar =
-    (Ui_components.with_props
+    Lui_elements.mount context ~parent:wrap (Ui_components.with_props
        [ ( Ui_components.Prop.background
              "var(--ls-caret-color, var(--ls-primary-text-color))" )
        ; Ui_components.Prop.position `relative
@@ -694,14 +691,13 @@ let caret_view ?visible (frame : frame Signal.signal) : t =
         | Some visible ->
             row ~style_class:"ed-caret" ~width:2
               ~opacity:(reactive (fun shown -> if shown then 1. else 0.) visible) []))
-      context (Some wrap)
   in
   bind_int context bar HeightValue
     (Signal.map (fun r -> clamp_nonneg r.Edit_input.h) r_s);
-  wrap
+  wrap)
 
 let overlay ?visible (frame : frame Signal.signal) : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let sel_s =
     own context
       (Signal.map
@@ -728,13 +724,12 @@ let overlay ?visible (frame : frame Signal.signal) : t =
      (column ~style_class:"ed-overlay"
         (keyed ~source:sel_s ~key:fst ~cmp:Int.compare
            ~mount:sel_rect_view
-         :: caret)))
-    context parent
+         :: caret))))
 
 (* --- input sink ---------------------------------------------------------------- *)
 
 let sink ~scope ~block_id ~source_s ~runs_s ~caret_s ~comp_s ~on_input : t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   let node = Lui_ui.extension context Editor_sink.identifier in
   Lui_ui.key context node ("ed-sink-" ^ block_id);
   Lui_ui.extension_property context node "block-id" (StringValue block_id);
@@ -790,7 +785,7 @@ let sink ~scope ~block_id ~source_s ~runs_s ~caret_s ~comp_s ~on_input : t =
    | None -> ());
   Option.iter (fun scope ->
     Outline_viewport_state.register_editor context ~node ~uuid:block_id ~scope) scope;
-  node
+  node)
 
 (* --- root --------------------------------------------------------------------- *)
 
@@ -817,7 +812,7 @@ let intercept_standalone_input : (string -> Edit_input.event -> bool) ref =
   ref (fun _ _ -> false)
 
 let render ~scope ~standalone ~model ~frame ~block_id ~on_input ~cls : t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   let on_input ev =
     if !intercept_standalone_input block_id ev then () else on_input ev
   in
@@ -859,20 +854,19 @@ let render ~scope ~standalone ~model ~frame ~block_id ~on_input ~cls : t =
   in
   let caret_s = own context (Signal.map caret_prop model) in
   let comp_s = own context (Signal.map composition_prop model) in
-  let editor = column ~style_class:("block-editor" ^ cls) ~grow:1. [] context parent in
+  let editor = Lui_elements.mount context ?parent (column ~style_class:("block-editor" ^ cls) ~grow:1. []) in
   (* An empty source still has a first line for the caret. *)
   let first_line = own context (Signal.map List.hd lines_s) in
   let following_lines = own context (Signal.map List.tl lines_s) in
-  ignore (line_view ~on_input first_line context (Some editor));
+  ignore (Lui_elements.mount context ~parent:editor (line_view ~on_input first_line));
   keyed_nodes context editor ~source:following_lines ~key:(fun l -> l.lidx) ~cmp:Int.compare
     ~mount:(line_view ~on_input);
   let selection =
     if host_paints_caret then
       if_ ~test:(reactive (fun f -> f.Edit_input.selection <> []) frame) (overlay frame)
     else overlay ?visible frame in
-  ignore (selection context (Some editor));
-  let sink_id = sink ~scope ~block_id ~source_s ~runs_s ~caret_s ~comp_s ~on_input
-    context (Some editor) in
+  ignore (Lui_elements.mount context ~parent:editor selection);
+  let sink_id = Lui_elements.mount context ~parent:editor (sink ~scope ~block_id ~source_s ~runs_s ~caret_s ~comp_s ~on_input) in
   Option.iter (fun owner ->
     Hashtbl.replace standalone_editors sink_id owner;
     Hashtbl.replace standalone_by_block block_id owner;
@@ -883,7 +877,7 @@ let render ~scope ~standalone ~model ~frame ~block_id ~on_input ~cls : t =
       match Hashtbl.find_opt standalone_by_block block_id with
       | Some current when current == owner -> Hashtbl.remove standalone_by_block block_id
       | _ -> ())) standalone;
-  editor
+  editor)
 
 let view_with_scope ~scope ~model ~frame ~block_id ~on_input ~cls =
   render ~scope ~standalone:None ~model ~frame ~block_id ~on_input ~cls
@@ -894,7 +888,6 @@ let view ~model ~frame ~block_id ~on_input ~cls : t =
   render ~scope:None ~standalone:None ~model ~frame ~block_id ~on_input ~cls
 
 let standalone_view ~model ~standalone ~frame ~block_id ~on_input ~cls : t =
- fun context parent ->
+ Lui_elements.scoped (fun _ ->
   let standalone = Some standalone in
-  render ~scope:None ~standalone ~model ~frame ~block_id ~on_input ~cls
-    context parent
+  (render ~scope:None ~standalone ~model ~frame ~block_id ~on_input ~cls))

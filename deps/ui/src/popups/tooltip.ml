@@ -273,18 +273,17 @@ let tip_view (tip : tip) : t =
 (* singleton bubble — one tip at a time, so the reactive can emit the
    popover directly under popups_view's fragment *)
 let el : t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   let guard = layer_guard context.Lui_ui.ui_application in
   layer_blocks_tip := guard;
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
     if !layer_blocks_tip == guard then layer_blocks_tip := (fun () -> false));
   match !state with
-  | None -> Logseq_el.nothing context parent
+  | None -> Lui_elements.mount context ?parent Logseq_el.nothing
   | Some s ->
-      (reactive
+      Lui_elements.mount context ?parent (reactive
          (function None -> Logseq_el.nothing | Some tip -> tip_view tip)
-         (Signal.value s))
-        context parent
+         (Signal.value s)))
 
 (* mousemove rather than mouseover: the native host feeds document
    mousemove only

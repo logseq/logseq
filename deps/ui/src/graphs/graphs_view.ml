@@ -49,7 +49,7 @@ let open_in_another_tab_label () =
     (if Ui_services.env_native_drag () then "graph/open-in-new-window-action"
      else "graph/open-in-another-tab-action")
 
-let selector ~remove (ms : Model.t Signal.signal) : t = fun ctx parent ->
+let selector ~remove (ms : Model.t Signal.signal) : t = Lui_elements.scoped (fun ctx ->
   let query = Signal.state ctx.Lui_ui.ui_scheduler "" in
   let chosen = Signal.state ctx.Lui_ui.ui_scheduler 0 in
   let candidates model query =
@@ -92,11 +92,11 @@ let selector ~remove (ms : Model.t Signal.signal) : t = fun ctx parent ->
                 ~background:(if index = chosen then "hsl(var(--accent))" else "transparent")
                 ~text:(short_name repo) ~on_press:(fun _ -> select repo) [])
               repos)) ms (Signal.value query) (Signal.value chosen) ]
-    ]) ctx parent
+    ]))
 
 (* cljs repo.cljs repo-item row *)
 let graph_row repo : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun _ ->
   let sync_item =
     (* cljs repo.cljs: "Use Logseq Sync (Beta testing)" only for a
        local, non-remote graph that is currently open, logged in +
@@ -113,7 +113,7 @@ let graph_row repo : t =
             Graphs_ops.ask_upload repo) ]
     else []
   in
-  row ~key:("gr-" ^ repo) ~main:`space_between ~cross:`center
+  (row ~key:("gr-" ^ repo) ~main:`space_between ~cross:`center
     ~margin_bottom:8
     ~style_class:"group"
     ~data_attrs:[ ("data-testid", repo) ]
@@ -153,13 +153,12 @@ let graph_row repo : t =
              ]
             @ sync_item)
         ]
-    ]
-    ctx parent
+    ]))
 
 (* cljs remote row — e2e: (.last (w/-query "div[data-testid='logseq_db_<n>']
    span:has-text('<n>')")) clicks the remote row to download+switch *)
 let remote_row (name, uuid, e2ee, role) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let local_repo = Graph.full_graph_name name in
   let leave_item =
     (* cljs repo.cljs: leave-shared-graph only for a remote graph the
@@ -221,7 +220,7 @@ let remote_row (name, uuid, e2ee, role) : t =
                   ~value:(T.last_opened_at (Ui_services.time_fmt_date ms))
                   [] ] ]
   in
-  row ~key:("rr-" ^ uuid) ~main:`space_between ~cross:`center
+  (row ~key:("rr-" ^ uuid) ~main:`space_between ~cross:`center
     ~margin_bottom:8
     ~style_class:"group"
     ~data_attrs:[ ("data-testid", "logseq_db_" ^ name) ]
@@ -249,8 +248,7 @@ let remote_row (name, uuid, e2ee, role) : t =
         ] @ last_opened)
     ; column ~key:("rrc-" ^ uuid) ~style_class:"controls"
         [ Menu_item.dots_menu ~key:("rrm-" ^ uuid) ~compact:true items ]
-    ]
-    ctx parent
+    ]))
 
 let section_heading ~key ~value =
   heading ~key ~level:`h2 ~as_:`H2 ~font_size:"1.125rem"
@@ -261,9 +259,9 @@ let section_heading ~key ~value =
    graphs. The refresh button stays disabled while loading (e2e
    asserts the [disabled] toggle) *)
 let remote_section (remote_sig : remote_graph list Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let refreshing = Signal.state ctx.Lui_ui.ui_scheduler false in
-  column ~key:"remote-sec"
+  (column ~key:"remote-sec"
     [ divider ~key:"remote-hr" ~margin_top:32 []
     ; row ~key:"remote-head" ~main:`space_between ~cross:`center
         [ section_heading ~key:"rh" ~value:(T.t "graph/remote-graphs")
@@ -285,11 +283,10 @@ let remote_section (remote_sig : remote_graph list Signal.signal) : t =
         ~key:(fun (_, u, _, _) -> u)
         ~cmp:String.compare
         ~mount:(fun rs -> remote_row (Signal.get rs))
-    ]
-    ctx parent
+    ]))
 
 let view (ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let remote_sig = (Signal.value (remote_st ctx)) in
   (* local repos minus the graphs the sync server also hosts — cljs
      combine-local-&-remote-graphs merges by :url so a downloaded
@@ -323,7 +320,7 @@ let view (ms : Model.t Signal.signal) : t =
   let remote_non_empty =
     Logseq_el.own ctx (Signal.map (fun r -> r <> []) remote_sig)
   in
-  column ~key:"graphs-root"
+  (column ~key:"graphs-root"
     [ Ui_components.page_heading ~key:"title" ~value:(T.t "graph/all-graphs") ()
     ; Ui_components.with_props [Ui_components.Prop.padding_left 4]
         (column ~key:"content" ~style_class:"content"
@@ -341,5 +338,4 @@ let view (ms : Model.t Signal.signal) : t =
             ]
         ; if_ ~test:remote_non_empty (remote_section remote_sig)
         ])
-    ]
-    ctx parent
+    ]))

@@ -917,7 +917,7 @@ let pager_layout_of_view = function
   | None -> None
 
 let pager_el source : Lui_elements.t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   let open Lui_elements in
   let draft = Signal.state context.Lui_ui.ui_scheduler None in
   let draft_s = Signal.value draft in
@@ -949,9 +949,9 @@ let pager_el source : Lui_elements.t =
     set_draft None
   in
   let layout_field ~default f v = Option.fold ~none:default ~some:f (pager_layout_of_view v) in
-  let page_input ctx parent =
+  let page_input = Lui_elements.custom (fun ctx parent ->
     let node =
-      (Ui_parts.string_prop Lui_protocol.FontSize ~value:"11px"
+      Lui_elements.mount ctx ?parent (Ui_parts.string_prop Lui_protocol.FontSize ~value:"11px"
          (Ui_components.input ~key:"pdf-page-input"
             ~accessibility_identifier:"native-pdf-page-input"
             ~label:(I18n.t "pdf/go-to-page") ~width:34 ~height:22
@@ -964,12 +964,11 @@ let pager_el source : Lui_elements.t =
                      | None -> string_of_int (min page layout.page_count))
                 | _ -> "") source draft_s)
             ~on_input ~on_submit:submit []))
-        ctx parent
     in
     input_node := node;
-    node
+    node)
   in
-  (Ui_components.with_props [ Ui_components.Prop.position `absolute ]
+  Lui_elements.mount context ?parent (Ui_components.with_props [ Ui_components.Prop.position `absolute ]
      (Ui_parts.float_prop Lui_protocol.InsetTop
         ~value:(reactive (layout_field ~default:0. (fun layout -> float layout.top)) source)
         (Ui_parts.float_prop Lui_protocol.InsetRight
@@ -979,8 +978,7 @@ let pager_el source : Lui_elements.t =
               [ page_input
               ; text ~key:"pdf-page-count" ~font_size:"11px"
                   ~value:(reactive (layout_field ~default:"" (fun layout -> "/ " ^ string_of_int layout.page_count)) source)
-                  [] ]))))
-    context parent
+                  [] ])))))
 
 let bounds_of_view = function
   | Some { panel = (Finder (bounds, _) | Outline (bounds, _)); _ } -> bounds
@@ -1050,7 +1048,7 @@ let finder_el source =
 let rec bookmark_rows depth bookmarks =
   List.mapi
     (fun index bookmark ->
-      fun context parent ->
+      Lui_elements.custom (fun context parent ->
         let open Lui_elements in
         let expanded = Signal.state context.Lui_ui.ui_scheduler false in
         let expanded_s = Signal.value expanded in
@@ -1072,11 +1070,11 @@ let rec bookmark_rows depth bookmarks =
                 ~on_press:(fun () -> goto_bookmark target) []
           | None -> text ~key:"title" ~padding_horizontal:4 ~font_size:"12px" ~value:bookmark.title []
         in
-        column ~key:(string_of_int index)
+        Lui_elements.mount context ?parent (column ~key:(string_of_int index)
           [ row ~cross:`center ~margin_left:(min 128 (depth * 14)) [ arrow; title ]
           ; if_ ~test:expanded_s
               (column ~key:"children" (bookmark_rows (depth + 1) bookmark.children))
-          ] context parent)
+          ])))
     bookmarks
 
 let highlight_outline_items view_s =
@@ -1149,7 +1147,7 @@ let outline_el source bookmarks =
     ]
 
 let viewer_el ~toolbar_left : Lui_elements.t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let view_s = view_signal context in
   (reactive (fun ao ->
       match ao with
@@ -1190,16 +1188,14 @@ let viewer_el ~toolbar_left : Lui_elements.t =
                 | `Finder -> finder_el view_s
                 | `Outline bookmarks -> outline_el view_s bookmarks)
                 view_s
-            ]) (asset_signal context))
-    context parent
+            ]) (asset_signal context)))
 
 let container_el ~key ~id ~toolbar_left : Lui_elements.t =
- fun context ->
-  (Lui_elements.column ~key ~accessibility_identifier:id
+  Lui_elements.scoped (fun context ->
+    Lui_elements.column ~key ~accessibility_identifier:id
      ~grow:(reactive (fun ao -> if Option.is_some ao then (if popout_mode () then 1. else 0.72) else 0.)
               (asset_signal context))
      [ viewer_el ~toolbar_left ])
-    context
 
 let install () =
   Pdf_assets.set_open_pdf_file_in_new_window_hook open_pdf_file_in_new_window;

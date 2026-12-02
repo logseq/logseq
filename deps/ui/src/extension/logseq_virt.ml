@@ -68,7 +68,7 @@ let register registry =
 (* -- emit -- *)
 
 let emit ?key ~role ~props ~signal_props children : Lui_elements.t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   let node = Lui_ui.extension context identifier in
   Option.iter (Lui_ui.key context node) key;
   Lui_ui.extension_property context node "role" (StringValue role);
@@ -85,7 +85,7 @@ let emit ?key ~role ~props ~signal_props children : Lui_elements.t =
    | Some p -> Lui_ui.append context p node
    | None -> ());
   Lui_elements.mount_children context node children;
-  node
+  node)
 
 let data_attr_props attrs =
   if attrs = [] then []
