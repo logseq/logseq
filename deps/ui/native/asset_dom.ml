@@ -617,7 +617,8 @@ let video_speed_button ~disabled_signal ~rate ~set_rate =
     [ Lui_elements.menu_trigger ~key:"playback-speed"
        ~label:(I18n.t "asset/playback-speed") ~foreground:"#fff"
        ~icon:(`app "gauge") ~disabled_signal
-       (Ui_components.dropdown_menu ~min_width:88 items) ]
+       (Ui_components.dropdown_menu ~min_width:88
+          ~foreground:"hsl(var(--popover-foreground))" items) ]
 
 let open_video_fullscreen ~id ~source ~label ~mute ~speed =
   let surface =
