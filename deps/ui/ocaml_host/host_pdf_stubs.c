@@ -114,6 +114,8 @@ typedef struct {
   int (*page_size)(void *, int, double *, double *);
   void *(*load_page)(void *, int);
   void (*close_page)(void *);
+  int (*get_rotation)(void *);
+  void (*set_rotation)(void *, int);
   void *(*bitmap_create)(int, int, int, void *, int);
   void (*bitmap_fill)(void *, int, int, int, int, unsigned long);
   void (*render)(void *, void *, int, int, int, int, int, int);
@@ -212,6 +214,8 @@ static int pdfium_load(void) {
   PDFIUM_SYM(page_size, "FPDF_GetPageSizeByIndex");
   PDFIUM_SYM(load_page, "FPDF_LoadPage");
   PDFIUM_SYM(close_page, "FPDF_ClosePage");
+  PDFIUM_SYM(get_rotation, "FPDFPage_GetRotation");
+  PDFIUM_SYM(set_rotation, "FPDFPage_SetRotation");
   PDFIUM_SYM(bitmap_create, "FPDFBitmap_CreateEx");
   PDFIUM_SYM(bitmap_fill, "FPDFBitmap_FillRect");
   PDFIUM_SYM(render, "FPDF_RenderPageBitmap");
@@ -565,7 +569,13 @@ static value pdfium_selection(void *doc, int page_index, const host_point_t *fir
   if (!doc || !pdfium_load()) caml_invalid_argument("PDF document is unavailable");
   void *page = pdfium.load_page(doc, page_index);
   if (!page) caml_invalid_argument("PDF page is unavailable");
+  /* PDFium orders its text page using the display transform at load time.
+     Index the unrotated text, then restore the page's display geometry
+     before converting the drag points and highlight rectangles. */
+  int rotation = pdfium.get_rotation(page);
+  if (rotation > 0) pdfium.set_rotation(page, 0);
   void *textpage = pdfium.text_load(page);
+  if (rotation > 0) pdfium.set_rotation(page, rotation);
   if (!textpage) {
     pdfium.close_page(page);
     caml_failwith("PDF text page is unavailable");
