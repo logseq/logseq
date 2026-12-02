@@ -60,9 +60,32 @@ static host_rect_t pdf_rect1id(id obj, const char *name, id arg) {
 #endif
 }
 
-static host_point_t pdfkit_page_point(host_rect_t crop, host_point_t point) {
-  return (host_point_t){crop.origin.x + point.x * crop.size.width,
-                        crop.origin.y + (1 - point.y) * crop.size.height};
+typedef struct { CGSize size; CGAffineTransform transform; } pdfkit_display;
+
+static pdfkit_display pdfkit_page_display(id page) {
+  host_rect_t crop = pdf_rect1long(page, "boundsForBox:", 1);
+#if defined(__x86_64__)
+  CGAffineTransform transform = ((CGAffineTransform (*)(id, SEL, long))objc_msgSend_stret)(
+      page, pdf_sel("transformForBox:"), 1);
+#else
+  CGAffineTransform transform = ((CGAffineTransform (*)(id, SEL, long))objc_msgSend)(
+      page, pdf_sel("transformForBox:"), 1);
+#endif
+  CGRect bounds = CGRectMake(crop.origin.x, crop.origin.y, crop.size.width, crop.size.height);
+  return (pdfkit_display){CGRectApplyAffineTransform(bounds, transform).size, transform};
+}
+
+static host_point_t pdfkit_page_point(pdfkit_display display, host_point_t point) {
+  /* The viewer uses top-left coordinates in the rotated crop. */
+  CGPoint viewport = CGPointMake(point.x * display.size.width, (1 - point.y) * display.size.height);
+  CGPoint page = CGPointApplyAffineTransform(viewport, CGAffineTransformInvert(display.transform));
+  return (host_point_t){page.x, page.y};
+}
+
+static CGRect pdfkit_display_rect(pdfkit_display display, host_rect_t rect) {
+  return CGRectApplyAffineTransform(
+      CGRectMake(rect.origin.x, rect.origin.y, rect.size.width, rect.size.height),
+      display.transform);
 }
 static id pdf_string(const char *utf8) {
   return ((id (*)(id, SEL, const char *))objc_msgSend)(
@@ -432,8 +455,8 @@ CAMLprim value logseq_pdf_page_size(value doc_v, value page_v) {
     id pool; pdf_autorelease_pool_open(&pool);
     id page = pdf_page(doc, Long_val(page_v));
     if (page) {
-      host_rect_t r = pdf_rect1long(page, "boundsForBox:", 1); /* crop box */
-      w = r.size.width; h = r.size.height;
+      CGSize display = pdfkit_page_display(page).size;
+      w = display.width; h = display.height;
     }
     pdf_autorelease_pool_close(pool);
   }
@@ -463,9 +486,9 @@ CAMLprim value logseq_pdf_render_ppm(value doc_v, value page_v, value scale_v) {
     pdf_autorelease_pool_close(pool);
     caml_invalid_argument("PDF page is unavailable");
   }
-  host_rect_t crop = pdf_rect1long(page, "boundsForBox:", 1);
-  size_t width = (size_t)(crop.size.width * scale + 0.5);
-  size_t height = (size_t)(crop.size.height * scale + 0.5);
+  CGSize display = pdfkit_page_display(page).size;
+  size_t width = (size_t)(display.width * scale + 0.5);
+  size_t height = (size_t)(display.height * scale + 0.5);
   if (width == 0 || height == 0 || width > 20000 || height > 20000) {
     pdf_autorelease_pool_close(pool);
     caml_invalid_argument("PDF raster size is invalid");
@@ -734,11 +757,10 @@ CAMLprim value logseq_pdf_selection_json(value doc_v, value page_v,
   if (!doc) caml_invalid_argument("PDF document is unavailable");
   id pool; pdf_autorelease_pool_open(&pool);
   id page = pdf_page(doc, Long_val(page_v));
-  host_rect_t crop = pdf_rect1long(page, "boundsForBox:", 1);
-  double pw = crop.size.width, ph = crop.size.height;
-  /* UI coordinates are top-left; PDF crop coordinates are bottom-left. */
-  host_point_t start = pdfkit_page_point(crop, first);
-  host_point_t end = pdfkit_page_point(crop, last);
+  pdfkit_display display = pdfkit_page_display(page);
+  double pw = display.size.width, ph = display.size.height;
+  host_point_t start = pdfkit_page_point(display, first);
+  host_point_t end = pdfkit_page_point(display, last);
   id selection = ((id (*)(id, SEL, host_point_t, host_point_t))objc_msgSend)(
       page, pdf_sel("selectionFromPoint:toPoint:"), start, end);
   const char *text = "";
@@ -764,13 +786,9 @@ CAMLprim value logseq_pdf_selection_json(value doc_v, value page_v,
   cur += snprintf(cur, rem, "null,\"rects\":["); rem = cap - (cur - json);
   for (unsigned long i = 0; i < count; i++) {
     id line = ((id (*)(id, SEL, unsigned long))objc_msgSend)(lines, pdf_sel("objectAtIndex:"), i);
-    host_rect_t r = pdf_rect1id(line, "boundsForPage:", page);
-    double lx1 = r.origin.x - crop.origin.x;
-    double lx2 = lx1 + r.size.width;
-    /* Convert each bottom-left PDF rect into top-left normalized coordinates. */
-    double ly1 = ph - ((r.origin.y - crop.origin.y) + r.size.height);
-    double ly2 = ly1 + r.size.height;
-    double nx1 = lx1 / pw, ny1 = ly1 / ph, nx2 = lx2 / pw, ny2 = ly2 / ph;
+    CGRect r = pdfkit_display_rect(display, pdf_rect1id(line, "boundsForPage:", page));
+    double nx1 = CGRectGetMinX(r) / pw, ny1 = 1. - CGRectGetMaxY(r) / ph;
+    double nx2 = CGRectGetMaxX(r) / pw, ny2 = 1. - CGRectGetMinY(r) / ph;
     if (nx2 <= nx1 || ny2 <= ny1) continue;
     if (!wrote_rects) { bx1 = nx1; by1 = ny1; bx2 = nx2; by2 = ny2; }
     else {
@@ -832,8 +850,8 @@ CAMLprim value logseq_pdf_selection_across_pages(value doc_v,
   if (!doc) caml_invalid_argument("PDF document is unavailable");
   id pool; pdf_autorelease_pool_open(&pool);
   id start_page = pdf_page(doc, first_page), end_page = pdf_page(doc, last_page);
-  host_point_t start = pdfkit_page_point(pdf_rect1long(start_page, "boundsForBox:", 1), first);
-  host_point_t end = pdfkit_page_point(pdf_rect1long(end_page, "boundsForBox:", 1), last);
+  host_point_t start = pdfkit_page_point(pdfkit_page_display(start_page), first);
+  host_point_t end = pdfkit_page_point(pdfkit_page_display(end_page), last);
   id selection = ((id (*)(id, SEL, id, host_point_t, id, host_point_t))objc_msgSend)(
       doc, pdf_sel("selectionFromPage:atPoint:toPage:atPoint:"), start_page, start, end_page, end);
   id string = selection ? pdf_id0(selection, "string") : nil;
@@ -867,11 +885,6 @@ static value pdf_rect_cons(value tail, double x1, double y1, double x2, double y
 
 #if defined(__APPLE__)
 typedef struct { unsigned long location, length; } pdf_range;
-
-static CGAffineTransform pdf_display_transform(host_rect_t crop, CGPDFPageRef cg_page) {
-  return CGPDFPageGetDrawingTransform(cg_page, kCGPDFCropBox,
-      CGRectMake(0, 0, crop.size.width, crop.size.height), 0, false);
-}
 #endif
 
 /* A list of matches, each containing display-space rectangles. Results are
@@ -885,13 +898,12 @@ CAMLprim value logseq_pdf_search_page(value doc_v, value page_v, value query_v, 
   id pool; pdf_autorelease_pool_open(&pool);
   id page = pdf_page(doc, Long_val(page_v));
   id text = page ? pdf_id0(page, "string") : nil;
-  CGPDFPageRef cg_page = page ? (CGPDFPageRef)pdf_id0(page, "pageRef") : NULL;
   CFStringRef query = CFStringCreateWithBytes(kCFAllocatorDefault,
       (const UInt8 *)String_val(query_v), caml_string_length(query_v) - 2,
       kCFStringEncodingUTF16LE, false);
-  if (text && cg_page && query) {
-    host_rect_t crop = pdf_rect1long(page, "boundsForBox:", 1);
-    CGAffineTransform transform = pdf_display_transform(crop, cg_page);
+  if (text && query) {
+    pdfkit_display display = pdfkit_page_display(page);
+    double pw = display.size.width, ph = display.size.height;
     unsigned long len = pdf_ulong0(text, "length");
     /* NSString NSDiacriticInsensitiveSearch and NSCaseInsensitiveSearch. */
     unsigned long options = 128 | (Bool_val(case_v) ? 0 : 1);
@@ -910,12 +922,10 @@ CAMLprim value logseq_pdf_search_page(value doc_v, value page_v, value query_v, 
       for (unsigned long i = 0; i < (count ? count : 1); i++) {
         id line = count ? ((id (*)(id, SEL, unsigned long))objc_msgSend)(
             lines, pdf_sel("objectAtIndex:"), i) : selection;
-        host_rect_t box = pdf_rect1id(line, "boundsForPage:", page);
-        CGRect display = CGRectApplyAffineTransform(
-            CGRectMake(box.origin.x, box.origin.y, box.size.width, box.size.height), transform);
+        CGRect r = pdfkit_display_rect(display, pdf_rect1id(line, "boundsForPage:", page));
         rects = pdf_rect_cons(rects,
-            CGRectGetMinX(display) / crop.size.width, 1. - CGRectGetMaxY(display) / crop.size.height,
-            CGRectGetMaxX(display) / crop.size.width, 1. - CGRectGetMinY(display) / crop.size.height);
+            CGRectGetMinX(r) / pw, 1. - CGRectGetMaxY(r) / ph,
+            CGRectGetMaxX(r) / pw, 1. - CGRectGetMinY(r) / ph);
       }
       matches = pdf_cons(rects, matches);
     }
@@ -989,15 +999,13 @@ static value pdf_outline_children(id doc, id parent, unsigned depth) {
       unsigned long index = ((unsigned long (*)(id, SEL, id))objc_msgSend)(
           doc, pdf_sel("indexForPage:"), page);
       if (index < pdf_ulong0(doc, "pageCount")) {
-        host_rect_t crop = pdf_rect1long(page, "boundsForBox:", 1);
-        CGPDFPageRef cg_page = (CGPDFPageRef)pdf_id0(page, "pageRef");
         host_point_t point = ((host_point_t (*)(id, SEL))objc_msgSend)(destination, pdf_sel("point"));
         double x = 0., y = 0.;
-        if (cg_page && fabs(point.x) < 1e12 && fabs(point.y) < 1e12) {
-          CGPoint display = CGPointApplyAffineTransform(CGPointMake(point.x, point.y),
-              pdf_display_transform(crop, cg_page));
-          x = display.x / crop.size.width;
-          y = 1. - display.y / crop.size.height;
+        if (fabs(point.x) < 1e12 && fabs(point.y) < 1e12) {
+          pdfkit_display display = pdfkit_page_display(page);
+          CGPoint viewport = CGPointApplyAffineTransform(CGPointMake(point.x, point.y), display.transform);
+          x = viewport.x / display.size.width;
+          y = 1. - viewport.y / display.size.height;
         }
         dest = pdf_destination((long)index + 1, x, y);
       }
