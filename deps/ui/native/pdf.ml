@@ -790,10 +790,17 @@ let on_dom_event name payload =
            persist_page ~scroll:true (int_of_float page)
        | _ -> ())
   | "pdf-metadata" ->
-      (match Option.bind (jobj j "rows") J.decodeObject with
+      (match Option.bind (jobj j "rows") J.decodeArray with
        | Some fields ->
            let rows =
-             Js.Dict.entries fields |> Array.to_list
+             fields |> Array.to_list
+             |> List.filter_map (fun entry ->
+                  match J.decodeArray entry with
+                  | Some pair when Array.length pair = 2 -> (
+                      match J.decodeString pair.(0) with
+                      | Some key -> Some (key, pair.(1))
+                      | None -> None)
+                  | _ -> None)
              |> List.map (fun (key, value) -> (key ^ "::", "  " ^ J.stringify value))
            in
            Dialogs_state.open_docinfo

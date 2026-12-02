@@ -1553,9 +1553,11 @@ let () =
   let webview_host_window =
     lazy (Lui_webview.host_of_sdl_window (Sdl.unsafe_ptr_of_window !win))
   in
+  let webview_zoom_shortcut = ref ignore in
   let webviews =
     Host_webviews.create
       { Host_webviews.host_window = (fun () -> Lazy.force webview_host_window)
+      ; on_zoom_shortcut = (fun shortcut -> !webview_zoom_shortcut shortcut)
       ; backing_scale = (fun () -> !backing_scale)
       ; clip_of = clip_scroll_frame
       ; occluded = webview_occluded }
@@ -2153,6 +2155,14 @@ let () =
       host_req_repaint := true
     end
   in
+  let apply_content_zoom = function
+    | `In -> set_content_zoom (!content_zoom *. 1.1)
+    | `Out -> set_content_zoom (!content_zoom /. 1.1)
+    | `Reset -> set_content_zoom 1.
+  in
+  webview_zoom_shortcut := (fun shortcut ->
+    if not (Keyboard_capture.active ()) && not (Atomic.get renderer_reload_pending)
+    then apply_content_zoom shortcut);
   let published_performance = ref None in
   (* Unchanged scene submissions can occupy the drawable an input frame needs.
      On slower displays, give the previous frame a refresh interval first. *)
@@ -3256,12 +3266,7 @@ let () =
     in
     (match zoom_key with
      | Some direction when not recording ->
-         if down && not repeat then
-           set_content_zoom
-             (match direction with
-              | `In -> !content_zoom *. 1.1
-              | `Out -> !content_zoom /. 1.1
-              | `Reset -> 1.)
+         if down && not repeat then apply_content_zoom direction
      | _ ->
     dbg "dom key down=%b key=%s target=%d identifier=%s" down (dom_key scancode) target
       (Option.value (Lui_store.string_prop store target "accessibility-identifier") ~default:"-");
@@ -3580,9 +3585,9 @@ let () =
     | 23 -> Native_embed.platform_event "menu-toggle-wide-mode\n{}"
     | 24 ->
       Native_embed.platform_event "menu-open-settings\n{\"tab\":\"keymap\"}"
-    | 25 -> set_content_zoom (!content_zoom *. 1.1)
-    | 26 -> set_content_zoom (!content_zoom /. 1.1)
-    | 27 -> set_content_zoom 1.
+    | 25 -> apply_content_zoom `In
+    | 26 -> apply_content_zoom `Out
+    | 27 -> apply_content_zoom `Reset
     | _ -> ()
   in
   Callback.register "ocaml_host_menu_command" menu_command;

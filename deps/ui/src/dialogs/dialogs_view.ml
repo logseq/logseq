@@ -220,9 +220,11 @@ let docinfo_view (di : Dialogs_state.docinfo) : t =
                 [ column ~key:"di-it" ~style_class:"inner-text" ~gap:0
                     (List.mapi
                        (fun i (k, v) ->
-                         box ~key:("di-r" ^ string_of_int i)
-                           [ text ~key:"k" ~as_:`Strong ~value:k []
-                           ; text ~key:"v" ~as_:`I ~value:v [] ])
+                         Ui_components.with_props
+                           [ Ui_components.Prop.flex_wrap `wrap ]
+                           (row ~key:("di-r" ^ string_of_int i) ~gap:0 ~cross:`start
+                              [ text ~key:"k" ~as_:`Strong ~value:k []
+                              ; text ~key:"v" ~as_:`I ~value:v ~grow:1. ~min_width:0 [] ]))
                        di.di_rows)
                 ; row ~key:"di-f" ~main:`center ~cross:`center
                     [ Ui_components.button ~key:"di-copy"
