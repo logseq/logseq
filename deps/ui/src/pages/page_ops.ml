@@ -120,7 +120,7 @@ let rename ?(finish_title_edit = fun _ -> None) ?(after_refresh = fun () -> ())
       let* accepted =
         match on_rejected with
         | None -> completed
-        | Some notify -> Worker_client.recover_validation_error (fun _ ->
+        | Some notify -> Worker_client.recover_validation_error (fun () ->
             notify title;
             Js.Promise.resolve false) completed
       in

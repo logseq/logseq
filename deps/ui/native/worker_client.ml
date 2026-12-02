@@ -115,7 +115,7 @@ let invoke2 t name a b = invoke t name [ a; b ]
 
 let recover_validation_error recover promise =
   Js.Promise.catch (function
-    | Daemon_client.Validation_error message -> recover message
+    | Daemon_client.Validation_error _ -> recover ()
     | error -> Js.Promise.reject error) promise
 
 (* wired by the app layer at boot *)

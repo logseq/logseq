@@ -818,7 +818,7 @@ let post_invoke (base_url : string) (name : string) (args : Wire.t list)
              let detail = "db-worker daemon " ^ name ^ ": " ^ message in
              Host.enqueue (fun () ->
                  match field "code" with
-                 | Some "validation-error" -> reject (Validation_error message)
+                 | Some "validation-error" -> reject (Validation_error detail)
                  | Some "graph-download-in-progress" ->
                      resolve (download_error "graph-download-in-progress")
                  | _ -> reject (Failure detail))

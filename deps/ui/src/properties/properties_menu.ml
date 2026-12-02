@@ -574,9 +574,9 @@ let choices_pane_view m ~set_pane ~close : t =
                    if is_default then D.remove_block_property ~block_uuid:pu ~ident
                    else D.set_block_property ~block_uuid:pu ~ident ~value:(W.Int cid)
                  in
-                 ignore (Worker_client.recover_validation_error (fun message ->
-                   S.toast_error message;
-                   Js.Promise.resolve W.Nil) write);
+                 (* The worker broadcasts the localized validation toast. *)
+                 ignore (Worker_client.recover_validation_error
+                   (fun () -> Js.Promise.resolve W.Nil) write);
                  close ())
                []
            ]
