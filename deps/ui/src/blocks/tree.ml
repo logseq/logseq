@@ -281,11 +281,12 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
          | None -> false)
     | None -> S.has_siblings_on_both_sides ~scope uuid
   in
+  let heading = block_heading_lvl b in
   let heading_attrs =
     ( "data-has-children"
     , string_of_bool (b.block_children <> []) )
     ::
-    (match block_heading_lvl b with
+    (match heading with
     | Some lvl -> [ ("data-heading", string_of_int lvl) ]
     | None -> [])
   in
@@ -485,14 +486,21 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
                          ()))
                 ]))
   in
+  (* Native ignores the browser's relative top offset. Paired margins
+     shift the H2 controls and their hit targets within the same row space. *)
+  let h2_offset =
+    if heading = Some 2 && Ui_services.env_native_block_controls ()
+    then Some 10 else None
+  in
   (row ~key:("ctrlw-" ^ uuid) ~height:24 ~cross:`center
+    ?margin_top:h2_offset ?margin_bottom:(Option.map Int.neg h2_offset)
     ~style_class:"block-control-wrap"
     ~data_attrs:
       (heading_attrs
       @ [ ( "style"
           , "position:relative"
             ^
-            match block_heading_lvl b with
+            match heading with
             | Some 1 -> ";top:1rem"
             | Some 2 -> ";top:0.625rem"
             | _ -> "" )
