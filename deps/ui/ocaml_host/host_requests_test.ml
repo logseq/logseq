@@ -4176,9 +4176,11 @@ let () =
           (if consumed then [fun _ ->
             apply_input (Edit_input.Key (Edit_model.key_ev name, false));
             Platform.request_prevent ()] else []);
-        ignore (Native_embed.keyboard_event next
+        let prevented, _ = Native_embed.keyboard_event next
           (Printf.sprintf "{\"nodeId\":%d,\"key\":\"%s\"}" next name)
-          (Printf.sprintf "{\"key\":\"%s\"}" name));
+          (Printf.sprintf "{\"key\":\"%s\"}" name) in
+        check "The keyboard transaction must return document cancellation"
+          (prevented = consumed);
         check (name ^ " must be delivered exactly once") (!received=before+1);
         check (name ^ " must edit exactly one character")
           ((!current_model).Edit_model.source=expected_source
@@ -12548,8 +12550,9 @@ let () = with_test_entry (fun () ->
               let column : Views_state.column = {c_id="logseq.property/priority";
                 c_name="Priority";c_type="default";c_prop=Some property;
                 c_disable_hide=false;c_many=false} in
-              Views_table.cell_el inst ~row_uuid:"empty-property-owner"
-                ~blk:(map ["db/id",Wire.Int 100;"logseq.property/priority",value]) column
+              let blk = map ["db/id",Wire.Int 100;"logseq.property/priority",value] in
+              let item = Signal.constant context.Lui_ui.ui_scheduler ("empty-property-owner", blk) in
+              Views_table.item_cell ~reuse:false ~group_key:None inst item column
             else Properties_value.view ~hover:None
               {owner_key="empty-property-panel";jump_owner=Jump_state.owner ~scope:"main" ~container:("empty-property-panel");block_uuid="empty-property-owner";
                block_id=Some 100;refresh=(fun () -> ());is_page=false;class_schema=false}

@@ -403,6 +403,8 @@ type dom = {
   (* Synchronous confirm dialog; false on hosts without one. *)
   scroll_row_into_view : scroller:el -> row:el -> unit;
   (* Keep [row] visible inside [scroller] (autocomplete menus). *)
+  scroll_table_cell_into_view : el -> unit;
+  (* Reveal an unpinned cell reached by directional table navigation. *)
   ensure_fixups : unit -> unit;
   (* Register DOM content fixups (hidden delimiters, internal attrs) —
      a no-op on hosts that render source directly. *)
@@ -589,6 +591,8 @@ let dom_open_dialog name = (get ()).dom.open_dialog name
 let dom_confirm msg = (get ()).dom.confirm msg
 let dom_scroll_row_into_view ~scroller ~row =
   (get ()).dom.scroll_row_into_view ~scroller ~row
+let dom_scroll_table_cell_into_view cell =
+  (get ()).dom.scroll_table_cell_into_view cell
 let dom_ensure_fixups () = (get ()).dom.ensure_fixups ()
 let dom_selected_block_uuids () = (get ()).dom.selected_block_uuids ()
 

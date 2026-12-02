@@ -2039,7 +2039,7 @@ and try_match ~find ~refs ~self ~table s i :
 and try_inline ~find ~refs ~self ~table s i =
   match s.[i] with
   | '[' -> try_bracket ~find ~refs ~self ~table s i
-  | '#' -> try_hash ~refs ~self s i
+  | '#' -> try_hash ~refs ~self ~table s i
   | '(' -> try_paren s i
   | '!' -> try_image s i
   | '`' -> try_code s i
@@ -2222,15 +2222,18 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
           children)
     (Signal.value st)))
 
-(* #[[uuid]] — same lazy resolution, rendered as a .tag anchor *)
-and resolved_tag_ref ~refs ~self uuid : t =
+(* Table titles display resolved tags as text, like master, while
+   inline tags in blocks remain links. *)
+and resolved_tag_ref ~refs ~self ?(table = false) uuid : t =
  Lui_elements.scoped (fun context ->
   ignore (refs, self);
   let st =
     uuid_meta_state context uuid ~fallback:(plain_ref_meta uuid false false) ()
   in
   let title_sig = (Signal.value st) in
-  (Ui_components.tag_link_appearance ~in_block:true (Ui_components.with_props
+  if table then
+    text ~value:(reactive (fun meta -> "#" ^ meta.title) title_sig) []
+  else Ui_components.tag_link_appearance ~in_block:true (Ui_components.with_props
      [ Ui_components.Prop.position `relative ]
      (link ~url:"#" ~target:`self_ ~style_class:"tag"
     ~data_attrs:
@@ -2240,7 +2243,7 @@ and resolved_tag_ref ~refs ~self uuid : t =
            ; ("data-ref", String.lowercase_ascii n) ])
          title_sig)
     [ text ~value:(reactive (fun meta -> "#" ^ meta.title) title_sig)
-        ~foreground:Ui_components.tag_link_foreground [] ]))))
+        ~foreground:Ui_components.tag_link_foreground [] ])))
 
 and macro_warning_el value =
   (* cljs emits div.warning: a block box even inside inline title flow.
@@ -2485,21 +2488,21 @@ and try_hiccup ~refs ~self s i =
   | _ -> None
 
 (* #[[page]] / #tag *)
-
-(* #[[page]] / #tag *)
-and try_hash ~refs ~self s i =
+and try_hash ~refs ~self ~table s i =
   if Str_util.starts_at s i "#[[" then
     match find_sub s (i + 3) "]]" with
     | j when j > i + 3 ->
         let inner = sub s (i + 3) (j - i - 3) in
         if Wire.is_uuid_string inner then
+          let tag = resolved_tag_ref ~refs ~self ~table inner in
           Some
-            ( preview_link (resolved_tag_ref ~refs ~self inner)
+            ( (if table then tag else preview_link tag)
             , j + 2 - i
             , Rs_atomic (inner, "ed-tag ed-tag-ref") )
         else
           Some
-            ( page_ref ~tag:true ~refs ~self ~table:false inner
+            ( (if table then text ~value:("#" ^ inner) []
+               else page_ref ~tag:true ~refs ~self inner)
             , j + 2 - i
             , Rs_atomic ("#" ^ inner, "ed-tag") )
     | _ -> None
@@ -2533,12 +2536,13 @@ and try_hash ~refs ~self s i =
         None
       else
         let name = sub raw 0 k in
-        let link : t =
-         Lui_elements.scoped (fun context ->
-          let st = name_uuid_state context name in
-          (page_link ~tag:true ~uuid_sig:(Signal.value st) name))
+        let tag =
+          if table then text ~value:("#" ^ name) []
+          else preview_link (Lui_elements.scoped (fun context ->
+            let st = name_uuid_state context name in
+            page_link ~tag:true ~uuid_sig:(Signal.value st) name))
         in
-        Some (preview_link link, k + 1, Rs_atomic ("#" ^ name, "ed-tag"))
+        Some (tag, k + 1, Rs_atomic ("#" ^ name, "ed-tag"))
 
 (* deprecated ((uuid)) block-ref form — cljs db-mode parses it to a
    Link/Block_ref but renders it back out as literal ((uuid)) text *)

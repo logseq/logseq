@@ -68,7 +68,8 @@ type vstate =
   ; table_selection_epoch : int
   ; table_action_pending : int option
   ; table_anchor : string option
-  ; table_cell_focus : (string * string) option
+  ; table_cell_focus : (string option * string * string) option
+    (* Group key, row UUID, column ID. A row can appear in multiple groups. *)
   ; table_resize : table_resize option
   ; hidden : Sset.t
   ; ordered : string list

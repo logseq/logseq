@@ -350,6 +350,7 @@ let run () =
          ; dispatch_json = (fun _ _ -> ())
          ; confirm = (fun _ -> false)
          ; scroll_row_into_view = (fun ~scroller:_ ~row:_ -> ())
+         ; scroll_table_cell_into_view = (fun _ -> ())
          ; ensure_fixups = (fun () -> ())
          ; selected_block_uuids = (fun () -> !uuids)
          })

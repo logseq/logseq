@@ -166,6 +166,7 @@ type view =
   ; filter : group_id option
   ; filter_results : group option
   ; recents : item list
+  ; files : item list
   ; edited : bool (* input was edited since open — cljs only loads the
                      filters group once :default refresh-results fires on
                      an input change, so a fresh-open blank palette shows
@@ -194,7 +195,7 @@ let initial_view =
   { open_ = false; input = ""; move_mode = false; groups = []
   ; filter_results = None
   ; expanded = []; hl = -1; mouse = false; filter = None
-  ; recents = []; edited = false; tip = 0; sidebar = false
+  ; recents = []; files = []; edited = false; tip = 0; sidebar = false
   ; persist = true }
 
 let latest_vs : view Signal.signal option ref = ref None
@@ -478,20 +479,35 @@ let filter_items () : item list =
     ; row G_files (svs.Svs.i18n "cmdk.filter/files") "file"
     ; row G_themes (svs.Svs.i18n "cmdk.filter/themes") "palette" ]
 
-(* cljs search/file-search on a db graph — the only :file/path entity is
-   logseq/config.edn; fuzzy-match like cljs (clean-str + limit 99) *)
-let known_files = [ "logseq/config.edn" ]
-
-let file_items q : item list =
+let file_items paths q : item list =
   let svs = services () in
-  if svs.Svs.publishing () || String.trim q = "" then []
+  if svs.Svs.publishing () || String.trim (Fuzzy.clean_str q) = "" then []
   else
-    svs.Svs.fuzzy_search ~extract:(fun f -> f) ~limit:99 known_files q
-    |> List.map (fun f ->
-           { ikey = "file-" ^ f; idx = -1; gid = G_files; ititle = f
+    let paths = List.filter (fun path ->
+        match String.lowercase_ascii (Filename.extension path) with
+        | ".md" | ".markdown" -> false
+        | _ -> true) paths
+    in
+    svs.Svs.fuzzy_search ~extract:(fun path -> path) ~limit:99 paths q
+    |> List.map (fun path ->
+           { ikey = "file-" ^ path; idx = -1; gid = G_files; ititle = path
            ; info = None; header = None; iicon = Some (Node_icon.tabler "file"); inline_icon = None; isc = ""
-           ; ibadge = No_badge; act = Open_file f
+           ; ibadge = No_badge; act = Open_file path
            ; ihl = false; imouse = false; iq = "" })
+
+let search_files (svs : Svs.t) repo q : item list Ui_task.t =
+  if svs.Svs.publishing () || String.trim (Fuzzy.clean_str q) = "" then
+    Ui_task.resolve []
+  else
+    let* result =
+      svs.Svs.invoke "thread-api/q"
+        [ Wire.String repo
+        ; Wire.Array
+            [ Wire.String "[:find [?path ...] :where [?file :file/path ?path]]" ]
+        ]
+    in
+    let paths = Wire.elems result |> List.rev |> List.filter_map Wire.as_string in
+    Ui_task.resolve (file_items paths q)
 
 let str_field w k = Wire.map_get_string w k
 
@@ -822,7 +838,7 @@ let search_groups ?(source_rows = []) v q rows total =
     ; gfilter_active = false }
   in
   let files_g () =
-    let items = file_items q in
+    let items = v.files in
     { gid = G_files; gtitle = svs.Svs.i18n "cmdk.group/files"
     ; gitems = items; gtotal = List.length items
     ; glimit = 5; gexpanded = List.mem G_files v.expanded
@@ -905,13 +921,14 @@ let group_order ?(source_rows = []) v q rows total =
   search_groups ~source_rows v q rows total
   |> visible_groups v |> insert_create_after_first_match
 
-let apply_results ?(source_rows = []) ?(keep_highlight = false)
+let apply_results ?(source_rows = []) ?files ?(keep_highlight = false)
     st q move_mode expanded rows total =
   ignore move_mode;
   ignore expanded;
   set_in st (fun v ->
       if v.input <> q then v (* stale — input moved on *)
       else
+        let v = { v with files = Option.value files ~default:v.files } in
         let () = st.source_rows := source_rows in
         let () = st.source_total := total in
         let () = st.source_query := q in
@@ -952,10 +969,18 @@ let refresh ?(clear = true) st =
   let gen = Ui_effect.issue st.req in
   (* commands/filters are local — apply them synchronously so a hanging
      worker query (e.g. repo mid-transition) can't leave stale groups *)
-  if clear then apply_results st v.input v.move_mode v.expanded [] 0;
+  if clear then apply_results ~files:[] st v.input v.move_mode v.expanded [] 0;
   match st.svs.Svs.repo () with
   | None -> ()
   | Some repo ->
+      let files =
+        match v.filter with
+        | None | Some G_files ->
+            Ui_task.catch (search_files st.svs repo v.input) (fun e ->
+                st.svs.Svs.console_error "cmdk file search failed" e;
+                Ui_task.resolve [])
+        | Some _ -> Ui_task.resolve []
+      in
       ignore
         ((let* (source_rows, total) =
            if String.trim v.input = "" then Ui_task.resolve ([], 0)
@@ -986,10 +1011,11 @@ let refresh ?(clear = true) st =
            | Some G_codes -> search_rows ~code_only:true st.svs repo v.input false 20
            | _ -> search_rows st.svs repo v.input v.move_mode (nodes_limit v.move_mode v.expanded)
          in
+         let* files = files in
          let source_rows = List.filter (keep_cmdk_row v.input) source_rows in
          let rows = List.mapi (fun i row -> item_of_row row i) source_rows in
          if Ui_effect.is_current st.req gen && st.svs.Svs.repo () = Some repo then
-           apply_results ~source_rows st v.input v.move_mode v.expanded rows total;
+           apply_results ~source_rows ~files st v.input v.move_mode v.expanded rows total;
          Ui_task.resolve ())  |> fun t -> Ui_task.catch t (fun e ->
                 st.svs.Svs.console_error "cmdk search failed" e;
                 Ui_task.resolve ()))
@@ -1192,7 +1218,7 @@ let open_palette ?(move = false) st =
   let tip = if svs.Svs.random () < 0.5 then 0 else 1 in
   let saved = if move then None else load_last_search svs in
   set_in st (fun v ->
-          { v with groups = []; hl = -1; recents = []
+          { v with groups = []; hl = -1; recents = []; files = []
           ; input = (match saved with Some (q, _) -> q | None -> "")
           ; move_mode = move
           ; mouse = false

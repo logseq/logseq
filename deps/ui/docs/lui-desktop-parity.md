@@ -159,12 +159,35 @@ offset. Grouped tables share a trigger key across groups, so opening
 Unset property can render a chooser in each group. The original shared
 Web source also mounts those triggers with the same key.
 
-Grouped sequential keyboard focus can still move to a link occluded by
-pinned cells. Both native and current Chromium Web reproduced this at
-+220 with the unpinned `#StickyFixture` link behind pinned `PinCode`. Scrolling
-left revealed the same focus. Master rendered that text as a non-focusable
-span, and ArrowRight from PinCode to Name moved the scroll position from
-220 to 0. The table change uses the existing focus behavior.
+In grouped tables, the macOS SDL3/Metal and Chromium baselines put Tab
+focus on the Name cell's `#StickyFixture` title link behind pinned PinCode
+at +220. Master showed the tag as text and ArrowRight from PinCode to
+Name moved the offset from 220 to 0. The shared table title renderer now
+shows the tag as text. The Tags property chip remains a link, including
+when occluded, as in master. On the candidate, Tab from a checked row
+checkbox focused PinCode at +220. ArrowRight focused and revealed Name
+at 0, and ArrowLeft returned to PinCode at 0. Both runtimes showed a focus
+ring that cleared when focus moved to a nested control. Pinned columns
+retained their positions. The outer vertical position stayed at 0 during
+the reveal.
+
+At an intermediate offset, the reviewed Chromium build focused Name
+while the left 160 CSS px of the cell stayed behind PinCode. The
+horizontal reveal now uses the right edge of the pinned strip. Chromium
+at +160 px and signed macOS SDL3/Metal at +176 pt both moved Name into
+the visible area and showed its focus ring. The native outer scroll
+offset stayed at +35 pt. A second fixture put the same row in the
+StickyFixture and Comment groups. On the reviewed build, ArrowRight
+from Comment focused Name in StickyFixture. Both corrected runtimes
+focused the Name cell in Comment. This matches master's lookup of
+adjacent cells within the current rendered row.
+
+Flat table body columns move with the row. When their pinned strip
+reached the right edge of a narrow scrollport, the reviewed native
+build focused Name but left the cell fully clipped. Master Nightly and
+current Chromium both scrolled to show the focused cell. The corrected
+signed macOS SDL3/Metal and Chromium builds reveal Name on ArrowRight
+and PinCode on ArrowLeft in this narrow flat table.
 
 ### Other confirmed gaps
 
@@ -783,6 +806,7 @@ Uncertain or caveated:
 
 - Property value commit/display feedback is confusing in both apps; the value eventually appeared, but the exact commit timing/gesture needs product-level UX review. Named property picker anchoring is fixed in this branch: native waits for asynchronous block measurement before choosing the picker position, so priority/status pickers open below the block like web instead of falling back to a centered modal. Real macOS validation passed for anchored priority selection and preserved the generic centered Add Property dialog.
 - Search palette footer text may differ because tips are randomized per mount; do not treat the original footer-text difference as a defect without a controlled comparison.
+- The sampled dark Chromium master search row applies 0.6 opacity to the whole row. Current Web and native render the row at full opacity. The search selection color comparison uses current Web's rendered colors.
 - `Copy page URL` remains desktop-only and copies the internal graph/page URL rather than a published public URL.
 - Quick-add focus/draft edge case after closing Help while quick add was open remains low-confidence and convoluted.
 - The web run exposed a separate modal-close regression: after closing quick add with Escape, an inert/invisible layer appeared to intercept sidebar clicks until reload. This is a web issue, not a native parity gap.
@@ -817,6 +841,13 @@ Follow-up runtime results:
 
 ## Recent follow-up fixes
 
+- Native Cmd+K keyboard activation now matches master's reviewed core flow. Enter opens the highlighted result, Shift+Enter opens it in the sidebar, modified Enter keeps search-sidebar behavior, and staged Escape clears state before closing. Result navigation also waits for nonzero target geometry before revealing a block, and a restored query is selected so typing replaces it. Signed macOS validation covered Enter, pointer activation, offscreen block reveal/selection, Shift+Enter, Cmd+Enter, and staged Escape. Merged in [#14568](https://github.com/logseq/logseq/pull/14568), [#14570](https://github.com/logseq/logseq/pull/14570), and [#14574](https://github.com/logseq/logseq/pull/14574).
+- Keyboard deletion or cutting of selected blocks now opens the previous visible block at its end, matching master. Single-block bullet-menu Delete and Cut intentionally keep the previous block in read mode, also matching master. Merged in [#14569](https://github.com/logseq/logseq/pull/14569).
+- Readonly double/triple clicks that arrive while native is replacing the block with its editor surface are replayed at the resolved caret. Real Linux validation covered word selection across hidden markup, moved multi-clicks, triple-click line selection, and ordinary single-click caret placement. Merged in [#14554](https://github.com/logseq/logseq/pull/14554).
+- Windows bitmap-only clipboard data, including Print Screen's `CF_BITMAP`, is converted through WIC and pasted as a graph PNG while registered PNG bytes keep priority. Packaged Windows validation showed pixel-identical paste and cold-restart persistence. Linux system appearance now follows the desktop color scheme, and the Linux window icon uses the existing libpng decoder so it works with SDL 3.2 and 3.4. Merged in [#14571](https://github.com/logseq/logseq/pull/14571), [#14563](https://github.com/logseq/logseq/pull/14563), and [#14573](https://github.com/logseq/logseq/pull/14573).
+- PDF text selection remains active when the automatic selection menu is disabled, and pressing the PDF surface releases text-field focus so Cmd+C copies the selection. Signed macOS validation matched hosted master copy behavior after a Finder-populated drag; Escape intentionally clears native selection while master leaves it copyable. Merged in [#14575](https://github.com/logseq/logseq/pull/14575).
+- HTTPS audio players on macOS participate in keyboard focus and support the shared WebKit transport keys, including seeking and outline PageUp/PageDown scrolling. Signed macOS validation covered Tab/Shift+Tab, paused seeking, mouse seeking, and scrolling. Merged in [#14578](https://github.com/logseq/logseq/pull/14578).
+- Search and menu visual geometry now use Web-sized icons, correct shortcut-tip spacing, and typed 2px search-result horizontal insets. Signed Cocoa and Metal validation compared light/dark pixels and keyboard activation with Chromium Web. Merged in [#14576](https://github.com/logseq/logseq/pull/14576), [#14579](https://github.com/logseq/logseq/pull/14579), and [#14583](https://github.com/logseq/logseq/pull/14583).
 - macOS self-drawn asset players have a per-player **Mute** control. In Chromium, the same WAV and MP4 fixtures toggled `HTMLMediaElement.muted` while their clocks advanced, both on `refactor/lui` at `f1e0dd3471` and on master at `be949fe7b1`. Master's [audio and video control implementation](https://github.com/logseq/logseq/blob/be949fe7b1/src/main/frontend/components/block.cljs#L495-L546) was unchanged through `2ccc54b0c0`. The signed SDL3/Metal baseline at `f1e0dd3471` played the local MP4 and the WAV through its cleartext HTTP path with no mute action. The macOS fix adds a trailing accessible button. In the same fixture, mouse and keyboard activation changed each player's mute state independently while playback advanced, mute survived pause and resume, and seeking left mute state alone. Physical audio output and the local WAV engine could not be tested because the VM had no Core Audio output. The scope is mute and unmute on macOS. Browser volume sliders and Linux or Windows self-drawn player controls are outside this result.
 - Assets and Tasks navigation uses the `:block/uuid` of `:logseq.class/Asset` and `:logseq.class/Task`, matching [master's UUID routes](https://github.com/logseq/logseq/blob/be949fe7b1/src/main/frontend/components/left_sidebar.cljs#L342-L354). On `31ab0d60af`, both Chromium and macOS SDL3/Metal resolved the Assets click by title to the separate `:logseq.property/asset` entity. On macOS its **+ New** opened the property object's editor. With the fix, both apps opened the class pages and highlighted the corresponding sidebar items. On macOS, Assets **+ New** and ordinary `/upload` each opened the system file picker. The shared UI regression clicks both links and checks the resulting UUID routes.
 - Native table title drag selection now starts from the left padding. In a Task table Name cell on macOS SDL/Metal, the same drag left the selection collapsed on the baseline and selected from the first character after the fix. Native hit-path regression coverage passed at 1x and 2x. Merged in [#14257](https://github.com/logseq/logseq/pull/14257).
