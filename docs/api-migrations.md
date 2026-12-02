@@ -34,10 +34,22 @@ Clicking the drawn PDF surface clears focus from the page input so PDF
 keyboard shortcuts are available again.
 
 Settings opens the shared metadata dialog through `pdf-metadata`. The `rows`
-object contains available standard PDF Info fields, catalog language, file
-format version, and document flags. Native metadata resolves cross-reference
-streams compressed with FlateDecode and PNG prediction so it can retain Info
-dictionary order and look up indirect document flags.
+array contains the PDF format version, catalog language, and available Info
+values from the native PDF backend (PDFKit or PDFium). The native dialog and
+Copy all use the same fixed display order, with Info fields ordered Title,
+Author, Subject, Keywords, Creator, Producer, CreationDate, and ModDate.
+Consumers should look up rows by key. The PDF's Info dictionary order and
+pdf.js clipboard order are independent of this display order.
+
+The native host checks linearization in the file header and reads the
+encryption filter and structural flags from bounded cross-reference and
+dictionary reads. When the reader verifies that an entry is missing or
+null, the encryption filter is null and the applicable flags are false.
+`EncryptFilterName`, `IsAcroFormPresent`, `IsXFAPresent`,
+`IsCollectionPresent`, and `IsSignaturesPresent` can be omitted when their
+trailer, dictionary, or value cannot be resolved, for example when a
+required object is in an unsupported object stream. `Trapped` and `Custom`
+from pdf.js Info are omitted from the native dialog.
 
 Native Popout uses independent processes. A detached viewer starts on the
 embedded viewer's page and navigates independently. Dock closes the detached

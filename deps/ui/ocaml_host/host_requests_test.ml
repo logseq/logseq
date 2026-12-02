@@ -84,6 +84,40 @@ let () =
     (Hashtbl.find_opt offsets 1 = Some 250)
 
 let () =
+  let path = Filename.temp_file "pdf-structure" ".pdf" in
+  Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
+    let false_row = Some (`Bool false) in
+    let cases =
+      [ "", false_row, false_row, false_row
+      ; "/AcroForm null /Collection 2 0 R", false_row, false_row, false_row
+      ; "/AcroForm << /XFA 2 0 R /SigFlags null >>", Some (`Bool true), false_row, false_row
+      ; "/AcroForm 4 0 R /Collection 4 0 R", None, None, None ]
+    in
+    List.iter (fun (catalog_entries, acroform, xfa, collection) ->
+      let header = "%PDF-1.7\n" in
+      let catalog = Printf.sprintf "1 0 obj\n<< /Type /Catalog %s >>\nendobj\n" catalog_entries in
+      let null_object = "2 0 obj\nnull\nendobj\n" in
+      let markers = "/AcroForm /XFA /Collection /SigFlags /Encrypt" in
+      let decoy = Printf.sprintf "3 0 obj\n<< /Length %d >>\nstream\n%s\nendstream\nendobj\n"
+        (String.length markers) markers in
+      let objects = header ^ catalog ^ null_object ^ decoy in
+      let xref = Printf.sprintf
+        "xref\n0 4\n0000000000 65535 f \n%010d 00000 n \n%010d 00000 n \n%010d 00000 n \n\
+         trailer\n<< /Size 4 /Root 1 0 R /Encrypt null >>\nstartxref\n%d\n%%%%EOF\n"
+        (String.length header) (String.length (header ^ catalog))
+        (String.length (header ^ catalog ^ null_object)) (String.length objects) in
+      Out_channel.with_open_bin path (fun out -> Out_channel.output_string out (objects ^ xref));
+      let rows = Host_pdf_viewer.metadata_structure_rows path in
+      List.iter (fun (key, expected) ->
+        check (Printf.sprintf "PDF metadata %s for catalog %S" key catalog_entries)
+          (List.assoc_opt key rows = expected))
+        [ "IsAcroFormPresent", acroform; "IsXFAPresent", xfa
+        ; "IsCollectionPresent", collection
+        ; "IsSignaturesPresent", Option.map (fun _ -> `Bool false) acroform
+        ; "EncryptFilterName", Some `Null ])
+      cases)
+
+let () =
   let module Pdf = Host_pdf_viewer in
   let store = Lui_store.create () in
   let path = "shared-raster-fixture.pdf" in
