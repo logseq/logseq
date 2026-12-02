@@ -15248,6 +15248,41 @@ let () =
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
+  let source = {|// 😀 std::collections
+use std::collections::HashMap;
+use support::{nested::Item as Alias, io::*, union::Value};
+use core::option::Option::Some;
+fn demo() {
+  let value = std::collections::HashMap::new();
+  let literal = "std::collections";
+}|} in
+  let path = ["std", "variable"; "collections", "variable"; "HashMap", "variable"] in
+  let expected =
+    ["// 😀 std::collections", "comment"] @ path
+    @ ["support", "variable"; "nested", "variable"; "Item", "variable";
+       "Alias", "variable"; "io", "variable"; "union", "keyword"; "Value", "variable";
+       "core", "variable"; "option", "variable";
+       "Option", "atom"; "Some", "builtin"]
+    @ path @ ["\"std::collections\"", "string"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source
+      |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          let token = String.sub source span.first (span.last - span.first) in
+          if List.mem_assoc token expected then Some (token, span.style) else None) in
+    check ("Rust path highlighting in " ^ language ^ ": "
+           ^ String.concat ", " (List.map (fun (token, style) -> token ^ "=" ^ style) styles))
+      (styles = expected))
+    ["Rust", source; "Markdown", "```rust\n" ^ source ^ "\n```"];
+  print_endline "native Rust path highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
   let source =
     "(* 😀 ~path ?mode *)\n\
      let open_file ~path ?mode () = path, mode\n\
