@@ -222,16 +222,19 @@ let url_editor_body ~key ~storage_key ~title ~desc ~placeholder
   in
   node)
 
+let sync_title () = T.t "settings.sync-server/url"
+let publish_title () = T.t "settings-page/publish-server-url"
+
 let sync_body model =
   (url_editor_body ~key:"sync-server" ~storage_key:"sync-server-url"
-    ~title:(T.t "settings.sync-server/url") ~desc:(T.t "settings.sync-server/url-desc")
+    ~title:(sync_title ()) ~desc:(T.t "settings.sync-server/url-desc")
     ~placeholder:default_sync_http ~saved_msg:(T.t "settings.sync-server/save-success")
     ~cleared_msg:(T.t "settings.sync-server/clear-success")
     ~prepare:push_sync_config ~on_saved:(fun () -> ())) model
 
 let publish_body model =
   (url_editor_body ~key:"publish-server" ~storage_key:"publish-server-url"
-    ~title:(T.t "settings-page/publish-server-url") ~desc:(T.t "settings-page/publish-server-url-desc")
+    ~title:(publish_title ()) ~desc:(T.t "settings-page/publish-server-url-desc")
     ~placeholder:default_publish_base ~saved_msg:(T.t "settings-page/publish-server-url-saved")
     ~cleared_msg:(T.t "settings-page/publish-server-url-cleared")
     ~validate:valid_publish_url ~invalid_error:(T.t "publish/server-url-invalid-error")

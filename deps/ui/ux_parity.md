@@ -1379,9 +1379,11 @@ host now removes them from the tree and cache while the dialog is open.
 Settings and its date-format popup remain accessible, and the toolbar
 returns after dismissal. AT-SPI now reports focus on Settings at entry
 on X11 and native Wayland under software Weston. The first Tab still
-focuses General on X11. The nested Sync Server URL dialog receives focus
-but has no accessible name. Clicking the Settings Close button still
-leaves accessibility focus unset on the tested X11 setup.
+focuses General on X11. The nested Sync Server URL and Publish Server URL
+dialogs report the localized heading as their accessible name on entry.
+This passed in English and Simplified Chinese on X11 and in English on
+native Wayland under software Weston. Clicking the Settings Close button
+still leaves accessibility focus unset on the tested X11 setup.
 
 ### Right sidebar Help spacing
 
