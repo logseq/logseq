@@ -1020,6 +1020,28 @@ let ensure_ed_focus () =
   match !env with Some e -> ensure_ed_focus_ e | None -> ()
 
 type editor_pointer = { mutable drag : (string * int) option }
+
+type pending_multi_click = {
+  multi_bid : string;
+  multi_x : float;
+  multi_y : float;
+  multi_clicks : int;
+  multi_at : float;
+}
+
+(* Multi-clicks that arrive while the readonly block is being replaced by
+   its editor surface. The sink does not exist yet, so keep the final click
+   count until the initial caret resolution has completed. *)
+let pending_multi_click : pending_multi_click option ref = ref None
+
+let content_block_bid e path =
+  List.find_map
+    (fun id ->
+       if cls_has e id "block-content" then
+         List.assoc_opt "data-blockid" (attrs_of e id)
+       else None)
+    path
+
 let editor_pointer () = {drag=None}
 let reset_editor_pointer state = state.drag <- None
 
@@ -1036,22 +1058,36 @@ let handle_editor_pointer e state ~path input =
   match input with
   | Input.Button_down (x,y,Left,clicks,mods) ->
     reset_editor_pointer state;
-    Option.bind (Option.bind (editor_sink_bid e.store) context) (fun (bid,ctx) ->
-      let editor=Option.get (Lui_store.parent e.store ctx.sink) in
-      (* Use the clipped hit ancestry, so a menu above the editor owns its
-         own click even when its rectangle overlaps the text surface. *)
-      if not (List.mem editor path) then None else
-      let off=offset ctx x y in
-      state.drag <- Some (bid,off);
-      let focused=Ui.focused e.ui=ctx.sink in
-      Ui.set_focused e.ui e.store ctx.sink;
-      editor_focus_bid := Some bid;
-      let action=if clicks>=2 then
-        event ctx "dblclick" (String_map.empty
-          |> String_map.add "offset" (IntValue off)
-          |> String_map.add "clicks" (IntValue clicks))
-        else pointer ctx off mods.shift in
-      Some ((if focused then [] else [Focus_changed ctx.sink]) @ [action]))
+    let handled =
+      Option.bind (Option.bind (editor_sink_bid e.store) context) (fun (bid,ctx) ->
+        let editor=Option.get (Lui_store.parent e.store ctx.sink) in
+        (* Use the clipped hit ancestry, so a menu above the editor owns its
+           own click even when its rectangle overlaps the text surface. *)
+        if not (List.mem editor path) then None else
+        let off=offset ctx x y in
+        state.drag <- Some (bid,off);
+        let focused=Ui.focused e.ui=ctx.sink in
+        Ui.set_focused e.ui e.store ctx.sink;
+        editor_focus_bid := Some bid;
+        let action=if clicks>=2 then
+          event ctx "dblclick" (String_map.empty
+            |> String_map.add "offset" (IntValue off)
+            |> String_map.add "clicks" (IntValue clicks))
+          else pointer ctx off mods.shift in
+        Some ((if focused then [] else [Focus_changed ctx.sink]) @ [action]))
+    in
+    if clicks = 1 then pending_multi_click := None
+    else if clicks >= 2 then
+      pending_multi_click :=
+        (match handled with
+         | Some _ -> None
+         | None ->
+           Option.map
+             (fun bid ->
+                { multi_bid = bid; multi_x = x; multi_y = y
+                ; multi_clicks = clicks; multi_at = Unix.gettimeofday () })
+             (content_block_bid e path));
+    handled
   | Input.Move (x,y) ->
     Option.bind state.drag (fun (bid,previous) ->
       match context bid with
@@ -1099,6 +1135,35 @@ let claim_autofocus candidates (b : Lui_protocol.patch_batch) =
             e.focused_text_input id
           end)
 
+let flush_pending_multi_click e =
+  match !pending_multi_click with
+  | None -> ()
+  | Some multi ->
+    if Unix.gettimeofday () -. multi.multi_at > 1.5 then
+      pending_multi_click := None
+    else
+      match ed_ctx e multi.multi_bid with
+      | Some ctx
+        when not (Editor_actions.initial_click_pending multi.multi_bid) ->
+        let editor = Option.get (Lui_store.parent e.store ctx.sink) in
+        if not (Lui_scene.rect_empty (e.rect_of editor)) then begin
+          pending_multi_click := None;
+          if Ui.focused e.ui <> ctx.sink then
+            ignore (try_set_input_focus e multi.multi_bid true);
+          let off =
+            offset_at e ctx
+              (int_of_float (Float.round (multi.multi_x *. e.scale () -. ctx.ox)))
+              (int_of_float (Float.round (multi.multi_y *. e.scale () -. ctx.oy)))
+          in
+          let fields =
+            J.to_string
+              (`Assoc [ "offset", `Int off; "clicks", `Int multi.multi_clicks ])
+          in
+          List.iter e.apply_batch
+            (Native_embed.extension_event ctx.sink "logseq-editor" "dblclick" fields)
+        end
+      | _ -> ()
+
 let flush_pending_focus () =
   match !env with
   | None -> ()
@@ -1125,7 +1190,8 @@ let flush_pending_focus () =
             if Ui.scroll_epoch e.ui <> epoch then e.repaint ()
           end
         | _ -> ())
-     | None -> ())
+     | None -> ());
+    flush_pending_multi_click e
 
 (* ---------- dom-op dispatch ---------- *)
 
