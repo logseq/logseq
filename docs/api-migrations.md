@@ -102,7 +102,8 @@ For example, searching for `total due` highlights both words when one line
 ends with `total` and the next starts with `due`. This reports one match
 through the existing `pdf-find-result` event.
 
-On macOS, PDF search also joins words split by a hyphen at the end of a line.
+PDF search also joins words split by a hyphen at the end of a line when
+PDFKit or PDFium identifies the wrap.
 Searching for `international` finds `inter-` followed by `national` on the
 next line as one match and highlights both fragments. Hyphens within a line
 remain searchable as written.
