@@ -2933,7 +2933,16 @@ let on_mousedown (ev : Ui_services.ev) =
            | _ -> None
          in
          S.click_point :=
-           Some (u, now, ev.Ui_services.x, ev.Ui_services.y, math)
+           Some (u, now, ev.Ui_services.x, ev.Ui_services.y, math);
+         (* A later press in the same multi-click sequence supersedes the
+            still-pending first press geometry, matching what a mounted
+            editor does when the second press lands in a different word. *)
+         (match !S.pending_focus, S.editing () with
+          | Some request, Some editing
+            when request.S.focus_uuid = u && editing.S.uuid = u
+                 && Option.is_some request.S.focus_click ->
+              request.S.focus_click <- Some (now, ev.Ui_services.x, ev.Ui_services.y)
+          | _ -> ())
      | _ -> S.click_point := None);
     if S.editing () <> None then
     match
@@ -2959,7 +2968,9 @@ let on_mousedown (ev : Ui_services.ev) =
                       | Some el -> el.Ui_services.attr attr = Some value
                       | None -> false
                     in
-                    matches ".ls-comments-label" "data-area-uuid" e.S.uuid
+                    (matches ".block-content" "data-blockid" e.S.uuid
+                       && matches ".block-content" "data-edit-scope" e.S.scope)
+                    || matches ".ls-comments-label" "data-area-uuid" e.S.uuid
                     || matches "[data-field-editor-scope]" "data-field-editor-scope" e.S.scope
               in
               if not activating_editor then A.schedule_blur_commit ()
