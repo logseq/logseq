@@ -100,6 +100,11 @@ For example, searching for `total due` highlights both words when one line
 ends with `total` and the next starts with `due`. This reports one match
 through the existing `pdf-find-result` event.
 
+On macOS, PDF search also joins words split by a hyphen at the end of a line.
+Searching for `international` finds `inter-` followed by `national` on the
+next line as one match and highlights both fragments. Hyphens within a line
+remain searchable as written.
+
 PDF outline navigation applies an explicit positive zoom from an `/XYZ`
 bookmark using the viewer's existing scale setting. A null or zero zoom
 keeps the current scale. Outline entries in `pdf-panel` still report
