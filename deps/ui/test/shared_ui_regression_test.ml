@@ -1059,7 +1059,11 @@ let sidebar_history ~registry ~profile ~finish =
       let subscription = Signal.subscribe ~emit_initial:false ms
         (fun _ -> Sidebar_state.persist_right_sidebar st) in
       Signal.on_dispose ctx.ui_scope (fun () -> Signal.dispose_subscription subscription);
-      Lui_elements.column []) () in
+      Lui_elements.if_
+        ~test:(Logseq_el.own ctx (Signal.map
+          (List.exists (fun (it : Sidebar_state.item) -> it.kind = "search"))
+          (Signal.value st.items)))
+        (Right_sidebar_view.inner st ms ~cap_dock_width:false)) () in
   let st = Option.get !sidebar in
   Runtime.read_model := (fun () -> Lui_app.model session.S.app);
   Runtime.app_flush := (fun () -> S.flush session);
@@ -1125,6 +1129,33 @@ let sidebar_history ~registry ~profile ~finish =
     let* () = restore false closed_payload in
     check "Redo of sidebar close restores an empty closed sidebar"
       (items ()=[] && not (Runtime.model ()).right_sidebar_open);
+    Sidebar_state.add_search_item st "Pinned original";
+    let search_key = (List.hd (items ())).Sidebar_state.key in
+    let input () = List.find (fun n -> class_has n "cp__cmdk-search-input") (nodes session) in
+    let change_query query =
+      let id = (input ()).M.id in
+      S.dispatch session (P.TextChanged (id, query));
+      S.dispatch session (P.Submit id)
+    in
+    let* () = settle 8 in
+    change_query "Pinned edited";
+    let* () = settle 8 in
+    let query_payload = List.hd (List.rev !payloads) in
+    let* () = restore true query_payload in
+    check "Undo restores the mounted sidebar search's input and title"
+      ((List.hd (items ())).Sidebar_state.title = "Pinned original"
+       && M.string_prop (input ()) (Lui_wire_schema.property_name P.TextValue)
+          = Some "Pinned original"
+       && List.exists (fun n -> M.string_prop n "text" = Some "Pinned original") (nodes session));
+    Sidebar_state.refresh_items (Runtime.repo ()) st;
+    change_query "Pinned during refresh";
+    let* () = settle 8 in
+    check "An in-flight sidebar refresh preserves a saved search"
+      (List.exists (fun item ->
+        Wire.map_get_string item "key" = Some search_key
+        && Wire.map_get_string item "title" = Some "Pinned during refresh")
+        (Sidebar_state.saved_sidebar_items (Sidebar_state.saved_right_sidebar ())));
+    Sidebar_state.clear_items st;
     let page = Option.get (Sidebar_state.static_item "page-missing" "page" "Missing") in
     let page = {page with Sidebar_state.uuid=Some "missing"} in
     let old_state = Editor_actions.History_ui.snapshot (Runtime.route ()) in
@@ -6357,13 +6388,15 @@ let run_views ~registry ~profile ~finish =
   let pages = [item 0 (Open_page "first-page"); item 1 (Open_page "second-page")] in
   let () =
     let instance = ref None and sidebar_handlers = ref None in
+    let committed_query = ref None in
     let sidebar_services _ =
       { footer_services with install_listeners = (fun _ h -> sidebar_handlers := Some h) }
     in
     let pane = mount (fun _ -> Lui_elements.scoped (fun ctx ->
-      let search = Cmdk_view.make_sidebar ~services:sidebar_services ~query:"page" ctx in
+      let query = Signal.state ctx.Lui_ui.ui_scheduler "page" in
+      let search = Cmdk_view.make_sidebar ~services:sidebar_services ~query:(Signal.value query) ctx in
       instance := Some search;
-      Cmdk_view.sidebar search)) in
+      Cmdk_view.sidebar ~commit_query:(fun query -> committed_query := Some query) search)) in
     let search = Option.get !instance in
     let root = "[data-cmdk-owner=\"" ^ search.owner ^ "\"]" in
     let document = !Stub_dom.document_ref in
@@ -6379,6 +6412,22 @@ let run_views ~registry ~profile ~finish =
       Stub_dom.set_field document "activeElement" input;
       Cmdk_state.set search_st { previous_modal with open_ = false };
       let st = search.state in
+      let input_node = List.find (fun node ->
+        M.string_prop node "style-class" = Some "cp__cmdk-search-input") (nodes pane) in
+      S.dispatch pane (P.TextChanged (input_node.M.id, "second"));
+      check "Sidebar search edits its title before committing the query"
+        (Signal.get (Cmdk_view.sidebar_title_query search) = "second"
+         && !committed_query = None);
+      Cmdk_state.clear_or_close st |> ignore;
+      S.flush pane;
+      check "Clearing sidebar search leaves its title until blur"
+        ((Cmdk_state.get st).input = ""
+         && Signal.get (Cmdk_view.sidebar_title_query search) = "second");
+      S.dispatch pane (P.Submit input_node.M.id);
+      check "Sidebar search commits the cleared query on blur"
+        (Hashtbl.find_opt input_node.M.props "submit-on-blur" = Some (P.BoolValue true)
+         && !committed_query = Some ""
+         && Signal.get (Cmdk_view.sidebar_title_query search) = "");
       Cmdk_state.set st { (Cmdk_state.get st) with hl = 0;
         groups = [{ gid = G_nodes; gtitle = "Results"; gitems = pages;
           gtotal = 2; glimit = 10; gexpanded = false; gfilter_active = false }] };

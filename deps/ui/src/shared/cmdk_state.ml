@@ -1273,15 +1273,13 @@ let clear_filter st =
   set_in st (fun v -> { v with filter = None });
   refresh st
 
-(* sidebar cmdk block: independent state seeded with the query —
-   a fresh make() never runs :default in cljs either, but here the
-   query is already non-blank so groups load normally *)
+(* A sidebar search owns its query and loads recent pages independently. *)
 let make_sidebar scheduler svs q : t =
   let st = make ~register:false scheduler svs in
   set_in st (fun v -> { v with input = q; edited = true; sidebar = true;
     open_ = true; persist = false });
-  apply_results st q false [] [] 0;
   refresh st;
+  Option.iter (load_recents st) (svs.Svs.repo ());
   st
 
 (* cljs mod+enter -> consume-open-search-sidebar-keydown!: close the

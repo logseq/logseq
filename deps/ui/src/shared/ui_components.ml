@@ -359,7 +359,7 @@ let cmdk_input_row ~key children =
     (row ~key ~style_class:"cp__cmdk-input-row" ~cross:`center ~gap:8
        ~height:54 ~background:"var(--lx-gray-02, #f8f8f8)" children)
 
-let cmdk_search_input ~key ?placeholder ?placeholder_signal
+let cmdk_search_input ~key ?placeholder ?placeholder_signal ?on_blur
     ~text_signal:text ~on_text () =
   with_props
     [ Prop.font_size "var(--lx-text-input)"
@@ -373,7 +373,8 @@ let cmdk_search_input ~key ?placeholder ?placeholder_signal
        ~foreground:
          "var(--lx-gray-12, var(--ls-primary-text-color, \
           var(--lui-c-foreground)))"
-       ?placeholder ?placeholder_signal ~text_signal:text ~on_input:on_text [])
+       ?placeholder ?placeholder_signal ~text_signal:text ~on_input:on_text
+       ?submit_on_blur:(Option.map (fun _ -> true) on_blur) ?on_submit:on_blur [])
 
 (* Results scroller — viewport-bounded like the cljs 65dvh block; owns
    the column children stack into (scroll children share a grid cell —
