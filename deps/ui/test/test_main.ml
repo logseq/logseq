@@ -3258,6 +3258,13 @@ let test_views_query () =
   check "decode scalar rows"
     (vs3.query_rows = []
     && vs3.query_scalar_rows = [ Wire.Int 1; Wire.Int 2 ]);
+  let text_rows =
+    [ Wire.String "Projected title"
+    ; Wire.String "79dd93ca-d4c7-4adc-aac2-56c9b92ca74e" ] in
+  Views_query.decode_result inst (wmap [ "rows", Wire.Array text_rows ]);
+  let vs4 = vget inst in
+  check "decode plain query strings as scalars even when they look like UUIDs"
+    (vs4.query_rows = [] && vs4.query_scalar_rows = text_rows);
   (* mixed uuid+scalar goes to scalar rows *)
   Views_query.decode_result inst (Wire.Array [ Wire.Uuid "u1"; Wire.Int 2 ]);
   check "decode mixed -> scalars"
