@@ -12,6 +12,11 @@ list is loading. For example, opening All Graphs with cached cloud rows
 keeps Refresh disabled until the automatic request finishes, including
 when the request fails.
 
+The graph switcher uses the same loading state for the current account.
+Opening it while a cloud list request is pending shows its loading indicator
+and skips the redundant request. Refresh becomes available again when the
+pending request finishes, including after a failure.
+
 ## All Graphs upload action availability
 
 All Graphs updates the local upload action when the login session or current
