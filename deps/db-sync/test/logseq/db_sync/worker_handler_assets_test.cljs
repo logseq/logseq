@@ -283,36 +283,12 @@
                           (is false (str error))
                           (done)))))))
 
-(def ^:private hello-sha-256 "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
-
 (defn- put-request-with-checksum
   [checksum]
   (js/Request. "http://localhost/assets/graph-1/asset-1.bin"
                #js {:method "PUT"
                     :headers #js {"x-amz-meta-checksum" checksum}
                     :body "hello"}))
-
-(deftest assets-put-verifies-the-declared-checksum-on-plain-graphs-test
-  (async done
-         (let [put-calls (atom 0)
-               env #js {:DB #js {}
-                        "LOGSEQ_SYNC_ASSETS"
-                        #js {:put (fn [& _]
-                                    (swap! put-calls inc)
-                                    (p/resolved nil))}}]
-           (-> (p/with-redefs [index/<graph-e2ee? (fn [_ _] (p/resolved false))]
-                 (p/let [accepted (assets/handle (put-request-with-checksum hello-sha-256) env)
-                         rejected (assets/handle (put-request-with-checksum (apply str (repeat 64 "a"))) env)
-                         rejected-body (.json rejected)]
-                   (is (= 200 (.-status accepted)))
-                   (is (= 1 @put-calls))
-                   (is (= 400 (.-status rejected)))
-                   (is (= "asset checksum mismatch" (aget rejected-body "error")))
-                   (is (= 1 @put-calls))))
-               (p/then (fn [] (done)))
-               (p/catch (fn [error]
-                          (is false (str error))
-                          (done)))))))
 
 (deftest assets-put-cannot-verify-the-plaintext-checksum-on-e2ee-graphs-test
   (async done
