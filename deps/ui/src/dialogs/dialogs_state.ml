@@ -111,6 +111,9 @@ let set ?(dismiss = true) f =
     | _ -> None
   in
   focus_returns := List.filter (fun (layer, _) -> not (List.mem layer closed)) !focus_returns;
+  (* The tag dialog's property popups are mounted outside its view tree.
+     Retire them, including pending opens, at the dialog boundary. *)
+  if List.mem Tag opened || List.mem Tag closed then Properties_state.close_overlays ();
   if List.mem "settings" before.dialogs && not (List.mem "settings" next.dialogs)
   then Settings_state.deactivate ();
   Signal.set (state ()) next;

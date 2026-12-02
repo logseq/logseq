@@ -2930,22 +2930,25 @@ let () =
     | id :: _ -> id
     | [] -> dom_root ()
   in
-  (* LUI's native modal swallows outside presses. A dialog that opts
-     into dismissal also owns the release so it cannot click through. *)
+  (* Give backdrop presses to the active modal, even with a child popup
+     above it. The modal also owns the release so it cannot click through. *)
   let backdrop_pressed = ref false in
   let consume_backdrop_input = function
-    | Input.Button_down (x, y, Input.Left, _, _) ->
-        let overlay = Ui.overlay_top ui in
-        let outside =
-          overlay <> 0
-          && Lui_query.data_attr store overlay "data-dismiss-on-backdrop" = Some "true"
-          && (match dom_hit_path ~x ~y () with
-              | target :: _ -> not (Lui_query.in_scope store ~scope:overlay target)
-              | [] -> true)
+    | Input.Button_down (x, y, Input.Left, _, _) when Ui.overlay_top ui <> 0 ->
+        let backdrop =
+          match Lui_overlay.top_scan ~modal_only:true ~fit_hidden:fit_child_hidden
+                  store ~open_menu:(Ui.open_menu ui) with
+          | Some (modal, _, _)
+            when Lui_query.data_attr store modal "data-dismiss-on-backdrop" = Some "true"
+                 && (match dom_hit_path ~x ~y () with
+                     | target :: _ -> not (Lui_query.in_scope store ~scope:modal target)
+                     | [] -> true) ->
+              Some modal
+          | _ -> None
         in
-        backdrop_pressed := outside;
-        if outside then apply_action (Dispatch (Lui_protocol.Dismiss overlay));
-        outside
+        backdrop_pressed := Option.is_some backdrop;
+        Option.iter (fun modal -> apply_action (Dispatch (Lui_protocol.Dismiss modal))) backdrop;
+        !backdrop_pressed
     | Input.Button_up (_, _, Input.Left, _) when !backdrop_pressed ->
         backdrop_pressed := false;
         true
