@@ -313,7 +313,7 @@ let spans tree text =
         scan next
       end
     in
-    scan (max start !clojure_comment_end)
+    scan start
   in
   let put_style start stop style =
     let first = byte_at start in
@@ -363,17 +363,24 @@ let spans tree text =
             else None
           in
           (match head with
-           | Some _ when not whole && Char.code text.[last] >= 0x80
-                         && start >= !clojure_comment_end ->
+           | Some form when symbol = "comment" && whole ->
+               let module Node = Lezer_common.Syntax_node in
+               (* The opening and closing parens of the form keep bracket ink. *)
+               let body_end =
+                 match Node.last_child form with
+                 | Some closing when Node.name closing = ")" -> Node.from closing
+                 | _ -> Node.to_ form
+               in
+               clojure_comment_end := body_end;
+               let last = byte_at body_end in
+               spans := { first; last; style = "comment" } :: !spans
+           | Some _ when not whole && Char.code text.[last] >= 0x80 ->
                (* Preserve the Web call token when Lezer ends the operator
                   at a Unicode character. The tail's parser spans are clipped. *)
                let last = clojure_symbol_end text last in
                spans := { first; last; style = "builtin" } :: !spans;
                clojure_call_end := last
            | _ ->
-               if symbol = "comment" && whole then
-                 Option.iter (fun form ->
-                   clojure_comment_end := max !clojure_comment_end (Lezer_common.Syntax_node.to_ form)) head;
                (match String.index_opt symbol '/' with
                 | Some slash when slash > 0 && slash + 1 < String.length symbol -> add "builtin"
                 | _ -> add "keyword"))
@@ -404,16 +411,20 @@ let spans tree text =
             ~add:(fun first last -> spans := { first; last; style = "atom" } :: !spans)
       | _ -> add style
   in
-  let put_highlight_style first last = function
-    | "clojure-untagged" -> add_clojure_core_symbols first last
-    | "rust-punctuation" ->
-        (* Lezer shares the arrow tag with ranges and other punctuation. *)
-        let first = byte_at first in
-        let last = byte_at last in
-        if last - first = 2 && text.[first + 1] = '>'
-           && (text.[first] = '-' || text.[first] = '=') then
-          spans := { first; last; style = "operator" } :: !spans
-    | style -> put_style first last style
+  let put_highlight_style first last style =
+    if last > !clojure_comment_end then
+      (* A comment form emits a single span and advances the byte cursor to its end. *)
+      let first = max first !clojure_comment_end in
+      match style with
+      | "clojure-untagged" -> add_clojure_core_symbols first last
+      | "rust-punctuation" ->
+          (* Lezer shares the arrow tag with ranges and other punctuation. *)
+          let first = byte_at first in
+          let last = byte_at last in
+          if last - first = 2 && text.[first + 1] = '>'
+             && (text.[first] = '-' || text.[first] = '=') then
+            spans := { first; last; style = "operator" } :: !spans
+      | style -> put_style first last style
   in
   Lezer.highlight_tree ~put_style:put_highlight_style tree
     [highlighter; rust_highlighter; rust_arrow_highlighter; go_highlighter; clojure_highlighter];
