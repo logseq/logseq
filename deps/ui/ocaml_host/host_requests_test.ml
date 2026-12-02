@@ -15865,6 +15865,41 @@ func sum(xs []int) int {
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
+  let go = {|// 😀 . and ... in a comment
+package main
+
+func log(out io.Writer, values ...any) {
+    fmt.Fprintln(out, "...", 1.25, .5)
+    fmt.Println(values...)
+    switch n := len(values); n {
+    case 1:
+        ptr := &n
+        _ = *ptr
+    }
+}|} in
+  let expected = ["// 😀 . and ... in a comment", "comment";
+                  ".", "number"; "...", "number";
+                  ".", "number"; {|"..."|}, "string"; "1.25", "number"; ".5", "number";
+                  ".", "number"; "...", "number"; "*", "operator"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          let token = String.sub source span.first (span.last - span.first) in
+          match token with
+          | "." | "..." | "*" | ":" | "1.25" | ".5"
+          | {|"..."|} | "// 😀 . and ... in a comment" -> Some (token, span.style)
+          | _ -> None) in
+    check ("Go dot foreground in " ^ language) (styles = expected))
+    ["Go", go; "Markdown", "```go\n" ^ go ^ "\n```"];
+  print_endline "native Go dot highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
   let source =
     "(defn transform [xs]\n\
        (clojure.core/map clojure.core/inc xs)\n\
