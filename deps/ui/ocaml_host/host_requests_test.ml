@@ -2507,7 +2507,35 @@ let () = with_test_entry (fun () ->
       check "Windows Ctrl+Backspace treats a hard line break as a separate boundary"
         (result.source = expected_source && result.caret = expected_caret))
       [ "alpha  bravo\ncharlie  delta", 13, "alpha  bravocharlie  delta", 12
-      ; "alpha  bravo\n  charlie  delta", 15, "alpha  bravo\ncharlie  delta", 13 ]
+      ; "alpha  bravo\n  charlie  delta", 15, "alpha  bravo\ncharlie  delta", 13 ];
+    let lines = [0, 2; 2, 4; 5, 9; 9, 13; 14, 16; 16, 18] in
+    let model = Edit_model.set_lines (Edit_model.create "abcd\nefghijkl\nmnop") lines in
+    let conduit =
+      { Edit_input.no_conduit with
+        caret_rect = (fun caret ->
+          let row = Edit_model.caret_line { model with caret } in
+          let lo, _ = List.nth lines row in
+          Some { Edit_input.x = caret - lo; y = 10 * row; w = 0; h = 10 })
+      ; offset_at = (fun ~x ~y ->
+          let lo, hi = List.nth lines (y / 10) in
+          Some (min hi (lo + x)))
+      }
+    in
+    List.iter (fun (key, caret, expected_caret) ->
+      let model = { model with caret } in
+      let key =
+        Edit_model.key_ev ~ctrl:true ~shift:true key
+        |> Editor_keys.normalize_nonmac_key
+      in
+      let result =
+        Editor_keys.edit_key ~route:Edit_input.no_route ~conduit
+          ~repeat:false "paragraph-selection" key model
+      in
+      check "Windows Ctrl+Shift vertical arrows extend selection by hard line"
+        (result.source = model.source && result.anchor = Some caret
+         && result.caret = expected_caret))
+      [ "ArrowUp", 10, 3; "ArrowDown", 6, 15
+      ; "ArrowUp", 3, 0; "ArrowDown", 15, 18 ]
   end;
   check_explicit_title_rows ();
   check_explicit_rtl_title_row ();
