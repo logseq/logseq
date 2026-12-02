@@ -1347,15 +1347,22 @@ module Account_settings = struct
     Ui_effect.task ~scope:ctx.Lui_ui.ui_scope (Subs_state.task_of_promise request)
       ~ok ~error:(fun _ -> error ())
 
+  let json_response method_ response =
+    if not (Fetch.Response.ok response) then failwith "Account request failed";
+    if method_ = Fetch.Delete then Js.Promise.resolve Js.Json.null
+    else Fetch.Response.json response
+
   let request ?body method_ url =
-    let open Promise_ext in
     match Collaborators.auth_init ?body ~method_ () with
     | None -> failwith "Account settings require authentication"
     | Some init ->
         let* response = Fetch.fetchWithInit url init in
-        if not (Fetch.Response.ok response) then failwith "Account request failed";
-        if method_ = Fetch.Delete then Js.Promise.resolve Js.Json.null
-        else Fetch.Response.json response
+        json_response method_ response
+
+  let graph_token_request ?body method_ url =
+    let* fetch = Rtc_ops.authenticated_fetch () in
+    let* response = fetch ?body ~method_ url in
+    json_response method_ response
 
   let body pairs =
     Fetch.BodyInit.make (Daemon_client.json_stringify (Daemon_client.jobj pairs))
@@ -1551,7 +1558,7 @@ module Account_settings = struct
     let url = Rtc_ops.http_base () ^ "/api/v1/personal-access-tokens" in
     let failed () = set pending false; Toast.error (pat "request-error") in
     let reload () =
-      run ctx (request Fetch.Get url)
+      run ctx (graph_token_request Fetch.Get url)
         ~ok:(fun json ->
           match Option.bind (Collaborators.jfield json "tokens") Js.Json.decodeArray with
           | Some data -> set list_state (`Tokens (Array.to_list data))
@@ -1563,7 +1570,7 @@ module Account_settings = struct
       | id, Some expires when id <> "" && not (get pending) ->
           set pending true;
           run ctx
-            (request Fetch.Post url ~body:(body
+            (graph_token_request Fetch.Post url ~body:(body
                ["graph-id", Js.Json.string id; "permission", Js.Json.string (get access);
                 "expires-at", Js.Json.number expires]))
             ~ok:(fun json ->
@@ -1577,7 +1584,7 @@ module Account_settings = struct
       Dialogs_state.ask ~title:(pat "revoke") ~desc:(pat "revoke-confirm")
         ~on_confirm:(fun () ->
           set pending true;
-          run ctx (request Fetch.Delete (url ^ "/" ^ Ui_services.uri_encode_component id))
+          run ctx (graph_token_request Fetch.Delete (url ^ "/" ^ Ui_services.uri_encode_component id))
             ~ok:(fun _ -> set pending false; reload ()) ~error:failed) ()
     in
     reload ();
