@@ -2657,7 +2657,6 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                          | None -> state.settings_open <- false)
                        else
                        let hit = hit_button host_ctx attrs frame dx dy in
-                       let current_page = current_page state attrs in
                        match hit with
                        | Some ("close", _) -> emit store id "pdf-close" []
                        | Some ("popout", _) -> emit store id "pdf-popout" []
