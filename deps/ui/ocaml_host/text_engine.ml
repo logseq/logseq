@@ -1171,6 +1171,88 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
         start + offset + Option.value delta ~default:0 in
   if not (is_title_flow store title) then None
   else
+    let atomic_leading root (bounds : Lui_scene.rect) =
+      let left_half = x < bounds.x +. bounds.w /. 2. in
+      let scale = t.scale () in
+      let first_top = ref infinity and last_bottom = ref neg_infinity in
+      let hit_row = ref None in
+      let painted_top_at_hit = ref infinity and painted_bottom_at_hit = ref neg_infinity in
+      let rec has_visible_text text offset stop =
+        offset < stop &&
+        let decoded = String.get_utf_8_uchar text offset in
+        not (Uucp.White.is_white_space (Uchar.utf_decode_uchar decoded))
+        || has_visible_text text (offset + Uchar.utf_decode_length decoded) stop
+      in
+      let add_row id ~visible top bottom =
+        if id = node && !hit_row = None && y < bottom then
+          hit_row := Some (top, bottom);
+        if visible then begin
+          first_top := min !first_top top;
+          last_bottom := max !last_bottom bottom;
+          if top <= y && y < bottom then begin
+            painted_top_at_hit := min !painted_top_at_hit top;
+            painted_bottom_at_hit := max !painted_bottom_at_hit bottom
+          end
+        end
+      in
+      (* Images also occupy a painted row. Empty text rows only extend
+         the layout and do not contribute to the visible midpoint. *)
+      Lui_store.iter_preorder ~root store (fun id ->
+        match (if id = node then Some rect else rect_of id) with
+        | Some (box : Lui_scene.rect) when box.w > 0. && box.h > 0. ->
+            if Lui_store.kind store id = "image" then
+              add_row id ~visible:true box.y (box.y +. box.h)
+            else begin
+              match Lui_store.string_prop store id "text" with
+              | Some text when text <> "" ->
+                  let layout, _, origin_y = text_layout t id box text in
+                  Array.iter (fun (line : Lui_text.line_layout) ->
+                    let top = origin_y +. line.ll_top *. scale in
+                    let bottom = top +. line.ll_height *. scale in
+                    let shaped = line.ll_line in
+                    let visible = shaped.width > 0.
+                      && has_visible_text layout.lay_text shaped.start shaped.stop in
+                    add_row id ~visible top bottom)
+                    layout.lay_lines
+              | _ -> ()
+            end
+        | _ -> ());
+      (* Neighbors of different heights on the same scanline share its
+         painted extent, so a rightward click cannot go back to the start.
+         Text rows below the midpoint keep their own shaped bounds; merging
+         them with a taller adjacent image would move late caption rows back
+         across the midpoint. *)
+      let shared_row =
+        if !painted_top_at_hit < !painted_bottom_at_hit then
+          Some (!painted_top_at_hit, !painted_bottom_at_hit)
+        else !hit_row
+      in
+      let row =
+        match !hit_row with
+        | Some (_, bottom)
+          when Lui_store.kind store node = "text" && !first_top < !last_bottom ->
+            let middle_y = (!first_top +. !last_bottom) /. 2. in
+            if middle_y >= bottom then shared_row else !hit_row
+        | _ -> shared_row
+      in
+      match row with
+      | Some (top, bottom) when !first_top < !last_bottom ->
+          let middle_y = (!first_top +. !last_bottom) /. 2. in
+          middle_y >= bottom || (middle_y > top && left_half)
+      | _ -> left_half
+    in
+    (* Rendered Hiccup can put the pointer target below the source-tagged
+       element. Treat that element's bounds as one atomic source token. *)
+    let rec atomic_element_hit id =
+      if id = title then None
+      else
+        match read_offset id Render_inline.read_source_start_attr,
+              read_offset id Render_inline.read_source_atomic_end_attr with
+        | Some start, Some stop ->
+            Option.bind (rect_of id) (fun (r : Lui_scene.rect) ->
+              if x < r.x || x >= r.x +. r.w || y < r.y || y >= r.y +. r.h then None
+              else Some (if atomic_leading id r then start else stop))
+        | _ -> Option.bind (Lui_store.parent store id) atomic_element_hit in
     let explicit_rows =
       match Lui_store.child_ids store title with
       | [column] when Lui_store.kind store column = "column" ->
@@ -1231,7 +1313,7 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
                       && Option.is_none (wrapped_title_final_row t title title_rect ~rect_of)
               then None
               else Some (source_byte node start (input_hit t layout ~pan:0. ~x ~y))
-        | _ -> None
+        | _ -> atomic_element_hit node
 
 let bind_input t ui =
   Lui_window.Ui.set_measure ui (fun store id text ->
