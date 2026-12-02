@@ -548,6 +548,17 @@ let ops : Ui_services.dom =
       (fun ~scroller ~row ->
         Web_dom.scroll_row_into_view ~scroller:(token_el scroller)
           ~row:(token_el row))
+  ; scroll_table_cell_into_view =
+      (fun cell ->
+        let cell = token_el cell in
+        let left el = Web_dom.rect_left (Web_dom.el_bounding_rect el) in
+        Option.iter (fun scroller ->
+          if left cell < left scroller then begin
+            let options = Js.Dict.empty () in
+            Js.Dict.set options "inline" (Js.Json.string "center");
+            Js.Dict.set options "block" (Js.Json.string "nearest");
+            Web_dom.el_scroll_into_view_opts cell (Js.Json.object_ options)
+          end) (Web_dom.el_closest cell ".ls-table-rows"))
   ; ensure_fixups = (fun () -> Web_dom.ensure_dom_fixups ())
   ; query =
       (fun sel ->

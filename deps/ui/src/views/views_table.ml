@@ -262,6 +262,10 @@ let visible_columns (s : V.vstate) =
           (fun c -> c.V.c_id = "select" || not (List.mem c.V.c_id ord))
           cols
 
+(* The rendered row puts the checkbox and pinned property cells first. *)
+let is_pinned (s : V.vstate) (c : V.column) =
+  c.V.c_id = "select" || c.V.c_id = "id" || V.Sset.mem c.V.c_id s.V.pinned
+
 (* ---------- cell values ---------- *)
 
 let pad2 n =
@@ -556,19 +560,26 @@ let prop_cell ~blk (c : V.column) : t =
 let cell_id inst row_uuid column =
   Printf.sprintf "table-%d-cell-%s-%s" inst.V.id row_uuid column
 
-let focus_cell inst row_uuid column =
-  V.update inst (fun s -> { s with V.table_cell_focus = Some (row_uuid, column) });
-  Option.iter (fun (cell : Ui_services.el) -> cell.focus ())
-    (Ui_services.dom_by_id (cell_id inst row_uuid column))
+let focus_cell inst row_uuid (column : V.column) =
+  V.update inst (fun s ->
+    { s with V.table_cell_focus = Some (row_uuid, column.V.c_id) });
+  Option.iter (fun (cell : Ui_services.el) ->
+    if not (is_pinned (V.get inst) column) then
+      Ui_services.dom_scroll_table_cell_into_view cell;
+    cell.focus ())
+    (Ui_services.dom_by_id (cell_id inst row_uuid column.V.c_id))
 
 let table_cell_navigation inst ~row_uuid ~column = function
   | {key; _} when V.table_row_selected (V.get inst) row_uuid ->
       (match key with
        | "ArrowLeft" | "ArrowRight" as arrow ->
+           let state = V.get inst in
            let cells = List.filter (fun c -> c.V.c_id <> "select")
-               (visible_columns (V.get inst)) in
+               (visible_columns state) in
+           let pinned, free = List.partition (is_pinned state) cells in
+           let cells = pinned @ free in
            let rec next = function
-             | c :: after :: _ when c.V.c_id = column -> Some after.V.c_id
+             | c :: after :: _ when c.V.c_id = column -> Some after
              | _ :: rest -> next rest
              | [] -> None in
            Option.iter (focus_cell inst row_uuid)
@@ -683,12 +694,16 @@ let item_cell ~reuse inst item (c : V.column) : t =
         @ (if c.V.c_id = "select" then []
            else
              [ Ui_components.Prop.shadow "inset -1px 0 0 hsl(var(--border))"
+             ; Ui_components.Prop.focus_shadow "inset 0 0 0 2px hsl(var(--ring))"
              ; Ui_components.Prop.padding_right 1 ]))
        (Ui_parts.class_signal focus
           (fun selected -> if selected then "ls-table-cell selected" else "ls-table-cell")
           (box ~height:32
              ~accessibility_identifier:(reactive (fun (uuid, _) -> cell_id inst uuid c.V.c_id) item)
-             ~data_attrs:["tabindex", "-1"]
+             ~data_attrs:(reactive (fun (uuid, _) state ->
+               if c.V.c_id <> "select" && V.table_row_selected state uuid then
+                 ["tabindex", "0"; "data-table-keyboard-nav", "true"]
+               else ["tabindex", "-1"]) item (sig_of inst))
              ~on_navigation_key:(fun event ->
                table_cell_navigation inst ~row_uuid:(fst (Signal.get item))
                  ~column:c.V.c_id event)
@@ -800,11 +815,6 @@ let sort_menuitem_els inst (c : V.column) =
     [ ((I.t "view.table/sort-ascending"), true); ((I.t "view.table/sort-descending"), false) ]
 
 let pinned_columns_ident = "logseq.property.table/pinned-columns"
-
-(* cljs pinned-properties: :select and :id are always prepended; the
-   rest are the view entity's pinned-columns property idents *)
-let is_pinned (s : V.vstate) (c : V.column) =
-  c.V.c_id = "select" || c.V.c_id = "id" || V.Sset.mem c.V.c_id s.V.pinned
 
 (* cljs header-cp pin option: toggles membership in the view entity's
    pinned-columns (values are property db/ids) *)
@@ -1297,7 +1307,7 @@ let table_row_navigation inst ~row_uuid ~columns = function
     | "ArrowLeft" | "ArrowRight" as arrow ->
         let cells = List.filter (fun c -> c.V.c_id <> "select") columns in
         let pick = List.nth_opt (if arrow = "ArrowLeft" then cells else List.rev cells) 0 in
-        Option.iter (fun c -> focus_cell inst row_uuid c.V.c_id) pick
+        Option.iter (focus_cell inst row_uuid) pick
     | "Escape" ->
         (* Dev clears block selection, not the checkbox row selection. *)
         ()
@@ -1361,9 +1371,10 @@ let row_el ?(reuse = false) inst (cols : V.column list) item : t =
                      ~columns:(pinned @ free) event)
                  ~max_height:table_row_height ~transition:"background-color 150ms"
                  ~accessibility_identifier:(reactive (fun (uuid, _) -> "ls-block-" ^ uuid) item)
-                 ~data_attrs:(reactive (fun (row_uuid, _) ->
+                 ~data_attrs:(reactive (fun (row_uuid, _) selected ->
                    [ ("data-blockid", row_uuid); ("data-id", row_uuid)
-                   ; ("tabindex", "0") ]) item)
+                   ; ("tabindex", "0"); ("data-table-keyboard-nav", string_of_bool selected) ])
+                   item sel_sig)
                  [ (* cljs: .sticky-columns holds pinned cells, sibling
                       row holds the unpinned ones *)
                    Ui_components.with_props

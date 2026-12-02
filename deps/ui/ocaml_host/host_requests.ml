@@ -1322,6 +1322,24 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
      with
      | Some row -> e.apply_actions (Ui.scroll_show e.ui e.store row)
      | None -> ())
+  | "scroll-table-cell-into-view" ->
+    let rec scrollport id =
+      if cls_has e id "ls-table-rows" then Some id
+      else Option.bind (Lui_store.parent e.store id) scrollport
+    in
+    Option.iter (fun cell ->
+      Option.iter (fun scroller ->
+        let target = e.rect_of cell and viewport = e.rect_of scroller in
+        if not (Lui_scene.rect_empty target || Lui_scene.rect_empty viewport) then
+          let left = target.x -. viewport.x in
+          (* Match master for left-clipped cells. On the right, mimic
+             the browser's minimal focus reveal. *)
+          let delta =
+            if left < 0. then left +. (target.w -. viewport.w) /. 2.
+            else max 0. (left +. target.w -. viewport.w)
+          in
+          e.apply_actions (Ui.scroll_by ~axis:Ui.X e.ui e.store scroller delta))
+        (scrollport cell)) target
   | "set-scroll-top" ->
     (match target with
      | Some id ->
@@ -1339,7 +1357,8 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
     (match target with
      | Some id when id <> 0 ->
        let pill_control = Lui_query.data_attr e.store id "data-bottom-row-nav" = Some "true" in
-       let kbd = keyboard_focus || (pill_control && Ui.keyboard_input e.ui) in
+       let table_cell = Lui_query.data_attr e.store id "data-table-keyboard-nav" = Some "true" in
+       let kbd = keyboard_focus || ((pill_control || table_cell) && Ui.keyboard_input e.ui) in
        let focus id =
          Ui.set_focused ~kbd e.ui e.store id;
          if Ui.focused e.ui = id then begin
