@@ -15319,18 +15319,8 @@ let () =
         ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
         ~extensions:(Highlight.extension language) () in
     let tree = Codemirror_ml_language.Language.syntax_tree state in
-    let spans = Highlight.spans tree source |> Array.to_list in
-    let has_class (span : Highlight.span) name =
-      List.mem name (String.split_on_char ' ' span.style) in
-    let attribute_start = String.index source '#' in
-    check ("Rust delimiter ink in " ^ language)
-      (List.for_all (fun span -> not (has_class span "bracket")) spans
-       && List.for_all (fun delimiter ->
-           let byte = String.index_from source attribute_start delimiter in
-           List.exists (fun (span : Highlight.span) ->
-             span.first <= byte && byte < span.last && has_class span "meta") spans)
-          ['['; '('; ')'; ']']);
-    let styles = spans
+    let styles = Highlight.spans tree source
+      |> Array.to_list
       |> List.filter_map (fun (span : Highlight.span) ->
            let token = String.sub source span.first (span.last - span.first) in
            match token with
@@ -15348,6 +15338,31 @@ let () =
     check ("Rust macro and bang operator ink in " ^ language) (styles = expected))
     ["Rust", source; "Markdown", "```rust\n" ^ source ^ "\n```"];
   print_endline "native Rust macro highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
+  let rust = "#[derive(Clone)]\nstruct Point { x: i32 }\nfn demo(xs: [Point; 1]) { xs[0].x; }" in
+  let before = "// 😀\n" in
+  List.iter (fun (language, prefix, suffix) ->
+    let source = prefix ^ before ^ rust ^ suffix in
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let spans = Highlight.spans tree source |> Array.to_list in
+    let attribute_end = String.index rust '\n' in
+    String.iteri (fun index -> function
+      | '(' | ')' | '[' | ']' | '{' | '}' ->
+          let byte = String.length prefix + String.length before + index in
+          let style = List.find_map (fun (span : Highlight.span) ->
+            if span.first <= byte && byte < span.last then Some span.style else None) spans in
+          let expected = if index < attribute_end then Some "meta" else None in
+          check (Printf.sprintf "Rust delimiter ink at byte %d in %s" byte language)
+            (style = expected)
+      | _ -> ()) rust)
+    ["Rust", "", ""; "Markdown", "```rust\n", "\n```"];
+  print_endline "native Rust delimiter highlighting: OK"
 
 let () =
   let module State = Codemirror_ml_state in
