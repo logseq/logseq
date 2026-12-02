@@ -472,14 +472,16 @@ let is_media_keyboard_transport store id =
       Asset_dom.macos_webview_media ~is_video:true source
       || Option.is_some (local_video_path store child source)
     | "extension:logseq-audio" ->
-      Asset_dom.macos_webview_audio (source_of store child)
+      let http_webm_audio = Lui_store.bool_prop store child "http-webm-audio" in
+      Asset_dom.macos_webview_audio ~http_webm_audio (source_of store child)
     | _ -> false)
     (Lui_store.child_ids store id)
 
 let keyboard_media_control t id action =
   match Hashtbl.find_opt t.states id with
   | Some { view = Some view; content = ((Audio | Video) as content); local_media; source; _ }
-    when local_media || Asset_dom.macos_webview_media ~is_video:(content = Video) source ->
+    when local_media || (content = Audio && Platform.is_mac ())
+         || (content = Video && Asset_dom.macos_webview_media ~is_video:true source) ->
     let command =
       match action with
       | `Toggle -> "if (media.paused) media.play().catch(() => {}); else media.pause();"
@@ -507,7 +509,7 @@ let keyboard_media_control t id action =
 let mute_audio_control t id source action on_muted =
   match Hashtbl.find_opt t.states id with
   | Some ({ view = Some view; content = Audio; _ } as state)
-    when state.source = source && Asset_dom.macos_webview_audio source ->
+    when state.source = source ->
     let generation = state.load_generation in
     let toggle = match action with
       | `Read -> ""

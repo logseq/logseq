@@ -202,8 +202,6 @@ module Host_media = struct
   let cleartext_macos_audio ~is_video source =
     not is_video && Asset_dom.cleartext_macos_audio source
 
-  let use_webview = Asset_dom.media_uses_webview
-
   let http_video_active store id =
     Lui_store.string_prop store id "http-video-fallback" = Some "active"
 
@@ -212,7 +210,11 @@ module Host_media = struct
 
   let video_uses_webview store id source =
     local_video_active store id
-    || (use_webview ~is_video:true source && not (http_video_active store id))
+    || (Asset_dom.video_uses_webview source && not (http_video_active store id))
+
+  let audio_uses_webview store id source =
+    let http_webm_audio = Lui_store.bool_prop store id "http-webm-audio" in
+    Asset_dom.audio_uses_webview ~http_webm_audio source
 
   let is_mp4_container path =
     (* Pass only a media container to WebKit's local document loader. *)
@@ -683,8 +685,9 @@ module Host_media = struct
     else paint true ctx store node frame
 
   let paint_audio webviews ctx store node frame =
-    let source = media_src store (Lui_store.node_id node) in
-    if use_webview ~is_video:false source then
+    let id = Lui_store.node_id node in
+    let source = media_src store id in
+    if audio_uses_webview store id source then
       Host_webviews.paint_audio webviews source ctx store node frame
     else paint false ctx store node frame
 
@@ -828,7 +831,7 @@ module Host_media = struct
         | id :: _ when Lui_store.kind store id = "extension:logseq-video"
                        && not (video_uses_webview store id (media_src store id)) -> Some id
         | id :: _ when Lui_store.kind store id = "extension:logseq-audio"
-                       && not (use_webview ~is_video:false (media_src store id)) -> Some id
+                       && not (audio_uses_webview store id (media_src store id)) -> Some id
         | _ :: rest -> find rest
         | [] -> None
       in
@@ -1966,8 +1969,8 @@ let () =
   Asset_dom.on_native_media_control := (fun id action ->
     if not (Host_webviews.keyboard_media_control webviews id action) then
       Host_media.keyboard_control id action);
-  Asset_dom.on_native_media_mute := (fun id source action on_muted ->
-    if Asset_dom.macos_webview_audio source then
+  Asset_dom.on_native_media_mute := (fun ~webkit_audio id source action on_muted ->
+    if webkit_audio then
       Host_webviews.mute_audio_control webviews id source action on_muted
     else
       Option.iter on_muted (Host_media.mute_control id source action));
