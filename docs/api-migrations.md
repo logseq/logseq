@@ -74,6 +74,8 @@ keeps the current scale. Outline entries in `pdf-panel` still report
 `destination` as `[page, x, y]` and may include a sibling `zoom` multiplier.
 For example, `"zoom": 2` requests 200%. `Host_pdf.destination` exposes the
 same optional multiplier as its fourth tuple element.
+Large pages can render at reduced raster resolution while retaining their
+displayed zoom and scroll coordinates.
 
 Native PDF text selection reads the range between drag endpoints in document
 order, including when the drag is reversed. Copy text and Command+C on macOS

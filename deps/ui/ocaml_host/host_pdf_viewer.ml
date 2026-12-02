@@ -362,6 +362,14 @@ let page_size state attrs page =
       Hashtbl.add state.page_sizes page size;
       size
 
+let bounded_raster_scale state attrs page scale =
+  let width, height = page_size state attrs page in
+  (* Respect the native texture size and fit each RGBA page in the cache budget.
+     The page geometry keeps the requested zoom independently of raster resolution. *)
+  let edge_limit = 16_384. /. Float.max width height in
+  let area_limit = sqrt (float (image_cache_limit / 4) /. (width *. height)) in
+  Float.min scale (Float.min edge_limit area_limit)
+
 let geometry ctx attrs r =
   let s = ctx.Lui_paint.scale in
   let toolbar_h = toolbar_height ctx attrs r.w in
@@ -1845,7 +1853,8 @@ let paint ctx store node frame =
           solid_fill toolbar_bg (rect frame.x frame.y frame.w geom.toolbar_h) alpha ]
       in
       let page_ops (page_number, page_dst) =
-        let scale = page_scale state attrs geom page_number *. geom.device_scale in
+        let scale = bounded_raster_scale state attrs page_number
+          (page_scale state attrs geom page_number *. geom.device_scale) in
         let raster = match page_image attrs page_number scale with
         | Some image ->
             [ solid_fill page_shadow
@@ -2165,7 +2174,7 @@ let base64_encode input =
   loop 0;
   Buffer.contents output
 
-let area_png attrs page_scale page_number page x0 y0 x1 y1 =
+let area_png attrs raster_scale page_number page x0 y0 x1 y1 =
   let nx0, ny0 = pdf_point page ~x:x0 ~y:y0 in
   let nx1, ny1 = pdf_point page ~x:x1 ~y:y1 in
   let left = Float.min nx0 nx1 and right = Float.max nx0 nx1 in
@@ -2173,7 +2182,6 @@ let area_png attrs page_scale page_number page x0 y0 x1 y1 =
   if right -. left < 0.005 || bottom -. top < 0.005 then None
   else
     try
-      let raster_scale = page_scale *. 2. in
       let ppm = Host_pdf.render_ppm attrs.path page_number raster_scale in
       match Host_image.decode ppm with
       | Error _ -> None
@@ -2549,7 +2557,9 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                      | None -> ()
                      | Some (page_number, page) ->
                        if attrs.area_mode then begin
-                         match area_png attrs (page_scale state attrs geom page_number) page_number page drag.x0 drag.y0 dx dy with
+                         let scale = bounded_raster_scale state attrs page_number
+                           (page_scale state attrs geom page_number *. 2.) in
+                         match area_png attrs scale page_number page drag.x0 drag.y0 dx dy with
                          | Some png ->
                              let nx0, ny0 = pdf_point page ~x:drag.x0 ~y:drag.y0 in
                              let nx1, ny1 = pdf_point page ~x:dx ~y:dy in
