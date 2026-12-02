@@ -502,6 +502,11 @@ let move_block_chord ~shift ~alt ~meta ~ctrl =
   shift && not ctrl
   && if Ui_services.env_is_mac () then meta && not alt else alt && not meta
 
+type vertical_outcome =
+  | Vertical_inside
+  | Vertical_noop
+  | Vertical_navigate of string
+
 let edit_arrows ~route ~conduit uuid (kev : Edit_model.key_event)
     (m : Edit_model.t) =
   let up = kev.Edit_model.key = "ArrowUp" in
@@ -514,21 +519,22 @@ let edit_arrows ~route ~conduit uuid (kev : Edit_model.key_event)
        selection to the document boundary. Block movement remains the
        same chord outside editing, where there is no text-selection
        conflict. *)
-    Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false))
+    Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false)),
+    Vertical_inside
   else if move_block_chord ~shift:kev.shift ~alt:kev.alt ~meta:kev.meta ~ctrl:kev.ctrl then (
     A.move_blocks_up_down ~uuid up;
-    Edit_model.clear_vertical_goal m)
+    Edit_model.clear_vertical_goal m, Vertical_inside)
   else if kev.meta || kev.ctrl then (
     (* cljs mod+up / mod+down collapse/expand the block's children *)
     A.collapse_expand ~collapse:up ();
-    Edit_model.clear_vertical_goal m)
+    Edit_model.clear_vertical_goal m, Vertical_inside)
   else if kev.alt && not kev.shift then (
     A.shift_arrow_select up;
-    Edit_model.clear_vertical_goal m)
+    Edit_model.clear_vertical_goal m, Vertical_inside)
   else if not (kev.shift || kev.alt) && Edit_model.has_selection m then (
     let lo, hi = A.sel_span_of m in
     let caret = if up then lo else hi in
-    Edit_model.select m ~anchor:caret ~focus:caret)
+    Edit_model.select m ~anchor:caret ~focus:caret, Vertical_inside)
   else
     let first = Edit_model.first_line m in
     let last = Edit_model.last_line m in
@@ -538,22 +544,32 @@ let edit_arrows ~route ~conduit uuid (kev : Edit_model.key_event)
         (match S.editing () with
          | Some _ -> A.shift_arrow_select up
          | None -> A.extend_selection up);
-        Edit_model.clear_vertical_goal m)
-      else Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false))
+        Edit_model.clear_vertical_goal m, Vertical_noop)
+      else
+        Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false)),
+        Vertical_inside
     else if up && first then (
-      A.arrow_nav uuid true;
-      Edit_model.clear_vertical_goal m)
+      let target = A.arrow_nav uuid true in
+      Edit_model.clear_vertical_goal m,
+      (match target with
+       | Some target -> Vertical_navigate target
+       | None -> Vertical_noop))
     else if (not up) && last then (
-      A.arrow_nav uuid false;
-      Edit_model.clear_vertical_goal m)
-    else Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false))
+      let target = A.arrow_nav uuid false in
+      Edit_model.clear_vertical_goal m,
+      (match target with
+       | Some target -> Vertical_navigate target
+       | None -> Vertical_noop))
+    else
+      Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false)),
+      Vertical_inside
 
 (* the Logseq layer of the editing keymap. Returns the model the key
    produces: buffer ops build it with pure Edit_model transforms, ops
    outside the buffer run their side effect and return [m]; keys the
    layer doesn't own fall through to Edit_input.handle *)
-let edit_key ~route ~conduit ~repeat uuid (kev : Edit_model.key_event)
-    (m : Edit_model.t) =
+let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
+    (kev : Edit_model.key_event) (m : Edit_model.t) =
   let key = kev.Edit_model.key in
   let shift = kev.shift and meta = kev.meta and ctrl = kev.ctrl in
   let defer () =
@@ -613,7 +629,12 @@ let edit_key ~route ~conduit ~repeat uuid (kev : Edit_model.key_event)
           A.merge_next uuid;
           m)
         else defer ()
-    | "ArrowUp" | "ArrowDown" -> edit_arrows ~route ~conduit uuid kev m
+    | "ArrowUp" | "ArrowDown" ->
+        let m', outcome = edit_arrows ~route ~conduit uuid kev m in
+        (match vertical_outcome with
+         | Some outcome_ref -> outcome_ref := outcome
+         | None -> ());
+        m'
     | "ArrowLeft" | "ArrowRight"
       when (not shift) && (not meta) && (not ctrl) && (not kev.alt) ->
         let s, e = A.sel_span_of m in
@@ -648,10 +669,10 @@ let edit_key ~route ~conduit ~repeat uuid (kev : Edit_model.key_event)
         | "f" when ctrl && shift ->
             move_shortcut_word ~backward:false m
         | "n" when ctrl && not meta ->
-            A.arrow_nav uuid false;
+            ignore (A.arrow_nav uuid false);
             m
         | "p" when ctrl && not meta ->
-            A.arrow_nav uuid true;
+            ignore (A.arrow_nav uuid true);
             m
         | "z" when meta || ctrl ->
             (if shift then A.redo () else A.undo ());
@@ -1367,6 +1388,12 @@ let ignore_pending_insert_key uuid = function
    type at the stale caret. The bounded retry therefore owns a small
    input queue and releases it after the arrow resolves (or after the
    same bounded failure the old retry had). *)
+type vertical_phase =
+  | Vmeasuring
+  | Vnoop
+  | Vnavigate of string
+  | Vdraining
+
 type vertical_retry =
   { vr_uuid : string
   ; vr_scope : string
@@ -1375,6 +1402,8 @@ type vertical_retry =
   ; vr_caret : int
   ; vr_queue : Edit_input.event Queue.t
   ; mutable vr_active : bool
+  ; mutable vr_phase : vertical_phase
+  ; mutable vr_text_expected : int
   }
 
 let pending_vertical : vertical_retry option ref = ref None
@@ -1388,6 +1417,17 @@ let vertical_ordered_input = function
   | Edit_input.Focus | Edit_input.Blur | Edit_input.Pointer _
   | Edit_input.Dblclick _ | Edit_input.Menu _ -> false
 
+let vertical_ignorable_key = function
+  | Edit_input.Key
+      ({ Edit_model.key; meta = false; ctrl = false; alt = false; _ }, _)
+    when String.length key = 1 ->
+      (* Native printable keydown is only the keyboard half of text input;
+         the following insert event carries the actual character. Replaying
+         both through the transaction would double the ordering work and can
+         interleave the text half of the next physical key. *)
+      true
+  | _ -> false
+
 let rec finish_vertical p =
   if p.vr_active then begin
     p.vr_active <- false;
@@ -1397,12 +1437,25 @@ let rec finish_vertical p =
     let queued = Queue.fold (fun acc ev -> ev :: acc) [] p.vr_queue |> List.rev in
     Queue.clear p.vr_queue;
     match S.editing () with
-    | Some e when same_vertical_session p e ->
-        List.iter (fun ev -> apply_input p.vr_uuid ev) queued
-    | _ ->
+    | Some _ -> List.iter (fun ev -> apply_input p.vr_uuid ev) queued
+    | None ->
         if queued <> [] then
           Ui_services.log_error "queued editor input cancelled after its editing context ended"
   end
+
+and vertical_target_ready target =
+  match S.editing () with
+  | Some e when e.S.uuid = target ->
+      !S.pending_focus = None && !S.pending_focus_actions = []
+      && not !S.structure_pending && Queue.is_empty S.pending_edit_actions
+      && Editor_sink.is_focused target
+  | _ -> false
+
+and complete_vertical p =
+  if p.vr_text_expected > 0 then begin
+    p.vr_phase <- Vdraining;
+    retry_vertical p 4
+  end else finish_vertical p
 
 and retry_vertical p attempts =
   if p.vr_active then
@@ -1412,25 +1465,51 @@ and retry_vertical p attempts =
         (Ui_services.timers_timeout
            (fun () ->
              if p.vr_active then
-               match S.editing () with
-               | Some e2 when same_vertical_session p e2 ->
-                   apply_input ~vertical_retry:true p.vr_uuid p.vr_event;
-                   (match S.editing () with
-                    | Some after when same_vertical_session p after
-                         && after.S.model.Edit_model.caret <> p.vr_caret ->
-                        finish_vertical p
-                    | Some _ -> retry_vertical p (attempts - 1)
-                    | None -> finish_vertical p)
-               | _ -> finish_vertical p)
+               match p.vr_phase with
+               | Vdraining ->
+                   if p.vr_text_expected = 0 then finish_vertical p
+                   else retry_vertical p (attempts - 1)
+               | Vnoop -> complete_vertical p
+               | Vnavigate target -> (
+                   match S.editing () with
+                   | Some e2 when e2.S.uuid = target && vertical_target_ready target ->
+                       complete_vertical p
+                   | _ -> retry_vertical p (attempts - 1))
+               | Vmeasuring -> (
+                   match S.editing () with
+                   | Some e2 when same_vertical_session p e2 ->
+                       apply_input ~vertical_retry:true p.vr_uuid p.vr_event;
+                       (match p.vr_phase with
+                        | Vnoop -> complete_vertical p
+                        | Vnavigate _ -> retry_vertical p 120
+                        | Vdraining -> retry_vertical p (attempts - 1)
+                        | Vmeasuring -> (
+                            match S.editing () with
+                            | Some after when same_vertical_session p after
+                                 && after.S.model.Edit_model.caret <> p.vr_caret ->
+                                complete_vertical p
+                            | Some after ->
+                                retry_vertical p (attempts - 1)
+                            | None -> finish_vertical p))
+                   | _ -> finish_vertical p))
            16)
 
-and start_vertical uuid scope epoch ev caret =
+and start_vertical_phase uuid scope epoch ev caret phase =
   let p =
     { vr_uuid = uuid; vr_scope = scope; vr_epoch = epoch; vr_event = ev
-    ; vr_caret = caret; vr_queue = Queue.create (); vr_active = true }
+    ; vr_caret = caret; vr_queue = Queue.create (); vr_active = true
+    ; vr_phase = phase; vr_text_expected = 0 }
   in
   pending_vertical := Some p;
-  retry_vertical p 6
+  retry_vertical p (match phase with Vnavigate _ -> 120 | _ -> 30)
+
+and start_vertical uuid scope epoch ev caret =
+  start_vertical_phase uuid scope epoch ev caret Vmeasuring
+
+and cancel_pending_vertical () =
+  match !pending_vertical with
+  | Some p when p.vr_active -> finish_vertical p
+  | _ -> ()
 
 (* every Edit_input event for the open block editor lands here: the
    Logseq keymap owns the commands first, Edit_input handles the rest,
@@ -1457,13 +1536,26 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
     | _ -> ev
   in
   let queued_vertical, settle_vertical =
-    match !pending_vertical, S.editing (), vertical_retry with
-    | Some p, Some e, false when p.vr_active && same_vertical_session p e ->
-        if vertical_ordered_input ev then begin
+    match ev with
+    | Edit_input.Focus | Edit_input.Blur -> false, None
+    | _ -> (
+    match !pending_vertical, vertical_retry with
+    | Some p, false when p.vr_active ->
+        if vertical_ignorable_key ev then begin
+          p.vr_text_expected <- p.vr_text_expected + 1;
+          true, None
+        end
+        else if vertical_ordered_input ev then begin
+          (match ev with
+           | Edit_input.Insert _ when p.vr_text_expected > 0 ->
+               p.vr_text_expected <- p.vr_text_expected - 1
+           | _ -> ());
           Queue.add ev p.vr_queue;
           true, None
-        end else false, Some p
-    | _ -> false, None
+        end else begin
+          false, Some p
+        end
+    | _ -> false, None)
   in
   if queued_vertical then ()
   else if settle_vertical <> None then begin
@@ -1504,10 +1596,10 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
   | _ ->
   let real_input = match ev with
     | Edit_input.Insert _ | Edit_input.Composition _ | Edit_input.Delete _
-    | Edit_input.Key _ -> true
+    | Edit_input.Key _ | Edit_input.Pointer _ | Edit_input.Dblclick _ -> true
     | _ -> false
   in
-  if real_input
+  if real_input && not vertical_retry
      && (A.initial_click_pending uuid
          || (!S.pending_focus_actions <> [] && not !A.drain_gate)) then begin
     let context = Runtime.repo (), Runtime.route () in
@@ -1517,7 +1609,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
         match S.editing () with
         | Some current when context = (Runtime.repo (), Runtime.route ())
                             && S.replay_current before (Some current) ->
-            apply_input ?frame:!S.active_frame current.S.uuid ev
+            apply_input ~vertical_retry ?frame:!S.active_frame current.S.uuid ev
         | _ -> Ui_services.log_error "queued editor input cancelled after its editing context ended")
       :: !S.pending_focus_actions;
     Runtime.flush ()
@@ -1594,10 +1686,10 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
     | _ -> true
   in
   if !S.structure_pending && must_wait ev
-  then enqueue ~real:true (fun e -> apply_input ?frame:!S.active_frame e.S.uuid ev)
+  then enqueue ~real:true (fun e -> apply_input ~vertical_retry ?frame:!S.active_frame e.S.uuid ev)
   else match S.editing () with
   | Some e when e.S.uuid = uuid -> (
-      if local then (
+      if local && not vertical_retry then (
         incr S.optimistic_input_seq;
         let context = Runtime.repo (), Runtime.route () in
         let before = S.editing () in
@@ -1605,7 +1697,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
           if context = (Runtime.repo (), Runtime.route ()) then
             match S.editing () with
             | Some current when S.replay_current before (Some current) ->
-                apply_input ?frame:!S.active_frame current.S.uuid ev
+                apply_input ~vertical_retry ?frame:!S.active_frame current.S.uuid ev
             | Some _ -> ()
             | None -> () in
         S.optimistic_input_replay := (!S.optimistic_input_seq, replay) :: !S.optimistic_input_replay);
@@ -1615,21 +1707,39 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
          (or click-hit-tested) caret land *)
       (match ev with
        | Edit_input.Focus | Edit_input.Blur | Edit_input.Menu _ -> ()
-       | _ -> S.note_input ());
+       | _ -> if not vertical_retry then S.note_input ());
       let route = A.route_of uuid in
       let conduit = A.conduit_of uuid in
       (* Visual-line hit testing is needed for line navigation/deletion, not for
          every inserted character. On web it reads the already rendered
          surface; the host paints the caret after the content flush. *)
-      let m0 =
+      let measured_lines =
         match ev with
         | Edit_input.Key ({ Edit_model.key = "ArrowUp" | "ArrowDown" | "Home" | "End"; _ }, _)
           when not (Edit_model.composing e.S.model) ->
-            A.refresh_lines e.S.model conduit
+            A.measure_lines e.S.model conduit
         | Edit_input.Key ({ Edit_model.key = "Backspace"; meta = true; _ }, _)
           when Ui_services.env_is_mac () && not (Edit_model.composing e.S.model) ->
-            A.refresh_lines e.S.model conduit
-        | _ -> e.S.model
+            A.measure_lines e.S.model conduit
+        | _ -> None
+      in
+      let m0 =
+        match measured_lines with
+        | Some ranges -> Edit_model.set_lines e.S.model ranges
+        | None -> e.S.model
+      in
+      (* A cold native conduit cannot yet tell a soft-wrapped row from a
+         block boundary. Defer the whole vertical key instead of letting
+         the newline-only fallback choose the wrong branch. *)
+      let defer_vertical =
+        match ev with
+        | Edit_input.Key
+            ({ Edit_model.key = "ArrowUp" | "ArrowDown"; meta = false
+             ; ctrl = false; alt = false; _ }, _)
+          when Ui_services.env_edit_units () = `Bytes
+               && not (Edit_model.composing e.S.model) ->
+            measured_lines = None
+        | _ -> false
       in
       (match ev with
        | Edit_input.Key (kev, _) ->
@@ -1650,10 +1760,12 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
                 capture_nav_start ()
             | _ -> ())
        | _ -> ());
+      let vertical_outcome = ref Vertical_inside in
       let m' =
         match ev with
+        | Edit_input.Key _ when defer_vertical -> m0
         | Edit_input.Key (kev, repeat) ->
-            edit_key ~route ~conduit ~repeat uuid kev m0
+            edit_key ~route ~conduit ~repeat ~vertical_outcome uuid kev m0
         | Edit_input.Insert text -> insert_autopair m0 text
         | Edit_input.Blur when S.is_draft e && Edit_model.composing m0 -> m0
         | Edit_input.Delete Edit_input.Del_backward ->
@@ -1661,6 +1773,18 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
             if paired != m0 then paired else Edit_input.handle ~route ~conduit m0 ev
         | _ -> Edit_input.handle ~route ~conduit m0 ev
       in
+      (match !vertical_outcome, vertical_retry, !pending_vertical with
+       | Vertical_noop, true, Some p when p.vr_active ->
+           p.vr_phase <- Vnoop
+       | Vertical_navigate target, true, Some p
+         when p.vr_active ->
+           p.vr_phase <- Vnavigate target
+       | _ -> ());
+      (match !vertical_outcome with
+       | Vertical_navigate target when not vertical_retry ->
+           start_vertical_phase uuid e.S.scope e.S.epoch ev m0.Edit_model.caret
+             (Vnavigate target)
+       | _ -> ());
       (* A caret-only move can measure the unchanged runs before flushing.
          Publish model and overlay together instead of two DOM batches. *)
       (match frame with
@@ -1700,10 +1824,11 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
          when Ui_services.env_edit_units () = `Bytes && not vertical_retry
               && m'.Edit_model.caret = m0.Edit_model.caret
               && m'.Edit_model.anchor = m0.Edit_model.anchor
-              && (match ev with
-                  | Edit_input.Key ({ Edit_model.key = "ArrowUp"; _ }, _) ->
-                      not (Edit_model.first_line m0)
-                  | _ -> not (Edit_model.last_line m0))
+              && (defer_vertical
+                  || (match ev with
+                      | Edit_input.Key ({ Edit_model.key = "ArrowUp"; _ }, _) ->
+                          not (Edit_model.first_line m0)
+                      | _ -> not (Edit_model.last_line m0)))
               && not (S.selection_active ()) ->
            start_vertical uuid e.S.scope e.S.epoch ev m0.Edit_model.caret
        | _ -> ());
@@ -2587,6 +2712,13 @@ let on_editor_insert ev =
    refocuses the sink input (cljs keeps the block in edit mode) *)
 let on_mousedown (ev : Ui_services.ev) =
   if Ui_services.env_publishing () then () else begin
+  (* A primary press anywhere supersedes a pending vertical measurement.
+     Inputs already queued behind that key still precede the press in
+     physical order; later input starts from the pressed location. *)
+  if ev.Ui_services.button = 0 then
+    (match !pending_vertical with
+     | Some p when p.vr_active -> finish_vertical p
+     | _ -> ());
   (* A new press also clears an unconsumed click from a canceled drag. *)
   drag_reset ();
   let readonly = readonly_block_target ev.Ui_services.target in

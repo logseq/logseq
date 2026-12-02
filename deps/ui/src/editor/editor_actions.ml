@@ -3593,12 +3593,17 @@ let measured_partitions source rs =
       in
       go 0 rs
 
+let measure_lines m (conduit : Edit_input.conduit) =
+  if Edit_model.composing m then None
+  else
+    match conduit.line_ranges () with
+    | rs when measured_partitions m.Edit_model.source rs -> Some rs
+    | _ -> None
+
 let refresh_lines m (conduit : Edit_input.conduit) =
-  if Edit_model.composing m then m else
-  match conduit.line_ranges () with
-  | rs when measured_partitions m.Edit_model.source rs ->
-      Edit_model.set_lines m rs
-  | _ -> m
+  match measure_lines m conduit with
+  | Some rs -> Edit_model.set_lines m rs
+  | None -> m
 
 (* wrap the model selection with a markdown marker pair *)
 let wrap_selection uuid marker =
@@ -3659,12 +3664,15 @@ let arrow_nav uuid up =
       match b.Model.block_uuid with
       | Some nu ->
           save_if_dirty uuid;
-          enter_edit ~scope nu (caret_of uuid)
-      | None -> ())
+          enter_edit ~scope nu (caret_of uuid);
+          Some nu
+      | None -> None)
   | None ->
       if up && scope = "main" && page_title_focusable () then (
         exit_edit ~select:false;
-        focus_page_title ())
+        focus_page_title ();
+        None)
+      else None
 
 (* ArrowLeft/Right at a collapsed buffer edge crosses into the adjacent
    block — master keeps one logical caret across block boundaries:

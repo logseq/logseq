@@ -14285,8 +14285,6 @@ let () = with_test_entry (fun () ->
     S.st := previous_state;
     Outliner_ops.cancel_pending_save ()) (fun () ->
     let scheduler = Signal.scheduler () in
-    let uuid = "cold-vertical-order" in
-    let source = "aaaa\nbbbbW\nccccXZ" in
     let owner =
       object
         method changed (_ : string) = ()
@@ -14296,38 +14294,84 @@ let () = with_test_entry (fun () ->
         method asset_target = ""
       end
     in
-    let editing =
-      S.mk_editing ~uuid ~buffer:source ~scope:"main" ~base:source
-        ~caret:(String.length source) ~owner:(S.Explicit_draft owner) ()
+    let install uuid source conduit =
+      let editing =
+        S.mk_editing ~uuid ~buffer:source ~scope:"main" ~base:source
+          ~caret:(String.length source) ~owner:(S.Explicit_draft owner) ()
+      in
+      S.st := Some (Signal.state scheduler {S.initial with editing=Some editing});
+      Editor_sink.current := {Editor_sink.no_impl with
+        conduit=(fun _ -> Some conduit)}
     in
-    S.st := Some (Signal.state scheduler {S.initial with editing=Some editing});
-    let caret_calls = ref 0 in
+    let uuid = "cold-vertical-order" in
+    let source = String.make 16 'a' in
+    let line_calls = ref 0 in
+    let line_ranges () =
+      incr line_calls;
+      if !line_calls = 1 then [] else [0, 8; 8, 16]
+    in
     let caret_rect off =
-      incr caret_calls;
-      if !caret_calls = 1 then None
+      if off = 0 then Some {Edit_input.x=0; y=0; w=0; h=10}
       else if off = String.length source then
-        Some {Edit_input.x=60; y=20; w=0; h=10}
-      else if off = 5 then Some {Edit_input.x=0; y=10; w=0; h=10}
+        Some {Edit_input.x=80; y=10; w=0; h=10}
       else None
     in
     let conduit =
       { Edit_input.no_conduit with
         caret_rect
-      ; line_ranges=(fun () -> [0,4; 5,10; 11,17])
-      ; offset_at=(fun ~x:_ ~y -> if y >= 10 && y < 20 then Some 10 else None)
+      ; line_ranges
+      ; offset_at=(fun ~x:_ ~y -> if y < 10 then Some 12 else None)
       }
     in
-    Editor_sink.current := {Editor_sink.no_impl with
-      conduit=(fun _ -> Some conduit)};
+    install uuid source conduit;
     Editor_keys.apply_input uuid
       (Edit_input.Key (Edit_model.key_ev "ArrowUp", false));
     Editor_keys.apply_input uuid (Edit_input.Insert "R");
-    check "Input behind cold vertical geometry is held"
+    Editor_keys.apply_input uuid Edit_input.Focus;
+    check "Input behind cold vertical geometry is held across focus lifecycle"
       ((Option.get (S.editing ())).S.buffer = source);
     for _ = 1 to 5 do
       Unix.sleepf 0.02;
       Host.drain ()
     done;
-    check "Cold vertical geometry replays input at the moved caret"
-      ((Option.get (S.editing ())).S.buffer = "aaaa\nbbbbWR\nccccXZ"));
+    let expected = String.sub source 0 12 ^ "R" ^ String.sub source 12 4 in
+    check "Cold soft-wrap geometry replays input at the moved caret"
+      ((Option.get (S.editing ())).S.buffer = expected);
+    let click_uuid = "cold-vertical-click" in
+    let click_source = "aaaa\nbbbb" in
+    let caret_calls = ref 0 in
+    let caret_rect off =
+      incr caret_calls;
+      if !caret_calls = 1 then None
+      else if off = 0 then Some {Edit_input.x=0; y=0; w=0; h=10}
+      else if off = String.length click_source then
+        Some {Edit_input.x=40; y=10; w=0; h=10}
+      else None
+    in
+    let click_conduit =
+      { Edit_input.no_conduit with
+        caret_rect
+      ; line_ranges=(fun () -> [0, 4; 5, 9])
+      ; offset_at=(fun ~x:_ ~y:_ -> Some 6)
+      }
+    in
+    install click_uuid click_source click_conduit;
+    Editor_keys.apply_input click_uuid
+      (Edit_input.Key (Edit_model.key_ev "ArrowUp", false));
+    Editor_keys.apply_input click_uuid (Edit_input.Insert "Q");
+    check "Input behind a pending vertical move is held before a click"
+      ((Option.get (S.editing ())).S.buffer = click_source);
+    Editor_keys.apply_input click_uuid (Edit_input.Pointer (1, false));
+    Editor_keys.apply_input click_uuid (Edit_input.Insert "Z");
+    for _ = 1 to 5 do
+      Unix.sleepf 0.02;
+      Host.drain ()
+    done;
+    let after_q = click_source ^ "Q" in
+    let click_expected =
+      String.sub after_q 0 1 ^ "Z"
+      ^ String.sub after_q 1 (String.length after_q - 1)
+    in
+    check "A click cancels a pending vertical move without losing ordered input"
+      ((Option.get (S.editing ())).S.buffer = click_expected));
   print_endline "native cold vertical geometry input ordering: OK")

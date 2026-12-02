@@ -452,11 +452,11 @@ let wrapper_keydown uuid c ev =
               D.ev_stop_propagation ev;
               D.ev_prevent_default ev
           | _ -> ())
-      | "ArrowLeft", false, false -> if at_start c then A.arrow_nav uuid true
+      | "ArrowLeft", false, false -> if at_start c then ignore (A.arrow_nav uuid true)
       | "ArrowRight", false, false ->
-          if at_end c then A.arrow_nav uuid false
-      | "ArrowUp", false, false -> if at_start c then A.arrow_nav uuid true
-      | "ArrowDown", false, false -> if at_end c then A.arrow_nav uuid false
+          if at_end c then ignore (A.arrow_nav uuid false)
+      | "ArrowUp", false, false -> if at_start c then ignore (A.arrow_nav uuid true)
+      | "ArrowDown", false, false -> if at_end c then ignore (A.arrow_nav uuid false)
       | _ -> ())
 
 (* cljs pointerdown on the wrapper: stop propagation + clear the
