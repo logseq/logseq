@@ -137,6 +137,7 @@ module Host_media = struct
   let states : (int, state) Hashtbl.t = Hashtbl.create 8
   let scrubbing : scrub option ref = ref None
   let picture_press : (int * int * state) option ref = ref None
+  let volume_drag : int option ref = ref None
   let media_debug = lazy (match Sys.getenv_opt "LOGSEQ_NATIVE_MEDIA_DEBUG" with Some ("1" | "true") -> true | _ -> false)
   let media_log fmt = if Lazy.force media_debug then Printf.eprintf (fmt ^^ "\n%!") else Printf.ifprintf stderr fmt
 
@@ -888,12 +889,18 @@ module Host_media = struct
 
   let cancel_pointer store =
     picture_press := None;
+    volume_drag := None;
     match !scrubbing with
     | None -> false
     | Some drag -> finish_scrub store drag; true
 
+  let volume_slider store id =
+    Lui_store.kind store id = "slider"
+    && Lui_store.string_prop store id "accessibility-identifier"
+       = Some Asset_dom.video_volume_slider_id
+
   let handle_input store ~scale ~rect_of ~hit_path ~before_press
-      ~focus_transport input =
+      ~accepts_input ~focus_control input =
     let open Lui_window.Input in
     let controls surface = control_rects store surface ~scale (rect_of surface) in
     let hit_picture state surface bar x y =
@@ -903,8 +910,23 @@ module Host_media = struct
            (fun image -> inside (picture_rect state (rect_of surface) image) x y)
            state.image
     in
-    match !scrubbing, input with
-    | Some drag, (Move (x, _) | Button_up (x, _, Left, _)) ->
+    (* The pinned LUI slider handles keyboard and accessibility input.
+       Send the same value event for native video pointer gestures. *)
+    let volume_actions id x =
+      let track = rect_of id in
+      let inset = 10. *. scale in
+      let span = track.w -. (2. *. inset) in
+      if span <= 0. then []
+      else
+        let volume = Float.min 1. (Float.max 0. ((x *. scale -. track.x -. inset) /. span)) in
+        if Lui_store.float_prop store id "value" = Some volume then []
+        else [ Dispatch (Lui_protocol.ValueChanged (id, volume)) ]
+    in
+    match !volume_drag, !scrubbing, input with
+    | Some id, _, (Move (x, _) | Button_up (x, _, Left, _)) ->
+      (match input with Button_up _ -> volume_drag := None | _ -> ());
+      Some (if volume_slider store id && accepts_input id then volume_actions id x else [])
+    | _, Some drag, (Move (x, _) | Button_up (x, _, Left, _)) ->
       if Lui_store.mem store drag.surface && scrub_is_live store drag then begin
         let _, _, progress, _ = controls drag.surface in
         if progress.w > 0. then begin
@@ -917,7 +939,7 @@ module Host_media = struct
       end;
       (match input with Button_up _ -> finish_scrub store drag | _ -> ());
       Some []
-    | _, Button_up (x, y, Left, _) ->
+    | _, _, Button_up (x, y, Left, _) ->
       let press = !picture_press in
       picture_press := None;
       (match press with
@@ -933,7 +955,7 @@ module Host_media = struct
            if hit_picture state surface bar dx dy then toggle id state
          end;
          Some [])
-    | _, Button_down (x, y, Left, _, _) -> (
+    | _, _, Button_down (x, y, Left, _, _) -> (
       ignore (cancel_pointer store);
       let path = hit_path ~x:(x *. scale) ~y:(y *. scale) in
       let rec find = function
@@ -943,6 +965,13 @@ module Host_media = struct
         | _ :: rest -> find rest
         | [] -> None
       in
+      match Lui_query.focus_target store path with
+      | Some id when volume_slider store id && accepts_input id ->
+        before_press path;
+        volume_drag := Some id;
+        let focus = focus_control path in
+        Some (focus @ volume_actions id x)
+      | _ ->
       match find path with
       | None -> None
       | Some surface -> (
@@ -960,7 +989,7 @@ module Host_media = struct
           let dx = x *. scale and dy = y *. scale in
           let focus () =
             if local_macos_source state.source && Option.is_some state.video_player
-            then focus_transport path
+            then focus_control path
             else []
           in
           if inside button dx dy then begin
@@ -982,7 +1011,7 @@ module Host_media = struct
             Some actions
           end else if hit_picture state surface bar dx dy then begin
             picture_press := Some (id, surface, state);
-            Some (focus_transport path)
+            Some (focus_control path)
           end else Some []))
     | _ -> None
 end
@@ -2594,12 +2623,13 @@ let () =
     | Some host -> Lui_host.invalidate_paint host; host_req_repaint := true
     | None -> ()
   in
-  let focus_media_transport path =
+  let focus_media_control path =
     match Lui_query.focus_target store path with
-    | Some id when id <> Ui.focused ui && Host_media.native_video_transport store id
+    | Some id when (Host_media.native_video_transport store id || Host_media.volume_slider store id)
                    && Ui.accepts_accessibility_input ui store id ->
+      let moved = id <> Ui.focused ui in
       Ui.set_focused ui store id;
-      [ Focus_changed id ]
+      if moved then [ Focus_changed id ] else []
     | _ -> []
   in
   let handle_pdf_key ?key_name input =
@@ -2649,7 +2679,8 @@ let () =
             ~rect_of:shifted_rect
             ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
             ~before_press:(Ui.dismiss_menu_on_outside_press ui store)
-            ~focus_transport:focus_media_transport
+            ~accepts_input:(Ui.accepts_accessibility_input ui store)
+            ~focus_control:focus_media_control
             input
         | _ -> None
       in

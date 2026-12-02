@@ -599,9 +599,11 @@ let native_media_controls ?width base controls =
 
 let video_controls_gap = 4
 let video_volume_slider_width = 64
+let video_volume_slider_id = "native-video-volume"
 
 let video_volume_slider ~disabled_signal ~level ~set_volume =
   Lui_elements.slider ~key:"video-volume"
+    ~accessibility_identifier:video_volume_slider_id
     ~width:video_volume_slider_width ~height:28 ~margin_bottom:4 ~corner_radius:4
     ~background:"rgba(255,255,255,0.14)" ~border_color:"#666" ~foreground:"#fff"
     ~label:(I18n.t "asset/video-volume") ~disabled_signal
