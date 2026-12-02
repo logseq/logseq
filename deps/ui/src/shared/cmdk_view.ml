@@ -692,7 +692,7 @@ let scroller svs st : t =
 
 (* -- input row -------------------------------------------------------- *)
 
-let input_row svs st : t =
+let input_row ?(on_input_change = fun _ -> ()) ?on_blur svs st : t =
   let view_sig = Signal.value (st.S.vs) in
   Ui_components.cmdk_input_row ~key:"input-row"
     [ (* prod's .cp__cmdk-input-row has no leading glyph — the input is
@@ -709,7 +709,10 @@ let input_row svs st : t =
                  svs.Svs.i18n "cmdk.input/move-blocks-placeholder"
                else svs.Svs.i18n "cmdk.input/default-placeholder")
              view_sig)
-        ~on_text:(fun q -> S.on_input st q)
+        ~on_text:(fun q ->
+          on_input_change q;
+          S.on_input st q)
+        ?on_blur
         ()
     ]
 
@@ -834,12 +837,22 @@ let palette svs st : t =
 (* cljs cmdk-block: the :sidebar? variant renders the same cp__cmdk body
    inside .cp__cmdk__block, without the modal shell and without the hints
    row ((when-not sidebar? (hints))) *)
-type sidebar_instance = { owner : string; state : S.t }
+type sidebar_instance =
+  { owner : string; state : S.t; title_query : string Signal.state }
 
-let sidebar instance : t =
+let sidebar_title_query instance = Signal.value instance.title_query
+
+let sidebar ~commit_query instance : t =
   let st = instance.state in
+  let on_input_change = Signal.set instance.title_query in
+  let on_blur () =
+    let query = (S.get st).S.input in
+    on_input_change query;
+    commit_query query;
+    Ui_services.request_flush ()
+  in
   Ui_components.cmdk_palette ~key:instance.owner ~owner:instance.owner ~sidebar:true
-    [ input_row st.S.svs st; scroller st.S.svs st ]
+    [ input_row ~on_input_change ~on_blur st.S.svs st; scroller st.S.svs st ]
 
 (* -- delegated event handlers -------------------------------------------- *)
 
@@ -944,7 +957,7 @@ let make_sidebar ~services ~query ctx =
     ; click = (fun _ -> ())
     ; mousemove = (fun _ -> ())
     ; composition = S.on_composition state };
-  { owner; state }
+  { owner; state; title_query = Signal.state ctx.Lui_ui.ui_scheduler query }
 
 let handle_click st (ev : Svs.click_ev) =
   (* The retained search button owns its press. Opening here as well

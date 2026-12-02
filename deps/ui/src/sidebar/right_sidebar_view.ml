@@ -196,7 +196,10 @@ let breadcrumb crumbs =
               ~style_class:"breadcrumb-item" ~value:first [])
          :: List.rev (loop [] rest))
 
-let item_title (it : Sidebar_state.item) =
+let search_title query =
+  if String.trim query = "" then t "search/blank-input" else query
+
+let item_title ?search (it : Sidebar_state.item) =
   match it.breadcrumb, it.kind with
   | _, "block-ref" -> text ~key:"pt-block-refs" ~value:(t "reference/blocks") []
   | [], "page" ->
@@ -228,9 +231,10 @@ let item_title (it : Sidebar_state.item) =
       row ~key:"pt-shortcuts" ~cross:`center ~gap:8
         [ icon_ "command"; text ~value:it.title [] ]
   | [], "search" ->
-      (* cljs :search item header: ti-search icon + the query *)
+      let query = Cmdk_view.sidebar_title_query (Option.get search) in
       row ~key:"pt-search" ~cross:`center ~gap:8
-        [ icon_ "search"; text ~value:it.title [] ]
+        [ icon_ "search"
+        ; text ~text_overflow:`ellipsis ~value:(reactive search_title query) [] ]
   | [], _ -> text ~key:"pt-plain" ~value:it.title []
   | crumbs, _ -> breadcrumb crumbs
 
@@ -316,7 +320,7 @@ let item_drag st (it : Sidebar_state.item) : t =
               ~foreground:"var(--ls-primary-text-color)"
               ~transition:"transform 100ms ease-in" [] ]) ])))
 
-let item_header st idx (it : Sidebar_state.item) =
+let item_header ?search st idx (it : Sidebar_state.item) =
   let n = string_of_int idx in
   let title =
     let key = "ht-" ^ it.key in
@@ -326,7 +330,7 @@ let item_header st idx (it : Sidebar_state.item) =
            the browser's 20px line box. *)
         row ~key ~grow:1. ~cross:`center ~gap:8 ~min_height:20
           [ icon_ "list-details"; text ~value:(t "page/contents") [] ]
-    | _ -> box ~key ~grow:1. [ item_title it ]
+    | _ -> box ~key ~grow:1. [ item_title ?search it ]
   in
   Ui_components.with_props [Ui_components.Prop.padding_left 8]
     (row ~key:("hd-" ^ it.key) ~main:`space_between ~cross:`center
@@ -342,7 +346,8 @@ let item_header st idx (it : Sidebar_state.item) =
         (* page/block sidebar items can carry an empty title — a button
            with neither text nor accessibility label is rejected and
            kills the whole mount batch *)
-        ~label:(if it.title = "" then t "ui/untitled" else it.title)
+        ~label:(if it.kind = "search" then search_title it.title
+                else if it.title = "" then t "ui/untitled" else it.title)
         ~accessibility_identifier:("sidebar-panel-header-" ^ n)
         ~on_pointer_up:(close_on_middle st it.key)
         ~on_navigate:(function
@@ -695,7 +700,8 @@ let item_body ?search st idx (it : Sidebar_state.item) =
         ~data_attrs:[ ("style", "padding-top:8px") ]
         [ box ~key:("cmdkb-" ^ it.key)
             ~style_class:"cp__cmdk__block rounded-md"
-            [ Cmdk_view.sidebar (Option.get search) ]
+            [ Cmdk_view.sidebar ~commit_query:(Sidebar_state.update_search_query st it.key)
+                (Option.get search) ]
         ]
   | "shortcut-settings" ->
       column ~key:("body-" ^ it.key)
@@ -791,7 +797,7 @@ let sidebar_item ?search st idx (it : Sidebar_state.item) =
     [ Ui_components.with_props
         [ Ui_components.Prop.position `relative ]
         (column ~key:("wrap-" ^ it.key) ~grow:1.
-        [ item_header st idx it
+        [ item_header ?search st idx it
         ; Ui_components.with_props
             (if it.collapsed then [Ui_components.Prop.display `none] else [])
             (item_body ?search st idx it)

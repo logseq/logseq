@@ -6357,13 +6357,14 @@ let run_views ~registry ~profile ~finish =
   let pages = [item 0 (Open_page "first-page"); item 1 (Open_page "second-page")] in
   let () =
     let instance = ref None and sidebar_handlers = ref None in
+    let committed_query = ref None in
     let sidebar_services _ =
       { footer_services with install_listeners = (fun _ h -> sidebar_handlers := Some h) }
     in
     let pane = mount (fun _ -> Lui_elements.scoped (fun ctx ->
       let search = Cmdk_view.make_sidebar ~services:sidebar_services ~query:"page" ctx in
       instance := Some search;
-      Cmdk_view.sidebar search)) in
+      Cmdk_view.sidebar ~commit_query:(fun query -> committed_query := Some query) search)) in
     let search = Option.get !instance in
     let root = "[data-cmdk-owner=\"" ^ search.owner ^ "\"]" in
     let document = !Stub_dom.document_ref in
@@ -6379,6 +6380,22 @@ let run_views ~registry ~profile ~finish =
       Stub_dom.set_field document "activeElement" input;
       Cmdk_state.set search_st { previous_modal with open_ = false };
       let st = search.state in
+      let input_node = List.find (fun node ->
+        M.string_prop node "style-class" = Some "cp__cmdk-search-input") (nodes pane) in
+      S.dispatch pane (P.TextChanged (input_node.M.id, "second"));
+      check "Sidebar search edits its title before committing the query"
+        (Signal.get (Cmdk_view.sidebar_title_query search) = "second"
+         && !committed_query = None);
+      Cmdk_state.clear_or_close st |> ignore;
+      S.flush pane;
+      check "Clearing sidebar search leaves its title until blur"
+        ((Cmdk_state.get st).input = ""
+         && Signal.get (Cmdk_view.sidebar_title_query search) = "second");
+      S.dispatch pane (P.Submit input_node.M.id);
+      check "Sidebar search commits the cleared query on blur"
+        (Hashtbl.find_opt input_node.M.props "submit-on-blur" = Some (P.BoolValue true)
+         && !committed_query = Some ""
+         && Signal.get (Cmdk_view.sidebar_title_query search) = "");
       Cmdk_state.set st { (Cmdk_state.get st) with hl = 0;
         groups = [{ gid = G_nodes; gtitle = "Results"; gitems = pages;
           gtotal = 2; glimit = 10; gexpanded = false; gfilter_active = false }] };

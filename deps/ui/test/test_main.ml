@@ -2024,6 +2024,26 @@ let test_cmdk_block_reveal ~finish =
   in
   run cases
 
+let test_cmdk_sidebar_recents ~finish =
+  let module C = Cmdk_state in
+  let services = { (Cmdk_host.services ()) with
+    repo = (fun () -> Some "cmdk-fixture");
+    sidebar_recent_ids = (fun _ -> [42]);
+    invoke = (fun name args ->
+      Ui_task.resolve (match name, args with
+        | "thread-api/get-recent-pages", [Wire.String "cmdk-fixture"; Wire.List [Wire.Int 42]] ->
+            Wire.Array [wmap ["block/uuid", Wire.Uuid "recent-page";
+                              "block/title", Wire.String "Recent page"]]
+        | _ -> Wire.Nil)) } in
+  let st = C.make_sidebar (Signal.scheduler ()) services "" in
+  ignore (Ui_services.timers_timeout (fun () ->
+    check "Blank sidebar search shows recently updated pages"
+      (match (C.get st).groups with
+       | [{ gid = C.G_recently_updated; gitems = [{ act = C.Open_page "recent-page"; _ }]; _ }] ->
+           true
+       | _ -> false);
+    finish ()) 0)
+
 let test_cmdk_groups () =
   let gids v q rows total =
     List.map
@@ -3998,6 +4018,16 @@ let test_sidebar_state () =
   check "sidebar open state persists without reorder or collapse"
     (Wire.get unchanged "open?" = Some (Wire.Bool false)
      && Wire.get unchanged "items" = Wire.get snapshot "items");
+  let search = { other with kind = "search"; title = "original" } in
+  let before_edit = Sidebar_state.right_sidebar_snapshot ~previous:Wire.Nil
+      ~repo:"graph" ~open_:true [it; search] in
+  let after_edit = Sidebar_state.right_sidebar_snapshot ~previous:before_edit
+      ~repo:"graph" ~open_:false [{ search with title = "" }; it] in
+  check "sidebar storage saves a cleared search without changing pane order"
+    (List.map (fun item -> Wire.map_get_string item "key",
+                           Wire.map_get_string item "title")
+      (Sidebar_state.saved_sidebar_items after_edit)
+     = [Some it.key, Some it.title; Some search.key, Some ""]);
   check "closing all sidebar items persists empty membership"
     (Sidebar_state.saved_sidebar_items
       (Sidebar_state.right_sidebar_snapshot ~previous:snapshot
@@ -5756,6 +5786,7 @@ let () =
   test_cmdk_filter_dispatch ~finish:(fun () ->
   test_cmdk_block_reveal ~finish:(fun () ->
   test_cmdk_empty_page_url ~finish:(fun () ->
+  test_cmdk_sidebar_recents ~finish:(fun () ->
   Parity_drive_test.run ~finish:(fun () ->
   Test_drive.run ~finish:(fun () ->
       Handbook_scenarios.run ~check;
@@ -5766,4 +5797,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ())))))))))))
+          test_editor_cmds ()))))))))))))

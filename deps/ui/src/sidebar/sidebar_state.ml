@@ -84,17 +84,25 @@ let saved_sidebar_items saved =
   | _ -> []
 
 let right_sidebar_snapshot ~previous ~repo ~open_ (items : item list) =
+  let serialize (item : item) = Wire.Map
+    [ Wire.Keyword "key", Wire.String item.key
+    ; Wire.Keyword "kind", Wire.String item.kind
+    ; Wire.Keyword "title", Wire.String item.title
+    ; Wire.Keyword "uuid", (match item.uuid with Some uuid -> Wire.String uuid | None -> Wire.Nil)
+    ; Wire.Keyword "ref", (match item.page_ref with Some value -> Wire.String value | None -> Wire.Nil)
+    ] in
   let saved = saved_sidebar_items previous in
   let items =
     if Wire.map_get_string previous "repo" = Some repo
-       && List.length saved = List.length items then saved
-    else List.map (fun (item : item) -> Wire.Map
-      [ Wire.Keyword "key", Wire.String item.key
-      ; Wire.Keyword "kind", Wire.String item.kind
-      ; Wire.Keyword "title", Wire.String item.title
-      ; Wire.Keyword "uuid", (match item.uuid with Some uuid -> Wire.String uuid | None -> Wire.Nil)
-      ; Wire.Keyword "ref", (match item.page_ref with Some value -> Wire.String value | None -> Wire.Nil)
-      ]) items
+       && List.length saved = List.length items then
+      List.map (fun entry ->
+        if Wire.map_get_string entry "kind" <> Some "search" then entry
+        else
+          match List.find_opt (fun (item : item) ->
+            item.kind = "search" && Some item.key = Wire.map_get_string entry "key") items with
+          | Some item -> serialize item
+          | None -> entry) saved
+    else List.map serialize items
   in
   Wire.Map [ Wire.Keyword "repo", Wire.String repo
            ; Wire.Keyword "open?", Wire.Bool open_
@@ -873,12 +881,12 @@ let push_item st it =
 (* cljs sidebar-add-block! :search — a cmdk-block pane pinned to the
    right sidebar, one per query *)
 let add_search_item st q =
-  let key = "search-" ^ q in
-  if has_item st key then ()
+  let items = Runtime.signal_get st.items in
+  if List.exists (fun (item : item) -> item.kind = "search" && item.title = q) items then ()
   else begin
     ensure_right_open ();
     push_item st
-      { key
+      { key = "search-" ^ Ui_services.env_random_uuid ()
       ; kind = "search"
       ; uuid = None
       ; title = q
@@ -892,6 +900,13 @@ let add_search_item st q =
       ; page_ref = None
       }
   end
+
+let update_search_query st key query =
+  let items = Runtime.signal_get st.items in
+  let updated = List.map (fun (item : item) ->
+    if item.key = key && item.kind = "search" then { item with title = query }
+    else item) items in
+  if updated <> items then set_items st updated
 
 let remove_item st key =
   let rest =
