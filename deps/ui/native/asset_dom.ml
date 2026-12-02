@@ -633,13 +633,30 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_fallback
       ; Lui_elements.align `bottom_trailing button ])
   else Lui_elements.mount context ?parent base)
 
+let media_url_ascii_whitespace = Str.regexp "[\t\r\n]"
+
+let media_playback_source source =
+  if not (Platform.is_mac ()) then source
+  else
+    (* Web's URL parser removes embedded tabs and newlines and accepts a
+       missing authority slash. Keep the path and encoded query intact. *)
+    let url = Str.global_replace media_url_ascii_whitespace "" (String.trim source) in
+    match String.index_opt url ':' with
+    | None -> source
+    | Some colon ->
+      match String.lowercase_ascii (String.sub url 0 colon) with
+      | ("http" | "https") as scheme ->
+        let length = String.length url in
+        let rec skip_slashes i =
+          if i < length && url.[i] = '/' then skip_slashes (i + 1) else i
+        in
+        let start = skip_slashes (colon + 1) in
+        if start = length || url.[start] = '?' || url.[start] = '#' then source
+        else scheme ^ "://" ^ String.sub url start (length - start)
+      | _ -> source
+
 let media_player ~uuid ~source ~label ~is_video b : Lui_elements.t =
-  let playback_source =
-    if Platform.is_mac () then
-      let url = String.trim source in
-      if http_media_url url then url else source
-    else source
-  in
+  let playback_source = media_playback_source source in
   let fallback_prop =
     if not is_video then None
     else if Option.is_some (local_mp4_path playback_source) then Some "local-video-fallback"
