@@ -1402,6 +1402,12 @@ press-to-edit. On packaged SDL/X11, both opened the same 12 items as
 right-click, and **Open in sidebar** opened the source block. The plain-text
 menu also opened through AT-SPI on native SDL Wayland under software Weston.
 
+On packaged SDL/X11, page titles expose **Show page menu**. In the journal
+feed, invoking it on an earlier title opened that journal’s six-command menu
+and changed only that journal’s favorite state. Title menus also opened in
+Simplified Chinese on X11 and in a native Wayland smoke test under software
+Weston.
+
 ### Right sidebar Help spacing
 
 Shared layout gives the Help links a 28px row pitch in signed macOS Cocoa
