@@ -1336,15 +1336,6 @@ let pdf_int_array value =
   if index >= String.length value || value.[index] <> '[' then raise Pdf_parse_error;
   loop (index + 1) []
 
-let string_contains source needle =
-  let width = String.length needle in
-  let rec loop index =
-    if index + width > String.length source then false
-    else if string_matches source index needle then true
-    else loop (index + 1)
-  in
-  loop 0
-
 let bigarray_of_string data =
   let length = String.length data in
   let array = Bigarray.Array1.create Bigarray.char Bigarray.c_layout length in
@@ -1400,14 +1391,18 @@ let read_binary_field data offset width =
   in
   if width = 0 then 0 else loop 0 0
 
-let parse_xref_stream_table entries compressed =
+let max_xref_inflated_length = 16 * 1024 * 1024
+
+let xref_stream_layout entries =
   let width_entries =
     match List.find_opt (fun entry -> entry.pdf_key = "W") entries with
     | Some entry -> pdf_int_array entry.pdf_value
     | None -> raise Pdf_parse_error
   in
   match width_entries with
-  | [ type_width; offset_width; generation_width ] -> (
+  | [ type_width; offset_width; generation_width ] ->
+      if List.exists (fun width -> width < 0 || width > max_xref_inflated_length) width_entries
+      then raise Pdf_parse_error;
       let row_width = type_width + offset_width + generation_width in
       let size =
         match List.find_opt (fun entry -> entry.pdf_key = "Size") entries with
@@ -1420,81 +1415,140 @@ let parse_xref_stream_table entries compressed =
         | None -> [ 0; size ]
       in
       if row_width <= 0 then raise Pdf_parse_error;
-      let table = Hashtbl.create 128 in
-      let rec pairs cursor = function
-        | first :: count :: rest ->
-            if first < 0 || count < 0 || count > 1000000 then raise Pdf_parse_error;
-            let rec objects remaining object_number position =
-              if remaining = 0 then position
-              else begin
-                if position + row_width > String.length compressed then raise Pdf_parse_error;
-                let object_type =
-                  if type_width = 0 then 1 else read_binary_field compressed position type_width
-                in
-                let object_offset =
-                  read_binary_field compressed (position + type_width) offset_width
-                in
-                if object_type = 1 then Hashtbl.replace table object_number object_offset;
-                objects (remaining - 1) (object_number + 1) (position + row_width)
-              end
-            in
-            pairs (objects count first cursor) rest
-        | [] -> table
+      let rec ranges remaining entry_count acc = function
+        | first :: count :: rest
+          when first >= 0 && count >= 0 && count <= 1000000
+               && first <= max_int - count && count <= remaining ->
+            ranges (remaining - count) (entry_count + count) ((first, count) :: acc) rest
+        | [] when entry_count > 0 ->
+            (type_width, offset_width, row_width, List.rev acc, entry_count * row_width)
         | _ -> raise Pdf_parse_error
       in
-      pairs 0 index_entries)
+      ranges (max_xref_inflated_length / row_width) 0 [] index_entries
   | _ -> raise Pdf_parse_error
 
-let decode_xref_stream entries data =
-  let row_width =
-    match List.find_opt (fun entry -> entry.pdf_key = "W") entries with
-    | Some entry -> (
-        try
-          match pdf_int_array entry.pdf_value with
-          | [ a; b; c ] -> a + b + c
-          | _ -> 0
-        with _ -> 0)
-    | None -> 0
+let parse_xref_stream_table ~type_width ~offset_width ~row_width ranges decoded =
+  let table = Hashtbl.create 128 in
+  let rec objects remaining object_number position =
+    if remaining = 0 then position
+    else begin
+      let object_type =
+        if type_width = 0 then 1 else read_binary_field decoded position type_width
+      in
+      if object_type = 1 then begin
+        let offset = read_binary_field decoded (position + type_width) offset_width in
+        Hashtbl.replace table object_number offset
+      end;
+      objects (remaining - 1) (object_number + 1) (position + row_width)
+    end
   in
-  let size =
-    match List.find_opt (fun entry -> entry.pdf_key = "Size") entries with
-    | Some entry -> (match parse_pdf_int entry with Some value -> value | None -> 0)
-    | None -> 0
+  ignore (List.fold_left (fun cursor (first, count) -> objects count first cursor) 0 ranges);
+  table
+
+let single_xref_filter_value value =
+  if string_matches value 0 "[" then begin
+    let start = pdf_skip_space value 1 in
+    let stop = pdf_value_end value start in
+    if not (string_matches value (pdf_skip_space value stop) "]") then raise Pdf_parse_error;
+    String.sub value start (stop - start)
+  end
+  else value
+
+let png_paeth left up upper_left =
+  let estimate = left + up - upper_left in
+  let left_distance = abs (estimate - left) in
+  let up_distance = abs (estimate - up) in
+  let upper_left_distance = abs (estimate - upper_left) in
+  if left_distance <= up_distance && left_distance <= upper_left_distance then left
+  else if up_distance <= upper_left_distance then up
+  else upper_left
+
+let decode_png_rows data ~row_bytes ~pixel_bytes ~decoded_length =
+  let output = Bytes.create decoded_length in
+  for row = 0 to decoded_length / row_bytes - 1 do
+    let src = row * (row_bytes + 1) in
+    let dst = row * row_bytes in
+    let filter = String.get_uint8 data src in
+    if filter > 4 then raise Pdf_parse_error;
+    for col = 0 to row_bytes - 1 do
+      let index = dst + col in
+      let left = if col < pixel_bytes then 0 else Bytes.get_uint8 output (index - pixel_bytes) in
+      let up = if row = 0 then 0 else Bytes.get_uint8 output (index - row_bytes) in
+      let predicted =
+        match filter with
+        | 0 -> 0
+        | 1 -> left
+        | 2 -> up
+        | 3 -> (left + up) / 2
+        | _ ->
+            let upper_left =
+              if row = 0 || col < pixel_bytes then 0
+              else Bytes.get_uint8 output (index - row_bytes - pixel_bytes)
+            in
+            png_paeth left up upper_left
+      in
+      Bytes.set_uint8 output index ((String.get_uint8 data (src + 1 + col) + predicted) land 255)
+    done
+  done;
+  Bytes.unsafe_to_string output
+
+let decode_flate_xref entries data decoded_length =
+  let params =
+    match List.find_opt (fun entry -> entry.pdf_key = "DecodeParms") entries with
+    | None -> []
+    | Some entry ->
+        let value = single_xref_filter_value entry.pdf_value in
+        if value = "null" then [] else fst (pdf_dictionary value 0)
   in
-  let index_entries =
-    match List.find_opt (fun entry -> entry.pdf_key = "Index") entries with
-    | Some entry -> (try pdf_int_array entry.pdf_value with _ -> [])
-    | None -> [ 0; size ]
+  let parameter key default =
+    match List.find_opt (fun entry -> entry.pdf_key = key) params with
+    | None -> default
+    | Some entry ->
+        match int_of_string_opt entry.pdf_value with
+        | Some value -> value
+        | None -> raise Pdf_parse_error
   in
-  let rec total count = function
-    | _first :: entries :: rest -> total (count + entries) rest
-    | [] -> count
-    | _ -> 0
-  in
-  let entry_count = total 0 index_entries in
-  let max_inflated_length = 16 * 1024 * 1024 in
-  let expected_length =
-    if row_width <= 0 || entry_count <= 0
-       || entry_count > max_inflated_length / row_width
-    then 0
-    else row_width * entry_count
-  in
-  let filter =
-    match List.find_opt (fun entry -> entry.pdf_key = "Filter") entries with
-    | Some entry -> Some entry.pdf_value
-    | None -> None
-  in
-  match filter with
-  | None -> if String.length data >= expected_length then Some data else None
-  | Some filter when string_contains filter "FlateDecode" -> inflate_zlib data expected_length
+  match parameter "Predictor" 1 with
+  | 1 -> inflate_zlib data decoded_length
+  | predictor when predictor >= 10 && predictor <= 15 ->
+      let columns = parameter "Columns" 1 in
+      let colors = parameter "Colors" 1 in
+      let bits = parameter "BitsPerComponent" 8 in
+      let max_row_bits = decoded_length * 8 in
+      if not (List.mem bits [1; 2; 4; 8; 16])
+         || colors <= 0 || colors > max_row_bits / bits
+      then raise Pdf_parse_error;
+      let pixel_bits = colors * bits in
+      if columns <= 0 || columns > max_row_bits / pixel_bits then raise Pdf_parse_error;
+      let row_bytes = (columns * pixel_bits + 7) / 8 in
+      let pixel_bytes = (pixel_bits + 7) / 8 in
+      let row_count = decoded_length / row_bytes in
+      (* Each PNG row adds a filter byte before its encoded samples. *)
+      if decoded_length mod row_bytes <> 0 || row_count > max_xref_inflated_length - decoded_length
+      then raise Pdf_parse_error;
+      inflate_zlib data (decoded_length + row_count)
+      |> Option.map (decode_png_rows ~row_bytes ~pixel_bytes ~decoded_length)
   | _ -> None
+
+let decode_xref_stream entries data decoded_length =
+  match List.find_opt (fun entry -> entry.pdf_key = "Filter") entries with
+  | None -> if String.length data >= decoded_length then Some data else None
+  | Some entry ->
+      match single_xref_filter_value entry.pdf_value with
+      | "/FlateDecode" | "/Fl" -> decode_flate_xref entries data decoded_length
+      | _ -> None
 
 let parse_xref_stream input =
   let entries, data = parse_xref_stream_object input in
   let table =
-    match decode_xref_stream entries data with
-    | Some decoded -> (try parse_xref_stream_table entries decoded with _ -> Hashtbl.create 0)
-    | None -> Hashtbl.create 0
+    try
+      let type_width, offset_width, row_width, ranges, decoded_length =
+        xref_stream_layout entries
+      in
+      match decode_xref_stream entries data decoded_length with
+      | Some decoded -> parse_xref_stream_table ~type_width ~offset_width ~row_width ranges decoded
+      | None -> Hashtbl.create 0
+    with Pdf_parse_error -> Hashtbl.create 0
   in
   table, entries
 
