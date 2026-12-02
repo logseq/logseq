@@ -4481,11 +4481,12 @@ let () =
   let modal_visibility_changes () =
     let hidden =
       if Ui.overlay_top ui = 0 then Ids.empty
-      else match presented_overlay_state () with
-      | [], _ -> Ids.empty
-      | modal :: _, light_overlays ->
+      else match Ui.modal_scope ui store with
+      | None -> Ids.empty
+      | Some modal ->
         (* Keep the structural paths to the active modal and any popovers
            it owns. A portaled popover may live outside the modal subtree. *)
+        let _, light_overlays = presented_overlay_state () in
         let surfaces =
           List.fold_left (fun ids (id, _) ->
             if Lui_query.in_scope store ~scope:modal id then Ids.add id ids
@@ -5037,14 +5038,8 @@ let () =
         not (Ui.hidden ui store id)
         && Option.fold ~none:true ~some:visible (Lui_store.parent store id)
       in
-      let modal_ids, _ = presented_overlay_state () in
       match Lui_a11y.find a11y id with
-      | Some node when Lui_store.mem store id
-          && Lui_focus.chain_visible store id && Lui_query.chain_enabled store id
-          && not (Lui_store.inert_in_chain store id) && visible id
-          && (match modal_ids with
-              | modal::_ -> Lui_query.in_scope store ~scope:modal id
-              | [] -> true) ->
+      | Some node when Ui.accepts_accessibility_input ui store id && visible id ->
         (match action with
          | Lui_ax.Custom_action ->
            if not Sys.win32 || ax_link_is_editable id then
