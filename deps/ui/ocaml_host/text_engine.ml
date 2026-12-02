@@ -748,6 +748,19 @@ let flow_surface t id rect =
      surface_ranges=body.flow_range_table})
     (shaped_flow_in_rect t id rect)
 
+let wrapped_title_end_hit t id rect ~x ~y =
+  Option.bind (flow_surface t id rect) (fun surface ->
+    let layout = surface.surface_layout in
+    let lines = layout.lay_lines in
+    let count = Array.length lines in
+    if count < 2 || layout.lay_rtl then None
+    else
+      let last = lines.(count - 1) in
+      let scale = t.scale () in
+      let y = (y -. surface.surface_y) /. scale in
+      Some (y >= last.ll_top && y < last.ll_top +. last.ll_height
+            && x >= surface.surface_x +. last.ll_line.width *. scale))
+
 let text_layout t id (r : Lui_scene.rect) s =
   match flow_surface t id r with
   | Some surface -> surface.surface_layout,surface.surface_x,surface.surface_y

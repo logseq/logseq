@@ -2970,18 +2970,28 @@ let () =
       if has_class id "block-title-wrap" then Some id
       else List.find_map find_title (Lui_store.children store id)
     in
-    has_class node "block-head-wrap"
-    && Option.exists (fun id ->
-         (* Native display math can split one source line into several
-            rendered rows. Their trailing space still needs hit testing. *)
-         let multi_row =
-           List.exists (fun child -> Lui_store.kind store (Lui_store.node_id child) = "column")
-             (Lui_store.children store id)
-         in
+    let rec title_of_hit id =
+      if has_class id "block-title-wrap" then Some id
+      else if has_class id "block-head-wrap" then
+        List.find_map find_title (Lui_store.children store id)
+      else Option.bind (Lui_store.parent store id) title_of_hit
+    in
+    Option.exists (fun id ->
          let r = shifted_rect id in
          let x = x *. !scale_cell and y = y *. !scale_cell in
-         not multi_row && r.w > 0. && x >= r.x +. r.w && y >= r.y && y < r.y +. r.h)
-         (List.find_map find_title (Lui_store.children store node))
+         (* A wrapped text node's bounds can cover blank space on a
+            shorter row. Use the painted final line for that hit. *)
+         match Text_engine.wrapped_title_end_hit text_engine id r ~x ~y with
+         | Some hit -> hit
+         | None ->
+             (* Native display math can split one source line into
+                rendered rows whose trailing space still needs hit testing. *)
+             has_class node "block-head-wrap"
+             && r.w > 0. && x >= r.x +. r.w && y >= r.y && y < r.y +. r.h
+             && not (List.exists
+                 (fun child -> Lui_store.kind store (Lui_store.node_id child) = "column")
+                 (Lui_store.children store id)))
+      (title_of_hit node)
   in
   let on_dom_button_down ~x ~y ~btn ~clicks ~mods =
     let node = dom_hit ~x ~y () in

@@ -32,6 +32,34 @@ let () =
     (image.Lui_scene.y >= 0. && image.y +. image.h <= flow.flow_height +. 0.001)
 
 let () =
+  let store = Lui_store.create () in
+  List.iter (Lui_store.apply_op store)
+    [ CreateExtension (1, "logseq-span", "")
+    ; SetExtensionProp (1, "style-class", StringValue "block-title-wrap")
+    ; CreateNode (2, Text)
+    ; SetProp (2, TextValue, StringValue (String.concat "" (List.init 10 (fun _ -> "words with space "))))
+    ; CreateNode (3, Image); SetProp (3, WidthValue, IntValue 22)
+    ; SetProp (3, HeightValue, IntValue 19)
+    ; SetProp (3, UrlValue, StringValue (Native_katex.resource_url ~tex:"x^2" ~display:false ~dark:false))
+    ; CreateNode (4, Text); SetProp (4, TextValue, StringValue " z")
+    ; InsertChild (1, 2, 0); InsertChild (1, 3, 1); InsertChild (1, 4, 2) ];
+  let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Text measurement should not paint") in
+  let rect = Lui_scene.{ x = 20.; y = 10.; w = 180.; h = 400. } in
+  let surface = Option.get (Text_engine.flow_surface engine 1 rect) in
+  let lines = surface.surface_layout.lay_lines in
+  let last = lines.(Array.length lines - 1) in
+  let trailing = surface.surface_x +. last.ll_line.width in
+  let last_y = surface.surface_y +. last.ll_top +. last.ll_height /. 2. in
+  let first_y = surface.surface_y +. lines.(0).ll_height /. 2. in
+  let end_hit x y = Text_engine.wrapped_title_end_hit engine 1 rect ~x ~y in
+  check "Only trailing space on the final wrapped title row belongs to the source end"
+    (trailing +. 2. < rect.x +. rect.w
+     && end_hit (trailing +. 2.) last_y = Some true
+     && end_hit (trailing -. 2.) last_y = Some false
+     && end_hit (rect.x +. rect.w +. 2.) first_y = Some false)
+
+let () =
   if Host_platform.is_macos then begin
     let uses_webview = Asset_dom.media_uses_webview ~is_video:true in
     List.iter (fun (url, expected) ->
