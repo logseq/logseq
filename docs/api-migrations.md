@@ -117,7 +117,8 @@ A PDF shortcut prefix can also begin a global shortcut. With Next Page
 bound to `g PageDown`, `g h` can still navigate Home. A completed PDF
 shortcut takes precedence over the All Pages scroll default. For example,
 a PDF Next Page binding of PageDown turns the page with an All Pages cell
-focused. Unbound PageDown scrolls the table.
+focused. Holding the key repeats the PDF action and keeps keyboard input
+with the PDF at the document boundary. Unbound PageDown can scroll the table.
 
 Ctrl-wheel or Command-wheel over the PDF zooms around the pointer,
 clamped by the scroll boundaries. The host reports the resulting numeric

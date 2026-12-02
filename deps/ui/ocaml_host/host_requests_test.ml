@@ -2302,7 +2302,7 @@ let check_pdf_page_shortcuts () =
     ; SetExtensionProp (id, "attrs",
         StringValue {|{"path":"page-shortcuts.pdf","instance":"shortcuts-test","page":"1"}|}) ];
   let attrs = Option.get (Pdf.attrs_of store id) in
-  let state = { (Pdf.state_for id attrs) with page_count = 2 } in
+  let state = { (Pdf.state_for id attrs) with page_count = 3 } in
   Hashtbl.replace Pdf.states id state;
   let name = "pdf-page" in
   let listeners = Hashtbl.find_opt Platform.window_listeners name in
@@ -2315,11 +2315,11 @@ let check_pdf_page_shortcuts () =
     pages := (match payload with
       | Js.Json.JObject fields -> List.assoc_opt "page" fields
       | _ -> None) :: !pages);
-  let press scancode key_name modifiers =
+  let press ?(repeat = false) scancode key_name modifiers =
     pages := [];
     global_command := false;
     let key = Input.key_of_sdl_scancode scancode in
-    let input = Input.Key_down (key, Native_window.mods_of_keymod modifiers, false) in
+    let input = Input.Key_down (key, Native_window.mods_of_keymod modifiers, repeat) in
     let handle_key = Pdf.handle_key store ~ui ~scale:1. ~key_name
       ~rect_of:(fun _ -> Lui_scene.rect 0. 0. 640. 640.) in
     let handle_default = function
@@ -2377,6 +2377,11 @@ let check_pdf_page_shortcuts () =
     let unbound_pagedown = press 78 "PageDown" 0 in
     set_shortcuts {|{:pdf/next-page ["pagedown"]}|};
     let bound_pagedown = press 78 "PageDown" 0 in
+    let table_scrolls_after_tap = !table_scrolls in
+    state.scroll_page <- Some 2;
+    let repeated_pagedown = press ~repeat:true 78 "PageDown" 0 in
+    state.scroll_page <- Some 3;
+    let repeated_at_end = press ~repeat:true 78 "PageDown" 0 in
     let table_scrolls = !table_scrolls in
     set_shortcuts "{}";
     List.iter (Lui_store.apply_op store)
@@ -2390,7 +2395,10 @@ let check_pdf_page_shortcuts () =
       ; "A PDF prefix must reach Go Home and a completed PDF chord must clear it",
         first_stroke = no_page && go_home && not orphan_h
       ; "Focused All Pages should scroll only when no PDF shortcut handles PageDown",
-        unbound_pagedown = (true, []) && bound_pagedown = next_page && table_scrolls = 1
+        unbound_pagedown = (true, []) && bound_pagedown = next_page && table_scrolls_after_tap = 1
+      ; "Held PDF Next should page through the document without scrolling the table",
+        repeated_pagedown = (true, [Some (Js.Json.JNumber 3.)])
+        && repeated_at_end = (true, []) && table_scrolls = table_scrolls_after_tap
       ; "A modal must prevent PDF page navigation behind it", under_dialog = no_page ]
     in
     check (String.concat "\n" failures) (failures = []))

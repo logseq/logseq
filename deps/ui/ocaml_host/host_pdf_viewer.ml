@@ -2368,7 +2368,7 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
   let editable = Lui_text_input.editable store focused in
   let page_shortcut =
     match input, key_name with
-    | Lui_window.Input.Key_down (_, mods, false), Some key ->
+    | Lui_window.Input.Key_down (_, mods, _), Some key ->
       Option.is_some (current_viewer store (fun id attrs ->
         let state = Hashtbl.find states id in
         if editable then begin
