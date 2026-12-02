@@ -2741,7 +2741,28 @@ let check_pdf_page_shortcuts () =
       [CreateNode (editor, TextField); InsertChild (1, editor, 2)];
     Lui_window.Ui.set_focused ui store editor;
     let find_while_editing = press_find 'f' in
-    Lui_window.Ui.set_focused ui store table;
+    Lui_window.Ui.set_focused ui store 0;
+    let frame = Lui_scene.rect 0. 0. 640. 640. in
+    let geom = Pdf.geometry (Pdf.pdf_context 1. frame) attrs frame in
+    let arrow_down = 81 and page_down = 78 in
+    state.scroll_y <- 0.;
+    let before_click = press arrow_down "ArrowDown" 0 in
+    ignore (Pdf.handle_pointer_press ~hit_path:(fun () -> [id]));
+    state.scroll_y <- 0.;
+    let clicked_arrow = press arrow_down "ArrowDown" 0 in
+    let arrow_scroll = state.scroll_y in
+    state.scroll_y <- 0.;
+    let clicked_page = press page_down "PageDown" 0 in
+    let page_scroll = state.scroll_y in
+    state.drag <- Some Pdf.{ node = id; area = false; x0 = 0.; y0 = 0.; x1 = 0.; y1 = 0. };
+    state.scroll_y <- 0.;
+    let drag_arrow = press arrow_down "ArrowDown" 0 in
+    let drag_scroll = state.scroll_y in
+    state.drag <- None;
+    ignore (Pdf.handle_pointer_press ~hit_path:(fun () -> []));
+    state.scroll_y <- 0.;
+    let outside_arrow = press arrow_down "ArrowDown" 0 in
+    let outside_scroll = state.scroll_y in
     List.iter (Lui_store.apply_op store)
       [CreateNode (dialog, Dialog); InsertChild (1, dialog, 1)];
     let under_dialog = press_letter 'n' alt in
@@ -2768,7 +2789,12 @@ let check_pdf_page_shortcuts () =
       ; "Held PDF Next should page through the document without scrolling the table",
         repeated_pagedown = (true, [Some (Js.Json.JNumber 3.)])
         && repeated_at_end = (true, []) && table_scrolls = table_scrolls_after_tap
-      ; "A modal must prevent PDF page navigation behind it", under_dialog = no_page ]
+      ; "A modal must prevent PDF page navigation behind it", under_dialog = no_page
+      ; "PDF keyboard scrolling should start only after clicking inside the viewer",
+        before_click = no_page && outside_arrow = no_page
+        && fst clicked_arrow && Float.abs (arrow_scroll -. 40.) < 0.5
+        && fst clicked_page && Float.abs (page_scroll -. (0.875 *. geom.content.h)) < 0.5
+        && fst drag_arrow && snd drag_arrow = [] && drag_scroll = 0. && outside_scroll = 0. ]
     in
     check (String.concat "\n" failures) (failures = []))
 
@@ -13389,6 +13415,19 @@ let () = with_test_entry (fun () ->
           (Array.length context.groups=line_count
            && abs_float (Host_requests.scroll_height env context/.scale-.float line_count*.24.)<1.))
         ["";"**bold**";"hello\n\nworld";"\n"];
+      let image = "![image](../assets/fixture.png)" in
+      let source = "before\n" ^ image ^ "\nafter" in
+      let after = 8 + String.length image in
+      Signal.set (Option.get !model_cell)
+        (Edit_model.select (Edit_model.create ~units:Edit_model.Bytes source)
+           ~anchor:(after + 2) ~focus:(after + 2));
+      ignore (Lui_app.flush app);ignore (Lui_host.repaint h);
+      let context = Option.get (Host_requests.ed_ctx env "rich-editor-flow") in
+      let fragment_env = {env with text_flow = (fun _ -> None)} in
+      let ranges = Host_requests.line_ranges fragment_env context in
+      expect ("Fragment line ranges must cover the collapsed image's full source: " ^ ranges)
+        (ranges = Printf.sprintf "0,6;7,%d;%d,%d"
+           (after - 1) after (String.length source));
       let first="A **bold title** 汉字 café 👋 with enough words to overflow the entire table column" in
       let source = "$hello$" in
       let ending = String.length source in
@@ -16170,6 +16209,20 @@ let () = with_test_entry (fun () ->
     let expected = String.sub source 0 12 ^ "R" ^ String.sub source 12 4 in
     check "Cold soft-wrap geometry replays input at the moved caret"
       ((Option.get (S.editing ())).S.buffer = expected);
+    if Sys.win32 then begin
+      let uuid = "cold-home-order" in
+      line_calls := 0;
+      install uuid source conduit;
+      Editor_keys.apply_input uuid (Edit_input.Key (Edit_model.key_ev "Home", false));
+      Editor_keys.apply_input uuid (Edit_input.Insert "R");
+      for _ = 1 to 5 do
+        Unix.sleepf 0.02;
+        Host.drain ()
+      done;
+      let expected = String.sub source 0 8 ^ "R" ^ String.sub source 8 8 in
+      check "Windows Home waits for the visual row before inserting text"
+        ((Option.get (S.editing ())).S.buffer = expected)
+    end;
     let click_uuid = "cold-vertical-click" in
     let click_source = "aaaa\nbbbb" in
     let caret_calls = ref 0 in

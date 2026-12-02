@@ -91,6 +91,7 @@ type viewer_state = {
   mutable anchor_page : int;
   mutable scroll_x : float;
   mutable scroll_y : float;
+  mutable keyboard_scroll_armed : bool;
   mutable drag : drag option;
   mutable menu : menu option;
   mutable selection : text_selection option;
@@ -270,6 +271,7 @@ let state_for id attrs =
         | exception _ -> attrs.page, None in
       let state =
         { anchor_page = min attrs.page page_count; scroll_x = 0.; scroll_y = 0.;
+          keyboard_scroll_armed = false;
           drag = None; menu = None; selection = None; settings_open = false; key; page_count;
           document; shortcut_keys = Keymap_data.chord ();
           page_request = attrs.page_request; scroll_page = None; page_sizes = Hashtbl.create 16;
@@ -2370,7 +2372,7 @@ let toggle_panel ?return_focus id attrs ctx frame panel =
   emit_fields id attrs "pdf-panel"
     ([ "name", `String panel; "bookmarks", `List bookmarks ] @ focus @ panel_bounds_fields bounds)
 
-let run_find_or_zoom ?return_focus id attrs state ctx frame geom = function
+let run_toolbar_action ?return_focus id attrs state ctx frame geom = function
   | "search" -> toggle_panel ?return_focus id attrs ctx frame "search"
   | ("zoom-in" | "zoom-out") as name ->
       let delta = if name = "zoom-in" then 1.1 else 1. /. 1.1 in
@@ -2379,6 +2381,7 @@ let run_find_or_zoom ?return_focus id attrs state ctx frame geom = function
       request_scale id state attrs (change_scale current fit delta)
   | "auto-fit" ->
       request_scale id state attrs "auto"
+  | "popout" -> emit_fields id attrs "pdf-popout" []
   | _ -> ()
 
 let activate_toolbar_action ~repaint store ~scale ~frame ~node_id:id ~instance ~trigger name =
@@ -2394,12 +2397,31 @@ let activate_toolbar_action ~repaint store ~scale ~frame ~node_id:id ~instance ~
       else if state.settings_open then state.settings_open <- false
       else begin
         let ctx = pdf_context scale frame in
-        run_find_or_zoom ~return_focus:trigger id attrs state ctx frame (geometry ctx attrs frame) name
+        run_toolbar_action ~return_focus:trigger id attrs state ctx frame
+          (geometry ctx attrs frame) name
       end;
       repaint id
   | _ -> ()
 
 let pdf_shortcuts = ["pdf/next-page"; "pdf/previous-page"; "pdf/close"; "pdf/find"]
+
+let scroll_document id attrs state geom ~dx ~dy =
+  let current_attrs = zoom_attrs state attrs in
+  sync_zoom state current_attrs geom;
+  let anchor_page = state.anchor_page in
+  let scroll_x = state.scroll_x and scroll_y = state.scroll_y in
+  state.scroll_x <- Float.max 0. (scroll_x +. dx);
+  state.scroll_y <- scroll_y +. dy;
+  normalize_scroll state current_attrs geom;
+  let pages = pages_in_view state current_attrs geom in
+  remember_anchor_scale state current_attrs geom;
+  let horizontal_max =
+    List.fold_left (fun limit (_, page) -> Float.max limit (horizontal_limit geom page)) 0. pages
+  in
+  state.scroll_x <- Float.min state.scroll_x horizontal_max;
+  if state.anchor_page <> anchor_page
+     || state.scroll_x <> scroll_x || state.scroll_y <> scroll_y then
+    report_viewport_page id state current_attrs geom.content pages
 
 let handle_key store ~ui ~scale ~rect_of ?key_name input =
   let module Ui = Lui_window.Ui in
@@ -2446,6 +2468,34 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
   in
   if shortcut_handled then true else
   match input with
+  | Lui_window.Input.Key_down
+      ((Lui_window.Input.Arrow_up | Lui_window.Input.Arrow_down
+       | Lui_window.Input.Arrow_left | Lui_window.Input.Arrow_right
+       | Lui_window.Input.Page_up | Lui_window.Input.Page_down) as key,
+       mods, _)
+    when not (mods.ctrl || mods.alt || mods.meta || mods.shift) && not editable ->
+      handle (fun id attrs ->
+        let state = Hashtbl.find states id in
+        if not state.keyboard_scroll_armed then None
+        else if Option.is_some state.drag then Some ()
+        else begin
+          let frame = rect_of id in
+          let geom = geometry (pdf_context scale frame) attrs frame in
+          let line = 40. *. geom.device_scale in
+          let page = 0.875 *. geom.content.h in
+          let dx, dy =
+            match key with
+            | Lui_window.Input.Arrow_up -> 0., -. line
+            | Lui_window.Input.Arrow_down -> 0., line
+            | Lui_window.Input.Arrow_left -> -. line, 0.
+            | Lui_window.Input.Arrow_right -> line, 0.
+            | Lui_window.Input.Page_up -> 0., -. page
+            | Lui_window.Input.Page_down -> 0., page
+            | _ -> 0., 0.
+          in
+          scroll_document id attrs state geom ~dx ~dy;
+          Some ()
+        end)
   | Lui_window.Input.Key_down (Lui_window.Input.Escape, _, false) when in_panel ->
       handle (fun id attrs ->
         emit_fields id attrs "pdf-panel-escape" [];
@@ -2484,12 +2534,13 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
         | _ -> None)
   | _ -> false
 
-let dismiss_menus_outside ~hit_path =
-  let path = lazy (hit_path ()) in
+let handle_pointer_press ~hit_path =
+  let path = hit_path () in
   let dismissed = ref false in
   Hashtbl.iter (fun id state ->
+    state.keyboard_scroll_armed <- List.mem id path;
     if (Option.is_some state.menu || Option.is_some state.selection)
-       && not (List.mem id (Lazy.force path)) then begin
+       && not (List.mem id path) then begin
       state.menu <- None;
       state.selection <- None;
       dismissed := true
@@ -2656,12 +2707,11 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                        let hit = hit_button host_ctx attrs frame dx dy in
                        match hit with
                        | Some ("close", _) -> emit store id "pdf-close" []
-                       | Some ("popout", _) -> emit store id "pdf-popout" []
                        | Some ("settings", _) -> state.settings_open <- not state.settings_open
                        | Some ("outline", _) ->
                            toggle_panel id attrs host_ctx frame "outline"
-                       | Some (("search" | "zoom-in" | "zoom-out" | "auto-fit") as action, _) ->
-                           run_find_or_zoom id raw_attrs state host_ctx frame geom action
+                       | Some (action, _) when List.mem_assoc action Pdf.toolbar_actions ->
+                           run_toolbar_action id raw_attrs state host_ctx frame geom action
                        | Some ("annots", _) -> emit store id "pdf-annots" []
                        | Some ("highlight", _) ->
                            emit store id "pdf-mode"
@@ -2770,20 +2820,8 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                 end else begin
                   (* Use the same points per SDL wheel unit as the Linux graph scroller. *)
                   let wheel_scale = if Host_platform.platform_code = 4 then 44. *. scale else scale in
-                  let anchor_page = state.anchor_page in
-                  let scroll_x = state.scroll_x and scroll_y = state.scroll_y in
-                  state.scroll_x <- Float.max 0. (scroll_x +. dx *. wheel_scale);
-                  state.scroll_y <- scroll_y -. dy *. wheel_scale;
-                  normalize_scroll state current_attrs geom;
-                  let pages = pages_in_view state current_attrs geom in
-                  remember_anchor_scale state current_attrs geom;
-                  let horizontal_max =
-                    List.fold_left (fun limit (_, page) -> Float.max limit (horizontal_limit geom page)) 0. pages
-                  in
-                  state.scroll_x <- Float.min state.scroll_x horizontal_max;
-                  if state.anchor_page <> anchor_page
-                     || state.scroll_x <> scroll_x || state.scroll_y <> scroll_y then
-                    report_viewport_page id state current_attrs geom.content pages
+                  scroll_document id attrs state geom
+                    ~dx:(dx *. wheel_scale) ~dy:(-1. *. dy *. wheel_scale)
                 end
               end;
               true))

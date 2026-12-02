@@ -943,6 +943,120 @@ let test_all_graphs_upload_availability () =
         Rtc_flows.bump_auth ();
         check "Signing out removes upload from the mounted graph row" (not (upload_visible ())))))
 
+let test_toolbar_uploads_only_the_current_local_graph () =
+  Native_embed.with_entry_lock (fun () ->
+    let local_repo = "logseq_db_Local"
+    and synced = "logseq_db_Synced"
+    and slow = "logseq_db_Slow"
+    and remote = "logseq_db_Preparing" in
+    let model = { Model.initial with phase = Model.Ready; repo = Some local_repo;
+      repos = [local_repo; synced; slow; remote] } in
+    let previous_tokens = !Platform.auth_tokens
+    and previous_worker = !Runtime.worker
+    and previous_model = !Runtime.read_model
+    and previous_flush = !Runtime.app_flush
+    and previous_session = !Rtc_flows.graph_session_state
+    and previous_graphs = !Graphs_ops.remote_cache
+    and previous_transfer_state = !Graphs_ops.transfer_state
+    and previous_sidebar = !Sidebar_state.st_ref
+    and previous_dialogs = !Dialogs_state.st
+    and previous_focus = !Dialogs_state.focus_returns in
+    Fun.protect ~finally:(fun () ->
+      Platform.auth_tokens := previous_tokens;
+      Runtime.worker := previous_worker;
+      Runtime.read_model := previous_model;
+      Runtime.app_flush := previous_flush;
+      Rtc_flows.graph_session_state := previous_session;
+      Graphs_ops.remote_cache := previous_graphs;
+      Graphs_ops.transfer_state := previous_transfer_state;
+      Sidebar_state.st_ref := previous_sidebar;
+      Dialogs_state.st := previous_dialogs;
+      Dialogs_state.focus_returns := previous_focus) (fun () ->
+      let slow_lookup, finish_slow_lookup, _ = Js.Promise.pending () in
+      Platform.auth_tokens := [];
+      Graphs_ops.remote_cache := None;
+      Graphs_ops.transfer_state := None;
+      Sidebar_state.st_ref := None;
+      Dialogs_state.st := None;
+      Dialogs_state.focus_returns := [];
+      Runtime.worker := Some
+        { Worker_client.invoke_fn = (fun endpoint args ->
+            match endpoint, args with
+            | "thread-api/get-rtc-graph-uuid", [Wire.String repo] when repo = slow ->
+                slow_lookup
+            | "thread-api/get-rtc-graph-uuid", [Wire.String repo] when repo = synced ->
+                Js.Promise.resolve (Wire.Uuid "10000000-0000-4000-8000-000000000001")
+            | "thread-api/get-key-value", [Wire.String repo; Wire.Keyword "logseq.kv/graph-remote?"]
+                when repo = remote -> Js.Promise.resolve (Wire.Bool true)
+            | _ -> Js.Promise.resolve Wire.Nil)
+        ; on_message = (fun _ _ -> ())
+        ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+      let store = Lui_store.create () in
+      let backend =
+        { Lui_protocol.backend_profile = Lui_protocol.profile MacOS GenericHost
+        ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+      let registry = Lui_extension.registry () in
+      Logseq_el.register_all registry;
+      Logseq_katex.register registry;
+      Logseq_codemirror.register registry;
+      Logseq_editor.register registry;
+      let app = Lui_app.create_with_extensions backend registry model (fun _ next -> next)
+        (fun _ models _ -> Lui_elements.column [Chrome.topbar models; Dialogs_view.render models])
+      in
+      Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+        Runtime.read_model := (fun () -> Lui_app.model app);
+        let flush () = ignore (Lui_app.flush app) in
+        Runtime.app_flush := flush;
+        let settle () = for _ = 1 to 8 do Host.drain (); flush () done in
+        let upload_button () =
+          List.find_opt (fun id -> Lui_store.string_prop store id "accessibility-label"
+            = Some (I18n.t "graph/use-sync-beta")) (Lui_store.preorder store) in
+        let select repo =
+          ignore (Lui_app.send app {model with repo = Some repo});
+          settle () in
+        ignore (Lui_app.start app);
+        settle ();
+        check "The toolbar does not offer to upload a graph when signed out"
+          (upload_button () = None);
+        Platform.auth_tokens :=
+          ["id-token", "fixture.eyJzdWIiOiJmaXh0dXJlLW1lbWJlciIsImNvZ25pdG86Z3JvdXBzIjpbInRlYW0iXX0.fixture"];
+        Rtc_flows.bump_auth ();
+        settle ();
+        let confirmation =
+          match upload_button () with
+          | None -> None
+          | Some button ->
+              ignore (Lui_app.dispatch_event app (Press button));
+              settle ();
+              (Dialogs_state.value ()).confirm
+        in
+        check "The toolbar opens the upload confirmation for the current local graph"
+          (Option.map (fun (c : Dialogs_state.confirm) -> c.desc) confirmation =
+           Some (I18n.t1 "graph/upload-local-confirm-desc" "Local"));
+        Dialogs_state.close_confirm ();
+        select slow;
+        select synced;
+        finish_slow_lookup Wire.Nil;
+        settle ();
+        check "A late local graph lookup cannot offer to upload the current synced graph"
+          (upload_button () = None);
+        select remote;
+        check "The toolbar does not offer to upload a remote graph awaiting its UUID"
+          (upload_button () = None);
+        select local_repo;
+        check "Switching back to a local graph restores the toolbar upload button"
+          (upload_button () <> None);
+        Graphs_ops.set_remote_graphs
+          [{name = "Local"; uuid = "matching-cloud-graph"; role = "manager";
+            ready = true; e2ee = false}];
+        settle ();
+        check "A matching cloud graph hides upload for the current local graph"
+          (upload_button () = None);
+        Graphs_ops.set_remote_graphs [];
+        settle ();
+        check "Removing the cloud collision restores the toolbar upload button"
+          (upload_button () <> None))))
+
 let () =
   let owner=Thread.id (Thread.self ()) in
   let payload="{\"value\":\"café 中文 😀\"}" in
@@ -1036,5 +1150,6 @@ let () =
   if Host_image.supports_publish_variants && not Host_platform.is_macos then
     test_publish_linear_png ();
   test_graph_upload_replaces_main_content ();
+  test_toolbar_uploads_only_the_current_local_graph ();
   Printf.printf "native Fetch: %d failures\n%!" !failures;
   if !failures<>0 then exit 1

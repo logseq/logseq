@@ -340,13 +340,20 @@ let iter_fragment_line_ranges ~skip_hidden e ctx emit =
     for i = 0 to n - 1 do
       let id = ctx.nodes.(i) in
       if not skip_hidden || Lui_store.string_prop e.store id "display" <> Some "none" then begin
-        let base, stop = run_at ctx i in
+        let index = min i (Array.length ctx.runs - 1) in
+        let base, stop = ctx.runs.(index) in
+        let atomic = ctx.kinds.(index) = "a" in
         let text = Option.value ~default:"" (Lui_store.string_prop e.store id "text") in
         let layout, _, y0 = e.text_layout id text in
-        Array.iter (fun (line : Lui_text.line_layout) ->
+        Array.iteri (fun row (line : Lui_text.line_layout) ->
           let y = y0 +. line.ll_top *. e.scale () in
-          let slo = base + line.ll_line.start in
-          let shi = min stop (base + line.ll_line.stop) in
+          let slo, shi =
+            if atomic then
+              (* A collapsed reference's label or image is a single source span. *)
+              (base, if row = Array.length layout.lay_lines - 1 then stop else base)
+            else
+              (base + line.ll_line.start, min stop (base + line.ll_line.stop))
+          in
           if Float.is_nan !cur_y || abs_float (y -. !cur_y) < 1. then begin
             cur_y := y;
             lo := min !lo slo;
