@@ -554,23 +554,44 @@ let decode_history encoded =
   in
   loop 0 []
 
-let history_env name =
+let decode_history_exn encoded =
+  match decode_history encoded with
+  | Some entries -> entries
+  | None -> invalid_arg "Invalid native navigation history"
+
+let history_env_file name =
   match Sys.getenv_opt name with
-  | Some value ->
+  | Some path ->
       (* Renderer reload state is one-shot launch state. Consume it so a
          later New Window process does not inherit this window's history. *)
       Unix.putenv name "";
-      decode_history value
+      if path = "" then None
+      else begin
+        let ic = open_in_bin path in
+        let encoded =
+          Fun.protect
+            ~finally:(fun () -> close_in_noerr ic)
+            (fun () -> In_channel.input_all ic)
+        in
+        Sys.remove path;
+        Some encoded
+      end
   | None -> None
 
-let initial_back_stack = Option.value (history_env "LOGSEQ_NAV_BACK") ~default:[]
-let initial_fwd_stack = Option.value (history_env "LOGSEQ_NAV_FORWARD") ~default:[]
+let initial_back_stack, initial_fwd_stack =
+  match history_env_file "LOGSEQ_NAV_STATE" with
+  | None -> [], []
+  | Some encoded -> (
+      match decode_history_exn encoded with
+      | [ back; forward ] -> decode_history_exn back, decode_history_exn forward
+      | _ -> invalid_arg "Invalid native navigation history")
 
 let back_stack : string list ref = ref initial_back_stack
 
 let fwd_stack : string list ref = ref initial_fwd_stack
 
-let history_snapshot () = encode_history !back_stack, encode_history !fwd_stack
+let history_snapshot () =
+  encode_history [ encode_history !back_stack; encode_history !fwd_stack ]
 
 let hash_change_fns : (unit -> unit) list ref = ref []
 
