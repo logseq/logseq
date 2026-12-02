@@ -2882,9 +2882,15 @@ let () =
     in
     has_class node "block-head-wrap"
     && Option.exists (fun id ->
+         (* Native display math can split one source line into several
+            rendered rows. Their trailing space still needs hit testing. *)
+         let multi_row =
+           List.exists (fun child -> Lui_store.kind store (Lui_store.node_id child) = "column")
+             (Lui_store.children store id)
+         in
          let r = shifted_rect id in
          let x = x *. !scale_cell and y = y *. !scale_cell in
-         r.w > 0. && x >= r.x +. r.w && y >= r.y && y < r.y +. r.h)
+         not multi_row && r.w > 0. && x >= r.x +. r.w && y >= r.y && y < r.y +. r.h)
          (List.find_map find_title (Lui_store.children store node))
   in
   let on_dom_button_down ~x ~y ~btn ~clicks ~mods =
