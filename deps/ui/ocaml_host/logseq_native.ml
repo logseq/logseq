@@ -1952,8 +1952,13 @@ let () =
         Lui_paint.register_extension ~identifier:("logseq-" ^ tag)
           { Lui_paint.paint = paint_raw_text })
     Logseq_el.tags;
+  let repaint_pdf id =
+    Option.iter (fun host ->
+      Lui_host.note_paint host id;
+      host_req_repaint := true) !host_cell
+  in
   Lui_paint.register_extension ~identifier:"logseq-pdf"
-    { Lui_paint.paint = Host_pdf_viewer.paint };
+    { Lui_paint.paint = Host_pdf_viewer.paint ~repaint:repaint_pdf };
   Lui_paint.register_extension ~identifier:"logseq-video"
     { Lui_paint.paint = Host_media.paint_video webviews };
   Lui_paint.register_extension ~identifier:"logseq-audio"
