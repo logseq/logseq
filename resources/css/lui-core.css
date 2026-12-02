@@ -713,6 +713,11 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
       opacity: 1;
     }
   }
+
+  :is(.favorite-item, .recent-item):not(:hover):not(:focus-within)
+    > .sidebar-page-actions-slot {
+    opacity: 0;
+  }
 }
 
 .rotating-arrow.not-collapsed svg,
