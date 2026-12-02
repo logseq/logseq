@@ -35,6 +35,12 @@ Page titles expose the same stable `show-menu` action with the localized
 label **Show page menu**. For example, invoking the action on an earlier
 journal title in the feed opens that journal’s menu.
 
+A rendered formula in editable block content exposes `edit-block` (**Edit
+block**) and, outside modal content, `show-menu` (**Show block menu**). For
+example, `edit-block` on a block displaying `$x^2$` focuses the block editor,
+where `GetText` returns the source including its dollar delimiters.
+The formula's pointer context menu still provides **Copy to clipboard**.
+
 ## Linux page title editor accessibility
 
 While a native SDL page title is being edited, its focused text node exposes

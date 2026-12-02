@@ -5030,6 +5030,10 @@ let () =
       end
     end
   in
+  let linux_block_editor_allowed target =
+    not (Editor_keys.readonly_block_target (Some target))
+    && target.Ui_services.closest Editor_keys.block_edit_exclusions = None
+  in
   let linux_block_edit_target (node : Lui_a11y.node_a11y) =
     match node.name with
     | Some name when String.trim name <> "" && name <> "\u{200b}" ->
@@ -5037,12 +5041,21 @@ let () =
         match !Platform.event_target_of node.id with
         | Some target ->
           let target = Ui_dom_native.el_of target in
-          if Editor_keys.readonly_block_target (Some target)
-             || target.Ui_services.closest Editor_keys.block_edit_exclusions <> None
-          then None
-          else Some block
+          if linux_block_editor_allowed target then Some block else None
         | None -> None)
     | _ -> None
+  in
+  let linux_formula_target (node : Lui_a11y.node_a11y) =
+    if node.role <> Image || node.state.focusable then None
+    else
+      Option.bind (!Platform.event_target_of node.id) (fun target ->
+        let target = Ui_dom_native.el_of target in
+        if target.Ui_services.attr Logseq_katex.source_attr = None
+           || not (linux_block_editor_allowed target)
+        then None
+        else
+          Option.bind (Option.bind node.parent find_ax_block_content) (fun block ->
+            Option.map (fun edit -> block.id, edit) (ax_block_edit_data block.id)))
   in
   let linux_block_pressable node = Option.is_some (linux_block_edit_target node) in
   let linux_ax_show_menu (node : Lui_a11y.node_a11y) =
@@ -5056,13 +5069,15 @@ let () =
     then Some id
     else Option.bind (Lui_store.parent store id) page_menu_title
   in
-  let linux_ax_menu_kind (node : Lui_a11y.node_a11y) =
-    if linux_ax_show_menu node then Some `Block
-    else if (node.role = Static_text || node.role = Image)
-            && Option.exists (fun name -> String.trim name <> "") node.name
-            && not (in_modal_subtree node.id)
-    then Option.map (fun title -> `Page title) (page_menu_title node.id)
-    else None
+  let linux_ax_menu_kind ~formula (node : Lui_a11y.node_a11y) =
+    if linux_ax_show_menu node then Some (`Block node.id)
+    else match formula with
+      | Some (block, _) when not (in_modal_subtree node.id) -> Some (`Block block)
+      | None when (node.role = Static_text || node.role = Image)
+                  && Option.exists (fun name -> String.trim name <> "") node.name
+                  && not (in_modal_subtree node.id) ->
+          Option.map (fun title -> `Page title) (page_menu_title node.id)
+      | _ -> None
   in
   let ax_link_is_editable id =
     match !Platform.event_target_of id with
@@ -5120,12 +5135,15 @@ let () =
         ax_pure_link_ids nodes |> List.filter ax_link_is_editable |> Ids.of_list
       in
       Some (List.filter_map (fun (node : Lui_a11y.node_a11y) ->
-        let actions = match linux_ax_menu_kind node with
-          | Some `Block -> [block_menu]
+        let formula = linux_formula_target node in
+        let actions = match linux_ax_menu_kind ~formula node with
+          | Some (`Block _) -> [block_menu]
           | Some (`Page _) -> [page_menu]
           | None -> []
         in
-        let actions = if Ids.mem node.id editable_links then edit :: actions else actions in
+        let actions =
+          if Option.is_some formula || Ids.mem node.id editable_links
+          then edit :: actions else actions in
         if actions = [] then None else Some (node.id, actions)) nodes)
     end
   in
@@ -5139,15 +5157,19 @@ let () =
         if node.role = Link then press_ax_node ~link:true ~bounds:visible_press_rect node.id
         else linux_enter_block_editor linux_block_edit_target node)
       ~custom_action:(fun (node : Lui_a11y.node_a11y) action ->
+        let formula = linux_formula_target node in
         if action = edit_block_action then
-          ax_link_is_editable node.id && linux_enter_block_editor ax_link_edit_target node
+          linux_enter_block_editor (fun node ->
+            match formula with
+            | Some (_, edit) -> Some edit
+            | None when ax_link_is_editable node.id -> ax_link_edit_target node
+            | None -> None) node
         else action = show_menu_action
-             && (match linux_ax_menu_kind node with
-                 | Some `Block -> show_ax_context_menu ~target:node.id ~anchor:node.id
-                 (* Formula images handle context events themselves. Send the
-                    page action to the title container and anchor at the image. *)
-                 | Some (`Page title) ->
-                   show_ax_context_menu ~target:title ~anchor:node.id
+             && (match linux_ax_menu_kind ~formula node with
+                 (* Formula images handle context events themselves. Anchor at
+                    the image and send the event to the owning content. *)
+                 | Some (`Block target | `Page target) ->
+                   show_ax_context_menu ~target ~anchor:node.id
                  | None -> false))
       ~focus:(fun id ->
         if !window_has_focus then begin
