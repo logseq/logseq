@@ -1718,7 +1718,7 @@ let clipboard_write payload =
 
 type credential_operation = Get | Set of string | Delete
 
-external credential_call : int -> string -> string -> string -> int * string option
+external credential_call : int -> string -> string -> string -> bool -> int * string option
   = "logseq_native_credential"
 
 let keychain payload =
@@ -1734,7 +1734,8 @@ let keychain payload =
     | "delete" -> Delete
     | _ -> invalid_arg "Unknown native keychain operation" in
   let code, input = match operation with Get -> 0,"" | Set value -> 1,value | Delete -> 2,"" in
-  let status, value = credential_call code service account input in
+  let interactive = J.Util.member "interactive" json |> J.Util.to_bool in
+  let status, value = credential_call code service account input interactive in
   let status = match status with
     | 0 -> "ok" | 1 -> "not-found" | 2 -> "invalid-data"
     | 3 -> "error" | 4 -> "unsupported"

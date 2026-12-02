@@ -1689,7 +1689,7 @@ let () = with_test_entry (fun () ->
     ignore (Js.Promise.catch (fun error -> result := Some (Error error); Js.Promise.resolve ())
       (Js.Promise.then_ (fun value -> result := Some (Ok value); Js.Promise.resolve ())
         (Platform.secret_operation ~operation:"get" ~service:"Logseq Native Regression"
-          ~account:(account ^ "-中文") ())));
+          ~account:(account ^ "-中文") ~interactive:false ())));
     check "Credential lookup must issue exactly one host request" (List.length !requests = 1);
     Host_requests.handle (List.hd !requests);
     Host.drain ();
@@ -1699,6 +1699,25 @@ let () = with_test_entry (fun () ->
        | true, Some (Ok None) | false, Some (Error (Platform.Credential_storage_error _)) -> true
        | _ -> false));
   print_endline "native keychain completion and Unicode account: OK")
+
+let () = with_test_entry (fun () ->
+  let previous = !Platform.host_request and requests = ref [] in
+  Fun.protect ~finally:(fun () -> Platform.host_request := previous) (fun () ->
+    Platform.host_request := (fun request -> requests := request :: !requests);
+    let result = ref None in
+    ignore (Js.Promise.then_ (fun value -> result := Some value; Js.Promise.resolve ())
+      (Platform.restore_auth ()));
+    let fields = match List.map (String.split_on_char '\n') !requests with
+      | [["keychain"; payload]] -> Yojson.Safe.from_string payload
+      | _ -> failwith "Expected one auth restore keychain request" in
+    let member key = Yojson.Safe.Util.member key fields in
+    check "Auth restore must disallow Keychain interaction" (member "interactive" = `Bool false);
+    Platform.note_keychain_result (`Assoc
+      ["request-id", member "request-id"; "status", `String "error"]);
+    Host.drain ();
+    check "Denied auth restore must resolve without a second request"
+      (!result = Some (Error ()) && List.length !requests = 1));
+  print_endline "native keychain startup restore without interaction: OK")
 
 let test_display_math () =
   let with_title_layout ?(wrap_prose = false) source inspect =
