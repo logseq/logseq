@@ -331,7 +331,7 @@ let item_header ?search st idx (it : Sidebar_state.item) =
     match it.kind, it.collapsed with
     | "block", true -> "var(--ls-tertiary-background-color)"
     | "block", false ->
-        "var(--sidebar-block-preview-expanded-header, var(--color-level-2))"
+        "linear-gradient(0deg, var(--ls-secondary-background-color), var(--ls-tertiary-background-color))"
     | _ -> "var(--color-level-2)"
   in
   let title =

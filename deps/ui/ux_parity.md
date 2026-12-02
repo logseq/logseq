@@ -1640,11 +1640,10 @@ RGB (243, 243, 243) Web header now runs from (234, 234, 234) at the top to
 (247, 247, 247) at the bottom. At 1280 × 960 and 1×, the header remains
 492 × 32px through collapse and reopen.
 
-The current LUI native paint path emits unit-coordinate endpoints for
-linear background gradients. Both native renderers sample those
-endpoints in device pixels. An expanded-header probe consequently
-painted only the secondary stop in both Cocoa and Metal. Expanded
-native headers retain the existing solid color pending an SDK fix.
+Signed Cocoa and Metal now use the same gradient prop as Web. The LUI
+scene previously sent unit-coordinate gradient endpoints to renderers
+that sample in device pixels. It now resolves the endpoints against the
+painted box and moves them with the box when translating a cached fill.
 
 ### Long page titles in Favorites and Recent (macOS and Web)
 
