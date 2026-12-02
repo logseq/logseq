@@ -303,23 +303,23 @@ let word_right ?(skip_trailing_space = false) u s off =
     if skip_trailing_space then skip_word_spaces ~stop_at_line_end:true u s stop
     else stop
 
-let word_left ?(separate_line_endings = false) u s off =
+let word_left ?(line_endings = `Cross) u s off =
+  let hard_stop p = line_endings <> `Cross && is_hard_break s p in
   let rec skip_spaces i =
     if i <= 0 then 0
     else
       let p = prev_cp u s i in
-      if cp_class u s p = Space
-         && not (separate_line_endings && is_hard_break s p)
+      if cp_class u s p = Space && not (hard_stop p)
       then skip_spaces p else i
   in
   let i = skip_spaces off in
   if i <= 0 then 0
   else
     let p = prev_cp u s i in
-    if separate_line_endings && is_hard_break s p then
-      (* Remove indentation up to the line start, or just the line ending
-         when the caret is already there. *)
-      if i < off then i
+    if hard_stop p then
+      (* Movement stops at the line start. Deletion can consume the line
+         ending when the caret is already there. *)
+      if line_endings = `Stay_on_line || i < off then i
       else if s.[p] = '\n' && p > 0 && s.[p - 1] = '\r' then p - 1
       else p
     else
@@ -639,7 +639,8 @@ let delete_word_backward ?(separate_line_endings = false) m =
         match atomic_ending_at m m.caret with
         | Some r -> splice m r.start_off r.end_off ""
         | None ->
-          let target = word_left ~separate_line_endings m.units m.source m.caret in
+          let line_endings = if separate_line_endings then `Consume else `Cross in
+          let target = word_left ~line_endings m.units m.source m.caret in
           splice m target m.caret "")
 
 let delete_word_forward ?(to_next_word_start = false) m =
@@ -664,7 +665,7 @@ let delete_word_forward ?(to_next_word_start = false) m =
 type dir =
   | Left | Right | Up | Down
   | Home | End | Doc_start | Doc_end
-  | Word_left | Word_right | Next_word_start
+  | Word_left | Word_left_in_line | Word_right | Next_word_start
 
 let move_target m d ~extend =
   match d with
@@ -679,6 +680,7 @@ let move_target m d ~extend =
       | Some (_, hi) when not extend -> hi
       | _ -> next_caret_off m.units m.source m.caret)
   | Word_left -> word_left m.units m.source m.caret
+  | Word_left_in_line -> word_left ~line_endings:`Stay_on_line m.units m.source m.caret
   | Word_right -> word_right m.units m.source m.caret
   | Next_word_start -> next_word_start m
   | Home -> fst (line_bounds m)

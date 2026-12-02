@@ -627,8 +627,9 @@ let edit_arrows ~route ~conduit uuid (kev : Edit_model.key_event)
 
 let windows_native = Sys.win32 && Sys.backend_type = Sys.Native
 
-let windows_ctrl_right (key : Edit_model.key_event) =
-  windows_native && key.key = "ArrowRight" && key.ctrl && not (key.meta || key.alt)
+let windows_ctrl_horizontal (key : Edit_model.key_event) =
+  windows_native && (key.key = "ArrowLeft" || key.key = "ArrowRight")
+  && key.ctrl && not (key.meta || key.alt)
 
 let windows_paragraph_selection (key : Edit_model.key_event) =
   windows_native && (key.key = "ArrowUp" || key.key = "ArrowDown")
@@ -651,8 +652,12 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
   in
   if Edit_model.composing m then m
   else if ac_popup_open () && ac_owned_key key then m
-  else if windows_ctrl_right kev then
-    Edit_model.move m Edit_model.Next_word_start ~extend:shift
+  else if windows_ctrl_horizontal kev then
+    let direction =
+      if key = "ArrowLeft" then Edit_model.Word_left_in_line
+      else Edit_model.Next_word_start
+    in
+    Edit_model.move m direction ~extend:shift
   else if windows_paragraph_selection kev then
     let dir = if key = "ArrowUp" then Edit_model.Up else Edit_model.Down in
     Edit_input.vertical ~by_paragraph:true ~conduit ~extend:true m dir
@@ -1547,7 +1552,7 @@ let () =
 let normalize_nonmac_key (key : Edit_model.key_event) =
   match key.Edit_model.key with
   | "ArrowLeft" | "ArrowRight"
-    when key.ctrl && not (key.meta || key.alt || windows_ctrl_right key) ->
+    when key.ctrl && not (key.meta || key.alt || windows_ctrl_horizontal key) ->
       { key with ctrl = false; alt = true }
   | "ArrowUp" | "ArrowDown"
     when key.shift && key.ctrl && not (key.meta || key.alt || windows_paragraph_selection key) ->

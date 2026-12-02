@@ -2540,6 +2540,20 @@ let () = with_test_entry (fun () ->
         (result.source = expected_source && result.caret = expected_caret))
       [ "alpha  bravo\ncharlie  delta", 13, "alpha  bravocharlie  delta", 12
       ; "alpha  bravo\n  charlie  delta", 15, "alpha  bravo\ncharlie  delta", 13 ];
+    List.iter (fun (caret, shift, expected_anchor) ->
+      let model = { (Edit_model.create "alpha bravo\n  charlie delta") with caret } in
+      let key =
+        Edit_model.key_ev ~ctrl:true ~shift "ArrowLeft"
+        |> Editor_keys.normalize_nonmac_key
+      in
+      let result =
+        Editor_keys.edit_key ~route:Edit_input.no_route ~conduit:Edit_input.no_conduit
+          ~repeat:false "word-left" key model
+      in
+      check "Windows Ctrl(+Shift)+Left stops at the start of the hard line"
+        (result.source = model.source && result.caret = 12
+         && result.anchor = expected_anchor))
+      [ 12, false, None; 14, true, Some 14 ];
     let lines = [0, 2; 2, 4; 5, 9; 9, 13; 14, 16; 16, 18] in
     let model = Edit_model.set_lines (Edit_model.create "abcd\nefghijkl\nmnop") lines in
     let conduit =
