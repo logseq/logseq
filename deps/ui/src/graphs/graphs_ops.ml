@@ -98,47 +98,78 @@ type remote_graph =
   ; role : string
   ; ready : bool }
 
-let remote_graphs : remote_graph list ref = ref []
+let remote_cache : (unit ref * remote_graph list) option ref = ref None
+let remote_views : remote_graph list Signal.state list ref = ref []
+
+let same_session session =
+  match Rtc_flows.graph_session () with
+  | Some current -> session == current
+  | None -> false
+
+let remote_graphs () =
+  match !remote_cache with
+  | Some (owner, graphs) when same_session owner -> graphs
+  | _ ->
+      remote_cache := None;
+      []
+
+let publish_remote_graphs () =
+  let graphs = remote_graphs () in
+  List.iter (fun state -> Signal.set state graphs) !remote_views
+
+let () = Rtc_flows.on_auth_changed := publish_remote_graphs
+
+let set_remote_graphs graphs =
+  remote_cache := Option.map (fun session -> session, graphs) (Rtc_flows.graph_session ());
+  publish_remote_graphs ();
+  Runtime.flush ()
+
+let remote_graphs_signal (ctx : Lui_ui.ui_context) =
+  let state = Signal.state ctx.ui_scheduler (remote_graphs ()) in
+  remote_views := state :: !remote_views;
+  Signal.on_dispose ctx.ui_scope (fun () ->
+    remote_views := List.filter (fun view -> view != state) !remote_views);
+  Signal.value state
 
 let list_remote_graphs () =
   (* the sync server rejects list-remote-graphs without a token — skip
      the request entirely when logged out and keep the local list *)
-  if not (Rtc_flows.logged_in ()) then (
-    remote_graphs := [];
-    Js.Promise.resolve [])
-  else begin
+  match Rtc_flows.graph_session () with
+  | None -> Js.Promise.resolve []
+  | Some session ->
     (let* _ = Rtc_ops.sync_app_state (Runtime.model ()).Model.repo in
+     if not (same_session session) then Js.Promise.resolve [] else
      let* w = Runtime.invoke "thread-api/db-sync-list-remote-graphs" [] in
-  let entries =
-    match w with
-    | Wire.Array xs | Wire.List xs -> xs
-    | _ -> failwith ("Invalid cloud graph list response: " ^ Transit.to_string w)
-  in
-  remote_graphs :=
-    List.filter_map
-      (fun g ->
-        match
-          ( Wire.map_get_string g "graph-name"
-          , Wire.map_get_string g "graph-id" )
-        with
-        | Some name, Some id ->
-            let e2ee =
-              match Wire.get g "graph-e2ee?" with
-              | Some (Wire.Bool b) -> b
-              | _ -> false
-            in
-            let role =
-              Option.value (Wire.map_get_string g "role") ~default:"" in
-            let ready = Wire.get g "graph-ready-for-use?" <> Some (Wire.Bool false) in
-            Some {name; uuid = id; e2ee; role; ready}
-        | _ -> None)
-      entries;
-  Js.Promise.resolve !remote_graphs)
-  |> Js.Promise.catch (fun e ->
-         (* offline / server errors: keep the previous list *)
-         Ui_services.log_error ("list-remote-graphs failed", e);
-         Js.Promise.resolve !remote_graphs)
-  end
+     if not (same_session session) then Js.Promise.resolve [] else
+       let entries =
+         match w with
+         | Wire.Array xs | Wire.List xs -> xs
+         | _ -> failwith "Invalid cloud graph list response"
+       in
+       let graphs =
+         List.filter_map
+           (fun g ->
+             match
+               ( Wire.map_get_string g "graph-name"
+               , Wire.map_get_string g "graph-id" )
+             with
+             | Some name, Some id ->
+                 let e2ee =
+                   match Wire.get g "graph-e2ee?" with
+                   | Some (Wire.Bool b) -> b
+                   | _ -> false
+                 in
+                 let role =
+                   Option.value (Wire.map_get_string g "role") ~default:"" in
+                 let ready = Wire.get g "graph-ready-for-use?" <> Some (Wire.Bool false) in
+                 Some {name; uuid = id; e2ee; role; ready}
+             | _ -> None)
+           entries in
+       set_remote_graphs graphs;
+       Js.Promise.resolve graphs)
+    |> Js.Promise.catch (fun error ->
+         Ui_services.log_error ("list-remote-graphs failed", error);
+         Js.Promise.resolve (if same_session session then remote_graphs () else []))
 
 let removable_from repo local_repos =
   not (is_demo repo) || List.exists (( <> ) repo) local_repos

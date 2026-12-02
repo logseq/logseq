@@ -349,7 +349,7 @@ let repos_menu_content st refresh_button (m : Model.t) transfer remote_graphs : 
 let repos_menu st (ms : Model.t Signal.signal) : t =
   Lui_elements.scoped (fun ctx ->
   let transfer = Graphs_ops.transfer_signal ~scheduler:ctx.ui_scheduler in
-  let remote_graphs = Signal.state ctx.ui_scheduler !Graphs_ops.remote_graphs in
+  let remote_graphs = Graphs_ops.remote_graphs_signal ctx in
   let refreshing = Signal.state ctx.ui_scheduler false in
   let refreshing_signal = Signal.value refreshing in
   let refresh () =
@@ -357,9 +357,7 @@ let repos_menu st (ms : Model.t Signal.signal) : t =
       Runtime.signal_set refreshing true;
       Ui_effect.task ~scope:ctx.ui_scope
         (Subs_state.task_of_promise (Graphs_ops.list_remote_graphs ()))
-        ~ok:(fun graphs ->
-          Runtime.signal_set remote_graphs graphs;
-          Runtime.signal_set refreshing false)
+        ~ok:(fun _ -> Runtime.signal_set refreshing false)
         ~error:(fun _ -> Runtime.signal_set refreshing false))
   in
   refresh ();
@@ -382,7 +380,7 @@ let repos_menu st (ms : Model.t Signal.signal) : t =
     ~transition:Ui_components.popover_transition
     ~on_dismiss:(fun _ -> Sidebar_state.close_menu st)
     ~style_class:"ui__dropdown-menu-content repos-list"
-    [ reactive (repos_menu_content st refresh_button) ms transfer (Signal.value remote_graphs) ]))
+    [ reactive (repos_menu_content st refresh_button) ms transfer remote_graphs ]))
 
 let menu_host st =
  Lui_elements.scoped (fun _ ->
