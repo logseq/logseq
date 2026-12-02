@@ -303,24 +303,34 @@ let word_right ?(skip_trailing_space = false) u s off =
     if skip_trailing_space then skip_word_spaces ~stop_at_line_end:true u s stop
     else stop
 
-let word_left u s off =
+let word_left ?(separate_line_endings = false) u s off =
   let rec skip_spaces i =
     if i <= 0 then 0
     else
       let p = prev_cp u s i in
-      if cp_class u s p = Space then skip_spaces p else i
+      if cp_class u s p = Space
+         && not (separate_line_endings && is_hard_break s p)
+      then skip_spaces p else i
   in
   let i = skip_spaces off in
   if i <= 0 then 0
   else
-    let cls = cp_class u s (prev_cp u s i) in
-    let rec go j =
-      if j <= 0 then 0
-      else
-        let p = prev_cp u s j in
-        if cp_class u s p = cls then go p else j
-    in
-    go i
+    let p = prev_cp u s i in
+    if separate_line_endings && is_hard_break s p then
+      (* Remove indentation up to the line start, or just the line ending
+         when the caret is already there. *)
+      if i < off then i
+      else if s.[p] = '\n' && p > 0 && s.[p - 1] = '\r' then p - 1
+      else p
+    else
+      let cls = cp_class u s p in
+      let rec go j =
+        if j <= 0 then 0
+        else
+          let p = prev_cp u s j in
+          if cp_class u s p = cls then go p else j
+      in
+      go i
 
 let word_bounds u s off =
   let n = String.length s in
@@ -620,7 +630,7 @@ let delete_forward m =
         | None ->
           splice m m.caret (next_off m.units m.source m.caret) "")
 
-let delete_word_backward m =
+let delete_word_backward ?(separate_line_endings = false) m =
   match selection_range m with
   | Some (lo, hi) -> splice m lo hi ""
   | None -> (
@@ -629,7 +639,8 @@ let delete_word_backward m =
         match atomic_ending_at m m.caret with
         | Some r -> splice m r.start_off r.end_off ""
         | None ->
-          splice m (word_left m.units m.source m.caret) m.caret "")
+          let target = word_left ~separate_line_endings m.units m.source m.caret in
+          splice m target m.caret "")
 
 let delete_word_forward ?(to_next_word_start = false) m =
   match selection_range m with

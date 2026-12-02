@@ -2478,7 +2478,18 @@ let () = with_test_entry (fun () ->
         ~repeat:false "word-delete" key model
     in
     check "Windows Ctrl+Delete removes text through the next word start"
-      (result.source = "alpha  bracharlie" && result.caret = 10)
+      (result.source = "alpha  bracharlie" && result.caret = 10);
+    let key = Edit_model.key_ev ~ctrl:true "Backspace" in
+    List.iter (fun (source, caret, expected_source, expected_caret) ->
+      let model = { (Edit_model.create source) with caret } in
+      let result =
+        Editor_keys.edit_key ~route:Edit_input.no_route ~conduit:Edit_input.no_conduit
+          ~repeat:false "word-backspace" key model
+      in
+      check "Windows Ctrl+Backspace treats a hard line break as a separate boundary"
+        (result.source = expected_source && result.caret = expected_caret))
+      [ "alpha  bravo\ncharlie  delta", 13, "alpha  bravocharlie  delta", 12
+      ; "alpha  bravo\n  charlie  delta", 15, "alpha  bravo\ncharlie  delta", 13 ]
   end;
   check_explicit_title_rows ();
   check_explicit_rtl_title_row ();
