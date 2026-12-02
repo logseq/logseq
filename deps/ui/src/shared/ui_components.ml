@@ -473,7 +473,11 @@ let cmdk_item_row ~key ~data_attrs_signal ~background_signal ~shadow_signal
     ; Prop.s_cursor cursor_signal
     ]
     (with_props
-       [ Prop.font_size "var(--lx-text-row)"; Prop.line_height "1.25rem" ]
+       [ Prop.font_size "var(--lx-text-row)"
+       ; Prop.line_height "1.25rem"
+       ; Prop.margin_left 2
+       ; Prop.margin_right 2
+       ]
        (column ~key ~gap:2 ~cross:`stretch ~padding_vertical:6
           ~padding_horizontal:12 ~corner_radius:8
           ~data_attrs_signal ~background_signal ~on_press_detail children))
