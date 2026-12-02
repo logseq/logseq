@@ -380,7 +380,24 @@ let item_header st idx (it : Sidebar_state.item) =
    first li is an action opening the shortcut-settings pane. *)
 let help_pane st =
   let list_item ~key children =
-    box ~key ~style_class:"ls-hp-item" children
+    let item children = box ~key ~style_class:"ls-hp-item" children in
+    match Sys.backend_type with
+    | Native | Bytecode ->
+        (* The browser supplies the circle with ::marker. Anchor the native
+           circle in the existing indent, beside the first 24px line. *)
+        let marker =
+          Ui_components.with_props
+            [ Ui_components.Prop.position `absolute
+            ; Ui_components.Prop.inset_left (-18.)
+            ; Ui_components.Prop.inset_top 10. ]
+            (box ~key:"marker" ~width:7 ~height:7 ~corner_radius:4
+               ~border_width:1 ~inert:true
+               ~border_color:"var(--lx-gray-12, var(--ls-primary-text-color))"
+               [])
+        in
+        Ui_components.with_props [ Ui_components.Prop.position `relative ]
+          (item (marker :: children))
+    | Other _ -> item children
   in
   let ext_item ~key label url =
     list_item ~key
@@ -660,9 +677,7 @@ let item_body ?search st idx (it : Sidebar_state.item) =
   in
   (* cljs right_sidebar page items render the full page-inner body:
      .cp__page-inner-wrap > .page-inner > (props + tabs + blocks + refs).
-     The cljs data-page-tags / data-sb-inner marker attrs have no readers
-     and are dropped; the -20px page margin-left was a DOM-only inline
-     style with no typed prop — dropped *)
+     The panel inset and page spacing are shared with the native layout. *)
   match it.Sidebar_state.kind with
   | "search" ->
       (* cljs build-sidebar-item :search mounts a cmdk-block, not the
@@ -694,25 +709,22 @@ let item_body ?search st idx (it : Sidebar_state.item) =
         ~padding_horizontal:8
         [ help_pane st ])
   | _ ->
-  box ~key:("body-" ^ it.key)
+  Ui_components.with_props [ Ui_components.Prop.padding_top 8 ]
+  (box ~key:("body-" ^ it.key)
     ~accessibility_identifier:("sidebar-panel-content-" ^ n)
     ~style_class:
       ("sidebar-panel-content"
        ^ (if it.Sidebar_state.collapsed then " hidden" else " initial"))
-    ~data_attrs:[ ("style", "padding-top:8px") ]
-    ?padding_horizontal:
-      (match it.Sidebar_state.kind with
-       | "search" | "shortcut-settings" -> None
-       | _ -> Some 8)
-    [ column ~key:("wrap-" ^ it.key) ~grow:1.
+    ~padding_horizontal:8
+    [ Ui_components.with_props [ Ui_components.Prop.position `relative ]
+      (column ~key:("wrap-" ^ it.key) ~grow:1.
+        ~margin_horizontal:12 ~margin_bottom:20
         ~style_class:"page cp__page-inner-wrap"
-        ~data_attrs:
-          [ ("style", "position:relative;margin:0 12px 20px") ]
         [ Ui_components.with_props
-            [ Ui_components.Prop.position `relative ]
+            [ Ui_components.Prop.position `relative
+            ; Ui_components.Prop.padding_bottom 64 ]
             (column ~key:("inner-" ^ it.key) ~gap:16
                ~style_class:"page-inner"
-            ~data_attrs:[ ("style", "margin-bottom:0;padding-bottom:64px") ]
             (sidebar_props_row st it
              @ object_tabs_host it
              @ (if it.kind = "block-ref" then [breadcrumb it.breadcrumb] else [])
@@ -754,8 +766,8 @@ let item_body ?search st idx (it : Sidebar_state.item) =
                    [ Page.references_view ~page_uuid:uuid
                        ~has_refs:(it.linked_refs <> []) () ]
                | _ -> [])))
-        ]
-    ]
+        ])
+    ])
 
 
 let sidebar_item ?search st idx (it : Sidebar_state.item) =

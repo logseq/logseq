@@ -100,7 +100,10 @@ type rt =
   | Fn of (rt list -> rt)
   | Seq of rt list
 
-type ctx = { entity_attr : entity_id -> attr -> value }
+type ctx =
+  { entity_attr : entity_id -> attr -> value
+  ; remaining_steps : int ref option
+  }
 
 (* Core-fn table entries see ctx through this ref — set for the duration of
    each [apply_edn] call (worker is single-threaded). *)
@@ -110,6 +113,13 @@ let ctx () =
   match !current_ctx with
   | Some c -> c
   | None -> eval_error "edn_eval used outside apply_edn"
+
+let spend steps =
+  match !current_ctx with
+  | Some { remaining_steps = Some remaining; _ } ->
+      if steps > !remaining then eval_error "Query function exceeded its evaluation budget";
+      remaining := !remaining - steps
+  | _ -> ()
 
 type env =
   { vars : (string, rt) Hashtbl.t
@@ -339,6 +349,7 @@ let rec get_in_value m path ~default =
 let core_table : (string, rt list -> rt) Hashtbl.t option ref = ref None
 
 let rec eval_form env (form : value) : rt =
+  spend 1;
   match form with
   | Symbol s -> (
       match env_lookup env s with
@@ -712,6 +723,7 @@ and make_fn env args =
       eval_do env' body)
 
 and apply_rt f args =
+  spend 1;
   match f with
   | Fn g -> g args
   | V (Keyword k) -> (
@@ -1066,8 +1078,10 @@ and build_core_fns () =
         | _ -> eval_error "range wants 1-3 args"
       in
       let rec go acc x =
-        if (step > 0.0 && x < hi) || (step < 0.0 && x > hi) then
+        if (step > 0.0 && x < hi) || (step < 0.0 && x > hi) then begin
+          spend 1;
           go (x :: acc) (x +. step)
+        end
         else List.rev acc
       in
       V
@@ -1082,14 +1096,18 @@ and build_core_fns () =
       match args with
       | [ V (Int64 n); x ] -> (
           match Datascript.Util.int64_to_int n with
-          | Some n -> Seq (List.init n (fun _ -> x))
+          | Some n ->
+              if n >= 0 then spend n;
+              Seq (List.init n (fun _ -> x))
           | None -> eval_error "repeat")
       | _ -> eval_error "repeat");
   reg "repeatedly" (fun args ->
       match args with
       | [ V (Int64 n); f ] -> (
           match Datascript.Util.int64_to_int n with
-          | Some n -> Seq (List.init n (fun _ -> apply_rt f []))
+          | Some n ->
+              if n >= 0 then spend n;
+              Seq (List.init n (fun _ -> apply_rt f []))
           | None -> eval_error "repeatedly")
       | _ -> eval_error "repeatedly wants (repeatedly n f)");
   reg "take" (fun args ->
@@ -1231,13 +1249,17 @@ and build_core_fns () =
 
   (* higher order *)
   let map_cols colls =
+    let width = List.length colls in
+    if width = 0 then eval_error "map requires a collection";
     let cols = List.map elems_of_rt colls in
     let rec go acc cols =
       if List.exists (fun c -> c = []) cols then List.rev acc
-      else
+      else begin
+        spend width;
         go
           ((List.map (fun c -> List.hd c) cols) :: acc)
           (List.map List.tl cols)
+      end
     in
     go [] cols
   in
@@ -1777,13 +1799,14 @@ and build_core_fns () =
   tbl
 
 (* entry point: eval-string then apply to rows *)
-let apply_edn ~(entity_attr : entity_id -> attr -> value) (edn : string)
-    (rows : Wire.t list) : Wire.t =
-  let c = { entity_attr } in
+let with_context c f =
   let saved = !current_ctx in
   current_ctx := Some c;
-  Common_util.protect
-    ~finally:(fun () -> current_ctx := saved)
+  Common_util.protect ~finally:(fun () -> current_ctx := saved) f
+
+let apply_edn ~(entity_attr : entity_id -> attr -> value) (edn : string)
+    (rows : Wire.t list) : Wire.t =
+  with_context { entity_attr; remaining_steps = None }
     (fun () ->
       let form = Edn_util.read_string edn in
       let transform = eval_form (env_create None) form in
@@ -1798,6 +1821,112 @@ let apply_edn ~(entity_attr : entity_id -> attr -> value) (edn : string)
       | V (List xs) | V (Vector xs) | V (Set xs) ->
           Wire.Array (List.map (fun v -> wire_of_rt (V v)) xs)
       | other -> wire_of_rt other)
+
+(* Master macros receive the result after any result transform. Preserve
+   projected properties before the query resource converts blocks to UUIDs. *)
+let function_macro_rows ~property_title ~property_ref_content rows =
+  let properties = function
+    | Wire.Map entries ->
+        List.concat_map
+          (function
+            | _, Wire.Set _ -> []
+            | Wire.Keyword ident, value when Db_property.property ident ->
+                let local_name =
+                  match String.rindex_opt ident '/' with
+                  | Some i -> String.sub ident (i + 1) (String.length ident - i - 1)
+                  | None -> ident
+                in
+                let value =
+                  match value with
+                  | Wire.Map entries ->
+                      (match Plain_value.map_get "block/title" entries with
+                       | Some title -> title
+                       | None ->
+                           (match Plain_value.map_get "logseq.property/value" entries with
+                            | Some value -> value
+                            | None ->
+                                (match Plain_value.map_get "db/id" entries with
+                                 | Some (Wire.Int id) -> property_ref_content ident id
+                                 | _ -> Wire.Nil)))
+                  | _ -> value
+                in
+                let value = Ds_wire.value_of_transit value in
+                let aliases = [ Keyword local_name, value; Keyword ident, value ] in
+                (match property_title ident with
+                 | Some title when title <> local_name -> (Keyword title, value) :: aliases
+                 | _ -> aliases)
+            | _ -> [])
+          entries
+    | _ -> []
+  in
+  List.map (fun row -> Map [ Keyword "block/properties", Map (properties row) ]) rows
+
+let eval_function_macro rows source =
+  let env = env_create None in
+  env_bind env "result" (V (Vector rows));
+  let numeric = function V Nil -> V (Int64 0L) | value -> value in
+  (* The ClojureScript helpers coerce nil in arithmetic. Unary + returns
+     its argument unchanged, so a single nil is still a nil sum. *)
+  let sum = function
+    | [ value ] -> value
+    | values -> apply_rt (eval_form env (Symbol "+")) (List.map numeric values)
+  in
+  env_bind env "sum" (Fn (function
+      | [ items ] -> sum (elems_of_rt items)
+      | _ -> eval_error "sum wants one collection"));
+  env_bind env "average" (Fn (function
+      | [ items ] ->
+          let values = elems_of_rt items in
+          V (Float (num_of (numeric (sum values)) /. float_of_int (List.length values)))
+      | _ -> eval_error "average wants one collection"));
+  let properties = List.map (function
+      | Map [ _, Map kvs ] -> kvs
+      | _ -> []) rows in
+  let accessors = Hashtbl.create 4 in
+  let accessor key =
+    match Hashtbl.find_opt accessors key with
+    | Some symbol -> symbol
+    | None ->
+        let symbol = "logseq.function/property-" ^ string_of_int (Hashtbl.length accessors) in
+        let key_value = Keyword key in
+        let default =
+          if List.exists (fun props ->
+            match List.assoc_opt key_value props with Some (Int64 _) -> true | _ -> false) properties
+          then V (Int64 0L) else V Nil
+        in
+        env_bind env symbol (Fn (function
+          | [ V (Map [ _, Map props ]) ] ->
+              (match List.assoc_opt key_value props with
+               | Some (String s as value) ->
+                   (match Common_util.parse_float s with Some num -> V (Float num) | None -> V value)
+               | Some (Nil | Bool false) | None -> default
+               | Some value -> V value)
+          | _ -> default));
+        Hashtbl.add accessors key symbol;
+        symbol
+  in
+  let rec normalize = function
+    | List [ Symbol (("sum" | "average" | "count" | "min" | "max") as op); Keyword key ] ->
+        let values = List [ Symbol "map"; Symbol (accessor key); Symbol "result" ] in
+        if op = "min" || op = "max" then List [ Symbol "apply"; Symbol op; values ]
+        else List [ Symbol op; values ]
+    | List values -> List (List.map normalize values)
+    | Vector values -> Vector (List.map normalize values)
+    | Map entries ->
+        Map (List.map (fun (key, value) ->
+          normalize_collection_item key, normalize_collection_item value) entries)
+    | Set values -> Set (List.map normalize_collection_item values)
+    | Keyword key -> Symbol (accessor key)
+    | form -> form
+  and normalize_collection_item = function
+    | Keyword _ as keyword -> keyword
+    | form -> normalize form
+  in
+  with_context { entity_attr = (fun _ _ -> Nil); remaining_steps = Some (ref 100_000) }
+    (fun () ->
+      let form = normalize (Edn_util.read_string source) in
+      let result = eval_form env form in
+      Ds_wire.transit_of_value (value_of_rt result))
 
 (* production wiring for the Render_deps result-transform hook *)
 let () =

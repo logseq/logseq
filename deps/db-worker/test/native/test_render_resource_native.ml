@@ -683,6 +683,67 @@ let test_simple_dsl_query_resource_uses_attribute_watch_keys () =
   check "dsl watch block/title"
     (wkey_has r.watch_keys (wkey [ kw "attr"; kw "block/title" ]))
 
+let test_query_macro_property_aggregates () =
+  let conn, u = render_resource_fixture () in
+  tx conn
+    (Printf.sprintf
+       "[{:db/ident :user.property/Number :db/valueType :db.type/ref
+          :db/cardinality :db.cardinality/one :logseq.property/type :number}
+         {:db/ident :user.property/Decimal :db/valueType :db.type/ref
+          :db/cardinality :db.cardinality/one :logseq.property/type :number}
+         {:db/id -1 :logseq.property/value 12}
+         {:db/id -2 :logseq.property/value 8}
+         {:db/id -3 :logseq.property/value 12.5}
+         {:block/uuid %s :user.property/Number -1 :user.property/Decimal -3}
+         {:block/uuid %s :user.property/Number -2}]"
+       (quid (u "resource-block")) (quid (u "reference-block")));
+  let resource_key =
+    wkey [ kw "query"
+         ; Wire.Map
+             [ kw "kind", kw "dsl"
+             ; kw "query", Wire.String "(page \"Page Identity\")"
+             ; kw "function-macros",
+               Wire.Array
+                 (List.map (fun x -> Wire.String x)
+                   [ "(sum :Number)"; "{:total (sum :Number)}"; "#{(sum :Number)}"
+                   ; "(sum :Decimal)"; "(average :Decimal)" ]) ] ]
+  in
+  let r = call_resource (db_of conn) resource_key in
+  let check_result r expr expected =
+    check expr
+      (match get_in r.value [ kw "function-macros"; Wire.String expr ] with
+       | Some actual -> wire_eq actual expected
+       | None -> false)
+  in
+  check_result r "(sum :Number)" (Wire.Int 20);
+  check_result r "{:total (sum :Number)}" (Wire.Map [ kw "total", Wire.Int 20 ]);
+  check_result r "#{(sum :Number)}" (Wire.Set [ Wire.Int 20 ]);
+  let row_count = Option.fold ~none:0 ~some:(fun rows -> List.length (Wire.as_seq rows))
+      (get_in r.value [ kw "rows" ]) in
+  check "query includes rows without Decimal" (row_count > 1);
+  check_result r "(sum :Decimal)" (Wire.Float 12.5);
+  check_result r "(average :Decimal)" (Wire.Float (12.5 /. float_of_int row_count));
+  let advanced = call_resource (db_of conn)
+      (wire_of_edn
+         "[:query {:kind :datalog
+                   :query [:find (pull ?b [*]) :where [?b :block/title \"Resource block\"]]
+                   :function-macros [\"(sum :Number)\"]}]")
+  in
+  check_result advanced "(sum :Number)" (Wire.Int 12)
+
+let test_query_macro_rejects_unsupported_map_arity () =
+  let conn, _ = render_resource_fixture () in
+  let r = call_resource (db_of conn)
+      (wire_of_edn
+         "[:query {:kind :dsl :query \"\" :function-macros [\"(map inc)\" \"(count result)\"]}]")
+  in
+  check "invalid expression is isolated"
+    (get_in r.value [ kw "function-macros"; Wire.String "(map inc)" ] = None);
+  check "the next expression still completes"
+    (match get_in r.value [ kw "function-macros"; Wire.String "(count result)" ] with
+     | Some n -> wire_eq n (Wire.Int 0)
+     | None -> false)
+
 (* property-choices-resource-tracks-choice-entity-updates-test *)
 let test_property_choices_resource_tracks_choice_entity_updates () =
   let conn = seeded_conn () in
@@ -3495,6 +3556,10 @@ let cases : unit Alcotest.test_case list =
       test_task_query_uses_semantic_watch_key
   ; Alcotest.test_case "simple-dsl-query-resource-uses-attribute-watch-keys-test" `Quick
       test_simple_dsl_query_resource_uses_attribute_watch_keys
+  ; Alcotest.test_case "simple query macro property aggregates" `Quick
+      test_query_macro_property_aggregates
+  ; Alcotest.test_case "query macro isolates unsupported map arity" `Quick
+      test_query_macro_rejects_unsupported_map_arity
   ; Alcotest.test_case "property-choices-resource-tracks-choice-entity-updates-test" `Quick
       test_property_choices_resource_tracks_choice_entity_updates
   ; Alcotest.test_case "recycle-roots-resource-returns-newest-first-canonical-blocks-test" `Quick

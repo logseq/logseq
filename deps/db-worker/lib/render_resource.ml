@@ -1525,7 +1525,7 @@ let query_watch_keys db (spec_kvs : (Wire.t * Wire.t) list) (kind : string)
 (* require-query-spec! *)
 let query_common_keys =
   [ "kind"; "query"; "current-page-title"; "current-block-uuid"; "today-day"
-  ; "remove-block-children?"; "result-transform-edn"; "view-edn" ]
+  ; "remove-block-children?"; "result-transform-edn"; "view-edn"; "function-macros" ]
 
 let query_dsl_keys = query_common_keys @ [ "cards?" ]
 let query_datalog_keys = query_common_keys @ [ "inputs"; "rules" ]
@@ -1577,6 +1577,10 @@ let require_query_spec (spec : Wire.t) : string * (Wire.t * Wire.t) list =
              | _ -> false)
         && opt_ok "view-edn" (function
              | Some (Wire.String s) -> Unicode.trim s <> ""
+             | _ -> false)
+        && opt_ok "function-macros" (function
+             | Some (Wire.Array exprs) ->
+                 List.for_all (function Wire.String s -> Unicode.trim s <> "" | _ -> false) exprs
              | _ -> false)
         &&
         match kind with
@@ -1875,8 +1879,63 @@ let execute_query_spec db (spec_kvs : (Wire.t * Wire.t) list) (kind : string)
       execute_custom_query_typed db query_forms inputs rules_forms ctx
   | _ -> []
 
-let query_result_rows db (rows : query_result list list)
-    (spec_kvs : (Wire.t * Wire.t) list) : Wire.t list * Wire.t option =
+let query_macro_ref_content db id =
+  let attr_value attr =
+    Seq.uncons (datoms db Eavt ~e:id ~a:attr ())
+    |> Option.map (fun ((d : datom), _) -> d.v)
+  in
+  match attr_value "block/title" with
+  | Some title -> title
+  | None -> Option.value (attr_value "logseq.property/value") ~default:Nil
+
+(* Builder queries pull identity and ancestry for the table. Read only the
+   selected rows' single-valued properties for macro evaluation. *)
+let query_macro_property_row db =
+  let many = Hashtbl.create 8 in
+  let is_many attr =
+    match Hashtbl.find_opt many attr with
+    | Some found -> found
+    | None ->
+        let found = Ldb.many_attr db attr in
+        Hashtbl.add many attr found;
+        found
+  in
+  let property_value = function
+    | Ref id -> query_macro_ref_content db id
+    | value -> value
+  in
+  fun row ->
+    match row with
+    | Wire.Map entries ->
+        (match Plain_value.map_get "db/id" entries with
+         | Some (Wire.Int id) ->
+             Wire.Map (fold_datoms
+               (fun acc (d : datom) ->
+                 if Db_property.property d.a && not (is_many d.a) then
+                   (Wire.Keyword d.a, Ds_wire.transit_of_value (property_value d.v)) :: acc
+                 else acc)
+               [] db Eavt ~e:id ())
+         | _ -> row)
+    | _ -> row
+
+let query_macro_property_title db =
+  let titles = Hashtbl.create 8 in
+  fun ident ->
+    match Hashtbl.find_opt titles ident with
+    | Some title -> title
+    | None ->
+        let title =
+          match Db_property.built_in_property ident with
+          | Some { bip_title = Some title; _ } -> Some title
+          | _ ->
+              Option.bind (Ldb.ent_of_ref db (Ident ident))
+                (fun e -> Ldb.string_value e "block/title")
+        in
+        Hashtbl.add titles ident title;
+        title
+
+let query_result_rows db ~kind (rows : query_result list list)
+    (spec_kvs : (Wire.t * Wire.t) list) =
   let get k = List.assoc_opt (Wire.keyword k) spec_kvs in
   let rows' =
     if block_query_result db rows then
@@ -1928,13 +1987,48 @@ let query_result_rows db (rows : query_result list list)
              db)
     | _ -> None
   in
+  let functions =
+    match get "function-macros" with
+    | Some (Wire.Array (_ :: _ as expressions)) ->
+        let macro_rows =
+          match get "result-transform-edn" with
+          | Some (Wire.String source) when Unicode.trim source <> "" -> rows_wire
+          | _ when is_block_result ->
+              let properties = if kind = "dsl" then query_macro_property_row db else Fun.id in
+              List.map (function Wire.Array [ row ] -> properties row | row -> row) rows_wire
+          | _ -> rows_wire
+        in
+        (* A Datalog pull can project a ref as a map containing only :db/id. *)
+        let property_ref_content ident id =
+          if Ldb.ref_attr db ident then
+            Ds_wire.transit_of_value (query_macro_ref_content db id)
+          else Wire.Nil
+        in
+        let rows = Edn_eval.function_macro_rows
+          ~property_title:(query_macro_property_title db) ~property_ref_content macro_rows in
+        let results =
+          List.filter_map (function
+            | Wire.String expr ->
+                (try
+                   match Edn_eval.eval_function_macro rows expr with
+                   | Wire.Nil -> None
+                   | result -> Some (Wire.String expr, result)
+                 with e ->
+                   let message, _ = query_exn_message_data e in
+                   Worker_log.error "renderer-query-function-failed" [ ("error", message) ];
+                   None)
+            | _ -> assert false) expressions
+        in
+        [ Wire.keyword "function-macros", Wire.Map results ]
+    | _ -> []
+  in
   ( List.map
       (fun row ->
         match row with
         | Wire.Array cells | Wire.List cells -> normalize_query_row db cells
         | single -> normalize_query_row db [ single ])
       rows_wire
-  , view )
+  , view, functions )
 
 let render_query db key runtime =
   try
@@ -1967,17 +2061,22 @@ let render_query db key runtime =
        | _ -> ())
    | _ -> ());
     let watch =
-      query_watch_keys db spec_kvs kind_str query_forms rules_forms
-        query_string
+      match List.assoc_opt (Wire.keyword "function-macros") spec_kvs with
+      | Some (Wire.Array (_ :: _)) ->
+          (* Macro property dependencies are independent of the query filters. *)
+          Watch_all
+      | _ ->
+          query_watch_keys db spec_kvs kind_str query_forms rules_forms query_string
     in
     let rows =
       execute_query_spec db spec_kvs kind_str query_forms rules_forms
         query_string runtime
     in
-    let rows_wire, view = query_result_rows db rows spec_kvs in
+    let rows_wire, view, functions = query_result_rows db ~kind:kind_str rows spec_kvs in
     ( watch
     , Wire.Map
         ([ (Wire.keyword "rows", Wire.Array rows_wire) ]
+         @ functions
          @ (match view with Some v -> [ (Wire.keyword "view", v) ] | None -> [])) )
   with e -> (
     (* A user-supplied query can fail in many ways: reader errors on

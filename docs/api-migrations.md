@@ -13,6 +13,9 @@ While a native SDL modal is open, the Linux AT-SPI tree exposes the active
 dialog and its owned popovers. Background controls return after dismissal.
 For example, the main Logseq toolbar leaves the AT-SPI tree while Settings
 is open, and its controls are available again when Settings closes.
+If a modal opens without a focused control, AT-SPI first reports the
+dialog as focused. In Settings, the first Tab then moves focus to General
+in the usual keyboard order.
 
 ## macOS modal accessibility
 
@@ -107,6 +110,10 @@ displayed zoom and scroll coordinates.
 Navigating to a native PDF annotation from a linked reference or the
 Highlights panel briefly fades in the destination highlight. Other
 highlights on the page keep their usual appearance.
+
+Hold Command or Shift when starting a drag on a PDF that supports
+annotations to capture an image area. The shortcut uses the same color
+menu as the Area highlight toolbar mode.
 
 Native PDF text selection reads the range between drag endpoints in document
 order, including when the drag is reversed. Copy text and Command+C on macOS

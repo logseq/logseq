@@ -1377,8 +1377,11 @@ Packaged SDL/X11 verification found that Settings blocked actions from
 background AT-SPI controls while those controls remained in the tree. The
 host now removes them from the tree and cache while the dialog is open.
 Settings and its date-format popup remain accessible, and the toolbar
-returns after dismissal. Clicking the Settings Close button still leaves
-accessibility focus unset on the tested X11 setup.
+returns after dismissal. AT-SPI now reports focus on Settings at entry
+on X11 and native Wayland under software Weston. The first Tab still
+focuses General on X11. The nested Sync Server URL dialog receives focus
+but has no accessible name. Clicking the Settings Close button still
+leaves accessibility focus unset on the tested X11 setup.
 
 ### Right sidebar Help spacing
 
@@ -1388,8 +1391,32 @@ all five heading positions match Chromium Web vertically in light and dark
 mode. Chromium master has the same link-row positions. The Contents view
 is pixel-identical before and after on each renderer. Current Chromium Web
 retains its vertical geometry and uses a 19px list indent, previously
-19.1875px. The browser still draws the circular list markers. They are
-absent in the native renderers.
+19.1875px.
+
+### Right sidebar Help list markers
+
+Signed macOS Cocoa and Metal draw the 14 circular Help markers in the
+existing list indent. Each marker occupies the same 7×7px bounds as
+Chromium master and current Chromium Web at 1280×960 and 1×. At those
+bounds the native border covers 32 pixels and Chromium covers 28.
+In each light and dark native capture only the markers change. The
+markers are excluded from pointer input and the native accessibility
+tree. The Keyboard shortcuts action still opens the shortcut settings.
+Current Web continues to draw the CSS list markers, with identical
+pixels before and after.
+
+### Right sidebar page spacing
+
+The sidebar page body uses shared layout for its 8px top inset, 12px
+horizontal page margins, 20px bottom margin, and 64px bottom padding.
+On signed macOS Cocoa and Metal at 1280×960 and 1×, the Contents
+properties button and add-block bullet move 12px right and 8px down.
+The panel body grows from 96px to 188px, matching Chromium master
+and current Chromium Web. Both native renderers retain identical
+collapsed screenshots and pass the properties toggle in light and
+dark mode. Current Web's Contents panel is pixel-identical before and
+after in both states. The add-block bullet retains the current Web
+6×6px layout. Chromium master measures about 6.39×6.39px.
 
 ## 1. Intentional / out of scope
 

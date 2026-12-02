@@ -5797,25 +5797,30 @@ let () =
     let webview_focused = Host_webviews.has_keyboard_focus webviews in
     if not webview_focused && not (Keyboard_capture.active ()) then Host_requests.ensure_ed_focus ();
     let a11y_started = perf_s () in
-    let accessible_focus =
-      if !window_has_focus && not webview_focused then Ui.focused ui else 0 in
-    Host_platform.Accessibility.pump linux_a11y ~focused:accessible_focus
+    let native_has_focus = !window_has_focus && not webview_focused in
+    let keyboard_focus = if native_has_focus then Ui.focused ui else 0 in
+    let linux_modal, modal_changes =
+      if Host_platform.Accessibility.active linux_a11y then
+        let modal =
+          if Ui.overlay_top ui = 0 then None else Ui.modal_scope ui store
+        in
+        modal, modal_visibility_changes modal
+      else None, []
+    in
+    Host_platform.Accessibility.pump linux_a11y
+      ~focused:(fun () ->
+        (* Resolve against the synced tree so a newly exposed dialog can
+           own accessibility focus until keyboard focus enters a control. *)
+        match linux_modal with
+        | Some id when native_has_focus && not (Lui_a11y.mem a11y keyboard_focus) -> id
+        | _ -> keyboard_focus)
       ~visibility_changed:(match ax_bridge, ax_window with
-        | None, None ->
-          let modal_changes =
-            if Host_platform.Accessibility.active linux_a11y then
-              let modal =
-                if Ui.overlay_top ui = 0 then None else Ui.modal_scope ui store
-              in
-              modal_visibility_changes modal
-            else []
-          in
-          List.rev_append modal_changes (take_fitting_visibility_changes ())
+        | None, None -> List.rev_append modal_changes (take_fitting_visibility_changes ())
         | _ -> [])
       ~link_actions:linux_link_actions
       ~editor:(fun () ->
-        Option.map (fun model -> accessible_focus, linux_editor_snapshot accessible_focus model)
-          (linux_editor_model accessible_focus));
+        Option.map (fun model -> keyboard_focus, linux_editor_snapshot keyboard_focus model)
+          (linux_editor_model keyboard_focus));
     Renderer_metrics.record_phase metrics Accessibility ((perf_s () -. a11y_started) *. 1000.);
     if drain_accessibility_actions () then last_busy := t0;
     let input_change = Text_engine.tick_input text_engine ui ~now:(perf_s ()) in
