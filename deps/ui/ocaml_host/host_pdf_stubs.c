@@ -922,6 +922,35 @@ static value pdf_rect_cons(value tail, double x1, double y1, double x2, double y
 
 #if defined(__APPLE__)
 typedef struct { unsigned long location, length; } pdf_range;
+
+static CFStringRef pdfkit_join_hyphenated_lines(CFStringRef text, CFIndex **indices) {
+  CFIndex length = CFStringGetLength(text);
+  UniChar *characters = calloc((size_t)length, sizeof(*characters));
+  CFIndex *original = calloc((size_t)length, sizeof(*original));
+  if (!characters || !original) {
+    free(characters);
+    free(original);
+    return NULL;
+  }
+  CFStringGetCharacters(text, CFRangeMake(0, length), characters);
+  CFCharacterSetRef whitespace = CFCharacterSetGetPredefined(kCFCharacterSetWhitespaceAndNewline);
+  CFIndex count = 0;
+  for (CFIndex i = 0; i < length; i++) {
+    // A hyphen following part of a word can mark a line wrap.
+    if (i > 0 && i + 1 < length && characters[i] == '-' && characters[i + 1] == '\n'
+        && !CFCharacterSetIsCharacterMember(whitespace, characters[i - 1])) {
+      i++;
+      continue;
+    }
+    original[count] = i;
+    characters[count++] = characters[i];
+  }
+  CFStringRef joined = CFStringCreateWithCharacters(kCFAllocatorDefault, characters, count);
+  free(characters);
+  if (joined) *indices = original;
+  else free(original);
+  return joined;
+}
 #endif
 
 /* A list of matches, each containing display-space rectangles. Results are
@@ -941,6 +970,17 @@ CAMLprim value logseq_pdf_search_page(value doc_v, value page_v, value query_v, 
   if (text && query) {
     pdfkit_display display = pdfkit_page_display(page);
     double pw = display.size.width, ph = display.size.height;
+    CFIndex *original = NULL;
+    CFStringRef joined = NULL;
+    if (CFStringFind((CFStringRef)text, CFSTR("-\n"), 0).location != kCFNotFound) {
+      joined = pdfkit_join_hyphenated_lines((CFStringRef)text, &original);
+      if (!joined) {
+        CFRelease(query);
+        pdf_autorelease_pool_close(pool);
+        caml_raise_out_of_memory();
+      }
+      text = (id)joined;
+    }
     unsigned long len = pdf_ulong0(text, "length");
     if (CFStringFind(query, CFSTR(" "), 0).location != kCFNotFound) {
       /* PDFKit separates lines with LF. Use a space of the same UTF-16 length
@@ -957,6 +997,11 @@ CAMLprim value logseq_pdf_search_page(value doc_v, value page_v, value query_v, 
           (pdf_range){ offset, len - offset });
       if (!match.length) break;
       offset = match.location + match.length;
+      if (original) {
+        // Map both endpoints so a match spanning a wrap includes the removed hyphen.
+        match.location = (unsigned long)original[match.location];
+        match.length = (unsigned long)original[offset - 1] + 1 - match.location;
+      }
       id selection = ((id (*)(id, SEL, pdf_range))objc_msgSend)(
           page, pdf_sel("selectionForRange:"), match);
       if (!selection) continue;
@@ -973,6 +1018,8 @@ CAMLprim value logseq_pdf_search_page(value doc_v, value page_v, value query_v, 
       }
       matches = pdf_cons(rects, matches);
     }
+    free(original);
+    if (joined) CFRelease(joined);
   }
   if (query) CFRelease(query);
   pdf_autorelease_pool_close(pool);
