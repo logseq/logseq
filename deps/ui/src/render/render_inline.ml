@@ -525,6 +525,7 @@ let pdf_link_el ~src ~alt : t =
 (* inline `code` — mirrors the ed-code typed props (frag_binds): mono
    family, 0.9em, inline-code bg/fg, 1.45 line-height, 3x5 padding *)
 let read_source_start_attr = "data-read-source-start"
+let read_source_atomic_end_attr = "data-read-source-atomic-end"
 let read_source_row_end_attr = "data-read-source-row-end"
 let read_source_deltas_attr = "data-read-source-deltas"
 
@@ -623,8 +624,6 @@ let emph tag children =
   in
   D.el ~tag ~attrs:(if style = "" then [] else [ ("style", style) ])
     children
-
-let emoji_el name = Logseq_emoji.el ~name ()
 
 (* ---------- <day> dates ---------- *)
 
@@ -1896,6 +1895,7 @@ type phrasing =
   | Plain of int * string
   | Code_span of int * string
   | Timestamp of int * string
+  | Named_emoji of int * int * string
   | Macro of int * (int option -> t)
   | Hard_break of int
   | Display_math of int * string * string list
@@ -1917,6 +1917,13 @@ let rec render_phrasing ?(source_offsets = false) ?(base = 0) ~display_math_row 
   | Timestamp (start, value) ->
       if source_offsets then timestamp_text_el ~source_start:(base + start) value
       else timestamp_text_el value
+  | Named_emoji (start, length, name) ->
+      let data_attrs =
+        if source_offsets then
+          (read_source_atomic_end_attr, string_of_int (base + start + length))
+          :: read_source_attrs (base + start)
+        else [] in
+      Logseq_emoji.el ~data_attrs ~name ()
   | Macro (start, render) ->
       render (if source_offsets then Some (base + start) else None)
   | Hard_break _ -> text ~value:"\n" []
@@ -2001,7 +2008,7 @@ let render_native_flow ?(source_offsets = false) ~display_math_row ~hard_breaks
     && List.exists (function Display_math _ -> true | _ -> false) pieces
     && List.exists
          (function
-           | Inline _ | Plain _ | Code_span _ | Timestamp _ | Macro _
+           | Inline _ | Plain _ | Code_span _ | Timestamp _ | Named_emoji _ | Macro _
            | Styled _ | Inline_style _ -> true
            | Display_math _ | Hard_break _ -> false)
          pieces
@@ -2160,6 +2167,7 @@ and try_match ~find ~refs ~self ~table ~query_function s i :
       | '=' -> try_paired_style ~refs ~self ~table ~query_function "==" "mark" "ed-hl" s i
       | '<' -> try_lt ~refs ~self ~table ~query_function s i
       | '{' -> try_macro ~refs ~self ~table ~query_function s i
+      | ':' -> try_emoji s i
       | '`' -> try_code s i
       | '\n' -> Some (Hard_break i, 1, Rs_plain)
       | _ ->
@@ -2172,7 +2180,6 @@ and try_inline ~find ~refs ~self ~table ~query_function s i =
   | '#' -> try_hash ~refs ~self ~table s i
   | '(' -> try_paren s i
   | '!' -> try_image s i
-  | ':' -> try_emoji s i
   | 'h' -> try_url s i
   | _ -> None
 
@@ -2842,7 +2849,8 @@ and try_emoji s i =
   let j = stop (i + 1) in
   if j < n && s.[j] = ':' && j - i - 1 >= 1 && j - i - 1 <= 32 then
     let name = sub s (i + 1) (j - i - 1) in
-    Some (emoji_el name, j + 1 - i, Rs_atomic (":" ^ name ^ ":", "ed-emoji"))
+    let length = j + 1 - i in
+    Some (Named_emoji (i, length, name), length, Rs_atomic (":" ^ name ^ ":", "ed-emoji"))
   else None
 
 (* s renders as one bare text node when no inline markup fires —

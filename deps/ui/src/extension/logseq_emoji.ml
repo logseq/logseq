@@ -29,7 +29,7 @@ let schema =
 
 let register registry = Lui_extension.register_component registry schema
 
-let el ?key ~name () : Lui_elements.t =
+let el ?key ?data_attrs:(_ : (string * string) list option) ~name () : Lui_elements.t =
  Lui_elements.custom (fun context parent ->
   let node = Lui_ui.extension context identifier in
   Option.iter (Lui_ui.key context node) key;

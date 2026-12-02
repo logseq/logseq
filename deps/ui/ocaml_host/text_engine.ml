@@ -1158,14 +1158,17 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
   let store = t.store () in
   let read_offset id attr = Option.bind (Lui_query.data_attr store id attr) int_of_string_opt in
   let source_byte node start offset =
-    let delta = Option.bind (Lui_query.data_attr store node Render_inline.read_source_deltas_attr)
-      (fun encoded ->
-        String.split_on_char ',' encoded |> List.find_map (fun pair ->
-          match String.split_on_char ':' pair with
-          | [at; delta] when Option.exists (fun at -> at <= offset) (int_of_string_opt at) ->
-              int_of_string_opt delta
-          | _ -> None)) in
-    start + offset + Option.value delta ~default:0 in
+    match read_offset node Render_inline.read_source_atomic_end_attr with
+    | Some stop -> if offset = 0 then start else stop
+    | None ->
+        let delta = Option.bind (Lui_query.data_attr store node Render_inline.read_source_deltas_attr)
+          (fun encoded ->
+            String.split_on_char ',' encoded |> List.find_map (fun pair ->
+              match String.split_on_char ':' pair with
+              | [at; delta] when Option.exists (fun at -> at <= offset) (int_of_string_opt at) ->
+                  int_of_string_opt delta
+              | _ -> None)) in
+        start + offset + Option.value delta ~default:0 in
   if not (is_title_flow store title) then None
   else
     let explicit_rows =
