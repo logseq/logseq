@@ -9,6 +9,15 @@ let () =
 let check message condition = if not condition then failwith message
 
 let () =
+  let reference = "[[8fb00cfb-ec54-48e8-8523-323635577438]]" in
+  let model = { (Edit_model.create (reference ^ "  following")) with caret = 0 } in
+  let target = String.length reference + 2 in
+  let moved = Edit_model.move model Next_word_start ~extend:false in
+  let selected = Edit_model.move model Next_word_start ~extend:true in
+  check "Next word start includes the spaces following a collapsed block reference"
+    (moved.caret = target && Edit_model.selection_range selected = Some (0, target))
+
+let () =
   let store = Lui_store.create () in
   let tex = "\\frac{X^2}{g_j}" in
   let math = Result.get_ok (Native_katex.layout ~tex ~display:false) in
