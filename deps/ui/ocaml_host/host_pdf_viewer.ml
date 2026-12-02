@@ -1502,7 +1502,7 @@ let decode_flate_xref entries data decoded_length =
   in
   let parameter key default =
     match List.find_opt (fun entry -> entry.pdf_key = key) params with
-    | None -> default
+    | None | Some { pdf_value = "null"; _ } -> default
     | Some entry ->
         match int_of_string_opt entry.pdf_value with
         | Some value -> value

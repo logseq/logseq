@@ -73,6 +73,17 @@ let () =
        [ 1, 250; 2, 259; 8, 261; 9, 519; 10, 777 ])
 
 let () =
+  let data = Host_png.deflate_stored (Bytes.of_string "\x01\x00\xfa\x00") in
+  let stream = Printf.sprintf
+    "2 0 obj\n<< /Type /XRef /Size 3 /Index [1 1] /W [1 2 1] \
+     /Filter /FlateDecode /DecodeParms << /Predictor null >> \
+     /Length %d >>\nstream\n%s\nendstream\nendobj\n"
+    (String.length data) data in
+  let offsets, _ = Host_pdf_viewer.parse_xref_stream stream in
+  check "A null predictor defaults to plain FlateDecode"
+    (Hashtbl.find_opt offsets 1 = Some 250)
+
+let () =
   let binary = "\x89PNG\r\n\x1a\n\x00\xfe\xff" in
   let file = Ui_dom_native.clipboard_memory_file ~name:"image.png" ~mime:"image/png" binary in
   match (Browser_ui.file_buffer file).Js.Promise.state with
