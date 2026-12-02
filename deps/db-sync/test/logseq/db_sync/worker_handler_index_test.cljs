@@ -227,27 +227,34 @@
                           (is false (str error))
                           (done)))))))
 
-(deftest graphs-delete-supports-node-delete-hook-without-do-namespace-test
+(deftest graphs-delete-requires-manager-and-uses-node-delete-hook-test
   (async done
          (let [request (js/Request. "http://localhost/graphs/graph-1" #js {:method "DELETE"})
                url (js/URL. (.-url request))
-               hook-calls* (atom [])]
+               hook-calls* (atom [])
+               response (fn [user-id]
+                          (index-handler/handle {:db :db
+                                                 :env #js {"DB_SYNC_DELETE_GRAPH"
+                                                           (fn [graph-id]
+                                                             (swap! hook-calls* conj graph-id)
+                                                             (p/resolved true))}
+                                                 :request request
+                                                 :url url
+                                                 :claims #js {"sub" user-id}
+                                                 :route {:handler :graphs/delete
+                                                         :path-params {:graph-id "graph-1"}}}))]
            (-> (p/with-redefs [index/<user-has-access-to-graph? (fn [_db _graph-id _user-id]
                                                                   (p/resolved true))
+                               index/<user-is-manager? (fn [_db _graph-id user-id]
+                                                         (p/resolved (= "manager" user-id)))
                                index/<graph-delete-metadata! (fn [_db _graph-id]
                                                                (p/resolved true))
                                index/<graph-delete-index-entry! (fn [_db _graph-id]
                                                                   (p/resolved true))]
-                 (p/let [resp (index-handler/handle {:db :db
-                                                     :env #js {"DB_SYNC_DELETE_GRAPH"
-                                                               (fn [graph-id]
-                                                                 (swap! hook-calls* conj graph-id)
-                                                                 (p/resolved true))}
-                                                     :request request
-                                                     :url url
-                                                     :claims #js {"sub" "user-1"}
-                                                     :route {:handler :graphs/delete
-                                                             :path-params {:graph-id "graph-1"}}})
+                 (p/let [denied (response "member")
+                         _ (is (= 403 (.-status denied)))
+                         _ (is (empty? @hook-calls*))
+                         resp (response "manager")
                          text (.text resp)
                          body (js->clj (js/JSON.parse text) :keywordize-keys true)]
                    (is (= 200 (.-status resp)))

@@ -14437,7 +14437,7 @@ let () =
   let module Highlight = Native_code_highlight in
   let source =
     "type Record struct { Name string }\n\
-     func count(values []int) int {\n\
+     func count(values []int, _ *Record, _ io.Reader) int {\n\
        record := Record{Name: \"Name\"}\n\
        _ = record.Name\n\
        // len string\n\
@@ -14448,8 +14448,10 @@ let () =
      len:\n\
        return len(append(values, minimum(values)))\n\
      }" in
-  let expected = ["Name", "variable"; "string", "keyword"; "count", "variable";
-                  "int", "keyword"; "int", "keyword"; "Name", "variable";
+  let expected = ["Record", "variable"; "Name", "variable"; "string", "keyword";
+                  "count", "variable"; "int", "keyword"; "Record", "variable";
+                  "io", "variable"; "Reader", "variable"; "int", "keyword";
+                  "Record", "variable"; "Name", "variable";
                   "\"Name\"", "string"; "Name", "variable"; "// len string", "comment";
                   "\"len\"", "string"; "make", "atom"; "int", "keyword";
                   "new", "atom"; "len", "atom"; "len", "atom";

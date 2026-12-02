@@ -7,6 +7,13 @@ Rendered links inside native blocks and hover previews expose the AppKit
 For example, VoiceOver's Control+Option+Shift+M opens the same block menu as
 right-clicking a rendered page reference.
 
+## Linux modal accessibility
+
+While a native SDL modal is open, the Linux AT-SPI tree exposes the active
+dialog and its owned popovers. Background controls return after dismissal.
+For example, the main Logseq toolbar leaves the AT-SPI tree while Settings
+is open, and its controls are available again when Settings closes.
+
 ## macOS modal accessibility
 
 While a native SDL modal is open, the AppKit tree exposes the active dialog
