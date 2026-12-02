@@ -88,7 +88,7 @@ module Host_media = struct
   external media_set_playing : int -> bool -> unit = "logseq_native_media_set_playing"
   external missing_audio_output : unit -> bool = "logseq_native_missing_audio_output"
   external http_media_resume : int -> unit = "logseq_native_http_media_resume"
-  external media_set_muted : int -> bool -> unit = "logseq_native_media_set_muted"
+  external media_set_muted : int -> bool -> bool = "logseq_native_media_set_muted"
   external media_playing : int -> bool = "logseq_native_media_playing"
   external media_position : int -> int * int = "logseq_native_media_position"
   external media_seek_ratio : int -> float -> unit = "logseq_native_media_seek_ratio"
@@ -207,19 +207,8 @@ module Host_media = struct
   let remote_macos_media state =
     state.http_video || cleartext_macos_audio ~is_video:state.is_video state.source
 
-  let windows_media_path source =
-    if String.length source >= 3 && source.[1] = ':'
-       && (source.[2] = '\\' || source.[2] = '/') then Some source
-    else
-      let uri = Uri.of_string source in
-      match Uri.scheme uri, Uri.host uri with
-      | Some "file", (None | Some "" | Some "localhost") ->
-        Some (Platform_native.file_uri_path uri)
-      | None, None -> Some source
-      | _ -> None
-
   let open_windows_player id state =
-    match windows_media_path state.source with
+    match Asset_dom.windows_media_path state.source with
     | None ->
       state.handle <- -1;
       state.error <- I18n.t "asset/media-open-error"
@@ -303,14 +292,14 @@ module Host_media = struct
     match state.audio_player, state.video_player with
     | Some player, None -> Lui_media.set_volume player volume; true
     | None, Some video -> Lui_media.video_set_volume video volume; true
-    | _ when state.handle >= 0 -> media_set_muted state.handle muted; true
+    | _ when state.handle >= 0 -> media_set_muted state.handle muted
     | _ -> false
 
   let open_state id state =
     if state.handle = -3 then begin
       (if Sys.win32 then open_windows_player id state else open_posix_player id state);
       if state.muted then ignore (set_player_muted state true);
-      if state.handle = -1 && local_macos_source state.source then
+      if state.handle = -1 && (Sys.win32 || local_macos_source state.source) then
         Asset_dom.notify_local_media_failure id state.source;
       media_log "media open id=%d video=%b handle=%d audio=%b native-video=%b src=%s" id state.is_video state.handle (Option.is_some state.audio_player) (Option.is_some state.video_player) state.source
     end
@@ -318,7 +307,7 @@ module Host_media = struct
   let local_media_failed id source =
     match Hashtbl.find_opt states id with
     | Some state ->
-      state.source = source && state.handle = -1 && local_macos_source source
+      state.source = source && state.handle = -1 && (Sys.win32 || local_macos_source source)
     | None -> false
 
   let state_for id source is_video http_video =
@@ -340,7 +329,7 @@ module Host_media = struct
       } in
       Hashtbl.replace states id state;
       if local_media_source source || remote_macos_media state
-         || (Sys.win32 && Option.is_some (windows_media_path source)) then
+         || (Sys.win32 && Option.is_some (Asset_dom.windows_media_path source)) then
         open_state id state;
       state
 
@@ -461,7 +450,7 @@ module Host_media = struct
       let w = sw *. k and h = sh *. k in
       rect (frame.x +. ((frame.w -. w) /. 2.)) (frame.y +. ((frame.h -. h) /. 2.)) w h
 
-  let refresh_state state =
+  let refresh_state id state =
     match state.audio_player, state.video_player with
     | Some player, None ->
       (try
@@ -529,7 +518,8 @@ module Host_media = struct
               state.playing <- false;
               state.error <-
                 if backend_error = "audio-output-unavailable" then I18n.t "asset/audio-output-unavailable"
-                else I18n.t "asset/media-open-error"
+                else I18n.t "asset/media-open-error";
+              Asset_dom.notify_local_media_failure id state.source
             end else state.error <- backend_error
           end
         with _ -> ());
@@ -571,7 +561,7 @@ module Host_media = struct
         state.last_paint_log <- now;
         media_log "media paint id=%d pos=%d playing=%b" id state.position_ms state.playing
       end;
-      refresh_state state;
+      refresh_state id state;
       let s = ctx.Lui_paint.scale in
       let alpha = 1. in
       let black = color 0 0 0 255 in
@@ -805,7 +795,7 @@ module Host_media = struct
                   && progress.w > 0. then begin
             let ratio = (dx -. progress.x) /. progress.w in
             if Host_platform.is_macos then begin
-              refresh_state state;
+              refresh_state id state;
               let resume = state.playing in
               if resume then set_playing state false;
               scrubbing := Some { id; state; resume; ratio }
