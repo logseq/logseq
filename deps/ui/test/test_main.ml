@@ -1680,11 +1680,13 @@ let test_cmdk_items () =
     && (List.hd fs).Cmdk_state.act
        = Cmdk_state.Set_filter Cmdk_state.G_current_page);
   model_stub := saved_model;
-  check "file_items empty q" (Cmdk_state.file_items "" = []);
-  check "file_items match"
-    (match Cmdk_state.file_items "config" with
-     | [ it ] -> it.act = Cmdk_state.Open_file "logseq/config.edn"
-     | _ -> false)
+  let paths = [ "logseq/config.edn"; "logseq/custom.css"; "pages/Custom.md" ] in
+  check "file items ignore a blank query"
+    (Cmdk_state.file_items paths "" = []);
+  check "file items match graph files and exclude Markdown"
+    (List.map (fun (it : Cmdk_state.item) -> it.act)
+       (Cmdk_state.file_items paths "custom")
+     = [ Cmdk_state.Open_file "logseq/custom.css" ])
 
 let test_cmdk_rows () =
   let crumb =
