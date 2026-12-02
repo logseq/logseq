@@ -169,7 +169,18 @@ checkbox focused PinCode at +220. ArrowRight focused and revealed Name
 at 0, and ArrowLeft returned to PinCode at 0. Both runtimes showed a focus
 ring that cleared when focus moved to a nested control. Pinned columns
 retained their positions. The outer vertical position stayed at 0 during
-the reveal. A nonzero starting outer offset remains untested.
+the reveal.
+
+At an intermediate offset, the reviewed Chromium build focused Name
+while the left 160 CSS px of the cell stayed behind PinCode. The
+horizontal reveal now uses the right edge of the pinned strip. Chromium
+at +160 px and signed macOS SDL3/Metal at +176 pt both moved Name into
+the visible area and showed its focus ring. The native outer scroll
+offset stayed at +35 pt. A second fixture put the same row in the
+StickyFixture and Comment groups. On the reviewed build, ArrowRight
+from Comment focused Name in StickyFixture. Both corrected runtimes
+focused the Name cell in Comment. This matches master's lookup of
+adjacent cells within the current rendered row.
 
 ### Other confirmed gaps
 
