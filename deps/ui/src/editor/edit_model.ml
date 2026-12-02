@@ -724,11 +724,12 @@ let move ?(keep_end_row = false) m d ~extend =
                        && shared_line_end caret m.lines in
   { m with caret; caret_upstream; anchor; vertical_goal_x = None }
 
-let select m ~anchor ~focus =
+let select ?(upstream = false) m ~anchor ~focus =
+  let caret = snap_ref m (clamp_caret m.units m.source focus) ~forward:(focus > anchor) in
   { m with
     anchor = Some (snap_ref m (clamp_caret m.units m.source anchor) ~forward:(anchor > focus))
-  ; caret = snap_ref m (clamp_caret m.units m.source focus) ~forward:(focus > anchor)
-  ; caret_upstream = false
+  ; caret
+  ; caret_upstream = upstream && caret = focus && shared_line_end caret m.lines
   ; vertical_goal_x = None
   }
 

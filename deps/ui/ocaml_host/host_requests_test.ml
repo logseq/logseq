@@ -2827,6 +2827,25 @@ let () = with_test_entry (fun () ->
       [ ["End", false; "End", false], 8, None
       ; ["End", false; "Home", false], 4, None
       ; ["End", true; "End", true], 8, Some 6 ];
+    let lines = [0, 8; 8, 12; 12, 20] in
+    let model = Edit_model.set_lines (Edit_model.create "abcdefghijklmnopqrst") lines in
+    let model = Edit_model.select model ~anchor:5 ~focus:5 in
+    let conduit =
+      { Edit_input.no_conduit with
+        caret_rect = (fun ?(upstream = false) caret ->
+          let row = Edit_model.caret_line { model with caret; caret_upstream = upstream } in
+          let lo, _ = List.nth lines row in
+          Some { Edit_input.x = caret - lo; y = 10 * row; w = 0; h = 10 })
+      ; offset_at = (fun ~x ~y ->
+          let lo, hi = List.nth lines (y / 10) in
+          Some (min hi (lo + x)))
+      }
+    in
+    let at_end = press model ("End", false) in
+    let shorter = Editor_keys.edit_key ~route:Edit_input.no_route ~conduit
+      ~repeat:false "soft-wrap-line-edge" (Edit_model.key_ev "ArrowDown") at_end in
+    check "Down from End followed by Home stays on the shorter wrapped row"
+      (shorter.caret = 12 && (press shorter ("Home", false)).caret = 8);
     let model = { (Edit_model.create "alpha  bravo  charlie") with caret = 10 } in
     let key = Edit_model.key_ev ~ctrl:true "Delete" in
     let result =
