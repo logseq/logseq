@@ -612,8 +612,23 @@ let check_hiccup_title_hit () =
     let hit =
       Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
         ~node:caption ~rect:caption_rect ~x:140. ~y in
+    let stop = Some (start + String.length token) in
     check "A late caption line beside a tall image keeps the trailing source boundary"
-      (hit = Some (start + String.length token)));
+      (hit = stop);
+    let seam_image_rect = { image_rect with w = 150. } in
+    let seam_caption_rect = { caption_rect with x = 250. } in
+    let seam_atomic_rect = { atomic_rect with w = 240. } in
+    let seam_geometry =
+      [ row, row_rect; parent, seam_atomic_rect; image, seam_image_rect; caption, seam_caption_rect ] in
+    let seam_rect_of id = List.assoc_opt id seam_geometry in
+    let first = layout.lay_lines.(0) in
+    let upper_y = top +. first.ll_top +. first.ll_height /. 2. in
+    let hit_seam node rect x =
+      Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of:seam_rect_of
+        ~node ~rect ~x ~y:upper_y in
+    check "Moving right across an upper image-caption seam preserves the trailing source boundary"
+      (hit_seam image seam_image_rect 242. = stop
+       && hit_seam caption seam_caption_rect 254. = stop));
   let image width height = Printf.sprintf
     {|[:img {:src "https://example.org/audit.png" :width %d :height %d}]|} width height in
   let token = Printf.sprintf "[:span %s %s]" (image 320 120) (image 160 24) in

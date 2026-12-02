@@ -1218,15 +1218,22 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
             end
         | _ -> ());
       (* Neighbors of different heights on the same scanline share its
-         painted extent for image hits, so a rightward click cannot go back
-         to the start. A text hit keeps its own shaped line; merging it with
-         a taller adjacent image would move late caption rows across the
-         element midpoint. *)
-      let row =
-        if Lui_store.kind store node <> "text"
-           && !painted_top_at_hit < !painted_bottom_at_hit then
+         painted extent, so a rightward click cannot go back to the start.
+         Text rows below the midpoint keep their own shaped bounds; merging
+         them with a taller adjacent image would move late caption rows back
+         across the midpoint. *)
+      let shared_row =
+        if !painted_top_at_hit < !painted_bottom_at_hit then
           Some (!painted_top_at_hit, !painted_bottom_at_hit)
         else !hit_row
+      in
+      let row =
+        match !hit_row with
+        | Some (_, bottom)
+          when Lui_store.kind store node = "text" && !first_top < !last_bottom ->
+            let middle_y = (!first_top +. !last_bottom) /. 2. in
+            if middle_y >= bottom then shared_row else !hit_row
+        | _ -> shared_row
       in
       match row with
       | Some (top, bottom) when !first_top < !last_bottom ->
