@@ -136,8 +136,8 @@ let svg_image_of ~hooks store scale id r : Lui_scene.image option =
         let color = effective_fg hooks store id in
         let src =
           match color with
-          | Some { Lui_scene.r; g; b; _ } ->
-            with_color src0 (Printf.sprintf "rgb(%d,%d,%d)" r g b)
+          | Some { Lui_scene.r; g; b; a } ->
+            with_color src0 (Printf.sprintf "#%02x%02x%02x%02x" r g b a)
           | None -> src0
         in
         let w =
