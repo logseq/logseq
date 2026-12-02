@@ -1006,12 +1006,127 @@ let settings_ops ctx node_id frame attrs fg alpha =
      label_ops ctx node_id label (label_of attrs "metadata" "Document metadata") popup_fg alpha
      @ icon_ops icon "metadata" popup_fg alpha)
 
+let string_matches source index needle =
+  let length = String.length source and width = String.length needle in
+  if index + width > length then false
+  else begin
+    let rec loop offset =
+      offset = width
+      || (source.[index + offset] = needle.[offset] && loop (offset + 1))
+    in
+    loop 0
+  end
+
+let pdf_name_end source index =
+  if index >= String.length source then true
+  else
+    match source.[index] with
+    | '\000' .. ' ' | '(' | ')' | '<' | '>' | '[' | ']' | '{' | '}' | '/' | '%' -> true
+    | _ -> false
+
+let pdf_name_matches source index needle =
+  string_matches source index needle
+  && pdf_name_end source (index + String.length needle)
+
+let scan_metadata_positions offsets base data =
+  let check index token =
+    if (not (Hashtbl.mem offsets token)) && pdf_name_matches data index token then
+      Hashtbl.add offsets token (base + index)
+  in
+  for index = 0 to String.length data - 1 do
+    if data.[index] = '/' && index + 1 < String.length data then
+      match data.[index + 1] with
+      | 'T' -> check index "/Title"
+      | 'A' ->
+          check index "/Author";
+          check index "/AcroForm"
+      | 'S' ->
+          check index "/Subject";
+          check index "/SigFlags"
+      | 'K' -> check index "/Keywords"
+      | 'C' ->
+          check index "/Creator";
+          check index "/CreationDate";
+          check index "/Collection"
+      | 'P' -> check index "/Producer"
+      | 'M' -> check index "/ModDate"
+      | 'L' -> check index "/Linearized"
+      | 'E' -> check index "/Encrypt"
+      | 'X' -> check index "/XFA"
+      | _ -> ()
+  done
+
+let scan_metadata_markers path =
+  let offsets = Hashtbl.create 16 in
+  (try
+     In_channel.with_open_bin path (fun input ->
+       let chunk_size = 65536 and overlap = 31 in
+       let bytes = Bytes.create chunk_size in
+       let rec loop carry base =
+         let count = In_channel.input input bytes 0 chunk_size in
+         if count > 0 then begin
+           let chunk = Bytes.sub_string bytes 0 count in
+           let data = carry ^ chunk in
+           scan_metadata_positions offsets base data;
+           let carry_length = min overlap (String.length data) in
+           let next_base = base + String.length data - carry_length in
+           let next_carry =
+             String.sub data (String.length data - carry_length) carry_length
+           in
+           loop next_carry next_base
+         end
+       in
+       loop "" 0)
+   with _ -> ());
+  Hashtbl.find_opt offsets
+
+let ordered_info_rows marker_offset fields =
+  let standard =
+    [ "Title"; "Author"; "Subject"; "Keywords"; "Creator"; "Producer";
+      "CreationDate"; "ModDate" ]
+  in
+  let offset key = marker_offset ("/" ^ key) in
+  let fallback = max_int in
+  fields
+  |> List.filter (fun (key, _) -> List.mem key standard)
+  |> List.stable_sort (fun (a, _) (b, _) ->
+       compare (Option.value (offset a) ~default:fallback)
+         (Option.value (offset b) ~default:fallback))
+
 let open_metadata id attrs =
   try
-    let rows = Host_pdf.metadata attrs.path
+    let fields = Host_pdf.metadata attrs.path in
+    let lookup key =
+      match List.assoc_opt key fields with
+      | Some text when text <> "" -> `String text
+      | _ -> `Null
+    in
+    let marker_offset = scan_metadata_markers attrs.path in
+    let present token = marker_offset token <> None in
+    let linearized =
+      match marker_offset "/Linearized" with
+      | Some index -> index < 1024
+      | None -> false
+    in
+    let head =
+      [ "PDFFormatVersion", lookup "PDFFormatVersion"
+      ; "Language", lookup "Language"
+      ; "EncryptFilterName", if present "/Encrypt" then `String "Standard" else `Null
+      ; "IsLinearized", `Bool linearized
+      ; "IsAcroFormPresent", `Bool (present "/AcroForm")
+      ; "IsXFAPresent", `Bool (present "/XFA")
+      ; "IsCollectionPresent", `Bool (present "/Collection")
+      ; "IsSignaturesPresent", `Bool (present "/SigFlags") ]
+    in
+    let tail =
+      ordered_info_rows marker_offset fields
       |> List.map (fun (key, text) -> key, `String text)
     in
-    emit_fields id attrs "pdf-metadata" [ "rows", `Assoc rows ]
+    let rows =
+      head @ tail
+      |> List.map (fun (key, value) -> `List [ `String key; value ])
+    in
+    emit_fields id attrs "pdf-metadata" [ "rows", `List rows ]
   with exn ->
     Printf.eprintf "PDF metadata failed: %s\n%!" (Printexc.to_string exn)
 
