@@ -447,7 +447,7 @@ let write_for accepted f =
 let registering_external = ref false
 
 let ask_to_register_source accepted source =
-  let title = Uri.pct_encode ~component:`Generic accepted.asset.pdf_filename in
+  let title = accepted.asset.pdf_filename in
   let is_readable_pdf path =
     try
       String.lowercase_ascii (Filename.extension path) = ".pdf"
