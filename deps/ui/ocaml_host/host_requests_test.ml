@@ -14500,6 +14500,35 @@ let () =
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
+  let source =
+    "(defn transform [xs]\n\
+       (clojure.core/map clojure.core/inc xs)\n\
+       (user.tools/run! :user.tools/run!)\n\
+       \"clojure.core/map\"\n\
+       (/ 6 2))\n\
+     ; (clojure.core/map xs)" in
+  let expected = ["defn", "keyword"; "clojure.core/map", "builtin";
+                  "user.tools/run!", "builtin"; ":user.tools/run!", "atom";
+                  "\"clojure.core/map\"", "string"; "/", "keyword";
+                  "; (clojure.core/map xs)", "comment"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source
+      |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          let token = String.sub source span.first (span.last - span.first) in
+          if List.mem_assoc token expected then Some (token, span.style) else None) in
+    check ("Clojure qualified call highlighting in " ^ language) (styles = expected))
+    ["Clojure", source; "ClojureScript", source;
+     "Markdown", "```clojure\n" ^ source ^ "\n```"];
+  print_endline "native Clojure qualified call highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
   let source = "// 😀 -> =>\nfn arrow() -> Range { match 0 { _ => 3 }; 1..2 }" in
   let state = State.Editor_state.create
       ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
