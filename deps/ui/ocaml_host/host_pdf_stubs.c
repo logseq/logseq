@@ -941,6 +941,13 @@ CAMLprim value logseq_pdf_search_page(value doc_v, value page_v, value query_v, 
     pdfkit_display display = pdfkit_page_display(page);
     double pw = display.size.width, ph = display.size.height;
     unsigned long len = pdf_ulong0(text, "length");
+    if (CFStringFind(query, CFSTR(" "), 0).location != kCFNotFound) {
+      /* PDFKit separates lines with LF. Use a space of the same UTF-16 length
+         so match ranges still index the original page for selectionForRange:. */
+      text = ((id (*)(id, SEL, id, id))objc_msgSend)(
+          text, pdf_sel("stringByReplacingOccurrencesOfString:withString:"),
+          (id)CFSTR("\n"), (id)CFSTR(" "));
+    }
     /* NSString NSDiacriticInsensitiveSearch and NSCaseInsensitiveSearch. */
     unsigned long options = 128 | (Bool_val(case_v) ? 0 : 1);
     for (unsigned long offset = 0; offset < len;) {
