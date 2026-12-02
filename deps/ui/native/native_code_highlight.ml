@@ -111,6 +111,7 @@ let clojure_highlighter =
     ~style:(function
       (* Lezer uses the unmodified keyword tag for symbols in call position. *)
       | [tag] when Tag.equal tag Tags.keyword -> Some "clojure-operator"
+      | [tag] when Tag.equal tag Tags.number -> Some "clojure-number"
       | [] -> Some "clojure-untagged"
       | tags -> Highlighter.style tagged tags) ()
 
@@ -127,16 +128,19 @@ let clojure_delimiter_at text byte =
   byte = String.length text
   || clojure_delimiter (Uchar.utf_decode_uchar (String.get_utf_8_uchar text byte))
 
-let clojure_symbol_start text first =
-  let rec scalar_start byte =
-    if byte > 0 && Char.code text.[byte] land 0xc0 = 0x80 then scalar_start (byte - 1)
+let utf8_scalar_start text byte =
+  let rec scan byte =
+    if byte > 0 && Char.code text.[byte] land 0xc0 = 0x80 then scan (byte - 1)
     else byte
   in
+  scan byte
+
+let clojure_symbol_start text first =
   let rec starts_symbol byte =
     byte = 0
     || match text.[byte - 1] with
        | '#' | '\'' -> starts_symbol (byte - 1)
-       | _ -> clojure_delimiter_at text (scalar_start (byte - 1))
+       | _ -> clojure_delimiter_at text (utf8_scalar_start text (byte - 1))
   in
   starts_symbol first
 
@@ -160,6 +164,20 @@ let rec clojure_symbol_end text byte =
     let scalar = String.get_utf_8_uchar text byte in
     if clojure_delimiter (Uchar.utf_decode_uchar scalar) then byte
     else clojure_symbol_end text (byte + Uchar.utf_decode_length scalar)
+
+let clojure_radix_end text byte =
+  if byte < String.length text && text.[byte] = 'r' then begin
+    let is_digit = function
+      | '0' .. '9' | 'a' .. 'z' | 'A' .. 'Z' -> true
+      | _ -> false
+    in
+    let rec scan index =
+      if index < String.length text && is_digit text.[index] then scan (index + 1)
+      else index
+    in
+    let last = scan (byte + 1) in
+    if last > byte + 1 && clojure_delimiter_at text last then last else byte
+  end else byte
 
 let rust_arrow_highlighter =
   let open Lezer in
@@ -323,6 +341,33 @@ let spans tree text =
               let symbol_end = Node.to_ node in
               if Node.name node = "Symbol" && Node.from node = offset && symbol_end <= stop then begin
                 let last = byte_at symbol_end in
+                (* The Clojure Lezer grammar can reduce a mixed Unicode symbol
+                   to its ASCII subset. Unicode adjacency proves that reduction;
+                   ASCII neighbors can instead be reader prefixes or numeric
+                   tokens. Once expansion starts, consume the delimiter-defined
+                   symbol boundary used by the Web mode. *)
+                let rec symbol_first byte =
+                  if byte = 0 then byte
+                  else
+                    let previous = utf8_scalar_start text (byte - 1) in
+                    if clojure_delimiter_at text previous then byte
+                    else symbol_first previous
+                in
+                let rec symbol_last byte =
+                  if byte < String.length text
+                     && not (clojure_delimiter_at text byte) then
+                    symbol_last (byte + Uchar.utf_decode_length (String.get_utf_8_uchar text byte))
+                  else byte
+                in
+                let expand_first =
+                  first > 0
+                  && Char.code text.[utf8_scalar_start text (first - 1)] >= 0x80
+                in
+                let expand_last =
+                  last < String.length text && Char.code text.[last] >= 0x80
+                in
+                let first = if expand_first then symbol_first first else first in
+                let last = if expand_last then symbol_last last else last in
                 if first >= !clojure_call_end
                    && clojure_symbol_start text first && clojure_delimiter_at text last then begin
                   let symbol = String.sub text first (last - first) in
@@ -410,6 +455,9 @@ let spans tree text =
                (match String.index_opt symbol '/' with
                 | Some slash when slash > 0 && slash + 1 < String.length symbol -> add "builtin"
                 | _ -> add "keyword"))
+      | "clojure-number" ->
+          let last = max last (clojure_radix_end text last) in
+          spans := { first; last; style = "number" } :: !spans
       | "rust-type" | "rust-namespace" | "rust-variable" | "rust-bound" | "rust-field" ->
           let token = String.sub text first (last - first) in
           (match rust_reference_ink style token with
