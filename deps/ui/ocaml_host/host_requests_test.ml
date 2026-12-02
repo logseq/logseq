@@ -1512,8 +1512,8 @@ let with_test_entry run =
       Editor_state.st := previous; Editor_state.field_sigs_opt := fields;
       Settings_state.st := preferences) run)
 
-let () =
-  if Platform.is_mac () then with_test_entry (fun () ->
+let test_local_video_keyboard_focus extension =
+  with_test_entry (fun () ->
     let store = Lui_store.create () in
     let backend =
       { backend_profile = profile MacOS GenericHost
@@ -1524,10 +1524,10 @@ let () =
     Logseq_katex.register registry;
     Logseq_codemirror.register registry;
     Logseq_editor.register registry;
-    let source = "file:///media/local-video.mp4" in
+    let source = "file:///media/local-video." ^ extension in
     let uuid = "10000000-0000-4000-8000-000000000013" in
     let block = { (Model.empty_block ~uuid ~title:"Video" ~is_page:false) with
-      block_asset_type = Some "mp4"; block_asset_url = Some source }
+      block_asset_type = Some extension; block_asset_url = Some source }
     in
     let app =
       Lui_app.create_with_extensions backend registry false (fun _ () -> true)
@@ -1552,14 +1552,19 @@ let () =
           (Lui_store.preorder store)
       in
       let media = find "src" source in
-      let transport = find "accessibility-label" (uuid ^ ".mp4") in
       let before = find "text" "Before" and after = find "text" "After" in
       let focusables () = Lui_focus.focusables store ~scope:None in
+      let transport, last =
+        match focusables () with
+        | [first; transport; _mute; last] when first = before && extension = "mp4" ->
+          transport, last
+        | [first; transport; last] when first = before && extension = "webm" ->
+          transport, last
+        | _ -> failwith ("Tab skipped the local " ^ extension ^ " player")
+      in
       check "Tab must reach the local video transport before the next control"
-        (match focusables () with
-         | first :: second :: _mute :: [last] ->
-           first = before && second = transport && last = after
-         | _ -> false);
+        (Lui_store.string_prop store transport "accessibility-label" = Some (uuid ^ "." ^ extension)
+         && last = after);
       let activated = ref None in
       Asset_dom.on_native_media_control := (fun id action -> activated := Some (id, action));
       ignore (Lui_app.dispatch_event app (Press transport));
@@ -1568,7 +1573,7 @@ let () =
         (!activated = Some (media, `Toggle));
       Asset_dom.notify_local_media_failure media source;
       ignore (Lui_app.flush app);
-      check "Tab must skip both controls after local video fails to open"
+      check "Tab must skip the controls after local video fails to open"
         (focusables () = [before; after]);
       Asset_dom.local_media_failed := (fun id checked_source ->
         id = media && checked_source = source);
@@ -1577,7 +1582,10 @@ let () =
       check "The rebuilt view must retain the failed player and skip its controls"
         (find "src" source = media
          && focusables () = [find "text" "Before"; find "text" "After rebuild"]);
-      print_endline "native local media keyboard focus: OK"))
+      Printf.printf "native local %s keyboard focus: OK\n%!" extension))
+
+let () =
+  if Platform.is_mac () then List.iter test_local_video_keyboard_focus ["mp4"; "webm"]
 
 let test_published_url_refresh () =
   let module W = Wire in

@@ -502,7 +502,8 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
   let has_native_controls =
     using_native_video || (Platform.is_mac () && not (media_uses_webview ~is_video source))
   in
-  let local_controls = has_native_controls && not (macos_http_media source) in
+  let local_webm = is_video && Option.is_some (local_webm_path source) in
+  let local_controls = local_webm || (has_native_controls && not (macos_http_media source)) in
   let controls_disabled = Signal.state context.Lui_ui.ui_scheduler false in
   let media_node = ref 0 in
   let live_media_node () =
@@ -539,7 +540,11 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
       Signal.on_dispose scope (fun () ->
         match Hashtbl.find_opt local_media_failure_targets id with
         | Some current when current == disable -> Hashtbl.remove local_media_failure_targets id
-        | _ -> ())
+        | _ -> ());
+      (* The runtime resolves the live ID after reconciliation. *)
+      Signal.enqueue_effect view_context.Lui_ui.ui_scheduler (fun () ->
+        if not (Signal.scope_is_disposed scope) && !local_media_failed (live_media_node ()) source then
+          Signal.set controls_disabled true)
     end;
     (match mode with
      | Some mode when not using_native_video ->
@@ -560,7 +565,7 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
     id
   in
   let base =
-    if has_native_controls then
+    if has_native_controls || local_webm then
       let control action = !on_native_media_control (live_media_node ()) action in
       let controls_key = if is_video then "vd-controls-" else "au-controls-" in
       Lui_elements.button ~key:(controls_key ^ uuid)
@@ -579,11 +584,8 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
     (* Reconciliation may retain the live player while rebuilding its controls.
        Read its state after the runtime maps this mount's IDs to the live IDs. *)
     Signal.enqueue_effect context.Lui_ui.ui_scheduler (fun () ->
-      if not (Signal.scope_is_disposed context.Lui_ui.ui_scope) then begin
-        if local_controls && !local_media_failed (live_media_node ()) source then
-          Signal.set controls_disabled true;
-        Option.iter (Signal.set muted) (mute `Read)
-      end);
+      if not (Signal.scope_is_disposed context.Lui_ui.ui_scope) then
+        Option.iter (Signal.set muted) (mute `Read));
     let label muted =
       I18n.t (if muted then "asset/unmute" else "asset/mute")
     in

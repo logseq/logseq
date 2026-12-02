@@ -452,6 +452,39 @@ let local_media_file_error path =
     Some (I18n.t "asset/media-file-missing")
   | exception Unix.Unix_error _ -> Some (I18n.t "asset/media-open-error")
 
+let local_media_failed t id source =
+  match Hashtbl.find_opt t.states id with
+  | Some state when state.source = source && state.error <> "" ->
+    Option.is_some (local_webm_path state.content source)
+  | _ -> false
+
+let keyboard_media_control t id action =
+  match Hashtbl.find_opt t.states id with
+  | Some { view = Some view; content = Video; source; _ }
+    when Option.is_some (Asset_dom.local_webm_path source) ->
+    let command =
+      match action with
+      | `Toggle -> "if (video.paused) video.play().catch(() => {}); else video.pause();"
+      | `Navigate (Lui_elements.Key { key = "Home"; _ }) -> "video.currentTime = 0;"
+      | `Navigate (Lui_elements.Key { key = "End"; _ }) ->
+        "if (Number.isFinite(video.duration)) video.currentTime = video.duration;"
+      | `Navigate (Lui_elements.Key { key = "ArrowLeft"; _ }) ->
+        "video.currentTime = Math.max(0, video.currentTime - 5);"
+      | `Navigate (Lui_elements.Key { key = "ArrowRight"; _ }) ->
+        "if (Number.isFinite(video.duration)) video.currentTime = Math.min(video.duration, video.currentTime + 5);"
+      | `Navigate (Lui_elements.Key { key = "ArrowUp"; _ }) ->
+        "video.muted = false; video.volume = Math.min(1, video.volume + 0.1);"
+      | `Navigate (Lui_elements.Key { key = "ArrowDown"; _ }) ->
+        "video.volume = Math.max(0, video.volume - 0.1);"
+      | `Navigate _ -> ""
+    in
+    if command <> "" then
+      Lui_webview.eval view
+        ("(() => {const video = document.querySelector('video'); if (!video || !video.readyState) return; "
+         ^ command ^ "})()");
+    true
+  | _ -> false
+
 let ensure t state source content ~frame ~clipped =
   let source_changed = state.source <> source || state.content <> content in
   let file_error =
@@ -465,7 +498,8 @@ let ensure t state source content ~frame ~clipped =
     state.content <- content;
     state.error <- message;
     state.image <- None;
-    reset_player state
+    reset_player state;
+    Asset_dom.notify_local_media_failure state.id source
   | None, Some view ->
     if source_changed then begin
       (match webview_source source content with
@@ -880,6 +914,7 @@ let pump t store =
                 close_view state;
                 state.video_source_rejected <- false;
                 state.error <- I18n.t "asset/media-open-error";
+                Asset_dom.notify_local_media_failure id state.source;
                 id :: changed
               | None ->
                 if Lui_store.string_prop store id "http-video-fallback" = Some "available" then

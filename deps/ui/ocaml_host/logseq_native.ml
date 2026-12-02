@@ -1882,9 +1882,12 @@ let () =
     { Lui_paint.paint = Host_media.paint_video webviews };
   Lui_paint.register_extension ~identifier:"logseq-audio"
     { Lui_paint.paint = Host_media.paint_audio webviews };
-  Asset_dom.on_native_media_control := Host_media.keyboard_control;
+  Asset_dom.on_native_media_control := (fun id action ->
+    if not (Host_webviews.keyboard_media_control webviews id action) then
+      Host_media.keyboard_control id action);
   Asset_dom.on_native_media_mute := Host_media.mute_control;
-  Asset_dom.local_media_failed := Host_media.local_media_failed;
+  Asset_dom.local_media_failed := (fun id source ->
+    Host_webviews.local_media_failed webviews id source || Host_media.local_media_failed id source);
   Lui_paint.register_extension ~identifier:"logseq-iframe"
     { Lui_paint.paint = Host_webviews.paint webviews };
   let measure_memo : (int * string * float * float, (float * float) option) Hashtbl.t =
