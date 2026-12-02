@@ -1,7 +1,12 @@
 open Cli_effect.Infix
 
 type page = { id : int64; uuid : string }
-type node = { uuid : string; raw : Melange_edn_melange.any; children : node list }
+type node = {
+  uuid : string;
+  raw : Melange_edn_melange.any;
+  bot_authored : bool;
+  children : node list;
+}
 
 let kw = Edn_util.keyword
 let parse = Melange_edn_melange.of_edn_string
@@ -65,7 +70,17 @@ let register_tag config repo name =
       | Some tag -> Cli_effect.pure tag
       | None -> failwith ("Cannot register tag #" ^ full_name)
 
-let children config repo root =
+let bot_tag_ids config repo =
+  Cli_effect.map (fun result -> List.filter_map Edn_util.as_int64 (values result))
+    (query config repo
+       "[:find [?tag ...] :where
+         [?tag :block/tags ?class] [?tag :logseq.property.class/extends ?parent]
+         [?parent :block/name \"bot\"] [?parent :block/tags ?class]
+         [?class :db/ident :logseq.class/Tag]
+         (not [?tag :logseq.property/deleted-at _])
+         (not [?parent :logseq.property/deleted-at _])]" [])
+
+let children ?(bot_tags = []) config repo root =
   query config repo
     "[:find [(pull ?b [* {:block/refs [:block/uuid :block/title]}]) ...] :in $ ?page :where
       [?b :block/page ?page] [?b :block/parent _]
@@ -88,8 +103,13 @@ let children config repo root =
     |> List.sort (fun a b -> compare (order a) (order b))
     |> List.map (fun raw ->
            let id = Option.get (Edn_util.get_int64 raw "db/id") in
+           let author =
+             Option.bind (Edn_util.get raw "logseq.property/created-by-ref")
+               (fun author -> Edn_util.get_int64 author "db/id")
+           in
            { uuid = Option.get (Edn_util.get_string raw "block/uuid");
-             raw; children = tree id })
+             raw; bot_authored = Option.exists (fun id -> List.mem id bot_tags) author;
+             children = tree id })
   in
   Cli_effect.pure (tree root.id)
 
@@ -104,9 +124,10 @@ let journal config repo ~tag =
   lookup_page config repo ":block/journal-day" (Edn_util.int date) >>= function
   | None -> Cli_effect.pure []
   | Some today ->
+      bot_tag_ids config repo >>= fun bot_tags ->
       Cli_effect.map
         (List.filter (fun node -> List.mem tag.id (tags node)))
-        (children config repo today)
+        (children ~bot_tags config repo today)
 
 let tagged_journal_root config repo ~tag uuid =
   Cli_effect.map
@@ -155,7 +176,7 @@ let rec journal_input ~authored nodes =
   List.concat_map
     (fun node ->
       let children = journal_input ~authored node.children in
-      if authored node.uuid then children
+      if node.bot_authored || authored node.uuid then children
       else
         let node = { node with children } in
         if is_empty_leaf node then [] else [ node ])
@@ -186,13 +207,63 @@ let outline ?(include_references = false) nodes =
   Edn_util.vector (List.map (context ~include_references) nodes)
   |> Melange_edn_melange.to_edn_string
 
+let input_uuids nodes =
+  let rec collect ids node = List.fold_left collect (node.uuid :: ids) node.children in
+  List.fold_left collect [] nodes
+
 let exists config repo uuid =
   Cli_effect.map
     (fun value -> Option.is_some (Edn_util.get_int64 value "db/id"))
     (Add.pull_entity config repo Add.created_id_selector
        (Add.block_uuid_lookup uuid))
 
-let append config repo ~remember_authored ~target ~uuid ~title ~children ~tasks =
+let reaction_uuid ~(tag : page) target =
+  let hash = Digest.to_hex (Digest.string ("journal-bot:eyes:" ^ tag.uuid ^ ":" ^ target)) in
+  let part = String.sub hash in
+  let variant = "89ab".[(int_of_string ("0x" ^ part 16 1)) land 3] in
+  Printf.sprintf "%s-%s-3%s-%c%s-%s"
+    (part 0 8) (part 8 4) (part 13 3) variant (part 17 3) (part 20 12)
+
+let acknowledge config repo ~tag uuids =
+  if uuids = [] then Cli_effect.pure ()
+  else
+    query config repo
+      "[:find ?uuid ?target :in $ ?bot [?uuid ...] :where
+        [?target :block/uuid ?uuid] [?target :block/parent _]
+        (not [?target :logseq.property/deleted-at _])
+        (not-join [?target ?bot]
+          [?reaction :logseq.property.reaction/target ?target]
+          [?reaction :logseq.property.reaction/emoji-id \"eyes\"]
+          [?reaction :logseq.property/created-by-ref ?bot])]"
+      [ Edn_util.int64 tag.id; Edn_util.vector (List.map Edn_util.uuid uuids) ]
+    >>= fun result ->
+    let now = Time.time_to_epoch_ms (Time.now ()) in
+    let reactions =
+      values result |> List.map (fun row ->
+        match values row with
+        | [ uuid; target ] ->
+            let uuid = Option.get (Edn_util.as_string_like uuid) in
+            Edn_util.map
+              [ kw "block/uuid", Edn_util.uuid (reaction_uuid ~tag uuid);
+                kw "block/created-at", Edn_util.int64 now;
+                kw "logseq.property.reaction/emoji-id", Edn_util.string "eyes";
+                kw "logseq.property.reaction/target", target;
+                kw "logseq.property/created-by-ref", Edn_util.int64 tag.id ]
+        | _ -> failwith "Invalid Journal bot reaction target")
+    in
+    match reactions with
+    | [] -> Cli_effect.pure ()
+    | _ ->
+        let op =
+          Edn_util.vector
+            [ kw "transact";
+              Edn_util.vector
+                [ Edn_util.vector reactions;
+                  Edn_util.map [ kw "outliner-op", kw "toggle-reaction" ] ] ]
+        in
+        Cli_effect.map ignore (Add.apply_outliner_ops config repo (Vec.singleton op))
+
+let append config repo ~tag ~remember_authored ~target ~uuid ~title ~children ~tasks =
   exists config repo uuid >>= function
   | true -> Cli_effect.pure ()
   | false ->
@@ -204,6 +275,11 @@ let append config repo ~remember_authored ~target ~uuid ~title ~children ~tasks 
         Add.flatten_blocks (Vec.singleton root)
         |> Vec.map (fun block ->
                remember_authored (Option.get block.Block.uuid);
+               let creator = Property.{
+                 key = Key_ident (Edn_util.keyword_t "logseq.property/created-by-ref");
+                 value = Edn_util.int64 tag.id;
+               } in
+               let block = { block with Block.properties = Vec.push_back block.properties creator } in
                Edn_util.any (Block.to_value block))
       in
       let insert =
