@@ -5788,6 +5788,10 @@ CAMLprim value logseq_native_media_set_muted(value handle_v, value muted_v) {
   ((void (*)(id, SEL, BOOL))objc_msgSend)(player, sel_registerName("setMuted:"),
     Bool_val(muted_v) ? YES : NO);
   CAMLreturn(Val_true);
+#elif defined(__linux__)
+  LogseqMediaPlayer *player = logseq_media_player(handle_v);
+  logseq_gst.g_object_set(player->pipeline, "mute", Bool_val(muted_v), NULL);
+  CAMLreturn(Val_true);
 #else
   caml_failwith("Native media mute is unsupported on this platform");
 #endif

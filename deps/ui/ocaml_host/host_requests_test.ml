@@ -14065,6 +14065,64 @@ let () = with_test_entry (fun () ->
       (W.Ui.caret ui = 2 && inks () 1 = original_ink 1));
   print_endline "native Lisp bracket ink: OK")
 
+let () = with_test_entry (fun () ->
+  let module W = Lui_window in
+  let store = Lui_store.create () in
+  let ui = W.Ui.create () and rects = W.Rects.create () in
+  let backend = { backend_profile = profile LinuxOS GenericHost
+                ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+  let registry = Lui_extension.registry () in
+  Logseq_codemirror.register registry;
+  let prefix = "let x = \"" in
+  let source = prefix ^ "😀hello\";\nlet y = 42" in
+  let app = Lui_app.create_with_extensions backend registry ()
+      (fun () _ -> ())
+      (fun _ _ _ -> Lui_elements.row
+        [Logseq_codemirror.cm ~uuid:"ime-syntax-ink" ~lang:"JavaScript" ~value:source ()]) in
+  Fun.protect ~finally:(fun () ->
+    Logseq_codemirror.dispose_mounted ();
+    ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    Logseq_codemirror.connect_mounted ~application:(Lui_app.runtime app) ui store
+      ~window_focused:(fun () -> true) ~with_entry:(fun run -> run ());
+    let node = List.find (fun id -> Lui_store.kind store id = "textarea")
+        (Lui_store.preorder store) in
+    let scene = Lui_scene.create
+      ~mask_atlas:(Lui_scene.Atlas.create ~bpp:1 ~w:512 ~h:512)
+      ~color_atlas:(Lui_scene.Atlas.create ~bpp:4 ~w:512 ~h:512) in
+    let engine = Text_engine.create ~scene:(fun () -> scene) ~scale:(fun () -> 1.)
+      ~store:(fun () -> store) in
+    Text_engine.bind_input engine ui;
+    let region = Lui_scene.rect 0. 0. 400. 100. in
+    Hashtbl.replace rects node region;
+    W.Ui.set_focused ui store node;
+    ignore (W.Ui.set_selection ui store node ~anchor:(String.length prefix)
+      ~caret:(String.length (prefix ^ "😀")));
+    let color_of = Theme_vars.color_of in
+    let foreground = Option.get (color_of "foreground") in
+    let ink style = Option.get (Option.bind (Text_engine.code_color style) color_of) in
+    let syntax_ink_present () =
+      Lui_scene.reset scene ~width:400 ~height:100 ~scale:1. ~clear:foreground;
+      ignore (Text_engine.control_text_ops engine ~ui ~color_of node region foreground source);
+      let colors = List.map (fun (glyph : Lui_scene.glyph) -> glyph.gcolor) scene.glyphs in
+      let keyword = ink "keyword" and number = ink "number" in
+      match colors with
+      | last :: previous :: _ ->
+          last = number && previous = number
+          && List.length (List.filter ((=) keyword) colors) = 6
+      | _ -> false
+    in
+    check "The original JavaScript keywords and number have syntax ink" (syntax_ink_present ());
+    check "The IME starts with one non-BMP character selected"
+      (W.Ui.sel_anchor ui = String.length prefix && W.Ui.caret ui = String.length (prefix ^ "😀"));
+    ignore (W.Ui.handle ui store rects (W.Input.Text_editing ("日本語", 3, 0)));
+    check "The preedit replaces a selected emoji only in the display buffer"
+      (W.Ui.marked ui = "日本語" && W.Ui.shadow ui = source);
+    check "IME preedit preserves syntax ink on both sides of the replacement"
+      (syntax_ink_present ()));
+  print_endline "native code IME syntax ink: OK")
+
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
