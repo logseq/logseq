@@ -1767,13 +1767,23 @@ a transparent background on the native host. At 1280×960 and 1×, the
 classic-light trigger sample changed from RGB (233, 233, 236) on hover
 and (221, 221, 225) on press to the row's (237, 237, 237) in both
 states. The same check passes in classic and blue, light and dark, on
-signed Cocoa raster and Metal. The idle and title-hover row crops are
-pixel-identical between builds. The changes are confined to the existing
-32×32 native trigger. The menu anchor, Escape dismissal, and
-Open in sidebar action were verified on both renderers.
+signed Cocoa raster and Metal. The background fix left the idle and
+title-hover row crops pixel-identical between builds.
 
-The Web reference uses a 40%, 80%, and 100% icon-opacity ramp.
-The native dots retain the same ink across those three pointer states.
+The native trigger now applies the Web opacity ramp to its inline icon.
+At 1280×960 and 1× in classic light, the Favorites glyph's RGB contrast
+relative to the adjacent row fill went from 100% in all three pointer
+states to 39.8% on title hover, 79.7% on trigger hover, and 100% on
+press, normalized to the pressed capture. Signed Cocoa raster and Metal
+give the same result. Keyboard focus and an open popup use full icon
+opacity. The popup pixels are identical before and after, and the
+32×32px hit rectangles and popup anchors keep their coordinates. Both
+Favorites and Recent passed pointer and Enter activation and Escape
+dismissal. Recent navigation and Open in sidebar opened the expected page.
+Current Chromium Web and Chromium master expose the same computed opacity
+values in all four themes. Their glyph coverage and state-specific
+foregrounds can yield different pixels, particularly on title hover in
+the dark themes.
 
 ### Favorites drop feedback and persisted order
 
