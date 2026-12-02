@@ -1,5 +1,12 @@
 # Plugin API Migrations
 
+## Linux modal accessibility
+
+While a native SDL modal is open, the Linux AT-SPI tree exposes the active
+dialog and its owned popovers. Background controls return after dismissal.
+For example, the main Logseq toolbar leaves the AT-SPI tree while Settings
+is open, and its controls are available again when Settings closes.
+
 ## macOS modal accessibility
 
 While a native SDL modal is open, the AppKit tree exposes the active dialog

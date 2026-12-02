@@ -4547,9 +4547,9 @@ let () =
   let a11y =
     Lui_a11y.of_store store ~hidden:(fun id ->
       fit_child_hidden id
+      || Ids.mem id !ax_modal_hidden
       || (Host_platform.is_macos
-          && (Ids.mem id !ax_modal_hidden
-              || Lui_overlay.menu_hidden store ~open_menu:(Ui.open_menu ui) id)))
+          && Lui_overlay.menu_hidden store ~open_menu:(Ui.open_menu ui) id))
   in
   let is_ax_block_content id =
     Option.fold ~none:false ~some:(String.starts_with ~prefix:"block-content-")
@@ -5720,7 +5720,13 @@ let () =
       if !window_has_focus && not webview_focused then Ui.focused ui else 0 in
     Host_platform.Accessibility.pump linux_a11y ~focused:accessible_focus
       ~visibility_changed:(match ax_bridge, ax_window with
-        | None, None -> take_fitting_visibility_changes ()
+        | None, None ->
+          let modal_changes =
+            if Host_platform.Accessibility.active linux_a11y then
+              modal_visibility_changes ()
+            else []
+          in
+          List.rev_append modal_changes (take_fitting_visibility_changes ())
         | _ -> [])
       ~link_actions:linux_link_actions
       ~editor:(fun () ->
