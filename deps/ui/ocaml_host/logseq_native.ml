@@ -5127,9 +5127,14 @@ let () =
   in
   let linux_block_pressable node = Option.is_some (linux_block_edit_target node) in
   let linux_ax_show_menu (node : Lui_a11y.node_a11y) =
+    let cloze_in_block =
+      node.role = Toggle_button && has_class node.id "cloze"
+      && Option.is_some (Option.bind node.parent find_ax_block_content)
+    in
     (* A revealed cloze's focusable toggle can contain a link in the block. *)
     ax_show_menu ~through_focusable:true node
-    || (linux_block_pressable node && not (in_modal_subtree node.id))
+    || ((cloze_in_block || linux_block_pressable node)
+        && not (in_modal_subtree node.id))
   in
   let rec page_menu_title id =
     if Option.exists (String.starts_with ~prefix:"page-menu-title-")
