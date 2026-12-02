@@ -15465,6 +15465,37 @@ let () =
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
+  let go = {|// 😀 := stays in the comment
+package main
+
+func sum(xs []int) int {
+    total := 0
+    for _, n := range xs { total += n }
+    if note := ":="; note != "" { total = total + 1 }
+    return total
+}|} in
+  let expected = ["// 😀 := stays in the comment", "comment";
+                  "=", "operator"; "=", "operator"; "+=", "operator";
+                  "=", "operator"; {|":="|}, "string"; "!=", "operator";
+                  {|""|}, "string"; "=", "operator"; "+", "operator"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          match span.style with
+          | "operator" | "string" | "comment" ->
+              Some (String.sub source span.first (span.last - span.first), span.style)
+          | _ -> None) in
+    check ("Go short-declaration ink in " ^ language) (styles = expected))
+    ["Go", go; "Markdown", "```go\n" ^ go ^ "\n```"];
+  print_endline "native Go short-declaration highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
   let source =
     "(defn transform [xs]\n\
        (clojure.core/map clojure.core/inc xs)\n\

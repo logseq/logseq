@@ -296,7 +296,8 @@ let go_highlighter =
   let tagged = Lezer.Highlighter.of_tags
       (syntax_classes_without_brackets
        @ [ [definition type_name; type_name; variable_name; property_name], "go-variable"
-         ; [label_name], "go-label" ]) in
+         ; [label_name], "go-label"
+         ; [definition_operator], "go-definition-operator" ]) in
   Lezer.Highlighter.make ~scope:is_go
     ~style:(function [] -> Some "go-untagged"
                     | tags -> Lezer.Highlighter.style tagged tags) ()
@@ -520,6 +521,13 @@ let spans tree text =
              when style = "rust-variable" || style = "rust-field" || style = "rust-namespace" ->
                add "variable"
            | None -> ())
+      | "go-definition-operator" ->
+          (* Web tokenizes the colon in := as punctuation before styling =. *)
+          let first =
+            if last - first = 2 && text.[first] = ':' && text.[first + 1] = '='
+            then first + 1 else first
+          in
+          add ~first "operator"
       | "go-variable" | "go-label" ->
           (match go_predeclared_ink (String.sub text first (last - first)) with
            | Some ink -> add ink
