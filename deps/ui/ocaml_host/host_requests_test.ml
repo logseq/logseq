@@ -16138,6 +16138,20 @@ let () = with_test_entry (fun () ->
     let expected = String.sub source 0 12 ^ "R" ^ String.sub source 12 4 in
     check "Cold soft-wrap geometry replays input at the moved caret"
       ((Option.get (S.editing ())).S.buffer = expected);
+    if Sys.win32 then begin
+      let uuid = "cold-home-order" in
+      line_calls := 0;
+      install uuid source conduit;
+      Editor_keys.apply_input uuid (Edit_input.Key (Edit_model.key_ev "Home", false));
+      Editor_keys.apply_input uuid (Edit_input.Insert "R");
+      for _ = 1 to 5 do
+        Unix.sleepf 0.02;
+        Host.drain ()
+      done;
+      let expected = String.sub source 0 8 ^ "R" ^ String.sub source 8 8 in
+      check "Windows Home waits for the visual row before inserting text"
+        ((Option.get (S.editing ())).S.buffer = expected)
+    end;
     let click_uuid = "cold-vertical-click" in
     let click_source = "aaaa\nbbbb" in
     let caret_calls = ref 0 in
