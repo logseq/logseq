@@ -525,6 +525,7 @@ let pdf_link_el ~src ~alt : t =
 (* inline `code` — mirrors the ed-code typed props (frag_binds): mono
    family, 0.9em, inline-code bg/fg, 1.45 line-height, 3x5 padding *)
 let read_source_start_attr = "data-read-source-start"
+let read_source_row_end_attr = "data-read-source-row-end"
 
 let read_source_attrs start = [ read_source_start_attr, string_of_int start ]
 
@@ -1892,7 +1893,7 @@ type phrasing =
   | Inline of t
   | Plain of int * string
   | Code_span of int * string
-  | Hard_break
+  | Hard_break of int
   | Display_math of string * string list
   | Styled of string * int * phrasing list
 
@@ -1908,7 +1909,7 @@ let rec render_phrasing ?(source_offsets = false) ?(base = 0) ~display_math_row 
   | Code_span (start, value) ->
       if source_offsets then code_span ~source_start:(base + start) value
       else code_span value
-  | Hard_break -> text ~value:"\n" []
+  | Hard_break _ -> text ~value:"\n" []
   | Display_math (tex, []) ->
       katex_el ~display_row:display_math_row ~source_formula:true ~block:false ~display:true tex
   | Display_math (tex, styles) ->
@@ -1935,8 +1936,8 @@ let rec lift_flow_boundaries ~hard_breaks = function
             let styles = if tag = "mark" || tag = "del" then tag :: styles else styles in
             let math = Display_math (tex, styles) in
             split [] (math :: flush run rows) rest
-        | Hard_break :: rest when hard_breaks ->
-            split [] (Hard_break :: flush run rows) rest
+        | Hard_break stop :: rest when hard_breaks ->
+            split [] (Hard_break (start + stop) :: flush run rows) rest
         | piece :: rest -> split (piece :: run) rows rest
       and flush run rows =
         match run with [] -> rows | _ -> Styled (tag, start, List.rev run) :: rows
@@ -1970,20 +1971,17 @@ let display_math_rows ~source_offsets pieces =
   in
   split [] [] pieces
 
-let hard_break_text_flow render pieces =
-  let add_line run lines =
-    match run with
-    | [] -> row [ text ~value:" " [] ] :: lines
-    | _ -> List.rev_append (render (List.rev run)) lines
-  in
+let hard_break_text_flow ~source_end render pieces =
+  let add_line stop run lines = List.rev_append (render stop (List.rev run)) lines in
   let rec split run lines = function
-    | [] -> List.rev (add_line run lines)
-    | Hard_break :: rest -> split [] (add_line run lines) rest
+    | [] -> List.rev (add_line source_end run lines)
+    | Hard_break stop :: rest -> split [] (add_line stop run lines) rest
     | piece :: rest -> split (piece :: run) lines rest
   in
   column ~cross:`stretch (split [] [] pieces)
 
-let render_native_flow ?(source_offsets = false) ~display_math_row ~hard_breaks pieces =
+let render_native_flow ?(source_offsets = false) ~display_math_row ~hard_breaks
+    ~source_end pieces =
   let text_width =
     display_math_row = `Text_width
     && List.exists (function Display_math _ -> true | _ -> false) pieces
@@ -1992,11 +1990,19 @@ let render_native_flow ?(source_offsets = false) ~display_math_row ~hard_breaks 
          pieces
   in
   let render = List.map (render_phrasing ~source_offsets ~display_math_row:true) in
-  if hard_breaks && List.exists (function Hard_break -> true | _ -> false) pieces then
-    let line = if text_width then display_math_rows ~source_offsets
-      else fun run -> [ row ~flex_wrap:`wrap (render run) ]
+  if hard_breaks && List.exists (function Hard_break _ -> true | _ -> false) pieces then
+    let line stop run =
+      let data_attrs =
+        if source_offsets && not text_width
+        then [read_source_row_end_attr, string_of_int stop]
+        else []
+      in
+      match run with
+      | [] -> [ row ~data_attrs [ text ~value:" " [] ] ]
+      | _ when text_width -> display_math_rows ~source_offsets run
+      | _ -> [ row ~data_attrs ~flex_wrap:`wrap (render run) ]
     in
-    [ hard_break_text_flow line pieces ]
+    [ hard_break_text_flow ~source_end line pieces ]
   else if text_width then [ column ~cross:`stretch (display_math_rows ~source_offsets pieces) ]
   else render pieces
 
@@ -2029,6 +2035,7 @@ let rec parse ?(refs = []) ?(self = "") ?(table = false) ?query_function
   else
     List.concat_map (lift_flow_boundaries ~hard_breaks) pieces
     |> render_native_flow ~source_offsets ~display_math_row ~hard_breaks
+         ~source_end:(String.length s)
 
 and parse_phrasing ~refs ~self ~table ~query_function ?highlight s =
   let find = substring_finder s in
@@ -2084,7 +2091,7 @@ and try_match ~find ~refs ~self ~table ~query_function s i :
       | '=' -> try_paired_style ~refs ~self ~table ~query_function "==" "mark" "ed-hl" s i
       | '<' -> try_lt ~refs ~self ~table ~query_function s i
       | '`' -> try_code s i
-      | '\n' -> Some (Hard_break, 1, Rs_plain)
+      | '\n' -> Some (Hard_break i, 1, Rs_plain)
       | _ ->
           Option.map (fun (element, len, spec) -> Inline element, len, spec)
             (try_inline ~find ~refs ~self ~table ~query_function s i)
@@ -2803,9 +2810,10 @@ let native_heading_lines ~self ?query_function ?highlight s =
   let render_heading = List.map (render_phrasing ~display_math_row:true) in
   let rec split head = function
     | [] -> render_heading (List.rev head), None
-    | Hard_break :: body ->
+    | Hard_break _ :: body ->
         let body =
-          render_native_flow ~display_math_row:`Text_width ~hard_breaks:true body
+          render_native_flow ~display_math_row:`Text_width ~hard_breaks:true
+            ~source_end:(String.length s) body
         in
         render_heading (List.rev head), Some body
     | piece :: rest -> split (piece :: head) rest
