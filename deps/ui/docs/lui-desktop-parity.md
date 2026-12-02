@@ -178,7 +178,7 @@ span, and ArrowRight from PinCode to Name moved the scroll position from
 | Medium | Plugin runtime beyond opening the dialog | Native reports no installed plugins, toolbar items, palette commands, marketplace actions/settings, or plugin README support. | Source-confirmed capability gap. Opening the Plugins dialog itself is fixed. |
 | Medium | Multi-window support | Native windows are process-isolated rather than multiple SDL windows inside one host process. All Graphs now exposes `Open in new window`, which launches another native host process with the target graph deep link; both windows share the per-graph db-worker daemon. Shared native preferences use a cross-process lock plus read-modify-write merge so concurrent windows do not overwrite each other's keys. Deleting a graph broadcasts `local-graph-gone` through the shared daemon so other attached windows remove that graph and navigate away instead of remaining editable. | Runtime pass on macOS: two native windows opened the same graph, edits from both windows appeared in the shared journal, closing one window left the other alive, and external HTTP links still used the system browser. The macOS Window menu now includes New Window (Cmd+N), which launches another native process for the current graph. |
 | Medium | Block heading typography | Plain Markdown headings use browser stylesheet typography that style-less native hosts cannot consume. | Plain h1/h2/h3 title typography is fixed through typed font size, weight, line-height, and h1/h2 spacing props. Mixed formatted h1/h2/h3 titles now use the same typed typography on the raw-element path and lay inline runs out horizontally; real macOS validation matched glyph geometry exactly or within 1px, edit/blur and restart did not blank the headings, and ordinary row pitch remained unchanged. h1/h2 bottom rules now use the shared inset-shadow hairline on plain and mixed headings; real macOS validation measured full-content-width rules with exact web color `(226,226,226)`, no h3 rule, and no ordinary-row pitch regression. The mixed-heading path depends on the LUI native extension-decoration fix in `fbc737c4`. Plain h4-h6 and clean single-line mixed h4-h6 headings now have real macOS measurements closely matching web, including shared plain/bold baselines for mixed h6. The earlier mixed-h6 bold-baseline defect was a fixture artifact: multi-line paste concatenated following ordinary text into the heading, and the larger container stretched inline children on native. Native h1/h2 reserve the 1px of vertical layout occupied by the Web border. See [Outline and titlebar measurements](#outline-and-titlebar-measurements). |
-| Medium | Sidebar typography | Native sidebar row metrics are close to Web. On macOS, the text atlas uses display coverage derived from CoreText. | Sidebar foreground colors differ across renderers and the tested light and dark themes show mixed coverage results. |
+| Medium | Sidebar typography | Native sidebar row metrics are close to Web. On macOS, the text atlas uses display coverage derived from CoreText. | The retested graph name, nav label, and section labels reach the same peak foreground colors across both Chromium builds and macOS Metal in classic and blue light/dark. Glyph coverage still varies with the renderer. See [Sidebar section label foreground](#sidebar-section-label-foreground). |
 | Medium | Asset/media richness | PDF assets intentionally open a self-drawn native viewer on the left on macOS with PDFKit rendering, page navigation, zoom, scrolling, text highlights and area highlights. PDF popout windows are an intentional process-isolated multi-window design: the toolbar popout action opens a dedicated PDF process while the parent keeps its embedded viewer; closing or docking that popout returns to the parent. Multiple simultaneous PDF windows are intentional and share the graph daemon/master-compatible annotation data. Normal-clicking another PDF intentionally replaces the embedded PDF, while mod+click intentionally opens that PDF directly in a new window. On macOS the annotation menu uses a real AppKit `NSMenu`; Linux keeps the in-host fallback. Linux/Windows use the same viewer contract through a dynamically loaded PDFium adapter; the Linux x86_64 release bundles pinned PDFium `chromium/8179` and Linux runtime validation passed for loading, rendering, and selection geometry. The experimental Windows package also bundles PDFium. On Windows, inline PDF rendering and opening the PDF in a separate process with the toolbar and Ctrl-click passed. PNG upload and local image rendering now pass for PNG/PDF area captures, including proportional journal-width scaling; normal image assets now open a native lightbox with document-order multi-image navigation including ArrowLeft/ArrowRight keyboard stepping scoped to the lightbox subtree, with PhotoSwipe-style double-click/control zoom in a scrollable view, panning, a document-order counter, and continuous 1x-4x pinch zoom. Sharing chrome is not a parity gap because the shared web lightbox does not enable PhotoSwipe sharing UI. PNG/GIF/BMP/PNM decode through the bundled cross-platform image decoder; JPEG decoding uses platform decoders on macOS and Linux. On macOS, WebP/HEIC/AVIF decode through the same native ImageIO pipeline when the installed operating system includes those codecs; HEIC/AVIF were validated on the macOS 15 test host, while older OS codec coverage remains unverified. Linux packages include libwebp for WebP decoding. Still AVIF/HEIC use runtime-loaded system libheif. On Windows, still WebP/AVIF/HEIC depend on the installed WIC codecs. MP4/WAV upload plumbing copies files into isolated assets. Linux native audio/video assets now render owner-scoped controls backed by the platform media host: WAV/MP3 playback, pause, seek, end-of-media state preservation, concurrent audio playback, navigation teardown/recreate, and corrupt/missing-file error rendering passed isolated SDL validation; MP4/H.264 continuous playback, pause, seek, and end-of-media state pass isolated SDL validation, and audio drag scrubbing (held-drag progress follows the pointer) also passes — the pipeline is slaved to the system clock because the PulseAudio clock freezes when audio output is headless or broken, which previously stalled all playback. On macOS the same controls use LUI media playback/decoding: MP4 poster/frame playback, pause, resume, and seek passed isolated SDL/Metal validation, with synchronized audio-channel playback through the merged LUI video transport; audible output remains physically unverified on the headless validation host. MP4 startup can still take about 2–3 seconds in the headless PulseAudio validation VM. PDF area-highlight image copy now writes exact binary `image/png` clipboard data. | PDF viewer/annotation creation, placement, popout windows, macOS annotation menus, Linux PDFium validation, local image rendering, and native media playback improved in this branch. Windows local MP4/WAV playback now uses Media Foundation, while MP4 audio-track and HTTP/WebView2 playback still require separate validation. macOS mute/unmute is implemented and validated; Linux and Windows mute controls, physical audible-output validation, and HEIF/AVIF sequence playback remain gaps. macOS plays animated GIFs in the outline and lightbox. [Animated WebP](#animated-webp-and-image-sequences) playback and first-frame export are implemented across platforms, with platform-specific runtime evidence recorded below. |
 | Medium | Custom CSS | Native custom-CSS functions are no-ops. | Source-confirmed capability gap. |
 | Low | Markdown-to-HTML conversion | Native `markdown_to_html` returns input unchanged. The only real callers are plugin marketplace descriptions and plugin READMEs, so this is deliberately deferred while plugins remain out of scope; a correct fix needs markdown rendering plus sanitization decisions. | Deliberate deferred dependency/architecture decision, not a current supported-surface UX gap. |
@@ -188,7 +188,7 @@ span, and ArrowRight from PinCode to Name moved the scroll position from
 | Medium | Math/KaTeX fidelity | Native rasterizes KaTeX into one image per formula. The bitmap lacks selectable terms and interior source offsets. | Fixes cover chemistry and stretchy braces ([#14321](https://github.com/logseq/logseq/pull/14321)), labeled arrow spacing and stacked delimiter fonts ([#14328](https://github.com/logseq/logseq/pull/14328)), operator-limit clipping and centering ([#14341](https://github.com/logseq/logseq/pull/14341)), and display placement in wrapping outline titles, headings, and video titles ([#14330](https://github.com/logseq/logseq/pull/14330)), and display rows inside emphasis ([#14347](https://github.com/logseq/logseq/pull/14347)). Native and Web still center emphasized display formulas differently when the prose is narrower than the outline. See [the measured comparison](#math-and-katex-parity). |
 | Low | CSS animation/transform behavior | Native disables CSS-transform icons and CSS animations. | Source-confirmed platform limitation; specific visual impact uncertain. |
 | Low | Comments | Native comment titles and comment draft input use the shared editor surface. | Comment-title editing, empty-block conversion, immediate full-width conversion rendering, post-conversion reply autofocus, and comment-list bottom scrolling are fixed and validated on real native hosts. Comment body painting is fixed in this branch: the top-trailing action alignment is now inside the reactive actions branch so reactive reconciliation cannot drop it and stretch the opaque action row over the comment text; real macOS validation confirmed visible timestamps/bodies and small trailing action geometry (`88x34` rather than the previous full-row overlay). |
-| Low | Content layout details | Native uses simplified hard-coded padding/margins and bottom spacing; web uses CSS container classes and bottom padding. Wide-mode max-width behavior itself is fixed in this branch. Collapsible-block disclosure caret visibility is fixed in this branch: native rows now use the same row-hover visibility contract instead of showing expanded carets at rest. Native block-row vertical pitch is fixed in this branch by moving the 2px vertical block-shell padding to typed props on all backends. | Disclosure caret behavior passes paired native/web validation: hidden at rest, visible on row hover, visible while collapsed, and collapse/expand clicks work. Real wide-mode validation showed native/web row pitch exactly matching (`28,29,27,28...25`), exact text-top alignment after browser chrome offset, continuous indent guides, and preserved collapse/edit hit-testing; nested bullet centroids remain about 1px higher relative to text in native. The shared flat outliner paints the 1px guide beside the 4px collapse rail so the rail's opacity affects only its hover paint. On macOS the guide lands 1px right of Chromium master. See [Outline and titlebar measurements](#outline-and-titlebar-measurements). |
+| Low | Content layout details | Native uses simplified padding, margins, and bottom spacing. Web uses CSS container classes and bottom padding. Native and Web share wide mode, row-hover disclosure visibility, and typed block-shell vertical padding. | The retested macOS nested fixture matches both Chromium references in bullet height, leaf row pitch, and text-top alignment. The guide paints one raster column right of Chromium master and matches current Web. Both macOS collapse rails and disclosures passed input checks. See [Outline and titlebar measurements](#outline-and-titlebar-measurements). |
 | High | Embedded video playback | Native `logseq-iframe` nodes use retained LUI webviews for HTTP(S) sources. Standard and privacy-enhanced YouTube HTTPS embeds with `enablejsapi=1`, an optional `start` parameter, and no sandbox use the hosted player. Sandboxed embeds and URLs with additional parameters use the inline embedding document, as do other providers. Native clips overlays to the viewport and scrollable ancestors, hides unpainted nodes, and destroys detached nodes. | macOS SDL/Metal and a Windows WebView2 candidate passed hosted YouTube playback checks. Earlier macOS and Linux X11 checks covered the inline player, including timestamp seeking and insertion. Linux X11 also passed two simultaneous overlays, click routing, clipping, teardown, and overlay reuse. On macOS partial scrolling crops the overlay while preserving the full WKWebView viewport. X11 and Windows still size their overlays to the visible intersection. Modal surfaces and intersecting popovers hide the webview until they close. Native Wayland uses WPE WebKit with WPEBackend-fdo ([merge commit](https://github.com/logseq/logseq/commit/5b50784e51d1d72d969a9edfc6d4191beb092845)). Injected SDL composition passed on software Weston. Real desktop IME composition remains unverified. Hosted playback passed on [software Weston](#linux-wayland-hosted-youtube-playback) and [X11](#linux-x11-hosted-youtube-playback) with process-local libav. Mobile hosted playback remains unverified. |
 
 ## Production publish validation
@@ -259,6 +259,32 @@ Logseq `1713014344` with LUI `cc9c8b76`. Native PNGs were normalized to
 sRGB. Guide and heading layout changes are shared across native platforms.
 The CoreText and traffic-light changes are specific to macOS. Linux and
 Windows were outside this runtime comparison.
+
+#### Nested outline retest
+
+The signed SDL/Metal build of Logseq `17cb04abf9` with LUI `78b7a89e`
+and both Chromium builds ran the same nested fixture at 1280 × 960 and
+1×. Chromium master used `be949fe7b1`. The inspected master outline
+and sidebar sources also matched upstream `2ccc54b0c0`.
+
+- In normal and wide mode, all three bullet centroids were 14 px down
+  from their row origins. The first text pixels above RGB contrast 32
+  started at row offsets 8, 7, and 7 on all three renderers in both
+  themes. The earlier vertical difference did not reproduce.
+- The native leaf bullet was 32 px right of its row origin while
+  the other bullets and both Chromium builds measured 30 px. The
+  24 px leaf spacer from [#14511](https://github.com/logseq/logseq/pull/14511)
+  replaced a 22 px fold control. [#14527](https://github.com/logseq/logseq/pull/14527)
+  returns the spacer to 22 px. The bullet and text crop
+  translated left by 2 px and was pixel-identical after compensation.
+- The guide raster columns were 186 and 216 in native and current Web
+  and 185 and 215 in master. In wide mode they were 50 and 80 versus
+  49 and 79. Dark guide RGB was (11, 74, 90) on all three renderers.
+  Web and Metal paint the shared 1 px box; master paints a border.
+  Earlier left-shift tests broke 32 native 2× guide-to-bullet alignment
+  cases. The current geometry passed the 1× and 2× layout checks, and
+  both levels of rail collapse and disclosure reopen passed on the 1×
+  signed host. The 2× results are layout tests.
 
 | Sample | Before | After | Chromium master |
 | --- | --- | --- | --- |
@@ -440,6 +466,24 @@ error across the three crops against master with `auto`.
 | Classic dark | 1,107 | 79,914 → 21,779 | 74,990 → 0 |
 | Blue light | 951 | 22,082 → 19,114 | 9,981 → 0 |
 | Blue dark | 1,096 | 26,479 → 23,053 | 5,199 → 0 |
+
+The `17cb04abf9` retest found identical peak sRGB for Demo, Pages,
+Navigations, Favorites, and Recent across master, current Web, and
+signed Metal in all four themes. Switching only master’s three section
+labels to `auto` brought their summed RGB contrast above the backdrop
+to the same values as Web in all four themes. Native retained its
+CoreText coverage. For Navigations the Metal/Web contrast sums were
+88,713/86,421 in classic light and 88,864/89,470 in classic dark.
+
+The navigation edit glyph had a separate hover and foreground mismatch.
+[#14528](https://github.com/logseq/logseq/pull/14528) matches master’s
+effective opacity of 0.336 on header hover and 0.448 on direct hover.
+The shared glyph now uses the sidebar foreground. The legacy dark master
+also applies `brightness(0.8)` on header hover and `brightness(1)` on
+direct hover. With the legacy filter removed only in the reference,
+the native peak RGB matches that reference on both hover states in
+both themes. The unmodified dark master still paints the header-hover
+glyph dimmer. The shared styling keeps the current icon geometry.
 
 ### Native text baseline snapping
 
@@ -759,6 +803,28 @@ timestamp identifies the sampled frame and leaves the exact WindowServer
 latch time and physical display time unresolved. The four trace-off runs
 returned to pixel-identical idle screenshots. No measured production
 improvement emerged from this audit.
+
+#### Fast diagonal retest on LUI `78b7a89e`
+
+The signed `17cb04abf9` host ran three diagonal passes per theme. Each
+pass had six 408 × 260 px shrink/grow cycles with 0.42 s shrink and
+0.40 s grow. The median ScreenCaptureKit interval was 16.667 ms in both
+themes, with zero capture writer drops. The title, guide, and Pages
+glyph bounds yielded zero scaling candidates across 983 light and
+1,055 dark held samples, and 104 light and 105 dark post-release
+samples. Idle window pixels matched the starting images. Immediate
+return images differed only in the footer where “Measuring FPS...”
+temporarily replaced “Idle”.
+
+This retest used an uninstrumented production build. The fixed screen
+darkness probes can sample the dark theme or the backdrop as the window
+shrinks, so these runs support the glyph result and the return-to-idle
+comparison. The earlier tagged evidence remains relevant to the
+hypothesis that WindowServer bounds and the presented drawable can
+advance on different compositor updates. The retest does not establish
+a compositor latch time or a production ordering change.
+The earlier inline-presentation A/B also measured zero candidates for
+both command-buffer orderings. [Ordering audit](https://github.com/logseq/logseq/commit/49a55e158f)
 
 ## Additional runtime smoke results after the fixes
 
