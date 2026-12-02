@@ -145,9 +145,7 @@ let list_remote_graphs () =
   | None -> Js.Promise.resolve []
   | Some session ->
     let session_current () = same_session session (reconcile_remote_session ()) in
-    (let* _ = Rtc_ops.sync_app_state (Runtime.model ()).Model.repo in
-     if not (session_current ()) then Js.Promise.resolve [] else
-     let* w = Runtime.invoke "thread-api/db-sync-list-remote-graphs" [] in
+    (let* w = Rtc_ops.list_remote_graphs () in
      if not (session_current ()) then Js.Promise.resolve [] else
        let entries =
          match w with

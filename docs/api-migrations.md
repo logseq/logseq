@@ -1,5 +1,14 @@
 # Plugin API Migrations
 
+## Cloud graph list worker request
+
+`thread-api/db-sync-list-remote-graphs` accepts `[app-state, sync-config]`
+when the caller supplies the current authentication state and sync server
+configuration. The worker applies the snapshot and checks token freshness
+before fetching the list. For example, All Graphs uses this form to refresh
+after Leave when the native desktop has no graph daemon. Calls with
+`[]` continue to use the worker's existing state and configuration.
+
 ## macOS contextual menu on block links
 
 Rendered links inside native blocks and hover previews outside modal dialogs

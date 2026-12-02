@@ -947,7 +947,7 @@ let graph_db_exists repo =
 let account_auth_worker = ref None
 let account_auth_lock = Mutex.create ()
 
-let post_account_auth auth =
+let post_account_request name args =
   let handle, resolve, reject = Js.Promise.pending () in
   ignore
     (Thread.create
@@ -968,7 +968,8 @@ let post_account_auth auth =
                  in
                  let input, output = channels in
                  try
-                   output_string output (Transit.to_string auth);
+                   let request = Wire.Array [Wire.String name; Wire.Array args] in
+                   output_string output (Transit.to_string request);
                    output_char output '\n';
                    flush output;
                    Transit.of_string (input_line input)
@@ -977,7 +978,10 @@ let post_account_auth auth =
                    (try ignore (Unix.close_process channels) with _ -> ());
                    raise error)
            in
-           Host.enqueue (fun () -> resolve reply)
+           Host.enqueue (fun () ->
+               match reply with
+               | Wire.Nil -> reject (Failure ("Detached account worker failed: " ^ name))
+               | _ -> resolve reply)
          with error ->
            Host.enqueue (fun () -> reject error))
        ());
@@ -1126,8 +1130,11 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
       download_remote_graph t repo [ target; uuid; e2ee ] app_state config
   | None, "thread-api/init", _ -> Js.Promise.resolve Wire.Nil
   | None, "thread-api/ensure-id&access-token", [auth] ->
-      if t.base_url = "" || not (graph_db_exists t.repo) then post_account_auth auth
+      if t.base_url = "" || not (graph_db_exists t.repo) then post_account_request name args
       else post_invoke t.base_url name [Wire.String t.repo; auth]
+  | None, "thread-api/db-sync-list-remote-graphs", [_; _] ->
+      if t.base_url = "" || not (graph_db_exists t.repo) then post_account_request name args
+      else post_invoke t.base_url name args
   | None, "thread-api/list-db", _ -> list_graphs t
   | None, "thread-api/import-db-binary", [Wire.String repo; Wire.Binary _] ->
       import_db_binary t repo args

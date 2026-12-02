@@ -95,7 +95,15 @@ let () =
 (* ---- remote graph management ---- *)
 
 let () =
-  Dispatcher.register "thread-api/db-sync-list-remote-graphs" (fun _ ->
+  Dispatcher.register "thread-api/db-sync-list-remote-graphs" (fun args ->
+       (match args with
+        | [] -> Db_worker_effect.pure ()
+        | [Wire.Map app_state; Wire.Map _ as config] ->
+            Sync_auth.merge_app_state app_state;
+            Worker_state.set_db_sync_config (Sync_state.non_auth_db_sync_config config);
+            Endpoint_user.ensure_id_and_access_token ()
+        | _ -> invalid_arg "db-sync-list-remote-graphs: expected app state and config")
+       >>= fun () ->
        Sync_client.list_remote_graphs ()
        >>= fun graphs -> Db_worker_effect.pure (Wire.Array graphs))
 
