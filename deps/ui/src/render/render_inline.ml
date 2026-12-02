@@ -1894,7 +1894,7 @@ type phrasing =
   | Plain of int * string
   | Code_span of int * string
   | Hard_break of int
-  | Display_math of string * string list
+  | Display_math of int * string * string list
   | Styled of string * int * phrasing list
 
 let styled_formula tex styles =
@@ -1910,9 +1910,9 @@ let rec render_phrasing ?(source_offsets = false) ?(base = 0) ~display_math_row 
       if source_offsets then code_span ~source_start:(base + start) value
       else code_span value
   | Hard_break _ -> text ~value:"\n" []
-  | Display_math (tex, []) ->
+  | Display_math (_, tex, []) ->
       katex_el ~display_row:display_math_row ~source_formula:true ~block:false ~display:true tex
-  | Display_math (tex, styles) ->
+  | Display_math (_, tex, styles) ->
       let formula = styled_formula tex styles in
       if display_math_row then
         row ~container_relative_frame:`horizontal ~main:`center ~cross:`center
@@ -1930,11 +1930,11 @@ let rec lift_flow_boundaries ~hard_breaks = function
   | Styled (tag, start, children) ->
       let rec split run rows = function
         | [] -> List.rev (flush run rows)
-        | Display_math (tex, styles) :: rest ->
+        | Display_math (math_start, tex, styles) :: rest ->
             (* Center the styled formula as a unit, leaving its style
                around the formula rather than the full-width row. *)
             let styles = if tag = "mark" || tag = "del" then tag :: styles else styles in
-            let math = Display_math (tex, styles) in
+            let math = Display_math (start + math_start, tex, styles) in
             split [] (math :: flush run rows) rest
         | Hard_break stop :: rest when hard_breaks ->
             split [] (Hard_break (start + stop) :: flush run rows) rest
@@ -1947,27 +1947,31 @@ let rec lift_flow_boundaries ~hard_breaks = function
 
 let display_math_prose_attr = "data-native-display-math-prose"
 
+let read_source_row_attrs ~source_offsets stop =
+  if source_offsets then [read_source_row_end_attr, string_of_int stop] else []
+
 (* Size the column from its contents so the math rows share the same
    stretch width as the surrounding prose. *)
-let display_math_rows ~source_offsets pieces =
+let display_math_rows ~source_offsets ~source_end pieces =
   let rec split run rows = function
-    | [] -> List.rev (flush run rows)
-    | Display_math (tex, styles) :: rest ->
+    | [] -> List.rev (flush source_end run rows)
+    | Display_math (start, tex, styles) :: rest ->
         let math =
           (* Web reserves a line box even for short equations. Match its
              56 px minimum including margins while taller images size the row. *)
           row ~main:`center ~cross:`center ~min_height:26 ~margin_vertical:15
             [ styled_formula tex styles ]
         in
-        split [] (math :: flush run rows) rest
+        split [] (math :: flush start run rows) rest
     | piece :: rest ->
         split (render_phrasing ~source_offsets ~display_math_row:false piece :: run) rows rest
-  and flush run rows =
+  and flush stop run rows =
     match run with
     | [] -> rows
     | _ ->
-        row ~flex_wrap:`wrap ~data_attrs:[display_math_prose_attr, "true"]
-          (List.rev run) :: rows
+        let data_attrs = (display_math_prose_attr, "true")
+                         :: read_source_row_attrs ~source_offsets stop in
+        row ~flex_wrap:`wrap ~data_attrs (List.rev run) :: rows
   in
   split [] [] pieces
 
@@ -1992,18 +1996,15 @@ let render_native_flow ?(source_offsets = false) ~display_math_row ~hard_breaks
   let render = List.map (render_phrasing ~source_offsets ~display_math_row:true) in
   if hard_breaks && List.exists (function Hard_break _ -> true | _ -> false) pieces then
     let line stop run =
-      let data_attrs =
-        if source_offsets && not text_width
-        then [read_source_row_end_attr, string_of_int stop]
-        else []
-      in
+      let data_attrs = read_source_row_attrs ~source_offsets stop in
       match run with
       | [] -> [ row ~data_attrs [ text ~value:" " [] ] ]
-      | _ when text_width -> display_math_rows ~source_offsets run
+      | _ when text_width -> display_math_rows ~source_offsets ~source_end:stop run
       | _ -> [ row ~data_attrs ~flex_wrap:`wrap (render run) ]
     in
     [ hard_break_text_flow ~source_end line pieces ]
-  else if text_width then [ column ~cross:`stretch (display_math_rows ~source_offsets pieces) ]
+  else if text_width then
+    [ column ~cross:`stretch (display_math_rows ~source_offsets ~source_end pieces) ]
   else render pieces
 
 let function_macro_el query_function expression =
@@ -2670,7 +2671,7 @@ and try_math s i =
     match find_sub s (i + 2) "$$" with
     | j when j > i + 2 ->
         let tex = sub s (i + 2) (j - i - 2) in
-        Some (Display_math (tex, []), j + 2 - i, Rs_atomic (tex, "ed-latex"))
+        Some (Display_math (i, tex, []), j + 2 - i, Rs_atomic (tex, "ed-latex"))
     | _ -> None
   else
     match find_sub s (i + 1) "$" with
