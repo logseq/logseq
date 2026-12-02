@@ -177,7 +177,8 @@ Play starts it muted. Media rendered in a WebView uses its embedded controls.
 Local videos played by the Linux SDL host expose **Enter fullscreen** after
 Mute in the tab order and through AT-SPI. Press **Exit fullscreen** or Escape
 to return to the inline video. Both views use the same player, so playback
-position and mute state carry across.
+position and mute state carry across. If the player fails to open or reports
+a fatal stream error, the native media controls become unavailable.
 
 ## Native PDF viewer
 

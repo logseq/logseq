@@ -335,25 +335,28 @@ module Host_media = struct
     | _ when state.handle >= 0 -> media_set_muted state.handle muted
     | _ -> false
 
-  let permanent_local_open_failure state =
+  let local_linux_video state =
+    Host_platform.platform_code = 4 && state.is_video
+    && Asset_dom.local_media_source state.source
+
+  let permanent_local_failure state =
     state.handle = -1
     && (Sys.win32
         || (local_macos_source state.source && state.local_video_fallback = No_fallback)
-        || (Host_platform.platform_code = 4 && state.is_video
-            && Asset_dom.local_media_source state.source))
+        || local_linux_video state)
 
   let open_state id state =
     if state.handle = -3 then begin
       (if Sys.win32 then open_windows_player id state else open_posix_player id state);
       if state.muted then ignore (set_player_muted state true);
-      if permanent_local_open_failure state then
+      if permanent_local_failure state then
         Asset_dom.notify_local_media_failure id state.source;
       media_log "media open id=%d video=%b handle=%d audio=%b native-video=%b src=%s" id state.is_video state.handle (Option.is_some state.audio_player) (Option.is_some state.video_player) state.source
     end
 
   let local_media_failed id source =
     match Hashtbl.find_opt states id with
-    | Some state -> state.source = source && permanent_local_open_failure state
+    | Some state -> state.source = source && permanent_local_failure state
     | None -> false
 
   let state_for id source is_video http_video =
@@ -591,12 +594,13 @@ module Host_media = struct
             | _ -> ()
           end else if backend_error <> "" && backend_error <> state.error then begin
             media_log "media backend error: %s" backend_error;
-            if Sys.win32 then begin
+            if Sys.win32 || local_linux_video state then begin
               close_handle state.handle;
               state.handle <- -1;
               state.playing <- false;
               state.error <-
-                if backend_error = "audio-output-unavailable" then I18n.t "asset/audio-output-unavailable"
+                if not Sys.win32 then backend_error
+                else if backend_error = "audio-output-unavailable" then I18n.t "asset/audio-output-unavailable"
                 else I18n.t "asset/media-open-error";
               Asset_dom.notify_local_media_failure id state.source
             end else state.error <- backend_error
@@ -626,7 +630,7 @@ module Host_media = struct
       Printf.sprintf "%d:%02d" (total / 60) (total mod 60)
 
   let show_media_error state =
-    (state.handle = -1 && (Sys.win32 || local_macos_source state.source))
+    (state.handle = -1 && (Sys.win32 || local_macos_source state.source || local_linux_video state))
     || (state.error <> "" && remote_macos_media state)
 
   let presentation_target store surface =
