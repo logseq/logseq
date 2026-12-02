@@ -86,10 +86,12 @@ let is_rust = language_scope "rust"
 let is_go = language_scope "go"
 let is_clojure = language_scope "clojure"
 let is_ocaml = language_scope "ocaml"
+let is_erlang = language_scope "erlang"
 
 let highlighter =
   Lezer.Highlighter.of_tags
-    ~scope:(fun top -> not (is_rust top || is_go top || is_clojure top || is_ocaml top))
+    ~scope:(fun top ->
+      not (is_rust top || is_go top || is_clojure top || is_ocaml top || is_erlang top))
     syntax_classes
 
 let ocaml_highlighter =
@@ -98,8 +100,9 @@ let ocaml_highlighter =
     (syntax_classes @ [ [special variable_name], "variable-2" ])
 
 let erlang_highlighter =
-  Lezer.Highlighter.of_tags ~scope:(language_scope "erlang")
-    [ [Lezer.Tags.macro_name], "variable-2" ]
+  let open Lezer.Tags in
+  Lezer.Highlighter.of_tags ~scope:is_erlang
+    (syntax_classes @ [ [definition variable_name], "def"; [macro_name], "variable-2" ])
 
 let clojure_highlighter =
   let open Lezer in
