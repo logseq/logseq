@@ -260,6 +260,45 @@ let check_explicit_rtl_title_row () =
       (Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
          ~node:row ~rect:row_rect ~x ~y = Some (String.length prefix + local)))
 
+let check_display_math_prose_hits () =
+  let first = "é猫 FIRST " ^ String.concat "" (List.init 11 (fun _ -> "[^note] ")) ^ "ROWONE" in
+  let before_math = first ^ "\nBEFORE " in
+  let math = before_math ^ "$$x^2+1$$" in
+  let after_math = math ^ " AFTERLONG" in
+  let source = after_math ^ "\nFINALTAIL" in
+  with_read_title source (fun store engine title rows ->
+    let first_row, before_row, after_row, last_row =
+      match rows with
+      | [first; before; _formula; after; last] -> first, before, after, last
+      | _ -> failwith "Expected a centered formula between separate prose rows"
+    in
+    let bounds x y w h = Lui_scene.{ x; y; w; h } in
+    let row_geometry row y =
+      let _, children = List.fold_left (fun (x, acc) child ->
+        let w = match Lui_store.string_prop store child "text" with
+          | Some " " -> 4.
+          | Some _ -> 110.
+          | None -> 34. in
+        x +. w, (child, bounds x y w 24.) :: acc)
+        (20., []) (Lui_store.child_ids store row) in
+      (row, bounds 20. y 700. 24.) :: children
+    in
+    let after_leaf = List.hd (Lui_store.child_ids store after_row) in
+    let geometry =
+      row_geometry first_row 10. @ row_geometry before_row 34.
+      @ row_geometry after_row 114. @ row_geometry last_row 138. in
+    let rect_of id = List.assoc_opt id geometry in
+    let title_rect = bounds 20. 10. 700. 152. in
+    List.iter (fun (node, x, y, expected) ->
+      let actual = Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
+        ~node ~rect:(Option.get (rect_of node)) ~x ~y in
+      check (Printf.sprintf "A display-math prose hit retains source byte %d" expected)
+        (actual = Some expected))
+      [ after_leaf, 20., 126., String.length math
+      ; first_row, 690., 22., String.length first
+      ; before_row, 690., 46., String.length before_math
+      ; after_row, 690., 126., String.length after_math ])
+
 let () =
   if Host_platform.is_macos then begin
     let uses_webview = Asset_dom.video_uses_webview in
@@ -2208,6 +2247,7 @@ let () = with_test_entry (fun () ->
     ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
   check_explicit_title_rows ();
   check_explicit_rtl_title_row ();
+  check_display_math_prose_hits ();
   test_published_url_refresh ();
   reset_view_state ();
   test_display_math ();
