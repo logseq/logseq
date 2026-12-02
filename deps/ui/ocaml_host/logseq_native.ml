@@ -1138,11 +1138,7 @@ let () =
           | Error (`Msg message) -> warn "windowed position restore failed: %s" message)
       | None -> ()
   in
-  if fullscreen_override then begin
-    match Sdl3.Categories.Video.Window.set_fullscreen !win true with
-    | Ok () -> ()
-    | Error (`Msg message) -> warn "fullscreen restore failed: %s" message
-  end;
+  let pending_startup_fullscreen = ref fullscreen_override in
   Daemon_client.boot_mark "window+gpu ctx";
   let gctx =
     if Option.is_some metal || software_window || use_cocoa then None
@@ -5080,6 +5076,13 @@ let () =
     sync_accessibility ~layout_current;
     Renderer_metrics.record_phase metrics Accessibility ((perf_s () -. a11y_started) *. 1000.);
     incr frame;
+    (* Let AppKit apply the restored windowed frame before entering fullscreen. *)
+    if !pending_startup_fullscreen && !frame >= 2 then begin
+      pending_startup_fullscreen := false;
+      match Sdl3.Categories.Video.Window.set_fullscreen !win true with
+      | Ok () -> ()
+      | Error (`Msg message) -> warn "fullscreen restore failed: %s" message
+    end;
     if Daemon_client.boot_trace then
       Native_embed.with_entry_lock (fun () ->
         let model = Lui_app.model (Option.get !Native_embed.current_app) in
@@ -5476,6 +5479,7 @@ let () =
     Host_media.sweep store;
     let media_ids = Host_media.active_ids ~visible:visible_in_viewport in
     let media_dirty = media_ids <> [] in
+    if !pending_startup_fullscreen && !frame < 2 then host_req_repaint := true;
     let ordinary_dirty = Ui.want_frame ui host || !host_req_repaint || media_dirty in
     (match input_change with
      | Some id -> Lui_host.note_paint host id; host_req_repaint := true
