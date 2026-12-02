@@ -4905,7 +4905,7 @@ let () =
                  && not selection_owns then
                 let sc =
                   if media_page_scroll then vertical_scroll_ancestor fid
-                  else if fid <> 0 then
+                  else if step = `Line && fid <> 0 then
                     if Ui.scrollable store fid && Ui.scroll_cap ui fid > 0. then fid
                     else vertical_scroll_ancestor fid
                   else main_scroller_id ()
