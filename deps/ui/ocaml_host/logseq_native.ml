@@ -3403,8 +3403,10 @@ let () =
       | Ok (x, y) -> [ "LOGSEQ_X", string_of_int x; "LOGSEQ_Y", string_of_int y ]
       | Error _ -> []
     in
+    let nav_back, nav_forward = Platform_native.history_snapshot () in
     let replacements =
-      [ "LOGSEQ_WIDTH", string_of_int width; "LOGSEQ_HEIGHT", string_of_int height ]
+      [ "LOGSEQ_WIDTH", string_of_int width; "LOGSEQ_HEIGHT", string_of_int height
+      ; "LOGSEQ_NAV_BACK", nav_back; "LOGSEQ_NAV_FORWARD", nav_forward ]
       @ position
     in
     let env =
