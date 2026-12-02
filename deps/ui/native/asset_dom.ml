@@ -620,7 +620,7 @@ let video_speed_button ~disabled_signal ~rate ~set_rate =
        (Ui_components.dropdown_menu ~min_width:88
           ~foreground:"hsl(var(--popover-foreground))" items) ]
 
-let open_video_fullscreen ~id ~source ~label ~mute ~speed =
+let open_video_fullscreen ~id ~source ~label ~controls =
   let surface =
     Lui_elements.box ~accessibility_identifier:video_fullscreen_surface
       [ Logseq_el.el ~key:"fullscreen-video" ~tag:"video"
@@ -643,7 +643,7 @@ let open_video_fullscreen ~id ~source ~label ~mute ~speed =
             ~on_dismiss:(fun _ -> close_video_fullscreen ())
             [ native_media_controls base
                 (Lui_elements.row ~gap:4
-                   [ mute; speed; video_fullscreen_button ~exit:true close_video_fullscreen ]) ]))
+                   (controls @ [video_fullscreen_button ~exit:true close_video_fullscreen])) ]))
     in
     (* Centered dialogs normally leave a horizontal viewport gutter. *)
     Lui_ui.min_width_viewport context dialog 1.;
@@ -665,15 +665,16 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
   let using_local_webview =
     using_fallback && Option.is_some (local_mp4_path source)
   in
+  let is_macos = Platform.is_mac () in
+  let posix_desktop = is_macos || context.Lui_ui.ui_profile.profile_os = LinuxOS in
   let has_native_controls =
     not using_local_webview
     && (using_fallback
-        || ((Platform.is_mac () || context.Lui_ui.ui_profile.profile_os = LinuxOS)
-            && not uses_webview)
+        || (posix_desktop && not uses_webview)
         || (Sys.win32 && Option.is_some (windows_media_path source)))
   in
   let has_fullscreen =
-    is_video && has_native_controls && Platform.is_mac () && local_media_source source
+    is_video && has_native_controls && posix_desktop && local_media_source source
   in
   let local_webview = using_local_webview || local_webm in
   let webkit_controls = webkit_audio || webkit_video in
@@ -804,24 +805,26 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
       if webkit_mute then
         Lui_elements.row ~cross:`center ~gap:6 ~flex_wrap:`wrap [ base; button ]
       else if has_fullscreen then
-        let rate = Signal.state context.Lui_ui.ui_scheduler 1. in
-        let rate_action action update =
-          Option.iter (update rate) (!on_native_video_rate (live_media_node ()) source action)
-        in
-        Signal.enqueue_effect context.Lui_ui.ui_scheduler (fun () ->
-          if not (Signal.scope_is_disposed scope) then rate_action `Read Signal.set);
-        let speed =
-          video_speed_button ~disabled_signal:(Signal.value controls_disabled)
-            ~rate:(Signal.value rate) ~set_rate:(fun value ->
-              rate_action (`Set value) Runtime.signal_set)
+        let controls =
+          if is_macos then begin
+            let rate = Signal.state context.Lui_ui.ui_scheduler 1. in
+            let rate_action action update =
+              Option.iter (update rate) (!on_native_video_rate (live_media_node ()) source action)
+            in
+            Signal.enqueue_effect context.Lui_ui.ui_scheduler (fun () ->
+              if not (Signal.scope_is_disposed scope) then rate_action `Read Signal.set);
+            [button; video_speed_button ~disabled_signal:(Signal.value controls_disabled)
+               ~rate:(Signal.value rate) ~set_rate:(fun value ->
+                 rate_action (`Set value) Runtime.signal_set)]
+          end else [button]
         in
         let fullscreen =
           video_fullscreen_button ~exit:false
             ~disabled_signal:(Signal.value controls_disabled)
-            (fun () -> open_video_fullscreen ~id:(live_media_node ()) ~source ~label ~mute:button ~speed)
+            (fun () -> open_video_fullscreen ~id:(live_media_node ()) ~source ~label ~controls)
         in
         native_media_controls ~width:(media_width b is_video)
-          base (Lui_elements.row ~gap:4 [ button; speed; fullscreen ])
+          base (Lui_elements.row ~gap:4 (controls @ [fullscreen]))
       else native_media_controls base button
     in
     Lui_elements.mount context ?parent controls

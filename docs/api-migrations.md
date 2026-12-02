@@ -174,6 +174,11 @@ transports it draws. The control applies to the current player without
 pausing or seeking. For example, muting an HTTP audio asset before pressing
 Play starts it muted. Media rendered in a WebView uses its embedded controls.
 
+Local videos played by the Linux SDL host expose **Enter fullscreen** after
+Mute in the tab order and through AT-SPI. Press **Exit fullscreen** or Escape
+to return to the inline video. Both views use the same player, so playback
+position and mute state carry across.
+
 ## Native PDF viewer
 
 The SDL viewer prompts for a password before displaying protected PDFs.

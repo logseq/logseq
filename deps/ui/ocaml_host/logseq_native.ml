@@ -451,13 +451,15 @@ module Host_media = struct
 
   let control_rects store id ~scale:s frame =
     let has_mute = Lui_store.bool_prop store id "mute-control" in
-    let has_video_controls = Lui_store.bool_prop store id "fullscreen-control" in
+    let has_fullscreen = Lui_store.bool_prop store id "fullscreen-control" in
     let h = Float.min frame.h (36. *. s) in
     let bar = rect frame.x (frame.y +. frame.h -. h) frame.w h in
     let button_size = Float.max 20. (bar.h -. (8. *. s)) in
     let button = rect (bar.x +. (6. *. s)) (bar.y +. ((bar.h -. button_size) /. 2.)) button_size button_size in
-    (* Leave room for mute, speed and fullscreen, including their margins. *)
-    let trailing = ((if has_mute then 40. else 0.) +. (if has_video_controls then 74. else 0.)) *. s in
+    (* Leave room for the trailing buttons, including macOS playback speed. *)
+    let fullscreen_controls = if Host_platform.is_macos then 74. else 38. in
+    let trailing =
+      ((if has_mute then 40. else 0.) +. (if has_fullscreen then fullscreen_controls else 0.)) *. s in
     let progress_x = button.x +. button.w +. (12. *. s) in
     let controls_end = bar.x +. bar.w -. trailing -. (10. *. s) in
     let time_width = 78. *. s in
@@ -628,7 +630,8 @@ module Host_media = struct
   let presentation_target store surface =
     Option.bind (Lui_store.int_prop store surface "presentation-source-id") (fun id ->
       match Hashtbl.find_opt states id with
-      | Some state when state.is_video && local_macos_source state.source
+      | Some state when state.is_video && Asset_dom.local_media_source state.source
+                        && native_video_surface store id
                         && not (show_media_error state)
                         && (state.handle >= 0 || Option.is_some state.video_player)
                         && Lui_store.bool_prop store id "fullscreen-control"
