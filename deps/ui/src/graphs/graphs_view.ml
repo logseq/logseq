@@ -91,25 +91,17 @@ let download_in_progress () =
   | _ -> false
 
 (* cljs repo.cljs repo-item row *)
-let graph_row repo : t =
+let graph_row repo (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let transfer = Graphs_ops.transfer_signal ~scheduler:ctx.ui_scheduler in
-  let sync_item =
-    (* cljs repo.cljs: "Use Logseq Sync (Beta testing)" only for a
-       local, non-remote graph that is currently open, logged in +
-       rtc-group *)
-    let remote_names =
-      List.map (fun (graph : Graphs_ops.remote_graph) -> graph.name) (Graphs_ops.remote_graphs ())
-    in
-    if
-      Rtc_flows.logged_in () && Rtc_flows.rtc_group ()
-      && not (List.mem (short_name repo) remote_names)
-      && (Runtime.model ()).Model.repo = Some repo
-    then
-      [ ("", I18n.t "graph/use-sync-beta", false, fun () ->
-            Graphs_ops.ask_upload repo) ]
-    else []
-  in
+  let auth = Rtc_flows.auth_signal ctx in
+  let can_upload model =
+    model.Model.repo = Some repo
+    && Rtc_flows.logged_in () && Rtc_flows.rtc_group ()
+    && not (List.exists (fun (graph : Graphs_ops.remote_graph) ->
+      graph.name = short_name repo) (Graphs_ops.remote_graphs ())) in
+  let upload_available =
+    Logseq_el.own ctx (Signal.map2 (fun model _ -> can_upload model) ms auth) in
   (row ~key:("gr-" ^ repo) ~main:`space_between ~cross:`center
     ~margin_bottom:8
     ~style_class:"group"
@@ -143,17 +135,24 @@ let graph_row repo : t =
                  (Ui_services.time_fmt_date ms))
             []]]))
     ; column ~key:("grc-" ^ repo) ~style_class:"controls"
-        [ Menu_item.dots_menu ~key:("grm-" ^ repo) ~compact:true
-            ([ ( "open-in-another-tab-menu-item"
-               , (open_in_another_tab_label ())
-               , false
-               , fun () -> open_in_another_tab repo )
-             ; ( "delete-local-graph-menu-item"
-               , (T.t "graph/delete-local-action")
-               , not (Graphs_ops.removable repo)
-               , fun () -> Graphs_ops.ask_delete repo )
-             ]
-            @ open_folder_item repo @ sync_item)
+        [ reactive (fun allowed ->
+            let sync_item =
+              if allowed then
+                [ ("", T.t "graph/use-sync-beta", false,
+                   fun () ->
+                     if can_upload (Runtime.model ()) then Graphs_ops.ask_upload repo) ]
+              else [] in
+            Menu_item.dots_menu ~key:("grm-" ^ repo) ~compact:true
+              ([ ( "open-in-another-tab-menu-item"
+                 , (open_in_another_tab_label ())
+                 , false
+                 , fun () -> open_in_another_tab repo )
+               ; ( "delete-local-graph-menu-item"
+                 , (T.t "graph/delete-local-action")
+                 , not (Graphs_ops.removable repo)
+                 , fun () -> Graphs_ops.ask_delete repo )
+               ] @ open_folder_item repo @ sync_item))
+            upload_available
         ]
     ]))
 
@@ -325,7 +324,7 @@ let view (ms : Model.t Signal.signal) : t =
   if (Graphs_ops.repos ()) = [] then ignore (Graphs_ops.refresh ());
   (* Master refreshes the cloud list on mount and when the account session changes. *)
   let session = ref (Rtc_flows.graph_session ()) in
-  let auth = Rtc_flows.auth_signal ~scheduler:ctx.ui_scheduler in
+  let auth = Rtc_flows.auth_signal ctx in
   ignore (Signal.own ctx.ui_scope
     (Signal.subscribe ~emit_initial:false auth (fun _ ->
       let current = Rtc_flows.graph_session () in
@@ -360,7 +359,7 @@ let view (ms : Model.t Signal.signal) : t =
             [ section_heading ~key:"lh" ~value:(T.t "graph/local-graphs")
             ; keyed ~source:merged_src ~key:(fun r -> r)
                 ~cmp:String.compare
-                ~mount:(fun rs -> graph_row (Signal.get rs))
+                ~mount:(fun rs -> graph_row (Signal.get rs) ms)
             ]
         ; remote_sections remote_sig
         ])

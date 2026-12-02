@@ -550,7 +550,7 @@ let transfer_detail_widget ~downloading (ms : Model.t Signal.signal) : t
    the uuid resolves — cljs has the same window) *)
 let local_graph_sync_button (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
-  let auth = Rtc_flows.auth_signal ~scheduler:ctx.Lui_ui.ui_scheduler in
+  let auth = Rtc_flows.auth_signal ctx in
   (reactive
     (fun (((repo : string option), (repos : string list), (_rtc : Model.rtc option)),
           (_auth : int)) ->
