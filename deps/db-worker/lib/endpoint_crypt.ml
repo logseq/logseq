@@ -204,3 +204,18 @@ let () =
   Dispatcher.register "thread-api/db-sync-ensure-user-rsa-keys" (fun args ->
       let opts = match arg args 0 with Some w -> w | None -> Wire.Nil in
       run (fun () -> !ensure_user_rsa_keys_fn opts))
+
+let () =
+  Dispatcher.register "thread-api/db-sync-prepare-user-rsa-keys" (function
+    | [Wire.Map app_state; Wire.Map _ as config] ->
+        run (fun () ->
+          Sync_auth.merge_app_state app_state;
+          Worker_state.set_db_sync_config (Sync_state.non_auth_db_sync_config config);
+          bind (Endpoint_user.ensure_id_and_access_token ()) (fun () ->
+            map (fun pair ->
+              Wire.Bool (List.for_all (fun key ->
+                seq_ (Option.bind (Wire.get key pair) Wire.as_string))
+                ["public-key"; "encrypted-private-key"]))
+              (!ensure_user_rsa_keys_fn
+                 (Wire.kw_map ["ensure-server?", Wire.Bool true]))))
+    | _ -> invalid_arg "db-sync-prepare-user-rsa-keys: expected app state and config")

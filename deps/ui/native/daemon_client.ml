@@ -759,6 +759,7 @@ type transport =
   ; opening : (string, int) Hashtbl.t
   ; importing : (string, string option) Hashtbl.t
   ; mutable download_requests : (string, string) Hashtbl.t option
+  ; account_requests : (string, string -> Wire.t list -> unit) Hashtbl.t
   ; dead : string Js.Promise.t
   }
 
@@ -946,44 +947,92 @@ let graph_db_exists repo =
 
 let account_auth_worker = ref None
 let account_auth_lock = Mutex.create ()
+let account_keys_lock = Mutex.create ()
 
-let post_account_request name args =
+let write_account_frame output name args =
+  let request = Wire.Array [Wire.String name; Wire.Array args] in
+  output_string output (Transit.to_string request ^ "\n");
+  flush output
+
+let post_account_request ?(interactive = false) t name args =
   let handle, resolve, reject = Js.Promise.pending () in
+  (* A password dialog can stay open while other windows need account calls. *)
+  let lock = if interactive then account_keys_lock else account_auth_lock in
   ignore
     (Thread.create
        (fun () ->
+         let ids = ref [] in
+         let finish f = Host.enqueue (fun () ->
+             List.iter (fun id ->
+               if Hashtbl.mem t.account_requests id then begin
+                 Hashtbl.remove t.account_requests id;
+                 t.sink "db-worker/account-ui-request-ended" (Wire.String id)
+               end) !ids;
+             f ()) in
          try
            (* Handle a closed child pipe as EPIPE in this thread. *)
            if not Sys.win32 then ignore (Thread.sigmask Unix.SIG_BLOCK [Sys.sigpipe]);
            let reply =
-             Mutex.protect account_auth_lock (fun () ->
+             Mutex.protect lock (fun () ->
                  let channels =
-                   match !account_auth_worker with
+                   match if interactive then None else !account_auth_worker with
                    | Some channels -> channels
                    | None ->
                        let bin = daemon_bin () in
-                       let channels = Unix.open_process_args bin [|bin; "--account-auth"|] in
-                       account_auth_worker := Some channels;
+                       let argv =
+                         if interactive then begin
+                           let root = root_dir () in
+                           mkdir_p root;
+                           [|bin; "--account-keys"; root|]
+                         end else [|bin; "--account-auth"|]
+                       in
+                       let channels = Unix.open_process_args bin argv in
+                       if not interactive then account_auth_worker := Some channels;
                        channels
                  in
                  let input, output = channels in
+                 let output_lock = Mutex.create () in
+                 let writable = ref true in
+                 let reply name args =
+                   ignore (Thread.create (fun () ->
+                     if not Sys.win32 then ignore (Thread.sigmask Unix.SIG_BLOCK [Sys.sigpipe]);
+                     try
+                       Mutex.protect output_lock (fun () ->
+                         if !writable then write_account_frame output name args)
+                     with _ -> prerr_endline "[daemon] Could not reply to detached account worker") ())
+                 in
+                 let rec read () =
+                   match Transit.of_string (input_line input) with
+                   | Wire.Array [Wire.Keyword "db-worker/ui-request"; payload] ->
+                       let id = match Wire.map_get_string payload "request-id" with
+                         | Some id -> id
+                         | None -> failwith "Missing detached UI request ID" in
+                       ids := id :: !ids;
+                       Host.enqueue (fun () ->
+                         Hashtbl.replace t.account_requests id reply;
+                         t.sink "db-worker/ui-request" payload);
+                       read ()
+                   | result -> result
+                 in
                  try
-                   let request = Wire.Array [Wire.String name; Wire.Array args] in
-                   output_string output (Transit.to_string request);
-                   output_char output '\n';
-                   flush output;
-                   Transit.of_string (input_line input)
+                   let result =
+                     Fun.protect
+                       ~finally:(fun () -> Mutex.protect output_lock (fun () -> writable := false))
+                       (fun () -> write_account_frame output name args; read ())
+                   in
+                   if interactive then ignore (Unix.close_process channels);
+                   result
                  with error ->
-                   account_auth_worker := None;
+                   if not interactive then account_auth_worker := None;
                    (try ignore (Unix.close_process channels) with _ -> ());
                    raise error)
            in
-           Host.enqueue (fun () ->
+           finish (fun () ->
                match reply with
                | Wire.Nil -> reject (Failure ("Detached account worker failed: " ^ name))
                | _ -> resolve reply)
          with error ->
-           Host.enqueue (fun () -> reject error))
+           finish (fun () -> reject error))
        ());
   handle
 
@@ -1115,6 +1164,14 @@ let download_remote_graph t repo args app_state config =
 
 let invoke (t : transport) (name : string) (args : Wire.t list) :
     Wire.t Js.Promise.t =
+  let account_reply =
+    match name, args with
+    | ("thread-api/resolve-ui-request" | "thread-api/reject-ui-request"), Wire.String id :: _ ->
+        Option.map (fun reply ->
+          Hashtbl.remove t.account_requests id;
+          reply name args) (Hashtbl.find_opt t.account_requests id)
+    | _ -> None
+  in
   let reply_route =
     match name, args with
     | ("thread-api/resolve-ui-request" | "thread-api/reject-ui-request"),
@@ -1122,7 +1179,11 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
         Option.bind t.download_requests (fun requests -> Hashtbl.find_opt requests id)
     | _ -> None
   in
-  match reply_route, name, args with
+  if Option.is_some account_reply then Js.Promise.resolve Wire.Nil
+  else match reply_route, name, args with
+  | None, ("thread-api/resolve-ui-request" | "thread-api/reject-ui-request"), _
+    when t.base_url = "" ->
+      Js.Promise.resolve Wire.Nil
   | Some base, _, _ -> post_invoke base name args
   | None, "ui/download-remote-graph",
     [ (Wire.String repo as target); (Wire.String _ as uuid); (Wire.Bool _ as e2ee)
@@ -1130,10 +1191,12 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
       download_remote_graph t repo [ target; uuid; e2ee ] app_state config
   | None, "thread-api/init", _ -> Js.Promise.resolve Wire.Nil
   | None, "thread-api/ensure-id&access-token", [auth] ->
-      if t.base_url = "" || not (graph_db_exists t.repo) then post_account_request name args
+      if t.base_url = "" || not (graph_db_exists t.repo) then post_account_request t name args
       else post_invoke t.base_url name [Wire.String t.repo; auth]
+  | None, "thread-api/db-sync-prepare-user-rsa-keys", [_; _] ->
+      post_account_request ~interactive:true t name args
   | None, "thread-api/db-sync-list-remote-graphs", [_; _] ->
-      if t.base_url = "" || not (graph_db_exists t.repo) then post_account_request name args
+      if t.base_url = "" || not (graph_db_exists t.repo) then post_account_request t name args
       else post_invoke t.base_url name args
   | None, "thread-api/list-db", _ -> list_graphs t
   | None, "thread-api/import-db-binary", [Wire.String repo; Wire.Binary _] ->
@@ -1222,6 +1285,7 @@ let create_transport () : transport =
   ; opening = Hashtbl.create 4
   ; importing = Hashtbl.create 4
   ; download_requests = None
+  ; account_requests = Hashtbl.create 4
   ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())
   }
 

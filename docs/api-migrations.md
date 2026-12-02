@@ -782,3 +782,12 @@ The Windows SDL host defaults to `SDL_IME_IMPLEMENTED_UI=composition`.
 SDL sends preedit events for Logseq to draw inline. Windows displays the
 candidate list. Launchers that explicitly set the SDL hint keep their
 configured value.
+
+## Native encrypted cloud graph creation
+
+In the native desktop host, selecting encrypted Logseq Sync prepares the
+account's encryption keys before enabling Submit. Enter obeys the same check.
+For example, a first-time user can set an encryption password from New Graph
+before opening any local graph. The form keeps the typed name while the
+password dialog is open. If preparation fails, toggle encryption or Sync
+off and back on to retry.

@@ -113,6 +113,8 @@ let dispatch kind payload =
           | _ -> ())
       | _ -> ())
   | "db-worker/ui-request" -> Ui_requests.handle payload
+  | "db-worker/account-ui-request-ended" ->
+      Option.iter Dialogs_state.expire_ui_request (Wire.as_string payload)
   | "asset-file-write-finish" -> (
       (* worker finished writing a downloaded asset to pfs — set src on
          any mounted img that requested the download *)

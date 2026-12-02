@@ -152,12 +152,23 @@ let close_top () =
       | Named name :: _ -> { d with dialogs = List.filter (( <> ) name) d.dialogs }
       | [] -> d)
 
-(* cljs close-e2ee-blocking-ui!: a ui-request closes every other layer
-   and sits on top until resolved/rejected *)
+(* Keep the New Graph form mounted while its encryption setup asks for a
+   password so it can show readiness and retain the entered graph name. *)
 let open_ui_request r =
-  set (fun _ -> { initial with order = [ Ui_request ]; ui_request = Some r })
+  set (fun d ->
+    let dialogs =
+      if Platform.desktop && r.ur_reason = "generate-user-rsa-key-pair" then
+        List.filter (function "new-graph" | "add-graph" -> true | _ -> false) d.dialogs
+      else [] in
+    { initial with dialogs; order = List.map (fun name -> Named name) dialogs @ [Ui_request];
+      ui_request = Some r })
 
 let clear_ui_request () = set (fun d -> { d with ui_request = None })
+
+let expire_ui_request id =
+  match (value ()).ui_request with
+  | Some r when r.ur_id = id -> clear_ui_request ()
+  | _ -> ()
 
 let close_named name =
   set (fun d ->

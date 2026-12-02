@@ -98,39 +98,75 @@ let with_download_lock run =
 
 (* The desktop host uses a private pipe for account requests without a
    graph daemon. This process opens no graph or port. *)
-let run_account_auth () =
+let run_account_auth keys_root =
+  let interactive = Option.is_some keys_root in
   Worker_core.init ();
+  let read_frame () = Transit_codec.of_string (input_line stdin) in
+  let rec read_ui_replies () =
+    match read_frame () with
+    | Wire.Array
+        [ Wire.String (("thread-api/resolve-ui-request" | "thread-api/reject-ui-request") as name)
+        ; Wire.Array [ (Wire.String _ as id); response ] ] ->
+        ignore (Dispatcher.invoke name [id; response]);
+        read_ui_replies ()
+    | _ | exception End_of_file -> exit 1
+  in
+  if interactive then begin
+    (* The UI handles password prompts and OS keychain requests. *)
+    Unix.putenv "LOGSEQ_OWNER_SOURCE" "electron";
+    Sync_platform.post_message_fn := print_endline
+  end;
   let invoke = function
+    | Wire.Array
+        [ Wire.String ("thread-api/db-sync-prepare-user-rsa-keys" as name); Wire.Array args ]
+      when interactive ->
+        E.catch (Dispatcher.invoke name args)
+          (fun error -> E.pure (Dispatcher.encode_error name error))
     | Wire.Array
         [ Wire.String (("thread-api/ensure-id&access-token"
                         | "thread-api/db-sync-list-remote-graphs") as name)
-        ; Wire.Array args ] ->
-        Dispatcher.invoke name args
+        ; Wire.Array args ] when not interactive ->
+        E.timeout (Dispatcher.invoke name args) 10000.
     | _ -> E.pure Wire.Nil
   in
   let rec serve () =
-    match input_line stdin with
+    match read_frame () with
     | exception End_of_file -> ()
-    | line ->
-        let request = Transit_codec.of_string line in
+    | request ->
+        (* Only the reply reader uses stdin until the one-shot keys worker
+           exits. The worker's existing UI-request timer still runs. *)
+        if interactive then ignore (Thread.create read_ui_replies ());
         let ready = Semaphore.Binary.make false in
         let result = ref Wire.Nil in
         let complete value =
           result := value;
           Semaphore.Binary.release ready
         in
-        E.on_any
-          (E.timeout (invoke request) 10000.)
-          complete (fun _ -> complete Wire.Nil);
-        Semaphore.Binary.acquire ready;
-        print_endline (Transit_codec.to_string !result);
-        serve ()
+        let respond () =
+          E.on_any (invoke request) complete (fun _ -> complete Wire.Nil);
+          Semaphore.Binary.acquire ready;
+          print_endline (Transit_codec.to_string !result)
+        in
+        match keys_root with
+        | None -> respond (); serve ()
+        | Some root ->
+            (* Native windows have separate processes. Keep the lock through the
+               initial server check, password prompt, and upload so the next
+               worker discovers the existing key pair. Keep the file in place
+               so a waiting worker and a new worker always lock the same inode. *)
+            let path = Filename.concat root ".account-keys.lock" in
+            let fd = Unix.openfile path [Unix.O_CREAT; Unix.O_RDWR; Unix.O_CLOEXEC] 0o600 in
+            Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+              Unix.lockf fd Unix.F_LOCK 1;
+              respond ())
   in
   serve ()
 
 let () =
-  if Array.length Sys.argv = 2 && Sys.argv.(1) = "--account-auth"
-  then (run_account_auth (); exit 0);
+  (match Array.to_list Sys.argv with
+   | [_; "--account-auth"] -> run_account_auth None; exit 0
+   | [_; "--account-keys"; root] -> run_account_auth (Some root); exit 0
+   | _ -> ());
   Sync_state.graph_access := { run = with_graph_access };
   (* parse_argv expects JS argv ([runtime, script, ...args]); native
      argv only has the executable name, so pad one slot. *)
