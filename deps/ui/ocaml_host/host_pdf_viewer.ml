@@ -103,7 +103,7 @@ type viewer_state = {
   page_keys : Keymap_data.chord;
   page_sizes : (int, float * float) Hashtbl.t;
   mutable rendered_scale : float;
-  mutable pending_wheel_scale : (string * string) option;
+  mutable pending_scale : (string * string) option;
   mutable last_jump : int option;
   mutable highlight_flash : highlight_flash option;
   mutable search : search option;
@@ -273,7 +273,7 @@ let state_for id attrs =
           drag = None; menu = None; selection = None; settings_open = false; key; page_count;
           document; page_keys = Keymap_data.chord ();
           page_request = attrs.page_request; scroll_page = None; page_sizes = Hashtbl.create 16;
-          rendered_scale = 0.; pending_wheel_scale = None; last_jump = None;
+          rendered_scale = 0.; pending_scale = None; last_jump = None;
           highlight_flash = None;
           search = None; search_job = None; last_command = None; reveal = None;
           panel_bounds = None; toolbar_layout = (None, []) }
@@ -290,15 +290,18 @@ let numeric_scale value =
 let min_zoom_scale = 0.05
 let max_zoom_scale = 5.
 
-(* Multiple SDL events can arrive before the app echoes pdf-scale in attrs.
-   Use the latest requested scale for geometry throughout that burst. *)
+(* Use the requested scale for geometry while the app echoes pdf-scale. *)
 let zoom_attrs state attrs =
-  match state.pending_wheel_scale with
+  match state.pending_scale with
   | Some (previous, next) when attrs.scale_text = previous ->
       { attrs with scale_text = next }
   | _ ->
-      state.pending_wheel_scale <- None;
+      state.pending_scale <- None;
       attrs
+
+let request_scale id state attrs scale_text =
+  state.pending_scale <- Some (attrs.scale_text, scale_text);
+  emit_fields id attrs "pdf-scale" [ "scale", `String scale_text ]
 
 let logical ctx value = value *. ctx.Lui_paint.scale
 
@@ -551,8 +554,7 @@ let zoom_at_pointer id attrs current_attrs state geom ~x ~y ~dy =
       normalize_scroll state scaled geom;
       let pages = pages_in_view state scaled geom in
       remember_anchor_scale state scaled geom;
-      state.pending_wheel_scale <- Some (attrs.scale_text, scale_text);
-      emit_fields id attrs "pdf-scale" [ "scale", `String scale_text ];
+      request_scale id state attrs scale_text;
       report_viewport_page id state scaled geom.content pages
     end) nearest
 
@@ -2140,7 +2142,7 @@ let hit_button ctx attrs frame x y =
 let change_scale attrs current_fit delta =
   let current = Option.value (numeric_scale attrs.scale_text) ~default:current_fit in
   let next = clamp_scale (current *. delta) in
-  Printf.sprintf "\"scale\":\"%.2f\"" next
+  Printf.sprintf "%.2f" next
 
 let master_rect_json page x1 y1 x2 y2 =
   Printf.sprintf
@@ -2368,16 +2370,15 @@ let toggle_panel ?return_focus id attrs ctx frame panel =
   emit_fields id attrs "pdf-panel"
     ([ "name", `String panel; "bookmarks", `List bookmarks ] @ focus @ panel_bounds_fields bounds)
 
-let run_find_or_zoom ?return_focus store id attrs state ctx frame geom = function
+let run_find_or_zoom ?return_focus id attrs state ctx frame geom = function
   | "search" -> toggle_panel ?return_focus id attrs ctx frame "search"
   | ("zoom-in" | "zoom-out") as name ->
       let delta = if name = "zoom-in" then 1.1 else 1. /. 1.1 in
-      let fit = page_scale state attrs geom (current_page state attrs) in
-      state.pending_wheel_scale <- None;
-      emit store id "pdf-scale" [ change_scale attrs fit delta ]
+      let current = zoom_attrs state attrs in
+      let fit = page_scale state current geom (current_page state current) in
+      request_scale id state attrs (change_scale current fit delta)
   | "auto-fit" ->
-      state.pending_wheel_scale <- None;
-      emit store id "pdf-scale" [ "\"scale\":\"auto\"" ]
+      request_scale id state attrs "auto"
   | _ -> ()
 
 let activate_toolbar_action ~repaint store ~scale ~frame ~node_id:id ~instance ~trigger name =
@@ -2393,8 +2394,7 @@ let activate_toolbar_action ~repaint store ~scale ~frame ~node_id:id ~instance ~
       else if state.settings_open then state.settings_open <- false
       else begin
         let ctx = pdf_context scale frame in
-        let attrs = zoom_attrs state attrs in
-        run_find_or_zoom ~return_focus:trigger store id attrs state ctx frame (geometry ctx attrs frame) name
+        run_find_or_zoom ~return_focus:trigger id attrs state ctx frame (geometry ctx attrs frame) name
       end;
       repaint id
   | _ -> ()
@@ -2600,8 +2600,8 @@ let handle_input store ~scale ~rect_of ~hit_path input =
               result := true;
               (match attrs_of store id with
                | None -> ()
-               | Some attrs ->
-                   let attrs = zoom_attrs state attrs in
+               | Some raw_attrs ->
+                   let attrs = zoom_attrs state raw_attrs in
                    let frame = rect_of id in
                    let host_ctx = pdf_context scale frame in
                    let geom = geometry host_ctx attrs frame in
@@ -2665,7 +2665,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                        | Some ("outline", _) ->
                            toggle_panel id attrs host_ctx frame "outline"
                        | Some (("search" | "zoom-in" | "zoom-out" | "auto-fit") as action, _) ->
-                           run_find_or_zoom store id attrs state host_ctx frame geom action
+                           run_find_or_zoom id raw_attrs state host_ctx frame geom action
                        | Some ("annots", _) -> emit store id "pdf-annots" []
                        | Some ("highlight", _) ->
                            emit store id "pdf-mode"
