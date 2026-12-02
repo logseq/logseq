@@ -4802,8 +4802,8 @@ let () =
       | Some block when sole_ax_link block = Some node.id -> ax_block_edit_data block.id
       | _ -> None
   in
-  let ax_pure_link_ids () =
-    Lui_a11y.flatten a11y |> List.filter_map (fun (node : Lui_a11y.node_a11y) ->
+  let ax_pure_link_ids nodes =
+    nodes |> List.filter_map (fun (node : Lui_a11y.node_a11y) ->
       if is_ax_block_content node.id && not node.state.focusable
          && Option.is_some (ax_block_edit_data node.id)
       then sole_ax_link node
@@ -4957,6 +4957,24 @@ let () =
   let visible_press_rect id =
     Option.value (linux_ax_rect id) ~default:Rects.zero
   in
+  let show_ax_block_menu (node : Lui_a11y.node_a11y) =
+    if not (ax_show_menu node) || !dom_buttons <> 0 || Keyboard_capture.active ()
+       || Ui.modal_scope ui store <> None || (Ui.ime ui).Lui_ime.marked_text <> ""
+    then false
+    else begin
+      reveal_ax_node node.id;
+      populate_rects ();
+      let r = visible_press_rect node.id in
+      if Lui_scene.rect_empty r then false
+      else begin
+        let scale = !scale_cell in
+        emit_dom_context_menu node.id ~mods:(Native_window.mods_of_keymod 0)
+          ~x:((r.x +. r.w /. 2.) /. scale)
+          ~y:((r.y +. r.h /. 2.) /. scale);
+        true
+      end
+    end
+  in
   let linux_block_edit_target (node : Lui_a11y.node_a11y) =
     match node.name with
     | Some name when String.trim name <> "" && name <> "\u{200b}" ->
@@ -5006,14 +5024,28 @@ let () =
       true
     | _ -> false
   in
-  let linux_link_actions_key = ref None in
-  let linux_link_actions () =
-    let label = I18n.t "editor/edit-block" in
-    let key = Lui_store.revision store, label in
-    if !linux_link_actions_key = Some key then None
+  let edit_block_action = "edit-block" and show_menu_action = "show-menu" in
+  let linux_custom_actions_key = ref None in
+  let linux_custom_actions ~visibility_changed () =
+    let edit_label = I18n.t "editor/edit-block" in
+    let show_menu_label = I18n.t "editor/show-block-menu" in
+    let key = Lui_store.revision store, edit_label, show_menu_label in
+    if visibility_changed = [] && !linux_custom_actions_key = Some key then None
     else begin
-      linux_link_actions_key := Some key;
-      Some (label, List.filter ax_link_is_editable (ax_pure_link_ids ()))
+      linux_custom_actions_key := Some key;
+      let custom name label : Lui_ax_linux.custom_action =
+        { action = { name; description = label }; localized_name = label }
+      in
+      let edit = custom edit_block_action edit_label in
+      let show_menu = custom show_menu_action show_menu_label in
+      let nodes = Lui_a11y.flatten a11y in
+      let editable_links =
+        ax_pure_link_ids nodes |> List.filter ax_link_is_editable |> Ids.of_list
+      in
+      Some (List.filter_map (fun (node : Lui_a11y.node_a11y) ->
+        let actions = if ax_show_menu node then [show_menu] else [] in
+        let actions = if Ids.mem node.id editable_links then edit :: actions else actions in
+        if actions = [] then None else Some (node.id, actions)) nodes)
     end
   in
   let linux_a11y =
@@ -5025,8 +5057,10 @@ let () =
       ~press:(fun (node : Lui_a11y.node_a11y) ->
         if node.role = Link then press_ax_node ~link:true ~bounds:visible_press_rect node.id
         else linux_enter_block_editor linux_block_edit_target node)
-      ~edit_link:(fun (node : Lui_a11y.node_a11y) ->
-        ax_link_is_editable node.id && linux_enter_block_editor ax_link_edit_target node)
+      ~custom_action:(fun (node : Lui_a11y.node_a11y) action ->
+        if action = edit_block_action then
+          ax_link_is_editable node.id && linux_enter_block_editor ax_link_edit_target node
+        else action = show_menu_action && show_ax_block_menu node)
       ~focus:(fun id ->
         if !window_has_focus then begin
           Ui.set_focused ~kbd:true ui store id;
@@ -5191,7 +5225,7 @@ let () =
          retained AX records. Refresh on store updates as well. *)
       if changed <> [] || !ax_edit_action_key <> Some edit_action_key then begin
         ax_edit_action_key := Some edit_action_key;
-        let ids = ax_pure_link_ids () in
+        let ids = ax_pure_link_ids (Lui_a11y.flatten a11y) in
         let actions = List.map (fun id -> id, edit_label) in
         Option.iter (fun (bridge, _) ->
           publish_accessibility (fun () -> Lui_ax.set_custom_actions bridge (actions ids))) ax_bridge;
@@ -5281,19 +5315,7 @@ let () =
       match Lui_a11y.find a11y id with
       | Some node when Ui.accepts_accessibility_input ui store id && visible id ->
         (match action with
-         | Lui_ax.Show_menu ->
-           if ax_show_menu node && !dom_buttons = 0 && not (Keyboard_capture.active ())
-              && Ui.modal_scope ui store = None
-              && (Ui.ime ui).Lui_ime.marked_text = "" then begin
-             reveal id;
-             populate_rects ();
-             let r = visible_press_rect id in
-             if not (Lui_scene.rect_empty r) then
-               let scale = !scale_cell in
-               emit_dom_context_menu id ~mods
-                 ~x:((r.x +. r.w /. 2.) /. scale)
-                 ~y:((r.y +. r.h /. 2.) /. scale)
-           end
+         | Lui_ax.Show_menu -> ignore (show_ax_block_menu node)
          | Lui_ax.Custom_action ->
            if not Sys.win32 || ax_link_is_editable id then
              Option.iter (enter_editor id) (ax_link_edit_target node)
@@ -5946,6 +5968,10 @@ let () =
         modal, modal_visibility_changes modal
       else None, []
     in
+    let visibility_changed = match ax_bridge, ax_window with
+      | None, None -> List.rev_append modal_changes (take_fitting_visibility_changes ())
+      | _ -> []
+    in
     Host_platform.Accessibility.pump linux_a11y
       ~focused:(fun () ->
         (* Resolve against the synced tree so a newly exposed dialog can
@@ -5953,10 +5979,8 @@ let () =
         match linux_modal with
         | Some id when native_has_focus && not (Lui_a11y.mem a11y keyboard_focus) -> id
         | _ -> keyboard_focus)
-      ~visibility_changed:(match ax_bridge, ax_window with
-        | None, None -> List.rev_append modal_changes (take_fitting_visibility_changes ())
-        | _ -> [])
-      ~link_actions:linux_link_actions
+      ~visibility_changed
+      ~custom_actions:(linux_custom_actions ~visibility_changed)
       ~editor:(fun () ->
         Option.map (fun model -> keyboard_focus, linux_editor_snapshot keyboard_focus model)
           (linux_editor_model keyboard_focus));

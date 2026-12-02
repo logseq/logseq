@@ -44,8 +44,8 @@ end
 
 module Accessibility = struct
   let start ~ui:_ ~store:_ ~tree:_ ~dispatch:_ ~focus:_ ~pressable:_ ~press:_
-      ~edit_link:_ ~edit:_ ~rect:_ ~scale:_ ~window:_ = ()
+      ~custom_action:_ ~edit:_ ~rect:_ ~scale:_ ~window:_ = ()
   let active () = false
-  let pump () ~focused:_ ~editor:_ ~link_actions:_ ~visibility_changed:_ = ()
+  let pump () ~focused:_ ~editor:_ ~custom_actions:_ ~visibility_changed:_ = ()
   let dispose _ = ()
 end

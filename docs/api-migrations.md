@@ -21,6 +21,15 @@ headings as accessible names through the shared dialog label property.
 When Settings is opened from the More menu, closing Settings restores
 keyboard and AT-SPI focus to the More button while it is available.
 
+## Linux block context menu accessibility
+
+AT-SPI exposes a `show-menu` action with the localized label **Show block
+menu** on links inside a block outside modal content. For example, invoking
+it on a page reference opens the same block context menu as right-clicking
+the reference. The existing link activation and standalone **Edit block**
+actions retain their order. Clients can discover `show-menu` through
+`GetActions` and invoke it with `DoAction`.
+
 ## macOS modal accessibility
 
 While a native SDL modal is open, the AppKit tree exposes the active dialog
