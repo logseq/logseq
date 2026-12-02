@@ -2,7 +2,8 @@
 
 ## macOS contextual menu on block links
 
-Rendered links inside native blocks expose the AppKit `AXShowMenu` action.
+Rendered links inside native blocks and hover previews expose the AppKit
+`AXShowMenu` action.
 For example, VoiceOver's Control+Option+Shift+M opens the same block menu as
 right-clicking a rendered page reference.
 

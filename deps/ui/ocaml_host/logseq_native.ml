@@ -4652,9 +4652,7 @@ let () =
   let ax_pressable node = Option.is_some (ax_edit_target node) in
   let ax_show_menu (node : Lui_a11y.node_a11y) =
     node.role = Link
-    && Option.exists (fun (block : Lui_a11y.node_a11y) ->
-         Option.is_some (ax_block_edit_data block.id))
-         (Option.bind node.parent find_ax_block_content)
+    && Option.is_some (Option.bind node.parent find_ax_block_content)
   in
   let ax_frames = Hashtbl.create 64 in
   let ax_frame id = Option.value (Hashtbl.find_opt ax_frames id) ~default:Rects.zero in
