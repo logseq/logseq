@@ -1943,6 +1943,12 @@ both an account present at mount and sign-in after mount. The action stays hidde
 while the list is pending, after an initial failure, and when a same-name row
 arrives. A subsequent successful empty list restores the action.
 
+### Local actions on All Graphs cloud rows
+
+All Graphs matches master by updating the local actions on a cloud graph row
+when the local copy is added or removed. A mounted macOS host probe verified
+both transitions while the cloud refresh returned HTTP 503.
+
 ## 4. Not live-tested
 
 | Surface | Coverage boundary |

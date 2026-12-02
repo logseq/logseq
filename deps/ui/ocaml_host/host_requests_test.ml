@@ -12196,7 +12196,7 @@ let () = with_test_entry (fun () ->
   let app = Lui_app.create backend model (fun current () -> current) (fun _ models _ ->
     Lui_elements.column
       [ Graphs_view.graph_row local models;
-        Graphs_view.remote_row
+        Graphs_view.remote_row models
           {name = "Downloaded"; uuid = "downloaded"; role = "manager";
            ready = true; e2ee = false} ]) in
   Fun.protect ~finally:(fun () ->
