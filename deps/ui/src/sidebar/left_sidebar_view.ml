@@ -241,7 +241,7 @@ let repos_menu_content st ((m : Model.t), transfer) : t =
     if Rtc_flows.logged_in () then
       let local_names = List.map Graphs_view.short_name m.Model.repos in
       List.filter
-        (fun (n, _, _, _) -> not (List.mem n local_names))
+        (fun (graph : Graphs_ops.remote_graph) -> not (List.mem graph.name local_names))
         !Graphs_ops.remote_graphs
     else []
   in
@@ -259,18 +259,19 @@ let repos_menu_content st ((m : Model.t), transfer) : t =
         ignore (Graphs_ops.navigate_journal repo))
       ()
   in
-  let remote_item (n, uuid, e2ee, _role) =
+  let remote_item ({name; uuid; e2ee; ready; _} : Graphs_ops.remote_graph) =
     let label =
-      if transfer = Some (Graphs_ops.Downloading uuid) then
-        n ^ " · " ^ I18n.t "graph/downloading"
-      else n
+      if not ready then name ^ " · " ^ I18n.t "graph/preparing"
+      else if transfer = Some (Graphs_ops.Downloading uuid) then
+        name ^ " · " ^ I18n.t "graph/downloading"
+      else name
     in
     Menu_item.el ~key:("rr-" ^ uuid) ~cls:Menu_item.graphs_cls ~label
-      ~disabled:(Option.is_some transfer)
+      ~disabled:(not ready || Option.is_some transfer)
       ~after:[ icon_ ~size:18 (if e2ee then "lock" else "cloud") ]
       ~on_click:(fun () ->
         close ();
-        ignore (Graphs_ops.download_remote ~name:n ~uuid ~e2ee))
+        ignore (Graphs_ops.download_remote ~name ~uuid ~e2ee))
       ()
   in
   let action key label icn act =

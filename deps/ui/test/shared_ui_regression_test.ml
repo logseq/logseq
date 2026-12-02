@@ -1699,7 +1699,8 @@ let run_views ~registry ~profile ~finish =
     let model = {Model.initial with repo = Some (Graph.full_graph_name "Recent")} in
     Ui_services.storage_remove "id-token";
     Ui_services.storage_set "sync-server-url" "https://sync.invalid";
-    Graphs_ops.remote_graphs := ["Recent", "remote-uuid", false, "manager"];
+    Graphs_ops.remote_graphs :=
+      [{name = "Recent"; uuid = "remote-uuid"; e2ee = false; role = "manager"; ready = true}];
     Rtc_flows.db_rtc_uuid := Some "remote-uuid";
     check "Signed-out recent highlights do not mount their controls"
       (not (Chrome.recent_controls_visible model));

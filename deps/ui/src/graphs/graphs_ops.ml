@@ -91,11 +91,14 @@ let already_exists name =
   let repo = Graph.full_graph_name name in
   Hashtbl.mem importing_file_graphs repo || List.mem repo (repos ())
 
-(* remote graphs known to the sync server:
-   (name-without-prefix, uuid, e2ee?, role) — role is the caller's
-   graph_members role ("manager" | "member"), cljs
-   :graph<->user-user-type *)
-let remote_graphs : (string * string * bool * string) list ref = ref []
+type remote_graph =
+  { name : string
+  ; uuid : string
+  ; e2ee : bool
+  ; role : string
+  ; ready : bool }
+
+let remote_graphs : remote_graph list ref = ref []
 
 let list_remote_graphs () =
   (* the sync server rejects list-remote-graphs without a token — skip
@@ -126,7 +129,8 @@ let list_remote_graphs () =
             in
             let role =
               Option.value (Wire.map_get_string g "role") ~default:"" in
-            Some (name, id, e2ee, role)
+            let ready = Wire.get g "graph-ready-for-use?" <> Some (Wire.Bool false) in
+            Some {name; uuid = id; e2ee; role; ready}
         | _ -> None)
       entries;
   Js.Promise.resolve !remote_graphs)

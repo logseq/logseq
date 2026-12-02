@@ -17,9 +17,7 @@ let short_name repo =
 (* remote graphs live outside the model (the Graphs_ops.remote_graphs
    ref), so the view mirrors them in a signal populated on mount and
    refreshed after ops; local repos arrive through the model signal *)
-type remote_graph = string * string * bool * string
-
-let remote_st_ref : remote_graph list Signal.state option ref = ref None
+let remote_st_ref : Graphs_ops.remote_graph list Signal.state option ref = ref None
 
 let remote_st ctx =
   match !remote_st_ref with
@@ -109,7 +107,7 @@ let graph_row repo : t =
        local, non-remote graph that is currently open, logged in +
        rtc-group *)
     let remote_names =
-      List.map (fun (n, _, _, _) -> n) !Graphs_ops.remote_graphs
+      List.map (fun (graph : Graphs_ops.remote_graph) -> graph.name) !Graphs_ops.remote_graphs
     in
     if
       Rtc_flows.logged_in () && Rtc_flows.rtc_group ()
@@ -168,7 +166,7 @@ let graph_row repo : t =
 
 (* cljs remote row — e2e: (.last (w/-query "div[data-testid='logseq_db_<n>']
    span:has-text('<n>')")) clicks the remote row to download+switch *)
-let remote_row (name, uuid, e2ee, role) : t =
+let remote_row ({name; uuid; e2ee; role; ready} : Graphs_ops.remote_graph) : t =
  Lui_elements.scoped (fun ctx ->
   let local_repo = Graph.full_graph_name name in
   let transfer = Graphs_ops.transfer_signal ~scheduler:ctx.ui_scheduler in
@@ -240,7 +238,7 @@ let remote_row (name, uuid, e2ee, role) : t =
         ([ row ~key:("rrt-" ^ uuid) ~gap:4 ~cross:`center
             [ text ~key:("rrn-" ^ uuid)
                 ~foreground:"var(--lx-accent-11)"
-                ~data_attrs:[ ("style", "cursor:pointer") ]
+                ~data_attrs:(if local || ready then [ ("style", "cursor:pointer") ] else [])
                 ~value:name
                 ~on_press:(fun _ ->
                   (* cljs: clicking a merged remote row with a local
@@ -248,7 +246,7 @@ let remote_row (name, uuid, e2ee, role) : t =
                   let repo = Graph.full_graph_name name in
                   if List.mem repo (Graphs_ops.repos ()) then
                     ignore (Graphs_ops.navigate_journal repo)
-                  else if Option.is_none !Graphs_ops.active_transfer then
+                  else if ready && Option.is_none !Graphs_ops.active_transfer then
                     ignore (Graphs_ops.download_remote ~name ~uuid ~e2ee))
                 []
             ; (* cljs repos-cp: strong.px-1 > ui/icon lock (e2ee) |
@@ -256,7 +254,8 @@ let remote_row (name, uuid, e2ee, role) : t =
               icon ~key:("rri-" ^ uuid)
                 ~name:(Icons.name_ref (if e2ee then "lock" else "cloud"))
                 ~point_size:14 []
-            ; reactive (function
+            ; if not ready then text ~value:(T.t "graph/preparing") []
+              else reactive (function
                 | Some (Graphs_ops.Downloading selected) when selected = uuid ->
                     text ~value:(T.t "graph/downloading") []
                 | _ -> Logseq_el.nothing) transfer
@@ -300,7 +299,8 @@ let remote_section graphs : t =
 
 let remote_sections remote_sig =
   reactive (fun graphs ->
-    let owned, shared = List.partition (fun (_, _, _, role) -> role = "manager") graphs in
+    let owned, shared = List.partition (fun (graph : Graphs_ops.remote_graph) ->
+        graph.role = "manager") graphs in
     column
       ((if owned = [] then [] else [remote_section owned])
        @ if shared = [] then [] else
@@ -317,7 +317,7 @@ let view (ms : Model.t Signal.signal) : t =
      combine-local-&-remote-graphs merges by :url so a downloaded
      remote renders once, under Remote graphs *)
   let local_repos (m : Model.t) remote =
-    let remote_names = List.map (fun (n, _, _, _) -> n) remote in
+    let remote_names = List.map (fun (graph : Graphs_ops.remote_graph) -> graph.name) remote in
     let repos = List.filter
       (fun r -> not (List.mem (short_name r) remote_names))
       m.Model.repos
