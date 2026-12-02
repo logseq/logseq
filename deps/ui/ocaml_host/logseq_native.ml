@@ -202,8 +202,6 @@ module Host_media = struct
   let cleartext_macos_audio ~is_video source =
     not is_video && Asset_dom.cleartext_macos_audio source
 
-  let use_webview = Asset_dom.media_uses_webview
-
   let http_video_active store id =
     Lui_store.string_prop store id "http-video-fallback" = Some "active"
 
@@ -212,7 +210,11 @@ module Host_media = struct
 
   let video_uses_webview store id source =
     local_video_active store id
-    || (use_webview ~is_video:true source && not (http_video_active store id))
+    || (Asset_dom.video_uses_webview source && not (http_video_active store id))
+
+  let audio_uses_webview store id source =
+    let http_webm_audio = Lui_store.bool_prop store id "http-webm-audio" in
+    Asset_dom.audio_uses_webview ~http_webm_audio source
 
   let is_mp4_container path =
     (* Pass only a media container to WebKit's local document loader. *)
@@ -683,8 +685,9 @@ module Host_media = struct
     else paint true ctx store node frame
 
   let paint_audio webviews ctx store node frame =
-    let source = media_src store (Lui_store.node_id node) in
-    if use_webview ~is_video:false source then
+    let id = Lui_store.node_id node in
+    let source = media_src store id in
+    if audio_uses_webview store id source then
       Host_webviews.paint_audio webviews source ctx store node frame
     else paint false ctx store node frame
 
@@ -828,7 +831,7 @@ module Host_media = struct
         | id :: _ when Lui_store.kind store id = "extension:logseq-video"
                        && not (video_uses_webview store id (media_src store id)) -> Some id
         | id :: _ when Lui_store.kind store id = "extension:logseq-audio"
-                       && not (use_webview ~is_video:false (media_src store id)) -> Some id
+                       && not (audio_uses_webview store id (media_src store id)) -> Some id
         | _ :: rest -> find rest
         | [] -> None
       in
@@ -1952,8 +1955,13 @@ let () =
         Lui_paint.register_extension ~identifier:("logseq-" ^ tag)
           { Lui_paint.paint = paint_raw_text })
     Logseq_el.tags;
+  let repaint_pdf id =
+    Option.iter (fun host ->
+      Lui_host.note_paint host id;
+      host_req_repaint := true) !host_cell
+  in
   Lui_paint.register_extension ~identifier:"logseq-pdf"
-    { Lui_paint.paint = Host_pdf_viewer.paint };
+    { Lui_paint.paint = Host_pdf_viewer.paint ~repaint:repaint_pdf };
   Lui_paint.register_extension ~identifier:"logseq-video"
     { Lui_paint.paint = Host_media.paint_video webviews };
   Lui_paint.register_extension ~identifier:"logseq-audio"
@@ -1961,8 +1969,8 @@ let () =
   Asset_dom.on_native_media_control := (fun id action ->
     if not (Host_webviews.keyboard_media_control webviews id action) then
       Host_media.keyboard_control id action);
-  Asset_dom.on_native_media_mute := (fun id source action on_muted ->
-    if Asset_dom.macos_webview_media ~is_video:false source then
+  Asset_dom.on_native_media_mute := (fun ~webkit_audio id source action on_muted ->
+    if webkit_audio then
       Host_webviews.mute_audio_control webviews id source action on_muted
     else
       Option.iter on_muted (Host_media.mute_control id source action));
@@ -2934,6 +2942,30 @@ let () =
     | id :: _ -> id
     | [] -> dom_root ()
   in
+  (* Give backdrop presses to the active modal, even with a child popup
+     above it. The modal also owns the release so it cannot click through. *)
+  let backdrop_pressed = ref false in
+  let consume_backdrop_input = function
+    | Input.Button_down (x, y, Input.Left, _, _) when Ui.overlay_top ui <> 0 ->
+        let backdrop =
+          match Lui_overlay.top_scan ~modal_only:true ~fit_hidden:fit_child_hidden
+                  store ~open_menu:(Ui.open_menu ui) with
+          | Some (modal, _, _)
+            when Lui_query.data_attr store modal "data-dismiss-on-backdrop" = Some "true"
+                 && (match dom_hit_path ~x ~y () with
+                     | target :: _ -> not (Lui_query.in_scope store ~scope:modal target)
+                     | [] -> true) ->
+              Some modal
+          | _ -> None
+        in
+        backdrop_pressed := Option.is_some backdrop;
+        Option.iter (fun modal -> apply_action (Dispatch (Lui_protocol.Dismiss modal))) backdrop;
+        !backdrop_pressed
+    | Input.Button_up (_, _, Input.Left, _) when !backdrop_pressed ->
+        backdrop_pressed := false;
+        true
+    | _ -> false
+  in
   (* DOM `buttons` bitmask: 1 primary, 2 secondary, 4 auxiliary. SDL
      button numbers are 1 left, 2 middle, 3 right while DOM is 0 left,
      1 middle, 2 right — map through Input.mouse_button. *)
@@ -2964,11 +2996,11 @@ let () =
     ; ("buttons", string_of_int buttons) ]
     @ mods_fields mods @ extra
   in
-  let click_after_title ~node ~x ~y =
-    let has_class id cls =
-      Option.exists (fun classes -> List.mem cls (String.split_on_char ' ' classes))
-        (Lui_store.string_prop store id "style-class")
-    in
+  let has_class id cls =
+    Option.exists (fun classes -> List.mem cls (String.split_on_char ' ' classes))
+      (Lui_store.string_prop store id "style-class")
+  in
+  let title_of_hit node =
     let rec find_title child =
       let id = Lui_store.node_id child in
       if has_class id "block-title-wrap" then Some id
@@ -2980,12 +3012,16 @@ let () =
         List.find_map find_title (Lui_store.children store id)
       else Option.bind (Lui_store.parent store id) title_of_hit
     in
+    title_of_hit node
+  in
+  let click_after_title ~node ~x ~y =
     Option.exists (fun id ->
          let r = shifted_rect id in
          let x = x *. !scale_cell and y = y *. !scale_cell in
          (* A wrapped text node's bounds can cover blank space on a
             shorter row. Use the painted final line for that hit. *)
-         match Text_engine.wrapped_title_end_hit text_engine id r ~x ~y with
+         match Text_engine.wrapped_title_end_hit text_engine id r
+                 ~rect_of:shifted_layout_rect ~x ~y with
          | Some hit -> hit
          | None ->
              (* Native display math can split one source line into
@@ -3003,7 +3039,7 @@ let () =
     dom_down_clicks := clicks;
     dom_buttons := !dom_buttons lor dom_button_bit btn;
     let button = Input.button_to_int btn in
-    let math_hit =
+    let read_hit =
       if btn <> Input.Left || not (Lui_store.mem store node) then []
       else
         let scale = !scale_cell in
@@ -3016,11 +3052,19 @@ let () =
             ; "mathSourceOccurrence", string_of_int occurrence
             ; "mathSourceCount", string_of_int count
             ; "mathSourceOffset", string_of_int offset ]
-        | None -> []
+        | None ->
+            let source_offset =
+              Option.bind (title_of_hit node) (fun title ->
+                Text_engine.wrapped_title_text_hit text_engine
+                  ~title ~title_rect:(shifted_rect title) ~node ~rect:(shifted_rect node)
+                  ~x:(x *. scale) ~y:(y *. scale)) in
+            (match source_offset with
+             | Some offset -> [ "readSourceOffset", string_of_int offset ]
+             | None -> [])
     in
     emit_dom "mousedown" node
       (pointer_fields ~x ~y ~button ~buttons:!dom_buttons ~mods
-         ~extra:(("detail", string_of_int clicks) :: math_hit));
+         ~extra:(("detail", string_of_int clicks) :: read_hit));
     emit_dom "pointerdown" node
       (pointer_fields ~x ~y ~button ~buttons:!dom_buttons ~mods
          ~extra:[ ("detail", "0") ])
@@ -3441,6 +3485,11 @@ let () =
     let windows_clipboard_insert =
       Sys.win32 && block_editor && key_name = "Insert"
     in
+    let windows_shift_delete =
+      Sys.win32 && down && not recording && block_editor && key = Input.Delete
+      && mods.Input.shift && not (mods.Input.ctrl || mods.Input.meta || mods.Input.alt)
+      && (Ui.ime ui).Lui_ime.marked_text = ""
+    in
     let clipboard_action =
       if not down || recording || repeat || mods.Input.alt then None
       else if primary_shortcut && not mods.Input.shift then
@@ -3459,6 +3508,7 @@ let () =
       else if windows_clipboard_insert && mods.Input.shift
               && not (mods.Input.ctrl || mods.Input.meta)
       then Some `Paste
+      else if windows_shift_delete then Some `Cut
       else None
     in
     (* A bound copy/cut command may already claim the clipboard on keydown.
@@ -3481,7 +3531,7 @@ let () =
            (Lui_store.string_prop store target "url")
     in
     begin
-      let prevented = if down && not recording && block_editor
+      let prevented = if down && not recording && block_editor && not windows_shift_delete
       then begin
         dbg "editor key %s" key_name;
         let values = String.concat ""
@@ -3497,10 +3547,14 @@ let () =
         if before_default then on_component_input ();
         windows_clipboard_insert && prevented
       end
-      else if before_default || check_clipboard_keydown || activate_external_link then begin
+      else if before_default || check_clipboard_keydown || activate_external_link
+              || windows_shift_delete then begin
+        (* Shift+Delete uses the cut default. Dispatch its keydown without
+           sending Delete to the editor conduit, which would remove the
+           selection before the cut handler could copy it. *)
         let cmdk_owned = before_default && cmdk_activation key in
         let body =
-          if before_default then dom_payload target fields
+          if before_default || windows_shift_delete then dom_payload target fields
           else dom_event_body target fields in
         let prevented, patches =
           Native_embed.document_event (if down then "keydown" else "keyup")
@@ -4075,17 +4129,21 @@ let () =
           let input = Input.Button_down (x, y, b, clicks, nomods) in
           note_input input;
           if b = Input.Left then Native_window.hold_pointer text_input true;
-          apply_actions (handle_input input);
-          on_dom_button_down ~x ~y ~btn:b
-            ~clicks ~mods:(Native_window.current_modifiers input_state)
+          if not (consume_backdrop_input input) then begin
+            apply_actions (handle_input input);
+            on_dom_button_down ~x ~y ~btn:b
+              ~clicks ~mods:(Native_window.current_modifiers input_state)
+          end
       | `bup (window_x, window_y, b) ->
           let x = window_to_layout window_x and y = window_to_layout window_y in
           let input = Input.Button_up (x, y, b, nomods) in
           note_input input;
           if b = Input.Left then Native_window.hold_pointer text_input false;
-          apply_actions (handle_input input);
-          on_dom_button_up ~x ~y ~btn:b
-            ~mods:(Native_window.current_modifiers input_state)
+          if not (consume_backdrop_input input) then begin
+            apply_actions (handle_input input);
+            on_dom_button_up ~x ~y ~btn:b
+              ~mods:(Native_window.current_modifiers input_state)
+          end
       | `wheel (dx, dy) ->
           let input = Input.Wheel (dx, dy) in
           note_input input;
@@ -4302,6 +4360,7 @@ let () =
            Option.iter (fun (_, scroll, _) -> set_window_thumb scroll None) !window_thumb;
            Host_requests.reset_editor_pointer editor_pointer;
            fold_press := None;
+           backdrop_pressed := false;
            (* A button-up outside the window never reaches us — release
               the text-input hold or wanted stays ignored forever. Window
               listeners use the same DOM blur contract as the web host to
@@ -4358,6 +4417,7 @@ let () =
              (handle_input (Input.Resize (w, h)))
          | Some (Input.Resize _) -> ()
          | Some _ when !component_input -> ()
+         | Some input when consume_backdrop_input input -> on_component_input ()
          | Some input ->
            let page_dir =
              match input with
@@ -4509,10 +4569,9 @@ let () =
   Ui.set_content_rect ui engine_rect;
   let module Ids = Host_interaction.Node_ids in
   let ax_modal_hidden = ref Ids.empty in
-  let modal_visibility_changes () =
+  let modal_visibility_changes modal =
     let hidden =
-      if Ui.overlay_top ui = 0 then Ids.empty
-      else match Ui.modal_scope ui store with
+      match modal with
       | None -> Ids.empty
       | Some modal ->
         (* Keep the structural paths to the active modal and any popovers
@@ -4548,9 +4607,9 @@ let () =
   let a11y =
     Lui_a11y.of_store store ~hidden:(fun id ->
       fit_child_hidden id
+      || Ids.mem id !ax_modal_hidden
       || (Host_platform.is_macos
-          && (Ids.mem id !ax_modal_hidden
-              || Lui_overlay.menu_hidden store ~open_menu:(Ui.open_menu ui) id)))
+          && Lui_overlay.menu_hidden store ~open_menu:(Ui.open_menu ui) id))
   in
   let is_ax_block_content id =
     Option.fold ~none:false ~some:(String.starts_with ~prefix:"block-content-")
@@ -4884,6 +4943,11 @@ let () =
     | None, None -> ()
     | _ ->
       let fitting_changes = take_fitting_visibility_changes () in
+      let ax_modal =
+        if Option.is_some ax_bridge && Ui.overlay_top ui <> 0
+        then Ui.modal_scope ui store
+        else None
+      in
       let changed = match ax_bridge, ax_window with
         | Some (bridge, _), _ ->
           (* AX stores screen coordinates. A window move or display change
@@ -4902,7 +4966,7 @@ let () =
               ax_open_menu := menu, panels;
               List.rev_append previous_panels panels
           in
-          let modal_changes = modal_visibility_changes () in
+          let modal_changes = modal_visibility_changes ax_modal in
           let changed = publish_accessibility (fun () ->
             Lui_ax.sync ~visibility_changed:(List.rev_append modal_changes
               (List.rev_append fitting_changes visibility_changed))
@@ -5018,8 +5082,14 @@ let () =
                let anchor = Option.value model.anchor ~default:model.caret in
                id, Lui_ax.{ text = model.source; anchor; caret = model.caret;
                             editable = model.composition = None }) editor);
-          if focus <> Lui_a11y.focused a11y then
-            match focus with
+          (* AppKit can identify the dialog before keyboard focus enters it. *)
+          let ax_focus =
+            match focus, ax_modal with
+            | None, Some id when Option.is_some (Lui_a11y.find a11y id) -> Some id
+            | _ -> focus
+          in
+          if ax_focus <> Lui_a11y.focused a11y then
+            match ax_focus with
             | Some id -> Lui_ax.set_focused bridge id
             | None -> Lui_ax.clear_focused bridge)) ax_bridge;
       Option.iter (fun bridge ->
@@ -5710,7 +5780,16 @@ let () =
       if !window_has_focus && not webview_focused then Ui.focused ui else 0 in
     Host_platform.Accessibility.pump linux_a11y ~focused:accessible_focus
       ~visibility_changed:(match ax_bridge, ax_window with
-        | None, None -> take_fitting_visibility_changes ()
+        | None, None ->
+          let modal_changes =
+            if Host_platform.Accessibility.active linux_a11y then
+              let modal =
+                if Ui.overlay_top ui = 0 then None else Ui.modal_scope ui store
+              in
+              modal_visibility_changes modal
+            else []
+          in
+          List.rev_append modal_changes (take_fitting_visibility_changes ())
         | _ -> [])
       ~link_actions:linux_link_actions
       ~editor:(fun () ->

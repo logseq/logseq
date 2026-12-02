@@ -21,7 +21,8 @@ val selection_across_pages : string -> int * (float * float) -> int * (float * f
 val selection_across_pages_json : string -> int * (float * float) -> int * (float * float) -> string list
 
 type box = float * float * float * float
-type destination = int * float * float
+(** One-based page, normalized top-left coordinates, and optional zoom multiplier. *)
+type destination = int * float * float * float option
 type bookmark = { title : string; destination : destination option; children : bookmark list }
 
 (** In document order, with one-based pages and normalized top-left rectangles. *)

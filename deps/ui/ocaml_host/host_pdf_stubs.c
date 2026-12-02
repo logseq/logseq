@@ -19,6 +19,7 @@ typedef struct { double x; double y; } host_point_t;
 #include <CoreFoundation/CoreFoundation.h>
 #include <ImageIO/ImageIO.h>
 #include <dlfcn.h>
+#include <float.h>
 #include <pthread.h>
 
 typedef struct { double width; double height; } host_size_t;
@@ -1007,15 +1008,21 @@ CAMLprim value logseq_pdf_search_page(value doc_v, value page_v, value query_v, 
   CAMLreturn(matches);
 }
 
-static value pdf_destination(long page, double x, double y) {
+static value pdf_destination(long page, double x, double y, double zoom) {
   CAMLparam0();
-  CAMLlocal3(dest, coord, some);
-  dest = caml_alloc_tuple(3);
+  CAMLlocal4(dest, coord, scale, some);
+  dest = caml_alloc_tuple(4);
   Store_field(dest, 0, Val_long(page));
   coord = caml_copy_double(isfinite(x) ? fmin(1., fmax(0., x)) : 0.);
   Store_field(dest, 1, coord);
   coord = caml_copy_double(isfinite(y) ? fmin(1., fmax(0., y)) : 0.);
   Store_field(dest, 2, coord);
+  scale = Val_none;
+  if (isfinite(zoom) && zoom > 0.) {
+    coord = caml_copy_double(zoom);
+    scale = caml_alloc_some(coord);
+  }
+  Store_field(dest, 3, scale);
   some = caml_alloc_small(1, 0);
   Field(some, 0) = dest;
   CAMLreturn(some);
@@ -1050,7 +1057,9 @@ static value pdf_outline_children(id doc, id parent, unsigned depth) {
           x = viewport.x / display.size.width;
           y = 1. - viewport.y / display.size.height;
         }
-        dest = pdf_destination((long)index + 1, x, y);
+        double zoom = ((double (*)(id, SEL))objc_msgSend)(destination, pdf_sel("zoom"));
+        /* PDFKit uses FLT_MAX (kPDFDestinationUnspecifiedValue) for null zoom. */
+        dest = pdf_destination((long)index + 1, x, y, zoom == FLT_MAX ? 0. : zoom);
       }
     }
     children = pdf_outline_children(doc, node, depth + 1);
@@ -1121,8 +1130,8 @@ static value pdf_outline_children(void *doc, void *parent, unsigned depth, unsig
       int has_x, has_y, has_zoom;
       float x, y, zoom;
       double nx = 0., ny = 0.;
-      if (pdfium.dest_location(destination, &has_x, &has_y, &has_zoom, &x, &y, &zoom)
-          && (has_x || has_y)) {
+      int located = pdfium.dest_location(destination, &has_x, &has_y, &has_zoom, &x, &y, &zoom);
+      if (located && (has_x || has_y)) {
         void *page = pdfium.load_page(doc, index);
         if (page) {
           int dx, dy;
@@ -1134,7 +1143,7 @@ static value pdf_outline_children(void *doc, void *parent, unsigned depth, unsig
           pdfium.close_page(page);
         }
       }
-      dest = pdf_destination(index + 1, nx, ny);
+      dest = pdf_destination(index + 1, nx, ny, located && has_zoom ? zoom : 0.);
     }
     children = pdf_outline_children(doc, node, depth + 1, budget);
     item = caml_alloc_tuple(3);

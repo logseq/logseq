@@ -167,9 +167,7 @@ let go_highlighter =
   let open Lezer.Tags in
   let tagged = Lezer.Highlighter.of_tags
       (syntax_classes
-       @ [ [type_name], "go-type"
-         ; [variable_name], "go-variable"
-         ; [property_name], "go-property"
+       @ [ [definition type_name; type_name; variable_name; property_name], "go-variable"
          ; [label_name], "go-label" ]) in
   Lezer.Highlighter.make ~scope:is_go
     ~style:(function [] -> Some "go-untagged"
@@ -282,12 +280,10 @@ let spans tree text =
                     then "def" else "variable")
            | None when style = "rust-variable" -> add "variable"
            | None -> ())
-      | "go-type" | "go-variable" | "go-property" | "go-label" ->
+      | "go-variable" | "go-label" ->
           (match go_predeclared_ink (String.sub text first (last - first)) with
            | Some ink -> add ink
-           | None when style = "go-type" -> add "type"
            | None when style = "go-variable" -> add "variable"
-           | None when style = "go-property" -> add "property"
            | None -> ())
       | "go-untagged" ->
           go_special_builtins tree text ~start ~first ~last

@@ -1885,16 +1885,22 @@ let highlight_segments ~query text : t list =
 
 type phrasing =
   | Inline of t
+  | Plain of int * string
   | Hard_break
   | Display_math of string * string list
-  | Styled of string * phrasing list
+  | Styled of string * int * phrasing list
+
+let read_source_start_attr = "data-read-source-start"
 
 let styled_formula tex styles =
   List.fold_right (fun tag formula -> emph tag [ formula ]) styles
     (katex_el ~source_formula:true ~block:false ~display:true tex)
 
-let rec render_phrasing ~display_math_row = function
+let rec render_phrasing ?(source_offsets = false) ?(base = 0) ~display_math_row = function
   | Inline element -> element
+  | Plain (start, value) when source_offsets ->
+      text ~value ~data_attrs:[ read_source_start_attr, string_of_int (base + start) ] []
+  | Plain (_, value) -> D.txt value
   | Hard_break -> text ~value:"\n" []
   | Display_math (tex, []) ->
       katex_el ~display_row:display_math_row ~source_formula:true ~block:false ~display:true tex
@@ -1904,14 +1910,16 @@ let rec render_phrasing ~display_math_row = function
         row ~container_relative_frame:`horizontal ~main:`center ~cross:`center
           ~margin_vertical:15 [ formula ]
       else formula
-  | Styled (tag, children) ->
-      emph tag (List.map (render_phrasing ~display_math_row:false) children)
+  | Styled (tag, start, children) ->
+      emph tag (List.map
+        (render_phrasing ~source_offsets ~base:(base + start) ~display_math_row:false)
+        children)
 
 (* Native emphasis boxes wrap their own children. Lift line boundaries
    into the enclosing flow while preserving style on either side. *)
 let rec lift_flow_boundaries ~hard_breaks = function
-  | Styled (_, []) as piece -> [ piece ]
-  | Styled (tag, children) ->
+  | Styled (_, _, []) as piece -> [ piece ]
+  | Styled (tag, start, children) ->
       let rec split run rows = function
         | [] -> List.rev (flush run rows)
         | Display_math (tex, styles) :: rest ->
@@ -1924,7 +1932,7 @@ let rec lift_flow_boundaries ~hard_breaks = function
             split [] (Hard_break :: flush run rows) rest
         | piece :: rest -> split (piece :: run) rows rest
       and flush run rows =
-        match run with [] -> rows | _ -> Styled (tag, List.rev run) :: rows
+        match run with [] -> rows | _ -> Styled (tag, start, List.rev run) :: rows
       in
       split [] [] (List.concat_map (lift_flow_boundaries ~hard_breaks) children)
   | piece -> [ piece ]
@@ -1933,7 +1941,7 @@ let display_math_prose_attr = "data-native-display-math-prose"
 
 (* Size the column from its contents so the math rows share the same
    stretch width as the surrounding prose. *)
-let display_math_rows pieces =
+let display_math_rows ~source_offsets pieces =
   let rec split run rows = function
     | [] -> List.rev (flush run rows)
     | Display_math (tex, styles) :: rest ->
@@ -1945,7 +1953,7 @@ let display_math_rows pieces =
         in
         split [] (math :: flush run rows) rest
     | piece :: rest ->
-        split (render_phrasing ~display_math_row:false piece :: run) rows rest
+        split (render_phrasing ~source_offsets ~display_math_row:false piece :: run) rows rest
   and flush run rows =
     match run with
     | [] -> rows
@@ -1968,19 +1976,19 @@ let hard_break_text_flow render pieces =
   in
   column ~cross:`stretch (split [] [] pieces)
 
-let render_native_flow ~display_math_row ~hard_breaks pieces =
+let render_native_flow ?(source_offsets = false) ~display_math_row ~hard_breaks pieces =
   let text_width =
     display_math_row = `Text_width
     && List.exists (function Display_math _ -> true | _ -> false) pieces
-    && List.exists (function Inline _ | Styled _ -> true | _ -> false) pieces
+    && List.exists (function Inline _ | Plain _ | Styled _ -> true | _ -> false) pieces
   in
-  let render = List.map (render_phrasing ~display_math_row:true) in
+  let render = List.map (render_phrasing ~source_offsets ~display_math_row:true) in
   if hard_breaks && List.exists (function Hard_break -> true | _ -> false) pieces then
-    let line = if text_width then display_math_rows
+    let line = if text_width then display_math_rows ~source_offsets
       else fun run -> [ row ~flex_wrap:`wrap (render run) ]
     in
     [ hard_break_text_flow line pieces ]
-  else if text_width then [ column ~cross:`stretch (display_math_rows pieces) ]
+  else if text_width then [ column ~cross:`stretch (display_math_rows ~source_offsets pieces) ]
   else render pieces
 
 let function_macro_el query_function expression =
@@ -2005,13 +2013,13 @@ let function_macro_el query_function expression =
             | None -> fallback) results) [])
 
 let rec parse ?(refs = []) ?(self = "") ?(table = false) ?query_function
-    ?(display_math_row = `Inline) ?(hard_breaks = false) ?highlight s =
+    ?(display_math_row = `Inline) ?(hard_breaks = false) ?(source_offsets = false) ?highlight s =
   let pieces = parse_phrasing ~refs ~self ~table ~query_function ?highlight s in
   if not Platform.desktop || display_math_row = `Inline then
     List.map (render_phrasing ~display_math_row:false) pieces
   else
     List.concat_map (lift_flow_boundaries ~hard_breaks) pieces
-    |> render_native_flow ~display_math_row ~hard_breaks
+    |> render_native_flow ~source_offsets ~display_math_row ~hard_breaks
 
 and parse_phrasing ~refs ~self ~table ~query_function ?highlight s =
   let find = substring_finder s in
@@ -2019,23 +2027,23 @@ and parse_phrasing ~refs ~self ~table ~query_function ?highlight s =
   let buf = Buffer.create 64 in
   let push e = els := e :: !els in
   let push_inline e = push (Inline e) in
-  let flush () =
+  let flush stop =
     if Buffer.length buf > 0 then (
       (match highlight with
        | Some query ->
            List.iter push_inline (highlight_segments ~query (Buffer.contents buf))
-       | None -> push_inline (D.txt (Buffer.contents buf)));
+       | None -> push (Plain (stop - Buffer.length buf, Buffer.contents buf)));
       Buffer.clear buf)
   in
   let n = String.length s in
   let rec go i =
     if i >= n then (
-      flush ();
+      flush i;
       ())
     else
       match try_match ~find ~refs ~self ~table ~query_function s i with
       | Some (e, len, spec) ->
-          flush ();
+          flush i;
           (match spec with
            | Rs_wrapped (o, c, _, _, true) ->
                push_inline (D.txt (sub s i o));
@@ -2627,7 +2635,7 @@ and try_emphasis ~refs ~self ~table ~query_function marker s i =
   match find_sub s (i + len) delim with
   | j when j > i + len ->
       let children = parse_phrasing ~refs ~self ~table ~query_function (sub s (i + len) (j - i - len)) in
-      Some (Styled (tag, children), j + len - i, Rs_wrapped (len, len, true, cls, false))
+      Some (Styled (tag, i + len, children), j + len - i, Rs_wrapped (len, len, true, cls, false))
   | _ -> None
 
 (* ~~strike~~, ^^highlight^^ and ==highlight== *)
@@ -2636,7 +2644,7 @@ and try_paired_style ~refs ~self ~table ~query_function delim tag cls s i =
     match find_sub s (i + 2) delim with
     | j when j > i + 2 ->
         let children = parse_phrasing ~refs ~self ~table ~query_function (sub s (i + 2) (j - i - 2)) in
-        Some (Styled (tag, children), j + 2 - i, Rs_wrapped (2, 2, true, cls, false))
+        Some (Styled (tag, i + 2, children), j + 2 - i, Rs_wrapped (2, 2, true, cls, false))
     | _ -> None
   else None
 
@@ -2721,7 +2729,7 @@ and try_html_tag ~refs ~self ~table ~query_function s i =
           let piece =
             match dom_tag with
             | "b" | "strong" | "i" | "em" | "u" | "del" | "mark" ->
-                Styled (dom_tag, parse_phrasing ~refs ~self ~table ~query_function inner)
+                Styled (dom_tag, i + open_len, parse_phrasing ~refs ~self ~table ~query_function inner)
             | _ -> Inline (emph dom_tag (parse ~refs ~self ~table ?query_function inner))
           in
           Some

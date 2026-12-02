@@ -4,7 +4,7 @@
 
 type document = nativeint
 type box = float * float * float * float
-type destination = int * float * float
+type destination = int * float * float * float option
 type bookmark = { title : string; destination : destination option; children : bookmark list }
 
 type open_result = Opened of document | Password_required | Unavailable

@@ -28,8 +28,11 @@ let () =
     ~scene:(fun () -> failwith "Text measurement should not paint") in
   let flow = Option.get (Text_engine.text_flow engine 1 300.) in
   let image = List.assoc 3 flow.Lui_paint.flow_rects in
+  (* Pango rounds the inline object's ascent to units of 1/1024 px. *)
+  let edge_tolerance = 1. /. 1024. in
   check "A read-mode title must contain a tall inline formula"
-    (image.Lui_scene.y >= 0. && image.y +. image.h <= flow.flow_height +. 0.001)
+    (image.Lui_scene.y >= -. edge_tolerance
+     && image.y +. image.h <= flow.flow_height +. edge_tolerance)
 
 let () =
   let store = Lui_store.create () in
@@ -52,7 +55,8 @@ let () =
   let trailing = surface.surface_x +. last.ll_line.width in
   let last_y = surface.surface_y +. last.ll_top +. last.ll_height /. 2. in
   let first_y = surface.surface_y +. lines.(0).ll_height /. 2. in
-  let end_hit x y = Text_engine.wrapped_title_end_hit engine 1 rect ~x ~y in
+  let end_hit x y =
+    Text_engine.wrapped_title_end_hit engine 1 rect ~rect_of:(fun _ -> None) ~x ~y in
   check "Only trailing space on the final wrapped title row belongs to the source end"
     (trailing +. 2. < rect.x +. rect.w
      && end_hit (trailing +. 2.) last_y = Some true
@@ -60,8 +64,75 @@ let () =
      && end_hit (rect.x +. rect.w +. 2.) first_y = Some false)
 
 let () =
+  let store = Lui_store.create () in
+  List.iter (Lui_store.apply_op store)
+    [ CreateExtension (1, "logseq-span", "")
+    ; SetExtensionProp (1, "style-class", StringValue "block-title-wrap")
+    ; CreateNode (2, Text)
+    ; SetProp (2, TextValue, StringValue "Wrapped prose")
+    ; CreateExtension (3, "logseq-b", "")
+    ; CreateNode (4, Text)
+    ; SetProp (4, TextValue, StringValue "Bold")
+    ; InsertChild (3, 4, 0); InsertChild (1, 2, 0); InsertChild (1, 3, 1) ];
+  let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Text measurement should not paint") in
+  let rect = Lui_scene.{ x = 20.; y = 10.; w = 180.; h = 72. } in
+  let prose = { rect with h = 48. } in
+  let bold = { rect with y = 58.; w = 42.; h = 24. } in
+  let rect_of = function 2 -> Some prose | 3 | 4 -> Some bold | _ -> None in
+  let end_hit x y = Text_engine.wrapped_title_end_hit engine 1 rect ~rect_of ~x ~y in
+  check "Blank after a wrapped styled item belongs to the source end only on the last row"
+    (end_hit 65. 70. = Some true
+     && end_hit 61. 70. = Some false
+     && end_hit 203. 46. = Some false);
+  let wrapped = "words with space words with space words with space words" in
+  Lui_store.apply_op store (SetProp (4, TextValue, StringValue wrapped));
+  let source_start = String.length "é猫 **" in
+  Lui_store.apply_op store (SetProp (4, DataAttrs, StringValue
+    (Lui_protocol.data_attrs_encode
+       [ Render_inline.read_source_start_attr, string_of_int source_start ])));
+  let check_final_row ~prefix y =
+    let bounds = { rect with y; h = 88. } in
+    let title = { rect with h = bounds.y +. bounds.h -. rect.y } in
+    let rect_of = function
+      | 2 when prefix -> Some { rect with w = 32.; h = 24. }
+      | 3 | 4 -> Some bounds
+      | _ -> None in
+    let layout, x0, y0 = Text_engine.text_layout engine 4 bounds wrapped in
+    let lines = layout.lay_lines in
+    check "The test fixture needs at least two bold lines" (Array.length lines > 1);
+    let last = lines.(Array.length lines - 1) in
+    let edge = x0 +. last.ll_line.width in
+    check "The test fixture needs blank space inside the bold item bounds"
+      (edge +. 2. < bounds.x +. bounds.w);
+    let final_y = y0 +. last.ll_top +. last.ll_height /. 2. in
+    let earlier_y = y0 +. lines.(0).ll_height /. 2. in
+    let hit x y = Text_engine.wrapped_title_end_hit engine 1 title ~rect_of ~x ~y in
+    hit (edge +. 2.) final_y = Some true
+    && hit (edge -. 2.) final_y = Some false
+    && hit (bounds.x +. bounds.w -. 2.) earlier_y = Some false
+  in
+  let after_prose = check_final_row ~prefix:true 34. in
+  let bold_rect = { rect with y = 34.; h = 88. } in
+  let title_rect = { rect with h = 112. } in
+  let layout, x0, y0 = Text_engine.text_layout engine 4 bold_rect wrapped in
+  let line = layout.lay_lines.(0) in
+  let units = line.ll_units in
+  let row_end = units.(Array.length units - 1).ce in
+  let y = y0 +. line.ll_height /. 2. in
+  let hit x = Text_engine.wrapped_title_text_hit engine ~title:1 ~title_rect
+      ~node:4 ~rect:bold_rect ~x ~y in
+  check "Wrapped title hits retain the painted row's byte offsets after the prefix"
+    (hit x0 = Some source_start
+     && hit (bold_rect.x +. bold_rect.w -. 1.) = Some (source_start + row_end));
+  Lui_store.apply_op store (RemoveChild (1, 2));
+  let all_bold = check_final_row ~prefix:false 10. in
+  check (Printf.sprintf "Wrapped bold final row: after prose=%b all bold=%b" after_prose all_bold)
+    (after_prose && all_bold)
+
+let () =
   if Host_platform.is_macos then begin
-    let uses_webview = Asset_dom.media_uses_webview ~is_video:true in
+    let uses_webview = Asset_dom.video_uses_webview in
     List.iter (fun (url, expected) ->
       check ("macOS WebM playback route for " ^ url) (uses_webview url = expected))
       [ "file:///media/caf%C3%A9%20%23.WEBM", true
@@ -69,6 +140,11 @@ let () =
       ; "file://remote.example/media/clip.webm", false
       ; "file:///media/clip.mp4", false ]
   end
+
+let () =
+  if Host_platform.is_macos then
+    check "HTTPS audio without an asset hint must use WebKit"
+      (Asset_dom.audio_uses_webview ~http_webm_audio:false "https://example.test/embedded.mp3")
 
 let () =
   let cases =
@@ -1661,7 +1737,7 @@ let with_test_entry run =
       Editor_state.st := previous; Editor_state.field_sigs_opt := fields;
       Settings_state.st := preferences) run)
 
-let test_media_keyboard_focus ~source ~extension ~remote =
+let test_media_keyboard_focus ?(audio_webm = false) ~source ~extension ~remote () =
   with_test_entry (fun () ->
     let store = Lui_store.create () in
     let backend =
@@ -1674,7 +1750,7 @@ let test_media_keyboard_focus ~source ~extension ~remote =
     Logseq_codemirror.register registry;
     Logseq_editor.register registry;
     let uuid = "10000000-0000-4000-8000-000000000013" in
-    let filename = uuid ^ "." ^ extension in
+    let filename = (if audio_webm then "Audio-voice" else uuid) ^ "." ^ extension in
     let block = { (Model.empty_block ~uuid ~title:filename ~is_page:false) with
       block_asset_type = Some extension; block_asset_url = Some source }
     in
@@ -1701,15 +1777,19 @@ let test_media_keyboard_focus ~source ~extension ~remote =
           (Lui_store.preorder store)
       in
       let media = find "src" source in
+      if audio_webm then
+        check "A WebM recording must use the audio player"
+          (Lui_store.kind store media = "extension:logseq-audio");
       let before = find "text" "Before" and after = find "text" "After" in
       let focusables () = Lui_focus.focusables store ~scope:None in
       let transport, last =
         match focusables () with
-        | [first; transport; mute; last] when first = before && extension = "mp3" ->
-          check "Tab must reach the HTTPS audio mute control after the transport"
+        | [first; transport; mute; last] when first = before && (extension = "mp3" || audio_webm) ->
+          check "Tab must reach the WebKit audio mute control after the transport"
             (Lui_store.string_prop store mute "accessibility-label" = Some (I18n.t "asset/mute"));
           transport, last
-        | _ when extension = "mp3" -> failwith "Tab skipped the HTTPS audio mute control"
+        | _ when extension = "mp3" || audio_webm ->
+          failwith "Tab skipped the WebKit audio mute control"
         | [first; transport; _mute; last] when first = before && not remote && extension = "mp4" ->
           transport, last
         | [first; transport; last] when first = before && (remote || extension = "webm") ->
@@ -1719,6 +1799,9 @@ let test_media_keyboard_focus ~source ~extension ~remote =
       check "Tab must reach the media transport before the next control"
         (Lui_store.string_prop store transport "accessibility-label" = Some filename
          && last = after);
+      if audio_webm then
+        check "A WebM recording must use the WebKit keyboard transport"
+          (Host_webviews.is_media_keyboard_transport store transport);
       let activated = ref None in
       Asset_dom.on_native_media_control := (fun id action -> activated := Some (id, action));
       ignore (Lui_app.dispatch_event app (Press transport));
@@ -1735,7 +1818,7 @@ let test_media_keyboard_focus ~source ~extension ~remote =
       if not remote then begin
         Asset_dom.notify_local_media_failure media source;
         ignore (Lui_app.flush app);
-        check "Tab must skip the controls after local video fails to open"
+        check "Tab must skip the controls after local media fails to open"
           (focusables () = [before; after]);
         Asset_dom.local_media_failed := (fun id checked_source ->
           id = media && checked_source = source);
@@ -1746,17 +1829,22 @@ let test_media_keyboard_focus ~source ~extension ~remote =
            && focusables () = [find "text" "Before"; find "text" "After rebuild"])
       end;
       Printf.printf "native %s %s keyboard focus: OK\n%!"
-        (if remote then "remote" else "local") extension))
+        (if remote then "remote" else "local")
+        (if audio_webm then "audio WebM" else extension)))
 
 let () =
   if Platform.is_mac () then begin
     List.iter (fun extension ->
       test_media_keyboard_focus ~remote:false ~extension
-        ~source:("file:///media/local-video." ^ extension)) ["mp4"; "webm"];
+        ~source:("file:///media/local-video." ^ extension) ()) ["mp4"; "webm"];
+    test_media_keyboard_focus ~audio_webm:true ~remote:false ~extension:"webm"
+      ~source:"file:///media/local-recording.webm" ();
+    test_media_keyboard_focus ~audio_webm:true ~remote:true ~extension:"webm"
+      ~source:"http://example.test/recording?id=42" ();
     test_media_keyboard_focus ~remote:true ~extension:"mp4"
-      ~source:"http://example.test/remote-video.mp4";
+      ~source:"http://example.test/remote-video.mp4" ();
     test_media_keyboard_focus ~remote:true ~extension:"mp3"
-      ~source:"https://example.test/remote-audio.mp3"
+      ~source:"https://example.test/remote-audio.mp3" ()
   end
 
 let () =
@@ -14375,7 +14463,9 @@ let () =
   let module Highlight = Native_code_highlight in
   let source =
     "type Record struct { Name string }\n\
-     func count(values []int) int {\n\
+     func count(values []int, _ *Record, _ io.Reader) int {\n\
+       record := Record{Name: \"Name\"}\n\
+       _ = record.Name\n\
        // len string\n\
        _ = \"len\"\n\
        _ = make([]int, 0)\n\
@@ -14384,8 +14474,11 @@ let () =
      len:\n\
        return len(append(values, minimum(values)))\n\
      }" in
-  let expected = ["Name", "property"; "string", "keyword"; "count", "variable";
-                  "int", "keyword"; "int", "keyword"; "// len string", "comment";
+  let expected = ["Record", "variable"; "Name", "variable"; "string", "keyword";
+                  "count", "variable"; "int", "keyword"; "Record", "variable";
+                  "io", "variable"; "Reader", "variable"; "int", "keyword";
+                  "Record", "variable"; "Name", "variable";
+                  "\"Name\"", "string"; "Name", "variable"; "// len string", "comment";
                   "\"len\"", "string"; "make", "atom"; "int", "keyword";
                   "new", "atom"; "len", "atom"; "len", "atom";
                   "len", "atom"; "append", "atom";
@@ -14400,9 +14493,9 @@ let () =
       |> List.filter_map (fun (span : Highlight.span) ->
           let token = String.sub source span.first (span.last - span.first) in
           if List.mem_assoc token expected then Some (token, span.style) else None) in
-    check ("Go predeclared-name highlighting in " ^ language) (styles = expected))
+    check ("Go identifier highlighting in " ^ language) (styles = expected))
     ["Go", source; "Markdown", "```go\n" ^ source ^ "\n```"];
-  print_endline "native Go predeclared-name highlighting: OK"
+  print_endline "native Go identifier highlighting: OK"
 
 let () =
   let module State = Codemirror_ml_state in

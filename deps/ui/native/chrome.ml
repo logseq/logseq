@@ -123,7 +123,7 @@ let back_and_forward () =
 let right_toggle_btn ms =
   Ui_components.header_right_sidebar_toggle
   (icon_btn ~key:"rs-toggle" ~icon_name:"layout-sidebar-right"
-    ~shortcut_id:"ui/toggle-right-sidebar"
+    ~shortcut_id:"ui/toggle-right-sidebar" ~tip_side:"left"
     ~label:(I18n.t "command.ui/toggle-right-sidebar")
     (fun () ->
       Runtime.send Action.Toggle_right_sidebar;

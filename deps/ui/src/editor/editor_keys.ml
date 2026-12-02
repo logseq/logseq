@@ -1963,7 +1963,10 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
       if m'.Edit_model.source <> m0.source then begin
         if not (S.is_draft e) then Outliner_ops.schedule_save uuid m'.Edit_model.source;
         Popups_state.on_model_input ~before:m0 ~deleted:
-          (match ev with Edit_input.Delete _ | Edit_input.Key ({key = "Backspace"; _}, _) -> true | _ -> false)
+          (match ev with
+           | Edit_input.Delete _
+           | Edit_input.Key ({key = "Backspace" | "Delete"; _}, _) -> true
+           | _ -> false)
           uuid
       end;
       match frame, S.editing () with
@@ -2931,17 +2934,19 @@ let on_mousedown (ev : Ui_services.ev) =
     (match !last_block_mousedown with
      | u, _, stale when u <> "" && u <> "*"
                         && (u <> stale || closest ".editor-wrapper" ev.Ui_services.target = None) ->
-         let math =
+         let read_hit =
            let detail = ev.Ui_services.detail in
            let int name = Option.bind (detail name) int_of_string_opt in
            match detail "mathSourceTex", detail "mathSourceDisplay",
                  int "mathSourceOccurrence", int "mathSourceCount", int "mathSourceOffset" with
            | Some tex, Some display, Some occurrence, Some count, Some offset ->
-               Some Edit_runs.{tex; display = display = "true"; occurrence; count; offset}
-           | _ -> None
+               Some (S.Math_hit
+                 Edit_runs.{tex; display = display = "true"; occurrence; count; offset})
+           | _ -> Option.map (fun offset -> S.Text_hit { offset; source = A.display_title u })
+                    (int "readSourceOffset")
          in
          S.click_point :=
-           Some (u, now, ev.Ui_services.x, ev.Ui_services.y, math);
+           Some (u, now, ev.Ui_services.x, ev.Ui_services.y, read_hit);
          (* A later press in the same multi-click sequence supersedes the
             still-pending first press geometry, matching what a mounted
             editor does when the second press lands in a different word. *)

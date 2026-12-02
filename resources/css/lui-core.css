@@ -1038,29 +1038,14 @@ html[data-theme='dark'] {
   }
 }
 
-/* cljs onboarding.cljs help pane — .help.cp__sidebar-help-docs holds
-   p.mt-4.mb-1 > b titles and ul > li > a rows with circle markers.
-   Measured cljs geometry: help margin 4px/8px, titles fs16 lh24 with
-   mt-16/mb-4 (the first title's margin collapses through .help), ul
-   margin-left 19.2px, li fs16 lh24 with mt-4 (collapses through the
-   ul, giving a 28px row pitch and a 4px title-to-list gap). */
-.help.cp__sidebar-help-docs {
-  display: block;
-  margin: 4px 0 0 8px;
-}
-
+/* Help pane spacing is set by shared layout. The browser still draws the
+   list markers and applies the link row typography. */
 .help .ls-hp-title {
   display: block;
   font-weight: 700;
   font-size: 16px;
   line-height: 24px;
-  margin: 16px 0 4px;
   color: var(--ls-primary-text-color);
-}
-
-.help .ls-hp-list {
-  display: block;
-  margin-left: 19.2px;
 }
 
 .help .ls-hp-item {
@@ -1068,7 +1053,6 @@ html[data-theme='dark'] {
   list-style: circle;
   font-size: 16px;
   line-height: 24px;
-  margin-top: 4px;
 }
 
 /* action item (Keyboard shortcuts) — same accent link color as the

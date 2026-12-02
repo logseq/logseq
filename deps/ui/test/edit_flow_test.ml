@@ -4145,29 +4145,37 @@ let test_slash_cancellation_titles (h : host) =
         stage_page h [Test_check.block "b1" prefix];
         reset_editor ();
         install_worker ~repo:h.repo h;
-        let typed = prefix ^ (if image then "/Image link" else "/Template") in
+        let query = if image then "Image link" else "Template" in
+        let typed = prefix ^ "/" ^ query in
         set_editing ~uuid:"b1" ~buffer:typed ~caret:(String.length typed) ~base:prefix;
         let popup = Option.get !Popups_state.active in
         let ac : Popups_state.ac =
           { kind = Slash; x = 0.; y = 0.; cy = 0.; pos_pending = false;
-            flip = None; flipx = None; query = ""; tpos = String.length prefix;
+            flip = None; flipx = None; query; tpos = String.length prefix;
             tlen = 1; items = []; chosen = 0; auuid = "b1"; editor = None; replaced_source = None } in
         Popups_state.set_ac popup (Some ac);
-        Popups_state.apply_item popup ac ~meta:false
-          (Popups_state.mk_item ~key:"cancel-command" ~label:""
-            (if image then Editor_cmd "image-link" else Switch Template_search));
+        let off_command = (Ui_services.get ()).dom.subscribe_document_event
+          ~capture:true "ls:editor-command" Editor_commands.on_command in
+        Fun.protect ~finally:off_command (fun () ->
+          Popups_state.apply_item popup ac ~meta:false
+            (Popups_state.mk_item ~key:"cancel-command" ~label:""
+              (if image then Editor_cmd "image-link" else Switch Template_search)));
         let expected = prefix ^ (if image then "/link" else "/") in
         check "Slash secondary commands retain Master's cancellation text"
           (A.live_buffer "b1" = expected);
-        if image then begin
-          Editor_commands.open_link_form true "b1" (String.length prefix);
-          ignore (Editor_commands.popup_key ~key:"Escape"
-            ~inside:(fun () -> true) ~prevent_default:(fun () -> ()))
-        end else begin
-          Popups_state.close_ac popup;
-          A.exit_edit ~select:false
-        end;
+        let handled =
+          if image then
+            Editor_commands.popup_key ~key:"Escape"
+              ~inside:(fun () -> true) ~prevent_default:(fun () -> ())
+          else begin
+            Popups_state.close_ac popup;
+            A.exit_edit ~select:false;
+            true
+          end
+        in
         let* () = h.wait_ms 450 in
+        if image then check "Escape closes the slash link form"
+          (handled && Option.is_none !Editor_commands.active);
         check "Cancelled slash command text survives its save"
           (Option.bind !Runtime.current_page (fun page ->
              Option.map (fun (b : Model.block) -> b.block_title)

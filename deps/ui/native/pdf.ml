@@ -24,7 +24,7 @@ type finder = {
 }
 type bookmark = {
   title : string;
-  destination : (int * float * float) option;
+  destination : (int * float * float * float option) option;
   children : bookmark list;
 }
 type outline = {
@@ -648,11 +648,16 @@ let submit_search ~previous =
   update_view (fun v -> search_view v ~previous ~toggle_case:false)
 
 let rec bookmark_of_json j =
+  let zoom =
+    match jnum j "zoom" with
+    | Some scale when Float.is_finite scale && scale > 0. -> Some scale
+    | _ -> None
+  in
   let destination =
     match jarr j "destination" with
     | [ page; x; y ] ->
         (match J.decodeNumber page, J.decodeNumber x, J.decodeNumber y with
-         | Some page, Some x, Some y when page >= 1. -> Some (int_of_float page, x, y)
+         | Some page, Some x, Some y when page >= 1. -> Some (int_of_float page, x, y, zoom)
          | _ -> None)
     | _ -> None
   in
@@ -677,7 +682,8 @@ let toggle_panel j v =
             highlights_tab = false; active_highlight = None }) }
   | _ -> v
 
-let goto_bookmark (page, x, y) =
+let goto_bookmark (page, x, y, zoom) =
+  Option.iter (fun scale -> persist_scale (Printf.sprintf "%.12g" scale)) zoom;
   persist_page page;
   update_view (fun v ->
     command v "bookmark" [ "page", J.number (float page); "x", J.number x; "y", J.number y ])

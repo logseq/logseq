@@ -1,5 +1,12 @@
 # Plugin API Migrations
 
+## Linux modal accessibility
+
+While a native SDL modal is open, the Linux AT-SPI tree exposes the active
+dialog and its owned popovers. Background controls return after dismissal.
+For example, the main Logseq toolbar leaves the AT-SPI tree while Settings
+is open, and its controls are available again when Settings closes.
+
 ## macOS modal accessibility
 
 While a native SDL modal is open, the AppKit tree exposes the active dialog
@@ -8,6 +15,10 @@ For example, VoiceOver navigation in Settings stays in the Settings controls.
 If a confirmation opens over Settings, it owns the accessibility tree and
 keyboard focus until dismissed, then returns focus to the initiating control.
 AppKit publication and actions use the same frontmost modal as native input.
+When a modal opens without focusing a control, AppKit reports the modal
+itself as focused until keyboard focus enters it. For example, Command+Comma
+exposes Settings as the initial accessibility focus, and Tab enters the
+Settings controls.
 
 ## macOS native Settings shortcut
 
@@ -76,6 +87,19 @@ On macOS, a space in a PDF search query can match a line break within a page.
 For example, searching for `total due` highlights both words when one line
 ends with `total` and the next starts with `due`. This reports one match
 through the existing `pdf-find-result` event.
+
+PDF outline navigation applies an explicit positive zoom from an `/XYZ`
+bookmark using the viewer's existing scale setting. A null or zero zoom
+keeps the current scale. Outline entries in `pdf-panel` still report
+`destination` as `[page, x, y]` and may include a sibling `zoom` multiplier.
+For example, `"zoom": 2` requests 200%. `Host_pdf.destination` exposes the
+same optional multiplier as its fourth tuple element.
+Large pages can render at reduced raster resolution while retaining their
+displayed zoom and scroll coordinates.
+
+Navigating to a native PDF annotation from a linked reference or the
+Highlights panel briefly fades in the destination highlight. Other
+highlights on the page keep their usual appearance.
 
 Native PDF text selection reads the range between drag endpoints in document
 order, including when the drag is reversed. Copy text and Command+C on macOS

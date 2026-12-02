@@ -140,6 +140,7 @@ type t =
   ; refresh_page : unit -> unit
     (* -- properties --------------------------------------------------------- *)
   ; entity_has_prop : uuid:string -> prop:string -> bool Ui_task.t
+  ; open_tag_dialog : uuid:string -> db_id:int -> title:string -> unit
   ; open_property_dialog : string option -> unit
   ; open_named_property : uuids:string list -> ident:string -> unit
   ; toggle_hidden_props : unit -> unit

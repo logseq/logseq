@@ -1447,9 +1447,9 @@ let apply_create st op label on_ok =
            st.svs.Svs.invoke "thread-api/apply-outliner-ops"
              [ Wire.String repo; Wire.Array [ op ]; Wire.Map [] ]
          in
-         (match created_uuid w with Some uuid -> on_ok repo uuid
-          | None -> ());
-         Ui_task.resolve ())  |> fun t -> Ui_task.catch t (fun e ->
+         match created_uuid w with
+         | Some uuid -> on_ok repo uuid
+         | None -> Ui_task.resolve ())  |> fun t -> Ui_task.catch t (fun e ->
                 st.svs.Svs.console_error label e;
                 Ui_task.resolve ()))
 
@@ -1469,16 +1469,27 @@ let create_page st title =
          loaded page. *)
       st.svs.Svs.on_page_loaded uuid (fun () ->
           st.svs.Svs.set_timeout (fun () -> st.svs.Svs.append_block ()) 0);
-      goto_page st repo uuid)
+      goto_page st repo uuid;
+      Ui_task.resolve ())
 
-(* cljs cmdk "#tag" create: <create-class! without redirect, then the
-   tag dialog opens — there is no tag dialog surface, so navigate to the
-   new class page instead *)
 let create_tag st title =
   apply_create st
     (st.svs.Svs.create_class_op title)
     "cmdk create-tag failed"
-    (fun repo uuid -> goto_page st repo uuid)
+    (fun repo uuid ->
+      if st.svs.Svs.repo () <> Some repo then Ui_task.resolve ()
+      else
+        let* tag =
+          st.svs.Svs.invoke "thread-api/pull"
+            [ Wire.String repo; Wire.Array [ Wire.kw "db/id" ];
+              Wire.Array [ Wire.kw "block/uuid"; Wire.Uuid uuid ] ]
+        in
+        if st.svs.Svs.repo () = Some repo then (
+          let db_id = Option.bind (Wire.get tag "db/id") Wire.as_int in
+          match db_id with
+          | Some db_id -> st.svs.Svs.open_tag_dialog ~uuid ~db_id ~title
+          | None -> Ui_services.log_error "cmdk created tag has no database ID");
+        Ui_task.resolve ())
 
 (* cljs developer/validate-db only invokes the worker; success/error
    toasts come from the worker :notification broadcast (same English
