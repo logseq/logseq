@@ -40,9 +40,25 @@ external avif_open : bytes -> int -> int -> float array -> avif_decoder option =
 external avif_frame : avif_decoder -> int -> int -> int -> bytes = "logseq_native_avif_frame"
 external avif_close : avif_decoder -> unit = "logseq_native_avif_close"
 
+let ftyp_end encoded =
+  let length = Bytes.length encoded in
+  if length < 16 || Bytes.sub_string encoded 4 4 <> "ftyp" then 0
+  else
+    match Int32.unsigned_to_int (Bytes.get_int32_be encoded 0) with
+    | Some 0 -> length
+    | Some size when size >= 16 && size <= length -> size
+    | _ -> 0
+
 let animated_avif encoded =
-  Host_platform.is_macos && Bytes.length encoded >= 16
-  && Bytes.sub_string encoded 4 8 = "ftypavis"
+  if not Host_platform.is_macos then false
+  else
+    let box_end = ftyp_end encoded in
+    let rec compatible position =
+      position <= box_end - 4 &&
+      (Bytes.get_int32_be encoded position = 0x61766973l (* avis *) ||
+       compatible (position + 4)) in
+    box_end <> 0 &&
+    (Bytes.sub_string encoded 8 4 = "avis" || compatible 16)
 
 let animated_gif encoded =
   let length = Bytes.length encoded in
@@ -270,28 +286,19 @@ let heif_sequence_brand brand =
   | _ -> false
 
 let sniff_heif encoded =
-  let length=Bytes.length encoded in
-  let be32 position =
-    (Bytes.get_uint8 encoded position lsl 24) lor
-    (Bytes.get_uint8 encoded (position + 1) lsl 16) lor
-    (Bytes.get_uint8 encoded (position + 2) lsl 8) lor
-    Bytes.get_uint8 encoded (position + 3) in
-  if length < 16 || Bytes.sub_string encoded 4 4 <> "ftyp" then false
+  let box_end=ftyp_end encoded in
+  if box_end = 0 then false
   else
-    let box_size=be32 0 in
-    let box_end=if box_size=0 then length else box_size in
-    if box_end < 16 || box_end > length then false
+    let major=Bytes.sub_string encoded 8 4 in
+    if heif_sequence_brand major then false
     else
-      let major=Bytes.sub_string encoded 8 4 in
-      if heif_sequence_brand major then false
-      else
-        let rec compatible position still =
-          if position + 4 > box_end then still
-          else
-            let brand=Bytes.sub_string encoded position 4 in
-            if heif_sequence_brand brand then false
-            else compatible (position + 4) (still || heif_brand brand) in
-        compatible 16 (heif_brand major)
+      let rec compatible position still =
+        if position + 4 > box_end then still
+        else
+          let brand=Bytes.sub_string encoded position 4 in
+          if heif_sequence_brand brand then false
+          else compatible (position + 4) (still || heif_brand brand) in
+      compatible 16 (heif_brand major)
 
 
 let decode encoded =

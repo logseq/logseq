@@ -370,7 +370,12 @@ CAMLprim value logseq_native_avif_info(value encoded_v) {
 #if defined(__APPLE__)
   CAMLlocal2(result, delays_v);
   @autoreleasepool {
-    NSData *data = [NSData dataWithBytes:Bytes_val(encoded_v) length:caml_string_length(encoded_v)];
+    size_t length = caml_string_length(encoded_v);
+    if (length < 16) CAMLreturn(Val_none);
+    NSMutableData *data = [NSMutableData dataWithBytes:Bytes_val(encoded_v) length:length];
+    /* The caller has checked that ftyp declares avis. ImageIO only exposes
+       sequence metadata when avis is the major brand. */
+    memcpy((uint8_t *)data.mutableBytes + 8, "avis", 4);
     size_t width = 0, height = 0, plays = 0;
     caml_enter_blocking_section();
     NSArray<NSNumber *> *delays = sequence_delays(data, &width, &height, &plays);
