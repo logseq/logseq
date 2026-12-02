@@ -791,7 +791,7 @@ let final_shaped_row t (layout : Lui_text.layout) x y =
     Some Lui_scene.{ x; y = y +. last.ll_top *. scale;
       w = last.ll_line.width *. scale; h = last.ll_height *. scale }
 
-let final_inline_row t store ~rect_of ~allow_single id rect =
+let final_inline_row t store ~rect_of ~explicit id rect =
   let inline_items ids =
     List.filter_map (fun child ->
       match Lui_store.string_prop store child "position", rect_of child with
@@ -799,30 +799,41 @@ let final_inline_row t store ~rect_of ~allow_single id rect =
       | _, Some (r : Lui_scene.rect) when r.w > 0. && r.h > 0. -> Some (child, r)
       | _ -> None) ids
   in
+  let ends_rtl (layout : Lui_text.layout) =
+    let lines = layout.lay_lines in
+    layout.lay_rtl
+    || (Array.length lines > 0
+        && let units = lines.(Array.length lines - 1).ll_units in
+           Array.length units > 0 && units.(Array.length units - 1).crtl)
+  in
   let rec final_row ~allow_single id r =
     match Lui_store.string_prop store id "text" with
     | Some s when s <> "" ->
         let layout, x, y = text_layout t id r s in
-        final_shaped_row t layout x y
+        (* Let the editor handle the hit when the logical end is on the left. *)
+        if explicit && ends_rtl layout then Error ()
+        else Ok (final_shaped_row t layout x y)
     | _ ->
         match List.rev (inline_items (Lui_store.child_ids store id)) with
-        | [] -> None
+        | [] -> Ok None
         | (last, last_rect) :: earlier ->
             (* Preserve a wrapped descendant's line edge through
                its containers, including a lone styled child. *)
-            let wrapped = final_row ~allow_single:false last last_rect in
-            let row = Option.value wrapped ~default:last_rect in
-            let ends_before_row (_, (r : Lui_scene.rect)) = r.y +. r.h <= row.y in
-            if not allow_single && Option.is_none wrapped && not (List.exists ends_before_row earlier)
-            then None
-            else
-              let right = List.fold_left (fun right (_, (r : Lui_scene.rect)) ->
-                if r.y < row.y +. row.h && r.y +. r.h > row.y then
-                  Float.max right (r.x +. r.w)
-                else right) (row.x +. row.w) earlier in
-              Some { row with w = right -. row.x }
+            Result.map (fun wrapped ->
+              let row = Option.value wrapped ~default:last_rect in
+              let ends_before_row (_, (r : Lui_scene.rect)) = r.y +. r.h <= row.y in
+              if not allow_single && Option.is_none wrapped
+                 && not (List.exists ends_before_row earlier)
+              then None
+              else
+                let right = List.fold_left (fun right (_, (r : Lui_scene.rect)) ->
+                  if r.y < row.y +. row.h && r.y +. r.h > row.y then
+                    Float.max right (r.x +. r.w)
+                  else right) (row.x +. row.w) earlier in
+                Some { row with w = right -. row.x })
+              (final_row ~allow_single:false last last_rect)
   in
-  final_row ~allow_single id rect
+  Result.value ~default:None (final_row ~allow_single:explicit id rect)
 
 let wrapped_title_final_row t id rect ~rect_of =
   match flow_surface t id rect with
@@ -836,7 +847,7 @@ let wrapped_title_final_row t id rect ~rect_of =
       then None
       else
         (* Titles without a shaped flow wrap their inline items separately. *)
-        final_inline_row t store ~rect_of ~allow_single:false id rect
+        final_inline_row t store ~rect_of ~explicit:false id rect
 
 let trailing_row_hit ~x ~y (row : Lui_scene.rect) =
   y >= row.y && y < row.y +. row.h && x >= row.x +. row.w
@@ -1128,7 +1139,7 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
       match rect_of row with
       | Some (r : Lui_scene.rect) when y >= r.y && y < r.y +. r.h ->
           if Option.exists (trailing_row_hit ~x ~y)
-               (final_inline_row t store ~rect_of ~allow_single:true row r)
+               (final_inline_row t store ~rect_of ~explicit:true row r)
           then Some stop else None
       | _ -> None) explicit_rows in
     match row_end with

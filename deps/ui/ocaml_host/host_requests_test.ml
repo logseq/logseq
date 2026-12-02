@@ -210,7 +210,28 @@ let check_explicit_title_rows () =
     check "Explicit title lines preserve source offsets after footnotes and in trailing space"
       (hit suffix (Option.get (rect_of suffix)) 130. 22. = Some (String.length prefix)
        && hit first_row (Option.get (rect_of first_row)) 230. 22. = Some (String.length first)
-       && hit title title_rect 300. 46. = Some (String.length source)))
+       && hit title title_rect 300. 46. = Some (String.length source));
+    let rtl_text = "שלום עולם שלום עולם שלום עולם שלום עולם" in
+    Lui_store.apply_op store (SetProp (suffix, TextValue, StringValue rtl_text));
+    let suffix_rect = bounds 130. 10. 78. 170. in
+    let row_rect = bounds 20. 10. 260. 170. in
+    let rect_of id =
+      if id = suffix then Some suffix_rect
+      else if id = first_row then Some row_rect
+      else None in
+    let layout, left, top = Text_engine.text_layout engine suffix suffix_rect rtl_text in
+    let lines = layout.lay_lines in
+    check "The explicit-row RTL fixture wraps" (Array.length lines > 1);
+    let last = lines.(Array.length lines - 1) in
+    check "The explicit row ends with right-to-left text"
+      (last.ll_units.(Array.length last.ll_units - 1).crtl);
+    let x = left +. last.ll_line.width +. 2. in
+    let y = top +. last.ll_top +. last.ll_height /. 2. in
+    check "The shaped editor hit lands before the logical end of the RTL run"
+      (Lui_text.hit_test layout (x -. left, y -. top) < String.length rtl_text);
+    check "Right-side space beside an RTL run must not jump to the explicit newline"
+      (Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
+         ~node:first_row ~rect:row_rect ~x ~y = None))
 
 let () =
   if Host_platform.is_macos then begin
