@@ -6,6 +6,7 @@
             [datascript.core :as d]
             [frontend.worker.db.validate :as worker-db-validate]
             [frontend.worker.handler.block :as block-handler]
+            [frontend.worker.handler.query :as query-handler]
             [frontend.worker.pipeline :as worker-pipeline]
             [frontend.worker.state :as worker-state]
             [frontend.worker.input-test-helper :as input-helper]
@@ -1811,6 +1812,21 @@
     [:batch-set-property [[(:block/uuid task)] :logseq.property/status :logseq.property/status.done {}]]]
    nil))
 
+(defn- status-history-idents
+  [db block-id]
+  (->> (d/q '[:find ?created-at ?ident
+              :in $ ?block-id
+              :where
+              [?history :logseq.property.history/block ?block-id]
+              [?history :logseq.property.history/property :logseq.property/status]
+              [?history :logseq.property.history/ref-value ?status]
+              [?history :block/created-at ?created-at]
+              [?status :db/ident ?ident]]
+            db
+            block-id)
+       (sort-by first)
+       (mapv second)))
+
 (deftest repeating-task-completion-rebuilds-journal-refs-test
   (doseq [property [:logseq.property/scheduled :logseq.property/deadline]
           existing-journals? [false true]]
@@ -1883,6 +1899,71 @@
           (is (contains? (linked-ref-ids @conn old-journal) (:db/id task))
               "The title still references the old journal")
           (is (contains? (linked-ref-ids @conn next-journal) (:db/id task))))))))
+
+(deftest repeating-task-work-duration-uses-latest-completion-cycle-test
+  (testing "db-test#1572: auto-reset completions use the latest cycle, not the first"
+    (let [now (atom (t/date-time 2026 6 15 12 0 0))
+          conn (db-test/create-conn-with-blocks
+                {:pages-and-blocks
+                 [{:page {:block/title "Inbox"}
+                   :blocks                    [{:block/title "repeat duration cycle test"
+                             :build/tags [:logseq.class/Task]
+                             :build/properties
+                             {:logseq.property.repeat/repeated? true
+                              :logseq.property.repeat/recur-frequency 1
+                              :logseq.property.repeat/recur-unit
+                              :logseq.property.repeat/recur-unit.day}}
+                            {:block/title "non-repeat duration test"
+                             :build/tags [:logseq.class/Task]}]}]})
+          repeat-task (db-test/find-block-by-content @conn "repeat duration cycle test")
+          non-repeat-task (db-test/find-block-by-content @conn "non-repeat duration test")]
+      (d/transact! conn [[:db/add (:db/id repeat-task)
+                          :logseq.property.repeat/repeat-type
+                          :logseq.property.repeat/repeat-type.dotted-plus]
+                         [:db/add (:db/id repeat-task)
+                          :logseq.property.repeat/checked-property
+                          :logseq.property/status]])
+      (with-redefs [t/now (fn [] @now)]
+        (with-transact-pipeline
+          (fn []
+            (doseq [task [repeat-task non-repeat-task]]
+              (outliner-property/batch-set-property!
+               conn [(:block/uuid task)]
+               :logseq.property/status :logseq.property/status.todo))
+            (swap! now t/plus (t/seconds 2))
+            (complete-task-with-cli-ops! conn repeat-task)
+            (outliner-property/batch-set-property!
+             conn [(:block/uuid non-repeat-task)]
+             :logseq.property/status :logseq.property/status.done)
+            (swap! now t/plus (t/seconds 18))
+            (complete-task-with-cli-ops! conn repeat-task)
+            (outliner-property/batch-set-property!
+             conn [(:block/uuid non-repeat-task)]
+             :logseq.property/status :logseq.property/status.todo)
+            (swap! now t/plus (t/seconds 3))
+            (complete-task-with-cli-ops! conn repeat-task)
+            (outliner-property/batch-set-property!
+             conn [(:block/uuid non-repeat-task)]
+             :logseq.property/status :logseq.property/status.done)
+            (let [now-ms (common-util/time-ms)
+                  repeat-history (status-history-idents @conn (:db/id repeat-task))
+                  [_ repeat-seconds] (query-handler/task-spent-time
+                                      @conn (:db/id repeat-task) now-ms)
+                  [_ non-repeat-seconds] (query-handler/task-spent-time
+                                          @conn (:db/id non-repeat-task) now-ms)]
+              (is (= :logseq.property/status.todo
+                     (:db/ident (:logseq.property/status
+                                 (d/entity @conn (:db/id repeat-task))))))
+              (is (= [:logseq.property/status.todo
+                      :logseq.property/status.done
+                      :logseq.property/status.done
+                      :logseq.property/status.done]
+                     repeat-history)
+                  "Auto-reset Done→Todo is still omitted from status history")
+              (is (= 3 repeat-seconds)
+                  "Latest Done→Done cycle is 3s, not the first 2s interval")
+              (is (= 5 non-repeat-seconds)
+                  "Non-repeat still sums Todo→Done intervals (2s + 3s)"))))))))
 
 (deftest clearing-past-deadline-removes-journal-linked-ref-test
   (let [past-day 20260923
