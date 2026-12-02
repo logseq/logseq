@@ -2139,6 +2139,36 @@ let test_cmdk_cached_filters () =
   check "moving blocks keeps the destination ahead of cached filters"
     ((C.get st).move_mode && first_action = Some destination)
 
+let test_cmdk_move_shift_return () =
+  let module C = Cmdk_state in
+  let selected = [ "first"; "second" ] in
+  let applied = ref [] and opened_in_sidebar = ref [] in
+  let move_op = Wire.String "move-selected-blocks" in
+  let services =
+    { (Cmdk_host.services ()) with
+      editor_ready = (fun () -> true);
+      selected_uuids = (fun () -> selected);
+      editing_uuid = (fun () -> None);
+      clear_selection = (fun () -> ());
+      matches_shortcut = (fun _ _ -> false);
+      move_blocks_bottom_op = (fun uuids target ->
+        check "move uses both selected blocks in order and the highlighted destination"
+          (uuids = selected && target = "destination");
+        move_op);
+      apply_ops = (fun ops -> applied := ops; Ui_task.resolve ());
+      sidebar_open_uuid = (fun uuid -> opened_in_sidebar := [ uuid ]) } in
+  let st = C.make ~register:false (Signal.scheduler ()) services in
+  C.set st
+    { C.initial_view with open_ = true; move_mode = true;
+      groups = [ cmdk_group C.G_nodes
+        [ cmdk_item ~act:(C.Open_page "destination") "Destination" ] ] };
+  let answer = Cmdk_view.handle_keydown st
+      { key = "Enter"; shift = true; meta = false; ctrl = false;
+        alt = false; composing = false } in
+  check "Move blocks to uses Shift+Return to move the selection"
+    (answer.prevent && answer.stop && !applied = [ move_op ]
+     && !opened_in_sidebar = [] && not (C.get st).open_)
+
 (* ---- Model.indent_blocks / outdent_blocks ---- *)
 
 let uus bs =
@@ -5645,6 +5675,7 @@ let () =
   test_cmdk_view ();
   test_cmdk_groups ();
   test_cmdk_cached_filters ();
+  test_cmdk_move_shift_return ();
   test_model_delete ();
   test_model_indent ();
   test_model_outdent ();
