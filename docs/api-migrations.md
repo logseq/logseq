@@ -54,6 +54,14 @@ client can read the current draft with `GetText`, move the caret with
 `SetCaretOffset`, and insert text with `InsertText`. The title still commits
 through the editor's usual Enter or blur behavior.
 
+## Linux code block editor accessibility
+
+A focused native code block exposes its live code and selection through
+AT-SPI `Text` and supports `EditableText` when writable. For example, an
+assistive client can use `SetCaretOffset` to move within a fenced block's
+code body and `InsertText` to edit it. Accessibility edits use CodeMirror's
+undo history and the block's existing autosave path.
+
 ## Linux block disclosure accessibility
 
 The native outliner exposes the chevron for a block with children as a
