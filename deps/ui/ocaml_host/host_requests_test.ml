@@ -8,6 +8,13 @@ let () =
 
 let check message condition = if not condition then failwith message
 
+let () =
+  check
+    "The linked LUI SDK lacks menu-trigger background support. Refresh it with \
+     deps/ui/scripts/install-opam-deps.sh in the active opam switch and check \
+     OCAMLPATH for an older LUI override."
+    (property_supported MenuTrigger BackgroundValue)
+
 let legacy_auth_fixture =
   {|{"id-token":"fixture-id","access-token":"fixture-access","refresh-token":"fixture-refresh"}|}
 

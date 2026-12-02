@@ -74,6 +74,12 @@ LOGSEQ_ROOT_DIR=/tmp/logseq-native-test LOGSEQ_UI_STATE_DIR=/tmp/logseq-native-u
   pnpm ui:native:experimental:run
 ```
 
+After the LUI pin changes, rerun `(cd deps/ui && sh scripts/install-opam-deps.sh)`
+from the repository root in the switch used for host tests. If you build the
+SDK separately, check that any LUI entry in `OCAMLPATH` points to the current
+build. An older SDK can compile successfully and then reject the native sidebar
+menu trigger's transparent background during the host tests.
+
 For an uninstalled local SDK, use
 `python3 deps/ui/ocaml_host/build.py --lui-source /absolute/path/to/lui`.
 It builds the SDK into its isolated Dune install tree without repinning the
