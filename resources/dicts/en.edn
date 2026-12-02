@@ -126,6 +126,7 @@
  :asset/transfer-placeholder "{1} asset..."
  :asset/unmute "Unmute"
  :asset/uploading "Uploading"
+ :asset/video-volume "Video volume"
 
  :block/children-label "Block children"
  :block/click-to-fix-query "Click to fix query: {1}"

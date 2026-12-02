@@ -113,6 +113,7 @@ module Host_media = struct
     mutable generation : int;
     mutable playing : bool;
     mutable muted : bool;
+    mutable volume : float;
     mutable position_ms : int;
     mutable duration_ms : int;
     mutable error : string;
@@ -136,6 +137,7 @@ module Host_media = struct
   let states : (int, state) Hashtbl.t = Hashtbl.create 8
   let scrubbing : scrub option ref = ref None
   let picture_press : (int * int * state) option ref = ref None
+  let volume_drag : int option ref = ref None
   let media_debug = lazy (match Sys.getenv_opt "LOGSEQ_NATIVE_MEDIA_DEBUG" with Some ("1" | "true") -> true | _ -> false)
   let media_log fmt = if Lazy.force media_debug then Printf.eprintf (fmt ^^ "\n%!") else Printf.ifprintf stderr fmt
 
@@ -331,7 +333,9 @@ module Host_media = struct
     let volume = if muted then 0. else 1. in
     match state.audio_player, state.video_player with
     | Some player, None -> Lui_media.set_volume player volume; true
-    | None, Some video -> Lui_media.video_set_volume video volume; true
+    | None, Some video ->
+      Lui_media.video_set_volume video (if muted then 0. else state.volume);
+      true
     | _ when state.handle >= 0 -> media_set_muted state.handle muted
     | _ -> false
 
@@ -371,7 +375,7 @@ module Host_media = struct
       let state = {
         source; is_video; http_video; handle = -3; audio_player = None; video_player = None;
         image = None; generation = 0;
-        playing = false; muted = false; position_ms = 0; duration_ms = 0; error = "";
+        playing = false; muted = false; volume = 1.; position_ms = 0; duration_ms = 0; error = "";
         audio_output_check = None; pending_seek_ratio = None;
         local_video_fallback = No_fallback;
         awaiting_metadata = false;
@@ -452,24 +456,37 @@ module Host_media = struct
   let inside r x y =
     x >= r.x && x <= r.x +. r.w && y >= r.y && y <= r.y +. r.h
 
-  let bar_height ctx = 36. *. ctx.Lui_paint.scale
+  let bar_height ctx = float Asset_dom.Media_bar.height *. ctx.Lui_paint.scale
 
   let control_rects store id ~scale:s frame =
+    let open Asset_dom.Media_bar in
     let has_mute = Lui_store.bool_prop store id "mute-control" in
     let has_fullscreen = Lui_store.bool_prop store id "fullscreen-control" in
-    let h = Float.min frame.h (36. *. s) in
+    let h = Float.min frame.h (float height *. s) in
     let bar = rect frame.x (frame.y +. frame.h -. h) frame.w h in
-    let button_size = Float.max 20. (bar.h -. (8. *. s)) in
-    let button = rect (bar.x +. (6. *. s)) (bar.y +. ((bar.h -. button_size) /. 2.)) button_size button_size in
-    (* Leave room for the trailing buttons, including macOS playback speed. *)
-    let fullscreen_controls = if Host_platform.is_macos then 74. else 38. in
+    let button_size = Float.max 20. (bar.h -. (float play_button_padding *. s)) in
+    let button = rect (bar.x +. (float play_inset *. s))
+        (bar.y +. ((bar.h -. button_size) /. 2.)) button_size button_size in
+    (* Leave room for the controls drawn by LUI, including their margins. *)
+    let volume_width =
+      if Lui_store.bool_prop store id "volume-slider-in-bar"
+      then volume_reserve
+      else 0
+    in
+    let fullscreen_controls =
+      if Host_platform.is_macos then macos_video_controls_reserve
+      else fullscreen_reserve
+    in
     let trailing =
-      ((if has_mute then 40. else 0.) +. (if has_fullscreen then fullscreen_controls else 0.)) *. s in
-    let progress_x = button.x +. button.w +. (12. *. s) in
-    let controls_end = bar.x +. bar.w -. trailing -. (10. *. s) in
-    let time_width = 78. *. s in
+      float ((if has_mute then mute_reserve else 0)
+             + (if has_fullscreen then fullscreen_controls else 0)
+             + volume_width) *. s
+    in
+    let progress_x = button.x +. button.w +. (float seek_gap *. s) in
+    let controls_end = bar.x +. bar.w -. trailing -. (float end_inset *. s) in
+    let time_width = float clock_width *. s in
     let time_w =
-      if has_mute && controls_end -. progress_x < time_width +. (32. *. s)
+      if has_mute && controls_end -. progress_x < time_width +. (float min_seek_width *. s)
       then 0.
       else time_width
     in
@@ -816,21 +833,42 @@ module Host_media = struct
          | _ -> ())
     | _ -> ()
 
+  let toggle_mute id state =
+    let muted = not state.muted in
+    (* Remote Linux audio opens on first Play. Keep the chosen mute state
+       so it can be applied before the pipeline starts playing. *)
+    if (Host_platform.platform_code = 4 && state.handle = -3)
+       || set_player_muted state muted then begin
+      state.muted <- muted;
+      media_log "media mute id=%d video=%b muted=%b" id state.is_video muted;
+      Some muted
+    end else None
+
   let mute_control id source action =
     match Hashtbl.find_opt states id with
     | Some state when state.source = source && not (show_media_error state) ->
       (match action with
        | `Read -> Some state.muted
-       | `Toggle ->
-         let muted = not state.muted in
-         (* Remote Linux audio opens on first Play. Keep the chosen mute state
-            so it can be applied before the pipeline starts playing. *)
-         if (Host_platform.platform_code = 4 && state.handle = -3)
-            || set_player_muted state muted then begin
-           state.muted <- muted;
-           media_log "media mute id=%d video=%b muted=%b" id state.is_video muted;
-           Some muted
-         end else None)
+       | `Toggle -> toggle_mute id state)
+    | _ -> None
+
+  let video_volume_control id source action =
+    match Hashtbl.find_opt states id with
+    | Some state when state.source = source && local_macos_source source
+                   && not (show_media_error state) ->
+      Option.map (fun video ->
+        (match action with
+         | `Read -> ()
+         | `Toggle -> ignore (toggle_mute id state)
+         | `Set requested ->
+           let volume = Float.min 1. (Float.max 0. requested) in
+           if volume > 0. || not state.muted then begin
+             state.volume <- volume;
+             state.muted <- false;
+             Lui_media.video_set_volume video volume;
+             media_log "media video volume id=%d level=%g" id volume
+           end);
+        state.volume, state.muted) state.video_player
     | _ -> None
 
   let video_rate_control id source action =
@@ -865,12 +903,18 @@ module Host_media = struct
 
   let cancel_pointer store =
     picture_press := None;
+    volume_drag := None;
     match !scrubbing with
     | None -> false
     | Some drag -> finish_scrub store drag; true
 
+  let volume_slider store id =
+    Lui_store.kind store id = "slider"
+    && Lui_store.string_prop store id "accessibility-identifier"
+       = Some Asset_dom.video_volume_slider_id
+
   let handle_input store ~scale ~rect_of ~hit_path ~before_press
-      ~focus_transport input =
+      ~accepts_input ~focus_control input =
     let open Lui_window.Input in
     let controls surface = control_rects store surface ~scale (rect_of surface) in
     let hit_picture state surface bar x y =
@@ -880,8 +924,23 @@ module Host_media = struct
            (fun image -> inside (picture_rect state (rect_of surface) image) x y)
            state.image
     in
-    match !scrubbing, input with
-    | Some drag, (Move (x, _) | Button_up (x, _, Left, _)) ->
+    (* The pinned LUI slider handles keyboard and accessibility input.
+       Send the same value event for native video pointer gestures. *)
+    let volume_actions id x =
+      let track = rect_of id in
+      let inset = 10. *. scale in
+      let span = track.w -. (2. *. inset) in
+      if span <= 0. then []
+      else
+        let volume = Float.min 1. (Float.max 0. ((x *. scale -. track.x -. inset) /. span)) in
+        if Lui_store.float_prop store id "value" = Some volume then []
+        else [ Dispatch (Lui_protocol.ValueChanged (id, volume)) ]
+    in
+    match !volume_drag, !scrubbing, input with
+    | Some id, _, (Move (x, _) | Button_up (x, _, Left, _)) ->
+      (match input with Button_up _ -> volume_drag := None | _ -> ());
+      Some (if volume_slider store id && accepts_input id then volume_actions id x else [])
+    | _, Some drag, (Move (x, _) | Button_up (x, _, Left, _)) ->
       if Lui_store.mem store drag.surface && scrub_is_live store drag then begin
         let _, _, progress, _ = controls drag.surface in
         if progress.w > 0. then begin
@@ -894,7 +953,7 @@ module Host_media = struct
       end;
       (match input with Button_up _ -> finish_scrub store drag | _ -> ());
       Some []
-    | _, Button_up (x, y, Left, _) ->
+    | _, _, Button_up (x, y, Left, _) ->
       let press = !picture_press in
       picture_press := None;
       (match press with
@@ -910,7 +969,7 @@ module Host_media = struct
            if hit_picture state surface bar dx dy then toggle id state
          end;
          Some [])
-    | _, Button_down (x, y, Left, _, _) -> (
+    | _, _, Button_down (x, y, Left, _, _) -> (
       ignore (cancel_pointer store);
       let path = hit_path ~x:(x *. scale) ~y:(y *. scale) in
       let rec find = function
@@ -920,6 +979,13 @@ module Host_media = struct
         | _ :: rest -> find rest
         | [] -> None
       in
+      match Lui_query.focus_target store path with
+      | Some id when volume_slider store id && accepts_input id ->
+        before_press path;
+        volume_drag := Some id;
+        let focus = focus_control path in
+        Some (focus @ volume_actions id x)
+      | _ ->
       match find path with
       | None -> None
       | Some surface -> (
@@ -937,7 +1003,7 @@ module Host_media = struct
           let dx = x *. scale and dy = y *. scale in
           let focus () =
             if local_macos_source state.source && Option.is_some state.video_player
-            then focus_transport path
+            then focus_control path
             else []
           in
           if inside button dx dy then begin
@@ -959,7 +1025,7 @@ module Host_media = struct
             Some actions
           end else if hit_picture state surface bar dx dy then begin
             picture_press := Some (id, surface, state);
-            Some (focus_transport path)
+            Some (focus_control path)
           end else Some []))
     | _ -> None
 end
@@ -2087,6 +2153,7 @@ let () =
     else
       Option.iter on_muted (Host_media.mute_control id source action));
   Asset_dom.on_native_video_rate := Host_media.video_rate_control;
+  Asset_dom.on_native_video_volume := Host_media.video_volume_control;
   Asset_dom.local_media_failed := (fun id source ->
     Host_webviews.local_media_failed webviews id source || Host_media.local_media_failed id source);
   Lui_paint.register_extension ~identifier:"logseq-iframe"
@@ -2571,12 +2638,13 @@ let () =
     | Some host -> Lui_host.invalidate_paint host; host_req_repaint := true
     | None -> ()
   in
-  let focus_media_transport path =
+  let focus_media_control path =
     match Lui_query.focus_target store path with
-    | Some id when id <> Ui.focused ui && Host_media.native_video_transport store id
+    | Some id when (Host_media.native_video_transport store id || Host_media.volume_slider store id)
                    && Ui.accepts_accessibility_input ui store id ->
+      let moved = id <> Ui.focused ui in
       Ui.set_focused ui store id;
-      [ Focus_changed id ]
+      if moved then [ Focus_changed id ] else []
     | _ -> []
   in
   let handle_pdf_key ?key_name input =
@@ -2619,7 +2687,8 @@ let () =
             ~rect_of:shifted_rect
             ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
             ~before_press:(Ui.dismiss_menu_on_outside_press ui store)
-            ~focus_transport:focus_media_transport
+            ~accepts_input:(Ui.accepts_accessibility_input ui store)
+            ~focus_control:focus_media_control
             input
         | _ -> None
       in
