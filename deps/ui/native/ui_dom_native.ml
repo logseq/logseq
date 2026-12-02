@@ -354,9 +354,7 @@ let ops : Ui_services.dom =
   ; active_element =
       (fun () -> Option.map el_of (Dom_ext.active_element ()))
   ; element_at =
-      (fun _ _ -> None)
-      (* no hit-test on this host — the capability gap the contract
-         documents *)
+      (fun x y -> Option.map el_of (!Platform.dom_target_at x y))
   ; doc_root = (fun () -> el_of Dom_ext.document_el)
   ; body = (fun () -> el_of Dom_ext.document_el)
   ; viewport_width = Host.inner_width

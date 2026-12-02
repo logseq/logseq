@@ -2766,8 +2766,21 @@ let () =
       | _ -> ()
     end
   in
+  (* The SDL window driver delivers captured down/up. Keep the same detail
+     target for move and cancel, while DOM events continue to use the hit node. *)
+  let captured_pointer = ref None in
+  let pointer_capture_enabled node =
+    Lui_store.bool_prop store node "pointer-capture" in
   let rec apply_action = function
     | Dispatch ev ->
+      (match ev with
+       | Lui_protocol.PointerDown (node, detail)
+         when detail.button = 0 ->
+           captured_pointer :=
+             (if pointer_capture_enabled node then Some (node, detail) else None)
+       | PointerUp (_, detail) when detail.button = 0 -> captured_pointer := None
+       | PointerCancel _ -> captured_pointer := None
+       | _ -> ());
       let name =
         match ev with
         | Lui_protocol.Press _ -> "Press"
@@ -2988,6 +3001,11 @@ let () =
     | id :: _ -> id
     | [] -> dom_root ()
   in
+  (* Point queries resolve the surface under the pointer even during capture. *)
+  Platform.dom_target_at := (fun x y ->
+    match dom_hit_path ~x ~y () with
+    | id :: _ -> dom_target id
+    | [] -> None);
   (* Give backdrop presses to the active modal, even with a child popup
      above it. The modal also owns the release so it cannot click through. *)
   let backdrop_pressed = ref false in
@@ -3026,6 +3044,13 @@ let () =
   in
   let dom_down_node = ref 0 in
   let dom_down_clicks = ref 0 in
+  let cancel_captured_pointer () =
+    Option.iter (fun (node, detail) ->
+      captured_pointer := None;
+      if Lui_store.mem store node then
+        apply_action (Dispatch (Lui_protocol.PointerCancel (node, detail))))
+      !captured_pointer
+  in
   (* Same-hit free moves carry no new information — cap them the way
      native hosts do (~25/s); drags emit every move. *)
   let last_move_emit = ref (0, 0.) in
@@ -3125,6 +3150,7 @@ let () =
          ~extra:[ ("detail", "0") ])
   in
   let on_dom_button_up ~x ~y ~btn ~mods =
+    if btn = Input.Left then cancel_captured_pointer ();
     let node = dom_hit ~x ~y () in
     dom_buttons := !dom_buttons land lnot (dom_button_bit btn);
     let button = Input.button_to_int btn in
@@ -3207,6 +3233,15 @@ let () =
   let on_dom_motion ~x ~y ~rx ~ry ~mods =
     last_ptr := Some (x, y);
     let node = dom_hit ~x ~y () in
+    Option.iter (fun (captured, _) ->
+      if Lui_store.mem store captured && pointer_capture_enabled captured then begin
+        let modifiers : Lui_input.mods =
+          { ctrl = mods.Input.ctrl; shift = mods.shift; alt = mods.alt; meta = mods.meta } in
+        let detail = Lui_query.detail_of store captured x y modifiers 0 in
+        captured_pointer := Some (captured, detail);
+        apply_action (Dispatch (Lui_protocol.PointerMove (captured, detail)))
+      end else cancel_captured_pointer ())
+      !captured_pointer;
     update_cursor node;
     let now = Unix.gettimeofday () in
     let last_node, last_t = !last_move_emit in
@@ -3476,6 +3511,7 @@ let () =
   in
   let on_dom_key ?(before_default = false) ?(keycode = 0) ?(modified_keycode = 0) ~down ~scancode ~keymod ~repeat () =
     let key = Input.key_of_sdl_scancode scancode in
+    if down && key = Input.Escape then cancel_captured_pointer ();
     if not down && Hashtbl.mem overlay_key_releases key then
       Hashtbl.remove overlay_key_releases key
     else if before_default && repeat && Hashtbl.mem overlay_key_releases key then
@@ -4551,6 +4587,7 @@ let () =
            edge_scroll_stop ();
            fold_press := None;
            backdrop_pressed := false;
+           cancel_captured_pointer ();
            (* A button-up outside the window never reaches us — release
               the text-input hold or wanted stays ignored forever. Window
               listeners use the same DOM blur contract as the web host to

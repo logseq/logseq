@@ -1655,6 +1655,22 @@ row crops are pixel-identical before and after across classic and blue
 palettes. The runtimes still differ in the action button's own hover
 ink and in title opacity when the pointer rests over that button.
 
+### Favorites drop feedback and persisted order
+
+On the signed macOS SDL host, dragging from one Favorite title to another
+previously showed regular hover and left the order unchanged. The SDL path
+now delivers captured pointer moves and cancellation to the pressed row.
+The drop-point query uses the host's retained-tree hit test to find the
+element under the pointer while the source row still owns capture.
+
+At 1280×960 and 1×, the classic-light target fill changes from
+RGB (237, 237, 237) on hover to (215, 224, 234) during the drag on both Cocoa
+raster and Metal. Current Chromium Web resolves the same drop fill and
+composites it to RGB (222, 229, 237). Chromium master moves the rows to show
+placement during the drag. In classic light and dark, both native renderers
+keep the original order on Escape and retain the new order after restart.
+The two Chromium builds retain the new order after reload.
+
 ## 1. Intentional / out of scope
 
 | Surface | Difference / scope |
