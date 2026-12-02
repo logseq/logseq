@@ -182,6 +182,13 @@ from Comment focused Name in StickyFixture. Both corrected runtimes
 focused the Name cell in Comment. This matches master's lookup of
 adjacent cells within the current rendered row.
 
+Flat table body columns move with the row. When their pinned strip
+reached the right edge of a narrow scrollport, the reviewed native
+build focused Name but left the cell fully clipped. Master Nightly and
+current Chromium both scrolled to show the focused cell. The corrected
+signed macOS SDL3/Metal and Chromium builds reveal Name on ArrowRight
+and PinCode on ArrowLeft in this narrow flat table.
+
 ### Other confirmed gaps
 
 | Severity | Area | Current native behavior | Status |
