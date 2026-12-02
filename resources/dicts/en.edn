@@ -126,6 +126,7 @@
  :asset/unmute "Unmute"
  :asset/uploading "Uploading"
 
+ :block/children-label "Block children"
  :block/click-to-fix-query "Click to fix query: {1}"
  :block/copy-ref "Copy block ref"
  :block/copy-url "Copy block URL"

@@ -1415,6 +1415,15 @@ editor. It exposes the same text, caret, selection, and character geometry
 interfaces as the block editor. The title editor owns the draft until the
 usual title commit.
 
+### Linux block disclosure accessibility
+
+The block chevron exposes a localized name, expansion state, and
+`press` plus `expand` or `contract` through AT-SPI. On packaged SDL/X11
+and native Wayland under Weston, the actions collapsed and expanded the
+same block and removed and restored its child in the accessibility tree.
+The X11 pointer hitbox and chevron pixels matched the clean baseline
+in the idle, hovered, and collapsed states.
+
 ### Right sidebar Help spacing
 
 Shared layout gives the Help links a 28px row pitch in signed macOS Cocoa
