@@ -130,12 +130,17 @@ let selection_across_pages_json = with_selection_across_pages select_across_page
    discretionary hyphens and return the original character indices. *)
 let find_pdfium_wraps ~query ~match_case =
   let is_space = function 0x20 | 0xd | 0xa | 0xa0 -> true | _ -> false in
-  let lower u =
+  let fold_case u =
     if match_case then u
     else
-      match Uucp.Case.Map.to_lower u with
-      | `Uchars (first :: _) -> first
-      | _ -> u
+      match Uucp.Case.Fold.fold u with
+      | `Self -> u
+      | `Uchars [folded] -> folded
+      | `Uchars _ ->
+          (* Keep one code point per glyph for the highlight offsets. *)
+          match Uucp.Case.Map.to_lower u with
+          | `Uchars [lower] -> lower
+          | _ -> u
   in
   let pattern = lazy (
     let encoded = Buffer.create (String.length query) in
@@ -146,7 +151,7 @@ let find_pdfium_wraps ~query ~match_case =
         let space = is_space (Uchar.to_int u) in
         if space then (
           if not after_space then Buffer.add_char encoded ' '
-        ) else Buffer.add_utf_8_uchar encoded (lower u);
+        ) else Buffer.add_utf_8_uchar encoded (fold_case u);
         encode (offset + Uchar.utf_decode_length decoded) space)
     in
     encode 0 false;
@@ -184,7 +189,7 @@ let find_pdfium_wraps ~query ~match_case =
                 else if Uchar.is_valid cp then Uchar.of_int cp else Uchar.rep
               in
               let start = Buffer.length text in
-              Buffer.add_utf_8_uchar text (lower u);
+              Buffer.add_utf_8_uchar text (fold_case u);
               let finish = Buffer.length text in
               original.(start) <- i;
               original.(finish - 1) <- next - 1;
