@@ -188,7 +188,7 @@ span, and ArrowRight from PinCode to Name moved the scroll position from
 | Medium | Math/KaTeX fidelity | Native rasterizes KaTeX into one image per formula. The bitmap lacks selectable terms and interior source offsets. | Fixes cover chemistry and stretchy braces ([#14321](https://github.com/logseq/logseq/pull/14321)), labeled arrow spacing and stacked delimiter fonts ([#14328](https://github.com/logseq/logseq/pull/14328)), operator-limit clipping and centering ([#14341](https://github.com/logseq/logseq/pull/14341)), and display placement in wrapping outline titles, headings, and video titles ([#14330](https://github.com/logseq/logseq/pull/14330)), and display rows inside emphasis ([#14347](https://github.com/logseq/logseq/pull/14347)). Native and Web still center emphasized display formulas differently when the prose is narrower than the outline. See [the measured comparison](#math-and-katex-parity). |
 | Low | CSS animation/transform behavior | Native disables CSS-transform icons and CSS animations. | Source-confirmed platform limitation; specific visual impact uncertain. |
 | Low | Comments | Native comment titles and comment draft input use the shared editor surface. | Comment-title editing, empty-block conversion, immediate full-width conversion rendering, post-conversion reply autofocus, and comment-list bottom scrolling are fixed and validated on real native hosts. Comment body painting is fixed in this branch: the top-trailing action alignment is now inside the reactive actions branch so reactive reconciliation cannot drop it and stretch the opaque action row over the comment text; real macOS validation confirmed visible timestamps/bodies and small trailing action geometry (`88x34` rather than the previous full-row overlay). |
-| Low | Content layout details | Native uses simplified hard-coded padding/margins and bottom spacing; web uses CSS container classes and bottom padding. Wide-mode max-width behavior itself is fixed in this branch. Collapsible-block disclosure caret visibility is fixed in this branch: native rows now use the same row-hover visibility contract instead of showing expanded carets at rest. Native block-row vertical pitch is fixed in this branch by moving the 2px vertical block-shell padding to typed props on all backends. | Disclosure caret behavior passes paired native/web validation: hidden at rest, visible on row hover, visible while collapsed, and collapse/expand clicks work. Real wide-mode validation showed native/web row pitch exactly matching (`28,29,27,28...25`), exact text-top alignment after browser chrome offset, continuous indent guides, and preserved collapse/edit hit-testing; nested bullet centroids remain about 1px higher relative to text in native. The shared flat outliner paints the 1px guide beside the 4px collapse rail so the rail's opacity affects only its hover paint. On macOS the guide lands 1px right of Chromium master. See [Outline and titlebar measurements](#outline-and-titlebar-measurements). |
+| Low | Content layout details | Native uses typed padding and margins while Web also uses CSS container classes. Wide-mode max width, disclosure visibility and the 2 px vertical block-shell padding match the audited behavior. | The three nested bullet centroids and the first text pixels align across Chromium master, Web, Cocoa and Metal. The 1 px shared indent guide lands one column to the right of master. The existing 1× and 2× native layouts center it on the parent bullet. The collapse rail and disclosure control passed the paired checks. See [Nested bullet and sidebar re-audit](#nested-bullet-and-sidebar-re-audit). |
 | High | Embedded video playback | Native `logseq-iframe` nodes use retained LUI webviews for HTTP(S) sources. Standard and privacy-enhanced YouTube HTTPS embeds with `enablejsapi=1`, an optional `start` parameter, and no sandbox use the hosted player. Sandboxed embeds and URLs with additional parameters use the inline embedding document, as do other providers. Native clips overlays to the viewport and scrollable ancestors, hides unpainted nodes, and destroys detached nodes. | macOS SDL/Metal and a Windows WebView2 candidate passed hosted YouTube playback checks. Earlier macOS and Linux X11 checks covered the inline player, including timestamp seeking and insertion. Linux X11 also passed two simultaneous overlays, click routing, clipping, teardown, and overlay reuse. On macOS partial scrolling crops the overlay while preserving the full WKWebView viewport. X11 and Windows still size their overlays to the visible intersection. Modal surfaces and intersecting popovers hide the webview until they close. Native Wayland uses WPE WebKit with WPEBackend-fdo ([merge commit](https://github.com/logseq/logseq/commit/5b50784e51d1d72d969a9edfc6d4191beb092845)). Injected SDL composition passed on software Weston. Real desktop IME composition remains unverified. Hosted playback passed on [software Weston](#linux-wayland-hosted-youtube-playback) and [X11](#linux-x11-hosted-youtube-playback) with process-local libav. Mobile hosted playback remains unverified. |
 
 ## Production publish validation
@@ -300,6 +300,35 @@ and search icons. The alignment held after a resize and relaunch. AppKit
 continues to manage the standard controls in fullscreen. After fullscreen
 exit, both the baseline and candidate had a 66px gap above the app header.
 The candidate kept the buttons aligned with the header in that state.
+
+### Nested bullet and sidebar re-audit
+
+Using the same 1280 × 960, 1× three-level outline in light and dark,
+Chromium master, current Web, signed SDL/Cocoa and signed SDL/Metal all
+placed each bullet centroid at (30, 14) relative to its row. The first
+text pixels at the same contrast threshold were 8, 7 and 7 px from the
+respective row tops. This held at the normal and wide content widths
+after the leaf-control and slash icon fixes.
+
+| Visible guide columns | Chromium master | Web, Cocoa and Metal |
+| --- | --- | --- |
+| Normal content width | 185, 215 | 186, 216 |
+| Wide content width | 49, 79 | 50, 80 |
+
+The native 1× and 2× layout checks center the line on the parent bullet,
+so the current line geometry stays in place. The runtime screenshots
+were taken at 1×. Clicking each of the two rails collapsed the expected
+branch in both native renderers, and its disclosure control reopened it.
+
+The Demo, Navigations, Pages, Favorites and Recent text samples kept
+matching source foreground and effective opacity between the Chromium
+builds in classic and blue, light and dark. All 20 Metal peak sRGB
+samples matched master exactly. Cocoa differed by at most one channel
+value. Applying current Web's font smoothing to master's three section
+labels made those crops pixel-identical across all four theme
+combinations. Native text coverage continues to vary with the
+rasterizer. Web's navigation edit trigger measured 0, 0.336 and 0.448
+effective opacity at rest, on header hover and on direct hover.
 
 ### Selection across projected outline rows
 
@@ -759,6 +788,36 @@ timestamp identifies the sampled frame and leaves the exact WindowServer
 latch time and physical display time unresolved. The four trace-off runs
 returned to pixel-identical idle screenshots. No measured production
 improvement emerged from this audit.
+
+### Cocoa layer recreation during diagonal live resize
+
+The default Cocoa renderer could show two displaced copies of the page
+and sidebar during a fast diagonal drag. Core Animation applied implicit
+actions while the Cocoa presenter removed and recreated its IOSurface
+layer. [#14540](https://github.com/logseq/logseq/pull/14540) puts those
+operations in the same transaction with implicit actions disabled.
+
+The post-merge check used clean signed SDL 3.4.20 builds from
+`b2945114d0` before the fix and `556f86fa0a` after it, both using LUI
+`b6f7f00f`. The November 30 wide-mode fixture matched the archived
+title, Pages and guide reference bounds. Each capture used the same
+three drag passes with 408 × 260 px diagonal strokes and a 60 fps
+sampling target. All passes reached the settled checkpoint and the
+six captures reported zero dropped frames.
+
+| Renderer and theme | Held samples | Width candidates | Missing glyph samples | Vertical spacing candidates | After-release samples with any of these signatures |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cocoa before, light | 1,070 | 19 | 37 | 164 | 2 of 42 |
+| Cocoa before, dark | 1,072 | 136 | 46 | 668 | 12 of 42 |
+| Cocoa after, light | 1,063 | 0 | 0 | 0 | 0 of 41 |
+| Cocoa after, dark | 1,073 | 0 | 0 | 0 | 0 of 40 |
+| Metal after, light | 1,076 | 0 | 0 | 0 | 0 of 39 |
+| Metal after, dark | 1,072 | 0 | 0 | 0 | 0 of 41 |
+
+Candidate counts use fixed title, Pages and outline-guide crops and can
+overlap. In dark mode the interior-dark threshold also fires on the
+Metal control, so it cannot distinguish a resize defect in this fixture.
+All six idle screenshots matched their own starting screenshots.
 
 ## Additional runtime smoke results after the fixes
 

@@ -1464,6 +1464,21 @@ combined-build browser regression checks remain necessary after integration.
 | Native scrollbar | Thumb dragging was not live-tested. |
 | IME | Real composition interaction was not live-tested; shared controller tests are not native/browser acceptance. |
 
+## macOS visual re-audit
+
+Chromium, Web and signed macOS captures confirm nested bullet alignment.
+The shared indent guide rasterizes one pixel to the right of Chromium
+master and remains centered on the native parent bullet at 1× and 2×.
+Sidebar source colors and effective opacity match in the audited themes.
+The remaining differences are in glyph coverage. See the
+[outline and sidebar measurements](docs/lui-desktop-parity.md#nested-bullet-and-sidebar-re-audit).
+The slash command icons use the master geometry and opacity, and the
+native host resolves all 13 formerly missing command glyphs
+([#14543](https://github.com/logseq/logseq/pull/14543)).
+The merged Cocoa layer fix removed the audited diagonal live-resize
+ghosting signatures from both themes. See the
+[60 fps recheck](docs/lui-desktop-parity.md#cocoa-layer-recreation-during-diagonal-live-resize).
+
 ## Tracking sources
 
 - Lead queue and editor continuation: Table69–71, editor E1–E40 and shell N1–N31.
