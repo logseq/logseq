@@ -100,6 +100,7 @@ type viewer_state = {
   mutable page_request : int;
   mutable scroll_page : int option;
   page_count : int;
+  page_keys : Keymap_data.chord;
   page_sizes : (int, float * float) Hashtbl.t;
   mutable rendered_scale : float;
   mutable pending_wheel_scale : (string * string) option;
@@ -114,6 +115,7 @@ type viewer_state = {
 }
 
 let states : (int, viewer_state) Hashtbl.t = Hashtbl.create 4
+let has_viewer () = Hashtbl.length states > 0
 
 type cached_page = { image : image; mutable used_at : int }
 
@@ -269,7 +271,7 @@ let state_for id attrs =
       let state =
         { anchor_page = min attrs.page page_count; scroll_x = 0.; scroll_y = 0.;
           drag = None; menu = None; selection = None; settings_open = false; key; page_count;
-          document;
+          document; page_keys = Keymap_data.chord ();
           page_request = attrs.page_request; scroll_page = None; page_sizes = Hashtbl.create 16;
           rendered_scale = 0.; pending_wheel_scale = None; last_jump = None;
           highlight_flash = None;
@@ -2348,7 +2350,9 @@ let toggle_panel id attrs ctx frame panel =
   emit_fields id attrs "pdf-panel"
     ([ "name", `String panel; "bookmarks", `List bookmarks ] @ panel_bounds_fields bounds)
 
-let handle_key store ~ui ~scale ~rect_of input =
+let page_shortcuts = ["pdf/next-page"; "pdf/previous-page"]
+
+let handle_key store ~ui ~scale ~rect_of ?key_name input =
   let module Ui = Lui_window.Ui in
   let focused = Ui.focused ui in
   let in_panel = focus_in_panel store focused in
@@ -2361,6 +2365,29 @@ let handle_key store ~ui ~scale ~rect_of input =
     Option.is_some (current_viewer store (fun id attrs ->
       if Lazy.force keyboard_blocked then None else f id attrs))
   in
+  let editable = Lui_text_input.editable store focused in
+  let page_shortcut =
+    match input, key_name with
+    | Lui_window.Input.Key_down (_, mods, false), Some key ->
+      Option.is_some (current_viewer store (fun id attrs ->
+        let state = Hashtbl.find states id in
+        if editable then begin
+          Keymap_data.reset_chord state.page_keys;
+          None
+        end else
+          match Keymap_data.match_key state.page_keys ~ids:page_shortcuts
+              ~key ~meta:mods.meta ~ctrl:mods.ctrl ~shift:mods.shift ~alt:mods.alt with
+          | No_match -> None
+          | _ when Lazy.force keyboard_blocked ->
+              Keymap_data.reset_chord state.page_keys;
+              None
+          | Prefix -> Some ()
+          | Command command ->
+              step_page id state attrs (if command = "pdf/next-page" then 1 else -1);
+              Some ()))
+    | _ -> false
+  in
+  if page_shortcut then true else
   match input with
   | Lui_window.Input.Key_down (Lui_window.Input.Escape, _, false) when in_panel ->
       handle (fun id attrs ->
@@ -2385,7 +2412,7 @@ let handle_key store ~ui ~scale ~rect_of input =
          && not (mods.shift || mods.alt)
          && (if Host_platform.is_macos then mods.meta && not mods.ctrl
              else mods.ctrl && not mods.meta)
-         && not (Lui_text_input.editable store focused) ->
+         && not editable ->
       handle (fun id _ ->
         let state = Hashtbl.find states id in
         let menu = match state.menu with
@@ -2401,20 +2428,11 @@ let handle_key store ~ui ~scale ~rect_of input =
   | Lui_window.Input.Key_down (Lui_window.Input.Other scancode, mods, false)
     when Lui_window.Input.char_of_scancode scancode = Some 'f'
          && mods.alt && not (mods.ctrl || mods.shift || mods.meta)
-         && (in_panel || not (Lui_text_input.editable store focused)) ->
+         && (in_panel || not editable) ->
       handle (fun id attrs ->
         let frame = rect_of id in
         toggle_panel id attrs (pdf_context scale frame) frame "search";
         Some ())
-  | Lui_window.Input.Key_down (Lui_window.Input.Other scancode, mods, false)
-    when mods.alt && not (mods.ctrl || mods.shift || mods.meta)
-         && not (Lui_text_input.editable store focused) ->
-      (match Lui_window.Input.char_of_scancode scancode with
-       | Some (('n' | 'p') as key) ->
-           handle (fun id attrs ->
-             step_page id (Hashtbl.find states id) attrs (if key = 'n' then 1 else -1);
-             Some ())
-       | _ -> false)
   | _ -> false
 
 let dismiss_menus_outside ~hit_path =

@@ -221,17 +221,13 @@ type key_match = No_match | Prefix | Command of string
 let chord () = {sequence = []; time = 0.; version = -1}
 let reset_chord chord = chord.sequence <- []
 
-let match_event chord ~ids ev =
-  let key = Option.value ev.Ui_services.key ~default:"" in
-  if ev.Ui_services.composing || ev.Ui_services.default_prevented then
-    (reset_chord chord; No_match)
-  else if List.mem key [""; "Shift"; "Control"; "Alt"; "Meta"; "CapsLock"; "Dead"] then No_match
+let match_key chord ~ids ~key ~meta ~ctrl ~shift ~alt =
+  if List.mem key [""; "Shift"; "Control"; "Alt"; "Meta"; "CapsLock"; "Dead"] then No_match
   else
     let now = Ui_services.time_now () in
     if chord.version <> revision () || now -. chord.time > 1000. then reset_chord chord;
     chord.version <- revision ();
-    let stroke = canonical_binding (stroke ~key ~meta:ev.Ui_services.meta
-        ~ctrl:ev.Ui_services.ctrl ~shift:ev.Ui_services.shift ~alt:ev.Ui_services.alt) in
+    let stroke = canonical_binding (stroke ~key ~meta ~ctrl ~shift ~alt) in
     let table = List.concat_map (fun id -> match effective_shortcut id with
       | Binds bindings -> List.map (fun binding -> id, canonical_binding binding) bindings
       | _ -> []) ids in
@@ -246,6 +242,13 @@ let match_event chord ~ids ev =
     match List.find_opt (fun (_, binding) -> binding = candidate) table with
     | Some (id, _) -> Command id
     | None -> if longer then Prefix else No_match
+
+let match_event chord ~ids ev =
+  if ev.Ui_services.composing || ev.Ui_services.default_prevented then
+    (reset_chord chord; No_match)
+  else
+    match_key chord ~ids ~key:(Option.value ev.key ~default:"")
+      ~meta:ev.meta ~ctrl:ev.ctrl ~shift:ev.shift ~alt:ev.alt
 
 let save_shortcuts changes =
   let binding_set bindings =

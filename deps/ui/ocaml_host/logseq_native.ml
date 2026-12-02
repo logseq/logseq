@@ -2453,7 +2453,7 @@ let () =
              (shifted_rect node) ~x ~y)
     | _ -> None
   in
-  let handle_input input =
+  let handle_input ?key_name input =
     let invalidate_component_paint () =
       match !host_cell with
       | Some host -> Lui_host.invalidate_paint host; host_req_repaint := true
@@ -2504,9 +2504,12 @@ let () =
              ~rect_of:shifted_rect
              ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
              input
-         | Input.Key_down _ when not (Keyboard_capture.active ())
+         | Input.Key_down _ when Host_pdf_viewer.has_viewer ()
+                                 && not (Keyboard_capture.active ())
                                  && (Ui.ime ui).Lui_ime.marked_text = "" ->
-           Host_pdf_viewer.handle_key store ~ui ~scale:!scale_cell ~rect_of:shifted_rect input
+           Native_embed.with_entry_lock (fun () ->
+             Host_pdf_viewer.handle_key store ~ui ~scale:!scale_cell ~rect_of:shifted_rect
+               ?key_name input)
          | _ -> false)
       in
       if pdf_owned then begin
@@ -4200,14 +4203,14 @@ let () =
           | _ -> ())
     | _ -> None
   in
-  let handle_input input =
+  let handle_input ?key_name input =
     match input with
     | Input.Wheel_mods (_, dy, mods)
       when mods.ctrl
            && Asset_dom.zoom_lightbox_by_wheel ~capture_anchor:capture_lightbox_wheel_anchor dy ->
         on_component_input (); []
     | _ when handle_windowed_input input -> on_component_input (); []
-    | _ -> handle_input input
+    | _ -> handle_input ?key_name input
   in
   let e = Sdl.Event.create () in
   (* Scripted-input channel: LOGSEQ_NATIVE_INPUT_FIFO=<path> reads one
@@ -4234,8 +4237,9 @@ let () =
           let key = Input.key_of_sdl_scancode sc in
           let mods = Native_window.mods_of_keymod km in
           let input = Input.Key_down (key, mods, false) in
+          let key_name = dom_key sc in
           if down then begin
-            Renderer_metrics.note_key metrics (dom_key sc);
+            Renderer_metrics.note_key metrics key_name;
             note_input input
           end;
           if down then Host_requests.drain_dom_focus ();
@@ -4251,7 +4255,7 @@ let () =
             drain_keydown_focus ~menu_owned key
           end;
           if down && not !component_input then
-            apply_actions (handle_input input);
+            apply_actions (handle_input ~key_name input);
           if not pre_dispatched && not !component_input then
             on_dom_key ~down ~scancode:sc ~keymod:km ~repeat:false ()
       | `text s ->
@@ -4522,11 +4526,14 @@ let () =
            Native_window.hold_pointer text_input false;
            Platform.emit_event "blur" (Js.Json.JObject [])
          end);
-        (match input, event.kind with
+        let key_name = match input, event.kind with
          | Some (Input.Key_down _), Sdl.Event.Key_down key ->
-           Renderer_metrics.note_key metrics (dom_key key.scancode)
-         | Some (Input.Text_input text), _ -> Renderer_metrics.note_text metrics text
-         | _ -> ());
+           let name = dom_key key.scancode in
+           Renderer_metrics.note_key metrics name;
+           Some name
+         | Some (Input.Text_input text), _ -> Renderer_metrics.note_text metrics text; None
+         | _ -> None
+        in
         (match input with
          | Some (Input.Button_down (_,_,Input.Left,_,_)) -> Native_window.hold_pointer text_input true
          | Some (Input.Button_up (_,_,Input.Left,_)) -> Native_window.hold_pointer text_input false
@@ -4605,7 +4612,7 @@ let () =
            let marked_before = ime_before.Lui_ime.marked_text in
            let composing_before = marked_before <> "" in
            let target_before = editor_target () in
-           apply_actions (handle_input input);
+           apply_actions (handle_input ?key_name input);
            observe_edge_scroll input;
            (match input with
             | Input.Key_down _ when composing_before ->

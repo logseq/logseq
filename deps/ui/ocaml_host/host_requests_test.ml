@@ -2288,11 +2288,83 @@ let test_display_math () =
     (before.x +. before.w <= math.x && math.x +. math.w <= after.x
      && before.w >= 47. && after.w >= 47.)
 
+let check_pdf_page_shortcuts () =
+  let module Pdf = Host_pdf_viewer in
+  let module Input = Lui_window.Input in
+  let store = Lui_store.create () and ui = Lui_window.Ui.create () in
+  let id = 2 and dialog = 3 in
+  List.iter (Lui_store.apply_op store)
+    [ CreateNode (1, Column)
+    ; CreateExtension (id, "logseq-pdf", "")
+    ; InsertChild (1, id, 0)
+    ; SetExtensionProp (id, "attrs",
+        StringValue {|{"path":"page-shortcuts.pdf","instance":"shortcuts-test","page":"1"}|}) ];
+  let attrs = Option.get (Pdf.attrs_of store id) in
+  let state = { (Pdf.state_for id attrs) with page_count = 2 } in
+  Hashtbl.replace Pdf.states id state;
+  let name = "pdf-page" in
+  let listeners = Hashtbl.find_opt Platform.window_listeners name in
+  let saved_shortcuts = Ui_services.storage_get "ls-shortcuts" in
+  let pages = ref [] in
+  Platform.add_event_listener name (fun payload ->
+    pages := (match payload with
+      | Js.Json.JObject fields -> List.assoc_opt "page" fields
+      | _ -> None) :: !pages);
+  let press scancode key_name modifiers =
+    pages := [];
+    let key = Input.key_of_sdl_scancode scancode in
+    let input = Input.Key_down (key, Native_window.mods_of_keymod modifiers, false) in
+    let handled = Pdf.handle_key store ~ui ~scale:1. ~key_name
+      ~rect_of:(fun _ -> Lui_scene.rect 0. 0. 640. 640.) input in
+    Host.drain ();
+    handled, !pages
+  in
+  let set_shortcuts value =
+    Ui_services.storage_set "ls-shortcuts" value;
+    Keymap_data.reload_shortcuts ()
+  in
+  let no_page = false, [] in
+  let next_page = true, [Some (Js.Json.JNumber 2.)] in
+  let prefix = true, [] in
+  let alt = 0x0100 in
+  let press_letter letter = press (Char.code letter - Char.code 'a' + 4) (String.make 1 letter) in
+  Fun.protect ~finally:(fun () ->
+    Hashtbl.remove Pdf.states id;
+    (match listeners with
+     | Some callbacks -> Hashtbl.replace Platform.window_listeners name callbacks
+     | None -> Hashtbl.remove Platform.window_listeners name);
+    (match saved_shortcuts with
+     | Some value -> Ui_services.storage_set "ls-shortcuts" value
+     | None -> Ui_services.storage_remove "ls-shortcuts");
+    Keymap_data.reload_shortcuts ()) (fun () ->
+    set_shortcuts {|{:pdf/next-page ["alt+j" "g pagedown"] :pdf/previous-page false}|};
+    let original = press_letter 'n' alt in
+    let replacement = press_letter 'j' alt in
+    let first_stroke = press_letter 'g' 0 in
+    let second_stroke = press 78 "PageDown" 0 in
+    state.scroll_page <- Some 2;
+    let disabled = press_letter 'p' alt in
+    state.scroll_page <- None;
+    set_shortcuts "{}";
+    let default = press_letter 'n' alt in
+    List.iter (Lui_store.apply_op store)
+      [CreateNode (dialog, Dialog); InsertChild (1, dialog, 1)];
+    let under_dialog = press_letter 'n' alt in
+    let failures = List.filter_map (fun (message, passed) ->
+        if passed then None else Some message)
+      [ "PDF page shortcuts must follow the effective binding",
+        original = no_page && replacement = next_page && disabled = no_page
+        && first_stroke = prefix && second_stroke = next_page && default = next_page
+      ; "A modal must prevent PDF page navigation behind it", under_dialog = no_page ]
+    in
+    check (String.concat "\n" failures) (failures = []))
+
 let () = with_test_entry (fun () ->
   Platform.install_ui_services ~paints_caret:true ~assert_owner:Native_embed.assert_entry_owner
     ~request_flush:Runtime.flush
     ~dom:{Ui_dom_native.ops with by_id=(fun identifier -> !fixture_element_by_id identifier)}
     ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
+  check_pdf_page_shortcuts ();
   check_explicit_title_rows ();
   check_explicit_rtl_title_row ();
   check_display_math_prose_hits ();
