@@ -1661,7 +1661,7 @@ let with_test_entry run =
       Editor_state.st := previous; Editor_state.field_sigs_opt := fields;
       Settings_state.st := preferences) run)
 
-let test_media_keyboard_focus ~source ~extension ~remote =
+let test_media_keyboard_focus ?(audio_webm = false) ~source ~extension ~remote () =
   with_test_entry (fun () ->
     let store = Lui_store.create () in
     let backend =
@@ -1674,7 +1674,7 @@ let test_media_keyboard_focus ~source ~extension ~remote =
     Logseq_codemirror.register registry;
     Logseq_editor.register registry;
     let uuid = "10000000-0000-4000-8000-000000000013" in
-    let filename = uuid ^ "." ^ extension in
+    let filename = (if audio_webm then "Audio-voice" else uuid) ^ "." ^ extension in
     let block = { (Model.empty_block ~uuid ~title:filename ~is_page:false) with
       block_asset_type = Some extension; block_asset_url = Some source }
     in
@@ -1701,15 +1701,19 @@ let test_media_keyboard_focus ~source ~extension ~remote =
           (Lui_store.preorder store)
       in
       let media = find "src" source in
+      if audio_webm then
+        check "A local WebM recording must use the audio player"
+          (Lui_store.kind store media = "extension:logseq-audio");
       let before = find "text" "Before" and after = find "text" "After" in
       let focusables () = Lui_focus.focusables store ~scope:None in
       let transport, last =
         match focusables () with
-        | [first; transport; mute; last] when first = before && extension = "mp3" ->
-          check "Tab must reach the HTTPS audio mute control after the transport"
+        | [first; transport; mute; last] when first = before && (extension = "mp3" || audio_webm) ->
+          check "Tab must reach the WebKit audio mute control after the transport"
             (Lui_store.string_prop store mute "accessibility-label" = Some (I18n.t "asset/mute"));
           transport, last
-        | _ when extension = "mp3" -> failwith "Tab skipped the HTTPS audio mute control"
+        | _ when extension = "mp3" || audio_webm ->
+          failwith "Tab skipped the WebKit audio mute control"
         | [first; transport; _mute; last] when first = before && not remote && extension = "mp4" ->
           transport, last
         | [first; transport; last] when first = before && (remote || extension = "webm") ->
@@ -1735,7 +1739,7 @@ let test_media_keyboard_focus ~source ~extension ~remote =
       if not remote then begin
         Asset_dom.notify_local_media_failure media source;
         ignore (Lui_app.flush app);
-        check "Tab must skip the controls after local video fails to open"
+        check "Tab must skip the controls after local media fails to open"
           (focusables () = [before; after]);
         Asset_dom.local_media_failed := (fun id checked_source ->
           id = media && checked_source = source);
@@ -1746,17 +1750,20 @@ let test_media_keyboard_focus ~source ~extension ~remote =
            && focusables () = [find "text" "Before"; find "text" "After rebuild"])
       end;
       Printf.printf "native %s %s keyboard focus: OK\n%!"
-        (if remote then "remote" else "local") extension))
+        (if remote then "remote" else "local")
+        (if audio_webm then "audio WebM" else extension)))
 
 let () =
   if Platform.is_mac () then begin
     List.iter (fun extension ->
       test_media_keyboard_focus ~remote:false ~extension
-        ~source:("file:///media/local-video." ^ extension)) ["mp4"; "webm"];
+        ~source:("file:///media/local-video." ^ extension) ()) ["mp4"; "webm"];
+    test_media_keyboard_focus ~audio_webm:true ~remote:false ~extension:"webm"
+      ~source:"file:///media/local-recording.webm" ();
     test_media_keyboard_focus ~remote:true ~extension:"mp4"
-      ~source:"http://example.test/remote-video.mp4";
+      ~source:"http://example.test/remote-video.mp4" ();
     test_media_keyboard_focus ~remote:true ~extension:"mp3"
-      ~source:"https://example.test/remote-audio.mp3"
+      ~source:"https://example.test/remote-audio.mp3" ()
   end
 
 let () =
