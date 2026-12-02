@@ -1414,9 +1414,9 @@ properties button and add-block bullet move 12px right and 8px down.
 The panel body grows from 96px to 188px, matching Chromium master
 and current Chromium Web. Both native renderers retain identical
 collapsed screenshots and pass the properties toggle in light and
-dark mode. Current Web is pixel-identical before and after in both
-panel states. The add-block bullet retains the current Web 6×6px
-layout; Chromium master measures about 6.39×6.39px.
+dark mode. Current Web's Contents panel is pixel-identical before and
+after in both states. The add-block bullet retains the current Web
+6×6px layout. Chromium master measures about 6.39×6.39px.
 
 ## 1. Intentional / out of scope
 
