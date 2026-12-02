@@ -890,7 +890,7 @@ let configured_query ~(page : Model.page) query : t =
                                (fun h c -> if h || c then 1. else 0.)
                                (Signal.value hovered) collapsed_sig)
                             (box ~key:"ch" [ arrow ]) ])
-                 ; column ~style_class:"title-text" ~min_width:0 ~grow:1. [ title ]
+                 ; column ~style_class:"title-text" ~width:0 ~min_width:0 ~grow:1. [ title ]
                  ; row ~shrink:0. ~margin_left:8
                      [ Ui_components.with_props [ Ui_components.Prop.opacity 0.6 ]
                          (text ~style_class:"results-count" ~font_size:"0.875rem"
