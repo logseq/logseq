@@ -13,8 +13,8 @@ let ok_map ok = Wire.Map [ (Wire.keyword "ok", Wire.Bool ok) ]
 let () =
   Dispatcher.register "thread-api/sync-app-state" (fun args ->
       (match args with
-       | (Wire.Map _ as m) :: _ ->
-           Worker_state.merge_state m;
+       | (Wire.Map fields as m) :: _ ->
+           Sync_auth.merge_app_state fields;
            (match Wire.get "git/current-repo" m with
             | Some Wire.Nil ->
                 Worker_log.error

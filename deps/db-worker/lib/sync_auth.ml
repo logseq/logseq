@@ -63,6 +63,32 @@ let state_string key : string option =
   | Some (Wire.String s) when s <> "" -> Some s
   | _ -> None
 
+let merge_app_state fields =
+  let incoming = Wire.Map fields in
+  let same_session =
+    match str_field "auth/refresh-token" incoming with
+    | Some refresh -> state_string "auth/refresh-token" = Some refresh
+    | None -> false
+  in
+  let worker_token_expires_later incoming_token =
+    let worker_expiry = Option.bind (state_string "auth/id-token") Sync_util.jwt_exp in
+    Option.compare Float.compare worker_expiry (Sync_util.jwt_exp incoming_token) > 0
+  in
+  let fields =
+    match str_field "auth/id-token" incoming with
+    | Some id_token when same_session && worker_token_expires_later id_token ->
+        (* The worker renews tokens independently of the UI's stored login.
+           Keep the longer-lived pair when the UI republishes the older login. *)
+        List.filter
+          (function
+            | (Wire.Keyword key | Wire.String key | Wire.Symbol key), _ ->
+                key <> "auth/id-token" && key <> "auth/access-token"
+            | _ -> true)
+          fields
+    | _ -> fields
+  in
+  Worker_state.merge_state (Wire.Map fields)
+
 let ex code msg extra =
   Sync_util.ex_info msg ((Wire.Keyword "code", Wire.Keyword code) :: extra)
 
