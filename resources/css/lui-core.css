@@ -722,6 +722,21 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
   :is(.favorite-item, .recent-item):not(:hover) > .sidebar-page-navigation {
     opacity: 0.8;
   }
+
+  .sidebar-page-actions-slot .sidebar-page-actions:not(:focus-visible, [aria-expanded="true"]) {
+    background-color: transparent;
+    opacity: 0.4;
+
+    @media (hover: hover) {
+      &:hover {
+        opacity: 0.8;
+      }
+    }
+
+    &:active {
+      opacity: 1;
+    }
+  }
 }
 
 .rotating-arrow.not-collapsed svg,
