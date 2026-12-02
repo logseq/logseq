@@ -6726,7 +6726,9 @@ let run_views ~registry ~profile ~finish =
   Graphs_meta.upsert "logseq_db_Layout fixture" [Wire.kw "created-at", Wire.Int 0];
   let graph_rows=mount (fun _ -> Lui_elements.column
     [Graphs_view.graph_row "logseq_db_Layout fixture";
-     Graphs_view.remote_row ("Remote fixture","layout-fixture",false,"manager")]) in
+     Graphs_view.remote_row
+       {name = "Remote fixture"; uuid = "layout-fixture"; e2ee = false;
+        role = "manager"; ready = true}]) in
   Graphs_meta.write metadata;
   List.iter (fun label ->
     let name=List.find (fun n -> M.string_prop n "text"=Some label) (nodes graph_rows) in
