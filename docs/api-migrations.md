@@ -21,6 +21,13 @@ before fetching the list. For example, All Graphs uses this form to refresh
 after Leave when the native desktop has no graph daemon. Calls with
 `[]` continue to use the worker's existing state and configuration.
 
+## Cloud graph encryption metadata
+
+The graph list treats a missing `graph-e2ee?` field as enabled, matching
+master. For example, a listed graph without this field shows a lock and
+uses the encrypted download flow. Sync servers can send `graph-e2ee?: false`
+to identify an unencrypted graph.
+
 ## macOS contextual menu on block links
 
 Rendered links inside native blocks and hover previews outside modal dialogs

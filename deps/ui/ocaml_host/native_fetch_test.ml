@@ -388,6 +388,37 @@ let test_publish_password_retry () =
      ; "POST /pages HTTP/1.1", Some "retry"
      ; "POST /pages HTTP/1.1", None ])
 
+let test_remote_graph_encryption_default () =
+  Native_embed.with_entry_lock (fun () ->
+    let previous_tokens = !Platform.auth_tokens
+    and previous_worker = !Runtime.worker
+    and previous_session = !Rtc_flows.graph_session_state
+    and previous_graphs = !Graphs_ops.remote_cache in
+    Fun.protect ~finally:(fun () ->
+      Platform.auth_tokens := previous_tokens;
+      Runtime.worker := previous_worker;
+      Rtc_flows.graph_session_state := previous_session;
+      Graphs_ops.remote_cache := previous_graphs) (fun () ->
+      let graph name uuid fields =
+        Wire.Map ((Wire.kw "graph-name", Wire.String name)
+                  :: (Wire.kw "graph-id", Wire.String uuid) :: fields) in
+      let rows = Wire.Array
+        [ graph "Legacy" "10000000-0000-4000-8000-000000000001" []
+        ; graph "Unencrypted" "10000000-0000-4000-8000-000000000002"
+            [Wire.kw "graph-e2ee?", Wire.Bool false] ] in
+      Platform.auth_tokens := ["id-token", "fixture-encryption-account"];
+      Runtime.worker := Some
+        { Worker_client.invoke_fn = (fun endpoint _ ->
+            if endpoint = "thread-api/db-sync-list-remote-graphs" then
+              Js.Promise.resolve rows
+            else Js.Promise.reject (Failure "Unexpected worker endpoint"))
+        ; on_message = (fun _ _ -> ())
+        ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+      check "Cloud graphs default to encryption when the server omits graph-e2ee?"
+        (match await (Graphs_ops.list_remote_graphs ()) with
+         | Ok [{e2ee = true; _}; {e2ee = false; _}] -> true
+         | _ -> false)))
+
 let test_remote_graph_cache_after_failed_refresh () =
   Native_embed.with_entry_lock (fun () ->
     let previous_tokens = !Platform.auth_tokens in
@@ -611,6 +642,7 @@ let () =
   test_graph_delete_requests_use_worker_token_without_local_graph ();
   if Host_image.supports_publish_variants then test_publish_image_uploads ();
   test_publish_password_retry ();
+  test_remote_graph_encryption_default ();
   test_remote_graph_cache_after_failed_refresh ();
   test_all_graphs_follows_auth_session ();
   if Host_image.supports_publish_variants && not Host_platform.is_macos then
