@@ -2268,13 +2268,17 @@ let current_viewer store f =
 
 let toggle_panel id attrs ctx frame panel =
   let rec encode_bookmark (item : Host_pdf.bookmark) =
+    let destination, zoom =
+      match item.destination with
+      | None -> `Null, []
+      | Some (page, x, y, zoom) ->
+          `List [ `Int page; `Float x; `Float y ],
+          Option.fold ~none:[] ~some:(fun scale -> [ "zoom", `Float scale ]) zoom
+    in
     `Assoc
-      [ "title", `String item.title;
-        "destination",
-          (match item.destination with
-           | None -> `Null
-           | Some (page, x, y) -> `List [ `Int page; `Float x; `Float y ]);
-        "children", `List (List.map encode_bookmark item.children) ]
+      ([ "title", `String item.title;
+         "destination", destination;
+         "children", `List (List.map encode_bookmark item.children) ] @ zoom)
   in
   let bounds = panel_bounds ctx frame (toolbar_height ctx attrs frame.w) in
   let bookmarks =

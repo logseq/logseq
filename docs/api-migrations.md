@@ -68,6 +68,13 @@ For example, searching for `total due` highlights both words when one line
 ends with `total` and the next starts with `due`. This reports one match
 through the existing `pdf-find-result` event.
 
+PDF outline navigation applies an explicit positive zoom from an `/XYZ`
+bookmark using the viewer's existing scale setting. A null or zero zoom
+keeps the current scale. Outline entries in `pdf-panel` still report
+`destination` as `[page, x, y]` and may include a sibling `zoom` multiplier.
+For example, `"zoom": 2` requests 200%. `Host_pdf.destination` exposes the
+same optional multiplier as its fourth tuple element.
+
 Native PDF text selection reads the range between drag endpoints in document
 order, including when the drag is reversed. Copy text and Command+C on macOS
 or Ctrl+C on Linux and Windows copy the same selection while the menu is
