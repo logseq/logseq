@@ -321,7 +321,9 @@ let go_highlighter =
       (syntax_classes_without_brackets
        @ [ [definition type_name; type_name; variable_name; property_name; label_name],
            "go-variable"
-         ; [definition_operator], "go-definition-operator" ]) in
+         ; [definition_operator], "go-definition-operator"
+         ; [deref_operator], "go-deref-operator"
+         ; [punctuation], "go-punctuation" ]) in
   Lezer.Highlighter.make ~scope:is_go
     ~style:(function [] -> Some "go-untagged"
                     | tags -> Lezer.Highlighter.style tagged tags) ()
@@ -597,6 +599,11 @@ let spans tree text =
       | "go-variable" ->
           add (Option.value ~default:"variable"
                  (go_predeclared_ink (String.sub text first (last - first))))
+      | "go-deref-operator" ->
+          (* Web's number rule consumes a dot even without following digits. *)
+          add (if last - first = 1 && text.[first] = '.' then "number" else "operator")
+      | "go-punctuation" ->
+          if last - first = 3 && String.sub text first 3 = "..." then add "number"
       | "go-untagged" ->
           go_special_builtins tree text ~start ~first ~last
             ~add:(fun first last -> spans := { first; last; style = "atom" } :: !spans)
