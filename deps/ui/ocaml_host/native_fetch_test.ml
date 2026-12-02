@@ -502,7 +502,6 @@ let test_all_graphs_follows_auth_session () =
     and previous_model = !Runtime.read_model
     and previous_flush = !Runtime.app_flush
     and previous_session = !Rtc_flows.graph_session_state
-    and previous_auth_signal = !Rtc_flows.auth_sig_cell
     and previous_graphs = !Graphs_ops.remote_cache
     and previous_repos_changed = !Graphs_ops.on_repos_changed in
     let model = { Model.initial with phase = Model.Ready; route = Model.All_graphs;
@@ -517,11 +516,9 @@ let test_all_graphs_follows_auth_session () =
       Runtime.read_model := previous_model;
       Runtime.app_flush := previous_flush;
       Rtc_flows.graph_session_state := previous_session;
-      Rtc_flows.auth_sig_cell := previous_auth_signal;
       Graphs_ops.remote_cache := previous_graphs;
       Graphs_ops.on_repos_changed := previous_repos_changed) (fun () ->
       Runtime.read_model := (fun () -> model);
-      Rtc_flows.auth_sig_cell := None;
       Graphs_ops.remote_cache := None;
       let name = ref "First account cloud graph" in
       Runtime.worker := Some
@@ -633,6 +630,78 @@ let test_all_graphs_refresh_button () =
         settle ();
         check "All Graphs re-enables Refresh after a successful retry" (button_enabled ()))))
 
+let test_all_graphs_upload_availability () =
+  Native_embed.with_entry_lock (fun () ->
+    let previous_tokens = !Platform.auth_tokens
+    and previous_worker = !Runtime.worker
+    and previous_model = !Runtime.read_model
+    and previous_flush = !Runtime.app_flush
+    and previous_session = !Rtc_flows.graph_session_state
+    and previous_graphs = !Graphs_ops.remote_cache
+    and previous_repos_changed = !Graphs_ops.on_repos_changed in
+    Fun.protect ~finally:(fun () ->
+      Platform.auth_tokens := previous_tokens;
+      Runtime.worker := previous_worker;
+      Runtime.read_model := previous_model;
+      Runtime.app_flush := previous_flush;
+      Rtc_flows.graph_session_state := previous_session;
+      Graphs_ops.remote_cache := previous_graphs;
+      Graphs_ops.on_repos_changed := previous_repos_changed) (fun () ->
+      Platform.auth_tokens := [];
+      Graphs_ops.remote_cache := None;
+      let repo = "logseq_db_Upload fixture" in
+      let model = {Model.initial with phase = Model.Ready;
+        route = Model.All_graphs; repos = [repo]; repo = Some repo} in
+      Runtime.read_model := (fun () -> model);
+      Runtime.worker := Some
+        { Worker_client.invoke_fn = (fun endpoint _ ->
+            if endpoint = "thread-api/db-sync-list-remote-graphs" then
+              Js.Promise.resolve (Wire.Array [])
+            else Js.Promise.reject (Failure "Unexpected worker endpoint"))
+        ; on_message = (fun _ _ -> ())
+        ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+      let store = Lui_store.create () in
+      let backend =
+        { Lui_protocol.backend_profile = Lui_protocol.profile MacOS GenericHost
+        ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+      let app = Lui_app.create backend model (fun _ next -> next)
+          (fun _ models _ -> Graphs_view.view models) in
+      Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+        Runtime.read_model := (fun () -> Lui_app.model app);
+        let flush () = ignore (Lui_app.flush app) in
+        Runtime.app_flush := flush;
+        let visible key =
+          List.exists (fun id -> Lui_store.string_prop store id "text" = Some (I18n.t key))
+            (Lui_store.preorder store) in
+        let upload_visible () =
+          Host.drain ();
+          flush ();
+          if not (visible "graph/delete-local-action") then begin
+            let trigger = List.find (fun id ->
+              Lui_store.string_prop store id "style-class" = Some "graph-action-btn")
+              (Lui_store.preorder store) in
+            ignore (Lui_app.dispatch_event app (Press trigger));
+            flush ()
+          end;
+          if not (visible "graph/delete-local-action") then failwith "Graph actions did not open";
+          visible "graph/use-sync-beta" in
+        ignore (Lui_app.start app);
+        flush ();
+        check "A signed-out user cannot upload the current graph" (not (upload_visible ()));
+        Platform.auth_tokens :=
+          ["id-token", "fixture.eyJzdWIiOiJmaXh0dXJlLW1lbWJlciIsImNvZ25pdG86Z3JvdXBzIjpbInRlYW0iXX0.fixture"];
+        Rtc_flows.bump_auth ();
+        check "Signing in enables uploading from the mounted graph row" (upload_visible ());
+        ignore (Lui_app.send app {model with repo = None});
+        flush ();
+        check "Only the open graph can be uploaded" (not (upload_visible ()));
+        ignore (Lui_app.send app model);
+        flush ();
+        check "Selecting the graph makes the upload action available again" (upload_visible ());
+        Platform.auth_tokens := [];
+        Rtc_flows.bump_auth ();
+        check "Signing out removes upload from the mounted graph row" (not (upload_visible ())))))
+
 let () =
   let owner=Thread.id (Thread.self ()) in
   let payload="{\"value\":\"café 中文 😀\"}" in
@@ -720,6 +789,7 @@ let () =
   test_remote_graph_cache_after_failed_refresh ();
   test_all_graphs_follows_auth_session ();
   test_all_graphs_refresh_button ();
+  test_all_graphs_upload_availability ();
   if Host_image.supports_publish_variants && not Host_platform.is_macos then
     test_publish_linear_png ();
   Printf.printf "native Fetch: %d failures\n%!" !failures;

@@ -7,6 +7,12 @@ list is loading. For example, opening All Graphs with cached cloud rows
 keeps Refresh disabled until the automatic request finishes, including
 when the request fails.
 
+## All Graphs upload action availability
+
+All Graphs updates the local upload action when the login session or current
+graph changes. For example, an eligible account can sign in with All Graphs
+open and find the upload action in the current local graph's menu.
+
 ## All Graphs cloud refresh on account change
 
 An open All Graphs view fetches the cloud list when the app announces a new

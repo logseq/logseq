@@ -358,23 +358,21 @@ let emit repo =
       Some (Ui_services.timers_timeout (fun () -> start repo) 50)
   end
 
-(* Header consumers (local-graph-sync-button) gate on logged_in () but
-   login only writes storage — bump this signal so they re-render. *)
-let auth_sig_cell : int Signal.state option ref = ref None
+(* Login writes storage. Notify mounted views on their own schedulers. *)
+let auth_views : int Signal.state list ref = ref []
 let on_auth_changed = ref (fun () -> ())
 
-let auth_signal ~scheduler =
-  match !auth_sig_cell with
-  | Some s -> Signal.value s
-  | None ->
-      let s = Signal.state scheduler 0 in
-      auth_sig_cell := Some s;
-      Signal.value s
+let auth_signal (ctx : Lui_ui.ui_context) =
+  let state = Signal.state ctx.ui_scheduler 0 in
+  auth_views := state :: !auth_views;
+  Signal.on_dispose ctx.ui_scope (fun () ->
+    auth_views := List.filter (fun view -> view != state) !auth_views);
+  Signal.value state
 
 let bump_auth () =
   ignore (graph_session ());
   !on_auth_changed ();
-  Option.iter (fun s -> Signal.set s (Runtime.signal_get s + 1)) !auth_sig_cell;
+  List.iter (fun s -> Signal.set s (Runtime.signal_get s + 1)) !auth_views;
   Runtime.flush ()
 
 (* cljs current-login-user watch -> [:login] *)

@@ -6819,8 +6819,8 @@ let run_views ~registry ~profile ~finish =
   let baseline = publish_work () in
   let metadata = Graphs_meta.read () in
   Graphs_meta.upsert "logseq_db_Layout fixture" [Wire.kw "created-at", Wire.Int 0];
-  let graph_rows=mount (fun _ -> Lui_elements.column
-    [Graphs_view.graph_row "logseq_db_Layout fixture";
+  let graph_rows=mount (fun models -> Lui_elements.column
+    [Graphs_view.graph_row "logseq_db_Layout fixture" models;
      Graphs_view.remote_row
        {name = "Remote fixture"; uuid = "layout-fixture"; e2ee = false;
         role = "manager"; ready = true}]) in
