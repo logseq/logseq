@@ -110,8 +110,9 @@ let dots_menu ~key ?(menu_cls = "") ?(compact = false) items : t =
    selection through the class rules instead). *)
 (* font-size/line-height/padding/flex/radius are declared once as
    typed ext_props on [menu_link]; both twins lower them *)
-let menu_link_base_style =
-  "color:hsl(var(--popover-foreground) / 0.75);user-select:none"
+let menu_link_foreground = "hsl(var(--popover-foreground) / 0.75)"
+
+let menu_link_base_style = "color:" ^ menu_link_foreground ^ ";user-select:none"
 
 let ac_chosen_bg =
   "var(--lx-gray-04, var(--ls-menu-hover-color, hsl(var(--secondary))))"
