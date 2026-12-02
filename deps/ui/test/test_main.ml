@@ -1911,6 +1911,31 @@ let test_cmdk_filter_dispatch ~finish =
       Signal.stabilize scheduler;
       finish ()))) )
 
+let test_cmdk_empty_page_url ~finish =
+  let module C = Cmdk_state in
+  let capture_window_open : (string -> unit) -> (unit -> unit) =
+    [%mel.raw {|function(open) {
+      const previous = window.open;
+      window.open = open;
+      return () => { window.open = previous; };
+    }|}] in
+  let opened = ref [] in
+  let restore = capture_window_open (fun url -> opened := url :: !opened) in
+  let services =
+    { (Cmdk_host.services ()) with
+      repo = (fun () -> Some "cmdk-fixture");
+      invoke = (fun _ _ -> Ui_task.resolve (Wire.String "")) } in
+  let st = C.make ~register:false (Signal.scheduler ()) services in
+  C.set st
+    { C.initial_view with open_ = true
+    ; groups = [cmdk_group C.G_nodes [cmdk_item "URL fixture"]] };
+  C.open_current_item_link st;
+  ignore (Ui_services.timers_timeout (fun () ->
+      restore ();
+      check "An empty stored page URL opens a blank browser page"
+        (!opened = ["about:blank"] && (C.get st).open_);
+      finish ()) 0)
+
 let test_cmdk_block_reveal ~finish =
   let module C = Cmdk_state in
   let previous_services = !C.services_ref in
@@ -5693,6 +5718,7 @@ let () =
   Theme_web_test.custom_css_graph_switch ~finish:(fun () ->
   test_cmdk_filter_dispatch ~finish:(fun () ->
   test_cmdk_block_reveal ~finish:(fun () ->
+  test_cmdk_empty_page_url ~finish:(fun () ->
   Parity_drive_test.run ~finish:(fun () ->
   Test_drive.run ~finish:(fun () ->
       Handbook_scenarios.run ~check;
@@ -5703,4 +5729,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ()))))))))))
+          test_editor_cmds ())))))))))))

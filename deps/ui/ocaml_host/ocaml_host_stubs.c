@@ -3920,6 +3920,26 @@ CAMLprim value logseq_native_prefers_dark(value unit_v) {
 #endif
 }
 
+CAMLprim value logseq_native_default_browser_path(value unit_v) {
+  CAMLparam1(unit_v);
+#ifdef __APPLE__
+  CAMLlocal1(path_v);
+  id workspace = ((id (*)(Class, SEL))objc_msgSend)(objc_getClass("NSWorkspace"),
+      sel_registerName("sharedWorkspace"));
+  id https_url = ((id (*)(Class, SEL, id))objc_msgSend)(objc_getClass("NSURL"),
+      sel_registerName("URLWithString:"), menu_nsstr("https://localhost"));
+  id app_url = ((id (*)(id, SEL, id))objc_msgSend)(workspace,
+      sel_registerName("URLForApplicationToOpenURL:"), https_url);
+  const char *path = ((const char *(*)(id, SEL))objc_msgSend)(app_url,
+      sel_registerName("fileSystemRepresentation"));
+  if (path != NULL) {
+    path_v = caml_copy_string(path);
+    CAMLreturn(caml_alloc_some(path_v));
+  }
+#endif
+  CAMLreturn(Val_none);
+}
+
 CAMLprim value logseq_native_reduced_motion(value unit_v) {
   (void)unit_v;
 #ifdef __APPLE__
