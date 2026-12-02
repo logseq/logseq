@@ -2,6 +2,10 @@
 
 ## Native PDF viewer
 
+Ctrl-wheel or Command-wheel over the PDF zooms around the pointer,
+clamped by the scroll boundaries. The host reports the resulting numeric
+scale through the existing `pdf-scale` event. Ordinary wheel input scrolls.
+
 The native PDF extension scrolls through adjacent pages and reports the current
 page through `pdf-scroll-page` with `page` (one-based) and `pageRequest` (the
 current navigation revision). Persist the page from this event and echo it in
