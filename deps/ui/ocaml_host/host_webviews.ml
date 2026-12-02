@@ -461,38 +461,42 @@ let local_media_failed t id source =
   | Some state when state.source = source && state.error <> "" -> state.local_video
   | _ -> false
 
-let is_video_keyboard_transport store id =
+let is_media_keyboard_transport store id =
   Lui_store.kind store id = "button"
   && List.exists (fun child ->
-    Lui_store.kind store child = "extension:logseq-video"
-    && let source = source_of store child in
-       Asset_dom.macos_remote_video source
-       || Option.is_some (local_video_path store child source))
+    match Lui_store.kind store child with
+    | "extension:logseq-video" ->
+      let source = source_of store child in
+      Asset_dom.macos_webview_media ~is_video:true source
+      || Option.is_some (local_video_path store child source)
+    | "extension:logseq-audio" ->
+      Asset_dom.macos_webview_media ~is_video:false (source_of store child)
+    | _ -> false)
     (Lui_store.child_ids store id)
 
 let keyboard_media_control t id action =
   match Hashtbl.find_opt t.states id with
-  | Some { view = Some view; content = Video; local_video; source; _ }
-    when local_video || Asset_dom.macos_remote_video source ->
+  | Some { view = Some view; content = ((Audio | Video) as content); local_video; source; _ }
+    when local_video || Asset_dom.macos_webview_media ~is_video:(content = Video) source ->
     let command =
       match action with
-      | `Toggle -> "if (video.paused) video.play().catch(() => {}); else video.pause();"
-      | `Navigate (Lui_elements.Key { key = "Home"; _ }) -> "video.currentTime = 0;"
+      | `Toggle -> "if (media.paused) media.play().catch(() => {}); else media.pause();"
+      | `Navigate (Lui_elements.Key { key = "Home"; _ }) -> "media.currentTime = 0;"
       | `Navigate (Lui_elements.Key { key = "End"; _ }) ->
-        "if (Number.isFinite(video.duration)) video.currentTime = video.duration;"
+        "if (Number.isFinite(media.duration)) media.currentTime = media.duration;"
       | `Navigate (Lui_elements.Key { key = "ArrowLeft"; _ }) ->
-        "video.currentTime = Math.max(0, video.currentTime - 5);"
+        "media.currentTime = Math.max(0, media.currentTime - 5);"
       | `Navigate (Lui_elements.Key { key = "ArrowRight"; _ }) ->
-        "if (Number.isFinite(video.duration)) video.currentTime = Math.min(video.duration, video.currentTime + 5);"
+        "if (Number.isFinite(media.duration)) media.currentTime = Math.min(media.duration, media.currentTime + 5);"
       | `Navigate (Lui_elements.Key { key = "ArrowUp"; _ }) ->
-        "video.muted = false; video.volume = Math.min(1, video.volume + 0.1);"
+        "media.muted = false; media.volume = Math.min(1, media.volume + 0.1);"
       | `Navigate (Lui_elements.Key { key = "ArrowDown"; _ }) ->
-        "video.volume = Math.max(0, video.volume - 0.1);"
+        "media.volume = Math.max(0, media.volume - 0.1);"
       | `Navigate _ -> ""
     in
     if command <> "" then
       Lui_webview.eval view
-        ("(() => {const video = document.querySelector('video'); if (!video || !video.readyState) return; "
+        ("(() => {const media = document.querySelector('audio,video'); if (!media || !media.readyState) return; "
          ^ command ^ "})()");
     true
   | _ -> false

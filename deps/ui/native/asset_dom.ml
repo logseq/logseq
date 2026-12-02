@@ -438,7 +438,9 @@ let http_media_url source =
   (String.length source > 8 && Str_util.starts_with_ci source "https://")
   || (String.length source > 7 && Str_util.starts_with_ci source "http://")
 
-let macos_remote_video source = Platform.is_mac () && http_media_url source
+let macos_webview_media ~is_video source =
+  Platform.is_mac () && http_media_url source
+  && (is_video || not (cleartext_macos_audio source))
 
 let local_video_path ~extension source =
   if not (Platform.is_mac () && Str_util.starts_with_ci source "file://") then None
@@ -459,8 +461,7 @@ let local_mp4_path = local_video_path ~extension:".mp4"
 
 let media_uses_webview ~is_video source =
   if is_video then http_media_url source || Option.is_some (local_webm_path source)
-  else http_media_url source
-       && (Sys.win32 || (Platform.is_mac () && not (cleartext_macos_audio source)))
+  else (Sys.win32 && http_media_url source) || macos_webview_media ~is_video source
 
 let windows_media_path source =
   if String.length source >= 3 && source.[1] = ':'
@@ -527,7 +528,7 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_fallback
         || (Sys.win32 && Option.is_some (windows_media_path source)))
   in
   let local_webview = using_local_webview || (is_video && Option.is_some (local_webm_path source)) in
-  let remote_video = is_video && macos_remote_video source in
+  let remote_webview = macos_webview_media ~is_video source in
   let local_controls = local_webview || (has_native_controls && not (macos_http_media source)) in
   let controls_disabled = Signal.state context.Lui_ui.ui_scheduler false in
   let media_node = ref 0 in
@@ -590,7 +591,7 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_fallback
     id)
   in
   let base =
-    if has_native_controls || local_webview || remote_video then
+    if has_native_controls || local_webview || remote_webview then
       let control action = !on_native_media_control (live_media_node ()) action in
       let controls_key = if is_video then "vd-controls-" else "au-controls-" in
       Lui_elements.button ~key:(controls_key ^ uuid)

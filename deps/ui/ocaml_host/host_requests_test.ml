@@ -1633,7 +1633,7 @@ let with_test_entry run =
       Editor_state.st := previous; Editor_state.field_sigs_opt := fields;
       Settings_state.st := preferences) run)
 
-let test_video_keyboard_focus ~source ~extension ~remote =
+let test_media_keyboard_focus ~source ~extension ~remote =
   with_test_entry (fun () ->
     let store = Lui_store.create () in
     let backend =
@@ -1646,7 +1646,8 @@ let test_video_keyboard_focus ~source ~extension ~remote =
     Logseq_codemirror.register registry;
     Logseq_editor.register registry;
     let uuid = "10000000-0000-4000-8000-000000000013" in
-    let block = { (Model.empty_block ~uuid ~title:"Video" ~is_page:false) with
+    let filename = uuid ^ "." ^ extension in
+    let block = { (Model.empty_block ~uuid ~title:filename ~is_page:false) with
       block_asset_type = Some extension; block_asset_url = Some source }
     in
     let app =
@@ -1680,16 +1681,16 @@ let test_video_keyboard_focus ~source ~extension ~remote =
           transport, last
         | [first; transport; last] when first = before && (remote || extension = "webm") ->
           transport, last
-        | _ -> failwith ("Tab skipped the video player for " ^ source)
+        | _ -> failwith ("Tab skipped the player for " ^ source)
       in
-      check "Tab must reach the local video transport before the next control"
-        (Lui_store.string_prop store transport "accessibility-label" = Some (uuid ^ "." ^ extension)
+      check "Tab must reach the media transport before the next control"
+        (Lui_store.string_prop store transport "accessibility-label" = Some filename
          && last = after);
       let activated = ref None in
       Asset_dom.on_native_media_control := (fun id action -> activated := Some (id, action));
       ignore (Lui_app.dispatch_event app (Press transport));
       ignore (Lui_app.flush app);
-      check "Activating the transport must toggle the video"
+      check "Activating the transport must toggle playback"
         (!activated = Some (media, `Toggle));
       if not remote && extension = "mp4" then begin
         check "The local MP4 must accept a playback fallback"
@@ -1717,10 +1718,12 @@ let test_video_keyboard_focus ~source ~extension ~remote =
 let () =
   if Platform.is_mac () then begin
     List.iter (fun extension ->
-      test_video_keyboard_focus ~remote:false ~extension
+      test_media_keyboard_focus ~remote:false ~extension
         ~source:("file:///media/local-video." ^ extension)) ["mp4"; "webm"];
-    test_video_keyboard_focus ~remote:true ~extension:"mp4"
-      ~source:"http://example.test/remote-video.mp4"
+    test_media_keyboard_focus ~remote:true ~extension:"mp4"
+      ~source:"http://example.test/remote-video.mp4";
+    test_media_keyboard_focus ~remote:true ~extension:"mp3"
+      ~source:"https://example.test/remote-audio.mp3"
   end
 
 let () =
