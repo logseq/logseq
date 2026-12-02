@@ -13,6 +13,8 @@ The SDL host publishes `pdf-pager-layout` with `top` and `right` offsets in
 logical pixels from the viewer's edges and a `pageCount`. When the pager has
 no visible slot, the event omits those fields. Submit a positive page number
 through the existing explicit navigation path, clamped to `pageCount`.
+Clicking the drawn PDF surface clears focus from the page input so PDF
+keyboard shortcuts are available again.
 
 Settings opens the shared metadata dialog through `pdf-metadata`. The `rows`
 object contains available standard PDF Info fields, catalog language, and

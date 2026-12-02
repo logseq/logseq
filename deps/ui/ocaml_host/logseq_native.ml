@@ -2390,7 +2390,14 @@ let () =
         (match !host_cell with
          | Some host -> Lui_host.invalidate_paint host; host_req_repaint := true
          | None -> ());
-        []
+        match input with
+        | Input.Button_down (_, _, (Input.Left | Input.Right), _, _)
+          when not media_owned
+               && Lui_store.string_prop store (Ui.focused ui) "accessibility-identifier"
+                  = Some "native-pdf-page-input" ->
+            Ui.set_focused ui store 0;
+            [ Focus_changed 0 ]
+        | _ -> []
       end else
       match input with
       | Input.Key_down _ when Keyboard_capture.active () -> []
