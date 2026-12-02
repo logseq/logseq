@@ -427,10 +427,10 @@ let display_offset ctx surface index off =
   if off<=first then a else if off>=last then b
   else if ctx.kinds.(index)="a" then a else min b (a+off-first)
 
-let source_offset ?tag_hit ctx group surface ~bias offset =
+let source_offset ?tag_hit ?(before_opening = false) ctx group surface ~bias offset =
   let bias=if bias=`Hit && offset=String.length surface.Text_engine.surface_layout.lay_text
     then `After else bias in
-  let result=ref None in
+  let result=ref None and opening=ref None in
   Array.iter (fun index ->
     let first,last=ctx.runs.(index) in
     let range=Hashtbl.find surface.Text_engine.surface_ranges ctx.nodes.(index) in
@@ -443,7 +443,13 @@ let source_offset ?tag_hit ctx group surface ~bias offset =
             (Option.bind tag_hit (fun hit -> hit ctx.nodes.(index) first last))
         else min last (first + offset - a)
       in
-      let candidate=if range.flow_lo=range.flow_hi && bias=`After then last else candidate in
+      let collapsed = range.flow_lo = range.flow_hi in
+      (* At a wrap, a hidden opening delimiter belongs to the next row.
+         Using its trailing source edge would let End edit inside it. *)
+      if collapsed && before_opening && ctx.kinds.(index) = "o" then
+        opening := Some (min first (Option.value !opening ~default:first));
+      let candidate =
+        if collapsed && bias = `After then last else candidate in
       match !result,bias with
       | None,_ -> result:=Some candidate
       | Some previous,`Before -> result:=Some (min previous candidate)
@@ -451,9 +457,9 @@ let source_offset ?tag_hit ctx group surface ~bias offset =
       | Some _,`Hit when offset<range.flow_hi -> result:=Some candidate
       | Some _,`Hit -> ()
     end) group.group_indices;
-  match !result with
-  | Some source -> source
-  | None -> invalid_arg "A shaped editor offset must belong to a source span"
+  match !opening, !result with
+  | Some source, _ | None, Some source -> source
+  | None, None -> invalid_arg "A shaped editor offset must belong to a source span"
 
 let caret_rect_with_views ?(upstream = false) e ctx views off =
   match views with
@@ -488,6 +494,10 @@ let model_caret_rect e ctx off =
   let upstream = Lui_store.bool_prop e.store ctx.sink "caret-upstream" in
   caret_rect ~upstream e ctx off
 
+let wraps_after (lines : Lui_text.line_layout array) index =
+  index + 1 < Array.length lines
+  && lines.(index).ll_line.stop = lines.(index + 1).ll_line.start
+
 let offset_at e ctx x y =
   match paragraph_views e ctx with
   | None -> fragment_offset_at e ctx x y
@@ -503,15 +513,24 @@ let offset_at e ctx x y =
     match surface with
     | None -> fragment_offset_at e (group_context ctx group) x y
     | Some surface ->
-    let offset=Lui_text.hit_test surface.surface_layout
-      ((wx-.surface.surface_x)/.scale,(wy-.surface.surface_y)/.scale) in
+    let x = (wx -. surface.surface_x) /. scale
+    and y = (wy -. surface.surface_y) /. scale in
+    let layout = surface.surface_layout in
+    let offset = Lui_text.hit_test layout (x, y) in
+    let lines = layout.lay_lines in
+    let before_opening =
+      Sys.win32
+      && (match Array.find_index (fun (line : Lui_text.line_layout) ->
+           y < line.ll_top +. line.ll_height) lines with
+         | Some index -> wraps_after lines index && offset = lines.(index).ll_line.stop
+         | None -> false) in
     let tag_hit id first last =
       if cls_has e id "ed-tag-ref" then Some (tag_boundary e id ~x:wx first last)
       else None
     in
-    source_offset ~tag_hit ctx group surface ~bias:`Hit offset
+    source_offset ~tag_hit ~before_opening ctx group surface ~bias:`Hit offset
 
-let iter_line_ranges ?(skip_hidden = false) e ctx emit =
+let iter_line_ranges ?(skip_hidden = false) ?(keyboard = false) e ctx emit =
   match paragraph_views e ctx with
   | None -> iter_fragment_line_ranges ~skip_hidden e ctx emit
   | Some views ->
@@ -520,15 +539,22 @@ let iter_line_ranges ?(skip_hidden = false) e ctx emit =
       | None ->
         iter_fragment_line_ranges ~skip_hidden e (group_context ctx group) emit
       | Some surface ->
-      Array.iteri (fun index (line:Lui_text.line_layout) ->
-        let first=source_offset ctx group surface ~bias:(if index=0 then `Before else `After) line.ll_line.start
-        and last=source_offset ctx group surface ~bias:`After line.ll_line.stop in
-        emit first last)
-        surface.Text_engine.surface_layout.lay_lines) views
+        let lines = surface.Text_engine.surface_layout.lay_lines in
+        let before_opening = keyboard && Sys.win32 in
+        Array.iteri (fun index (line : Lui_text.line_layout) ->
+          let start = line.ll_line.start and stop = line.ll_line.stop in
+          let first =
+            source_offset ctx group surface ~bias:(if index = 0 then `Before else `After)
+              ~before_opening:(before_opening && index > 0 && wraps_after lines (index - 1))
+              start in
+          let last =
+            source_offset ctx group surface ~bias:`After
+              ~before_opening:(before_opening && wraps_after lines index) stop in
+          emit first last) lines) views
 
 let line_ranges e ctx =
   let buffer = Buffer.create 128 in
-  iter_line_ranges e ctx (fun first last ->
+  iter_line_ranges ~keyboard:true e ctx (fun first last ->
     if Buffer.length buffer > 0 then Buffer.add_char buffer ';';
     Printf.bprintf buffer "%d,%d" first last);
   Buffer.contents buffer

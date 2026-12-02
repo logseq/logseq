@@ -58,6 +58,7 @@ type frag =
   ; text : string (* source[start_off, end_off) *)
   ; display : string (* pill label *)
   ; shown : bool (* delim: caret/selection inside the construct *)
+  ; opening : bool (* delim: opens the construct *)
   }
 
 (* order tag — also the kind marker in the `runs` prop *)
@@ -118,6 +119,7 @@ let frag_of_run m sb (r : Edit_runs.run) lo hi idx : frag option =
       ; display = if List.mem "ed-page-ref" (String.split_on_char ' ' r.cls)
                   then "[[" ^ r.display ^ "]]" else r.display
       ; shown = Edit_model.delim_shown m r
+      ; opening = r.kind = Edit_runs.Delim && r.start_off = fst r.reveal
       }
 
 type line =
@@ -343,7 +345,9 @@ let runs_prop_of (ls : line list) : string =
     Buffer.add_string b kind in
   List.iter
     (fun l ->
-      List.iter (fun f -> append f.start_off f.end_off (frag_tag f.kind)) l.frags;
+      List.iter
+        (fun f -> append f.start_off f.end_off (if f.opening then "o" else frag_tag f.kind))
+        l.frags;
       append l.hi l.hi "z")
     ls;
   Buffer.contents b

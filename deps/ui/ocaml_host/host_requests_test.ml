@@ -1939,6 +1939,35 @@ let () =
   let _, end_y, _ = Host_requests.caret_rect ~upstream:true padded padded_ctx edge in
   check "An upstream caret before a wrapped padded run stays on the preceding row"
     (abs_float (before_y -. end_y) < 0.01);
+  if Sys.win32 then begin
+    List.iter (Lui_store.apply_op store)
+      [CreateNode (9, Text); SetProp (9, TextValue, StringValue "`");
+       SetProp (9, DisplayValue, StringValue "none"); InsertChild (6, 9, 1);
+       CreateNode (10, Text); SetProp (10, TextValue, StringValue "`");
+       SetProp (10, DisplayValue, StringValue "none"); InsertChild (6, 10, 3)];
+    let source = prefix ^ "`code`" in
+    let ctx = { padded_ctx with
+      runs = [|0, edge; edge, edge + 1; edge + 1, edge + 5; edge + 5, edge + 6|];
+      kinds = [|"p"; "o"; "p"; "d"|]; nodes = [|7; 9; 8; 10|];
+      groups = [|{Host_requests.group_node = 6; group_indices = [|0; 1; 2; 3|]}|]
+    } in
+    let ranges = Host_requests.line_ranges padded ctx |> String.split_on_char ';'
+      |> List.map (fun range -> Scanf.sscanf range "%d,%d" (fun lo hi -> lo, hi)) in
+    let model = Edit_model.set_lines (Edit_model.create source) ranges in
+    let model = Edit_model.select model ~anchor:2 ~focus:2 in
+    let press ?(shift = false) key m =
+      Editor_keys.edit_key ~route:Edit_input.no_route ~conduit:Edit_input.no_conduit
+        ~repeat:false "wrapped-code" (Edit_model.key_ev ~shift key) m in
+    let at_end = press "End" model in
+    let selected = press ~shift:true "End" model in
+    let at_code = Edit_model.select model ~anchor:(edge + 1) ~focus:(edge + 1) in
+    check "End before wrapped code edits before its hidden opening delimiter"
+      ((press "Backspace" at_end).source = "alphabet`code`"
+       && Edit_model.revealed_delims at_end = []
+       && Edit_model.revealed_delims selected = []
+       && (Edit_model.insert_text selected "X").source = "alX`code`"
+       && List.length (Edit_model.revealed_delims at_code) = 2)
+  end;
   (* A fragment layout can include hidden runs whose layout frame is empty. *)
   let source = "**é🧪**" in
   List.iter (Lui_store.apply_op store)
@@ -2846,17 +2875,6 @@ let () = with_test_entry (fun () ->
       ~repeat:false "soft-wrap-line-edge" (Edit_model.key_ev "ArrowDown") at_end in
     check "Down from End followed by Home stays on the shorter wrapped row"
       (shorter.caret = 12 && (press shorter ("Home", false)).caret = 8);
-    let lines = [0, 7; 7, 12] in
-    let model = Edit_model.set_lines (Edit_model.create "plain `code`") lines in
-    let model = Edit_model.select model ~anchor:2 ~focus:2 in
-    let before_code = press model ("End", false) in
-    let select_to_code = press model ("End", true) in
-    let at_code = Edit_model.select model ~anchor:7 ~focus:7 in
-    check "End before wrapped inline code must keep its delimiters concealed"
-      (before_code.caret = 7 && select_to_code.caret = 7
-       && Edit_model.revealed_delims before_code = []
-       && Edit_model.revealed_delims select_to_code = []
-       && List.length (Edit_model.revealed_delims at_code) = 2);
     let model = { (Edit_model.create "alpha  bravo  charlie") with caret = 10 } in
     let key = Edit_model.key_ev ~ctrl:true "Delete" in
     let result =
