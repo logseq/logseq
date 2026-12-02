@@ -1974,8 +1974,15 @@ let () =
   let layout_capture_path = Sys.getenv_opt "LOGSEQ_NATIVE_LAYOUT_CAPTURE" in
   let layout_trace = Option.map open_out_bin (Sys.getenv_opt "LOGSEQ_NATIVE_LAYOUT_TRACE") in
   let layout_moves = ref None and layout_rebuilt = ref false in
+  let layout_engine = ref None in
   let module Timed_layout = struct
     include Lui_layout
+
+    let create () =
+      let layout = Lui_layout.create () in
+      layout_engine := Some layout;
+      layout
+
     let take_rect_changes t =
       let moved = Lui_layout.take_rect_changes t in
       layout_moves := Some moved;
@@ -5903,6 +5910,8 @@ let () =
               if not editing then begin
                 Lui_text.Cache.clear text_engine.layouts;
                 Hashtbl.reset text_engine.flow_bodies;
+                Hashtbl.reset measure_memo;
+                Lui_layout.discard_mirror (Option.get !layout_engine);
                 Lui_host.invalidate_paint host;
                 idle_paint_trimmed := true
               end;
