@@ -203,6 +203,20 @@ let tabs_el inst ~op : t =
 
 (* ---------- sorting popup ---------- *)
 
+let move_sort ~source ~target sorting =
+  let index id = List.find_index (fun so -> so.V.s_id = id) sorting in
+  match index source, index target with
+  | Some from, Some into when from <> into ->
+      let moved = List.nth sorting from in
+      let rec insert = function
+        | [] -> []
+        | so :: rest when so.V.s_id = target ->
+            if from < into then so :: moved :: rest else moved :: so :: rest
+        | so :: rest -> so :: insert rest
+      in
+      insert (List.filter (fun so -> so.V.s_id <> source) sorting)
+  | _ -> sorting
+
 let sorting_popup inst anchor =
   let s = V.get inst in
   let set_asc so asc =
@@ -234,6 +248,101 @@ let sorting_popup inst anchor =
   let sort_order_id col_id =
     Printf.sprintf "view-%d-sort-order-%s" inst.V.id col_id
   in
+  let visible_sorting (s : V.vstate) =
+    List.filter (fun so -> List.exists (fun c -> c.V.c_id = so.V.s_id) s.V.columns)
+      s.V.sorting
+  in
+  let visible_ids () = List.map (fun so -> so.V.s_id) (visible_sorting (V.get inst)) in
+  let drag_handle active target source = Lui_elements.scoped (fun context ->
+    let request = Ui_effect.request () in
+    let update_drag = ref None in
+    let clear () =
+      update_drag := None;
+      if !active = Some source then active := None;
+      Signal.set target None;
+      ignore (Ui_effect.issue request)
+    in
+    let start (origin : pointer_detail) =
+      if origin.button = 0 then begin
+        clear ();
+        let ids = visible_ids () in
+        if List.length ids > 1 then begin
+          active := Some source;
+          let ticket = Ui_effect.issue request in
+          let reload = Runtime.capture_reload_origin () in
+          let latest = ref None and bounds = ref None in
+          let update () =
+            match !latest, !bounds with
+            | Some (released, (pointer : pointer_detail)), Some rects ->
+                let state = V.get inst in
+                if state.V.view_uuid <> s.V.view_uuid
+                   || not (Option.fold ~none:false ~some:Runtime.reload_origin_current reload)
+                   || visible_ids () <> ids then clear ()
+                else begin
+                  let x = pointer.x and y = pointer.y in
+                  let (_, top, _, _), _ = rects.(0) in
+                  let (_, last_top, _, last_height), _ = rects.(Array.length rects - 1) in
+                  let hit =
+                    if Float.abs (y -. origin.y) < 8. || y < top
+                       || y > last_top +. last_height then None
+                    else
+                      Array.fold_left (fun nearest ((left, top, width, height), id) ->
+                        let distance = Float.abs (y -. top -. height /. 2.) in
+                        if x >= left && x <= left +. width && height > 0.
+                           && Option.fold ~none:true
+                                ~some:(fun (best, _) -> distance < best) nearest
+                        then Some (distance, id) else nearest)
+                        None rects
+                      |> function
+                          | Some (_, id) when id <> source -> Some id
+                          | _ -> None
+                  in
+                  if released then begin
+                    clear ();
+                    Option.iter (fun destination ->
+                      (V.ops ()).V.o_reconfigure inst
+                        (fun s ->
+                          { s with V.sorting = move_sort ~source ~target:destination s.V.sorting })
+                        (fun ~current ~previous:_ next after ->
+                          V.write_sorting ~current next after)) hit
+                  end else Signal.set target hit
+                end
+            | _ -> ()
+          in
+          update_drag := Some (fun released pointer ->
+            match !latest with
+            | Some (true, _) -> ()
+            | _ -> latest := Some (released, pointer); update ());
+          let measurements =
+            Array.of_list (List.map (fun id -> Ui_services.dom_measure_rect (sort_order_id id)) ids)
+          in
+          Ui_effect.task ~scope:context.Lui_ui.ui_scope (Ui_task.all measurements)
+            ~ok:(fun rects -> if Ui_effect.is_current request ticket then begin
+              bounds := Some (Array.map2 (fun rect id -> rect, id) rects (Array.of_list ids));
+              update ()
+            end)
+            ~error:(fun _ -> if Ui_effect.is_current request ticket then clear ())
+        end
+      end
+    in
+    let track released pointer = Option.iter (fun f -> f released pointer) !update_drag in
+    let finish (pointer : pointer_detail) =
+      if pointer.button = 0 then begin
+        if !active = Some source then active := None;
+        track true pointer
+      end
+    in
+    Ui_components.with_props
+      [ Ui_components.Prop.cursor `pointer; Ui_components.Prop.user_select `none ]
+      (row ~main:`center ~cross:`center ~width:22 ~height:28
+        ~style_class:"ls-sort-grip"
+        ~data_attrs:[("aria-label", I.t "view.table/drag-to-reorder"); ("style", "touch-action:none")]
+        ~pointer_capture:true ~on_pointer_down:start
+        ~on_pointer_move:(track false)
+        ~on_pointer_up:finish
+        ~on_pointer_cancel:(fun _ -> clear ())
+        [icon ~name:(Icons.name_ref "grip-vertical") ~point_size:14 []]))
+  in
   let order_select so_s = Lui_elements.scoped (fun context ->
     let opened = Signal.state context.Lui_ui.ui_scheduler false in
     let close () = Runtime.signal_set opened false in
@@ -261,14 +370,25 @@ let sorting_popup inst anchor =
                    ~on_press:(fun _ -> choose value) [])
                  [true,(I.t "view.table/ascending"); false,(I.t "view.table/descending")])) ]))
   in
-  let sort_row so_s =
+  let sort_row active target so_s =
     let so = Signal.sample so_s in
     let c = List.find (fun c -> c.V.c_id = so.V.s_id) s.V.columns in
     row ~style_class:"ls-sort-row" ~cross:`center ~main:`space_between ~gap:8
       ~padding_horizontal:8 ~accessibility_identifier:(sort_order_id so.V.s_id)
+      ~corner_radius:4
+      ~background:(reactive (fun id ->
+        if id = Some so.V.s_id then "hsl(var(--accent) / 0.12)" else "transparent")
+        (Signal.value target))
+      (* The SDL host tracks hover while capture routes release to the grip. *)
+      ~on_pointer_enter:(fun () ->
+        match !active with
+        | Some source when source <> so.V.s_id -> Signal.set target (Some so.V.s_id)
+        | _ -> ())
+      ~on_pointer_leave:(fun () ->
+        if Runtime.signal_get target = Some so.V.s_id then Signal.set target None)
       ~data_attrs:[ ("tabindex", "0") ]
       [ row ~cross:`center ~gap:4
-          [ icon ~name:(Icons.name_ref "grip-vertical") ~point_size:14 []
+          [ drag_handle active target so.V.s_id
           ; text ~value:(c.V.c_name ^ ":") ~white_space:`nowrap
               ~foreground:"hsl(var(--muted-foreground))" [] ]
       ; row ~cross:`center ~gap:8
@@ -293,14 +413,14 @@ let sorting_popup inst anchor =
             0)
    | [] -> ());
   P.show_custom ~anchor ~align_end:true ~toggle:true ~cls:"ls-view-order-setting"
-    (Ui_components.with_props [Ui_components.Prop.font_size "0.875rem"]
+    (Lui_elements.scoped (fun context ->
+     let active = ref None in
+     let target = Signal.state context.Lui_ui.ui_scheduler None in
+     Ui_components.with_props [Ui_components.Prop.font_size "0.875rem"]
        (column ~gap:8 ~padding_vertical:8 ~width:270
           [ keyed
-              ~source:(reactive (fun state ->
-                List.filter (fun so ->
-                  List.exists (fun c -> c.V.c_id = so.V.s_id) state.V.columns)
-                  state.V.sorting) (sig_of inst))
-              ~key:(fun so -> so.V.s_id) ~cmp:String.compare ~mount:sort_row
+              ~source:(reactive visible_sorting (sig_of inst))
+              ~key:(fun so -> so.V.s_id) ~cmp:String.compare ~mount:(sort_row active target)
           ; Ui_components.with_props
               [ Ui_components.Prop.hover_background "hsl(var(--muted))" ]
               (Ui_components.button ~variant:`ghost ~size:`sm ~main:`start
@@ -313,7 +433,7 @@ let sorting_popup inst anchor =
                    V.update inst (fun s -> { s with V.sorting = [] });
                    V.persist_sorting inst;
                    refresh inst)
-                 []) ]))
+                 []) ])))
 
 (* ---------- filter popup ---------- *)
 
