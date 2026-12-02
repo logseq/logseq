@@ -537,8 +537,8 @@ let code_span s =
    .opacity-0 child holding the raw tex; the Render_libs doc-scan
    lazy-loads katex.min.js + mhchem.min.js and calls katex.render into
    the slot. *)
-let katex_el ?display_row ~block ~display tex : t =
-  Logseq_katex.el ?display_row ~block ~display ~tex ()
+let katex_el ?display_row ?source_formula ~block ~display tex : t =
+  Logseq_katex.el ?display_row ?source_formula ~block ~display ~tex ()
 
 (* cljs extensions/video/youtube parse-timestamp:
    ^(?:(\d+):)?([0-5]?\d):([0-5]?\d)$ or ^\d+$ (plain seconds) *)
@@ -1876,13 +1876,13 @@ type phrasing =
 
 let styled_formula tex styles =
   List.fold_right (fun tag formula -> emph tag [ formula ]) styles
-    (katex_el ~block:false ~display:true tex)
+    (katex_el ~source_formula:true ~block:false ~display:true tex)
 
 let rec render_phrasing ~display_math_row = function
   | Inline element -> element
   | Hard_break -> text ~value:"\n" []
   | Display_math (tex, []) ->
-      katex_el ~display_row:display_math_row ~block:false ~display:true tex
+      katex_el ~display_row:display_math_row ~source_formula:true ~block:false ~display:true tex
   | Display_math (tex, styles) ->
       let formula = styled_formula tex styles in
       if display_math_row then
@@ -2614,7 +2614,7 @@ and try_math s i =
     | j when j > i + 1 ->
         let tex = sub s (i + 1) (j - i - 1) in
         Some
-          (Inline (katex_el ~block:false ~display:false tex), j + 1 - i,
+          (Inline (katex_el ~source_formula:true ~block:false ~display:false tex), j + 1 - i,
            Rs_atomic (tex, "ed-latex"))
     | _ -> None
 

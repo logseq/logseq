@@ -24,16 +24,24 @@ let () =
   let tex = "\\frac{x}{y}" in
   let source = "😀 **$$" ^ tex ^ "$$** and $z$" in
   let offset = hit tex "y" in
+  let repeated = "A $x+y$ gap $x+y$ end" in
+  let repeated_hit ~occurrence ~offset =
+    Edit_runs.math_caret ~block:false ~read_source:repeated repeated
+      {tex = "x+y"; display = false; occurrence; count = 2; offset} in
   check "Native math clicks should map to the glyph's exact source byte position"
     (hit tex "x" = Some 6 && offset = Some 9
      && Option.bind offset (fun offset ->
-         Edit_runs.math_caret source ~tex ~display:true ~offset)
+         Edit_runs.math_caret ~block:false ~read_source:source source
+           {tex; display = true; occurrence = 0; count = 1; offset = 2 + offset})
         = Some (String.length "😀 **$$\\frac{x}{")
-     && Edit_runs.math_caret ~block:true tex ~tex ~display:true ~offset:9 = Some 9
+     && Edit_runs.math_caret ~block:true ~read_source:tex tex
+          {tex; display = true; occurrence = 0; count = 1; offset = 9} = Some 9
      && hit "x_1^2" "1" = Some 2 && hit "x_1^2" "2" = Some 4
      && hit "x+x" "x" = None && hit "\\alpha+z" "z" = None
      && hit ~x_in_glyph:0.53 "f(x)" "f" = None
-     && Edit_runs.math_caret "$x$ $x$" ~tex:"x" ~display:false ~offset:0 = None)
+     && repeated_hit ~occurrence:0 ~offset:2 = Some 4
+     && repeated_hit ~occurrence:1 ~offset:2 = Some 14
+     && repeated_hit ~occurrence:1 ~offset:5 = Some 17)
 
 let () =
   match (math_layout "\\ce{H2O}").Native_katex.items with
@@ -389,6 +397,24 @@ let () = Native_embed.with_entry_lock (fun () ->
   check "Ordinary typing allocates legacy menu snapshots" (allocated < 65_536.);
   Popups_state.active:=previous_context;
   print_endline "native shared menu keyboard ownership: OK")
+
+let () = Native_embed.with_entry_lock (fun () ->
+  let before_body = "[^note]: $x+y$\nBody $x" in
+  let source = before_body ^ "+y$" in
+  let footnote_hit occurrence =
+    Edit_runs.math_caret ~block:false ~read_source:source source
+      {tex = "x+y"; display = false; occurrence; count = 2; offset = 2} in
+  check "Native math clicks should follow the rendered order of footnote definitions"
+    (footnote_hit 0 = Some (String.length before_body)
+     && footnote_hit 1 = Some (String.length "[^note]: $x"));
+  let read_source = "  " ^ source in
+  let editor_source = String.trim read_source in
+  let hit occurrence =
+    Edit_runs.math_caret ~block:false ~read_source editor_source
+      {tex = "x+y"; display = false; occurrence; count = 2; offset = 2} in
+  check "Editor entry trim must preserve read-mode formula order"
+    (hit 0 = Some (String.length "[^note]: $x")
+     && hit 1 = Some (String.length before_body)))
 
 (* Window notifications must reach the shared sidebar observer on the UI entry. *)
 let () =

@@ -30,7 +30,9 @@ let fallback ?key ~block ~tex () =
            lines)
   else Lui_elements.text ?key ~style_class:"latex-inline" ~value:tex []
 
-let el ?key ?(display_row = false) ~block ~display ~tex () : Lui_elements.t =
+let source_attr = "data-math-source"
+
+let el ?key ?(display_row = false) ?(source_formula = false) ~block ~display ~tex () : Lui_elements.t =
  Lui_elements.custom (fun context parent ->
   match Native_katex.layout ~tex ~display with
   | Ok layout when layout.Native_katex.items <> [] ->
@@ -42,9 +44,12 @@ let el ?key ?(display_row = false) ~block ~display ~tex () : Lui_elements.t =
         | _ -> false
       in
       let image =
+        let data_attrs =
+          if block then [source_attr, "block"]
+          else if source_formula then [source_attr, "inline"] else [] in
         Lui_elements.image ?key
           ~url:(Native_katex.resource_url ~tex ~display ~dark)
-          ~width ~height ~alt:tex ~label:tex []
+          ~width ~height ~alt:tex ~label:tex ~data_attrs []
       in
       let source =
         if block then

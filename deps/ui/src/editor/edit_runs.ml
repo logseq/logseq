@@ -118,16 +118,62 @@ let runs s : run list =
   let sb = Bytes.of_string s in
   merge_plains (List.rev (seg [] sb 0 (String.length s) ~cls:""))
 
-(* Math hits carry ASCII TeX offsets. Add them to the source run's byte offset. *)
-let math_caret ?(block = false) source ~tex ~display ~offset =
+type math_hit =
+  { tex : string
+  ; display : bool
+  ; occurrence : int
+  ; count : int
+  ; offset : int (* byte offset in the source token, including delimiters *)
+  }
+
+(* Title rendering appends footnote definitions after the body. Keep the
+   source ordinal attached to each run while reproducing that order. *)
+let math_render_order source matches =
+  let _, definitions = Str_util.footnote_parts source in
+  match definitions with
+  | [] -> matches
+  | _ ->
+      let rec order definitions body notes = function
+        | [] -> List.rev_append body (List.rev notes)
+        | ((_, run) as indexed) :: rest as runs ->
+            match definitions with
+            | [] -> List.rev_append body (runs @ List.rev notes)
+            | def :: remaining when run.start_off >= def.Str_util.source_stop ->
+                order remaining body notes runs
+            | def :: _ when run.start_off >= def.Str_util.source_start ->
+                order definitions body (indexed :: notes) rest
+            | _ -> order definitions (indexed :: body) notes rest
+      in
+      order definitions [] [] matches
+
+(* Resolve the ordinal in the read title before entry normalization. Leading
+   indentation can decide whether a line is rendered as a footnote. Then use
+   the source ordinal in the edit buffer, where reference labels may differ. *)
+let math_caret ~block ~read_source source {tex; display; occurrence; count; offset} =
   let delim = if display then "$$" else "$" in
   let token = delim ^ tex ^ delim in
-  if offset < 0 || offset >= String.length tex then None
-  else if block then (if source = tex then Some offset else None)
+  if offset < 0 then None
+  else if block then
+    if source = tex && offset < String.length tex then Some offset else None
+  else if occurrence < 0 || offset > String.length token then None
   else
-    match List.filter (fun run -> run.kind = Atomic && run.text = token) (runs source) with
-    | [ run ] -> Some (run.start_off + String.length delim + offset)
-    | _ -> None
+    let matching source =
+      List.filter (fun run -> run.kind = Atomic && run.text = token) (runs source) in
+    let matches = matching source in
+    if List.length matches <> count then None
+    else
+      let source_ordinal =
+        if count > 1 && String.contains read_source '^' then
+          let read_matches = if read_source = source then matches else matching read_source in
+          if List.length read_matches <> count then None
+          else
+            List.mapi (fun index run -> index, run) read_matches
+            |> math_render_order read_source
+            |> (fun ordered -> List.nth_opt ordered occurrence)
+            |> Option.map fst
+        else Some occurrence in
+      Option.bind source_ordinal (fun index ->
+        Option.map (fun run -> run.start_off + offset) (List.nth_opt matches index))
 
 (* Debug/test helper: concatenate the source slices back — must equal
    the original string. *)
