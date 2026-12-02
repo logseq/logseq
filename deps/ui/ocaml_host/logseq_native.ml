@@ -2897,20 +2897,27 @@ let () =
   let dom_target node =
     if node > 0 then !Platform.event_target_of node else None
   in
-  let dom_event_body node fields =
+  let dom_event_body ?target_rect node fields =
     let fields =
       match dom_target node with
       | Some target ->
           (* DOM targets are capture-time objects. The platform event queue can
              run after press handlers have already replaced the target, so keep
              the snapshot with the event instead of resolving a live node later. *)
+          let target =
+            match target, target_rect with
+            | Js.Json.JObject props, Some rect ->
+                let rect = Host_requests.rect_json ~scale:!scale_cell rect in
+                Js.Json.JObject (("rect", Js.Json.of_yojson rect) :: props)
+            | _ -> target
+          in
           fields @ [ ("target", Js.Json.stringify target) ]
       | None -> fields
     in
     dom_payload node fields
   in
-  let emit_dom name node fields =
-    let body = dom_event_body node fields in
+  let emit_dom ?target_rect name node fields =
+    let body = dom_event_body ?target_rect node fields in
     dbg "dom %s node=%d %s" name node body;
     Native_embed.platform_event (name ^ "\n" ^ body)
   in
@@ -2997,16 +3004,12 @@ let () =
     @ mods_fields mods @ extra
   in
   let emit_dom_context_menu node ~x ~y ~mods =
-    (* Document listeners can anchor to the live target rect without
-       waiting for a native layout query. *)
-    let r = Rects.get rects node in
-    emit_dom "contextmenu" node
+    (* Context menu listeners read the hit element's rect during dispatch.
+       Attach its painted bounds so that read can complete synchronously. *)
+    let target_rect = Rects.get rects node in
+    emit_dom ~target_rect "contextmenu" node
       (pointer_fields ~x ~y ~button:(Input.button_to_int Input.Right)
-         ~buttons:!dom_buttons ~mods
-         ~extra:
-           [ ("detail",
-              Printf.sprintf "{\"tx\":%.1f,\"ty\":%.1f,\"tw\":%.1f,\"th\":%.1f}"
-                r.Lui_scene.x r.Lui_scene.y r.Lui_scene.w r.Lui_scene.h) ])
+         ~buttons:!dom_buttons ~mods ~extra:[ ("detail", "0") ])
   in
   let has_class id cls =
     Option.exists (fun classes -> List.mem cls (String.split_on_char ' ' classes))
