@@ -530,7 +530,7 @@ let expose_notification_child () =
   let notifier=Thread.create (fun () ->
     for turn=1 to 20 do
       while Atomic.get ready < turn do Thread.yield () done;
-      Bridge.notify_event_loop ()
+      ignore (Bridge.notify_event_loop ())
     done) () in
   for _=1 to 20 do expose_unlocked (Lui_sdl3.get_window_id window) done;
   Thread.join notifier;

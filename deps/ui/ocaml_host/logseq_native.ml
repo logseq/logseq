@@ -4472,6 +4472,10 @@ let () =
         component_input := false;
         let event = Sdl.Event.value e in
         (match event.kind with
+         | Sdl.Event.User code when code = Bridge.wakeup_event_code ->
+             Bridge.note_wakeup_event_consumed ()
+         | _ -> ());
+        (match event.kind with
          | Sdl.Event.Other kind when linux && kind = Sdl3.Sdl.event_system_theme_changed ->
            Native_embed.enqueue_system_appearance (sdl_prefers_dark ())
          | Sdl.Event.Window ((Focus_lost | Hidden | Minimized), _, _)
