@@ -2595,7 +2595,14 @@ let () =
                  (function Dispatch (Lui_protocol.Submit _) -> true | _ -> false)
                  actions)
         then on_component_input ();
-        actions
+        (* Master keeps tag settings open on Escape. Use the dismiss target
+           so Escape can still close a property popup above the dialog. *)
+        if key = Input.Escape then
+          List.filter (function
+            | Dispatch (Lui_protocol.Dismiss id) ->
+                Lui_query.data_attr store id "data-dismiss-on-escape" <> Some "false"
+            | _ -> true) actions
+        else actions
       | _ -> Ui.handle ~on_component_input ui store rects input
   in
   (* Swift spine contract stand-in: the Swift host fires "lazy-mount"

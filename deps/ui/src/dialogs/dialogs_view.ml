@@ -352,7 +352,8 @@ let pdf_asset_view (form : Dialogs_state.pdf_asset_form) : t =
 let tag_view (tag : Dialogs_state.tag) : t =
   Ui_components.dialog ~key:("tag-dialog-" ^ tag.uuid) ~padding:32
     ~style_class:"ls-dialog-block"
-    ~data_attrs:[ "data-dismiss-on-backdrop", "true" ]
+    ~data_attrs:[ "data-dismiss-on-backdrop", "true"
+                ; "data-dismiss-on-escape", "false" ]
     ~on_dismiss:Dialogs_state.close_tag
     [ column ~gap:16
         [ heading ~level:`h1 ~value:tag.title []
