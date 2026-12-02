@@ -801,3 +801,11 @@ While a local graph uploads to Logseq Sync, the main pane displays “Creating
 remote graph…” in place of the current page. When the upload succeeds or fails,
 the main pane shows the current route again. For example, starting an upload
 from All Graphs returns to All Graphs when the request settles.
+
+## Native toolbar graph upload
+
+The native toolbar offers “Use Logseq Sync” for the current local graph
+once its unsynced status is confirmed and the signed-in account is eligible.
+For example, opening a local graph allows you to start upload from its
+toolbar. The button opens the same confirmation as All Graphs. A same-name
+graph in the cloud list hides the toolbar button.

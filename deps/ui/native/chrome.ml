@@ -298,6 +298,51 @@ let leading_overlay inset : t =
        (row ~key:"leading-overlay" ~width:leading_controls_width ~height:header_height ~min_height:header_height
           ~cross:`center ~padding_horizontal:0 (leading_controls ())))))
 
+let local_graph_upload_action repo : t =
+  Lui_elements.scoped (fun ctx ->
+    let open Promise_ext in
+    let lookup =
+      let* uuid = Runtime.invoke1 "thread-api/get-rtc-graph-uuid" (Wire.String repo) in
+      match uuid with
+      | Wire.Nil when Ui_effect.alive ctx.ui_scope ->
+          let* remote = Runtime.invoke2 "thread-api/get-key-value"
+            (Wire.String repo) (Wire.kw "logseq.kv/graph-remote?") in
+          Js.Promise.resolve (remote = Wire.Nil || remote = Wire.Bool false)
+      | _ -> Js.Promise.resolve false
+    in
+    let uploadable =
+      Ui_effect.load ~sched:ctx.ui_scheduler ~scope:ctx.ui_scope
+        (Subs_state.task_of_promise lookup)
+    in
+    if_ ~test:(reactive (function Ui_effect.Ready true -> true | _ -> false) uploadable)
+      (icon_btn ~key:"local-graph-sync" ~icon_name:"cloud"
+        ~label:(I18n.t "graph/use-sync-beta") (fun () -> Graphs_ops.ask_upload repo)))
+
+let local_graph_sync_button (ms : Model.t Signal.signal) : t =
+  Lui_elements.scoped (fun ctx ->
+    let remote_graphs = Graphs_ops.remote_graphs_signal ctx in
+    let local_repo = Logseq_el.own ctx (Signal.map2 (fun (m : Model.t) graphs ->
+      match m.repo with
+      | Some repo when m.phase = Model.Ready && m.rtc = None && List.mem repo m.repos ->
+          let name = Graphs_ops.short_name repo in
+          if List.exists (fun (graph : Graphs_ops.remote_graph) -> graph.name = name) graphs
+          then None
+          else Some repo
+      | _ -> None) ms remote_graphs)
+    in
+    let auth = Rtc_flows.auth_signal ctx in
+    let transfer = Graphs_ops.transfer_signal ~scheduler:ctx.ui_scheduler in
+    let hidden = box ~key:"local-graph-sync-off" ~display:`none [] in
+    reactive (fun repo _ ->
+      match repo with
+      | Some repo when Rtc_flows.logged_in () && Rtc_flows.rtc_group () ->
+          let uploading = function Some (Graphs_ops.Uploading current) -> current = repo
+            | _ -> false in
+          reactive ~equal:(fun a b -> uploading a = uploading b)
+            (fun transfer -> if uploading transfer then hidden else local_graph_upload_action repo)
+            transfer
+      | _ -> hidden) local_repo auth)
+
 let topbar (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun context ->
   (row ~key:"head" ~accessibility_identifier:"head"
@@ -312,6 +357,7 @@ let topbar (ms : Model.t Signal.signal) : t =
             ; graph_transfer ~download:true ms
             ; graph_transfer ~download:false ms
             ; rtc_item ms
+            ; local_graph_sync_button ms
             ; home_item ms
             ; back_and_forward ()
             ; dots_btn
