@@ -183,10 +183,11 @@ let clojure_radix_end text byte =
     if last > byte + 1 && clojure_delimiter_at text last then last else byte
   end else byte
 
-let rust_arrow_highlighter =
+let rust_punctuation_highlighter =
   let open Lezer in
   Highlighter.make ~scope:is_rust
     ~style:(function
+      | [] -> Some "rust-untagged"
       | [tag] when Tag.equal tag Tags.punctuation -> Some "rust-punctuation"
       | _ -> None) ()
 
@@ -360,6 +361,32 @@ let spans tree text =
   let spans = ref [] in
   let clojure_comment_end = ref 0 in
   let clojure_call_end = ref 0 in
+  let add_rust_generic_angles start stop =
+    let module Tree = Lezer_common.Tree in
+    let module Node = Tree.Syntax_node in
+    (* Rust's generic delimiters are untagged; comparison and shift operators
+       already have their own tagged nodes. *)
+    let rec scan offset =
+      if offset < stop then begin
+        let first = byte_at offset in
+        let next =
+          match text.[first] with
+          | '<' | '>' ->
+              let node = Tree.resolve_inner ~side:Right tree offset in
+              if Node.from node = offset
+                 && (Node.name node = "<" || Node.name node = ">") then
+                spans := { first; last = first + 1; style = "operator" } :: !spans;
+              offset + 1
+          | c when Char.code c < 0x80 -> offset + 1
+          | _ ->
+              let scalar = String.get_utf_8_uchar text first in
+              offset + (if Uchar.to_int (Uchar.utf_decode_uchar scalar) > 0xffff then 2 else 1)
+        in
+        scan next
+      end
+    in
+    scan start
+  in
   let add_clojure_symbols start stop =
     let module Tree = Lezer_common.Tree in
     let module Node = Tree.Syntax_node in
@@ -556,6 +583,8 @@ let spans tree text =
       let first = max first !clojure_comment_end in
       match style with
       | "clojure-untagged" -> add_clojure_symbols first last
+      | "rust-untagged" -> add_rust_generic_angles first last
+      | "meta rust-untagged" -> put_style first last "meta"
       | "rust-punctuation" ->
           (* Lezer shares the arrow tag with ranges and other punctuation. *)
           let first = byte_at first in
@@ -566,6 +595,6 @@ let spans tree text =
       | style -> put_style first last style
   in
   Lezer.highlight_tree ~put_style:put_highlight_style tree
-    [ highlighter; rust_highlighter; rust_arrow_highlighter; go_highlighter;
+    [ highlighter; rust_highlighter; rust_punctuation_highlighter; go_highlighter;
       clojure_highlighter; erlang_highlighter; ocaml_highlighter ];
   Array.of_list (List.rev !spans)
