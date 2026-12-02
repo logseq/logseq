@@ -920,10 +920,12 @@ let load_view (a : Model.pdf_asset) =
              ~title:(I18n.t "pdf/password-required")
              ~desc:(I18n.t "pdf/password-protected-desc")
              ~on_dismiss:(fun () ->
-               password_prompt := None;
-               if current () then
-                 if popout_mode () then request_window_close ()
-                 else Pdf_state.set_current None)
+               if Option.exists (fun pending -> pending == submit) !password_prompt then begin
+                 password_prompt := None;
+                 if current () then
+                   if popout_mode () then request_window_close ()
+                   else Pdf_state.set_current None
+               end)
              ~on_submit:submit ()
          end else show_view ()
      in

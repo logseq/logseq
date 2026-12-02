@@ -93,7 +93,7 @@ let has_layer (d : t) =
   || Option.is_some d.prompt || Option.is_some d.ui_request
   || Option.is_some d.docinfo || Option.is_some d.pdf_asset
 
-let set f =
+let set ?(dismiss = true) f =
   let before = value () in
   let next = sync_layers (f before) in
   let opened = List.filter (fun layer -> not (List.mem layer before.order)) next.order in
@@ -110,12 +110,14 @@ let set f =
   then Settings_state.deactivate ();
   Signal.set (state ()) next;
   Runtime.flush ();
-  match return_to with
-  | Some (Some el) when el.Ui_services.connected () ->
-      Ui_services.timers_later ~ms:0 (fun () ->
-          if (value ()).order = next.order && el.Ui_services.connected ()
-          then el.Ui_services.focus ())
-  | _ -> ()
+  (match return_to with
+   | Some (Some el) when el.Ui_services.connected () ->
+       Ui_services.timers_later ~ms:0 (fun () ->
+           if (value ()).order = next.order && el.Ui_services.connected ()
+           then el.Ui_services.focus ())
+   | _ -> ());
+  if dismiss && before.prompt != next.prompt then
+    Option.iter (fun p -> p.on_dismiss ()) before.prompt
 
 let is_open name = List.mem name (value ()).dialogs
 
@@ -124,30 +126,22 @@ let open_ name =
     set (fun d -> { d with dialogs = d.dialogs @ [ name ];
       order = push_layer (Named name) d.order })
 
-let close_prompt () = set (fun d -> { d with prompt = None })
+let close_prompt () = set ~dismiss:false (fun d -> { d with prompt = None })
 
-let dismiss_prompt () =
-  match (value ()).prompt with
-  | Some p ->
-      close_prompt ();
-      p.on_dismiss ()
-  | None -> ()
+let dismiss_prompt () = set (fun d -> { d with prompt = None })
 
 let close_top () =
-  match List.rev (value ()).order, (value ()).ui_request with
-  | Prompt :: _, _ -> dismiss_prompt ()
-  | order, request ->
-      (match order, request with
-       | Ui_request :: _, Some request -> request.ur_reject ()
-       | _ -> ());
-      set (fun d -> match List.rev d.order with
-          | Prompt :: _ -> d
-          | Pdf_asset :: _ -> { d with pdf_asset = None }
-          | Confirm :: _ -> { d with confirm = None }
-          | Ui_request :: _ -> { d with ui_request = None }
-          | Docinfo :: _ -> { d with docinfo = None }
-          | Named name :: _ -> { d with dialogs = List.filter (( <> ) name) d.dialogs }
-          | [] -> d)
+  (match List.rev (value ()).order, (value ()).ui_request with
+   | Ui_request :: _, Some request -> request.ur_reject ()
+   | _ -> ());
+  set (fun d -> match List.rev d.order with
+      | Prompt :: _ -> { d with prompt = None }
+      | Pdf_asset :: _ -> { d with pdf_asset = None }
+      | Confirm :: _ -> { d with confirm = None }
+      | Ui_request :: _ -> { d with ui_request = None }
+      | Docinfo :: _ -> { d with docinfo = None }
+      | Named name :: _ -> { d with dialogs = List.filter (( <> ) name) d.dialogs }
+      | [] -> d)
 
 (* cljs close-e2ee-blocking-ui!: a ui-request closes every other layer
    and sits on top until resolved/rejected *)
