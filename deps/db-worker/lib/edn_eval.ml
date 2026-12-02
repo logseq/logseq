@@ -1895,8 +1895,15 @@ let eval_function_macro rows source =
         else List [ Symbol op; values ]
     | List values -> List (List.map normalize values)
     | Vector values -> Vector (List.map normalize values)
+    | Map entries ->
+        Map (List.map (fun (key, value) ->
+          normalize_collection_item key, normalize_collection_item value) entries)
+    | Set values -> Set (List.map normalize_collection_item values)
     | Keyword key -> Symbol (accessor key)
     | form -> form
+  and normalize_collection_item = function
+    | Keyword _ as keyword -> keyword
+    | form -> normalize form
   in
   with_context { entity_attr = (fun _ _ -> Nil); remaining_steps = Some (ref 100_000) }
     (fun () ->
