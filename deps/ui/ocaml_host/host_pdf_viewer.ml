@@ -1255,7 +1255,66 @@ let parse_xref_entries source =
   if not (string_matches source index "xref") then raise Pdf_parse_error;
   subsection (index + 4) (Hashtbl.create 128)
 
-let parse_xref_stream_dictionary source =
+let parse_pdf_int entry =
+  let token, _ = pdf_simple_token entry.pdf_value 0 in
+  int_of_string_opt token
+
+let parse_pdf_reference_value value =
+  try
+    Scanf.sscanf value "%d %d R" (fun object_number _generation -> Some object_number)
+  with _ -> None
+
+let parse_pdf_reference entries key =
+  match List.find_opt (fun entry -> entry.pdf_key = key) entries with
+  | Some entry -> parse_pdf_reference_value entry.pdf_value
+  | None -> None
+
+let pdf_int_array value =
+  let rec loop index values =
+    let index = pdf_skip_space value index in
+    if index >= String.length value then raise Pdf_parse_error;
+    if value.[index] = ']' then List.rev values
+    else begin
+      let token, end_index = pdf_simple_token value index in
+      match int_of_string_opt token with
+      | Some value -> loop end_index (value :: values)
+      | None -> raise Pdf_parse_error
+    end
+  in
+  let index = pdf_skip_space value 0 in
+  if index >= String.length value || value.[index] <> '[' then raise Pdf_parse_error;
+  loop (index + 1) []
+
+let string_contains source needle =
+  let width = String.length needle in
+  let rec loop index =
+    if index + width > String.length source then false
+    else if string_matches source index needle then true
+    else loop (index + 1)
+  in
+  loop 0
+
+let bigarray_of_string data =
+  let length = String.length data in
+  let array = Bigarray.Array1.create Bigarray.char Bigarray.c_layout length in
+  for index = 0 to length - 1 do
+    Bigarray.Array1.set array index data.[index]
+  done;
+  array
+
+let string_of_bigarray array length =
+  String.init length (fun index -> Bigarray.Array1.get array index)
+
+let inflate_zlib data expected_length =
+  if expected_length <= 0 then None
+  else
+    let source = bigarray_of_string data in
+    let output = Bigarray.Array1.create Bigarray.char Bigarray.c_layout expected_length in
+    match Zl.Inf.Ns.inflate source output with
+    | Ok (_, written) when written = expected_length -> Some (string_of_bigarray output written)
+    | _ -> None
+
+let parse_xref_stream_object source =
   let rec skip_tokens count index =
     if count = 0 then index
     else
@@ -1263,7 +1322,123 @@ let parse_xref_stream_dictionary source =
       skip_tokens (count - 1) end_index
   in
   let dictionary_start = pdf_skip_space source (skip_tokens 3 0) in
-  fst (pdf_dictionary source dictionary_start)
+  let entries, dictionary_end = pdf_dictionary source dictionary_start in
+  let stream_start = pdf_skip_space source dictionary_end in
+  if not (string_matches source stream_start "stream") then raise Pdf_parse_error;
+  let data_start =
+    let index = stream_start + 6 in
+    if string_matches source index "\r\n" then index + 2
+    else if index < String.length source && (source.[index] = '\n' || source.[index] = '\r') then index + 1
+    else raise Pdf_parse_error
+  in
+  let length =
+    match List.find_opt (fun entry -> entry.pdf_key = "Length") entries with
+    | Some entry -> (
+        match parse_pdf_int entry with
+        | Some length -> length
+        | None -> raise Pdf_parse_error)
+    | None -> raise Pdf_parse_error
+  in
+  if length < 0 || data_start + length > String.length source then raise Pdf_parse_error;
+  entries, String.sub source data_start length
+
+let read_binary_field data offset width =
+  let rec loop index value =
+    if index = width then value
+    else loop (index + 1) ((value lsl 8) + Char.code data.[offset + index])
+  in
+  if width = 0 then 0 else loop 0 0
+
+let parse_xref_stream_table entries compressed =
+  let width_entries =
+    match List.find_opt (fun entry -> entry.pdf_key = "W") entries with
+    | Some entry -> pdf_int_array entry.pdf_value
+    | None -> raise Pdf_parse_error
+  in
+  match width_entries with
+  | [ type_width; offset_width; generation_width ] -> (
+      let row_width = type_width + offset_width + generation_width in
+      let size =
+        match List.find_opt (fun entry -> entry.pdf_key = "Size") entries with
+        | Some entry -> (match parse_pdf_int entry with Some value -> value | None -> raise Pdf_parse_error)
+        | None -> raise Pdf_parse_error
+      in
+      let index_entries =
+        match List.find_opt (fun entry -> entry.pdf_key = "Index") entries with
+        | Some entry -> pdf_int_array entry.pdf_value
+        | None -> [ 0; size ]
+      in
+      if row_width <= 0 then raise Pdf_parse_error;
+      let table = Hashtbl.create 128 in
+      let rec pairs cursor = function
+        | first :: count :: rest ->
+            if first < 0 || count < 0 || count > 1000000 then raise Pdf_parse_error;
+            let rec objects remaining object_number position =
+              if remaining = 0 then position
+              else begin
+                if position + row_width > String.length compressed then raise Pdf_parse_error;
+                let object_type =
+                  if type_width = 0 then 1 else read_binary_field compressed position type_width
+                in
+                let object_offset =
+                  read_binary_field compressed (position + type_width) offset_width
+                in
+                if object_type = 1 then Hashtbl.replace table object_number object_offset;
+                objects (remaining - 1) (object_number + 1) (position + row_width)
+              end
+            in
+            pairs (objects count first cursor) rest
+        | [] -> table
+        | _ -> raise Pdf_parse_error
+      in
+      pairs 0 index_entries)
+  | _ -> raise Pdf_parse_error
+
+let decode_xref_stream entries data =
+  let row_width =
+    match List.find_opt (fun entry -> entry.pdf_key = "W") entries with
+    | Some entry -> (
+        try
+          match pdf_int_array entry.pdf_value with
+          | [ a; b; c ] -> a + b + c
+          | _ -> 0
+        with _ -> 0)
+    | None -> 0
+  in
+  let size =
+    match List.find_opt (fun entry -> entry.pdf_key = "Size") entries with
+    | Some entry -> (match parse_pdf_int entry with Some value -> value | None -> 0)
+    | None -> 0
+  in
+  let index_entries =
+    match List.find_opt (fun entry -> entry.pdf_key = "Index") entries with
+    | Some entry -> (try pdf_int_array entry.pdf_value with _ -> [])
+    | None -> [ 0; size ]
+  in
+  let rec total count = function
+    | _first :: entries :: rest -> total (count + entries) rest
+    | [] -> count
+    | _ -> 0
+  in
+  let expected_length = row_width * total 0 index_entries in
+  let filter =
+    match List.find_opt (fun entry -> entry.pdf_key = "Filter") entries with
+    | Some entry -> Some entry.pdf_value
+    | None -> None
+  in
+  match filter with
+  | None -> if String.length data >= expected_length then Some data else None
+  | Some filter when string_contains filter "FlateDecode" -> inflate_zlib data expected_length
+  | _ -> None
+
+let parse_xref_stream input =
+  let entries, data = parse_xref_stream_object input in
+  let table =
+    match decode_xref_stream entries data with
+    | Some decoded -> (try parse_xref_stream_table entries decoded with _ -> Hashtbl.create 0)
+    | None -> Hashtbl.create 0
+  in
+  table, entries
 
 let read_range input offset max_length =
   let size = in_channel_length input in
@@ -1289,28 +1464,13 @@ let parse_startxref input =
   | Some offset -> offset
   | None -> raise Pdf_parse_error
 
-let parse_pdf_int entry =
-  let token, _ = pdf_simple_token entry.pdf_value 0 in
-  int_of_string_opt token
-
-let parse_pdf_reference_value value =
-  try
-    Scanf.sscanf value "%d %d R" (fun object_number _generation -> Some object_number)
-  with _ -> None
-
-let parse_pdf_reference entries key =
-  match List.find_opt (fun entry -> entry.pdf_key = key) entries with
-  | Some entry -> parse_pdf_reference_value entry.pdf_value
-  | None -> None
-
 let read_xref_section input offset =
   let data = read_range input offset (8 * 1024 * 1024) in
   if data = "" then raise Pdf_parse_error;
   try
     let table, trailer = parse_xref_entries data in
     table, trailer
-  with _ ->
-    Hashtbl.create 0, parse_xref_stream_dictionary data
+  with _ -> parse_xref_stream data
 
 let collect_xref input startxref =
   let offsets = Hashtbl.create 256 in
@@ -1343,22 +1503,43 @@ let trailer_reference trailers key =
       | None -> parse_pdf_reference trailer key)
     None trailers
 
-let parse_object_dictionary data object_number =
+let parse_object_value_start data object_number =
   let number_token, index = pdf_simple_token data 0 in
   let _generation_token, index = pdf_simple_token data index in
   let object_token, index = pdf_simple_token data index in
   if int_of_string_opt number_token <> Some object_number || object_token <> "obj" then
     raise Pdf_parse_error;
-  let dictionary_start = pdf_skip_space data index in
+  pdf_skip_space data index
+
+let parse_object_dictionary data object_number =
+  let dictionary_start = parse_object_value_start data object_number in
   fst (pdf_dictionary data dictionary_start)
 
-let read_object_dictionary input offsets object_number =
+let parse_object_value data object_number =
+  let value_start = parse_object_value_start data object_number in
+  let value_end = pdf_value_end data value_start in
+  String.sub data value_start (value_end - value_start)
+
+let read_object input offsets object_number =
   match Hashtbl.find_opt offsets object_number with
   | None -> None
   | Some offset ->
       let data = read_range input offset (256 * 1024) in
-      (try Some (parse_object_dictionary data object_number)
-       with _ -> None)
+      if data = "" then None else Some data
+
+let read_object_dictionary input offsets object_number =
+  match read_object input offsets object_number with
+  | None -> None
+  | Some data -> (
+      try Some (parse_object_dictionary data object_number)
+      with _ -> None)
+
+let read_object_value input offsets object_number =
+  match read_object input offsets object_number with
+  | None -> None
+  | Some data -> (
+      try Some (parse_object_value data object_number)
+      with _ -> None)
 
 let parse_embedded_dictionary value =
   try Some (fst (pdf_dictionary value 0)) with _ -> None
@@ -1381,6 +1562,21 @@ let dictionary_int entries key =
   match List.find_opt (fun entry -> entry.pdf_key = key) entries with
   | Some entry -> parse_pdf_int entry
   | None -> None
+
+let dictionary_int_resolved input offsets entries key =
+  match List.find_opt (fun entry -> entry.pdf_key = key) entries with
+  | None -> None
+  | Some entry -> (
+      match parse_pdf_reference_value entry.pdf_value with
+      | Some object_number -> (
+          match read_object_value input offsets object_number with
+          | Some value -> (
+              try
+                let token, _ = pdf_simple_token value 0 in
+                int_of_string_opt token
+              with _ -> None)
+          | None -> None)
+      | None -> parse_pdf_int entry)
 
 let dictionary_name entries key =
   match List.find_opt (fun entry -> entry.pdf_key = key) entries with
@@ -1438,6 +1634,11 @@ let metadata_document_facts path =
       | None -> None
       | Some entries -> dictionary_entries input offsets entries "AcroForm"
     in
+    let sigflags =
+      match acroform_entries with
+      | Some entries -> dictionary_int_resolved input offsets entries "SigFlags"
+      | None -> None
+    in
     let file_size = in_channel_length input in
     let header = read_range input 0 1024 in
     let linearized = parse_linearization header file_size in
@@ -1467,7 +1668,7 @@ let metadata_document_facts path =
               | None -> `Unknown)
           | None -> `Unknown)
     in
-    (info_entries, catalog_entries, acroform_entries, linearized, encryption_status))
+    (info_entries, catalog_entries, acroform_entries, linearized, encryption_status, sigflags))
 
 let ordered_info_rows info_entries fields =
   let standard =
@@ -1499,9 +1700,9 @@ let metadata_rows attrs =
       | Some text when text <> "" -> `String text
       | _ -> `Null
     in
-    let info_entries, catalog_entries, acroform_entries, linearized, encryption_status =
+    let info_entries, catalog_entries, acroform_entries, linearized, encryption_status, sigflags =
       try metadata_document_facts attrs.path
-      with _ -> None, None, None, false, `Unknown
+      with _ -> None, None, None, false, `Unknown, None
     in
     let acroform_needs_fallback =
       match catalog_entries, acroform_entries with
@@ -1530,12 +1731,12 @@ let metadata_rows attrs =
       | None -> acroform_present && marker_present ("/" ^ key)
     in
     let signatures_present =
-      match acroform_entries with
-      | Some entries -> (
-          match dictionary_int entries "SigFlags" with
-          | Some flags -> flags land 1 <> 0
-          | None -> dictionary_has entries "SigFlags")
-      | None -> acroform_present && marker_present "/SigFlags"
+      match sigflags with
+      | Some flags -> flags land 1 <> 0
+      | None -> (
+          match acroform_entries with
+          | Some _ -> false
+          | None -> acroform_present && marker_present "/SigFlags")
     in
     let head =
       [ "PDFFormatVersion", lookup "PDFFormatVersion"
