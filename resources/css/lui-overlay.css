@@ -404,16 +404,8 @@
   color: var(--lx-gray-10, var(--ls-secondary-text-color, var(--muted-foreground)));
 }
 
-/* slash command rows: dimmed icons, command mode icon offset */
 .cp__commands-slash .ui__icon {
-  opacity: 0.7;
-  margin-right: 1px;
   color: inherit;
-}
-
-.cp__commands-slash .menu-link.chosen .ui__icon,
-.cp__commands-slash .menu-link[data-selected] .ui__icon {
-  opacity: 1;
 }
 
 /* tag-search inline hint (mod+enter creates a tag page) */

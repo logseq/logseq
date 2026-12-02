@@ -158,7 +158,7 @@ let ac_node_label_el (v : S.view) (it : S.ac_item) : t =
 
 (* cljs item-render: div[title?|has-help] > (icon+strong.font-normal |
    bare text) [+ small>help-circle tooltip trigger] *)
-let ac_label_el (v : S.view) (it : S.ac_item) : t =
+let ac_label_el ~chosen (v : S.view) (it : S.ac_item) : t =
   if it.S.ai_node then ac_node_label_el v it
   else
   let txt =
@@ -169,11 +169,23 @@ let ac_label_el (v : S.view) (it : S.ac_item) : t =
   box ~key:"lbl"
     ((match it.S.ai_icon with
       | Some ic ->
+          let glyph = icon ~key:"icn" ~name:(Icons.name_ref ic) ~point_size:18
+              ~style_class:"ui__icon" [] in
+          let glyph, foreground =
+            match v.S.ac with
+            | Some { S.kind = S.Slash; _ } ->
+                (* Master shifts the Query function glyph right within its slot. *)
+                let inset = if ic = "queryCode" then 1 else 0 in
+                ( box ~key:"slot" ~style_class:"ls-ac-slash-icon"
+                    ~margin_left:inset ~margin_right:(1 - inset)
+                    ~opacity:(reactive (fun selected -> if selected then 1. else 0.7) chosen)
+                    [ glyph ]
+                , Some Menu_item.menu_link_foreground )
+            | _ -> glyph, None
+          in
           [ row ~key:"ic" ~style_class:"ls-ac-ic" ~cross:`center ~gap:4
-              ~min_width:0
-              [ icon ~key:"icn" ~name:(Icons.name_ref ic) ~point_size:18
-                  ~style_class:"ui__icon" []
-              ; text ~key:"s" ~value:txt [] ] ]
+              ~min_width:0 ?foreground
+              [ glyph; text ~key:"s" ~value:txt [] ] ]
       (* no-icon commands render the label as a bare text node *)
       | None -> [ text ~key:"t" ~value:txt [] ])
     @ if it.S.ai_help then
@@ -191,6 +203,15 @@ let ac_item_el ~key (st : S.t) (item_sig : S.ac_item Signal.signal) : t =
          (fun (it : S.ac_item) (v : S.view) -> (it, v))
          item_sig (Signal.value st.S.vs))
   in
+  let chosen =
+    Logseq_el.own context
+      (Signal.map
+         (fun (it, v) ->
+           match v.S.ac with
+           | Some ac -> ac.S.chosen = it.S.ai_idx
+           | None -> false)
+         pair)
+  in
   (box ~key ~style_class:"menu-link-wrap"
     [ (* cljs/e2e contract: a.menu-link[#ac-<idx>].chosen — a real
          anchor (menu_item kind emits a non-anchor node); the recipe
@@ -202,13 +223,7 @@ let ac_item_el ~key (st : S.t) (item_sig : S.ac_item Signal.signal) : t =
         ~on_click:(fun () ->
           S.apply_index st (Signal.get item_sig).S.ai_idx)
         ~chosen_bg:Menu_item.ac_chosen_bg
-        ~chosen_signal:
-          (Signal.map
-             (fun (it, v) ->
-               match v.S.ac with
-               | Some ac -> ac.S.chosen = it.S.ai_idx
-               | None -> false)
-             pair)
+        ~chosen_signal:chosen
         [ box ~key:"flex1" ~grow:1. ~min_width:0
             [ reactive
                 ~equal:(fun (a : S.ac_item * S.view) (b : S.ac_item * S.view) ->
@@ -227,7 +242,7 @@ let ac_item_el ~key (st : S.t) (item_sig : S.ac_item Signal.signal) : t =
                           x.S.kind = y.S.kind && x.S.query = y.S.query
                       | None, None -> true
                       | _ -> false))
-                (fun (it, v) -> ac_label_el v it)
+                (fun (it, v) -> ac_label_el ~chosen v it)
                 pair
             ]
         ]

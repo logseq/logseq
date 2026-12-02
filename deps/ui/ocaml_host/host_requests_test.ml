@@ -2549,6 +2549,11 @@ let () = with_test_entry (fun () ->
     let explicit = Option.get (Host_icons.image_of ~hooks:icon_hooks store 1. icon rect) in
     check "Native icons stop inheriting the theme color at a shared ghost button"
       (inherited.Lui_scene.ipix=explicit.Lui_scene.ipix);
+    let svg = Option.get (Host_icons.svg_of "app:menu-2") in
+    let expected = Result.get_ok (Lui_svg.render
+      (Host_icons.with_color svg foreground) ~w:16 ~h:16) in
+    check "Native SVG currentColor must retain inherited alpha"
+      (inherited.Lui_scene.ipix=expected.Lui_scene.ipix);
     Lui_store.apply_op store (RemoveProp (icon,ForegroundValue));
     let button=Option.get (Lui_store.parent store icon) in
     Lui_store.apply_op store (SetProp (button,HoverForeground,StringValue "#abcdef"));
@@ -2560,7 +2565,7 @@ let () = with_test_entry (fun () ->
     check "Native SVG currentColor must inherit its hovered control's foreground"
       (hovered.Lui_scene.ipix=explicit_hover.Lui_scene.ipix);
     Lui_store.apply_op store (RemoveProp (icon,ForegroundValue)))
-    [Ui_theme.Light,"#123456";Ui_theme.Dark,"#eeeeee";Ui_theme.Dark,"#8acbab"];
+    [Ui_theme.Light,"#123456";Ui_theme.Dark,"#eeeeee";Ui_theme.Dark,"#8acbabbf"];
   ignore (Lui_app.dispose app);
   print_endline "native icon inherited theme color: OK")
 
