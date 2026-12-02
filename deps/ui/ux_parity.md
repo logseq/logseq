@@ -1539,9 +1539,12 @@ Native pressed samples remain within two channel values of Chromium
 master. Both buttons still open their panels, and the idle button
 crops are pixel-identical before and after on each backend.
 
-Current Web still measures about 76×32px for Contents and 49×32px for
-Help, compared with 80×32px and 50×32px in native and Chromium master.
-Master also places a Page graph button between Contents and Help.
+The initial Web capture served a partial build that was missing the
+Inter stylesheet or its font assets and used Helvetica. With the full
+static build, Chromium Web and master both load the same Inter Regular
+asset. The buttons measure 79.61×32px for Contents and 50.53×32px for Help
+on both Web builds, compared with 80×32px and 50×32px on native. Master
+also places a Page graph button between Contents and Help.
 
 ### Right-sidebar disclosure arrow foreground
 
@@ -1711,9 +1714,18 @@ Chromium master.
 
 At 1280×960 and 1× in classic light, the darkest native title pixel
 over the action button changes from RGB (49, 54, 66) to (2, 8, 23)
-on both Cocoa raster and Metal. The button still paints a separate
-surface on hover and press in the LUI runtimes. Chromium master keeps
-the button transparent and changes the icon opacity.
+on both Cocoa raster and Metal.
+
+### Page action pointer feedback in Favorites and Recent (Web)
+
+The Web trigger used to paint a second surface over the hovered page
+row. In classic light, the row fill is RGB (237, 237, 237) and the
+trigger added a patch of RGB (241, 245, 249). The trigger now keeps the
+row fill visible and uses the same opacity as Chromium master: 40% when
+the pointer is over the title, 80% on trigger hover and 100% on press.
+The keyboard focus and expanded-menu styles still use the LUI recipe.
+Cocoa raster and Metal still use the native menu-trigger paint. The
+pinned LUI schema does not admit hover background or opacity for it.
 
 ### Favorites drop feedback and persisted order
 
