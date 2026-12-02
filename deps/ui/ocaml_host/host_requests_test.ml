@@ -302,6 +302,24 @@ let check_explicit_rtl_title_row () =
       (Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
          ~node:row ~rect:row_rect ~x ~y = Some (String.length prefix + local)))
 
+let check_explicit_title_text_box_hit () =
+  let prefix = "é猫 FIRST [^note] ROWONE\nBEFORE <br>" in
+  with_read_title (prefix ^ " AFTERLONG\nFINALTAIL") (fun store engine title rows ->
+    let row = List.nth rows 1 in
+    let leaf = List.find
+      (fun id -> Lui_store.string_prop store id "text" = Some " AFTERLONG")
+      (Lui_store.child_ids store row) in
+    let title_rect = Lui_scene.{ x = 20.; y = 10.; w = 400.; h = 96. } in
+    let row_rect = { title_rect with y = 34.; h = 48. } in
+    let rect = { row_rect with x = 96.; w = 100. } in
+    let rect_of id =
+      if id = row then Some row_rect else if id = leaf then Some rect else None in
+    let hit y =
+      Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
+        ~node:leaf ~rect ~x:97. ~y in
+    check "Vertical space inside explicit title text keeps the glyph's source byte"
+      (hit 58. = Some (String.length prefix) && hit 35. = hit 58.))
+
 let check_inline_html_title_hit () =
   let prefix = "é猫 FIRST [^note] ROWONE\nBEFORE <kbd>" in
   with_read_title (prefix ^ "KBDWORD</kbd> END") (fun store engine title rows ->
@@ -2482,6 +2500,7 @@ let () = with_test_entry (fun () ->
   end;
   check_explicit_title_rows ();
   check_explicit_rtl_title_row ();
+  check_explicit_title_text_box_hit ();
   check_inline_html_title_hit ();
   check_inline_timestamp_title_hit ();
   check_display_math_prose_hits ();
