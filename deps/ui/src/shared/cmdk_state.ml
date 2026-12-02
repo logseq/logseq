@@ -433,8 +433,13 @@ let create_items q =
       (fun n -> n = String.lowercase_ascii (String.trim q))
       hidden_create_names
   then []
-  else if String.length q > 0 && String.get q 0 = '#' then
-    let tag = String.sub q 1 (String.length q - 1) in
+  else if String.starts_with ~prefix:"#" q then
+    let length = String.length q in
+    let rec skip_hashes i =
+      if i < length && q.[i] = '#' then skip_hashes (i + 1) else i
+    in
+    let start = skip_hashes 1 in
+    let tag = String.sub q start (length - start) in
     if String.trim tag = "" then []
     else
       [ { ikey = "create-" ^ q; idx = -1; gid = G_create
