@@ -1896,6 +1896,7 @@ type phrasing =
   | Hard_break of int
   | Display_math of int * string * string list
   | Styled of string * int * phrasing list
+  | Inline_style of string * int * phrasing list
 
 let styled_formula tex styles =
   List.fold_right (fun tag formula -> emph tag [ formula ]) styles
@@ -1918,7 +1919,7 @@ let rec render_phrasing ?(source_offsets = false) ?(base = 0) ~display_math_row 
         row ~container_relative_frame:`horizontal ~main:`center ~cross:`center
           ~margin_vertical:15 [ formula ]
       else formula
-  | Styled (tag, start, children) ->
+  | Styled (tag, start, children) | Inline_style (tag, start, children) ->
       emph tag (List.map
         (render_phrasing ~source_offsets ~base:(base + start) ~display_math_row:false)
         children)
@@ -1990,7 +1991,9 @@ let render_native_flow ?(source_offsets = false) ~display_math_row ~hard_breaks
     display_math_row = `Text_width
     && List.exists (function Display_math _ -> true | _ -> false) pieces
     && List.exists
-         (function Inline _ | Plain _ | Code_span _ | Styled _ -> true | _ -> false)
+         (function
+           | Inline _ | Plain _ | Code_span _ | Styled _ | Inline_style _ -> true
+           | _ -> false)
          pieces
   in
   let render = List.map (render_phrasing ~source_offsets ~display_math_row:true) in
@@ -2743,11 +2746,14 @@ and try_html_tag ~refs ~self ~table ~query_function s i =
       | j when j >= i + open_len ->
           let inner = sub s (i + open_len) (j - i - open_len) in
           let dom_tag = match t with "ins" -> "u" | "s" -> "del" | x -> x in
+          let start = i + open_len in
+          let children = parse_phrasing ~refs ~self ~table ~query_function inner in
           let piece =
             match dom_tag with
             | "b" | "strong" | "i" | "em" | "u" | "del" | "mark" ->
-                Styled (dom_tag, i + open_len, parse_phrasing ~refs ~self ~table ~query_function inner)
-            | _ -> Inline (emph dom_tag (parse ~refs ~self ~table ?query_function inner))
+                Styled (dom_tag, start, children)
+            (* Keep line breaks and display math inside these inline wrappers. *)
+            | _ -> Inline_style (dom_tag, start, children)
           in
           Some
             ( piece
