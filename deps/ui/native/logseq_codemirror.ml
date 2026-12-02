@@ -98,6 +98,7 @@ type mounted = {
   editor : Textarea.t;
   language : State.Compartment.t;
   sync_focus : unit -> unit;
+  publish_change : string -> unit;
   dispose : unit -> unit;
   binding : mount ref;
   autosave_revision : int option ref;
@@ -109,6 +110,32 @@ type mounted = {
 
 let mounts = ref []
 let mounted_editors = Hashtbl.create 16
+
+let accessibility_editor store node =
+  match Hashtbl.find_opt mounted_editors node with
+  | Some current
+    when Option.exists (fun leaf -> leaf == current.leaf) (Lui_store.find_opt store node) ->
+    Some current
+  | _ -> None
+
+let accessibility_snapshot store node =
+  Option.map (fun current -> Textarea.snapshot current.editor, !(current.binding).read_only)
+    (accessibility_editor store node)
+
+let accessibility_edit ui store node (before : Textarea.snapshot) ?edit ~anchor ~head () =
+  Option.bind (accessibility_editor store node) (fun current ->
+    (* Like paste, explicit AT replacements bypass typing-only completion. *)
+    match Textarea.propose current.editor ~revision:before.revision
+            ~previous_text:before.text ?edit ~source:`Paste ~anchor ~head () with
+    | Error _ -> None
+    | Ok disposition ->
+        current.publish_change before.text;
+        Ui.sync_textarea ui store ~node;
+        let after = Textarea.snapshot current.editor in
+        if disposition.prevent_default
+           || (Option.is_none edit && after.anchor = anchor && after.head = head)
+        then Some after
+        else None)
 
 let projected_text node =
   Option.map (fun current -> (Textarea.snapshot current.editor).text)
@@ -636,7 +663,7 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
     cancel ();
     ignore (Textarea.destroy editor)
   in
-  { node; leaf; editor; language; sync_focus; dispose; binding; autosave_revision;
+  { node; leaf; editor; language; sync_focus; publish_change; dispose; binding; autosave_revision;
     size = (1., 1.); revealed = None; highlighting = None; folding = None }
 
 let model_diff_config = Codemirror_merge.Diff.config ~scan_limit:500 ()

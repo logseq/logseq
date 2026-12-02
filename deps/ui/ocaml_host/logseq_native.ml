@@ -5001,22 +5001,33 @@ let () =
                    caret = model.caret; editable = model.composition = None;
                    line_starts; bounds }
   in
+  let linux_editor_accepts_input id =
+    !window_has_focus && Ui.focused ui = id
+    && not (Host_webviews.has_keyboard_focus webviews)
+    && not (Keyboard_capture.active ())
+    && Lui_window.Ui.accepts_accessibility_input ui store id
+  in
   let linux_editor_target id =
-    if !window_has_focus && Ui.focused ui = id
-       && not (Host_webviews.has_keyboard_focus webviews)
-       && not (Keyboard_capture.active ())
-       && Lui_window.Ui.accepts_accessibility_input ui store id
-    then editor_block id else None
+    if linux_editor_accepts_input id then editor_block id else None
   in
   let linux_editor_model id =
     (* Page titles own a standalone draft keyed by the focused editor sink. *)
     Option.bind (linux_editor_target id) (Native_embed.editor_model ~sink:id) in
-  let linux_edit id ~source request =
+  let linux_copy source lo hi =
+    Lui_shell.clipboard_write (String.sub source lo (hi - lo))
+  in
+  let linux_paste () =
+    match Lui_shell.clipboard_read () with
+    | Some text when String.is_valid_utf_8 text && not (String.contains text '\000') ->
+        Some text
+    | _ -> None
+  in
+  let linux_edit_block id ~source request =
     Option.bind (linux_editor_target id) (fun bid ->
       let accepted = ref false in
       let accepts (model : Edit_model.t) =
         model.source = source && model.composition = None in
-      let copy lo hi = Lui_shell.clipboard_write (String.sub source lo (hi - lo)) in
+      let copy = linux_copy source in
       let select_exact model anchor caret =
         let selected = Edit_model.select model ~anchor ~focus:caret in
         if selected.anchor = Some anchor && selected.caret = caret then Some selected
@@ -5040,16 +5051,45 @@ let () =
                   | Some next when lo < hi && copy lo hi -> Some next
                   | _ -> None)
                | Paste pos ->
-                 (match Lui_shell.clipboard_read () with
-                  | Some text when String.is_valid_utf_8 text && not (String.contains text '\000') ->
-                    replace model pos pos text
-                  | _ -> None)
+                 Option.bind (linux_paste ()) (replace model pos pos)
                | Copy _ -> assert false in
              accepted := Option.is_some next;
              Option.value ~default:model next)));
       if !accepted then
         Option.map (linux_editor_snapshot id) (Native_embed.editor_model ~sink:id bid)
       else None)
+  in
+  let linux_code_editor id =
+    if linux_editor_accepts_input id then Logseq_codemirror.accessibility_snapshot store id
+    else None
+  in
+  let linux_code_snapshot ~editable
+      ({ text; anchor; head; _ } : Logseq_codemirror.Textarea.snapshot) =
+    Lui_ax_linux.{ text; anchor; caret = head; editable; line_starts = []; bounds = [] }
+  in
+  let linux_edit id ~source (request : Lui_ax_linux.text_edit) =
+    match linux_code_editor id with
+    | None -> linux_edit_block id ~source request
+    | Some (before, read_only) ->
+        if source <> before.text || Ui.marked ui <> "" then None
+        else
+          let edit = Logseq_codemirror.accessibility_edit ui store id before in
+          let replace from_ to_ insert =
+            let caret = from_ + String.length insert in
+            edit ~edit:{ Logseq_codemirror.Textarea.from = from_; to_; insert }
+              ~anchor:caret ~head:caret ()
+          in
+          let next =
+            match request with
+            | Select (anchor, head) -> edit ~anchor ~head ()
+            | _ when read_only -> None
+            | Replace (lo, hi, text) -> replace lo hi text
+            | Copy (lo, hi) -> if linux_copy source lo hi then Some before else None
+            | Cut (lo, hi) ->
+                if lo < hi && linux_copy source lo hi then replace lo hi "" else None
+            | Paste pos -> Option.bind (linux_paste ()) (replace pos pos)
+          in
+          Option.map (linux_code_snapshot ~editable:(not read_only)) next
   in
   (* The scene and Windows UI Automation both use physical client pixels. *)
   let windows_ax_rect (frame : Lui_scene.rect) =
@@ -6170,8 +6210,13 @@ let () =
       ~visibility_changed
       ~custom_actions:(linux_custom_actions ~visibility_changed)
       ~editor:(fun () ->
-        Option.map (fun model -> keyboard_focus, linux_editor_snapshot keyboard_focus model)
-          (linux_editor_model keyboard_focus));
+        match linux_code_editor keyboard_focus with
+        | Some (snapshot, read_only) ->
+            let editable = not read_only && Ui.marked ui = "" in
+            Some (keyboard_focus, linux_code_snapshot ~editable snapshot)
+        | None ->
+            Option.map (fun model -> keyboard_focus, linux_editor_snapshot keyboard_focus model)
+              (linux_editor_model keyboard_focus));
     Renderer_metrics.record_phase metrics Accessibility ((perf_s () -. a11y_started) *. 1000.);
     if drain_accessibility_actions () then last_busy := t0;
     let input_change = Text_engine.tick_input text_engine ui ~now:(perf_s ()) in
