@@ -103,7 +103,7 @@ let erlang_highlighter =
 
 let clojure_highlighter =
   let open Lezer in
-  let tagged = Highlighter.of_tags syntax_classes in
+  let tagged = Highlighter.of_tags (syntax_classes @ [ [Tags.character], "string-2" ]) in
   Highlighter.make ~scope:is_clojure
     ~style:(function
       (* Lezer uses the unmodified keyword tag for symbols in call position. *)
