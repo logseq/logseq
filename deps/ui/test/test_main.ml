@@ -2026,23 +2026,35 @@ let test_cmdk_block_reveal ~finish =
 
 let test_cmdk_sidebar_recents ~finish =
   let module C = Cmdk_state in
+  let recent_ids = ref [42] in
+  let page id =
+    wmap ["block/uuid", Wire.Uuid ("recent-" ^ string_of_int id);
+          "block/title", Wire.String ("Recent page " ^ string_of_int id)]
+  in
   let services = { (Cmdk_host.services ()) with
     repo = (fun () -> Some "cmdk-fixture");
-    sidebar_recent_ids = (fun _ -> [42]);
+    sidebar_recent_ids = (fun _ -> !recent_ids);
     invoke = (fun name args ->
       Ui_task.resolve (match name, args with
-        | "thread-api/get-recent-pages", [Wire.String "cmdk-fixture"; Wire.List [Wire.Int 42]] ->
-            Wire.Array [wmap ["block/uuid", Wire.Uuid "recent-page";
-                              "block/title", Wire.String "Recent page"]]
+        | "thread-api/get-recent-pages", [Wire.String "cmdk-fixture"; Wire.List ids] ->
+            Wire.Array (List.filter_map (function Wire.Int id -> Some (page id) | _ -> None) ids)
         | _ -> Wire.Nil)) } in
   let st = C.make_sidebar (Signal.scheduler ()) services "" in
+  let recents () =
+    match List.find_opt (fun (g : C.group) -> g.gid = C.G_recently_updated) (C.get st).groups with
+    | Some group -> List.map (fun (it : C.item) -> it.act) group.gitems
+    | None -> []
+  in
   ignore (Ui_services.timers_timeout (fun () ->
     check "Blank sidebar search shows recently updated pages"
-      (match (C.get st).groups with
-       | [{ gid = C.G_recently_updated; gitems = [{ act = C.Open_page "recent-page"; _ }]; _ }] ->
-           true
-       | _ -> false);
-    finish ()) 0)
+      (recents () = [C.Open_page "recent-42"]);
+    C.on_input st "Nonblank search";
+    recent_ids := [43; 42];
+    ignore (C.clear_or_close st);
+    ignore (Ui_services.timers_timeout (fun () ->
+      check "Clearing a mounted sidebar search includes pages visited since mounting"
+        (recents () = [C.Open_page "recent-43"; C.Open_page "recent-42"]);
+      finish ()) 0)) 0)
 
 let test_cmdk_groups () =
   let gids v q rows total =

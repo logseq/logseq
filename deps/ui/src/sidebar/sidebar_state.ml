@@ -882,24 +882,27 @@ let push_item st it =
    right sidebar, one per query *)
 let add_search_item st q =
   let items = Runtime.signal_get st.items in
-  if List.exists (fun (item : item) -> item.kind = "search" && item.title = q) items then ()
-  else begin
-    ensure_right_open ();
-    push_item st
-      { key = "search-" ^ Ui_services.env_random_uuid ()
-      ; kind = "search"
-      ; uuid = None
-      ; title = q
-      ; icon = Some (Node_icon.tabler ~color:"gray" "search")
-      ; breadcrumb = []
-      ; blocks = []
-      ; linked_refs = []
-      ; page = None
-      ; props_collapsed = true
-      ; collapsed = false
-      ; page_ref = None
-      }
-  end
+  let matches, others =
+    List.partition (fun (item : item) -> item.kind = "search" && item.title = q) items
+  in
+  ensure_right_open ();
+  match matches with
+  | item :: _ -> set_items st ({ item with collapsed = false } :: others)
+  | [] ->
+      push_item st
+        { key = "search-" ^ Ui_services.env_random_uuid ()
+        ; kind = "search"
+        ; uuid = None
+        ; title = q
+        ; icon = Some (Node_icon.tabler ~color:"gray" "search")
+        ; breadcrumb = []
+        ; blocks = []
+        ; linked_refs = []
+        ; page = None
+        ; props_collapsed = true
+        ; collapsed = false
+        ; page_ref = None
+        }
 
 let update_search_query st key query =
   let items = Runtime.signal_get st.items in

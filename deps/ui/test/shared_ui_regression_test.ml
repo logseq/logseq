@@ -1155,6 +1155,15 @@ let sidebar_history ~registry ~profile ~finish =
         Wire.map_get_string item "key" = Some search_key
         && Wire.map_get_string item "title" = Some "Pinned during refresh")
         (Sidebar_state.saved_sidebar_items (Sidebar_state.saved_right_sidebar ())));
+    Sidebar_state.add_search_item st "Second pinned query";
+    Sidebar_state.toggle_collapsed st search_key;
+    Runtime.send Action.Toggle_right_sidebar;
+    Sidebar_state.add_search_item st "Pinned during refresh";
+    check "Re-pinning a saved search reopens, expands and moves its existing pane first"
+      ((Runtime.model ()).right_sidebar_open
+       && List.map (fun (item : Sidebar_state.item) -> item.title, item.collapsed) (items ())
+          = ["Pinned during refresh", false; "Second pinned query", false]
+       && (List.hd (items ())).Sidebar_state.key = search_key);
     Sidebar_state.clear_items st;
     let page = Option.get (Sidebar_state.static_item "page-missing" "page" "Missing") in
     let page = {page with Sidebar_state.uuid=Some "missing"} in
