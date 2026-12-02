@@ -229,8 +229,10 @@ let rust_reference_ink style token =
   match token with
   | "Some" | "None" | "Ok" | "Err" -> Some "builtin"
   | _ when is_rust_primitive token -> Some "atom"
-  | ("Self" | "Option") when style = "rust-type" || style = "rust-field" -> Some "atom"
-  | "union" when style = "rust-field" -> Some "keyword"
+  | ("Self" | "Option")
+    when style = "rust-type" || style = "rust-field" || style = "rust-namespace" ->
+      Some "atom"
+  | "union" when style = "rust-field" || style = "rust-namespace" -> Some "keyword"
   | _ when style = "rust-type" -> Some "variable"
   | _ -> None
 
@@ -418,7 +420,9 @@ let spans tree text =
                        && rust_definition_keyword_at tree ~line_start:start_of_line start
                           = Some "let"
                     then "def" else "variable")
-           | None when style = "rust-variable" || style = "rust-field" -> add "variable"
+           | None
+             when style = "rust-variable" || style = "rust-field" || style = "rust-namespace" ->
+               add "variable"
            | None -> ())
       | "go-variable" | "go-label" ->
           (match go_predeclared_ink (String.sub text first (last - first)) with
