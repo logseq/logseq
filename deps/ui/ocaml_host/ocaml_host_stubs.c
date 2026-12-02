@@ -6474,6 +6474,52 @@ done:
 }
 #endif
 
+CAMLprim value logseq_native_clipboard_read_windows_bitmap(value unit_v) {
+#if defined(_WIN32)
+  CAMLparam1(unit_v);
+  CAMLlocal1(png_v);
+  if (!IsClipboardFormatAvailable(CF_BITMAP)) CAMLreturn(Val_none);
+  IWICImagingFactory *factory = NULL;
+  IWICBitmap *bitmap = NULL;
+  uint8_t *png = NULL;
+  size_t length = 0;
+  caml_enter_blocking_section();
+  HRESULT init = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+  HRESULT status = init;
+  if (SUCCEEDED(init) || init == RPC_E_CHANGED_MODE)
+    status = CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+                              &IID_IWICImagingFactory, (void **)&factory);
+  if (SUCCEEDED(status) && OpenClipboard(NULL)) {
+    /* Windows can synthesize CF_BITMAP from CF_DIB and CF_DIBV5. */
+    HBITMAP source = GetClipboardData(CF_BITMAP);
+    if (source) {
+      HPALETTE palette = GetClipboardData(CF_PALETTE);
+      /* The converted bitmap has no defined alpha channel. */
+      status = IWICImagingFactory_CreateBitmapFromHBITMAP(
+        factory, source, palette, WICBitmapIgnoreAlpha, &bitmap);
+    }
+    CloseClipboard();
+  }
+  if (SUCCEEDED(status) && bitmap)
+    status = logseq_publish_write_wic(factory, (IWICBitmapSource *)bitmap, false,
+                                     &png, &length);
+  if (bitmap) IWICBitmap_Release(bitmap);
+  if (factory) IWICImagingFactory_Release(factory);
+  if (SUCCEEDED(init)) CoUninitialize();
+  caml_leave_blocking_section();
+  if (FAILED(status) || !png) {
+    free(png);
+    CAMLreturn(Val_none);
+  }
+  png_v = caml_alloc_initialized_string(length, (const char *)png);
+  free(png);
+  CAMLreturn(caml_alloc_some(png_v));
+#else
+  (void)unit_v;
+  return Val_none;
+#endif
+}
+
 #if defined(__APPLE__)
 static CGImageRef logseq_imageio_thumbnail(CGImageSourceRef source, size_t index,
                                            int64_t max_edge) {

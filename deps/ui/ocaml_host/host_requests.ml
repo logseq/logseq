@@ -1664,6 +1664,9 @@ let clipboard_file_paths ?(gnome = false) payload =
 external clipboard_read_sdl : string -> string option
   = "logseq_native_clipboard_read_sdl"
 
+external clipboard_read_windows_bitmap : unit -> string option
+  = "logseq_native_clipboard_read_windows_bitmap"
+
 let linux_clipboard_paths () =
   match Option.fold ~none:[] ~some:clipboard_file_paths (clipboard_read_sdl "text/uri-list") with
   | [] ->
@@ -1672,14 +1675,18 @@ let linux_clipboard_paths () =
   | paths -> paths
 
 let clipboard_image () =
-  let formats =
-    if Sys.win32 then [ "image/png", "image.png" ]
-    else [ "image/png", "image.png"; "image/jpeg", "image.jpg"
-         ; "image/webp", "image.webp" ]
-  in
-  List.find_map (fun (mime, name) ->
-    Option.map (Ui_dom_native.clipboard_memory_file ~name ~mime)
-      (clipboard_read_sdl mime)) formats
+  if Sys.win32 then
+    let png = match clipboard_read_sdl "image/png" with
+      | Some _ as png -> png
+      | None -> clipboard_read_windows_bitmap ()
+    in
+    Option.map (Ui_dom_native.clipboard_memory_file ~name:"image.png" ~mime:"image/png") png
+  else
+    List.find_map (fun (mime, name) ->
+      Option.map (Ui_dom_native.clipboard_memory_file ~name ~mime)
+        (clipboard_read_sdl mime))
+      [ "image/png", "image.png"; "image/jpeg", "image.jpg"
+      ; "image/webp", "image.webp" ]
 
 external open_confirmed_clipboard_file : string -> Unix.file_descr option
   = "logseq_native_open_confirmed_clipboard_file"
