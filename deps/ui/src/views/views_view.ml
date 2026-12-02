@@ -787,8 +787,64 @@ let configured_query ~(page : Model.page) query : t =
   let inst = V.make ~sched:ctx.Lui_ui.ui_scheduler
     ~kind:(V.KQuery {block_uuid=uuid}) ~feature:"query-result" ~owner:(W.Uuid uuid) in
   let inst = {inst with V.virtualize=false} in
+  let show_breadcrumbs = W.get query "breadcrumb-show?" <> Some (W.Bool false) in
   let collapsed = Signal.state ctx.Lui_ui.ui_scheduler true in
   let render_content = Signal.state ctx.Lui_ui.ui_scheduler false in
+  let breadcrumbs = Signal.state ctx.Lui_ui.ui_scheduler V.Smap.empty in
+  let breadcrumb_request = Ui_effect.request () in
+  let refresh_breadcrumbs () =
+    let state = V.get inst in
+    if show_breadcrumbs && not (Runtime.signal_get collapsed)
+       && state.V.display_type = "list" && query_content_key state = `Table then begin
+      let ticket = Ui_effect.issue breadcrumb_request in
+      let current = V.current_context () in
+      let fresh () =
+        Ui_effect.alive ctx.Lui_ui.ui_scope && current ()
+        && Ui_effect.is_current breadcrumb_request ticket in
+      let rec batch n rows keys =
+        match n, rows with
+        | 0, _ | _, [] -> List.rev keys, rows
+        | _, uuid :: rest ->
+            let key = W.Array [W.kw "block-breadcrumb"; W.Uuid uuid; W.Int 16] in
+            batch (n - 1) rest ((uuid, key) :: keys) in
+      let rec load parents = function
+        | [] ->
+            Signal.set breadcrumbs parents;
+            Ui_services.request_flush ()
+        | rows ->
+            (* The worker accepts at most 25 resource slots per snapshot. *)
+            let keys, rest = batch 25 rows [] in
+            Db.snapshots (List.map snd keys) ~f:(fun snap ->
+              if fresh () then begin
+                let parents = List.fold_left (fun acc (uuid, key) ->
+                  match Db.snapshot_value snap key with
+                  | Some breadcrumb ->
+                      let ancestors = W.elems
+                        (Option.value (W.get breadcrumb "ancestors") ~default:W.Nil) in
+                      (* The first ancestor is the owning page. *)
+                      (match ancestors with
+                       | [] | [_] -> acc
+                       | _page :: blocks ->
+                           V.Smap.add uuid (List.map Decode.block_of_wire blocks) acc)
+                  | None -> acc)
+                  parents keys in
+                load parents rest
+              end) in
+      load V.Smap.empty (Views_table.all_row_uuids state)
+    end in
+  let list_row_prefix =
+    if show_breadcrumbs then
+      Some (fun uuid ->
+        let shift_activate uuid =
+          Option.iter (fun state -> Sidebar_state.open_block_references state uuid)
+            (Sidebar_state.current ()) in
+        let ancestors parents = V.Smap.find_opt uuid parents in
+        reactive ~equal:(fun a b -> ancestors a = ancestors b)
+          (fun parents ->
+            Views_table.result_breadcrumb_row ~shift_activate
+              (Option.value (ancestors parents) ~default:[]))
+          (Signal.value breadcrumbs))
+    else None in
   let hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
   let caret_hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
   let collapse_timer = ref None in
@@ -804,6 +860,7 @@ let configured_query ~(page : Model.page) query : t =
     let next = not (Runtime.signal_get collapsed) in
     if not next then Signal.set render_content true;
     Signal.set collapsed next;
+    if not next then refresh_breadcrumbs ();
     if next then
       if Ui_services.env_css_animations () then
         collapse_timer :=
@@ -835,7 +892,7 @@ let configured_query ~(page : Model.page) query : t =
   let refresh () =
     if Ui_effect.alive ctx.Lui_ui.ui_scope then
       Views_query.run ~page_title:page.page_title ~built_in:true inst
-        (load_query_results ~built_in:true inst) in
+        (load_query_results ~built_in:true ~after:refresh_breadcrumbs inst) in
   let refresh_pending = ref false in
   let schedule_refresh () =
     if not !refresh_pending then begin
@@ -930,7 +987,7 @@ let configured_query ~(page : Model.page) query : t =
                     [ reactive ~equal:body_eq
                         (fun s ->
                           match query_content_key s with
-                          | `Table -> Views_table.result_el inst s
+                          | `Table -> Views_table.result_el ?list_row_prefix inst s
                           | _ -> query_content inst s)
                         (sig_of inst) ]) ] ])
   in

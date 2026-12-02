@@ -1829,11 +1829,46 @@ let row_title s u =
       | None -> "")
   | None -> ""
 
-(* the keyed mount decodes the item snapshot — content edits
-   republish under a new keyed_row_key and remount the row *)
-let list_row_el_sig inst ~row_uuid (item_sig : row_item Signal.signal) : t =
-  let _, blk = Signal.get item_sig in
-  list_row_el inst ~row_uuid ~blk
+let result_breadcrumb_row ?property ?shift_activate blocks : t =
+  let crumb ~label uuid children =
+    match shift_activate with
+    | None ->
+        link ~url:("#/page/" ^ uuid) ~target:`self_
+          ~foreground:"var(--ls-primary-text-color)" ?text:label children
+    | Some activate ->
+        (* A configured query keeps the main journal in place. *)
+        box ~on_pointer_up:(fun detail ->
+          if detail.Lui_protocol.modifiers land 2 <> 0 then activate uuid)
+          (match label with
+           | Some title -> [text ~value:title []]
+           | None -> children)
+  in
+  let segment_icon name =
+    Ui_components.with_props [Ui_components.Prop.opacity 0.7]
+      (icon ~name:(Icons.name_ref name) ~point_size:12 [])
+  in
+  let block_crumb (b : Model.block) =
+    let uuid = Option.get b.block_uuid in
+    if List.exists (fun t -> List.mem t b.block_tag_idents)
+         ["logseq.class/Query"; "logseq.class/Cards"]
+    then crumb ~label:None uuid [segment_icon "search"]
+    else if String.trim b.block_title = "" then
+      crumb ~label:None uuid [segment_icon "point-filled"]
+    else crumb ~label:(Some b.block_title) uuid []
+  in
+  let crumbs = List.map block_crumb blocks in
+  let crumbs = match property with
+    | Some (title, uuid) -> crumbs @ [crumb ~label:(Some title) uuid []]
+    | None -> crumbs in
+  if crumbs = [] then Logseq_el.nothing else
+  let separator =
+    Ui_components.with_props [Ui_components.Prop.opacity 0.5] (text ~value:"/" [])
+  in
+  Ui_components.with_props
+    [Ui_components.Prop.font_size "14px"; Ui_components.Prop.opacity 0.7;
+     Ui_components.Prop.hover_opacity 1.]
+    (row ~margin_left:16 ~margin_top:8 ~gap:4 ~cross:`center ~min_height:21
+      (List.concat (List.mapi (fun i el -> if i = 0 then [el] else [separator; el]) crumbs)))
 
 (* ---------- foldable groups ---------- *)
 
@@ -1977,7 +2012,7 @@ let more_view_rows inst (s : V.vstate) =
    [~paginate] is set only on the tail list of a reference window so
    earlier groups, whose bottoms sit inside the viewport, do not each
    fire virt-end and walk the rest of the result. *)
-let list_stream ?(paginate = false) inst uuids : t =
+let list_stream ?(paginate = false) ?list_row_prefix inst uuids : t =
  Lui_elements.custom (fun ctx parent ->
   let items_sig =
     Logseq_el.own ctx
@@ -1992,6 +2027,12 @@ let list_stream ?(paginate = false) inst uuids : t =
     | None -> row_title s ""
   in
   let _ = title_of in
+  let render (uuid, blk) =
+    let block = list_row_el inst ~row_uuid:uuid ~blk in
+    match list_row_prefix with
+    | Some prefix -> column ~min_width:0 [prefix uuid; block]
+    | None -> block
+  in
   let more_rows =
     paginate
     ||
@@ -2010,13 +2051,11 @@ let list_stream ?(paginate = false) inst uuids : t =
              (Signal.value (inst.V.st))
            |> Signal.own_signal dctx.Lui_ui.ui_scope))
       ~on_end:(fun () -> (V.ops ()).V.o_load_more inst)
-      ~render:(fun (u, blk) -> list_row_el inst ~row_uuid:u ~blk)
+      ~render
       (Array.of_list items))
   else
     Lui_elements.mount ctx ?parent (keyed ~source:items_sig ~key:keyed_row_key ~cmp:String.compare
-      ~mount:(fun item_sig ->
-        let u, _ = Signal.get item_sig in
-        list_row_el_sig inst ~row_uuid:u item_sig)))
+      ~mount:(fun item_sig -> render (Signal.get item_sig))))
 
 (* Reference rows are full block trees. Laying every fetched row out in
    one flex pass is what made Hub's first screen take ~9s. A virtual-list
@@ -2079,43 +2118,7 @@ let ref_breadcrumb inst uuid : t =
           "[{:logseq.property/created-from-property [:block/uuid :block/title]}]")
        (Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid uuid ]))
     |> Views_db.catch_quiet);
-  (reactive (fun blocks property ->
-    let crumb ~text ~url children =
-      link ~url ~target:`self_ ~foreground:"var(--ls-primary-text-color)"
-        ?text children
-    in
-    (* cljs breadcrumb segment-label: query blocks show only their
-       structural search icon, untitled blocks a point-filled one *)
-    let segment_icon name =
-      Ui_components.with_props [Ui_components.Prop.opacity 0.7]
-        (icon ~name:(Icons.name_ref name) ~point_size:12 [])
-    in
-    let block_crumb (b : Model.block) =
-      let query_parent =
-        List.exists (fun t -> List.mem t b.Model.block_tag_idents)
-          [ "logseq.class/Query"; "logseq.class/Cards" ]
-      in
-      let url = "#/page/" ^ Option.get b.block_uuid in
-      if query_parent then crumb ~text:None ~url [segment_icon "search"]
-      else if String.trim b.block_title = "" then
-        crumb ~text:None ~url [segment_icon "point-filled"]
-      else crumb ~text:(Some b.block_title) ~url []
-    in
-    let crumbs =
-      List.map block_crumb blocks
-      @ (match property with
-         | Some (title, prop_uuid) ->
-             [crumb ~text:(Some title) ~url:("#/page/" ^ prop_uuid) []]
-         | None -> [])
-    in
-    if crumbs = [] then Logseq_el.nothing else
-    Ui_components.with_props
-      [Ui_components.Prop.font_size "14px"; Ui_components.Prop.opacity 0.7;
-       Ui_components.Prop.hover_opacity 1.]
-    (row ~margin_left:16 ~margin_top:8 ~gap:4 ~cross:`center ~min_height:21
-      (List.concat (List.mapi (fun i el ->
-        (if i = 0 then [] else [Ui_components.with_props [Ui_components.Prop.opacity 0.5] (text ~value:"/" [])]) @
-        [el]) crumbs))))
+  (reactive (fun blocks property -> result_breadcrumb_row ?property blocks)
     (Signal.value parents) (Signal.value property_seg)))
 
 let ref_header inst ~key ~first ~title : t =
@@ -2175,7 +2178,7 @@ let ref_grouped_list_lines inst (s : V.vstate)
     else header :: List.concat_map
       (fun (uuid, rows) -> ref_breadcrumb inst uuid :: List.map (block_line inst s) rows) g.Wr.glparts) gs)
 
-let render_list inst s : t =
+let render_list ?list_row_prefix inst s : t =
   let more = more_ref_rows inst s in
   let s = windowed inst s in
   match s.V.data with
@@ -2197,7 +2200,7 @@ let render_list inst s : t =
                ~title:(text ~value:(group_title inst s g.Wr.gv) [])
                ~body:
                  (box ~margin_left:(-8)
-                    [ list_stream ~paginate:(more && i = last) inst g.Wr.grows ]))
+                    [ list_stream ?list_row_prefix ~paginate:(more && i = last) inst g.Wr.grows ]))
            gs)
   | Wr.VGroupedList gs when ref_view inst ->
       ref_vlist inst ~paginate:more ~item_extent:44.
@@ -2241,7 +2244,7 @@ let render_list inst s : t =
                            ~text:pname [])
                       ~body:
                         (box ~margin_left:(-8) ~margin_top:4
-                           [ list_stream
+                           [ list_stream ?list_row_prefix
                                ~paginate:(more && i = last_i && j = last_j)
                                inst rows ]))
                   g.Wr.glparts)
@@ -2249,7 +2252,7 @@ let render_list inst s : t =
   | _ when ref_view inst ->
       ref_vlist inst ~paginate:more ~item_extent:36.
         (List.map (block_line inst s) (all_row_uuids s))
-  | _ -> list_stream ~paginate:more inst (all_row_uuids s)
+  | _ -> list_stream ?list_row_prefix ~paginate:more inst (all_row_uuids s)
 
 let gallery_configuration inst (s : V.vstate) =
   let cover_columns = List.filter
@@ -2461,7 +2464,7 @@ let error_el ~title ~content : t =
     [ text ~value:title ~foreground:"hsl(var(--destructive))" []
     ; text ~value:content [] ]
 
-let result_body inst (s : V.vstate) : t =
+let result_body ?list_row_prefix inst (s : V.vstate) : t =
   (* A refetch keeps existing rows on screen. References never show the
      placeholder: their head and count already identify the pending section. *)
   let has_data = s.V.data <> Wr.VEmpty in
@@ -2471,7 +2474,7 @@ let result_body inst (s : V.vstate) : t =
   else
     (* master renders no empty-state copy under an empty table *)
     match s.V.display_type with
-    | "list" -> render_list inst s
+    | "list" -> render_list ?list_row_prefix inst s
     | "gallery" -> render_gallery inst s
     | _ -> render_table inst s
 
@@ -2486,10 +2489,10 @@ let pagination_tail inst (s : V.vstate) : t =
       ignore (Lui_ui.after context 0. (fun () -> (V.ops ()).V.o_load_more inst));
       (spacer ~height:1 [])))))
 
-let result_el inst (s : V.vstate) : t =
-  if inst.V.virtualize then result_body inst s
+let result_el ?list_row_prefix inst (s : V.vstate) : t =
+  if inst.V.virtualize then result_body ?list_row_prefix inst s
   else
     column ~key:"ordinary-view-content" ~min_width:0 ~gap:0
-      [ result_body inst s
+      [ result_body ?list_row_prefix inst s
       ; (if not s.loading && s.view_error = None && more_view_rows inst s
          then pagination_tail inst s else Logseq_el.nothing) ]
