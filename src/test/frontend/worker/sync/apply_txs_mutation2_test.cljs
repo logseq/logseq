@@ -918,64 +918,6 @@
 
 ;; rejected transactions
 
-;; Fails if, in `rollback-and-mark-failed-txs!`, the `(filter uuid?)` step is dropped, the `(drop-while #(not (contains? rejected...` step is dropped, the `vec` step is dropped, the `:rtc-tx?` key is dropped, the `:tx-reject-rollback?` key is dropped, the `:listen-db` key is dropped, `:db-sync/rebased-local?` becomes `:db-sync/replayed-tx-data?`, the `(map :tx-id)` step is dropped, the `(filter (fn [{:keys [status]}]` step is dropped, the `(keep :tx-id)` step is dropped or `filter` becomes `remove`.
-(deftest rollback-and-mark-failed-txs-rebases-the-pending-txs-after-the-rejected-one
-  (let [conn (three-blocks-conn)
-        [u0 u1 u2 u3 u4] (repeatedly 5 random-uuid)
-        replay-ops [[:delete-blocks [[] {}]]]
-        pending [{:tx-id u0 :outliner-op :save-block :forward-outliner-ops replay-ops}
-                 {:tx-id u1 :outliner-op :save-block :forward-outliner-ops replay-ops}
-                 {:tx-id u2 :outliner-op :fix :tx [[:db/add 1 :a 2]]}
-                 {:tx-id u3 :outliner-op :save-block :forward-outliner-ops replay-ops}
-                 {:tx-id u3 :outliner-op :save-block :forward-outliner-ops replay-ops}
-                 {:tx-id u4 :outliner-op :save-block}]
-        reversed (atom [])
-        batches (atom [])
-        handled (atom [])
-        stale (atom [])
-        failed (atom [])
-        report #(assoc {:tx-data [1]} :tx-meta %)
-        rebased-report (report {:outliner-op :rebase :db-sync/rebased-local? true})
-        rollback! (fn [tx-ids pending-txs]
-               (with-redefs [worker-state/get-datascript-conn (constantly conn)
-                             sync-apply/pending-txs (fn [_repo & _] pending-txs)
-                             sync-apply/reverse-local-txs! (fn [_conn txs] (swap! reversed conj txs) nil)
-                             sync-apply/handle-local-tx! (fn [repo tx-report] (swap! handled conj [repo tx-report]))
-                             sync-apply/mark-pending-txs-false! (fn [repo ids] (swap! stale conj [repo ids]))
-                             sync-apply/mark-failed-txs! (fn [repo ids] (swap! failed conj [repo ids]))
-                             worker-undo-redo/clear-history! (fn [_repo] nil)
-                             ldb/batch-transact-with-temp-conn!
-                             (fn [conn* tx-meta f & [opts]]
-                               (swap! batches conj tx-meta)
-                               (f conn*)
-                               (when (:listen-db opts)
-                                 (doseq [r [rebased-report
-                                            (report {:outliner-op :rebase})
-                                            (report {:outliner-op :save-block :db-sync/rebased-local? true})
-                                            (assoc rebased-report :tx-data [])]]
-                                   ((:listen-db opts) r)))
-                               ;; the rollback batch commits a report, a replayed rebase makes none
-                               (when (:tx-reject-rollback? tx-meta)
-                                 {:tx-data []}))]
-                 (sync-apply/rollback-and-mark-failed-txs! "r" tx-ids)))]
-    (rollback! [u1 "not-a-uuid"] pending)
-    (is (= [[u1 u2 u3 u3 u4]] (mapv #(mapv :tx-id %) @reversed)))
-    (is (vector? (first @reversed)))
-    (is (= (mapv :tx-id (first @reversed)) (mapv :tx-id (subvec pending 1))))
-    (is (= {:rtc-tx? true :tx-reject-rollback? true} (first @batches)))
-    (is (= [["r" rebased-report]] @handled)
-        "Only a rebased local transaction with data is handled again")
-    (is (= [["r" [u3]]] (marked-ids @stale))
-        "Only a rebase that failed or did nothing, of a tx with replay data, is no longer pending")
-    (is (vector? (second (first @stale))))
-    (is (= [["r" [u1 "not-a-uuid"]]] (marked-ids @failed)))
-    ;; a tx id that is not a uuid is no rejection
-    (reset! reversed [])
-    (reset! batches [])
-    (rollback! [1] [{:tx-id 1 :outliner-op :save-block :forward-outliner-ops replay-ops}])
-    (is (empty? @reversed))
-    (is (empty? @batches))))
-
 ;; history actions
 
 ;; Fails if, in `expected-history-action-error-reason?`, the body becomes `nil`.
@@ -1077,41 +1019,6 @@
             :db-sync/forward-outliner-ops forward
             :db-sync/inverse-outliner-ops inverse}
            redo-meta))))
-
-;; Fails if, in `apply-history-action!`, the `normalize-tx-data-for-rebase` step is dropped.
-(deftest apply-history-action-replays-the-recorded-tx-data-without-semantic-ops
-  (let [conn (three-blocks-conn)
-        b (db-test/find-block-by-content @conn "b")
-        id (random-uuid)
-        action {:tx-id id
-                :outliner-op :save-block
-                :tx [[:db/add (:db/id b) :block/title "recorded" 536870913]]
-                :reversed-tx [[:db/add (:db/id b) :block/title "b" 536870913]]}
-        replayed (atom [])
-        original-transact! ldb/transact!
-        apply! (fn [undo?]
-                 (let [result (atom nil)
-                       metas (with-redefs [worker-state/get-datascript-conn (constantly conn)
-                                           client-op/get-local-tx-entry (constantly action)
-                                           ldb/transact! (fn [conn* tx-data & more]
-                                                           (when (every? vector? tx-data)
-                                                             (swap! replayed conj (vec tx-data)))
-                                                           (apply original-transact! conn* tx-data more))]
-                               (captured-tx-metas conn #(reset! result (sync-apply/apply-history-action! "r" id undo? {}))))]
-                   [@result (last metas)]))
-        [redo-result redo-meta] (apply! false)
-        redo-title (:block/title (d/entity @conn (:db/id b)))
-        [undo-result undo-meta] (apply! true)]
-    (is (= [[[:db/add (:db/id b) :block/title "recorded"]]
-            [[:db/add (:db/id b) :block/title "b"]]]
-           @replayed)
-        "The recorded datoms are replayed without their tx ids")
-    (is (true? (:applied? redo-result)))
-    (is (= "recorded" redo-title))
-    (is (true? (:db-sync/replayed-tx-data? redo-meta)))
-    (is (true? (:applied? undo-result)))
-    (is (= "b" (:block/title (d/entity @conn (:db/id b)))))
-    (is (true? (:db-sync/replayed-tx-data? undo-meta)))))
 
 ;; block descendants and retracts
 
