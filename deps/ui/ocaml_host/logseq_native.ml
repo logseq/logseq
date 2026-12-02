@@ -2477,8 +2477,7 @@ let () =
         match input with
         | Input.Button_down (_, _, (Input.Left | Input.Right), _, _)
           when not media_owned
-               && Lui_store.string_prop store (Ui.focused ui) "accessibility-identifier"
-                  = Some "native-pdf-page-input" ->
+               && Lui_text_input.editable store (Ui.focused ui) ->
             Ui.set_focused ui store 0;
             [ Focus_changed 0 ]
         | _ -> []

@@ -44,8 +44,9 @@ The SDL host publishes `pdf-pager-layout` with `top` and `right` offsets in
 logical pixels from the viewer's edges and a `pageCount`. When the pager has
 no visible slot, the event omits those fields. Submit a positive page number
 through the existing explicit navigation path, clamped to `pageCount`.
-Clicking the drawn PDF surface clears focus from the page input so PDF
-keyboard shortcuts are available again.
+Clicking the drawn PDF surface releases text-field focus so PDF keyboard
+shortcuts are available again. Focusing the search or page input routes
+text editing shortcuts back to that field.
 
 Native PDF text selection reads the range between drag endpoints in document
 order, including when the drag is reversed. Copy text and Command+C on macOS
