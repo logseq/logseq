@@ -1125,6 +1125,15 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
     ~(rect : Lui_scene.rect) ~x ~y =
   let store = t.store () in
   let read_offset id attr = Option.bind (Lui_query.data_attr store id attr) int_of_string_opt in
+  let source_byte node start offset =
+    let delta = Option.bind (Lui_query.data_attr store node Render_inline.read_source_deltas_attr)
+      (fun encoded ->
+        String.split_on_char ',' encoded |> List.find_map (fun pair ->
+          match String.split_on_char ':' pair with
+          | [at; delta] when Option.exists (fun at -> at <= offset) (int_of_string_opt at) ->
+              int_of_string_opt delta
+          | _ -> None)) in
+    start + offset + Option.value delta ~default:0 in
   if not (is_title_flow store title) then None
   else
     let explicit_rows =
@@ -1152,7 +1161,8 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
           Option.bind line (fun line ->
             let right = layout.origin_x +. input_line_offset layout local_y scale
                         +. line.ll_line.width *. scale in
-            if x >= right then Some (start + input_hit t layout ~pan:0. ~x ~y) else None))
+            if x >= right then Some (source_byte node start (input_hit t layout ~pan:0. ~x ~y))
+            else None))
     in
     let row_end = List.find_map (fun (row, stop) ->
       match rect_of row with
@@ -1185,7 +1195,7 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
               else if Array.length layout.shaped.lay_lines < 2 && implicit_row
                       && Option.is_none (wrapped_title_final_row t title title_rect ~rect_of)
               then None
-              else Some (start + input_hit t layout ~pan:0. ~x ~y)
+              else Some (source_byte node start (input_hit t layout ~pan:0. ~x ~y))
         | _ -> None
 
 let bind_input t ui =
