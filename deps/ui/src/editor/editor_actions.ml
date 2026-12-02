@@ -726,13 +726,14 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
             if math_block && not (Ui_services.env_native_block_controls ())
             then None else click
           in
+          let read_source = display_title uuid in
           let p =
-            (let* buffer = Ops.title_on_entry uuid (display_title uuid) in
+            (let* buffer = Ops.title_on_entry uuid read_source in
             if current () then (
             (* Resolve the end position after title/reference conversion. *)
             let caret = if caret = -1 then String.length buffer else caret in
             let caret, click =
-              match Option.bind math (Edit_runs.math_caret ~block:math_block buffer) with
+              match Option.bind math (Edit_runs.math_caret ~block:math_block ~read_source buffer) with
               | Some offset -> offset, None
               | None -> caret, click
             in

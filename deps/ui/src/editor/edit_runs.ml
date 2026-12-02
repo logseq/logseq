@@ -126,8 +126,8 @@ type math_hit =
   ; offset : int (* byte offset in the source token, including delimiters *)
   }
 
-(* Title rendering appends footnote definitions after the body. Match the
-   native hit's rendered ordinal while keeping each run's source offset. *)
+(* Title rendering appends footnote definitions after the body. Keep the
+   source ordinal attached to each run while reproducing that order. *)
 let math_render_order source matches =
   let _, definitions = Str_util.footnote_parts source in
   match definitions with
@@ -135,20 +135,21 @@ let math_render_order source matches =
   | _ ->
       let rec order definitions body notes = function
         | [] -> List.rev_append body (List.rev notes)
-        | run :: rest as runs ->
+        | ((_, run) as indexed) :: rest as runs ->
             match definitions with
             | [] -> List.rev_append body (runs @ List.rev notes)
             | def :: remaining when run.start_off >= def.Str_util.source_stop ->
                 order remaining body notes runs
             | def :: _ when run.start_off >= def.Str_util.source_start ->
-                order definitions body (run :: notes) rest
-            | _ -> order definitions (run :: body) notes rest
+                order definitions body (indexed :: notes) rest
+            | _ -> order definitions (indexed :: body) notes rest
       in
       order definitions [] [] matches
 
-(* Reference expansion can change bytes before the formula. Resolve the
-   rendered occurrence in the editable title and verify the match count. *)
-let math_caret ~block source {tex; display; occurrence; count; offset} =
+(* Resolve the ordinal in the read title before entry normalization. Leading
+   indentation can decide whether a line is rendered as a footnote. Then use
+   the source ordinal in the edit buffer, where reference labels may differ. *)
+let math_caret ~block ~read_source source {tex; display; occurrence; count; offset} =
   let delim = if display then "$$" else "$" in
   let token = delim ^ tex ^ delim in
   if offset < 0 then None
@@ -156,13 +157,23 @@ let math_caret ~block source {tex; display; occurrence; count; offset} =
     if source = tex && offset < String.length tex then Some offset else None
   else if occurrence < 0 || offset > String.length token then None
   else
-    let matches = List.filter (fun run -> run.kind = Atomic && run.text = token) (runs source) in
+    let matching source =
+      List.filter (fun run -> run.kind = Atomic && run.text = token) (runs source) in
+    let matches = matching source in
     if List.length matches <> count then None
     else
-      let matches = match matches with
-        | _ :: _ :: _ when String.contains source '^' -> math_render_order source matches
-        | _ -> matches in
-      Option.map (fun run -> run.start_off + offset) (List.nth_opt matches occurrence)
+      let source_ordinal =
+        if count > 1 && String.contains read_source '^' then
+          let read_matches = if read_source = source then matches else matching read_source in
+          if List.length read_matches <> count then None
+          else
+            List.mapi (fun index run -> index, run) read_matches
+            |> math_render_order read_source
+            |> (fun ordered -> List.nth_opt ordered occurrence)
+            |> Option.map fst
+        else Some occurrence in
+      Option.bind source_ordinal (fun index ->
+        Option.map (fun run -> run.start_off + offset) (List.nth_opt matches index))
 
 (* Debug/test helper: concatenate the source slices back — must equal
    the original string. *)
