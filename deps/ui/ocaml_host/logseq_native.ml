@@ -4499,11 +4499,50 @@ let () =
   populate_rects ();
   Text_engine.bind_input text_engine ui;
   Ui.set_content_rect ui engine_rect;
+  let module Ids = Host_interaction.Node_ids in
+  let ax_modal_hidden = ref Ids.empty in
+  let modal_visibility_changes () =
+    let hidden =
+      if Ui.overlay_top ui = 0 then Ids.empty
+      else match Ui.modal_scope ui store with
+      | None -> Ids.empty
+      | Some modal ->
+        (* Keep the structural paths to the active modal and any popovers
+           it owns. A portaled popover may live outside the modal subtree. *)
+        let _, light_overlays = presented_overlay_state () in
+        let surfaces =
+          List.fold_left (fun ids (id, _) ->
+            if Lui_query.in_scope store ~scope:modal id then Ids.add id ids
+            else ids) (Ids.singleton modal) light_overlays
+        in
+        let rec keep_path paths id =
+          if Ids.mem id paths then paths
+          else
+            let paths = Ids.add id paths in
+            match Lui_store.parent store id with
+            | Some parent -> keep_path paths parent
+            | None -> paths
+        in
+        let paths = Ids.fold (fun id paths -> keep_path paths id)
+          surfaces Ids.empty in
+        let rec hide_branches hidden id =
+          if Ids.mem id surfaces then hidden
+          else if Ids.mem id paths then
+            List.fold_left hide_branches hidden (Lui_store.child_ids store id)
+          else Ids.add id hidden
+        in
+        List.fold_left hide_branches Ids.empty (Lui_store.root_ids store)
+    in
+    let previous = !ax_modal_hidden in
+    ax_modal_hidden := hidden;
+    Ids.elements (Ids.union (Ids.diff previous hidden) (Ids.diff hidden previous))
+  in
   let a11y =
     Lui_a11y.of_store store ~hidden:(fun id ->
       fit_child_hidden id
       || (Host_platform.is_macos
-          && Lui_overlay.menu_hidden store ~open_menu:(Ui.open_menu ui) id))
+          && (Ids.mem id !ax_modal_hidden
+              || Lui_overlay.menu_hidden store ~open_menu:(Ui.open_menu ui) id)))
   in
   let is_ax_block_content id =
     Option.fold ~none:false ~some:(String.starts_with ~prefix:"block-content-")
@@ -4855,8 +4894,10 @@ let () =
               ax_open_menu := menu, panels;
               List.rev_append previous_panels panels
           in
+          let modal_changes = modal_visibility_changes () in
           let changed = publish_accessibility (fun () ->
-            Lui_ax.sync ~visibility_changed:(List.rev_append fitting_changes visibility_changed)
+            Lui_ax.sync ~visibility_changed:(List.rev_append modal_changes
+              (List.rev_append fitting_changes visibility_changed))
               bridge) in
           List.iter (fun id ->
             if Option.is_none (Lui_a11y.find a11y id) then
@@ -5020,14 +5061,8 @@ let () =
         not (Ui.hidden ui store id)
         && Option.fold ~none:true ~some:visible (Lui_store.parent store id)
       in
-      let modal_ids, _ = presented_overlay_state () in
       match Lui_a11y.find a11y id with
-      | Some node when Lui_store.mem store id
-          && Lui_focus.chain_visible store id && Lui_query.chain_enabled store id
-          && not (Lui_store.inert_in_chain store id) && visible id
-          && (match modal_ids with
-              | modal::_ -> Lui_query.in_scope store ~scope:modal id
-              | [] -> true) ->
+      | Some node when Ui.accepts_accessibility_input ui store id && visible id ->
         (match action with
          | Lui_ax.Custom_action ->
            if not Sys.win32 || ax_link_is_editable id then
