@@ -1044,6 +1044,7 @@ let conduit block_id : Edit_input.conduit option =
               offset_at_el el ~x:(float x +. float ox)
                 ~y:(float y +. float oy))
         ; line_ranges = (fun () -> line_ranges_el el)
+        ; async_measurement = false
         ; set_input_focus = (fun b -> if b then focus el else blur el)
         }
 

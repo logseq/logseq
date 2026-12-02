@@ -14320,6 +14320,7 @@ let () = with_test_entry (fun () ->
       { Edit_input.no_conduit with
         caret_rect
       ; line_ranges
+      ; async_measurement=true
       ; offset_at=(fun ~x:_ ~y -> if y < 10 then Some 12 else None)
       }
     in
@@ -14352,6 +14353,7 @@ let () = with_test_entry (fun () ->
       { Edit_input.no_conduit with
         caret_rect
       ; line_ranges=(fun () -> [0, 4; 5, 9])
+      ; async_measurement=true
       ; offset_at=(fun ~x:_ ~y:_ -> Some 6)
       }
     in

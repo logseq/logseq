@@ -1494,6 +1494,17 @@ and vertical_title_ready target =
   | Some _ -> Editor_sink.is_focused target
   | None -> false
 
+and vertical_ready_now p =
+  match p.vr_phase with
+  | Vnoop -> true
+  | Vdraining -> p.vr_text_expected = 0
+  | Vnavigate target -> (
+      match S.editing () with
+      | Some e2 -> e2.S.uuid = target && vertical_target_ready target
+      | None -> false)
+  | Vtitle target -> vertical_title_ready target
+  | Vmeasuring -> false
+
 and complete_vertical p =
   if p.vr_text_expected > 0 then begin
     p.vr_phase <- Vdraining;
@@ -1588,10 +1599,17 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
     | _ -> (
     match !pending_vertical, vertical_retry with
     | Some p, false when p.vr_active ->
-        if queue_vertical_input p ev then true, None
-        else begin
-          false, Some p
-        end
+        (* A retry timer is only a fallback for asynchronous focus and
+           measurement. When the target is already ready by the time the
+           next physical input arrives, drain the transaction inline so
+           ordinary editing is not serialized behind a timer tick. *)
+        if vertical_ready_now p then complete_vertical p;
+        if p.vr_active then
+          if queue_vertical_input p ev then true, None
+          else begin
+            false, Some p
+          end
+        else false, None
     | _ -> false, None)
   in
   if queued_vertical then ()
@@ -1746,7 +1764,11 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
        | Edit_input.Focus | Edit_input.Blur | Edit_input.Menu _ -> ()
        | _ -> if not vertical_retry then S.note_input ());
       let route = A.route_of uuid in
-      let conduit = A.conduit_of uuid in
+      let conduit, conduit_mounted =
+        match Editor_sink.conduit uuid with
+        | Some conduit -> conduit, true
+        | None -> Edit_input.no_conduit, false
+      in
       (* Visual-line hit testing is needed for line navigation/deletion, not for
          every inserted character. On web it reads the already rendered
          surface; the host paints the caret after the content flush. *)
@@ -1773,7 +1795,8 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
         | Edit_input.Key
             ({ Edit_model.key = "ArrowUp" | "ArrowDown"; meta = false
              ; ctrl = false; alt = false; _ }, _)
-          when Ui_services.env_edit_units () = `Bytes
+          when conduit_mounted && conduit.Edit_input.async_measurement
+               && Ui_services.env_edit_units () = `Bytes
                && not (Edit_model.composing e.S.model) ->
             measured_lines = None
         | _ -> false
@@ -1822,10 +1845,10 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
            p.vr_title_target <- Some target
        | _ -> ());
       (match !vertical_outcome with
-       | Vertical_navigate target when not vertical_retry ->
+       | Vertical_navigate target when not vertical_retry && conduit.Edit_input.async_measurement ->
            start_vertical_phase uuid e.S.scope e.S.epoch ev m0.Edit_model.caret
              (Vnavigate target)
-       | Vertical_title target when not vertical_retry ->
+       | Vertical_title target when not vertical_retry && conduit.Edit_input.async_measurement ->
            start_vertical_phase uuid e.S.scope e.S.epoch ev m0.Edit_model.caret
              (Vtitle target)
        | _ -> ());
