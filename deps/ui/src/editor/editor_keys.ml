@@ -630,6 +630,14 @@ let windows_native = Sys.win32 && Sys.backend_type = Sys.Native
 let windows_ctrl_right (key : Edit_model.key_event) =
   windows_native && key.key = "ArrowRight" && key.ctrl && not (key.meta || key.alt)
 
+let windows_paragraph_selection (key : Edit_model.key_event) =
+  windows_native && (key.key = "ArrowUp" || key.key = "ArrowDown")
+  && key.ctrl && key.shift && not (key.meta || key.alt)
+
+let vertical_text_key (key : Edit_model.key_event) =
+  (key.key = "ArrowUp" || key.key = "ArrowDown")
+  && (not (key.meta || key.alt || key.ctrl) || windows_paragraph_selection key)
+
 (* the Logseq layer of the editing keymap. Returns the model the key
    produces: buffer ops build it with pure Edit_model transforms, ops
    outside the buffer run their side effect and return [m]; keys the
@@ -645,6 +653,9 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
   else if ac_popup_open () && ac_owned_key key then m
   else if windows_ctrl_right kev then
     Edit_model.move m Edit_model.Next_word_start ~extend:shift
+  else if windows_paragraph_selection kev then
+    let dir = if key = "ArrowUp" then Edit_model.Up else Edit_model.Down in
+    Edit_input.vertical ~by_paragraph:true ~conduit ~extend:true m dir
   else if key = "Backspace" && meta && not (ctrl || kev.alt)
           && Ui_services.env_is_mac () then
     let intent = if Edit_model.has_selection m then Edit_input.Del_selection
@@ -1531,15 +1542,15 @@ let () =
   Edit_view.intercept_standalone_input := intercept_vertical_standalone_input
 
 (* Non-mac text controls use horizontal Ctrl arrows for word movement.
-   Ctrl+Shift vertical arrows are not block-movement chords there; they
-   extend the ordinary vertical text selection. *)
+   Ctrl+Shift vertical arrows extend text selection, with a separate
+   paragraph selection path in Windows native blocks. *)
 let normalize_nonmac_key (key : Edit_model.key_event) =
   match key.Edit_model.key with
   | "ArrowLeft" | "ArrowRight"
     when key.ctrl && not (key.meta || key.alt || windows_ctrl_right key) ->
       { key with ctrl = false; alt = true }
   | "ArrowUp" | "ArrowDown"
-    when key.shift && key.ctrl && not (key.meta || key.alt) ->
+    when key.shift && key.ctrl && not (key.meta || key.alt || windows_paragraph_selection key) ->
       { key with ctrl = false }
   | _ -> key
 
@@ -1883,10 +1894,8 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
          the newline-only fallback choose the wrong branch. *)
       let defer_vertical =
         match ev with
-        | Edit_input.Key
-            ({ Edit_model.key = "ArrowUp" | "ArrowDown"; meta = false
-             ; ctrl = false; alt = false; _ }, _)
-          when conduit_mounted && conduit.Edit_input.async_measurement
+        | Edit_input.Key (kev, _)
+          when vertical_text_key kev && conduit_mounted && conduit.Edit_input.async_measurement
                && Ui_services.env_edit_units () = `Bytes
                && not (Edit_model.composing e.S.model) ->
             measured_lines = None
@@ -1976,17 +1985,15 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
              || Option.fold ~none:false ~some:Popups_state.inside target) ()
        | _ -> ());
       (match ev with
-       | Edit_input.Key
-           ({ Edit_model.key = "ArrowUp" | "ArrowDown"; meta = false
-            ; ctrl = false; alt = false; _ }, _)
-         when Ui_services.env_edit_units () = `Bytes && not vertical_retry
+       | Edit_input.Key (kev, _)
+         when vertical_text_key kev && Ui_services.env_edit_units () = `Bytes && not vertical_retry
               && m'.Edit_model.caret = m0.Edit_model.caret
               && m'.Edit_model.anchor = m0.Edit_model.anchor
               && (defer_vertical
-                  || (match ev with
-                      | Edit_input.Key ({ Edit_model.key = "ArrowUp"; _ }, _) ->
-                          not (Edit_model.first_line m0)
-                      | _ -> not (Edit_model.last_line m0)))
+                  || (if windows_paragraph_selection kev then
+                        m0.caret <> (if kev.key = "ArrowUp" then 0 else String.length m0.source)
+                      else if kev.key = "ArrowUp" then not (Edit_model.first_line m0)
+                      else not (Edit_model.last_line m0)))
               && not (S.selection_active ()) ->
            start_vertical uuid e.S.scope e.S.epoch ev m0.Edit_model.caret
        | _ -> ());

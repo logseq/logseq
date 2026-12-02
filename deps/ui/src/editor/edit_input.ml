@@ -196,42 +196,50 @@ let delete m = function
       | Some (lo, hi) -> Edit_model.splice m lo hi ""
       | None -> m)
 
-(* vertical arrows resolve through the conduit: locate the caret's
-   visual line in line_ranges, then offset_at the midpoint of the
-   adjacent line (measured from that line's own first offset — the
-   caret bar is inset inside its line box, so a bare `r.y - 1` /
-   `r.y + r.h` still lands inside the current row and never moves). *)
-let vertical ~conduit ~extend m d =
+(* Paragraph selection uses the nearest visual row across a hard newline. *)
+let paragraph_row (m : Edit_model.t) d =
+  match d with
+  | Edit_model.Up when m.caret > 0 ->
+      Option.bind (String.rindex_from_opt m.source (m.caret - 1) '\n')
+        (fun lf ->
+          List.fold_left (fun last ((lo, _) as row) ->
+            if lo <= lf then Some row else last) None m.lines)
+  | Edit_model.Down ->
+      Option.bind (String.index_from_opt m.source m.caret '\n')
+        (fun lf -> List.find_opt (fun (lo, _) -> lo > lf) m.lines)
+  | _ -> None
+
+(* Hit-test the target row at the original horizontal goal. Use the
+   midpoint of its own caret rect to account for the caret's inset. *)
+let vertical ?(by_paragraph = false) ~conduit ~extend m d =
   match conduit.caret_rect m.Edit_model.caret with
   | None -> m
-  | Some r -> (
-      (* same line table the boundary checks in edit_arrows use *)
-      let ranges = m.Edit_model.lines in
-      let caret_line = Edit_model.caret_line m in
+  | Some r ->
+      let goal_x = Option.value m.Edit_model.vertical_goal_x ~default:r.x in
+      let row =
+        if by_paragraph then paragraph_row m d
+        else
+          let caret_line = Edit_model.caret_line m in
+          match d with
+          | Edit_model.Up when caret_line > 0 ->
+              List.nth_opt m.lines (caret_line - 1)
+          | Edit_model.Down -> List.nth_opt m.lines (caret_line + 1)
+          | _ -> None
+      in
       let target =
-        match d with
-        | Edit_model.Up when caret_line > 0 ->
-            List.nth_opt ranges (caret_line - 1)
-        | Edit_model.Down when caret_line < List.length ranges - 1 ->
-            List.nth_opt ranges (caret_line + 1)
-        | _ -> None
+        match row, d with
+        | Some (lo, _), _ ->
+            Option.bind (conduit.caret_rect lo) (fun tr ->
+              conduit.offset_at ~x:goal_x ~y:(tr.y + (tr.h / 2)))
+        | None, Edit_model.Up when by_paragraph -> Some 0
+        | None, Edit_model.Down when by_paragraph -> Some (String.length m.source)
+        | None, _ -> None
       in
       match target with
       | None -> m
-      | Some (lo, _) -> (
-          match conduit.caret_rect lo with
-          | None -> m
-          | Some tr -> (
-              let goal_x = Option.value m.Edit_model.vertical_goal_x ~default:r.x in
-              match conduit.offset_at ~x:goal_x ~y:(tr.y + (tr.h / 2)) with
-              | None -> m
-              | Some off ->
-                  let anchor =
-                    if extend then Option.value m.anchor ~default:m.caret
-                    else off
-                  in
-                  Edit_model.set_vertical_goal
-                    (Edit_model.select m ~anchor ~focus:off) goal_x)))
+      | Some off ->
+          let anchor = if extend then Option.value m.anchor ~default:m.caret else off in
+          Edit_model.set_vertical_goal (Edit_model.select m ~anchor ~focus:off) goal_x
 
 (* routed intents + host-resolved moves; every other action already ran
    through Edit_model.apply inside handle_key *)
