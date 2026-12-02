@@ -2096,22 +2096,57 @@ let () = with_test_entry (fun () ->
 
 let () = with_test_entry (fun () ->
   let previous = !Platform.host_request and requests = ref [] in
-  Fun.protect ~finally:(fun () -> Platform.host_request := previous) (fun () ->
+  let tokens_before = !Platform.auth_tokens and managed_before = !Platform.auth_managed in
+  Fun.protect ~finally:(fun () ->
+      Platform.host_request := previous;
+      Platform.auth_tokens := tokens_before;
+      Platform.auth_managed := managed_before;
+      Platform.saved_auth_recovery := None) (fun () ->
     Platform.host_request := (fun request -> requests := request :: !requests);
-    let result = ref None in
-    ignore (Js.Promise.then_ (fun value -> result := Some value; Js.Promise.resolve ())
-      (Platform.restore_auth ()));
-    let fields = match List.map (String.split_on_char '\n') !requests with
-      | [["keychain"; payload]] -> Yojson.Safe.from_string payload
-      | _ -> failwith "Expected one auth restore keychain request" in
-    let member key = Yojson.Safe.Util.member key fields in
-    check "Auth restore must disallow Keychain interaction" (member "interactive" = `Bool false);
-    Platform.note_keychain_result (`Assoc
-      ["request-id", member "request-id"; "status", `String "error"]);
-    Host.drain ();
-    check "Denied auth restore must resolve without a second request"
-      (!result = Some (Error ()) && List.length !requests = 1));
-  print_endline "native keychain startup restore without interaction: OK")
+    let observe promise =
+      let result = ref None in
+      ignore (Js.Promise.then_ (fun value -> result := Some value; Js.Promise.resolve ()) promise);
+      result in
+    let reply ~interactive ~status ?value () =
+      let fields = match !requests with
+        | [request] -> (match String.split_on_char '\n' request with
+            | ["keychain"; payload] -> Yojson.Safe.from_string payload
+            | _ -> failwith "Expected a keychain request")
+        | _ -> failwith "Expected exactly one auth restore keychain request" in
+      requests := [];
+      let member key = Yojson.Safe.Util.member key fields in
+      check "Saved sign-in recovery only reads the original item"
+        (member "operation" = `String "get"
+         && member "interactive" = `Bool interactive
+         && member "service" = `String "Logseq"
+         && member "account" = `String "logseq-auth");
+      Platform.note_keychain_result (`Assoc
+        (["request-id", member "request-id"; "status", `String status]
+         @ Option.to_list (Option.map (fun value -> "value", `String value) value)));
+      Host.drain () in
+    let result = observe (Platform.restore_auth ()) in
+    reply ~interactive:false ~status:"error" ();
+    check "An unrelated Keychain error remains a startup failure"
+      (!result = Some (Error ()) && not (Platform.has_saved_auth_recovery ()) && !requests = []);
+    let record =
+      {|{"id-token":"fixture-id","access-token":"fixture-access","refresh-token":"fixture-refresh"}|} in
+    List.iter (fun (status, value, allowed) ->
+      Platform.auth_tokens := [];
+      let result = observe (Platform.restore_auth ()) in
+      reply ~interactive:false ~status:"access-required" ();
+      check "Startup defers Keychain access to Login without changing auth"
+        (!result = Some (Ok ()) && Platform.has_saved_auth_recovery ()
+         && !requests = [] && !Platform.auth_tokens = []);
+      let restored = observe (Platform.restore_saved_auth ()) in
+      reply ~interactive:true ~status ?value ();
+      let reopened = observe (Platform.restore_saved_auth ()) in
+      Host.drain ();
+      check "The original credential is restored on approval and Login never retries"
+        (!restored = Some (Ok allowed) && !reopened = Some (Ok false)
+         && !requests = [] && not (Platform.has_saved_auth_recovery ())
+         && !Platform.auth_tokens = (if allowed then Platform.parse_auth_record record else [])))
+      ["access-cancelled", None, false; "ok", Some record, true]);
+  print_endline "native keychain saved sign-in recovery: OK")
 
 let test_display_math () =
   let with_title_layout ?(wrap_prose = false) source inspect =

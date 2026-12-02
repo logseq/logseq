@@ -1884,7 +1884,7 @@ let clipboard_write payload =
     Native_embed.with_entry_lock (fun () -> respond ok)
   end
 
-type credential_operation = Get | Set of string | Delete
+type credential_operation = Get | Set of string | Delete | Add of string
 
 external credential_call : int -> string -> string -> string -> bool -> int * string option
   = "logseq_native_credential"
@@ -1900,13 +1900,16 @@ let keychain payload =
     | "get" -> Get
     | "set" -> Set (J.Util.member "value" json |> J.Util.to_string)
     | "delete" -> Delete
+    | "add" -> Add (J.Util.member "value" json |> J.Util.to_string)
     | _ -> invalid_arg "Unknown native keychain operation" in
-  let code, input = match operation with Get -> 0,"" | Set value -> 1,value | Delete -> 2,"" in
+  let code, input = match operation with
+    | Get -> 0,"" | Set value -> 1,value | Delete -> 2,"" | Add value -> 3,value in
   let interactive = J.Util.member "interactive" json |> J.Util.to_bool in
   let status, value = credential_call code service account input interactive in
   let status = match status with
     | 0 -> "ok" | 1 -> "not-found" | 2 -> "invalid-data"
     | 3 -> "error" | 4 -> "unsupported"
+    | 5 -> "access-required" | 6 -> "access-cancelled"
     | _ -> invalid_arg "Unknown native credential status" in
   reply "keychain-result" (`Assoc (["request-id",`String id; "status",`String status]
     @ match value with Some value -> ["value",`String value] | None -> []))

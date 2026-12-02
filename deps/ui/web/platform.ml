@@ -12,6 +12,8 @@ let keychain_request _action _payload =
   Js.Promise.resolve (Wire.Map [ Wire.kw "supported?", Wire.Bool false ])
 
 let restore_auth () = Js.Promise.resolve (Ok ())
+let has_saved_auth_recovery () = false
+let restore_saved_auth () = Js.Promise.resolve (Ok false)
 
 
 type loc

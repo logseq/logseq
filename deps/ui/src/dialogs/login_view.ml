@@ -471,6 +471,22 @@ let back_link ctx fields =
   column ~key:"back" ~cross:`center
     [ action_link fields ~key:"a" ctx (I18n.t "account/back-to-login") Login ]
 
+let restore_saved_sign_in ctx fields =
+  if Platform.has_saved_auth_recovery () then
+    request fields (fun () ->
+        let* restored = Platform.restore_saved_auth () in
+        match restored with
+        | Error () ->
+            fail ctx (T.t "account/restore-error");
+            Js.Promise.resolve ()
+        | Ok true ->
+            ignore (Rtc_ops.sync_app_state (Runtime.model ()).Model.repo);
+            Rtc_flows.notify_login ();
+            if Ui_effect.alive ctx.Lui_ui.ui_scope then
+              Dialogs_state.close_named "login";
+            Js.Promise.resolve ()
+        | Ok false -> Js.Promise.resolve ())
+
 let login_panel ctx fields =
   let on_submit () = submit ctx fields in
   column ~key:"f-login" ~gap:16 ~cross:`stretch
@@ -617,6 +633,7 @@ let body (_ms : Model.t Signal.signal) : t =
   Signal.update (auth_st ctx) (fun _ ->
       { tab = Login; err = ""; session_user = session_username () });
   let fields = fields_of ctx in
+  restore_saved_sign_in ctx fields;
   (reactive ~equal:( == ) (fun a ->
        column ~key:"login" ~style_class:"cp__user-login" ~cross:`stretch
          ~max_width:440 ~min_width:0 ~padding_horizontal:4
