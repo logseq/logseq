@@ -3278,6 +3278,13 @@ let () =
           | Some parent -> in_block_context_menu ~depth:(depth + 1) parent
           | None -> false))
   in
+  let is_cmdk_overlay node =
+    Lui_store.string_prop store node "style-class" = Some "ls-dialog-cmdk"
+  in
+  let cmdk_activation key =
+    (key = Input.Return || key = Input.Escape)
+    && is_cmdk_overlay (Ui.overlay_top ui)
+  in
   let dom_key_target () =
     let menu = Ui.open_menu ui in
     let overlay = Ui.overlay_top ui in
@@ -3288,6 +3295,9 @@ let () =
     then focused
     else if menu <> 0 then menu
     else if in_block_context_menu overlay then overlay
+    else if is_cmdk_overlay overlay
+            && focused <> overlay && not (Lui_query.is_desc store focused overlay)
+    then overlay
     else focused
   in
   let block_context_menu_key_target () =
@@ -3312,10 +3322,14 @@ let () =
     | _ -> false
   in
   let shared_keydown_first key mods =
-    if mods.Input.ctrl || mods.Input.meta || mods.Input.alt
-       || Keyboard_capture.active ()
-       || block_context_menu_editable_focus ()
+    if Keyboard_capture.active ()
        || (Ui.ime ui).Lui_ime.marked_text <> ""
+    then false
+    (* The palette handles Return and stepped Escape before the native
+       text field's Submit and the dialog's Dismiss defaults. *)
+    else if cmdk_activation key then true
+    else if mods.Input.ctrl || mods.Input.meta || mods.Input.alt
+       || block_context_menu_editable_focus ()
     then false
     else
       match key with
@@ -3343,6 +3357,8 @@ let () =
     let key = Input.key_of_sdl_scancode scancode in
     if not down && Hashtbl.mem overlay_key_releases key then
       Hashtbl.remove overlay_key_releases key
+    else if before_default && repeat && Hashtbl.mem overlay_key_releases key then
+      on_component_input ()
     else
     let recording = Keyboard_capture.active () in
     let mods = mods_of_keymod keymod in
@@ -3431,6 +3447,7 @@ let () =
         false
       end
       else if before_default || check_clipboard_keydown || activate_external_link then begin
+        let cmdk_owned = before_default && cmdk_activation key in
         let body =
           if before_default then dom_payload target fields
           else dom_event_body target fields in
@@ -3439,7 +3456,11 @@ let () =
             body
         in
         apply_patches patches;
-        if before_default && prevented then on_component_input ();
+        if before_default && prevented then begin
+          if cmdk_owned && not (cmdk_activation key) then
+            Hashtbl.replace overlay_key_releases key ();
+          on_component_input ()
+        end;
         if (not prevented) && activate_external_link
            && Ui.accepts_accessibility_input ui store target
         then
