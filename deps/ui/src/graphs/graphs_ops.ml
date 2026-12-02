@@ -309,29 +309,14 @@ let remember_open repo =
 
 (* -- delete (remove-repo!) -- *)
 
-(* cljs frontend.handler.db-based.sync <rtc-delete-graph!: HTTP DELETE
-   {http-base}/graphs/{graph-uuid} with the Cognito id-token — the worker
-   has no thread-api delete endpoint. *)
+(* cljs <rtc-delete-graph!: renew the account token before the HTTP DELETE. *)
 let delete_remote_http uuid =
-  match Ui_services.storage_get "id-token" with
-  | None -> Js.Promise.resolve false
-  | Some token ->
-      let init =
-        Fetch.RequestInit.make ~method_:Delete
-          ~headers:
-            (Fetch.HeadersInit.makeWithArray
-               [| ("Authorization", "Bearer " ^ token) |])
-          ()
-      in
-      (let* response =
-         Fetch.fetchWithInit
-           (Rtc_ops.http_base () ^ "/graphs/" ^ uuid)
-           init
-       in
-       Js.Promise.resolve (Fetch.Response.ok response))
-      |> Js.Promise.catch (fun e ->
-             Ui_services.log_error ("remote graph delete failed", e);
-             Js.Promise.resolve false)
+  (let* fetch = Rtc_ops.authenticated_fetch () in
+   let* response = fetch ~method_:Fetch.Delete (Rtc_ops.http_base () ^ "/graphs/" ^ uuid) in
+   Js.Promise.resolve (Fetch.Response.ok response))
+  |> Js.Promise.catch (fun error ->
+         Ui_services.log_error ("remote graph delete failed", error);
+         Js.Promise.resolve false)
 
 let locally_deleting : (string, unit) Hashtbl.t = Hashtbl.create 7
 
