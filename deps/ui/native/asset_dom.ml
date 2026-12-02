@@ -525,8 +525,16 @@ let activate_video_fallback id source =
   |> Seq.exists (fun activate -> activate id source)
 
 let on_native_media_mute =
-  ref (fun ~webkit_audio:(_ : bool) (_ : int) (_ : string)
+  ref (fun ~webkit:(_ : bool) (_ : int) (_ : string)
     (_ : [ `Read | `Toggle ]) (_ : bool -> unit) -> ())
+
+let webkit_video_mute_targets : (int, string * (bool -> unit)) Hashtbl.t =
+  Hashtbl.create 8
+
+let notify_webkit_video_mute id source muted =
+  match Hashtbl.find_opt webkit_video_mute_targets id with
+  | Some (expected_source, update) when source = expected_source -> update muted
+  | _ -> ()
 
 let video_extension ext =
   List.mem (String.lowercase_ascii ext)
@@ -554,9 +562,8 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
  Lui_elements.custom (fun context parent ->
   let local_webm = Option.is_some (local_webm_path source) in
   let http_webm_audio = audio_webm && macos_http_media source in
-  let webkit_audio =
-    not is_video && macos_webview_audio ~http_webm_audio source
-  in
+  let webkit_audio = not is_video && macos_webview_audio ~http_webm_audio source in
+  let webkit_video = is_video && macos_webview_media ~is_video:true source in
   let uses_webview =
     if is_video then video_uses_webview source else audio_uses_webview ~http_webm_audio source
   in
@@ -571,7 +578,9 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
         || (Sys.win32 && Option.is_some (windows_media_path source)))
   in
   let local_webview = using_local_webview || local_webm in
-  let webkit_controls = webkit_audio || (is_video && macos_webview_media ~is_video:true source) in
+  let webkit_controls = webkit_audio || webkit_video in
+  let webkit_video_mute = webkit_video && not using_fallback in
+  let webkit_mute = webkit_audio || webkit_video_mute in
   let local_controls = local_webview || (has_native_controls && not (macos_http_media source)) in
   let controls_disabled = Signal.state context.Lui_ui.ui_scheduler false in
   let media_node = ref 0 in
@@ -648,22 +657,34 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
         [ media ]
     else media
   in
-  if has_native_controls || webkit_audio then
+  if has_native_controls || webkit_mute then
     let muted = Signal.state context.Lui_ui.ui_scheduler false in
     let scope = context.Lui_ui.ui_scope in
     let request = ref 0 in
     let mute action update =
       incr request;
       let current = !request in
-      !on_native_media_mute ~webkit_audio (live_media_node ()) source action (fun value ->
+      !on_native_media_mute ~webkit:webkit_mute (live_media_node ()) source action (fun value ->
         if current = !request && not (Signal.scope_is_disposed scope) then
           update muted value)
     in
     (* Reconciliation may retain the live player while rebuilding its controls.
        Read its state after the runtime maps this mount's IDs to the live IDs. *)
     Signal.enqueue_effect context.Lui_ui.ui_scheduler (fun () ->
-      if not (Signal.scope_is_disposed scope) then
-        mute `Read (if webkit_audio then Runtime.signal_set else Signal.set));
+      if not (Signal.scope_is_disposed scope) then begin
+        if webkit_video_mute then begin
+          let id = live_media_node () in
+          let target = source, (fun value ->
+            incr request;
+            Runtime.signal_set muted value) in
+          Hashtbl.replace webkit_video_mute_targets id target;
+          Signal.on_dispose scope (fun () ->
+            match Hashtbl.find_opt webkit_video_mute_targets id with
+            | Some current when current == target -> Hashtbl.remove webkit_video_mute_targets id
+            | _ -> ())
+        end;
+        mute `Read (if webkit_mute then Runtime.signal_set else Signal.set)
+      end);
     let label muted =
       I18n.t (if muted then "asset/unmute" else "asset/mute")
     in
@@ -672,13 +693,13 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
         ~value:(reactive label (Signal.value muted))
         (Lui_elements.icon_button ~key:"mute" ~variant:`ghost ~size:`icon
         ~width:28 ~height:28 ~padding:0
-        ?margin_right:(if webkit_audio then None else Some 6)
-        ?margin_bottom:(if webkit_audio then None else Some 4)
+        ?margin_right:(if webkit_mute then None else Some 6)
+        ?margin_bottom:(if webkit_mute then None else Some 4)
         ~label:(label false)
         ~disabled_signal:(Signal.value controls_disabled)
         ~tooltip:(reactive label (Signal.value muted))
-        ?foreground:(if webkit_audio then None else Some "#fff")
-        ?background:(if webkit_audio then None else Some "rgba(255,255,255,0.14)")
+        ?foreground:(if webkit_mute then None else Some "#fff")
+        ?background:(if webkit_mute then None else Some "rgba(255,255,255,0.14)")
         ~icon:(reactive
                  (fun muted -> `app (if muted then "volume-off" else "volume"))
                  (Signal.value muted))
@@ -686,7 +707,7 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
         [])
     in
     let controls =
-      if webkit_audio then
+      if webkit_mute then
         Lui_elements.row ~cross:`center ~gap:6 ~flex_wrap:`wrap [ base; button ]
       else
         Lui_elements.overlay

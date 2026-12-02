@@ -506,26 +506,27 @@ let keyboard_media_control t id action =
     true
   | _ -> false
 
-let mute_audio_control t id source action on_muted =
+let mute_media_control t id source action on_muted =
   match Hashtbl.find_opt t.states id with
-  | Some ({ view = Some view; content = Audio; _ } as state)
+  | Some ({ view = Some view; content = ((Audio | Video) as content); _ } as state)
     when state.source = source ->
+    let tag = if content = Audio then "audio" else "video" in
     let generation = state.load_generation in
     let toggle = match action with
       | `Read -> ""
-      | `Toggle -> "audio.muted = !audio.muted;"
+      | `Toggle -> "media.muted = !media.muted;"
     in
     Lui_webview.call_async view
-      ("const audio = document.querySelector('audio'); if (!audio) return null; "
+      ("const media = document.querySelector('" ^ tag ^ "'); if (!media) return null; "
        (* The macOS bridge formats scalar booleans as numbers. *)
-       ^ toggle ^ " return [audio.muted];")
+       ^ toggle ^ " return [media.muted];")
       (fun result ->
         if state.load_generation = generation
            && (match state.view with Some current -> current == view | None -> false) then
           match result with
           | "[true]" | "[false]" ->
             let muted = result = "[true]" in
-            if action = `Toggle then log "webview audio mute id=%d muted=%b" id muted;
+            if action = `Toggle then log "webview %s mute id=%d muted=%b" tag id muted;
             on_muted muted
           | _ -> ())
   | _ -> ()
@@ -935,6 +936,31 @@ let retry_windows_video state view =
     log "webview video retry cache bypass failed: %s" (Printexc.to_string exn);
     reload false
 
+let video_mute_message_prefix state =
+  Printf.sprintf "logseq-video-mute:%d:" state.load_generation
+
+let watch_video_mute state view =
+  let prefix = video_mute_message_prefix state in
+  (* Keep the native button in sync when WebKit's speaker changes mute too. *)
+  try
+    Lui_webview.eval view (Printf.sprintf
+      {|(() => {
+        const video = document.querySelector('video');
+        if (!video) return;
+        let muted;
+        const report = () => {
+          if (muted === video.muted) return;
+          muted = video.muted;
+          window.webkit.messageHandlers.lui_wv.postMessage(%S + muted);
+        };
+        video.addEventListener('volumechange', report);
+        report();
+      })()|} prefix)
+  with exn -> log "video mute observer failed: %s" (Printexc.to_string exn)
+
+let macos_remote_video state =
+  state.content = Video && Asset_dom.macos_webview_media ~is_video:true state.source
+
 let drain_state state =
   match state.view with
   | Some view ->
@@ -954,6 +980,7 @@ let drain_state state =
           watch_media_source_error state view ~local:true
         | Lui_webview.Did_finish url ->
           log "webview finish id=%d url=%s" state.id url;
+          if macos_remote_video state then watch_video_mute state view;
           if state.http_video_fallback then watch_media_source_error state view ~local:false;
           (match (match state.content with
                   | Embed sandbox -> hosted_youtube state.source sandbox
@@ -972,6 +999,12 @@ let drain_state state =
         | Lui_webview.Script_message "logseq-retry-video"
           when Sys.win32 && state.content = Video ->
           retry_windows_video state view
+        | Lui_webview.Script_message message when macos_remote_video state ->
+          let prefix = video_mute_message_prefix state in
+          if message = prefix ^ "true" then
+            Asset_dom.notify_webkit_video_mute state.id state.source true
+          else if message = prefix ^ "false" then
+            Asset_dom.notify_webkit_video_mute state.id state.source false
         | Lui_webview.Did_navigate _ | Lui_webview.Did_commit _
         | Lui_webview.Script_message _ ->
           ())
