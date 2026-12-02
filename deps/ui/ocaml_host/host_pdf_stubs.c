@@ -39,9 +39,6 @@ static SEL pdf_sel(const char *name) { return sel_registerName(name); }
 static id pdf_id0(id obj, const char *name) {
   return ((id (*)(id, SEL))objc_msgSend)(obj, pdf_sel(name));
 }
-static id pdf_id1(id obj, const char *name, id arg) {
-  return ((id (*)(id, SEL, id))objc_msgSend)(obj, pdf_sel(name), arg);
-}
 static unsigned long pdf_ulong0(id obj, const char *name) {
   return ((unsigned long (*)(id, SEL))objc_msgSend)(obj, pdf_sel(name));
 }
