@@ -1,8 +1,8 @@
 (* frontend.handler.user — :thread-api/ensure-id&access-token.
    The cljs endpoint runs on the main thread where token refresh goes
    through Cognito (<refresh-id-token&access-token); the worker-side port
-   refreshes through the sync-auth OAuth path (sync_auth.ml). The wire
-   contract is unchanged: returns {:id-token} and raises
+   refreshes through the sync-auth OAuth path (sync_auth.ml). Returns
+   {:id-token} and raises
    {:type :expired-token} when the token is still missing/expired after
    a refresh attempt. *)
 
@@ -55,9 +55,15 @@ let merge_tokens new_id_token access_token =
 
 (* handler.user/<ensure-id&access-token! *)
 let ensure_id_and_access_token () : unit Db_worker_effect.t =
-  if almost_expired_or_expired (id_token ()) then
+  if almost_expired_or_expired (id_token ()) then begin
+    let refresh_token = Sync_auth.state_string "auth/refresh-token" in
     Sync_auth.refresh_id_and_access_token ()
     >>= fun (new_id, new_access) ->
+    if Sync_auth.state_string "auth/refresh-token" <> refresh_token then
+      raise
+        (Dispatcher.Exn_info
+           ( "auth session changed during token refresh"
+           , [ (Wire.keyword "type", Wire.keyword "expired-token") ] ));
     (match new_id with
      | Some t -> merge_tokens t new_access
      | None -> ());
@@ -67,11 +73,16 @@ let ensure_id_and_access_token () : unit Db_worker_effect.t =
            ( "empty or expired token and refresh failed"
            , [ (Wire.keyword "type", Wire.keyword "expired-token") ] ))
     else Db_worker_effect.pure ()
+  end
   else Db_worker_effect.pure ()
 
-(* :thread-api/ensure-id&access-token [] -> {:id-token} *)
+(* Accept the UI auth state with the request so it is merged before checking
+   the token, without a separate RPC that could interleave with another session. *)
 let () =
-  Dispatcher.register "thread-api/ensure-id&access-token" (fun _args ->
+  Dispatcher.register "thread-api/ensure-id&access-token" (fun args ->
+      (match args with
+       | [ Wire.String _; Wire.Map fields ] -> Sync_auth.merge_app_state fields
+       | _ -> ());
       ensure_id_and_access_token () >>= fun () ->
       Db_worker_effect.pure
         (Wire.Map

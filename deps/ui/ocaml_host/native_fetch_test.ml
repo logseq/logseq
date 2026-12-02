@@ -342,6 +342,43 @@ let test_publish_password_retry () =
      ; "POST /pages HTTP/1.1", Some "retry"
      ; "POST /pages HTTP/1.1", None ])
 
+let test_collaborators_use_worker_token () =
+  let uuid = "10000000-0000-4000-8000-000000000001" in
+  let renewed_token = "renewed-fixture-token" in
+  let respond request headers _ =
+    if request = "GET /graphs/" ^ uuid ^ "/members HTTP/1.1"
+       && List.assoc_opt "authorization" headers = Some ("Bearer " ^ renewed_token)
+    then 200, "Content-Type: application/json\r\n", {|{"members":[{"user-id":"fixture-member"}]}|}
+    else 401, "", ""
+  in
+  let members, _ = with_server respond (fun base ->
+    Native_embed.with_entry_lock (fun () ->
+      let previous_tokens = !Platform.auth_tokens in
+      let previous_worker = !Runtime.worker in
+      let previous_model = !Runtime.read_model in
+      Fun.protect ~finally:(fun () ->
+        Platform.auth_tokens := previous_tokens;
+        Runtime.worker := previous_worker;
+        Runtime.read_model := previous_model;
+        Ui_services.storage_remove "sync-server-url") (fun () ->
+        Platform.auth_tokens := ["id-token", "expired-fixture-token"];
+        Ui_services.storage_set "sync-server-url" base;
+        Runtime.read_model := (fun () -> { Model.initial with repo = Some "logseq_db_Fixture" });
+        Runtime.worker := Some
+          { Worker_client.invoke_fn = (fun name _ ->
+              match name with
+              | "thread-api/ensure-id&access-token" ->
+                  Js.Promise.resolve
+                    (Wire.Map [Wire.kw "id-token", Wire.String renewed_token])
+              | _ -> Js.Promise.reject (Failure "Unexpected worker endpoint"))
+          ; on_message = (fun _ _ -> ())
+          ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+        await (Collaborators.fetch_members uuid)))) in
+  check "Collaborators can load members using the worker-renewed token"
+    (match members with
+     | Ok [{ Collaborators.m_uuid = "fixture-member"; _ }] -> true
+     | _ -> false)
+
 let () =
   let owner=Thread.id (Thread.self ()) in
   let payload="{\"value\":\"café 中文 😀\"}" in
@@ -424,6 +461,7 @@ let () =
       ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files);
   if Host_image.supports_publish_variants then test_publish_image_uploads ();
   test_publish_password_retry ();
+  test_collaborators_use_worker_token ();
   if Host_image.supports_publish_variants && not Host_platform.is_macos then
     test_publish_linear_png ();
   Printf.printf "native Fetch: %d failures\n%!" !failures;
