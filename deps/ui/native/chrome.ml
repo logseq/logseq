@@ -298,16 +298,28 @@ let leading_overlay inset : t =
        (row ~key:"leading-overlay" ~width:leading_controls_width ~height:header_height ~min_height:header_height
           ~cross:`center ~padding_horizontal:0 (leading_controls ())))))
 
+let has_matching_cloud_graph repo graphs =
+  let name = Graphs_ops.short_name repo in
+  List.exists (fun (graph : Graphs_ops.remote_graph) -> graph.name = name) graphs
+
 let local_graph_upload_action repo : t =
   Lui_elements.scoped (fun ctx ->
     let open Promise_ext in
+    let session = Rtc_flows.graph_session () in
+    let still_current () =
+      Ui_effect.alive ctx.ui_scope
+      && Option.equal ( == ) session (Rtc_flows.graph_session ())
+    in
     let lookup =
       let* uuid = Runtime.invoke1 "thread-api/get-rtc-graph-uuid" (Wire.String repo) in
       match uuid with
-      | Wire.Nil when Ui_effect.alive ctx.ui_scope ->
+      | Wire.Nil when still_current () ->
           let* remote = Runtime.invoke2 "thread-api/get-key-value"
             (Wire.String repo) (Wire.kw "logseq.kv/graph-remote?") in
-          Js.Promise.resolve (remote = Wire.Nil || remote = Wire.Bool false)
+          if (remote = Wire.Nil || remote = Wire.Bool false) && still_current () then
+            let* graphs = Graphs_ops.load_remote_graphs_if_uncached () in
+            Js.Promise.resolve (still_current () && not (has_matching_cloud_graph repo graphs))
+          else Js.Promise.resolve false
       | _ -> Js.Promise.resolve false
     in
     let uploadable =
@@ -323,11 +335,8 @@ let local_graph_sync_button (ms : Model.t Signal.signal) : t =
     let remote_graphs = Graphs_ops.remote_graphs_signal ctx in
     let local_repo = Logseq_el.own ctx (Signal.map2 (fun (m : Model.t) graphs ->
       match m.repo with
-      | Some repo when m.phase = Model.Ready && m.rtc = None && List.mem repo m.repos ->
-          let name = Graphs_ops.short_name repo in
-          if List.exists (fun (graph : Graphs_ops.remote_graph) -> graph.name = name) graphs
-          then None
-          else Some repo
+      | Some repo when m.phase = Model.Ready && m.rtc = None && List.mem repo m.repos
+                       && not (has_matching_cloud_graph repo graphs) -> Some repo
       | _ -> None) ms remote_graphs)
     in
     let auth = Rtc_flows.auth_signal ctx in

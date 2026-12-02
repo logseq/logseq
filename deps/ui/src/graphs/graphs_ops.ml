@@ -222,6 +222,12 @@ let list_remote_graphs () =
      | _ -> ());
     Js.Promise.resolve graphs
 
+let load_remote_graphs_if_uncached () =
+  match !remote_cache, Rtc_flows.graph_session () with
+  | Some (owner, graphs), Some session when owner == session ->
+      Js.Promise.resolve graphs
+  | _ -> list_remote_graphs ()
+
 let removable_from repo local_repos =
   not (is_demo repo) || List.exists (( <> ) repo) local_repos
 
