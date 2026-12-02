@@ -15167,6 +15167,32 @@ let () =
     ["Rust", source; "Markdown", "```rust\n" ^ source ^ "\n```"];
   print_endline "native Rust field highlighting: OK"
 
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
+  let source =
+    "(* 😀 ~path ?mode *)\n\
+     let open_file ~path ?mode () = path, mode\n\
+     let config = open_file ~path:\"?mode\" ?mode:requested_mode ()" in
+  let expected = ["(* 😀 ~path ?mode *)", "comment"; "~path", "variable-2";
+                  "?mode", "variable-2"; "path", "variable"; "mode", "variable";
+                  "~path", "variable-2"; "\"?mode\"", "string"; "?mode", "variable-2"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source
+      |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          let token = String.sub source span.first (span.last - span.first) in
+          if List.mem_assoc token expected || span.style = "variable-2" then
+            Some (token, span.style)
+          else None) in
+    check ("OCaml label highlighting in " ^ language) (styles = expected))
+    ["OCaml", source; "Markdown", "```ocaml\n" ^ source ^ "\n```"];
+  print_endline "native OCaml label highlighting: OK"
+
 let () = with_test_entry (fun () ->
   let module W = Lui_window in
   let store = Lui_store.create () in
