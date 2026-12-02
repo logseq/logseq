@@ -6355,6 +6355,43 @@ let run_views ~registry ~profile ~finish =
     ((Cmdk_state.get footer_st).filter = Some G_commands
      && (Cmdk_state.get footer_st).open_);
   let pages = [item 0 (Open_page "first-page"); item 1 (Open_page "second-page")] in
+  let () =
+    let instance = ref None and sidebar_handlers = ref None in
+    let sidebar_services _ =
+      { footer_services with install_listeners = (fun _ h -> sidebar_handlers := Some h) }
+    in
+    let pane = mount (fun _ -> Lui_elements.scoped (fun ctx ->
+      let search = Cmdk_view.make_sidebar ~services:sidebar_services ~query:"page" ctx in
+      instance := Some search;
+      Cmdk_view.sidebar search)) in
+    let search = Option.get !instance in
+    let root = "[data-cmdk-owner=\"" ^ search.owner ^ "\"]" in
+    let document = !Stub_dom.document_ref in
+    let previous_active : Js.Json.t = Stub_dom.get_field document "activeElement" in
+    let previous_modal = Cmdk_state.get search_st in
+    Fun.protect ~finally:(fun () ->
+      Stub_dom.set_field document "activeElement" previous_active;
+      Cmdk_state.set search_st previous_modal;
+      ignore (Lui_app.dispose pane.S.app)) (fun () ->
+      let input = Stub_dom.make_element "input" in
+      Stub_dom.set_field input "closest" (fun selector ->
+        if selector = root then input else Js.Json.null);
+      Stub_dom.set_field document "activeElement" input;
+      Cmdk_state.set search_st { previous_modal with open_ = false };
+      let st = search.state in
+      Cmdk_state.set st { (Cmdk_state.get st) with hl = 0;
+        groups = [{ gid = G_nodes; gtitle = "Results"; gitems = pages;
+          gtotal = 2; glimit = 10; gexpanded = false; gfilter_active = false }] };
+      footer_effects := [];
+      let send key = (Option.get !sidebar_handlers).Cmdk_services.key
+        { key; meta=false; ctrl=false; shift=false; alt=false; composing=false } in
+      let down = send "ArrowDown" in
+      let enter = send "Enter" in
+      check "Sidebar search opens the result selected with ArrowDown and Enter"
+        (down.prevent && enter.prevent
+         && List.mem "#/page/second-page" !footer_effects
+         && (Cmdk_state.get st).open_))
+  in
   let previous_active : Js.Json.t = Stub_dom.get_field document "activeElement" in
   let previous_query : string -> Js.Json.t = Stub_dom.get_field document "querySelector" in
   let search_input = Stub_dom.make_element "input"

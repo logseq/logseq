@@ -850,41 +850,6 @@ let palette svs st : t =
    row ((when-not sidebar? (hints))) *)
 type sidebar_instance = { owner : string; state : S.t }
 
-let sidebar_counter = ref 0
-
-(* Allocate in the keyed pane's scope, outside its index/item rendering.
-   The opaque root also keeps arbitrary query text out of selectors. *)
-let make_sidebar ~services ~query ctx =
-  incr sidebar_counter;
-  let owner = "cmdk-sidebar-" ^ string_of_int !sidebar_counter in
-  let root = "[data-cmdk-owner=\"" ^ owner ^ "\"]" in
-  let services = services root in
-  let state = S.make_sidebar ctx.Lui_ui.ui_scheduler services query in
-  Signal.on_dispose ctx.Lui_ui.ui_scope (fun () -> S.cancel_requests state);
-  (* Modal keydown only covers the palette; sidebar panes need their own
-     Escape → clear_or_close (cljs attaches keydown to every cmdk ref). *)
-  let inside_sidebar () =
-    match Ui_services.dom_active_element () with
-    | Some el -> el.Ui_services.closest root <> None
-    | None -> false
-  in
-  services.Svs.install_listeners ctx.Lui_ui.ui_scope
-    { Svs.key =
-        (fun ev ->
-          let no = { Svs.prevent = false; stop = false } in
-          if (S.get state).S.open_ && inside_sidebar () then
-            match ev.Svs.key with
-            | "Escape" ->
-                if S.clear_or_close state then
-                  { Svs.prevent = true; stop = true }
-                else no
-            | _ -> no
-          else no)
-    ; click = (fun _ -> ())
-    ; mousemove = (fun _ -> ())
-    ; composition = (fun _ -> ()) };
-  { owner; state }
-
 let sidebar instance : t =
   let st = instance.state in
   Ui_components.cmdk_palette ~key:instance.owner ~owner:instance.owner ~sidebar:true
@@ -903,12 +868,13 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
   let matches = st.S.svs.Svs.matches_shortcut in
   let mod_key = if st.S.svs.Svs.is_mac () then ev.Svs.meta else ev.Svs.ctrl in
   if ev.Svs.composing && ev.Svs.key = "Enter" then no
-  else if matches "go/search" ev || matches "command-palette/toggle" ev then begin
+  else if not v.S.sidebar
+          && (matches "go/search" ev || matches "command-palette/toggle" ev) then begin
     if v.S.open_ then (if matches "command-palette/toggle" ev then S.close st)
     else if matches "command-palette/toggle" ev then S.open_commands st
     else S.open_palette st;
     { Svs.prevent = true; stop = true }
-  end else if not v.S.open_ && matches "editor/move-blocks" ev then begin
+  end else if not v.S.sidebar && not v.S.open_ && matches "editor/move-blocks" ev then begin
     S.open_palette ~move:true st;
     { Svs.prevent = true; stop = true }
   end else if v.S.open_ then
@@ -918,7 +884,8 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
           if not (S.get st).S.open_ then focus_body_after_close st;
           { Svs.prevent = true; stop = true })
         else no
-    | "Tab" when not (ev.Svs.shift || ev.Svs.meta || ev.Svs.ctrl || ev.Svs.alt)
+    | "Tab" when not v.S.sidebar
+        && not (ev.Svs.shift || ev.Svs.meta || ev.Svs.ctrl || ev.Svs.alt)
         && Option.fold ~none:false
              ~some:(fun el -> el.Ui_services.closest ".cp__cmdk-search-input" <> None)
              (Ui_services.dom_active_element ()) ->
@@ -959,6 +926,30 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
         no
     | _ -> no
   else no
+
+let sidebar_counter = ref 0
+
+(* Allocate in the keyed pane's scope, outside its index/item rendering.
+   The opaque root also keeps arbitrary query text out of selectors. *)
+let make_sidebar ~services ~query ctx =
+  incr sidebar_counter;
+  let owner = "cmdk-sidebar-" ^ string_of_int !sidebar_counter in
+  let root = "[data-cmdk-owner=\"" ^ owner ^ "\"]" in
+  let services = services root in
+  let state = S.make_sidebar ctx.Lui_ui.ui_scheduler services query in
+  Signal.on_dispose ctx.Lui_ui.ui_scope (fun () -> S.cancel_requests state);
+  services.Svs.install_listeners ctx.Lui_ui.ui_scope
+    { Svs.key =
+        (fun ev ->
+          if not (S.is_open ())
+             && Option.exists (fun el -> el.Ui_services.closest root <> None)
+                  (Ui_services.dom_active_element ())
+          then handle_keydown state ev
+          else { Svs.prevent = false; stop = false })
+    ; click = (fun _ -> ())
+    ; mousemove = (fun _ -> ())
+    ; composition = S.on_composition state };
+  { owner; state }
 
 let handle_click st (ev : Svs.click_ev) =
   (* The retained search button owns its press. Opening here as well

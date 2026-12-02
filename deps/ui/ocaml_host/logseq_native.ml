@@ -3433,13 +3433,27 @@ let () =
     && Lui_store.kind store focused = "extension:logseq-editor"
     && Lui_query.is_desc store focused overlay
   in
+  let sidebar_search_keydown key mods =
+    Ui.overlay_top ui = 0 && Ui.open_menu ui = 0
+    && Lui_store.string_prop store (Ui.focused ui) "style-class"
+       = Some "cp__cmdk-search-input"
+    && (match key with
+        | Input.Return | Input.Escape | Input.Arrow_up | Input.Arrow_down -> true
+        | Input.Other sc ->
+          (match dom_key sc with
+           | "n" | "p" -> mods.Input.ctrl
+           | "c" | "o" -> if Host_platform.is_macos then mods.Input.meta else mods.Input.ctrl
+           | _ -> false)
+        | _ -> false)
+  in
   let shared_keydown_first key mods =
     if Keyboard_capture.active ()
        || (Ui.ime ui).Lui_ime.marked_text <> ""
     then false
-    (* The palette handles Return and stepped Escape before the native
-       text field's Submit and the dialog's Dismiss defaults. *)
-    else if cmdk_activation key || overlay_editor_escape key mods then true
+    (* Cmd+K handles result navigation, activation and Escape before the
+       native search field and dialog defaults. *)
+    else if cmdk_activation key || sidebar_search_keydown key mods
+            || overlay_editor_escape key mods then true
     else if mods.Input.ctrl || mods.Input.meta || mods.Input.alt
        || block_context_menu_editable_focus ()
     then false
