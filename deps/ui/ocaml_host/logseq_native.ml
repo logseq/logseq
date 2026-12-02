@@ -1138,10 +1138,11 @@ let () =
           | Error (`Msg message) -> warn "windowed position restore failed: %s" message)
       | None -> ()
   in
-  if fullscreen_override then
+  if fullscreen_override then begin
     match Sdl3.Categories.Video.Window.set_fullscreen !win true with
     | Ok () -> ()
-    | Error (`Msg message) -> warn "fullscreen restore failed: %s" message;
+    | Error (`Msg message) -> warn "fullscreen restore failed: %s" message
+  end;
   Daemon_client.boot_mark "window+gpu ctx";
   let gctx =
     if Option.is_some metal || software_window || use_cocoa then None
