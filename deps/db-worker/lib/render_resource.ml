@@ -1975,15 +1975,20 @@ let query_result_rows db ~kind (rows : query_result list list)
          | _ -> fail "Query result transform must return rows" [ (Wire.keyword "result", out) ])
     | _ -> List.map (fun row -> Wire.Array (List.map wire_cell_of_query_result row)) rows'
   in
-  (* :view — cljs evals view-f over the post-transform result seq inside
-     the component. Eval worker-side over the same cells; entity cells
-     then normalize to uuids for the wire the way row cells do. *)
+  let normalized_rows =
+    List.map
+      (function
+        | Wire.Array cells -> normalize_query_row db cells
+        | cell -> normalize_query_cell cell db)
+      rows_wire
+  in
+  (* Master calls :view with the normalized rows returned by the query resource. *)
   let view =
     match get "view-edn" with
     | Some (Wire.String edn) when Unicode.trim edn <> "" ->
         Some
           (normalize_query_cell
-             (Render_deps.apply_result_transform ~entity_attr edn rows_wire)
+             (Render_deps.apply_result_transform ~entity_attr edn normalized_rows)
              db)
     | _ -> None
   in
@@ -2022,13 +2027,7 @@ let query_result_rows db ~kind (rows : query_result list list)
         [ Wire.keyword "function-macros", Wire.Map results ]
     | _ -> []
   in
-  ( List.map
-      (fun row ->
-        match row with
-        | Wire.Array cells | Wire.List cells -> normalize_query_row db cells
-        | single -> normalize_query_row db [ single ])
-      rows_wire
-  , view, functions )
+  (normalized_rows, view, functions)
 
 let render_query db key runtime =
   try

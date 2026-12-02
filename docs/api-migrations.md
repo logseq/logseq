@@ -207,6 +207,9 @@ Option+P on macOS). Shortcuts use the same page navigation as the Next and
 Previous buttons, starting from the page shown in the pager. For example,
 Alt+N on page 2 of 3 requests page 3. At the first or last page, the shortcut
 preserves the current page if there is no adjacent page in that direction.
+Close PDF also follows the saved binding. Alt+X (Option+X on macOS) defaults
+to the same action as the Close button and publishes the existing
+`pdf-close` event. For example, `{:pdf/close []}` disables the shortcut.
 Editable fields and active modal dialogs keep keyboard input.
 A PDF shortcut prefix can also begin a global shortcut. With Next Page
 bound to `g PageDown`, `g h` can still navigate Home. A completed PDF
@@ -791,3 +794,10 @@ For example, a first-time user can set an encryption password from New Graph
 before opening any local graph. The form keeps the typed name while the
 password dialog is open. If preparation fails, toggle encryption or Sync
 off and back on to retry.
+
+## Local graph upload loading state
+
+While a local graph uploads to Logseq Sync, the main pane displays “Creating
+remote graph…” in place of the current page. When the upload succeeds or fails,
+the main pane shows the current route again. For example, starting an upload
+from All Graphs returns to All Graphs when the request settles.

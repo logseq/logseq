@@ -100,7 +100,7 @@ type viewer_state = {
   mutable page_request : int;
   mutable scroll_page : int option;
   page_count : int;
-  page_keys : Keymap_data.chord;
+  shortcut_keys : Keymap_data.chord;
   page_sizes : (int, float * float) Hashtbl.t;
   mutable rendered_scale : float;
   mutable pending_scale : (string * string) option;
@@ -271,7 +271,7 @@ let state_for id attrs =
       let state =
         { anchor_page = min attrs.page page_count; scroll_x = 0.; scroll_y = 0.;
           drag = None; menu = None; selection = None; settings_open = false; key; page_count;
-          document; page_keys = Keymap_data.chord ();
+          document; shortcut_keys = Keymap_data.chord ();
           page_request = attrs.page_request; scroll_page = None; page_sizes = Hashtbl.create 16;
           rendered_scale = 0.; pending_scale = None; last_jump = None;
           highlight_flash = None;
@@ -2399,7 +2399,7 @@ let activate_toolbar_action ~repaint store ~scale ~frame ~node_id:id ~instance ~
       repaint id
   | _ -> ()
 
-let page_shortcuts = ["pdf/next-page"; "pdf/previous-page"; "pdf/close"]
+let pdf_shortcuts = ["pdf/next-page"; "pdf/previous-page"; "pdf/close"]
 
 let handle_key store ~ui ~scale ~rect_of ?key_name input =
   let module Ui = Lui_window.Ui in
@@ -2415,20 +2415,20 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
       if Lazy.force keyboard_blocked then None else f id attrs))
   in
   let editable = Lui_text_input.editable store focused in
-  let page_shortcut =
+  let shortcut_handled =
     match input, key_name with
     | Lui_window.Input.Key_down (_, mods, _), Some key ->
       Option.is_some (current_viewer store (fun id attrs ->
         let state = Hashtbl.find states id in
         if editable then begin
-          Keymap_data.reset_chord state.page_keys;
+          Keymap_data.reset_chord state.shortcut_keys;
           None
         end else
-          match Keymap_data.match_key ~timeout_ms:1500. state.page_keys ~ids:page_shortcuts
+          match Keymap_data.match_key ~timeout_ms:1500. state.shortcut_keys ~ids:pdf_shortcuts
               ~key ~meta:mods.meta ~ctrl:mods.ctrl ~shift:mods.shift ~alt:mods.alt with
           | No_match -> None
           | _ when Lazy.force keyboard_blocked ->
-              Keymap_data.reset_chord state.page_keys;
+              Keymap_data.reset_chord state.shortcut_keys;
               None
           (* Global chords can share this prefix. Only claim a complete
              PDF command, and clear the global chord when its stroke is eaten. *)
@@ -2440,7 +2440,7 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
               Some ()))
     | _ -> false
   in
-  if page_shortcut then true else
+  if shortcut_handled then true else
   match input with
   | Lui_window.Input.Key_down (Lui_window.Input.Escape, _, false) when in_panel ->
       handle (fun id attrs ->

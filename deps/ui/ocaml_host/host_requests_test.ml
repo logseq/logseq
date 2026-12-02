@@ -2602,11 +2602,12 @@ let check_pdf_page_shortcuts () =
   let attrs = Option.get (Pdf.attrs_of store id) in
   let state = { (Pdf.state_for id attrs) with page_count = 3 } in
   Hashtbl.replace Pdf.states id state;
-  let name = "pdf-page" and close_name = "pdf-close" in
+  let name = "pdf-page" in
   let listeners = Hashtbl.find_opt Platform.window_listeners name in
+  let close_name = "pdf-close" in
   let close_listeners = Hashtbl.find_opt Platform.window_listeners close_name in
   let saved_shortcuts = Ui_services.storage_get "ls-shortcuts" in
-  let pages = ref [] and close_count = ref 0 in
+  let pages = ref [] and closed = ref false in
   let global_command = ref false and table_scrolls = ref 0 in
   let saved_global_chord = !Editor_keys.chord_seq
   and saved_global_chord_time = !Editor_keys.chord_ms in
@@ -2614,10 +2615,9 @@ let check_pdf_page_shortcuts () =
     pages := (match payload with
       | Js.Json.JObject fields -> List.assoc_opt "page" fields
       | _ -> None) :: !pages);
-  Platform.add_event_listener close_name (fun _ -> incr close_count);
+  Platform.add_event_listener close_name (fun _ -> closed := true);
   let press ?(repeat = false) scancode key_name modifiers =
     pages := [];
-    close_count := 0;
     global_command := false;
     let key = Input.key_of_sdl_scancode scancode in
     let input = Input.Key_down (key, Native_window.mods_of_keymod modifiers, repeat) in
@@ -2648,6 +2648,11 @@ let check_pdf_page_shortcuts () =
   let next_page = true, [Some (Js.Json.JNumber 2.)] in
   let alt = 0x0100 in
   let press_letter letter = press (Char.code letter - Char.code 'a' + 4) (String.make 1 letter) in
+  let press_close letter =
+    closed := false;
+    let handled, _ = press_letter letter alt in
+    handled, !closed
+  in
   Fun.protect ~finally:(fun () ->
     Hashtbl.remove Pdf.states id;
     Editor_keys.chord_seq := saved_global_chord;
@@ -2677,8 +2682,6 @@ let check_pdf_page_shortcuts () =
     state.scroll_page <- None;
     set_shortcuts "{}";
     let default = press_letter 'n' alt in
-    let close_handled = fst (press_letter 'x' alt) in
-    let close_emitted = !close_count in
     Lui_window.Ui.set_focused ui store table;
     let unbound_pagedown = press 78 "PageDown" 0 in
     set_shortcuts {|{:pdf/next-page ["pagedown"]}|};
@@ -2693,21 +2696,29 @@ let check_pdf_page_shortcuts () =
       set_shortcuts {|{:pdf/next-page ["n n"]}|};
       state.scroll_page <- Some 1;
       let first_stroke = press_letter 'n' 0 in
-      state.page_keys.time <- Ui_services.time_now () -. 1200.;
+      state.shortcut_keys.time <- Ui_services.time_now () -. 1200.;
       let second_stroke = press ~repeat:true 17 "n" 0 in
-      Keymap_data.reset_chord state.page_keys;
+      Keymap_data.reset_chord state.shortcut_keys;
       state.scroll_page <- Some 1;
       let first_tap = press_letter 'n' 0 in
-      state.page_keys.time <- Ui_services.time_now () -. 1800.;
+      state.shortcut_keys.time <- Ui_services.time_now () -. 1800.;
       let expired = press_letter 'n' 0 in
       let fresh = press_letter 'n' 0 in
       first_stroke = no_page && second_stroke = next_page
       && first_tap = no_page && expired = no_page && fresh = next_page
     in
     set_shortcuts "{}";
+    let default_close = press_close 'x' in
+    set_shortcuts {|{:pdf/close ["alt+j"]}|};
+    let original_close = press_close 'x' in
+    let rebound_close = press_close 'j' in
+    set_shortcuts {|{:pdf/close []}|};
+    let disabled_close = press_close 'x' in
+    set_shortcuts "{}";
     List.iter (Lui_store.apply_op store)
       [CreateNode (dialog, Dialog); InsertChild (1, dialog, 1)];
     let under_dialog = press_letter 'n' alt in
+    let close_under_dialog = press_close 'x' in
     let failures = List.filter_map (fun (message, passed) ->
         if passed then None else Some message)
       [ "PDF page shortcuts must follow the effective binding",
@@ -2716,12 +2727,15 @@ let check_pdf_page_shortcuts () =
       ; "A PDF prefix must reach Go Home and a completed PDF chord must clear it",
         first_stroke = no_page && go_home && not orphan_h
       ; "PDF chords should match within 1500 ms and restart after expiration", chord_timeout
+      ; "PDF Close must follow the effective binding and respect modal input",
+        default_close = (true, true) && original_close = (false, false)
+        && rebound_close = (true, true) && disabled_close = (false, false)
+        && close_under_dialog = (false, false)
       ; "Focused All Pages should scroll only when no PDF shortcut handles PageDown",
         unbound_pagedown = (true, []) && bound_pagedown = next_page && table_scrolls_after_tap = 1
       ; "Held PDF Next should page through the document without scrolling the table",
         repeated_pagedown = (true, [Some (Js.Json.JNumber 3.)])
         && repeated_at_end = (true, []) && table_scrolls = table_scrolls_after_tap
-      ; "PDF Close must follow its default binding", close_handled && close_emitted = 1
       ; "A modal must prevent PDF page navigation behind it", under_dialog = no_page ]
     in
     check (String.concat "\n" failures) (failures = []))
@@ -15717,6 +15731,44 @@ let () =
       | _ -> ()) rust)
     ["Rust", "", ""; "Markdown", "```rust\n", "\n```"];
   print_endline "native Rust delimiter highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
+  let rust = {|// 😀 'outer and 'static stay in the comment
+fn pick<'a>(text: &'a str, fallback: &'static str) -> &'a str {
+  let _: &'_ str = text;
+  let quote = "'outer";
+  let marker = 'x';
+  'outer: loop {
+    if text.starts_with(marker) { break 'outer; }
+    if text.is_empty() { return fallback; }
+    continue 'outer;
+  }
+  text
+}|} in
+  let expected = ["// 😀 'outer and 'static stay in the comment", "comment";
+                  "a", "variable"; "a", "variable"; "static", "keyword";
+                  "a", "variable"; "_", "variable"; {|"'outer"|}, "string";
+                  "'x'", "string-2"; "outer", "variable"; "outer", "variable";
+                  "outer", "variable"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          let token = String.sub source span.first (span.last - span.first) in
+          match span.style with
+          | "comment" | "string" | "string-2" -> Some (token, span.style)
+          | _ when source.[span.first] = '\''
+                || (span.first > 0 && source.[span.first - 1] = '\'') ->
+              Some (token, span.style)
+          | _ -> None) in
+    check ("Rust lifetime and loop label ink in " ^ language) (styles = expected))
+    ["Rust", rust; "Markdown", "```rust\n" ^ rust ^ "\n```"];
+  print_endline "native Rust lifetime and loop label highlighting: OK"
 
 let () =
   let module State = Codemirror_ml_state in

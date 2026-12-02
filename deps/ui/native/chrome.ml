@@ -531,6 +531,8 @@ let main_scroll (ms : Model.t Signal.signal) : t =
 (* The detail column contains the page and its document event carrier. *)
 let detail_column (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun context ->
+  let transfer = Graphs_ops.transfer_signal ~scheduler:context.ui_scheduler in
+  let uploading = function Some (Graphs_ops.Uploading _) -> true | _ -> false in
   (Ui_parts.class_signal ms
     (fun (m : Model.t) ->
       if m.left_sidebar_open then "is-left-sidebar-open" else "")
@@ -542,7 +544,15 @@ let detail_column (ms : Model.t Signal.signal) : t =
          Logseq_el.carrier
        ; hidden_chrome ms
        ; topbar ms
-       ; main_scroll ms ])))
+       ; reactive ~equal:(fun a b -> uploading a = uploading b)
+           (fun transfer ->
+             if uploading transfer then
+               column ~key:"graph-upload" ~grow:1. ~main:`center ~cross:`center
+                 [ row ~cross:`center ~gap:8 ~data_attrs:[("role", "status")]
+                     [ spinner []
+                     ; text ~value:(I18n.t "sync/creating-remote-graph") [] ] ]
+             else main_scroll ms)
+           transfer ])))
 
 (* Overlay layer — cmdk palette, popups (autocomplete/slash/context
    menus), dialogs and toasts mount here (single shared container;
