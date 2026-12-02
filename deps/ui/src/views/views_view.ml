@@ -878,7 +878,7 @@ let configured_query ~(page : Model.page) query : t =
       [ Ui_parts.pressable
           ~on_press:(fun _ -> toggle_collapsed ())
           (row ~style_class:"foldable-title custom-query-title" ~grow:1.
-             [ (row ~cross:`center ~gap:4 ~min_height:24
+             [ (row ~cross:`center ~gap:4 ~min_height:24 ~grow:1.
                  ~style_class:"ls-foldable-header"
                  [ Ui_components.with_props
                      [ Ui_components.Prop.cursor `pointer
