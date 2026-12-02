@@ -2988,11 +2988,11 @@ let () =
     ; ("buttons", string_of_int buttons) ]
     @ mods_fields mods @ extra
   in
-  let click_after_title ~node ~x ~y =
-    let has_class id cls =
-      Option.exists (fun classes -> List.mem cls (String.split_on_char ' ' classes))
-        (Lui_store.string_prop store id "style-class")
-    in
+  let has_class id cls =
+    Option.exists (fun classes -> List.mem cls (String.split_on_char ' ' classes))
+      (Lui_store.string_prop store id "style-class")
+  in
+  let title_of_hit node =
     let rec find_title child =
       let id = Lui_store.node_id child in
       if has_class id "block-title-wrap" then Some id
@@ -3004,6 +3004,9 @@ let () =
         List.find_map find_title (Lui_store.children store id)
       else Option.bind (Lui_store.parent store id) title_of_hit
     in
+    title_of_hit node
+  in
+  let click_after_title ~node ~x ~y =
     Option.exists (fun id ->
          let r = shifted_rect id in
          let x = x *. !scale_cell and y = y *. !scale_cell in
@@ -3028,7 +3031,7 @@ let () =
     dom_down_clicks := clicks;
     dom_buttons := !dom_buttons lor dom_button_bit btn;
     let button = Input.button_to_int btn in
-    let math_hit =
+    let read_hit =
       if btn <> Input.Left || not (Lui_store.mem store node) then []
       else
         let scale = !scale_cell in
@@ -3041,11 +3044,19 @@ let () =
             ; "mathSourceOccurrence", string_of_int occurrence
             ; "mathSourceCount", string_of_int count
             ; "mathSourceOffset", string_of_int offset ]
-        | None -> []
+        | None ->
+            let source_offset =
+              Option.bind (title_of_hit node) (fun title ->
+                Text_engine.wrapped_title_text_hit text_engine
+                  ~title ~title_rect:(shifted_rect title) ~node ~rect:(shifted_rect node)
+                  ~x:(x *. scale) ~y:(y *. scale)) in
+            (match source_offset with
+             | Some offset -> [ "readSourceOffset", string_of_int offset ]
+             | None -> [])
     in
     emit_dom "mousedown" node
       (pointer_fields ~x ~y ~button ~buttons:!dom_buttons ~mods
-         ~extra:(("detail", string_of_int clicks) :: math_hit));
+         ~extra:(("detail", string_of_int clicks) :: read_hit));
     emit_dom "pointerdown" node
       (pointer_fields ~x ~y ~button ~buttons:!dom_buttons ~mods
          ~extra:[ ("detail", "0") ])

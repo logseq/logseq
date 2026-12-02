@@ -87,6 +87,10 @@ let () =
      && end_hit 203. 46. = Some false);
   let wrapped = "words with space words with space words with space words" in
   Lui_store.apply_op store (SetProp (4, TextValue, StringValue wrapped));
+  let source_start = String.length "é猫 **" in
+  Lui_store.apply_op store (SetProp (4, DataAttrs, StringValue
+    (Lui_protocol.data_attrs_encode
+       [ Render_inline.read_source_start_attr, string_of_int source_start ])));
   let check_final_row ~prefix y =
     let bounds = { rect with y; h = 88. } in
     let title = { rect with h = bounds.y +. bounds.h -. rect.y } in
@@ -109,6 +113,18 @@ let () =
     && hit (bounds.x +. bounds.w -. 2.) earlier_y = Some false
   in
   let after_prose = check_final_row ~prefix:true 34. in
+  let bold_rect = { rect with y = 34.; h = 88. } in
+  let title_rect = { rect with h = 112. } in
+  let layout, x0, y0 = Text_engine.text_layout engine 4 bold_rect wrapped in
+  let line = layout.lay_lines.(0) in
+  let units = line.ll_units in
+  let row_end = units.(Array.length units - 1).ce in
+  let y = y0 +. line.ll_height /. 2. in
+  let hit x = Text_engine.wrapped_title_text_hit engine ~title:1 ~title_rect
+      ~node:4 ~rect:bold_rect ~x ~y in
+  check "Wrapped title hits retain the painted row's byte offsets after the prefix"
+    (hit x0 = Some source_start
+     && hit (bold_rect.x +. bold_rect.w -. 1.) = Some (source_start + row_end));
   Lui_store.apply_op store (RemoveChild (1, 2));
   let all_bold = check_final_row ~prefix:false 10. in
   check (Printf.sprintf "Wrapped bold final row: after prose=%b all bold=%b" after_prose all_bold)
