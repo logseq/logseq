@@ -1382,10 +1382,14 @@
 
 (hsx/defc looked-up-page-reference
   [config uuid-or-title label]
-  (let [page-uuid (db-hooks/use-resource [:page-identity uuid-or-title])]
-    (if page-uuid
-      (subscribed-page-reference config uuid-or-title label page-uuid nil)
-      (page-reference-content config uuid-or-title label nil))))
+  (if (and (string? uuid-or-title) (string/blank? uuid-or-title))
+    ;; Never send a blank lookup to :page-identity; the worker rejects it and
+    ;; the :error snapshot throws through use-resource during render.
+    (page-reference-content config uuid-or-title label nil)
+    (let [page-uuid (db-hooks/use-resource [:page-identity uuid-or-title])]
+      (if page-uuid
+        (subscribed-page-reference config uuid-or-title label page-uuid nil)
+        (page-reference-content config uuid-or-title label nil)))))
 
 (hsx/defc page-reference
   "Component for page reference"
@@ -1558,8 +1562,10 @@
 (defn- hashtag-search-tag-page-name
   [s]
   (when (and (not (string/blank? s))
-                     (= \# (first s)))
-    (text/page-ref-un-brackets! (subs s 1))))
+             (= \# (first s)))
+    ;; Bare "#" and "#[[ ]]" un-bracket to blank strings; they are anchors or
+    ;; malformed tags, not page lookups.
+    (not-empty (string/trim (text/page-ref-un-brackets! (subs s 1))))))
 
 (defn- search-link-cp
   [config url s label title metadata full_text]
