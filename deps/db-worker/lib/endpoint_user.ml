@@ -81,8 +81,9 @@ let ensure_id_and_access_token () : unit Db_worker_effect.t =
 let () =
   Dispatcher.register "thread-api/ensure-id&access-token" (fun args ->
       (match args with
-       | [ Wire.String _; Wire.Map fields ] -> Sync_auth.merge_app_state fields
-       | _ -> ());
+       | [ Wire.Map fields ] -> Sync_auth.merge_app_state fields
+       | [] -> ()
+       | _ -> invalid_arg "ensure-id&access-token: expected auth state");
       ensure_id_and_access_token () >>= fun () ->
       Db_worker_effect.pure
         (Wire.Map

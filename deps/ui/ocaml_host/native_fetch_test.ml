@@ -342,16 +342,19 @@ let test_publish_password_retry () =
      ; "POST /pages HTTP/1.1", Some "retry"
      ; "POST /pages HTTP/1.1", None ])
 
-let test_collaborators_use_worker_token () =
+let test_leave_shared_graph_uses_worker_token_without_local_graph () =
   let uuid = "10000000-0000-4000-8000-000000000001" in
+  let member = "fixture-member" in
+  (* Expired JWT fixture with sub=fixture-member. *)
+  let expired_token = "fixture.eyJzdWIiOiJmaXh0dXJlLW1lbWJlciIsImV4cCI6MX0.fixture" in
   let renewed_token = "renewed-fixture-token" in
   let respond request headers _ =
-    if request = "GET /graphs/" ^ uuid ^ "/members HTTP/1.1"
+    if request = "DELETE /graphs/" ^ uuid ^ "/members/" ^ member ^ " HTTP/1.1"
        && List.assoc_opt "authorization" headers = Some ("Bearer " ^ renewed_token)
-    then 200, "Content-Type: application/json\r\n", {|{"members":[{"user-id":"fixture-member"}]}|}
+    then 200, "", ""
     else 401, "", ""
   in
-  let members, _ = with_server respond (fun base ->
+  let left, _ = with_server respond (fun base ->
     Native_embed.with_entry_lock (fun () ->
       let previous_tokens = !Platform.auth_tokens in
       let previous_worker = !Runtime.worker in
@@ -361,9 +364,9 @@ let test_collaborators_use_worker_token () =
         Runtime.worker := previous_worker;
         Runtime.read_model := previous_model;
         Ui_services.storage_remove "sync-server-url") (fun () ->
-        Platform.auth_tokens := ["id-token", "expired-fixture-token"];
+        Platform.auth_tokens := ["id-token", expired_token];
         Ui_services.storage_set "sync-server-url" base;
-        Runtime.read_model := (fun () -> { Model.initial with repo = Some "logseq_db_Fixture" });
+        Runtime.read_model := (fun () -> { Model.initial with repo = None });
         Runtime.worker := Some
           { Worker_client.invoke_fn = (fun name _ ->
               match name with
@@ -373,11 +376,9 @@ let test_collaborators_use_worker_token () =
               | _ -> Js.Promise.reject (Failure "Unexpected worker endpoint"))
           ; on_message = (fun _ _ -> ())
           ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
-        await (Collaborators.fetch_members uuid)))) in
-  check "Collaborators can load members using the worker-renewed token"
-    (match members with
-     | Ok [{ Collaborators.m_uuid = "fixture-member"; _ }] -> true
-     | _ -> false)
+        await (Collaborators.leave_graph ~uuid)))) in
+  check "A shared graph can be left with the worker-renewed token and no open local graph"
+    (left = Ok true)
 
 let () =
   let owner=Thread.id (Thread.self ()) in
@@ -461,7 +462,7 @@ let () =
       ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files);
   if Host_image.supports_publish_variants then test_publish_image_uploads ();
   test_publish_password_retry ();
-  test_collaborators_use_worker_token ();
+  test_leave_shared_graph_uses_worker_token_without_local_graph ();
   if Host_image.supports_publish_variants && not Host_platform.is_macos then
     test_publish_linear_png ();
   Printf.printf "native Fetch: %d failures\n%!" !failures;

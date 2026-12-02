@@ -39,16 +39,15 @@ let auth_init ?body ~method_ () =
     (Ui_services.storage_get "id-token")
 
 let authenticated_fetch () =
-  match (Runtime.model ()).Model.repo, Ui_services.storage_get "id-token" with
-  | Some repo, Some saved_token when saved_token <> "" ->
+  match Ui_services.storage_get "id-token" with
+  | Some saved_token when saved_token <> "" ->
       let refresh_token = Ui_services.storage_get "refresh-token" in
       let session_current () =
         Ui_services.storage_get "id-token" = Some saved_token
         && Ui_services.storage_get "refresh-token" = refresh_token
       in
-      (* The daemon checks the current repo even though refresh itself is account-wide. *)
-      let* outcome = Runtime.invoke2 "thread-api/ensure-id&access-token"
-          (Wire.String repo) (Rtc_ops.sync_app_state_payload None) in
+      let* outcome = Runtime.invoke1 "thread-api/ensure-id&access-token"
+          (Rtc_ops.sync_app_state_payload None) in
       (match Wire.get outcome "id-token" with
        | Some (Wire.String token) when token <> "" ->
            Js.Promise.resolve (fun ?body ~method_ url ->
