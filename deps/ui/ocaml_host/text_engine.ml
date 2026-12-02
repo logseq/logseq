@@ -1256,7 +1256,7 @@ let code_ink ?composition ~color_of ~node ~foreground ~folding text =
   else
     let colors = Hashtbl.create 16 in
     let colored =
-      Array.map (fun (span : Native_code_highlight.span) ->
+      Array.map (fun (span : Native_code_backend.highlight_span) ->
         let color =
           match Hashtbl.find_opt colors span.style with
           | Some color -> color
@@ -1277,7 +1277,7 @@ let code_ink ?composition ~color_of ~node ~foreground ~folding text =
       if lo >= hi then foreground
       else
         let mid = lo + ((hi - lo) / 2) in
-        let (span : Native_code_highlight.span), color = colored.(mid) in
+        let (span : Native_code_backend.highlight_span), color = colored.(mid) in
         if byte < span.first then at byte lo mid
         else if byte >= span.last then at byte (mid + 1) hi
         else color

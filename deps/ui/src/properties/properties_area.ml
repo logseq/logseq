@@ -565,6 +565,10 @@ let block_ctx ~scope ~owner_key uuid key : V.ctx =
   ; class_schema = false
   }
 
+let empty_block_properties () =
+  if Ui_services.env_paints_caret () then Logseq_el.fragment []
+  else Logseq_el.nothing
+
 (* panel — mounts as the .ls-block-content-indent child of .ls-block;
    empty when there is nothing to show. The block-below pills mount
    separately inside .block-content ([block_below_pills]), matching cljs
@@ -580,10 +584,8 @@ let block_area ~scope ~uuid : t =
     (reactive
        (fun (d : S.area_data) ->
           if d.rows = [] && d.hidden = [] then
-            (* reactive branch roots must keep identical props: set-prop
-               diffs on stack kind (gap/style-class) are unsupported
-               on native and abort the whole reconcile *)
-            indent []
+            if Ui_services.env_paints_caret () then Logseq_el.fragment []
+            else indent []
           else
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":panel:" ^ key) uuid key in
             indent
@@ -609,7 +611,7 @@ let block_below_pills ~scope ~uuid : t =
     (reactive
        (fun (d : S.area_data) ->
           if d.below = [] then
-            Logseq_el.nothing
+            empty_block_properties ()
           else
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":below:" ^ key) uuid key in
             pills_view ctx ~owner_is_tag:false ~owner_title:"" d.below)
@@ -627,7 +629,7 @@ let block_left_chips ~page_title ~scope ~uuid : t =
           if d.left = [] then
             (* cljs block-positioned-properties renders nothing when the
                position has no properties *)
-            Logseq_el.nothing
+            empty_block_properties ()
           else
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":left:" ^ key) uuid key in
             row ~gap:4 ~cross:`center ~margin_top:(if page_title then 15 else 0)
@@ -659,7 +661,7 @@ let block_right_chips ~scope ~uuid : t =
     (reactive
        (fun (d : S.area_data) ->
           if d.right = [] then
-            Logseq_el.nothing
+            empty_block_properties ()
           else
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":right:" ^ key) uuid key in
             row ~gap:2 ~cross:`center

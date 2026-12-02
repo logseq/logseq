@@ -1,0 +1,93 @@
+(library
+ (name logseq_native_code_runtime)
+ (wrapped false)
+ (modules grammar_catalog native_code_highlight native_code_runtime)
+ (libraries logseq_ui_native
+   codemirror-ml.native
+   codemirror-ml.state
+   codemirror-ml.view
+   codemirror-ml.commands
+   codemirror-ml.autocomplete
+   codemirror-ml.language
+   codemirror-ml.merge
+   codemirror-ml.regexp.native
+   codemirror-ml.language_data.builtin
+   logseq-native-modes
+   mtime.clock.os))
+
+(executable
+ (name logseq_code_editor)
+ (modules logseq_code_editor)
+ (enabled_if (= %{system} macosx))
+ (modes (native plugin))
+ (libraries logseq_native_code_runtime)
+ ; Dynlink initializes the embedded libraries in this order.
+ (embed_in_plugin_libraries
+   codemirror-ml.unicode
+   codemirror-ml.typed_key
+   codemirror-ml.state
+   codemirror-ml.style-mod
+   codemirror-ml.view
+   codemirror-ml.native
+   codemirror-ml.__private__.language_clock_native
+   codemirror-ml.__private__.weak_identity_map_native
+   codemirror-ml.lezer_common
+   codemirror-ml.lezer_highlight
+   codemirror-ml.lezer_lr
+   codemirror-ml.language
+   codemirror-ml.commands
+   codemirror-ml.merge
+   codemirror-ml.regexp.native
+   codemirror-ml.autocomplete
+   codemirror-ml.lezer_css
+   codemirror-ml.lang-css
+   codemirror-ml.lezer_javascript
+   codemirror-ml.lint
+   codemirror-ml.lang-javascript
+   codemirror-ml.lezer_html
+   codemirror-ml.lang-html
+   codemirror-ml.lang-angular
+   codemirror-ml.lezer_cpp
+   codemirror-ml.lang-cpp
+   codemirror-ml.lezer_go
+   codemirror-ml.lang-go
+   codemirror-ml.lezer_java
+   codemirror-ml.lang-java
+   codemirror-ml.lang-jinja
+   codemirror-ml.lezer_json
+   codemirror-ml.lang-json
+   codemirror-ml.lang-less
+   codemirror-ml.lang-liquid
+   codemirror-ml.lezer_markdown
+   codemirror-ml.lang-markdown
+   codemirror-ml.lezer_php
+   codemirror-ml.lang-php
+   codemirror-ml.lezer_python
+   codemirror-ml.lang-python
+   codemirror-ml.lezer_rust
+   codemirror-ml.lang-rust
+   codemirror-ml.lezer_sass
+   codemirror-ml.lang-sass
+   codemirror-ml.lang-sql
+   codemirror-ml.lang-vue
+   codemirror-ml.lang-wast
+   codemirror-ml.lezer_xml
+   codemirror-ml.lang-xml
+   codemirror-ml.lezer_yaml
+   codemirror-ml.lang-yaml
+   codemirror-ml.language_data
+   codemirror-ml.language_data.builtin
+   codemirror-ml.lang-bash
+   codemirror-ml.lang-clojure
+   codemirror-ml.lang-django-tornado
+   codemirror-ml.lang-handlebars
+   codemirror-ml.lang-lua
+   codemirror-ml.lang-r
+   codemirror-ml.lang-twig
+   logseq-native-modes.streamparser
+   logseq-native-modes.legacy-modes
+   logseq-native-modes.lang-haml-slim
+   logseq-native-modes.stream-language
+   logseq-native-modes.lang-htmlembedded
+   logseq-native-modes
+   logseq_native_code_runtime))

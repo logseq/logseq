@@ -3,6 +3,7 @@ module Lui_text = Host_platform.Text
 open Lui_protocol
 
 let () =
+  Native_code_runtime.install ();
   Option.iter (fun dir -> Host_platform.register_font_directories [dir])
     (Sys.getenv_opt "LOGSEQ_NATIVE_FONT_DIR")
 
@@ -14264,7 +14265,7 @@ let () =
   let tree = Codemirror_ml_language.Language.syntax_tree state in
   let types = Highlight.spans tree source
     |> Array.to_list
-    |> List.filter_map (fun (span : Highlight.span) ->
+    |> List.filter_map (fun (span : Native_code_backend.highlight_span) ->
         match String.sub source span.first (span.last - span.first) with
         | ("str" | "i32" | "u64" | "Option" | "UserType"
           | "Some" | "None" | "Ok" | "Err" | "// None"
@@ -14297,7 +14298,7 @@ let () =
     let tree = Codemirror_ml_language.Language.syntax_tree state in
     Highlight.spans tree source
     |> Array.to_list
-    |> List.filter_map (fun (span : Highlight.span) ->
+    |> List.filter_map (fun (span : Native_code_backend.highlight_span) ->
       if String.sub source span.first (span.last - span.first) = "alpha" then
         Some span.style
       else None)
@@ -14335,7 +14336,7 @@ let () =
     let tree = Codemirror_ml_language.Language.syntax_tree state in
     let styles = Highlight.spans tree source
       |> Array.to_list
-      |> List.filter_map (fun (span : Highlight.span) ->
+      |> List.filter_map (fun (span : Native_code_backend.highlight_span) ->
           let token = String.sub source span.first (span.last - span.first) in
           if List.mem_assoc token expected then Some (token, span.style) else None) in
     check ("Go predeclared-name highlighting in " ^ language) (styles = expected))
@@ -14352,7 +14353,7 @@ let () =
   let tree = Codemirror_ml_language.Language.syntax_tree state in
   let operators = Highlight.spans tree source
     |> Array.to_list
-    |> List.filter_map (fun (span : Highlight.span) ->
+    |> List.filter_map (fun (span : Native_code_backend.highlight_span) ->
         if span.style = "operator" then Some (span.first, span.last) else None) in
   let first_line_break = String.index source '\n' in
   let return_arrow = String.index_from source first_line_break '-' in
@@ -14382,7 +14383,7 @@ let () =
     let tree = Codemirror_ml_language.Language.syntax_tree state in
     let styles = Highlight.spans tree source
       |> Array.to_list
-      |> List.filter_map (fun (span : Highlight.span) ->
+      |> List.filter_map (fun (span : Native_code_backend.highlight_span) ->
            let token = String.sub source span.first (span.last - span.first) in
            match token with
            | "!" when span.last < String.length source && source.[span.last] <> '(' ->

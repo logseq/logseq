@@ -322,13 +322,19 @@ def build(output, lui_source=None, build_root=None):
             run("dylibbundler", "-b", "-cd", "-x", host, "-x", worker,
                 "-d", contents / "Frameworks", "-p", "@executable_path/../Frameworks/")
             frameworks = contents / "Frameworks"
+            code_editor_source = host_build / "default/native/code_editor/logseq_code_editor.cmxs"
+            code_editor = frameworks / code_editor_source.name
+            shutil.copy2(code_editor_source, code_editor)
+            code_editor.chmod(code_editor.stat().st_mode | 0o200)
+            run("strip", "-S", code_editor)
+            run("install_name_tool", "-id", f"@rpath/{code_editor.name}", code_editor)
             runtimes = [path for path in frameworks.glob("libSDL3*.dylib") if not path.is_symlink()]
             if len(runtimes) != 1:
                 raise ValueError("The release must contain exactly one SDL3 runtime")
             alias = frameworks / "libSDL3.dylib"
             if alias != runtimes[0] and not alias.exists():
                 alias.symlink_to(runtimes[0].name)
-            for binary in [host, worker, *frameworks.glob("*.dylib")]:
+            for binary in [host, worker, code_editor, *frameworks.glob("*.dylib")]:
                 dependencies = subprocess.check_output(["otool", "-L", binary], text=True)
                 if "libSDL2" in dependencies:
                     raise ValueError("SDL2 is forbidden in SDL3 native releases")
