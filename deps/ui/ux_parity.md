@@ -1545,6 +1545,27 @@ Clicks on the rightmost rail column collapsed each tested branch in
 signed Cocoa, signed Metal and current Chromium Web. The disclosure
 controls reopened both branches.
 
+### Long page titles in Favorites and Recent (macOS and Web)
+
+The shared title layout now clips and ellipsizes overflowing text,
+reserves 32px for the action area, and lets the title shrink while the
+page icon keeps its width. The section column can shrink to the
+scrollport width, so a long page title cannot widen the Web list.
+
+At 1280 × 960 and 1× with the default 246px sidebar, signed Cocoa
+and Metal laid out the sample title at 394px and reduced the page icon
+to 0px. The title now uses its 185px box, including the action inset,
+and the icon stays 16px wide in both 221px rows. Native row and menu
+trigger bounds are the same across the captures. Changed pixels
+are inside the row in classic and blue light and dark palettes.
+
+In current Chromium Web, the row narrows from 461.8px to 221px and the
+menu trigger returns from x=441.8 to x=201. Chromium master also has
+221px rows and a 185px title box. Its menu trigger uses different
+dimensions. Both native renderers opened each row's menu and
+navigated back to the long-titled page from Recent. Both Web menus
+opened and dismissed with Escape.
+
 ## 1. Intentional / out of scope
 
 | Surface | Difference / scope |

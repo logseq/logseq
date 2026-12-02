@@ -756,15 +756,16 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
                , "display:flex;align-items:center;justify-content:\
                   space-between;height:32px;padding:0 8px;\
                   border-radius:6px" ) ]
-           [ row ~cross:`center ~style_class:"page-icon" ~margin_right:4
+           [ row ~cross:`center ~style_class:"page-icon" ~margin_right:4 ~shrink:0.
                [ Icon_picker.page_icon_el ~size:16. p ]
-           ; text ~style_class:"page-title" ~value:p.Model.page_title
-               ~foreground:"hsl(var(--foreground))"
-               ~font_size:"0.875rem"
-               ~white_space:`nowrap ~text_overflow:`ellipsis ~grow:1.
-               ~line_height:"1.25rem"
-               ~data_attrs:[ ("style", "overflow:hidden;padding-right:32px") ]
-               [] ] ]))
+           ; Ui_components.with_props
+               [ Ui_components.Prop.overflow `hidden
+               ; Ui_components.Prop.padding_right 32 ]
+               (text ~style_class:"page-title" ~value:p.Model.page_title
+                  ~foreground:"hsl(var(--foreground))"
+                  ~font_size:"0.875rem" ~line_height:"1.25rem"
+                  ~white_space:`nowrap ~text_overflow:`ellipsis ~grow:1.
+                  ~min_width:0 []) ] ]))
         (* The menu button is outside the navigation target. *)
         ; Ui_components.with_props
             [ Ui_components.Prop.position `absolute
@@ -1067,7 +1068,7 @@ let contents (ms : Model.t Signal.signal) : t =
     (scroll ~key:"ls-contents" ~grow:1. ~min_height:0 ~orientation:`vertical
        ~accessibility_identifier:"left-sidebar-scroll"
        ~style_class:"sidebar-contents-container"
-       [ column ~key:"ls-groups" ~gap:4
+       [ column ~key:"ls-groups" ~gap:4 ~min_width:0
            [ favorites_group st; recents_group st ] ])))
 
 let menus (ms : Model.t Signal.signal) : t =
