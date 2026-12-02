@@ -1460,6 +1460,21 @@ matching current Web. They previously reached the outer button and
 opened at (945, 80). The icon and label stay at their original positions,
 and right-clicking outside the title row still anchors to the button.
 
+### Right-sidebar disclosure arrow foreground
+
+The sidebar panel arrow uses `--ls-primary-text-color`, matching the Web
+arrow. In the classic light theme, signed Cocoa and Metal change the
+peak RGB from (133, 133, 133) to (155, 153, 149) at idle and from
+(23, 23, 23) to (67, 63, 56) on hover. Both Chromium references show
+those same peak values. The change affects 40 pixels per arrow in both
+the collapsed and expanded states. Classic dark and blue light/dark
+sidebar pixels match before and after. Chromium master uses a different
+blue palette from current Web.
+
+The 16px icon boxes align across platforms. The expanded native glyph's
+topmost visible pixel sits 1px below both Chromium references. Native
+uses a separate downward SVG while Web rotates the right-pointing SVG.
+
 ## 1. Intentional / out of scope
 
 | Surface | Difference / scope |
