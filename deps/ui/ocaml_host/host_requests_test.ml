@@ -486,25 +486,38 @@ let check_named_emoji_title_hit () =
 
 let check_hiccup_title_hit () =
   let prefix = "é猫 FIRST [^note] ROWONE\nBEFORE " in
-  let token = {|[:span "HICCUP"]|} in
   let start = String.length prefix in
-  with_read_title (prefix ^ token ^ " END") (fun store engine title rows ->
-    let row = List.nth rows 1 in
-    let leaf = List.find (fun id -> Lui_store.string_prop store id "text" = Some "HICCUP")
-      (Lui_store.preorder store) in
-    let parent = Option.get (Lui_store.parent store leaf) in
-    let title_rect = Lui_scene.{ x = 20.; y = 10.; w = 400.; h = 48. } in
-    let row_rect = { title_rect with y = 34.; h = 24. } in
-    let rect = { row_rect with x = 96.; w = 62. } in
-    let rect_of id =
-      if id = row then Some row_rect
-      else if id = leaf || id = parent then Some rect
-      else None in
-    let hit x =
-      Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
-        ~node:leaf ~rect ~x ~y:46. in
-    check "Rendered Hiccup edges retain both source token boundaries"
-      (hit 99. = Some start && hit 155. = Some (start + String.length token)))
+  let check_edges first_line suffix =
+    let text = first_line ^ suffix in
+    let token = Printf.sprintf {|[:span "%s"]|} text in
+    with_read_title (prefix ^ token ^ " END") (fun store engine title rows ->
+      let row = List.nth rows 1 in
+      let leaf = List.find (fun id -> Lui_store.string_prop store id "text" = Some text)
+        (Lui_store.preorder store) in
+      let parent = Option.get (Lui_store.parent store leaf) in
+      let title_rect = Lui_scene.{ x = 20.; y = 10.; w = 460.; h = 96. } in
+      let row_rect = { title_rect with y = 34.; h = 60. } in
+      let width, _ = Text_engine.measure_text engine leaf first_line in
+      let rect = { row_rect with x = 96.; w = width +. 1. } in
+      let rect_of id =
+        if id = row then Some row_rect
+        else if id = leaf || id = parent then Some rect
+        else None in
+      let layout, left, top = Text_engine.text_layout engine leaf rect text in
+      let lines = layout.lay_lines in
+      let last = lines.(Array.length lines - 1) in
+      check "Wrapped Hiccup ends to the left of the element midpoint"
+        (suffix = "" || (Array.length lines = 2 && last.ll_line.width < rect.w /. 2.));
+      let hit (line : Lui_text.line_layout) x =
+        let y = top +. line.ll_top +. line.ll_height /. 2. in
+        Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
+          ~node:leaf ~rect ~x ~y in
+      check "Rendered Hiccup edges retain both source token boundaries"
+        (hit lines.(0) (left +. 0.5) = Some start
+         && hit last (left +. last.ll_line.width -. 0.5)
+            = Some (start + String.length token))) in
+  check_edges "HICCUP" "";
+  check_edges "HICCUP HICCUP HICCUP" " Z"
 
 let () =
   if Host_platform.is_macos then begin

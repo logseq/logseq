@@ -1180,9 +1180,22 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
               read_offset id Render_inline.read_source_atomic_end_attr with
         | Some start, Some stop ->
             Option.bind (rect_of id) (fun (r : Lui_scene.rect) ->
-              if x >= r.x && x < r.x +. r.w && y >= r.y && y < r.y +. r.h then
-                Some (if x < r.x +. r.w /. 2. then start else stop)
-              else None)
+              if x < r.x || x >= r.x +. r.w || y < r.y || y >= r.y +. r.h then None
+              else
+                let before_midpoint = x < r.x +. r.w /. 2. in
+                let leading =
+                  match Lui_store.string_prop store node "text" with
+                  | Some text when text <> "" ->
+                      let layout = input_layout t node rect text in
+                      if Array.length layout.shaped.lay_lines < 2 then before_midpoint
+                      else
+                        (* A short final row can end left of the box midpoint.
+                           Use the grapheme position across the wrapped text. *)
+                        let breaks = layout.shaped.lay_breaks in
+                        let midpoint = breaks.(Array.length breaks / 2) in
+                        input_hit t layout ~pan:0. ~x ~y < midpoint
+                  | _ -> before_midpoint in
+                Some (if leading then start else stop))
         | _ -> Option.bind (Lui_store.parent store id) atomic_element_hit in
     let explicit_rows =
       match Lui_store.child_ids store title with
