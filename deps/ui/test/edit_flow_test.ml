@@ -3443,14 +3443,18 @@ let test_zoom_structure_boundary (h : host) =
 
 (* Native closest returns a shallow row. Only the original hit retains
    the outer container, so asking that row for data-cid loses its scope. *)
-let native_drag_event ~scope ~uuid ~pending ~buttons ~x ~y =
+let native_drag_event ~scope ~uuid ~content_left ~pending ~buttons ~x ~y =
   let base = Ui_services.dom_body () in
   let container = { base with Ui_services.attr =
       (fun name -> if name = "data-cid" then Some scope else None) } in
+  let content = { base with Ui_services.rect =
+      (fun () -> content_left, 0., 200., 24.);
+    rect_pending = (fun () -> !pending) } in
   let row = { base with Ui_services.closest = (fun _ -> None);
     attr = (function "data-blockid" -> Some uuid | "data-editable" -> Some "true" | _ -> None);
     rect = (fun () -> if !pending then 0., 0., 0., 0. else 0., 0., 200., 24.);
-    rect_pending = (fun () -> !pending) } in
+    rect_pending = (fun () -> !pending);
+    query = (function ".block-content" -> Some content | _ -> None) } in
   let hit = { base with Ui_services.closest = (function
       | ".ls-block" | ".bullet-container" -> Some row
       | "[data-cid]" -> Some container
@@ -3474,10 +3478,10 @@ let test_native_drag_rect_reply (h : host) =
   Editor_keys.drag_reset ();
   A.select_single_in ~scope:"main" "rect-source";
   Editor_keys.arm_drag (native_drag_event ~scope:"main" ~uuid:"rect-source"
-    ~pending:(ref false) ~buttons:1 ~x:0. ~y:0.);
+    ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:0. ~y:0.);
   let pending = ref true in
   Editor_keys.on_native_pointermove (native_drag_event ~scope:"main" ~uuid:"rect-target"
-    ~pending ~buttons:1 ~x:20. ~y:6.);
+    ~content_left:0. ~pending ~buttons:1 ~x:20. ~y:6.);
   check "active drag has no target while row measurement is pending"
     (match S.drag () with Some drag -> drag.S.target = None | None -> false);
   pending := false;
@@ -3503,10 +3507,10 @@ let test_native_drag_release_uses_last_preview (h : host) =
   ops := [];
   A.select_single_in ~scope:"main" "release-source";
   Editor_keys.arm_drag (native_drag_event ~scope:"main" ~uuid:"release-source"
-    ~pending:(ref false) ~buttons:1 ~x:0. ~y:0.);
+    ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:0. ~y:0.);
   let measured = ref false in
   Editor_keys.on_native_pointermove (native_drag_event ~scope:"main" ~uuid:"release-target"
-    ~pending:measured ~buttons:1 ~x:20. ~y:20.);
+    ~content_left:0. ~pending:measured ~buttons:1 ~x:20. ~y:20.);
   check "sibling drag preview is active before release"
     (match S.drag () with
      | Some { S.target = Some (target, Block_drag.Sibling); _ } ->
@@ -3514,11 +3518,34 @@ let test_native_drag_release_uses_last_preview (h : host) =
      | _ -> false);
   measured := true;
   Editor_keys.on_native_pointerup (native_drag_event ~scope:"main" ~uuid:"release-target"
-    ~pending:measured ~buttons:0 ~x:20. ~y:20.);
+    ~content_left:0. ~pending:measured ~buttons:0 ~x:20. ~y:20.);
   let* () = h.wait_ms 25 in
   let* () = settle h 40 in
   check "release with stale row geometry still drops the last visible preview"
     (!ops = [ Ops.move_blocks [ "release-source" ] "release-target" ~sibling:true ]);
+  Editor_keys.drag_reset ();
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_native_drag_zone_uses_content_left (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "content-target" "target";
+                 Test_check.block "content-source" "source" ];
+  reset_editor ();
+  Editor_keys.drag_reset ();
+  A.select_single_in ~scope:"main" "content-source";
+  Editor_keys.arm_drag (native_drag_event ~scope:"main" ~uuid:"content-source"
+    ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:0. ~y:0.);
+  let measured = ref true in
+  Editor_keys.on_native_pointermove (native_drag_event ~scope:"main" ~uuid:"content-target"
+    ~content_left:44. ~pending:measured ~buttons:1 ~x:56. ~y:20.);
+  measured := false;
+  Editor_keys.on_native_node_rect ();
+  check "native drop nesting is measured from block content left"
+    (match S.drag () with
+     | Some { S.target = Some (target, Block_drag.Sibling); _ } ->
+         target.S.uuid = "content-target"
+     | _ -> false);
   Editor_keys.drag_reset ();
   reset_editor ();
   Js.Promise.resolve ()
@@ -3542,9 +3569,9 @@ let test_native_drag_scoped_drop (h : host) =
         else worker.Worker_client.invoke_fn name args) };
   A.select_single_in ~scope:"main" "scoped-source";
   Editor_keys.arm_drag (native_drag_event ~scope:"main" ~uuid:"scoped-source"
-    ~pending:(ref false) ~buttons:1 ~x:0. ~y:0.);
+    ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:0. ~y:0.);
   let move = native_drag_event ~scope:"sidebar" ~uuid:"scoped-target"
-      ~pending:(ref false) ~buttons:1 ~x:20. ~y:6. in
+      ~content_left:0. ~pending:(ref false) ~buttons:1 ~x:20. ~y:6. in
   Editor_keys.on_native_pointermove move;
   check "duplicate UUID target keeps the sidebar owner and its first-row Top zone"
     (match S.drag () with
@@ -4215,6 +4242,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_zoom_structure_boundary h in
   let* () = test_native_drag_rect_reply h in
   let* () = test_native_drag_release_uses_last_preview h in
+  let* () = test_native_drag_zone_uses_content_left h in
   let* () = test_native_drag_scoped_drop h in
   let* () = test_drag_selection_state h in
   let* () = test_drop_top_owner h in

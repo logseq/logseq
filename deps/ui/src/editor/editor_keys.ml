@@ -2238,10 +2238,25 @@ let native_drag_target ev (src : S.drag_owner) =
         match el.Ui_services.attr "data-blockid" with
         | Some t when A.can_drop_dragged_block src.S.uuid t ->
             let pending = el.Ui_services.rect_pending () in
-            let left, top, width, height = el.Ui_services.rect () in
-            if pending || width <= 0. || height <= 0.
-            then None, pending
+            let row_left, top, width, height = el.Ui_services.rect () in
+            let content = el.Ui_services.query ".block-content" in
+            let content_pending =
+              match content with
+              | Some content -> content.Ui_services.rect_pending ()
+              | None -> false
+            in
+            if pending || content_pending || width <= 0. || height <= 0.
+            then None, pending || content_pending
             else
+              let left =
+                (* Match the web path: indentation starts at the text
+                   content, not at the row's bullet gutter. *)
+                match content with
+                | Some content ->
+                    let content_left, _, _, _ = content.Ui_services.rect () in
+                    content_left
+                | None -> row_left
+              in
               (* Native closest returns a shallow ancestor. The original
                  hit still owns the complete data-cid container chain. *)
               let scope = A.scope_of_el hit in
