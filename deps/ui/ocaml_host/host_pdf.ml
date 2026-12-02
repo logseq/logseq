@@ -129,6 +129,7 @@ let selection_across_pages_json = with_selection_across_pages select_across_page
 (* PDFium supplies ordinary matches. Find only ranges that cross one of its
    discretionary hyphens and return the original character indices. *)
 let find_pdfium_wraps ~query ~match_case =
+  let is_space = function 0x20 | 0xd | 0xa | 0xa0 -> true | _ -> false in
   let lower u =
     if match_case then u
     else
@@ -137,15 +138,18 @@ let find_pdfium_wraps ~query ~match_case =
       | _ -> u
   in
   let pattern = lazy (
-    let query = Str.global_replace (Str.regexp " +") " " query in
     let encoded = Buffer.create (String.length query) in
-    let rec encode offset =
+    let rec encode offset after_space =
       if offset < String.length query then (
         let decoded = String.get_utf_8_uchar query offset in
-        Buffer.add_utf_8_uchar encoded (lower (Uchar.utf_decode_uchar decoded));
-        encode (offset + Uchar.utf_decode_length decoded))
+        let u = Uchar.utf_decode_uchar decoded in
+        let space = is_space (Uchar.to_int u) in
+        if space then (
+          if not after_space then Buffer.add_char encoded ' '
+        ) else Buffer.add_utf_8_uchar encoded (lower u);
+        encode (offset + Uchar.utf_decode_length decoded) space)
     in
-    encode 0;
+    encode 0 false;
     let query = Buffer.contents encoded in
     Str.regexp_string query, String.length query
   ) in
@@ -164,9 +168,9 @@ let find_pdfium_wraps ~query ~match_case =
           | -1 ->
               wraps := Buffer.length text :: !wraps;
               encode (i + 1) after_space
-          | 0x20 | 0xd | 0xa | 0xa0 when after_space -> encode (i + 1) true
+          | cp when after_space && is_space cp -> encode (i + 1) true
           | cp ->
-              let space = cp = 0x20 || cp = 0xd || cp = 0xa || cp = 0xa0 in
+              let space = is_space cp in
               let cp, next =
                 if cp >= 0xd800 && cp < 0xdc00 && i + 1 < count then
                   let low = chars.(i + 1) in
