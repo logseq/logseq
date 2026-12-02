@@ -1962,7 +1962,7 @@ let () =
     if not (Host_webviews.keyboard_media_control webviews id action) then
       Host_media.keyboard_control id action);
   Asset_dom.on_native_media_mute := (fun id source action on_muted ->
-    if Asset_dom.macos_webview_media ~is_video:false source then
+    if Asset_dom.macos_webview_audio source then
       Host_webviews.mute_audio_control webviews id source action on_muted
     else
       Option.iter on_muted (Host_media.mute_control id source action));

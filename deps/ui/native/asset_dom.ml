@@ -487,9 +487,12 @@ let local_video_path ~extension source =
 let local_webm_path = local_video_path ~extension:".webm"
 let local_mp4_path = local_video_path ~extension:".mp4"
 
+let macos_webview_audio source =
+  macos_webview_media ~is_video:false source || Option.is_some (local_webm_path source)
+
 let media_uses_webview ~is_video source =
   if is_video then http_media_url source || Option.is_some (local_webm_path source)
-  else (Sys.win32 && http_media_url source) || macos_webview_media ~is_video source
+  else (Sys.win32 && http_media_url source) || macos_webview_audio source
 
 let windows_media_path source =
   if String.length source >= 3 && source.[1] = ':'
@@ -555,9 +558,9 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_fallback
             && not (media_uses_webview ~is_video source))
         || (Sys.win32 && Option.is_some (windows_media_path source)))
   in
-  let local_webview = using_local_webview || (is_video && Option.is_some (local_webm_path source)) in
+  let local_webview = using_local_webview || Option.is_some (local_webm_path source) in
   let remote_webview = macos_webview_media ~is_video source in
-  let webview_audio = remote_webview && not is_video in
+  let webview_audio = not is_video && macos_webview_audio source in
   let local_controls = local_webview || (has_native_controls && not (macos_http_media source)) in
   let controls_disabled = Signal.state context.Lui_ui.ui_scheduler false in
   let media_node = ref 0 in
@@ -1148,7 +1151,9 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
                     clicked := Some node;
                     node)) ])
          end
-         else if audio_extension ext then
+         else if audio_extension ext
+                 || (ext = "webm" && Str_util.starts_with b.Model.block_title "Audio-"
+                     && Option.is_some (local_webm_path source)) then
            let label = if b.Model.block_title = "" then file else b.Model.block_title in
            media_player ~uuid ~source ~label ~is_video:false b
          else if video_extension ext then
