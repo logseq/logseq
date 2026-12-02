@@ -46,17 +46,22 @@ type ctx =
 (* When the "add property" dialog creates a text/url value block it also
    marks the row for immediate editing — the next render shows the
    editor already open (cljs enters block editing right away). *)
-let pending_edit : (string * string * string) option ref = ref None
+let pending_edit : (string option * string * string * string) option ref = ref None
 
-let set_pending_edit ~block_uuid ~ident ~value_uuid =
-  pending_edit := Some (block_uuid, ident, value_uuid)
+let set_pending_edit ?owner_key ~block_uuid ~ident ~value_uuid () =
+  pending_edit := Some (owner_key, block_uuid, ident, value_uuid)
 
-let take_pending_edit ~block_uuid ~ident ~value_uuid =
+let has_pending_edit ~owner_key ~block_uuid ~ident ~value_uuid =
   match !pending_edit with
-  | Some (u, i, v) when u = block_uuid && i = ident && value_uuid = Some v ->
-      pending_edit := None;
-      true
-  | _ -> false
+  | Some (owner, u, i, v) ->
+      (owner = None || owner = Some owner_key)
+      && u = block_uuid && i = ident && value_uuid = Some v
+  | None -> false
+
+let take_pending_edit ~owner_key ~block_uuid ~ident ~value_uuid =
+  let matched = has_pending_edit ~owner_key ~block_uuid ~ident ~value_uuid in
+  if matched then pending_edit := None;
+  matched
 
 (* The row whose inline editor is open and its in-progress buffer.
    Persists across refresh_all re-renders like cljs' edit-block state
@@ -648,7 +653,8 @@ let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ctx row : t =
   in
   let editing =
     Signal.state sched
-      ((take_pending_edit ~block_uuid:ctx.block_uuid ~ident ~value_uuid:(D.ref_uuid value)
+      ((take_pending_edit ~owner_key:ctx.owner_key ~block_uuid:ctx.block_uuid
+          ~ident ~value_uuid:(D.ref_uuid value)
         || has_active_edit ctx row)
        && Editor_state.editing () = None)
   in
@@ -756,41 +762,50 @@ let text_edit_cell ?(jump_target = true) ctx row : t =
     | None when not !creating ->
         creating := true;
         let uuid = Ui_services.env_random_uuid () in
+        (* The write refreshes the property areas before it resolves. *)
+        set_pending_edit ~owner_key:ctx.owner_key ~block_uuid:ctx.block_uuid
+          ~ident ~value_uuid:uuid ();
         ignore ((let* _ = D.create_property_text_block ~block_uuid:ctx.block_uuid
                     ~ident ~title:initial ~new_block_id:uuid () in
-          if alive () then begin
-            set_pending_edit ~block_uuid:ctx.block_uuid ~ident ~value_uuid:uuid;
-            S.refresh_all ()
-          end;
           Js.Promise.resolve ())
           |> Js.Promise.catch (fun error ->
             creating := false;
+            ignore (take_pending_edit ~owner_key:ctx.owner_key
+              ~block_uuid:ctx.block_uuid ~ident ~value_uuid:(Some uuid));
             Ui_services.log_error ("Property editor activation failed", error);
             Js.Promise.resolve ()))
     | None -> ()
   in
-  let pending = take_pending_edit ~block_uuid:ctx.block_uuid ~ident ~value_uuid:uuid in
+  let activate_pending () =
+    if alive () && take_pending_edit ~owner_key:ctx.owner_key
+        ~block_uuid:ctx.block_uuid ~ident ~value_uuid:uuid then activate ()
+  in
   (* Appear can land after the next keystroke (draft surfaces mount
      before Appear). Schedule activate immediately when the dialog
      handed us a pending edit so the caret reaches the value cell
      before the user types — on_appear remains as a fallback. *)
-  (if pending then
+  (if has_pending_edit ~owner_key:ctx.owner_key
+      ~block_uuid:ctx.block_uuid ~ident ~value_uuid:uuid then
      ignore
-       (Ui_services.timers_timeout
-          (fun () -> if alive () then activate ()) 0));
+       (Ui_services.timers_timeout activate_pending 0));
   (column ~gap:0 ~grow:1. ~min_width:0
-     ~on_appear:(fun _ -> if pending then activate ())
+     ~on_appear:(fun _ -> activate_pending ())
      [ reactive (fun target ->
          match uuid, target with
          | Some uuid, Some (editing_uuid, editing_scope)
            when editing_uuid = uuid && editing_scope = scope ->
              Editor_surface.mount uuid scope
          | _ ->
+             let label =
+               if initial = "" && ident = D.description_ident then
+                 I18n.t "property/add-description"
+               else initial
+             in
              Jump_state.target ~enabled:jump_target
                ~key:("value-" ^ ctx.owner_key ^ "-" ^ ident)
                ~owner:ctx.jump_owner ~activate
                (value_button ~data_attrs:["data-field-editor-scope", scope]
-                  ~text:initial ~on_press:(fun _ -> activate ()) ()))
+                  ~text:label ~on_press:(fun _ -> activate ()) ()))
          (Editor_state.editing_target_sig ()) ]))
 
 let checkbox_view ?(jump_target = true) ctx row : t =

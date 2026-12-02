@@ -3395,13 +3395,21 @@ let () =
     | "input" | "textarea" | "search-field" -> true
     | _ -> false
   in
+  let overlay_editor_escape key mods =
+    let overlay = Ui.overlay_top ui in
+    let focused = Ui.focused ui in
+    key = Input.Escape && overlay <> 0 && Ui.open_menu ui = 0
+    && not (mods.Input.ctrl || mods.meta || mods.alt || mods.shift)
+    && Lui_store.kind store focused = "extension:logseq-editor"
+    && Lui_query.is_desc store focused overlay
+  in
   let shared_keydown_first key mods =
     if Keyboard_capture.active ()
        || (Ui.ime ui).Lui_ime.marked_text <> ""
     then false
     (* The palette handles Return and stepped Escape before the native
        text field's Submit and the dialog's Dismiss defaults. *)
-    else if cmdk_activation key then true
+    else if cmdk_activation key || overlay_editor_escape key mods then true
     else if mods.Input.ctrl || mods.Input.meta || mods.Input.alt
        || block_context_menu_editable_focus ()
     then false
@@ -3535,6 +3543,10 @@ let () =
     begin
       let prevented = if down && not recording && block_editor && not windows_shift_delete
       then begin
+        (* The focused inline editor gets Escape before its dialog can
+           dismiss. Keep repeats of the same physical key with the editor. *)
+        if before_default && overlay_editor_escape key mods then
+          Hashtbl.replace overlay_key_releases key ();
         dbg "editor key %s" key_name;
         (* The Windows text-editing default for Alt+Backspace is Undo.
            Keep the physical key in the document event for custom bindings. *)

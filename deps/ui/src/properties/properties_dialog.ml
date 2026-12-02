@@ -157,7 +157,7 @@ let add_empty_text_block d prop =
   let value_uuid = Ui_services.env_random_uuid () in
   let title = if is_many prop then "" else
     Option.fold ~none:"" ~some:D.ref_title (D.getf prop "logseq.property/default-value") in
-  V.set_pending_edit ~block_uuid:owner ~ident ~value_uuid;
+  V.set_pending_edit ~block_uuid:owner ~ident ~value_uuid ();
   (let* _ = for_owners d (fun block_uuid ->
     D.create_property_text_block ~block_uuid ~ident
       ~title ~new_block_id:(if block_uuid=owner then value_uuid else Ui_services.env_random_uuid ()) ())
