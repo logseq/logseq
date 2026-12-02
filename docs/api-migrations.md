@@ -1,5 +1,11 @@
 # Plugin API Migrations
 
+## All Graphs row activation during a cloud download
+
+Activating a graph name in All Graphs leaves the current view in place while
+a cloud graph download is active. For example, to switch to a local graph
+or a cloud graph with a local copy, activate its row after the download ends.
+
 ## Cloud graph list worker request
 
 `thread-api/db-sync-list-remote-graphs` accepts `[app-state, sync-config]`

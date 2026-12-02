@@ -84,6 +84,12 @@ let selector ~remove (ms : Model.t Signal.signal) : t = Lui_elements.scoped (fun
               repos)) ms (Signal.value query) (Signal.value chosen) ]
     ]))
 
+(* Master keeps All Graphs row activation paused until a download finishes. *)
+let download_in_progress () =
+  match !Graphs_ops.active_transfer with
+  | Some (Graphs_ops.Downloading _) -> true
+  | _ -> false
+
 (* cljs repo.cljs repo-item row *)
 let graph_row repo : t =
  Lui_elements.scoped (fun ctx ->
@@ -118,7 +124,8 @@ let graph_row repo : t =
                   ; ("aria-label", "logseq/graphs/" ^ short_name repo) ]
                 ~value:(short_name repo)
                 ~on_press:(fun _ ->
-                  ignore (Graphs_ops.navigate_journal repo))
+                  if not (download_in_progress ()) then
+                    ignore (Graphs_ops.navigate_journal repo))
                 []
             ; reactive (function
                 | Some (Graphs_ops.Uploading selected) when selected = repo ->
@@ -229,11 +236,11 @@ let remote_row ({name; uuid; e2ee; role; ready} : Graphs_ops.remote_graph) : t =
                 ~on_press:(fun _ ->
                   (* cljs: clicking a merged remote row with a local
                      root switches instead of re-downloading *)
-                  let repo = Graph.full_graph_name name in
-                  if List.mem repo (Graphs_ops.repos ()) then
-                    ignore (Graphs_ops.navigate_journal repo)
-                  else if ready && Option.is_none !Graphs_ops.active_transfer then
-                    ignore (Graphs_ops.download_remote ~name ~uuid ~e2ee))
+                  if not (download_in_progress ()) then
+                    if List.mem local_repo (Graphs_ops.repos ()) then
+                      ignore (Graphs_ops.navigate_journal local_repo)
+                    else if ready && Option.is_none !Graphs_ops.active_transfer then
+                      ignore (Graphs_ops.download_remote ~name ~uuid ~e2ee))
                 []
             ; (* cljs repos-cp: strong.px-1 > ui/icon lock (e2ee) |
                  cloud for every remote row *)
