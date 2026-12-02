@@ -470,6 +470,11 @@ let macos_webview_media ~is_video source =
   Platform.is_mac () && http_media_url source
   && (is_video || not (cleartext_macos_audio source))
 
+let local_media_source source =
+  (String.length source > 7 && String.starts_with ~prefix:"file://" source)
+  || String.starts_with ~prefix:"/" source
+  || not (String.contains source ':')
+
 let local_video_path ~extension source =
   if not (Platform.is_mac () && Str_util.starts_with_ci source "file://") then None
   else
@@ -540,12 +545,11 @@ let video_extension ext =
   List.mem (String.lowercase_ascii ext)
     [ "mp4"; "webm"; "mov"; "flv"; "avi"; "mkv" ]
 
+let media_width (b : Model.block) video =
+  Option.value b.Model.block_asset_resize ~default:(if video then 480 else 320)
+
 let media_props (b : Model.block) video =
-  let width =
-    match b.Model.block_asset_resize with
-    | Some resize -> resize
-    | None -> if video then 480 else 320
-  in
+  let width = media_width b video in
   let height =
     if video then
       match b.Model.block_asset_width, b.Model.block_asset_height with
@@ -556,6 +560,77 @@ let media_props (b : Model.block) video =
   in
   [ "width", Lui_protocol.StringValue (Printf.sprintf "%dpx" width)
   ; "height", Lui_protocol.StringValue (Printf.sprintf "%dpx" height) ]
+
+(* The native host positions modal surfaces. Width and height viewport
+   properties size a dialog while preserving that placement. *)
+let viewport_modal_cover (elem : Lui_elements.t) : Lui_elements.t =
+ Lui_elements.custom (fun context parent ->
+  let node = Lui_elements.mount context ?parent elem in
+  Lui_ui.width_viewport context node 1.;
+  Lui_ui.height_viewport context node 1.;
+  node)
+
+let video_fullscreen_key = "native-video-fullscreen"
+let video_fullscreen_surface = "native-video-fullscreen-surface"
+
+let close_video_fullscreen () =
+  Properties_state.remove_view_overlay video_fullscreen_key
+
+let media_transport_button ~key ~label ?disabled_signal ?autofocus control media =
+  Lui_elements.button ~key ~variant:`ghost ~padding:0 ~text:"" ~label
+    (* The player paints its error message inside the transport. *)
+    ~style:(Lui_elements.Slot_style.make ~disabled_opacity:1. ())
+    ?disabled_signal ?autofocus
+    ~on_press:(fun () -> control `Toggle)
+    ~on_navigate:(fun navigation -> control (`Navigate navigation))
+    [ media ]
+
+let native_media_controls ?width base controls =
+  Lui_elements.overlay ?width
+    [ Lui_elements.box ~key:"player" [ base ]
+    ; Lui_elements.align `bottom_trailing controls ]
+
+let video_fullscreen_button ?disabled_signal ~exit on_press =
+  let label =
+    if exit then I18n.t "asset/exit-fullscreen" else I18n.t "asset/enter-fullscreen"
+  in
+  Lui_elements.icon_button ~key:"fullscreen" ~variant:`ghost ~size:`icon
+    ~width:28 ~height:28 ~padding:0 ~margin_right:6 ~margin_bottom:4
+    ~label ~tooltip:label ?disabled_signal
+    ~foreground:"#fff" ~background:"rgba(255,255,255,0.14)"
+    ~icon:(`app (if exit then "minimize" else "maximize")) ~on_press []
+
+let open_video_fullscreen ~id ~source ~label ~mute =
+  let surface =
+    Lui_elements.box ~accessibility_identifier:video_fullscreen_surface
+      [ Logseq_el.el ~key:"fullscreen-video" ~tag:"video"
+          ~ext_props:
+            [ "presentation-source-id", Lui_protocol.IntValue id
+            ; "presentation-source", Lui_protocol.StringValue source
+            ; "mute-control", Lui_protocol.BoolValue true
+            ; "fullscreen-control", Lui_protocol.BoolValue true
+            ; "width-viewport", Lui_protocol.FloatValue 1.
+            ; "height-viewport", Lui_protocol.FloatValue 1. ] [] ]
+  in
+  let control action = !on_native_media_control id action in
+  let base = media_transport_button ~key:"fullscreen-transport" ~label
+      ~autofocus:true control surface in
+  let view = Lui_elements.custom (fun context parent ->
+    let dialog = Lui_elements.mount context ?parent
+      (viewport_modal_cover
+         (Lui_elements.dialog ~key:video_fullscreen_key
+            ~background:"#000" ~border_width:0 ~corner_radius:0 ~padding:0
+            ~on_dismiss:(fun _ -> close_video_fullscreen ())
+            [ native_media_controls base
+                (Lui_elements.row ~gap:4
+                   [ mute; video_fullscreen_button ~exit:true close_video_fullscreen ]) ]))
+    in
+    (* Centered dialogs normally leave a horizontal viewport gutter. *)
+    Lui_ui.min_width_viewport context dialog 1.;
+    dialog)
+  in
+  ignore (Properties_state.push_view_overlay_ctxfree ~key:video_fullscreen_key
+            ~view ~on_escape:(fun () -> ()))
 
 let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_fallback
     : Lui_elements.t =
@@ -576,6 +651,9 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
         || ((Platform.is_mac () || context.Lui_ui.ui_profile.profile_os = LinuxOS)
             && not uses_webview)
         || (Sys.win32 && Option.is_some (windows_media_path source)))
+  in
+  let has_fullscreen =
+    is_video && has_native_controls && Platform.is_mac () && local_media_source source
   in
   let local_webview = using_local_webview || local_webm in
   let webkit_controls = webkit_audio || webkit_video in
@@ -602,6 +680,7 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
         ~ext_props:(("src", Lui_protocol.StringValue source)
                     :: ("http-webm-audio", Lui_protocol.BoolValue http_webm_audio)
                     :: ("mute-control", Lui_protocol.BoolValue has_native_controls)
+                    :: ("fullscreen-control", Lui_protocol.BoolValue has_fullscreen)
                     :: (fallback @ media_props b is_video))
         [])
     in
@@ -647,14 +726,9 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
     if has_native_controls || local_webview || webkit_controls then
       let control action = !on_native_media_control (live_media_node ()) action in
       let controls_key = if is_video then "vd-controls-" else "au-controls-" in
-      Lui_elements.button ~key:(controls_key ^ uuid)
-        ~variant:`ghost ~padding:0 ~text:"" ~label
-        (* The player paints its error message inside the transport. *)
-        ~style:(Lui_elements.Slot_style.make ~disabled_opacity:1. ())
+      media_transport_button ~key:(controls_key ^ uuid) ~label
         ~disabled_signal:(Signal.value controls_disabled)
-        ~on_press:(fun () -> control `Toggle)
-        ~on_navigate:(fun navigation -> control (`Navigate navigation))
-        [ media ]
+        control media
     else media
   in
   if has_native_controls || webkit_mute then
@@ -685,19 +759,19 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
         end;
         mute `Read (if webkit_mute then Runtime.signal_set else Signal.set)
       end);
-    let label muted =
+    let mute_label muted =
       I18n.t (if muted then "asset/unmute" else "asset/mute")
     in
     let button =
       Ui_parts.string_prop Lui_protocol.AccessibilityLabel
-        ~value:(reactive label (Signal.value muted))
+        ~value:(reactive mute_label (Signal.value muted))
         (Lui_elements.icon_button ~key:"mute" ~variant:`ghost ~size:`icon
         ~width:28 ~height:28 ~padding:0
         ?margin_right:(if webkit_mute then None else Some 6)
         ?margin_bottom:(if webkit_mute then None else Some 4)
-        ~label:(label false)
+        ~label:(mute_label false)
         ~disabled_signal:(Signal.value controls_disabled)
-        ~tooltip:(reactive label (Signal.value muted))
+        ~tooltip:(reactive mute_label (Signal.value muted))
         ?foreground:(if webkit_mute then None else Some "#fff")
         ?background:(if webkit_mute then None else Some "rgba(255,255,255,0.14)")
         ~icon:(reactive
@@ -709,10 +783,15 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
     let controls =
       if webkit_mute then
         Lui_elements.row ~cross:`center ~gap:6 ~flex_wrap:`wrap [ base; button ]
-      else
-        Lui_elements.overlay
-          [ Lui_elements.box ~key:"player" [ base ]
-          ; Lui_elements.align `bottom_trailing button ]
+      else if has_fullscreen then
+        let fullscreen =
+          video_fullscreen_button ~exit:false
+            ~disabled_signal:(Signal.value controls_disabled)
+            (fun () -> open_video_fullscreen ~id:(live_media_node ()) ~source ~label ~mute:button)
+        in
+        native_media_controls ~width:(media_width b is_video)
+          base (Lui_elements.row ~gap:4 [ button; fullscreen ])
+      else native_media_controls base button
     in
     Lui_elements.mount context ?parent controls
   else Lui_elements.mount context ?parent base)
@@ -813,17 +892,6 @@ let zoom_lightbox_by_wheel ~capture_anchor delta =
   match !lightbox_wheel_handler with
   | Some zoom when delta <> 0. -> zoom ~capture_anchor delta; true
   | _ -> false
-
-(* Modal surfaces are positioned by the native host, so the generic
-   viewport_cover adapter's fixed/inset properties are invalid on a
-   dialog. Width/height viewport props still size the surface to the
-   window while the host centers it. *)
-let viewport_modal_cover (elem : Lui_elements.t) : Lui_elements.t =
- Lui_elements.custom (fun context parent ->
-  let node = Lui_elements.mount context ?parent elem in
-  Lui_ui.width_viewport context node 1.;
-  Lui_ui.height_viewport context node 1.;
-  node)
 
 (* The native DOM snapshot exposes each mounted image and its source. *)
 let lightbox_images selector =

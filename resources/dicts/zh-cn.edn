@@ -92,6 +92,8 @@
  :asset/downloading "下载中"
  :asset/drop-hint "拖放文件到此处，或点击选择文件"
  :asset/edit-title "编辑附件"
+ :asset/enter-fullscreen "视频全屏"
+ :asset/exit-fullscreen "退出视频全屏"
  :asset/external-url-label "附件外部链接："
  :asset/file-extension-placeholder "例如：mp3"
  :asset/import-file-warning "无法导入 {1}。该文件不可访问，或该路径下没有普通文件。"
