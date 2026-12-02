@@ -1,5 +1,12 @@
 # Plugin API Migrations
 
+## All Graphs cloud refresh availability
+
+The cloud Refresh button stays disabled while the current account's cloud
+list is loading. For example, opening All Graphs with cached cloud rows
+keeps Refresh disabled until the automatic request finishes, including
+when the request fails.
+
 ## All Graphs upload action availability
 
 All Graphs updates the local upload action when the login session or current

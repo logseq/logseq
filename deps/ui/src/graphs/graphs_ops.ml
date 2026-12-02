@@ -100,10 +100,21 @@ type remote_graph =
 
 let remote_cache : (unit ref * remote_graph list) option ref = ref None
 let remote_views : remote_graph list Signal.state list ref = ref []
+let remote_requests : (unit ref * int ref) option ref = ref None
+let remote_loading_views : bool Signal.state list ref = ref []
 
 let same_session session = function
   | Some current -> session == current
   | None -> false
+
+let remote_loading () =
+  match !remote_requests with
+  | Some (owner, _) -> same_session owner (Rtc_flows.graph_session ())
+  | None -> false
+
+let set_remote_loading loading =
+  List.iter (fun state -> Signal.set state loading) !remote_loading_views;
+  Runtime.flush ()
 
 let remote_graphs () =
   match !remote_cache with
@@ -122,6 +133,11 @@ let reconcile_remote_session () =
        publish_remote_graphs ();
        Runtime.flush ()
    | _ -> ());
+  (match !remote_requests with
+   | Some (owner, _) when not (same_session owner session) ->
+       remote_requests := None;
+       set_remote_loading false
+   | _ -> ());
   session
 
 let () = Rtc_flows.on_auth_changed := (fun () -> ignore (reconcile_remote_session ()))
@@ -138,6 +154,13 @@ let remote_graphs_signal (ctx : Lui_ui.ui_context) =
     remote_views := List.filter (fun view -> view != state) !remote_views);
   Signal.value state
 
+let remote_loading_signal (ctx : Lui_ui.ui_context) =
+  let state = Signal.state ctx.ui_scheduler (remote_loading ()) in
+  remote_loading_views := state :: !remote_loading_views;
+  Signal.on_dispose ctx.ui_scope (fun () ->
+    remote_loading_views := List.filter (fun view -> view != state) !remote_loading_views);
+  Signal.value state
+
 let list_remote_graphs () =
   (* the sync server rejects list-remote-graphs without a token — skip
      the request entirely when logged out and keep the local list *)
@@ -145,8 +168,21 @@ let list_remote_graphs () =
   | None -> Js.Promise.resolve []
   | Some session ->
     let session_current () = same_session session (reconcile_remote_session ()) in
-    (let* w = Rtc_ops.list_remote_graphs () in
-     if not (session_current ()) then Js.Promise.resolve [] else
+    let pending =
+      match !remote_requests with
+      | Some (_, pending) -> incr pending; pending
+      | None ->
+          let pending = ref 1 in
+          remote_requests := Some (session, pending);
+          set_remote_loading true;
+          pending
+    in
+    let request =
+      try Rtc_ops.list_remote_graphs () with error -> Js.Promise.reject error
+    in
+    let* graphs =
+      (let* w = request in
+       if not (session_current ()) then Js.Promise.resolve [] else
        let entries =
          match w with
          | Wire.Array xs | Wire.List xs -> xs
@@ -174,9 +210,17 @@ let list_remote_graphs () =
            entries in
        set_remote_graphs graphs;
        Js.Promise.resolve graphs)
-    |> Js.Promise.catch (fun error ->
-         Ui_services.log_error ("list-remote-graphs failed", error);
-         Js.Promise.resolve (if session_current () then remote_graphs () else []))
+      |> Js.Promise.catch (fun error ->
+           Ui_services.log_error ("list-remote-graphs failed", error);
+           Js.Promise.resolve (if session_current () then remote_graphs () else []))
+    in
+    decr pending;
+    (match !remote_requests with
+     | Some (_, current) when current == pending && !pending = 0 ->
+         remote_requests := None;
+         set_remote_loading false
+     | _ -> ());
+    Js.Promise.resolve graphs
 
 let removable_from repo local_repos =
   not (is_demo repo) || List.exists (( <> ) repo) local_repos
@@ -201,11 +245,11 @@ let () =
         !on_repos_changed ();
         Js.Promise.resolve ()))
 
-let refresh () =
+let refresh ?(notify = true) () =
   let* rs = Graph.list_graphs () in
   Runtime.send (Action.Repos_loaded rs);
   Runtime.flush ();
-  !on_repos_changed ();
+  if notify then !on_repos_changed ();
   Js.Promise.resolve rs
 
 (* cljs state/add-repo! — the worker broadcasts add-repo when a remote
