@@ -2078,11 +2078,17 @@ CAMLprim value logseq_native_software_begin(value id_v, value dimensions) {
     logseq_set_window_data(window, logseq_software_key, surface);
   }
   if (surface->w != w || surface->h != h || surface->rows != rows) {
+    int count = (h + rows - 1) / rows;
+    LogseqSoftwareBand *bands = calloc(count, sizeof(*bands));
+    if (!bands) caml_raise_out_of_memory();
+    /* Layer ordering during resize must also be free of implicit actions. */
+    Class transaction = objc_getClass("CATransaction");
+    ((void (*)(Class, SEL))objc_msgSend)(transaction, sel_registerName("begin"));
+    ((void (*)(Class, SEL, int))objc_msgSend)(transaction, sel_registerName("setDisableActions:"), 1);
     logseq_software_clear(surface);
     surface->w = w; surface->h = h; surface->rows = rows;
-    surface->count = (h + rows - 1) / rows;
-    surface->bands = calloc(surface->count, sizeof(LogseqSoftwareBand));
-    if (!surface->bands) caml_raise_out_of_memory();
+    surface->count = count;
+    surface->bands = bands;
     id root = ((id (*)(id, SEL))objc_msgSend)(surface->view, sel_registerName("layer"));
     for (int i=0; i<surface->count; i++) {
       for (int part=0; part<5; part++) {
@@ -2091,6 +2097,7 @@ CAMLprim value logseq_native_software_begin(value id_v, value dimensions) {
         surface->bands[i].layers[part] = layer;
       }
     }
+    ((void (*)(Class, SEL))objc_msgSend)(transaction, sel_registerName("commit"));
   }
   objc_autoreleasePoolPop(pool);
   CAMLreturn(Val_unit);
