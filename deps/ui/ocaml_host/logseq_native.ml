@@ -2341,6 +2341,10 @@ let () =
     | _ -> None
   in
   let handle_input input =
+    (match input with
+     | Input.Button_down (_, _, Input.Left, _, _) ->
+         Native_embed.with_entry_lock Editor_keys.cancel_pending_vertical
+     | _ -> ());
     let editor_actions=match input with
       | Input.Move _ when Option.is_none editor_pointer.drag -> None
       | Input.Move _ | Input.Button_down _ | Input.Button_up _ ->

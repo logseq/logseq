@@ -35,6 +35,7 @@ type conduit =
   ; selection_rects : int * int -> rect list
   ; offset_at : x:int -> y:int -> int option (* px -> byte off *)
   ; line_ranges : unit -> (int * int) list (* visual lines as [lo, hi) *)
+  ; async_measurement : bool
   ; set_input_focus : bool -> unit
   }
 
@@ -43,6 +44,7 @@ let no_conduit =
   ; selection_rects = (fun _ -> [])
   ; offset_at = (fun ~x:_ ~y:_ -> None)
   ; line_ranges = (fun () -> [])
+  ; async_measurement = false
   ; set_input_focus = (fun _ -> ())
   }
 

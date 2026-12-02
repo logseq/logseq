@@ -278,7 +278,7 @@ let title_editor (page : Model.page) : t =
     ; indent = (fun () -> ())
     ; outdent = (fun () -> ())
     ; cancel = (fun () -> ignore (commit ~select:true ()))
-    ; focused = (fun _ -> ())
+    ; focused = (fun b -> S.focused_block := (if b then Some uuid else None))
     ; menu = (fun _ -> ()) }
   in
   let read_model () = Runtime.signal_get model_st in
@@ -313,7 +313,8 @@ let title_editor (page : Model.page) : t =
     { Edit_view.read_model
     ; update_model = (fun update ->
         placing_click := false;
-        update_model (fun _ -> update)) }
+        update_model (fun _ -> update))
+    ; input = on_input }
   in
   let id = "editor-edit-block-" ^ uuid in
   if Lui_ui.host ctx = Lui_protocol.GenericHost then begin

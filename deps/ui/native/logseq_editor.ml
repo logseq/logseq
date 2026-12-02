@@ -354,6 +354,7 @@ let conduit block_id : Edit_input.conduit option =
           | Some (r, ep) when ep = epoch_of block_id && r.ch > 0 ->
               Some { Edit_input.x = r.cx; y = r.cy; w = 0; h = r.ch }
           | _ -> None)
+    ; async_measurement = true
     ; selection_rects =
         (fun (first,last) ->
           if not (request_geometry block_id "selection-rects"
