@@ -129,6 +129,7 @@ module Accessibility = struct
         (link_actions ());
       Lui_ax_linux.set_text_editor bridge (editor ());
       let current = Lui_ax_linux.focused bridge in
+      let focused = focused () in
       if focused = 0 then begin
         if Option.is_some current then Lui_ax_linux.clear_focus bridge
       end else if current <> Some focused then

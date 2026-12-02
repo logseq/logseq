@@ -6,6 +6,9 @@ While a native SDL modal is open, the Linux AT-SPI tree exposes the active
 dialog and its owned popovers. Background controls return after dismissal.
 For example, the main Logseq toolbar leaves the AT-SPI tree while Settings
 is open, and its controls are available again when Settings closes.
+If a modal opens without a focused control, AT-SPI first reports the
+dialog as focused. In Settings, the first Tab then moves focus to General
+in the usual keyboard order.
 
 ## macOS modal accessibility
 
