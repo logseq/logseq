@@ -17,6 +17,17 @@ let load_generation = ref 0
 
 type panel_bounds = { top : int; width : int; height : int }
 type pager_layout = { top : int; right : int; page_count : int }
+type toolbar_layout = { node_id : int; positions : (string * (float * float)) list }
+
+let toolbar_button_size = 28
+
+let toolbar_actions =
+  [ "zoom-out", "pdf/zoom-out"
+  ; "zoom-in", "pdf/zoom-in"
+  ; "auto-fit", "pdf/auto-fit"
+  ; "search", "pdf/search"
+  ]
+
 type finder = {
   draft : string;
   match_case : bool;
@@ -47,6 +58,7 @@ type view =
   ; page : int
   ; page_request : int
   ; pager_layout : pager_layout option
+  ; toolbar_layout : toolbar_layout option
   ; scale : string
   ; ref_hl : (string * int) option
   ; panel : panel
@@ -60,6 +72,7 @@ let view_sig : view option Signal.state option ref = ref None
    the app. Passwords never travel through extension props or host events. *)
 let needs_password = ref (fun _ _ -> false)
 let forget_unlocked = ref (fun _ -> ())
+let activate_toolbar_action = ref (fun ~node_id:(_ : int) ~instance:(_ : int) (_ : string) -> ())
 let password_prompt = ref None
 
 let highlight_jump_serial = ref 0
@@ -711,7 +724,7 @@ let metadata_order =
 let events =
   "pdf-close pdf-hl-add pdf-hl-area pdf-hl-del pdf-hl-color \
    pdf-hl-ref pdf-hl-link pdf-annots pdf-page pdf-scroll-page pdf-scale pdf-flag \
-   pdf-mode pdf-popout pdf-metadata pdf-panel pdf-panel-bounds pdf-panel-escape pdf-panel-outside pdf-pager-layout \
+   pdf-mode pdf-popout pdf-metadata pdf-panel pdf-panel-bounds pdf-panel-escape pdf-panel-outside pdf-toolbar-layout \
    pdf-find-previous pdf-find-result"
 
 let on_dom_event name payload =
@@ -802,14 +815,25 @@ let on_dom_event name payload =
       match jnum j "page" with
       | Some n -> persist_page (int_of_float n)
       | None -> ())
-  | "pdf-pager-layout" ->
+  | "pdf-toolbar-layout" ->
       let pager_layout =
         match jnum j "top", jnum j "right", jnum j "pageCount" with
         | Some top, Some right, Some count when count >= 1. ->
             Some { top = int_of_float top; right = int_of_float right; page_count = int_of_float count }
         | _ -> None
       in
-      update_view (fun v -> { v with pager_layout })
+      let positions =
+        List.filter_map
+          (fun entry ->
+            match jstr entry "name", jnum entry "top", jnum entry "right" with
+            | Some name, Some top, Some right -> Some (name, (top, right))
+            | _ -> None)
+          (jarr j "actions")
+      in
+      let toolbar_layout =
+        Option.map (fun id -> { node_id = int_of_float id; positions }) (jnum j "nodeId")
+      in
+      update_view (fun v -> { v with pager_layout; toolbar_layout })
   | "pdf-scroll-page" ->
       (match get_view (), jnum j "pageRequest", jnum j "page" with
        | Some v, Some request, Some page when request = float v.page_request ->
@@ -914,6 +938,7 @@ let load_view (a : Model.pdf_asset) =
             ; page
             ; page_request = 0
             ; pager_layout = None
+            ; toolbar_layout = None
             ; scale
             ; ref_hl
             ; panel = Closed
@@ -985,7 +1010,41 @@ let pager_el source : Lui_elements.t =
   let page_version v = v.instance, v.page, v.page_request in
   let draft_for v = function
     | Some (version, input) when version = page_version v -> Some input
-    | _ -> None
+  | _ -> None
+
+let toolbar_position name view =
+  Option.bind view (fun view ->
+    Option.bind view.toolbar_layout (fun layout -> List.assoc_opt name layout.positions))
+
+let toolbar_button source (name, label_key) =
+  let open Lui_elements in
+  let position view = toolbar_position name view in
+  let inset coordinate view =
+    Option.fold ~none:0. ~some:coordinate (position view)
+  in
+  let on_press () =
+    match get_view () with
+    | Some { repo; instance; toolbar_layout = Some layout; _ }
+      when repo = Runtime.repo () && List.mem_assoc name layout.positions ->
+        !activate_toolbar_action ~node_id:layout.node_id ~instance name
+    | _ -> ()
+  in
+  let label = I18n.t label_key in
+  if_ ~test:(reactive (fun view -> Option.is_some (position view)) source)
+    (Ui_components.with_props
+       [ Ui_components.Prop.position `absolute
+       (* The canvas owns pointer gestures and paints the icon. *)
+       ; Ui_components.Prop.pointer_enabled false ]
+       (Ui_parts.float_prop Lui_protocol.InsetTop
+          ~value:(reactive (inset fst) source)
+          (Ui_parts.float_prop Lui_protocol.InsetRight
+             ~value:(reactive (inset snd) source)
+             (button ~key:name ~accessibility_identifier:("native-pdf-action-" ^ name)
+                ~text:"" ~variant:`ghost ~label ~width:toolbar_button_size
+                ~height:toolbar_button_size ~padding:0 ~border_width:0
+                ~corner_radius:6 ~background:"transparent"
+                ~style:(Slot_style.make ~focus_shadow:"inset 0 0 0 1px var(--lx-gray-11, #71717a)" ())
+                ~on_press []))))
   in
   let input_node = ref 0 in
   let select_page _ =
@@ -1240,15 +1299,16 @@ let viewer_el ~toolbar_left : Lui_elements.t =
             | _ -> `Closed
           in
           Lui_elements.overlay ~key:"pdf-viewer" ~grow:1.
-            [ Lui_elements.column ~grow:1. [ canvas ]
-            ; Lui_elements.if_ ~test:(reactive (fun view -> Option.is_some (pager_layout_of_view view)) view_s)
+            ([ Lui_elements.column ~grow:1. [ canvas ] ]
+             @ List.map (toolbar_button view_s) toolbar_actions
+             @ [ Lui_elements.if_ ~test:(reactive (fun view -> Option.is_some (pager_layout_of_view view)) view_s)
                 (pager_el view_s)
             ; reactive ~equal:(fun before after -> panel_shape before = panel_shape after) (fun view -> match panel_shape view with
                 | `Closed -> Lui_elements.spacer ~height:0 []
                 | `Finder -> finder_el view_s
                 | `Outline bookmarks -> outline_el view_s bookmarks)
                 view_s
-            ]) (asset_signal context)))
+               ])) (asset_signal context)))
 
 let container_el ~key ~id ~toolbar_left : Lui_elements.t =
   Lui_elements.scoped (fun context ->
