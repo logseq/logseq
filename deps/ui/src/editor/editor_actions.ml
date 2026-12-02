@@ -2683,7 +2683,7 @@ let write_selection_copy ?(capture = fun () -> ()) ~plain ~cut () =
           (fun () -> S.clipboard := None))
       else
         let data = block_clipboard ~repo:(Runtime.repo ()) ~cut blocks in
-        let written = Ui_services.clipboard_write_blocks data in
+        let written = Ui_services.clipboard_write_blocks ~cut data in
         ignore (Ui_task.bind (after_clipboard_write ~current written ignore) (fun () ->
           Ui_task.bind data (fun content ->
               if current () then (
