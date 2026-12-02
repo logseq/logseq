@@ -15002,6 +15002,38 @@ let () =
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
+  let source = {|% 😀 -spec
+-module(demo).
+-export_type([id/0]).
+-type id() :: integer().
+-opaque user() :: {id(), binary()}.
+-spec identity(id()) -> id().
+identity(Id) -> {Id, "-spec", ?MODULE}.|} in
+  let expected =
+    ["% 😀 -spec", "comment"; "-module", "attribute"; "-export_type", "def";
+     "-type", "def"; "-opaque", "def"; "-spec", "def"; "\"-spec\"", "string";
+     "?MODULE", "variable-2"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source
+      |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          let token = String.sub source span.first (span.last - span.first) in
+          if List.mem_assoc token expected || span.style = "def" then
+            Some (token, span.style)
+          else None) in
+    check ("Erlang type directive highlighting in " ^ language ^ ": "
+           ^ String.concat ", " (List.map (fun (token, style) -> token ^ "=" ^ style) styles))
+      (styles = expected))
+    ["Erlang", source; "Markdown", "```erlang\n" ^ source ^ "\n```"];
+  print_endline "native Erlang type directive highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
   let alpha_styles language source =
     let state = State.Editor_state.create
         ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
