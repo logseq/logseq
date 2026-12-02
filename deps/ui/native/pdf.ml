@@ -56,6 +56,12 @@ type view =
 
 let view_sig : view option Signal.state option ref = ref None
 
+(* The self-drawn host installs these in-process callbacks before mounting
+   the app. Passwords never travel through extension props or host events. *)
+let needs_password = ref (fun _ _ -> false)
+let forget_unlocked = ref (fun _ -> ())
+let password_prompt = ref None
+
 let highlight_jump_serial = ref 0
 
 let highlight_jump hl =
@@ -71,6 +77,15 @@ let get_view () =
   | None -> None
 
 let set_view v =
+  if Option.is_none v then begin
+    let pending = !password_prompt in
+    password_prompt := None;
+    Option.iter (fun submit ->
+      match (Dialogs_state.value ()).prompt with
+      | Some prompt when prompt.on_submit == submit -> Dialogs_state.close_prompt ()
+      | _ -> ()) pending;
+    Option.iter (fun view -> !forget_unlocked view.asset.pdf_url) (get_view ())
+  end;
   match !view_sig with
   | Some s -> Runtime.signal_set s v
   | None -> ()
@@ -861,36 +876,60 @@ let load_view (a : Model.pdf_asset) =
      let* image_paths =
        if current () then image_paths_of hls else Js.Promise.resolve []
      in
-     if current () then (
-     Pdf_state.set_hls hls;
-     let highlight = !Pdf_state.ref_hl in
-     Pdf_state.ref_hl := None;
-     let ref_hl = Option.bind highlight highlight_jump in
-     let launch_page = popout_page () in
-     let page =
-       match highlight with
-       | Some hl -> hl.hl_page
-       | None -> (
-           match launch_page with
-           | Some page when popout_mode () && page > 0 -> page
-           | _ -> Option.value page_opt ~default:1)
+     let show_view () =
+       Pdf_state.set_hls hls;
+       let highlight = !Pdf_state.ref_hl in
+       Pdf_state.ref_hl := None;
+       let ref_hl = Option.bind highlight highlight_jump in
+       let launch_page = popout_page () in
+       let page =
+         match highlight with
+         | Some hl -> hl.hl_page
+         | None -> (
+             match launch_page with
+             | Some page when popout_mode () && page > 0 -> page
+             | _ -> Option.value page_opt ~default:1)
+       in
+       set_view
+         (Some
+            { asset = a
+            ; repo
+            ; instance = generation
+            ; hls
+            ; image_paths
+            ; page
+            ; page_request = 0
+            ; pager_layout = None
+            ; scale
+            ; ref_hl
+            ; panel = Closed
+            ; command = None
+            ; rev = 0
+            })
      in
-     set_view
-       (Some
-          { asset = a
-          ; repo
-          ; instance = generation
-          ; hls
-          ; image_paths
-          ; page
-          ; page_request = 0
-          ; pager_layout = None
-          ; scale
-          ; ref_hl
-          ; panel = Closed
-          ; command = None
-          ; rev = 0
-          }));
+     let rec open_or_prompt password =
+       if current () then
+         if !needs_password a.pdf_url password then begin
+           let submit password =
+             password_prompt := None;
+             Dialogs_state.close_prompt ();
+             open_or_prompt (Some password)
+           in
+           password_prompt := Some submit;
+           Dialogs_state.prompt ~secure:true
+             ~title:(I18n.t "pdf/password-required")
+             ~desc:(I18n.t "pdf/password-protected-desc")
+             ~on_dismiss:(fun () ->
+               if Option.exists (fun pending -> pending == submit) !password_prompt then begin
+                 password_prompt := None;
+                 if current () then
+                   if popout_mode () then request_window_close ()
+                   else Pdf_state.set_current None
+               end)
+             ~on_submit:submit ()
+         end else show_view ()
+     in
+     open_or_prompt None;
      Js.Promise.resolve ())
 
 let refresh_generation = ref 0
@@ -1170,7 +1209,7 @@ let viewer_el ~toolbar_left : Lui_elements.t =
           let attrs = Logseq_el.own context (Signal.map2 (fun view left ->
               let fields = match view with
                 | Some v -> attrs_of_view v
-                | None -> [ "path", a.Model.pdf_url ]
+                | None -> []
               in
               Lui_protocol.StringValue
                 (Logseq_el.attrs_json (("toolbar_left", string_of_int left) :: fields)))

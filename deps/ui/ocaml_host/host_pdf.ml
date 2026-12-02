@@ -7,7 +7,9 @@ type box = float * float * float * float
 type destination = int * float * float
 type bookmark = { title : string; destination : destination option; children : bookmark list }
 
-external open_document : string -> document = "logseq_pdf_open"
+type open_result = Opened of document | Password_required | Unavailable
+
+external open_document : string -> string option -> open_result = "logseq_pdf_open"
 external close_document : document -> unit = "logseq_pdf_close"
 external count_pages : document -> int = "logseq_pdf_page_count"
 external size_of_page : document -> int -> float * float = "logseq_pdf_page_size"
@@ -17,7 +19,7 @@ external find_page : document -> int -> string -> bool -> box list list = "logse
 external read_outline : document -> bookmark list = "logseq_pdf_outline"
 external read_metadata : document -> (string * string) list = "logseq_pdf_metadata"
 
-type entry = { document : document; mutable refs : int }
+type entry = { document : document; unlocked : bool }
 
 let mutex = Mutex.create ()
 let documents : (string, entry) Hashtbl.t = Hashtbl.create 8
@@ -27,21 +29,38 @@ let path_of_url_or_path path =
     Platform_native.file_uri_path (Uri.of_string path)
   else path
 
-let with_document path f =
+let with_cache path f =
   let path = path_of_url_or_path path in
   Mutex.lock mutex;
-  Fun.protect ~finally:(fun () -> Mutex.unlock mutex) (fun () ->
-    let entry =
-      match Hashtbl.find_opt documents path with
-      | Some entry -> entry
-      | None ->
-          let document = open_document path in
-          if document = Nativeint.zero then invalid_arg ("PDF document is unavailable: " ^ path);
-          let entry = { document; refs = 0 } in
-          Hashtbl.replace documents path entry;
-          entry
-    in
-    f entry.document)
+  Fun.protect ~finally:(fun () -> Mutex.unlock mutex) (fun () -> f path)
+
+let open_cached path password =
+  match Hashtbl.find_opt documents path with
+  | Some entry -> Opened entry.document
+  | None ->
+      let result = open_document path password in
+      (match result with
+       | Opened document ->
+           Hashtbl.add documents path { document; unlocked = Option.is_some password }
+       | Password_required | Unavailable -> ());
+      result
+
+let needs_password path password =
+  with_cache path (fun path -> open_cached path password = Password_required)
+
+let forget_unlocked path =
+  with_cache path (fun path ->
+    match Hashtbl.find_opt documents path with
+    | Some { document; unlocked = true } ->
+        Hashtbl.remove documents path;
+        close_document document
+    | _ -> ())
+
+let with_document path f =
+  with_cache path (fun path ->
+    match open_cached path None with
+    | Opened document -> f document
+    | Password_required | Unavailable -> invalid_arg ("PDF document is unavailable: " ^ path))
 
 let page_count path = with_document path count_pages
 let metadata path = with_document path read_metadata
