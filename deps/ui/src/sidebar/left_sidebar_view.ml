@@ -350,28 +350,23 @@ let repos_menu st (ms : Model.t Signal.signal) : t =
   Lui_elements.scoped (fun ctx ->
   let transfer = Graphs_ops.transfer_signal ~scheduler:ctx.ui_scheduler in
   let remote_graphs = Graphs_ops.remote_graphs_signal ctx in
-  let refreshing = Signal.state ctx.ui_scheduler false in
-  let refreshing_signal = Signal.value refreshing in
+  let loading = Graphs_ops.remote_loading_signal ctx in
   let refresh () =
-    if not (Runtime.signal_get refreshing) then (
-      Runtime.signal_set refreshing true;
-      Ui_effect.task ~scope:ctx.ui_scope
-        (Subs_state.task_of_promise (Graphs_ops.list_remote_graphs ()))
-        ~ok:(fun _ -> Runtime.signal_set refreshing false)
-        ~error:(fun _ -> Runtime.signal_set refreshing false))
+    if not (Graphs_ops.remote_loading ()) then
+      ignore (Graphs_ops.list_remote_graphs ())
   in
   refresh ();
   let refresh_label = I18n.t "graph/refresh-remote-graphs" in
   let refresh_button =
     Ui_components.button ~key:"refresh-remote-graphs" ~variant:`ghost ~size:`sm
       ~width:24 ~height:24 ~padding:4 ~text:"" ~label:refresh_label ~tooltip:refresh_label
-      ~disabled:(reactive Fun.id refreshing_signal)
+      ~disabled:(reactive Fun.id loading)
       ~on_press:(fun _ -> refresh ())
       [ reactive
           (fun pending ->
             if pending then spinner ~width:16 ~height:16 []
             else icon_ "refresh")
-          refreshing_signal ]
+          loading ]
   in
   Ui_components.menu_surface (popover ~key:"repos-menu" ~target:(Anchor { side = `below; source = Parent;
                                                           align = `start; offset = 0.; align_offset = (-4.) })
