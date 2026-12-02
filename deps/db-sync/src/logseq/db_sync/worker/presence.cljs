@@ -63,6 +63,13 @@
   [^js self ^js ws]
   (get @(presence* self) ws))
 
+(defn editing-block-for-user
+  [^js self user-id]
+  (some (fn [user]
+          (when (= user-id (:user-id user))
+            (:editing-block-uuid user)))
+        (vals @(presence* self))))
+
 (defn remove-presence!
   [^js self ^js ws]
   (swap! (presence* self) dissoc ws))

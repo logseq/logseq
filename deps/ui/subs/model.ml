@@ -201,6 +201,7 @@ type rtc_user =
   { ru_uuid : string (* user/uuid *)
   ; ru_name : string (* user/name *)
   ; ru_email : string option (* user/email *)
+  ; ru_editing_block : string option (* user/editing-block-uuid *)
   }
 
 type rtc =
@@ -210,6 +211,7 @@ type rtc =
   ; rtc_local_tx : int option
   ; rtc_remote_tx : int option
   ; rtc_pending_local : int (* unpushed-block-update-count *)
+  ; rtc_failed_local : int
   ; rtc_pending_asset : int
   ; rtc_pending_server : int
   ; rtc_online_users : rtc_user list (* online-users *)

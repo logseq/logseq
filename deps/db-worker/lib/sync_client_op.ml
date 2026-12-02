@@ -30,6 +30,9 @@ let client_ops_sql =
 let pending_index_sql =
   "create index if not exists idx_client_ops_pending_created on client_ops(kind, pending, created_at, id)"
 
+let failed_index_sql =
+  "create index if not exists idx_client_ops_failed on client_ops(id) where kind = 'tx' and failed = 1"
+
 let asset_index_sql =
   "create index if not exists idx_client_ops_asset_uuid on client_ops(kind, asset_uuid)"
 
@@ -60,6 +63,7 @@ let ensure_schema (db : Sqlite.db) =
         Sqlite.exec db ~sql:client_ops_sql ~bind:[||];
         Sqlite.exec db ~sql:sync_conflicts_sql ~bind:[||];
         Sqlite.exec db ~sql:pending_index_sql ~bind:[||];
+        Sqlite.exec db ~sql:failed_index_sql ~bind:[||];
         Sqlite.exec db ~sql:asset_index_sql ~bind:[||];
         Sqlite.exec db ~sql:sync_conflicts_index_sql ~bind:[||]);
     schema_ready_dbs := db :: !schema_ready_dbs
@@ -254,6 +258,11 @@ let adjust_pending_local_tx_count repo delta =
      count query already includes a just-upserted row *)
   let base = Option.value (Worker_state.pending_local_tx_count repo) ~default:0 in
   Worker_state.set_pending_local_tx_count repo (max 0 (base + delta))
+
+let get_failed_local_tx_count repo =
+  match row (store repo) "select count(*) from client_ops where kind = 'tx' and failed = 1" [] with
+  | Some r -> col_int r 0
+  | None -> 0
 
 (* cljs (exists? js/process) — any non-browser runtime (node daemon,
    native binary) counts as an RTC-capable context *)

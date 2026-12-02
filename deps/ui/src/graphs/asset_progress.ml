@@ -14,6 +14,26 @@ type t =
   }
 
 let table : (string, (string, t) Hashtbl.t) Hashtbl.t = Hashtbl.create 4
+let revision = ref None
+
+let signal ~scheduler =
+  let state =
+    match !revision with
+    | Some state -> state
+    | None ->
+        let state = Signal.state scheduler 0 in
+        revision := Some state;
+        state
+  in
+  Signal.value state
+
+let find repo asset_id =
+  Option.bind (Hashtbl.find_opt table repo)
+    (fun per_repo -> Hashtbl.find_opt per_repo asset_id)
+
+let fraction p =
+  if p.ap_total <= 0 then None
+  else Some (min 1. (float_of_int p.ap_loaded /. float_of_int p.ap_total))
 
 let note ~repo ~asset_id ~direction ~loaded ~total =
   let per_repo =
@@ -24,10 +44,12 @@ let note ~repo ~asset_id ~direction ~loaded ~total =
         Hashtbl.replace table repo t;
         t
   in
-  Hashtbl.replace per_repo asset_id { ap_id = asset_id
-                                    ; ap_direction = direction
-                                    ; ap_loaded = loaded
-                                    ; ap_total = total }
+  if loaded = total then Hashtbl.remove per_repo asset_id
+  else Hashtbl.replace per_repo asset_id { ap_id = asset_id
+                                        ; ap_direction = direction
+                                        ; ap_loaded = loaded
+                                        ; ap_total = total };
+  Option.iter (fun state -> Signal.update state succ) !revision
 
 (* cljs asset-transfer-counts: distinct assets still in flight
    (loaded != total) per direction — returns (uploads, downloads) *)

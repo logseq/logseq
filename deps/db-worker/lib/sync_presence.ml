@@ -17,6 +17,7 @@ let sync_counts ~get_missing_asset_upload_files ~latest_remote_tx
   | None -> None
   | Some _ ->
       let pending_local = Sync_client_op.get_pending_local_tx_count repo in
+      let failed_local = Sync_client_op.get_failed_local_tx_count repo in
       let pending_asset = Sync_client_op.get_unpushed_asset_ops_count repo in
       let missing_files = get_missing_asset_upload_files repo in
       let local_tx = Sync_client_op.get_local_tx repo in
@@ -53,6 +54,7 @@ let sync_counts ~get_missing_asset_upload_files ~latest_remote_tx
            [ Wire.Keyword "repo", Wire.String repo
            ; Wire.Keyword "graph-id", str_or_nil graph_uuid
            ; Wire.Keyword "pending-local", Wire.Int pending_local
+           ; Wire.Keyword "failed-local", Wire.Int failed_local
            ; Wire.Keyword "pending-asset", Wire.Int pending_asset
            ; Wire.Keyword "missing-asset-upload-files", Wire.Array missing_files
            ; Wire.Keyword "pending-server", int_or_nil pending_server
@@ -64,6 +66,17 @@ let sync_counts ~get_missing_asset_upload_files ~latest_remote_tx
            ; Wire.Keyword "last-error", last_error ])
 
 let normalize_online_users (users : Wire.t list) : Wire.t list =
+  (* Different sessions can report the same user. An idle session must
+     not hide the editing block from an active session in the snapshot. *)
+  let editing_blocks = Hashtbl.create 8 in
+  List.iter
+    (fun u ->
+      match Wire.get "user-id" u, Wire.get "editing-block-uuid" u with
+      | Some (Wire.String id), Some (Wire.String uuid)
+        when uuid <> "" && not (Hashtbl.mem editing_blocks id) ->
+          Hashtbl.add editing_blocks id uuid
+      | _ -> ())
+    users;
   users
   |> List.filter_map (fun u ->
          match Wire.get "user-id" u with
@@ -91,7 +104,13 @@ let normalize_online_users (users : Wire.t list) : Wire.t list =
                    base @ [ (Wire.Keyword "user/email", Wire.String e) ]
                | _ -> base
              in
-             Some (Wire.Map base)
+             let fields =
+               match Hashtbl.find_opt editing_blocks user_id with
+               | Some uuid ->
+                   (Wire.Keyword "user/editing-block-uuid", Wire.String uuid) :: base
+               | _ -> base
+             in
+             Some (Wire.Map fields)
          | _ -> None)
   |> Sync_state.distinct_by (fun u ->
          match Wire.get "user/uuid" u with
@@ -119,6 +138,7 @@ let rtc_state_payload ~sync_counts (client : Sync_state.client) : Wire.t =
     ; Wire.Keyword "online-users", Wire.Array !(client.online_users)
     ; Wire.Keyword "unpushed-block-update-count"
     , (match get "pending-local" with Wire.Int n -> Wire.Int n | _ -> Wire.Int 0)
+    ; Wire.Keyword "failed-local-ops-count", get "failed-local"
     ; Wire.Keyword "pending-asset-ops-count"
     , (match get "pending-asset" with Wire.Int n -> Wire.Int n | _ -> Wire.Int 0)
     ; Wire.Keyword "missing-asset-upload-files", Wire.Array missing_files

@@ -74,7 +74,9 @@ let dispatch kind payload =
           Toast.show ?key:t.Model.toast_key ?duration:t.toast_duration ~kind:t.toast_kind
             t.toast_text
       | None -> ())
-  | "sync-db-changes" -> Subs.on_db_changes payload
+  | "sync-db-changes" ->
+      Subs.on_db_changes payload;
+      if Ui_services.env_native_block_controls () then Asset_dom.retry_pending ()
   | "rtc-sync-state" -> (
       let rtc = Decode.rtc_of_wire payload in
       match !last_rtc with
@@ -98,13 +100,16 @@ let dispatch kind payload =
       with
       | Some repo, Some asset_id, Some progress -> (
           match
-            ( Wire.map_get_string progress "direction"
+            ( Option.bind (Wire.get progress "direction") (function
+                | Wire.Keyword d | Wire.String d -> Some d
+                | _ -> None)
             , Wire.map_get_int progress "loaded"
             , Wire.map_get_int progress "total" )
           with
           | Some direction, Some loaded, Some total ->
               Asset_progress.note ~repo ~asset_id ~direction
-                ~loaded ~total
+                ~loaded ~total;
+              Runtime.flush ()
           | _ -> ())
       | _ -> ())
   | "db-worker/ui-request" -> Ui_requests.handle payload

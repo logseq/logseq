@@ -95,6 +95,98 @@ let username () =
 let email () = jwt_claim "email"
 let user_uuid () = jwt_claim "sub"
 
+let online_collaborators users =
+  let self = user_uuid () in
+  let seen = Hashtbl.create 8 in
+  List.filter
+    (fun (user : Model.rtc_user) ->
+      if Some user.ru_uuid = self || Hashtbl.mem seen user.ru_uuid then false
+      else (Hashtbl.add seen user.ru_uuid (); true))
+    users
+
+module Block_editors = Map.Make (String)
+
+let block_editors = ref None
+
+let editor_for_block ctx uuid =
+  match !block_editors with
+  | None -> Signal.constant ctx.Lui_ui.ui_scheduler None
+  | Some editors ->
+      Logseq_el.own ctx
+        (Signal.map (Block_editors.find_opt uuid) editors)
+
+let bind_editor_presence (ctx : Lui_ui.ui_context) ms =
+  Editor_state.ensure ctx;
+  let users =
+    Logseq_el.own ctx
+      (Signal.map (fun (m : Model.t) ->
+         match m.rtc with Some r when r.rtc_lock -> r.rtc_online_users | _ -> []) ms)
+  in
+  let editors =
+    Logseq_el.own ctx
+      (Signal.map (fun users ->
+         let current_user = user_uuid () in
+         List.fold_left
+           (fun editors (user : Model.rtc_user) ->
+             match user.ru_editing_block with
+             | Some uuid when current_user <> Some user.ru_uuid
+                              && not (Block_editors.mem uuid editors) ->
+                 Block_editors.add uuid user editors
+             | _ -> editors)
+           Block_editors.empty users)
+         (Logseq_el.own ctx (Signal.cutoff ( = ) users)))
+  in
+  block_editors := Some editors;
+  let sent = ref None in
+  let presence =
+    Signal.map2 (fun target (m : Model.t) ->
+        let graph =
+          match m.repo, m.rtc with
+          | Some repo, Some r when r.rtc_lock ->
+              let self = user_uuid () in
+              let has_collaborator =
+                List.exists (fun (user : Model.rtc_user) -> Some user.ru_uuid <> self)
+                  r.rtc_online_users
+              in
+              Some (repo, has_collaborator)
+          | _ -> None
+        in
+        graph, Option.map fst target)
+      (Editor_state.editing_target_sig ()) ms
+  in
+  let subscription =
+    Signal.subscribe ~emit_initial:true presence (fun (graph, block) ->
+        let next =
+          match graph, block with
+          | Some (repo, true), Some uuid -> Some (repo, uuid)
+          | _ -> None
+        in
+        if !sent <> next then begin
+          let previous = !sent in
+          sent := next;
+          let payload =
+            match next, previous, graph with
+            | Some (_, uuid), _, _ -> Some (Wire.String uuid)
+            | None, Some (repo, _), Some (active, _) when repo = active -> Some Wire.Nil
+            | _ -> None
+          in
+          Option.iter
+            (fun payload ->
+              ignore
+                (Runtime.invoke1 "thread-api/db-sync-update-presence" payload
+                 |> Js.Promise.catch (fun e ->
+                     Ui_services.log_error ("Could not update editing presence", e);
+                     Js.Promise.resolve Wire.Nil)))
+            payload
+        end)
+  in
+  Signal.on_dispose ctx.ui_scope (fun () ->
+      (match !block_editors with
+       | Some current when current == editors -> block_editors := None
+       | _ -> ());
+      Signal.dispose_subscription subscription;
+      Signal.dispose_signal presence)
+
 (* cljs user.cljs rtc-group? — dev build, a custom sync server, or a
    cognito group from {team, rtc_2025_07_10} *)
 let rtc_group () =
@@ -142,6 +234,20 @@ let download_log : Wire.t option ref = ref None
 let upload_log : Wire.t option ref = ref None
 let misc_log : Wire.t option ref = ref None
 
+let transfer_logs = ref ([], [])
+let log_revision = ref None
+
+let log_signal ~scheduler =
+  let state =
+    match !log_revision with
+    | Some state -> state
+    | None ->
+        let state = Signal.state scheduler 0 in
+        log_revision := Some state;
+        state
+  in
+  Signal.value state
+
 (* created-at of the latest rtc.log/push-local-update — feeds the
    indicator details popover's last-synced row (cljs misc-logs scan) *)
 let last_sync_ms : int64 option ref = ref None
@@ -185,11 +291,28 @@ let on_log (log : Wire.t) =
     last_log := Some log;
     if kw log "type" = Some "rtc.log/push-local-update" then
       last_sync_ms := Option.bind (Wire.get log "created-at") wire_ms;
+    let add_stage terminal logs =
+      if kw log "sub-type" = Some terminal then []
+      else
+        match logs with
+        | last :: _ when Wire.get last "graph-uuid" <> Wire.get log "graph-uuid" -> [log]
+        | last :: rest when kw log "sub-type" = Some "download-bytes"
+                          && kw last "sub-type" = Some "download-bytes" ->
+            log :: rest
+        | _ -> log :: List.take 19 logs
+    in
+    let downloads, uploads = !transfer_logs in
     (match kw log "type" with
-     | Some "rtc.log/download" -> download_log := Some log
-     | Some "rtc.log/upload" -> upload_log := Some log
+     | Some "rtc.log/download" ->
+         download_log := Some log;
+         transfer_logs := add_stage "download-completed" downloads, uploads
+     | Some "rtc.log/upload" ->
+         upload_log := Some log;
+         transfer_logs := downloads, add_stage "upload-completed" uploads
      | _ -> misc_log := Some log);
-    flow_flags_changed ()
+    flow_flags_changed ();
+    Option.iter (fun state -> Signal.update state succ) !log_revision;
+    Runtime.flush ()
   end
 
 

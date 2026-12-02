@@ -22,12 +22,15 @@
         (ws/send! ws {:type "pong"})
 
         "presence"
-        (let [editing-block-uuid (:editing-block-uuid message)
-              user (presence/get-user self ws)]
-          (presence/update-presence! self ws {:editing-block-uuid editing-block-uuid})
-          (ws/broadcast! self ws {:type "presence"
-                                  :editing-block-uuid editing-block-uuid
-                                  :user-id (:user-id user)}))
+        (when-let [user-id (:user-id (presence/get-user self ws))]
+          (presence/update-presence! self ws {:editing-block-uuid (:editing-block-uuid message)})
+          ;; Peers track a single marker per account. A stopped session
+          ;; leaves the marker on another editing session, if any.
+          (ws/broadcast! self ws
+                         {:type "presence"
+                          :user-id user-id
+                          :editing-block-uuid (or (:editing-block-uuid (presence/get-user self ws))
+                                                  (presence/editing-block-for-user self user-id))}))
 
         "pull"
         (let [raw-since (:since message)

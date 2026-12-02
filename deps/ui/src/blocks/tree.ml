@@ -508,7 +508,19 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
             | Some 2 -> ";top:0.625rem"
             | _ -> "" )
         ])
-    [ collapse_control
+    [ (if b.Model.block_is_page then Logseq_el.nothing
+       else
+         reactive
+           (function
+             | None -> Logseq_el.nothing
+             | Some (user : Model.rtc_user) ->
+                 avatar ~key:("editing-" ^ user.ru_uuid) ~width:16 ~height:16
+                   ~background:(Collaborators.uuid_color user.ru_uuid)
+                   ~text:(Collaborators.initials user.ru_name)
+                   ~label:user.ru_name
+                   ~data_attrs:[ "data-tooltip", user.ru_name ] [])
+           (Rtc_flows.editor_for_block ctx uuid))
+    ; collapse_control
     ; (if Ui_services.env_native_block_controls () && not order_list then
          bullet_control
        else
@@ -646,6 +658,36 @@ let content_wrapper ?highlight ~scope ~editable uuid (b : Model.block) : t =
       ~data_attrs:[ ("style", "user-select:text;overflow-x:visible") ]
       [ target ]
 
+let asset_transfer uuid =
+  Lui_elements.scoped (fun ctx ->
+    let repo = Runtime.repo () in
+    let current_progress =
+      Logseq_el.own ctx
+        (Signal.map (fun _ -> Asset_progress.find repo uuid)
+           (Asset_progress.signal ~scheduler:ctx.ui_scheduler))
+    in
+    reactive
+      (function
+        | None -> Logseq_el.nothing
+        | Some p ->
+            let direction =
+              I18n.t (if p.Asset_progress.ap_direction = "upload"
+                      then "asset/uploading" else "asset/downloading")
+            in
+            let fraction = Asset_progress.fraction p in
+            let description =
+              match fraction with
+              | Some value -> Printf.sprintf "%s %d%%" direction (int_of_float (value *. 100.))
+              | None -> direction
+            in
+            column ~key:"asset-transfer" ~gap:4
+              [ text ~font_size:"0.875rem" ~value:description []
+              ; (match fraction with
+                 | Some value -> progress ~width:120 ~height:4 ~value
+                                   ~background:"var(--ls-quaternary-background-color)" []
+                 | None -> spinner ~size:`sm []) ])
+      current_progress)
+
 let content_or_editor ?highlight ~editable ~editing uuid scope (b : Model.block) : t =
   (* cljs unmounts .block-content while editing and removes the editor
      entirely in normal mode — .block-title-wrap must be absent for the
@@ -657,10 +699,10 @@ let content_or_editor ?highlight ~editable ~editing uuid scope (b : Model.block)
       | Some _ ->
           (* asset blocks keep the media visible while the block is being
              edited (cljs renders content + editor inside the same wrap) *)
-          if editing && editable then
-            column ~key:("ae-" ^ uuid) ~grow:1.
-              [ Asset_dom.block_view uuid b; editor_el uuid scope ]
-          else Asset_dom.block_view uuid b
+          column ~key:("ae-" ^ uuid) ~grow:1.
+            [ Asset_dom.block_view uuid b
+            ; asset_transfer uuid
+            ; if editing && editable then editor_el uuid scope else Logseq_el.nothing ]
       | None -> (
           match b.Model.block_display_type with
           | Some "code" ->

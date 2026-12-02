@@ -754,8 +754,9 @@ let rtc_of_wire (w : Wire.t) : Model.rtc =
                   { Model.ru_uuid = uuid; ru_name = name
                   ; ru_email =
                       (match Wire.get u "user/email" with
-                       | Some (Wire.String e) -> Some e
-                       | _ -> None)
+                      | Some (Wire.String e) -> Some e
+                      | _ -> None)
+                  ; ru_editing_block = Wire.map_get_uuid u "user/editing-block-uuid"
                   }
             | _ -> None)
           us
@@ -769,6 +770,7 @@ let rtc_of_wire (w : Wire.t) : Model.rtc =
   ; rtc_local_tx = Wire.map_get_int w "local-tx"
   ; rtc_remote_tx = Wire.map_get_int w "remote-tx"
   ; rtc_pending_local = int "unpushed-block-update-count"
+  ; rtc_failed_local = int "failed-local-ops-count"
   ; rtc_pending_asset = int "pending-asset-ops-count"
   ; rtc_pending_server = int "pending-server-ops-count"
   ; rtc_online_users = online_users

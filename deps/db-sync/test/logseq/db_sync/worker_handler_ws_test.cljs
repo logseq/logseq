@@ -12,25 +12,32 @@
             [promesa.core :as p]))
 
 (deftest presence-message-broadcast-excludes-source-client-test
-  (let [source-ws #js {:readyState 1}
+  (let [source-ws #js {:readyState 1 :serializeAttachment (fn [_])}
+        other-ws #js {:readyState 1 :serializeAttachment (fn [_])}
         peer-ws #js {:readyState 1}
         send-events (atom [])
-        self #js {:state #js {:getWebSockets (fn [] #js [source-ws peer-ws])}}
-        raw (protocol/encode-message {:type "presence"
-                                      :editing-block-uuid "block-1"})]
-    (with-redefs [presence/get-user (fn [_self _ws] {:user-id "user-1"})
-                  presence/update-presence! (fn [_self _ws _patch] nil)
-                  ws/send! (fn [target msg]
-                             (swap! send-events conj {:ws target
-                                                      :msg msg}))]
-      (ws-handler/handle-ws-message! self source-ws raw))
-
-    (is (= [peer-ws]
-           (mapv :ws @send-events)))
-    (is (= [{:type "presence"
-             :editing-block-uuid "block-1"
-             :user-id "user-1"}]
-           (mapv :msg @send-events)))))
+        self #js {:state #js {:getWebSockets (fn [] #js [source-ws other-ws peer-ws])}}
+        send-presence! (fn [socket block]
+                         (ws-handler/handle-ws-message!
+                          self socket (protocol/encode-message {:type "presence"
+                                                               :editing-block-uuid block})))]
+    (doseq [socket [source-ws other-ws]]
+      (presence/add-presence! self socket {:user-id "user-1"}))
+    (with-redefs [ws/send! (fn [target msg] (swap! send-events conj [target msg]))]
+      (send-presence! source-ws "block-1")
+      (send-presence! other-ws "block-2")
+      (send-presence! other-ws nil)
+      (send-presence! source-ws nil))
+    (is (= ["block-1" "block-2" "block-1" nil]
+           (for [[target message] @send-events
+                 :when (= target peer-ws)]
+             (:editing-block-uuid message))))
+    (is (= [other-ws peer-ws source-ws peer-ws source-ws peer-ws other-ws peer-ws]
+           (mapv first @send-events)))
+    (is (every? (fn [[_ msg]]
+                  (= {:type "presence" :user-id "user-1"}
+                     (dissoc msg :editing-block-uuid)))
+                @send-events))))
 
 (deftest hello-message-includes-checksum-test
   (let [sql (test-sql/make-sql)
