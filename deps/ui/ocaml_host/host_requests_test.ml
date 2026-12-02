@@ -14533,11 +14533,14 @@ let () =
     "(defn answer [xs] (map inc xs))\n\
      [\"😀\" inc reduce inc' *print-length* clojure.core/inc :inc \"inc\" increment]\n\
      (comment (map inc xs)) inc\n\
+     [map全 全map inc]\n\
+     (comment全 inc)\n\
      ; inc" in
   let expected = ["map", "keyword"; "inc", "keyword"; "inc", "keyword";
                   "reduce", "keyword"; "inc'", "keyword"; "*print-length*", "keyword";
                   ":inc", "atom"; "\"inc\"", "string"; "map", "keyword";
-                  "inc", "keyword"; "; inc", "comment"] in
+                  "inc", "keyword"; "inc", "keyword"; "inc", "keyword";
+                  "; inc", "comment"] in
   let controls = ["clojure.core/inc"; "increment"] in
   List.iter (fun (language, source) ->
     let state = State.Editor_state.create

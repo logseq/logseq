@@ -100,6 +100,30 @@ let clojure_highlighter =
       | [] -> Some "clojure-untagged"
       | tags -> Highlighter.style tagged tags) ()
 
+(* Lezer may split a non-ASCII identifier. Require Web mode delimiters before
+   treating a parsed fragment as a whole core symbol or comment operator. *)
+let is_whole_clojure_symbol text ~first ~last =
+  let is_delimiter byte =
+    let codepoint = String.get_utf_8_uchar text byte
+      |> Uchar.utf_decode_uchar |> Uchar.to_int in
+    if codepoint < 0x80 then
+      String.contains " \t\r\n\011\012\\[]\"(),;@^`{}~" (Char.chr codepoint)
+    else
+      (codepoint >= 0x2000 && codepoint <= 0x200a)
+      || List.mem codepoint [0xa0; 0x1680; 0x2028; 0x2029; 0x202f; 0x205f; 0x3000; 0xfeff]
+  in
+  let rec scalar_start byte =
+    if byte > 0 && Char.code text.[byte] land 0xc0 = 0x80 then scalar_start (byte - 1)
+    else byte
+  in
+  let rec starts_symbol byte =
+    byte = 0
+    || match text.[byte - 1] with
+       | '#' | '\'' -> starts_symbol (byte - 1)
+       | _ -> is_delimiter (scalar_start (byte - 1))
+  in
+  starts_symbol first && (last = String.length text || is_delimiter last)
+
 let rust_arrow_highlighter =
   let open Lezer in
   Highlighter.make ~scope:is_rust
@@ -255,7 +279,8 @@ let spans tree text =
               let symbol_end = Node.to_ node in
               if Node.name node = "Symbol" && Node.from node = offset && symbol_end <= stop then begin
                 let last = byte_at symbol_end in
-                if Native_clojure_keywords.is_core_symbol (String.sub text first (last - first)) then
+                if Native_clojure_keywords.is_core_symbol (String.sub text first (last - first))
+                   && is_whole_clojure_symbol text ~first ~last then
                   spans := { first; last; style = "keyword" } :: !spans;
                 symbol_end
               end else offset + 1
@@ -303,7 +328,7 @@ let spans tree text =
       match style with
       | "clojure-operator" ->
           let symbol = String.sub text first (last - first) in
-          if symbol = "comment" then begin
+          if symbol = "comment" && is_whole_clojure_symbol text ~first ~last then begin
             (* Web treats a comment form's body as comment text. *)
             let module Tree = Lezer_common.Tree in
             let module Node = Tree.Syntax_node in
