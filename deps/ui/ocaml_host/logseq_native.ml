@@ -4356,12 +4356,11 @@ let () =
            if page_dir <> 0. && not (Keyboard_capture.active ())
               && Ui.scroll_epoch ui = epoch0 then begin
              let fid = Ui.focused ui in
-             (* LUI dispatches Page Up and Page Down as navigation to the
-                WebM transport, which leaves both keys for the outline. *)
-             let local_video_page_scroll =
+             (* The video transport leaves page navigation to its outline. *)
+             let video_page_scroll =
                !component_input && not composing_before
                && Ui.open_menu ui = 0 && Ui.overlay_top ui = 0
-               && Host_webviews.is_local_video_transport store fid
+               && Host_webviews.is_video_keyboard_transport store fid
              in
              let editor_owns =
                fid <> 0
@@ -4370,9 +4369,9 @@ let () =
                | "textarea" | "extension:logseq-editor" -> true
                | _ -> false
              in
-             if (not !component_input || local_video_page_scroll) && not editor_owns then
+             if (not !component_input || video_page_scroll) && not editor_owns then
                let sc =
-                 if local_video_page_scroll then vertical_scroll_ancestor fid
+                 if video_page_scroll then vertical_scroll_ancestor fid
                  else main_scroller_id ()
                in
                if sc <> 0 then begin
