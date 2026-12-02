@@ -74,7 +74,7 @@ let parse_src_result src =
 
 (* -- [:query spec] construction — only the worker-allowed keys -- *)
 
-let common_pairs ?page_title ?(built_in=false) block_uuid =
+let common_pairs ?page_title ?(built_in=false) ?(remove_block_children=true) block_uuid =
   let page_title =
     match page_title, !Runtime.current_page with
     | Some title, _ -> [ (W.kw "current-page-title", W.String title) ]
@@ -82,7 +82,7 @@ let common_pairs ?page_title ?(built_in=false) block_uuid =
     | _ -> []
   in
   [ (W.kw "today-day", W.Int (today_day ()))
-  ; (W.kw "remove-block-children?", W.Bool true)
+  ; (W.kw "remove-block-children?", W.Bool remove_block_children)
   ]
   @ (if built_in then [] else [(W.kw "current-block-uuid", W.Uuid block_uuid)])
   @ page_title
@@ -117,9 +117,14 @@ let spec_of ?page_title ?(built_in=false) cfg block_uuid = function
   | QDatalog m -> (
       match W.get m "query" with
       | Some (W.Array ((W.Keyword "find" | W.Symbol "find") :: _) as q) ->
+          let remove_block_children =
+            match W.get m "remove-block-children?" with
+            | Some (W.Bool false | W.Nil) -> false
+            | _ -> true
+          in
           let pairs =
             [ (W.kw "kind", W.Keyword "datalog"); (W.kw "query", q) ]
-            @ common_pairs ?page_title ~built_in block_uuid
+            @ common_pairs ?page_title ~built_in ~remove_block_children block_uuid
           in
           let pairs =
             match W.get m "inputs" with
