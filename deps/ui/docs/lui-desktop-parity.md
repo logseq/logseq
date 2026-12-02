@@ -1004,13 +1004,83 @@ same visibility, timing and memory budget as animated WebP. A host test
 checks frame delays, a partial frame's disposal to transparency, and
 the final frame of a GIF with two plays.
 
-On the same baseline, an AVIF with an `avis` brand and a five-frame,
-five-second AV1 track held its first frame in the outline and lightbox.
-Chromium played both colors from the same file. A timed `.heics` file
-with an `msf1` brand and a five-frame, five-second HEVC track appeared
-as a filename in Logseq. Chromium showed a broken image when served
-with `image/heic-sequence`. ImageIO decoded all frames from both samples
-in an independent probe on macOS 26.6.2.
+On the earlier signed baseline, an AVIF with an `avis` brand and a
+five-frame, five-second AV1 track held its first frame in the outline
+and lightbox. Chromium played both colors from the same file.
+
+An ImageIO prototype on `1f48e3a5cf` with LUI `e05b5904` reused the GIF
+scheduler in the signed SDL3/Metal host on macOS 26.6.2. The red/blue
+sequence played in the outline and lightbox, including after a cold
+restart of the host and bundled worker on the same isolated graph.
+All five asset hashes matched. A second AVIF had a separate alpha
+track and ImageIO decoded each frame as a full canvas. Transparent
+pixels cleared the preceding color, translucent blue blended over the
+background, and the third frame held after two plays. A 2,050 × 2,050
+sequence showed its orange first frame. A separate host probe verified
+a still fallback when two distinct, individually eligible sequences
+exceeded the shared animation budget. Retiring a decoder freed room
+for a subsequent animation.
+
+Frame timing blocked shipping the prototype. Chromium's ImageDecoder
+reported the three AVIF frames at 520, 1,240 and 330 ms and one repeat
+after the initial play. Monotonic screen sampling showed the first
+three holds at 4.02, 4.06 and 4.04 seconds in the signed host.
+Pointer activity made no material difference. The GIF control in the
+same process held red for 1.99–2.13 seconds and blue for 2.89–3.03
+seconds, close to its two- and three-second delays.
+
+Outside Logseq, ImageIO returned each indexed image handle in under
+1 ms, but drawing the AVIF into an RGBA bitmap took 2–12 seconds per
+frame in the same VM. The immediate-cache option still took seconds.
+The thumbnail API spent 2–4 seconds obtaining each decoded frame.
+ImageIO's animation callback accepted the file, but the first three
+callbacks arrived at approximately 7.14, 11.21 and 15.40 seconds.
+The signed prototype already queues the next frame on the shared
+animation executor. In a standalone follow-up, using one to three
+independent ImageIO sources on background workers still missed at
+least four of five deadlines when the three-frame sequence started
+as soon as frame zero was ready. The first frame was ready in about
+2.2 seconds. The fastest complete first pass took 6.16 seconds, and
+the five-frame sample took 10.13 seconds with two workers. Caching
+every decoded frame could preserve timing after that initial wait.
+At the 2,048 × 2,048 canvas boundary, each retained RGBA frame alone
+would use 16 MiB of the 128 MiB shared animation budget. Incremental
+ImageIO loading and direct pixel-provider reads also took about two
+seconds per frame. AVFoundation could not open the original AVIF as
+a video asset.
+
+Passing the extracted AV1 samples directly to VideoToolbox bypassed the
+AVIF container path. On the same VM, its decoder emitted the
+2,048 × 2,048 Main-profile 4:2:0 frames and the three-frame sample's
+monochrome alpha track in under 9 ms per sample. It rejected the
+corresponding High-profile 4:4:4 color track with
+`kVTVideoDecoderUnsupportedDataFormatErr` (`-12910`), including when
+hardware decoding was optional. The probe measured decoded pixel
+buffers. Native playback would also need AVIF track demuxing,
+color conversion, and alpha compositing within the animation budget.
+
+A visible standalone WKWebView showed both AVIF plays with
+approximately 0.51-, 1.23-, and 0.31-second holds on the first play.
+It also rendered the five-frame red/blue sample with approximately
+two- and three-second color holds. That path exposed no WebCodecs
+`ImageDecoder` interface. Offscreen snapshots advanced but had
+longer holds in parts of the loop and returned opaque pixels in
+transparent areas with a clear page background. The native image
+pipeline still needs a decoder that yields timely, alpha-preserving
+frames within its budget. The macOS host still shows a static
+preview. ImageIO timing on physical hardware remains unverified.
+
+A separate timed `.heics` sample with an `msf1` brand appeared as a
+filename in both the earlier signed baseline and the signed prototype.
+Chromium returned `EncodingError` with natural width zero when served
+the same bytes as `image/heic-sequence`. ImageIO on macOS 26.6.2
+identified it as `public.heics` and decoded five 96 × 64 frames from
+its HEVC track. Each frame had a one-second delay and the sequence
+reported one total play. ImageIO drew those frames into RGBA in about
+5–42 ms per frame in the standalone VM probes.
+
+[Reproduction instructions, tested patch, probes, and fixtures](lui-desktop-parity-avif-repro.md) ·
+[Signed AVIF and HEIF recording (Devin session access)](https://app.devin.ai/sessions/1b270ce9732e481f869211815c018246?testRecording=24d153f2-608f-4a87-a4bb-0b47c6858e98)
 
 ### Full-page PNG export after scrolling
 
