@@ -320,11 +320,15 @@ let local_graph_upload_action repo : t =
 
 let local_graph_sync_button (ms : Model.t Signal.signal) : t =
   Lui_elements.scoped (fun ctx ->
-    let local_repo = Logseq_el.own ctx (Signal.map (fun (m : Model.t) ->
+    let remote_graphs = Graphs_ops.remote_graphs_signal ctx in
+    let local_repo = Logseq_el.own ctx (Signal.map2 (fun (m : Model.t) graphs ->
       match m.repo with
       | Some repo when m.phase = Model.Ready && m.rtc = None && List.mem repo m.repos ->
-          Some repo
-      | _ -> None) ms)
+          let name = Graphs_ops.short_name repo in
+          if List.exists (fun (graph : Graphs_ops.remote_graph) -> graph.name = name) graphs
+          then None
+          else Some repo
+      | _ -> None) ms remote_graphs)
     in
     let auth = Rtc_flows.auth_signal ctx in
     let transfer = Graphs_ops.transfer_signal ~scheduler:ctx.ui_scheduler in

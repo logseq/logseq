@@ -807,4 +807,5 @@ from All Graphs returns to All Graphs when the request settles.
 The native toolbar offers “Use Logseq Sync” for the current local graph
 once its unsynced status is confirmed and the signed-in account is eligible.
 For example, opening a local graph allows you to start upload from its
-toolbar. The button opens the same confirmation as All Graphs.
+toolbar. The button opens the same confirmation as All Graphs. A same-name
+graph in the cloud list hides the toolbar button.

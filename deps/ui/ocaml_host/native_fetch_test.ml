@@ -1045,6 +1045,16 @@ let test_toolbar_uploads_only_the_current_local_graph () =
           (upload_button () = None);
         select local_repo;
         check "Switching back to a local graph restores the toolbar upload button"
+          (upload_button () <> None);
+        Graphs_ops.set_remote_graphs
+          [{name = "Local"; uuid = "matching-cloud-graph"; role = "manager";
+            ready = true; e2ee = false}];
+        settle ();
+        check "A matching cloud graph hides upload for the current local graph"
+          (upload_button () = None);
+        Graphs_ops.set_remote_graphs [];
+        settle ();
+        check "Removing the cloud collision restores the toolbar upload button"
           (upload_button () <> None))))
 
 let () =
