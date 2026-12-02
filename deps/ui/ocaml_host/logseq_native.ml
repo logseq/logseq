@@ -5179,17 +5179,22 @@ let () =
             | _ -> ())
          | None -> ());
         if not !component_input && not key_pre_dispatched then emit_dom_event e
-        end
+        end;
+        (* Count mailbox work when it drains and Cocoa exposures when they paint. *)
+        match event.kind with
+        | Sdl.Event.User code when use_cocoa && code = Bridge.wakeup_event_code -> 0
+        | Sdl.Event.Window (Exposed, _, _) when use_cocoa -> 0
+        | _ -> 1
     in
     let rec drain n =
       if Sdl.poll_event (Some e) then begin
-        handle_event ~injected:false e;
-        drain (n + 1)
+        let activity = handle_event ~injected:false e in
+        drain (n + activity)
       end else
         match Queue.take_opt test_events with
         | Some event ->
-            handle_event ~injected:true event;
-            drain (n + 1)
+            let activity = handle_event ~injected:true event in
+            drain (n + activity)
         | None -> n in
     let n = drain 0 in
     (match !pending_composition_cancel with
@@ -6362,6 +6367,7 @@ let () =
       && not continuous_replay && not !host_req_repaint && not (Ui.want_frame ui host) in
     if not reuse_backing then begin
       if can_paint then begin
+        if use_cocoa then last_busy := started;
         paint_frame ();
         (* When SDL still resizes the drawable, retain the drain to limit
            size races. Otherwise waiting would block AppKit's tracking loop. *)
