@@ -2596,13 +2596,6 @@ let () =
      | Input.Button_down (_, _, Input.Left, _, _) ->
          Native_embed.with_entry_lock Editor_keys.cancel_pending_vertical
      | _ -> ());
-    (match input with
-     | Input.Button_down (x, y, (Input.Left | Input.Right), _, _) ->
-         let dismissed = Host_pdf_viewer.dismiss_menus_outside ~hit_path:(fun () ->
-           hit_path ~spatial:(spatial_index ()) store rects
-             ~x:(x *. !scale_cell) ~y:(y *. !scale_cell)) in
-         if dismissed then invalidate_component_paint ()
-     | _ -> ());
     let editor_actions=match input with
       | Input.Move _ when Option.is_none editor_pointer.drag -> None
       | Input.Move _ | Input.Button_down _ | Input.Button_up _ ->
@@ -4409,6 +4402,13 @@ let () =
     | _ -> None
   in
   let handle_input ?key_name input =
+    (match input with
+     | Input.Button_down (x, y, (Input.Left | Input.Right), _, _) ->
+         let dismissed = Host_pdf_viewer.handle_pointer_press ~hit_path:(fun () ->
+           hit_path ~spatial:(spatial_index ()) store rects
+             ~x:(x *. !scale_cell) ~y:(y *. !scale_cell)) in
+         if dismissed then invalidate_component_paint ()
+     | _ -> ());
     match input with
     | Input.Wheel_mods (_, dy, mods)
       when mods.ctrl
