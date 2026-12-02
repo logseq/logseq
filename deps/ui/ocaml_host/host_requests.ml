@@ -1671,12 +1671,15 @@ let linux_clipboard_paths () =
         (clipboard_read_sdl "x-special/gnome-copied-files")
   | paths -> paths
 
-let linux_clipboard_image () =
+let clipboard_image () =
+  let formats =
+    if Sys.win32 then [ "image/png", "image.png" ]
+    else [ "image/png", "image.png"; "image/jpeg", "image.jpg"
+         ; "image/webp", "image.webp" ]
+  in
   List.find_map (fun (mime, name) ->
     Option.map (Ui_dom_native.clipboard_memory_file ~name ~mime)
-      (clipboard_read_sdl mime))
-    [ "image/png", "image.png"; "image/jpeg", "image.jpg"
-    ; "image/webp", "image.webp" ]
+      (clipboard_read_sdl mime)) formats
 
 external open_confirmed_clipboard_file : string -> Unix.file_descr option
   = "logseq_native_open_confirmed_clipboard_file"

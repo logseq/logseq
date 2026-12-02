@@ -3459,12 +3459,14 @@ let () =
              let items = match Lui_shell.clipboard_read_format "application/logseq" with
                | Some logseq -> items @ ["application/logseq", logseq]
                | None -> items in
-             if Host_platform.platform_code = 4 && target <> 0
-                && Lui_store.kind store target = "extension:logseq-editor"
+             let block_editor =
+               target <> 0 && Lui_store.kind store target = "extension:logseq-editor"
+             in
+             if Host_platform.platform_code = 4 && block_editor
              then
                (match Host_requests.linux_clipboard_paths () with
                 | [] ->
-                    let files = Option.to_list (Host_requests.linux_clipboard_image ()) in
+                    let files = Option.to_list (Host_requests.clipboard_image ()) in
                     emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
                 | paths ->
                     Host.enqueue (fun () ->
@@ -3475,7 +3477,9 @@ let () =
                           (Editor_actions.capture_asset_upload ())))
              else
                let files =
-                 if Host_platform.is_macos && Option.is_some (Editor_state.editing ())
+                 if Sys.win32 && block_editor
+                 then Option.to_list (Host_requests.clipboard_image ())
+                 else if Host_platform.is_macos && Option.is_some (Editor_state.editing ())
                  then clipboard_files () else []
                in
                emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
