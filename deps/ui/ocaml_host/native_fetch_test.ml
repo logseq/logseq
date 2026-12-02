@@ -47,6 +47,44 @@ let with_server ?(requests=1) respond run =
       (List.length !received) requests (Printexc.to_string failure)) false) !error;
   value,List.rev !received
 
+let test_leave_shared_graph_uses_worker_token_without_local_graph () =
+  let uuid = "10000000-0000-4000-8000-000000000001" in
+  let member = "fixture-member" in
+  (* Expired JWT fixture with sub=fixture-member. *)
+  let expired_token = "fixture.eyJzdWIiOiJmaXh0dXJlLW1lbWJlciIsImV4cCI6MX0.fixture" in
+  let renewed_token = "renewed-fixture-token" in
+  let respond request headers _ =
+    if request = "DELETE /graphs/" ^ uuid ^ "/members/" ^ member ^ " HTTP/1.1"
+       && List.assoc_opt "authorization" headers = Some ("Bearer " ^ renewed_token)
+    then 200, "", ""
+    else 401, "", ""
+  in
+  let left, _ = with_server respond (fun base ->
+    Native_embed.with_entry_lock (fun () ->
+      let previous_tokens = !Platform.auth_tokens in
+      let previous_worker = !Runtime.worker in
+      let previous_model = !Runtime.read_model in
+      Fun.protect ~finally:(fun () ->
+        Platform.auth_tokens := previous_tokens;
+        Runtime.worker := previous_worker;
+        Runtime.read_model := previous_model;
+        Ui_services.storage_remove "sync-server-url") (fun () ->
+        Platform.auth_tokens := ["id-token", expired_token];
+        Ui_services.storage_set "sync-server-url" base;
+        Runtime.read_model := (fun () -> { Model.initial with repo = None });
+        Runtime.worker := Some
+          { Worker_client.invoke_fn = (fun name _ ->
+              match name with
+              | "thread-api/ensure-id&access-token" ->
+                  Js.Promise.resolve
+                    (Wire.Map [Wire.kw "id-token", Wire.String renewed_token])
+              | _ -> Js.Promise.reject (Failure "Unexpected worker endpoint"))
+          ; on_message = (fun _ _ -> ())
+          ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+        await (Collaborators.leave_graph ~uuid)))) in
+  check "A shared graph can be left with the worker-renewed token and no open local graph"
+    (left = Ok true)
+
 let test_publish_linear_png () =
   (* Deflated linear RGB ICC profile. These source samples all round to zero
      at eight bits, but the sRGB transfer function distinguishes them. *)
@@ -498,6 +536,7 @@ let () =
     Platform.install_ui_services ~paints_caret:false
       ~assert_owner:Native_embed.assert_entry_owner ~request_flush:Runtime.flush
       ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files);
+  test_leave_shared_graph_uses_worker_token_without_local_graph ();
   if Host_image.supports_publish_variants then test_publish_image_uploads ();
   test_publish_password_retry ();
   test_remote_graph_cache_after_failed_refresh ();
