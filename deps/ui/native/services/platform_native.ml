@@ -385,11 +385,13 @@ let clipboard_write_image_png png =
   clipboard_write_payload
     [ "image-png", `String (base64_encode (Bytes.to_string png)) ]
 
-let clipboard_write_block_data (data : Ui_services.block_clipboard) =
+let clipboard_write_block_data ~cut (data : Ui_services.block_clipboard) =
+  let requirements = if cut then ["require-rich",`Bool true] else [] in
   clipboard_write_payload
-    [ "text",`String data.text
-    ; "html",`String data.html
-    ; "logseq",`String data.logseq ]
+    ([ "text",`String data.text
+     ; "html",`String data.html
+     ; "logseq",`String data.logseq ]
+     @ requirements)
 
 let note_clipboard_write json =
   let invalid () = invalid_arg "Invalid native clipboard write result" in
@@ -905,8 +907,8 @@ let install_ui_services ~paints_caret ~assert_owner ~request_flush ~dom ~timers 
     ; clipboard =
         { copy = Host.clipboard_write
         ; write_text = clipboard_write_text
-        ; write_blocks = (fun data ->
-            Ui_task.bind data clipboard_write_block_data)
+        ; write_blocks = (fun ~cut data ->
+            Ui_task.bind data (clipboard_write_block_data ~cut))
         ; read_blocks = Some clipboard_read_blocks
         ; read_text = clipboard_read_text
         }

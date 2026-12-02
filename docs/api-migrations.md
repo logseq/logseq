@@ -6,9 +6,13 @@ On native Wayland, the SDL host reads and writes text and block clipboard
 formats through its focused Wayland connection. For example, copying text
 from a Wayland text editor and pasting it into a Logseq block now inserts it
 at the caret. Logseq block copies still offer plain text, HTML, and
-`application/logseq`. If the compositor cancels the rich selection during
-publication, the write reports failure and a block cut leaves the originals
-in place. The clipboard request and response formats are unchanged.
+`application/logseq`. Copies retain Logseq's in-app block clipboard if
+the compositor falls back to plain text. Native block cuts send
+`"require-rich": true` in the `clipboard-write` request alongside
+`text`, `html`, and `logseq`. On Wayland this fails the write if the
+compositor cancels the rich selection during publication, leaving the source
+blocks in place. Omit `require-rich` for ordinary copies. The response format
+is unchanged.
 
 ## Linux native media controls
 

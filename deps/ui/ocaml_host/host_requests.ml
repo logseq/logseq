@@ -1668,11 +1668,14 @@ let open_linux_picked_file path =
 external clipboard_write_png_call : string -> bool
   = "logseq_native_clipboard_write_png"
 
+external clipboard_write_blocks_sdl : string -> string -> string -> bool -> bool
+  = "logseq_native_clipboard_write_blocks_sdl"
+
 let clipboard_write payload =
   let invalid () = invalid_arg "Invalid native clipboard write request" in
   if not (String.is_valid_utf_8 payload) then invalid ();
   let parsed = try J.from_string payload with Yojson.Json_error _ -> invalid () in
-  let id,text,formats,png = match parsed with
+  let id,content = match parsed with
     | `Assoc fields ->
         let keys = List.sort String.compare (List.map fst fields) in
         let string_field name = match List.assoc_opt name fields with
@@ -1680,38 +1683,49 @@ let clipboard_write payload =
           | _ -> invalid () in
         let id = string_field "request-id" in
         (match keys with
-         | ["request-id";"text"] -> id,string_field "text",None,None
-         | ["html";"logseq";"request-id";"text"] ->
-             let text = string_field "text" in
-             id,text,Some
-               [ "text/plain",text
-               ; "text/html",string_field "html"
-               ; "application/logseq",string_field "logseq" ],None
+         | ["request-id";"text"] -> id,`Text (string_field "text")
+         | ["html";"logseq";"request-id";"text"]
+         | ["html";"logseq";"request-id";"require-rich";"text"] ->
+             let require_rich = match List.assoc_opt "require-rich" fields with
+               | None -> false
+               | Some (`Bool required) -> required
+               | _ -> invalid () in
+             id,`Blocks (string_field "text", string_field "html",
+                         string_field "logseq", require_rich)
          | ["image-png";"request-id"] ->
              let encoded = string_field "image-png" in
              let data =
                try Transit.base64_decode encoded
                with _ -> invalid ()
              in
-             id,"",None,Some data
+             id,`Png data
          | _ -> invalid ())
     | _ -> invalid () in
   let sequence = match int_of_string_opt id with
     | Some n when n > 0 && string_of_int n = id -> n
     | _ -> invalid () in
   if Option.is_none !env then invalid_arg "Native host is disconnected";
+  let wayland = Native_window.is_wayland () in
   let write () =
-    match png, formats with
-    | Some data, None -> clipboard_write_png_call data
-    | None, Some formats -> Lui_shell.clipboard_write_formats formats
-    | None, None -> Lui_shell.clipboard_write text
-    | Some _, Some _ -> invalid () in
+    match content with
+    | `Png data -> clipboard_write_png_call data
+    | `Text text -> Lui_shell.clipboard_write text
+    | `Blocks (text, html, logseq, require_rich) ->
+        if wayland then
+          String.is_valid_utf_8 text && not (String.contains text '\000')
+          && String.is_valid_utf_8 html && String.is_valid_utf_8 logseq
+          && clipboard_write_blocks_sdl text html logseq require_rich
+        else
+          Lui_shell.clipboard_write_formats
+            ["text/plain", text; "text/html", html; "application/logseq", logseq] in
   let respond ok =
     let fields = ["request-id",`String id;"ok",`Bool ok] in
     let fields = if ok then fields else
       fields @ ["error",`String "Native clipboard ownership was refused"] in
     reply "clipboard-write-result" (`Assoc fields) in
-  let sync_wayland = Option.is_some formats && Native_window.is_wayland () in
+  let sync_wayland = match content with
+    | `Blocks (_, _, _, require_rich) -> wayland && require_rich
+    | _ -> false in
   let write_after_unlock =
     Native_embed.with_entry_lock (fun () ->
       if sequence <= !clipboard_write_id || sequence > !(Platform.clipboard_write_id)

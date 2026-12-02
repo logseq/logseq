@@ -5934,12 +5934,15 @@ static void SDLCALL logseq_block_clipboard_cleanup(void *userdata) {
   if (payload->cancelled) *payload->cancelled = true;
   free(payload);
 }
+#endif
 
 CAMLprim value logseq_native_clipboard_write_blocks_sdl(value text_v,
-    value html_v, value logseq_v) {
-  CAMLparam3(text_v, html_v, logseq_v);
-  SDL_Window *window = SDL_GetKeyboardFocus();
-  if (!window) CAMLreturn(Val_false);
+    value html_v, value logseq_v, value require_rich_v) {
+#ifdef __linux__
+  CAMLparam4(text_v, html_v, logseq_v, require_rich_v);
+  bool require_rich = Bool_val(require_rich_v);
+  SDL_Window *window = require_rich ? SDL_GetKeyboardFocus() : NULL;
+  if (require_rich && !window) CAMLreturn(Val_false);
   const value items[] = {text_v, html_v, logseq_v};
   size_t offsets[4] = {0};
   for (size_t i = 0; i < SDL_arraysize(items); ++i) {
@@ -5951,7 +5954,7 @@ CAMLprim value logseq_native_clipboard_write_blocks_sdl(value text_v,
   logseq_block_clipboard *payload = malloc(sizeof(*payload) + offsets[3]);
   if (!payload) caml_raise_out_of_memory();
   bool cancelled = false;
-  payload->cancelled = &cancelled;
+  payload->cancelled = require_rich ? &cancelled : NULL;
   memcpy(payload->offsets, offsets, sizeof(offsets));
   for (size_t i = 0; i < SDL_arraysize(items); ++i)
     memcpy(payload->data + offsets[i], String_val(items[i]),
@@ -5962,12 +5965,18 @@ CAMLprim value logseq_native_clipboard_write_blocks_sdl(value text_v,
   /* Wayland window sync round-trips the SDL connection. Let the initial
      offer, SDL's source check, and any resulting cancellation arrive before
      acknowledging a rich write that may be followed by deleting cut blocks. */
-  if (offered)
+  if (offered && require_rich)
     offered = SDL_SyncWindow(window) && SDL_SyncWindow(window) && SDL_SyncWindow(window);
-  if (!cancelled) payload->cancelled = NULL;
+  if (require_rich && !cancelled) payload->cancelled = NULL;
   CAMLreturn(Val_bool(offered && !cancelled));
-}
+#else
+  (void)text_v;
+  (void)html_v;
+  (void)logseq_v;
+  (void)require_rich_v;
+  return Val_false;
 #endif
+}
 
 CAMLprim value logseq_native_clipboard_read_sdl(value mime_v) {
   CAMLparam1(mime_v);

@@ -26,8 +26,6 @@ module Shell = struct
   external clipboard_read_sdl : string -> string option = "logseq_native_clipboard_read_sdl"
   external clipboard_read_text_sdl : unit -> string option = "logseq_native_clipboard_read_text_sdl"
   external clipboard_write_text_sdl : string -> bool = "logseq_native_clipboard_write_text_sdl"
-  external clipboard_write_blocks_sdl : string -> string -> string -> bool
-    = "logseq_native_clipboard_write_blocks_sdl"
 
   (* The compositor sends clipboard offers to SDL's focused surface. GTK's
      separate Wayland connection does not receive those offers. *)
@@ -44,17 +42,6 @@ module Shell = struct
       String.is_valid_utf_8 text && not (String.contains text '\000')
       && clipboard_write_text_sdl text
     else Lui_shell_linux.clipboard_write text
-
-  let clipboard_write_formats formats =
-    if Native_window.is_wayland () then
-      match List.assoc_opt "text/plain" formats, List.assoc_opt "text/html" formats,
-            List.assoc_opt "application/logseq" formats with
-      | Some text, Some html, Some logseq ->
-        String.is_valid_utf_8 text && not (String.contains text '\000')
-        && String.is_valid_utf_8 html && String.is_valid_utf_8 logseq
-        && clipboard_write_blocks_sdl text html logseq
-      | _ -> invalid_arg "Incomplete block clipboard formats"
-    else Lui_shell_linux.clipboard_write_formats formats
 
   let pump () = ignore (Lui_shell_linux.pump ())
 
