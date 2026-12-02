@@ -2715,6 +2715,23 @@ let check_pdf_page_shortcuts () =
     set_shortcuts {|{:pdf/close []}|};
     let disabled_close = press_close 'x' in
     set_shortcuts "{}";
+    Lui_window.Ui.set_focused ui store 0;
+    let frame = Lui_scene.rect 0. 0. 640. 640. in
+    let geom = Pdf.geometry (Pdf.pdf_context 1. frame) attrs frame in
+    let arrow_down = 81 and page_down = 78 in
+    state.scroll_y <- 0.;
+    let before_click = press arrow_down "ArrowDown" 0 in
+    ignore (Pdf.handle_pointer_press ~hit_path:(fun () -> [id]));
+    state.scroll_y <- 0.;
+    let clicked_arrow = press arrow_down "ArrowDown" 0 in
+    let arrow_scroll = state.scroll_y in
+    state.scroll_y <- 0.;
+    let clicked_page = press page_down "PageDown" 0 in
+    let page_scroll = state.scroll_y in
+    ignore (Pdf.handle_pointer_press ~hit_path:(fun () -> []));
+    state.scroll_y <- 0.;
+    let outside_arrow = press arrow_down "ArrowDown" 0 in
+    let outside_scroll = state.scroll_y in
     List.iter (Lui_store.apply_op store)
       [CreateNode (dialog, Dialog); InsertChild (1, dialog, 1)];
     let under_dialog = press_letter 'n' alt in
@@ -2736,7 +2753,12 @@ let check_pdf_page_shortcuts () =
       ; "Held PDF Next should page through the document without scrolling the table",
         repeated_pagedown = (true, [Some (Js.Json.JNumber 3.)])
         && repeated_at_end = (true, []) && table_scrolls = table_scrolls_after_tap
-      ; "A modal must prevent PDF page navigation behind it", under_dialog = no_page ]
+      ; "A modal must prevent PDF page navigation behind it", under_dialog = no_page
+      ; "PDF keyboard scrolling should start only after clicking inside the viewer",
+        before_click = no_page && outside_arrow = no_page
+        && fst clicked_arrow && Float.abs (arrow_scroll -. 40.) < 0.5
+        && fst clicked_page && Float.abs (page_scroll -. (0.875 *. geom.content.h)) < 0.5
+        && outside_scroll = 0. ]
     in
     check (String.concat "\n" failures) (failures = []))
 

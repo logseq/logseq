@@ -91,6 +91,7 @@ type viewer_state = {
   mutable anchor_page : int;
   mutable scroll_x : float;
   mutable scroll_y : float;
+  mutable keyboard_scroll_armed : bool;
   mutable drag : drag option;
   mutable menu : menu option;
   mutable selection : text_selection option;
@@ -270,6 +271,7 @@ let state_for id attrs =
         | exception _ -> attrs.page, None in
       let state =
         { anchor_page = min attrs.page page_count; scroll_x = 0.; scroll_y = 0.;
+          keyboard_scroll_armed = false;
           drag = None; menu = None; selection = None; settings_open = false; key; page_count;
           document; shortcut_keys = Keymap_data.chord ();
           page_request = attrs.page_request; scroll_page = None; page_sizes = Hashtbl.create 16;
@@ -2401,6 +2403,24 @@ let activate_toolbar_action ~repaint store ~scale ~frame ~node_id:id ~instance ~
 
 let pdf_shortcuts = ["pdf/next-page"; "pdf/previous-page"; "pdf/close"]
 
+let scroll_document id attrs state geom ~dx ~dy =
+  let current_attrs = zoom_attrs state attrs in
+  sync_zoom state current_attrs geom;
+  let anchor_page = state.anchor_page in
+  let scroll_x = state.scroll_x and scroll_y = state.scroll_y in
+  state.scroll_x <- Float.max 0. (scroll_x +. dx);
+  state.scroll_y <- scroll_y +. dy;
+  normalize_scroll state current_attrs geom;
+  let pages = pages_in_view state current_attrs geom in
+  remember_anchor_scale state current_attrs geom;
+  let horizontal_max =
+    List.fold_left (fun limit (_, page) -> Float.max limit (horizontal_limit geom page)) 0. pages
+  in
+  state.scroll_x <- Float.min state.scroll_x horizontal_max;
+  if state.anchor_page <> anchor_page
+     || state.scroll_x <> scroll_x || state.scroll_y <> scroll_y then
+    report_viewport_page id state current_attrs geom.content pages
+
 let handle_key store ~ui ~scale ~rect_of ?key_name input =
   let module Ui = Lui_window.Ui in
   let focused = Ui.focused ui in
@@ -2442,6 +2462,33 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
   in
   if shortcut_handled then true else
   match input with
+  | Lui_window.Input.Key_down
+      ((Lui_window.Input.Arrow_up | Lui_window.Input.Arrow_down
+       | Lui_window.Input.Arrow_left | Lui_window.Input.Arrow_right
+       | Lui_window.Input.Page_up | Lui_window.Input.Page_down) as key,
+       mods, _)
+    when not (mods.ctrl || mods.alt || mods.meta || mods.shift) && not editable ->
+      handle (fun id attrs ->
+        let state = Hashtbl.find states id in
+        if not state.keyboard_scroll_armed then None
+        else begin
+          let frame = rect_of id in
+          let geom = geometry (pdf_context scale frame) attrs frame in
+          let line = 40. *. geom.device_scale in
+          let page = 0.875 *. geom.content.h in
+          let dx, dy =
+            match key with
+            | Lui_window.Input.Arrow_up -> 0., -. line
+            | Lui_window.Input.Arrow_down -> 0., line
+            | Lui_window.Input.Arrow_left -> -. line, 0.
+            | Lui_window.Input.Arrow_right -> line, 0.
+            | Lui_window.Input.Page_up -> 0., -. page
+            | Lui_window.Input.Page_down -> 0., page
+            | _ -> 0., 0.
+          in
+          scroll_document id attrs state geom ~dx ~dy;
+          Some ()
+        end)
   | Lui_window.Input.Key_down (Lui_window.Input.Escape, _, false) when in_panel ->
       handle (fun id attrs ->
         emit_fields id attrs "pdf-panel-escape" [];
@@ -2488,12 +2535,13 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
         Some ())
   | _ -> false
 
-let dismiss_menus_outside ~hit_path =
-  let path = lazy (hit_path ()) in
+let handle_pointer_press ~hit_path =
+  let path = hit_path () in
   let dismissed = ref false in
   Hashtbl.iter (fun id state ->
+    state.keyboard_scroll_armed <- List.mem id path;
     if (Option.is_some state.menu || Option.is_some state.selection)
-       && not (List.mem id (Lazy.force path)) then begin
+       && not (List.mem id path) then begin
       state.menu <- None;
       state.selection <- None;
       dismissed := true
@@ -2774,20 +2822,8 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                 end else begin
                   (* Use the same points per SDL wheel unit as the Linux graph scroller. *)
                   let wheel_scale = if Host_platform.platform_code = 4 then 44. *. scale else scale in
-                  let anchor_page = state.anchor_page in
-                  let scroll_x = state.scroll_x and scroll_y = state.scroll_y in
-                  state.scroll_x <- Float.max 0. (scroll_x +. dx *. wheel_scale);
-                  state.scroll_y <- scroll_y -. dy *. wheel_scale;
-                  normalize_scroll state current_attrs geom;
-                  let pages = pages_in_view state current_attrs geom in
-                  remember_anchor_scale state current_attrs geom;
-                  let horizontal_max =
-                    List.fold_left (fun limit (_, page) -> Float.max limit (horizontal_limit geom page)) 0. pages
-                  in
-                  state.scroll_x <- Float.min state.scroll_x horizontal_max;
-                  if state.anchor_page <> anchor_page
-                     || state.scroll_x <> scroll_x || state.scroll_y <> scroll_y then
-                    report_viewport_page id state current_attrs geom.content pages
+                  scroll_document id attrs state geom
+                    ~dx:(dx *. wheel_scale) ~dy:(-1. *. dy *. wheel_scale)
                 end
               end;
               true))

@@ -2588,7 +2588,7 @@ let () =
      | _ -> ());
     (match input with
      | Input.Button_down (x, y, (Input.Left | Input.Right), _, _) ->
-         let dismissed = Host_pdf_viewer.dismiss_menus_outside ~hit_path:(fun () ->
+         let dismissed = Host_pdf_viewer.handle_pointer_press ~hit_path:(fun () ->
            hit_path ~spatial:(spatial_index ()) store rects
              ~x:(x *. !scale_cell) ~y:(y *. !scale_cell)) in
          if dismissed then invalidate_component_paint ()
