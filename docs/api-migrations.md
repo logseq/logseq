@@ -15,6 +15,10 @@ current navigation revision). Persist the page from this event and echo it in
 from the pager or a bookmark, publish the target `page` and increment
 `page_request` so the host moves the viewport.
 
+Ctrl-wheel or Command-wheel over the PDF zooms around the pointer,
+clamped by the scroll boundaries. The host reports the resulting numeric
+scale through the existing `pdf-scale` event. Ordinary wheel input scrolls.
+
 The SDL host publishes `pdf-pager-layout` with `top` and `right` offsets in
 logical pixels from the viewer's edges and a `pageCount`. When the pager has
 no visible slot, the event omits those fields. Submit a positive page number

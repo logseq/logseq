@@ -89,6 +89,7 @@ type viewer_state = {
   page_count : int;
   page_sizes : (int, float * float) Hashtbl.t;
   mutable rendered_scale : float;
+  mutable pending_wheel_scale : (string * string) option;
   mutable last_jump : int option;
   mutable search : search option;
   mutable search_job : bool Atomic.t option;
@@ -248,7 +249,7 @@ let state_for id attrs =
           drag = None; menu = None; settings_open = false; key; page_count;
           document;
           page_request = attrs.page_request; scroll_page = None; page_sizes = Hashtbl.create 16;
-          rendered_scale = 0.; last_jump = None;
+          rendered_scale = 0.; pending_wheel_scale = None; last_jump = None;
           search = None; search_job = None; last_command = None; reveal = None;
           panel_bounds = None; pager_position = None }
       in
@@ -260,6 +261,19 @@ let numeric_scale value =
     let scale = float_of_string (String.trim value) in
     if Float.is_finite scale && scale > 0. then Some scale else None
   with _ -> None
+
+let min_zoom_scale = 0.05
+let max_zoom_scale = 5.
+
+(* Multiple SDL events can arrive before the app echoes pdf-scale in attrs.
+   Use the latest requested scale for geometry throughout that burst. *)
+let zoom_attrs state attrs =
+  match state.pending_wheel_scale with
+  | Some (previous, next) when attrs.scale_text = previous ->
+      { attrs with scale_text = next }
+  | _ ->
+      state.pending_wheel_scale <- None;
+      attrs
 
 let logical ctx value = value *. ctx.Lui_paint.scale
 
@@ -373,7 +387,7 @@ let page_scale state attrs geom page =
         Float.min 1.25 horizontal
     | value ->
         Option.value
-          (numeric_scale value |> Option.map (Float.min 5.))
+          (numeric_scale value |> Option.map (Float.min max_zoom_scale))
           ~default:(Float.min 1.25 fit_width)
 
 let unscrolled_page state attrs geom page =
@@ -464,6 +478,42 @@ let report_viewport_page id state attrs viewport pages =
     emit_fields id attrs "pdf-scroll-page"
       [ "page", `Int best; "pageRequest", `Int attrs.page_request ]
   end
+
+let clamp_scale scale = Float.max min_zoom_scale (Float.min max_zoom_scale scale)
+
+let zoom_at_pointer id attrs current_attrs state geom ~x ~y ~dy =
+  let vertical_distance page =
+    Float.max (page.y -. y) (Float.max 0. (y -. page.y -. page.h))
+  in
+  let nearest =
+    List.fold_left (fun best ((_, page) as candidate) ->
+      match best with
+      | Some (_, previous) when vertical_distance previous <= vertical_distance page -> best
+      | _ -> Some candidate) None (pages_in_view state current_attrs geom)
+  in
+  Option.iter (fun (number, before) ->
+    let current = page_scale state current_attrs geom number in
+    (* A fitted scale can already be outside the manual zoom limits. *)
+    let next =
+      if dy > 0. then Float.max current (Float.min max_zoom_scale (current *. 1.05))
+      else Float.min current (Float.max min_zoom_scale (current /. 1.05))
+    in
+    if next <> current then begin
+      let scale_text = Printf.sprintf "%.12g" next in
+      let scaled = { attrs with scale_text } in
+      let after = unscrolled_page state scaled geom number in
+      let u = (x -. before.x) /. before.w and v = (y -. before.y) /. before.h in
+      state.anchor_page <- number;
+      state.scroll_x <- Float.max 0.
+        (Float.min (horizontal_limit geom after) (after.x +. u *. after.w -. x));
+      state.scroll_y <- after.y +. v *. after.h -. y;
+      normalize_scroll state scaled geom;
+      let pages = pages_in_view state scaled geom in
+      remember_anchor_scale state scaled geom;
+      state.pending_wheel_scale <- Some (attrs.scale_text, scale_text);
+      emit_fields id attrs "pdf-scale" [ "scale", `String scale_text ];
+      report_viewport_page id state scaled geom.content pages
+    end) nearest
 
 let clamp01 value = Float.min 1. (Float.max 0. value)
 
@@ -1895,6 +1945,7 @@ let paint ctx store node frame =
   | None -> []
   | Some attrs ->
       let state = state_for id attrs in
+      let attrs = zoom_attrs state attrs in
       apply_command store id attrs state;
       let geom = geometry ctx attrs frame in
       let bounds =
@@ -2145,7 +2196,7 @@ let hit_button ctx attrs frame x y =
 
 let change_scale attrs current_fit delta =
   let current = Option.value (numeric_scale attrs.scale_text) ~default:current_fit in
-  let next = Float.max 0.05 (Float.min 5. (current *. delta)) in
+  let next = clamp_scale (current *. delta) in
   Printf.sprintf "\"scale\":\"%.2f\"" next
 
 let master_rect_json page x1 y1 x2 y2 =
@@ -2466,6 +2517,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
               (match attrs_of store id with
                | None -> ()
                | Some attrs ->
+                   let attrs = zoom_attrs state attrs in
                    let frame = rect_of id in
                    let host_ctx = pdf_context scale frame in
                    let geom = geometry host_ctx attrs frame in
@@ -2535,9 +2587,15 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                        | Some ("area", _) ->
                            emit store id "pdf-mode"
                              [ "\"name\":\"area\""; "\"on\":" ^ if attrs.area_mode then "\"false\"" else "\"true\"" ]
-                       | Some ("zoom-in", _) -> emit store id "pdf-scale" [ change_scale attrs (page_scale state attrs geom current_page) 1.1 ]
-                       | Some ("zoom-out", _) -> emit store id "pdf-scale" [ change_scale attrs (page_scale state attrs geom current_page) (1. /. 1.1) ]
-                       | Some ("auto-fit", _) -> emit store id "pdf-scale" [ "\"scale\":\"auto\"" ]
+                       | Some ("zoom-in", _) ->
+                           state.pending_wheel_scale <- None;
+                           emit store id "pdf-scale" [ change_scale attrs (page_scale state attrs geom current_page) 1.1 ]
+                       | Some ("zoom-out", _) ->
+                           state.pending_wheel_scale <- None;
+                           emit store id "pdf-scale" [ change_scale attrs (page_scale state attrs geom current_page) (1. /. 1.1) ]
+                       | Some ("auto-fit", _) ->
+                           state.pending_wheel_scale <- None;
+                           emit store id "pdf-scale" [ "\"scale\":\"auto\"" ]
                        | Some ("next", _) when current_page < state.page_count ->
                            emit_fields id attrs "pdf-page" [ "page", `Int (current_page + 1) ]
                        | Some ("prev", _) when current_page > 1 ->
@@ -2597,7 +2655,11 @@ let handle_input store ~scale ~rect_of ~hit_path input =
           )
         states;
       !result)
-  | Lui_window.Input.Wheel (dx, dy) | Lui_window.Input.Wheel_mods (dx, dy, _) -> (
+  | (Lui_window.Input.Wheel (dx, dy) | Lui_window.Input.Wheel_mods (dx, dy, _)) as wheel -> (
+      let zoom = match wheel with
+        | Lui_window.Input.Wheel_mods (_, _, mods) -> mods.ctrl || mods.meta
+        | _ -> false
+      in
       let x, y = !last_pointer in
       match find_pdf x y with
       | None -> false
@@ -2608,20 +2670,26 @@ let handle_input store ~scale ~rect_of ~hit_path input =
               let state = state_for id attrs in
               let frame = rect_of id in
               let geom = geometry (pdf_context scale frame) attrs frame in
-              if state.drag = None && inside geom.content (x *. scale) (y *. scale) then begin
-                sync_zoom state attrs geom;
-                (* Use the same points per SDL wheel unit as the Linux graph scroller. *)
-                let wheel_scale = if Host_platform.platform_code = 4 then 44. *. scale else scale in
-                state.scroll_x <- Float.max 0. (state.scroll_x +. dx *. wheel_scale);
-                state.scroll_y <- state.scroll_y -. dy *. wheel_scale;
-                normalize_scroll state attrs geom;
-                let pages = pages_in_view state attrs geom in
-                remember_anchor_scale state attrs geom;
-                let horizontal_max =
-                  List.fold_left (fun limit (_, page) -> Float.max limit (horizontal_limit geom page)) 0. pages
-                in
-                state.scroll_x <- Float.min state.scroll_x horizontal_max;
-                if dy <> 0. then report_viewport_page id state attrs geom.content pages
+              let x = x *. scale and y = y *. scale in
+              if state.drag = None && inside geom.content x y then begin
+                let current_attrs = zoom_attrs state attrs in
+                sync_zoom state current_attrs geom;
+                if zoom then begin
+                  if dy <> 0. then zoom_at_pointer id attrs current_attrs state geom ~x ~y ~dy
+                end else begin
+                  (* Use the same points per SDL wheel unit as the Linux graph scroller. *)
+                  let wheel_scale = if Host_platform.platform_code = 4 then 44. *. scale else scale in
+                  state.scroll_x <- Float.max 0. (state.scroll_x +. dx *. wheel_scale);
+                  state.scroll_y <- state.scroll_y -. dy *. wheel_scale;
+                  normalize_scroll state current_attrs geom;
+                  let pages = pages_in_view state current_attrs geom in
+                  remember_anchor_scale state current_attrs geom;
+                  let horizontal_max =
+                    List.fold_left (fun limit (_, page) -> Float.max limit (horizontal_limit geom page)) 0. pages
+                  in
+                  state.scroll_x <- Float.min state.scroll_x horizontal_max;
+                  if dy <> 0. then report_viewport_page id state current_attrs geom.content pages
+                end
               end;
               true))
   | _ -> false
