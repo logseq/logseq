@@ -59,7 +59,7 @@ let tie_names =
 ;;
 
 (* @tabler/icons-react svg attrs (size -> width/height) *)
-let tabler_svg_attrs ~size ~filled name cls : (string * string) list =
+let tabler_svg_attrs ?(view_box = "0 0 24 24") ~size ~filled name cls : (string * string) list =
   let base =
     if filled then
       [ ("fill", "currentColor"); ("stroke", "none") ]
@@ -73,7 +73,7 @@ let tabler_svg_attrs ~size ~filled name cls : (string * string) list =
   [ ("xmlns", "http://www.w3.org/2000/svg")
   ; ("width", Printf.sprintf "%g" size)
   ; ("height", Printf.sprintf "%g" size)
-  ; ("viewBox", "0 0 24 24") ]
+  ; ("viewBox", view_box) ]
   @ base
   @ [ ( "class"
       , "tabler-icon tabler-icon-" ^ name
@@ -81,11 +81,11 @@ let tabler_svg_attrs ~size ~filled name cls : (string * string) list =
 
 let is_filled name = String.ends_with ~suffix:"-filled" name
 
-let svg_of_children ~size name kids =
+let svg_of_children ?view_box ~size name kids =
   let attrs =
     List.map
       (fun (k, v) -> Printf.sprintf " %s=\"%s\"" k v)
-      (tabler_svg_attrs ~size ~filled:(is_filled name) name "")
+      (tabler_svg_attrs ?view_box ~size ~filled:(is_filled name) name "")
   in
   let child_markup =
     List.map
@@ -326,11 +326,22 @@ let priority_icons =
   ]
 ;;
 
+let sidebar_page_actions_name = "sidebar-page-actions-dots"
+
+let sidebar_page_actions_icon : Lui_elements.icon = `app sidebar_page_actions_name
+
 (* Native hosts resolve bundled Tabler icons on demand. Only custom
    overrides cross the app-icons channel, preserving their precedence
    without expanding and duplicating the complete bundled table. *)
 let app_icon_svgs ?(ext = []) () : (string * string) list =
-  ext @ (custom_icons @ extension_icons @ status_icons @ priority_icons)
+  (* Web scales this button to 75%. Pad the viewport around the canonical
+     paths to scale only the native glyph inside its 32px hit target. *)
+  let sidebar_page_actions =
+    svg_of_children ~view_box:"-4 -4 32 32" ~size:24. sidebar_page_actions_name
+      (Icon_tabler_data.tabler_children "dots")
+  in
+  ext @ (custom_icons @ extension_icons @ status_icons @ priority_icons
+         @ [sidebar_page_actions_name, sidebar_page_actions])
 ;;
 
 (* Web icon registry. Its entries carry data URIs; extension entries

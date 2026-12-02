@@ -1572,6 +1572,31 @@ dimensions. Both native renderers opened each row's menu and
 navigated back to the long-titled page from Recent. Both Web menus
 opened and dismissed with Escape.
 
+### Page action glyphs in Favorites and Recent (macOS)
+
+The Web page action trigger applies a 75% CSS transform to its 18px
+SVG. The native painter draws an 18px icon slot without that transform.
+The native sidebar action now uses the same Tabler dots in a padded
+view box, which scales the glyph to 75% within the existing 32×32px
+trigger.
+
+Signed Cocoa and Metal captures at 1280 × 960 and 1× show the dots
+shrink from 14×4px to 12×4px including faint antialiasing. At 10% of
+peak contrast, the dots shrink from 14×4px to 10×2px, matching the
+current Chromium Web footprint on row hover. Chromium master uses a
+10×3px footprint and different opacity and placement. Each hovered
+Favorites and Recent row changes by 44 pixels within the dots.
+Clicking near the right edge of each native trigger still opens the
+menu. Escape dismisses it, and clicking the Recent title reopens the
+page.
+
+The current Web row pixels match before and after in the idle, row
+hover and trigger hover captures. Moving from the title onto the
+Web trigger still hides the glyph when the row's reactive opacity
+falls to zero. The button still opens the menu. Native antialiasing,
+browser-specific trigger dimensions and hover visibility remain
+separate from the glyph scale.
+
 ## 1. Intentional / out of scope
 
 | Surface | Difference / scope |
