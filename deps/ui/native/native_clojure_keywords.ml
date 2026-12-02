@@ -1,4 +1,4 @@
-(* Clojure core symbol list from CodeMirror 5.65.18, mode/clojure/clojure.js.
+(* Clojure keyword spellings from CodeMirror 5.65.18, mode/clojure/clojure.js.
 
 MIT License
 
@@ -23,8 +23,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 *)
 
-let core_symbols =
+let keywords =
   [
+    (* Special forms precede the core symbol list. *)
+    "."; "catch"; "def"; "do"; "if"; "monitor-enter"; "monitor-exit"; "new";
+    "quote"; "recur"; "set!"; "throw"; "try"; "var";
     "*"; "*'"; "*1"; "*2"; "*3"; "*agent*"; "*allow-unresolved-vars*"; "*assert*";
     "*clojure-version*"; "*command-line-args*"; "*compile-files*"; "*compile-path*";
     "*compiler-options*"; "*data-readers*"; "*default-data-reader-fn*"; "*e"; "*err*";
@@ -130,4 +133,4 @@ let core_symbols =
   ]
   |> List.to_seq |> Seq.map (fun symbol -> (symbol, ())) |> Hashtbl.of_seq
 
-let is_core_symbol symbol = Hashtbl.mem core_symbols symbol
+let is_keyword symbol = Hashtbl.mem keywords symbol

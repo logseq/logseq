@@ -14546,11 +14546,14 @@ let () =
     "(defn transform [xs]\n\
        (clojure.core/map clojure.core/inc xs)\n\
        (user.tools/run! :user.tools/run!)\n\
+       (if true (my-fn xs) (démo xs))\n\
+       [my-fn démo]\n\
        \"clojure.core/map\"\n\
        (/ 6 2))\n\
      ; (clojure.core/map xs)" in
   let expected = ["defn", "keyword"; "clojure.core/map", "builtin";
                   "user.tools/run!", "builtin"; ":user.tools/run!", "atom";
+                  "if", "keyword"; "my-fn", "builtin"; "démo", "builtin";
                   "\"clojure.core/map\"", "string"; "/", "keyword";
                   "; (clojure.core/map xs)", "comment"] in
   List.iter (fun (language, source) ->
@@ -14563,10 +14566,10 @@ let () =
       |> List.filter_map (fun (span : Highlight.span) ->
           let token = String.sub source span.first (span.last - span.first) in
           if List.mem_assoc token expected then Some (token, span.style) else None) in
-    check ("Clojure qualified call highlighting in " ^ language) (styles = expected))
+    check ("Clojure call highlighting in " ^ language) (styles = expected))
     ["Clojure", source; "ClojureScript", source;
      "Markdown", "```clojure\n" ^ source ^ "\n```"];
-  print_endline "native Clojure qualified call highlighting: OK"
+  print_endline "native Clojure call highlighting: OK"
 
 let () =
   let module State = Codemirror_ml_state in
