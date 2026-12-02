@@ -380,7 +380,6 @@ let test_publish_password_retry () =
      ; "POST /pages HTTP/1.1", Some "retry"
      ; "POST /pages HTTP/1.1", None ])
 
-
 let () =
   let owner=Thread.id (Thread.self ()) in
   let payload="{\"value\":\"café 中文 😀\"}" in
