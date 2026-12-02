@@ -5017,7 +5017,8 @@ let () =
     || (linux_block_pressable node && not (in_modal_subtree node.id))
   in
   let rec in_page_menu_title id =
-    Lui_store.string_prop store id "accessibility-identifier" = Some "page-menu-title"
+    Option.exists (String.starts_with ~prefix:"page-menu-title-")
+      (Lui_store.string_prop store id "accessibility-identifier")
     || Option.exists in_page_menu_title (Lui_store.parent store id)
   in
   let linux_ax_menu_kind (node : Lui_a11y.node_a11y) =
