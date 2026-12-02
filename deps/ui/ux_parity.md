@@ -1397,6 +1397,11 @@ as right-click, and **Open in sidebar** opened the corresponding block.
 Link activation and standalone editing still passed. The localized action
 also opened the inline block menu in Simplified Chinese.
 
+Plain block text and headings also expose **Show block menu** alongside
+press-to-edit. On packaged SDL/X11, both opened the same 12 items as
+right-click, and **Open in sidebar** opened the source block. The plain-text
+menu also opened through AT-SPI on native SDL Wayland under software Weston.
+
 ### Right sidebar Help spacing
 
 Shared layout gives the Help links a 28px row pitch in signed macOS Cocoa
