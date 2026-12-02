@@ -1597,12 +1597,25 @@ Clicking near the right edge of each native trigger still opens the
 menu. Escape dismisses it, and clicking the Recent title reopens the
 page.
 
-The current Web row pixels match before and after in the idle, row
-hover and trigger hover captures. Moving from the title onto the
-Web trigger still hides the glyph when the row's reactive opacity
-falls to zero. The button still opens the menu. Native antialiasing,
-browser-specific trigger dimensions and hover visibility remain
-separate from the glyph scale.
+The glyph-size change leaves the current Web row pixels unchanged
+in the idle, row hover and trigger hover captures. The runtimes retain
+their own antialiasing and trigger dimensions.
+
+### Page action hover visibility in Favorites and Recent (Web)
+
+In freshly opened Chromium pages, moving the pointer from the page
+title to its action button could set the action row's reactive opacity
+to 0 while the page row remained hovered. The trigger could still open
+the menu. The Web stylesheet now derives visibility directly from
+`:hover` and `:focus-within` on the full page row.
+
+The button is visible on title hover, direct trigger hover and keyboard
+focus. It hides when the pointer and focus both leave the row. In the
+classic light and dark Favorites captures, the 221×32px row is
+pixel-identical at idle and on title hover. All 576 changed pixels on
+trigger hover are inside the unchanged 24×24px Web button. Favorites and
+Recent still open their menus by click and Enter and dismiss them with
+Escape. Native keeps the actions visible in the existing 32×32px trigger.
 
 ## 1. Intentional / out of scope
 

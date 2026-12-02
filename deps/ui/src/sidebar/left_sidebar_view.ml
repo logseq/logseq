@@ -707,28 +707,16 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
     | None -> p.Model.page_title
   in
   (* The row remains passive; the dots menu owns its own trigger and popup. *)
-  Lui_elements.scoped (fun ctx ->
-   let hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
-   let focused = Signal.state ctx.Lui_ui.ui_scheduler false in
-   let always_visible = Ui_services.env_native_block_controls () in
-   let focus_within =
-     if always_visible then None
-     else Some (fun within -> Signal.set focused within)
-   in
-   let visible hovered focused = always_visible || hovered || focused in
-   let page_menu_items =
-     lp_menu_items st ~target:lp_ref ~recent ~close:(fun () -> ())
-   in
-   (Ui_components.with_props
+  let page_menu_items =
+    lp_menu_items st ~target:lp_ref ~recent ~close:(fun () -> ())
+  in
+  Ui_components.with_props
     [ Ui_components.Prop.position `relative
     ; Ui_components.Prop.font_weight 500
     ; Ui_components.Prop.cursor `pointer
     ; Ui_components.Prop.user_select `none ]
     (column ~key ~style_class:li_class
       ~data_attrs:[("tabindex", "0")]
-      ~on_pointer_enter:(fun _ -> Signal.set hovered true)
-      ~on_pointer_leave:(fun _ -> Signal.set hovered false)
-      ?on_focus_within:focus_within
     [ Ui_components.with_props
         [ Ui_components.Prop.opacity 0.8
         ; Ui_components.Prop.hover_opacity 1.
@@ -771,11 +759,8 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
             [ Ui_components.Prop.position `absolute
             ; Ui_components.Prop.inset_top 0.
             ; Ui_components.Prop.inset_right 4. ]
-          (Ui_parts.float_prop Lui_protocol.Opacity
-            ~value:(reactive (fun hovered focused ->
-              if visible hovered focused then 1. else 0.)
-              (Signal.value hovered) (Signal.value focused))
-            (row ~key:"sidebar-page-actions" ~cross:`center
+          (row ~key:"sidebar-page-actions" ~cross:`center
+              ~style_class:"sidebar-page-actions-slot"
               [ box ~width:32 ~height:32
                 [ menu_trigger ~key:"sidebar-page-actions-trigger"
                   ~label:(t "ui/show-more")
@@ -786,8 +771,8 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
                   ~data_attrs:[("style", "transform:scale(0.75);font-size:0.875rem")]
                   (Ui_components.dropdown_menu_card ~key:"sidebar-page-actions-menu"
                       ~width:240 ~anchor:`below ~anchor_alignment:`center
-                      ~on_dismiss:(fun _ -> ()) page_menu_items) ] ]))
-        ])))
+                      ~on_dismiss:(fun _ -> ()) page_menu_items) ] ])
+        ])
 
 (* cljs sidebar-content-group: .bd renders only when the group supplies a
    child — favorites passes a child only when non-empty, recent always
