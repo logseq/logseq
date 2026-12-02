@@ -1434,9 +1434,23 @@ frames. Cocoa with the blue accent also matches current Chromium Web
 in both themes, including RGB (46, 46, 46) in dark mode. Current Web's
 classic menu crops are pixel-identical before and after. Chromium master
 uses an opacity-modulated border with 0.5 opacity in light and 0.2 in
-classic dark. At the measured header click, the context-menu origins
-differ across the three hosts. The dots menu is at (1147, 80) on native
-and current Web and at (1147, 73) on master.
+classic dark.
+
+### Right-sidebar Contents context menu
+
+The native host now includes the hit element's painted bounds in the
+context-menu event target. Sidebar listeners can immediately anchor to
+the element's horizontal center and bottom. Previously the first
+right-click fell back to the pointer while the native measure request
+was pending. At (847, 65) on the title, the menu moves from (783, 65)
+to (805, 74) in signed macOS Cocoa and Metal at 1280×960 and 1× in both
+themes. Current Chromium Web places it at (804.296875, 74).
+Right-clicking the dots now opens at (1147, 80), like left-clicking and
+current Web. Right-clicking the header's empty span moves the menu from
+(946, 65) to (943, 72). The hit row ends 2px lower in current Web, which
+opens the menu at (943, 74). Chromium master anchors the three right
+clicks to the full header at (963, 80) and opens the dots menu by left
+click at (1147, 73).
 
 ## 1. Intentional / out of scope
 

@@ -734,9 +734,8 @@ let style_set_decl (style : string) (name : string) (value : string) =
 
 (* Rects/engine rects are device px; the app's element rects are
    logical — divide by scale like the native host's logical bounds. *)
-let rect_json (e : env) (r : Lui_scene.rect) : J.t =
-  let s = e.scale () in
-  let f v = `Float (v /. s) in
+let rect_json ~scale (r : Lui_scene.rect) : J.t =
+  let f v = `Float (v /. scale) in
   `Assoc
     [ ("left", f r.Lui_scene.x)
     ; ("top", f r.Lui_scene.y)
@@ -1362,7 +1361,7 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
        reply "node-rect"
          (`Assoc
             [ ("nodeId", `Int id)
-            ; ("rect", rect_json e r)
+            ; ("rect", rect_json ~scale:(e.scale ()) r)
             ; ("ref", ref_) ])
      | None -> reply "node-rect" (`Assoc [("rect", `Null); ("ref", ref_)]))
   | "natural-size" ->
