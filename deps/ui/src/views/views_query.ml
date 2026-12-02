@@ -17,6 +17,33 @@ type qsrc =
   | QDsl of string
   | QDatalog of W.t
 
+let attach_function_owner scope inst ~on_last_dispose refresh =
+  Option.iter (fun state ->
+    state.V.refreshers := refresh :: !(state.V.refreshers);
+    Signal.on_dispose scope (fun () ->
+      state.V.refreshers := List.filter (fun f -> f != refresh) !(state.V.refreshers);
+      if !(state.V.refreshers) = [] then on_last_dispose ()))
+    inst.V.query_functions
+
+let publish_functions inst results =
+  Option.iter (fun state ->
+    if Hashtbl.length state.V.expressions > 0 then begin
+      let results = Option.value results ~default:W.Nil in
+      if Runtime.signal_get state.V.results <> results then begin
+        Signal.set state.V.results results;
+        Runtime.flush ()
+      end
+    end) inst.V.query_functions
+
+let add_function_spec inst pairs =
+  match inst.V.query_functions with
+  | Some state when Hashtbl.length state.V.expressions > 0 ->
+      let expressions =
+        Hashtbl.to_seq_keys state.V.expressions |> List.of_seq |> List.sort String.compare
+      in
+      (W.kw "function-macros", W.Array (List.map (fun s -> W.String s) expressions)) :: pairs
+  | _ -> pairs
+
 let today_day () =
   let d = Js.Date.fromFloat (Js.Date.now ()) in
   (int_of_float (Js.Date.getFullYear d) * 10000)
@@ -144,7 +171,9 @@ let query_error message (s : V.vstate) =
     query_scalar_rows = []; query_view = W.Nil;
     data = Wr.VEmpty; items_count = 0; query_idents = [] }
 
-let set_query_error inst message = V.update inst (query_error message)
+let set_query_error inst message =
+  publish_functions inst None;
+  V.update inst (query_error message)
 
 let decode_state (v : W.t) (s : V.vstate) =
   match W.get v "error" with
@@ -191,13 +220,17 @@ let run ?page_title ?(built_in=false) ?source inst f =
   | V.KQuery { block_uuid } -> (
       let src = Option.value source ~default:(V.get inst).V.qsrc in
       let gen = V.new_fetch inst in
-      let fail () =
-        if V.fetch_fresh inst gen then f (query_error "")
+      let finish ?results update =
+        if V.fetch_fresh inst gen then begin
+          publish_functions inst results;
+          f update
+        end
       in
+      let fail () = finish (query_error "") in
       match parse_src_result src with
-      | Error message -> f (query_error message)
+      | Error message -> finish (query_error message)
       | Ok QBlank ->
-          f (fun s ->
+          finish (fun s ->
               { s with
                 V.query_error = None
               ; query_rows = []
@@ -211,17 +244,19 @@ let run ?page_title ?(built_in=false) ?source inst f =
           let run_with_cfg cfg =
             if not (V.fetch_fresh inst gen) then ()
             else match spec_of ?page_title ~built_in cfg block_uuid src_kind with
-            | Error msg -> f (query_error msg)
-            | Ok spec ->
+            | Error msg -> finish (query_error msg)
+            | Ok (W.Map pairs) ->
+                let spec = W.Map (add_function_spec inst pairs) in
                 let key = Db.key_query spec in
                 Db.snapshots
                   ~on_error:fail
                   ~f:(fun snap ->
                     if V.fetch_fresh inst gen then
                       match Db.snapshot_value snap key with
-                      | Some v -> f (decode_state v)
-                      | None -> f (query_error (I.t "query/error")))
+                      | Some v -> finish ?results:(W.get v "function-macros") (decode_state v)
+                      | None -> finish (query_error (I.t "query/error")))
                   [ Db.resource_query spec ]
+            | Ok _ -> assert false
           in
           if needs_config src_kind then
             Sdk_config.read_config (Runtime.repo ())
@@ -340,6 +375,37 @@ let refresh_block inst f =
           f ()
           end)
   | _ -> f ()
+
+let watch_function context inst expression =
+  let scope = context.Lui_ui.ui_scope in
+  let state = Option.get inst.V.query_functions in
+  let repo = Runtime.repo () in
+  let count = Option.value (Hashtbl.find_opt state.V.expressions expression) ~default:0 in
+  Hashtbl.replace state.V.expressions expression (count + 1);
+  let refresh () =
+    if Runtime.repo () = repo && Hashtbl.length state.V.expressions > 0 then
+      match !(state.V.refreshers) with
+      | refresh :: _ -> refresh ()
+      | [] -> refresh_block inst (fun () -> run inst (fun _ -> ()))
+  in
+  let schedule_refresh () =
+    if not !(state.V.refresh_pending) then begin
+      state.V.refresh_pending := true;
+      ignore (Js.Promise.(resolve () |> then_ (fun () ->
+        state.V.refresh_pending := false;
+        refresh ();
+        resolve ())))
+    end
+  in
+  let sync = Runtime.on_sync (fun _ ->
+    if !(state.V.refreshers) = [] then schedule_refresh ()) in
+  if count = 0 then schedule_refresh ();
+  Signal.on_dispose scope (fun () ->
+    Runtime.off_sync sync;
+    match Hashtbl.find_opt state.V.expressions expression with
+    | Some count when count > 1 -> Hashtbl.replace state.V.expressions expression (count - 1)
+    | _ -> Hashtbl.remove state.V.expressions expression);
+  Signal.value state.V.results
 
 (* -- query source editor (fake CodeMirror contract) --
    .ls-query-setting toggles a .CodeMirror > pre.CodeMirror-line[contenteditable]
