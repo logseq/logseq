@@ -1151,7 +1151,13 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
                 | [] -> Hashtbl.remove pending_assets key
                 | remaining -> Hashtbl.replace pending_assets key remaining);
           if existing = [] then request_asset_download repo uuid;
-          Lui_elements.if_ ~test:(Signal.value ready) content)
+          reactive
+            (fun ready ->
+              if ready then content
+              else
+                Lui_elements.text
+                  ~value:(I18n.t1 "asset/missing-file" ("assets/" ^ uuid ^ "." ^ ext)) [])
+            (Signal.value ready))
   | _ -> content
 
 let content_view = block_view
