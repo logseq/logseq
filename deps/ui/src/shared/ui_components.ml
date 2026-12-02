@@ -757,9 +757,10 @@ let cmdk_search_only_name ~key ~value : t =
     (row ~key ~gap:0 [ text ~key:"t" ~font_weight:500 ~value [] ])
 
 let cmdk_search_only_clear ~key ~label ~on_press : t =
-  with_props [ Prop.cursor `pointer ]
-    (icon_button ~variant:`ghost ~key ~icon:(`app "x") ~size:`icon ~label ~on_press
-       ~padding:4 [])
+  button ~variant:`ghost ~key ~text:"" ~label ~on_press ~width:32 ~height:32
+    ~padding:4 ~main:`center ~cross:`center
+    [ with_props [ Prop.pointer_enabled false ]
+        (icon ~key:"icon" ~name:(`app "x") ~point_size:16 []) ]
 
 let cmdk_empty ~key children : t =
   box ~key ~padding:16 ~opacity:0.5
