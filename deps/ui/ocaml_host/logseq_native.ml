@@ -4911,7 +4911,8 @@ let () =
     then editor_block id else None
   in
   let linux_editor_model id =
-    Option.bind (linux_editor_target id) Native_embed.editor_model in
+    (* Page titles own a standalone draft keyed by the focused editor sink. *)
+    Option.bind (linux_editor_target id) (Native_embed.editor_model ~sink:id) in
   let linux_edit id ~source request =
     Option.bind (linux_editor_target id) (fun bid ->
       let accepted = ref false in
@@ -4928,9 +4929,9 @@ let () =
       (match (request : Lui_ax_linux.text_edit) with
        | Copy (lo, hi) ->
          accepted := Option.fold ~none:false ~some:(fun model ->
-           accepts model && copy lo hi) (Native_embed.editor_model bid)
+           accepts model && copy lo hi) (Native_embed.editor_model ~sink:id bid)
        | _ ->
-         apply_patches (Native_embed.update_editor_model ~typing:false bid (fun model ->
+         apply_patches (Native_embed.update_editor_model ~sink:id ~typing:false bid (fun model ->
            if not (accepts model) then model
            else
              let next = match request with
@@ -4949,7 +4950,7 @@ let () =
              accepted := Option.is_some next;
              Option.value ~default:model next)));
       if !accepted then
-        Option.map (linux_editor_snapshot id) (Native_embed.editor_model bid)
+        Option.map (linux_editor_snapshot id) (Native_embed.editor_model ~sink:id bid)
       else None)
   in
   (* The scene and Windows UI Automation both use physical client pixels. *)
@@ -5648,7 +5649,7 @@ let () =
       linux_editor_layout :=
         (if layout_current then
            Option.bind (linux_editor_target id) (fun block_id ->
-             Option.bind (Native_embed.editor_model block_id) (fun model ->
+             Option.bind (Native_embed.editor_model ~sink:id block_id) (fun model ->
                if model.composition <> None then None
                else
                  Option.map (fun (e, ctx) ->

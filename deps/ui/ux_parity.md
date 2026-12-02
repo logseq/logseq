@@ -1408,6 +1408,13 @@ and changed only that journal’s favorite state. Title menus also opened in
 Simplified Chinese on X11 and in a native Wayland smoke test under software
 Weston.
 
+### Linux page title editor accessibility
+
+AT-SPI reads and edits the live page-title draft through the focused native
+editor. It exposes the same text, caret, selection, and character geometry
+interfaces as the block editor. The title editor owns the draft until the
+usual title commit.
+
 ### Right sidebar Help spacing
 
 Shared layout gives the Help links a 28px row pitch in signed macOS Cocoa

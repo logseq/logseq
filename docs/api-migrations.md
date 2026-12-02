@@ -35,6 +35,14 @@ Page titles expose the same stable `show-menu` action with the localized
 label **Show page menu**. For example, invoking the action on an earlier
 journal title in the feed opens that journal’s menu.
 
+## Linux page title editor accessibility
+
+While a native SDL page title is being edited, its focused text node exposes
+the AT-SPI `Text` and `EditableText` interfaces. For example, an assistive
+client can read the current draft with `GetText`, move the caret with
+`SetCaretOffset`, and insert text with `InsertText`. The title still commits
+through the editor's usual Enter or blur behavior.
+
 ## macOS modal accessibility
 
 While a native SDL modal is open, the AppKit tree exposes the active dialog
