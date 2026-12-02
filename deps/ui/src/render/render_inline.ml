@@ -115,10 +115,11 @@ let page_link ~(tag : bool) ?label ?uuid_sig name : t =
   (* .page-ref:hover accent — typed channel, no stylesheet hook *)
   let hover =
     if tag then fun element ->
-      Ui_components.with_props
+      let element = Ui_components.tag_link_appearance ~in_block:true element in
+      if Platform.desktop then element
+      else Ui_components.with_props
         [ Ui_components.Prop.font_size "1rem"
-        ; Ui_components.Prop.line_height "1.42857" ]
-        (Ui_components.tag_link_appearance ~in_block:true element)
+        ; Ui_components.Prop.line_height "1.42857" ] element
     else
       Ui_components.with_props
         [ ( Ui_components.Prop.hover_foreground
