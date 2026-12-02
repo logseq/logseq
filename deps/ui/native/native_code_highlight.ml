@@ -289,7 +289,7 @@ let spans tree text =
   let spans = ref [] in
   let clojure_comment_end = ref 0 in
   let clojure_call_end = ref 0 in
-  let add_clojure_keywords start stop =
+  let add_clojure_symbols start stop =
     let module Tree = Lezer_common.Tree in
     let module Node = Tree.Syntax_node in
     (* Ordinary Clojure symbols carry no Lezer tag. Check the parser's token
@@ -306,9 +306,13 @@ let spans tree text =
               if Node.name node = "Symbol" && Node.from node = offset && symbol_end <= stop then begin
                 let last = byte_at symbol_end in
                 if first >= !clojure_call_end
-                   && Native_clojure_keywords.is_keyword (String.sub text first (last - first))
-                   && clojure_symbol_start text first && clojure_delimiter_at text last then
-                  spans := { first; last; style = "keyword" } :: !spans;
+                   && clojure_symbol_start text first && clojure_delimiter_at text last then begin
+                  let symbol = String.sub text first (last - first) in
+                  let style =
+                    if Native_clojure_keywords.is_keyword symbol then "keyword" else "variable"
+                  in
+                  spans := { first; last; style } :: !spans
+                end;
                 symbol_end
               end else offset + 1
         in
@@ -420,7 +424,7 @@ let spans tree text =
       (* A comment form emits a single span and advances the byte cursor to its end. *)
       let first = max first !clojure_comment_end in
       match style with
-      | "clojure-untagged" -> add_clojure_keywords first last
+      | "clojure-untagged" -> add_clojure_symbols first last
       | "rust-punctuation" ->
           (* Lezer shares the arrow tag with ranges and other punctuation. *)
           let first = byte_at first in

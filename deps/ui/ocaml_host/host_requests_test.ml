@@ -14950,13 +14950,16 @@ let () =
        (clojure.core/map clojure.core/inc xs)\n\
        (user.tools/run! :user.tools/run!)\n\
        (if true (my-fn xs) (démo xs))\n\
-       [my-fn démo]\n\
+       [my-fn démo 全map 🚀map]\n\
        \"clojure.core/map\"\n\
        (/ 6 2))\n\
      ; (clojure.core/map xs)" in
   let expected = ["defn", "keyword"; "clojure.core/map", "builtin";
+                  "clojure.core/inc", "variable";
                   "user.tools/run!", "builtin"; ":user.tools/run!", "atom";
                   "if", "keyword"; "my-fn", "builtin"; "démo", "builtin";
+                  "my-fn", "variable"; "démo", "variable";
+                  "全map", "variable"; "🚀map", "variable";
                   "\"clojure.core/map\"", "string"; "/", "keyword";
                   "; (clojure.core/map xs)", "comment"] in
   List.iter (fun (language, source) ->
@@ -14987,13 +14990,13 @@ let () =
      ; inc" in
   let expected = ["map", "keyword"; "inc", "keyword"; "inc", "keyword";
                   "reduce", "keyword"; "inc'", "keyword"; "*print-length*", "keyword";
-                  ":inc", "atom"; "\"inc\"", "string";
+                  "clojure.core/inc", "variable";
+                  ":inc", "atom"; "\"inc\"", "string"; "increment", "variable";
                   "comment\n  (map inc xs) \"😀\"\n  reduce", "comment";
-                  "inc", "keyword"; "inc", "keyword";
+                  "inc", "keyword"; "map全", "variable"; "全map", "variable"; "inc", "keyword";
                   "comment全", "builtin"; "inc", "keyword";
                   "map全😀", "builtin"; "inc", "keyword";
                   "; inc", "comment"] in
-  let controls = ["clojure.core/inc"; "increment"] in
   List.iter (fun (language, source) ->
     let state = State.Editor_state.create
         ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
@@ -15003,7 +15006,7 @@ let () =
       |> Array.to_list
       |> List.filter_map (fun (span : Highlight.span) ->
           let token = String.sub source span.first (span.last - span.first) in
-          if List.mem_assoc token expected || List.mem token controls then
+          if List.mem_assoc token expected then
             Some (token, span.style)
           else None) in
     check ("Clojure core symbol highlighting in " ^ language) (styles = expected))
