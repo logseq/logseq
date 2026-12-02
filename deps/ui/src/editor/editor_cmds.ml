@@ -120,7 +120,7 @@ let run ~scope ~command ~block ~value : outcome =
   | "upload" ->
       h.pick_files ();
       Handled
-  | ("copy" | "cut" | "delete")
+  | ("copy" | "cut" | "delete" | "cut-from-block-menu" | "delete-from-block-menu")
     when Editor_state.selection_active ()
          && Editor_state.selection_scope () = scope
          && (match block with
@@ -129,6 +129,8 @@ let run ~scope ~command ~block ~value : outcome =
       (match command with
        | "copy" -> Editor_actions.copy_selection_text ()
        | "cut" -> Editor_actions.cut_selection_text ()
+       | "cut-from-block-menu" -> Editor_actions.cut_selection_from_block_menu ()
+       | "delete-from-block-menu" -> Editor_actions.delete_selection_from_block_menu ()
        | _ -> Editor_actions.delete_selection ());
       Handled
   | _ -> (
@@ -150,10 +152,10 @@ let run ~scope ~command ~block ~value : outcome =
               in
               h.clipboard_write title;
               Handled
-          | "cut" ->
+          | "cut" | "cut-from-block-menu" ->
               Editor_actions.cut_block_text uuid;
               Handled
-          | "delete" ->
+          | "delete" | "delete-from-block-menu" ->
               apply [ Outliner_ops.delete_blocks [ uuid ] ];
               Handled
           (* text-level editing commands — act on the edit model's

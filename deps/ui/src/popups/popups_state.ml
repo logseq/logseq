@@ -3254,8 +3254,15 @@ let run_cm_item t label =
                         ; Wire.Keyword "block/tags"
                         ; Wire.Int tid ] ])
            | _ -> ())
-       | None, None, _ -> emit_cmd label
-           [ "block", Json.String cm.block_id; "scope", Json.String cm.scope ]
+       | None, None, _ ->
+           let command =
+             match label with
+             | "cut" when not cm.multi -> "cut-from-block-menu"
+             | "delete" when not cm.multi -> "delete-from-block-menu"
+             | _ -> label
+           in
+           emit_cmd command
+             [ "block", Json.String cm.block_id; "scope", Json.String cm.scope ]
        | None, Some _, _ -> ());
       (match cm.tag, label with
        | None, ("copy-ref" | "toggle-numbered-list" | "expand-children" | "collapse-children") ->

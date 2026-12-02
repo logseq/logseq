@@ -2213,7 +2213,7 @@ let action_context () =
   let model = Runtime.model () in
   model.Model.repo, model.Model.route, model.Model.context_revision
 
-let delete_selected_uuids ~selected ~scope ~before uuids =
+let delete_selected_uuids ~edit_previous ~selected ~scope ~before uuids =
   let context = Runtime.model () in
   let owner = Ops.refresh_owner_for None in
   let current () =
@@ -2276,10 +2276,6 @@ let delete_selected_uuids ~selected ~scope ~before uuids =
                 | Some owner -> Ops.require_refresh_success owner
                 | None -> Js.Promise.resolve ()
               in
-              (* cljs cut-blocks-and-clear-selections! / single-block
-                 menu delete: clear selection only — do not enter_edit
-                 the previous sibling (bullet Delete was leaving the
-                 neighbor in edit mode). *)
               if current ()
               then (
                 S.set (fun st ->
@@ -2288,6 +2284,7 @@ let delete_selected_uuids ~selected ~scope ~before uuids =
                   ; anchor = None
                   ; action_bar = false });
                 match previous with
+                | Some (uuid, _) when edit_previous -> enter_edit ~scope uuid (-1)
                 | Some _ -> ()
                 | None ->
                     Option.iter
@@ -2307,13 +2304,17 @@ let delete_selected_uuids ~selected ~scope ~before uuids =
               Ui_services.log_error ("delete-selection failed", error);
               Js.Promise.resolve ()))
 
-let delete_selection () =
+let delete_selection_with_focus ~edit_previous () =
   let snapshot = selected_snapshot () in
   if S.String_set.is_empty snapshot.unresolved then
-    delete_selected_uuids ~selected:snapshot.selection ~scope:snapshot.scope
+    delete_selected_uuids ~edit_previous ~selected:snapshot.selection ~scope:snapshot.scope
       ~before:(S.history_cursor ())
       (List.map (structural_uuid ~scope:snapshot.scope) snapshot.uuids)
   else Ui_services.log_error "selection entities unavailable"
+
+let delete_selection () = delete_selection_with_focus ~edit_previous:true ()
+let delete_selection_from_block_menu () =
+  delete_selection_with_focus ~edit_previous:false ()
 
 (* ---- drag & drop ---- *)
 
@@ -2664,7 +2665,7 @@ let cut_editing_text uuid =
             Outliner_ops.schedule_save uuid (live_buffer uuid))
   | _ -> Ui_task.reject Ui_task.Cancelled
 
-let write_selection_copy ?(capture = fun () -> ()) ~plain ~cut () =
+let write_selection_copy ?(capture = fun () -> ()) ?(edit_previous = true) ~plain ~cut () =
   let snapshot = selected_snapshot () in
   let before = S.history_cursor () in
   let current = clipboard_action_current ~strict_state:false () in
@@ -2689,7 +2690,7 @@ let write_selection_copy ?(capture = fun () -> ()) ~plain ~cut () =
               if current () then (
                 S.clipboard := Some content;
                 if cut then
-                  delete_selected_uuids ~selected:snapshot.selection ~scope:snapshot.scope
+                  delete_selected_uuids ~edit_previous ~selected:snapshot.selection ~scope:snapshot.scope
                     ~before snapshot.uuids);
               Ui_task.resolve ())))
 
@@ -2705,6 +2706,8 @@ let cut_block_text uuid =
 
 let copy_selection_text ?(plain = false) () = write_selection_copy ~plain ~cut:false ()
 let cut_selection_text () = write_selection_copy ~plain:false ~cut:true ()
+let cut_selection_from_block_menu () =
+  write_selection_copy ~edit_previous:false ~plain:false ~cut:true ()
 let copy_selection ev =
   write_selection_copy ~capture:ev.Ui_services.prevent_default ~plain:false ~cut:false ()
 let cut_selection ev =
