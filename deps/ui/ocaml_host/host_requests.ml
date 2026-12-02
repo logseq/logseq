@@ -1473,8 +1473,14 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
       (Lui_store.preorder e.store)
   | "select" ->
     (match target with
-     | Some id -> Ui.set_focused e.ui e.store id
-     | None -> ())
+     | Some id when id <> 0 ->
+       e.apply_actions (Ui.store_changed e.ui e.store);
+       Ui.set_focused e.ui e.store id;
+       if Ui.focused e.ui = id then
+         e.apply_actions
+           (Ui.set_selection e.ui e.store id ~anchor:0
+              ~caret:(String.length (Ui.shadow e.ui)))
+     | _ -> ())
   | "set-selection-range" ->
     (* Shared callers compute offsets with native string semantics,
        so start/end arrive as byte positions — the same units the
