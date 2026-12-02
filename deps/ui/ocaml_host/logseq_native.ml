@@ -3365,6 +3365,18 @@ let () =
          | None -> [])
       @ mods_fields mods
     in
+    let activate_external_link =
+      Sys.win32 && down && not (before_default || repeat || recording)
+      && key = Input.Return
+      && not (mods.Input.ctrl || mods.meta || mods.alt || mods.shift)
+      && target = Ui.focused ui && Lui_store.kind store target = "link"
+      && not (Lui_store.bool_prop store target "press-enabled")
+      && Ui.accepts_accessibility_input ui store target
+      && Option.exists (fun url ->
+           let url = String.lowercase_ascii url in
+           String.starts_with ~prefix:"https://" url || String.starts_with ~prefix:"http://" url)
+           (Lui_store.string_prop store target "url")
+    in
     begin
       if down && not recording && target <> 0
          && Lui_store.kind store target = "extension:logseq-editor"
@@ -3381,13 +3393,16 @@ let () =
           (Native_embed.keyboard_event target (dom_payload target fields) values);
         if before_default then on_component_input ()
       end
-      else if before_default then begin
+      else if before_default || activate_external_link then begin
         let prevented, patches =
           Native_embed.document_event (if down then "keydown" else "keyup")
             (dom_payload target fields)
         in
         apply_patches patches;
         if prevented then on_component_input ()
+        else if activate_external_link && Ui.accepts_accessibility_input ui store target then
+          (* Links without a typed Press handler use the DOM click default. *)
+          emit_dom "click" target [ ("button", "0"); ("detail", "0") ]
       end
       else emit_dom (if down then "keydown" else "keyup") target fields;
       (* browsers dispatch copy/cut/paste as their own dom events on
