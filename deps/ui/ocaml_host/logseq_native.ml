@@ -4679,9 +4679,15 @@ let () =
       else None)
   in
   let ax_pressable node = Option.is_some (ax_edit_target node) in
+  let rec in_modal_subtree id =
+    Lui_overlay.overlay_class store id = `modal
+    || Option.exists in_modal_subtree (Lui_store.parent store id)
+  in
   let ax_show_menu (node : Lui_a11y.node_a11y) =
     node.role = Link
     && Option.is_some (Option.bind node.parent find_ax_block_content)
+    (* The block context menu is a global popup with no modal owner. *)
+    && not (in_modal_subtree node.id)
   in
   let ax_frames = Hashtbl.create 64 in
   let ax_frame id = Option.value (Hashtbl.find_opt ax_frames id) ~default:Rects.zero in
@@ -5146,6 +5152,7 @@ let () =
         (match action with
          | Lui_ax.Show_menu ->
            if ax_show_menu node && !dom_buttons = 0 && not (Keyboard_capture.active ())
+              && Ui.modal_scope ui store = None
               && (Ui.ime ui).Lui_ime.marked_text = "" then begin
              reveal id;
              populate_rects ();
