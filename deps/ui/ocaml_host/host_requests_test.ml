@@ -8,6 +8,17 @@ let () =
 
 let check message condition = if not condition then failwith message
 
+let () =
+  let cases =
+    [ "2", Some 2; " 03 ", Some 3; "4", Some 3;
+      "999999999999999999999999", Some 3; "0", None; "-1", None;
+      "", None; "1.5", None; "0x2", None ]
+  in
+  List.iter (fun (input, expected) ->
+    check (Printf.sprintf "Native PDF page entry %S" input)
+      (Pdf.page_entry ~page_count:3 input = expected))
+    cases
+
 (* Keep the fit calculation independent of the PDF backend installed on CI. *)
 let () =
   let module Pdf = Host_pdf_viewer in

@@ -94,6 +94,7 @@ type viewer_state = {
   mutable last_command : int option;
   mutable reveal : (int * reveal) option;
   mutable panel_bounds : (int * int * int) option;
+  mutable pager_position : (int * int) option;
 }
 
 let states : (int, viewer_state) Hashtbl.t = Hashtbl.create 4
@@ -217,7 +218,7 @@ let state_for id attrs =
           page_request = attrs.page_request; scroll_page = None; page_sizes = Hashtbl.create 16;
           rendered_scale = 0.; last_jump = None;
           search = None; search_job = None; last_command = None; reveal = None;
-          panel_bounds = None }
+          panel_bounds = None; pager_position = None }
       in
       Hashtbl.replace states id state;
       state
@@ -1175,6 +1176,24 @@ let paint ctx store node frame =
              | Some _ -> [])
       in
       let clip = Push_clip { crect = geom.content; cradii = (0., 0., 0., 0.); ccontinuous = false } in
+      let buttons = button_rects ctx attrs frame in
+      let pager_position =
+        match List.assoc_opt "pager-space" buttons with
+        | Some pager when pager.x >= frame.x +. (4. *. ctx.scale) ->
+            Some (int_of_float ((pager.y -. frame.y) /. ctx.scale),
+                  int_of_float ((frame.x +. frame.w -. pager.x -. pager.w) /. ctx.scale))
+        | _ -> None
+      in
+      if attrs.instance <> "" && pager_position <> state.pager_position then begin
+        state.pager_position <- pager_position;
+        let fields =
+          match pager_position with
+          | Some (top, right) ->
+              [ "top", `Int top; "right", `Int right; "pageCount", `Int state.page_count ]
+          | None -> []
+        in
+        emit_fields id attrs "pdf-pager-layout" fields
+      end;
       let toolbar_ops =
         List.concat_map
           (fun (name, br) ->
@@ -1193,16 +1212,7 @@ let paint ctx store node frame =
                   fg alpha
             in
             rounded_fill bg (6. *. ctx.Lui_paint.scale) br alpha :: chrome)
-          (button_rects ctx attrs frame)
-      in
-      let current_page = current_page state attrs in
-      let page_label = Printf.sprintf "%d / %d" current_page state.page_count in
-      let buttons = button_rects ctx attrs frame in
-      let pager_ops =
-        match List.assoc_opt "pager-space" buttons with
-        | Some pager_rect when pager_rect.x >= frame.x +. (4. *. ctx.scale) ->
-            label_ops ctx id pager_rect page_label fg alpha
-        | _ -> []
+          buttons
       in
       let overlay_ops =
         (match state.menu with
@@ -1216,7 +1226,6 @@ let paint ctx store node frame =
       trim_image_cache ~before;
       base @ [ clip ] @ page_ops @ drag_ops @ [ Pop_clip ]
       @ toolbar_ops
-      @ pager_ops
       @ overlay_ops
 
 let json_escape text =

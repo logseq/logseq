@@ -1320,6 +1320,7 @@
  :pdf/enter-to-search "Enter to search"
  :pdf/find-results "{1} of {2} matches (\"{3}\")"
  :pdf/generic-error "Error: {1}\n{2}\nPlease confirm with pdf file resource."
+ :pdf/go-to-page "Go to page"
  :pdf/highlight-mode "Highlight mode"
  :pdf/highlight-selection "Highlight selected text"
  :pdf/highlights "Highlights"
