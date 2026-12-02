@@ -5,6 +5,10 @@ The bundle includes the Little CMS runtime used to convert ICC-tagged
 still images to sRGB for publishing, and the WebP runtimes used for decoding
 and animated playback.
 
+Animated GIF playback uses the distribution's GdkPixbuf GIF loader
+(`libgdk-pixbuf-2.0-0` on Debian and Ubuntu). Without it, GIFs display
+their first frame.
+
 ## Pasting files
 
 In a block editor, paste a copied file from a Linux file manager and

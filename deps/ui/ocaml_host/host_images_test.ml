@@ -165,7 +165,7 @@ let bytes_of_hex value =
     Char.chr (int_of_string ("0x" ^ String.sub value (index * 2) 2)))
 
 let () =
-  if Host_platform.is_macos then begin
+  if Host_platform.is_macos || Host_platform.platform_code = 4 then begin
     (* Two plays of a transparent 6x6 GIF. The blue patch is cleared before
        the green patch appears. Each frame lasts 1.5 seconds. *)
     let encoded = bytes_of_hex (String.concat ""
