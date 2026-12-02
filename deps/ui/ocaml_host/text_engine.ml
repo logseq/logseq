@@ -1102,6 +1102,26 @@ let input_hit t g ~pan ~x ~y =
   let x = (x -. g.origin_x +. pan -. input_line_offset g y scale) /. scale in
   Lui_text.hit_test g.shaped (x, y)
 
+let wrapped_title_text_hit t ~title ~title_rect ~node ~(rect : Lui_scene.rect) ~x ~y =
+  let store = t.store () in
+  match Lui_query.data_attr store node Render_inline.read_source_start_attr,
+        Lui_store.string_prop store node "text" with
+  | Some start, Some text when text <> "" && is_title_flow store title ->
+      Option.bind (int_of_string_opt start) (fun start ->
+        (* A shared title flow paints its children as part of the parent
+           shape. Only independently painted text has its own wrap origin. *)
+        if Option.is_some (flow_surface t title title_rect) then None
+        else
+          let layout = input_layout t node rect text in
+          let scale = t.scale () in
+          if Array.length layout.shaped.lay_lines < 2
+             || x < rect.x || x >= rect.x +. rect.w
+             || y < layout.origin_y
+             || y >= layout.origin_y +. layout.shaped.lay_height *. scale
+          then None
+          else Some (start + input_hit t layout ~pan:0. ~x ~y))
+  | _ -> None
+
 let bind_input t ui =
   Lui_window.Ui.set_measure ui (fun store id text ->
       let text =

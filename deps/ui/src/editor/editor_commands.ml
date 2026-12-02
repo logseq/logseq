@@ -133,7 +133,7 @@ type popup =
   { kind : popup_kind
   ; configured : (Popups_state.configured_checkpoint * unit ref) option
   ; uuid : string
-  ; from : int (* caret position the cleared slash range ended at *)
+  ; from : int (* start of the range the popup replaces *)
   ; cy : int
   ; cm : int
   ; cd : int
@@ -241,9 +241,7 @@ let () = S.on_edit_exit (fun uuid ->
 (* cljs Enter handler: "date picker" closes the popup and inserts
    [[journal]]; scheduled/deadline set the datetime property and keep
    the calendar open (still editing) *)
-(* cljs commands/insert! — the trigger text stays in the buffer while
-   the popup is open and the commit replaces the last "/" through the
-   caret with the output ([[journal]] for date-picker, [l](u) for link) *)
+(* Replace the text between the popup's anchor and the editor caret. *)
 let insert_at_trigger p text =
   let to_ = fst (A.sel_span p.uuid) in
   replace_range p.uuid p.from to_ text
@@ -1545,12 +1543,14 @@ let toggle_children_list uuid caret =
         Js.Promise.resolve ())
 
 let run_editor_cmd uuid command from to_ =
-  let buffer, caret = replace_range uuid from to_ "" in
+  (* Master leaves /link in the editor while the link form is open.
+     Submitting replaces it, while cancelling leaves it in the block. *)
+  let replacement = match command with "link" | "image-link" -> "/link" | _ -> "" in
+  let buffer, caret = replace_range uuid from to_ replacement in
   Ops.schedule_save uuid buffer;
   match command with
   | "date-picker" -> open_cal (Cal_insert "") uuid caret
-  | "link" -> open_link_form false uuid caret
-  | "image-link" -> open_link_form true uuid caret
+  | "link" | "image-link" -> open_link_form (command = "image-link") uuid from
   | "upload" ->
       (* cljs insert-command! restores the pre-slash input right after
          the steps run — the "/upload" trigger is wiped by the shared

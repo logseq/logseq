@@ -116,7 +116,8 @@ let heading_typography_props tag =
 
 let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
     ?(video_macros = [])
-    ?(wrap_attrs = []) ?(prefix : t option = None) ?highlight ?parsed s : t =
+    ?(wrap_attrs = []) ?(prefix : t option = None) ?(source_offsets = false)
+    ?highlight ?parsed s : t =
   let plain_text s =
     match highlight, parsed with
     | None, None ->
@@ -131,7 +132,7 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
   let inline_children display_math_row ~hard_breaks =
     match parsed with
     | Some children -> children
-    | None -> Render_inline.parse ~self ~display_math_row ~hard_breaks ?highlight s
+    | None -> Render_inline.parse ~self ~display_math_row ~hard_breaks ~source_offsets ?highlight s
   in
   if tag = "div" then
     (* cljs uses div.block-title-wrap.has-video-embed for video titles —
@@ -613,7 +614,7 @@ let block_els ~self ~wrap_attrs ~prefix s : t list =
 
 (* content for a (possibly quoted) body — headings nest inside quote *)
 let content ?(heading : int option) ?(self = "") ?(wrap_attrs = [])
-    ?(prefix : t option = None) ?highlight s =
+    ?(prefix : t option = None) ?(source_offsets = false) ?highlight s =
   let rest, lvl =
     match heading with
     | Some lvl when lvl >= 1 && lvl <= 6 -> (s, Some lvl)
@@ -664,7 +665,7 @@ let content ?(heading : int option) ?(self = "") ?(wrap_attrs = [])
             ~style_class:"block-title-wrap" ~attrs:wrap_attrs
             ((match prefix with Some p -> [ p ] | None -> [])
              @ [ text ~key:"btw-empty-line" ~value:{js|​|js} [] ])
-        else wrap ~self ~wrap_attrs ~prefix ?highlight rest
+        else wrap ~self ~wrap_attrs ~prefix ~source_offsets ?highlight rest
 
 
 (* @@html:<fragment> whole-title — parsed into real elements so the e2e
@@ -853,7 +854,7 @@ let title_outer_kind (b : Model.block) =
 let rec title ?heading ?(is_cards = false)
     ?(card_eid : int option = None) ?(self = "")
     ?(wrap_attrs = []) ?(prefix : t option = None) ?highlight
-    ?(editable = true) (s : string) : t list =
+    ?(editable = true) ?(source_offsets = true) (s : string) : t list =
   match html_body s with
   | Some frag -> Render_html.els_of_string frag
 
@@ -865,7 +866,8 @@ let rec title ?heading ?(is_cards = false)
            (* Footnote extraction changed the editor's source. Render the
               fence as a preview so edits use the original full title. *)
            [ content ?heading ~self ~wrap_attrs ~prefix ?highlight body ]
-         else title ?heading ~card_eid ~self ~wrap_attrs ~prefix ?highlight ~editable body)
+         else title ?heading ~card_eid ~self ~wrap_attrs ~prefix ?highlight ~editable
+                ~source_offsets:false body)
         @ List.mapi (fun index {Str_util.name; body; _} ->
             row ~key:("footnote-" ^ string_of_int index) ~display:`block
               ~data_attrs:["data-footnote-definition", name]
@@ -897,7 +899,8 @@ let rec title ?heading ?(is_cards = false)
             (* {{query}} is a normal inline macro — macro_el renders the
                deprecation .warning inside .block-title-wrap like cljs *)
             let tail = if is_cards then [ practice_el ~eid:card_eid ] else [] in
-            content ?heading ~self ~wrap_attrs ~prefix ?highlight s :: tail))
+            content ?heading ~self ~wrap_attrs ~prefix ?highlight
+              ~source_offsets:(source_offsets && editable && Option.is_none prefix) s :: tail))
 
 (* display-type/heading aware variant — the block model carries
    logseq.property.node/display-type + logseq.property/heading.

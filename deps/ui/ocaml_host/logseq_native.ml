@@ -202,8 +202,6 @@ module Host_media = struct
   let cleartext_macos_audio ~is_video source =
     not is_video && Asset_dom.cleartext_macos_audio source
 
-  let use_webview = Asset_dom.media_uses_webview
-
   let http_video_active store id =
     Lui_store.string_prop store id "http-video-fallback" = Some "active"
 
@@ -212,7 +210,11 @@ module Host_media = struct
 
   let video_uses_webview store id source =
     local_video_active store id
-    || (use_webview ~is_video:true source && not (http_video_active store id))
+    || (Asset_dom.video_uses_webview source && not (http_video_active store id))
+
+  let audio_uses_webview store id source =
+    let http_webm_audio = Lui_store.bool_prop store id "http-webm-audio" in
+    Asset_dom.audio_uses_webview ~http_webm_audio source
 
   let is_mp4_container path =
     (* Pass only a media container to WebKit's local document loader. *)
@@ -683,8 +685,9 @@ module Host_media = struct
     else paint true ctx store node frame
 
   let paint_audio webviews ctx store node frame =
-    let source = media_src store (Lui_store.node_id node) in
-    if use_webview ~is_video:false source then
+    let id = Lui_store.node_id node in
+    let source = media_src store id in
+    if audio_uses_webview store id source then
       Host_webviews.paint_audio webviews source ctx store node frame
     else paint false ctx store node frame
 
@@ -828,7 +831,7 @@ module Host_media = struct
         | id :: _ when Lui_store.kind store id = "extension:logseq-video"
                        && not (video_uses_webview store id (media_src store id)) -> Some id
         | id :: _ when Lui_store.kind store id = "extension:logseq-audio"
-                       && not (use_webview ~is_video:false (media_src store id)) -> Some id
+                       && not (audio_uses_webview store id (media_src store id)) -> Some id
         | _ :: rest -> find rest
         | [] -> None
       in
@@ -1952,8 +1955,13 @@ let () =
         Lui_paint.register_extension ~identifier:("logseq-" ^ tag)
           { Lui_paint.paint = paint_raw_text })
     Logseq_el.tags;
+  let repaint_pdf id =
+    Option.iter (fun host ->
+      Lui_host.note_paint host id;
+      host_req_repaint := true) !host_cell
+  in
   Lui_paint.register_extension ~identifier:"logseq-pdf"
-    { Lui_paint.paint = Host_pdf_viewer.paint };
+    { Lui_paint.paint = Host_pdf_viewer.paint ~repaint:repaint_pdf };
   Lui_paint.register_extension ~identifier:"logseq-video"
     { Lui_paint.paint = Host_media.paint_video webviews };
   Lui_paint.register_extension ~identifier:"logseq-audio"
@@ -1961,8 +1969,8 @@ let () =
   Asset_dom.on_native_media_control := (fun id action ->
     if not (Host_webviews.keyboard_media_control webviews id action) then
       Host_media.keyboard_control id action);
-  Asset_dom.on_native_media_mute := (fun id source action on_muted ->
-    if Asset_dom.macos_webview_audio source then
+  Asset_dom.on_native_media_mute := (fun ~webkit_audio id source action on_muted ->
+    if webkit_audio then
       Host_webviews.mute_audio_control webviews id source action on_muted
     else
       Option.iter on_muted (Host_media.mute_control id source action));
@@ -3000,11 +3008,11 @@ let () =
               Printf.sprintf "{\"tx\":%.1f,\"ty\":%.1f,\"tw\":%.1f,\"th\":%.1f}"
                 r.Lui_scene.x r.Lui_scene.y r.Lui_scene.w r.Lui_scene.h) ])
   in
-  let click_after_title ~node ~x ~y =
-    let has_class id cls =
-      Option.exists (fun classes -> List.mem cls (String.split_on_char ' ' classes))
-        (Lui_store.string_prop store id "style-class")
-    in
+  let has_class id cls =
+    Option.exists (fun classes -> List.mem cls (String.split_on_char ' ' classes))
+      (Lui_store.string_prop store id "style-class")
+  in
+  let title_of_hit node =
     let rec find_title child =
       let id = Lui_store.node_id child in
       if has_class id "block-title-wrap" then Some id
@@ -3016,6 +3024,9 @@ let () =
         List.find_map find_title (Lui_store.children store id)
       else Option.bind (Lui_store.parent store id) title_of_hit
     in
+    title_of_hit node
+  in
+  let click_after_title ~node ~x ~y =
     Option.exists (fun id ->
          let r = shifted_rect id in
          let x = x *. !scale_cell and y = y *. !scale_cell in
@@ -3040,7 +3051,7 @@ let () =
     dom_down_clicks := clicks;
     dom_buttons := !dom_buttons lor dom_button_bit btn;
     let button = Input.button_to_int btn in
-    let math_hit =
+    let read_hit =
       if btn <> Input.Left || not (Lui_store.mem store node) then []
       else
         let scale = !scale_cell in
@@ -3053,11 +3064,19 @@ let () =
             ; "mathSourceOccurrence", string_of_int occurrence
             ; "mathSourceCount", string_of_int count
             ; "mathSourceOffset", string_of_int offset ]
-        | None -> []
+        | None ->
+            let source_offset =
+              Option.bind (title_of_hit node) (fun title ->
+                Text_engine.wrapped_title_text_hit text_engine
+                  ~title ~title_rect:(shifted_rect title) ~node ~rect:(shifted_rect node)
+                  ~x:(x *. scale) ~y:(y *. scale)) in
+            (match source_offset with
+             | Some offset -> [ "readSourceOffset", string_of_int offset ]
+             | None -> [])
     in
     emit_dom "mousedown" node
       (pointer_fields ~x ~y ~button ~buttons:!dom_buttons ~mods
-         ~extra:(("detail", string_of_int clicks) :: math_hit));
+         ~extra:(("detail", string_of_int clicks) :: read_hit));
     emit_dom "pointerdown" node
       (pointer_fields ~x ~y ~button ~buttons:!dom_buttons ~mods
          ~extra:[ ("detail", "0") ])
