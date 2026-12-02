@@ -2364,11 +2364,11 @@ let () = with_test_entry (fun () ->
     ~request_flush:Runtime.flush
     ~dom:{Ui_dom_native.ops with by_id=(fun identifier -> !fixture_element_by_id identifier)}
     ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
-  check_pdf_page_shortcuts ();
   check_explicit_title_rows ();
   check_explicit_rtl_title_row ();
   check_display_math_prose_hits ();
   test_published_url_refresh ();
+  check_pdf_page_shortcuts ();
   reset_view_state ();
   test_display_math ();
   let zotero_config =
