@@ -1048,6 +1048,16 @@ ImageIO loading and direct pixel-provider reads also took about two
 seconds per frame. AVFoundation could not open the original AVIF as
 a video asset.
 
+Passing the extracted AV1 samples directly to VideoToolbox bypassed the
+AVIF container path. On the same VM, its decoder emitted the
+2,048 × 2,048 Main-profile 4:2:0 frames and the three-frame sample's
+monochrome alpha track in under 9 ms per sample. It rejected the
+corresponding High-profile 4:4:4 color track with
+`kVTVideoDecoderUnsupportedDataFormatErr` (`-12910`), including when
+hardware decoding was optional. The probe measured decoded pixel
+buffers. Native playback would also need AVIF track demuxing,
+color conversion, and alpha compositing within the animation budget.
+
 A visible standalone WKWebView showed both AVIF plays with
 approximately 0.51-, 1.23-, and 0.31-second holds on the first play.
 It also rendered the five-frame red/blue sample with approximately
@@ -1065,7 +1075,8 @@ Chromium returned `EncodingError` with natural width zero when served
 the same bytes as `image/heic-sequence`. ImageIO on macOS 26.6.2
 identified it as `public.heics` and decoded five 96 × 64 frames from
 its HEVC track. Each frame had a one-second delay and the sequence
-reported one total play.
+reported one total play. ImageIO drew those frames into RGBA in about
+5–42 ms per frame in the standalone VM probes.
 
 [Reproduction instructions, tested patch, probes, and fixtures](lui-desktop-parity-avif-repro.md) ·
 [Signed AVIF and HEIF recording (Devin session access)](https://app.devin.ai/sessions/1b270ce9732e481f869211815c018246?testRecording=24d153f2-608f-4a87-a4bb-0b47c6858e98)

@@ -23,9 +23,9 @@ target = Path(sys.argv[2])
 target.mkdir(exist_ok=False)
 pattern = r"(?m)^### `([^\x60]+)`\n\n~~~\w+\n(.*?)^~~~$"
 files = re.findall(pattern, page, flags=re.DOTALL)
-assert len(files) == 8
+assert len(files) == 11
 for filename, content in files:
-    if filename.endswith(".avif"):
+    if filename.endswith((".avif", ".heics")):
         data = base64.b64decode(content)
     elif filename.endswith(".patch"):
         data = re.sub(r"(?m)^$", " ", content.removesuffix("\n")).encode() + b"\n"
@@ -42,6 +42,7 @@ ff401a5703b77ef241f8a2232bf55754cdc993cf271cea009fcb7030fc7c2da7  imageio-candid
 379368df0082bb17cf78e16c93c12617c7042dd23d9a4822c1c32ee73b0afec1  alpha-two-plays.avif
 30c6bdcf99609b53621347abf750a1100a56022f2ba23335006bcd4b34c5f65e  red-blue.avif
 11bc66b69e9b28dfbfc738bc15f93655a9f493da0af32b47713e4a5c6896dbf1  budget-2048.avif
+fa444747d321b5e92c61466c6a5e5e94a5b7475e7912c365e635dfb3de17b5df  red-blue.heics
 ```
 
 ## Run the probes
@@ -61,6 +62,7 @@ for workers in 1 2 3; do ./predecode alpha-two-plays.avif "$workers" 2; done
 swiftc -O -o imageio-variants imageio-variants.swift
 ./imageio-variants alpha-two-plays.avif incremental
 ./imageio-variants alpha-two-plays.avif provider
+./imageio-variants red-blue.heics incremental
 
 swiftc -O -o webk-avif webk-avif.swift
 ./webk-avif alpha-two-plays.avif
@@ -69,6 +71,17 @@ swiftc -O -o webk-avif webk-avif.swift
 
 swiftc -parse-as-library -O -o avasset avasset.swift
 ./avasset alpha-two-plays.avif
+```
+
+To test the decoder directly, use `ffprobe` from FFmpeg to extract the
+AV1 sample bytes, timestamps, and configuration records. The Swift probe
+reports the VideoToolbox session and decode status for each track and
+whether each sample produces a pixel buffer.
+
+```sh
+python3 videotoolbox-samples.py > videotoolbox-samples.json
+swiftc -O -o avif-videotoolbox avif-videotoolbox.swift
+./avif-videotoolbox videotoolbox-samples.json
 ```
 
 To reproduce the signed host prototype, check out `1f48e3a5cf` in
@@ -849,6 +862,141 @@ import VideoToolbox
 }
 ~~~
 
+### `avif-videotoolbox.swift`
+
+~~~swift
+import Foundation
+import CoreMedia
+import QuartzCore
+import VideoToolbox
+
+struct Track: Decodable {
+  struct Packet: Decodable {
+    var data: Data
+    var timestamp: Int64
+    var duration: Int64
+  }
+  var name: String
+  var width: Int32
+  var height: Int32
+  var timescale: Int32
+  var format: Data
+  var packets: [Packet]
+}
+
+let tracks = try JSONDecoder().decode([Track].self,
+  from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+print("AV1 hardware support:", VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1))
+
+for track in tracks {
+  for hardware in [false, true] {
+    let spec = [kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder: hardware] as CFDictionary
+    let ext = [kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms:
+                ["av1C": track.format as CFData]] as CFDictionary
+    var format: CMVideoFormatDescription?
+    let formatStatus = CMVideoFormatDescriptionCreate(allocator: kCFAllocatorDefault,
+      codecType: kCMVideoCodecType_AV1, width: track.width, height: track.height,
+      extensions: ext, formatDescriptionOut: &format)
+    print(track.name, "requireHardware=\(hardware)", "format=\(formatStatus)")
+    guard let format else { continue }
+    var session: VTDecompressionSession?
+    var record = VTDecompressionOutputCallbackRecord(
+      decompressionOutputCallback: { _, _, status, _, image, pts, _ in
+        if let image {
+          print("output", pts.seconds, status, CVPixelBufferGetWidth(image),
+            CVPixelBufferGetHeight(image), CVPixelBufferGetPixelFormatType(image))
+        } else {
+          print("output", pts.seconds, status, "no frame")
+        }
+      }, decompressionOutputRefCon: nil)
+    let start = CACurrentMediaTime()
+    let openStatus = VTDecompressionSessionCreate(allocator: kCFAllocatorDefault,
+      formatDescription: format, decoderSpecification: spec,
+      imageBufferAttributes: nil, outputCallback: &record, decompressionSessionOut: &session)
+    print("session", openStatus, "elapsed", CACurrentMediaTime() - start)
+    guard let session else { continue }
+
+    for packet in track.packets {
+      var block: CMBlockBuffer?
+      let bufferStatus = CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault,
+        memoryBlock: nil, blockLength: packet.data.count, blockAllocator: kCFAllocatorDefault,
+        customBlockSource: nil, offsetToData: 0, dataLength: packet.data.count,
+        flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block)
+      guard let block, bufferStatus == noErr else { fatalError("block \(bufferStatus)") }
+      let copyStatus = packet.data.withUnsafeBytes { bytes in
+        CMBlockBufferReplaceDataBytes(with: bytes.baseAddress!, blockBuffer: block,
+          offsetIntoDestination: 0, dataLength: bytes.count)
+      }
+      guard copyStatus == noErr else { fatalError("copy \(copyStatus)") }
+      var timing = CMSampleTimingInfo(
+        duration: CMTime(value: packet.duration, timescale: track.timescale),
+        presentationTimeStamp: CMTime(value: packet.timestamp, timescale: track.timescale),
+        decodeTimeStamp: .invalid)
+      var sample: CMSampleBuffer?
+      var size = packet.data.count
+      let sampleStatus = CMSampleBufferCreateReady(allocator: kCFAllocatorDefault,
+        dataBuffer: block, formatDescription: format, sampleCount: 1,
+        sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+        sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sample)
+      guard let sample, sampleStatus == noErr else { fatalError("sample \(sampleStatus)") }
+      var info: VTDecodeInfoFlags = []
+      let decodeStart = CACurrentMediaTime()
+      let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample,
+        flags: [], frameRefcon: nil, infoFlagsOut: &info)
+      print("decode", timing.presentationTimeStamp.seconds, status, "elapsed",
+        CACurrentMediaTime() - decodeStart)
+    }
+    print("finish", VTDecompressionSessionFinishDelayedFrames(session), "wait",
+      VTDecompressionSessionWaitForAsynchronousFrames(session))
+    VTDecompressionSessionInvalidate(session)
+  }
+}
+~~~
+
+### `videotoolbox-samples.py`
+
+~~~python
+import base64
+import json
+from pathlib import Path
+import subprocess
+
+
+def as_base64(data):
+    return base64.b64encode(data).decode("ascii")
+
+
+def track(path, index):
+    data = path.read_bytes()
+    result = json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-select_streams", str(index), "-show_data",
+        "-show_entries", "stream=extradata,width,height,time_base:packet=pos,size,pts,duration",
+        "-of", "json", str(path),
+    ]))
+    stream, = result["streams"]
+    numerator, denominator = stream["time_base"].split("/")
+    assert numerator == "1"
+    av1c = bytes.fromhex("".join(
+        line.split(": ", 1)[1].split("  ", 1)[0]
+        for line in stream["extradata"].splitlines() if line
+    ))
+    packets = []
+    for packet in result["packets"]:
+        start = int(packet["pos"])
+        end = start + int(packet["size"])
+        packets.append(dict(data=as_base64(data[start:end]), timestamp=int(packet["pts"]),
+                            duration=int(packet["duration"])))
+    return dict(name=f"{path}:{index}", width=stream["width"], height=stream["height"],
+                timescale=int(denominator), format=as_base64(av1c), packets=packets)
+
+
+print(json.dumps([
+    track(Path("alpha-two-plays.avif"), 2),
+    track(Path("alpha-two-plays.avif"), 3),
+    track(Path("budget-2048.avif"), 1),
+]))
+~~~
+
 ### `alpha-two-plays.avif`
 
 ~~~text
@@ -915,6 +1063,74 @@ AAAAawAAAAMAAAAUAAAAAwAAABRzdGNvAAAAAAAAAAEAAAP1AAAAtW1kYXQKCwIAAAUdr/+JXyAI
 MhkQAIwggUUIIEAAAAMlAqtafwyeZCjiiYbAMkAoBABAAAARIwAccMMIAAQAF3V7OHNVLLOR93Jo
 e5XDTvQC+si0Oi+b6HNAV/DxsK51flbv/dnU/l0Oh0pQ1egcMhMoAgIAACSRIwAAAEAAYACf4H2A
 MhIwAwAAASQiRgAAAIAAwACcfCAaAcgyEjAGABJISSJGAAAAgADAAKjqMBoBmA==
+~~~
+
+### `red-blue.heics`
+
+~~~text
+AAAANGZ0eXBtc2YxAAAAAG1pZjFNaUhCbXNmMU1pUHJoZWljaGV2Y2lzbzhtaWFmTWlBbgAAAYtt
+ZXRhAAAAAAAAACFoZGxyAAAAAAAAAABwaWN0AAAAAAAAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYA
+AAAAAAAAAQAAAAx1cmwgAAAAAQAAAA5waXRtAAAAAAABAAAAI2lpbmYAAAAAAAEAAAAVaW5mZQIA
+AAAAAQAAaHZjMQAAAADraXBycAAAAMppcGNvAAAAE2NvbHJuY2x4AAIAAgAGgAAAAAxjbGxpAMsA
+QAAAABRpc3BlAAAAAAAAAGAAAABAAAAACWlyb3QAAAAAEHBpeGkAAAAAAwgICAAAAHZodmNDAQFg
+AAAAsAAAAAAAHvAA/P34+AAACwOgAAEAGEABDAH//wFgAAADALAAAAMAAAMAHhcCQKEAAQAoQgEB
+AWAAAAMAsAAAAwAAAwAeoBQgQcEPiBe5FkUv/Ln8T+puBAQMAaIAAQAIRAHAYXGimyAAAAAZaXBt
+YQAAAAAAAAABAAEGgQIDBYaEAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAAc8AAABzAAAAAW1kYXQA
+AAAAAAAAgwAAADtOAQUyR1ZK3FxMQz+U78URPNFDqAEAAAMAAwMAAAMAAQIAAIcACwAAAwAAAwAA
+DiQMA4kkAQ3/////gAAAADAoAa+i/kczf/m1N/+bc5D5bEsZ/aXkv+yHyOpdL+7f/P5qG7FAPm3G
+CDSlvjwnBGAAAAABbWRhdAAAAAAAAAgLAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+ABICAdABrGhKcuRAWphUAAADA20AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+JQIB0AIVWNCUWcDLtz//6h/3/57f//29GzWY/LC6oBwcv9m4DIIAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAl
+AgHQAxXY0JRZwMu3P//qH/f/nt///b0bNZj8sLqgHBy/2bgMggAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEkC
+AdAEFJdGoDoB0kovoM/H/8t9gp3/85T6E9/+ex//6ukwg1/vSoP+SZ1QnuAIo7/89j9/suw2Pn83
+gF/dvnaDPmv5n6wRgfqAAAADlG1vb3YAAABsbXZoZAAAAADnNJZ+5zSWfgAAAlgAAAu4AAEAAAEA
+AAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAIAAAMgdHJhawAAAFx0a2hkAAAAB+c0ln7nNJZ+AAAAAQAAAAAAAAu4
+AAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAQAAAAABgAAAA
+QAAAAAAAJGVkdHMAAAAcZWxzdAAAAAAAAAABAAALuAAAAAAAAQAAAAACmG1kaWEAAAAgbWRoZAAA
+AADnNJZ+5zSWfgAAA+gAABOIVcQAAAAAADNoZGxyAAAAAAAAAABwaWN0AAAAAAAAAAAAAAAAQ29y
+ZSBNZWRpYSBQaWN0dXJlAAAAAj1taW5mAAAAFHZtaGQAAAABAAAAAAAAAAAAAAAkZGluZgAAABxk
+cmVmAAAAAAAAAAEAAAAMdXJsIAAAAAEAAAH9c3RibAAAARNzdHNkAAAAAAAAAAEAAAEDaHZjMQAA
+AAAAAAABAAAAAAAAAAAAAAAAAAAAAABgAEAASAAAAEgAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAABj//wAAAHZodmNDAQFgAAAAsAAAAAAAHvAA/P34+AAACwOgAAEAGEAB
+DAH//wFgAAADALAAAAMAAAMAHhcCQKEAAQAoQgEBAWAAAAMAsAAAAwAAAwAeoBQgQcEPiBe5FkUv
+/Ln8T+puBAQMAaIAAQAIRAHAYXGimyAAAAAQY2NzdAAAAACEAAAAAAAAE2NvbHJuY2x4AAIAAgAG
+gAAAAApmaWVsAQAAAAAKY2hybQAAAAAAGXNncGQBAAAAc3luYwAAAAEAAAABFAAAACRzYmdwAAAA
+AHN5bmMAAAACAAAAAQAAAAEAAAAEAAAAAAAAABhzdHRzAAAAAAAAAAEAAAAFAAAD6AAAABRzdHNz
+AAAAAAAAAAEAAAABAAAAEXNkdHAAAAAAIBgYGBgAAAAcc3RzYwAAAAAAAAABAAAAAQAAAAEAAAAB
+AAAAKHN0c3oAAAAAAAAAAAAAAAUAAABzAAAAFgAAACkAAAApAAAATQAAACRzdGNvAAAAAAAAAAUA
+AAHPAAAEAAAABgAAAAgAAAAKAA==
 ~~~
 
 ### `budget-2048.avif`
