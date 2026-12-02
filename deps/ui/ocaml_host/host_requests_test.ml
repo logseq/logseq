@@ -227,9 +227,15 @@ let with_read_title ?query_function source f =
   Logseq_katex.register registry;
   Logseq_codemirror.register registry;
   Logseq_editor.register registry;
-  let app = Lui_app.create_with_extensions backend registry () (fun () () -> ())
-    (fun _ _ _ -> Render.wrap ~source_offsets:true ?query_function source) in
-  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+  let previous_model_source = !Runtime.model_source in
+  let app = Lui_app.create_with_extensions backend registry Model.initial
+    (fun model () -> model)
+    (fun _ models _ ->
+      Runtime.model_source := Some models;
+      Render.wrap ~source_offsets:true ?query_function source) in
+  Fun.protect ~finally:(fun () ->
+    ignore (Lui_app.dispose app);
+    Runtime.model_source := previous_model_source) (fun () ->
     ignore (Lui_app.start app);
     ignore (Lui_app.flush app);
     let title = List.find (Text_engine.is_title_flow store) (Lui_store.preorder store) in
@@ -379,6 +385,27 @@ let check_function_macro_title_hit () =
     check "A click on a literal function macro retains its source position"
       (hit (leaf literal) = Some (String.length prefix)
        && hit (leaf "computed result") = None))
+
+let check_unknown_macro_title_hit () =
+  let prefix = "é猫 FIRST [^note] ROWONE\nBEFORE " in
+  let literal = "{{auditunknown UNRESOLVED}}" in
+  let source = prefix ^ literal ^ " END\nBEFORE {{auditunknown  UNRESOLVED}} END" in
+  with_read_title source (fun store engine title rows ->
+    let title_rect = Lui_scene.{ x = 20.; y = 10.; w = 400.; h = 72. } in
+    let hit row y =
+      let rec warning id =
+        if Lui_store.string_prop store id "text" = Some literal then Some id
+        else List.find_map warning (Lui_store.child_ids store id) in
+      let leaf = Option.get (warning row) in
+      let row_rect = { title_rect with y; h = 24. } in
+      let rect = { row_rect with x = 96.; w = 200. } in
+      let rect_of id =
+        if id = row then Some row_rect else if id = leaf then Some rect else None in
+      Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
+        ~node:leaf ~rect ~x:97. ~y:(y +. 12.) in
+    check "A click on a verbatim unknown macro retains its source position"
+      (hit (List.nth rows 1) 34. = Some (String.length prefix)
+       && hit (List.nth rows 2) 58. = None))
 
 let check_display_math_prose_hits () =
   let first = "é猫 FIRST " ^ String.concat "" (List.init 11 (fun _ -> "[^note] ")) ^ "ROWONE" in
@@ -2575,6 +2602,7 @@ let () = with_test_entry (fun () ->
   check_inline_html_title_hit ();
   check_inline_timestamp_title_hit ();
   check_function_macro_title_hit ();
+  check_unknown_macro_title_hit ();
   check_display_math_prose_hits ();
   test_published_url_refresh ();
   reset_view_state ();

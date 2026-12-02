@@ -1895,7 +1895,7 @@ type phrasing =
   | Plain of int * string
   | Code_span of int * string
   | Timestamp of int * string
-  | Function_macro of int * (int option -> t)
+  | Macro of int * (int option -> t)
   | Hard_break of int
   | Display_math of int * string * string list
   | Styled of string * int * phrasing list
@@ -1916,7 +1916,7 @@ let rec render_phrasing ?(source_offsets = false) ?(base = 0) ~display_math_row 
   | Timestamp (start, value) ->
       if source_offsets then timestamp_text_el ~source_start:(base + start) value
       else timestamp_text_el value
-  | Function_macro (start, render) ->
+  | Macro (start, render) ->
       render (if source_offsets then Some (base + start) else None)
   | Hard_break _ -> text ~value:"\n" []
   | Display_math (_, tex, []) ->
@@ -2000,7 +2000,7 @@ let render_native_flow ?(source_offsets = false) ~display_math_row ~hard_breaks
     && List.exists (function Display_math _ -> true | _ -> false) pieces
     && List.exists
          (function
-           | Inline _ | Plain _ | Code_span _ | Timestamp _ | Function_macro _
+           | Inline _ | Plain _ | Code_span _ | Timestamp _ | Macro _
            | Styled _ | Inline_style _ -> true
            | Display_math _ | Hard_break _ -> false)
          pieces
@@ -2019,22 +2019,26 @@ let render_native_flow ?(source_offsets = false) ~display_math_row ~hard_breaks
     [ column ~cross:`stretch (display_math_rows ~source_offsets ~source_end pieces) ]
   else render pieces
 
+(* Shaped byte offsets apply only when the warning is verbatim source. *)
+let macro_source_attrs source warning =
+  match source with
+  | Some (start, literal) when literal = warning ->
+      Some (Lui_protocol.data_attrs_encode (read_source_attrs start))
+  | _ -> None
+
+let macro_source_props = function
+  | Some attrs -> [ "data-attrs", Lui_protocol.StringValue attrs ]
+  | None -> []
+
 let function_macro_el ?source query_function expression =
   let fallback = Printf.sprintf "{{function %s}}" expression in
-  (* Shaped byte offsets apply only when the fallback is verbatim source. *)
-  let source_start = match source with
-    | Some (start, literal) when literal = fallback -> Some start
-    | _ -> None in
-  let source_attrs start =
-    Lui_protocol.data_attrs_encode (read_source_attrs start) in
+  let source_attrs = macro_source_attrs source fallback in
   let result_text = function
     | Wire.String text -> text
     | value -> Edn.to_string value in
   match query_function with
   | None ->
-      let ext_props = match source_start with
-        | Some start -> [ "data-attrs", Lui_protocol.StringValue (source_attrs start) ]
-        | None -> [] in
+      let ext_props = macro_source_props source_attrs in
       D.el ~tag:"span" ~style_class:"warning" ~text:fallback ~ext_props []
   | Some watch ->
       Lui_elements.scoped (fun context ->
@@ -2043,10 +2047,10 @@ let function_macro_el ?source query_function expression =
           | Wire.Map results -> List.assoc_opt (Wire.String expression) results
           | _ -> None
         in
-        let ext_prop_signals = match source_start with
-          | Some start ->
+        let ext_prop_signals = match source_attrs with
+          | Some attrs ->
               [ "data-attrs", D.reactive_text (fun results ->
-                    if Option.is_none (value results) then source_attrs start else "") results ]
+                    if Option.is_none (value results) then attrs else "") results ]
           | None -> [] in
         D.el ~tag:"span"
           ~style_class_signal:(D.reactive_class (fun results ->
@@ -2527,14 +2531,16 @@ and macro_el ~refs ~self ?(table = false) ?query_function ?(video_occurrence = 0
             | Some id -> tweet_iframe id
             | None -> D.txt "")
       | [] -> D.txt "")
-  | _ -> macro_else_el ~refs ~self ~table ~query_function name arguments
+  | _ -> macro_else_el ~refs ~self ~table ~query_function ?source name arguments
 
 (* cljs macro-else-cp + render-macro — user macros from config.edn
    :macros render their expanded content through the inline renderer;
    unknown names keep the literal {{name args}} inside a warning *)
-and macro_else_el ~refs ~self ~table ~query_function name arguments : t =
+and macro_else_el ~refs ~self ~table ~query_function ?source name arguments : t =
  Lui_elements.scoped (fun context ->
   let ms_sig = macros_sig context in
+  let fallback = macro_to_text name arguments in
+  let ext_props = macro_source_props (macro_source_attrs source fallback) in
   (reactive
      (fun ms ->
        match List.assoc_opt name ms with
@@ -2550,7 +2556,7 @@ and macro_else_el ~refs ~self ~table ~query_function name arguments : t =
                  ~attrs:
                    [ ( "title"
                      , U.tf "block.macro/unsupported-name" [ name ] ) ]
-                 ~text:(macro_to_text name arguments)
+                 ~text:fallback ~ext_props
                  [] ])
      ms_sig))
 
@@ -2721,12 +2727,9 @@ and try_macro ~refs ~self ~table ~query_function s i =
         let body = sub s start (j - start) in
         let len = j + 2 - i in
         let piece =
-          if name = "function" then
-            Function_macro (i, fun start ->
-              let source = Option.map (fun start -> start, sub s i len) start in
-              macro_el ~refs ~self ~table ?query_function ?source body)
-          else Inline (macro_el ~refs ~self ~table ?query_function body)
-        in
+          Macro (i, fun start ->
+            let source = Option.map (fun start -> start, sub s i len) start in
+            macro_el ~refs ~self ~table ?query_function ?source body) in
         Some (piece, len, Rs_atomic ("{{" ^ name ^ "}}", "ed-macro"))
     | _ -> None
   else None
