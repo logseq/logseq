@@ -1497,6 +1497,8 @@ let () =
     let host = Option.get !host_cell in
     let store = Lui_host.store host in
     let viewport = Lui_host.viewport host in
+    let descend = { Lui_paint.b_emit = false; b_down = true; b_ctx = () } in
+    let emit = { descend with b_emit = true } in
     Lui_paint.walk ~scale:!scale_cell ~viewport store
       ~mounted:(Lui_host.layout_mounted_children host)
       ~hidden:(fun id -> Ui.hidden ui store id || Lui_host.fit_child_hidden host id)
@@ -1506,8 +1508,9 @@ let () =
         let visible = not frame.f_contents && not (Lui_scene.rect_empty clipped) in
         if visible then
           visit frame.f_id clipped;
-        let b_emit = visible && Option.exists (fun (id, _) -> id = frame.f_id) after in
-        { Lui_paint.b_emit; b_down = true; b_ctx = () })
+        match after with
+        | Some (id, _) when visible && id = frame.f_id -> emit
+        | _ -> descend)
       ~ghost_enter:(fun () _ _ -> ())
       ~leave:(fun () _ -> Option.iter (fun (_, visit) -> visit ()) after) ()
   in
@@ -1690,15 +1693,16 @@ let () =
     | _ -> Ui.scroll_offset ui id in
   let paint_states = Hashtbl.create 512 in
   let painting = ref false in
+  let read_interaction_state id =
+    match !host_cell with
+    | Some host -> Ui.state_of ui (Lui_host.store host) id
+    | None -> Lui_paint.state_neutral in
   let interaction_state id =
-    let read () = match !host_cell with
-      | Some host -> Ui.state_of ui (Lui_host.store host) id
-      | None -> Lui_paint.state_neutral in
-    if not !painting then read ()
+    if not !painting then read_interaction_state id
     else match Hashtbl.find_opt paint_states id with
       | Some state -> state
       | None ->
-          let state = read () in
+          let state = read_interaction_state id in
           Hashtbl.add paint_states id state;
           state in
   let rec hooks =
@@ -5181,6 +5185,9 @@ let () =
      it, so the 1ms fast poll persists through bursts (boot, typing)
      and the blocking wait only kicks in after sustained quiet. *)
   let last_rev = ref 0 and last_busy = ref (perf_s ()) in
+  let last_compacted_heap_words = ref 0 in
+  let last_idle_heap_check = ref Float.neg_infinity in
+  let heap_growth_limit = 12 * 1024 * 1024 / (Sys.word_size / 8) in
   let metrics_log = Option.map open_out (Sys.getenv_opt "LOGSEQ_NATIVE_METRICS") in
   let last_metrics_export = ref (perf_s ()) in
   let previous_loop = ref None in
@@ -5840,6 +5847,28 @@ let () =
     match Renderer_metrics.idle_timeout ~dirty:(dirty || present_interaction) ~now ~last_busy:!last_busy with
     | Some timeout ->
         if not can_present || not presentation.pending then Option.iter Lui_metal.trim metal;
+        let idle_for = now -. !last_busy in
+        if idle_for >= 10. && Option.is_none !caret_last_key then begin
+          Option.iter Lui_raster.Tile_renderer.trim cocoa_tiles;
+          let first_compaction = !last_compacted_heap_words = 0 in
+          if use_cocoa && !last_idle_heap_check <> !last_busy
+             && idle_for >= (if first_compaction then 15. else 20.) then begin
+            last_idle_heap_check := !last_busy;
+            let heap_words = (Gc.quick_stat ()).heap_words in
+            if (first_compaction || heap_words - !last_compacted_heap_words >= heap_growth_limit)
+               && Native_embed.with_entry_lock (fun () ->
+                  Option.exists (fun app ->
+                    let model : Model.t = Lui_app.model app in
+                    model.phase = Model.Ready && Option.is_some model.repo)
+                    !Native_embed.current_app) then begin
+              (* Reclaim major heap capacity after staging or sustained activity. *)
+              Daemon_client.boot_mark "compact idle heap";
+              Gc.compact ();
+              last_compacted_heap_words := (Gc.quick_stat ()).heap_words;
+              Daemon_client.boot_mark "idle heap compacted"
+            end
+          end
+        end;
         (* SDL input and bridge notifications interrupt this wait. Keep the
            Linux shell pump and pending presentations at their existing
            cadence; an open metrics panel refreshes four times a second. *)

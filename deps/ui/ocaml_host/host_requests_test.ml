@@ -12687,7 +12687,7 @@ let () =
     image_size_of = (fun _ -> None);
     text_flow = (fun _ -> None);
     text_layout = (fun _ _ -> failwith "Unexpected selection text layout");
-    apply_batch = (fun _ -> ());
+    apply_batch = Lui_store.apply_batch store;
     apply_actions = (fun _ -> ());
     set_ime_rect = (fun _ -> ());
     focused_text_input = (fun _ -> ());
@@ -12707,8 +12707,15 @@ let () =
     ignore (Lui_window.Ui.handle ui store rects
       (Lui_window.Input.Text_input "X"));
     check "typing replaces the selected range instead of appending"
-      (Lui_window.Ui.shadow ui = "abXef"));
-  print_endline "native set-selection-range dom-op wiring: OK"
+      (Lui_window.Ui.shadow ui = "abXef");
+    Host_requests.handle
+      "dom-op\nset-value\n{\"ref\":{\"node-id\":2},\"value\":\"beacon café\"}";
+    Host_requests.handle "dom-op\nselect\n{\"ref\":{\"node-id\":2}}";
+    ignore (Lui_window.Ui.handle ui store rects
+      (Lui_window.Input.Text_input "z"));
+    check "typing replaces all text after the select dom-op"
+      (Lui_window.Ui.shadow ui = "z"));
+  print_endline "native selection dom-op wiring: OK"
 
 let () = with_test_entry (fun () ->
   let module A = Lui_window.Assembly in

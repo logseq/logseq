@@ -1161,7 +1161,10 @@ let on_global_key ev =
               else if cid = "editor/add-comment" then
                 (* cljs comments-handler/add-comment-to-current-context! *)
                 Comments.add_comment ()
-              else Cmdk_state.dispatch_id cid
+              else if not
+                (cid = "ui/toggle-settings" && stroke = "mod+,"
+                 && Settings_state.consume_menu_open_shortcut ())
+              then Cmdk_state.dispatch_id cid
             end
           in
           match List.find_opt (fun (s, _) -> s = cand) tbl with
