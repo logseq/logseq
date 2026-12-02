@@ -12550,8 +12550,9 @@ let () = with_test_entry (fun () ->
               let column : Views_state.column = {c_id="logseq.property/priority";
                 c_name="Priority";c_type="default";c_prop=Some property;
                 c_disable_hide=false;c_many=false} in
-              Views_table.cell_el inst ~row_uuid:"empty-property-owner"
-                ~blk:(map ["db/id",Wire.Int 100;"logseq.property/priority",value]) column
+              let blk = map ["db/id",Wire.Int 100;"logseq.property/priority",value] in
+              let item = Signal.constant context.Lui_ui.ui_scheduler ("empty-property-owner", blk) in
+              Views_table.item_cell ~reuse:false ~group_key:None inst item column
             else Properties_value.view ~hover:None
               {owner_key="empty-property-panel";jump_owner=Jump_state.owner ~scope:"main" ~container:("empty-property-panel");block_uuid="empty-property-owner";
                block_id=Some 100;refresh=(fun () -> ());is_page=false;class_schema=false}

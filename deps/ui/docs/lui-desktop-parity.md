@@ -159,12 +159,35 @@ offset. Grouped tables share a trigger key across groups, so opening
 Unset property can render a chooser in each group. The original shared
 Web source also mounts those triggers with the same key.
 
-Grouped sequential keyboard focus can still move to a link occluded by
-pinned cells. Both native and current Chromium Web reproduced this at
-+220 with the unpinned `#StickyFixture` link behind pinned `PinCode`. Scrolling
-left revealed the same focus. Master rendered that text as a non-focusable
-span, and ArrowRight from PinCode to Name moved the scroll position from
-220 to 0. The table change uses the existing focus behavior.
+In grouped tables, the macOS SDL3/Metal and Chromium baselines put Tab
+focus on the Name cell's `#StickyFixture` title link behind pinned PinCode
+at +220. Master showed the tag as text and ArrowRight from PinCode to
+Name moved the offset from 220 to 0. The shared table title renderer now
+shows the tag as text. The Tags property chip remains a link, including
+when occluded, as in master. On the candidate, Tab from a checked row
+checkbox focused PinCode at +220. ArrowRight focused and revealed Name
+at 0, and ArrowLeft returned to PinCode at 0. Both runtimes showed a focus
+ring that cleared when focus moved to a nested control. Pinned columns
+retained their positions. The outer vertical position stayed at 0 during
+the reveal.
+
+At an intermediate offset, the reviewed Chromium build focused Name
+while the left 160 CSS px of the cell stayed behind PinCode. The
+horizontal reveal now uses the right edge of the pinned strip. Chromium
+at +160 px and signed macOS SDL3/Metal at +176 pt both moved Name into
+the visible area and showed its focus ring. The native outer scroll
+offset stayed at +35 pt. A second fixture put the same row in the
+StickyFixture and Comment groups. On the reviewed build, ArrowRight
+from Comment focused Name in StickyFixture. Both corrected runtimes
+focused the Name cell in Comment. This matches master's lookup of
+adjacent cells within the current rendered row.
+
+Flat table body columns move with the row. When their pinned strip
+reached the right edge of a narrow scrollport, the reviewed native
+build focused Name but left the cell fully clipped. Master Nightly and
+current Chromium both scrolled to show the focused cell. The corrected
+signed macOS SDL3/Metal and Chromium builds reveal Name on ArrowRight
+and PinCode on ArrowLeft in this narrow flat table.
 
 ### Other confirmed gaps
 

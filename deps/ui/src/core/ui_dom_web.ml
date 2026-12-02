@@ -548,6 +548,41 @@ let ops : Ui_services.dom =
       (fun ~scroller ~row ->
         Web_dom.scroll_row_into_view ~scroller:(token_el scroller)
           ~row:(token_el row))
+  ; scroll_table_cell_into_view =
+      (fun cell ->
+        let cell = token_el cell in
+        match Web_dom.el_closest cell ".ls-table-rows",
+              Web_dom.el_closest cell ".ls-table-row" with
+        | Some scroller, Some row ->
+            let viewport = Web_dom.el_bounding_rect scroller in
+            let target = Web_dom.el_bounding_rect cell in
+            let left = Web_dom.rect_left viewport in
+            let right = left +. Web_dom.el_client_width scroller in
+            let free_left =
+              (* Clipped rows anchor their own sticky columns, so the
+                 entire row scrolls with the table. *)
+              if Web_dom.computed_style_str row "overflowX" = "hidden" then left
+              else
+                match Web_dom.el_query row ".sticky-columns" with
+                | Some pinned ->
+                    max left (Web_dom.rect_right (Web_dom.el_bounding_rect pinned))
+                | None -> left
+            in
+            if free_left < right then begin
+              let x = Web_dom.rect_left target in
+              (* Keep master's centering for a cell left of the scrollport.
+                 A cell behind the pinned strip only needs to clear the strip. *)
+              let dx =
+                if x < left then
+                  min (x -. free_left)
+                    (x -. left +. (Web_dom.rect_width target -. (right -. left)) /. 2.)
+                else if x < free_left then x -. free_left
+                else min (x -. free_left) (max 0. (Web_dom.rect_right target -. right))
+              in
+              if dx <> 0. then
+                Web_dom.el_set_scroll_left scroller (Web_dom.el_scroll_left scroller +. dx)
+            end
+        | _ -> ())
   ; ensure_fixups = (fun () -> Web_dom.ensure_dom_fixups ())
   ; query =
       (fun sel ->
