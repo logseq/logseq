@@ -1171,6 +1171,19 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
         start + offset + Option.value delta ~default:0 in
   if not (is_title_flow store title) then None
   else
+    (* Rendered Hiccup can put the pointer target below the source-tagged
+       element. Treat that element's bounds as one atomic source token. *)
+    let rec atomic_element_hit id =
+      if id = title then None
+      else
+        match read_offset id Render_inline.read_source_start_attr,
+              read_offset id Render_inline.read_source_atomic_end_attr with
+        | Some start, Some stop ->
+            Option.bind (rect_of id) (fun (r : Lui_scene.rect) ->
+              if x >= r.x && x < r.x +. r.w && y >= r.y && y < r.y +. r.h then
+                Some (if x < r.x +. r.w /. 2. then start else stop)
+              else None)
+        | _ -> Option.bind (Lui_store.parent store id) atomic_element_hit in
     let explicit_rows =
       match Lui_store.child_ids store title with
       | [column] when Lui_store.kind store column = "column" ->
@@ -1231,7 +1244,7 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
                       && Option.is_none (wrapped_title_final_row t title title_rect ~rect_of)
               then None
               else Some (source_byte node start (input_hit t layout ~pan:0. ~x ~y))
-        | _ -> None
+        | _ -> atomic_element_hit node
 
 let bind_input t ui =
   Lui_window.Ui.set_measure ui (fun store id text ->

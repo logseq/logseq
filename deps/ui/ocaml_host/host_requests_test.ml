@@ -484,6 +484,28 @@ let check_named_emoji_title_hit () =
     check "Named emoji glyph edges retain both source token boundaries"
       (hit 0 = Some start && hit (String.length glyph) = Some (start + String.length token)))
 
+let check_hiccup_title_hit () =
+  let prefix = "é猫 FIRST [^note] ROWONE\nBEFORE " in
+  let token = {|[:span "HICCUP"]|} in
+  let start = String.length prefix in
+  with_read_title (prefix ^ token ^ " END") (fun store engine title rows ->
+    let row = List.nth rows 1 in
+    let leaf = List.find (fun id -> Lui_store.string_prop store id "text" = Some "HICCUP")
+      (Lui_store.preorder store) in
+    let parent = Option.get (Lui_store.parent store leaf) in
+    let title_rect = Lui_scene.{ x = 20.; y = 10.; w = 400.; h = 48. } in
+    let row_rect = { title_rect with y = 34.; h = 24. } in
+    let rect = { row_rect with x = 96.; w = 62. } in
+    let rect_of id =
+      if id = row then Some row_rect
+      else if id = leaf || id = parent then Some rect
+      else None in
+    let hit x =
+      Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
+        ~node:leaf ~rect ~x ~y:46. in
+    check "Rendered Hiccup edges retain both source token boundaries"
+      (hit 99. = Some start && hit 155. = Some (start + String.length token)))
+
 let () =
   if Host_platform.is_macos then begin
     let uses_webview = Asset_dom.video_uses_webview in
@@ -2812,6 +2834,7 @@ let () = with_test_entry (fun () ->
   check_unknown_macro_title_hit ();
   check_display_math_prose_hits ();
   check_named_emoji_title_hit ();
+  check_hiccup_title_hit ();
   test_published_url_refresh ();
   check_pdf_page_shortcuts ();
   reset_view_state ();
