@@ -491,7 +491,7 @@ let activate_video_fallback id source =
   |> Seq.exists (fun activate -> activate id source)
 
 let on_native_media_mute =
-  ref (fun (_ : int) (_ : string) (_ : [ `Read | `Toggle ]) -> None)
+  ref (fun (_ : int) (_ : string) (_ : [ `Read | `Toggle ]) (_ : bool -> unit) -> ())
 
 let video_extension ext =
   List.mem (String.lowercase_ascii ext)
@@ -529,6 +529,7 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_fallback
   in
   let local_webview = using_local_webview || (is_video && Option.is_some (local_webm_path source)) in
   let remote_webview = macos_webview_media ~is_video source in
+  let webview_audio = remote_webview && not is_video in
   let local_controls = local_webview || (has_native_controls && not (macos_http_media source)) in
   let controls_disabled = Signal.state context.Lui_ui.ui_scheduler false in
   let media_node = ref 0 in
@@ -604,14 +605,22 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_fallback
         [ media ]
     else media
   in
-  if has_native_controls then
+  if has_native_controls || webview_audio then
     let muted = Signal.state context.Lui_ui.ui_scheduler false in
-    let mute action = !on_native_media_mute (live_media_node ()) source action in
+    let scope = context.Lui_ui.ui_scope in
+    let request = ref 0 in
+    let mute action update =
+      incr request;
+      let current = !request in
+      !on_native_media_mute (live_media_node ()) source action (fun value ->
+        if current = !request && not (Signal.scope_is_disposed scope) then
+          update muted value)
+    in
     (* Reconciliation may retain the live player while rebuilding its controls.
        Read its state after the runtime maps this mount's IDs to the live IDs. *)
     Signal.enqueue_effect context.Lui_ui.ui_scheduler (fun () ->
-      if not (Signal.scope_is_disposed context.Lui_ui.ui_scope) then
-        Option.iter (Signal.set muted) (mute `Read));
+      if not (Signal.scope_is_disposed scope) then
+        mute `Read (if webview_audio then Runtime.signal_set else Signal.set));
     let label muted =
       I18n.t (if muted then "asset/unmute" else "asset/mute")
     in
@@ -619,22 +628,29 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_fallback
       Ui_parts.string_prop Lui_protocol.AccessibilityLabel
         ~value:(reactive label (Signal.value muted))
         (Lui_elements.icon_button ~key:"mute" ~variant:`ghost ~size:`icon
-        ~width:28 ~height:28 ~padding:0 ~margin_right:6 ~margin_bottom:4
+        ~width:28 ~height:28 ~padding:0
+        ?margin_right:(if webview_audio then None else Some 6)
+        ?margin_bottom:(if webview_audio then None else Some 4)
         ~label:(label false)
         ~disabled_signal:(Signal.value controls_disabled)
         ~tooltip:(reactive label (Signal.value muted))
-        ~foreground:"#fff" ~background:"rgba(255,255,255,0.14)"
+        ?foreground:(if webview_audio then None else Some "#fff")
+        ?background:(if webview_audio then None else Some "rgba(255,255,255,0.14)")
         ~icon:(reactive
                  (fun muted -> `app (if muted then "volume-off" else "volume"))
                  (Signal.value muted))
-        ~on_press:(fun () ->
-          Option.iter (Runtime.signal_set muted) (mute `Toggle))
+        ~on_press:(fun () -> mute `Toggle Runtime.signal_set)
         [])
     in
-    (* The overlay accepts standard kinds, while the player is an extension. *)
-    Lui_elements.mount context ?parent (Lui_elements.overlay
-      [ Lui_elements.box ~key:"player" [ base ]
-      ; Lui_elements.align `bottom_trailing button ])
+    let controls =
+      if webview_audio then
+        Lui_elements.row ~cross:`center ~gap:6 ~flex_wrap:`wrap [ base; button ]
+      else
+        Lui_elements.overlay
+          [ Lui_elements.box ~key:"player" [ base ]
+          ; Lui_elements.align `bottom_trailing button ]
+    in
+    Lui_elements.mount context ?parent controls
   else Lui_elements.mount context ?parent base)
 
 let media_url_ascii_whitespace = Str.regexp "[\t\r\n]"

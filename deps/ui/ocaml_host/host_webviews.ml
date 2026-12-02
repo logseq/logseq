@@ -489,7 +489,8 @@ let keyboard_media_control t id action =
       | `Navigate (Lui_elements.Key { key = "ArrowRight"; _ }) ->
         "if (Number.isFinite(media.duration)) media.currentTime = Math.min(media.duration, media.currentTime + 5);"
       | `Navigate (Lui_elements.Key { key = "ArrowUp"; _ }) ->
-        "media.muted = false; media.volume = Math.min(1, media.volume + 0.1);"
+        (if content = Video then "media.muted = false; " else "")
+        ^ "media.volume = Math.min(1, media.volume + 0.1);"
       | `Navigate (Lui_elements.Key { key = "ArrowDown"; _ }) ->
         "media.volume = Math.max(0, media.volume - 0.1);"
       | `Navigate _ -> ""
@@ -500,6 +501,30 @@ let keyboard_media_control t id action =
          ^ command ^ "})()");
     true
   | _ -> false
+
+let mute_audio_control t id source action on_muted =
+  match Hashtbl.find_opt t.states id with
+  | Some ({ view = Some view; content = Audio; _ } as state)
+    when state.source = source && Asset_dom.macos_webview_media ~is_video:false source ->
+    let generation = state.load_generation in
+    let toggle = match action with
+      | `Read -> ""
+      | `Toggle -> "audio.muted = !audio.muted;"
+    in
+    Lui_webview.call_async view
+      ("const audio = document.querySelector('audio'); if (!audio) return null; "
+       (* The macOS bridge formats scalar booleans as numbers. *)
+       ^ toggle ^ " return [audio.muted];")
+      (fun result ->
+        if state.load_generation = generation
+           && (match state.view with Some current -> current == view | None -> false) then
+          match result with
+          | "[true]" | "[false]" ->
+            let muted = result = "[true]" in
+            if action = `Toggle then log "webview audio mute id=%d muted=%b" id muted;
+            on_muted muted
+          | _ -> ())
+  | _ -> ()
 
 let ensure t state source content ~local_path ~frame ~clipped =
   let source_changed = state.source <> source || state.content <> content in
