@@ -3630,6 +3630,10 @@ let () =
         apply_actions (Ui.scroll_by ui store scroll (direction *. fraction *. height))
     end
   in
+  let scroll_lines scroll direction =
+    if scroll <> 0 then
+      apply_actions (Ui.scroll_by ui store scroll (direction *. 40. *. !scale_cell))
+  in
   let on_dom_key ?(before_default = false) ?(keycode = 0) ?(modified_keycode = 0) ~down ~scancode ~keymod ~repeat () =
     let key = Input.key_of_sdl_scancode scancode in
     if down && key = Input.Escape then cancel_captured_pointer ();
@@ -4367,6 +4371,8 @@ let () =
           else (match key with
             | Input.Home -> request 0.
             | Input.End -> request cap
+            | Input.Arrow_down -> request (target +. 40. *. !scale_cell)
+            | Input.Arrow_up -> request (target -. 40. *. !scale_cell)
             | Input.Page_down -> request (target +. 0.9 *. (engine_rect scroll).Lui_scene.h)
             | Input.Page_up -> request (target -. 0.9 *. (engine_rect scroll).Lui_scene.h)
             | _ -> false)
@@ -4798,16 +4804,18 @@ let () =
          | Some _ when !component_input -> ()
          | Some input when consume_backdrop_input input -> on_component_input ()
          | Some input ->
-           let page_dir =
+           let key_scroll =
              match input with
              | Input.Key_down (k, mods, _)
                when not
                       (mods.Input.ctrl || mods.Input.shift
                        || mods.Input.alt || mods.Input.meta) ->
-               if k = Input.Page_down then 1.
-               else if k = Input.Page_up then -1.
-               else 0.
-             | _ -> 0.
+               if k = Input.Page_down then Some (`Page, 1.)
+               else if k = Input.Page_up then Some (`Page, -1.)
+               else if k = Input.Arrow_down then Some (`Line, 1.)
+               else if k = Input.Arrow_up then Some (`Line, -1.)
+               else None
+             | _ -> None
            in
            let epoch0 = Ui.scroll_epoch ui in
            let editor_target () =
@@ -4873,29 +4881,33 @@ let () =
                  composition without producing a text commit. *)
               send_composition tgt "cancel" ""
             | _ -> ());
-           if page_dir <> 0. && not (Keyboard_capture.active ())
-              && Ui.scroll_epoch ui = epoch0 then begin
-             let fid = Ui.focused ui in
-             (* The WebKit transport leaves page navigation to its outline. *)
-             let media_page_scroll =
-               !component_input && not composing_before
-               && Ui.open_menu ui = 0 && Ui.overlay_top ui = 0
-               && Host_webviews.is_media_keyboard_transport store fid
-             in
-             let editor_owns =
-               fid <> 0
-               &&
-               match Lui_store.kind store fid with
-               | "textarea" | "extension:logseq-editor" -> true
-               | _ -> false
-             in
-             if (not !component_input || media_page_scroll) && not editor_owns then
-               let sc =
-                 if media_page_scroll then vertical_scroll_ancestor fid
-                 else main_scroller_id ()
-               in
-               scroll_page sc ~fraction:0.9 page_dir
-           end;
+           (match key_scroll with
+            | Some (step, direction)
+              when not (Keyboard_capture.active ())
+                   && Ui.scroll_epoch ui = epoch0 ->
+              let fid = Ui.focused ui in
+              (* The WebKit transport leaves page navigation to its outline. *)
+              let media_page_scroll =
+                !component_input && not composing_before
+                && Ui.open_menu ui = 0 && Ui.overlay_top ui = 0
+                && Host_webviews.is_media_keyboard_transport store fid
+              in
+              let editor_owns =
+                fid <> 0
+                &&
+                match Lui_store.kind store fid with
+                | "textarea" | "extension:logseq-editor" -> true
+                | _ -> false
+              in
+              if (not !component_input || media_page_scroll) && not editor_owns then
+                let sc =
+                  if media_page_scroll then vertical_scroll_ancestor fid
+                  else main_scroller_id ()
+                in
+                (match step with
+                 | `Page -> scroll_page sc ~fraction:0.9 direction
+                 | `Line -> scroll_lines sc direction)
+            | _ -> ());
            (match input, editor_target () with
             | Input.Text_input s, Some tgt when not !component_input ->
               (* Ordinary text still arrives as insert. SDL clears preedit
