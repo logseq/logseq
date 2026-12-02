@@ -271,8 +271,54 @@ let delete_pair (m : Edit_model.t) =
         Edit_model.splice m previous (pos + String.length closer) ""
     | _ -> m
 
-(* Follow master's keydown ordering: dollar pairs before overtype;
-   formatting markers pair only around nonblank selected text. *)
+(* Master's dollar rule distinguishes the middle of an empty pair from
+   the second character of an existing display-math closer. Backtick
+   runs only open code if a matching closing run exists. *)
+let closing_display_math_dollar source pos =
+  let length = String.length source in
+  let rec run_end mark i =
+    if i < length && source.[i] = mark then run_end mark (i + 1) else i in
+  let last_backticks = lazy (
+    let positions = Hashtbl.create 4 in
+    let rec collect i =
+      match String.index_from_opt source i '`' with
+      | None -> positions
+      | Some start ->
+          let stop = run_end '`' (start + 1) in
+          Hashtbl.replace positions (stop - start) start;
+          collect stop
+    in
+    collect 0) in
+  let rec scan i code_width display_math =
+    if i > pos || i >= length then false
+    else
+      match source.[i], code_width with
+      | '`', Some width ->
+          let stop = run_end '`' (i + 1) in
+          scan stop (if stop - i = width then None else code_width) false
+      | _, Some _ -> scan (i + 1) code_width false
+      | '\\', None -> scan (i + 2) None display_math
+      | '`', None ->
+          let stop = run_end '`' (i + 1) in
+          let width = stop - i in
+          let opens_code = not display_math &&
+            match Hashtbl.find_opt (Lazy.force last_backticks) width with
+            | Some last -> i < last
+            | None -> false in
+          scan stop (if opens_code then Some width else None) display_math
+      | '$', None ->
+          let stop = run_end '$' (i + 1) in
+          if pos < stop then display_math && pos = i + 1
+          else
+            let display_math = match stop - i with
+              | 1 -> display_math
+              | 2 -> not display_math
+              | _ -> false in
+            scan stop None display_math
+      | _, None -> scan (i + 1) None display_math
+  in
+  scan 0 None false
+
 let insert_autopair (m : Edit_model.t) text =
   let lo, hi = A.sel_span_of m in
   let selected = String.sub m.source lo (hi - lo) in
@@ -284,7 +330,12 @@ let insert_autopair (m : Edit_model.t) text =
     Edit_model.select updated ~anchor:(lo + String.length text)
       ~focus:(lo + String.length text + String.length selected)
   in
-  if text = "$" && not selected_nonblank then pair "$"
+  if text = "$" && not selected_nonblank then
+    if Str_util.starts_at m.source lo "$"
+       && (not (Str_util.starts_at m.source (lo - 1) "$")
+           || closing_display_math_dollar m.source lo)
+    then overtype m text
+    else pair "$"
   else
     let skipped = overtype m text in
     if skipped != m then skipped

@@ -84,6 +84,20 @@ let set_journals js =
 
 let set_route r = model_stub := { !model_stub with Model.route = r }
 
+let test_dollar_autopair () =
+  List.iter (fun (name, before, at, after, caret) ->
+    let model = Edit_model.select (Edit_model.create before) ~anchor:at ~focus:at in
+    let result = Editor_keys.insert_autopair model "$" in
+    check name (result.source = after && result.caret = caret
+                && not (Edit_model.has_selection result)))
+    [ "a dollar starts an inline pair", "", 0, "$$", 1
+    ; "a dollar inside an empty inline pair starts display math", "$$", 1, "$$$$", 2
+    ; "typing the inline closer skips it", "$hello$", 6, "$hello$", 7
+    ; "typing the first display closer skips it", "$$hello$$", 7, "$$hello$$", 8
+    ; "typing the second display closer skips it", "$$hello$$", 8, "$$hello$$", 9
+    ; "a dollar run in code does not close display math", "`$$hello$$`", 9, "`$$hello$$$$`", 10
+    ]
+
 let test_editor_wire_runs () =
   check "editor run wire preserves source spans, kinds and line pads"
     (Logseq_editor.parse_runs "0,4,p;4,6,d;6,18,a;18,29,r;29,29,z;" =
@@ -5564,6 +5578,7 @@ let () =
   test_model_indent ();
   test_model_outdent ();
   test_editor_wire_runs ();
+  test_dollar_autopair ();
   test_merge_source ();
   test_sdk_convert ();
   test_sdk_util ();
