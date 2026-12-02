@@ -886,7 +886,8 @@ let search_groups ?(source_rows = []) v q rows total =
     starts_slash
     || (try ignore (String.index q '/'); true with Not_found -> false)
   in
-  match v.filter with
+  if v.move_mode then [ nodes_g () ]
+  else match v.filter with
   | Some G_nodes when starts_slash ->
       (* The active chip hides the cached filter rows while keyboard
          navigation and activation still use the ordered results. *)
@@ -939,7 +940,8 @@ let apply_results ?(source_rows = []) ?files ?(keep_highlight = false)
         in
         let all_groups = search_groups ~source_rows v q rows total in
         let filter_results =
-          if v.filter = None then List.find_opt (fun g -> g.gid = G_filters) all_groups
+          if v.move_mode then None
+          else if v.filter = None then List.find_opt (fun g -> g.gid = G_filters) all_groups
           else v.filter_results
         in
         let groups =
@@ -1116,8 +1118,8 @@ let load_recents st repo =
 let on_input st q =
   let gen = Ui_effect.issue st.req in
   set_in st (fun v ->
-      upsert_create ~source_rows:!(st.source_rows)
-        { v with input = q; edited = true; hl = -1; mouse = false });
+      let v = { v with input = q; edited = true; hl = -1; mouse = false } in
+      if v.move_mode then v else upsert_create ~source_rows:!(st.source_rows) v);
   st.svs.Svs.reset_search_scroll ();
   if not !(st.composing) then
     st.svs.Svs.set_timeout (fun () ->
