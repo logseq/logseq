@@ -729,6 +729,7 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
 
     @media (hover: hover) {
       &:hover {
+        color: hsl(var(--secondary-foreground));
         opacity: 0.8;
       }
     }
