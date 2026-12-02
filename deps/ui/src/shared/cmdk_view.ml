@@ -913,11 +913,20 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
     | "Enter" ->
         (* cljs consume-open-search-sidebar-keydown! binds mod+enter
            before the highlighted-item action *)
+        let press_filter_close =
+          v.S.sidebar && not mod_key
+          && Option.exists (fun el ->
+            el.Ui_services.closest ".cp__cmdk-search-only-clear" <> None)
+            (Ui_services.dom_active_element ()) in
         if mod_key then
           S.open_search_sidebar st
         else if ev.Svs.shift then S.run_highlighted_sidebar st
         else S.run_highlighted st;
-        { Svs.prevent = true; stop = true }
+        (* Master runs the result action and allows the focused button's
+           default press to clear the filter. *)
+        { Svs.prevent = not press_filter_close; stop = true }
+    | "c" when mod_key && v.S.sidebar && ev.Svs.query_text_selected ->
+        { Svs.prevent = false; stop = true }
     | "c" when mod_key ->
         if S.copy_highlighted_ref st then { Svs.prevent = true; stop = true }
         else no

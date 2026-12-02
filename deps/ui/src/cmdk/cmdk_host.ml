@@ -163,13 +163,20 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
             | _ -> ()) true) ["compositionstart", true; "compositionend", false];
         add_document_listener "keydown"
           (fun ev ->
+            let key = D.ev_key ev in
+            let query_text_selected = key = "c" &&
+              Option.exists (fun target ->
+                D.el_closest target ".cp__cmdk-search-input" <> None
+                && D.el_selection_start target <> D.el_selection_end target)
+                (D.ev_target ev) in
             let a =
               h.key
-                { key = D.ev_key ev; meta = D.ev_meta ev
+                { key; meta = D.ev_meta ev
                 ; ctrl = D.ev_ctrl ev; shift = D.ev_shift ev
                 ; alt = D.ev_alt ev
                 ; composing = D.ev_composing ev || D.ev_key_code ev = 229
-                    || D.ev_key ev = "Process" }
+                    || key = "Process"
+                ; query_text_selected }
             in
             if a.prevent then D.ev_prevent_default ev;
             if a.stop then D.ev_stop_propagation ev)
