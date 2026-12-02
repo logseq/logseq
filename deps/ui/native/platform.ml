@@ -315,6 +315,9 @@ let dom_handler_aliases : (int -> int list) ref = ref (fun _ -> [])
    document listeners resolve ev_target/closest through this *)
 let event_target_of : (int -> Js.Json.t option) ref = ref (fun _ -> None)
 
+let dom_target_at : (float -> float -> Js.Json.t option) ref =
+  ref (fun _ _ -> None)
+
 let event_listed events name =
   List.exists
     (fun e -> e = name)

@@ -1640,6 +1640,50 @@ to y=293. Both results match current Chromium Web. The menu interiors
 are pixel-identical after accounting for the translation. Chromium
 master positions the menu against the clicked icon's bounds.
 
+### Page row hover in Favorites and Recent
+
+Current Chromium Web and native painted the hover background on the
+navigable content inside the page row. This drew square corners and
+cleared the fill when the pointer crossed into the separate action
+button. The shared row now paints the hover background with a 6px
+radius, so the fill stays visible over both the title and the button.
+
+At 1280×960 and 1×, the center fill matches Chromium master in classic
+light (RGB 237, 237, 237) and dark (RGB 9, 75, 90) on Chromium Web,
+signed Cocoa and Metal. Title hover only changes corner pixels, and idle
+row crops are pixel-identical before and after across classic and blue
+palettes.
+
+### Page title and icon opacity over sidebar actions
+
+The title and page icon used to return to 80% opacity when the pointer
+moved from the navigation target to the separate action button. The
+whole row now controls the navigation content's opacity on Web and
+native. It stays at 100% over the title and the action button, matching
+Chromium master.
+
+At 1280×960 and 1× in classic light, the darkest native title pixel
+over the action button changes from RGB (49, 54, 66) to (2, 8, 23)
+on both Cocoa raster and Metal. The button still paints a separate
+surface on hover and press in the LUI runtimes. Chromium master keeps
+the button transparent and changes the icon opacity.
+
+### Favorites drop feedback and persisted order
+
+On the signed macOS SDL host, dragging from one Favorite title to another
+previously showed regular hover and left the order unchanged. The SDL path
+now delivers captured pointer moves and cancellation to the pressed row.
+The drop-point query uses the host's retained-tree hit test to find the
+element under the pointer while the source row still owns capture.
+
+At 1280×960 and 1×, the classic-light target fill changes from
+RGB (237, 237, 237) on hover to (215, 224, 234) during the drag on both Cocoa
+raster and Metal. Current Chromium Web resolves the same drop fill and
+composites it to RGB (222, 229, 237). Chromium master moves the rows to show
+placement during the drag. In classic light and dark, both native renderers
+keep the original order on Escape and retain the new order after restart.
+The two Chromium builds retain the new order after reload.
+
 ## 1. Intentional / out of scope
 
 | Surface | Difference / scope |

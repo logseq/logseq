@@ -95,6 +95,23 @@ let username () =
 let email () = jwt_claim "email"
 let user_uuid () = jwt_claim "sub"
 
+let graph_session_state = ref None
+
+let graph_session () =
+  let identity =
+    Option.map (fun token -> Option.value (user_uuid ()) ~default:token)
+      (Ui_services.storage_get "id-token")
+  in
+  match identity, !graph_session_state with
+  | Some user, Some (owner, session) when user = owner -> Some session
+  | Some user, _ ->
+      let session = ref () in
+      graph_session_state := Some (user, session);
+      Some session
+  | None, _ ->
+      graph_session_state := None;
+      None
+
 let online_collaborators users =
   let self = user_uuid () in
   let seen = Hashtbl.create 8 in
@@ -344,6 +361,7 @@ let emit repo =
 (* Header consumers (local-graph-sync-button) gate on logged_in () but
    login only writes storage — bump this signal so they re-render. *)
 let auth_sig_cell : int Signal.state option ref = ref None
+let on_auth_changed = ref (fun () -> ())
 
 let auth_signal ~scheduler =
   match !auth_sig_cell with
@@ -354,11 +372,10 @@ let auth_signal ~scheduler =
       Signal.value s
 
 let bump_auth () =
-  match !auth_sig_cell with
-  | Some s ->
-      Signal.set s (Runtime.signal_get s + 1);
-      Runtime.flush ()
-  | None -> ()
+  ignore (graph_session ());
+  !on_auth_changed ();
+  Option.iter (fun s -> Signal.set s (Runtime.signal_get s + 1)) !auth_sig_cell;
+  Runtime.flush ()
 
 (* cljs current-login-user watch -> [:login] *)
 let notify_login () =

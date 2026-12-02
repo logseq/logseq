@@ -216,7 +216,7 @@ let () =
          && Lui_query.data_attr store id Render_inline.read_source_start_attr
             = Some (string_of_int (String.length prefix))) (Lui_store.preorder store)))
 
-let with_read_title source f =
+let with_read_title ?query_function source f =
   let store = Lui_store.create () in
   let backend =
     { backend_profile = profile MacOS GenericHost
@@ -228,7 +228,7 @@ let with_read_title source f =
   Logseq_codemirror.register registry;
   Logseq_editor.register registry;
   let app = Lui_app.create_with_extensions backend registry () (fun () () -> ())
-    (fun _ _ _ -> Render.wrap ~source_offsets:true source) in
+    (fun _ _ _ -> Render.wrap ~source_offsets:true ?query_function source) in
   Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
     ignore (Lui_app.start app);
     ignore (Lui_app.flush app);
@@ -352,6 +352,33 @@ let check_inline_timestamp_title_hit () =
     check "A click on a timestamp retains the painted source position"
       (Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
          ~node:leaf ~rect ~x:97. ~y:46. = Some (String.length prefix)))
+
+let check_function_macro_title_hit () =
+  let prefix = "é猫 FIRST [^note] ROWONE\nBEFORE " in
+  let expression = "UNRESOLVED" in
+  let literal = "{{function " ^ expression ^ "}}" in
+  let query_function context expression =
+    let result = if expression = "RESOLVED" then
+        Wire.Map [Wire.String expression, Wire.String "computed result"]
+      else Wire.Nil in
+    Signal.constant context.Lui_ui.ui_scheduler result in
+  let source = prefix ^ literal ^ " {{function RESOLVED}} END" in
+  with_read_title ~query_function source (fun store engine title rows ->
+    let row = List.nth rows 1 in
+    let leaf value = List.find
+      (fun id -> Lui_store.string_prop store id "text" = Some value)
+      (Lui_store.child_ids store row) in
+    let title_rect = Lui_scene.{ x = 20.; y = 10.; w = 400.; h = 48. } in
+    let row_rect = { title_rect with y = 34.; h = 24. } in
+    let hit node =
+      let rect = { row_rect with x = 96.; w = 200. } in
+      let rect_of id =
+        if id = row then Some row_rect else if id = node then Some rect else None in
+      Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
+        ~node ~rect ~x:97. ~y:46. in
+    check "A click on a literal function macro retains its source position"
+      (hit (leaf literal) = Some (String.length prefix)
+       && hit (leaf "computed result") = None))
 
 let check_display_math_prose_hits () =
   let first = "é猫 FIRST " ^ String.concat "" (List.init 11 (fun _ -> "[^note] ")) ^ "ROWONE" in
@@ -2471,6 +2498,11 @@ let test_display_math () =
   with_title_layout "$$x^2$$" (fun _ _ _ math ->
     check "A formula-only title should center across the outline"
       (Float.abs (math.x +. math.w /. 2. -. 300.) < 1.));
+  let macro = "{{function UNRESOLVED}}" in
+  with_title_layout (macro ^ "$$x^2$$") (fun _ find rect math ->
+    let content = rect (find "text" (( = ) macro)) in
+    check "Display math beside a literal function macro should center on the title content"
+      (Float.abs (math.x +. math.w /. 2. -. (content.x +. content.w /. 2.)) < 1.));
   let prose = String.concat " " (List.init 16 (fun _ -> "Wrapping text with spaces")) in
   with_title_layout ~wrap_prose:true ("**" ^ prose ^ " $$x^2$$ after**")
     (fun _ find rect math ->
@@ -2507,13 +2539,42 @@ let () = with_test_entry (fun () ->
       check "Windows Ctrl+Backspace treats a hard line break as a separate boundary"
         (result.source = expected_source && result.caret = expected_caret))
       [ "alpha  bravo\ncharlie  delta", 13, "alpha  bravocharlie  delta", 12
-      ; "alpha  bravo\n  charlie  delta", 15, "alpha  bravo\ncharlie  delta", 13 ]
+      ; "alpha  bravo\n  charlie  delta", 15, "alpha  bravo\ncharlie  delta", 13 ];
+    let lines = [0, 2; 2, 4; 5, 9; 9, 13; 14, 16; 16, 18] in
+    let model = Edit_model.set_lines (Edit_model.create "abcd\nefghijkl\nmnop") lines in
+    let conduit =
+      { Edit_input.no_conduit with
+        caret_rect = (fun caret ->
+          let row = Edit_model.caret_line { model with caret } in
+          let lo, _ = List.nth lines row in
+          Some { Edit_input.x = caret - lo; y = 10 * row; w = 0; h = 10 })
+      ; offset_at = (fun ~x ~y ->
+          let lo, hi = List.nth lines (y / 10) in
+          Some (min hi (lo + x)))
+      }
+    in
+    List.iter (fun (key, caret, expected_caret) ->
+      let model = { model with caret } in
+      let key =
+        Edit_model.key_ev ~ctrl:true ~shift:true key
+        |> Editor_keys.normalize_nonmac_key
+      in
+      let result =
+        Editor_keys.edit_key ~route:Edit_input.no_route ~conduit
+          ~repeat:false "paragraph-selection" key model
+      in
+      check "Windows Ctrl+Shift vertical arrows extend selection by hard line"
+        (result.source = model.source && result.anchor = Some caret
+         && result.caret = expected_caret))
+      [ "ArrowUp", 10, 3; "ArrowDown", 6, 15
+      ; "ArrowUp", 3, 0; "ArrowDown", 15, 18 ]
   end;
   check_explicit_title_rows ();
   check_explicit_rtl_title_row ();
   check_explicit_title_text_box_hit ();
   check_inline_html_title_hit ();
   check_inline_timestamp_title_hit ();
+  check_function_macro_title_hit ();
   check_display_math_prose_hits ();
   test_published_url_refresh ();
   reset_view_state ();
@@ -3095,17 +3156,17 @@ let () = with_test_entry (fun () ->
   Signal.set sidebar_state.open_menu "";
   ignore (Lui_app.flush app);
   let previous_auth = !Platform.auth_tokens
-  and previous_remote = !Graphs_ops.remote_graphs
+  and previous_remote = !Graphs_ops.remote_cache
   and previous_host_op = !Host.host_op in
   Fun.protect ~finally:(fun () ->
     Platform.auth_tokens := previous_auth;
-    Graphs_ops.remote_graphs := previous_remote;
+    Graphs_ops.remote_cache := previous_remote;
     Host.host_op := previous_host_op;
     Signal.set sidebar_state.open_menu "") (fun () ->
     let repo = "logseq_db_Cloud fixture & copy" in
     let name = "Cloud fixture & copy" in
     Platform.auth_tokens := ["id-token", "fixture"];
-    Graphs_ops.remote_graphs := [
+    Graphs_ops.set_remote_graphs [
       { name; uuid = "11111111-1111-4111-8111-111111111111"; e2ee = true;
         role = "manager"; ready = true }];
     let requests = ref [] in
@@ -11438,8 +11499,8 @@ let () = with_test_entry (fun () ->
 
 
 let () = with_test_entry (fun () ->
-  let previous_model = !Runtime.read_model and previous_remote = !Graphs_view.remote_st_ref
-  and previous_graphs = !Graphs_ops.remote_graphs and previous_refresh = !Graphs_ops.on_repos_changed in
+  let previous_model = !Runtime.read_model
+  and previous_graphs = !Graphs_ops.remote_cache and previous_refresh = !Graphs_ops.on_repos_changed in
   let previous_token=Hashtbl.find_opt Platform_native.ls "id-token"
   and previous_language=Hashtbl.find_opt Platform_native.ls "preferred-language"
   and previous_metadata=Hashtbl.find_opt Platform_native.ls Graphs_meta.key in
@@ -11447,8 +11508,8 @@ let () = with_test_entry (fun () ->
     | None -> Hashtbl.remove Platform_native.ls key in
   let model={Model.initial with phase=Model.Ready;route=Model.All_graphs;
     repo=Some "logseq_db_First";repos=["logseq_db_First";"logseq_db_Second"]} in
-  Runtime.read_model:=(fun () -> model);Graphs_view.remote_st_ref:=None;
-  Graphs_ops.remote_graphs:=[];Hashtbl.remove Platform_native.ls "id-token";
+  Runtime.read_model:=(fun () -> model);
+  Graphs_ops.remote_cache:=None;Hashtbl.remove Platform_native.ls "id-token";
   Hashtbl.replace Platform_native.ls "preferred-language" "\"en\"";
   List.iter (fun repo -> Graphs_meta.upsert repo [Wire.kw "created-at", Wire.Int 0]) model.repos;
   let store=Lui_store.create () in
@@ -11459,7 +11520,7 @@ let () = with_test_entry (fun () ->
       (Lui_elements.column ~foreground:"hsl(var(--foreground))" [Graphs_view.view ms])) in
   Fun.protect ~finally:(fun () ->
     ignore (Lui_app.dispose app);Runtime.read_model:=previous_model;
-    Graphs_view.remote_st_ref:=previous_remote;Graphs_ops.remote_graphs:=previous_graphs;
+    Graphs_ops.remote_cache:=previous_graphs;
     Graphs_ops.on_repos_changed:=previous_refresh;
     restore "id-token" previous_token;restore "preferred-language" previous_language;
     restore Graphs_meta.key previous_metadata;
@@ -15002,6 +15063,38 @@ let () =
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
+  let source = {|% 😀 -spec
+-module(demo).
+-export_type([id/0]).
+-type id() :: integer().
+-opaque user() :: {id(), binary()}.
+-spec identity(id()) -> id().
+identity(Id) -> {Id, "-spec", ?MODULE}.|} in
+  let expected =
+    ["% 😀 -spec", "comment"; "-module", "attribute"; "-export_type", "def";
+     "-type", "def"; "-opaque", "def"; "-spec", "def"; "\"-spec\"", "string";
+     "?MODULE", "variable-2"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source
+      |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          let token = String.sub source span.first (span.last - span.first) in
+          if List.mem_assoc token expected || span.style = "def" then
+            Some (token, span.style)
+          else None) in
+    check ("Erlang type directive highlighting in " ^ language ^ ": "
+           ^ String.concat ", " (List.map (fun (token, style) -> token ^ "=" ^ style) styles))
+      (styles = expected))
+    ["Erlang", source; "Markdown", "```erlang\n" ^ source ^ "\n```"];
+  print_endline "native Erlang type directive highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
   let alpha_styles language source =
     let state = State.Editor_state.create
         ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
@@ -15134,6 +15227,31 @@ let () =
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
+  let source = {|; 😀 \space
+(def chars [\space \a \u263A "\\a"])|} in
+  let expected = [{|; 😀 \space|}, "comment"; {|\space|}, "string-2";
+                  {|\a|}, "string-2"; {|\u263A|}, "string-2"; {|"\\a"|}, "string"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source
+      |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          let token = String.sub source span.first (span.last - span.first) in
+          if List.mem_assoc token expected || span.style = "string-2" then
+            Some (token, span.style)
+          else None) in
+    check ("Clojure character highlighting in " ^ language ^ ": "
+           ^ String.concat ", " (List.map (fun (token, style) -> token ^ "=" ^ style) styles))
+      (styles = expected))
+    ["Clojure", source; "ClojureScript", source; "Markdown", "```clojure\n" ^ source ^ "\n```"];
+  print_endline "native Clojure character highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
   let source = "// 😀 -> =>\nfn arrow() -> Range { match 0 { _ => 3 }; 1..2 }" in
   let state = State.Editor_state.create
       ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
@@ -15219,6 +15337,41 @@ let () =
       (styles = expected))
     ["Rust", source; "Markdown", "```rust\n" ^ source ^ "\n```"];
   print_endline "native Rust field highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
+  let source = {|// 😀 std::collections
+use std::collections::HashMap;
+use support::{nested::Item as Alias, io::*, union::Value};
+use core::option::Option::Some;
+fn demo() {
+  let value = std::collections::HashMap::new();
+  let literal = "std::collections";
+}|} in
+  let path = ["std", "variable"; "collections", "variable"; "HashMap", "variable"] in
+  let expected =
+    ["// 😀 std::collections", "comment"] @ path
+    @ ["support", "variable"; "nested", "variable"; "Item", "variable";
+       "Alias", "variable"; "io", "variable"; "union", "keyword"; "Value", "variable";
+       "core", "variable"; "option", "variable";
+       "Option", "atom"; "Some", "builtin"]
+    @ path @ ["\"std::collections\"", "string"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source
+      |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          let token = String.sub source span.first (span.last - span.first) in
+          if List.mem_assoc token expected then Some (token, span.style) else None) in
+    check ("Rust path highlighting in " ^ language ^ ": "
+           ^ String.concat ", " (List.map (fun (token, style) -> token ^ "=" ^ style) styles))
+      (styles = expected))
+    ["Rust", source; "Markdown", "```rust\n" ^ source ^ "\n```"];
+  print_endline "native Rust path highlighting: OK"
 
 let () =
   let module State = Codemirror_ml_state in

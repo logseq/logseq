@@ -1949,6 +1949,8 @@ let test_cmdk_block_reveal ~finish =
   let cases =
     [ "Original block gets its page and anchor", `None, false,
         "#/page/page-p?graph-id=graph-g&anchor=ls-block-block-b"
+    ; "Sidebar filter clearing keeps the selected block reveal active", `Sidebar, false,
+        "#/page/page-p?graph-id=graph-g&anchor=ls-block-block-b"
     ; "Property-origin reveal retains the resolved target's own page", `Tagged, false,
         "#/page/page-q?graph-id=graph-g&anchor=ls-block-owner-o"
     ; "Original collapsed ancestors zoom the resolved target", `Tagged, true,
@@ -1970,7 +1972,7 @@ let test_cmdk_block_reveal ~finish =
           else original in
         let parents =
           match origin_shape with
-          | `None -> []
+          | `None | `Sidebar -> []
           | `Scalar ->
             [ wmap ["db/id", Wire.Int 195; "block/uuid", Wire.Uuid "page-p"]
             ; wmap ["db/id", Wire.Int 205; "block/uuid", Wire.Uuid "owner-o";
@@ -2010,10 +2012,14 @@ let test_cmdk_block_reveal ~finish =
             Ui_task.resolve answer) } in
         C.services_ref := Some services;
         let st = C.make ~register:false scheduler services in
-        C.set st {C.initial_view with open_ = true; persist = false};
+        let sidebar = origin_shape = `Sidebar in
+        let filter = if sidebar then Some C.G_nodes else None in
+        C.set st {C.initial_view with open_ = true; persist = false; sidebar; filter};
         C.run_item st (cmdk_item ~act:(C.Open_block "block-b") "block");
+        if sidebar then C.clear_filter st;
         ignore (Ui_services.timers_timeout (fun () ->
-          check label (Ui_services.nav_hash () = expected);
+          check label (Ui_services.nav_hash () = expected
+                       && (not sidebar || ((C.get st).open_ && (C.get st).filter = None)));
           run rest) 0)
   in
   run cases
@@ -2164,7 +2170,7 @@ let test_cmdk_move_shift_return () =
         [ cmdk_item ~act:(C.Open_page "destination") "Destination" ] ] };
   let answer = Cmdk_view.handle_keydown st
       { key = "Enter"; shift = true; meta = false; ctrl = false;
-        alt = false; composing = false } in
+        alt = false; composing = false; query_text_selected = false } in
   check "Move blocks to uses Shift+Return to move the selection"
     (answer.prevent && answer.stop && !applied = [ move_op ]
      && !opened_in_sidebar = [] && not (C.get st).open_)

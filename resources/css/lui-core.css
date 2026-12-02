@@ -718,6 +718,10 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
     > .sidebar-page-actions-slot {
     opacity: 0;
   }
+
+  :is(.favorite-item, .recent-item):not(:hover) > .sidebar-page-navigation {
+    opacity: 0.8;
+  }
 }
 
 .rotating-arrow.not-collapsed svg,

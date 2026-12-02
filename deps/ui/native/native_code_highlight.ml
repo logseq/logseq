@@ -86,10 +86,12 @@ let is_rust = language_scope "rust"
 let is_go = language_scope "go"
 let is_clojure = language_scope "clojure"
 let is_ocaml = language_scope "ocaml"
+let is_erlang = language_scope "erlang"
 
 let highlighter =
   Lezer.Highlighter.of_tags
-    ~scope:(fun top -> not (is_rust top || is_go top || is_clojure top || is_ocaml top))
+    ~scope:(fun top ->
+      not (is_rust top || is_go top || is_clojure top || is_ocaml top || is_erlang top))
     syntax_classes
 
 let ocaml_highlighter =
@@ -98,12 +100,13 @@ let ocaml_highlighter =
     (syntax_classes @ [ [special variable_name], "variable-2" ])
 
 let erlang_highlighter =
-  Lezer.Highlighter.of_tags ~scope:(language_scope "erlang")
-    [ [Lezer.Tags.macro_name], "variable-2" ]
+  let open Lezer.Tags in
+  Lezer.Highlighter.of_tags ~scope:is_erlang
+    (syntax_classes @ [ [definition variable_name], "def"; [macro_name], "variable-2" ])
 
 let clojure_highlighter =
   let open Lezer in
-  let tagged = Highlighter.of_tags syntax_classes in
+  let tagged = Highlighter.of_tags (syntax_classes @ [ [Tags.character], "string-2" ]) in
   Highlighter.make ~scope:is_clojure
     ~style:(function
       (* Lezer uses the unmodified keyword tag for symbols in call position. *)
@@ -229,8 +232,10 @@ let rust_reference_ink style token =
   match token with
   | "Some" | "None" | "Ok" | "Err" -> Some "builtin"
   | _ when is_rust_primitive token -> Some "atom"
-  | ("Self" | "Option") when style = "rust-type" || style = "rust-field" -> Some "atom"
-  | "union" when style = "rust-field" -> Some "keyword"
+  | ("Self" | "Option")
+    when style = "rust-type" || style = "rust-field" || style = "rust-namespace" ->
+      Some "atom"
+  | "union" when style = "rust-field" || style = "rust-namespace" -> Some "keyword"
   | _ when style = "rust-type" -> Some "variable"
   | _ -> None
 
@@ -418,7 +423,9 @@ let spans tree text =
                        && rust_definition_keyword_at tree ~line_start:start_of_line start
                           = Some "let"
                     then "def" else "variable")
-           | None when style = "rust-variable" || style = "rust-field" -> add "variable"
+           | None
+             when style = "rust-variable" || style = "rust-field" || style = "rust-namespace" ->
+               add "variable"
            | None -> ())
       | "go-variable" | "go-label" ->
           (match go_predeclared_ink (String.sub text first (last - first)) with
