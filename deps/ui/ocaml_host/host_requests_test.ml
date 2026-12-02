@@ -52,12 +52,36 @@ let () =
   let trailing = surface.surface_x +. last.ll_line.width in
   let last_y = surface.surface_y +. last.ll_top +. last.ll_height /. 2. in
   let first_y = surface.surface_y +. lines.(0).ll_height /. 2. in
-  let end_hit x y = Text_engine.wrapped_title_end_hit engine 1 rect ~x ~y in
+  let end_hit x y =
+    Text_engine.wrapped_title_end_hit engine 1 rect ~rect_of:(fun _ -> None) ~x ~y in
   check "Only trailing space on the final wrapped title row belongs to the source end"
     (trailing +. 2. < rect.x +. rect.w
      && end_hit (trailing +. 2.) last_y = Some true
      && end_hit (trailing -. 2.) last_y = Some false
      && end_hit (rect.x +. rect.w +. 2.) first_y = Some false)
+
+let () =
+  let store = Lui_store.create () in
+  List.iter (Lui_store.apply_op store)
+    [ CreateExtension (1, "logseq-span", "")
+    ; SetExtensionProp (1, "style-class", StringValue "block-title-wrap")
+    ; CreateNode (2, Text)
+    ; SetProp (2, TextValue, StringValue "Wrapped prose")
+    ; CreateExtension (3, "logseq-b", "")
+    ; CreateNode (4, Text)
+    ; SetProp (4, TextValue, StringValue "Bold")
+    ; InsertChild (3, 4, 0); InsertChild (1, 2, 0); InsertChild (1, 3, 1) ];
+  let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Text measurement should not paint") in
+  let rect = Lui_scene.{ x = 20.; y = 10.; w = 180.; h = 72. } in
+  let prose = { rect with h = 48. } in
+  let bold = { rect with y = 58.; w = 42.; h = 24. } in
+  let rect_of = function 2 -> Some prose | 3 | 4 -> Some bold | _ -> None in
+  let end_hit x y = Text_engine.wrapped_title_end_hit engine 1 rect ~rect_of ~x ~y in
+  check "Blank after a wrapped styled item belongs to the source end only on the last row"
+    (end_hit 65. 70. = Some true
+     && end_hit 61. 70. = Some false
+     && end_hit 203. 46. = Some false)
 
 let () =
   if Host_platform.is_macos then begin

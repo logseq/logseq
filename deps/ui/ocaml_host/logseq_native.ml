@@ -2985,7 +2985,8 @@ let () =
          let x = x *. !scale_cell and y = y *. !scale_cell in
          (* A wrapped text node's bounds can cover blank space on a
             shorter row. Use the painted final line for that hit. *)
-         match Text_engine.wrapped_title_end_hit text_engine id r ~x ~y with
+         match Text_engine.wrapped_title_end_hit text_engine id r
+                 ~rect_of:shifted_layout_rect ~x ~y with
          | Some hit -> hit
          | None ->
              (* Native display math can split one source line into

@@ -748,19 +748,6 @@ let flow_surface t id rect =
      surface_ranges=body.flow_range_table})
     (shaped_flow_in_rect t id rect)
 
-let wrapped_title_end_hit t id rect ~x ~y =
-  Option.bind (flow_surface t id rect) (fun surface ->
-    let layout = surface.surface_layout in
-    let lines = layout.lay_lines in
-    let count = Array.length lines in
-    if count < 2 || layout.lay_rtl then None
-    else
-      let last = lines.(count - 1) in
-      let scale = t.scale () in
-      let y = (y -. surface.surface_y) /. scale in
-      Some (y >= last.ll_top && y < last.ll_top +. last.ll_height
-            && x >= surface.surface_x +. last.ll_line.width *. scale))
-
 let text_layout t id (r : Lui_scene.rect) s =
   match flow_surface t id r with
   | Some surface -> surface.surface_layout,surface.surface_x,surface.surface_y
@@ -793,6 +780,64 @@ let text_layout t id (r : Lui_scene.rect) s =
     else r.y +. Float.max 0. ((r.h -. text_h +. (tp.tp_pad_top -. tp.tp_pad_bottom) *. scale) /. 2.)
   in
   (layout, x0, y0)
+
+let wrapped_title_end_hit t id rect ~rect_of ~x ~y =
+  let scale = t.scale () in
+  let final_shaped_row (layout : Lui_text.layout) x y =
+    let lines = layout.lay_lines in
+    let count = Array.length lines in
+    if count < 2 || layout.lay_rtl then None
+    else
+      let last = lines.(count - 1) in
+      Some Lui_scene.{ x; y = y +. last.ll_top *. scale;
+        w = last.ll_line.width *. scale; h = last.ll_height *. scale }
+  in
+  let hit (row : Lui_scene.rect) =
+    y >= row.y && y < row.y +. row.h && x >= row.x +. row.w
+  in
+  match flow_surface t id rect with
+  | Some surface ->
+      Option.map hit
+        (final_shaped_row surface.surface_layout surface.surface_x surface.surface_y)
+  | None ->
+      let store = t.store () in
+      let children = Lui_store.child_ids store id in
+      if not (is_title_flow store id)
+         || List.exists (fun child -> Lui_store.kind store child = "column") children
+      then None
+      else
+        (* Titles without a shaped flow wrap their inline items separately. *)
+        let inline_items ids =
+          List.filter_map (fun child ->
+            match Lui_store.string_prop store child "position", rect_of child with
+            | Some ("absolute" | "fixed"), _ -> None
+            | _, Some (r : Lui_scene.rect) when r.w > 0. && r.h > 0. -> Some (child, r)
+            | _ -> None) ids
+        in
+        let rec final_row child (r : Lui_scene.rect) =
+          match Lui_store.string_prop store child "text" with
+          | Some s when s <> "" ->
+              let layout, x, y = text_layout t child r s in
+              Option.value (final_shaped_row layout x y) ~default:r
+          | _ ->
+              match List.rev (inline_items (Lui_store.child_ids store child)) with
+              | [] -> r
+              | (child, child_rect) :: _ ->
+                  let row = final_row child child_rect in
+                  { r with y = row.y; h = row.h }
+        in
+        match List.rev (inline_items children) with
+        | [] -> None
+        | (last, last_rect) :: earlier ->
+            let row = final_row last last_rect in
+            let ends_before_row (_, (r : Lui_scene.rect)) = r.y +. r.h <= row.y in
+            if not (List.exists ends_before_row earlier) then None
+            else
+              let right = List.fold_left (fun right (_, (r : Lui_scene.rect)) ->
+                if r.y < row.y +. row.h && r.y +. r.h > row.y then
+                  Float.max right (r.x +. r.w)
+                else right) (row.x +. row.w) earlier in
+              Some (hit { row with w = right -. row.x })
 
 let text_flow_ops t ctx id (rect:Lui_scene.rect) fg =
   Option.map (fun (body,layout,(rect:Lui_scene.rect)) ->
