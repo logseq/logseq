@@ -5200,7 +5200,8 @@ let () =
      and the blocking wait only kicks in after sustained quiet. *)
   let last_rev = ref 0 and last_busy = ref (perf_s ()) in
   let last_compacted_heap_words = ref 0 in
-  let last_idle_heap_check = ref Float.neg_infinity in
+  let idle_paint_trimmed = ref false in
+  let last_idle_heap_check = ref (Float.neg_infinity, false) in
   let heap_growth_limit = 8 * 1024 * 1024 / (Sys.word_size / 8) in
   let metrics_log = Option.map open_out (Sys.getenv_opt "LOGSEQ_NATIVE_METRICS") in
   let last_metrics_export = ref (perf_s ()) in
@@ -5876,12 +5877,17 @@ let () =
     | Some timeout ->
         if not can_present || not presentation.pending then Option.iter Lui_metal.trim metal;
         let idle_for = now -. !last_busy in
-        if idle_for >= 10. && Option.is_none !caret_last_key then begin
-          Option.iter Lui_raster.Tile_renderer.trim cocoa_tiles;
-          let first_compaction = !last_compacted_heap_words = 0 in
-          if use_cocoa && !last_idle_heap_check <> !last_busy
+        if idle_for >= 10. then begin
+          let editing = Option.is_some !caret_last_key in
+          if not editing then Option.iter Lui_raster.Tile_renderer.trim cocoa_tiles;
+          (* Reclaim the heap between blinks. Keep the editor's paint caches
+             warm until the first idle period without an active caret. *)
+          let idle_state = !last_busy, editing in
+          let first_compaction = !last_compacted_heap_words = 0
+            || (not editing && not !idle_paint_trimmed) in
+          if use_cocoa && !last_idle_heap_check <> idle_state
              && idle_for >= (if first_compaction then 15. else 20.) then begin
-            last_idle_heap_check := !last_busy;
+            last_idle_heap_check := idle_state;
             let heap_words = (Gc.quick_stat ()).heap_words in
             if (first_compaction || heap_words - !last_compacted_heap_words >= heap_growth_limit)
                && Native_embed.with_entry_lock (fun () ->
@@ -5894,9 +5900,12 @@ let () =
                     Hashtbl.reset Native_embed.subtree_cache
                   end;
                   ready) then begin
-              Lui_text.Cache.clear text_engine.layouts;
-              Hashtbl.reset text_engine.flow_bodies;
-              Lui_host.invalidate_paint host;
+              if not editing then begin
+                Lui_text.Cache.clear text_engine.layouts;
+                Hashtbl.reset text_engine.flow_bodies;
+                Lui_host.invalidate_paint host;
+                idle_paint_trimmed := true
+              end;
               (* Reclaim major heap capacity after staging or sustained activity. *)
               Daemon_client.boot_mark "compact idle heap";
               Gc.compact ();
