@@ -379,18 +379,15 @@ let item_header st idx (it : Sidebar_state.item) =
    li > a rows (circle markers). Links point at external docs; the
    first li is an action opening the shortcut-settings pane. *)
 let help_pane st =
-  let item_style =
-    "display:list-item;list-style:circle;font-size:16px;\
-     line-height:24px;margin-top:4px"
+  let list_item ~key children =
+    box ~key ~style_class:"ls-hp-item" children
   in
   let ext_item ~key label url =
-    box ~key ~style_class:"ls-hp-item"
-      ~data_attrs:[ ("style", item_style) ]
+    list_item ~key
       [ link ~url ~target:`blank ~text:label [] ]
   in
   let icon_item ~key label ic =
-    box ~key ~style_class:"ls-hp-item"
-      ~data_attrs:[ ("style", item_style) ]
+    list_item ~key
       [ Ui_components.with_props
           [ Ui_components.Prop.font_size "16px"
           ; Ui_components.Prop.line_height "24px"
@@ -406,26 +403,24 @@ let help_pane st =
       ]
   in
   let icon_ext_item ~key label ic url =
-    box ~key ~style_class:"ls-hp-item"
-      ~data_attrs:[ ("style", item_style) ]
+    list_item ~key
       [ link ~url ~target:`blank
           [ row ~cross:`center ~gap:4
               [ text ~value:label []
               ; icon_ ~size:18 ic ] ] ]
   in
   let section key title items =
-    [ text ~key:("hpt-" ^ key) ~style_class:"ls-hp-title"
-        ~font_size:"16px" ~line_height:"24px" ~font_weight:700
-        ~foreground:"var(--ls-primary-text-color)"
-        ~data_attrs:[ ("style", "display:block;margin:16px 0 4px") ]
-        ~value:title []
-    ; box ~key:("hpu-" ^ key) ~style_class:"ls-hp-list"
-        ~data_attrs:[ ("style", "display:block;margin-left:19.2px") ]
-        items ]
+    column ~key ~gap:4
+      [ text ~key:"title" ~style_class:"ls-hp-title"
+          ~font_size:"16px" ~line_height:"24px" ~font_weight:700
+          ~foreground:"var(--ls-primary-text-color)" ~value:title []
+      ; column ~key:"links" ~gap:4 ~margin_left:19
+          ~style_class:"ls-hp-list" items ]
   in
-  box ~key:"help-docs" ~style_class:"help cp__sidebar-help-docs"
-    ~data_attrs:[ ("style", "display:block;margin:4px 0 0 8px") ]
-    (section "usage" (t "help/usage-title")
+  Ui_components.with_props [ Ui_components.Prop.padding_top 16 ]
+  (column ~key:"help-docs" ~gap:16 ~margin_left:8
+    ~style_class:"help cp__sidebar-help-docs"
+    [ section "usage" (t "help/usage-title")
        [ icon_item ~key:"li-shortcuts" (t "help.shortcuts/label")
            "command"
        ; ext_item ~key:"li-docs" (t "help/docs")
@@ -434,13 +429,13 @@ let help_pane st =
            "https://docs.logseq.com/#/page/tutorial"
        ; ext_item ~key:"li-faq" "FAQ"
            "https://docs.logseq.com/#/page/faq" ]
-    @ section "community" (t "help/community-title")
+    ; section "community" (t "help/community-title")
         [ ext_item ~key:"li-awesome" (t "help/awesome-logseq")
             "https://github.com/logseq/awesome-logseq"
         ; ext_item ~key:"li-blog" (t "help/blog") "https://blog.logseq.com"
         ; icon_ext_item ~key:"li-forum" (t "help/forum-community")
             "message-circle" "https://discuss.logseq.com" ]
-    @ section "development" (t "help/development-title")
+    ; section "development" (t "help/development-title")
         [ ext_item ~key:"li-roadmap" (t "help/roadmap")
             "https://discuss.logseq.com/t/logseq-product-roadmap/34267"
         ; ext_item ~key:"li-bug" (t "help/bug")
@@ -449,14 +444,14 @@ let help_pane st =
             "https://discuss.logseq.com/c/feedback/feature-requests/"
         ; ext_item ~key:"li-changelog" (t "help/changelog")
             "https://docs.logseq.com/#/page/changelog" ]
-    @ section "about" (t "help/about-title")
+    ; section "about" (t "help/about-title")
         [ ext_item ~key:"li-about" (t "help/about")
             "https://blog.logseq.com/about/" ]
-    @ section "terms" (t "help/terms-title")
+    ; section "terms" (t "help/terms-title")
         [ ext_item ~key:"li-privacy" (t "help/privacy")
             "https://blog.logseq.com/privacy-policy/"
         ; ext_item ~key:"li-terms" (t "help/terms")
-            "https://blog.logseq.com/terms/" ])
+            "https://blog.logseq.com/terms/" ] ])
 
 (* Both shells use one retained trigger and the same menu geometry. *)
 let help_trigger ~on_press () =
@@ -690,14 +685,14 @@ let item_body ?search st idx (it : Sidebar_state.item) =
   | "help" ->
       (* cljs :help items mount onboarding/help directly in
          .sidebar-panel-content — no page-inner/blocks wrap *)
-      box ~key:("body-" ^ it.key)
+      Ui_components.with_props [ Ui_components.Prop.padding_top 8 ]
+      (box ~key:("body-" ^ it.key)
         ~accessibility_identifier:("sidebar-panel-content-" ^ n)
         ~style_class:
           ("sidebar-panel-content"
            ^ (if it.Sidebar_state.collapsed then " hidden" else " initial"))
         ~padding_horizontal:8
-        ~data_attrs:[ ("style", "padding-top:8px") ]
-        [ help_pane st ]
+        [ help_pane st ])
   | _ ->
   box ~key:("body-" ^ it.key)
     ~accessibility_identifier:("sidebar-panel-content-" ^ n)
