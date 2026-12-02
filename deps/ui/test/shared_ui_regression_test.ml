@@ -6330,7 +6330,7 @@ let run_views ~registry ~profile ~finish =
   List.iter (fun (meta, ctrl, shift) ->
     select [item 0 (Run "ui/toggle-left-sidebar")] 0;
     let answer = Cmdk_view.handle_keydown footer_st
-      {key="Enter"; meta; ctrl; shift; alt=false; composing=true} in
+      {key="Enter"; meta; ctrl; shift; alt=false; composing=true; query_text_selected=false} in
     check "IME confirmation preserves the palette without dispatching Enter actions"
       (!footer_effects = [] && (Cmdk_state.get footer_st).open_
        && not answer.prevent && not answer.stop))
@@ -6355,6 +6355,61 @@ let run_views ~registry ~profile ~finish =
     ((Cmdk_state.get footer_st).filter = Some G_commands
      && (Cmdk_state.get footer_st).open_);
   let pages = [item 0 (Open_page "first-page"); item 1 (Open_page "second-page")] in
+  let () =
+    let instance = ref None and sidebar_handlers = ref None in
+    let sidebar_services _ =
+      { footer_services with install_listeners = (fun _ h -> sidebar_handlers := Some h) }
+    in
+    let pane = mount (fun _ -> Lui_elements.scoped (fun ctx ->
+      let search = Cmdk_view.make_sidebar ~services:sidebar_services ~query:"page" ctx in
+      instance := Some search;
+      Cmdk_view.sidebar search)) in
+    let search = Option.get !instance in
+    let root = "[data-cmdk-owner=\"" ^ search.owner ^ "\"]" in
+    let document = !Stub_dom.document_ref in
+    let previous_active : Js.Json.t = Stub_dom.get_field document "activeElement" in
+    let previous_modal = Cmdk_state.get search_st in
+    Fun.protect ~finally:(fun () ->
+      Stub_dom.set_field document "activeElement" previous_active;
+      Cmdk_state.set search_st previous_modal;
+      ignore (Lui_app.dispose pane.S.app)) (fun () ->
+      let input = Stub_dom.make_element "input" in
+      Stub_dom.set_field input "closest" (fun selector ->
+        if selector = root then input else Js.Json.null);
+      Stub_dom.set_field document "activeElement" input;
+      Cmdk_state.set search_st { previous_modal with open_ = false };
+      let st = search.state in
+      Cmdk_state.set st { (Cmdk_state.get st) with hl = 0;
+        groups = [{ gid = G_nodes; gtitle = "Results"; gitems = pages;
+          gtotal = 2; glimit = 10; gexpanded = false; gfilter_active = false }] };
+      footer_effects := [];
+      let send ?(primary=false) ?(query_text_selected=false) key =
+        let mac = sidebar_services root |> fun svs -> svs.Cmdk_services.is_mac () in
+        (Option.get !sidebar_handlers).Cmdk_services.key
+          { key; meta=primary && mac; ctrl=primary && not mac;
+            shift=false; alt=false; composing=false; query_text_selected } in
+      let copy = send ~primary:true ~query_text_selected:true "c" in
+      check "Copy in sidebar search preserves the query text selection"
+        (not copy.prevent && (Cmdk_state.get st).open_);
+      let down = send "ArrowDown" in
+      let enter = send "Enter" in
+      check "Sidebar search opens the result selected with ArrowDown and Enter"
+        (down.prevent && enter.prevent
+         && List.mem "#/page/second-page" !footer_effects
+         && (Cmdk_state.get st).open_);
+      Cmdk_state.set st { (Cmdk_state.get st) with filter = Some G_nodes };
+      let close_button = Stub_dom.make_element "button" in
+      Stub_dom.set_field close_button "closest" (fun selector ->
+        if selector = root || selector = ".cp__cmdk-search-only-clear"
+        then close_button else Js.Json.null);
+      Stub_dom.set_field document "activeElement" close_button;
+      footer_effects := [];
+      let enter = send "Enter" in
+      check "Return on sidebar filter Close opens the highlighted result and allows the Close default"
+        (not enter.prevent && enter.stop
+         && List.mem "#/page/second-page" !footer_effects
+         && (Cmdk_state.get st).open_))
+  in
   let previous_active : Js.Json.t = Stub_dom.get_field document "activeElement" in
   let previous_query : string -> Js.Json.t = Stub_dom.get_field document "querySelector" in
   let search_input = Stub_dom.make_element "input"
@@ -6374,7 +6429,7 @@ let run_views ~registry ~profile ~finish =
     select pages 0;
     Stub_dom.set_field document "activeElement" search_input;
     let tab shift = Cmdk_view.handle_keydown footer_st
-      {key="Tab";meta=false;ctrl=false;shift;alt=false;composing=false} in
+      {key="Tab";meta=false;ctrl=false;shift;alt=false;composing=false;query_text_selected=false} in
     let answer = tab false in
     check "Tab from palette search transfers focus to the footer action"
       (answer.prevent && answer.stop
@@ -6434,7 +6489,7 @@ let run_views ~registry ~profile ~finish =
           glimit=10;gexpanded=false;gfilter_active=false}]};
       drain (); focus input in
     let escape () = ignore (Cmdk_view.handle_keydown search_st
-      {key="Escape";meta=false;ctrl=false;shift=false;alt=false;composing=false}) in
+      {key="Escape";meta=false;ctrl=false;shift=false;alt=false;composing=false;query_text_selected=false}) in
     List.iter (fun items ->
       open_search items; escape (); drain ();
       check "Palette Escape focuses BODY after deferred host trigger restoration"
@@ -6544,7 +6599,7 @@ let run_views ~registry ~profile ~finish =
     [Open_page "ref-target"; Open_block "ref-target"];
   select pages 1;
   ignore (Cmdk_view.handle_keydown footer_st
-    {key="c"; meta=true; ctrl=false; shift=false; alt=false; composing=false});
+    {key="c"; meta=true; ctrl=false; shift=false; alt=false; composing=false; query_text_selected=false});
   check "palette copy shortcut shares the selected-result copy action"
     (!footer_effects = ["copy:[[second-page]]"]
      && not (Cmdk_state.get footer_st).open_);
@@ -6663,7 +6718,8 @@ let run_views ~registry ~profile ~finish =
   ignore (Lui_app.dispose restored_bindings.S.app);
   let toggle_search () =
     ignore ((Option.get !handlers).Cmdk_services.key
-      { key = "k"; meta = true; ctrl = false; shift = false; alt = false; composing = false });
+      { key = "k"; meta = true; ctrl = false; shift = false; alt = false;
+        composing = false; query_text_selected = false });
     S.flush search
   in
   let search_inputs () =

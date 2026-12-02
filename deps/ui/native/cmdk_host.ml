@@ -166,7 +166,8 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
                 ; ctrl = ev.Ui_services.ctrl; shift = ev.Ui_services.shift
                 ; alt = ev.Ui_services.alt
                 ; composing = ev.Ui_services.composing
-                    || ev.Ui_services.key = Some "Process" }
+                    || ev.Ui_services.key = Some "Process"
+                ; query_text_selected = ev.Ui_services.detail "queryTextSelected" = Some "true" }
             in
             if a.prevent then ev.Ui_services.prevent_default ();
             if a.stop then ev.Ui_services.stop_propagation ());

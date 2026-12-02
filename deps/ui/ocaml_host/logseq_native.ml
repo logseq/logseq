@@ -3477,13 +3477,29 @@ let () =
     && Lui_store.kind store focused = "extension:logseq-editor"
     && Lui_query.is_desc store focused overlay
   in
+  let sidebar_search_keydown key mods =
+    Ui.overlay_top ui = 0 && Ui.open_menu ui = 0
+    && (match Lui_store.string_prop store (Ui.focused ui) "style-class" with
+        | Some "cp__cmdk-search-input" ->
+          (match key with
+           | Input.Return | Input.Escape | Input.Arrow_up | Input.Arrow_down -> true
+           | Input.Other sc ->
+             (match dom_key sc with
+              | "n" | "p" -> mods.Input.ctrl
+              | "c" | "o" -> if Host_platform.is_macos then mods.Input.meta else mods.Input.ctrl
+              | _ -> false)
+           | _ -> false)
+        | Some "cp__cmdk-search-only-clear" -> key = Input.Return
+        | _ -> false)
+  in
   let shared_keydown_first key mods =
     if Keyboard_capture.active ()
        || (Ui.ime ui).Lui_ime.marked_text <> ""
     then false
-    (* The palette handles Return and stepped Escape before the native
-       text field's Submit and the dialog's Dismiss defaults. *)
-    else if cmdk_activation key || overlay_editor_escape key mods then true
+    (* Cmd+K handles result navigation, activation and Escape before the
+       native search field and dialog defaults. *)
+    else if cmdk_activation key || sidebar_search_keydown key mods
+            || overlay_editor_escape key mods then true
     else if mods.Input.ctrl || mods.Input.meta || mods.Input.alt
        || block_context_menu_editable_focus ()
     then false
@@ -3553,6 +3569,11 @@ let () =
          if down && not repeat then apply_content_zoom direction
      | _ ->
     let key_name = dom_key scancode in
+    let query_selection =
+      if key_name = "c" && target = Ui.focused ui
+         && Lui_store.string_prop store target "style-class" = Some "cp__cmdk-search-input"
+         && Ui.sel_anchor ui <> Ui.caret ui
+      then [ "queryTextSelected", "true" ] else [] in
     dbg "dom key down=%b key=%s target=%d identifier=%s" down key_name target
       (Option.value (Lui_store.string_prop store target "accessibility-identifier") ~default:"-");
     let fields =
@@ -3563,6 +3584,7 @@ let () =
          | Some kc -> [ ("keyChar", jstr kc) ]
          | None -> [])
       @ mods_fields mods
+      @ query_selection
     in
     let block_editor =
       target <> 0 && Lui_store.kind store target = "extension:logseq-editor"
