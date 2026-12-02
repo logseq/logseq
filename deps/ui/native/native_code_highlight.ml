@@ -97,7 +97,55 @@ let clojure_highlighter =
     ~style:(function
       (* Lezer uses the unmodified keyword tag for symbols in call position. *)
       | [tag] when Tag.equal tag Tags.keyword -> Some "clojure-operator"
+      | [] -> Some "clojure-untagged"
       | tags -> Highlighter.style tagged tags) ()
+
+(* Delimiters of the Web Clojure mode, including JavaScript whitespace. *)
+let clojure_delimiter uchar =
+  let codepoint = Uchar.to_int uchar in
+  if codepoint < 0x80 then
+    String.contains " \t\r\n\011\012\\[]\"(),;@^`{}~" (Char.chr codepoint)
+  else
+    (codepoint >= 0x2000 && codepoint <= 0x200a)
+    || List.mem codepoint [0xa0; 0x1680; 0x2028; 0x2029; 0x202f; 0x205f; 0x3000; 0xfeff]
+
+let clojure_delimiter_at text byte =
+  byte = String.length text
+  || clojure_delimiter (Uchar.utf_decode_uchar (String.get_utf_8_uchar text byte))
+
+let clojure_symbol_start text first =
+  let rec scalar_start byte =
+    if byte > 0 && Char.code text.[byte] land 0xc0 = 0x80 then scalar_start (byte - 1)
+    else byte
+  in
+  let rec starts_symbol byte =
+    byte = 0
+    || match text.[byte - 1] with
+       | '#' | '\'' -> starts_symbol (byte - 1)
+       | _ -> clojure_delimiter_at text (scalar_start (byte - 1))
+  in
+  starts_symbol first
+
+let clojure_list_head tree start =
+  let module Tree = Lezer_common.Tree in
+  let module Node = Tree.Syntax_node in
+  let token = Tree.resolve_inner ~side:Right tree start in
+  let rec follows_open_paren operator =
+    match Node.prev_sibling operator with
+    | Some node when Node.name node = "LineComment" -> follows_open_paren node
+    | Some node -> Node.name node = "("
+    | None -> false
+  in
+  match Node.parent token with
+  | Some operator when follows_open_paren operator -> Node.parent operator
+  | _ -> None
+
+let rec clojure_symbol_end text byte =
+  if byte = String.length text then byte
+  else
+    let scalar = String.get_utf_8_uchar text byte in
+    if clojure_delimiter (Uchar.utf_decode_uchar scalar) then byte
+    else clojure_symbol_end text (byte + Uchar.utf_decode_length scalar)
 
 let rust_arrow_highlighter =
   let open Lezer in
@@ -237,12 +285,45 @@ let spans tree text =
       end
   in
   let spans = ref [] in
+  let clojure_comment_end = ref 0 in
+  let clojure_call_end = ref 0 in
+  let add_clojure_core_symbols start stop =
+    let module Tree = Lezer_common.Tree in
+    let module Node = Tree.Syntax_node in
+    (* Ordinary Clojure symbols carry no Lezer tag. Check the parser's token
+       boundaries before using the Web mode's spelling-based classification. *)
+    let rec scan offset =
+      if offset < stop then begin
+        let first = byte_at offset in
+        let next =
+          match text.[first] with
+          | ' ' | '\t' | '\r' | '\n' | ',' -> offset + 1
+          | _ ->
+              let node = Tree.resolve_inner ~side:Right tree offset in
+              let symbol_end = Node.to_ node in
+              if Node.name node = "Symbol" && Node.from node = offset && symbol_end <= stop then begin
+                let last = byte_at symbol_end in
+                if first >= !clojure_call_end
+                   && Native_clojure_keywords.is_core_symbol (String.sub text first (last - first))
+                   && clojure_symbol_start text first && clojure_delimiter_at text last then
+                  spans := { first; last; style = "keyword" } :: !spans;
+                symbol_end
+              end else offset + 1
+        in
+        scan next
+      end
+    in
+    scan (max start !clojure_comment_end)
+  in
   let put_style start stop style =
     let first = byte_at start in
     let start_of_line = !line_start in
     let last = byte_at stop in
     if first < last then
-      let add ink = spans := { first; last; style = ink } :: !spans in
+      let add ink =
+        let first = max first !clojure_call_end in
+        if first < last then spans := { first; last; style = ink } :: !spans
+      in
       if style = "rust-macro" then begin
         (* Lezer uses macro_name for both macro bangs and operator bangs. *)
         let module Node = Lezer_common.Syntax_node in
@@ -275,9 +356,27 @@ let spans tree text =
       match style with
       | "clojure-operator" ->
           let symbol = String.sub text first (last - first) in
-          (match String.index_opt symbol '/' with
-           | Some slash when slash > 0 && slash + 1 < String.length symbol -> add "builtin"
-           | _ -> add "keyword")
+          let whole = clojure_delimiter_at text last in
+          let head =
+            if first >= !clojure_call_end && clojure_symbol_start text first
+               && (symbol = "comment" || not whole) then clojure_list_head tree start
+            else None
+          in
+          (match head with
+           | Some _ when not whole && Char.code text.[last] >= 0x80
+                         && start >= !clojure_comment_end ->
+               (* Preserve the Web call token when Lezer ends the operator
+                  at a Unicode character. The tail's parser spans are clipped. *)
+               let last = clojure_symbol_end text last in
+               spans := { first; last; style = "builtin" } :: !spans;
+               clojure_call_end := last
+           | _ ->
+               if symbol = "comment" && whole then
+                 Option.iter (fun form ->
+                   clojure_comment_end := max !clojure_comment_end (Lezer_common.Syntax_node.to_ form)) head;
+               (match String.index_opt symbol '/' with
+                | Some slash when slash > 0 && slash + 1 < String.length symbol -> add "builtin"
+                | _ -> add "keyword"))
       | "rust-type" | "rust-namespace" | "rust-variable" | "rust-bound" ->
           let token = String.sub text first (last - first) in
           (match rust_reference_ink style token with
@@ -305,7 +404,8 @@ let spans tree text =
             ~add:(fun first last -> spans := { first; last; style = "atom" } :: !spans)
       | _ -> add style
   in
-  let put_arrow_style first last = function
+  let put_highlight_style first last = function
+    | "clojure-untagged" -> add_clojure_core_symbols first last
     | "rust-punctuation" ->
         (* Lezer shares the arrow tag with ranges and other punctuation. *)
         let first = byte_at first in
@@ -315,6 +415,6 @@ let spans tree text =
           spans := { first; last; style = "operator" } :: !spans
     | style -> put_style first last style
   in
-  Lezer.highlight_tree ~put_style:put_arrow_style tree
+  Lezer.highlight_tree ~put_style:put_highlight_style tree
     [highlighter; rust_highlighter; rust_arrow_highlighter; go_highlighter; clojure_highlighter];
   Array.of_list (List.rev !spans)
