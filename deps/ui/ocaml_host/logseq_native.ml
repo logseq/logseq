@@ -127,6 +127,7 @@ module Host_media = struct
 
   type scrub = {
     id : int;
+    surface : int;
     state : state;
     resume : bool;
     mutable ratio : float;
@@ -191,13 +192,8 @@ module Host_media = struct
       try Platform_native.file_uri_path (Uri.of_string source) with _ -> source
     else source
 
-  let local_media_source source =
-    (String.length source > 7 && String.sub source 0 7 = "file://")
-    || (source <> "" && source.[0] = '/')
-    || not (String.contains source ':')
-
   let local_macos_source source =
-    Host_platform.is_macos && local_media_source source
+    Host_platform.is_macos && Asset_dom.local_media_source source
 
   let cleartext_macos_audio ~is_video source =
     not is_video && Asset_dom.cleartext_macos_audio source
@@ -363,7 +359,7 @@ module Host_media = struct
         refresh_until = now +. 8.; last_seen = now; last_paint_log = 0.;
       } in
       Hashtbl.replace states id state;
-      if local_media_source source || remote_macos_media state
+      if Asset_dom.local_media_source source || remote_macos_media state
          || (Sys.win32 && Option.is_some (Asset_dom.windows_media_path source)) then
         open_state id state;
       state
@@ -439,13 +435,15 @@ module Host_media = struct
 
   let bar_height ctx = 36. *. ctx.Lui_paint.scale
 
-  let control_rects ~scale:s ~has_mute frame =
+  let control_rects store id ~scale:s frame =
+    let has_mute = Lui_store.bool_prop store id "mute-control" in
+    let has_fullscreen = Lui_store.bool_prop store id "fullscreen-control" in
     let h = Float.min frame.h (36. *. s) in
     let bar = rect frame.x (frame.y +. frame.h -. h) frame.w h in
     let button_size = Float.max 20. (bar.h -. (8. *. s)) in
     let button = rect (bar.x +. (6. *. s)) (bar.y +. ((bar.h -. button_size) /. 2.)) button_size button_size in
-    (* Leave room for the trailing LUI mute button, including its margin. *)
-    let trailing = (if has_mute then 40. else 0.) *. s in
+    (* Leave room for the trailing LUI buttons, including their margins. *)
+    let trailing = ((if has_mute then 40. else 0.) +. (if has_fullscreen then 38. else 0.)) *. s in
     let progress_x = button.x +. button.w +. (12. *. s) in
     let controls_end = bar.x +. bar.w -. trailing -. (10. *. s) in
     let time_width = 78. *. s in
@@ -604,12 +602,23 @@ module Host_media = struct
     (state.handle = -1 && (Sys.win32 || local_macos_source state.source))
     || (state.error <> "" && remote_macos_media state)
 
-  let paint is_video ctx store node frame =
-    let id = Lui_store.node_id node in
-    let source = media_src store id in
-    if source = "" then []
-    else
-      let state = state_for id source is_video (is_video && http_video_active store id) in
+  let presentation_target store surface =
+    Option.bind (Lui_store.int_prop store surface "presentation-source-id") (fun id ->
+      match Hashtbl.find_opt states id with
+      | Some state when state.is_video && local_macos_source state.source
+                        && not (show_media_error state)
+                        && (state.handle >= 0 || Option.is_some state.video_player)
+                        && Lui_store.bool_prop store id "fullscreen-control"
+                        && media_src store id = state.source
+                        && Lui_store.string_prop store surface "presentation-source" = Some state.source ->
+        Some (id, state)
+      | _ -> None)
+
+  let presentation_surface store =
+    Option.bind (Lui_store.find_identifier store Asset_dom.video_fullscreen_surface)
+      (fun id -> List.nth_opt (Lui_store.child_ids store id) 0)
+
+  let paint_state ctx store ~surface frame id state =
       let now = Unix.gettimeofday () in
       if now -. state.last_paint_log >= 1. then begin
         state.last_paint_log <- now;
@@ -634,14 +643,13 @@ module Host_media = struct
           (color 252 165 165 255) state.error @ [ Pop_clip ]))
       else
       let frame_ops =
-        if is_video then
+        if state.is_video then
           match state.image with
           | Some image -> [ image_op image (fit_rect image.iw image.ih frame) ]
           | None -> []
         else []
       in
-      let has_mute = Lui_store.bool_prop store id "mute-control" in
-      let bar, button, progress, time_r = control_rects ~scale:s ~has_mute frame in
+      let bar, button, progress, time_r = control_rects store surface ~scale:s frame in
       let progress_ratio, position_ms =
         match !scrubbing with
         | Some drag when drag.state == state ->
@@ -677,10 +685,22 @@ module Host_media = struct
       in
       base @ frame_ops @ control_ops @ text_ops @ error_ops
 
+  let paint is_video ctx store node frame =
+    let id = Lui_store.node_id node in
+    let source = media_src store id in
+    if source = "" then []
+    else
+      let state = state_for id source is_video (is_video && http_video_active store id) in
+      paint_state ctx store ~surface:id frame id state
+
   let paint_video webviews ctx store node frame =
     let id = Lui_store.node_id node in
     let source = media_src store id in
-    if video_uses_webview store id source then
+    if Lui_store.int_prop store id "presentation-source-id" <> None then
+      match presentation_target store id with
+      | Some (target, state) -> paint_state ctx store ~surface:id frame target state
+      | None -> []
+    else if video_uses_webview store id source then
       Host_webviews.paint_video webviews source ctx store node frame
     else paint true ctx store node frame
 
@@ -806,14 +826,11 @@ module Host_media = struct
 
   let handle_input store ~scale ~rect_of ~hit_path input =
     let open Lui_window.Input in
-    let controls id =
-      let has_mute = Lui_store.bool_prop store id "mute-control" in
-      control_rects ~scale ~has_mute (rect_of id)
-    in
+    let controls surface = control_rects store surface ~scale (rect_of surface) in
     match !scrubbing, input with
     | Some drag, (Move (x, _) | Button_up (x, _, Left, _)) ->
-      if scrub_is_live store drag then begin
-        let _, _, progress, _ = controls drag.id in
+      if Lui_store.mem store drag.surface && scrub_is_live store drag then begin
+        let _, _, progress, _ = controls drag.surface in
         if progress.w > 0. then begin
           let ratio = Float.min 1. (Float.max 0. ((x *. scale -. progress.x) /. progress.w)) in
           if ratio <> drag.ratio then begin
@@ -837,12 +854,17 @@ module Host_media = struct
       in
       match find path with
       | None -> false
-      | Some id -> (
-        match Hashtbl.find_opt states id with
+      | Some surface -> (
+        let target =
+          if Lui_store.int_prop store surface "presentation-source-id" <> None then
+            presentation_target store surface
+          else Option.map (fun state -> surface, state) (Hashtbl.find_opt states surface)
+        in
+        match target with
         | None -> true
-        | Some state when show_media_error state -> true
-        | Some state ->
-          let bar, button, progress, _ = controls id in
+        | Some (_, state) when show_media_error state -> true
+        | Some (id, state) ->
+          let bar, button, progress, _ = controls surface in
           let dx = x *. scale and dy = y *. scale in
           if inside button dx dy then (toggle id state; true)
           else if dy >= bar.y && dx >= progress.x && dx <= progress.x +. progress.w
@@ -852,7 +874,7 @@ module Host_media = struct
               refresh_state id state;
               let resume = state.playing in
               if resume then set_playing state false;
-              scrubbing := Some { id; state; resume; ratio }
+              scrubbing := Some { id; surface; state; resume; ratio }
             end;
             seek state ratio;
             true
@@ -1198,6 +1220,7 @@ let () =
       Sdl3.Sdl.window_fullscreen
     <> 0L
   in
+  let video_owns_window_fullscreen = ref false in
   let restore_windowed_geometry () =
     let width, height = !windowed_size in
     (match Sdl3.Categories.Video.Window.set_size !win width height with
@@ -3799,7 +3822,7 @@ let () =
     | Some nav_state_path ->
       let replacements =
         [ "LOGSEQ_WIDTH", string_of_int width; "LOGSEQ_HEIGHT", string_of_int height
-        ; "LOGSEQ_FULLSCREEN", if fullscreen then "1" else "0"
+        ; "LOGSEQ_FULLSCREEN", if fullscreen && not !video_owns_window_fullscreen then "1" else "0"
         ; "LOGSEQ_NAV_STATE", nav_state_path ]
         @ position
       in
@@ -4415,6 +4438,9 @@ let () =
          | Sdl.Event.Window (Other_window kind, _, _)
            when event.window_id = Sdl.get_window_id !win
              && kind = Sdl3.Sdl.event_window_leave_fullscreen -> (
+           video_owns_window_fullscreen := false;
+           if Option.is_some (Host_media.presentation_surface store) then
+             Native_embed.with_entry_lock Asset_dom.close_video_fullscreen;
            match Sdl3.Categories.Video.Window.sync !win with
            | Ok () -> restore_windowed_geometry ()
            | Error (`Msg message) ->
@@ -6097,6 +6123,30 @@ let () =
     Host_media.activate_local_video_fallbacks store;
     Host_media.sweep store;
     let media_ids = Host_media.active_ids ~visible:visible_in_viewport in
+    let video_surface = Host_media.presentation_surface store in
+    let target = Option.bind video_surface (Host_media.presentation_target store) in
+    (match video_surface, target with
+     | Some _, Some _ when not (window_is_fullscreen () || !video_owns_window_fullscreen) ->
+       (match Sdl3.Categories.Video.Window.set_fullscreen !win true with
+        | Ok () -> video_owns_window_fullscreen := true
+        | Error (`Msg message) ->
+          warn "video fullscreen entry failed: %s" message;
+          Native_embed.with_entry_lock Asset_dom.close_video_fullscreen)
+     | _, Some _ -> ()
+     | surface, None ->
+       if Option.is_some surface then Native_embed.with_entry_lock Asset_dom.close_video_fullscreen;
+       if !video_owns_window_fullscreen then begin
+         ignore (Host_media.cancel_scrub store);
+         video_owns_window_fullscreen := false;
+         match Sdl3.Categories.Video.Window.set_fullscreen !win false with
+         | Ok () -> ()
+         | Error (`Msg message) -> warn "video fullscreen exit failed: %s" message
+       end);
+    let media_ids =
+      match video_surface, target with
+      | Some surface, Some (id, _) when List.mem id media_ids -> surface :: media_ids
+      | _ -> media_ids
+    in
     let media_dirty = media_ids <> [] in
     if !pending_startup_fullscreen && !frame < 2 then host_req_repaint := true;
     let ordinary_dirty = Ui.want_frame ui host || !host_req_repaint || media_dirty in

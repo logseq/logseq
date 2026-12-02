@@ -1971,14 +1971,24 @@ let test_media_keyboard_focus ?(audio_webm = false) ~source ~extension ~remote (
     let block = { (Model.empty_block ~uuid ~title:filename ~is_page:false) with
       block_asset_type = Some extension; block_asset_url = Some source }
     in
+    let previous_overlays = !Properties_state.view_overlays_state in
+    Properties_state.view_overlays_state := None;
     let app =
       Lui_app.create_with_extensions backend registry false (fun _ () -> true)
         (fun _ rebuilt _ ->
           let button text = Lui_elements.button ~text ~on_press:ignore [] in
+          let overlays = Lui_elements.scoped (fun context ->
+            Lui_elements.column
+              [ reactive
+                  (fun items -> Lui_elements.column
+                    (List.map (fun overlay -> overlay.Properties_state.vo_view) items))
+                  (Properties_state.view_overlays context) ])
+          in
           reactive
             (fun rebuilt -> Lui_elements.column
               [ button "Before"; Asset_dom.content_view uuid block
-              ; button (if rebuilt then "After rebuild" else "After") ])
+              ; button (if rebuilt then "After rebuild" else "After")
+              ; overlays ])
             rebuilt)
     in
     let previous_control = !Asset_dom.on_native_media_control in
@@ -1986,6 +1996,7 @@ let test_media_keyboard_focus ?(audio_webm = false) ~source ~extension ~remote (
     Fun.protect ~finally:(fun () ->
       Asset_dom.on_native_media_control := previous_control;
       Asset_dom.local_media_failed := previous_failed;
+      Properties_state.view_overlays_state := previous_overlays;
       ignore (Lui_app.dispose app)) (fun () ->
       ignore (Lui_app.start app);
       ignore (Lui_app.flush app);
@@ -2008,7 +2019,11 @@ let test_media_keyboard_focus ?(audio_webm = false) ~source ~extension ~remote (
           transport, last
         | _ when webkit_mute ->
           failwith "Tab skipped the WebKit mute control"
-        | [first; transport; _mute; last] when first = before && not remote && extension = "mp4" ->
+        | [first; transport; _mute; fullscreen; last]
+            when first = before && not remote && extension = "mp4" ->
+          check "Tab must reach the native fullscreen control after mute"
+            (Lui_store.string_prop store fullscreen "accessibility-label"
+             = Some (I18n.t "asset/enter-fullscreen"));
           transport, last
         | [first; transport; last] when first = before && extension = "webm" ->
           transport, last
@@ -2027,6 +2042,14 @@ let test_media_keyboard_focus ?(audio_webm = false) ~source ~extension ~remote (
       check "Activating the transport must toggle playback"
         (!activated = Some (media, `Toggle));
       if not remote && extension = "mp4" then begin
+        let fullscreen = find "accessibility-label" (I18n.t "asset/enter-fullscreen") in
+        ignore (Lui_app.dispatch_event app (Press fullscreen));
+        ignore (Lui_app.flush app);
+        check "Activating fullscreen must present the existing media"
+          (List.exists (fun id -> Lui_store.int_prop store id "presentation-source-id" = Some media)
+             (Lui_store.preorder store));
+        Asset_dom.close_video_fullscreen ();
+        ignore (Lui_app.flush app);
         check "The local MP4 must accept a playback fallback"
           (Asset_dom.activate_video_fallback media source);
         ignore (Lui_app.flush app);
