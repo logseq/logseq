@@ -458,6 +458,13 @@ let local_media_failed t id source =
     Option.is_some (local_webm_path state.content source)
   | _ -> false
 
+let is_local_webm_transport store id =
+  Lui_store.kind store id = "button"
+  && List.exists (fun child ->
+    Lui_store.kind store child = "extension:logseq-video"
+    && Option.is_some (Asset_dom.local_webm_path (source_of store child)))
+    (Lui_store.child_ids store id)
+
 let keyboard_media_control t id action =
   match Hashtbl.find_opt t.states id with
   | Some { view = Some view; content = Video; source; _ }

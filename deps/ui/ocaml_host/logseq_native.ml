@@ -4206,9 +4206,16 @@ let () =
                  composition without producing a text commit. *)
               send_composition tgt "cancel" ""
             | _ -> ());
-           if page_dir <> 0. && not !component_input && not (Keyboard_capture.active ())
+           if page_dir <> 0. && not (Keyboard_capture.active ())
               && Ui.scroll_epoch ui = epoch0 then begin
              let fid = Ui.focused ui in
+             (* LUI dispatches Page Up and Page Down as navigation to the
+                WebM transport, which leaves both keys for the outline. *)
+             let webm_page_scroll =
+               !component_input && not composing_before
+               && Ui.open_menu ui = 0 && Ui.overlay_top ui = 0
+               && Host_webviews.is_local_webm_transport store fid
+             in
              let editor_owns =
                fid <> 0
                &&
@@ -4216,7 +4223,7 @@ let () =
                | "textarea" | "extension:logseq-editor" -> true
                | _ -> false
              in
-             if not editor_owns then
+             if (not !component_input || webm_page_scroll) && not editor_owns then
                let sc = main_scroller_id () in
                if sc <> 0 then begin
                  let h = (Rects.get rects sc).Lui_scene.h in
