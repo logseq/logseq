@@ -780,7 +780,8 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
                 [ menu_trigger ~key:"sidebar-page-actions-trigger"
                   ~label:(t "ui/show-more")
                   ~accessibility_identifier:("sidebar-page-actions-" ^ lp_ref)
-                  ~icon:(`app "dots")
+                  ~icon:(if Ui_services.env_css_transform_icons ()
+                         then Icons.name_ref "dots" else Icons.sidebar_page_actions_icon)
                   ~style_class:"capsule sidebar-page-actions ui__button"
                   ~data_attrs:[("style", "transform:scale(0.75);font-size:0.875rem")]
                   (Ui_components.dropdown_menu_card ~key:"sidebar-page-actions-menu"
