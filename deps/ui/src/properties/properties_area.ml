@@ -1093,8 +1093,8 @@ let compact_page_area ~tag_dialog ~scope ~uuid ~db_id ~title ~is_tag : t =
 
 let sidebar_area = compact_page_area ~tag_dialog:false
 
-let tag_dialog_area ~scope ~uuid ~title =
-  compact_page_area ~tag_dialog:true ~scope ~uuid ~db_id:None ~title ~is_tag:true
+let tag_dialog_area ~scope ~uuid ~db_id ~title =
+  compact_page_area ~tag_dialog:true ~scope ~uuid ~db_id:(Some db_id) ~title ~is_tag:true
 
 (* A remove-block-property op commits in the worker before the debounced
    sync-db-changes refresh (~150ms) reaches the views, so an sdk caller

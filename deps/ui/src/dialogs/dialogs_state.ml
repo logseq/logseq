@@ -51,7 +51,7 @@ type docinfo =
   ; di_text : string
   }
 
-type tag = { uuid : string; title : string }
+type tag = { uuid : string; db_id : int; title : string }
 
 type layer = Named of string | Confirm | Prompt | Pdf_asset | Ui_request | Docinfo | Tag
 
@@ -205,8 +205,8 @@ let open_docinfo di =
 
 let close_docinfo () = set (fun d -> { d with docinfo = None })
 
-let open_tag ~uuid ~title =
-  set (fun d -> { d with tag = Some { uuid; title };
+let open_tag ~uuid ~db_id ~title =
+  set (fun d -> { d with tag = Some { uuid; db_id; title };
     order = push_layer Tag d.order })
 
 let close_tag () = set (fun d -> { d with tag = None })
