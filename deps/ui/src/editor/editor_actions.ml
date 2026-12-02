@@ -2276,10 +2276,6 @@ let delete_selected_uuids ~selected ~scope ~before uuids =
                 | Some owner -> Ops.require_refresh_success owner
                 | None -> Js.Promise.resolve ()
               in
-              (* cljs cut-blocks-and-clear-selections! / single-block
-                 menu delete: clear selection only — do not enter_edit
-                 the previous sibling (bullet Delete was leaving the
-                 neighbor in edit mode). *)
               if current ()
               then (
                 S.set (fun st ->
@@ -2288,7 +2284,7 @@ let delete_selected_uuids ~selected ~scope ~before uuids =
                   ; anchor = None
                   ; action_bar = false });
                 match previous with
-                | Some _ -> ()
+                | Some (uuid, _) -> enter_edit ~scope uuid (-1)
                 | None ->
                     Option.iter
                       (fun uuid ->
