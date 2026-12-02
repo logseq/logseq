@@ -389,10 +389,9 @@ let help_pane st =
           Ui_components.with_props
             [ Ui_components.Prop.position `absolute
             ; Ui_components.Prop.inset_left (-18.)
-            ; Ui_components.Prop.inset_top 10.
-            ; Ui_components.Prop.pointer_enabled false ]
+            ; Ui_components.Prop.inset_top 10. ]
             (box ~key:"marker" ~width:7 ~height:7 ~corner_radius:4
-               ~border_width:1
+               ~border_width:1 ~inert:true
                ~border_color:"var(--lx-gray-12, var(--ls-primary-text-color))"
                [])
         in

@@ -1397,9 +1397,10 @@ existing list indent. Each marker occupies the same 7×7px bounds as
 Chromium master and current Chromium Web at 1280×960 and 1×. At those
 bounds the native border covers 32 pixels and Chromium covers 28.
 In each light and dark native capture only the markers change. The
-marker is inert, and the Keyboard shortcuts action still opens the
-shortcut settings. Current Web continues to draw the CSS list markers,
-with identical pixels before and after.
+markers are excluded from pointer input and the native accessibility
+tree. The Keyboard shortcuts action still opens the shortcut settings.
+Current Web continues to draw the CSS list markers, with identical
+pixels before and after.
 
 ## 1. Intentional / out of scope
 
