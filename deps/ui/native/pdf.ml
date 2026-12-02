@@ -26,6 +26,7 @@ let toolbar_actions =
   ; "zoom-in", "pdf/zoom-in"
   ; "auto-fit", "pdf/auto-fit"
   ; "search", "pdf/search"
+  ; "popout", "pdf/open-in-external-window"
   ]
 
 let toolbar_action_identifier name = "native-pdf-action-" ^ name
@@ -1028,6 +1029,9 @@ let toolbar_button source (name, label_key) =
   let position view = toolbar_position name view in
   let inset coordinate view =
     Option.fold ~none:0. ~some:coordinate (position view)
+  in
+  let label_key =
+    if name = "popout" && popout_mode () then "pdf/open-in-app-window" else label_key
   in
   let label = I18n.t label_key in
   if_ ~test:(reactive (fun view -> Option.is_some (position view)) source)
