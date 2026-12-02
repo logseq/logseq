@@ -15082,8 +15082,10 @@ let () =
         ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
         ~extensions:(Highlight.extension language) () in
     let tree = Codemirror_ml_language.Language.syntax_tree state in
-    let styles = Highlight.spans tree source
-      |> Array.to_list
+    let spans = Highlight.spans tree source |> Array.to_list in
+    check ("Go delimiters use the default foreground in " ^ language)
+      (List.for_all (fun (span : Highlight.span) -> span.style <> "bracket") spans);
+    let styles = spans
       |> List.filter_map (fun (span : Highlight.span) ->
           let token = String.sub source span.first (span.last - span.first) in
           if List.mem_assoc token expected then Some (token, span.style) else None) in

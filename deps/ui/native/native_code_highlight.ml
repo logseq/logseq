@@ -241,8 +241,10 @@ let rust_reference_ink style token =
 
 let go_highlighter =
   let open Lezer.Tags in
+  (* The Web Go mode leaves structural delimiters in the default text color. *)
+  let go_syntax_classes = List.filter (fun (_, style) -> style <> "bracket") syntax_classes in
   let tagged = Lezer.Highlighter.of_tags
-      (syntax_classes
+      (go_syntax_classes
        @ [ [definition type_name; type_name; variable_name; property_name], "go-variable"
          ; [label_name], "go-label" ]) in
   Lezer.Highlighter.make ~scope:is_go
