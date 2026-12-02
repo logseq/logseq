@@ -107,6 +107,21 @@ let invite_email ~repo ~uuid ~email =
           (Wire.String repo) (Wire.kw "logseq.kv/graph-rtc-e2ee?") in
       if Rtc_error.is_error encryption then
         failwith "Could not read graph encryption state";
+      let* has_key =
+        if encryption <> Wire.Bool true then Js.Promise.resolve true
+        else
+          match auth_init ~method_:Fetch.Get () with
+          | None -> Js.Promise.reject (Failure "Missing collaborator session")
+          | Some init ->
+              let url = Rtc_ops.http_base () ^ "/e2ee/user-public-key?email="
+                        ^ Ui_services.uri_encode_component email in
+              let* resp = Fetch.fetchWithInit url init in
+              if not (Fetch.Response.ok resp) then failwith "Could not check invitee encryption";
+              let* json = Fetch.Response.json resp in
+              Js.Promise.resolve (Option.is_some (jstr json "public-key"))
+      in
+      if not has_key then Js.Promise.resolve `encryption_not_ready
+      else
       let* resp = Fetch.fetchWithInit (members_url uuid) init in
       let* json = Fetch.Response.json resp in
       match Fetch.Response.ok resp, jstr json "error" with
@@ -247,6 +262,8 @@ let members_view ~in_settings : t =
             Runtime.signal_set inviting_st false;
             match outcome with
             | `unknown_user -> Toast.warning (T.t "sync/user-doesnt-exist-yet")
+            | `encryption_not_ready ->
+                Toast.warning (T.t "sync/invitee-encryption-not-ready")
             | `invited ->
                 Runtime.signal_set email_st "";
                 Toast.success (T.t "sync/invitation-sent");
@@ -302,9 +319,8 @@ let settings_body = members_view ~in_settings:true
 
 (* ---------- header widget (.rtc-collaborators) ---------- *)
 
-(* cljs rtc-collaborators: user-plus ghost-icon opens the members
-   dialog; an avatar per online user (visible under the same
-   rtc-indicator-visible? gate as the cloud indicator) *)
+(* The user-plus button opens the members dialog. Each other online
+   account has one avatar. *)
 let widget (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let model_sig =
@@ -335,13 +351,12 @@ let widget (ms : Model.t Signal.signal) : t =
                 []
             ; keyed
                 ~source:
-                  (Logseq_el.own ctx
-                     (Signal.map
-                        (fun ((_, r) : string option * Model.rtc option) ->
-                          match r with
-                          | Some r -> r.rtc_online_users
-                          | None -> [])
-                        model_sig))
+                  (reactive (fun (_, r) ->
+                     match r with
+                     | Some (r : Model.rtc) ->
+                         Rtc_flows.online_collaborators r.rtc_online_users
+                     | None -> [])
+                     model_sig)
                 ~key:(fun (u : Model.rtc_user) -> u.ru_uuid)
                 ~cmp:Stdlib.compare
                 ~mount:avatar_of

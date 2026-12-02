@@ -32,6 +32,34 @@ let () =
     (image.Lui_scene.y >= 0. && image.y +. image.h <= flow.flow_height +. 0.001)
 
 let () =
+  let store = Lui_store.create () in
+  List.iter (Lui_store.apply_op store)
+    [ CreateExtension (1, "logseq-span", "")
+    ; SetExtensionProp (1, "style-class", StringValue "block-title-wrap")
+    ; CreateNode (2, Text)
+    ; SetProp (2, TextValue, StringValue (String.concat "" (List.init 10 (fun _ -> "words with space "))))
+    ; CreateNode (3, Image); SetProp (3, WidthValue, IntValue 22)
+    ; SetProp (3, HeightValue, IntValue 19)
+    ; SetProp (3, UrlValue, StringValue (Native_katex.resource_url ~tex:"x^2" ~display:false ~dark:false))
+    ; CreateNode (4, Text); SetProp (4, TextValue, StringValue " z")
+    ; InsertChild (1, 2, 0); InsertChild (1, 3, 1); InsertChild (1, 4, 2) ];
+  let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Text measurement should not paint") in
+  let rect = Lui_scene.{ x = 20.; y = 10.; w = 180.; h = 400. } in
+  let surface = Option.get (Text_engine.flow_surface engine 1 rect) in
+  let lines = surface.surface_layout.lay_lines in
+  let last = lines.(Array.length lines - 1) in
+  let trailing = surface.surface_x +. last.ll_line.width in
+  let last_y = surface.surface_y +. last.ll_top +. last.ll_height /. 2. in
+  let first_y = surface.surface_y +. lines.(0).ll_height /. 2. in
+  let end_hit x y = Text_engine.wrapped_title_end_hit engine 1 rect ~x ~y in
+  check "Only trailing space on the final wrapped title row belongs to the source end"
+    (trailing +. 2. < rect.x +. rect.w
+     && end_hit (trailing +. 2.) last_y = Some true
+     && end_hit (trailing -. 2.) last_y = Some false
+     && end_hit (rect.x +. rect.w +. 2.) first_y = Some false)
+
+let () =
   if Host_platform.is_macos then begin
     let uses_webview = Asset_dom.media_uses_webview ~is_video:true in
     List.iter (fun (url, expected) ->
@@ -1677,6 +1705,11 @@ let test_media_keyboard_focus ~source ~extension ~remote =
       let focusables () = Lui_focus.focusables store ~scope:None in
       let transport, last =
         match focusables () with
+        | [first; transport; mute; last] when first = before && extension = "mp3" ->
+          check "Tab must reach the HTTPS audio mute control after the transport"
+            (Lui_store.string_prop store mute "accessibility-label" = Some (I18n.t "asset/mute"));
+          transport, last
+        | _ when extension = "mp3" -> failwith "Tab skipped the HTTPS audio mute control"
         | [first; transport; _mute; last] when first = before && not remote && extension = "mp4" ->
           transport, last
         | [first; transport; last] when first = before && (remote || extension = "webm") ->
@@ -14395,15 +14428,17 @@ let () =
   let module Highlight = Native_code_highlight in
   let source =
     "#![doc = include_str!(\"README.md\")]\n\
+     fn fail() -> ! { panic!(); }\n\
      fn main() {\n\
        println!(\"😀\"); std::format!(\"value\"); let items = vec![1];\n\
        println /* gap */ !(); Some!(); union!(); let value = !ready;\n\
        // println!\n\
      }" in
-  let expected = ["println!", "variable-3"; "format!", "variable-3"; "vec!", "variable-3";
+  let expected = ["never-type bang", "operator";
+                  "println!", "variable-3"; "format!", "variable-3"; "vec!", "variable-3";
                   "println", "variable"; "/* gap */", "comment"; "!", "operator";
                   "Some", "builtin"; "!", "operator"; "union", "keyword";
-                  "!", "operator"; "// println!", "comment"] in
+                  "!", "operator"; "unary bang", "operator"; "// println!", "comment"] in
   List.iter (fun (language, source) ->
     let state = State.Editor_state.create
         ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
@@ -14414,12 +14449,18 @@ let () =
       |> List.filter_map (fun (span : Highlight.span) ->
            let token = String.sub source span.first (span.last - span.first) in
            match token with
-           | "!" when span.last < String.length source && source.[span.last] <> '(' ->
-               Some ("non-invocation bang", span.style)
+           | "!" when span.last < String.length source ->
+               let token = match source.[span.last] with
+                 | '(' -> "!"
+                 | ' ' -> "never-type bang"
+                 | 'r' -> "unary bang"
+                 | _ -> "unexpected bang"
+               in
+               Some (token, span.style)
            | "include_str" | "include_str!" | "union!" -> Some (token, span.style)
            | _ when List.mem_assoc token expected -> Some (token, span.style)
            | _ -> None) in
-    check ("Rust macro invocation ink in " ^ language) (styles = expected))
+    check ("Rust macro and bang operator ink in " ^ language) (styles = expected))
     ["Rust", source; "Markdown", "```rust\n" ^ source ^ "\n```"];
   print_endline "native Rust macro highlighting: OK"
 

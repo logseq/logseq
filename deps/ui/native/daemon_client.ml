@@ -782,6 +782,9 @@ let host_port base_url =
         | _ -> ("127.0.0.1", 0))
     | _ -> ("127.0.0.1", 0)
 
+let download_error code =
+  Wire.Tagged ("error", Wire.Map [ Wire.kw "code", Wire.kw code ])
+
 let post_invoke (base_url : string) (name : string) (args : Wire.t list)
     : Wire.t Js.Promise.t =
   let p, resolve, reject = Js.Promise.pending () in
@@ -816,6 +819,8 @@ let post_invoke (base_url : string) (name : string) (args : Wire.t list)
              Host.enqueue (fun () ->
                  match field "code" with
                  | Some "validation-error" -> reject (Validation_error detail)
+                 | Some "graph-download-in-progress" ->
+                     resolve (download_error "graph-download-in-progress")
                  | _ -> reject (Failure detail))
            else
              let result =
@@ -995,10 +1000,10 @@ let shutdown_download_worker base exited =
 
 let download_remote_graph t repo args app_state config =
   if Option.is_some t.download_requests then
-    Js.Promise.reject (Failure "A graph download is already in progress")
+    Js.Promise.resolve (download_error "graph-download-in-progress")
   else if Hashtbl.mem t.opening repo || Hashtbl.mem t.importing repo
           || graph_db_exists repo then
-    Js.Promise.reject (Failure ("Download target is already in use: " ^ repo))
+    Js.Promise.resolve (download_error "graph-download-target-exists")
   else begin
     let requests = Hashtbl.create 4 in
     t.download_requests <- Some requests;
@@ -1148,6 +1153,11 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
            |> Js.Promise.catch (fun error ->
                   Hashtbl.remove t.importing repo;
                   Js.Promise.reject error))
+  | None, "thread-api/unsafe-unlink-db", Wire.String repo :: _
+    when not (Graph_dir.same_repo t.repo repo) ->
+      let background = Wire.Map [Wire.kw "background?", Wire.Bool true] in
+      let* base = runtime_base repo background in
+      post_invoke base name args
   | _ ->
       if t.base_url = "" then (
         Queue.add (name, args) t.pending;

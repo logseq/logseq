@@ -34,7 +34,7 @@ let leading_controls_width = 64
    parity form. rtc/plugin toolbar items keep hidden DOM mounts below
    so their emitters stay live. *)
 
-let icon_btn ~key ?(acc = "") ~icon_name ~label ?shortcut_id ?disabled_signal
+let icon_btn ~key ?(acc = "") ~icon_name ~label ?shortcut_id ?tip_side ?disabled_signal
     ?foreground_signal ?style_class on_press =
   Ui_components.chrome_button
   (Ui_components.icon_button ~key ~label ~icon:(Icons.name_ref icon_name)
@@ -42,7 +42,9 @@ let icon_btn ~key ?(acc = "") ~icon_name ~label ?shortcut_id ?disabled_signal
     ~main:`center ~cross:`center
     ~accessibility_identifier:(if acc = "" then key else acc)
     ?disabled_signal ?foreground_signal ?style_class
-    ~data_attrs:(match shortcut_id with Some id -> Keymap_data.tooltip_attrs id | None -> [])
+    ~data_attrs:(
+      (match shortcut_id with Some id -> Keymap_data.tooltip_attrs id | None -> [])
+      @ (match tip_side with Some side -> ["data-tooltip-side", side] | None -> []))
     ~on_press:(fun _ -> on_press ())
     [])
 
@@ -58,7 +60,7 @@ let left_menu_btn ?(key = "left-menu-btn") () =
    (Action.Toggle_search is a no-op reducer on native) *)
 let search_btn ?(key = "search-btn") () =
   icon_btn ~key ~acc:"search-button" ~icon_name:"search"
-    ~shortcut_id:"go/search"
+    ~shortcut_id:"go/search" ~tip_side:"right"
     ~label:(I18n.t "nav/search") (fun () -> Cmdk_state.open_latest ())
 
 (* The shared menu owns this trigger and follows its retained bounds. *)
@@ -127,32 +129,100 @@ let right_toggle_btn ms =
       Runtime.send Action.Toggle_right_sidebar;
       Sidebar_state.ensure_contents (Sidebar_state.ensure ms)))
 
-(* rtc status as a toolbar item: a ghost cloud button — native toolbars
-   carry status items as their own spaced items, not fused capsules.
-   Dimmed while sync is off, accent while queueing (the .cp__rtc-sync
-   CSS states don't map onto native). *)
+let rtc_connected (rtc : Model.rtc) =
+  Platform.online () && rtc.rtc_ws_state = "open"
+
+let rtc_details ~repo r =
+  let line key value = text ~key ~value ~font_size:"0.875rem" [] in
+  let count key n =
+    line key (Printf.sprintf "%d %s" n (I18n.t key))
+  in
+  let assets = Asset_progress.in_flight repo in
+  let up, down = Asset_progress.transfer_counts repo in
+  let missing = List.length r.Model.rtc_missing_files in
+  let pending_assets = max 0 (r.rtc_pending_asset - missing) in
+  let label = I18n.t (if rtc_connected r then "sync/online" else "sync/offline") in
+  let asset_row p =
+    let value =
+      match Asset_progress.fraction p with
+      | Some part -> Printf.sprintf "%d%%  %s" (int_of_float (part *. 100.)) p.ap_id
+      | None -> p.ap_id
+    in
+    line p.ap_id value
+  in
+  Lui_elements.scoped (fun ctx ->
+    let debug = Signal.state ctx.ui_scheduler false in
+    column ~key:"rtc-details" ~padding:12 ~gap:8 ~min_width:252 ~max_width:340
+      ([ line "connection" label
+       ; count "sync/pending-local-changes" r.rtc_pending_local
+       ; count "sync/pending-server-changes" r.rtc_pending_server
+       ] @
+       (if r.rtc_failed_local > 0 then
+          [ line "failed" (I18n.t "sync/failed-local-changes-warning") ] else []) @
+       (if pending_assets > 0 then [count "sync/pending-asset-uploads" pending_assets] else []) @
+       (if missing > 0 then
+          count "sync/missing-asset-files" missing ::
+          List.mapi (fun i file -> line ("missing-" ^ string_of_int i) file) r.rtc_missing_files
+        else []) @
+       (if up > 0 then [count "sync/assets-uploading" up] else []) @
+       (if down > 0 then [count "sync/assets-downloading" down] else []) @
+       List.map asset_row assets @
+       (match !Rtc_flows.last_sync_ms with
+        | Some ms ->
+            [line "last-sync"
+              (I18n.t1 "sync/last-synced-time-label"
+                 (Ui_services.time_fmt_date (Int64.to_float ms)))]
+        | None -> []) @
+       [ Ui_components.button ~key:"rtc-debug" ~variant:`ghost ~size:`sm
+           ~text:(I18n.t "sync/more-debug-info")
+           ~on_press:(fun _ -> Signal.update debug not) []
+       ; if_ ~test:(Signal.value debug)
+           (line "transactions"
+              (Printf.sprintf "local-tx: %s\nremote-tx: %s\nws-state: %s"
+                 (Option.fold ~none:"nil" ~some:string_of_int r.rtc_local_tx)
+                 (Option.fold ~none:"nil" ~some:string_of_int r.rtc_remote_tx)
+                 r.rtc_ws_state))
+       ] @
+       (if rtc_connected r then []
+        else
+          [ Ui_components.button ~key:"rtc-start" ~variant:`primary ~size:`sm
+              ~text:(I18n.t "sync/start-sync")
+              ~on_press:(fun _ -> Rtc_ops.start repo) [] ])))
+
 let rtc_item_btn (ms : Model.t Signal.signal) : t =
-  icon_btn ~key:"rtc-tb" ~icon_name:"cloud"
-    ~label:"Sync Status" ~acc:"rtc-sync"
+  Lui_elements.scoped (fun ctx ->
+    let opened = Signal.state ctx.ui_scheduler false in
+    let dismiss _ = Signal.set opened false in
+    let assets = Asset_progress.signal ~scheduler:ctx.ui_scheduler in
+    let logs = Rtc_flows.log_signal ~scheduler:ctx.ui_scheduler in
+    box ~key:"rtc-status"
+      [ icon_btn ~key:"rtc-tb" ~icon_name:"cloud"
+    ~label:(I18n.t "sync/status-label") ~acc:"rtc-sync"
     ~foreground_signal:
       (Signal.map
          (fun (m : Model.t) ->
            match m.Model.rtc with
            | Some r
-             when Platform.online () && r.rtc_lock
+             when rtc_connected r
                   && (r.rtc_pending_local > 0 || r.rtc_pending_asset > 0
                      || r.rtc_pending_server > 0) ->
                "accent"
-           | Some r when Platform.online () && r.rtc_lock ->
+           | Some r when rtc_connected r ->
                "secondary"
            | _ ->
-               (* sync off — muted but still legible in dark mode;
-                  disabled_opacity stacked on "secondary" crushed it to
-                  near-invisible, so this stays a foreground signal on
-                  an enabled ghost button (the press is a no-op anyway) *)
                "muted-foreground")
          ms)
-    (fun () -> ())
+    (fun () -> Signal.update opened not)
+      ; if_ ~test:(Signal.value opened)
+          (Ui_components.popover_card ~key:"rtc-popup" ~anchor:`below
+             ~anchor_alignment:`end_ ~on_dismiss:dismiss
+             [ scroll ~orientation:`vertical ~max_height:360
+                 [ reactive (fun (m : Model.t) _ _ ->
+                      match m.repo, m.rtc with
+                      | Some repo, Some rtc -> rtc_details ~repo rtc
+                      | _ -> Logseq_el.nothing)
+                     ms assets logs ] ])
+      ])
 
 (* cljs rtc-indicator-visible?: the cloud mounts only while a synced
    (rtc-enabled) graph exists — here the worker's rtc-sync-state
@@ -166,6 +236,36 @@ let rtc_item (ms : Model.t Signal.signal) : t =
       | None -> box ~key:"rtc-off" []
       | Some _ -> rtc_item_btn ms)
     ms
+
+let graph_transfer ~download (ms : Model.t Signal.signal) : t =
+  let label = I18n.t (if download then "sync/downloading" else "sync/uploading") in
+  let active (m : Model.t) = if download then m.rtc_downloading else m.rtc_uploading in
+  if_ ~test:(reactive active ms)
+    (Lui_elements.scoped (fun ctx ->
+       let opened = Signal.state ctx.ui_scheduler false in
+       let logs = Rtc_flows.log_signal ~scheduler:ctx.ui_scheduler in
+       box ~key:(if download then "graph-downloading" else "graph-uploading")
+         [ Ui_components.button ~key:"transfer-trigger" ~variant:`ghost ~size:`sm
+             ~text:label ~on_press:(fun _ -> Signal.update opened not) []
+         ; if_ ~test:(Signal.value opened)
+             (Ui_components.popover_card ~key:"transfer-popup" ~anchor:`below
+                ~anchor_alignment:`end_ ~on_dismiss:(fun _ -> Signal.set opened false)
+                [ scroll ~orientation:`vertical ~max_height:300
+                    [ reactive (fun _ ->
+                        let downloads, uploads = !Rtc_flows.transfer_logs in
+                        let stages = if download then downloads else List.rev uploads in
+                        column ~padding:12 ~gap:6 ~min_width:240
+                          (List.filter_map (fun log ->
+                             match Wire.map_get_int log "percent" with
+                             | Some percent ->
+                                 Some (row ~gap:8 ~cross:`center
+                                   [ progress ~width:120 ~value:(float_of_int percent /. 100.) []
+                                   ; text ~value:(Printf.sprintf "%d%%" percent) [] ])
+                             | None ->
+                                 Option.map (fun message -> text ~value:message [])
+                                   (Wire.map_get_string log "message")) stages))
+                        logs ] ])
+         ]))
 
 (* Sidebar and search controls share the fixed leading overlay. *)
 let leading_controls () =
@@ -208,7 +308,10 @@ let topbar (ms : Model.t Signal.signal) : t =
       ; Ui_components.with_props [Ui_components.Prop.overflow `hidden;Ui_components.Prop.padding_right 6]
           (row ~key:"head-acts" ~cross:`center ~grow:1. ~min_width:0 ~main:`end_
             ~style_class:"cp__header-r"
-            [ rtc_item ms
+            [ Collaborators.widget ms
+            ; graph_transfer ~download:true ms
+            ; graph_transfer ~download:false ms
+            ; rtc_item ms
             ; home_item ms
             ; back_and_forward ()
             ; dots_btn

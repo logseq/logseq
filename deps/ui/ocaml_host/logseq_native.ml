@@ -1961,7 +1961,11 @@ let () =
   Asset_dom.on_native_media_control := (fun id action ->
     if not (Host_webviews.keyboard_media_control webviews id action) then
       Host_media.keyboard_control id action);
-  Asset_dom.on_native_media_mute := Host_media.mute_control;
+  Asset_dom.on_native_media_mute := (fun id source action on_muted ->
+    if Asset_dom.macos_webview_media ~is_video:false source then
+      Host_webviews.mute_audio_control webviews id source action on_muted
+    else
+      Option.iter on_muted (Host_media.mute_control id source action));
   Asset_dom.local_media_failed := (fun id source ->
     Host_webviews.local_media_failed webviews id source || Host_media.local_media_failed id source);
   Lui_paint.register_extension ~identifier:"logseq-iframe"
@@ -2970,18 +2974,28 @@ let () =
       if has_class id "block-title-wrap" then Some id
       else List.find_map find_title (Lui_store.children store id)
     in
-    has_class node "block-head-wrap"
-    && Option.exists (fun id ->
-         (* Native display math can split one source line into several
-            rendered rows. Their trailing space still needs hit testing. *)
-         let multi_row =
-           List.exists (fun child -> Lui_store.kind store (Lui_store.node_id child) = "column")
-             (Lui_store.children store id)
-         in
+    let rec title_of_hit id =
+      if has_class id "block-title-wrap" then Some id
+      else if has_class id "block-head-wrap" then
+        List.find_map find_title (Lui_store.children store id)
+      else Option.bind (Lui_store.parent store id) title_of_hit
+    in
+    Option.exists (fun id ->
          let r = shifted_rect id in
          let x = x *. !scale_cell and y = y *. !scale_cell in
-         not multi_row && r.w > 0. && x >= r.x +. r.w && y >= r.y && y < r.y +. r.h)
-         (List.find_map find_title (Lui_store.children store node))
+         (* A wrapped text node's bounds can cover blank space on a
+            shorter row. Use the painted final line for that hit. *)
+         match Text_engine.wrapped_title_end_hit text_engine id r ~x ~y with
+         | Some hit -> hit
+         | None ->
+             (* Native display math can split one source line into
+                rendered rows whose trailing space still needs hit testing. *)
+             has_class node "block-head-wrap"
+             && r.w > 0. && x >= r.x +. r.w && y >= r.y && y < r.y +. r.h
+             && not (List.exists
+                 (fun child -> Lui_store.kind store (Lui_store.node_id child) = "column")
+                 (Lui_store.children store id)))
+      (title_of_hit node)
   in
   let on_dom_button_down ~x ~y ~btn ~clicks ~mods =
     let node = dom_hit ~x ~y () in
@@ -3424,9 +3438,8 @@ let () =
     let block_editor =
       target <> 0 && Lui_store.kind store target = "extension:logseq-editor"
     in
-    let shift_insert_paste =
-      Sys.win32 && block_editor && key_name = "Insert" && mods.Input.shift
-      && not (mods.Input.ctrl || mods.Input.meta)
+    let windows_clipboard_insert =
+      Sys.win32 && block_editor && key_name = "Insert"
     in
     let clipboard_action =
       if not down || recording || repeat || mods.Input.alt then None
@@ -3435,8 +3448,17 @@ let () =
         | "c" -> Some `Copy
         | "x" -> Some `Cut
         | "v" -> Some `Paste
+        | "Insert" when windows_clipboard_insert ->
+            (* Ctrl+Insert copies a selection without copying a block reference
+               at a collapsed caret. *)
+            if Option.exists (fun editing -> Edit_model.has_selection editing.Editor_state.model)
+                 (Editor_state.editing ())
+            then Some `Copy
+            else None
         | _ -> None
-      else if shift_insert_paste then Some `Paste
+      else if windows_clipboard_insert && mods.Input.shift
+              && not (mods.Input.ctrl || mods.Input.meta)
+      then Some `Paste
       else None
     in
     (* A bound copy/cut command may already claim the clipboard on keydown.
@@ -3473,7 +3495,7 @@ let () =
           Native_embed.keyboard_event target (dom_payload target fields) values in
         apply_patches patches;
         if before_default then on_component_input ();
-        shift_insert_paste && prevented
+        windows_clipboard_insert && prevented
       end
       else if before_default || check_clipboard_keydown || activate_external_link then begin
         let cmdk_owned = before_default && cmdk_activation key in
@@ -4485,11 +4507,50 @@ let () =
   populate_rects ();
   Text_engine.bind_input text_engine ui;
   Ui.set_content_rect ui engine_rect;
+  let module Ids = Host_interaction.Node_ids in
+  let ax_modal_hidden = ref Ids.empty in
+  let modal_visibility_changes () =
+    let hidden =
+      if Ui.overlay_top ui = 0 then Ids.empty
+      else match Ui.modal_scope ui store with
+      | None -> Ids.empty
+      | Some modal ->
+        (* Keep the structural paths to the active modal and any popovers
+           it owns. A portaled popover may live outside the modal subtree. *)
+        let _, light_overlays = presented_overlay_state () in
+        let surfaces =
+          List.fold_left (fun ids (id, _) ->
+            if Lui_query.in_scope store ~scope:modal id then Ids.add id ids
+            else ids) (Ids.singleton modal) light_overlays
+        in
+        let rec keep_path paths id =
+          if Ids.mem id paths then paths
+          else
+            let paths = Ids.add id paths in
+            match Lui_store.parent store id with
+            | Some parent -> keep_path paths parent
+            | None -> paths
+        in
+        let paths = Ids.fold (fun id paths -> keep_path paths id)
+          surfaces Ids.empty in
+        let rec hide_branches hidden id =
+          if Ids.mem id surfaces then hidden
+          else if Ids.mem id paths then
+            List.fold_left hide_branches hidden (Lui_store.child_ids store id)
+          else Ids.add id hidden
+        in
+        List.fold_left hide_branches Ids.empty (Lui_store.root_ids store)
+    in
+    let previous = !ax_modal_hidden in
+    ax_modal_hidden := hidden;
+    Ids.elements (Ids.union (Ids.diff previous hidden) (Ids.diff hidden previous))
+  in
   let a11y =
     Lui_a11y.of_store store ~hidden:(fun id ->
       fit_child_hidden id
       || (Host_platform.is_macos
-          && Lui_overlay.menu_hidden store ~open_menu:(Ui.open_menu ui) id))
+          && (Ids.mem id !ax_modal_hidden
+              || Lui_overlay.menu_hidden store ~open_menu:(Ui.open_menu ui) id)))
   in
   let is_ax_block_content id =
     Option.fold ~none:false ~some:(String.starts_with ~prefix:"block-content-")
@@ -4841,8 +4902,10 @@ let () =
               ax_open_menu := menu, panels;
               List.rev_append previous_panels panels
           in
+          let modal_changes = modal_visibility_changes () in
           let changed = publish_accessibility (fun () ->
-            Lui_ax.sync ~visibility_changed:(List.rev_append fitting_changes visibility_changed)
+            Lui_ax.sync ~visibility_changed:(List.rev_append modal_changes
+              (List.rev_append fitting_changes visibility_changed))
               bridge) in
           List.iter (fun id ->
             if Option.is_none (Lui_a11y.find a11y id) then
@@ -5006,14 +5069,8 @@ let () =
         not (Ui.hidden ui store id)
         && Option.fold ~none:true ~some:visible (Lui_store.parent store id)
       in
-      let modal_ids, _ = presented_overlay_state () in
       match Lui_a11y.find a11y id with
-      | Some node when Lui_store.mem store id
-          && Lui_focus.chain_visible store id && Lui_query.chain_enabled store id
-          && not (Lui_store.inert_in_chain store id) && visible id
-          && (match modal_ids with
-              | modal::_ -> Lui_query.in_scope store ~scope:modal id
-              | [] -> true) ->
+      | Some node when Ui.accepts_accessibility_input ui store id && visible id ->
         (match action with
          | Lui_ax.Custom_action ->
            if not Sys.win32 || ax_link_is_editable id then

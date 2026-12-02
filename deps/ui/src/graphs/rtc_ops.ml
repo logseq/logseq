@@ -151,9 +151,22 @@ let download repo uuid e2ee =
        ; sync_app_state_payload (Some repo); db_sync_config () ]
    in
    if Rtc_error.is_error w then begin
-     if not (Rtc_error.report w) then begin
+     let codes = Rtc_error.codes_of w in
+     if List.mem "graph-download-in-progress" codes then
+       Toast.warning (I18n.t "sync/download-in-progress-warning")
+     else if List.mem "graph-download-target-exists" codes then
+       Toast.warning (I18n.t "sync/download-target-exists-warning")
+     else if not (Rtc_error.report w) then begin
        Ui_services.log_error ("download-graph-by-id failed", w);
-       Toast.error (I18n.t "sync/download-error")
+       let interrupted =
+         Rtc_error.fold_maps w ~f:(fun fields ->
+           match Wire.map_get_string fields "stage" with
+           | Some ("fetch-snapshot-stream" | "stream-snapshot") -> [()]
+           | _ -> [])
+         <> []
+       in
+       Toast.error (I18n.t (if interrupted then "sync/download-interrupted-error"
+                          else "sync/download-error"))
      end;
      Js.Promise.resolve false
    end

@@ -2072,6 +2072,44 @@ let test_cmdk_groups () =
      | [] -> false);
   Ui_services.storage_remove "commands-history"
 
+let test_cmdk_cached_filters () =
+  let module C = Cmdk_state in
+  let services =
+    { (Cmdk_host.services ()) with
+      repo = (fun () -> None)
+    ; route_is_page = (fun () -> true)
+    ; route_page_uuid = (fun () -> Some "page")
+    ; set_timeout = (fun run _ -> run ()) }
+  in
+  let previous_services = !(C.services_ref) in
+  C.services_ref := Some services;
+  let st = C.make ~register:false (Signal.scheduler ()) services in
+  C.set_in st (fun v -> { v with open_ = true });
+  C.on_input st "/";
+  C.apply_results st "/" false [] [] 0;
+  C.move_hl st 1;
+  C.run_highlighted st;
+  C.on_input st "/co";
+  let nodes_active = (C.get st).filter = Some C.G_nodes in
+  Option.iter (fun group -> C.toggle_expand st group true) (C.hl_group st);
+  for _ = 1 to 5 do C.move_hl st 1 done;
+  let highlighted_action () =
+    Option.map (fun (item : C.item) -> item.act) (C.highlighted_item (C.get st))
+  in
+  check "expanding cached Cmd+K filters makes Themes reachable"
+    (nodes_active && highlighted_action () = Some (C.Set_filter C.G_themes));
+  C.clear_filter st;
+  C.on_input st "/";
+  C.apply_results st "/" false [] [] 0;
+  C.run_item st (cmdk_item ~act:(C.Run "editor/move-blocks") "move");
+  C.on_input st "/co";
+  let destination = C.Open_page "destination" in
+  C.apply_results st "/co" true [] [ cmdk_item ~act:destination "Code" ] 1;
+  let first_action = highlighted_action () in
+  C.services_ref := previous_services;
+  check "moving blocks keeps the destination ahead of cached filters"
+    ((C.get st).move_mode && first_action = Some destination)
+
 (* ---- Model.indent_blocks / outdent_blocks ---- *)
 
 let uus bs =
@@ -3691,7 +3729,8 @@ let test_update2 () =
   let rtc =
     { Model.rtc_lock = true; rtc_ws_state = "on"; rtc_graph_uuid = None
     ; rtc_local_tx = Some 3; rtc_remote_tx = Some 4
-    ; rtc_pending_local = 1; rtc_pending_asset = 2; rtc_pending_server = 3
+    ; rtc_pending_local = 1; rtc_failed_local = 0
+    ; rtc_pending_asset = 2; rtc_pending_server = 3
     ; rtc_online_users = []; rtc_missing_files = [] }
   in
   let m2 = Update.update m1 (Action.Rtc_state rtc) in
@@ -5576,6 +5615,7 @@ let () =
   test_cmdk_rows ();
   test_cmdk_view ();
   test_cmdk_groups ();
+  test_cmdk_cached_filters ();
   test_model_delete ();
   test_model_indent ();
   test_model_outdent ();

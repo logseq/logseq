@@ -413,8 +413,36 @@ let pick_files () =
     if Editor_actions.asset_upload_current upload then upload_files ~upload files))
     (Editor_actions.capture_asset_upload ())
 
-let on_asset_write_finish ~repo':_ ~asset_id:_ = ()
-let retry_pending () = ()
+type pending_asset = { file : string; listeners : (unit -> unit) list }
+
+let pending_assets : ((string * string), pending_asset) Hashtbl.t = Hashtbl.create 8
+
+let local_asset_exists repo file =
+  Sys.file_exists (Asset_store.asset_path repo file)
+
+let on_asset_write_finish ~repo' ~asset_id =
+  let key = repo', asset_id in
+  let pending = Hashtbl.find_opt pending_assets key in
+  Hashtbl.remove pending_assets key;
+  Option.iter (fun pending -> List.iter (fun ready -> ready ()) pending.listeners) pending
+
+let request_asset_download repo uuid =
+  ignore
+    (Runtime.invoke2 "thread-api/db-sync-request-asset-download"
+       (Wire.String repo) (Wire.String uuid)
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("Could not request asset download", error);
+          Js.Promise.resolve Wire.Nil))
+
+let retry_pending () =
+  let repo = Runtime.repo () in
+  let current_assets = Hashtbl.to_seq pending_assets |> Seq.filter_map
+      (fun ((owner, uuid), pending) ->
+        if owner = repo then Some (uuid, pending.file) else None)
+      |> List.of_seq in
+  List.iter (fun (uuid, file) ->
+    if local_asset_exists repo file then on_asset_write_finish ~repo':repo ~asset_id:uuid
+    else request_asset_download repo uuid) current_assets
 
 let asset_source file =
   Platform.resource_url (Asset_store.asset_path (Runtime.repo ()) file)
@@ -491,7 +519,7 @@ let activate_video_fallback id source =
   |> Seq.exists (fun activate -> activate id source)
 
 let on_native_media_mute =
-  ref (fun (_ : int) (_ : string) (_ : [ `Read | `Toggle ]) -> None)
+  ref (fun (_ : int) (_ : string) (_ : [ `Read | `Toggle ]) (_ : bool -> unit) -> ())
 
 let video_extension ext =
   List.mem (String.lowercase_ascii ext)
@@ -529,6 +557,7 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_fallback
   in
   let local_webview = using_local_webview || (is_video && Option.is_some (local_webm_path source)) in
   let remote_webview = macos_webview_media ~is_video source in
+  let webview_audio = remote_webview && not is_video in
   let local_controls = local_webview || (has_native_controls && not (macos_http_media source)) in
   let controls_disabled = Signal.state context.Lui_ui.ui_scheduler false in
   let media_node = ref 0 in
@@ -604,14 +633,22 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_fallback
         [ media ]
     else media
   in
-  if has_native_controls then
+  if has_native_controls || webview_audio then
     let muted = Signal.state context.Lui_ui.ui_scheduler false in
-    let mute action = !on_native_media_mute (live_media_node ()) source action in
+    let scope = context.Lui_ui.ui_scope in
+    let request = ref 0 in
+    let mute action update =
+      incr request;
+      let current = !request in
+      !on_native_media_mute (live_media_node ()) source action (fun value ->
+        if current = !request && not (Signal.scope_is_disposed scope) then
+          update muted value)
+    in
     (* Reconciliation may retain the live player while rebuilding its controls.
        Read its state after the runtime maps this mount's IDs to the live IDs. *)
     Signal.enqueue_effect context.Lui_ui.ui_scheduler (fun () ->
-      if not (Signal.scope_is_disposed context.Lui_ui.ui_scope) then
-        Option.iter (Signal.set muted) (mute `Read));
+      if not (Signal.scope_is_disposed scope) then
+        mute `Read (if webview_audio then Runtime.signal_set else Signal.set));
     let label muted =
       I18n.t (if muted then "asset/unmute" else "asset/mute")
     in
@@ -619,22 +656,29 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_fallback
       Ui_parts.string_prop Lui_protocol.AccessibilityLabel
         ~value:(reactive label (Signal.value muted))
         (Lui_elements.icon_button ~key:"mute" ~variant:`ghost ~size:`icon
-        ~width:28 ~height:28 ~padding:0 ~margin_right:6 ~margin_bottom:4
+        ~width:28 ~height:28 ~padding:0
+        ?margin_right:(if webview_audio then None else Some 6)
+        ?margin_bottom:(if webview_audio then None else Some 4)
         ~label:(label false)
         ~disabled_signal:(Signal.value controls_disabled)
         ~tooltip:(reactive label (Signal.value muted))
-        ~foreground:"#fff" ~background:"rgba(255,255,255,0.14)"
+        ?foreground:(if webview_audio then None else Some "#fff")
+        ?background:(if webview_audio then None else Some "rgba(255,255,255,0.14)")
         ~icon:(reactive
                  (fun muted -> `app (if muted then "volume-off" else "volume"))
                  (Signal.value muted))
-        ~on_press:(fun () ->
-          Option.iter (Runtime.signal_set muted) (mute `Toggle))
+        ~on_press:(fun () -> mute `Toggle Runtime.signal_set)
         [])
     in
-    (* The overlay accepts standard kinds, while the player is an extension. *)
-    Lui_elements.mount context ?parent (Lui_elements.overlay
-      [ Lui_elements.box ~key:"player" [ base ]
-      ; Lui_elements.align `bottom_trailing button ])
+    let controls =
+      if webview_audio then
+        Lui_elements.row ~cross:`center ~gap:6 ~flex_wrap:`wrap [ base; button ]
+      else
+        Lui_elements.overlay
+          [ Lui_elements.box ~key:"player" [ base ]
+          ; Lui_elements.align `bottom_trailing button ]
+    in
+    Lui_elements.mount context ?parent controls
   else Lui_elements.mount context ?parent base)
 
 let media_url_ascii_whitespace = Str.regexp "[\t\r\n]"
@@ -1024,7 +1068,7 @@ let open_image_lightbox ~numbering ~selector ~clicked ~source ~alt =
 
 (* minimal asset render — the asset extension tag carries the block
    uuid + stored file path so the Swift renderer can resolve it *)
-let block_view uuid (b : Model.block) : Lui_elements.t =
+let block_view_content uuid (b : Model.block) : Lui_elements.t =
  Lui_elements.custom (fun context parent ->
   let ext = Option.value b.Model.block_asset_type ~default:"" in
   let is_pdf = ext = "pdf" in
@@ -1110,6 +1154,39 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
          else if video_extension ext then
            media_player ~uuid ~source ~label:file ~is_video:true b
          else Lui_elements.text ~value:file []) ]))
+
+let block_view uuid (b : Model.block) : Lui_elements.t =
+  let content = block_view_content uuid b in
+  match b.block_asset_type, b.block_asset_url with
+  | Some ext, (None | Some "") when ext <> "" ->
+      Lui_elements.scoped (fun ctx ->
+        let repo = Runtime.repo () in
+        let file = uuid ^ "." ^ ext in
+        if repo = "" || local_asset_exists repo file
+        then content
+        else
+          let ready = Signal.state ctx.ui_scheduler false in
+          let listener () = Runtime.signal_set ready true in
+          let key = repo, uuid in
+          let existing = Hashtbl.find_opt pending_assets key in
+          let listeners = match existing with Some p -> p.listeners | None -> [] in
+          Hashtbl.replace pending_assets key { file; listeners = listener :: listeners };
+          Signal.on_dispose ctx.ui_scope (fun () ->
+            match Hashtbl.find_opt pending_assets key with
+            | None -> ()
+            | Some pending ->
+                match List.filter (fun f -> f != listener) pending.listeners with
+                | [] -> Hashtbl.remove pending_assets key
+                | listeners -> Hashtbl.replace pending_assets key { pending with listeners });
+          if Option.is_none existing then request_asset_download repo uuid;
+          reactive
+            (fun ready ->
+              if ready then content
+              else
+                Lui_elements.text
+                  ~value:(I18n.t1 "asset/missing-file" ("assets/" ^ file)) [])
+            (Signal.value ready))
+  | _ -> content
 
 let content_view = block_view
 

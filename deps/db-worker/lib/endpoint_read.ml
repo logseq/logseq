@@ -310,6 +310,10 @@ let get_rtc_graph_uuid args =
       Db_worker_effect.pure
         (match Ldb.get_graph_rtc_uuid db with
          | Some v -> Ds_wire.transit_of_value v
+         | None when Ldb.get_key_value db "logseq.kv/graph-remote?" = Some (Bool true) ->
+             (match Sync_client_op.get_graph_uuid (repo_arg args) with
+              | Some id -> Wire.Uuid id
+              | None -> Wire.nil)
          | None -> Wire.nil))
 
 let () = Dispatcher.register "thread-api/get-rtc-graph-uuid" get_rtc_graph_uuid

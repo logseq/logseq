@@ -370,13 +370,11 @@ let open_rtc_details () =
         "display:flex;flex-direction:row;gap:4px;align-items:center";
               let pct = Web_dom.create_element "span" in
               Web_dom.el_set_class pct "indicator-progress-pie";
-              Web_dom.el_set_text_content pct
-                (string_of_int
-                   (int_of_float
-                      (100.0 *. Float.of_int p.ap_loaded
-                      /. Float.of_int p.ap_total))
-                ^ "%");
-              Web_dom.el_append_child row pct;
+              Option.iter (fun fraction ->
+                  Web_dom.el_set_text_content pct
+                    (Printf.sprintf "%d%%" (int_of_float (100. *. fraction)));
+                  Web_dom.el_append_child row pct)
+                (Asset_progress.fraction p);
               let sp = Web_dom.create_element "span" in
               Web_dom.el_set_attr sp "style"
         "overflow:hidden;text-overflow:ellipsis;white-space:nowrap";

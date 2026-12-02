@@ -3,8 +3,8 @@
    ui-request modal are dialog kind modals (own scrim, focus trap,
    outside-press/Escape dismiss); the confirm layer stays a custom
    alertdialog (outside presses do NOT dismiss — Escape and the footer
-   buttons are the only way out), inside a cover popover for the layer
-   owner/Escape dispatch. *)
+   buttons are the only way out), inside a cover popover that owns
+   native modal input. *)
 
 open Lui_elements
 
@@ -402,6 +402,8 @@ let render (ms : Model.t Signal.signal) : t =
              popover for the layer owner and Escape dispatch. *)
           Ui_parts.viewport_cover
             (popover ~transition:Ui_components.popover_transition ~style_class:"ls-dialog-layer"
+               ?data_attrs:(if layer = Dialogs_state.Confirm
+                 then Some [ "data-overlay-modal", "true" ] else None)
                ?background:(if layer = Dialogs_state.Confirm then Some "transparent" else None)
                ?border_width:(if layer = Dialogs_state.Confirm then Some 0 else None)
                ~on_dismiss:(fun _ -> close ()) [ view ]))
