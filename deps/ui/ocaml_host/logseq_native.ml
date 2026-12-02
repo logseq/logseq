@@ -1169,6 +1169,18 @@ let () =
        let open Sdl3.Categories.Video in
        sdl_ok (Window.set_position !win x y)
    | None -> ());
+  (* Match Electron's Linux window icon in taskbars and window switchers.
+     Wayland compositors without xdg-toplevel-icon keep their own icon. *)
+  let window_icon = Filename.concat exe_dir "../Resources/icons/logseq.png" in
+  if linux && Sys.file_exists window_icon then begin
+    match Sdl3.Sdl.load_png window_icon with
+    | Error (`Msg message) -> warn "window icon load failed: %s" message
+    | Ok surface ->
+      (match Sdl3.Categories.Video.Window.set_icon !win surface with
+       | Ok () -> ()
+       | Error (`Msg message) -> warn "window icon unavailable: %s" message);
+      Sdl3.Sdl.Surface.destroy surface
+  end;
   let windowed_size = ref (Sdl.get_window_size !win) in
   let windowed_position =
     ref

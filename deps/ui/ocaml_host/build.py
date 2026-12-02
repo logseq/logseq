@@ -284,6 +284,8 @@ def build(output, lui_source=None, build_root=None):
             host.chmod(host.stat().st_mode | 0o200)
             run("patchelf", "--add-rpath", "$ORIGIN/../lib", host, env=build_environment)
             shutil.copy2(HERE / "README-linux.md", staged / "README.md")
+            (resources / "icons").mkdir()
+            shutil.copy2(ROOT / "resources/icons/logseq.png", resources / "icons")
         elif windows:
             bundle_pdfium(PDFIUM_WINDOWS_ARCHIVES, "bin/pdfium.dll", binaries, resources)
             bundle_webview2_loader(binaries, resources)
