@@ -1259,6 +1259,7 @@
  :page/scheduled-and-deadline "计划与截止日期"
  :page/search-index "搜索索引"
  :page/send-db-for-debugging "您可以将其发送至 help@logseq.com 进行调试。"
+ :page/show-menu "显示页面菜单"
  :page/something-went-wrong "出错了"
  :page/step "步骤 {1}"
  :page/the-app "应用"

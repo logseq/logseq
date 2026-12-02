@@ -459,6 +459,8 @@ let title_content (page : Model.page) : t =
                ~main:`space_between ~cross:`center ~grow:1.
                ~data_attrs:[ ("style", "width:100%") ]
                [ box ~key:"pt-w"
+                   ?accessibility_identifier:
+                     (if uuid = "" then None else Some "page-menu-title")
                    [ Render.wrap ~cls:"block-title-wrap"
                        ~self:uuid page.page_title ]
                ])

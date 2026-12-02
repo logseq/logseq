@@ -4978,7 +4978,7 @@ let () =
   let visible_press_rect id =
     Option.value (linux_ax_rect id) ~default:Rects.zero
   in
-  let show_ax_block_menu ~eligible (node : Lui_a11y.node_a11y) =
+  let show_ax_context_menu ~eligible (node : Lui_a11y.node_a11y) =
     if not (eligible node) || !dom_buttons <> 0 || Keyboard_capture.active ()
        || Ui.modal_scope ui store <> None || (Ui.ime ui).Lui_ime.marked_text <> ""
     then false
@@ -5015,6 +5015,17 @@ let () =
     (* A revealed cloze's focusable toggle can contain a link in the block. *)
     ax_show_menu ~through_focusable:true node
     || (linux_block_pressable node && not (in_modal_subtree node.id))
+  in
+  let rec in_page_menu_title id =
+    Lui_store.string_prop store id "accessibility-identifier" = Some "page-menu-title"
+    || Option.exists in_page_menu_title (Lui_store.parent store id)
+  in
+  let linux_ax_menu_kind (node : Lui_a11y.node_a11y) =
+    if linux_ax_show_menu node then Some `Block
+    else if node.role = Static_text && Option.exists (fun name -> String.trim name <> "") node.name
+            && in_page_menu_title node.id && not (in_modal_subtree node.id)
+    then Some `Page
+    else None
   in
   let ax_link_is_editable id =
     match !Platform.event_target_of id with
@@ -5055,8 +5066,9 @@ let () =
   let linux_custom_actions_key = ref None in
   let linux_custom_actions ~visibility_changed () =
     let edit_label = I18n.t "editor/edit-block" in
-    let show_menu_label = I18n.t "editor/show-block-menu" in
-    let key = Lui_store.revision store, edit_label, show_menu_label in
+    let block_menu_label = I18n.t "editor/show-block-menu" in
+    let page_menu_label = I18n.t "page/show-menu" in
+    let key = Lui_store.revision store, edit_label, block_menu_label, page_menu_label in
     if visibility_changed = [] && !linux_custom_actions_key = Some key then None
     else begin
       linux_custom_actions_key := Some key;
@@ -5064,13 +5076,18 @@ let () =
         { action = { name; description = label }; localized_name = label }
       in
       let edit = custom edit_block_action edit_label in
-      let show_menu = custom show_menu_action show_menu_label in
+      let block_menu = custom show_menu_action block_menu_label in
+      let page_menu = custom show_menu_action page_menu_label in
       let nodes = Lui_a11y.flatten a11y in
       let editable_links =
         ax_pure_link_ids nodes |> List.filter ax_link_is_editable |> Ids.of_list
       in
       Some (List.filter_map (fun (node : Lui_a11y.node_a11y) ->
-        let actions = if linux_ax_show_menu node then [show_menu] else [] in
+        let actions = match linux_ax_menu_kind node with
+          | Some `Block -> [block_menu]
+          | Some `Page -> [page_menu]
+          | None -> []
+        in
         let actions = if Ids.mem node.id editable_links then edit :: actions else actions in
         if actions = [] then None else Some (node.id, actions)) nodes)
     end
@@ -5087,7 +5104,9 @@ let () =
       ~custom_action:(fun (node : Lui_a11y.node_a11y) action ->
         if action = edit_block_action then
           ax_link_is_editable node.id && linux_enter_block_editor ax_link_edit_target node
-        else action = show_menu_action && show_ax_block_menu ~eligible:linux_ax_show_menu node)
+        else action = show_menu_action
+             && show_ax_context_menu
+                  ~eligible:(fun node -> Option.is_some (linux_ax_menu_kind node)) node)
       ~focus:(fun id ->
         if !window_has_focus then begin
           Ui.set_focused ~kbd:true ui store id;
@@ -5342,7 +5361,7 @@ let () =
       match Lui_a11y.find a11y id with
       | Some node when Ui.accepts_accessibility_input ui store id && visible id ->
         (match action with
-         | Lui_ax.Show_menu -> ignore (show_ax_block_menu ~eligible:ax_show_menu node)
+         | Lui_ax.Show_menu -> ignore (show_ax_context_menu ~eligible:ax_show_menu node)
          | Lui_ax.Custom_action ->
            if not Sys.win32 || ax_link_is_editable id then
              Option.iter (enter_editor id) (ax_link_edit_target node)

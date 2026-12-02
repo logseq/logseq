@@ -21,7 +21,7 @@ headings as accessible names through the shared dialog label property.
 When Settings is opened from the More menu, closing Settings restores
 keyboard and AT-SPI focus to the More button while it is available.
 
-## Linux block context menu accessibility
+## Linux context menu accessibility
 
 AT-SPI exposes a `show-menu` action with the localized label **Show block
 menu** on block links and on block text and headings that expose `press`
@@ -30,6 +30,10 @@ heading opens the same block menu as right-clicking the heading. The
 existing `press` and standalone **Edit block** actions retain their order.
 Clients can discover the stable name through `GetName` and invoke the
 corresponding index with `DoAction`.
+
+Page titles expose the same stable `show-menu` action with the localized
+label **Show page menu**. For example, invoking the action on an earlier
+journal title in the feed opens that journal’s menu.
 
 ## macOS modal accessibility
 
