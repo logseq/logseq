@@ -173,7 +173,7 @@ let spec_of ?page_title ?(built_in=false) cfg block_uuid = function
 
 let query_error message (s : V.vstate) =
   { s with V.query_error = Some message; query_rows = [];
-    query_scalar_rows = []; query_view = W.Nil;
+    query_scalar_rows = []; query_view = None;
     data = Wr.VEmpty; items_count = 0; query_idents = [] }
 
 let set_query_error inst message =
@@ -195,14 +195,14 @@ let decode_state (v : W.t) (s : V.vstate) =
               V.query_error = None
             ; query_rows = uuids
             ; query_scalar_rows = []
-            ; query_view = Option.value (W.get v "view") ~default:W.Nil
+            ; query_view = W.get v "view"
             }
       else
             { s with
               V.query_error = None
             ; query_rows = []
             ; query_scalar_rows = items
-            ; query_view = Option.value (W.get v "view") ~default:W.Nil
+            ; query_view = W.get v "view"
             ; data = Wr.VEmpty
             ; items_count = 0
             ; query_idents = []
@@ -211,14 +211,15 @@ let decode_state (v : W.t) (s : V.vstate) =
 let decode_result inst v = V.update inst (decode_state v)
 
 (* uuids inside the :view hiccup hydrate to titles via inst blocks *)
-let rec collect_uuids w acc =
-  match w with
-  | W.Uuid u -> u :: acc
-  | W.Array xs | W.List xs | W.Set xs ->
-      List.fold_left (fun a x -> collect_uuids x a) acc xs
-  | W.Map kvs ->
-      List.fold_left (fun a (k, v) -> collect_uuids v (collect_uuids k a)) acc kvs
-  | _ -> acc
+let collect_uuids view acc =
+  let rec collect acc = function
+    | W.Uuid u -> u :: acc
+    | W.Array xs | W.List xs | W.Set xs -> List.fold_left collect acc xs
+    | W.Map kvs ->
+        List.fold_left (fun a (k, v) -> collect (collect a k) v) acc kvs
+    | _ -> acc
+  in
+  Option.fold ~none:acc ~some:(collect acc) view
 
 let run ?page_title ?(built_in=false) ?source inst f =
   match inst.V.kind with
@@ -240,7 +241,7 @@ let run ?page_title ?(built_in=false) ?source inst f =
                 V.query_error = None
               ; query_rows = []
               ; query_scalar_rows = []
-              ; query_view = W.Nil
+              ; query_view = None
               ; data = Wr.VEmpty
               ; items_count = 0
               ; query_idents = []

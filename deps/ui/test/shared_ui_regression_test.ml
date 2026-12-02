@@ -5759,6 +5759,13 @@ let run_views ~registry ~profile ~finish =
      && not (List.exists (fun n -> class_has n "query-result") (nodes sorting)));
   check "Raw block results retain the query view even when its filtered rows are empty"
     (Views_view.query_content_key {empty_query with qsrc="Search seed parity";query_rows=["self-match"]}=`Table);
+  let scalar = Wire.Int 42 in
+  let rows = [Wire.kw "rows", Wire.Array [scalar]] in
+  let content fields =
+    Views_query.decode_state (Wire.Map fields) empty_query |> Views_view.query_content_key in
+  check "An explicit nil custom view suppresses default results"
+    (content rows = `Scalar [scalar]
+     && content ((Wire.kw "view", Wire.Nil) :: rows) = `Custom Wire.Nil);
   check "Loading, blank and failed queries do not display the settled empty state"
     (Views_view.query_content_key {empty_query with loading=true}=`Loading
      && Views_view.query_content_key {empty_query with qsrc=""}=`Blank

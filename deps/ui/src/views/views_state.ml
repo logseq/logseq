@@ -88,7 +88,7 @@ type vstate =
   ; query_idents : string list (* property idents from view-data *)
   ; is_advanced : bool (* datalog query source *)
   ; query_scalar_rows : W.t list (* non-block query rows *)
-  ; query_view : W.t (* hiccup wire produced by :view fn, Nil none *)
+  ; query_view : W.t option (* :view output, including an explicit nil *)
   ; qsrc : string (* query source text (value block title) *)
   ; query_builder_revision : int
   ; query_block_uuid : string
@@ -186,7 +186,7 @@ let empty_vstate () : vstate =
   ; query_idents = []
   ; is_advanced = false
   ; query_scalar_rows = []
-  ; query_view = W.Nil
+  ; query_view = None
   ; qsrc = ""
   ; query_builder_revision = 0
   ; query_block_uuid = ""
