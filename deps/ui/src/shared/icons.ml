@@ -330,6 +330,10 @@ let sidebar_page_actions_name = "sidebar-page-actions-dots"
 
 let sidebar_page_actions_icon : Lui_elements.icon = `app sidebar_page_actions_name
 
+let help_list_marker_name = "help-list-marker"
+
+let help_list_marker_icon : Lui_elements.icon = `app help_list_marker_name
+
 (* Native hosts resolve bundled Tabler icons on demand. Only custom
    overrides cross the app-icons channel, preserving their precedence
    without expanding and duplicating the complete bundled table. *)
@@ -340,8 +344,14 @@ let app_icon_svgs ?(ext = []) () : (string * string) list =
     svg_of_children ~view_box:"-4 -4 32 32" ~size:24. sidebar_page_actions_name
       (Icon_tabler_data.tabler_children "dots")
   in
+  let help_list_marker =
+    {|<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 7 7">
+      <circle cx="3.5" cy="3.5" r="2.5" fill="none" stroke="currentColor" stroke-width="1"/>
+    </svg>|}
+  in
   ext @ (custom_icons @ extension_icons @ status_icons @ priority_icons
-         @ [sidebar_page_actions_name, sidebar_page_actions])
+         @ [ sidebar_page_actions_name, sidebar_page_actions
+           ; help_list_marker_name, help_list_marker ])
 ;;
 
 (* Web icon registry. Its entries carry data URIs; extension entries

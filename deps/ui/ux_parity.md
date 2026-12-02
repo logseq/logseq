@@ -1436,15 +1436,23 @@ retains its vertical geometry and uses a 19px list indent, previously
 
 ### Right sidebar Help list markers
 
-Signed macOS Cocoa and Metal draw the 14 circular Help markers in the
-existing list indent. Each marker occupies the same 7×7px bounds as
-Chromium master and current Chromium Web at 1280×960 and 1×. At those
-bounds the native border covers 32 pixels and Chromium covers 28.
-In each light and dark native capture only the markers change. The
-markers are excluded from pointer input and the native accessibility
-tree. The Keyboard shortcuts action still opens the shortcut settings.
-Current Web continues to draw the CSS list markers, with identical
-pixels before and after.
+Signed macOS Cocoa and Metal draw the 14 circular Help markers in a
+7×7px box in the existing list indent. The former box border painted
+its 1px stroke inward from the edge. The new glyph centers the 1px
+stroke on a 5px circle in the same box.
+
+At 1280×960 and 1× in classic light, the sum of absolute RGB differences
+from the local background drops from 12,852 to 10,044 per marker on both
+native renderers. Chromium master measures 10,290 and current Chromium
+Web measures 9,858. Comparing background-relative RGB values pixel by
+pixel, the total absolute error against master drops by about 53% in
+classic and blue light and dark. Different antialiasing still leaves
+36 native pixels and 28 Chromium pixels with nonzero contrast.
+
+Changes are confined to the marker boxes. The inert boxes exclude the
+glyphs from pointer input and the native accessibility tree. Clicking
+Keyboard shortcuts still opens the shortcut settings. Chromium Web
+draws the markers with CSS.
 
 ### Right sidebar page spacing
 
