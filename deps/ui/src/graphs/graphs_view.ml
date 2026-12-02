@@ -321,11 +321,18 @@ let view (ms : Model.t Signal.signal) : t =
         | Some _ as time -> time | None -> Graphs_meta.created_at repo in
       List.stable_sort (fun a b -> compare (date b) (date a)) repos
   in
-  (* mount effects: repos usually arrive via Action.Repos_loaded at
-     boot; a cold open of #/all-graphs refreshes once, and the remote
-     list is always fetched (list_remote_graphs resolves [] logged
-     out). Refresh the cache after remote-graph-gone broadcasts. *)
+  (* Repos usually arrive via Action.Repos_loaded at boot. *)
   if (Graphs_ops.repos ()) = [] then ignore (Graphs_ops.refresh ());
+  (* Master refreshes the cloud list on mount and when the account session changes. *)
+  let session = ref (Rtc_flows.graph_session ()) in
+  let auth = Rtc_flows.auth_signal ~scheduler:ctx.ui_scheduler in
+  ignore (Signal.own ctx.ui_scope
+    (Signal.subscribe ~emit_initial:false auth (fun _ ->
+      let current = Rtc_flows.graph_session () in
+      if not (Option.equal ( == ) current !session) then begin
+        session := current;
+        if Option.is_some current then ignore (refresh_remote ())
+      end)));
   ignore (refresh_remote ());
   Graphs_ops.on_repos_changed :=
     (fun () -> ignore (refresh_remote ()));

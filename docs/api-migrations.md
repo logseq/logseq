@@ -1,5 +1,11 @@
 # Plugin API Migrations
 
+## All Graphs cloud refresh on account change
+
+An open All Graphs view fetches the cloud list when the app announces a new
+signed-in session. For example, completing sign-in from All Graphs shows
+the account's cloud graphs without reopening the page.
+
 ## All Graphs row activation during a cloud download
 
 Activating a graph name in All Graphs leaves the current view in place while
