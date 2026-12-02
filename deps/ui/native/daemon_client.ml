@@ -1142,7 +1142,16 @@ let download_remote_graph t repo args app_state config =
      let state, ready = subscribe_events base ~emit in
      events := Some state;
      let* () = ready in
-     let* _ = post_invoke base "thread-api/sync-app-state" [ app_state ] in
+     (* Apply and renew the login on the daemon that will fetch the snapshot. *)
+     let* auth =
+       post_invoke base "thread-api/ensure-id&access-token"
+         [ Wire.String repo; app_state ]
+     in
+     let* () =
+       match Wire.get auth "id-token" with
+       | Some (Wire.String token) when token <> "" -> Js.Promise.resolve ()
+       | _ -> Js.Promise.reject (Failure "Could not renew sync session")
+     in
      let* _ = post_invoke base "thread-api/set-db-sync-config" [ config ] in
      let* result =
        post_invoke base "thread-api/db-sync-download-graph-by-id"

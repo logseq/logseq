@@ -1,5 +1,11 @@
 # Plugin API Migrations
 
+## Native cloud download authentication
+
+The native desktop download daemon renews the Logseq Sync login when needed before
+requesting a graph snapshot. If renewal fails, the download releases the
+target so it can be retried after the user signs in again.
+
 ## Graph access token authentication
 
 Listing, creating, and revoking graph access tokens in Settings now renews
