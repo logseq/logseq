@@ -1602,6 +1602,13 @@ let test_local_video_keyboard_focus extension =
       ignore (Lui_app.flush app);
       check "Activating the transport must toggle the local video"
         (!activated = Some (media, `Toggle));
+      if extension = "mp4" then begin
+        check "The local MP4 must accept a playback fallback"
+          (Asset_dom.activate_video_fallback media source);
+        ignore (Lui_app.flush app);
+        check "Switching playback backends must keep the local MP4 keyboard stop"
+          (focusables () = [before; transport; after])
+      end;
       Asset_dom.notify_local_media_failure media source;
       ignore (Lui_app.flush app);
       check "Tab must skip the controls after local video fails to open"
