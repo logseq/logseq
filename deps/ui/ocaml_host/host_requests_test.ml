@@ -55,12 +55,64 @@ let () =
   let trailing = surface.surface_x +. last.ll_line.width in
   let last_y = surface.surface_y +. last.ll_top +. last.ll_height /. 2. in
   let first_y = surface.surface_y +. lines.(0).ll_height /. 2. in
-  let end_hit x y = Text_engine.wrapped_title_end_hit engine 1 rect ~x ~y in
+  let end_hit x y =
+    Text_engine.wrapped_title_end_hit engine 1 rect ~rect_of:(fun _ -> None) ~x ~y in
   check "Only trailing space on the final wrapped title row belongs to the source end"
     (trailing +. 2. < rect.x +. rect.w
      && end_hit (trailing +. 2.) last_y = Some true
      && end_hit (trailing -. 2.) last_y = Some false
      && end_hit (rect.x +. rect.w +. 2.) first_y = Some false)
+
+let () =
+  let store = Lui_store.create () in
+  List.iter (Lui_store.apply_op store)
+    [ CreateExtension (1, "logseq-span", "")
+    ; SetExtensionProp (1, "style-class", StringValue "block-title-wrap")
+    ; CreateNode (2, Text)
+    ; SetProp (2, TextValue, StringValue "Wrapped prose")
+    ; CreateExtension (3, "logseq-b", "")
+    ; CreateNode (4, Text)
+    ; SetProp (4, TextValue, StringValue "Bold")
+    ; InsertChild (3, 4, 0); InsertChild (1, 2, 0); InsertChild (1, 3, 1) ];
+  let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Text measurement should not paint") in
+  let rect = Lui_scene.{ x = 20.; y = 10.; w = 180.; h = 72. } in
+  let prose = { rect with h = 48. } in
+  let bold = { rect with y = 58.; w = 42.; h = 24. } in
+  let rect_of = function 2 -> Some prose | 3 | 4 -> Some bold | _ -> None in
+  let end_hit x y = Text_engine.wrapped_title_end_hit engine 1 rect ~rect_of ~x ~y in
+  check "Blank after a wrapped styled item belongs to the source end only on the last row"
+    (end_hit 65. 70. = Some true
+     && end_hit 61. 70. = Some false
+     && end_hit 203. 46. = Some false);
+  let wrapped = "words with space words with space words with space words" in
+  Lui_store.apply_op store (SetProp (4, TextValue, StringValue wrapped));
+  let check_final_row ~prefix y =
+    let bounds = { rect with y; h = 88. } in
+    let title = { rect with h = bounds.y +. bounds.h -. rect.y } in
+    let rect_of = function
+      | 2 when prefix -> Some { rect with w = 32.; h = 24. }
+      | 3 | 4 -> Some bounds
+      | _ -> None in
+    let layout, x0, y0 = Text_engine.text_layout engine 4 bounds wrapped in
+    let lines = layout.lay_lines in
+    check "The test fixture needs at least two bold lines" (Array.length lines > 1);
+    let last = lines.(Array.length lines - 1) in
+    let edge = x0 +. last.ll_line.width in
+    check "The test fixture needs blank space inside the bold item bounds"
+      (edge +. 2. < bounds.x +. bounds.w);
+    let final_y = y0 +. last.ll_top +. last.ll_height /. 2. in
+    let earlier_y = y0 +. lines.(0).ll_height /. 2. in
+    let hit x y = Text_engine.wrapped_title_end_hit engine 1 title ~rect_of ~x ~y in
+    hit (edge +. 2.) final_y = Some true
+    && hit (edge -. 2.) final_y = Some false
+    && hit (bounds.x +. bounds.w -. 2.) earlier_y = Some false
+  in
+  let after_prose = check_final_row ~prefix:true 34. in
+  Lui_store.apply_op store (RemoveChild (1, 2));
+  let all_bold = check_final_row ~prefix:false 10. in
+  check (Printf.sprintf "Wrapped bold final row: after prose=%b all bold=%b" after_prose all_bold)
+    (after_prose && all_bold)
 
 let () =
   if Host_platform.is_macos then begin
