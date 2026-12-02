@@ -1518,6 +1518,19 @@ let intercept_vertical_standalone_input target ev =
 let () =
   Edit_view.intercept_standalone_input := intercept_vertical_standalone_input
 
+(* Non-mac text controls use horizontal Ctrl arrows for word movement.
+   Ctrl+Shift vertical arrows are not block-movement chords there; they
+   extend the ordinary vertical text selection. *)
+let normalize_nonmac_key (key : Edit_model.key_event) =
+  match key.Edit_model.key with
+  | "ArrowLeft" | "ArrowRight"
+    when key.ctrl && not (key.meta || key.alt) ->
+      { key with ctrl = false; alt = true }
+  | "ArrowUp" | "ArrowDown"
+    when key.shift && key.ctrl && not (key.meta || key.alt) ->
+      { key with ctrl = false }
+  | _ -> key
+
 let rec finish_vertical p =
   if p.vr_active then begin
     p.vr_active <- false;
@@ -1636,10 +1649,11 @@ and cancel_pending_vertical () =
 and apply_input ?frame ?(vertical_retry = false) uuid ev =
   let ev =
     match ev with
-    | Edit_input.Key (({ Edit_model.key = "ArrowLeft" | "ArrowRight"
-                       ; ctrl = true; meta = false; alt = false; _ } as key), repeat)
+    | Edit_input.Key (key, repeat)
       when not (Ui_services.env_is_mac ()) ->
-        Edit_input.Key ({key with ctrl = false; alt = true}, repeat)
+        let normalized = normalize_nonmac_key key in
+        if normalized == key then ev
+        else Edit_input.Key (normalized, repeat)
     | Edit_input.Key (key, repeat)
       when key.Edit_model.ctrl && not (key.meta || key.alt)
            && Ui_services.env_is_mac () ->
