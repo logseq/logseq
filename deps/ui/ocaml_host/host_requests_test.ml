@@ -14903,6 +14903,33 @@ let () =
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
+  let source =
+    "% 😀\n\
+     -module(example).\n\
+     -define(MSG(Name), {hello, Name}).\n\
+     hello(Name) -> {?MODULE, ?LINE, ?MSG(Name)}.\n\
+     literal() -> \"?MODULE\". % ?LINE" in
+  let expected = ["?MODULE", "variable-2"; "?LINE", "variable-2"; "?MSG", "variable-2";
+                  "\"?MODULE\"", "string"; "% ?LINE", "comment"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source
+      |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          let token = String.sub source span.first (span.last - span.first) in
+          if List.mem_assoc token expected || span.style = "variable-2" then
+            Some (token, span.style)
+          else None) in
+    check ("Erlang macro highlighting in " ^ language) (styles = expected))
+    ["Erlang", source; "Markdown", "```erlang\n" ^ source ^ "\n```"];
+  print_endline "native Erlang macro highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
   let alpha_styles language source =
     let state = State.Editor_state.create
         ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))

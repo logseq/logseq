@@ -90,6 +90,10 @@ let highlighter =
   Lezer.Highlighter.of_tags
     ~scope:(fun top -> not (is_rust top || is_go top || is_clojure top)) syntax_classes
 
+let erlang_highlighter =
+  Lezer.Highlighter.of_tags ~scope:(language_scope "erlang")
+    [ [Lezer.Tags.macro_name], "variable-2" ]
+
 let clojure_highlighter =
   let open Lezer in
   let tagged = Highlighter.of_tags syntax_classes in
@@ -435,5 +439,6 @@ let spans tree text =
       | style -> put_style first last style
   in
   Lezer.highlight_tree ~put_style:put_highlight_style tree
-    [highlighter; rust_highlighter; rust_arrow_highlighter; go_highlighter; clojure_highlighter];
+    [ highlighter; rust_highlighter; rust_arrow_highlighter; go_highlighter;
+      clojure_highlighter; erlang_highlighter ];
   Array.of_list (List.rev !spans)
