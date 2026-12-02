@@ -165,6 +165,17 @@ let ensure_rsa_keys () =
          Ui_services.log_error ("ensure-user-rsa-keys failed", e);
          Js.Promise.resolve false)
 
+let prepare_rsa_keys () =
+  (let* w =
+     Runtime.invoke "thread-api/db-sync-prepare-user-rsa-keys"
+       [ sync_app_state_payload None; db_sync_config () ]
+   in
+   Rtc_error.report_outcome "ensure-user-rsa-keys" w;
+   Js.Promise.resolve (w = Wire.Bool true))
+  |> Js.Promise.catch (fun e ->
+         Ui_services.log_error ("ensure-user-rsa-keys failed", e);
+         Js.Promise.resolve false)
+
 (* cljs <rtc-download-graph! — resolves false on failure so callers
    can abort the download -> switch -> start chain like the cljs
    rejected-promise path did *)

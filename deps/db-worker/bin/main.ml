@@ -98,21 +98,43 @@ let with_download_lock run =
 
 (* The desktop host uses a private pipe for account requests without a
    graph daemon. This process opens no graph or port. *)
-let run_account_auth () =
+let run_account_auth ~interactive =
   Worker_core.init ();
+  let read_frame () = Transit_codec.of_string (input_line stdin) in
+  let rec read_ui_replies () =
+    match read_frame () with
+    | Wire.Array
+        [ Wire.String (("thread-api/resolve-ui-request" | "thread-api/reject-ui-request") as name)
+        ; Wire.Array [ (Wire.String _ as id); response ] ] ->
+        ignore (Dispatcher.invoke name [id; response]);
+        read_ui_replies ()
+    | _ | exception End_of_file -> exit 1
+  in
+  if interactive then begin
+    (* The UI handles password prompts and OS keychain requests. *)
+    Unix.putenv "LOGSEQ_OWNER_SOURCE" "electron";
+    Sync_platform.post_message_fn := print_endline
+  end;
   let invoke = function
+    | Wire.Array
+        [ Wire.String ("thread-api/db-sync-prepare-user-rsa-keys" as name); Wire.Array args ]
+      when interactive ->
+        E.catch (Dispatcher.invoke name args)
+          (fun error -> E.pure (Dispatcher.encode_error name error))
     | Wire.Array
         [ Wire.String (("thread-api/ensure-id&access-token"
                         | "thread-api/db-sync-list-remote-graphs") as name)
-        ; Wire.Array args ] ->
-        Dispatcher.invoke name args
+        ; Wire.Array args ] when not interactive ->
+        E.timeout (Dispatcher.invoke name args) 10000.
     | _ -> E.pure Wire.Nil
   in
   let rec serve () =
-    match input_line stdin with
+    match read_frame () with
     | exception End_of_file -> ()
-    | line ->
-        let request = Transit_codec.of_string line in
+    | request ->
+        (* Only the reply reader uses stdin until the one-shot keys worker
+           exits. The worker's existing UI-request timer still runs. *)
+        if interactive then ignore (Thread.create read_ui_replies ());
         let ready = Semaphore.Binary.make false in
         let result = ref Wire.Nil in
         let complete value =
@@ -120,17 +142,19 @@ let run_account_auth () =
           Semaphore.Binary.release ready
         in
         E.on_any
-          (E.timeout (invoke request) 10000.)
+          (invoke request)
           complete (fun _ -> complete Wire.Nil);
         Semaphore.Binary.acquire ready;
         print_endline (Transit_codec.to_string !result);
-        serve ()
+        if not interactive then serve ()
   in
   serve ()
 
 let () =
-  if Array.length Sys.argv = 2 && Sys.argv.(1) = "--account-auth"
-  then (run_account_auth (); exit 0);
+  (match Array.to_list Sys.argv with
+   | [_; "--account-auth"] -> run_account_auth ~interactive:false; exit 0
+   | [_; "--account-keys"] -> run_account_auth ~interactive:true; exit 0
+   | _ -> ());
   Sync_state.graph_access := { run = with_graph_access };
   (* parse_argv expects JS argv ([runtime, script, ...args]); native
      argv only has the executable name, so pad one slot. *)

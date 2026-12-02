@@ -24,9 +24,26 @@ let checkbox_label ~key ~value ~on_press =
   Ui_components.with_props [Ui_components.Prop.opacity 0.7]
     (text ~key ~font_size:"0.875rem" ~value ~on_press [])
 
-let submit name_st cloud e2ee creating =
+let key_session () =
+  match Rtc_flows.user_uuid (), Ui_services.storage_get "refresh-token" with
+  | Some _, Some token when token <> "" ->
+      Option.map (fun session -> session, Rtc_ops.http_base ()) (Rtc_flows.graph_session ())
+  | _ -> None
+
+let same_session (a, base_a) (b, base_b) = a == b && base_a = base_b
+
+let keys_ready = function
+  | `Ready prepared ->
+      Option.fold ~none:false ~some:(same_session prepared) (key_session ())
+  | `Missing | `Preparing _ -> false
+
+let needs_key_preparation cloud e2ee = Platform.desktop && cloud && e2ee
+
+let submit name_st cloud e2ee keys creating =
   let name = String.trim (Runtime.signal_get name_st) in
-  if name = "" || Runtime.signal_get creating then ()
+  let cloud = Runtime.signal_get cloud and e2ee = Runtime.signal_get e2ee in
+  if name = "" || Runtime.signal_get creating
+     || (needs_key_preparation cloud e2ee && not (keys_ready (Runtime.signal_get keys))) then ()
   else if Graphs_ops.invalid_name name then
     Graphs_ops.warn_invalid_name ()
   else if Graphs_ops.already_exists name then (
@@ -37,14 +54,10 @@ let submit name_st cloud e2ee creating =
     Runtime.flush ();
     ignore
       (let* repo =
-        (if Runtime.signal_get cloud then
-           (* cljs: db-sync-ensure-user-rsa-keys runs before
-              create-remote-graph so the private key is available (the
-              worker may ui-request an e2ee password here) *)
-           let e2ee = Runtime.signal_get e2ee in
+        (if cloud then
            let* _ =
-             (if e2ee then Rtc_ops.ensure_rsa_keys ()
-              else Js.Promise.resolve true)
+             if e2ee && not Platform.desktop then Rtc_ops.ensure_rsa_keys ()
+             else Js.Promise.resolve true
            in
            Graphs_ops.create_remote name e2ee
          else Graph.create_graph name)
@@ -61,6 +74,30 @@ let body (_ms : Model.t Signal.signal) : t =
   let e2ee = Signal.state ctx.ui_scheduler true in
   let creating = Signal.state ctx.ui_scheduler false in
   let name_st = Signal.state ctx.ui_scheduler "" in
+  let keys = Signal.state ctx.ui_scheduler `Missing in
+  let alive = ref true in
+  Signal.on_dispose ctx.ui_scope (fun () -> alive := false);
+  let prepare () =
+    if needs_key_preparation (Runtime.signal_get cloud) (Runtime.signal_get e2ee) then
+      match key_session (), Runtime.signal_get keys with
+      | None, _ -> ()
+      | Some current, (`Ready session | `Preparing session)
+        when same_session current session -> ()
+      | Some session, _ ->
+          Runtime.signal_set keys (`Preparing session);
+          ignore (let* ready = Rtc_ops.prepare_rsa_keys () in
+            if !alive then begin
+              match Runtime.signal_get keys with
+              | `Preparing current when same_session current session ->
+                  Runtime.signal_set keys (if ready then `Ready session else `Missing)
+              | _ -> ()
+            end;
+            Js.Promise.resolve ())
+  in
+  let auth = Rtc_flows.auth_signal ctx in
+  ignore (Signal.own ctx.ui_scope (Signal.subscribe ~emit_initial:false auth (fun _ -> prepare ())));
+  let select st () = toggle st; prepare () in
+  let submit_now () = submit name_st cloud e2ee keys creating in
   (Ui_components.with_props [Ui_components.Prop.padding_top 8;Ui_components.Prop.padding_bottom 4]
     (column ~key:"new-graph" ~style_class:"new-graph" ~gap:16 ~padding_horizontal:4
       [ (* cljs shui/input is h-10; .ui__input defaults to the 29px
@@ -73,7 +110,7 @@ let body (_ms : Model.t Signal.signal) : t =
             match ev with
             | v ->
                 Runtime.signal_set name_st v)
-          ~on_submit:(fun _ -> submit name_st cloud e2ee creating)
+          ~on_submit:(fun _ -> submit_now ())
           []
       ; (* cljs new-db-graph-inner gates this row on rtc-group? only —
            rtc-test mode must not invent a Sync checkbox master hides. *)
@@ -82,26 +119,28 @@ let body (_ms : Model.t Signal.signal) : t =
              [ row ~key:"ng-rtc-row" ~cross:`center ~gap:4
                  [ checkbox ~key:"rtc" ~id:"rtc-sync"
                      ~checked:(Signal.value cloud)
-                     ~on_toggle:(fun () -> toggle cloud)
+                     ~on_toggle:(select cloud)
                  ; checkbox_label ~key:"rtc-lbl"
                      ~value:(T.t "graph/use-sync-label")
-                     ~on_press:(fun _ -> toggle cloud)
+                     ~on_press:(fun _ -> select cloud ())
                  ; if_ ~test:(Signal.value cloud)
                      (row ~key:"ng-e2ee-row"
                         ~margin_left:12 ~cross:`center ~gap:4
                         [ checkbox ~key:"e2ee" ~id:"rtc-graph-e2ee"
                             ~checked:(Signal.value e2ee)
-                            ~on_toggle:(fun () -> toggle e2ee)
+                            ~on_toggle:(select e2ee)
                         ; checkbox_label ~key:"e2ee-lbl"
                             ~value:(T.t "graph/encrypt-data-label")
-                            ~on_press:(fun _ -> toggle e2ee)
+                            ~on_press:(fun _ -> select e2ee ())
                         ])
                  ]
              ]
          else box ~key:"ng-no-rtc" ~display:`none [])
       ; Ui_components.button ~key:"ng-submit" ~variant:`primary
              ~text:(T.t "ui/submit")
-             ~disabled_signal:(Signal.value creating)
-             ~on_press:(fun _ -> submit name_st cloud e2ee creating)
+             ~disabled:(reactive (fun creating cloud e2ee keys _ ->
+                 creating || (needs_key_preparation cloud e2ee && not (keys_ready keys)))
+               (Signal.value creating) (Signal.value cloud) (Signal.value e2ee) (Signal.value keys) auth)
+             ~on_press:(fun _ -> submit_now ())
              []
       ])))

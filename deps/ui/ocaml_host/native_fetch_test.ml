@@ -191,6 +191,77 @@ let test_graph_access_token_management_with_expired_login () =
      List.for_all (fun (_, headers, _) ->
        List.assoc_opt "authorization" headers = Some ("Bearer " ^ renewed_token)) requests)
 
+let test_encrypted_cloud_creation_waits_for_keys () =
+  Native_embed.with_entry_lock (fun () ->
+    let previous_tokens = !Platform.auth_tokens
+    and previous_worker = !Runtime.worker
+    and previous_model = !Runtime.read_model
+    and previous_flush = !Runtime.app_flush in
+    Fun.protect ~finally:(fun () ->
+      Platform.auth_tokens := previous_tokens;
+      Runtime.worker := previous_worker;
+      Runtime.read_model := previous_model;
+      Runtime.app_flush := previous_flush) (fun () ->
+      let model = {Model.initial with phase = Model.Ready} in
+      Runtime.read_model := (fun () -> model);
+      Platform.auth_tokens :=
+        [ "id-token", "fixture.eyJzdWIiOiJmaXh0dXJlLW1lbWJlciIsImNvZ25pdG86Z3JvdXBzIjpbInRlYW0iXX0.fixture"
+        ; "refresh-token", "fixture-refresh" ];
+      let attempts = Queue.create () in
+      let create_requested = ref false in
+      Runtime.worker := Some
+        { Worker_client.invoke_fn = (fun name _ ->
+            match name with
+            | "thread-api/db-sync-prepare-user-rsa-keys"
+            | "thread-api/db-sync-ensure-user-rsa-keys" ->
+                Js.Promise.make (fun ~resolve ~reject:_ ->
+                  Queue.add (fun result -> resolve result [@u]) attempts)
+            | "thread-api/create-or-open-db" ->
+                create_requested := true;
+                Js.Promise.reject (Failure "Stop before opening the fixture graph")
+            | _ -> Js.Promise.reject (Failure ("Unexpected worker endpoint " ^ name)))
+        ; on_message = (fun _ _ -> ())
+        ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+      let store = Lui_store.create () in
+      let backend =
+        { Lui_protocol.backend_profile = Lui_protocol.profile MacOS GenericHost
+        ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+      let app = Lui_app.create backend model (fun old () -> old)
+          (fun _ models _ -> New_graph.body models) in
+      Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+        let flush () = ignore (Lui_app.flush app) in
+        let settle () = Host.drain (); flush () in
+        Runtime.app_flush := flush;
+        ignore (Lui_app.start app);
+        settle ();
+        let find prop key =
+          List.find (fun id -> Lui_store.string_prop store id prop = Some (I18n.t key))
+            (Lui_store.preorder store)
+        in
+        let input = find "placeholder" "graph/name-placeholder" in
+        let send event = ignore (Lui_app.dispatch_event app event); settle () in
+        let toggle_sync () = send (Press (find "text" "graph/use-sync-label")) in
+        let enabled () = Lui_store.bool_prop store (find "text" "ui/submit") "enabled" in
+        let finish result = Option.iter (fun resolve -> resolve result) (Queue.take_opt attempts); settle () in
+        send (TextChanged (input, "Encrypted fixture"));
+        toggle_sync ();
+        check "Encrypted cloud creation prepares keys before Submit" (not (Queue.is_empty attempts));
+        check "Submit is disabled while encryption keys are pending" (not (enabled ()));
+        send (Submit input);
+        finish Wire.Nil;
+        check "A missing key result keeps encrypted Submit disabled" (not (enabled ()));
+        send (Submit input);
+        check "Enter cannot create a graph before its encryption keys are ready" (not !create_requested);
+        let toggle_encryption () = send (Press (find "text" "graph/encrypt-data-label")) in
+        toggle_encryption ();
+        check "Unencrypted cloud creation is available without encryption keys" (enabled ());
+        toggle_sync ();
+        check "Local creation is available without encryption keys" (enabled ());
+        toggle_sync ();
+        toggle_encryption ();
+        finish (Wire.Bool true);
+        check "Submit is enabled after the worker prepares encryption keys" (enabled ()))))
+
 let test_publish_linear_png () =
   (* Deflated linear RGB ICC profile. These source samples all round to zero
      at eight bits, but the sRGB transfer function distinguishes them. *)
@@ -882,6 +953,7 @@ let () =
       ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files);
   test_graph_delete_requests_use_worker_token_without_local_graph ();
   test_graph_access_token_management_with_expired_login ();
+  test_encrypted_cloud_creation_waits_for_keys ();
   if Host_image.supports_publish_variants then test_publish_image_uploads ();
   test_publish_password_retry ();
   test_remote_graph_encryption_default ();
