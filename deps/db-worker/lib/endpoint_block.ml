@@ -1225,7 +1225,22 @@ let parse_block_extract ~user_config ?date_formatter
     in
     match Gp_block.extract_blocks ast content' "markdown" opts with
     | [] -> bm
-    | nb :: _ -> normalize_extracted_block nb
+    | nb :: _ ->
+        (* History replay can restore a canonical #[[uuid]] title without
+           supplying tags. Keep its parsed refs pointed at the existing tag
+           instead of treating its UUID as a name for a new class. *)
+        let block = normalize_extracted_block nb in
+        let resolve_tag_uuid ref_ =
+          match Clj_value.map_get_str ref_ "block/title" with
+          | Some uuid when Ldb.is_uuid_string uuid && Ldb.inline_tag title uuid ->
+              Vector [ Keyword "block/uuid"; Uuid uuid ]
+          | _ -> ref_
+        in
+        List.fold_left (fun block attr ->
+          match Block_map.attr_value block attr with
+          | Some (List refs) -> Block_map.put block attr (List (List.map resolve_tag_uuid refs))
+          | _ -> block)
+          block [ "block/refs"; "block/tags" ]
 
 (* cljs wrap-parse-block on the decoded block map *)
 let wrap_parse_block ?(preserve_relations = false) ?cached_refs
