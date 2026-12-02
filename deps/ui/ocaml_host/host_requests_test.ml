@@ -14376,6 +14376,8 @@ let () =
   let source =
     "type Record struct { Name string }\n\
      func count(values []int) int {\n\
+       record := Record{Name: \"Name\"}\n\
+       _ = record.Name\n\
        // len string\n\
        _ = \"len\"\n\
        _ = make([]int, 0)\n\
@@ -14384,8 +14386,9 @@ let () =
      len:\n\
        return len(append(values, minimum(values)))\n\
      }" in
-  let expected = ["Name", "property"; "string", "keyword"; "count", "variable";
-                  "int", "keyword"; "int", "keyword"; "// len string", "comment";
+  let expected = ["Name", "variable"; "string", "keyword"; "count", "variable";
+                  "int", "keyword"; "int", "keyword"; "Name", "variable";
+                  "\"Name\"", "string"; "Name", "variable"; "// len string", "comment";
                   "\"len\"", "string"; "make", "atom"; "int", "keyword";
                   "new", "atom"; "len", "atom"; "len", "atom";
                   "len", "atom"; "append", "atom";
@@ -14400,9 +14403,9 @@ let () =
       |> List.filter_map (fun (span : Highlight.span) ->
           let token = String.sub source span.first (span.last - span.first) in
           if List.mem_assoc token expected then Some (token, span.style) else None) in
-    check ("Go predeclared-name highlighting in " ^ language) (styles = expected))
+    check ("Go identifier highlighting in " ^ language) (styles = expected))
     ["Go", source; "Markdown", "```go\n" ^ source ^ "\n```"];
-  print_endline "native Go predeclared-name highlighting: OK"
+  print_endline "native Go identifier highlighting: OK"
 
 let () =
   let module State = Codemirror_ml_state in
