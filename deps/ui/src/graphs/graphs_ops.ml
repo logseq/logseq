@@ -162,8 +162,9 @@ let list_remote_graphs () =
              | Some name, Some id ->
                  let e2ee =
                    match Wire.get g "graph-e2ee?" with
-                   | Some (Wire.Bool b) -> b
-                   | _ -> false
+                   (* Match master's normalize-graph-e2ee? for older rows. *)
+                   | None | Some Wire.Nil | Some (Wire.Bool true) -> true
+                   | Some _ -> false
                  in
                  let role =
                    Option.value (Wire.map_get_string g "role") ~default:"" in
