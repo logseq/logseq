@@ -5218,6 +5218,11 @@ let () =
   in
   let linux_ax_menu_kind ~formula (node : Lui_a11y.node_a11y) =
     if linux_ax_show_menu node then Some (`Block node.id)
+    else if node.role = Text_area && Text_engine.is_code_editor store node.id
+            && not (in_modal_subtree node.id)
+    then
+      Option.bind (Option.bind node.parent find_ax_block_content) (fun block ->
+        Option.map (fun _ -> `Block block.id) (ax_block_edit_data block.id))
     else match formula with
       | Some (block, _) when not (in_modal_subtree node.id) -> Some (`Block block)
       | None when (node.role = Static_text || node.role = Image)
@@ -5313,8 +5318,8 @@ let () =
             | None -> None) node
         else action = show_menu_action
              && (match linux_ax_menu_kind ~formula node with
-                 (* Formula images handle context events themselves. Anchor at
-                    the image and send the event to the owning content. *)
+                 (* Dispatch on the owner when the originating element has
+                    its own context behavior, as in formulas and code editors. *)
                  | Some (`Block target | `Page target) ->
                    show_ax_context_menu ~target ~anchor:node.id
                  | None -> false))

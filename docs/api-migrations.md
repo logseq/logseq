@@ -93,6 +93,10 @@ Clients can also use `GetCharacterExtents`, `GetRangeExtents`, and
 `GetOffsetAtPoint` over the visible code. Offsets still refer to the full
 source, including text hidden by a fold.
 
+The editor also exposes the `show-menu` action (**Show block menu**) for
+editable blocks in the outliner. It opens the block's commands, including
+**Copy block ref**.
+
 ## Linux block disclosure accessibility
 
 The native outliner exposes the chevron for a block with children as a
