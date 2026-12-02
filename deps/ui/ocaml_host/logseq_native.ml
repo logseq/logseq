@@ -335,23 +335,28 @@ module Host_media = struct
     | _ when state.handle >= 0 -> media_set_muted state.handle muted
     | _ -> false
 
+  let local_linux_video state =
+    Host_platform.platform_code = 4 && state.is_video
+    && Asset_dom.local_media_source state.source
+
+  let permanent_local_failure state =
+    state.handle = -1
+    && (Sys.win32
+        || (local_macos_source state.source && state.local_video_fallback = No_fallback)
+        || local_linux_video state)
+
   let open_state id state =
     if state.handle = -3 then begin
       (if Sys.win32 then open_windows_player id state else open_posix_player id state);
       if state.muted then ignore (set_player_muted state true);
-      if state.handle = -1
-         && (Sys.win32 || (local_macos_source state.source
-                           && state.local_video_fallback = No_fallback)) then
+      if permanent_local_failure state then
         Asset_dom.notify_local_media_failure id state.source;
       media_log "media open id=%d video=%b handle=%d audio=%b native-video=%b src=%s" id state.is_video state.handle (Option.is_some state.audio_player) (Option.is_some state.video_player) state.source
     end
 
   let local_media_failed id source =
     match Hashtbl.find_opt states id with
-    | Some state ->
-      state.source = source && state.handle = -1
-      && (Sys.win32 || (local_macos_source source
-                        && state.local_video_fallback = No_fallback))
+    | Some state -> state.source = source && permanent_local_failure state
     | None -> false
 
   let state_for id source is_video http_video =
@@ -451,13 +456,15 @@ module Host_media = struct
 
   let control_rects store id ~scale:s frame =
     let has_mute = Lui_store.bool_prop store id "mute-control" in
-    let has_video_controls = Lui_store.bool_prop store id "fullscreen-control" in
+    let has_fullscreen = Lui_store.bool_prop store id "fullscreen-control" in
     let h = Float.min frame.h (36. *. s) in
     let bar = rect frame.x (frame.y +. frame.h -. h) frame.w h in
     let button_size = Float.max 20. (bar.h -. (8. *. s)) in
     let button = rect (bar.x +. (6. *. s)) (bar.y +. ((bar.h -. button_size) /. 2.)) button_size button_size in
-    (* Leave room for mute, speed and fullscreen, including their margins. *)
-    let trailing = ((if has_mute then 40. else 0.) +. (if has_video_controls then 74. else 0.)) *. s in
+    (* Leave room for the trailing buttons, including macOS playback speed. *)
+    let fullscreen_controls = if Host_platform.is_macos then 74. else 38. in
+    let trailing =
+      ((if has_mute then 40. else 0.) +. (if has_fullscreen then fullscreen_controls else 0.)) *. s in
     let progress_x = button.x +. button.w +. (12. *. s) in
     let controls_end = bar.x +. bar.w -. trailing -. (10. *. s) in
     let time_width = 78. *. s in
@@ -587,12 +594,13 @@ module Host_media = struct
             | _ -> ()
           end else if backend_error <> "" && backend_error <> state.error then begin
             media_log "media backend error: %s" backend_error;
-            if Sys.win32 then begin
+            if Sys.win32 || local_linux_video state then begin
               close_handle state.handle;
               state.handle <- -1;
               state.playing <- false;
               state.error <-
-                if backend_error = "audio-output-unavailable" then I18n.t "asset/audio-output-unavailable"
+                if not Sys.win32 then backend_error
+                else if backend_error = "audio-output-unavailable" then I18n.t "asset/audio-output-unavailable"
                 else I18n.t "asset/media-open-error";
               Asset_dom.notify_local_media_failure id state.source
             end else state.error <- backend_error
@@ -622,13 +630,14 @@ module Host_media = struct
       Printf.sprintf "%d:%02d" (total / 60) (total mod 60)
 
   let show_media_error state =
-    (state.handle = -1 && (Sys.win32 || local_macos_source state.source))
+    (state.handle = -1 && (Sys.win32 || local_macos_source state.source || local_linux_video state))
     || (state.error <> "" && remote_macos_media state)
 
   let presentation_target store surface =
     Option.bind (Lui_store.int_prop store surface "presentation-source-id") (fun id ->
       match Hashtbl.find_opt states id with
-      | Some state when state.is_video && local_macos_source state.source
+      | Some state when state.is_video && Asset_dom.local_media_source state.source
+                        && native_video_surface store id
                         && not (show_media_error state)
                         && (state.handle >= 0 || Option.is_some state.video_player)
                         && Lui_store.bool_prop store id "fullscreen-control"
@@ -1294,12 +1303,13 @@ let () =
     <> 0L
   in
   let video_owns_window_fullscreen = ref false in
+  let wayland = linux && Native_window.is_wayland () in
   let restore_windowed_geometry () =
     let width, height = !windowed_size in
     (match Sdl3.Categories.Video.Window.set_size !win width height with
      | Ok () -> ()
      | Error (`Msg message) -> warn "windowed size restore failed: %s" message);
-    if Sdl3.Categories.Video.Video.get_current_driver () <> "wayland" then
+    if not wayland then
       match !windowed_position with
       | Some (x, y) -> (
           match Sdl3.Categories.Video.Window.set_position !win x y with
@@ -4616,6 +4626,9 @@ let () =
            Logseq_codemirror.sync_window_focus ()
          | _ -> ());
         (match event.kind with
+         | Sdl.Event.Window (Exposed, _, _)
+           when wayland && event.window_id = Sdl.get_window_id !win ->
+           host_req_repaint := true
          | Sdl.Event.Window (Other_window kind, _, _)
            when event.window_id = Sdl.get_window_id !win
              && kind = Sdl3.Sdl.event_window_leave_fullscreen -> (
@@ -6020,7 +6033,9 @@ let () =
     else host_req_repaint := true;
     Renderer_metrics.record_phase metrics Active_frame ((perf_s () -. started) *. 1000.)
   in
-  Native_window.install !win repaint_exposed;
+  (* On Wayland, SDL can emit Exposed during an xdg_surface configure.
+     Rendering there could commit a new-sized buffer before SDL acks it. *)
+  if not wayland then Native_window.install !win repaint_exposed;
   (* Cocoa's live-resize tracking loop starves ordinary SDL event delivery.
      The Metal display link calls this registered entry once per refresh while
      SDL is blocked in its runtime-lock-releasing wait, so the newest layout
