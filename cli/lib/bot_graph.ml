@@ -193,8 +193,7 @@ let rec context ~include_references node =
                true
            | Some key ->
                String.starts_with ~prefix:"user.property/" key
-               || (String.starts_with ~prefix:"logseq.property/" key
-                   && key <> "logseq.property/created-by-ref")
+               || String.starts_with ~prefix:"logseq.property/" key
            | None -> false)
     |> List.sort (fun (a, _) (b, _) ->
            compare (Edn_util.as_keyword a) (Edn_util.as_keyword b))
