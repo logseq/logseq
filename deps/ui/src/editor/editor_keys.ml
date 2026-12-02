@@ -885,6 +885,7 @@ let current_chords () =
 
 let chord_seq : string list ref = ref []
 let chord_ms : float ref = ref 0.
+let cancel_pending_chord () = chord_seq := []
 
 (* Closure KeyboardShortcutHandler SEQUENCE_TIMEOUT *)
 let chord_window_ms = 1000.
@@ -1142,7 +1143,7 @@ let on_global_key ev =
   else if ev.Ui_services.default_prevented || input_composing ev
      || closest ".pswp" ev.Ui_services.target <> None
      || control_owned_key ev || table_horizontal_navigation_key ev
-  then chord_seq := []
+  then cancel_pending_chord ()
   (* the open cmdk palette owns every key *)
   else if not (ac_popup_open ()) then
     match stroke_of ev with

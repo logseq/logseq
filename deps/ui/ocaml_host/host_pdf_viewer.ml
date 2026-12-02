@@ -100,6 +100,7 @@ type viewer_state = {
   mutable page_request : int;
   mutable scroll_page : int option;
   page_count : int;
+  page_keys : Keymap_data.chord;
   page_sizes : (int, float * float) Hashtbl.t;
   mutable rendered_scale : float;
   mutable pending_wheel_scale : (string * string) option;
@@ -114,6 +115,7 @@ type viewer_state = {
 }
 
 let states : (int, viewer_state) Hashtbl.t = Hashtbl.create 4
+let has_viewer () = Hashtbl.length states > 0
 
 type cached_page = { image : image; mutable used_at : int }
 
@@ -269,7 +271,7 @@ let state_for id attrs =
       let state =
         { anchor_page = min attrs.page page_count; scroll_x = 0.; scroll_y = 0.;
           drag = None; menu = None; selection = None; settings_open = false; key; page_count;
-          document;
+          document; page_keys = Keymap_data.chord ();
           page_request = attrs.page_request; scroll_page = None; page_sizes = Hashtbl.create 16;
           rendered_scale = 0.; pending_wheel_scale = None; last_jump = None;
           highlight_flash = None;
@@ -494,6 +496,11 @@ let remember_anchor_scale state attrs geom =
   state.rendered_scale <- page_scale state attrs geom state.anchor_page *. geom.device_scale
 
 let current_page state attrs = Option.value state.scroll_page ~default:attrs.page
+
+let step_page id state attrs step =
+  let page = current_page state attrs + step in
+  if page >= 1 && page <= state.page_count then
+    emit_fields id attrs "pdf-page" [ "page", `Int page ]
 
 let report_viewport_page id state attrs viewport pages =
   let current = current_page state attrs in
@@ -2343,13 +2350,47 @@ let toggle_panel id attrs ctx frame panel =
   emit_fields id attrs "pdf-panel"
     ([ "name", `String panel; "bookmarks", `List bookmarks ] @ panel_bounds_fields bounds)
 
-let handle_key store ~scale ~rect_of ~focused input =
+let page_shortcuts = ["pdf/next-page"; "pdf/previous-page"]
+
+let handle_key store ~ui ~scale ~rect_of ?key_name input =
+  let module Ui = Lui_window.Ui in
+  let focused = Ui.focused ui in
   let in_panel = focus_in_panel store focused in
   let in_finder =
     focused <> 0 && Lui_store.mem store focused
     && Lui_store.string_prop store focused "accessibility-identifier" = Some "native-pdf-find-input"
   in
-  let handle f = Option.is_some (current_viewer store f) in
+  let keyboard_blocked = lazy (Ui.open_menu ui <> 0 || Option.is_some (Ui.modal_scope ui store)) in
+  let handle f =
+    Option.is_some (current_viewer store (fun id attrs ->
+      if Lazy.force keyboard_blocked then None else f id attrs))
+  in
+  let editable = Lui_text_input.editable store focused in
+  let page_shortcut =
+    match input, key_name with
+    | Lui_window.Input.Key_down (_, mods, _), Some key ->
+      Option.is_some (current_viewer store (fun id attrs ->
+        let state = Hashtbl.find states id in
+        if editable then begin
+          Keymap_data.reset_chord state.page_keys;
+          None
+        end else
+          match Keymap_data.match_key ~timeout_ms:1500. state.page_keys ~ids:page_shortcuts
+              ~key ~meta:mods.meta ~ctrl:mods.ctrl ~shift:mods.shift ~alt:mods.alt with
+          | No_match -> None
+          | _ when Lazy.force keyboard_blocked ->
+              Keymap_data.reset_chord state.page_keys;
+              None
+          (* Global chords can share this prefix. Only claim a complete
+             PDF command, and clear the global chord when its stroke is eaten. *)
+          | Prefix -> None
+          | Command command ->
+              Editor_keys.cancel_pending_chord ();
+              step_page id state attrs (if command = "pdf/next-page" then 1 else -1);
+              Some ()))
+    | _ -> false
+  in
+  if page_shortcut then true else
   match input with
   | Lui_window.Input.Key_down (Lui_window.Input.Escape, _, false) when in_panel ->
       handle (fun id attrs ->
@@ -2374,7 +2415,7 @@ let handle_key store ~scale ~rect_of ~focused input =
          && not (mods.shift || mods.alt)
          && (if Host_platform.is_macos then mods.meta && not mods.ctrl
              else mods.ctrl && not mods.meta)
-         && not (Lui_text_input.editable store focused) ->
+         && not editable ->
       handle (fun id _ ->
         let state = Hashtbl.find states id in
         let menu = match state.menu with
@@ -2390,7 +2431,7 @@ let handle_key store ~scale ~rect_of ~focused input =
   | Lui_window.Input.Key_down (Lui_window.Input.Other scancode, mods, false)
     when Lui_window.Input.char_of_scancode scancode = Some 'f'
          && mods.alt && not (mods.ctrl || mods.shift || mods.meta)
-         && (in_panel || not (Lui_text_input.editable store focused)) ->
+         && (in_panel || not editable) ->
       handle (fun id attrs ->
         let frame = rect_of id in
         toggle_panel id attrs (pdf_context scale frame) frame "search";
@@ -2590,10 +2631,8 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                        | Some ("auto-fit", _) ->
                            state.pending_wheel_scale <- None;
                            emit store id "pdf-scale" [ "\"scale\":\"auto\"" ]
-                       | Some ("next", _) when current_page < state.page_count ->
-                           emit_fields id attrs "pdf-page" [ "page", `Int (current_page + 1) ]
-                       | Some ("prev", _) when current_page > 1 ->
-                           emit_fields id attrs "pdf-page" [ "page", `Int (current_page - 1) ]
+                       | Some ("next", _) -> step_page id state attrs 1
+                       | Some ("prev", _) -> step_page id state attrs (-1)
                        | _ -> ())
                    else begin
                      state.menu <- None;

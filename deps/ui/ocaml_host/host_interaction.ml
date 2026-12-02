@@ -1,4 +1,9 @@
 (* Interaction policy shared by the native loop and its regression tests. *)
+let handle_key_or_default input ~handle_key ~handle_default =
+  match input with
+  | Lui_window.Input.Key_down _ when handle_key input -> true
+  | _ -> handle_default input
+
 let context_anchor store menu pointer =
   if menu <> 0 && Lui_store.kind store menu = "context-menu" then Some pointer
   else None

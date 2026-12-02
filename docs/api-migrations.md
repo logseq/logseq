@@ -164,6 +164,23 @@ go to the earlier page. For example, a page with 60% of its height and 40% of
 its width visible ranks below a page with 30% of its height and all its width
 visible.
 
+The native PDF viewer respects the saved Next Page and Previous Page shortcuts,
+including disabled bindings. The defaults are Alt+N and Alt+P (Option+N and
+Option+P on macOS). Shortcuts use the same page navigation as the Next and
+Previous buttons, starting from the page shown in the pager. For example,
+Alt+N on page 2 of 3 requests page 3. At the first or last page, the shortcut
+preserves the current page if there is no adjacent page in that direction.
+Editable fields and active modal dialogs keep keyboard input.
+A PDF shortcut prefix can also begin a global shortcut. With Next Page
+bound to `g PageDown`, `g h` can still navigate Home. A completed PDF
+shortcut takes precedence over the All Pages scroll default. For example,
+a PDF Next Page binding of PageDown turns the page with an All Pages cell
+focused. Holding the key repeats the PDF action and keeps keyboard input
+with the PDF at the document boundary. Unbound PageDown can scroll the table.
+Native PDF shortcut chords allow less than 1.5 seconds between strokes,
+matching the hosted viewer. A repeated keydown can complete a chord such as
+`n n` within that window.
+
 Ctrl-wheel or Command-wheel over the PDF zooms around the pointer,
 clamped by the scroll boundaries. The host reports the resulting numeric
 scale through the existing `pdf-scale` event. Ordinary wheel input scrolls.

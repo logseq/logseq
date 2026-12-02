@@ -2548,6 +2548,137 @@ let test_display_math () =
     (before.x +. before.w <= math.x && math.x +. math.w <= after.x
      && before.w >= 47. && after.w >= 47.)
 
+let check_pdf_page_shortcuts () =
+  let module Pdf = Host_pdf_viewer in
+  let module Input = Lui_window.Input in
+  let store = Lui_store.create () and ui = Lui_window.Ui.create () in
+  let id = 2 and dialog = 3 and table = 4 in
+  List.iter (Lui_store.apply_op store)
+    [ CreateNode (1, Column)
+    ; CreateExtension (id, "logseq-pdf", "")
+    ; InsertChild (1, id, 0)
+    ; CreateNode (table, Scroll)
+    ; InsertChild (1, table, 1)
+    ; SetExtensionProp (id, "attrs",
+        StringValue {|{"path":"page-shortcuts.pdf","instance":"shortcuts-test","page":"1"}|}) ];
+  let attrs = Option.get (Pdf.attrs_of store id) in
+  let state = { (Pdf.state_for id attrs) with page_count = 3 } in
+  Hashtbl.replace Pdf.states id state;
+  let name = "pdf-page" in
+  let listeners = Hashtbl.find_opt Platform.window_listeners name in
+  let saved_shortcuts = Ui_services.storage_get "ls-shortcuts" in
+  let pages = ref [] in
+  let global_command = ref false and table_scrolls = ref 0 in
+  let saved_global_chord = !Editor_keys.chord_seq
+  and saved_global_chord_time = !Editor_keys.chord_ms in
+  Platform.add_event_listener name (fun payload ->
+    pages := (match payload with
+      | Js.Json.JObject fields -> List.assoc_opt "page" fields
+      | _ -> None) :: !pages);
+  let press ?(repeat = false) scancode key_name modifiers =
+    pages := [];
+    global_command := false;
+    let key = Input.key_of_sdl_scancode scancode in
+    let input = Input.Key_down (key, Native_window.mods_of_keymod modifiers, repeat) in
+    let handle_key = Pdf.handle_key store ~ui ~scale:1. ~key_name
+      ~rect_of:(fun _ -> Lui_scene.rect 0. 0. 640. 640.) in
+    let handle_default = function
+      | Input.Key_down (Input.Page_down, _, _) when Lui_window.Ui.focused ui = table ->
+          incr table_scrolls;
+          true
+      | _ -> false in
+    let handled = Host_interaction.handle_key_or_default input ~handle_key ~handle_default in
+    if not handled then begin
+      let event = Ui_dom_native.ev_of (Js.Json.JObject ["key", Js.Json.JString key_name]) in
+      Editor_keys.on_global_key
+        { event with default_prevented = false;
+          alt = modifiers <> 0;
+          prevent_default = (fun () -> global_command := true);
+          stop_immediate = (fun () -> ()) }
+    end;
+    Host.drain ();
+    handled, !pages
+  in
+  let set_shortcuts value =
+    Ui_services.storage_set "ls-shortcuts" value;
+    Keymap_data.reload_shortcuts ()
+  in
+  let no_page = false, [] in
+  let next_page = true, [Some (Js.Json.JNumber 2.)] in
+  let alt = 0x0100 in
+  let press_letter letter = press (Char.code letter - Char.code 'a' + 4) (String.make 1 letter) in
+  Fun.protect ~finally:(fun () ->
+    Hashtbl.remove Pdf.states id;
+    Editor_keys.chord_seq := saved_global_chord;
+    Editor_keys.chord_ms := saved_global_chord_time;
+    (match listeners with
+     | Some callbacks -> Hashtbl.replace Platform.window_listeners name callbacks
+     | None -> Hashtbl.remove Platform.window_listeners name);
+    (match saved_shortcuts with
+     | Some value -> Ui_services.storage_set "ls-shortcuts" value
+     | None -> Ui_services.storage_remove "ls-shortcuts");
+    Keymap_data.reload_shortcuts ()) (fun () ->
+    set_shortcuts {|{:pdf/next-page ["alt+j" "g pagedown"] :pdf/previous-page false}|};
+    let original = press_letter 'n' alt in
+    let replacement = press_letter 'j' alt in
+    let first_stroke = press_letter 'g' 0 in
+    let second_stroke = press 78 "PageDown" 0 in
+    ignore (press_letter 'h' 0);
+    let orphan_h = !global_command in
+    ignore (press_letter 'g' 0);
+    ignore (press_letter 'h' 0);
+    let go_home = !global_command in
+    state.scroll_page <- Some 2;
+    let disabled = press_letter 'p' alt in
+    state.scroll_page <- None;
+    set_shortcuts "{}";
+    let default = press_letter 'n' alt in
+    Lui_window.Ui.set_focused ui store table;
+    let unbound_pagedown = press 78 "PageDown" 0 in
+    set_shortcuts {|{:pdf/next-page ["pagedown"]}|};
+    let bound_pagedown = press 78 "PageDown" 0 in
+    let table_scrolls_after_tap = !table_scrolls in
+    state.scroll_page <- Some 2;
+    let repeated_pagedown = press ~repeat:true 78 "PageDown" 0 in
+    state.scroll_page <- Some 3;
+    let repeated_at_end = press ~repeat:true 78 "PageDown" 0 in
+    let table_scrolls = !table_scrolls in
+    let chord_timeout =
+      set_shortcuts {|{:pdf/next-page ["n n"]}|};
+      state.scroll_page <- Some 1;
+      let first_stroke = press_letter 'n' 0 in
+      state.page_keys.time <- Ui_services.time_now () -. 1200.;
+      let second_stroke = press ~repeat:true 17 "n" 0 in
+      Keymap_data.reset_chord state.page_keys;
+      state.scroll_page <- Some 1;
+      let first_tap = press_letter 'n' 0 in
+      state.page_keys.time <- Ui_services.time_now () -. 1800.;
+      let expired = press_letter 'n' 0 in
+      let fresh = press_letter 'n' 0 in
+      first_stroke = no_page && second_stroke = next_page
+      && first_tap = no_page && expired = no_page && fresh = next_page
+    in
+    set_shortcuts "{}";
+    List.iter (Lui_store.apply_op store)
+      [CreateNode (dialog, Dialog); InsertChild (1, dialog, 1)];
+    let under_dialog = press_letter 'n' alt in
+    let failures = List.filter_map (fun (message, passed) ->
+        if passed then None else Some message)
+      [ "PDF page shortcuts must follow the effective binding",
+        original = no_page && replacement = next_page && disabled = no_page
+        && second_stroke = next_page && default = next_page
+      ; "A PDF prefix must reach Go Home and a completed PDF chord must clear it",
+        first_stroke = no_page && go_home && not orphan_h
+      ; "PDF chords should match within 1500 ms and restart after expiration", chord_timeout
+      ; "Focused All Pages should scroll only when no PDF shortcut handles PageDown",
+        unbound_pagedown = (true, []) && bound_pagedown = next_page && table_scrolls_after_tap = 1
+      ; "Held PDF Next should page through the document without scrolling the table",
+        repeated_pagedown = (true, [Some (Js.Json.JNumber 3.)])
+        && repeated_at_end = (true, []) && table_scrolls = table_scrolls_after_tap
+      ; "A modal must prevent PDF page navigation behind it", under_dialog = no_page ]
+    in
+    check (String.concat "\n" failures) (failures = []))
+
 let () = with_test_entry (fun () ->
   Platform.install_ui_services ~paints_caret:true ~assert_owner:Native_embed.assert_entry_owner
     ~request_flush:Runtime.flush
@@ -2625,6 +2756,7 @@ let () = with_test_entry (fun () ->
   check_unknown_macro_title_hit ();
   check_display_math_prose_hits ();
   test_published_url_refresh ();
+  check_pdf_page_shortcuts ();
   reset_view_state ();
   test_display_math ();
   let zotero_config =
