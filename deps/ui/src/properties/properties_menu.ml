@@ -539,6 +539,10 @@ let choices_pane_view m ~set_pane ~close : t =
        Js.Promise.resolve ())
   in
   refetch ();
+  let default_choice_id =
+    Option.bind (D.getf (prop_entity m) "logseq.property/default-value")
+      D.entity_id_of
+  in
   (* per-choice settings submenu (cljs "More settings" popover):
      edit, set-as-default, tag scoping, delete *)
   let choice_children choice =
@@ -561,13 +565,18 @@ let choices_pane_view m ~set_pane ~close : t =
     ]
     @ (match prop_type m, scoped_elsewhere, prop_uuid m, cid with
        | ("default" | "number"), false, Some pu, Some cid ->
+           let is_default = default_choice_id = Some cid in
            [ Ui_components.dropdown_menu_item ~text:(I18n.t "property/set-default-choice")
+               ~checked:is_default ~selection_placement:`leading
                ~on_press:(fun _ ->
-                 ignore
-                   (D.set_block_property ~block_uuid:pu
-                      ~ident:"logseq.property/default-value"
-                      ~value:(W.Int cid));
-                 S.refresh_all ();
+                 let ident = "logseq.property/default-value" in
+                 let write =
+                   if is_default then D.remove_block_property ~block_uuid:pu ~ident
+                   else D.set_block_property ~block_uuid:pu ~ident ~value:(W.Int cid)
+                 in
+                 ignore (Worker_client.recover_validation_error (fun message ->
+                   S.toast_error message;
+                   Js.Promise.resolve W.Nil) write);
                  close ())
                []
            ]
