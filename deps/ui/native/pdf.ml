@@ -28,6 +28,11 @@ let toolbar_actions =
   ; "search", "pdf/search"
   ]
 
+let toolbar_action_identifier name = "native-pdf-action-" ^ name
+
+let is_toolbar_action_identifier id =
+  List.exists (fun (name, _) -> toolbar_action_identifier name = id) toolbar_actions
+
 type finder = {
   draft : string;
   match_case : bool;
@@ -1045,7 +1050,7 @@ let toolbar_button source (name, label_key) =
               ~value:(reactive (inset fst) source)
               (Ui_parts.float_prop Lui_protocol.InsetRight
                  ~value:(reactive (inset snd) source)
-                 (button ~key:name ~accessibility_identifier:("native-pdf-action-" ^ name)
+                 (button ~key:name ~accessibility_identifier:(toolbar_action_identifier name)
                     ~text:"" ~variant:`ghost ~label ~width:toolbar_button_size
                     ~height:toolbar_button_size ~padding:0 ~border_width:0
                     ~corner_radius:6 ~background:"transparent"
