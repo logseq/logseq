@@ -408,7 +408,7 @@ let perf_mark name t0 =
   if Lazy.force perf_log
   then Printf.eprintf "[perf] %s %.1fms\n%!" name (perf_ms () -. t0)
 
-let initialize_unlocked platform_code host_code (payload : string) =
+let initialize_unlocked ?prefers_dark platform_code host_code (payload : string) =
   let fields =
     match Yojson.Safe.from_string payload with
     | `Assoc fields -> List.sort (fun (a, _) (b, _) -> String.compare a b) fields
@@ -427,6 +427,7 @@ let initialize_unlocked platform_code host_code (payload : string) =
           "Native startup requires boolean paintsCaret and, only for SwiftUI, sharedVirtualViewportVersion=1"
   in
   Printexc.record_backtrace true;
+  Option.iter Host.set_dark prefers_dark;
   Daemon_client.start_prewarm ();
   Platform.install_ui_services ~paints_caret ~assert_owner:assert_entry_owner ~request_flush:Runtime.flush ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
   (match (I18n.init ()).Js.Promise.state with
@@ -562,8 +563,9 @@ let initialize_unlocked platform_code host_code (payload : string) =
   perf_mark "init.boot" t2;
   take_patches ()
 
-let initialize platform_code host_code payload =
-  with_entry_lock (fun () -> initialize_unlocked platform_code host_code payload)
+let initialize ?prefers_dark platform_code host_code payload =
+  with_entry_lock (fun () ->
+    initialize_unlocked ?prefers_dark platform_code host_code payload)
 
 (* NOTE: never Queue.clear pending_batches at entry — a systhread yield
    inside drain/dispatch (blocking daemon IO) can let another entry emit
@@ -794,6 +796,14 @@ let rec prepare_window_close () =
 
 let enqueue_platform_event name payload =
   Host.enqueue (fun () -> Platform.emit_event name payload)
+
+let enqueue_system_appearance dark =
+  Host.enqueue (fun () ->
+    if Host.prefers_dark () <> dark then begin
+      Host.set_dark dark;
+      if Ui_services.theme_mode () = "system" then
+        Settings_view.apply_theme_dom (if dark then "dark" else "light")
+    end)
 
 let platform_event payload =
   (* Swift -> OCaml event channel (window resize, appearance change,

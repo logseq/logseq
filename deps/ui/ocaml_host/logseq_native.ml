@@ -1070,6 +1070,17 @@ let () =
    else [bundled; in_tree; Filename.concat (Sys.getcwd ()) "deps/ui/assets/fonts"])
   |> List.filter Sys.file_exists
   |> Host_platform.register_font_directories;
+  let linux = Host_platform.platform_code = 4 in
+  let sdl_prefers_dark () =
+    Sdl3.Sdl.SystemTheme.get () = Sdl3.Sdl.system_theme_dark
+  in
+  let init_sdl () = sdl_ok (Sdl.init Sdl.Init.(video + events)) in
+  let prefers_dark =
+    if linux then begin
+      init_sdl ();
+      Some (sdl_prefers_dark ())
+    end else None
+  in
   (* The embedded app's bootstrap (~70ms) is pure OCaml work — it
      touches no SDL/Metal state. Run it on a spare domain while this
      thread does window + renderer setup; joined below right before
@@ -1081,13 +1092,14 @@ let () =
     Domain.spawn
       (fun () ->
         Virt_list.enable_table_windows ();
-        Native_embed.initialize Host_platform.platform_code 0 {|{"paintsCaret":true}|})
+        Native_embed.initialize ?prefers_dark Host_platform.platform_code 0
+          {|{"paintsCaret":true}|})
   in
   if Sys.win32 && Sys.getenv_opt "SDL_IME_IMPLEMENTED_UI" = None then
     (* Request SDL preedit events for the self-drawn editor and let Windows
        display its candidate list. SDL reads the hint during initialization. *)
     sdl_ok (Sdl3.Sdl.Hint.set "SDL_IME_IMPLEMENTED_UI" "composition");
-  sdl_ok (Sdl.init Sdl.Init.(video + events));
+  if not linux then init_sdl ();
   Daemon_client.boot_mark "sdl init";
   sdl_ok (Sdl.gl_set_attribute Sdl.Gl.context_major_version 3);
   sdl_ok (Sdl.gl_set_attribute Sdl.Gl.context_minor_version 3);
@@ -4088,6 +4100,8 @@ let () =
         component_input := false;
         let event = Sdl.Event.value e in
         (match event.kind with
+         | Sdl.Event.Other kind when linux && kind = Sdl3.Sdl.event_system_theme_changed ->
+           Native_embed.enqueue_system_appearance (sdl_prefers_dark ())
          | Sdl.Event.Window ((Focus_lost | Hidden | Minimized), _, _)
            when event.window_id = Sdl.get_window_id !win ->
            if Host_media.cancel_scrub store then begin

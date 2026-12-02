@@ -1,5 +1,13 @@
 # Plugin API Migrations
 
+## Linux native system appearance
+
+On the Linux SDL host, System mode follows the desktop color scheme on
+startup and as it changes. If SDL reports no preference, System uses Light.
+Explicit Light and Dark selections override the desktop preference.
+For example, switching the desktop from Light to Dark with System selected
+applies the dark palette to the open window.
+
 ## Wayland native clipboard
 
 On native Wayland, the SDL host reads and writes text and block clipboard
