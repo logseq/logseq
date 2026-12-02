@@ -125,6 +125,30 @@ let block_row ~state ~library ~source : t =
     own (Signal.cutoff ( = ) (own (Signal.map2
       (fun row selection -> selection_inset (block_of_row row) selection)
       source (S.selection_sig ())))) in
+  let native_controls = Ui_services.env_native_block_controls () in
+  let guide_props =
+    [ Ui_components.Prop.position `absolute
+    ; Ui_components.Prop.inset_top 0.
+    ; Ui_components.Prop.inset_bottom 0. ]
+  in
+  let rail_props =
+    Ui_components.Prop.inset_left 0. :: guide_props
+    @ (if native_controls then
+         [ Ui_components.Prop.cursor `pointer
+         ; Ui_components.Prop.opacity 0.6
+         ; Ui_components.Prop.hover_background
+             "var(--lx-gray-10, var(--ls-primary-text-color))"
+         ; Ui_components.Prop.hover_opacity 0.7
+         ; Ui_components.Prop.pressed_opacity 1. ]
+       else [Ui_components.Prop.z_index 1])
+  in
+  (* Native stacking compares siblings. Raise the guide because the rail
+     overlaps the nested block's left edge. *)
+  let guide_props =
+    if native_controls then Ui_components.Prop.z_index 1 :: guide_props
+    else guide_props
+  in
+  let rail_radius = if native_controls then Some 2 else None in
   (Ui_parts.int_prop Lui_protocol.PaddingLeft ~value:(reactive indent source)
   (Ui_components.with_props [Ui_components.Prop.position `relative]
     (column ~key:(P.key (P.Block initial)) ~min_width:0 ~margin_left:(-20)
@@ -148,10 +172,7 @@ let block_row ~state ~library ~source : t =
         (keyed ~source:(reactive (fun row -> guides ~library (block_of_row row)) source)
           ~key:guide_key ~cmp:String.compare
           ~mount:(fun guide ->
-            Ui_components.with_props
-              [ Ui_components.Prop.position `absolute
-              ; Ui_components.Prop.inset_top 0.
-              ; Ui_components.Prop.inset_bottom 0. ]
+            Ui_components.with_props guide_props
               (Ui_parts.float_prop Lui_protocol.InsetLeft
                 ~value:(reactive (fun guide -> float_of_int (guide.inset - 2)) guide)
                 (box ~key:(guide_key (Signal.get guide)) ~width:4
@@ -167,13 +188,8 @@ let block_row ~state ~library ~source : t =
                         (box ~key:"guide-line" ~width:1
                           ~style_class:"block-children-indent-guide"
                           ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" []))
-                  ; Ui_components.with_props
-                      [ Ui_components.Prop.position `absolute
-                      ; Ui_components.Prop.inset_top 0.
-                      ; Ui_components.Prop.inset_bottom 0.
-                      ; Ui_components.Prop.inset_left 0.
-                      ; Ui_components.Prop.z_index 1 ]
-                      (box ~key:"guide-rail" ~width:4
+                  ; Ui_components.with_props rail_props
+                      (box ~key:"guide-rail" ~width:4 ?corner_radius:rail_radius
                         ~style_class:"block-children-left-border"
                         ~data_attrs:(reactive (fun guide ->
                           ("data-cid", guide.ancestor.ancestor_scope) ::
