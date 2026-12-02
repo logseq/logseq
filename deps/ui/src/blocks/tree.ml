@@ -323,7 +323,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
       (fun c ->
         "rotating-arrow"
         ^ if c then " collapsed" else " not-collapsed")
-      (box ~key:("ra-" ^ uuid)
+      (box ~key:("ra-" ^ uuid) ~foreground:"var(--ls-primary-text-color)"
          [ (* the web rotates .not-collapsed 90° — style-less
               backends have no element transform, so they swap
               in the pre-rotated svg *)
