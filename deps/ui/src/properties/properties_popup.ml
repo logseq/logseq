@@ -52,6 +52,7 @@ let virtual_anchor_for_id identifier =
    "ui__popover-content", "ls-property-dropdown"). Returns the
    view-overlay key. *)
 let open_at_key ~key ?(role = `dialog) ?(cls = "") ?width ?padding ?anchor_source
+    ?anchor_owner
     ?(anchor_alignment = `start) ?(fill_available = false)
     ?anchor_offset:anchor_offset_override
     ?anchor_alignment_offset:anchor_alignment_offset_override
@@ -84,6 +85,11 @@ let open_at_key ~key ?(role = `dialog) ?(cls = "") ?width ?padding ?anchor_sourc
       ~transition:Ui_components.popover_transition
       ~on_dismiss:(fun _ -> S.remove_view_overlay key)
       [ content ])
+  in
+  let view =
+    match anchor_owner with
+    | Some owner -> Ui_parts.string_prop Lui_protocol.AnchorTarget ~value:owner view
+    | None -> view
   in
   if not (S.push_view_overlay_ctxfree ~key ~view ~on_escape:(fun () -> ()))
   then
@@ -136,9 +142,17 @@ let open_from_anchor ?role ?(cls = "") ?width ?padding ?(freeze_anchor = false) 
         if right || anchor_alignment = `center then x, y, w, h
         else virtual_anchor_rect (x, y, w, h)
       in
-      let anchor_source =
-        if freeze_anchor || not right then Some (Rect {x; y; width = w; height = h})
-        else Option.map (fun identifier -> Target identifier) anchor_target in
+      let anchor_source, anchor_owner =
+        if freeze_anchor || not right then
+          (* Keep snapshot placement while including portaled controls in
+             the modal scope of the element that opened them. *)
+          let owner =
+            if Option.is_some (anchor.Ui_services.closest "[data-dismiss-on-backdrop]")
+            then anchor_target else None
+          in
+          Some (Rect {x; y; width = w; height = h}), owner
+        else Option.map (fun identifier -> Target identifier) anchor_target, None
+      in
       let x, y =
         if right then
           x +. w +. anchor_alignment_offset, y +. anchor_offset
@@ -146,7 +160,7 @@ let open_from_anchor ?role ?(cls = "") ?width ?padding ?(freeze_anchor = false) 
           x +. anchor_alignment_offset, y +. h +. anchor_offset
       in
       open_at_key ~key ?role ~cls ?width ?padding ~anchor_alignment ?fill_available
-        ?anchor_source ~anchor_offset
+        ?anchor_source ?anchor_owner ~anchor_offset
         ~anchor_alignment_offset ~right ~x ~y content);
   key
 

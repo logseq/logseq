@@ -51,7 +51,9 @@ type docinfo =
   ; di_text : string
   }
 
-type layer = Named of string | Confirm | Prompt | Pdf_asset | Ui_request | Docinfo
+type tag = { uuid : string; db_id : int; title : string }
+
+type layer = Named of string | Confirm | Prompt | Pdf_asset | Ui_request | Docinfo | Tag
 
 type t =
   { order : layer list (* bottom..top *)
@@ -61,11 +63,12 @@ type t =
   ; pdf_asset : pdf_asset_form option
   ; ui_request : ui_request option
   ; docinfo : docinfo option
+  ; tag : tag option
   }
 
 let initial =
   { order = []; dialogs = []; confirm = None; prompt = None; pdf_asset = None
-  ; ui_request = None; docinfo = None }
+  ; ui_request = None; docinfo = None; tag = None }
 
 include State_cell.Make (struct
   type nonrec t = t
@@ -81,7 +84,8 @@ let sync_layers (d : t) =
       | Prompt -> Option.is_some d.prompt
       | Pdf_asset -> Option.is_some d.pdf_asset
       | Ui_request -> Option.is_some d.ui_request
-      | Docinfo -> Option.is_some d.docinfo) d.order }
+      | Docinfo -> Option.is_some d.docinfo
+      | Tag -> Option.is_some d.tag) d.order }
 
 let push_layer layer order = List.filter (( <> ) layer) order @ [ layer ]
 
@@ -92,7 +96,7 @@ let focus_returns : (layer * Ui_services.el option) list ref = ref []
 let has_layer (d : t) =
   d.dialogs <> [] || Option.is_some d.confirm
   || Option.is_some d.prompt || Option.is_some d.ui_request
-  || Option.is_some d.docinfo || Option.is_some d.pdf_asset
+  || Option.is_some d.docinfo || Option.is_some d.pdf_asset || Option.is_some d.tag
 
 let set ?(dismiss = true) f =
   let before = value () in
@@ -107,6 +111,9 @@ let set ?(dismiss = true) f =
     | _ -> None
   in
   focus_returns := List.filter (fun (layer, _) -> not (List.mem layer closed)) !focus_returns;
+  (* The tag dialog's property popups are mounted outside its view tree.
+     Retire them, including pending opens, at the dialog boundary. *)
+  if List.mem Tag opened || List.mem Tag closed then Properties_state.close_overlays ();
   if List.mem "settings" before.dialogs && not (List.mem "settings" next.dialogs)
   then Settings_state.deactivate ();
   Signal.set (state ()) next;
@@ -141,6 +148,7 @@ let close_top () =
       | Confirm :: _ -> { d with confirm = None }
       | Ui_request :: _ -> { d with ui_request = None }
       | Docinfo :: _ -> { d with docinfo = None }
+      | Tag :: _ -> { d with tag = None }
       | Named name :: _ -> { d with dialogs = List.filter (( <> ) name) d.dialogs }
       | [] -> d)
 
@@ -199,6 +207,12 @@ let open_docinfo di =
   set (fun d -> { d with docinfo = Some di; order = push_layer Docinfo d.order })
 
 let close_docinfo () = set (fun d -> { d with docinfo = None })
+
+let open_tag ~uuid ~db_id ~title =
+  set (fun d -> { d with tag = Some { uuid; db_id; title };
+    order = push_layer Tag d.order })
+
+let close_tag () = set (fun d -> { d with tag = None })
 
 let detail_field (ev : Ui_services.ev) key =
   Option.value (ev.Ui_services.detail key) ~default:""

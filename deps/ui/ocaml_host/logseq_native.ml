@@ -2934,6 +2934,30 @@ let () =
     | id :: _ -> id
     | [] -> dom_root ()
   in
+  (* Give backdrop presses to the active modal, even with a child popup
+     above it. The modal also owns the release so it cannot click through. *)
+  let backdrop_pressed = ref false in
+  let consume_backdrop_input = function
+    | Input.Button_down (x, y, Input.Left, _, _) when Ui.overlay_top ui <> 0 ->
+        let backdrop =
+          match Lui_overlay.top_scan ~modal_only:true ~fit_hidden:fit_child_hidden
+                  store ~open_menu:(Ui.open_menu ui) with
+          | Some (modal, _, _)
+            when Lui_query.data_attr store modal "data-dismiss-on-backdrop" = Some "true"
+                 && (match dom_hit_path ~x ~y () with
+                     | target :: _ -> not (Lui_query.in_scope store ~scope:modal target)
+                     | [] -> true) ->
+              Some modal
+          | _ -> None
+        in
+        backdrop_pressed := Option.is_some backdrop;
+        Option.iter (fun modal -> apply_action (Dispatch (Lui_protocol.Dismiss modal))) backdrop;
+        !backdrop_pressed
+    | Input.Button_up (_, _, Input.Left, _) when !backdrop_pressed ->
+        backdrop_pressed := false;
+        true
+    | _ -> false
+  in
   (* DOM `buttons` bitmask: 1 primary, 2 secondary, 4 auxiliary. SDL
      button numbers are 1 left, 2 middle, 3 right while DOM is 0 left,
      1 middle, 2 right — map through Input.mouse_button. *)
@@ -4075,17 +4099,21 @@ let () =
           let input = Input.Button_down (x, y, b, clicks, nomods) in
           note_input input;
           if b = Input.Left then Native_window.hold_pointer text_input true;
-          apply_actions (handle_input input);
-          on_dom_button_down ~x ~y ~btn:b
-            ~clicks ~mods:(Native_window.current_modifiers input_state)
+          if not (consume_backdrop_input input) then begin
+            apply_actions (handle_input input);
+            on_dom_button_down ~x ~y ~btn:b
+              ~clicks ~mods:(Native_window.current_modifiers input_state)
+          end
       | `bup (window_x, window_y, b) ->
           let x = window_to_layout window_x and y = window_to_layout window_y in
           let input = Input.Button_up (x, y, b, nomods) in
           note_input input;
           if b = Input.Left then Native_window.hold_pointer text_input false;
-          apply_actions (handle_input input);
-          on_dom_button_up ~x ~y ~btn:b
-            ~mods:(Native_window.current_modifiers input_state)
+          if not (consume_backdrop_input input) then begin
+            apply_actions (handle_input input);
+            on_dom_button_up ~x ~y ~btn:b
+              ~mods:(Native_window.current_modifiers input_state)
+          end
       | `wheel (dx, dy) ->
           let input = Input.Wheel (dx, dy) in
           note_input input;
@@ -4302,6 +4330,7 @@ let () =
            Option.iter (fun (_, scroll, _) -> set_window_thumb scroll None) !window_thumb;
            Host_requests.reset_editor_pointer editor_pointer;
            fold_press := None;
+           backdrop_pressed := false;
            (* A button-up outside the window never reaches us — release
               the text-input hold or wanted stays ignored forever. Window
               listeners use the same DOM blur contract as the web host to
@@ -4358,6 +4387,7 @@ let () =
              (handle_input (Input.Resize (w, h)))
          | Some (Input.Resize _) -> ()
          | Some _ when !component_input -> ()
+         | Some input when consume_backdrop_input input -> on_component_input ()
          | Some input ->
            let page_dir =
              match input with
