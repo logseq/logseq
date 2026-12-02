@@ -845,9 +845,6 @@ let configured_query ~(page : Model.page) query : t =
               (Option.value (ancestors parents) ~default:[]))
           (Signal.value breadcrumbs))
     else None in
-  let hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
-  let caret_hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
-  let disclosure_focused = Signal.state ctx.Lui_ui.ui_scheduler false in
   let collapse_timer = ref None in
   let clear_collapse_timer () =
     match !collapse_timer with
@@ -935,10 +932,6 @@ let configured_query ~(page : Model.page) query : t =
         []
   in
   let on_press _ = toggle_collapsed () in
-  let set_hover state value () =
-    Signal.set state value;
-    Runtime.flush ()
-  in
   let caret =
     Ui_components.with_props [ Ui_components.Prop.opacity 0.5 ]
       (button ~key:"query-disclosure" ~variant:`ghost ~text:"" ?label:title_label
@@ -948,22 +941,10 @@ let configured_query ~(page : Model.page) query : t =
          ~foreground:"var(--ls-primary-text-color)"
          ~style_class:"ls-foldable-title-control block-control"
          ~width:22 ~height:22 ~padding:2 ~margin_top:1 ~margin_left:(-27)
-         ~on_press:toggle_collapsed
-         ~on_pointer_enter:(set_hover caret_hovered true)
-         ~on_pointer_leave:(set_hover caret_hovered false)
-         [ Ui_parts.float_prop Lui_protocol.Opacity
-             ~value:(reactive
-                (fun heading caret focused collapsed ->
-                  if heading || caret || focused || collapsed then 1. else 0.)
-                (Signal.value hovered) (Signal.value caret_hovered)
-                (Signal.value disclosure_focused) collapsed_sig)
-             (box ~key:"ch" [ arrow ]) ])
+         ~on_press:toggle_collapsed [ box ~key:"ch" [ arrow ] ])
   in
   let header =
     row ~style_class:"ls-foldable-title content" ~cross:`center ~gap:4
-      ~on_pointer_enter:(set_hover hovered true)
-      ~on_pointer_leave:(set_hover hovered false)
-      ~on_focus_within:(fun focused -> set_hover disclosure_focused focused ())
       (* The gutter sits outside the heading hit area on native. Keep the
          press targets as siblings so a web click only toggles once. *)
       [ caret
