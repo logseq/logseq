@@ -940,9 +940,38 @@ let plugins_toolbar (ms : Model.t Signal.signal) : t =
 (* chrome.ml owns the #left-sidebar.cp__sidebar-left-layout shell +
    shade-mask + resizer; these pieces fill its .wrap skeleton *)
 
+let current_graph_context_menu st repo ~x ~y : t =
+  let close () = Sidebar_state.close_menu st in
+  dropdown_menu_view
+    (Ui_components.dropdown_menu ~key:"current-graph-context-menu"
+       ~target:(Menu_at (x, y)) ~min_width:240
+       ~on_dismiss:(fun _ -> close ())
+       [ Menu_item.dropdown_el ~key:"open-graph-folder"
+           ~label:(I18n.t "graph/open-folder-action")
+           ~icon:(Icons.name_ref "folder-pin")
+           ~on_click:(fun () ->
+             close ();
+             Daemon_client.open_graph_folder repo) ()
+       ; dropdown_menu_divider ~key:"graph-context-divider" []
+       ; Ui_components.dropdown_menu_item ~key:"delete-local-graph"
+           ~variant:`destructive ~text:(I18n.t "graph/delete-local-action")
+           ~icon:(Icons.name_ref "trash") ~disabled:(not (Graphs_ops.removable repo))
+           ~on_press:(fun () ->
+             close ();
+             Graphs_ops.ask_delete repo) [] ])
+
 (* cljs repo/graphs-selector: icon + graph display name + selector chevron *)
 let graphs_selector st (ms : Model.t Signal.signal) : t =
- Lui_elements.scoped (fun _ ->
+ Lui_elements.scoped (fun ctx ->
+  let context_target = Signal.state ctx.ui_scheduler None in
+  let open_context_menu (pointer : P.pointer_detail) =
+    let m = Runtime.model () in
+    match m.Model.repo with
+    | Some repo when List.mem repo m.Model.repos ->
+        Signal.set context_target (Some (repo, pointer.x, pointer.y));
+        Runtime.signal_set st.Sidebar_state.open_menu "repos-context"
+    | _ -> ()
+  in
   let name_of (m : Model.t) =
     match m.repo with
     | Some r ->
@@ -976,6 +1005,8 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
                    [ ("data-tooltip", ""); ("aria-haspopup", "menu")
                    ; ("aria-expanded", string_of_bool (menu = "repos")) ])
                    (Signal.value st.Sidebar_state.open_menu) ms)
+               ?on_context_menu:
+                 (if Ui_services.env_native_drag () then Some open_context_menu else None)
                ~on_press:(fun _ ->
                  (* the trigger is inside the popover layer's owned set,
                     so its presses never hit outside-dismiss — a plain
@@ -1014,6 +1045,14 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
                           (icon_ ~size:18 "selector") ])
         ; if_ ~test:(reactive (fun menu -> menu = "repos") (Signal.value st.Sidebar_state.open_menu))
             (repos_menu st ms)
+        ; reactive
+            (fun menu target (m : Model.t) ->
+              match menu, target with
+              | "repos-context", Some (repo, x, y)
+                when m.repo = Some repo && List.mem repo m.repos ->
+                  current_graph_context_menu st repo ~x ~y
+              | _ -> Logseq_el.nothing)
+            (Signal.value st.Sidebar_state.open_menu) (Signal.value context_target) ms
         ] ]))
 ;;
 
