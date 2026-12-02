@@ -228,7 +228,7 @@ let lp_menu st =
 (* cljs repo.cljs repos-dropdown-content: "Switch to:" header (only
    when >1 repo), the switch list minus the current graph, then the
    quick-actions footer. Remote rows render only for a logged-in user. *)
-let repos_menu_content st (m : Model.t) transfer remote_graphs : t =
+let repos_menu_content st refresh_button (m : Model.t) transfer remote_graphs : t =
   let cur = Option.value m.Model.repo ~default:"" in
   let by_seen a b =
     compare
@@ -295,7 +295,8 @@ let repos_menu_content st (m : Model.t) transfer remote_graphs : t =
                (row ~key:"hd" ~main:`space_between ~cross:`center
                   ~padding:8 ~opacity:0.5
                   [ Ui_components.with_props [Ui_components.Prop.padding_bottom 4]
-                      (text ~key:"h4" ~value:(I18n.t "graph.switch/prompt") []) ]))
+                      (text ~key:"h4" ~value:(I18n.t "graph.switch/prompt") [])
+                  ; if Rtc_flows.logged_in () then refresh_button else Logseq_el.nothing ]))
         ; (if n_repos <= 1 then Logseq_el.nothing
            else
              scroll ~key:"lst" ~orientation:`vertical ~max_height:320
@@ -317,6 +318,10 @@ let repos_menu_content st (m : Model.t) transfer remote_graphs : t =
                 (fun () -> Dialogs_state.open_ "new-graph")
             ; action "qa-imp" (I18n.t "import/notes") "database-import"
                 (fun () -> Ui_services.nav_set_hash "#/import")
+            ; if Ui_services.env_native_drag () then
+                action "qa-add-existing" (I18n.t "graph.add-existing/action") "folder-plus"
+                  (fun () -> Dialogs_state.open_ "add-existing-graph")
+              else Logseq_el.nothing
             ; action "qa-all" (I18n.t "graph/all-graphs") "layout-2" (fun () ->
                   Ui_services.nav_set_hash
                     (Runtime.nav_hash "#/graphs")) ]) ]
@@ -325,9 +330,31 @@ let repos_menu st (ms : Model.t Signal.signal) : t =
   Lui_elements.scoped (fun ctx ->
   let transfer = Graphs_ops.transfer_signal ~scheduler:ctx.ui_scheduler in
   let remote_graphs = Signal.state ctx.ui_scheduler !Graphs_ops.remote_graphs in
-  Ui_effect.task ~scope:ctx.ui_scope
-    (Subs_state.task_of_promise (Graphs_ops.list_remote_graphs ()))
-    ~ok:(Runtime.signal_set remote_graphs) ~error:ignore;
+  let refreshing = Signal.state ctx.ui_scheduler false in
+  let refreshing_signal = Signal.value refreshing in
+  let refresh () =
+    if not (Runtime.signal_get refreshing) then (
+      Runtime.signal_set refreshing true;
+      Ui_effect.task ~scope:ctx.ui_scope
+        (Subs_state.task_of_promise (Graphs_ops.list_remote_graphs ()))
+        ~ok:(fun graphs ->
+          Runtime.signal_set remote_graphs graphs;
+          Runtime.signal_set refreshing false)
+        ~error:(fun _ -> Runtime.signal_set refreshing false))
+  in
+  refresh ();
+  let refresh_label = I18n.t "graph/refresh-remote-graphs" in
+  let refresh_button =
+    Ui_components.button ~key:"refresh-remote-graphs" ~variant:`ghost ~size:`sm
+      ~width:24 ~height:24 ~padding:4 ~text:"" ~label:refresh_label ~tooltip:refresh_label
+      ~disabled:(reactive Fun.id refreshing_signal)
+      ~on_press:(fun _ -> refresh ())
+      [ reactive
+          (fun pending ->
+            if pending then spinner ~width:16 ~height:16 []
+            else icon_ "refresh")
+          refreshing_signal ]
+  in
   Ui_components.menu_surface (popover ~key:"repos-menu" ~target:(Anchor { side = `below; source = Parent;
                                                           align = `start; offset = 0.; align_offset = (-4.) })
     ~role:`menu ~min_width:300 ~max_width:400
@@ -335,7 +362,7 @@ let repos_menu st (ms : Model.t Signal.signal) : t =
     ~transition:Ui_components.popover_transition
     ~on_dismiss:(fun _ -> Sidebar_state.close_menu st)
     ~style_class:"ui__dropdown-menu-content repos-list"
-    [ reactive (repos_menu_content st) ms transfer (Signal.value remote_graphs) ]))
+    [ reactive (repos_menu_content st refresh_button) ms transfer (Signal.value remote_graphs) ]))
 
 let menu_host st =
  Lui_elements.scoped (fun _ ->
