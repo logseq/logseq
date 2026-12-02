@@ -3447,14 +3447,20 @@ let native_drag_event ~scope ~uuid ~content_left ~pending ~buttons ~x ~y =
   let base = Ui_services.dom_body () in
   let container = { base with Ui_services.attr =
       (fun name -> if name = "data-cid" then Some scope else None) } in
-  let content = { base with Ui_services.rect =
-      (fun () -> content_left, 0., 200., 24.);
+  let content = { base with Ui_services.attr =
+      (function "data-blockid" -> Some uuid | _ -> None);
+    rect = (fun () -> content_left, 0., 200., 24.);
+    rect_pending = (fun () -> !pending) } in
+  let nested_content = { base with Ui_services.attr =
+      (function "data-blockid" -> Some "nested-child" | _ -> None);
+    rect = (fun () -> 0., 0., 200., 24.);
     rect_pending = (fun () -> !pending) } in
   let row = { base with Ui_services.closest = (fun _ -> None);
     attr = (function "data-blockid" -> Some uuid | "data-editable" -> Some "true" | _ -> None);
     rect = (fun () -> if !pending then 0., 0., 0., 0. else 0., 0., 200., 24.);
     rect_pending = (fun () -> !pending);
-    query = (function ".block-content" -> Some content | _ -> None) } in
+    query = (function ".block-content" -> Some nested_content | _ -> None);
+    query_all = (function ".block-content" -> [ nested_content; content ] | _ -> []) } in
   let hit = { base with Ui_services.closest = (function
       | ".ls-block" | ".bullet-container" -> Some row
       | "[data-cid]" -> Some container

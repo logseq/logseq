@@ -2239,7 +2239,11 @@ let native_drag_target ev (src : S.drag_owner) =
         | Some t when A.can_drop_dragged_block src.S.uuid t ->
             let pending = el.Ui_services.rect_pending () in
             let row_left, top, width, height = el.Ui_services.rect () in
-            let content = el.Ui_services.query ".block-content" in
+            let content =
+              el.Ui_services.query_all ".block-content"
+              |> List.find_opt (fun content ->
+                   content.Ui_services.attr "data-blockid" = Some t)
+            in
             let content_pending =
               match content with
               | Some content -> content.Ui_services.rect_pending ()
