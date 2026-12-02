@@ -385,6 +385,12 @@ replace their target; for example, dropping an image onto a text block inserts
 the image after that block, while uploading without a block target appends it
 to the page. The wire shape is unchanged.
 
+## Linux animated GIF playback
+
+Local and HTTP(S) GIFs animate in native Linux image blocks when the system
+GdkPixbuf GIF loader is installed. A GIF with one frame or an animation above
+the native decoder limits displays its first frame.
+
 ## Keyboard-layout shortcut names
 
 Shortcut dispatch preserves valid letter/digit names from `KeyboardEvent.key`
