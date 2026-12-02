@@ -27,7 +27,7 @@ let category_ok cat pkg =
   | "themes" -> Plugin_host.jbool pkg "theme"
   | _ -> not (Plugin_host.jbool pkg "theme")
 
-let search_input ~key st : t = fun ctx parent ->
+let search_input ~key st : t = Lui_elements.scoped (fun ctx ->
   let focused = Signal.state ctx.Lui_ui.ui_scheduler false in
   (Ui_components.search_row ~key ~height:30 ~pad_left:29
     ~background:"var(--ls-primary-background-color)"
@@ -37,7 +37,7 @@ let search_input ~key st : t = fun ctx parent ->
     ~autofocus:true ~clear_label:(t "ui/close")
     ~placeholder:(t "plugin/search-plugin")
     ~text_signal:(Signal.value st)
-    ~on_text:(fun q -> Runtime.signal_set st q) ()) ctx parent
+    ~on_text:(fun q -> Runtime.signal_set st q) ()))
 
 (* cljs plugins.cljs category-tabs: "Plugins (n)" / "Themes (n)" —
    counts render only on the installed tab (marketplace passes nil).
@@ -68,10 +68,10 @@ let category_tabs ~key ~nums cat_st =
     ]
 
 let toolbar_menu ~picked ~key ~icon ~label ~items : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let opened = Signal.state ctx.ui_scheduler false in
   let close () = Runtime.signal_set opened false in
-  row ~key
+  (row ~key
     [ Ui_components.with_props [Ui_components.Prop.position `relative]
       (Ui_components.icon_button ~key:"trigger" ~variant:`ghost ~size:`icon
         ~width:30 ~height:28 ~min_width:30 ~min_height:28
@@ -89,9 +89,9 @@ let toolbar_menu ~picked ~key ~icon ~label ~items : t =
            (List.mapi (fun i (label, icon, checked, run) ->
               Menu_item.dropdown_el ~key:(string_of_int i) ~label ~icon:(`app icon)
                 ?checked ~on_click:(fun () -> close (); run ()) ()) items))
-    ] ctx parent
+    ]))
 
-let contribution : t = fun ctx parent ->
+let contribution : t = Lui_elements.scoped (fun ctx ->
   let width = Ui_services.viewport_width_signal ~scheduler:ctx.Lui_ui.ui_scheduler
     ~scope:ctx.ui_scope in
   (Ui_parts.string_prop Lui_protocol.DisplayValue
@@ -104,7 +104,7 @@ let contribution : t = fun ctx parent ->
        [link ~key:"contribute" ~url:"https://github.com/logseq/marketplace" ~target:`blank
         ~height:15 ~padding:0
         ~foreground:"var(--lx-gray-12, var(--rx-gray-12))"
-        ~text:(t "plugin/contribute") []]))) ctx parent
+        ~text:(t "plugin/contribute") []]))))
 
 let control_tabs ~key ~search_st ~cat_st ~nums toolbar =
   Ui_components.with_props [Ui_components.Prop.padding_bottom 12; Ui_components.Prop.position `relative]
@@ -162,9 +162,9 @@ let open_logs ~id ~name =
   Dialogs_state.open_ "plugin-logs"
 
 let logs_body (_ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   match !logs_plugin with
-  | None -> box [] ctx parent
+  | None -> Lui_elements.mount ctx ?parent (box [])
   | Some (id, name) ->
       let log = Signal.state ctx.ui_scheduler (Plugin_host.plugin_logs id) in
       let query = Signal.state ctx.ui_scheduler "" in
@@ -178,7 +178,7 @@ let logs_body (_ms : Model.t Signal.signal) : t =
         Printf.sprintf "[%02d:%02d:%02d] %s [%s] %s"
           time.hours time.minutes time.seconds
           (jstr entry "level") (jstr entry "tag") (jstr entry "message") in
-      column ~gap:12
+      Lui_elements.mount ctx ?parent (column ~gap:12
         [ heading ~level:`h1 ~font_size:"1.125rem" ~font_weight:600
             ~value:(t "plugin/logs-title" ^ " · " ^ name) []
         ; row ~gap:8 ~cross:`center
@@ -207,7 +207,7 @@ let logs_body (_ms : Model.t Signal.signal) : t =
                   ~value:(if filtered = [] then t "plugin/logs-empty"
                           else String.concat "\n" (List.map format_line filtered)) [])
                 (Signal.value log) (Signal.value query) (Signal.value level) ]
-        ] ctx parent
+        ]))
 
 let empty_item key =
   column ~key ~style_class:"ls-pl-empty" ~cross:`center ~gap:8
@@ -218,12 +218,12 @@ let empty_item key =
     ]
 
 let list_wrap ?(show_empty = true) ?padding_top ~key children : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let width = Ui_services.viewport_width_signal
     ~scheduler:ctx.Lui_ui.ui_scheduler ~scope:ctx.ui_scope in
   let height = Ui_services.viewport_height_signal
     ~scheduler:ctx.ui_scheduler ~scope:ctx.ui_scope in
-  Ui_components.with_props
+  (Ui_components.with_props
     ([ Ui_components.Prop.max_height_viewport 0.8
      ; Ui_components.Prop.overflow `auto ]
      @ Option.to_list (Option.map Ui_components.Prop.padding_top padding_top))
@@ -239,7 +239,7 @@ let list_wrap ?(show_empty = true) ?padding_top ~key children : t =
                 else if w >= 768. then 2 else 1) width)
               (grid ~key:(key ^ "-in")
                 ~style_class:"cp__plugins-item-lists-inner" ~columns:1
-                ~padding_horizontal:4 ~gap:12 children) ]))) ctx parent
+                ~padding_horizontal:4 ~gap:12 children) ])))))
 
 (* ---------- marketplace card ---------- *)
 
@@ -650,7 +650,7 @@ let market_panel ~key ~search ~cat ~search_st ~pkgs ~stats ~filter ~sort ~loadin
 (* ---------- page ---------- *)
 
 let body (_ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let owner = ctx.ui_scheduler in
   let tab = Signal.state owner "installed" in
   let mkt_search = Signal.state owner "" in
@@ -780,7 +780,7 @@ let body (_ms : Model.t Signal.signal) : t =
           ])
       (Plugin_host.dirty_value owner)
   in
-  node ctx parent
+  node)
 
 (* ---------- plugin settings view ----------
    cljs plugins.cljs :plugins-settings + plugins_settings.cljs
@@ -1038,7 +1038,7 @@ let open_settings ?(browse = false) id =
   Dialogs_state.open_ "plugin-settings"
 
 let settings_body (_ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let owner = ctx.ui_scheduler in
   let code_mode = Signal.state owner false in
   let pid_state = Signal.state owner !Plugin_host.open_settings_pid in
@@ -1110,4 +1110,4 @@ let settings_body (_ms : Model.t Signal.signal) : t =
                          body ]) ]))
       (Plugin_host.dirty_value owner) (Signal.value code_mode) (Signal.value pid_state)
   in
-  node ctx parent
+  node)

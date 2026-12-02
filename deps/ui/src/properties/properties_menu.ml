@@ -171,7 +171,7 @@ let submenu_row_enter coordinator row_submenu =
    pointer leaves either surface, while entering the trigger, submenu,
    or a nested popup cancels it. *)
 let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hover : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let open_ = Signal.state context.Lui_ui.ui_scheduler false in
   let keyboard_open = ref false in
   let id = submenu_id coordinator in
@@ -298,8 +298,7 @@ let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hove
             ~on_pointer_leave:(fun _ -> schedule_close ())
             ~on_dismiss:(fun _ -> set_open false)
             [ column ~gap:0 (items_of_hover hover) ])
-     ])
-    context parent
+     ]))
 
 (* ----- type sub-pane ----- *)
 
@@ -342,7 +341,7 @@ type menu_pane =
 (* cljs: the type is locked (forbid icon, no submenu) once the property
    has values *)
 let rec type_submenu coordinator m ~close : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let used = Signal.state context.Lui_ui.ui_scheduler false in
   ignore
     (let* values =
@@ -364,8 +363,7 @@ let rec type_submenu coordinator m ~close : t =
                  [ config_content ~icon_name:"letter-t" ?desc ~forbid:true
                      (I18n.t "property/type") ]))
        else type_sub_open coordinator m ~close ?desc ())
-     (Signal.value used))
-    context parent
+     (Signal.value used)))
 
 and type_sub_open coordinator m ~close ?desc () =
   config_sub ~coordinator ~icon_name:"letter-t" ~title:(I18n.t "property/type") ?desc
@@ -471,7 +469,7 @@ let delete_confirm_dialog context m ~close =
 (* title/desc form for name pane + choice editing *)
 let text_form_view ~title_v ~desc_v ~title_placeholder ~desc_placeholder
     on_save : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let title_st = Signal.state sched title_v in
   let desc_st = Signal.state sched desc_v in
@@ -500,8 +498,7 @@ let text_form_view ~title_v ~desc_v ~title_placeholder ~desc_placeholder
               if changed title desc then on_save title desc)
             []
         ]
-    ])
-    context parent
+    ]))
 
 let name_pane_view m ~close : t =
   let desc_v =
@@ -532,7 +529,7 @@ let name_pane_view m ~close : t =
 
 (* choices pane: scrollable list + add + per-choice edit *)
 let choices_pane_view m ~set_pane ~close : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let choices_st : W.t list Signal.state = Signal.state sched [] in
   let refetch () =
@@ -648,8 +645,7 @@ let choices_pane_view m ~set_pane ~close : t =
            (* the add form replaces the pane body *)
            Runtime.signal_set set_pane (MEditChoice (W.Map [])))
          []
-     ])
-    context parent
+     ]))
 
 let edit_choice_view m choice ~set_pane ~close : t =
   let is_add = D.entity_uuid_of choice = None in
@@ -686,7 +682,7 @@ let edit_choice_view m choice ~set_pane ~close : t =
         Runtime.signal_set set_pane MChoices))
 
 let node_tags_view m : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let scope = context.Lui_ui.ui_scope in
   let repo = Runtime.repo () in
@@ -741,7 +737,7 @@ let node_tags_view m : t =
                   save (fun () -> Js.Promise.resolve c))) (D.entity_uuid_of c)) values in
             Properties_select.view ~placeholder:(I18n.t "property/choose-tags")
               ~compact:true ~selected_keys:(Signal.value selected)
-              ~new_option:new_tag items) (Signal.value classes) ]) context parent
+              ~new_option:new_tag items) (Signal.value classes) ]))
 
 let supports_default_value m =
   List.mem (prop_type m) ["default"; "number"; "checkbox"]
@@ -750,7 +746,7 @@ let supports_default_value m =
   && prop_ident m <> "logseq.property/enable-history?"
 
 let multiple_values_item m ~close : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let many = D.row_many m.row in
   let used = Signal.state context.Lui_ui.ui_scheduler None in
   ignore (let* values = D.property_values ~property_ident:(prop_ident m)
@@ -777,11 +773,10 @@ let multiple_values_item m ~close : t =
              Dialogs_state.ask ~title:(I18n.t "property/multiple-values")
                ~desc:(I18n.t "property/multiple-values-confirm") ~on_confirm:save ()
            else save ())
-     [ config_content ~icon_name:"checks" ~toggle:many (I18n.t "property/multiple-values") ])
-    context parent
+     [ config_content ~icon_name:"checks" ~toggle:many (I18n.t "property/multiple-values") ]))
 
 let default_value_pane_view m ~close : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let editing = Signal.state sched false in
   let buffer = Signal.state sched "" in
@@ -807,8 +802,7 @@ let default_value_pane_view m ~close : t =
                   close ()
               | None -> ())
             [])
-     ])
-    context parent
+     ]))
 
 (* the config items of the main pane — shared by menu_view (in-tree
    anchor) and open_menu (element anchor); [context] is needed for the
@@ -852,7 +846,7 @@ let checkbox_mapping_item coordinator m ~close : t =
   (* cljs shui/select h-8 per state: trigger shows the mapped choice
      or the placeholder, choices open below it *)
   let select_for hover key state : t =
-   fun context parent ->
+   Lui_elements.scoped (fun context ->
     let open_ = Signal.state context.Lui_ui.ui_scheduler false in
     let current = List.find_opt (fun c -> state_of c = Some state) choices in
     (column ~key:("cbm-" ^ key) ~gap:8
@@ -885,8 +879,7 @@ let checkbox_mapping_item coordinator m ~close : t =
                              ~on_press:(fun _ -> pick state c) [])
                          choices) ])
            ]
-       ])
-      context parent
+       ]))
   in
   config_sub ~coordinator ~icon_name:"checkbox"
     ~title:(I18n.t "property/checkbox-state-mapping")
@@ -899,7 +892,7 @@ let checkbox_mapping_item coordinator m ~close : t =
 (* cljs: owner menu toggle adding the property to the owner's
    logseq.property/checkbox-display-properties *)
 let show_as_checkbox_item m ~close : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let checked = Signal.state context.Lui_ui.ui_scheduler false in
   let prop_id = D.entity_id_of (prop_entity m) in
   let ref_id w =
@@ -943,8 +936,7 @@ let show_as_checkbox_item m ~close : t =
                   close ()
               | None -> ())
             [ config_content ~icon_name:"checkbox" ~toggle:on title ]))
-     (Signal.value checked))
-    context parent
+     (Signal.value checked)))
 
 let main_items coordinator context m ~set_pane ~close =
   let plain_row item =
@@ -968,7 +960,7 @@ let main_items coordinator context m ~set_pane ~close =
            | None -> ())
          [ config_content ~icon_name:"eye-off" ~toggle:current label ])
   in
-  let sep k = Menu_item.separator ~key:("cfg-sep-" ^ k) ~mv:8 ~mh:0 in
+  let sep k = Menu_item.separator ~key:("cfg-sep-" ^ k) ~mv:8 ~mh:0 () in
   let name_description = Ui_components.with_props
     [Ui_components.Prop.font_size "0.75rem"; Ui_components.Prop.line_height "1rem";
      Ui_components.Prop.opacity 0.5]
@@ -1066,7 +1058,7 @@ let main_items coordinator context m ~set_pane ~close =
    items, the other panes swap in place. The signal lives inside the
    component so imperative openers need no ui_context *)
 let menu_body_view ~more_options ~with_title m ~close : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let pane = Signal.state context.Lui_ui.ui_scheduler MMain in
   let coordinator = submenu_coordinator () in
   let plain_row item =
@@ -1099,12 +1091,11 @@ let menu_body_view ~more_options ~with_title m ~close : t =
              | MDefaultValue -> default_value_pane_view m ~close
              | MNodeTags -> node_tags_view m)
           ])
-     (Signal.value pane))
-    context parent
+     (Signal.value pane)))
 
 let menu_view ~owner_uuid ~owner_id ~owner_is_tag ~owner_title ~refresh
     ~close row : t =
- fun context parent ->
+ Lui_elements.scoped (fun _ ->
   let has_owner = true in
   let m =
     { owner_uuid; owner_id; owner_is_tag; owner_title; has_owner; refresh; row }
@@ -1115,8 +1106,7 @@ let menu_view ~owner_uuid ~owner_id ~owner_is_tag ~owner_title ~refresh
      ~padding:Ui_components.property_menu_padding ~foreground:"inherit"
      ~transition:Ui_components.popover_transition
      ~on_dismiss:(fun _ -> close ())
-     [ menu_body_view ~more_options:[] ~with_title:false m ~close ])
-    context parent
+     [ menu_body_view ~more_options:[] ~with_title:false m ~close ]))
 
 (* Open the dropdown anchored to a clicked element (property-k) — the
    anchored-opener twin of menu_view: same body, positioned by the

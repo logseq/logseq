@@ -24,7 +24,7 @@ let toggle () =
     { Ui_services.fps = Unavailable; panel_open = !current.panel_open };
   publish ()
 
-let panel () : t = fun context parent ->
+let panel () : t = Lui_elements.scoped (fun context ->
   let state = Signal.state context.Lui_ui.ui_scheduler !current in
   let notify value = Signal.set state value in
   observer := Some notify;
@@ -33,7 +33,7 @@ let panel () : t = fun context parent ->
     | Some active when active == notify -> observer := None
     | _ -> ());
   let metric key value = text ~key ~font_size:"0.75rem" ~value [] in
-  box ~key:"metrics-root" ~display:`contents [ reactive (fun sample ->
+  (box ~key:"metrics-root" ~display:`contents [ reactive (fun sample ->
     if not sample.panel_open then box ~key:"metrics-closed" ~display:`contents []
     else column ~key:"metrics-panel" ~width:320 ~min_width:320 ~padding:12 ~gap:8
       ~accessibility_identifier:"native-performance-panel"
@@ -44,4 +44,4 @@ let panel () : t = fun context parent ->
           (float_of_int sample.heap_words *. float_of_int (Sys.word_size / 8) /. 1048576.))
       ; metric "ocaml-gc" (Printf.sprintf "(Dev) OCaml GC: minor %d / major %d"
           sample.minor_collections sample.major_collections) ])
-    (Signal.value state) ] context parent
+    (Signal.value state) ]))

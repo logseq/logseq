@@ -15,7 +15,7 @@ let opt_row st i label =
 (* the deck picker is a select trigger + anchored dropdown_menu —
    mounted = presented on every host; on_dismiss covers outside-tap *)
 let opts_box st =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   (reactive
     (fun (opts_open, decks) ->
       if not opts_open then spacer ~key:"opts-closed" []
@@ -26,14 +26,13 @@ let opts_box st =
                (fun i d -> opt_row st i d.Cards_state.deck_label)
                decks
         in
-        dropdown_menu_view (Ui_components.dropdown_menu ~key:"opts" ~anchor:`below ~anchor_alignment:`start
+        dropdown_menu_view (Ui_components.dropdown_menu ~key:"opts" ~target:(Menu_anchor {side=`below; align=`start; offset=0.})
           ~on_dismiss:(fun _ -> Cards_state.close_opts st)
           options))
     (Logseq_el.own ctx
        (Signal.map2 (fun a b -> (a, b))
           (Signal.value st.Cards_state.opts_open)
-          (Signal.value st.Cards_state.decks))))
-    ctx parent
+          (Signal.value st.Cards_state.decks)))))
 
 let selected_label sel decks =
   if sel < 0 then t_ "flashcard/all-cards"
@@ -128,7 +127,7 @@ let rating_btn st i (r, label_key, sc, style, hex) =
 
 (* the ⓘ descriptions popup — cljs rating-desc popup *)
 let info_btn st =
-  fun ctx parent ->
+  Lui_elements.scoped (fun _ ->
   (box ~key:"info-wrap"
      [ Ui_components.icon_button ~key:"info" ~variant:`ghost ~size:`sm
          ~padding_horizontal:0 ~height:16
@@ -152,8 +151,7 @@ let info_btn st =
                       ; text ~value:(t_ desc_key) [] ])
                   ratings))
          (Signal.value st.Cards_state.info_open)
-     ])
-    ctx parent
+     ]))
 
 let rating_buttons st =
   box ~key:"ratings" ~style_class:"ls-center" ~grow:1.
@@ -248,12 +246,12 @@ let rec card_view st b phase =
 (* the card subtree keyed on (eid, phase) — a fresh mount re-reads
    Render_inline.cloze_reveal_all for the new phase *)
 and keyed_card st b : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let item_sig =
     Logseq_el.own ctx
       (Signal.map (fun ph -> [ (b, ph) ]) (Signal.value st.Cards_state.phase))
   in
-  Lui_elements.keyed ~source:item_sig
+  (Lui_elements.keyed ~source:item_sig
     ~key:(fun (bb, ph) ->
       Printf.sprintf "%d-%s"
         (Option.value bb.Model.block_db_id ~default:0)
@@ -261,8 +259,7 @@ and keyed_card st b : t =
     ~cmp:String.compare
     ~mount:(fun item_sig ->
       Tree.block_row ~scope:"cards" ~editable:false ~library:false
-        (fst (Signal.get item_sig)))
-    ctx parent
+        (fst (Signal.get item_sig)))))
 
 let practice_again_btn st =
   Ui_components.button ~key:"again" ~variant:`outline ~size:`sm
@@ -272,7 +269,7 @@ let practice_again_btn st =
     []
 
 let cards_body st =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   (* each map level owns its upstream subscription on the shared cells *)
   let cp_sig =
     Logseq_el.own ctx
@@ -338,8 +335,7 @@ let cards_body st =
                       (Signal.value st.Cards_state.phase)
                       (Signal.value st.Cards_state.cur)))
                 (Logseq_el.own ctx
-                   (Signal.map2 (fun x y -> (x, y)) all_sig loading_sig)))))))
-    ctx parent
+                   (Signal.map2 (fun x y -> (x, y)) all_sig loading_sig))))))))
 
 (* cljs :modal/show-cards -> shui/dialog-open! {:id :srs :label
    :flashcards__cp} — scrim and dialog content are SIBLINGS here, like
@@ -349,7 +345,7 @@ let cards_body st =
    parent is a plain box — fragment can't be returned from a reactive
    branch (it has no parent to mount into). *)
 let modal st : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let viewport = Ui_services.viewport_height_signal
       ~scheduler:context.Lui_ui.ui_scheduler ~scope:context.ui_scope in
   (* The scrim mounts while the opening gesture is still in flight: its
@@ -363,7 +359,7 @@ let modal st : t =
      registered class dictionary makes the shell a window-sized layer
      and centers the content by flex alignment. On web the dialog kind
      portals itself out — the shell mounts empty there. *)
-  box ~key:"cards-shell" ~style_class:"cp__overlay-layer cp__dialog-shell"
+  (box ~key:"cards-shell" ~style_class:"cp__overlay-layer cp__dialog-shell"
     [ (* dialog kind owns scrim, centering, focus trap and
          outside/Escape dismiss; ls-dialog-flashcards keeps the
          per-dialog CSS hooks. The opening click's 400ms debounce
@@ -388,7 +384,7 @@ let modal st : t =
             ~label:(t_ "ui/close")
             ~on_press:(fun _ -> Cards_state.close st)
         ]
-    ] context parent
+    ]))
 
 let render (ms : Model.t Signal.signal) : t =
   let st = Cards_state.init ms in

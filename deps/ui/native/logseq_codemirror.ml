@@ -582,7 +582,7 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
           selection = { anchor = snapshot.anchor; head = snapshot.head } })
     ; propose = (fun { previous_text; edit; selection = { anchor; head }; source } ->
         let before = (Textarea.snapshot editor).text in
-        let edit = Option.map (fun { Ui.from_; to_; insert } ->
+        let edit = Option.map (fun { Lui_event_payloads.from_; to_; insert } ->
             { Textarea.from = from_; to_; insert }) edit in
         ignore (Textarea.propose editor ~revision:!revision ~previous_text
             ?edit ~source ~anchor ~head ());
@@ -773,7 +773,7 @@ let mount_editor context node ~uuid ~lang ~value ~read_only ~publish ~mirror_sou
 let extension_cm ?key ?(uuid = "") ?(lang = "") ?(value = "")
     ?(read_only = false) ?(source_role = "block") ?(id = "")
     ?(style_class = "") ?on_event () : Lui_elements.t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   let node = Lui_ui.extension context identifier in
   Option.iter (Lui_ui.key context node) key;
   Lui_ui.extension_property context node "uuid" (StringValue uuid);
@@ -806,15 +806,15 @@ let extension_cm ?key ?(uuid = "") ?(lang = "") ?(value = "")
   (match parent with
    | Some p -> Lui_ui.append context p node
    | None -> ());
-  node
+  node)
 
 let cm ?key ?(uuid = "") ?(lang = "") ?(value = "") ?(read_only = false)
     ?(source_role = "block") ?(id = "") ?(style_class = "") ?on_event ()
     : Lui_elements.t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   if source_role <> "block" then
-    extension_cm ?key ~uuid ~lang ~value ~read_only ~source_role ~id
-      ~style_class ?on_event () context parent
+    Lui_elements.mount context ?parent (extension_cm ?key ~uuid ~lang ~value ~read_only ~source_role ~id
+      ~style_class ?on_event ())
   else
     let native = Lui_ui.host context = GenericHost in
     let source = Signal.state context.Lui_ui.ui_scheduler value in
@@ -847,7 +847,7 @@ let cm ?key ?(uuid = "") ?(lang = "") ?(value = "") ?(read_only = false)
     in
     match parent with
     | Some p ->
-        let node = editor context (Some p) in
+        let node = Lui_elements.mount context ?parent:(Some p) editor in
         if native then begin
           Lui_ui.focus_shadow context node "none";
           Lui_ui.font_family context node "Fira Code, Monaco, Menlo, Consolas, monospace";
@@ -869,7 +869,7 @@ let cm ?key ?(uuid = "") ?(lang = "") ?(value = "") ?(read_only = false)
                 Render_calc.output_el source)
               (Signal.value source)
           in
-          ignore (output context (Some p))
+          ignore (Lui_elements.mount context ?parent:(Some p) output)
         end;
         p
-    | None -> invalid_arg "logseq-codemirror block surface requires a parent"
+    | None -> invalid_arg "logseq-codemirror block surface requires a parent")

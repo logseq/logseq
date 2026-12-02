@@ -511,9 +511,8 @@ let asset_img uuid (b : Model.block) file : t =
     []
 
 let lightbox_trigger uuid b file : t =
- fun context parent ->
-  let node = row ~key:("asset-press-" ^ uuid) [asset_img uuid b file]
-      context parent in
+ Lui_elements.custom (fun context parent ->
+  let node = Lui_elements.mount context ?parent (row ~key:("asset-press-" ^ uuid) [asset_img uuid b file]) in
   let attr = "data-asset-lightbox-trigger" in
   let occurrence = string_of_int node in
   let on_press _ =
@@ -523,7 +522,7 @@ let lightbox_trigger uuid b file : t =
     (Lui_protocol.data_attrs_encode [attr, occurrence]);
   enable context node Lui_protocol.PressEnabled;
   register_press context node on_press;
-  node
+  node)
 
 let asset_placeholder : t =
   box ~key:"acph" ~style_class:"asset-container" ~width:250 []
@@ -546,7 +545,7 @@ let resize_handle ~scope ~hovered ~height uuid side : t =
 let asset_container uuid (b : Model.block) : t =
   let ext = Option.value b.Model.block_asset_type ~default:"" in
   let file = uuid ^ "." ^ ext in
-  fun context parent ->
+  Lui_elements.scoped (fun context ->
     let hovered = Signal.state context.Lui_ui.ui_scheduler false in
     let hover value = Runtime.signal_set hovered value in
     let w, h = img_dims b in
@@ -571,8 +570,7 @@ let asset_container uuid (b : Model.block) : t =
                       [`Left; `Right])
              else asset_placeholder)
            (Signal.value (ready))
-       ] @ (if Ui_services.env_publishing () then [] else [ action_bar uuid b ])))
-      context parent
+       ] @ (if Ui_services.env_publishing () then [] else [ action_bar uuid b ]))))
 
 let image_block = asset_container
 
@@ -629,7 +627,7 @@ let external_http_media_url source =
    a.asset-ref[href][download] for everything else — the elements ride
    the dom channel since controls/src/download/href have no props *)
 let file_block uuid (b : Model.block) : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let ext = Option.value b.Model.block_asset_type ~default:"" in
   let file = uuid ^ "." ^ ext in
   (* cljs shows the human title (e.g. sample.docx), not the stored
@@ -686,13 +684,13 @@ let file_block uuid (b : Model.block) : t =
                else [ ("href", u); ("download", label) ]))
         []
   in
-  box ~key:("af-" ^ uuid) [ body ] context parent
+  (box ~key:("af-" ^ uuid) [ body ]))
 
 (* cljs a.asset-ref.is-pdf — data-url resolves to the blob object URL
    async via the same url signal *)
 
 let pdf_block uuid (b : Model.block) : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let file = uuid ^ ".pdf" in
   let href = "../assets/" ^ file in
   let st = asset_url_sig ~mime:"application/pdf" uuid file context in
@@ -704,8 +702,7 @@ let pdf_block uuid (b : Model.block) : t =
        Pdf_assets.open_pdf_file ~original_path:href
          ~href:(if url = "" then href else url) ~b)
      (text ~key:("pdf-" ^ uuid) ~value:b.Model.block_title
-         []))
-    context parent
+         [])))
 
 let content_view uuid (b : Model.block) : t =
   match b.Model.block_asset_type with
@@ -737,7 +734,7 @@ let block_view uuid (b : Model.block) : t =
    (LUI "node properties conflict") and abort the whole patch batch —
    wait for a real object URL before mounting image, like gallery_cover. *)
 let file_cell_el (w : W.t) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let uuid = Option.value (W.map_get_uuid w "block/uuid") ~default:"" in
   let ext =
     Option.value
@@ -751,7 +748,7 @@ let file_cell_el (w : W.t) : t =
    | Some _ -> Runtime.signal_set ready true
    | None ->
        if not (Runtime.signal_get ready) then resolve_img uuid file ext ready);
-  box ~style_class:"block-content" ~max_height:30
+  (box ~style_class:"block-content" ~max_height:30
     [ reactive
         (fun ok ->
           if not ok then spacer []
@@ -760,8 +757,7 @@ let file_cell_el (w : W.t) : t =
             | Some url when url <> "" ->
                 image ~url ~alt:file ~loading:`lazy_ []
             | _ -> spacer [])
-        (Signal.value ready) ]
-    ctx parent
+        (Signal.value ready) ]))
 
 let gallery_cover ~width ~height (value : W.t) : t =
   let block = Decode.block_of_wire value in
@@ -771,7 +767,7 @@ let gallery_cover ~width ~height (value : W.t) : t =
        | Some url when url <> "" ->
            image ~url ~alt:block.Model.block_title ~width ~height
              ~loading:`lazy_ ~referrer_policy:`no_referrer []
-       | _ -> fun context parent ->
+       | _ -> Lui_elements.scoped (fun context ->
            let ready = ready_for uuid ext context in
            let file = uuid ^ "." ^ ext in
            if not (Runtime.signal_get ready) then resolve_img uuid file ext ready;
@@ -782,7 +778,7 @@ let gallery_cover ~width ~height (value : W.t) : t =
                    let url = Hashtbl.find A.url_cache (A.cache_key (repo ()) file) in
                    image ~url ~alt:block.Model.block_title ~width ~height
                      ~loading:`lazy_ ~referrer_policy:`no_referrer [])
-                 (Signal.value ready)]) context parent)
+                 (Signal.value ready)])))
   | _ -> spacer []
 
 (* ---------- command hookup ---------- *)

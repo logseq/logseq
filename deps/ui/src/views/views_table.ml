@@ -348,14 +348,14 @@ let checkbox_control ~jtrigger ~id ~aria_label ~shown ~mixed ~on_toggle : t =
 
 (* cljs row-checkbox: label.jtrigger > shui checkbox *)
 let checkbox_el ?(mixed = fun _ -> false) inst ~jtrigger ~id ~aria_label ~shown ~on_toggle : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let source = sig_of inst in
-  checkbox_control ~jtrigger ~id:(Signal.constant ctx.ui_scheduler id) ~aria_label
+  (checkbox_control ~jtrigger ~id:(Signal.constant ctx.ui_scheduler id) ~aria_label
     ~shown:(Logseq_el.own ctx (Signal.map shown source))
-    ~mixed:(Logseq_el.own ctx (Signal.map mixed source)) ~on_toggle ctx parent
+    ~mixed:(Logseq_el.own ctx (Signal.map mixed source)) ~on_toggle))
 
 let select_row_control inst item : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let id = Logseq_el.own ctx (Signal.map (fun (uuid, blk) ->
     let dbid = match W.map_get_int blk "db/id" with
       | Some n -> string_of_int n
@@ -378,11 +378,11 @@ let select_row_control inst item : t =
         ~style_class:"jtrigger"
         ~data_attrs:[ ("data-table-row-select", "true") ]
         [ checkbox ])
-    ]) ctx parent
+    ]))
 
 let select_cell inst ~row_uuid ~blk : t =
- fun ctx parent ->
-  select_row_control inst (Signal.constant ctx.ui_scheduler (row_uuid, blk)) ctx parent
+ Lui_elements.scoped (fun ctx ->
+  (select_row_control inst (Signal.constant ctx.ui_scheduler (row_uuid, blk))))
 
 let open_row_sidebar row_uuid =
   Ui_services.dom_dispatch_json "ls:open-right-sidebar"
@@ -417,7 +417,7 @@ let title_cell inst ~row_uuid ~blk (c : V.column) : t =
                else [])
           [])
   | _ ->
-      fun context parent ->
+      Lui_elements.scoped (fun context ->
       let hovered = Signal.state context.Lui_ui.ui_scheduler false in
       let anchor = Printf.sprintf "table-title-%d-%s" inst.V.id row_uuid in
       let hover on = Signal.set hovered on; Runtime.flush () in
@@ -464,7 +464,7 @@ let title_cell inst ~row_uuid ~blk (c : V.column) : t =
                                 ("#/page/" ^ Ui_services.uri_encode_component row_uuid))
                           ; ghost "layout-sidebar-right" (I.t "sidebar.right/open")
                               (fun () -> open_row_sidebar row_uuid) ]))
-                 ]) ]) context parent
+                 ]) ]))
 
 let visible_multi_values (c : V.column) xs =
   List.filter
@@ -656,7 +656,7 @@ let cell_content inst ~row_uuid ~blk (c : V.column) : t =
                | _ -> prop_cell ~blk c))
 
 let item_cell ~reuse inst item (c : V.column) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let content_of (row_uuid, blk) = cell_content inst ~row_uuid ~blk c in
   let content =
     if not reuse then content_of (Signal.get item)
@@ -692,11 +692,11 @@ let item_cell ~reuse inst item (c : V.column) : t =
              ~on_navigation_key:(fun event ->
                table_cell_navigation inst ~row_uuid:(fst (Signal.get item))
                  ~column:c.V.c_id event)
-             [ content ])))) ctx parent
+             [ content ])))))
 
 let cell_el inst ~row_uuid ~blk c : t =
- fun ctx parent ->
-  item_cell ~reuse:false inst (Signal.constant ctx.ui_scheduler (row_uuid, blk)) c ctx parent
+ Lui_elements.scoped (fun ctx ->
+  (item_cell ~reuse:false inst (Signal.constant ctx.ui_scheduler (row_uuid, blk)) c))
 
 (* ---------- header ---------- *)
 
@@ -744,7 +744,7 @@ let header_select_cell ?rows inst : t =
    arrow for the active sort column — the arrow's presence is
    signal-gated (shape change -> if_), its glyph a reactive prop *)
 let header_button inst (c : V.column) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   (* sort_sig/arrow derivations ride the mount's scope — the shared
      vstate signal outlives the button otherwise *)
   let sort_sig =
@@ -754,7 +754,7 @@ let header_button inst (c : V.column) : t =
            List.find_opt (fun x -> x.V.s_id = c.V.c_id) s.V.sorting)
          (Signal.value (inst.V.st)))
   in
-  Ui_components.button ~text:"" ~variant:`ghost ~size:`sm ~label:c.V.c_name ~grow:1.
+  (Ui_components.button ~text:"" ~variant:`ghost ~size:`sm ~label:c.V.c_name ~grow:1.
     ~foreground:"hsl(var(--muted-foreground))"
     ~main:`start ~height:32 ~padding_horizontal:8
     [ row ~main:`start ~cross:`center ~gap:4
@@ -767,8 +767,7 @@ let header_button inst (c : V.column) : t =
                     match o with
                     | Some x when x.V.s_asc -> "arrow-up"
                     | _ -> "arrow-down")
-                  sort_sig)) ] ]
-    ctx parent
+                  sort_sig)) ] ]))
 
 let set_column_sort inst (c : V.column) asc =
   V.update inst (fun s ->
@@ -874,7 +873,7 @@ let header_cell_id inst (c : V.column) =
   "vhc-" ^ string_of_int inst.V.id ^ "-" ^ c.V.c_id
 
 let resize_handle inst (c : V.column) : t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   let mounted_node = ref None in
   let finish owner commit =
     match (V.get inst).V.table_resize with
@@ -885,7 +884,7 @@ let resize_handle inst (c : V.column) : t =
     | _ -> ()
   in
   let node =
-    Ui_components.with_props
+    Lui_elements.mount context ?parent (Ui_components.with_props
       [Ui_components.Prop.position `absolute
       ;Ui_components.Prop.inset_right (-1.); Ui_components.Prop.inset_top 0.
       ;Ui_components.Prop.cursor `pointer
@@ -908,7 +907,7 @@ let resize_handle inst (c : V.column) : t =
               let owner = Option.get !mounted_node in
               V.update inst (fun s -> V.move_table_resize s ~owner ~x:detail.L.x);
               finish owner true)
-        ~on_pointer_cancel:(fun _ -> finish (Option.get !mounted_node) false) []) context parent
+        ~on_pointer_cancel:(fun _ -> finish (Option.get !mounted_node) false) []))
   in
   mounted_node := Some node;
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
@@ -918,7 +917,7 @@ let resize_handle inst (c : V.column) : t =
         (* Disposal already runs inside the scheduler flush. *)
         Signal.set inst.V.st (V.finish_table_resize s ~owner:node ~commit:false)
     | _ -> ());
-  node
+  node)
 
 let header_cell ?rows inst (c : V.column) : t =
   with_column_width inst c
@@ -1156,12 +1155,13 @@ let set_tags_dlg s current =
           if current () then Toast.error (I.t "view/error"); Js.Promise.resolve ()))
 
 let action_bar ?header_inset inst : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let scope = ctx.Lui_ui.ui_scope in
   let isig = sig_of inst in
   let action_style =
-    Slot_style.make ~font_size:"12px" ~line_height:"16px"
-      ~focus_shadow:"inset 0 0 0 2px hsl(var(--ring))" ()
+    Slot_style.merge
+      (Slot_style.typography ~font_size:"12px" ~line_height:"16px" ())
+      (Slot_style.make ~focus_shadow:"inset 0 0 0 2px hsl(var(--ring))" ())
   in
   let action ?icon ?text ?width ~label on_press =
     let disabled (s : V.vstate) = s.V.table_action_pending <> None in
@@ -1203,7 +1203,7 @@ let action_bar ?header_inset inst : t =
     | Some left -> [ position `absolute; inset_left left; inset_top 1.; z_index 9 ]
     | None -> [ margin_left 32; margin_top 1 ]
   in
-  if_
+  (if_
     ~test:(reactive (fun s -> selected_row_count s > 0) isig)
     (Ui_components.with_props placement
      (box ~key:"tac"
@@ -1215,7 +1215,7 @@ let action_bar ?header_inset inst : t =
            ~border_width:0 ~corner_radius:0
            [
              toolbar_text ~padding_horizontal:8 ~margin_right:4
-               ~style:(Slot_style.make ~font_size:"14px" ~line_height:"20px" ())
+               ~style:(Slot_style.typography ~font_size:"14px" ~line_height:"20px" ())
                ~value:
                  (reactive
                     (fun (s : V.vstate) ->
@@ -1236,7 +1236,7 @@ let action_bar ?header_inset inst : t =
                   ; action ~label:(I.t "ui/delete") ~icon:(`app "trash") ~width:29
                       (fun () -> with_full_selection inst ~scope (fun s current -> delete_selected inst s current ())) ];
            ];
-       ])) ctx parent
+       ]))))
 
 (* ---------- table ---------- *)
 
@@ -1313,7 +1313,7 @@ let table_row_navigation inst ~row_uuid ~columns = function
 let table_row_height = 33
 
 let row_el ?(reuse = false) inst (cols : V.column list) item : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let row_uuid, blk = Signal.get item in
   let cell c =
     if reuse then item_cell ~reuse inst item c
@@ -1381,8 +1381,7 @@ let row_el ?(reuse = false) inst (cols : V.column list) item : t =
                              [ box
                                  [ box ~style_class:"ls-table-cell"
                                      [ row ~cross:`center ~grow:1. [] ] ] ]
-                         | None -> [])) ]))))
-    ctx parent
+                         | None -> [])) ])))))
 
 (* rows keyed under a parent — Virt_list for >=64 rows, keyed
    reconciliation below that. The uuid set comes from the body snapshot
@@ -1391,13 +1390,13 @@ let row_el ?(reuse = false) inst (cols : V.column list) item : t =
    listener for a reference window shorter than the 64-row threshold. *)
 let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false)
     inst cols uuids : t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   let render_item ?reuse item =
     Ui_components.with_props
       (if clip_rows then [ Ui_components.Prop.overflow `hidden ] else [])
       (row_el ?reuse inst cols item) in
   let render_row item : t =
-    fun ctx parent -> render_item (Signal.constant ctx.ui_scheduler item) ctx parent
+    Lui_elements.scoped (fun ctx -> (render_item (Signal.constant ctx.ui_scheduler item)))
   in
   if (V.get inst).V.table_offset <> None && inst.V.virtualize then begin
     let as_window state =
@@ -1542,7 +1541,7 @@ let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false)
     Signal.on_dispose ctx.ui_scope (fun () ->
       active := false;
       Signal.dispose_subscription subscription);
-    Virt_list.windowed ~label:(I.t "nav.all-pages/label") ~entry_href:(Runtime.nav_hash "#/all-pages")
+    Lui_elements.mount ctx ?parent (Virt_list.windowed ~label:(I.t "nav.all-pages/label") ~entry_href:(Runtime.nav_hash "#/all-pages")
       ~row_height ~rows:(Signal.value rows) ~count:(Signal.value count)
       ~offset:(Signal.value displayed) ~key_of:fst ~render:render_row
       ~render_live:(render_item ~reuse:true)
@@ -1551,8 +1550,7 @@ let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false)
         origin := top;
         viewport := size;
         commit_offset := commit;
-        move ())
-      ctx parent
+        move ()))
   end else
   let items_sig =
     let row_state =
@@ -1581,20 +1579,18 @@ let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false)
   in
   if inst.V.virtualize && (more_rows || Virt_list.enabled ~virtualize:true (List.length items))
   then
-    Virt_list.list ~key_of:fst
+    Lui_elements.mount ctx ?parent (Virt_list.list ~key_of:fst
       ~estimate_size:(fun _ -> float_of_int table_row_height)
       ~data_sig:(fun dctx ->
         Some (Signal.map Array.of_list items_sig
               |> Signal.own_signal dctx.Lui_ui.ui_scope))
       ~on_end:(fun () -> (V.ops ()).V.o_load_more inst)
       ~render:render_row
-      (Array.of_list items)
-      ctx parent
+      (Array.of_list items))
   else
-    keyed ~source:items_sig ~key:keyed_row_key ~cmp:String.compare
+    Lui_elements.mount ctx ?parent (keyed ~source:items_sig ~key:keyed_row_key ~cmp:String.compare
       ~mount:(fun item_sig ->
-        render_row (Signal.get item_sig))
-      ctx parent
+        render_row (Signal.get item_sig))))
 
 (* the header — one static mount per body snapshot; sort arrow is a
    reactive prop off the inst signal *)
@@ -1753,10 +1749,10 @@ let table_el ?(paginate = false) inst (s : V.vstate) : t =
 (* cljs renders a full inner view-table per group — its own column
    header row plus the group's rows *)
 let grouped_table ?(paginate = false) inst ~rows : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun _ ->
   let s = V.get inst in
   let cols = visible_columns s in
-  box ~style_class:"ls-table"
+  (box ~style_class:"ls-table"
     [ Ui_components.with_props
         [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.line_height "1.25rem" ]
@@ -1772,8 +1768,7 @@ let grouped_table ?(paginate = false) inst ~rows : t =
                 [ row_stream ~paginate ~clip_rows:false inst cols rows ]
             ])
         ]
-    )]
-    ctx parent
+    )]))
 
 (* ---------- list + gallery ---------- *)
 
@@ -1833,7 +1828,7 @@ let list_row_el_sig inst ~row_uuid (item_sig : row_item Signal.signal) : t =
 (* ---------- foldable groups ---------- *)
 
 let foldable inst ~key ~title ~(body : t) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
   let collapsed_sig =
     Logseq_el.own ctx
@@ -1895,8 +1890,7 @@ let foldable inst ~key ~title ~(body : t) : t =
            [ box ~style_class:"ls-foldable-content-inner" ~grow:1.
                ~transition:
                  "opacity 0.2s ease-in-out, transform 0.2s ease-in-out"
-               [ body ] ]) ])
-    ctx parent
+               [ body ] ]) ]))
 
 (* the worker encodes a nil group value as {:kind :empty} *)
 let empty_group_value gv =
@@ -1935,13 +1929,13 @@ let group_title inst s gv =
       | v -> Wr.prop_text v)
 
 let table_group_heading inst s gv : t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   let title = group_title inst s gv in
   match Wr.group_value_uuid gv with
   | Some uuid when Hashtbl.mem s.V.blocks uuid || Hashtbl.mem s.V.ref_titles uuid ->
-      Render_inline.page_link ~tag:false ~label:title
-        ~uuid_sig:(Signal.constant ctx.Lui_ui.ui_scheduler uuid) title ctx parent
-  | _ -> text ~value:title [] ctx parent
+      Lui_elements.mount ctx ?parent (Render_inline.page_link ~tag:false ~label:title
+        ~uuid_sig:(Signal.constant ctx.Lui_ui.ui_scheduler uuid) title)
+  | _ -> Lui_elements.mount ctx ?parent (text ~value:title []))
 
 (* ---------- body dispatch ---------- *)
 
@@ -1974,7 +1968,7 @@ let more_view_rows inst (s : V.vstate) =
    earlier groups, whose bottoms sit inside the viewport, do not each
    fire virt-end and walk the rest of the result. *)
 let list_stream ?(paginate = false) inst uuids : t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   let items_sig =
     Logseq_el.own ctx
       (Signal.map
@@ -1997,7 +1991,7 @@ let list_stream ?(paginate = false) inst uuids : t =
   in
   if inst.V.virtualize && (more_rows || Virt_list.enabled ~virtualize:true (List.length items))
   then
-    Virt_list.list ~key_of:fst
+    Lui_elements.mount ctx ?parent (Virt_list.list ~key_of:fst
       ~data_sig:(fun dctx ->
         Some
           (Signal.map
@@ -2007,34 +2001,32 @@ let list_stream ?(paginate = false) inst uuids : t =
            |> Signal.own_signal dctx.Lui_ui.ui_scope))
       ~on_end:(fun () -> (V.ops ()).V.o_load_more inst)
       ~render:(fun (u, blk) -> list_row_el inst ~row_uuid:u ~blk)
-      (Array.of_list items)
-      ctx parent
+      (Array.of_list items))
   else
-    keyed ~source:items_sig ~key:keyed_row_key ~cmp:String.compare
+    Lui_elements.mount ctx ?parent (keyed ~source:items_sig ~key:keyed_row_key ~cmp:String.compare
       ~mount:(fun item_sig ->
         let u, _ = Signal.get item_sig in
-        list_row_el_sig inst ~row_uuid:u item_sig)
-      ctx parent
+        list_row_el_sig inst ~row_uuid:u item_sig)))
 
 (* Reference rows are full block trees. Laying every fetched row out in
    one flex pass is what made Hub's first screen take ~9s. A virtual-list
    keeps every fetched row in the store (the header count stays exact)
    but the host only builds flex trees for the visible window. *)
 let ref_vlist inst ~paginate ~item_extent (rows : t list) : t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   let attrs =
     ("style", "border-top:1px solid hsl(var(--border));padding-top:8px") ::
     (if paginate then ["data-virt-count", string_of_int (List.length rows)] else []) in
   let node =
-    (if inst.V.virtualize then
+    Lui_elements.mount ctx ?parent (if inst.V.virtualize then
        virtual_list ~key:"ref-window" ~grow:1. ~gap:4 ~item_extent
          ~overscan:1 ~data_attrs:attrs rows
-     else column ~key:"ref-window" ~grow:1. ~gap:4 ~data_attrs:attrs rows) ctx parent
+     else column ~key:"ref-window" ~grow:1. ~gap:4 ~data_attrs:attrs rows)
   in
   if paginate && inst.V.virtualize then
     Platform.register_dom_handler node ~events:"virt-end" (fun _ _ ->
         (V.ops ()).V.o_load_more inst);
-  node
+  node)
 
 let block_line inst (s : V.vstate) u : t =
   match Hashtbl.find_opt s.V.blocks u with
@@ -2042,7 +2034,7 @@ let block_line inst (s : V.vstate) u : t =
   | None -> box ~key:("miss-" ^ u) []
 
 let ref_breadcrumb inst uuid : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let parents = Signal.state ctx.Lui_ui.ui_scheduler [] in
   let current = V.current_view inst in
   let alive () = current () && not (Signal.scope_is_disposed ctx.Lui_ui.ui_scope) in
@@ -2114,13 +2106,13 @@ let ref_breadcrumb inst uuid : t =
       (List.concat (List.mapi (fun i el ->
         (if i = 0 then [] else [Ui_components.with_props [Ui_components.Prop.opacity 0.5] (text ~value:"/" [])]) @
         [el]) crumbs))))
-    (Signal.value parents) (Signal.value property_seg)) ctx parent
+    (Signal.value parents) (Signal.value property_seg)))
 
 let ref_header inst ~key ~first ~title : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let collapsed = V.Sset.mem key (V.get inst).V.collapsed_groups in
   let hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
-  row ~key:("h-" ^ key) ~cross:`center ~gap:4
+  (row ~key:("h-" ^ key) ~cross:`center ~gap:4
     ~margin_top:(if first then 0 else 4)
     ~on_pointer_enter:(fun _ -> Signal.set hovered true; Runtime.flush ())
     ~on_pointer_leave:(fun _ -> Signal.set hovered false; Runtime.flush ())
@@ -2142,7 +2134,7 @@ let ref_header inst ~key ~first ~title : t =
               (Ui_components.foldable_control
                  [icon ~name:(`app (if collapsed then "rotating-arrow" else "rotating-arrow-down"))
                     ~point_size:16 []])))
-    ; title ] ctx parent
+    ; title ]))
 
 (* One virtual row per header and per block, so a collapsed group drops
    its blocks and an off-screen group is not laid out. *)
@@ -2274,13 +2266,13 @@ let gallery_remote_url value =
     | None -> None) values
 
 let gallery_asset_cover inst ~width ~height value : t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   let candidates = match value with W.Array xs | W.Set xs -> xs | _ -> [value] in
   let asset = List.find_opt (fun value -> Wr.ref_uuid value <> None) candidates in
   match asset with
-  | None -> spacer [] context parent
+  | None -> Lui_elements.mount context ?parent (spacer [])
   | Some entity when W.get entity "logseq.property.asset/type" <> None ->
-      Asset_dom.gallery_cover ~width ~height entity context parent
+      Lui_elements.mount context ?parent (Asset_dom.gallery_cover ~width ~height entity)
   | Some entity ->
       let uuid = Option.get (Wr.ref_uuid entity) in
       let resolved = Signal.state context.Lui_ui.ui_scheduler W.Nil in
@@ -2296,8 +2288,8 @@ let gallery_asset_cover inst ~width ~height value : t =
           match List.find_opt (fun entity -> Wr.ref_uuid entity = Some uuid) entities with
           | Some entity -> Runtime.signal_set resolved entity
           | None -> ());
-      (box ~width ~height [reactive (fun entity ->
-        Asset_dom.gallery_cover ~width ~height entity) (Signal.value resolved)]) context parent
+      Lui_elements.mount context ?parent (box ~width ~height [reactive (fun entity ->
+        Asset_dom.gallery_cover ~width ~height entity) (Signal.value resolved)]))
 
 let gallery_card inst (row_uuid, blk) : t =
   let dimensions (s : V.vstate) = Wr.gallery_dimensions s.V.view_ent in
@@ -2370,7 +2362,7 @@ let gallery_card inst (row_uuid, blk) : t =
 (* Chunking bounds each virtual item while FlexWrap adapts the cards to
    the available width. The virtualizer measures each chunk's real height. *)
 let render_gallery inst (s : V.vstate) : t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   let rec rows acc cur k = function
     | [] ->
         let acc = if cur = [] then acc else List.rev cur :: acc in
@@ -2387,21 +2379,21 @@ let render_gallery inst (s : V.vstate) : t =
       (rows [] [] 0 shown)
   in
   let paginate = more_view_rows inst s in
-  let body ctx parent =
+  let body = Lui_elements.custom (fun ctx parent ->
     let attrs =
       if paginate then ["data-virt-count", string_of_int (List.length row_els)] else [] in
     let node =
-      (if inst.V.virtualize then
+      Lui_elements.mount ctx ?parent (if inst.V.virtualize then
          virtual_list ~key:"gal-window" ~grow:1. ~gap:8
            ~item_extent:(float_of_int (snd (Wr.gallery_dimensions s.V.view_ent) + 8))
            ~overscan:1 ~data_attrs:attrs row_els
-       else column ~key:"gal-window" ~grow:1. ~gap:8 ~data_attrs:attrs row_els) ctx parent in
+       else column ~key:"gal-window" ~grow:1. ~gap:8 ~data_attrs:attrs row_els) in
     if paginate && inst.V.virtualize then
       Platform.register_dom_handler node ~events:"virt-end" (fun _ _ ->
           (V.ops ()).V.o_load_more inst);
-    node in
-  column ~gap:8 ~min_width:0 ~min_height:0 ~grow:1.
-    [action_bar inst; body] ctx parent
+    node) in
+  Lui_elements.mount ctx ?parent (column ~gap:8 ~min_width:0 ~min_height:0 ~grow:1.
+    [action_bar inst; body]))
 
 let render_table inst s : t =
   let more = more_ref_rows inst s in
@@ -2475,13 +2467,13 @@ let result_body inst (s : V.vstate) : t =
 (* Ordinary content inside a projected row may paginate through the existing
    visibility sensor, but must not create another virtual list or window. *)
 let pagination_tail inst (s : V.vstate) : t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   let key = Lui_ui.owner_name ctx
       ("view-page-" ^ string_of_int inst.V.id ^ "-" ^ string_of_int s.fetch_limit) in
-  (Lazy_children.lazy_children ~key ~uuid:key ~min_height:1.
-    ~render:(fun () -> fun context parent ->
+  Lui_elements.mount ctx ?parent (Lazy_children.lazy_children ~key ~uuid:key ~min_height:1.
+    ~render:(fun () -> Lui_elements.scoped (fun context ->
       ignore (Lui_ui.after context 0. (fun () -> (V.ops ()).V.o_load_more inst));
-      spacer ~height:1 [] context parent)) ctx parent
+      (spacer ~height:1 [])))))
 
 let result_el inst (s : V.vstate) : t =
   if inst.V.virtualize then result_body inst s

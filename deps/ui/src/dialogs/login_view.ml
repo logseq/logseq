@@ -417,7 +417,7 @@ let sign_out ctx =
 (* cljs user.cljs username — the id-token's cognito:username claim *)
 let session_username = Rtc_flows.username
 
-let input_row fields ~key ~id ~caption ?(autofocus = false) ~secure ~value
+let input_row ?(autofocus = false) fields ~key ~id ~caption ~secure ~value
     ~on_submit =
   (* cljs .cp__user-login rows stretch to the form width;
      ls-auth-field carries the cljs label lh-5 + wrapper pb-1 *)
@@ -613,7 +613,7 @@ let panel ctx fields (a : auth_ui) : t =
     @ inner)
 
 let body (_ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   Signal.update (auth_st ctx) (fun _ ->
       { tab = Login; err = ""; session_user = session_username () });
   let fields = fields_of ctx in
@@ -621,5 +621,4 @@ let body (_ms : Model.t Signal.signal) : t =
        column ~key:"login" ~style_class:"cp__user-login" ~cross:`stretch
          ~max_width:440 ~min_width:0 ~padding_horizontal:4
          [ panel ctx fields a ])
-     (Signal.value ((auth_st ctx))))
-    ctx parent
+     (Signal.value ((auth_st ctx)))))

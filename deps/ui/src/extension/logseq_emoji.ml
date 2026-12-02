@@ -30,7 +30,7 @@ let schema =
 let register registry = Lui_extension.register_component registry schema
 
 let el ?key ~name () : Lui_elements.t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   let node = Lui_ui.extension context identifier in
   Option.iter (Lui_ui.key context node) key;
   Lui_ui.extension_property context node "name" (StringValue name);
@@ -45,4 +45,4 @@ let el ?key ~name () : Lui_elements.t =
   (match parent with
    | Some p -> Lui_ui.append context p node
    | None -> ());
-  node
+  node)

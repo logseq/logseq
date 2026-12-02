@@ -417,7 +417,7 @@ let el ?key ?(tag = "div") ?(attrs = []) ?(events = "")
        [])
     ?(id = "") ?(text = "") ?on_dom_event
     (children : Lui_elements.t list) : Lui_elements.t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   let tag, attrs =
     if registered_tag tag then (tag, attrs)
     else (fallback_tag tag, attrs @ [ ("data-tag", tag) ])
@@ -436,7 +436,7 @@ let el ?key ?(tag = "div") ?(attrs = []) ?(events = "")
     match style_setters ~element:node attrs with
     | [] -> children
     | setters ->
-      [ (fun context parent ->
+      [ (Lui_elements.custom (fun context parent ->
            let styled =
              if List.mem tag inline_text_tags
                 && (match parent with
@@ -445,9 +445,9 @@ let el ?key ?(tag = "div") ?(attrs = []) ?(events = "")
              then Lui_elements.text children
              else Lui_elements.row ~cross:`center children
            in
-           let n = styled context parent in
+           let n = Lui_elements.mount context ?parent styled in
            List.iter (fun set -> set context n) setters;
-           n) ]
+           n)) ]
   in
   (* typed layout/paint props the callsite wants on the native node.
      The web twin lowers recognized static ext_props into inline CSS;
@@ -503,20 +503,20 @@ let el ?key ?(tag = "div") ?(attrs = []) ?(events = "")
    | Some parent -> Lui_ui.append context parent node
    | None -> ());
   Lui_elements.mount_children context node children;
-  node
+  node)
 
 
 (* the invisible carrier — mount once at the native root so the
    host's window observers always find a logseq-* extension ancestor to
    forward document keydown/mousedown/click/contextmenu through *)
 let carrier : Lui_elements.t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   let node = Lui_ui.extension context carrier_identifier in
   Lui_ui.on_event context node dispatch_raw;
   (match parent with
    | Some parent -> Lui_ui.append context parent node
    | None -> ());
-  node
+  node)
 
 (* Renders nothing visible: a `display:contents` box — a real anchor node
    for dyn/if_/keyed positions that yields zero layout (cljs's nil). *)
@@ -525,12 +525,12 @@ let nothing : Lui_elements.t = Lui_elements.box ~display:`contents []
 (* Mounts children directly into the parent with no wrapper element —
    only valid in static child lists where parent is always Some. *)
 let fragment (children : Lui_elements.t list) : Lui_elements.t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   match parent with
   | Some p ->
       Lui_elements.mount_children context p children;
       p
-  | None -> invalid_arg "fragment requires a parent node"
+  | None -> invalid_arg "fragment requires a parent node")
 
 (* Plain text run — a `text` kind (span.lui-text on web). cljs hiccup
    emits raw strings interleaved with elements; the kind keeps the run

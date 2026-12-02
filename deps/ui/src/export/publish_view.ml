@@ -502,7 +502,7 @@ let toggle_pw ctx =
               [])) ]
 
 let body (_ms : Model.t Signal.signal) : t =
-  fun ctx parent ->
+  Lui_elements.scoped (fun ctx ->
     let st = st ctx in
     let uuid, db_id =
       match !pending with
@@ -520,7 +520,7 @@ let body (_ms : Model.t Signal.signal) : t =
         ; instance = ref () });
     (* cljs <form onsubmit> -> column; Enter submits through the
        field's ~on_submit *)
-    column ~key:"publish" ~gap:16 ~padding:8
+    (column ~key:"publish" ~gap:16 ~padding:8
       [ text ~key:"pub-t" ~value:(I18n.t "publish/dialog-title") []
       ; text ~key:"pub-d" ~value:(I18n.t "publish/dialog-desc") []
       ; column
@@ -542,5 +542,4 @@ let body (_ms : Model.t Signal.signal) : t =
                      if s.publishing then I18n.t "publish/publishing"
                      else I18n.t "publish/action")
                    (Signal.value st))
-              [] ] ]
-      ctx parent
+              [] ] ]))

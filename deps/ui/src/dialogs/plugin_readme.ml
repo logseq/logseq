@@ -177,7 +177,7 @@ let open_readme (item : Js.Json.t) =
 
 (* cljs local-markdown-display *)
 let body (_ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun _ ->
   (match !pending with
    | Some t when t.repo <> "" ->
        (* cljs remote-readme-display *)
@@ -216,5 +216,4 @@ let body (_ms : Model.t Signal.signal) : t =
              ~padding:4 ~max_width:900
              ~data_attrs:[ ("style", "min-height:60vw") ]
              (Render_html.els_of_string t.html) ]
-   | None -> spacer ~key:"rd-empty" [])
-    ctx parent
+   | None -> spacer ~key:"rd-empty" []))

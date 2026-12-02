@@ -17,9 +17,9 @@ let icon_item ?(data_attrs = []) key label icon_name on_click =
     ~icon:(Icons.name_ref icon_name)
     ~on_click ()
 
-let separator key = Menu_item.separator ~key ~mv:4 ~mh:(-4)
+let separator key = Menu_item.separator ~key ~mv:4 ~mh:(-4) ()
 
-let public_item uuid : t = fun ctx parent ->
+let public_item uuid : t = Lui_elements.scoped (fun ctx ->
   let value = Signal.state ctx.Lui_ui.ui_scheduler None in
   let graph = Runtime.repo () in
   let alive = ref true in
@@ -34,7 +34,7 @@ let public_item uuid : t = fun ctx parent ->
     | None -> column []
     | Some public -> item "public" (I18n.t (if public then "page/make-private" else "page/make-public"))
         (fun () -> Runtime.send (Action.Page_menu_set None);
-          ignore (Page_ops.set_public uuid (not public)))) (Signal.value value)) ctx parent
+          ignore (Page_ops.set_public uuid (not public)))) (Signal.value value)))
 
 (* items for the current route page; convert only for non-tag pages.
    Recycle navigates to the builtin "Recycle" page by name — cljs
@@ -182,14 +182,14 @@ let mask_email email =
    with username, masked email (eye toggle) and a hover-reveal logout
    ghost button (cljs prevents the menuitem's own select) *)
 let user_item () : Lui_elements.t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let username = Option.value (Rtc_flows.username ()) ~default:"" in
   let email = Option.value (Rtc_flows.email ()) ~default:"" in
   let masked = Signal.state ctx.Lui_ui.ui_scheduler true in
   let maskedv = (Signal.value masked) in
   (* e2e requires div[role='menuitem'] — role/tabindex ride data_attrs;
      data-menu-tail keeps it out of the open-time initial highlight *)
-  box ~key:"acct-user" ~style_class:"ui__dropdown-menu-item group"
+  (box ~key:"acct-user" ~style_class:"ui__dropdown-menu-item group"
     ~data_attrs:
       [ ("style", "width:100%")
       ; ("role", "menuitem"); ("tabindex", "-1"); ("data-menu-tail", "") ]
@@ -236,8 +236,7 @@ let user_item () : Lui_elements.t =
                    [])
             ]
         ])
-    ]
-    ctx parent
+    ]))
 
 (* app-wide entries mirror the cljs header dots menu
    (components/header.cljs toolbar-dots-menu): dialogs dispatch

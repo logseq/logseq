@@ -555,9 +555,9 @@ let new_node ctx row ~close text =
 let picker_content ?selected_keys ?(multiple_choices = false)
     ?(presentation = Sel.Standard)
     ?(clear_input_on_choice = false)
-    ~placeholder ~new_option ~initial ~on_search
+    ~placeholder ~new_option ~initial ~on_search ()
     : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let items_st
       : (Sel.item list * (string -> Sel.item list Js.Promise.t)) option
@@ -588,11 +588,11 @@ let picker_content ?selected_keys ?(multiple_choices = false)
       Ui_components.with_props [Ui_components.Prop.max_height_viewport 0.75] content
     else content
   in
-  content context parent
+  content)
 
 let open_value_picker ?(presentation = Sel.Standard) ?(freeze_anchor = false) anchor_id build =
   let key = ref None in
-  let content context parent =
+  let content = Lui_elements.scoped (fun context ->
     let closed = ref false in
     let alive () = not !closed && Ui_effect.alive context.Lui_ui.ui_scope in
     let close () =
@@ -600,7 +600,7 @@ let open_value_picker ?(presentation = Sel.Standard) ?(freeze_anchor = false) an
         closed := true;
         Option.iter S.remove_view_overlay !key)
     in
-    build ~alive ~close context parent
+    (build ~alive ~close))
   in
   match Ui_services.dom_by_id anchor_id with
   | Some anchor ->
@@ -636,7 +636,7 @@ let value_button ?data_attrs ~text ~on_press () : t =
 
 (* text/number cell: ghost button <-> autofocused text_field *)
 let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ctx row : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let ident = D.row_ident row |> Option.value ~default:"" in
   let row' = D.row_with_effective_value row in
@@ -684,7 +684,7 @@ let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ctx row : t =
             ~owner:ctx.jump_owner ~activate:(fun () -> open_editor ~steal:true ())
             display)
      ; if_ ~test:(Signal.value editing)
-         (fun edit_context edit_parent ->
+         (Lui_elements.scoped (fun edit_context ->
           let live = ref true in
           let field_id = "property-scalar-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid
             ^ "-" ^ ident ^ "-" ^ Properties_popup.next_key () in
@@ -724,15 +724,14 @@ let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ctx row : t =
                   Signal.set buffer t;
                   set_edit_buffer ctx row t)
             ~on_submit:(fun _ -> commit ())
-            []) edit_context edit_parent)
-     ])
-    context parent
+            [])))
+     ]))
 
 let text_editor_scope ctx ident =
   "property-value-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid ^ "-" ^ ident
 
 let text_edit_cell ?(jump_target = true) ctx row : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   Editor_state.ensure context;
   let ident = Option.get (D.row_ident row) in
   let scope = text_editor_scope ctx ident in
@@ -792,7 +791,7 @@ let text_edit_cell ?(jump_target = true) ctx row : t =
                ~owner:ctx.jump_owner ~activate
                (value_button ~data_attrs:["data-field-editor-scope", scope]
                   ~text:initial ~on_press:(fun _ -> activate ()) ()))
-         (Editor_state.editing_target_sig ()) ]) context parent
+         (Editor_state.editing_target_sig ()) ]))
 
 let checkbox_view ?(jump_target = true) ctx row : t =
   let value = D.row_value row in
@@ -970,7 +969,7 @@ let fetch_repeat ctx ~ident ~is_datetime (k : rep -> unit) =
 
 (* Repeat controls use the same bounded menu recipe as other application selects. *)
 let rep_select ~key ~label ~selected_signal ~options ~on_pick : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let open_ = Signal.state context.Lui_ui.ui_scheduler false in
   let title id = if id=0 then I18n.t "ui/empty" else List.assoc id options in
   (column ~key ~style_class:"ls-select-wrap ls-rep-wrap" ~grow:1. ~min_width:0
@@ -990,10 +989,10 @@ let rep_select ~key ~label ~selected_signal ~options ~on_pick : t =
             Ui_components.dropdown_menu_item ~key:(string_of_int id) ~text:title ~selection_placement:`leading
                  ~selected:(reactive ((=) id) selected_signal) ~min_height:32
                  ~padding_horizontal:8 ~padding_vertical:6 ~gap:8 ~corner_radius:4
-                 ~on_press:(fun _ -> on_pick id;Runtime.signal_set open_ false) []) options))]) context parent
+                 ~on_press:(fun _ -> on_pick id;Runtime.signal_set open_ false) []) options))]))
 
 let repeat_type_picker ~selected_signal ~options ~on_pick ~on_clear : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let open_ = Signal.state context.Lui_ui.ui_scheduler false in
   let close () = Runtime.signal_set open_ false in
   let title id = if id=0 then I18n.t "ui/empty" else List.assoc id options in
@@ -1018,13 +1017,13 @@ let repeat_type_picker ~selected_signal ~options ~on_pick ~on_clear : t =
          closed_value_popup ~on_dismiss:(fun _ -> close ())
            (Sel.view ~compact:true ~show_empty_result:false
               ~placeholder:(I18n.t1 "property/set-placeholder"
-                (I18n.t "property.built-in/repeat-repeat-type")) items)) selected_signal)]) context parent
+                (I18n.t "property.built-in/repeat-repeat-type")) items)) selected_signal)]))
 
 let repeat_column ctx ~ident ~is_datetime ~rep : t =
   reactive ~equal:(fun before after -> Option.is_some before=Option.is_some after)
     (function
       | None -> box ~key:"rep-x" []
-      | Some initial -> fun context parent ->
+      | Some initial -> Lui_elements.scoped (fun context ->
           let buffer=Signal.state context.Lui_ui.ui_scheduler (string_of_int initial.freq) in
           let current ()=Option.get (Signal.get_state rep) in
           let update change=Signal.set rep (Some (change (current ()))) in
@@ -1099,12 +1098,12 @@ let repeat_column ctx ~ident ~is_datetime ~rep : t =
                      ~options:(choices initial.whens) ~on_pick:when_changed;
                    row ~key:"is" ~gap:4
                      [text ~foreground:"hsl(var(--muted-foreground))" ~value:(I18n.t "property.repeat/is-label") [];
-                      text ~value:(reactive (fun value -> (Option.get value).done_title) (Signal.value rep)) []]]])) context parent)
+                      text ~value:(reactive (fun value -> (Option.get value).done_title) (Signal.value rep)) []]]]))))
     (Signal.value rep)
 
 (* Property entry points share the same calendar, time input and commit rules. *)
 let date_picker_content ctx ~ident ~is_datetime ~value ~on_value ~on_clear ~on_dismiss : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let alive = ref true in
   Signal.on_dispose context.Lui_ui.ui_scope (fun () -> alive:=false);
   let rep = Signal.state context.Lui_ui.ui_scheduler None in
@@ -1131,10 +1130,10 @@ let date_picker_content ctx ~ident ~is_datetime ~value ~on_value ~on_clear ~on_d
      [ Ui_components.calendar ~week_starts_on:(Sdk_config.calendar_week_starts_on ()) ~month_label:I18n.calendar_month_label ~day_label:I18n.calendar_day_label ~initial ~datetime:is_datetime ~initial_focus_day:true
          ~translate:I18n.t ~on_pick:pick
          ?on_clear:(if D.value_empty_p value then None else Some on_clear) ();
-       repeat_column ctx ~ident ~is_datetime ~rep ]) context parent
+       repeat_column ctx ~ident ~is_datetime ~rep ]))
 
 let date_picker_pop ~anchor_target ctx ~ident ~is_datetime ~value ~on_dismiss : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let source = match Properties_popup.virtual_anchor_for_id anchor_target with
     | Some (x, y, width, height) -> Rect {x; y; width; height}
     | None -> Target anchor_target in
@@ -1157,11 +1156,11 @@ let date_picker_pop ~anchor_target ctx ~ident ~is_datetime ~value ~on_dismiss : 
            ~value:(W.Keyword "logseq.property/empty-placeholder") in
            S.refresh_all ();
            on_dismiss ();
-           Js.Promise.resolve ())) ~on_dismiss])) context parent
+           Js.Promise.resolve ())) ~on_dismiss])))
 
 let date_view ?(jump_target = true) ?(bottom_pill = false) ?(bottom_expanded = false) ?raw_value
     ~(hover : bool Signal.state option) ctx row : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
 
   let value = D.row_value row in
@@ -1326,8 +1325,7 @@ let date_view ?(jump_target = true) ?(bottom_pill = false) ?(bottom_expanded = f
                 ~label:(I18n.t "ui/edit")
                 ~on_press:(fun _ -> open_picker ()) []))
 
-     ]))
-    context parent
+     ])))
 
 let many_dates_view ~jump_target ~hover ctx row : t =
   let values = List.filter (fun value -> not (D.value_empty_p value))
@@ -1422,7 +1420,7 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
 
 (* multi-toggle extends picker — stays open across picks *)
 let extends_view ?(table_view = false) ~jump_target ctx row : t =
- fun context parent ->
+ Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let open_ = Signal.state sched false in
   let ident = D.row_ident row |> Option.value ~default:"" in
@@ -1549,11 +1547,10 @@ let extends_view ?(table_view = false) ~jump_target ctx row : t =
                             options))
                 (Signal.value picker_st)
             ])
-     ]))
-    context parent
+     ])))
 
 let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~table_view ctx row : t =
- fun context parent ->
+ Lui_elements.scoped (fun _ ->
   let value = D.row_value row in
   let many = D.row_many row in
   let ident = D.row_ident row |> Option.value ~default:"" in
@@ -1571,7 +1568,7 @@ let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~tabl
     not (positioned && Option.is_some icon_id) in
   let activate () =
     open_value_picker anchor_id
-             (fun ~alive ~close popup_context popup_parent ->
+             (fun ~alive ~close -> Lui_elements.scoped (fun popup_context ->
              let sched = popup_context.Lui_ui.ui_scheduler in
              let selected = Signal.state sched [] in
              let items_st : Sel.item list option Signal.state = Signal.state sched None in
@@ -1631,7 +1628,7 @@ let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~tabl
                          Sel.view ~compact:true ~show_empty_result:false
                            ~selected_keys:(Signal.value selected)
                            ~placeholder:(I18n.t1 "property/set-placeholder" (D.row_title row)) items)
-                   (Signal.value items_st) ]) popup_context popup_parent) in
+                   (Signal.value items_st) ]))) in
   (Jump_state.target ~enabled:jump_target ~key:anchor_id ~owner:ctx.jump_owner ~activate
   (column ~gap:0 ~grow:1.0
      [ Ui_components.with_props
@@ -1653,13 +1650,12 @@ let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~tabl
                   (List.mapi (fun index item -> index, item) (D.value_elems value))
               else (match icon_id with None -> [] | Some id -> [ Icons.icon ~size:icon_size id ])
                 @ if show_text then [ text ~value:display [] ] else []) ])
-     ]))
-    context parent
+     ])))
 
 (* node/page/class/asset: ref chips + picker button *)
 let node_view ?(jump_target = true) ?(table_view = false) ?(bottom_pill = false)
     ?(bottom_expanded = false) ctx row : t =
- fun context parent ->
+ Lui_elements.scoped (fun _ ->
   let ident = D.row_ident row |> Option.value ~default:"" in
   let many = D.row_many row in
   let plain = not table_view && List.mem (D.row_type row) ["node";"page";"class";"property"] in
@@ -1674,7 +1670,7 @@ let node_view ?(jump_target = true) ?(table_view = false) ?(bottom_pill = false)
   let activate () =
     open_value_picker ~presentation:Sel.Node_picker anchor_id
            ~freeze_anchor:(table_view && many)
-           (fun ~alive ~close context' parent' ->
+           (fun ~alive ~close -> Lui_elements.scoped (fun context' ->
            let selected = Signal.state context'.Lui_ui.ui_scheduler [] in
            let opening_block = D.entity_by_uuid ctx.block_uuid in
            let block = D.uuid_ref ctx.block_uuid in
@@ -1717,8 +1713,7 @@ let node_view ?(jump_target = true) ?(table_view = false) ?(bottom_pill = false)
                 (I18n.t1 "property/set-placeholder" (D.row_title row))
               ~new_option:(if List.mem (D.row_type row) ["node";"page";"class"] then
                 Some (new_node ctx row ~close:(if many then (fun () -> ()) else close)) else None)
-              ~initial ~on_search)
-             context' parent') in
+              ~initial ~on_search ()))) in
   let chips = ref_chips ~table_view:table_many ~plain ~bottom_pill ~bottom_expanded
     ?on_activate:(if bottom_pill then Some activate else None) row in
   let table_value_height = if table_tags && chips <> [] then 20 else 24 in
@@ -1783,8 +1778,7 @@ let node_view ?(jump_target = true) ?(table_view = false) ?(bottom_pill = false)
         ((if many then chips else []) @ [picker_button])
   in
   (Jump_state.target ~enabled:jump_target ~key:anchor_id ~owner:ctx.jump_owner ~activate
-  (column ~gap:2 ~grow:1.0 ~min_width:0 [trigger_row]))
-    context parent
+  (column ~gap:2 ~grow:1.0 ~min_width:0 [trigger_row])))
 
 (* ---------- dispatch ---------- *)
 
@@ -1793,7 +1787,7 @@ let many_number_values_view ~jump_target ctx row : t =
   let anchor_id = "property-number-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid ^ "-" ^ ident in
   let activate () =
     let origin = Runtime.repo (), Runtime.route () in
-    open_value_picker anchor_id (fun ~alive ~close:_ context parent ->
+    open_value_picker anchor_id (fun ~alive ~close:_ -> Lui_elements.scoped (fun context ->
       let owned () = alive () && origin = (Runtime.repo (), Runtime.route ()) in
       let selected = Signal.state context.Lui_ui.ui_scheduler [] in
       let read_selected () =
@@ -1833,10 +1827,10 @@ let many_number_values_view ~jump_target ctx row : t =
             after_write (D.add_number_value ~block_uuids:[ctx.block_uuid] ~ident ~number)
         | _ -> ()
       in
-      picker_content ~selected_keys:(Signal.value selected)
+      (picker_content ~selected_keys:(Signal.value selected)
         ~new_option:(Some on_new)
         ~placeholder:(I18n.t1 "property/set-placeholder" (D.row_title row))
-        ~initial:(load ()) ~on_search:(fun _ -> load ()) context parent)
+        ~initial:(load ()) ~on_search:(fun _ -> load ()) ())))
   in
   let values = List.map (fun value ->
     let value = Option.value (D.getf value "logseq.property/value") ~default:value in
@@ -1923,7 +1917,7 @@ and many_text_values_view ~jump_target ~panel_indent ctx row : t =
    icon (or Empty) and pressing it opens the picker anchored on
    itself; choices write the map the icon schema requires. *)
 and icon_view ?(jump_target = true) ctx row : t =
- fun context parent ->
+ Lui_elements.scoped (fun _ ->
   let anchor_id = "pv-icon-" ^ ctx.block_uuid in
   let icon = Node_icon.decode (D.row_value row) in
   let activate () =
@@ -1970,8 +1964,7 @@ and icon_view ?(jump_target = true) ctx row : t =
          ~on_press:(fun _ -> activate ())
          (match icon with
           | Some value -> [ Icon_picker.icon_el value ]
-          | None -> []) ]))
-    context parent
+          | None -> []) ])))
 
 (* cljs embeds non-closed values in
    .property-block-container > .ls-block > .block-main-container —

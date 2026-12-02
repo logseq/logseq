@@ -55,7 +55,7 @@ let selection_inset row selection =
   |> snd
 
 let block_row ~state ~library ~source : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   S.ensure ctx;
   let own signal = Signal.own_signal ctx.Lui_ui.ui_scope signal in
   let source = own (Signal.cutoff P.same_row source) in
@@ -186,14 +186,13 @@ let block_row ~state ~library ~source : t =
                 ~source:(reactive (fun (block : Model.block) count ->
                   if block.block_ref_count = count then block
                   else {block with block_ref_count=count})
-                  block_source (Signal.value count)) ])))
-    ctx parent
+                  block_source (Signal.value count)) ]))))
 
 let view ~state ~library ~header ~footer ?section_minimum_height ?(section_blocks_only = false)
     ?section_body_minimum_height
     ?(padding_horizontal = 0)
     ?(on_end = fun () -> ()) () : t =
- fun ctx parent ->
+ Lui_elements.custom (fun ctx parent ->
   if section_body_minimum_height <> None && section_minimum_height = None then
     invalid_arg "Section body measurements require a section measurement root";
   let body_measurements = match state.Outline_viewport_state.native, section_body_minimum_height with
@@ -208,11 +207,11 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
         in
         Some (root_id, Virt_list.section_spacings ~blocks_only:section_blocks_only ctx ~minimum ~rows:state.rows)
     | _ -> None in
-  let root = column ~key:"main-outline"
+  let root = Lui_elements.mount ctx ?parent (column ~key:"main-outline"
       ?accessibility_identifier:(Option.map fst measurements)
       ~min_width:0
       ~padding_horizontal
-      ~style_class:"blocks-list-wrap" ~data_attrs:["data-level", "0"] [] ctx parent in
+      ~style_class:"blocks-list-wrap" ~data_attrs:["data-level", "0"] []) in
   Outline_viewport_state.register_rows ctx state root;
   let mount source =
     let initial = Signal.get source in
@@ -237,9 +236,9 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
         [Outline_viewport_state.row_occurrence state ~key:(P.key initial) content] in
   let list = match state.Outline_viewport_state.native with
   | Some native ->
-      (fun context parent ->
+      (Lui_elements.custom (fun context parent ->
       let mounted_node = ref None in
-      let node = (virtual_list ~key:"main-outline-list" ~viewport:native.source ~item_extent:32.
+      let node = Lui_elements.mount context ?parent (virtual_list ~key:"main-outline-list" ~viewport:native.source ~item_extent:32.
         ~scroll_target_signal:state.scroll_target ~track_visible_range:true
         ~scroll_token_signal:(Signal.value state.scroll_token)
         ~on_scroll_completed:(fun {token; outcome} ->
@@ -253,9 +252,9 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
             when Signal.get state.row_count > 0 && last >= Signal.get state.row_count - 1 -> on_end ()
           | _ -> ())
         [ virtual_rows ~source:(Lazy.force state.rows) ~key:P.key ~scroll_key:P.key
-            ~cmp:String.compare ~mount () ]) context parent in
+            ~cmp:String.compare ~mount () ]) in
       mounted_node := Some node;
-      node)
+      node))
   | None when state.native_windowed ->
       let active = Logseq_el.own ctx (Signal.cutoff ( = )
         (Logseq_el.own ctx (Signal.map (function "" -> None | key -> Some key)
@@ -271,15 +270,14 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
         ~on_end:(fun () -> if Signal.get state.row_count > 0 then on_end ()) state.projection
   | None ->
       let windowed count = Virt_list.enabled ~virtualize:true count in
-      let eager_rows : t = fun rows_ctx rows_parent ->
+      let eager_rows : t = Lui_elements.scoped (fun rows_ctx ->
         Option.iter
           (fun (root_id, section_measurements) ->
             section_measurements.Virt_list.observe_eager rows_ctx ~root_id;
             Option.iter (fun measured -> measured.Virt_list.observe_eager rows_ctx ~root_id)
               body_measurements)
           measurements;
-        keyed ~source:(Lazy.force state.rows) ~key:P.key ~cmp:String.compare ~mount
-          rows_ctx rows_parent
+        (keyed ~source:(Lazy.force state.rows) ~key:P.key ~cmp:String.compare ~mount))
       in
       reactive ~equal:(fun a b -> windowed a = windowed b)
         (fun count ->
@@ -302,5 +300,5 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
           else eager_rows)
         state.row_count
   in
-  ignore (list ctx (Some root));
-  root
+  ignore (Lui_elements.mount ctx ~parent:root list);
+  root)

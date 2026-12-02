@@ -19,10 +19,10 @@ external find_page : document -> int -> string -> bool -> box list list = "logse
 external read_outline : document -> bookmark list = "logseq_pdf_outline"
 external read_metadata : document -> (string * string) list = "logseq_pdf_metadata"
 
-type entry = { document : document; unlocked : bool }
+type retained = { path : string; document : document; unlocked : bool; mutable refs : int }
 
 let mutex = Mutex.create ()
-let documents : (string, entry) Hashtbl.t = Hashtbl.create 8
+let documents : (string, retained) Hashtbl.t = Hashtbl.create 8
 
 let path_of_url_or_path path =
   if String.length path > 7 && String.sub path 0 7 = "file://" then
@@ -31,36 +31,66 @@ let path_of_url_or_path path =
 
 let with_cache path f =
   let path = path_of_url_or_path path in
-  Mutex.lock mutex;
-  Fun.protect ~finally:(fun () -> Mutex.unlock mutex) (fun () -> f path)
-
-let open_cached path password =
-  match Hashtbl.find_opt documents path with
-  | Some entry -> Opened entry.document
-  | None ->
-      let result = open_document path password in
-      (match result with
-       | Opened document ->
-           Hashtbl.add documents path { document; unlocked = Option.is_some password }
-       | Password_required | Unavailable -> ());
-      result
+  Mutex.protect mutex (fun () -> f path)
 
 let needs_password path password =
-  with_cache path (fun path -> open_cached path password = Password_required)
+  with_cache path (fun path ->
+    if Hashtbl.mem documents path then false
+    else
+      match open_document path password with
+      | Opened document ->
+          Hashtbl.add documents path
+            { path; document; unlocked = Option.is_some password; refs = 0 };
+          false
+      | Password_required -> true
+      | Unavailable -> false)
 
 let forget_unlocked path =
   with_cache path (fun path ->
     match Hashtbl.find_opt documents path with
-    | Some { document; unlocked = true } ->
+    | Some entry when entry.unlocked || entry.refs = 0 ->
         Hashtbl.remove documents path;
-        close_document document
+        if entry.refs = 0 then close_document entry.document
     | _ -> ())
+
+let open_path path =
+  match open_document path None with
+  | Opened document -> document
+  | Password_required | Unavailable -> invalid_arg ("PDF document is unavailable: " ^ path)
 
 let with_document path f =
   with_cache path (fun path ->
-    match open_cached path None with
-    | Opened document -> f document
-    | Password_required | Unavailable -> invalid_arg ("PDF document is unavailable: " ^ path))
+    match Hashtbl.find_opt documents path with
+    | Some entry -> f entry.document
+    | None ->
+        let document = open_path path in
+        Fun.protect ~finally:(fun () -> close_document document) (fun () -> f document))
+
+let retain path =
+  with_cache path (fun path ->
+    let entry =
+      match Hashtbl.find_opt documents path with
+      | Some entry -> entry
+      | None ->
+          let entry = { path; document = open_path path; unlocked = false; refs = 0 } in
+          Hashtbl.add documents path entry;
+          entry
+    in
+    let pages = count_pages entry.document in
+    entry.refs <- entry.refs + 1;
+    pages, entry)
+
+let release entry =
+  Mutex.protect mutex (fun () ->
+    assert (entry.refs > 0);
+    entry.refs <- entry.refs - 1;
+    if entry.refs = 0 then begin
+      (* An unlocked document may have been replaced after the viewer closed. *)
+      (match Hashtbl.find_opt documents entry.path with
+       | Some current when current == entry -> Hashtbl.remove documents entry.path
+       | _ -> ());
+      close_document entry.document
+    end)
 
 let page_count path = with_document path count_pages
 let metadata path = with_document path read_metadata
@@ -112,5 +142,5 @@ let outline path = with_document path read_outline
 let reset_for_tests () =
   Mutex.lock mutex;
   Fun.protect ~finally:(fun () -> Mutex.unlock mutex) (fun () ->
-    Hashtbl.iter (fun _ entry -> close_document entry.document) documents;
+    Hashtbl.iter (fun _ entry -> if entry.refs = 0 then close_document entry.document) documents;
     Hashtbl.reset documents)

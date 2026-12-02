@@ -218,7 +218,7 @@ let el ?key ?(tag = "div") ?(attrs = []) ?(events = "")
        [])
     ?(id = "") ?(text = "") ?on_dom_event
     (children : Lui_elements.t list) : Lui_elements.t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   ignore ext_prop_signals;
   let ext_css =
     String.concat ";" (List.filter_map css_of_ext_prop ext_props)
@@ -290,7 +290,7 @@ let el ?key ?(tag = "div") ?(attrs = []) ?(events = "")
    | Some parent -> Lui_ui.append context parent node
    | None -> ());
   Lui_elements.mount_children context node children;
-  node
+  node)
 
 (* the native twin's invisible document-event carrier — a no-op on web
    (real DOM events reach document listeners directly) *)
@@ -303,12 +303,12 @@ let nothing : Lui_elements.t = Lui_elements.box ~display:`contents []
 (* Mounts children directly into the parent with no wrapper element —
    only valid in static child lists where parent is always Some. *)
 let fragment (children : Lui_elements.t list) : Lui_elements.t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   match parent with
   | Some p ->
       Lui_elements.mount_children context p children;
       p
-  | None -> invalid_arg "fragment requires a parent node"
+  | None -> invalid_arg "fragment requires a parent node")
 
 (* Plain text run — a `text` kind (span.lui-text on web). cljs hiccup
    emits raw strings interleaved with elements; the kind keeps the run

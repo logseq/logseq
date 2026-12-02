@@ -22,8 +22,8 @@ let exit () =
   if ready () then set (fun _ -> [])
 
 let target ?(enabled = true) ~key ~owner:target_owner ~activate child : t =
- fun ctx parent ->
-  if not enabled then child ctx parent else begin
+ Lui_elements.custom (fun ctx parent ->
+  if not enabled then Lui_elements.mount ctx ?parent child else begin
     if not (ready ()) then mount ctx [];
     incr next_serial;
     let id = target_owner.container ^ ":" ^ key ^ ":" ^ string_of_int !next_serial in
@@ -34,7 +34,7 @@ let target ?(enabled = true) ~key ~owner:target_owner ~activate child : t =
        | Some current when current == target -> Hashtbl.remove targets id
        | _ -> ());
       if List.mem_assoc id (value ()) then exit ());
-    overlay ~grow:1. ~alignment:`leading
+    Lui_elements.mount ctx ?parent (overlay ~grow:1. ~alignment:`leading
       [ child
       ; reactive (fun assignments ->
           match List.assoc_opt id assignments with
@@ -46,8 +46,8 @@ let target ?(enabled = true) ~key ~owner:target_owner ~activate child : t =
                 ~foreground:"var(--ls-primary-text-color)"
                 ~border_color:"var(--ls-border-color)" ~border_width:1
                 ~corner_radius:3 []) (signal ())
-      ] ctx parent
-  end
+      ])
+  end)
 
 let letters = ["a"; "s"; "d"; "f"; "g"; "h"; "q"; "w"; "e"; "r"; "t";
   "y"; "u"; "i"; "o"; "p"; "z"; "x"; "c"; "v"; "b"; "n"; "m"]

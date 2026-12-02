@@ -211,7 +211,7 @@ let render_roots ~restore ~delete_forever roots : t =
             (groups_of roots)))
 
 let view (_ms : Model.t Signal.signal) : t =
- fun ctx parent ->
+ Lui_elements.scoped (fun ctx ->
   let roots_st =
     Signal.state ctx.Lui_ui.ui_scheduler ([] : Wire.t list)
   in
@@ -250,10 +250,9 @@ let view (_ms : Model.t Signal.signal) : t =
       ()
   in
   refresh ();
-  column ~key:"recycle" ~gap:32
+  (column ~key:"recycle" ~gap:32
     ~style_class:"ls-recycle-page-content"
     [ reactive
         (render_roots ~restore ~delete_forever)
         (Signal.value roots_st)
-    ]
-    ctx parent
+    ]))

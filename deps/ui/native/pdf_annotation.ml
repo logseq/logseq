@@ -106,16 +106,16 @@ let area_display (b : Model.block) context : Lui_elements.t =
             ~on_pointer_leave:(fun () -> Runtime.signal_set hovered false)
             [ box ~key:"hl-asset" ~style_class:"asset-container"
                 ~on_pointer_down:(fun _ -> Pdf_assets.open_block_ref b)
-                [ (fun context parent ->
+                [ (Lui_elements.custom (fun context parent ->
                     let node =
-                      image ~key:"hl-img" ~url:r.src ?width:r.width
+                      Lui_elements.mount context ?parent (image ~key:"hl-img" ~url:r.src ?width:r.width
                         ~border_color:"var(--ls-border-color)" ~border_width:1 ~corner_radius:6
                         ~alt:(r.asset_uuid ^ ".png")
                         ~accessibility_identifier:
                           ("hl-area-img-" ^ Option.value b.Model.block_uuid ~default:"")
-                        [] context parent in
+                        []) in
                     clicked := Some node;
-                    node) ]
+                    node)) ]
             ; align `top_trailing
                 (row ~key:"hl-actions" ~gap:4 ~margin:4 ~corner_radius:6
                    ~background:"var(--ls-primary-background-color)"
@@ -133,7 +133,7 @@ let area_display (b : Model.block) context : Lui_elements.t =
             ]) (Signal.value st)
 
 let prefix_el (b : Model.block) : Lui_elements.t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   let revision = colored_revision context in
   let open Lui_elements in
   let area = b.Model.block_hl_type = Some "area" in
@@ -161,4 +161,4 @@ let prefix_el (b : Model.block) : Lui_elements.t =
       column ~key:"pf" ~cross:`start [ link; area_display b context ]
     else link
   in
-  prefix context parent
+  Lui_elements.mount context ?parent prefix)

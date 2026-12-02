@@ -61,7 +61,7 @@ let string_of_wire = function StringValue s -> s | _ -> ""
 let cm ?key ?(uuid = "") ?(lang = "") ?(value = "") ?(read_only = false)
     ?(source_role = "block") ?(id = "") ?(style_class = "") ?on_event ()
     : Lui_elements.t =
- fun context parent ->
+ Lui_elements.custom (fun context parent ->
   let node = Lui_ui.extension context identifier in
   Option.iter (Lui_ui.key context node) key;
   Lui_ui.extension_property context node "uuid" (StringValue uuid);
@@ -94,4 +94,4 @@ let cm ?key ?(uuid = "") ?(lang = "") ?(value = "") ?(read_only = false)
   (match parent with
    | Some p -> Lui_ui.append context p node
    | None -> ());
-  node
+  node)

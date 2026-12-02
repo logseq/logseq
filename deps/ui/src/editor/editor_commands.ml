@@ -1031,13 +1031,13 @@ let popup_popover ps : t =
 
 (* mounted once in Popups_view's overlay fragment; lazily creates the
    popup signal the imperative entries publish into *)
-let popup_view context parent =
+let popup_view = Lui_elements.scoped (fun context ->
   let vs = popup_vs_of context in
   let ps = (Signal.value (vs)) in
   let open_s =
     Logseq_el.own context (Signal.map (fun po -> po <> None) ps)
   in
-  (if_ ~test:open_s (popup_popover ps)) context parent
+  (if_ ~test:open_s (popup_popover ps)))
 
 (* ---------- repeat panel data ---------- *)
 
