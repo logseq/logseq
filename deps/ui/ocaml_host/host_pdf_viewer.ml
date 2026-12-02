@@ -2341,7 +2341,7 @@ let current_viewer store f =
       else found)
     states None
 
-let toggle_panel id attrs ctx frame panel =
+let toggle_panel ?return_focus id attrs ctx frame panel =
   let rec encode_bookmark (item : Host_pdf.bookmark) =
     let destination, zoom =
       match item.destination with
@@ -2364,11 +2364,12 @@ let toggle_panel id attrs ctx frame panel =
         Printf.eprintf "PDF outline could not be loaded: %s\n%!" (Printexc.to_string exn);
         []
   in
+  let focus = Option.fold ~none:[] ~some:(fun id -> [ "returnFocus", `Int id ]) return_focus in
   emit_fields id attrs "pdf-panel"
-    ([ "name", `String panel; "bookmarks", `List bookmarks ] @ panel_bounds_fields bounds)
+    ([ "name", `String panel; "bookmarks", `List bookmarks ] @ focus @ panel_bounds_fields bounds)
 
-let run_find_or_zoom store id attrs state ctx frame geom = function
-  | "search" -> toggle_panel id attrs ctx frame "search"
+let run_find_or_zoom ?return_focus store id attrs state ctx frame geom = function
+  | "search" -> toggle_panel ?return_focus id attrs ctx frame "search"
   | ("zoom-in" | "zoom-out") as name ->
       let delta = if name = "zoom-in" then 1.1 else 1. /. 1.1 in
       let fit = page_scale state attrs geom (current_page state attrs) in
@@ -2379,7 +2380,7 @@ let run_find_or_zoom store id attrs state ctx frame geom = function
       emit store id "pdf-scale" [ "\"scale\":\"auto\"" ]
   | _ -> ()
 
-let activate_toolbar_action ~repaint store ~scale ~frame ~node_id:id ~instance name =
+let activate_toolbar_action ~repaint store ~scale ~frame ~node_id:id ~instance ~trigger name =
   match attrs_of store id, Hashtbl.find_opt states id with
   | Some attrs, Some state
     when attrs.instance = string_of_int instance
@@ -2393,7 +2394,7 @@ let activate_toolbar_action ~repaint store ~scale ~frame ~node_id:id ~instance n
       else begin
         let ctx = pdf_context scale frame in
         let attrs = zoom_attrs state attrs in
-        run_find_or_zoom store id attrs state ctx frame (geometry ctx attrs frame) name
+        run_find_or_zoom ~return_focus:trigger store id attrs state ctx frame (geometry ctx attrs frame) name
       end;
       repaint id
   | _ -> ()

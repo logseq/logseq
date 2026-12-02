@@ -2006,12 +2006,12 @@ let () =
   in
   Lui_paint.register_extension ~identifier:"logseq-pdf"
     { Lui_paint.paint = Host_pdf_viewer.paint ~repaint:repaint_pdf };
-  Pdf.activate_toolbar_action := (fun ~node_id ~instance action ->
+  Pdf.activate_toolbar_action := (fun ~node_id ~instance ~trigger action ->
     let store = store_of () in
     if Ui.accepts_accessibility_input ui store node_id then
       Option.iter (fun frame ->
         Host_pdf_viewer.activate_toolbar_action ~repaint:repaint_pdf store
-          ~scale:!scale_cell ~frame ~node_id ~instance action) (shifted_layout_rect node_id));
+          ~scale:!scale_cell ~frame ~node_id ~instance ~trigger action) (shifted_layout_rect node_id));
   Lui_paint.register_extension ~identifier:"logseq-video"
     { Lui_paint.paint = Host_media.paint_video webviews };
   Lui_paint.register_extension ~identifier:"logseq-audio"
