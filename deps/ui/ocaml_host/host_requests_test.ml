@@ -452,6 +452,28 @@ let check_display_math_prose_hits () =
       ; before_row, 690., 46., String.length before_math
       ; after_row, 690., 126., String.length after_math ])
 
+let check_named_emoji_title_hit () =
+  let prefix = "é猫 FIRST [^note] ROWONE\nBEFORE " in
+  let token = ":smile:" in
+  let glyph = "😄" in
+  let start = String.length prefix in
+  with_read_title (prefix ^ token ^ " END") (fun store engine title rows ->
+    let row = List.nth rows 1 in
+    let leaf = List.find (fun id -> Lui_store.string_prop store id "text" = Some glyph)
+      (Lui_store.child_ids store row) in
+    let title_rect = Lui_scene.{ x = 20.; y = 10.; w = 400.; h = 48. } in
+    let row_rect = { title_rect with y = 34.; h = 24. } in
+    let rect = { row_rect with x = 96.; w = 80. } in
+    let rect_of id =
+      if id = row then Some row_rect else if id = leaf then Some rect else None in
+    let layout = Text_engine.input_layout engine leaf rect glyph in
+    let hit offset =
+      let caret = Text_engine.input_caret engine layout offset in
+      Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
+        ~node:leaf ~rect ~x:caret.x ~y:(caret.y +. caret.h /. 2.) in
+    check "Named emoji glyph edges retain both source token boundaries"
+      (hit 0 = Some start && hit (String.length glyph) = Some (start + String.length token)))
+
 let () =
   if Host_platform.is_macos then begin
     let uses_webview = Asset_dom.video_uses_webview in
@@ -2755,6 +2777,7 @@ let () = with_test_entry (fun () ->
   check_function_macro_title_hit ();
   check_unknown_macro_title_hit ();
   check_display_math_prose_hits ();
+  check_named_emoji_title_hit ();
   test_published_url_refresh ();
   check_pdf_page_shortcuts ();
   reset_view_state ();
