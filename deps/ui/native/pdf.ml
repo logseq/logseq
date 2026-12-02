@@ -16,6 +16,7 @@ module J = Js.Json
 let load_generation = ref 0
 
 type panel_bounds = { top : int; width : int; height : int }
+type pager_layout = { top : int; right : int; page_count : int }
 type finder = {
   draft : string;
   match_case : bool;
@@ -45,6 +46,7 @@ type view =
   ; image_paths : (string * string) list (* hl id -> area png path *)
   ; page : int
   ; page_request : int
+  ; pager_layout : pager_layout option
   ; scale : string
   ; ref_hl : (string * int) option
   ; panel : panel
@@ -573,6 +575,15 @@ let persist_page ?(scroll = false) n =
                ~ident:"logseq.property.asset/last-visit-page"
                ~value:(W.Int n))) v.asset.Model.pdf_block_uuid
 
+let page_entry ~page_count input =
+  let input = String.trim input in
+  if input = "" || not (String.for_all (function '0' .. '9' -> true | _ -> false) input) then None
+  else
+    match int_of_string_opt input with
+    | Some n when n < 1 -> None
+    | Some n -> Some (min n page_count)
+    | None -> Some page_count
+
 let persist_scale s =
   if String.trim s = "" then invalid_arg "PDF scale must not be empty";
   update_view (fun v -> { v with scale = s });
@@ -674,7 +685,7 @@ let open_panel_highlight id =
 let events =
   "pdf-close pdf-hl-add pdf-hl-area pdf-hl-del pdf-hl-color \
    pdf-hl-ref pdf-hl-link pdf-annots pdf-page pdf-scroll-page pdf-scale pdf-flag \
-   pdf-mode pdf-popout pdf-metadata pdf-panel pdf-panel-bounds pdf-panel-escape pdf-panel-outside \
+   pdf-mode pdf-popout pdf-metadata pdf-panel pdf-panel-bounds pdf-panel-escape pdf-panel-outside pdf-pager-layout \
    pdf-find-previous pdf-find-result"
 
 let on_dom_event name payload =
@@ -765,6 +776,14 @@ let on_dom_event name payload =
       match jnum j "page" with
       | Some n -> persist_page (int_of_float n)
       | None -> ())
+  | "pdf-pager-layout" ->
+      let pager_layout =
+        match jnum j "top", jnum j "right", jnum j "pageCount" with
+        | Some top, Some right, Some count when count >= 1. ->
+            Some { top = int_of_float top; right = int_of_float right; page_count = int_of_float count }
+        | _ -> None
+      in
+      update_view (fun v -> { v with pager_layout })
   | "pdf-scroll-page" ->
       (match get_view (), jnum j "pageRequest", jnum j "page" with
        | Some v, Some request, Some page when request = float v.page_request ->
@@ -858,6 +877,7 @@ let load_view (a : Model.pdf_asset) =
           ; image_paths
           ; page
           ; page_request = 0
+          ; pager_layout = None
           ; scale
           ; ref_hl
           ; panel = Closed
@@ -891,6 +911,76 @@ let refresh_hls_from_worker () =
 let panel_surface = "var(--lx-gray-01, var(--rx-gray-01))"
 let panel_border = "var(--lx-gray-06, var(--rx-gray-06))"
 let panel_active = "var(--lx-gray-05, var(--rx-gray-05))"
+
+let pager_layout_of_view = function
+  | Some v -> v.pager_layout
+  | None -> None
+
+let pager_el source : Lui_elements.t =
+ fun context parent ->
+  let open Lui_elements in
+  let draft = Signal.state context.Lui_ui.ui_scheduler None in
+  let draft_s = Signal.value draft in
+  let set_draft value = Runtime.signal_set draft value in
+  let page_version v = v.instance, v.page, v.page_request in
+  let draft_for v = function
+    | Some (version, input) when version = page_version v -> Some input
+    | _ -> None
+  in
+  let input_node = ref 0 in
+  let select_page _ =
+    match get_view (), Dom_ext.active_element () with
+    | Some ({ pager_layout = Some layout; _ } as view), Some element
+      when Dom_ext.node_id_of element = Some !input_node
+           && Option.is_none (draft_for view (Runtime.signal_get draft)) ->
+        Dom_ext.set_selection_range element 0 (String.length (string_of_int layout.page_count))
+    | _ -> ()
+  in
+  let on_input value =
+    Option.iter (fun view -> set_draft (Some (page_version view, value))) (get_view ())
+  in
+  let submit () =
+    (match get_view () with
+     | Some ({ pager_layout = Some layout; _ } as view) ->
+         Option.iter persist_page
+           (Option.bind (draft_for view (Runtime.signal_get draft))
+              (page_entry ~page_count:layout.page_count))
+     | _ -> ());
+    set_draft None
+  in
+  let layout_field ~default f v = Option.fold ~none:default ~some:f (pager_layout_of_view v) in
+  let page_input ctx parent =
+    let node =
+      (Ui_parts.string_prop Lui_protocol.FontSize ~value:"11px"
+         (Ui_components.input ~key:"pdf-page-input"
+            ~accessibility_identifier:"native-pdf-page-input"
+            ~label:(I18n.t "pdf/go-to-page") ~width:34 ~height:22
+            ~padding_horizontal:3 ~padding_vertical:0 ~border_color:panel_border
+            ~text:(reactive (fun view draft ->
+                match view with
+                | Some ({ page; pager_layout = Some layout; _ } as view) ->
+                    (match draft_for view draft with
+                     | Some input -> input
+                     | None -> string_of_int (min page layout.page_count))
+                | _ -> "") source draft_s)
+            ~on_input ~on_submit:submit []))
+        ctx parent
+    in
+    input_node := node;
+    node
+  in
+  (Ui_components.with_props [ Ui_components.Prop.position `absolute ]
+     (Ui_parts.float_prop Lui_protocol.InsetTop
+        ~value:(reactive (layout_field ~default:0. (fun layout -> float layout.top)) source)
+        (Ui_parts.float_prop Lui_protocol.InsetRight
+           ~value:(reactive (layout_field ~default:0. (fun layout -> float layout.right)) source)
+           (row ~key:"pdf-pager" ~width:68 ~height:28 ~main:`center ~cross:`center ~gap:3
+              ~on_pointer_up:select_page
+              [ page_input
+              ; text ~key:"pdf-page-count" ~font_size:"11px"
+                  ~value:(reactive (layout_field ~default:"" (fun layout -> "/ " ^ string_of_int layout.page_count)) source)
+                  [] ]))))
+    context parent
 
 let bounds_of_view = function
   | Some { panel = (Finder (bounds, _) | Outline (bounds, _)); _ } -> bounds
@@ -1093,6 +1183,8 @@ let viewer_el ~toolbar_left : Lui_elements.t =
           in
           Lui_elements.overlay ~key:"pdf-viewer" ~grow:1.
             [ Lui_elements.column ~grow:1. [ canvas ]
+            ; Lui_elements.if_ ~test:(reactive (fun view -> Option.is_some (pager_layout_of_view view)) view_s)
+                (pager_el view_s)
             ; reactive ~equal:(fun before after -> panel_shape before = panel_shape after) (fun view -> match panel_shape view with
                 | `Closed -> Lui_elements.spacer ~height:0 []
                 | `Finder -> finder_el view_s

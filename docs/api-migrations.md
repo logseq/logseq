@@ -9,6 +9,11 @@ current navigation revision). Persist the page from this event and echo it in
 from the pager or a bookmark, publish the target `page` and increment
 `page_request` so the host moves the viewport.
 
+The SDL host publishes `pdf-pager-layout` with `top` and `right` offsets in
+logical pixels from the viewer's edges and a `pageCount`. When the pager has
+no visible slot, the event omits those fields. Submit a positive page number
+through the existing explicit navigation path, clamped to `pageCount`.
+
 Settings opens the shared metadata dialog through `pdf-metadata`. The `rows`
 object contains available standard PDF Info fields, catalog language, and
 file format version. Advanced PDF.js document flags and XMP fields are outside
