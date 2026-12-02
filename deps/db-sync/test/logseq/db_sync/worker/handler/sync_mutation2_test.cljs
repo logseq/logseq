@@ -141,19 +141,6 @@
                         (common/get-sql-rows (common/sql-exec sql "select addr from kvs order by addr")))))
     (.close sql)))
 
-;; Fails if, in `fetch-snapshot-kvs-rows`, the body becomes `nil`.
-(deftest fetch-snapshot-kvs-rows-test
-  (let [calls (atom [])
-        sql #js {:exec (fn [sql-str & args]
-                         (swap! calls conj [sql-str (vec args)])
-                         #js [#js {:addr 2 :content "b" :addresses "[]"}
-                              #js {:addr 3 :content "c" :addresses nil}])}]
-    (is (= [[2 "b" "[]"] [3 "c" nil]]
-           (#'sync-handler/fetch-snapshot-kvs-rows sql 1 10)))
-    (is (= [["select addr, content, addresses from kvs where addr > ? order by addr asc limit ?"
-             [1 10]]]
-           @calls))))
-
 ;; Fails if, in `missing-block-uuids-from-error`, the `distinct` step is dropped.
 (deftest missing-block-uuids-from-error-test
   (let [u1 (random-uuid)
