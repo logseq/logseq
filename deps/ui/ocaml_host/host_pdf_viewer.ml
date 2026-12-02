@@ -80,6 +80,12 @@ type search = {
 
 type reveal = Search_hit of Host_pdf.box list | Bookmark of float * float
 
+type highlight_flash = {
+  id : string;
+  started : float;
+  mutable timer : int option;
+}
+
 type viewer_state = {
   mutable anchor_page : int;
   mutable scroll_x : float;
@@ -97,6 +103,7 @@ type viewer_state = {
   mutable rendered_scale : float;
   mutable pending_wheel_scale : (string * string) option;
   mutable last_jump : int option;
+  mutable highlight_flash : highlight_flash option;
   mutable search : search option;
   mutable search_job : bool Atomic.t option;
   mutable last_command : int option;
@@ -206,9 +213,14 @@ let clear_search state =
   | Some (_, Search_hit _) -> state.reveal <- None
   | _ -> ()
 
+let clear_highlight_flash state =
+  Option.iter (fun flash -> Option.iter Host.clear_timeout flash.timer) state.highlight_flash;
+  state.highlight_flash <- None
+
 let dispose_state id state =
   Hashtbl.remove states id;
   clear_search state;
+  clear_highlight_flash state;
   let _, path = state.key in
   Option.iter Host_pdf.release state.document;
   if not (Seq.exists (fun other -> snd other.key = path) (Hashtbl.to_seq_values states)) then
@@ -227,6 +239,7 @@ let release_unmounted store =
   List.iter (fun (id, state) -> dispose_state id state) retired
 
 let jump_to_page state page =
+  clear_highlight_flash state;
   state.selection <- None;
   state.menu <- None;
   state.anchor_page <- max 1 (min page state.page_count);
@@ -258,6 +271,7 @@ let state_for id attrs =
           document;
           page_request = attrs.page_request; scroll_page = None; page_sizes = Hashtbl.create 16;
           rendered_scale = 0.; pending_wheel_scale = None; last_jump = None;
+          highlight_flash = None;
           search = None; search_job = None; last_command = None; reveal = None;
           panel_bounds = None; pager_position = None }
       in
@@ -714,9 +728,28 @@ let apply_highlight_jump state attrs geom =
           jump_to_page state attrs.page;
           state.scroll_x <- x;
           state.scroll_y <- r.y +. r.h /. 2. -. (viewport.y +. viewport.h /. 2.);
-          state.last_jump <- Some request)
+          state.last_jump <- Some request;
+          state.highlight_flash <-
+            Some { id = attrs.ref_hl; started = Host.timer_time (); timer = None })
         target
   | _ -> ()
+
+let highlight_flash_opacity state repaint =
+  match state.highlight_flash with
+  | None -> None
+  | Some flash ->
+      let progress = (Host.timer_time () -. flash.started) /. 0.3 in
+      if progress >= 1. then begin
+        clear_highlight_flash state;
+        None
+      end else begin
+        if flash.timer = None then
+          flash.timer <- Some (Host.set_timeout (fun () ->
+            flash.timer <- None;
+            repaint ()) 16);
+        let remaining = 1. -. progress in
+        Some (`String flash.id, 1. -. remaining *. remaining)
+      end
 
 let highlight_is_area fields =
   match List.assoc_opt "type" fields with
@@ -773,7 +806,7 @@ let dashed_border_ops tint r alpha =
   @ vertical r.x
   @ vertical (r.x +. r.w -. thickness)
 
-let highlight_ops attrs page_number page alpha =
+let highlight_ops attrs page_number page alpha flash =
   match attrs.hls_json with
   | `List items ->
       List.concat_map
@@ -782,6 +815,11 @@ let highlight_ops attrs page_number page alpha =
           | `Assoc fields -> (
               if highlight_page fields <> page_number then []
               else
+                let alpha =
+                  match flash with
+                  | Some (id, opacity) when List.assoc_opt "id" fields = Some id -> alpha *. opacity
+                  | _ -> alpha
+                in
                 let tint =
                   match List.assoc_opt "color" fields with
                   | Some (`String name) -> highlight_color name
@@ -1811,7 +1849,7 @@ let apply_command store id attrs state =
        | _ -> ())
   | _ -> ()
 
-let paint ctx store node frame =
+let paint ~repaint ctx store node frame =
   let id = Lui_store.node_id node in
   match attrs_of store id with
   | None -> []
@@ -1831,6 +1869,7 @@ let paint ctx store node frame =
       sync_zoom state attrs geom;
       apply_highlight_jump state attrs geom;
       apply_reveal state attrs geom;
+      let flash = highlight_flash_opacity state (fun () -> repaint id) in
       state.scroll_x <- Float.max 0. state.scroll_x;
       normalize_scroll state attrs geom;
       let pages = pages_in_view state attrs geom in
@@ -1874,7 +1913,7 @@ let paint ctx store node frame =
             [ solid_fill (color 255 255 255 255) page_dst alpha ]
             @ label_ops ctx id page_dst "PDF unavailable" fg alpha
         in
-        raster @ highlight_ops attrs page_number page_dst alpha
+        raster @ highlight_ops attrs page_number page_dst alpha flash
         @ search_highlight_ops state page_number page_dst
         @ (match state.selection with
            | None -> []

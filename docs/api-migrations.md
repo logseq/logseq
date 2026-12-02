@@ -90,6 +90,10 @@ same optional multiplier as its fourth tuple element.
 Large pages can render at reduced raster resolution while retaining their
 displayed zoom and scroll coordinates.
 
+Navigating to a native PDF annotation from a linked reference or the
+Highlights panel briefly fades in the destination highlight. Other
+highlights on the page keep their usual appearance.
+
 Native PDF text selection reads the range between drag endpoints in document
 order, including when the drag is reversed. Copy text and Command+C on macOS
 or Ctrl+C on Linux and Windows copy the same selection while the menu is
