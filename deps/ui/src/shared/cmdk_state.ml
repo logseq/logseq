@@ -164,6 +164,7 @@ type view =
   ; hl : int (* flat index of the highlighted item, -1 = none *)
   ; mouse : bool
   ; filter : group_id option
+  ; filter_results : group option
   ; recents : item list
   ; edited : bool (* input was edited since open — cljs only loads the
                      filters group once :default refresh-results fires on
@@ -191,7 +192,7 @@ type t =
 
 let initial_view =
   { open_ = false; input = ""; move_mode = false; groups = []
-  ; expanded = []; hl = -1; mouse = false; filter = None
+  ; expanded = []; hl = -1; mouse = false; filter = None; filter_results = None
   ; recents = []; edited = false; tip = 0; sidebar = false
   ; persist = true }
 
@@ -257,6 +258,8 @@ let is_open () =
   match open_signal () with
   | Some s -> Signal.get s
   | None -> false
+
+let starts_with_slash q = String.starts_with ~prefix:"/" q
 
 (* View-derived flags are baked into every item and group at publish
    time so keyed rows never subscribe the view signal themselves: a row
@@ -857,14 +860,16 @@ let group_order ?(source_rows = []) v q rows total =
     { gid = G_themes; gtitle = svs.Svs.i18n "cmdk.group/themes"
     ; gitems = items; gtotal = List.length items; glimit = 5
     ; gexpanded = List.mem G_themes v.expanded; gfilter_active = true } in
-  let starts_slash =
-    String.length q > 0 && String.get q 0 = '/'
-  in
+  let starts_slash = starts_with_slash q in
   let has_slash =
     starts_slash
     || (try ignore (String.index q '/'); true with Not_found -> false)
   in
   let groups = match v.filter with
+  | Some G_nodes when starts_slash ->
+      (* The active chip hides the cached filter rows while keyboard
+         navigation and activation still use the ordered results. *)
+      Option.to_list v.filter_results @ cp () @ [ nodes_g () ]
   | Some gid ->
       let only =
         match gid with
@@ -981,7 +986,8 @@ let refresh ?(clear = true) st =
 let upsert_create ?(source_rows = []) v =
   let others =
     v.groups
-    |> List.filter (fun (g : group) -> g.gid <> G_create)
+    |> List.filter (fun (g : group) ->
+           g.gid <> G_create && (v.filter <> Some G_nodes || g.gid <> G_filters))
     |> List.map (fun g ->
            { g with gitems = List.filter (fun (it : item) -> it.gid <> G_create) g.gitems })
   in
@@ -997,7 +1003,9 @@ let upsert_create ?(source_rows = []) v =
     | other :: rest -> before_filters (other :: before) rest
   in
   let groups =
-    if String.length v.input > 0 && v.input.[0] = '/' then others
+    if starts_with_slash v.input then
+      if v.filter = Some G_nodes then Option.to_list v.filter_results @ others
+      else others
     else match v.filter with
       | Some _ -> others @ [ g ]
       | None -> before_filters [] others
@@ -1177,6 +1185,7 @@ let open_palette ?(move = false) st =
           ; move_mode = move
           ; mouse = false
           ; edited = false
+          ; filter_results = None
           (* cljs move-selected-blocks opens via go-to-search! :nodes,
              which pins the nodes filter — keeps recents/filters out *)
           ; filter =
@@ -1660,8 +1669,9 @@ let rec run_item st it =
          repo
    | Set_filter gid ->
        let input, _ = filter_query_parts v.input in
+       let filter_results = List.find_opt (fun g -> g.gid = G_filters) v.groups in
        set_in st (fun v ->
-           { v with filter = Some gid; input; hl = -1; mouse = false });
+           { v with filter = Some gid; filter_results; input; hl = -1; mouse = false });
        st.svs.Svs.set_input_value input;
        st.svs.Svs.focus_search_input ();
        st.svs.Svs.reset_search_scroll ();
