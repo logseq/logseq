@@ -177,6 +177,7 @@ let rust_highlighter =
        ; [type_name], "rust-type"
        ; [namespace], "rust-namespace"
        ; [variable_name], "rust-variable"
+       ; [property_name], "rust-field"
        ; [macro_name], "rust-macro" ])
 
 (* Primitive spellings in the CodeMirror 5 Rust mode's atom rule. *)
@@ -217,7 +218,8 @@ let rust_reference_ink style token =
   match token with
   | "Some" | "None" | "Ok" | "Err" -> Some "builtin"
   | _ when is_rust_primitive token -> Some "atom"
-  | ("Self" | "Option") when style = "rust-type" -> Some "atom"
+  | ("Self" | "Option") when style = "rust-type" || style = "rust-field" -> Some "atom"
+  | "union" when style = "rust-field" -> Some "keyword"
   | _ when style = "rust-type" -> Some "variable"
   | _ -> None
 
@@ -386,11 +388,11 @@ let spans tree text =
                (match String.index_opt symbol '/' with
                 | Some slash when slash > 0 && slash + 1 < String.length symbol -> add "builtin"
                 | _ -> add "keyword"))
-      | "rust-type" | "rust-namespace" | "rust-variable" | "rust-bound" ->
+      | "rust-type" | "rust-namespace" | "rust-variable" | "rust-bound" | "rust-field" ->
           let token = String.sub text first (last - first) in
           (match rust_reference_ink style token with
            | Some ink ->
-               add (if Option.is_some
+               add (if style <> "rust-field" && Option.is_some
                          (rust_definition_keyword_at tree ~line_start:start_of_line start)
                     then "def" else ink)
            | None when style = "rust-bound" ->
@@ -401,7 +403,7 @@ let spans tree text =
                        && rust_definition_keyword_at tree ~line_start:start_of_line start
                           = Some "let"
                     then "def" else "variable")
-           | None when style = "rust-variable" -> add "variable"
+           | None when style = "rust-variable" || style = "rust-field" -> add "variable"
            | None -> ())
       | "go-variable" | "go-label" ->
           (match go_predeclared_ink (String.sub text first (last - first)) with

@@ -14853,6 +14853,35 @@ let () =
     ["Rust", source; "Markdown", "```rust\n" ^ source ^ "\n```"];
   print_endline "native Rust macro highlighting: OK"
 
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
+  let source =
+    "// 😀\n\
+     struct Point { field: i32, Option: i32, Some: i32, union: i32 }\n\
+     fn demo() {\n\
+       let point = Point { field: 1, Option: 2, Some: 3, union: 4 };\n\
+       let Point { field: bound, .. } = point;\n\
+       point.field; point.Option; point.Some; point.union; point.draw();\n\
+     }" in
+  let fields = ["field", "variable"; "Option", "atom"; "Some", "builtin"; "union", "keyword"] in
+  let expected = fields @ fields @ ["field", "variable"] @ fields @ ["draw", "variable"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source
+      |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          let token = String.sub source span.first (span.last - span.first) in
+          if List.mem_assoc token expected then Some (token, span.style) else None) in
+    check ("Rust field and method ink in " ^ language ^ ": "
+           ^ String.concat ", " (List.map (fun (name, style) -> name ^ "=" ^ style) styles))
+      (styles = expected))
+    ["Rust", source; "Markdown", "```rust\n" ^ source ^ "\n```"];
+  print_endline "native Rust field highlighting: OK"
+
 let () = with_test_entry (fun () ->
   let module W = Lui_window in
   let store = Lui_store.create () in
