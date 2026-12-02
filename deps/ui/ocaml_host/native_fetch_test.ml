@@ -464,6 +464,70 @@ let test_remote_graph_cache_after_failed_refresh () =
       check "Refreshing after external logout clears the mounted view"
         (Signal.get (Signal.value view_rows) = [])))
 
+let test_all_graphs_follows_auth_session () =
+  Native_embed.with_entry_lock (fun () ->
+    let previous_tokens = !Platform.auth_tokens
+    and previous_worker = !Runtime.worker
+    and previous_model = !Runtime.read_model
+    and previous_flush = !Runtime.app_flush
+    and previous_session = !Rtc_flows.graph_session_state
+    and previous_auth_signal = !Rtc_flows.auth_sig_cell
+    and previous_graphs = !Graphs_ops.remote_cache
+    and previous_repos_changed = !Graphs_ops.on_repos_changed in
+    let model = { Model.initial with phase = Model.Ready; route = Model.All_graphs;
+      repos = ["logseq_db_Local"] } in
+    let store = Lui_store.create () in
+    let backend =
+      { Lui_protocol.backend_profile = Lui_protocol.profile MacOS GenericHost
+      ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+    Fun.protect ~finally:(fun () ->
+      Platform.auth_tokens := previous_tokens;
+      Runtime.worker := previous_worker;
+      Runtime.read_model := previous_model;
+      Runtime.app_flush := previous_flush;
+      Rtc_flows.graph_session_state := previous_session;
+      Rtc_flows.auth_sig_cell := previous_auth_signal;
+      Graphs_ops.remote_cache := previous_graphs;
+      Graphs_ops.on_repos_changed := previous_repos_changed) (fun () ->
+      Runtime.read_model := (fun () -> model);
+      Rtc_flows.auth_sig_cell := None;
+      Graphs_ops.remote_cache := None;
+      let name = ref "First account cloud graph" in
+      Runtime.worker := Some
+        { Worker_client.invoke_fn = (fun endpoint _ ->
+            match endpoint with
+            | "thread-api/db-sync-list-remote-graphs" ->
+                Js.Promise.resolve (Wire.Array
+                  [Wire.Map [Wire.kw "graph-name", Wire.String !name;
+                             Wire.kw "graph-id", Wire.String !name;
+                             Wire.kw "role", Wire.String "manager"]])
+            | _ -> Js.Promise.reject (Failure "Unexpected worker endpoint"))
+        ; on_message = (fun _ _ -> ())
+        ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+      Platform.auth_tokens := ["id-token", "fixture-first-account"];
+      let app = Lui_app.create backend model (fun model () -> model)
+          (fun _ models _ -> Graphs_view.view models) in
+      Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+        Runtime.app_flush := (fun () -> ignore (Lui_app.flush app));
+        let visible title =
+          List.exists (fun id -> Lui_store.string_prop store id "text" = Some title)
+            (Lui_store.preorder store) in
+        let settle () =
+          for _ = 1 to 8 do
+            Host.drain ();
+            ignore (Lui_app.flush app)
+          done in
+        ignore (Lui_app.start app);
+        settle ();
+        check "Mounted All Graphs starts with the first account's cloud graph" (visible !name);
+        let old_name = !name in
+        name := "Second account cloud graph";
+        Platform.auth_tokens := ["id-token", "fixture-second-account"];
+        Rtc_flows.bump_auth ();
+        settle ();
+        check "Mounted All Graphs replaces cloud rows on account change"
+          (visible !name && not (visible old_name)))))
+
 let () =
   let owner=Thread.id (Thread.self ()) in
   let payload="{\"value\":\"café 中文 😀\"}" in
@@ -548,6 +612,7 @@ let () =
   if Host_image.supports_publish_variants then test_publish_image_uploads ();
   test_publish_password_retry ();
   test_remote_graph_cache_after_failed_refresh ();
+  test_all_graphs_follows_auth_session ();
   if Host_image.supports_publish_variants && not Host_platform.is_macos then
     test_publish_linear_png ();
   Printf.printf "native Fetch: %d failures\n%!" !failures;
