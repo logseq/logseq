@@ -135,6 +135,9 @@ let app_support_dir =
 let state_file () =
   Filename.concat (app_support_dir ()) "ui-state.json"
 
+let deferred_preferences_file () =
+  Filename.concat (app_support_dir ()) "ui-preferences.json"
+
 let ls : (string, string) Hashtbl.t = Hashtbl.create 64
 let ls_loaded = ref false
 
@@ -143,10 +146,13 @@ let auth_tokens : (string * string) list ref = ref []
 let auth_managed = ref false
 let is_auth_token key = List.mem key auth_token_keys
 
-let state_exists () =
-  match Unix.stat (state_file ()) with
+let file_exists path =
+  match Unix.stat path with
   | _ -> true
   | exception Unix.Unix_error (Unix.ENOENT, _, _) -> false
+
+let state_exists () = file_exists (state_file ())
+let deferred_preferences_exist () = file_exists (deferred_preferences_file ())
 
 exception Incompatible_auth_record
 exception Credential_storage_error of string
@@ -194,23 +200,29 @@ let rec mkdir_p path =
     try Unix.mkdir path 0o755 with _ -> ()
   end
 
-let read_state_unlocked () =
-  if state_exists () then begin
-    let json = try In_channel.with_open_bin (state_file ()) Yojson.Safe.from_channel
-      with Yojson.Json_error _ -> failwith "Invalid native UI state encoding" in
-    match json with
+let read_state_file path ~accept =
+  match Unix.openfile path [ Unix.O_RDONLY ] 0 with
+  | exception Unix.Unix_error (Unix.ENOENT, _, _) -> false
+  | descriptor ->
+    let channel = Unix.in_channel_of_descr descriptor in
+    let json = Fun.protect ~finally:(fun () -> close_in_noerr channel)
+      (fun () -> try Yojson.Safe.from_channel channel
+        with Yojson.Json_error _ -> failwith "Invalid native UI state encoding") in
+    (match json with
     | `Assoc kvs ->
-        List.iter (fun (key, value) ->
+        List.iter (fun (key, value) -> if accept key then
           match value with
           | `String text -> Hashtbl.replace ls key text
           | _ when is_auth_token key -> failwith "Invalid native authentication token"
           | _ -> ()) kvs
-    | _ -> failwith "Invalid native UI state"
-  end
+    | _ -> failwith "Invalid native UI state");
+    true
 
 let reload_state_unlocked () =
   Hashtbl.clear ls;
-  read_state_unlocked ();
+  let deferred =
+    read_state_file (deferred_preferences_file ()) ~accept:(fun key -> not (is_auth_token key)) in
+  ignore (read_state_file (state_file ()) ~accept:(fun key -> not deferred || is_auth_token key));
   ls_loaded := true
 
 let load_state () =
@@ -240,7 +252,7 @@ let with_state_lock f =
       locked := true;
       f ())
 
-let write_state_unlocked () =
+let write_state_unlocked path =
   let directory = app_support_dir () in
   mkdir_p directory;
   let json = `Assoc (Hashtbl.fold (fun key value acc ->
@@ -254,7 +266,7 @@ let write_state_unlocked () =
     flush channel;
     Unix.fsync (Unix.descr_of_out_channel channel);
     close_out channel;
-    Unix.rename temporary (state_file ()))
+    Unix.rename temporary path)
 
 (* Authentication migration callers use this when they have not changed
    an ordinary preference. Reloading first keeps keys written by another
@@ -264,7 +276,12 @@ let save_state_strict () =
   if not !auth_managed then invalid_arg "Authentication storage has not been resolved";
   with_state_lock (fun () ->
       reload_state_unlocked ();
-      write_state_unlocked ())
+      (* The deferred file is already a complete, credential-free preference
+         snapshot. Promote it atomically over the legacy file. *)
+      if deferred_preferences_exist () then
+        Unix.rename (deferred_preferences_file ()) (state_file ())
+      else write_state_unlocked (state_file ());
+      List.iter (Hashtbl.remove ls) auth_token_keys)
 
 let save_state () =
   if !auth_managed then (try save_state_strict () with _ -> ())
@@ -289,43 +306,28 @@ let local_storage_get k =
   if is_auth_token k then List.assoc_opt k !auth_tokens
   else Hashtbl.find_opt ls k
 
-(* Ordinary preferences persist whether or not OS credential storage is
-   available: auth-token keys never enter [ls] through these writes (they
-   reject them below and [write_state_unlocked] excludes them from the
-   file), so the locked reload+write cannot leak credentials and need not
-   wait for keychain resolution.
-
-   One exception: when the state file still carries legacy plaintext
-   tokens that [Platform.restore_auth] could not migrate (for example
-   because keychain access was denied), rewriting the file without them
-   would destroy the only copy of the sign-in before migration had a
-   chance to run. In that case writes degrade to process-local memory,
-   exactly as all preference writes behaved before this path persisted:
-   no reload, so earlier memory-only changes survive. Tokens only enter
-   [ls] by reloading the file, and migration or sign-out removes them, so
-   this check cannot be satisfied by a key the file no longer carries. *)
 let unmigrated_legacy_tokens () =
   List.exists (Hashtbl.mem ls) auth_token_keys
 
+let update_preferences update =
+  with_state_lock (fun () ->
+      reload_state_unlocked ();
+      update ();
+      (* Keep the only copy of legacy credentials untouched until Keychain
+         migration succeeds. Each write persists a full preference snapshot. *)
+      let path =
+        if unmigrated_legacy_tokens () || deferred_preferences_exist () then
+          deferred_preferences_file ()
+        else state_file () in
+      write_state_unlocked path)
+
 let local_storage_set k v =
   if is_auth_token k then invalid_arg "Authentication requires OS keychain storage";
-  load_state ();
-  if unmigrated_legacy_tokens () then Hashtbl.replace ls k v
-  else
-    with_state_lock (fun () ->
-        reload_state_unlocked ();
-        Hashtbl.replace ls k v;
-        write_state_unlocked ())
+  update_preferences (fun () -> Hashtbl.replace ls k v)
 
 let local_storage_remove k =
   if is_auth_token k then invalid_arg "Authentication requires OS keychain removal";
-  load_state ();
-  if unmigrated_legacy_tokens () then Hashtbl.remove ls k
-  else
-    with_state_lock (fun () ->
-        reload_state_unlocked ();
-        Hashtbl.remove ls k;
-        write_state_unlocked ())
+  update_preferences (fun () -> Hashtbl.remove ls k)
 
 let session : (string, string) Hashtbl.t = Hashtbl.create 16
 

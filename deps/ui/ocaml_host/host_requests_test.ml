@@ -8,6 +8,44 @@ let () =
 
 let check message condition = if not condition then failwith message
 
+let legacy_auth_fixture =
+  {|{"id-token":"fixture-id","access-token":"fixture-access","refresh-token":"fixture-refresh"}|}
+
+let legacy_auth_test_phase phase =
+  Native_embed.with_entry_lock (fun () ->
+    let requests = Queue.create () in
+    Platform.host_request := (fun request -> Queue.add request requests);
+    let reply operation status =
+      check "Expected one Keychain request" (Queue.length requests = 1);
+      let fields = match String.split_on_char '\n' (Queue.take requests) with
+        | ["keychain"; payload] -> Yojson.Safe.from_string payload
+        | _ -> failwith "Expected a Keychain request" in
+      let member key = Yojson.Safe.Util.member key fields in
+      check "Legacy recovery must read silently at boot and only create at Login"
+        (member "operation" = `String operation && member "interactive" = `Bool false);
+      Platform.note_keychain_result (`Assoc
+        ["request-id", member "request-id"; "status", `String status]);
+      Host.drain () in
+    ignore (Platform.restore_auth ());
+    reply "get" "not-found";
+    check "Legacy sign-in must still be available after restarting"
+      (Platform.has_saved_auth_recovery () && Queue.is_empty requests);
+    match phase with
+    | "edit" -> Platform.local_storage_set "theme" "dark"
+    | "recover" ->
+        check "Preferences must persist before opening Login"
+          (Platform.local_storage_get "theme" = Some "dark");
+        ignore (Platform.restore_saved_auth ());
+        reply "add" "ok";
+        check "Recovery must preserve preferences and install the legacy session"
+          (Platform.local_storage_get "theme" = Some "dark"
+           && Platform.local_storage_get "id-token" = Some "fixture-id")
+    | _ -> invalid_arg "Unknown legacy auth test phase")
+
+let () = match Array.to_list Sys.argv with
+  | [_; "--legacy-auth-test"; phase] -> legacy_auth_test_phase phase; exit 0
+  | _ -> ()
+
 let () =
   let reference = "[[8fb00cfb-ec54-48e8-8523-323635577438]]" in
   let model = { (Edit_model.create (reference ^ "  following")) with caret = 0 } in
@@ -2147,6 +2185,49 @@ let () = with_test_entry (fun () ->
          && !Platform.auth_tokens = (if allowed then Platform.parse_auth_record record else [])))
       ["access-cancelled", None, false; "ok", Some record, true]);
   print_endline "native keychain saved sign-in recovery: OK")
+
+let () =
+  List.iter (fun source ->
+    let directory = Filename.temp_dir "logseq-legacy-auth-test-" "" in
+    let ui_dir = Filename.concat directory "ui" in
+    let cli_dir = Filename.concat directory "logseq" in
+    let state_file = Filename.concat ui_dir "ui-state.json" in
+    let legacy_file = match source with
+      | "ui" -> state_file
+      | _ -> Filename.concat cli_dir "auth.json" in
+    let rec remove_tree path =
+      if Sys.is_directory path then begin
+        Array.iter (fun name -> remove_tree (Filename.concat path name)) (Sys.readdir path);
+        Unix.rmdir path
+      end else Sys.remove path in
+    Fun.protect ~finally:(fun () -> remove_tree directory) (fun () ->
+      Unix.mkdir ui_dir 0o700;
+      Unix.mkdir cli_dir 0o700;
+      Out_channel.with_open_bin legacy_file (fun out ->
+        Out_channel.output_string out legacy_auth_fixture);
+      let home_key = if Sys.win32 then "USERPROFILE" else "HOME" in
+      let env = Unix.environment () |> Array.to_list
+        |> List.filter (fun entry ->
+            not (String.starts_with ~prefix:(home_key ^ "=") entry
+                 || String.starts_with ~prefix:"LOGSEQ_UI_STATE_DIR=" entry)) in
+      let env = Array.of_list ((home_key ^ "=" ^ directory)
+        :: ("LOGSEQ_UI_STATE_DIR=" ^ ui_dir) :: env) in
+      let run phase =
+        let exe = Sys.executable_name in
+        let pid = Unix.create_process_env exe [|exe; "--legacy-auth-test"; phase|] env
+            Unix.stdin Unix.stdout Unix.stderr in
+        check ("Legacy " ^ source ^ " auth fixture failed at " ^ phase)
+          (snd (Unix.waitpid [] pid) = Unix.WEXITED 0) in
+      run "edit";
+      check "Preference edits must preserve the original legacy credential file"
+        (In_channel.with_open_bin legacy_file In_channel.input_all = legacy_auth_fixture);
+      run "recover";
+      let stored = Yojson.Safe.from_file state_file in
+      check "The migrated UI state must persist preferences without plaintext auth"
+        (Yojson.Safe.Util.member "theme" stored = `String "dark"
+         && Yojson.Safe.Util.member "id-token" stored = `Null)))
+    ["ui"];
+  print_endline "native deferred sign-in and preferences survive restart: OK"
 
 let test_display_math () =
   let with_title_layout ?(wrap_prose = false) source inspect =
