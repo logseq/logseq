@@ -461,16 +461,19 @@ let local_media_failed t id source =
   | Some state when state.source = source && state.error <> "" -> state.local_video
   | _ -> false
 
-let is_local_video_transport store id =
+let is_video_keyboard_transport store id =
   Lui_store.kind store id = "button"
   && List.exists (fun child ->
     Lui_store.kind store child = "extension:logseq-video"
-    && Option.is_some (local_video_path store child (source_of store child)))
+    && let source = source_of store child in
+       Asset_dom.macos_remote_video source
+       || Option.is_some (local_video_path store child source))
     (Lui_store.child_ids store id)
 
 let keyboard_media_control t id action =
   match Hashtbl.find_opt t.states id with
-  | Some { view = Some view; local_video = true; _ } ->
+  | Some { view = Some view; content = Video; local_video; source; _ }
+    when local_video || Asset_dom.macos_remote_video source ->
     let command =
       match action with
       | `Toggle -> "if (video.paused) video.play().catch(() => {}); else video.pause();"
