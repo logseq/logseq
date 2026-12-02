@@ -1761,6 +1761,15 @@ row fill visible and uses the same opacity as Chromium master: 40% when
 the pointer is over the title, 80% on trigger hover and 100% on press.
 The keyboard focus and expanded-menu styles still use the LUI recipe.
 
+When the pointer is over the title, the visible Web trigger uses the
+same foreground as the page title, matching the color inherited by
+Chromium master's button. In classic and blue, the computed color is
+RGB (2, 8, 23) in light mode and (242, 242, 242) in dark mode. Each
+Favorites and Recent trigger changes 12 pixels at 1×. Idle, direct
+hover, press, focus and open-menu trigger crops are pixel-identical
+before and after. The two browsers use the same Tabler paths at
+different SVG bounds, so the glyph coverage still differs.
+
 Direct pointer hover over the Web trigger uses the secondary foreground,
 matching the Chromium master ghost-button treatment while hovering and
 pressing. In classic dark, this changes the computed foreground of both
