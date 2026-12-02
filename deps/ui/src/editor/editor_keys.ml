@@ -2959,7 +2959,8 @@ let on_mousedown (ev : Ui_services.ev) =
                       | Some el -> el.Ui_services.attr attr = Some value
                       | None -> false
                     in
-                    matches ".block-content" "data-blockid" e.S.uuid
+                    (matches ".block-content" "data-blockid" e.S.uuid
+                       && matches ".block-content" "data-edit-scope" e.S.scope)
                     || matches ".ls-comments-label" "data-area-uuid" e.S.uuid
                     || matches "[data-field-editor-scope]" "data-field-editor-scope" e.S.scope
               in
