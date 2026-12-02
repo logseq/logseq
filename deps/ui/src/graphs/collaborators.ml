@@ -27,35 +27,9 @@ type member =
 
 (* ---------- REST (cljs fetch-json over http-base) ---------- *)
 
-let request_init token ?body ~method_ () =
-  Fetch.RequestInit.make ~method_
-    ~headers:(Fetch.HeadersInit.makeWithArray
-      [| ("Authorization", "Bearer " ^ token)
-       ; ("content-type", "application/json") |])
-    ?body ()
-
 let auth_init ?body ~method_ () =
-  Option.map (fun token -> request_init token ?body ~method_ ())
+  Option.map (fun token -> Rtc_ops.request_init token ?body ~method_ ())
     (Ui_services.storage_get "id-token")
-
-let authenticated_fetch () =
-  match Ui_services.storage_get "id-token" with
-  | Some saved_token when saved_token <> "" ->
-      let refresh_token = Ui_services.storage_get "refresh-token" in
-      let session_current () =
-        Ui_services.storage_get "id-token" = Some saved_token
-        && Ui_services.storage_get "refresh-token" = refresh_token
-      in
-      let* outcome = Runtime.invoke1 "thread-api/ensure-id&access-token"
-          (Rtc_ops.sync_app_state_payload None) in
-      (match Wire.get outcome "id-token" with
-       | Some (Wire.String token) when token <> "" ->
-           Js.Promise.resolve (fun ?body ~method_ url ->
-             if session_current () then
-               Fetch.fetchWithInit url (request_init token ?body ~method_ ())
-             else Js.Promise.reject (Failure "Collaborator session changed"))
-       | _ -> Js.Promise.reject (Failure "Could not renew collaborator session"))
-  | _ -> Js.Promise.reject (Failure "Missing collaborator session")
 
 let jfield (o : Js.Json.t) (k : string) : Js.Json.t option =
   match Js.Json.classify o with
@@ -67,7 +41,7 @@ let jstr o k = Option.bind (jfield o k) Js.Json.decodeString
 let members_url uuid = Rtc_ops.http_base () ^ "/graphs/" ^ uuid ^ "/members"
 
 let fetch_members (uuid : string) : member list Js.Promise.t =
-  let* fetch = authenticated_fetch () in
+  let* fetch = Rtc_ops.authenticated_fetch () in
   let* resp = fetch ~method_:Fetch.Get (members_url uuid) in
   if not (Fetch.Response.ok resp) then failwith "Could not load collaborators";
   let* json = Fetch.Response.json resp in
@@ -95,7 +69,7 @@ let fetch_members (uuid : string) : member list Js.Promise.t =
            | None -> None))
 
 let remove_member ~uuid ~member_id : bool Js.Promise.t =
-  (let* fetch = authenticated_fetch () in
+  (let* fetch = Rtc_ops.authenticated_fetch () in
    let* response = fetch ~method_:Fetch.Delete (members_url uuid ^ "/" ^ member_id) in
    Js.Promise.resolve (Fetch.Response.ok response))
   |> Js.Promise.catch (fun _ -> Js.Promise.resolve false)
@@ -103,7 +77,7 @@ let remove_member ~uuid ~member_id : bool Js.Promise.t =
 (* cljs <rtc-invite-email: POST member -> grant-graph-access (worker
    encrypts the graph AES key for the invitee) -> refresh + toasts *)
 let invite_email ~repo ~uuid ~email =
-  let* fetch = authenticated_fetch () in
+  let* fetch = Rtc_ops.authenticated_fetch () in
   let* encryption = Runtime.invoke2 "thread-api/get-key-value"
       (Wire.String repo) (Wire.kw "logseq.kv/graph-rtc-e2ee?") in
   let encrypted =

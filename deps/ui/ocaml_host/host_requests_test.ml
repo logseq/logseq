@@ -15227,6 +15227,7 @@ let () =
      [map全 全map inc]\n\
      (comment全 inc)\n\
      (map全😀 inc)\n\
+     ['map #'reduce 16rFF]\n\
      ; inc" in
   let expected = ["map", "keyword"; "inc", "keyword"; "inc", "keyword";
                   "reduce", "keyword"; "inc'", "keyword"; "*print-length*", "keyword";
@@ -15236,6 +15237,7 @@ let () =
                   "inc", "keyword"; "map全", "variable"; "全map", "variable"; "inc", "keyword";
                   "comment全", "builtin"; "inc", "keyword";
                   "map全😀", "builtin"; "inc", "keyword";
+                  "map", "keyword"; "reduce", "keyword"; "16rFF", "number";
                   "; inc", "comment"] in
   List.iter (fun (language, source) ->
     let state = State.Editor_state.create

@@ -87,6 +87,32 @@ let sync_app_state_payload repo =
 let sync_app_state repo =
   Runtime.invoke1 "thread-api/sync-app-state" (sync_app_state_payload repo)
 
+let request_init token ?body ~method_ () =
+  Fetch.RequestInit.make ~method_
+    ~headers:(Fetch.HeadersInit.makeWithArray
+      [| ("Authorization", "Bearer " ^ token)
+       ; ("content-type", "application/json") |])
+    ?body ()
+
+let authenticated_fetch () =
+  match Ui_services.storage_get "id-token" with
+  | Some saved_token when saved_token <> "" ->
+      let refresh_token = Ui_services.storage_get "refresh-token" in
+      let session_current () =
+        Ui_services.storage_get "id-token" = Some saved_token
+        && Ui_services.storage_get "refresh-token" = refresh_token
+      in
+      let* outcome = Runtime.invoke1 "thread-api/ensure-id&access-token"
+          (sync_app_state_payload None) in
+      (match Wire.get outcome "id-token" with
+       | Some (Wire.String token) when token <> "" ->
+           Js.Promise.resolve (fun ?body ~method_ url ->
+             if session_current () then
+               Fetch.fetchWithInit url (request_init token ?body ~method_ ())
+             else Js.Promise.reject (Failure "Sync session changed"))
+       | _ -> Js.Promise.reject (Failure "Could not renew sync session"))
+  | _ -> Js.Promise.reject (Failure "Missing sync session")
+
 let list_remote_graphs () =
   Runtime.invoke "thread-api/db-sync-list-remote-graphs"
     [sync_app_state_payload (Runtime.model ()).Model.repo; db_sync_config ()]
