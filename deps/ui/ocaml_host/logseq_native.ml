@@ -2996,6 +2996,18 @@ let () =
     ; ("buttons", string_of_int buttons) ]
     @ mods_fields mods @ extra
   in
+  let emit_dom_context_menu node ~x ~y ~mods =
+    (* Document listeners can anchor to the live target rect without
+       waiting for a native layout query. *)
+    let r = Rects.get rects node in
+    emit_dom "contextmenu" node
+      (pointer_fields ~x ~y ~button:(Input.button_to_int Input.Right)
+         ~buttons:!dom_buttons ~mods
+         ~extra:
+           [ ("detail",
+              Printf.sprintf "{\"tx\":%.1f,\"ty\":%.1f,\"tw\":%.1f,\"th\":%.1f}"
+                r.Lui_scene.x r.Lui_scene.y r.Lui_scene.w r.Lui_scene.h) ])
+  in
   let has_class id cls =
     Option.exists (fun classes -> List.mem cls (String.split_on_char ' ' classes))
       (Lui_store.string_prop store id "style-class")
@@ -3091,21 +3103,7 @@ let () =
          emit_dom "click" node (fields ~detail:clicks @ title_end);
          if clicks >= 2 then emit_dom "dblclick" node (fields ~detail:clicks)
        end
-     | Input.Right ->
-       (* contextmenu carries the hit node's live rect so document
-          listeners can anchor popups to the event target (element
-          center-x / bottom, the web anchor semantic) — element rect
-          queries on this host are fire-and-poll and can't answer
-          synchronously *)
-       let r = Rects.get rects node in
-       emit_dom "contextmenu" node
-         (pointer_fields ~x ~y ~button ~buttons:!dom_buttons ~mods
-            ~extra:
-              [ ( "detail"
-                , Printf.sprintf
-                    "{\"tx\":%.1f,\"ty\":%.1f,\"tw\":%.1f,\"th\":%.1f}"
-                    r.Lui_scene.x r.Lui_scene.y r.Lui_scene.w
-                    r.Lui_scene.h ) ])
+     | Input.Right -> emit_dom_context_menu node ~x ~y ~mods
      | _ -> ());
     dom_down_node := 0;
     dom_down_clicks := 0
@@ -4683,6 +4681,16 @@ let () =
       else None)
   in
   let ax_pressable node = Option.is_some (ax_edit_target node) in
+  let rec in_modal_subtree id =
+    Lui_overlay.overlay_class store id = `modal
+    || Option.exists in_modal_subtree (Lui_store.parent store id)
+  in
+  let ax_show_menu (node : Lui_a11y.node_a11y) =
+    node.role = Link
+    && Option.is_some (Option.bind node.parent find_ax_block_content)
+    (* The block context menu is a global popup with no modal owner. *)
+    && not (in_modal_subtree node.id)
+  in
   let ax_frames = Hashtbl.create 64 in
   let ax_frame id = Option.value (Hashtbl.find_opt ax_frames id) ~default:Rects.zero in
   let editor_block id =
@@ -4925,7 +4933,7 @@ let () =
           Some frame
       in
       let bridge = publish_accessibility (fun () ->
-        Lui_ax.attach ~frame_of ~pressable:ax_pressable a11y view) in
+        Lui_ax.attach ~frame_of ~pressable:ax_pressable ~show_menu:ax_show_menu a11y view) in
       Some (bridge, view_rect)
     end else None
   in
@@ -5144,6 +5152,19 @@ let () =
       match Lui_a11y.find a11y id with
       | Some node when Ui.accepts_accessibility_input ui store id && visible id ->
         (match action with
+         | Lui_ax.Show_menu ->
+           if ax_show_menu node && !dom_buttons = 0 && not (Keyboard_capture.active ())
+              && Ui.modal_scope ui store = None
+              && (Ui.ime ui).Lui_ime.marked_text = "" then begin
+             reveal id;
+             populate_rects ();
+             let r = visible_press_rect id in
+             if not (Lui_scene.rect_empty r) then
+               let scale = !scale_cell in
+               emit_dom_context_menu id ~mods
+                 ~x:((r.x +. r.w /. 2.) /. scale)
+                 ~y:((r.y +. r.h /. 2.) /. scale)
+           end
          | Lui_ax.Custom_action ->
            if not Sys.win32 || ax_link_is_editable id then
              Option.iter (enter_editor id) (ax_link_edit_target node)

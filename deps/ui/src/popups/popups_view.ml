@@ -2003,6 +2003,9 @@ let render (_ms : Model.t Signal.signal) : t =
   let body =
     Logseq_el.fragment
       [ if_ ~test:ac_open (ac_popover st)
+      ; pv_dyn st
+      (* A block inside the preview can open this menu. Keep the menu
+         above the preview in native popup paint and hit order. *)
       ; keyed ~source:(reactive (fun (v : S.view) ->
           match v.S.cm with
           | Some cm -> [cm.S.epoch]
@@ -2011,7 +2014,6 @@ let render (_ms : Model.t Signal.signal) : t =
           ~mount:(fun _ ->
             if Ui_services.env_component_menus () then cm_component_menu st
             else cm_popover st)
-      ; pv_dyn st
       ; Tooltip.el
       ; Editor_commands.popup_view ]
   in
