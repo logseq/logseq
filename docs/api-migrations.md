@@ -41,6 +41,11 @@ example, `edit-block` on a block displaying `$x^2$` focuses the block editor,
 where `GetText` returns the source including its dollar delimiters.
 The formula's pointer context menu still provides **Copy to clipboard**.
 
+Cloze toggles within block content also expose **Show block menu** outside
+modal content. For example, invoking `show-menu` on a revealed formula
+cloze opens the same block menu as right-clicking its opening bracket.
+The toggle's `press` action still reveals or hides the answer.
+
 ## Linux page title editor accessibility
 
 While a native SDL page title is being edited, its focused text node exposes
