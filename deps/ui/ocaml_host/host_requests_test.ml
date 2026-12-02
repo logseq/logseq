@@ -192,6 +192,30 @@ let () =
       (Pdf.page_entry ~page_count:3 input = expected))
     cases
 
+let () =
+  let module Pdf = Host_pdf_viewer in
+  let store = Lui_store.create () in
+  let id = 1 in
+  Lui_store.apply_op store (CreateExtension (id, "logseq-pdf", ""));
+  Lui_store.apply_op store
+    (SetExtensionProp (id, "attrs",
+       StringValue {|{"path":"mixed-width-fixture.pdf","instance":"pager-test","page":"1"}|}));
+  let attrs = Option.get (Pdf.attrs_of store id) in
+  let state = Pdf.state_for id attrs in
+  let rect = Lui_scene.rect in
+  let viewport = rect 0. 0. 640. 800. in
+  let page_at_scroll offset =
+    Pdf.report_viewport_page id state attrs viewport
+      [ 1, rect 200. (-.offset) 240. 800.
+      ; 2, rect 12. (812. -. offset) 2400. 800. ];
+    Pdf.current_page state attrs
+  in
+  let before = page_at_scroll 520. in
+  let after = page_at_scroll 760. in
+  Hashtbl.remove Pdf.states id;
+  check "Native PDF scrolling advances when the next page has the greater visible area fraction"
+    (before = 1 && after = 2)
+
 (* Keep the fit calculation independent of the PDF backend installed on CI. *)
 let () =
   let module Pdf = Host_pdf_viewer in

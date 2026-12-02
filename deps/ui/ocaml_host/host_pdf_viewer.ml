@@ -497,12 +497,15 @@ let current_page state attrs = Option.value state.scroll_page ~default:attrs.pag
 
 let report_viewport_page id state attrs viewport pages =
   let current = current_page state attrs in
-  let best, _ = List.fold_left (fun (best, visible) (number, page) ->
-    let height = Float.min (viewport.y +. viewport.h) (page.y +. page.h)
-        -. Float.max viewport.y page.y in
-    let fraction = height /. page.h in
-    if fraction > visible || (fraction = visible && number = current)
-    then (number, fraction) else (best, visible)) (current, 0.) pages
+  (* Match pdf.js: compare whole percentages of visible area. Pages arrive in
+     document order, and a fully visible current page keeps its priority. *)
+  let best, _ = List.fold_left (fun ((_, best_percent) as best) (number, page) ->
+    let visible = rect_intersect viewport page in
+    if rect_empty visible then best
+    else
+      let percent = int_of_float (visible.h /. page.h *. (visible.w /. page.w) *. 100.) in
+      if percent > best_percent || (percent = 100 && number = current)
+      then (number, percent) else best) (current, -1) pages
   in
   if best <> current && attrs.instance <> "" then begin
     state.scroll_page <- Some best;
@@ -2699,7 +2702,8 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                     List.fold_left (fun limit (_, page) -> Float.max limit (horizontal_limit geom page)) 0. pages
                   in
                   state.scroll_x <- Float.min state.scroll_x horizontal_max;
-                  if dy <> 0. then report_viewport_page id state current_attrs geom.content pages
+                  if dx <> 0. || dy <> 0. then
+                    report_viewport_page id state current_attrs geom.content pages
                 end
               end;
               true))
