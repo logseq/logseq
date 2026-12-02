@@ -434,7 +434,13 @@ let caret_rect_with_views e ctx views off =
     match surface with
     | None -> fragment_caret_rect e ctx off
     | Some surface ->
-    let offset=display_offset ctx surface index off in
+    (* A folded run's source edges are outside its padding. Its label
+       range is still used for selecting the visible text. *)
+    let offset =
+      if ctx.kinds.(index) = "a" then
+        let range = Hashtbl.find surface.Text_engine.surface_ranges ctx.nodes.(index) in
+        if off >= snd ctx.runs.(index) then range.flow_hi else range.flow_lo
+      else display_offset ctx surface index off in
     let caret=Lui_text.caret_rect surface.surface_layout offset in
     let scale=e.scale () in
     surface.surface_x+.caret.rx*.scale-.ctx.ox,

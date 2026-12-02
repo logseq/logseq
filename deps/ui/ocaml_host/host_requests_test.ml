@@ -12282,6 +12282,17 @@ let () = with_test_entry (fun () ->
            && abs_float (Host_requests.scroll_height env context/.scale-.float line_count*.24.)<1.))
         ["";"**bold**";"hello\n\nworld";"\n"];
       let first="A **bold title** 汉字 café 👋 with enough words to overflow the entire table column" in
+      let source = "$hello$" in
+      let ending = String.length source in
+      let model = Edit_model.select (Edit_model.create ~units:Edit_model.Bytes source)
+        ~anchor:ending ~focus:ending in
+      Signal.set (Option.get !model_cell) model;
+      ignore (Lui_app.flush app); ignore (Lui_host.repaint h);
+      let context = Option.get (Host_requests.ed_ctx env "rich-editor-flow") in
+      let pill = rect context.nodes.(0) in
+      let x, _, _ = Host_requests.caret_rect env context ending in
+      expect "The native caret after a collapsed formula must clear its right padding"
+        (abs_float (x +. context.ox -. (pill.x +. pill.w)) < 1.);
       let source=first ^ "\ncode `x` tail" in
       let model=Edit_model.select (Edit_model.create ~units:Edit_model.Bytes source)
         ~anchor:(String.length source) ~focus:(String.length source) in
