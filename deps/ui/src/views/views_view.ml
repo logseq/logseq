@@ -878,7 +878,7 @@ let configured_query ~(page : Model.page) query : t =
       [ Ui_parts.pressable
           ~on_press:(fun _ -> toggle_collapsed ())
           (row ~style_class:"foldable-title custom-query-title" ~grow:1.
-             [ (row ~cross:`center ~gap:4 ~min_height:24
+             [ (row ~cross:`center ~gap:4 ~min_height:24 ~grow:1.
                  ~style_class:"ls-foldable-header"
                  [ Ui_components.with_props
                      [ Ui_components.Prop.cursor `pointer
@@ -890,17 +890,18 @@ let configured_query ~(page : Model.page) query : t =
                                (fun h c -> if h || c then 1. else 0.)
                                (Signal.value hovered) collapsed_sig)
                             (box ~key:"ch" [ arrow ]) ])
-                 ; column ~style_class:"title-text" ~min_width:0 ~grow:1. [ title ]
-                 ; Ui_components.with_props [ Ui_components.Prop.opacity 0.6 ]
-                     (text ~style_class:"results-count" ~font_size:"0.875rem" ~margin_left:8
-                        ~height:24 ~line_height:"20px"
-                        ~value:
-                          (reactive
-                             (fun s ->
-                               I.result_count
-                                 (List.length s.V.query_rows + List.length s.V.query_scalar_rows))
-                             (sig_of inst))
-                        []) ])
+                 ; column ~style_class:"title-text" ~width:0 ~min_width:0 ~grow:1. [ title ]
+                 ; row ~shrink:0. ~margin_left:8
+                     [ Ui_components.with_props [ Ui_components.Prop.opacity 0.6 ]
+                         (text ~style_class:"results-count" ~font_size:"0.875rem"
+                            ~height:24 ~line_height:"20px" ~white_space:`nowrap
+                            ~value:
+                              (reactive
+                                 (fun s ->
+                                   I.result_count
+                                     (List.length s.V.query_rows + List.length s.V.query_scalar_rows))
+                                 (sig_of inst))
+                            []) ] ])
              ]) ]
   in
   let results =
