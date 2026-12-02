@@ -3035,6 +3035,21 @@ let () = with_test_entry (fun () ->
     ~request_flush:Runtime.flush
     ~dom:{Ui_dom_native.ops with by_id=(fun identifier -> !fixture_element_by_id identifier)}
     ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
+  let wrapped =
+    Edit_model.set_lines (Edit_model.create "abcdefghijkl") [0, 4; 4, 8; 8, 12]
+  in
+  let wrapped = Edit_model.select wrapped ~anchor:6 ~focus:6 in
+  let press_soft_wrap_key m (key, shift) =
+    Editor_keys.edit_key ~route:Edit_input.no_route ~conduit:Edit_input.no_conduit
+      ~repeat:false "soft-wrap-line-edge" (Edit_model.key_ev ~shift key) m
+  in
+  List.iter (fun (keys, caret, anchor) ->
+    let result = List.fold_left press_soft_wrap_key wrapped keys in
+    check "Home and End stay on the row that owns the caret at a soft wrap"
+      (result.caret = caret && result.anchor = anchor))
+    [ ["End", false; "End", false], 8, None
+    ; ["End", false; "Home", false], 4, None
+    ; ["End", true; "End", true], 8, Some 6 ];
   if Sys.win32 then begin
     let source = "alpha bravo\ncharlie delta\necho foxtrot" in
     let caret = 16 in
@@ -3054,21 +3069,6 @@ let () = with_test_entry (fun () ->
          && result.anchor = expected_anchor))
       [ "Home", false, 0; "End", false, String.length source
       ; "Home", true, 0; "End", true, String.length source ];
-    let wrapped =
-      Edit_model.set_lines (Edit_model.create "abcdefghijkl") [0, 4; 4, 8; 8, 12]
-    in
-    let wrapped = Edit_model.select wrapped ~anchor:6 ~focus:6 in
-    let press m (key, shift) =
-      Editor_keys.edit_key ~route:Edit_input.no_route ~conduit:Edit_input.no_conduit
-        ~repeat:false "soft-wrap-line-edge" (Edit_model.key_ev ~shift key) m
-    in
-    List.iter (fun (keys, caret, anchor) ->
-      let result = List.fold_left press wrapped keys in
-      check "Windows Home and End stay on the row that owns the caret at a soft wrap"
-        (result.caret = caret && result.anchor = anchor))
-      [ ["End", false; "End", false], 8, None
-      ; ["End", false; "Home", false], 4, None
-      ; ["End", true; "End", true], 8, Some 6 ];
     let lines = [0, 8; 8, 12; 12, 20] in
     let model = Edit_model.set_lines (Edit_model.create "abcdefghijklmnopqrst") lines in
     let model = Edit_model.select model ~anchor:5 ~focus:5 in
@@ -3083,11 +3083,11 @@ let () = with_test_entry (fun () ->
           Some (min hi (lo + x)))
       }
     in
-    let at_end = press model ("End", false) in
+    let at_end = press_soft_wrap_key model ("End", false) in
     let shorter = Editor_keys.edit_key ~route:Edit_input.no_route ~conduit
       ~repeat:false "soft-wrap-line-edge" (Edit_model.key_ev "ArrowDown") at_end in
     check "Down from End followed by Home stays on the shorter wrapped row"
-      (shorter.caret = 12 && (press shorter ("Home", false)).caret = 8);
+      (shorter.caret = 12 && (press_soft_wrap_key shorter ("Home", false)).caret = 8);
     let model = { (Edit_model.create "alpha  bravo  charlie") with caret = 10 } in
     let key = Edit_model.key_ev ~ctrl:true "Delete" in
     let result =
