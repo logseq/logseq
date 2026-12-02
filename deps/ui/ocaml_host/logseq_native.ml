@@ -5723,7 +5723,10 @@ let () =
         | None, None ->
           let modal_changes =
             if Host_platform.Accessibility.active linux_a11y then
-              modal_visibility_changes ()
+              let modal =
+                if Ui.overlay_top ui = 0 then None else Ui.modal_scope ui store
+              in
+              modal_visibility_changes modal
             else []
           in
           List.rev_append modal_changes (take_fitting_visibility_changes ())
