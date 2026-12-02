@@ -1171,6 +1171,38 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
         start + offset + Option.value delta ~default:0 in
   if not (is_title_flow store title) then None
   else
+    let atomic_leading root (bounds : Lui_scene.rect) =
+      let left_half = x < bounds.x +. bounds.w /. 2. in
+      let scale = t.scale () in
+      let first_top = ref infinity and last_bottom = ref neg_infinity in
+      let hit_row = ref None in
+      (* Use the visible rows of all text descendants. Empty rows can extend
+         the element without changing which side its painted content is on. *)
+      Lui_store.iter_preorder ~root store (fun id ->
+        let box = if id = node then Some rect else rect_of id in
+        match Lui_store.string_prop store id "text", box with
+        | Some text, Some (box : Lui_scene.rect) when text <> "" && box.w > 0. && box.h > 0. ->
+            let layout, _, origin_y = text_layout t id box text in
+            Array.iter (fun (line : Lui_text.line_layout) ->
+              let top = origin_y +. line.ll_top *. scale in
+              let bottom = top +. line.ll_height *. scale in
+              if id = node && !hit_row = None && y < bottom then
+                hit_row := Some (top, bottom);
+              let shaped = line.ll_line in
+              if shaped.width > 0.
+                 && String.trim (String.sub layout.lay_text shaped.start (shaped.stop - shaped.start)) <> ""
+              then begin
+                first_top := min !first_top top;
+                last_bottom := max !last_bottom bottom
+              end)
+              layout.lay_lines
+        | _ -> ());
+      match !hit_row with
+      | Some (top, bottom) when !first_top < !last_bottom ->
+          let middle_y = (!first_top +. !last_bottom) /. 2. in
+          middle_y >= bottom || (middle_y > top && left_half)
+      | _ -> left_half
+    in
     (* Rendered Hiccup can put the pointer target below the source-tagged
        element. Treat that element's bounds as one atomic source token. *)
     let rec atomic_element_hit id =
@@ -1181,26 +1213,7 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
         | Some start, Some stop ->
             Option.bind (rect_of id) (fun (r : Lui_scene.rect) ->
               if x < r.x || x >= r.x +. r.w || y < r.y || y >= r.y +. r.h then None
-              else
-                let before_midpoint = x < r.x +. r.w /. 2. in
-                let leading =
-                  match Lui_store.string_prop store node "text" with
-                  | Some text when text <> "" ->
-                      let layout, _, top = text_layout t node rect text in
-                      let scale = t.scale () in
-                      let hit_y = (y -. top) /. scale in
-                      let middle_y = (r.y +. r.h /. 2. -. top) /. scale in
-                      (* Resolve the painted row against the whole token's
-                         center. A text child can cover only part of the token. *)
-                      let line = Array.find_opt (fun (line : Lui_text.line_layout) ->
-                        hit_y < line.ll_top +. line.ll_height) layout.lay_lines in
-                      (match line with
-                       | Some line ->
-                           middle_y >= line.ll_top +. line.ll_height
-                           || (middle_y > line.ll_top && before_midpoint)
-                       | None -> before_midpoint)
-                  | _ -> before_midpoint in
-                Some (if leading then start else stop))
+              else Some (if atomic_leading id r then start else stop))
         | _ -> Option.bind (Lui_store.parent store id) atomic_element_hit in
     let explicit_rows =
       match Lui_store.child_ids store title with

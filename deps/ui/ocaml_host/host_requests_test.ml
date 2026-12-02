@@ -487,16 +487,16 @@ let check_named_emoji_title_hit () =
 let check_hiccup_title_hit () =
   let prefix = "é猫 FIRST [^note] ROWONE\nBEFORE " in
   let start = String.length prefix in
-  let check_edges first_line suffix =
-    let text = first_line ^ suffix in
-    let token = Printf.sprintf {|[:span "%s"]|} text in
+  let check_edges ?(blank_before = "") ?(blank_after = "") first_line suffix =
+    let text = blank_before ^ first_line ^ suffix ^ blank_after in
+    let token = Printf.sprintf {|[:span %S]|} text in
     with_read_title (prefix ^ token ^ " END") (fun store engine title rows ->
       let row = List.nth rows 1 in
       let leaf = List.find (fun id -> Lui_store.string_prop store id "text" = Some text)
         (Lui_store.preorder store) in
       let parent = Option.get (Lui_store.parent store leaf) in
-      let title_rect = Lui_scene.{ x = 20.; y = 10.; w = 460.; h = 96. } in
-      let row_rect = { title_rect with y = 34.; h = 60. } in
+      let title_rect = Lui_scene.{ x = 20.; y = 10.; w = 460.; h = 144. } in
+      let row_rect = { title_rect with y = 34.; h = 96. } in
       let width, _ = Text_engine.measure_text engine leaf first_line in
       let rect = { row_rect with x = 96.; w = width +. 1. } in
       let rect_of id =
@@ -504,7 +504,9 @@ let check_hiccup_title_hit () =
         else if id = leaf || id = parent then Some rect
         else None in
       let layout, left, top = Text_engine.text_layout engine leaf rect text in
-      let lines = layout.lay_lines in
+      let lines = Array.to_list layout.lay_lines
+        |> List.filter (fun (line : Lui_text.line_layout) -> line.ll_line.width > 0.)
+        |> Array.of_list in
       let last = lines.(Array.length lines - 1) in
       check "Wrapped Hiccup ends to the left of the element midpoint"
         (suffix = "" || (Array.length lines = 2 && last.ll_line.width < rect.w /. 2.));
@@ -512,12 +514,14 @@ let check_hiccup_title_hit () =
         let y = top +. line.ll_top +. line.ll_height /. 2. in
         Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
           ~node:leaf ~rect ~x ~y in
-      check "Rendered Hiccup edges retain both source token boundaries"
+      check (Printf.sprintf "Rendered Hiccup %S retains both visible edge boundaries" text)
         (hit lines.(0) (left +. 0.5) = Some start
          && hit last (left +. last.ll_line.width -. 0.5)
             = Some (start + String.length token))) in
   check_edges "HICCUP" "";
   check_edges "HICCUP HICCUP HICCUP" " Z";
+  check_edges ~blank_after:"\n\n" "VISIBLE" "";
+  check_edges ~blank_before:"\n\n" "VISIBLE" "";
   let first_line = "HICCUP HICCUP HICCUP" in
   let first = first_line ^ " ENDLEFT" and second = first_line ^ " STARTRIGHT" in
   let token = Printf.sprintf {|[:span "%s" "%s"]|} first second in
