@@ -2031,25 +2031,27 @@ let macro_source_props = function
   | Some attrs -> [ "data-attrs", Lui_protocol.StringValue attrs ]
   | None -> []
 
-(* Map a shortened whitespace run by adding the hidden bytes at its
-   trailing boundary. Each delta is cumulative and the latest comes first. *)
-let collapsed_space_deltas source shown =
-  let rec skip_space text len i =
-    if i < len && (text.[i] = ' ' || text.[i] = '\t') then
-      skip_space text len (i + 1)
-    else i in
+(* At a shortened run's trailing boundary, skip its hidden source bytes.
+   Across inserted spaces, keep the same source boundary. Cumulative deltas
+   are ordered from the latest displayed boundary to the earliest. *)
+let whitespace_deltas source shown =
+  let is_space c = c = ' ' || c = '\t' in
   let source_len = String.length source and shown_len = String.length shown in
+  let rec skip_source_spaces i =
+    if i < source_len && is_space source.[i] then skip_source_spaces (i + 1)
+    else i in
   let rec scan i j deltas =
-    let next_i = skip_space source source_len i in
-    let next_j = skip_space shown shown_len j in
-    let hidden = (next_i - i) - (next_j - j) in
-    if hidden < 0 then None
-    else
-      let deltas = if hidden = 0 then deltas else (next_j, next_i - next_j) :: deltas in
-      if next_i = source_len && next_j = shown_len then Some deltas
-      else if next_i < source_len && next_j < shown_len && source.[next_i] = shown.[next_j]
-      then scan (next_i + 1) (next_j + 1) deltas
-      else None in
+    if i = source_len && j = shown_len then Some deltas
+    else if i < source_len && j < shown_len
+            && (source.[i] = shown.[j] || (is_space source.[i] && is_space shown.[j]))
+    then scan (i + 1) (j + 1) deltas
+    else if i < source_len && is_space source.[i] then
+      let next_i = skip_source_spaces (i + 1) in
+      scan next_i j ((j, next_i - j) :: deltas)
+    else if j < shown_len && is_space shown.[j] then
+      let next_j = j + 1 in
+      scan i next_j ((next_j, i - next_j) :: deltas)
+    else None in
   scan 0 0 []
 
 let unsupported_macro_source_attrs source warning =
@@ -2061,7 +2063,7 @@ let unsupported_macro_source_attrs source warning =
           |> String.concat "," in
         Lui_protocol.data_attrs_encode
           ((read_source_deltas_attr, encoded) :: read_source_attrs start))
-        (collapsed_space_deltas literal warning)
+        (whitespace_deltas literal warning)
   | _ -> macro_source_attrs source warning
 
 let function_macro_el ?source query_function expression =
