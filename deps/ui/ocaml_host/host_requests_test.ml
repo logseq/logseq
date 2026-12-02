@@ -2685,6 +2685,24 @@ let () = with_test_entry (fun () ->
     ~dom:{Ui_dom_native.ops with by_id=(fun identifier -> !fixture_element_by_id identifier)}
     ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
   if Sys.win32 then begin
+    let source = "alpha bravo\ncharlie delta\necho foxtrot" in
+    let caret = 16 in
+    let model = { (Edit_model.create source) with caret } in
+    List.iter (fun (key, shift, expected_caret) ->
+      let key =
+        Edit_model.key_ev ~ctrl:true ~shift key
+        |> Editor_keys.normalize_nonmac_key
+      in
+      let result =
+        Editor_keys.edit_key ~route:Edit_input.no_route ~conduit:Edit_input.no_conduit
+          ~repeat:false "document-boundary" key model
+      in
+      let expected_anchor = if shift then Some caret else None in
+      check "Windows Ctrl+Home/End moves or extends selection to the block boundary"
+        (result.source = source && result.caret = expected_caret
+         && result.anchor = expected_anchor))
+      [ "Home", false, 0; "End", false, String.length source
+      ; "Home", true, 0; "End", true, String.length source ];
     let model = { (Edit_model.create "alpha  bravo  charlie") with caret = 10 } in
     let key = Edit_model.key_ev ~ctrl:true "Delete" in
     let result =
