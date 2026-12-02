@@ -410,17 +410,15 @@ let help_pane st =
     let item children = box ~key ~style_class:"ls-hp-item" children in
     match Sys.backend_type with
     | Native | Bytecode ->
-        (* The browser supplies the circle with ::marker. Anchor the native
-           circle in the existing indent, beside the first 24px line. *)
+        (* Match the browser's centered stroke inside the 7px marker box. *)
         let marker =
           Ui_components.with_props
             [ Ui_components.Prop.position `absolute
             ; Ui_components.Prop.inset_left (-18.)
             ; Ui_components.Prop.inset_top 10. ]
-            (box ~key:"marker" ~width:7 ~height:7 ~corner_radius:4
-               ~border_width:1 ~inert:true
-               ~border_color:"var(--lx-gray-12, var(--ls-primary-text-color))"
-               [])
+            (box ~key:"marker" ~width:7 ~height:7 ~inert:true
+               [ icon ~name:Icons.help_list_marker_icon ~point_size:7
+                   ~foreground:"var(--lx-gray-12, var(--ls-primary-text-color))" [] ])
         in
         Ui_components.with_props [ Ui_components.Prop.position `relative ]
           (item (marker :: children))
