@@ -438,10 +438,23 @@ let http_media_url source =
   (String.length source > 8 && Str_util.starts_with_ci source "https://")
   || (String.length source > 7 && Str_util.starts_with_ci source "http://")
 
+let local_webm_path source =
+  if not (Platform.is_mac () && Str_util.starts_with_ci source "file://") then None
+  else
+    let uri = Uri.of_string source in
+    match Uri.host uri with
+    | None | Some ("" | "localhost")
+      when Uri.userinfo uri = None && Uri.port uri = None
+           && Uri.query uri = [] && Uri.fragment uri = None ->
+        let path = Platform_native.file_uri_path uri in
+        if String.starts_with ~prefix:"/" path && not (String.contains path '\000')
+           && Filename.check_suffix (String.lowercase_ascii path) ".webm" then Some path
+        else None
+    | _ -> None
+
 let media_uses_webview ~is_video source =
-  (is_video || Platform.is_mac ())
-  && http_media_url source
-  && (is_video || not (cleartext_macos_audio source))
+  if is_video then http_media_url source || Option.is_some (local_webm_path source)
+  else Platform.is_mac () && http_media_url source && not (cleartext_macos_audio source)
 
 let on_native_media_control = ref (fun (_ : int) (_ : [ `Toggle | `Navigate of Lui_elements.navigation ]) -> ())
 

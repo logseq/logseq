@@ -9,6 +9,17 @@ let () =
 let check message condition = if not condition then failwith message
 
 let () =
+  if Host_platform.is_macos then begin
+    let uses_webview = Asset_dom.media_uses_webview ~is_video:true in
+    List.iter (fun (url, expected) ->
+      check ("macOS WebM playback route for " ^ url) (uses_webview url = expected))
+      [ "file:///media/caf%C3%A9%20%23.WEBM", true
+      ; "file://localhost/media/clip.webm", true
+      ; "file://remote.example/media/clip.webm", false
+      ; "file:///media/clip.mp4", false ]
+  end
+
+let () =
   let cases =
     [ "2", Some 2; " 03 ", Some 3; "4", Some 3;
       "999999999999999999999999", Some 3; "0", None; "-1", None;
