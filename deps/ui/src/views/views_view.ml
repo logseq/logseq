@@ -1565,17 +1565,19 @@ let debounced_refresh = lazy (Ui_services.timers_debounce 150)
 let refresh_live_insts () =
   (Lazy.force debounced_refresh) (fun () ->
       Hashtbl.iter (fun _ inst ->
-        load_views inst ~on_done:(fun () ->
-          if Hashtbl.mem live inst.V.id then begin
-            let s = V.get inst in
-            match List.find_opt (fun v -> v.Wr.vu = s.V.view_uuid) s.V.views with
-            | Some v when s.V.view_ent = Some v -> refresh inst
-            | Some v ->
-                (match inst.V.kind with
-                 | V.KQuery _ -> refresh inst
-                 | _ -> load_view_data inst ~configure:(fun s -> V.apply_view_entity s v))
-            | None -> ensure_default_view inst
-          end)) live)
+        match inst.V.kind with
+        | V.KQuery _ ->
+            (* Query settings live on the query block, which refresh already reads. *)
+            refresh inst
+        | _ ->
+            load_views inst ~on_done:(fun () ->
+              if Hashtbl.mem live inst.V.id then begin
+                let s = V.get inst in
+                match List.find_opt (fun v -> v.Wr.vu = s.V.view_uuid) s.V.views with
+                | Some v when s.V.view_ent = Some v -> refresh inst
+                | Some v -> load_view_data inst ~configure:(fun s -> V.apply_view_entity s v)
+                | None -> ensure_default_view inst
+              end)) live)
 
 let () =
   install_ops ();

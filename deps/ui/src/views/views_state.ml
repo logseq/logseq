@@ -542,11 +542,12 @@ let display_title (v : Views_wire.view_ent) =
   if String.trim v.vtitle = "" then (I18n.t "view/new-view") else v.vtitle
 
 (* persisted write helpers *)
+let write_sorting ?current s after =
+  Views_db.set_view_property ?current s.view_uuid "logseq.property.table/sorting"
+    (sorting_to_wire s.sorting) after
+
 let persist_sorting inst =
-  let s = get inst in
-  Views_db.set_view_property s.view_uuid "logseq.property.table/sorting"
-    (sorting_to_wire s.sorting)
-    (fun () -> ())
+  write_sorting (get inst) (fun () -> ())
 
 let persist_filters inst =
   let s = get inst in
