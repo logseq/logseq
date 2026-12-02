@@ -1,5 +1,11 @@
 # Plugin API Migrations
 
+## Native cloud download attachments
+
+Native desktop cloud downloads fetch missing graph attachments after importing
+the snapshot and before opening the graph. An individual attachment failure
+still allows the graph to open.
+
 ## Native cloud download authentication
 
 The native desktop download daemon renews the Logseq Sync login when needed before
