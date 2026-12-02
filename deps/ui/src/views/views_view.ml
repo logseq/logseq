@@ -1368,8 +1368,8 @@ let install_ops () =
    virtualized outliner unmounts the query's result view. *)
 let query_insts : (string * string, V.inst) Hashtbl.t = Hashtbl.create 8
 
-(* currently-mounted insts — refreshed on the worker's sync-db-changes
-   broadcast; an inst leaves the table when its host unmounts *)
+(* Currently-mounted instances are refreshed on sync-db-changes.
+   Queries stay registered until their last view unmounts. *)
 let live : (int, V.inst) Hashtbl.t = Hashtbl.create 16
 
 let query_inst ~sched ~kind ~owner block_uuid =
@@ -1481,7 +1481,7 @@ let view_with_virtualization ~initial ~virtualize ~kind ~owner : t =
  Lui_elements.scoped (fun ctx ->
   let sched = ctx.Lui_ui.ui_scheduler in
   let repo = Runtime.repo () in
-  let inst, fresh =
+  let shared_inst, fresh =
     match kind with
     | V.KQuery { block_uuid } -> query_inst ~sched ~kind ~owner block_uuid
     | _ ->
@@ -1492,14 +1492,19 @@ let view_with_virtualization ~initial ~virtualize ~kind ~owner : t =
         (V.make_with_state ~sched ~kind ~feature:(feature_of_kind kind) ~owner state, true)
   in
   let inst =
-    { inst with
+    { shared_inst with
       V.virtualize
     ; V.collapse_scope =
-        (if fresh then inst.V.collapse_scope else V.fresh_collapse_scope ())
+        (if fresh then shared_inst.V.collapse_scope else V.fresh_collapse_scope ())
     }
   in
-  Hashtbl.replace live inst.V.id inst;
-  Views_query.attach_function_owner ctx.Lui_ui.ui_scope inst (fun () -> refresh inst);
+  let remove_live () = Hashtbl.remove live inst.V.id in
+  (match kind with
+   | V.KQuery _ ->
+       Hashtbl.replace live inst.V.id shared_inst;
+       Views_query.attach_function_owner ctx.Lui_ui.ui_scope inst
+         ~on_last_dispose:remove_live (fun () -> refresh inst)
+   | _ -> Hashtbl.replace live inst.V.id inst);
   (* defer to post-mount: refresh flushes signals, which must not run
      while the mount is still emitting ops (a microtask, so the current
      mount + its enclosing flush settle first) *)
@@ -1515,12 +1520,11 @@ let view_with_virtualization ~initial ~virtualize ~kind ~owner : t =
                load_views inst ~on_done:(fun () ->
                    ensure_default_view inst)));
   Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
-      Hashtbl.remove live inst.V.id;
       Hashtbl.remove extras_once inst.V.id;
       Editor_state.clear_collapse_scope ~descendants:true ~scope:inst.V.collapse_scope ();
       match inst.V.kind with
       | V.KQuery _ -> ()
-      | _ -> incr inst.V.data_gen; Views_builder.drop_tree inst);
+      | _ -> remove_live (); incr inst.V.data_gen; Views_builder.drop_tree inst);
   (match inst.V.kind with
    | V.KQuery _ -> query_view_el inst
    | _ -> view_el inst))

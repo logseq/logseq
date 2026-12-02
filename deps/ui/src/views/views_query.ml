@@ -17,11 +17,12 @@ type qsrc =
   | QDsl of string
   | QDatalog of W.t
 
-let attach_function_owner scope inst refresh =
+let attach_function_owner scope inst ~on_last_dispose refresh =
   Option.iter (fun state ->
     state.V.refreshers := refresh :: !(state.V.refreshers);
     Signal.on_dispose scope (fun () ->
-      state.V.refreshers := List.filter (fun f -> f != refresh) !(state.V.refreshers)))
+      state.V.refreshers := List.filter (fun f -> f != refresh) !(state.V.refreshers);
+      if !(state.V.refreshers) = [] then on_last_dispose ()))
     inst.V.query_functions
 
 let publish_functions inst results =
