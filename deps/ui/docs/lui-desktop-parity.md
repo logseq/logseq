@@ -1253,6 +1253,29 @@ the clicked prose. Native undo restored all 143 bytes, and representative redo
 and cold-reopen checks passed. The Web harness restored the fixture with
 Backspace between probes.
 
+#### Literal HTML break tags
+
+Chromium `158.0.8127.89` on master
+`b9db4158640470d0b2c8f1d846b6d6d489e0b803` displayed both `<br>` and
+`<br/>` as literal text between `BEFORE` and `AFTERLONG`. The native
+SDL3/Metal build instead laid out a zero-width break leaf that increased the
+row height to 48 logical pixels. The words on either side shared a baseline.
+
+The fixture used 11 `[^note]` markers on the first source line, followed
+by `BEFORE <br> AFTERLONG` on the second and `FINALTAIL` on the third.
+The second run substituted `<br/>`. The native reading layout put the
+first source line on one row. Its editor expanded that line to two rows.
+
+| Tag | Chromium `AFTERLONG` box (x, y, width, height in CSS px) | Native click above the glyphs (x, y in logical px) | Native caret byte after [#14703](https://github.com/logseq/logseq/pull/14703) |
+| --- | --- | --- | --- |
+| `<br>` | (415.671875, 214, 95.546875, 20) | (423, 223) | 123 |
+| `<br/>` | (420.890625, 214, 95.5625, 20) | (423, 323) | 124 |
+
+Both native clicks inserted `Q` as `AFTEQRLONG` on the second source
+line. Chromium's 20 px text boxes offered no equivalent blank area above
+the glyphs, so the comparison covers rendering geometry only. The intended
+cross-platform rendering of the tags remains an open product question.
+
 ### Native KaTeX rasterization
 
 The paired audit used isolated graphs on a `VirtualMac2,1` running macOS
