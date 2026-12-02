@@ -844,7 +844,8 @@ let inner st ms ~cap_dock_width =
                   let search = if it.Sidebar_state.kind = "search" then
                     Some (Cmdk_view.make_sidebar
                       ~services:(fun root -> Cmdk_host.services ~root ())
-                      ~query:it.title ctx)
+                      ~query:(Logseq_el.own ctx (Signal.map
+                        (fun (_, (item : Sidebar_state.item)) -> item.title) entry)) ctx)
                     else None in
                   (reactive (fun (idx, it) -> sidebar_item ?search st idx it) entry)))
             ]) ]

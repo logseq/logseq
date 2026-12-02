@@ -838,7 +838,11 @@ let palette svs st : t =
    inside .cp__cmdk__block, without the modal shell and without the hints
    row ((when-not sidebar? (hints))) *)
 type sidebar_instance =
-  { owner : string; state : S.t; title_query : string Signal.state }
+  { owner : string
+  ; state : S.t
+  ; title_query : string Signal.state
+  ; mutable committed_query : string
+  }
 
 let sidebar_title_query instance = Signal.value instance.title_query
 
@@ -848,6 +852,7 @@ let sidebar ~commit_query instance : t =
   let on_blur () =
     let query = (S.get st).S.input in
     on_input_change query;
+    instance.committed_query <- query;
     commit_query query;
     Ui_services.request_flush ()
   in
@@ -944,7 +949,26 @@ let make_sidebar ~services ~query ctx =
   let owner = "cmdk-sidebar-" ^ string_of_int !sidebar_counter in
   let root = "[data-cmdk-owner=\"" ^ owner ^ "\"]" in
   let services = services root in
-  let state = S.make_sidebar ctx.Lui_ui.ui_scheduler services query in
+  let initial_query = Signal.get query in
+  let state = S.make_sidebar ctx.Lui_ui.ui_scheduler services initial_query in
+  let instance =
+    { owner; state; title_query = Signal.state ctx.Lui_ui.ui_scheduler initial_query
+    ; committed_query = initial_query }
+  in
+  let subscription = Signal.subscribe ~emit_initial:false query (fun restored_query ->
+    (* Blur publishes its own commit without interrupting a result click.
+       A different saved query comes from sidebar history. *)
+    if restored_query <> instance.committed_query then begin
+      instance.committed_query <- restored_query;
+      Signal.set instance.title_query restored_query;
+      ignore (Ui_effect.issue state.S.reveal_req);
+      S.set_in state (fun v -> { v with input = restored_query });
+      services.Svs.reset_search_scroll ();
+      S.refresh state
+    end)
+  in
+  Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
+    Signal.dispose_subscription subscription);
   Signal.on_dispose ctx.Lui_ui.ui_scope (fun () -> S.cancel_requests state);
   services.Svs.install_listeners ctx.Lui_ui.ui_scope
     { Svs.key =
@@ -957,7 +981,7 @@ let make_sidebar ~services ~query ctx =
     ; click = (fun _ -> ())
     ; mousemove = (fun _ -> ())
     ; composition = S.on_composition state };
-  { owner; state; title_query = Signal.state ctx.Lui_ui.ui_scheduler query }
+  instance
 
 let handle_click st (ev : Svs.click_ev) =
   (* The retained search button owns its press. Opening here as well
