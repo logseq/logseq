@@ -207,11 +207,7 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
                       || ev.Ui_services.movement_y <> 0.
                   }
             | None -> ()))
-  ; toast =
-      (fun msg cls ->
-        Ui_services.dom_dispatch_json "ls:toast"
-          (Json.Object
-             [ ("message", Json.String msg); ("type", Json.String cls) ]))
+  ; toast = (fun msg kind -> Toast.show ~kind msg)
   ; fuzzy_search = Fuzzy.fuzzy_search
   ; fuzzy_search_multi = Fuzzy.fuzzy_search_multi
   ; commands = (fun () -> List.map cmd_of (Commands_data.current_table ~desktop:true ()))
