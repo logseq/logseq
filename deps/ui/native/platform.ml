@@ -152,9 +152,10 @@ let restore_auth () =
 
 let finish_saved_auth_write tokens =
   auth_managed := true;
-  (* Clear the old plaintext only after the system-store write succeeds. *)
-  if unmigrated_legacy_tokens () then save_state_strict ();
-  List.iter (Hashtbl.remove ls) auth_token_keys;
+  (* Clear embedded plaintext and finalize the profile only after the
+     system-store write succeeds. The CLI still owns its own auth file. *)
+  if unmigrated_legacy_tokens () || deferred_preferences_exist () || not (state_exists ()) then
+    save_state_strict ();
   saved_auth_recovery := None;
   auth_tokens := tokens
 
@@ -197,7 +198,6 @@ let clear_auth_tokens () =
   let* _ = secret_operation ~operation:"delete" ~service:auth_service
       ~account:auth_account () in
   saved_auth_recovery := None;
-  List.iter (Hashtbl.remove ls) auth_token_keys;
   auth_tokens := [];
   Js.Promise.resolve ()
 

@@ -28,8 +28,9 @@ let legacy_auth_test_phase phase =
       Host.drain () in
     ignore (Platform.restore_auth ());
     reply "get" "not-found";
-    check "Legacy sign-in must still be available after restarting"
-      (Platform.has_saved_auth_recovery () && Queue.is_empty requests);
+    check "Legacy sign-in must remain eligible until migration succeeds"
+      (Platform.has_saved_auth_recovery () = (phase <> "migrated")
+       && Queue.is_empty requests);
     match phase with
     | "edit" -> Platform.local_storage_set "theme" "dark"
     | "recover" ->
@@ -40,6 +41,9 @@ let legacy_auth_test_phase phase =
         check "Recovery must preserve preferences and install the legacy session"
           (Platform.local_storage_get "theme" = Some "dark"
            && Platform.local_storage_get "id-token" = Some "fixture-id")
+    | "migrated" ->
+        check "Preferences must persist after a completed migration"
+          (Platform.local_storage_get "theme" = Some "dark")
     | _ -> invalid_arg "Unknown legacy auth test phase")
 
 let () = match Array.to_list Sys.argv with
@@ -2222,11 +2226,12 @@ let () =
       check "Preference edits must preserve the original legacy credential file"
         (In_channel.with_open_bin legacy_file In_channel.input_all = legacy_auth_fixture);
       run "recover";
+      run "migrated";
       let stored = Yojson.Safe.from_file state_file in
       check "The migrated UI state must persist preferences without plaintext auth"
         (Yojson.Safe.Util.member "theme" stored = `String "dark"
          && Yojson.Safe.Util.member "id-token" stored = `Null)))
-    ["ui"];
+    ["ui"; "cli"];
   print_endline "native deferred sign-in and preferences survive restart: OK"
 
 let test_display_math () =

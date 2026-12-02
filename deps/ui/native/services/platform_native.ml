@@ -313,10 +313,12 @@ let update_preferences update =
   with_state_lock (fun () ->
       reload_state_unlocked ();
       update ();
-      (* Keep the only copy of legacy credentials untouched until Keychain
-         migration succeeds. Each write persists a full preference snapshot. *)
+      (* Keep embedded legacy credentials untouched. Before credential
+         storage is resolved on a fresh profile, creating ui-state.json
+         would also hide an eligible CLI sign-in on the next launch. *)
       let path =
-        if unmigrated_legacy_tokens () || deferred_preferences_exist () then
+        if unmigrated_legacy_tokens () || deferred_preferences_exist ()
+           || (not !auth_managed && not (state_exists ())) then
           deferred_preferences_file ()
         else state_file () in
       write_state_unlocked path)
