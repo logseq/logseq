@@ -1371,6 +1371,15 @@ Chromium master shows a gap under 1px. Current Chromium Web wraps the
 label near the viewport edge and its bubble overlaps the button in this
 fixture. The Web crop stays pixel-identical through the native change.
 
+### Linux modal accessibility
+
+Packaged SDL/X11 verification found that Settings blocked actions from
+background AT-SPI controls while those controls remained in the tree. The
+host now removes them from the tree and cache while the dialog is open.
+Settings and its date-format popup remain accessible, and the toolbar
+returns after dismissal. Clicking the Settings Close button still leaves
+accessibility focus unset on the tested X11 setup.
+
 ## 1. Intentional / out of scope
 
 | Surface | Difference / scope |
