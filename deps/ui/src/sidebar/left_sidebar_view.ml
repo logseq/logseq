@@ -399,7 +399,8 @@ let sidebar_foreground = "hsl(var(--foreground))"
 
 (* cljs sidebar-item: wrapper div gets the nav class (+ `active`), the
    inner `a.item` also gets `active` when the route matches *)
-let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?href ?link_id ~on_click
+let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?href ?link_id
+    ?(opens_dialog = false) ~on_click
     ?(more = Logseq_el.nothing) () =
  Lui_elements.scoped (fun context ->
   let act = if active then " active" else "" in
@@ -420,6 +421,30 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
     ; text ~grow:1. ~foreground:sidebar_foreground ~white_space:`nowrap
         ~text_overflow:`ellipsis ~value:title [] ]
   in
+  let style_class = "item group" ^ act in
+  let on_pointer_enter _ =
+    Signal.set hov true;
+    Runtime.flush ()
+  in
+  let on_pointer_leave _ =
+    Signal.set hov false;
+    Runtime.flush ()
+  in
+  let children = leading @ tail @ [ more ] in
+  let item =
+    if opens_dialog then
+      button ~text:"" ~label:title ~variant:`ghost ~main:`start ~cross:`center
+        ~padding:0 ~gap:0 ~border_width:0 ~corner_radius:6 ~height:32
+        ~background:"transparent" ~style_class ~on_pointer_enter ~on_pointer_leave
+        ~on_press:(fun _ -> on_click ()) children
+    else
+      row ~cross:`center ~corner_radius:6 ~height:32
+        ?container_relative_frame:(Option.map (fun _ -> `horizontal) href)
+        ~style_class ~on_pointer_enter ~on_pointer_leave
+        ?background:(if active then
+          Some "var(--lx-gray-04, var(--ls-quaternary-background-color))" else None)
+        children
+  in
   (box ~key ~style_class:(class_ ^ act)
     [ (match href, on_shift_click with
        | Some url, _ -> (fun content ->
@@ -432,6 +457,7 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
            link ?url ?accessibility_identifier:link_id ~target:`self_
              ~container_relative_frame:`horizontal
              ~on_press:(fun _ -> on_click ()) [content])
+       | None, None when opens_dialog -> Fun.id
        | None, None -> Ui_parts.pressable ~on_press:(fun _ -> on_click ())
        | None, Some shift_click -> arm_press ~on_press_detail:(function
            | d ->
@@ -448,20 +474,7 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
            ; Ui_components.Prop.hover_background
                "var(--lx-gray-04, \
                 var(--ls-quaternary-background-color))" ]
-           (row ~cross:`center ~corner_radius:6 ~height:32
-              ?container_relative_frame:(Option.map (fun _ -> `horizontal) href)
-              ~style_class:("item group" ^ act)
-              ~on_pointer_enter:(fun _ ->
-                Signal.set hov true;
-                Runtime.flush ())
-              ~on_pointer_leave:(fun _ ->
-                Signal.set hov false;
-                Runtime.flush ())
-              ?background:
-                (if active then
-                   Some "var(--lx-gray-04, var(--ls-quaternary-background-color))"
-                 else None)
-              (leading @ tail @ [ more ]))) ]))
+           item) ]))
 
 let all_pages_nav_id = "all-pages-nav"
 
@@ -513,7 +526,7 @@ let nav_items ~sched ~active_route (checked, tag_uuids) =
             Some
               (nav_link ~sched ~key:"nl-flashcards" ~class_:"flashcards-nav"
                  ~active:false ~title:(t "nav/flashcards") ~icon_name:"cards"
-                 ~shortcut:"g f"
+                 ~shortcut:"g f" ~opens_dialog:true
                  ~on_click:(fun () ->
                    Cards_state.update_due_count ();
                    Sidebar_state.open_cards ())
