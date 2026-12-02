@@ -422,6 +422,7 @@ CAMLprim value logseq_native_push_pinch(value id_v, value phase_v, value scale_v
    without delaying cross-thread mailbox or platform-request delivery. */
 CAMLprim value logseq_native_notify_event_loop(value unit_v) {
   CAMLparam1(unit_v);
+  bool pushed = false;
   if (SDL_WasInit(SDL_INIT_EVENTS)) {
     SDL_Event event = {0};
     event.type = SDL_EVENT_USER;
@@ -429,11 +430,11 @@ CAMLprim value logseq_native_notify_event_loop(value unit_v) {
     /* Event watches can enter OCaml while SDL holds its watcher mutex.
        Never wait for that mutex while retaining the runtime lock. */
     caml_release_runtime_system();
-    bool result = SDL_PushEvent(&event);
+    pushed = SDL_PushEvent(&event);
     caml_acquire_runtime_system();
-    if (!result) caml_failwith(SDL_GetError());
+    if (!pushed) caml_failwith(SDL_GetError());
   }
-  CAMLreturn(Val_unit);
+  CAMLreturn(Val_bool(pushed));
 }
 
 /* OCaml-internal: native_embed.ml's `external wakeup` lands here. */

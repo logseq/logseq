@@ -105,6 +105,8 @@ let schema_of tag =
     ; Lui_extension.property "text" Lui_extension.StringScalar false None
     ; Lui_extension.property "style-class" Lui_extension.StringScalar false
         None
+    ; Lui_extension.property "data-attrs" Lui_extension.StringScalar false
+        None
     ; Lui_extension.property "accessibility-identifier"
         Lui_extension.StringScalar false None
     ; (* Inline-axis hints for native hosts. Text phrasing tags still

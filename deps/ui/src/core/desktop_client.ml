@@ -57,6 +57,11 @@ let invoke t name args =
           let* () = flush () in
           post t name args
       | _ -> Js.Promise.reject (Failure "Invalid native graph open request"))
+  | "thread-api/ensure-id&access-token" ->
+      if t.repo = "" then Js.Promise.reject (Failure "No attached desktop worker")
+      else post t name (Wire.String t.repo :: args)
+  | "thread-api/db-sync-list-remote-graphs" when t.repo = "" ->
+      Js.Promise.reject (Failure "No attached desktop worker")
   | _ when t.repo = "" -> Queue.add (name, args) t.pending; Js.Promise.resolve Wire.Nil
   | _ -> post t name args
 

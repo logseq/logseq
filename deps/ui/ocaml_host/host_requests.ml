@@ -1102,7 +1102,8 @@ let handle_editor_pointer e state ~path input =
   | Input.Button_down _ -> reset_editor_pointer state;None
   | _ -> None
 
-(* Preserve tree order for fields that can claim focus after startup. *)
+(* LUI handles control autofocus on mount. Keep the host's fallback for
+   text entry so later structural patches cannot refocus mounted buttons. *)
 let autofocus_claimed : (int, unit) Hashtbl.t = Hashtbl.create 16
 
 let mark_autofocus_claimed id = Hashtbl.replace autofocus_claimed id ()
@@ -1127,6 +1128,7 @@ let claim_autofocus candidates (b : Lui_protocol.patch_batch) =
           if
             not (Hashtbl.mem autofocus_claimed id)
             && Host_interaction.Node_ids.mem id candidates
+            && Lui_text_input.editable e.store id
             && not (Lui_scene.rect_empty (Rects.get e.rects id))
           then begin
             Hashtbl.replace autofocus_claimed id ();

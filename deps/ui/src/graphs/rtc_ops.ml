@@ -87,6 +87,10 @@ let sync_app_state_payload repo =
 let sync_app_state repo =
   Runtime.invoke1 "thread-api/sync-app-state" (sync_app_state_payload repo)
 
+let list_remote_graphs () =
+  Runtime.invoke "thread-api/db-sync-list-remote-graphs"
+    [sync_app_state_payload (Runtime.model ()).Model.repo; db_sync_config ()]
+
 (* cljs <rtc-start! => :rtc/sync-auth-state + invoke :thread-api/db-sync-start *)
 let start repo =
   (* db-sync-start fails missing-field on list-remote-graphs without an

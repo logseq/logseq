@@ -14,22 +14,8 @@ let short_name repo =
     String.sub repo lp (String.length repo - lp)
   else repo
 
-(* remote graphs live outside the model (the Graphs_ops.remote_graphs
-   ref), so the view mirrors them in a signal populated on mount and
-   refreshed after ops; local repos arrive through the model signal *)
-let remote_st_ref : Graphs_ops.remote_graph list Signal.state option ref = ref None
-
-let remote_st ctx =
-  match !remote_st_ref with
-  | Some s -> s
-  | None ->
-      let s = Signal.state ctx.Lui_ui.ui_scheduler [] in
-      remote_st_ref := Some s;
-      s
-
-let refresh_remote ctx =
+let refresh_remote () =
   let* _ = Graphs_ops.list_remote_graphs () in
-  Runtime.signal_set (remote_st ctx) !Graphs_ops.remote_graphs;
   Js.Promise.resolve ()
 
 let open_in_another_tab repo =
@@ -107,7 +93,7 @@ let graph_row repo : t =
        local, non-remote graph that is currently open, logged in +
        rtc-group *)
     let remote_names =
-      List.map (fun (graph : Graphs_ops.remote_graph) -> graph.name) !Graphs_ops.remote_graphs
+      List.map (fun (graph : Graphs_ops.remote_graph) -> graph.name) (Graphs_ops.remote_graphs ())
     in
     if
       Rtc_flows.logged_in () && Rtc_flows.rtc_group ()
@@ -183,7 +169,7 @@ let remote_row ({name; uuid; e2ee; role; ready} : Graphs_ops.remote_graph) : t =
                    if ok then begin
                      if !Rtc_flows.db_rtc_uuid = Some uuid then Rtc_ops.stop ();
                      Toast.success (I18n.t "graph/left");
-                     refresh_remote ctx
+                     refresh_remote ()
                    end
                    else begin
                      Toast.error (I18n.t "graph/leave-error");
@@ -210,7 +196,7 @@ let remote_row ({name; uuid; e2ee; role; ready} : Graphs_ops.remote_graph) : t =
          [ ( "delete-remote-graph-menu-item", T.t "graph/delete-server-action"
            , false
            , fun () -> Graphs_ops.ask_delete_remote ~name ~uuid
-               ~refresh:(fun () -> ignore (refresh_remote ctx)) ) ]
+               ~refresh:(fun () -> ignore (refresh_remote ())) ) ]
        else leave_item)
   in
   let last_opened =
@@ -286,7 +272,7 @@ let remote_section graphs : t =
               Runtime.signal_set refreshing true;
               ignore
                 ((let* _ = Graphs_ops.refresh () in
-                  let* _ = refresh_remote ctx in
+                  let* _ = refresh_remote () in
                   Runtime.signal_set refreshing false;
                   Js.Promise.resolve ())
                  |> Js.Promise.catch (fun _ ->
@@ -312,7 +298,7 @@ let remote_sections remote_sig =
 
 let view (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
-  let remote_sig = (Signal.value (remote_st ctx)) in
+  let remote_sig = Graphs_ops.remote_graphs_signal ctx in
   (* local repos minus the graphs the sync server also hosts — cljs
      combine-local-&-remote-graphs merges by :url so a downloaded
      remote renders once, under Remote graphs *)
@@ -331,12 +317,11 @@ let view (ms : Model.t Signal.signal) : t =
   (* mount effects: repos usually arrive via Action.Repos_loaded at
      boot; a cold open of #/all-graphs refreshes once, and the remote
      list is always fetched (list_remote_graphs resolves [] logged
-     out). on_repos_changed fires after remote-graph-gone broadcasts —
-     keep the remote mirror in step *)
+     out). Refresh the cache after remote-graph-gone broadcasts. *)
   if (Graphs_ops.repos ()) = [] then ignore (Graphs_ops.refresh ());
-  ignore (refresh_remote ctx);
+  ignore (refresh_remote ());
   Graphs_ops.on_repos_changed :=
-    (fun () -> ignore (refresh_remote ctx));
+    (fun () -> ignore (refresh_remote ()));
   (* own the derived source signals to the view scope: a bare Signal.map
      stays subscribed upstream after unmount and leaks computations *)
   let merged_src =

@@ -1895,6 +1895,7 @@ type phrasing =
   | Plain of int * string
   | Code_span of int * string
   | Timestamp of int * string
+  | Function_macro of int * (int option -> t)
   | Hard_break of int
   | Display_math of int * string * string list
   | Styled of string * int * phrasing list
@@ -1915,6 +1916,8 @@ let rec render_phrasing ?(source_offsets = false) ?(base = 0) ~display_math_row 
   | Timestamp (start, value) ->
       if source_offsets then timestamp_text_el ~source_start:(base + start) value
       else timestamp_text_el value
+  | Function_macro (start, render) ->
+      render (if source_offsets then Some (base + start) else None)
   | Hard_break _ -> text ~value:"\n" []
   | Display_math (_, tex, []) ->
       katex_el ~display_row:display_math_row ~source_formula:true ~block:false ~display:true tex
@@ -1997,8 +2000,9 @@ let render_native_flow ?(source_offsets = false) ~display_math_row ~hard_breaks
     && List.exists (function Display_math _ -> true | _ -> false) pieces
     && List.exists
          (function
-           | Inline _ | Plain _ | Code_span _ | Timestamp _ | Styled _ | Inline_style _ -> true
-           | _ -> false)
+           | Inline _ | Plain _ | Code_span _ | Timestamp _ | Function_macro _
+           | Styled _ | Inline_style _ -> true
+           | Display_math _ | Hard_break _ -> false)
          pieces
   in
   let render = List.map (render_phrasing ~source_offsets ~display_math_row:true) in
@@ -2015,10 +2019,23 @@ let render_native_flow ?(source_offsets = false) ~display_math_row ~hard_breaks
     [ column ~cross:`stretch (display_math_rows ~source_offsets ~source_end pieces) ]
   else render pieces
 
-let function_macro_el query_function expression =
+let function_macro_el ?source query_function expression =
   let fallback = Printf.sprintf "{{function %s}}" expression in
+  (* Shaped byte offsets apply only when the fallback is verbatim source. *)
+  let source_start = match source with
+    | Some (start, literal) when literal = fallback -> Some start
+    | _ -> None in
+  let source_attrs start =
+    Lui_protocol.data_attrs_encode (read_source_attrs start) in
+  let result_text = function
+    | Wire.String text -> text
+    | value -> Edn.to_string value in
   match query_function with
-  | None -> D.el ~tag:"span" ~style_class:"warning" ~text:fallback []
+  | None ->
+      let ext_props = match source_start with
+        | Some start -> [ "data-attrs", Lui_protocol.StringValue (source_attrs start) ]
+        | None -> [] in
+      D.el ~tag:"span" ~style_class:"warning" ~text:fallback ~ext_props []
   | Some watch ->
       Lui_elements.scoped (fun context ->
         let results = watch context expression in
@@ -2026,15 +2043,18 @@ let function_macro_el query_function expression =
           | Wire.Map results -> List.assoc_opt (Wire.String expression) results
           | _ -> None
         in
+        let ext_prop_signals = match source_start with
+          | Some start ->
+              [ "data-attrs", D.reactive_text (fun results ->
+                    if Option.is_none (value results) then source_attrs start else "") results ]
+          | None -> [] in
         D.el ~tag:"span"
-          ~style_class_signal:(D.reactive_class
-            (fun results -> if Option.is_some (value results) then "function-macro-result" else "warning")
+          ~style_class_signal:(D.reactive_class (fun results ->
+            if Option.is_some (value results) then "function-macro-result" else "warning")
             results)
           ~text_signal:(D.reactive_text (fun results ->
-            match value results with
-            | Some (Wire.String text) -> text
-            | Some value -> Edn.to_string value
-            | None -> fallback) results) [])
+            Option.fold ~none:fallback ~some:result_text (value results)) results)
+          ~ext_prop_signals [])
 
 let rec parse ?(refs = []) ?(self = "") ?(table = false) ?query_function
     ?(display_math_row = `Inline) ?(hard_breaks = false) ?(source_offsets = false) ?highlight s =
@@ -2099,6 +2119,7 @@ and try_match ~find ~refs ~self ~table ~query_function s i :
       | '^' -> try_paired_style ~refs ~self ~table ~query_function "^^" "mark" "ed-hl" s i
       | '=' -> try_paired_style ~refs ~self ~table ~query_function "==" "mark" "ed-hl" s i
       | '<' -> try_lt ~refs ~self ~table ~query_function s i
+      | '{' -> try_macro ~refs ~self ~table ~query_function s i
       | '`' -> try_code s i
       | '\n' -> Some (Hard_break i, 1, Rs_plain)
       | _ ->
@@ -2111,7 +2132,6 @@ and try_inline ~find ~refs ~self ~table ~query_function s i =
   | '#' -> try_hash ~refs ~self ~table s i
   | '(' -> try_paren s i
   | '!' -> try_image s i
-  | '{' -> try_macro ~refs ~self ~table ~query_function s i
   | ':' -> try_emoji s i
   | 'h' -> try_url s i
   | _ -> None
@@ -2460,7 +2480,7 @@ and zotero_linked_file_el arguments : t =
        | _ -> D.txt "")
      config_sig))
 
-and macro_el ~refs ~self ?(table = false) ?query_function ?(video_occurrence = 0) body =
+and macro_el ~refs ~self ?(table = false) ?query_function ?(video_occurrence = 0) ?source body =
   let name, arg_str = macro_args body in
   let arguments = macro_arguments arg_str in
   match name with
@@ -2497,7 +2517,7 @@ and macro_el ~refs ~self ?(table = false) ?query_function ?(video_occurrence = 0
         | x :: _ when String.trim x <> "" -> x
         | _ -> "null"
       in
-      function_macro_el query_function arg
+      function_macro_el ?source query_function arg
   | "tweet" | "twitter" -> (
       match arguments with
       | arg :: _ ->
@@ -2698,11 +2718,16 @@ and try_macro ~refs ~self ~table ~query_function s i =
         let start = i + 2 in
         let name, _ = macro_args (sub s start (j - start)) in
         let j = if name = "function" then function_macro_end s start j else j in
-        let body = sub s (i + 2) (j - i - 2) in
-        Some
-          ( macro_el ~refs ~self ~table ?query_function body
-          , j + 2 - i
-          , Rs_atomic ("{{" ^ name ^ "}}", "ed-macro") )
+        let body = sub s start (j - start) in
+        let len = j + 2 - i in
+        let piece =
+          if name = "function" then
+            Function_macro (i, fun start ->
+              let source = Option.map (fun start -> start, sub s i len) start in
+              macro_el ~refs ~self ~table ?query_function ?source body)
+          else Inline (macro_el ~refs ~self ~table ?query_function body)
+        in
+        Some (piece, len, Rs_atomic ("{{" ^ name ^ "}}", "ed-macro"))
     | _ -> None
   else None
 

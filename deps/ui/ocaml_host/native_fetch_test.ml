@@ -47,6 +47,44 @@ let with_server ?(requests=1) respond run =
       (List.length !received) requests (Printexc.to_string failure)) false) !error;
   value,List.rev !received
 
+let test_leave_shared_graph_uses_worker_token_without_local_graph () =
+  let uuid = "10000000-0000-4000-8000-000000000001" in
+  let member = "fixture-member" in
+  (* Expired JWT fixture with sub=fixture-member. *)
+  let expired_token = "fixture.eyJzdWIiOiJmaXh0dXJlLW1lbWJlciIsImV4cCI6MX0.fixture" in
+  let renewed_token = "renewed-fixture-token" in
+  let respond request headers _ =
+    if request = "DELETE /graphs/" ^ uuid ^ "/members/" ^ member ^ " HTTP/1.1"
+       && List.assoc_opt "authorization" headers = Some ("Bearer " ^ renewed_token)
+    then 200, "", ""
+    else 401, "", ""
+  in
+  let left, _ = with_server respond (fun base ->
+    Native_embed.with_entry_lock (fun () ->
+      let previous_tokens = !Platform.auth_tokens in
+      let previous_worker = !Runtime.worker in
+      let previous_model = !Runtime.read_model in
+      Fun.protect ~finally:(fun () ->
+        Platform.auth_tokens := previous_tokens;
+        Runtime.worker := previous_worker;
+        Runtime.read_model := previous_model;
+        Ui_services.storage_remove "sync-server-url") (fun () ->
+        Platform.auth_tokens := ["id-token", expired_token];
+        Ui_services.storage_set "sync-server-url" base;
+        Runtime.read_model := (fun () -> { Model.initial with repo = None });
+        Runtime.worker := Some
+          { Worker_client.invoke_fn = (fun name _ ->
+              match name with
+              | "thread-api/ensure-id&access-token" ->
+                  Js.Promise.resolve
+                    (Wire.Map [Wire.kw "id-token", Wire.String renewed_token])
+              | _ -> Js.Promise.reject (Failure "Unexpected worker endpoint"))
+          ; on_message = (fun _ _ -> ())
+          ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+        await (Collaborators.leave_graph ~uuid)))) in
+  check "A shared graph can be left with the worker-renewed token and no open local graph"
+    (left = Ok true)
+
 let test_publish_linear_png () =
   (* Deflated linear RGB ICC profile. These source samples all round to zero
      at eight bits, but the sRGB transfer function distinguishes them. *)
@@ -342,6 +380,82 @@ let test_publish_password_retry () =
      ; "POST /pages HTTP/1.1", Some "retry"
      ; "POST /pages HTTP/1.1", None ])
 
+let test_remote_graph_cache_after_failed_refresh () =
+  Native_embed.with_entry_lock (fun () ->
+    let previous_tokens = !Platform.auth_tokens in
+    let previous_worker = !Runtime.worker in
+    let previous_graphs = !Graphs_ops.remote_cache in
+    let previous_views = !Graphs_ops.remote_views in
+    Fun.protect ~finally:(fun () ->
+      Platform.auth_tokens := previous_tokens;
+      Runtime.worker := previous_worker;
+      Graphs_ops.remote_views := previous_views;
+      Graphs_ops.remote_cache := previous_graphs) (fun () ->
+      let scheduler = Signal.scheduler () in
+      let view_rows = Signal.state scheduler [] in
+      Graphs_ops.remote_views := [view_rows];
+      (* JWT fixtures with the same sub and different exp claims. *)
+      Platform.auth_tokens :=
+        ["id-token", "fixture.eyJzdWIiOiJmaXh0dXJlLW1lbWJlciIsImV4cCI6MX0.fixture"];
+      let name = "Known cloud graph" in
+      let uuid = "10000000-0000-4000-8000-000000000001" in
+      let successful_reply = Wire.Array
+        [Wire.Map [Wire.kw "graph-name", Wire.String name;
+                   Wire.kw "graph-id", Wire.String uuid]] in
+      let reply = ref (Js.Promise.resolve successful_reply) in
+      Runtime.worker := Some
+        { Worker_client.invoke_fn = (fun name _ ->
+            match name with
+            | "thread-api/sync-app-state" -> Js.Promise.resolve Wire.Nil
+            | "thread-api/db-sync-list-remote-graphs" -> !reply
+            | _ -> Js.Promise.reject (Failure "Unexpected worker endpoint"))
+        ; on_message = (fun _ _ -> ())
+        ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+      let known = await (Graphs_ops.list_remote_graphs ()) in
+      check "A successful refresh caches the known cloud graph"
+        (match known with
+         | Ok [{ Graphs_ops.name = actual_name; uuid = actual_uuid; _ }] ->
+             actual_name = name && actual_uuid = uuid
+         | _ -> false);
+      let failed_reply =
+        Js.Promise.resolve (Wire.Tagged ("error", Wire.Map [Wire.kw "status", Wire.Int 503])) in
+      reply := failed_reply;
+      Platform.auth_tokens :=
+        ["id-token", "fixture.eyJzdWIiOiJmaXh0dXJlLW1lbWJlciIsImV4cCI6Mn0.fixture"];
+      check "A worker error retains the known cloud graph"
+        (await (Graphs_ops.list_remote_graphs ()) = known
+         && Ok (Graphs_ops.remote_graphs ()) = known);
+      reply := Js.Promise.resolve (Wire.Array []);
+      check "A successful empty list clears the cached cloud graph"
+        (await (Graphs_ops.list_remote_graphs ()) = Ok []
+         && Graphs_ops.remote_graphs () = []);
+      reply := Js.Promise.resolve successful_reply;
+      ignore (await (Graphs_ops.list_remote_graphs ()));
+      let delayed, resolve, _ = Js.Promise.pending () in
+      reply := delayed;
+      let previous_refresh = Graphs_ops.list_remote_graphs () in
+      Host.drain ();
+      Platform.auth_tokens := ["id-token", "different-account"];
+      reply := failed_reply;
+      check "A failed refresh after switching accounts hides the previous account's graphs"
+        (await (Graphs_ops.list_remote_graphs ()) = Ok []
+         && Graphs_ops.remote_graphs () = []);
+      resolve successful_reply;
+      check "A delayed refresh cannot restore the previous account's graphs"
+        (await previous_refresh = Ok [] && Graphs_ops.remote_graphs () = []);
+      reply := Js.Promise.resolve successful_reply;
+      ignore (await (Graphs_ops.list_remote_graphs ()));
+      Signal.stabilize scheduler;
+      check "The mounted view receives the current account's cloud rows"
+        (Ok (Signal.get (Signal.value view_rows)) = known);
+      (* Simulate a different tab clearing storage without a local auth event. *)
+      Platform.auth_tokens := [];
+      check "Refreshing after external logout returns an empty list"
+        (await (Graphs_ops.list_remote_graphs ()) = Ok []);
+      Signal.stabilize scheduler;
+      check "Refreshing after external logout clears the mounted view"
+        (Signal.get (Signal.value view_rows) = [])))
+
 let () =
   let owner=Thread.id (Thread.self ()) in
   let payload="{\"value\":\"café 中文 😀\"}" in
@@ -422,8 +536,10 @@ let () =
     Platform.install_ui_services ~paints_caret:false
       ~assert_owner:Native_embed.assert_entry_owner ~request_flush:Runtime.flush
       ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files);
+  test_leave_shared_graph_uses_worker_token_without_local_graph ();
   if Host_image.supports_publish_variants then test_publish_image_uploads ();
   test_publish_password_retry ();
+  test_remote_graph_cache_after_failed_refresh ();
   if Host_image.supports_publish_variants && not Host_platform.is_macos then
     test_publish_linear_png ();
   Printf.printf "native Fetch: %d failures\n%!" !failures;

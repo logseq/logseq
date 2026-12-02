@@ -254,8 +254,19 @@ let () =
     let drain () = while Lui_sdl3.poll_event (Some event) do () done in
     drain ();
     Atomic.set Bridge.pending_wakeup false;
+    Bridge.note_wakeup_event_consumed ();
     Host.set_wakeup Native_embed.wakeup;
     let delivered = ref 0 in
+    let wait_wake_event () =
+      let deadline = Unix.gettimeofday () +. 0.1 in
+      let rec wait () =
+        Unix.gettimeofday () < deadline
+        && Lui_sdl3.wait_event_timeout (Some event) 10
+        && ((Lui_sdl3.Event.value event).kind = Lui_sdl3.Event.User 0x4c53574b
+            || wait ())
+      in
+      wait ()
+    in
     let sender = Thread.create (fun () ->
       Thread.delay 0.05;
       Host.enqueue (fun () -> incr delivered)) () in
@@ -265,14 +276,22 @@ let () =
     check "Mailbox delivery did not interrupt the blocking native wait" woke;
     check "Mailbox delivery waited for the idle polling deadline"
       (Unix.gettimeofday () -. started < 0.4);
-    check "Native wait consumed the mailbox notification"
-      (Lui_sdl3.poll_event (Some event)
-       && (Lui_sdl3.Event.value event).kind = Lui_sdl3.Event.User 0x4c53574b);
+    check "Native wait consumed the mailbox notification" (wait_wake_event ());
     check "Mailbox wake lost its pending flag" (Atomic.get Bridge.pending_wakeup);
     Host.drain ();
     check "Waking the native loop lost the queued callback" (!delivered = 1);
     drain ();
     Atomic.set Bridge.pending_wakeup false;
+    Bridge.note_wakeup_event_consumed ();
+    Host.enqueue (fun () -> ());
+    check "The first mailbox wake did not reach the SDL event queue" (wait_wake_event ());
+    Bridge.note_wakeup_event_consumed ();
+    Host.enqueue (fun () -> ());
+    check "A mailbox wake after event consumption did not re-arm the native wait"
+      (wait_wake_event ());
+    Host.drain ();
+    Atomic.set Bridge.pending_wakeup false;
+    Bridge.note_wakeup_event_consumed ();
     for _ = 1 to 100 do Host.enqueue (fun () -> incr delivered) done;
     let notifications = ref 0 in
     while Lui_sdl3.poll_event (Some event) do incr notifications done;
