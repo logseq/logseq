@@ -716,6 +716,20 @@ let macro_args body =
       (String.lowercase_ascii (sub body 0 i)
       , String.trim (sub body (i + 1) (String.length body - i - 1)))
 
+let function_macro_end s start fallback =
+  let length = String.length s in
+  let rec scan i braces quoted =
+    if i >= length then fallback
+    else match s.[i] with
+      | '\\' -> scan (i + 2) braces quoted
+      | '"' -> scan (i + 1) braces (not quoted)
+      | '{' when not quoted -> scan (i + 1) (braces + 1) false
+      | '}' when not quoted && braces > 0 -> scan (i + 1) (braces - 1) false
+      | '}' when not quoted && Str_util.starts_at s i "}}" -> i
+      | _ -> scan (i + 1) braces quoted
+  in
+  scan start 0 false
+
 (* mldoc inline.ml macro_arg: a [[page ref]], [nested](link),
    ((block ref)) or "quoted" arg may contain commas — only the bare
    fallback splits at ',' *)
@@ -2648,11 +2662,14 @@ and try_macro ~refs ~self ~table ~query_function s i =
   if Str_util.starts_at s i "{{" then
     match find_sub s (i + 2) "}}" with
     | j when j > i + 2 ->
+        let start = i + 2 in
+        let name, _ = macro_args (sub s start (j - start)) in
+        let j = if name = "function" then function_macro_end s start j else j in
         let body = sub s (i + 2) (j - i - 2) in
         Some
           ( macro_el ~refs ~self ~table ?query_function body
           , j + 2 - i
-          , Rs_atomic ("{{" ^ fst (macro_args body) ^ "}}", "ed-macro") )
+          , Rs_atomic ("{{" ^ name ^ "}}", "ed-macro") )
     | _ -> None
   else None
 
