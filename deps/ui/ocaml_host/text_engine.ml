@@ -1411,12 +1411,17 @@ let control_text_ops t ~ui ~color_of id region foreground text =
           if rect_empty r then None else Some r)
         (input_selection t g first last)
     in
+    (* Match the search-specific ::selection rule in lui-overlay.css. *)
+    let cmdk_search = Lui_store.string_prop store id "style-class"
+      = Some "cp__cmdk-search-input" in
     let selected =
       match selected_regions with
       | [] -> []
       | _ ->
           let token =
-            if not code then "var(--ls-selection-background-color)"
+            if cmdk_search then
+              "var(--lx-gray-06, var(--ls-tertiary-background-color, rgb(255 255 255 / 0.16)))"
+            else if not code then "var(--ls-selection-background-color)"
             else
               (* Match the web editor's Solarized and lsradix selections. *)
               match !Theme_vars.code_uses_radix, !Theme_vars.mode with
@@ -1441,7 +1446,11 @@ let control_text_ops t ~ui ~color_of id region foreground text =
     let selection_ink =
       if code || selected_regions = [] then []
       else
-        let foreground = Option.get (color_of "var(--ls-primary-text-color)") in
+        let token =
+          if cmdk_search then "var(--lx-gray-12, var(--ls-primary-text-color))"
+          else "var(--ls-primary-text-color)"
+        in
+        let foreground = Option.get (color_of token) in
         (* Reuse glyph masks with constant selection ink. Clipping preserves
            partial ligatures and bidi gaps without reshaping the selected text. *)
         let selected_glyphs =
