@@ -520,6 +520,7 @@
  :editor/display-tag-inline-hint "to display this tag inline instead of at the end of this node."
  :editor/edit-block "Edit block"
  :editor/expand-block-children "Expand all"
+ :editor/fold-code "Fold code"
  :editor/heading "Heading {1}"
  :editor/moving-blocks-count (fn [n] (str "Moving " n (if (> n 1) " blocks" " block")))
  :editor/new-page "New page"
@@ -536,6 +537,7 @@
  :editor/show-block-menu "Show block menu"
  :editor/template-insert-error "Template insert error: {1}"
  :editor/undo-error "Undo failed."
+ :editor/unfold-code "Unfold code"
 
  :editor.date-picker/next-month "Next month"
  :editor.date-picker/previous-month "Previous month"

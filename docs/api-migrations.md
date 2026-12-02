@@ -98,6 +98,11 @@ undo history and the block's existing autosave path.
 Clients can also use `GetCharacterExtents`, `GetRangeExtents`, and
 `GetOffsetAtPoint` over the visible code. Offsets still refer to the full
 source, including text hidden by a fold.
+The focused editor also exposes `fold-code` (**Fold code**) and
+`unfold-code` (**Unfold code**) through AT-SPI `Action`. Place the
+caret on a foldable line with `SetCaretOffset`, find the action by
+`GetName`, and invoke it with `DoAction`. These actions use the same
+selection-based commands as CodeMirror's keyboard shortcuts.
 
 The editor also exposes the `show-menu` action (**Show block menu**) for
 editable blocks in the outliner. It opens the block's commands, including
