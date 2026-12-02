@@ -1496,6 +1496,20 @@ matching current Web. They previously reached the outer button and
 opened at (945, 80). The icon and label stay at their original positions,
 and right-clicking outside the title row still anchors to the button.
 
+### Right-sidebar panel title hover and press
+
+The title button keeps its background transparent and its content fully
+opaque on pointer hover and press, matching current Chromium Web and
+Chromium master. The shared ghost button recipe previously painted an
+extra surface and reduced the title's opacity while pressed on native.
+
+In classic light at 1280×960 and 1×, hovering over the empty part of the
+Contents title button changed 12,393 pixels in its 398×32px bounds on
+signed Cocoa raster and Metal. Pressing it changed 12,712 pixels. After
+the fix, the idle, hover, press, and pointer-leave title crops are
+pixel-identical on both renderers in classic and blue light and dark.
+The current Web crops are also pixel-identical before and after.
+
 ### Right-sidebar disclosure arrow foreground
 
 The sidebar panel arrow uses `--ls-primary-text-color`, matching the Web
