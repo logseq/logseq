@@ -4978,18 +4978,18 @@ let () =
   let visible_press_rect id =
     Option.value (linux_ax_rect id) ~default:Rects.zero
   in
-  let show_ax_context_menu ~eligible (node : Lui_a11y.node_a11y) =
-    if not (eligible node) || !dom_buttons <> 0 || Keyboard_capture.active ()
+  let show_ax_context_menu ~target ~anchor =
+    if !dom_buttons <> 0 || Keyboard_capture.active ()
        || Ui.modal_scope ui store <> None || (Ui.ime ui).Lui_ime.marked_text <> ""
     then false
     else begin
-      reveal_ax_node node.id;
+      reveal_ax_node anchor;
       populate_rects ();
-      let r = visible_press_rect node.id in
+      let r = visible_press_rect anchor in
       if Lui_scene.rect_empty r then false
       else begin
         let scale = !scale_cell in
-        emit_dom_context_menu node.id ~mods:(Native_window.mods_of_keymod 0)
+        emit_dom_context_menu target ~mods:(Native_window.mods_of_keymod 0)
           ~x:((r.x +. r.w /. 2.) /. scale)
           ~y:((r.y +. r.h /. 2.) /. scale);
         true
@@ -5016,16 +5016,18 @@ let () =
     ax_show_menu ~through_focusable:true node
     || (linux_block_pressable node && not (in_modal_subtree node.id))
   in
-  let rec in_page_menu_title id =
-    Option.exists (String.starts_with ~prefix:"page-menu-title-")
-      (Lui_store.string_prop store id "accessibility-identifier")
-    || Option.exists in_page_menu_title (Lui_store.parent store id)
+  let rec page_menu_title id =
+    if Option.exists (String.starts_with ~prefix:"page-menu-title-")
+         (Lui_store.string_prop store id "accessibility-identifier")
+    then Some id
+    else Option.bind (Lui_store.parent store id) page_menu_title
   in
   let linux_ax_menu_kind (node : Lui_a11y.node_a11y) =
     if linux_ax_show_menu node then Some `Block
-    else if node.role = Static_text && Option.exists (fun name -> String.trim name <> "") node.name
-            && in_page_menu_title node.id && not (in_modal_subtree node.id)
-    then Some `Page
+    else if (node.role = Static_text || node.role = Image)
+            && Option.exists (fun name -> String.trim name <> "") node.name
+            && not (in_modal_subtree node.id)
+    then Option.map (fun title -> `Page title) (page_menu_title node.id)
     else None
   in
   let ax_link_is_editable id =
@@ -5086,7 +5088,7 @@ let () =
       Some (List.filter_map (fun (node : Lui_a11y.node_a11y) ->
         let actions = match linux_ax_menu_kind node with
           | Some `Block -> [block_menu]
-          | Some `Page -> [page_menu]
+          | Some (`Page _) -> [page_menu]
           | None -> []
         in
         let actions = if Ids.mem node.id editable_links then edit :: actions else actions in
@@ -5106,8 +5108,13 @@ let () =
         if action = edit_block_action then
           ax_link_is_editable node.id && linux_enter_block_editor ax_link_edit_target node
         else action = show_menu_action
-             && show_ax_context_menu
-                  ~eligible:(fun node -> Option.is_some (linux_ax_menu_kind node)) node)
+             && (match linux_ax_menu_kind node with
+                 | Some `Block -> show_ax_context_menu ~target:node.id ~anchor:node.id
+                 (* Formula images handle context events themselves. Send the
+                    page action to the title container and anchor at the image. *)
+                 | Some (`Page title) ->
+                   show_ax_context_menu ~target:title ~anchor:node.id
+                 | None -> false))
       ~focus:(fun id ->
         if !window_has_focus then begin
           Ui.set_focused ~kbd:true ui store id;
@@ -5362,7 +5369,8 @@ let () =
       match Lui_a11y.find a11y id with
       | Some node when Ui.accepts_accessibility_input ui store id && visible id ->
         (match action with
-         | Lui_ax.Show_menu -> ignore (show_ax_context_menu ~eligible:ax_show_menu node)
+         | Lui_ax.Show_menu ->
+           if ax_show_menu node then ignore (show_ax_context_menu ~target:id ~anchor:id)
          | Lui_ax.Custom_action ->
            if not Sys.win32 || ax_link_is_editable id then
              Option.iter (enter_editor id) (ax_link_edit_target node)
