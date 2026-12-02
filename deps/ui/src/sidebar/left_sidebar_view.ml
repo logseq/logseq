@@ -733,6 +733,24 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
      anchor by half the 8px difference from the 32px hit box. *)
   let menu_offset = if css_transform then 0. else -4. in
   let native = Ui_services.env_native_block_controls () in
+  let page_action =
+    let trigger =
+      menu_trigger ~key:"sidebar-page-actions-trigger"
+        ~label:(t "ui/show-more")
+        ~accessibility_identifier:("sidebar-page-actions-" ^ lp_ref)
+        ~icon:(if css_transform
+               then Icons.name_ref "dots" else Icons.sidebar_page_actions_icon)
+        ~style_class:"capsule sidebar-page-actions ui__button"
+        ~data_attrs:[("style", "transform:scale(0.75);font-size:0.875rem")]
+        (Ui_components.dropdown_menu ~key:"sidebar-page-actions-menu"
+            ~width:240
+            ~target:(Menu_anchor {side=`below; align=`center; offset=menu_offset})
+            ~on_dismiss:(fun _ -> ()) page_menu_items)
+    in
+    if native then
+      Ui_components.with_props [Ui_components.Prop.background "transparent"] trigger
+    else trigger
+  in
   Lui_elements.scoped (fun ctx ->
   let hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
   let on_hover value =
@@ -795,18 +813,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
             ; Ui_components.Prop.inset_right 4. ]
           (row ~key:"sidebar-page-actions" ~cross:`center
               ~style_class:"sidebar-page-actions-slot"
-              [ box ~width:32 ~height:32
-                [ menu_trigger ~key:"sidebar-page-actions-trigger"
-                  ~label:(t "ui/show-more")
-                  ~accessibility_identifier:("sidebar-page-actions-" ^ lp_ref)
-                  ~icon:(if css_transform
-                         then Icons.name_ref "dots" else Icons.sidebar_page_actions_icon)
-                  ~style_class:"capsule sidebar-page-actions ui__button"
-                  ~data_attrs:[("style", "transform:scale(0.75);font-size:0.875rem")]
-                  (Ui_components.dropdown_menu ~key:"sidebar-page-actions-menu"
-                      ~width:240
-                      ~target:(Menu_anchor {side=`below; align=`center; offset=menu_offset})
-                      ~on_dismiss:(fun _ -> ()) page_menu_items) ] ])
+              [ box ~width:32 ~height:32 [page_action] ])
         ]))
 
 (* cljs sidebar-content-group: .bd renders only when the group supplies a
