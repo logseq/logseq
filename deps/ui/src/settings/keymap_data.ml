@@ -221,11 +221,15 @@ type key_match = No_match | Prefix | Command of string
 let chord () = {sequence = []; time = 0.; version = -1}
 let reset_chord chord = chord.sequence <- []
 
-let match_key ?(timeout_ms = 1000.) chord ~ids ~key ~meta ~ctrl ~shift ~alt =
+let match_key ?timeout_ms chord ~ids ~key ~meta ~ctrl ~shift ~alt =
   if List.mem key [""; "Shift"; "Control"; "Alt"; "Meta"; "CapsLock"; "Dead"] then No_match
   else
     let now = Ui_services.time_now () in
-    if chord.version <> revision () || now -. chord.time >= timeout_ms then reset_chord chord;
+    let elapsed = now -. chord.time in
+    let expired = match timeout_ms with
+      | Some limit -> elapsed >= limit
+      | None -> elapsed > 1000. in
+    if chord.version <> revision () || expired then reset_chord chord;
     chord.version <- revision ();
     let stroke = canonical_binding (stroke ~key ~meta ~ctrl ~shift ~alt) in
     let table = List.concat_map (fun id -> match effective_shortcut id with
