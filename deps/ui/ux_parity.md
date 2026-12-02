@@ -1346,6 +1346,14 @@ to clear the selection, and typing over the selection passed in both themes.
 Search group header geometry, including count and Show more placement, also
 matched current Web in this pass.
 
+### Search filter clear icon
+
+The search-only clear button now lays out its icon explicitly at 16px. In
+signed macOS Cocoa and Metal, the visible X shrinks from 12×12 to 10×10
+pixels and matches Chromium Web's pixel bounds in both themes. The button
+remains 32×32 on both runtimes, and clicking it clears the filter. The
+Chromium Web filter area is pixel-identical before and after the change.
+
 ## 1. Intentional / out of scope
 
 | Surface | Difference / scope |
