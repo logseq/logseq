@@ -4173,9 +4173,11 @@ let () =
           (if consumed then [fun _ ->
             apply_input (Edit_input.Key (Edit_model.key_ev name, false));
             Platform.request_prevent ()] else []);
-        ignore (Native_embed.keyboard_event next
+        let prevented, _ = Native_embed.keyboard_event next
           (Printf.sprintf "{\"nodeId\":%d,\"key\":\"%s\"}" next name)
-          (Printf.sprintf "{\"key\":\"%s\"}" name));
+          (Printf.sprintf "{\"key\":\"%s\"}" name) in
+        check "The keyboard transaction must return document cancellation"
+          (prevented = consumed);
         check (name ^ " must be delivered exactly once") (!received=before+1);
         check (name ^ " must edit exactly one character")
           ((!current_model).Edit_model.source=expected_source
