@@ -739,6 +739,8 @@ let item_body ?search st idx (it : Sidebar_state.item) =
     ~padding_horizontal:8
     [ Ui_components.with_props [ Ui_components.Prop.position `relative ]
       (column ~key:("wrap-" ^ it.key) ~grow:1.
+        (* The ordinary block preview has an extra top margin on its page wrapper. *)
+        ~margin_top:(if it.kind = "block" then 8 else 0)
         ~margin_horizontal:12 ~margin_bottom:20
         ~style_class:"page cp__page-inner-wrap"
         [ Ui_components.with_props
