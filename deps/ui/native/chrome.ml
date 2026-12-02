@@ -34,7 +34,7 @@ let leading_controls_width = 64
    parity form. rtc/plugin toolbar items keep hidden DOM mounts below
    so their emitters stay live. *)
 
-let icon_btn ~key ?(acc = "") ~icon_name ~label ?shortcut_id ?disabled_signal
+let icon_btn ~key ?(acc = "") ~icon_name ~label ?shortcut_id ?tip_side ?disabled_signal
     ?foreground_signal ?style_class on_press =
   Ui_components.chrome_button
   (Ui_components.icon_button ~key ~label ~icon:(Icons.name_ref icon_name)
@@ -42,7 +42,9 @@ let icon_btn ~key ?(acc = "") ~icon_name ~label ?shortcut_id ?disabled_signal
     ~main:`center ~cross:`center
     ~accessibility_identifier:(if acc = "" then key else acc)
     ?disabled_signal ?foreground_signal ?style_class
-    ~data_attrs:(match shortcut_id with Some id -> Keymap_data.tooltip_attrs id | None -> [])
+    ~data_attrs:(
+      (match shortcut_id with Some id -> Keymap_data.tooltip_attrs id | None -> [])
+      @ (match tip_side with Some side -> ["data-tooltip-side", side] | None -> []))
     ~on_press:(fun _ -> on_press ())
     [])
 
@@ -58,7 +60,7 @@ let left_menu_btn ?(key = "left-menu-btn") () =
    (Action.Toggle_search is a no-op reducer on native) *)
 let search_btn ?(key = "search-btn") () =
   icon_btn ~key ~acc:"search-button" ~icon_name:"search"
-    ~shortcut_id:"go/search"
+    ~shortcut_id:"go/search" ~tip_side:"right"
     ~label:(I18n.t "nav/search") (fun () -> Cmdk_state.open_latest ())
 
 (* The shared menu owns this trigger and follows its retained bounds. *)

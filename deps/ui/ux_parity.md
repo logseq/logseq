@@ -1354,6 +1354,14 @@ pixels and matches Chromium Web's pixel bounds in both themes. The button
 remains 32×32 on both runtimes, and clicking it clears the filter. The
 Chromium Web filter area is pixel-identical before and after the change.
 
+### Search toolbar tooltip placement
+
+The native Search button requests the same right-side tooltip placement as
+Web. In signed macOS Cocoa and Metal, the 69×56px tooltip moves from below
+the button to its right edge and is vertically centered in both themes at
+1×. The adjacent sidebar tooltip stays below its button. The native arrow
+still renders as a square because Web rotates it with CSS.
+
 ## 1. Intentional / out of scope
 
 | Surface | Difference / scope |
