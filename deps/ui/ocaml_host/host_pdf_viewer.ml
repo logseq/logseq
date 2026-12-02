@@ -1420,7 +1420,14 @@ let decode_xref_stream entries data =
     | [] -> count
     | _ -> 0
   in
-  let expected_length = row_width * total 0 index_entries in
+  let entry_count = total 0 index_entries in
+  let max_inflated_length = 16 * 1024 * 1024 in
+  let expected_length =
+    if row_width <= 0 || entry_count <= 0
+       || entry_count > max_inflated_length / row_width
+    then 0
+    else row_width * entry_count
+  in
   let filter =
     match List.find_opt (fun entry -> entry.pdf_key = "Filter") entries with
     | Some entry -> Some entry.pdf_value
