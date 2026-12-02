@@ -11774,9 +11774,9 @@ let () = with_test_entry (fun () ->
   let store = Lui_store.create () in
   let backend = {backend_profile = profile MacOS GenericHost;
     apply_batch = (fun batch -> Lui_store.apply_batch store batch; true)} in
-  let app = Lui_app.create backend model (fun current () -> current) (fun _ _ _ ->
+  let app = Lui_app.create backend model (fun current () -> current) (fun _ models _ ->
     Lui_elements.column
-      [ Graphs_view.graph_row local;
+      [ Graphs_view.graph_row local models;
         Graphs_view.remote_row
           {name = "Downloaded"; uuid = "downloaded"; role = "manager";
            ready = true; e2ee = false} ]) in
