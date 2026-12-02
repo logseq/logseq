@@ -2207,8 +2207,12 @@ let test_media_keyboard_focus ?(audio_webm = false) ~source ~extension ~remote (
           transport, last
         | _ when webkit_mute ->
           failwith "Tab skipped the WebKit mute control"
-        | [first; transport; _mute; speed; fullscreen; last]
+        | [first; transport; _mute; volume; speed; fullscreen; last]
             when first = before && not remote && extension = "mp4" ->
+          check "Tab must reach the native video volume slider"
+            (Lui_store.kind store volume = "slider"
+             && Lui_store.string_prop store volume "accessibility-label"
+                = Some (I18n.t "asset/video-volume"));
           check "Tab must reach the native playback speed control"
             (Lui_store.string_prop store speed "accessibility-label"
              = Some (I18n.t "asset/playback-speed"));

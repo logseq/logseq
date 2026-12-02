@@ -124,6 +124,7 @@
  :asset/title-label "附件标题："
  :asset/transfer-placeholder "{1}资源..."
  :asset/uploading "上传中"
+ :asset/video-volume "视频音量"
 
  :block/children-label "子块"
  :block/click-to-fix-query "点击修复查询：{1}"
