@@ -260,6 +260,22 @@ let check_explicit_rtl_title_row () =
       (Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
          ~node:row ~rect:row_rect ~x ~y = Some (String.length prefix + local)))
 
+let check_inline_html_title_hit () =
+  let prefix = "é猫 FIRST [^note] ROWONE\nBEFORE <kbd>" in
+  with_read_title (prefix ^ "KBDWORD</kbd> END") (fun store engine title rows ->
+    let row = List.nth rows 1 in
+    let leaf = List.find
+      (fun id -> Lui_store.string_prop store id "text" = Some "KBDWORD")
+      (Lui_store.preorder store) in
+    let title_rect = Lui_scene.{ x = 20.; y = 10.; w = 400.; h = 48. } in
+    let row_rect = { title_rect with y = 34.; h = 24. } in
+    let rect = { row_rect with x = 96.; w = 100. } in
+    let rect_of id =
+      if id = row then Some row_rect else if id = leaf then Some rect else None in
+    check "A click in inline HTML retains the painted text's source byte"
+      (Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
+         ~node:leaf ~rect ~x:97. ~y:46. = Some (String.length prefix)))
+
 let check_display_math_prose_hits () =
   let first = "é猫 FIRST " ^ String.concat "" (List.init 11 (fun _ -> "[^note] ")) ^ "ROWONE" in
   let before_math = first ^ "\nBEFORE " in
@@ -2295,6 +2311,7 @@ let () = with_test_entry (fun () ->
     ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
   check_explicit_title_rows ();
   check_explicit_rtl_title_row ();
+  check_inline_html_title_hit ();
   check_display_math_prose_hits ();
   test_published_url_refresh ();
   reset_view_state ();
