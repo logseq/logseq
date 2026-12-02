@@ -23,9 +23,14 @@
         original-fetch js/fetch
         db-sync-config @worker-state/*db-sync-config]
     (reset! worker-state/*db-sync-config {:http-base "https://sync.example.test"})
+    ;; The upload first asks for a plan (a "prepare" POST); the server answers
+    ;; "proxy", so the payload then goes in one PUT, whose body is recorded.
     (set! js/fetch (fn [_url opts]
-                     (swap! fetch-bodies conj (.-body opts))
-                     (p/resolved #js {:ok true :status 200})))
+                     (if (= "POST" (.-method opts))
+                       (p/resolved #js {:ok true :status 200
+                                        :json (fn [] (p/resolved #js {:mode "proxy"}))})
+                       (do (swap! fetch-bodies conj (.-body opts))
+                           (p/resolved #js {:ok true :status 200})))))
     (-> (p/with-redefs [sync-assets/graph-aes-key (fn [& _] (p/resolved aes-key))
                         platform/current (fn [] {})
                         platform/asset-read-bytes! (fn [_platform _repo file-name]
