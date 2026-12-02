@@ -1137,8 +1137,8 @@ let test_cm_scope st =
     editing = Some (E.mk_editing ~uuid ~buffer:uuid ~base:uuid ~scope:"main" ()) });
   E.set_collapsed ~scope:"main" uuid false;
   E.set_collapsed ~scope uuid false;
-  let ev = Edit_flow_test.native_drag_event ~scope ~uuid ~pending:(ref false)
-      ~buttons:0 ~x:10. ~y:10. in
+  let ev = Edit_flow_test.native_drag_event ~scope ~uuid ~content_left:0.
+      ~pending:(ref false) ~buttons:0 ~x:10. ~y:10. in
   let hit = Option.get ev.Ui_services.target in
   let row = Option.get (hit.Ui_services.closest ".ls-block") in
   let ev = { ev with Ui_services.target = Some { hit with Ui_services.closest = (function
