@@ -111,6 +111,7 @@
  :block.reaction/emoji-required-warning "絵文字が必要です"
  :block.reaction/unsupported-emoji-warning "サポートされていないリアクション絵文字"
 
+ :breadcrumb/more-ancestors "さらに上の階層を表示"
  :bug-report/desc "バグ報告を提出することで我々を手伝っていただけると嬉しいです。できるだけ早くバグを解決したいと考えています。"
  :bug-report/title "バグ報告"
 
@@ -145,6 +146,7 @@
  :class.built-in/card "カード"
  :class.built-in/cards "カード"
  :class.built-in/code-block "コード"
+ :class.built-in/comments "コメント"
  :class.built-in/journal "ジャーナル"
  :class.built-in/math-block "数式"
  :class.built-in/page "ページ"
@@ -248,6 +250,7 @@
 
  :command.command-palette/toggle "検索コマンド"
 
+ :command.editor/add-comment "コメントを追加"
  :command.editor/add-property "プロパティを追加"
  :command.editor/add-property-deadline "期限プロパティを追加"
  :command.editor/add-property-icon "アイコンプロパティを追加"
@@ -424,6 +427,7 @@
  :date.nlp/tomorrow "明日"
  :date.nlp/yesterday "昨日"
 
+ :deeplink/invalid-link-error "リンクを開けませんでした。URLまたはグラフ識別子が無効です"
  :deeplink/open-block-error "リンクを開けませんでした。ブロックID `{1}` は現在のグラフに存在しません。"
  :deeplink/open-graph-error "グラフを開けませんでした。グラフ `{1}` は存在しません。"
  :deeplink/open-page-error "リンクを開けませんでした。ページ `{1}` は現在のグラフに存在しません。"
@@ -463,6 +467,7 @@
  :editor.slash/advanced-query-desc "詳細クエリブロックを作成"
  :editor.slash/calculator "電卓"
  :editor.slash/calculator-desc "電卓を挿入"
+ :editor.slash/clear-heading "見出しをクリア"
  :editor.slash/cloze "穴埋め"
  :editor.slash/code-block "コードブロック"
  :editor.slash/code-block-desc "コードブロックを挿入"
@@ -638,6 +643,8 @@
  :flashcard/shortcut-tooltip "ショートカット：{1}"
 
  :flashcard.empty/desc "「{1}」を任意のブロックに追加してカードに変えたり、「/cloze」をトリガーしていくつかのクローズを追加したりできます。"
+ :flashcard.empty/no-due-desc "このクエリのカードはすべて復習しました。後でもう一度確認するか、今すぐもう一度練習してください"
+ :flashcard.empty/no-due-title "期限のカードはありません"
  :flashcard.empty/title "フラッシュカードを作成する時間です！"
 
  :flashcard.rating/again "もう一度"
@@ -651,6 +658,7 @@
 
  :flashcard.review/finished "おめでとうございます、今回のテストの全カードを見直しました。また会いましょう！💯"
  :flashcard.review/hide-answers "答えを隠す"
+ :flashcard.review/practice-again "もう一度練習"
  :flashcard.review/show-answers "答えを表示"
  :flashcard.review/show-clozes "穴埋めを表示"
 
@@ -788,6 +796,7 @@
  :help/feature "機能リクエスト"
  :help/forum-community "フォーラムコミュニティ"
  :help/handbook "ハンドブック"
+ :help/inline-math-example-prefix "インライン"
  :help/learn-more "詳しく見る"
  :help/markdown-syntax "マークダウン文法"
  :help/open-link-in-sidebar "サイドバーでリンクを開く"
@@ -795,6 +804,7 @@
  :help/privacy "プライバシーポリシー"
  :help/reference-autocomplete "ページ参照の自動補完"
  :help/release-notes "リリースノート"
+ :help/revision "リビジョン：{1}"
  :help/roadmap "ロードマップ"
  :help/search "ページ、ブロック、コマンドを検索"
  :help/slash-autocomplete "スラッシュで自動補完"
@@ -1000,6 +1010,7 @@
  :mobile.settings/github "GitHub"
  :mobile.settings/report-bug "バグを報告"
  :mobile.settings/revision "リビジョン"
+ :mobile.settings/tabs "タブ"
  :mobile.settings/theme "テーマ"
  :mobile.settings/version "バージョン"
 
@@ -1009,16 +1020,19 @@
  :mobile.share/unsupported-import-type "{1}ファイルのインポートはサポートされていません。{2}に報告してください。早急に対応いたします。"
 
  :mobile.tab/capture "メモ"
+ :mobile.tab/flashcards "カード"
  :mobile.tab/go-to "移動"
  :mobile.tab/graphs "グラフ"
 
  :mobile.toolbar/audio "音声"
+ :mobile.toolbar/comment "コメント"
  :mobile.toolbar/copy-ref "参照をコピー"
  :mobile.toolbar/copy-url "URLをコピー"
  :mobile.toolbar/hide "非表示"
  :mobile.toolbar/indent "インデント"
  :mobile.toolbar/outdent "アウトデント"
  :mobile.toolbar/photo "写真"
+ :mobile.toolbar/reaction "リアクション"
  :mobile.toolbar/redo "やり直し"
  :mobile.toolbar/reference "参照"
  :mobile.toolbar/slash "スラッシュ"
@@ -1073,6 +1087,7 @@
  :page/contents "目次"
  :page/convert-to-tag "タグに変換"
  :page/copy-url "ページURLをコピー"
+ :page/copy-url-unavailable-warning "コピーできるページURLがありません"
  :page/create "新しいページを作成"
  :page/created-at "作成日"
  :page/current-graph-as-sqlite-db "現在のグラフをSQLite dbとして"
@@ -1112,6 +1127,7 @@
  :page.convert/cant-be-block "ページ「{1}」はブロックに変換できません。"
  :page.convert/cant-be-block-has-children "ページ「{1}」にはページの子があるため、ブロックに変換できません。"
  :page.convert/cant-be-block-move-first "ページ「{1}」はブロックに変換できません。まず別のページに移動してください。"
+ :page.convert/page-to-property-namespaced "名前空間ページはプロパティにできません"
  :page.convert/page-to-tag-action "\"{1}\"をタグに変換"
  :page.convert/page-to-tag-built-in "組み込みページはタグにできません"
  :page.convert/page-to-tag-duplicate "「{1}」という名前のタグはすでに存在します。"
@@ -1127,6 +1143,7 @@
  :page.delete/confirm-title "このページを削除してもよろしいですか?"
  :page.delete/permanent-confirm-title "このページを完全に削除してもよろしいですか?"
  :page.delete/success "ページ「{1}」は正常に削除されました。"
+ :page.delete/today-journal-truncate-success "今日の日誌ページの内容を削除しました"
  :page.delete/total "合計: {1}"
  :page.delete/warning "これらのページのコンテンツは削除されましたが、削除できませんでした: {1}。詳細については、JavaScript コンソールを参照してください。"
 
@@ -1541,6 +1558,7 @@
  :query/results-for "{1} の結果"
 
  :query.builder/add-filter-or-operator-placeholder "フィルター/演算子を追加"
+ :query.builder/all-values-label "すべて"
  :query.builder/between-end-label "終了日"
  :query.builder/between-journal-label "期間：{1} 〜 {2}"
  :query.builder/between-start-label "開始日"
