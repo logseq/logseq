@@ -5910,6 +5910,7 @@ static const char *const logseq_block_clipboard_mimes[] = {
 static const size_t logseq_block_clipboard_mime_items[] = {0, 0, 0, 1, 2};
 
 typedef struct {
+  bool *cancelled;
   size_t offsets[4];
   char data[];
 } logseq_block_clipboard;
@@ -5929,12 +5930,16 @@ static const void *SDLCALL logseq_block_clipboard_data(void *userdata,
 }
 
 static void SDLCALL logseq_block_clipboard_cleanup(void *userdata) {
-  free(userdata);
+  logseq_block_clipboard *payload = userdata;
+  if (payload->cancelled) *payload->cancelled = true;
+  free(payload);
 }
 
 CAMLprim value logseq_native_clipboard_write_blocks_sdl(value text_v,
     value html_v, value logseq_v) {
   CAMLparam3(text_v, html_v, logseq_v);
+  SDL_Window *window = SDL_GetKeyboardFocus();
+  if (!window) CAMLreturn(Val_false);
   const value items[] = {text_v, html_v, logseq_v};
   size_t offsets[4] = {0};
   for (size_t i = 0; i < SDL_arraysize(items); ++i) {
@@ -5945,14 +5950,22 @@ CAMLprim value logseq_native_clipboard_write_blocks_sdl(value text_v,
   }
   logseq_block_clipboard *payload = malloc(sizeof(*payload) + offsets[3]);
   if (!payload) caml_raise_out_of_memory();
+  bool cancelled = false;
+  payload->cancelled = &cancelled;
   memcpy(payload->offsets, offsets, sizeof(offsets));
   for (size_t i = 0; i < SDL_arraysize(items); ++i)
     memcpy(payload->data + offsets[i], String_val(items[i]),
            offsets[i + 1] - offsets[i]);
-  /* SDL retains the payload via its cleanup callback. */
-  CAMLreturn(Val_bool(SDL_SetClipboardData(logseq_block_clipboard_data,
+  bool offered = SDL_SetClipboardData(logseq_block_clipboard_data,
     logseq_block_clipboard_cleanup, payload, logseq_block_clipboard_mimes,
-    SDL_arraysize(logseq_block_clipboard_mimes))));
+    SDL_arraysize(logseq_block_clipboard_mimes));
+  /* Wayland window sync round-trips the SDL connection. Let the initial
+     offer, SDL's source check, and any resulting cancellation arrive before
+     acknowledging a rich write that may be followed by deleting cut blocks. */
+  if (offered)
+    offered = SDL_SyncWindow(window) && SDL_SyncWindow(window) && SDL_SyncWindow(window);
+  if (!cancelled) payload->cancelled = NULL;
+  CAMLreturn(Val_bool(offered && !cancelled));
 }
 #endif
 

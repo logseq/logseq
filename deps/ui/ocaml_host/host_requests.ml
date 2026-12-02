@@ -1700,21 +1700,32 @@ let clipboard_write payload =
     | Some n when n > 0 && string_of_int n = id -> n
     | _ -> invalid () in
   if Option.is_none !env then invalid_arg "Native host is disconnected";
-  Native_embed.with_entry_lock (fun () ->
-    if sequence <= !clipboard_write_id || sequence > !(Platform.clipboard_write_id)
-    then invalid ();
-    clipboard_write_id := sequence;
-    if Hashtbl.mem Platform.clipboard_writes id then begin
-      let ok = match png, formats with
-        | Some data, None -> clipboard_write_png_call data
-        | None, Some formats -> Lui_shell.clipboard_write_formats formats
-        | None, None -> Lui_shell.clipboard_write text
-        | Some _, Some _ -> invalid () in
-      let fields = ["request-id",`String id;"ok",`Bool ok] in
-      let fields = if ok then fields else
-        fields @ ["error",`String "Native clipboard ownership was refused"] in
-      reply "clipboard-write-result" (`Assoc fields)
-    end)
+  let write () =
+    match png, formats with
+    | Some data, None -> clipboard_write_png_call data
+    | None, Some formats -> Lui_shell.clipboard_write_formats formats
+    | None, None -> Lui_shell.clipboard_write text
+    | Some _, Some _ -> invalid () in
+  let respond ok =
+    let fields = ["request-id",`String id;"ok",`Bool ok] in
+    let fields = if ok then fields else
+      fields @ ["error",`String "Native clipboard ownership was refused"] in
+    reply "clipboard-write-result" (`Assoc fields) in
+  let sync_wayland = Option.is_some formats && Native_window.is_wayland () in
+  let write_after_unlock =
+    Native_embed.with_entry_lock (fun () ->
+      if sequence <= !clipboard_write_id || sequence > !(Platform.clipboard_write_id)
+      then invalid ();
+      clipboard_write_id := sequence;
+      if not (Hashtbl.mem Platform.clipboard_writes id) then false
+      else if sync_wayland then true
+      else (respond (write ()); false)) in
+  (* Wayland synchronization can dispatch SDL window events, whose callbacks
+     may enter the application. Keep the entry lock free during the write. *)
+  if write_after_unlock then begin
+    let ok = write () in
+    Native_embed.with_entry_lock (fun () -> respond ok)
+  end
 
 type credential_operation = Get | Set of string | Delete
 

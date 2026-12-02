@@ -6,7 +6,9 @@ On native Wayland, the SDL host reads and writes text and block clipboard
 formats through its focused Wayland connection. For example, copying text
 from a Wayland text editor and pasting it into a Logseq block now inserts it
 at the caret. Logseq block copies still offer plain text, HTML, and
-`application/logseq`. The clipboard request and response formats are unchanged.
+`application/logseq`. If the compositor cancels the rich selection during
+publication, the write reports failure and a block cut leaves the originals
+in place. The clipboard request and response formats are unchanged.
 
 ## Linux native media controls
 
