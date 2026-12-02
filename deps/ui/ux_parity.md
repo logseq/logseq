@@ -1467,10 +1467,11 @@ combined-build browser regression checks remain necessary after integration.
 ## macOS visual re-audit
 
 Chromium, Web and signed macOS captures confirm nested bullet alignment.
-The shared indent guide rasterizes one pixel to the right of Chromium
-master and remains centered on the native parent bullet at 1× and 2×.
-Sidebar source colors and effective opacity match in the audited themes.
-The remaining differences are in glyph coverage. See the
+Chromium master's guide border is centered half a CSS pixel left of its
+parent bullet. The shared guide centers on the bullet and rasterizes one
+column farther right at 1×. Sidebar foreground and effective opacity
+match in the audited themes, with rasterizer differences in glyph
+coverage. See the
 [outline and sidebar measurements](docs/lui-desktop-parity.md#nested-bullet-and-sidebar-re-audit).
 The slash command icons use the master geometry and opacity, and the
 native host resolves all 13 formerly missing command glyphs

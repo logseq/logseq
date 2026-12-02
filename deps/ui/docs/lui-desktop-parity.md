@@ -304,21 +304,30 @@ The candidate kept the buttons aligned with the header in that state.
 ### Nested bullet and sidebar re-audit
 
 Using the same 1280 × 960, 1× three-level outline in light and dark,
-Chromium master, current Web, signed SDL/Cocoa and signed SDL/Metal all
-placed each bullet centroid at (30, 14) relative to its row. The first
-text pixels at the same contrast threshold were 8, 7 and 7 px from the
-respective row tops. This held at the normal and wide content widths
-after the leaf-control and slash icon fixes.
+Chromium master (`b9db415864`), Web, signed SDL/Cocoa and signed
+SDL/Metal all placed each bullet centroid at (30, 14) relative to its
+row. The first text pixels at the same contrast threshold were 8, 7
+and 7 px from the respective row tops. This held at normal and wide
+content widths. The Web and native captures used `556f86fa0a`.
 
-| Visible guide columns | Chromium master | Web, Cocoa and Metal |
+| Visible guide device columns | Chromium master | Web, Cocoa and Metal |
 | --- | --- | --- |
-| Normal content width | 185, 215 | 186, 216 |
-| Wide content width | 49, 79 | 50, 80 |
+| Normal content width, 1× | 185 and 215 | 186 and 216 |
+| Wide content width, 1× | 49 and 79 | 50 and 80 |
+| Normal content width, 2× (browser) | 370–371 and 430–431 | 372–373 and 432–433 |
+| Wide content width, 2× (browser) | 98–99 and 158–159 | 100–101 and 160–161 |
 
-The native 1× and 2× layout checks center the line on the parent bullet,
-so the current line geometry stays in place. The runtime screenshots
-were taken at 1×. Clicking each of the two rails collapsed the expected
-branch in both native renderers, and its disclosure control reopened it.
+At normal width, master's 1 px border starts at x=185 and its center
+is 0.5 CSS px left of the parent bullet center at x=186. The Web guide
+starts at x=185.5 and has the same center as the bullet. In Chromium,
+the resulting paint starts at device column 186 at 1× and 372 at 2×.
+Shifting only the Web guide left by 0.5 CSS px in the browser reproduced
+master's painted columns at both scales, widths and themes. That shift
+also introduced the 0.5 CSS px center offset, so the shared guide
+keeps its current placement. Native screenshots were taken at 1×.
+Native layout checks passed at 1× and 2×. Clicking each of the two
+rails collapsed the expected branch in both native renderers, and its
+disclosure control reopened it.
 
 The Demo, Navigations, Pages, Favorites and Recent text samples kept
 matching source foreground and effective opacity between the Chromium
@@ -818,6 +827,8 @@ Candidate counts use fixed title, Pages and outline-guide crops and can
 overlap. In dark mode the interior-dark threshold also fires on the
 Metal control, so it cannot distinguish a resize defect in this fixture.
 All six idle screenshots matched their own starting screenshots.
+Replaying the scan on the six raw videos reproduced the per-run and
+aggregate JSON byte for byte.
 
 ## Additional runtime smoke results after the fixes
 
