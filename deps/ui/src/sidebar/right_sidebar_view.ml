@@ -313,6 +313,7 @@ let item_drag st (it : Sidebar_state.item) : t =
                  then "rotating-arrow"
                  else "rotating-arrow-down"))
               ~point_size:16
+              ~foreground:"var(--ls-primary-text-color)"
               ~transition:"transform 100ms ease-in" [] ]) ])))
 
 let item_header st idx (it : Sidebar_state.item) =
