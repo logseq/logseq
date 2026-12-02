@@ -500,7 +500,9 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
     : Lui_elements.t =
  Lui_elements.custom (fun context parent ->
   let has_native_controls =
-    using_native_video || (Platform.is_mac () && not (media_uses_webview ~is_video source))
+    using_native_video
+    || ((Platform.is_mac () || context.Lui_ui.ui_profile.profile_os = LinuxOS)
+        && not (media_uses_webview ~is_video source))
   in
   let local_webm = is_video && Option.is_some (local_webm_path source) in
   let local_controls = local_webm || (has_native_controls && not (macos_http_media source)) in

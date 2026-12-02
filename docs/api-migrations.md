@@ -1,5 +1,12 @@
 # Plugin API Migrations
 
+## Linux native media controls
+
+The Linux SDL host exposes Mute and Unmute for the audio and video
+transports it draws. The control applies to the current player without
+pausing or seeking. For example, muting an HTTP audio asset before pressing
+Play starts it muted. Media rendered in a WebView uses its embedded controls.
+
 ## Native PDF viewer
 
 The SDL viewer prompts for a password before displaying protected PDFs.
