@@ -1098,6 +1098,13 @@ let utf8_cursor text count =
   in
   loop 0 count
 
+type composition = {
+  source : string;
+  start : int;
+  source_end : int;
+  display_end : int;
+}
+
 let input_display ui id =
   let text = Lui_window.Ui.shadow ui in
   let folding = Logseq_codemirror.folding ~node:id text in
@@ -1116,7 +1123,10 @@ let input_display ui id =
     let inserted = String.length marked in
     let folding = Option.bind folding (fun folded ->
       Native_code_folding.compose folded display ~first ~last ~inserted) in
-    (display, offset, offset, stop, Some (first, first + inserted), folding)
+    let composition =
+      { source = text; start = first; source_end = last; display_end = first + inserted }
+    in
+    (display, offset, offset, stop, Some composition, folding)
 
 let pan_input t g caret =
   let scale = t.scale () in
@@ -1176,15 +1186,16 @@ let code_color style =
   | "string" | "meta" -> ink "--rx-grass-11" "#859900"
   | _ -> None
 
-let code_ink ~color_of ~node ~foreground ~folding text =
-  let spans = Logseq_codemirror.highlighting ~node text in
+let code_ink ?composition ~color_of ~node ~foreground ~folding text =
+  let source = match composition with Some edit -> edit.source | None -> text in
+  let spans = Logseq_codemirror.highlighting ~node source in
   let bracket_ink =
-    Logseq_codemirror.bracket_marks ~node text
+    Logseq_codemirror.bracket_marks ~node source
     |> List.filter_map (fun (first, last, matched) ->
          (* CodeMirror's core bracket selectors override both themes. *)
          let token = if matched then "#00bb00" else "#aa2222" in
          Option.map (fun color ->
-           (Lui_text.byte_of_utf16 text first, Lui_text.byte_of_utf16 text last, color))
+           (Lui_text.byte_of_utf16 source first, Lui_text.byte_of_utf16 source last, color))
            (color_of token))
   in
   if Array.length spans = 0 && Option.is_none folding && bracket_ink = [] then None
@@ -1223,13 +1234,22 @@ let code_ink ~color_of ~node ~foreground ~folding text =
       | Some color -> color
       | None -> at byte 0 (Array.length colored)
     in
+    (* The syntax tree still describes the committed text. Map the visible
+       suffix back to it and let the IME underline mark provisional text. *)
+    let display_ink byte =
+      match composition with
+      | Some edit when byte >= edit.display_end ->
+          source_ink (byte - edit.display_end + edit.source_end)
+      | Some edit when byte >= edit.start -> foreground
+      | _ -> source_ink byte
+    in
     let placeholder = Option.value ~default:foreground
       (color_of "var(--lx-gray-11, #586e75)") in
     Some (fun byte ->
       match folding with
       | Some folded when Native_code_folding.is_placeholder folded byte -> placeholder
-      | Some folded -> source_ink (Native_code_folding.to_source folded byte)
-      | None -> source_ink byte)
+      | Some folded -> display_ink (Native_code_folding.to_source folded byte)
+      | None -> display_ink byte)
 
 let gutter_ops t ~color_of ~foreground ~folding region g source =
   let scene = t.scene () and scale = t.scale () in
@@ -1286,8 +1306,8 @@ let gutter_ops t ~color_of ~foreground ~folding region g source =
 let control_text_ops t ~ui ~color_of id region foreground text =
   let store = t.store () in
   let code = is_code_editor store id in
-  let paint_text ?folding region text =
-    let ink_at = if code then code_ink ~color_of ~node:id ~foreground ~folding text
+  let paint_text ?composition ?folding region text =
+    let ink_at = if code then code_ink ?composition ~color_of ~node:id ~foreground ~folding text
       else None in
     let shown = match folding with
       | None -> text
@@ -1320,7 +1340,7 @@ let control_text_ops t ~ui ~color_of id region foreground text =
       | Some color -> color
       | None -> Option.get (color_of "foreground")
     in
-    let display, offset, first, last, marked, folding = input_display ui id in
+    let display, offset, first, last, composition, folding = input_display ui id in
     let g = input_layout ?folding t id region display in
     let caret = input_caret t g offset in
     pan_input t g caret;
@@ -1355,14 +1375,14 @@ let control_text_ops t ~ui ~color_of id region foreground text =
     in
     let ink =
       if code then display
-      else if display = "" && marked = None then text
+      else if display = "" && composition = None then text
       else if Lui_store.kind (t.store ()) id = "secure-field" then
         Lui_paint.secure_mask display
       else display
     in
     let gutter = paint_gutter ~folding g display in
     let glyphs =
-      paint_text ?folding { region with x = region.x -. t.input_pan } ink
+      paint_text ?composition ?folding { region with x = region.x -. t.input_pan } ink
     in
     let selection_ink =
       if code || selected_regions = [] then []
@@ -1393,15 +1413,15 @@ let control_text_ops t ~ui ~color_of id region foreground text =
           selected_regions
     in
     let underline =
-      match marked with
+      match composition with
       | None -> []
-      | Some (start, stop) ->
+      | Some edit ->
           List.map
             (fun r ->
               let r = shift r in
               input_fill caret_color
                 (rect r.x (r.y +. r.h -. t.scale ()) r.w (t.scale ())))
-            (input_selection t g start stop)
+            (input_selection t g edit.start edit.display_end)
     in
     let cursor =
       if t.input_visible && first = last then
