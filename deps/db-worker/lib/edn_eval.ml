@@ -1879,6 +1879,18 @@ let eval_function_macro rows source =
           let values = elems_of_rt items in
           V (Float (num_of (numeric (sum values)) /. float_of_int (List.length values)))
       | _ -> eval_error "average wants one collection"));
+  (* ClojureScript compares nil as zero but returns the winning operand. *)
+  let bind_extremum name prefer =
+    env_bind env name (Fn (function
+      | [] -> eval_error "%s wants args" name
+      | first :: rest ->
+          List.fold_left (fun best value ->
+            if prefer (num_of (numeric best)) (num_of (numeric value))
+            then best else value)
+            first rest))
+  in
+  bind_extremum "min" ( < );
+  bind_extremum "max" ( > );
   let properties = List.map (function
       | Map [ _, Map kvs ] -> kvs
       | _ -> []) rows in
