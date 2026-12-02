@@ -273,16 +273,21 @@ let cp_class u s i =
 
 let word_right ?(skip_trailing_space = false) u s off =
   let n = String.length s in
+  let is_hard_break i = s.[i] = '\n' || s.[i] = '\r' in
+  let can_scan i = i < n && not (skip_trailing_space && is_hard_break i) in
   let rec skip_spaces i =
-    if i < n && cp_class u s i = Space then skip_spaces (i + cp_len u s i)
+    if can_scan i && cp_class u s i = Space then skip_spaces (i + cp_len u s i)
     else i
   in
   let i = if skip_trailing_space then off else skip_spaces off in
   if i >= n then n
+  (* Word-start movement treats each hard line ending as its own stop. *)
+  else if skip_trailing_space && is_hard_break i then
+    if s.[i] = '\r' && i + 1 < n && s.[i + 1] = '\n' then i + 2 else i + 1
   else
     let cls = cp_class u s i in
     let rec go j =
-      if j < n && cp_class u s j = cls then go (j + cp_len u s j) else j
+      if can_scan j && cp_class u s j = cls then go (j + cp_len u s j) else j
     in
     let stop = go i in
     if skip_trailing_space then skip_spaces stop else stop
