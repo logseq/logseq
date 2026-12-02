@@ -181,6 +181,14 @@ let guide_offset ~library b =
   collapse_control_width + bullet_size ~library b / 2 - children_indent
   - (if b.Model.block_order_list = Some "number" then 3 else 0)
 
+let native_collapse_rail_props =
+  [ Ui_components.Prop.cursor `pointer
+  ; Ui_components.Prop.opacity 0.6
+  ; Ui_components.Prop.hover_background
+      "var(--lx-gray-10, var(--ls-primary-text-color))"
+  ; Ui_components.Prop.hover_opacity 0.7
+  ; Ui_components.Prop.pressed_opacity 1. ]
+
 let children_container ?on_toggle ~library uuid
     (bs : Model.block Signal.signal) content =
   let guide_left b =
@@ -189,7 +197,7 @@ let children_container ?on_toggle ~library uuid
     +. float_of_int size /. 2. -. float_of_int (size / 2) +. 0.5 in
   let rail =
     box ~key:("border-" ^ uuid) ~style_class:"block-children-left-border"
-      ~width:4 ~corner_radius:2 ~opacity:0.6
+      ~width:4 ~corner_radius:2
       ~data_attrs:
         ([ "data-blockid", uuid ]
         @ if Option.is_some on_toggle then [ "data-collapse-owned", "true" ] else [])
@@ -208,11 +216,12 @@ let children_container ?on_toggle ~library uuid
       ~margin_left:(children_indent - 1)
       ~margin_bottom:(-2)
       [ Ui_components.with_props
-          [ Ui_components.Prop.position `absolute
-          ; Ui_components.Prop.inset_top 0.
-          ; Ui_components.Prop.inset_bottom 0.
-          ; Ui_components.Prop.z_index 1
-          ; Ui_components.Prop.cursor `pointer ]
+          ([ Ui_components.Prop.position `absolute
+           ; Ui_components.Prop.inset_top 0.
+           ; Ui_components.Prop.inset_bottom 0.
+           ; Ui_components.Prop.z_index 1 ]
+           @ if Ui_services.env_native_block_controls () then native_collapse_rail_props
+             else [Ui_components.Prop.cursor `pointer])
           (Ui_parts.float_prop Lui_protocol.InsetLeft
             ~value:(reactive (fun b -> float_of_int (guide_offset ~library b - 1)) bs)
             rail)
