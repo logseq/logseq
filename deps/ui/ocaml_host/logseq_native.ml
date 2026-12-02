@@ -1030,6 +1030,8 @@ let () =
      thread does window + renderer setup; joined below right before
      the init patches are applied. *)
   Lazy_children.enable_windowed_rows ();
+  Pdf.needs_password := Host_pdf.needs_password;
+  Pdf.forget_unlocked := Host_pdf.forget_unlocked;
   let init_d =
     Domain.spawn
       (fun () ->

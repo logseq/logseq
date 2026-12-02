@@ -90,6 +90,7 @@ typedef struct {
   void *handle;
   void (*init)(void);
   void *(*load_document)(const char *, const char *);
+  unsigned long (*last_error)(void);
   void (*close_document)(void *);
   int (*page_count)(void *);
   int (*page_size)(void *, int, double *, double *);
@@ -186,6 +187,7 @@ static int pdfium_load(void) {
   pdfium.handle = h;
   PDFIUM_SYM(init, "FPDF_InitLibrary");
   PDFIUM_SYM(load_document, "FPDF_LoadDocument");
+  PDFIUM_SYM(last_error, "FPDF_GetLastError");
   PDFIUM_SYM(close_document, "FPDF_CloseDocument");
   PDFIUM_SYM(page_count, "FPDF_GetPageCount");
   PDFIUM_SYM(page_size, "FPDF_GetPageSizeByIndex");
@@ -292,18 +294,34 @@ static int pdfium_push_rect(pdfium_norm_rect **rects, size_t *cap, size_t *len, 
 }
 #endif
 
-CAMLprim value logseq_pdf_open(value path_v) {
-  CAMLparam1(path_v);
+CAMLprim value logseq_pdf_open(value path_v, value password_v) {
+  CAMLparam2(path_v, password_v);
+  CAMLlocal2(handle, result);
+  const char *password = Is_block(password_v) ? String_val(Field(password_v, 0)) : NULL;
 #if defined(__APPLE__)
   id pool; pdf_autorelease_pool_open(&pool);
   id doc = pdf_document(String_val(path_v));
+  if (doc && ((BOOL (*)(id, SEL))objc_msgSend)(doc, pdf_sel("isLocked"))) {
+    id secret = password ? pdf_string(password) : nil;
+    if (!secret || !((BOOL (*)(id, SEL, id))objc_msgSend)(
+                       doc, pdf_sel("unlockWithPassword:"), secret)) {
+      pdf_id0(doc, "release");
+      pdf_autorelease_pool_close(pool);
+      CAMLreturn(Val_int(0)); /* Password_required */
+    }
+  }
   pdf_autorelease_pool_close(pool);
-  CAMLreturn(caml_copy_nativeint((intnat)doc));
 #else
-  if (!pdfium_load()) caml_failwith("PDFium library is unavailable");
-  void *doc = pdfium.load_document(String_val(path_v), NULL);
-  CAMLreturn(caml_copy_nativeint((intnat)doc));
+  if (!pdfium_load()) CAMLreturn(Val_int(1)); /* Unavailable */
+  void *doc = pdfium.load_document(String_val(path_v), password);
+  if (!doc && pdfium.last_error() == 4) /* FPDF_ERR_PASSWORD */
+    CAMLreturn(Val_int(0)); /* Password_required */
 #endif
+  if (!doc) CAMLreturn(Val_int(1)); /* Unavailable */
+  handle = caml_copy_nativeint((intnat)doc);
+  result = caml_alloc_small(1, 0); /* Opened of document */
+  Field(result, 0) = handle;
+  CAMLreturn(result);
 }
 
 CAMLprim value logseq_pdf_close(value doc_v) {

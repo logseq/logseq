@@ -16,9 +16,11 @@ type prompt =
   { title : string
   ; desc : string (* optional subtitle (cljs pdf-password-input) *)
   ; multiline : bool
+  ; secure : bool
   ; placeholder : string
   ; submit_label : string
   ; on_submit : string -> unit (* handler closes via close_prompt *)
+  ; on_dismiss : unit -> unit
   }
 
 type pdf_asset_form =
@@ -122,18 +124,30 @@ let open_ name =
     set (fun d -> { d with dialogs = d.dialogs @ [ name ];
       order = push_layer (Named name) d.order })
 
+let close_prompt () = set (fun d -> { d with prompt = None })
+
+let dismiss_prompt () =
+  match (value ()).prompt with
+  | Some p ->
+      close_prompt ();
+      p.on_dismiss ()
+  | None -> ()
+
 let close_top () =
-  (match List.rev (value ()).order, (value ()).ui_request with
-   | Ui_request :: _, Some request -> request.ur_reject ()
-   | _ -> ());
-  set (fun d -> match List.rev d.order with
-      | Prompt :: _ -> { d with prompt = None }
-      | Pdf_asset :: _ -> { d with pdf_asset = None }
-      | Confirm :: _ -> { d with confirm = None }
-      | Ui_request :: _ -> { d with ui_request = None }
-      | Docinfo :: _ -> { d with docinfo = None }
-      | Named name :: _ -> { d with dialogs = List.filter (( <> ) name) d.dialogs }
-      | [] -> d)
+  match List.rev (value ()).order, (value ()).ui_request with
+  | Prompt :: _, _ -> dismiss_prompt ()
+  | order, request ->
+      (match order, request with
+       | Ui_request :: _, Some request -> request.ur_reject ()
+       | _ -> ());
+      set (fun d -> match List.rev d.order with
+          | Prompt :: _ -> d
+          | Pdf_asset :: _ -> { d with pdf_asset = None }
+          | Confirm :: _ -> { d with confirm = None }
+          | Ui_request :: _ -> { d with ui_request = None }
+          | Docinfo :: _ -> { d with docinfo = None }
+          | Named name :: _ -> { d with dialogs = List.filter (( <> ) name) d.dialogs }
+          | [] -> d)
 
 (* cljs close-e2ee-blocking-ui!: a ui-request closes every other layer
    and sits on top until resolved/rejected *)
@@ -165,17 +179,16 @@ let confirm () =
       c.on_confirm ()
   | None -> ()
 
-let prompt ~title ?(desc = "") ?(multiline = false) ?(placeholder = "")
-    ?(submit_label = I18n.t "ui/submit") ~on_submit () =
-  set (fun d -> { d with prompt = Some { title; desc; multiline; placeholder; submit_label; on_submit };
+let prompt ~title ?(desc = "") ?(multiline = false) ?(secure = false) ?(placeholder = "")
+    ?(submit_label = I18n.t "ui/submit") ?(on_dismiss = fun () -> ()) ~on_submit () =
+  set (fun d -> { d with prompt = Some { title; desc; multiline; secure; placeholder;
+      submit_label; on_submit; on_dismiss };
     order = push_layer Prompt d.order })
 
 let submit_prompt v =
   match (value ()).prompt with
   | Some p -> p.on_submit v
   | None -> ()
-
-let close_prompt () = set (fun d -> { d with prompt = None })
 
 let open_pdf_asset form =
   set (fun d -> { d with pdf_asset = Some form;

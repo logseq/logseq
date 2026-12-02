@@ -1,4 +1,6 @@
 val page_count : string -> int
+val needs_password : string -> string option -> bool
+val forget_unlocked : string -> unit
 val page_size : string -> int -> float * float
 val render_ppm : string -> int -> float -> Bytes.t
 val selection_json : string -> int -> float -> float -> float -> float -> string

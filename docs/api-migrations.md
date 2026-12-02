@@ -2,6 +2,12 @@
 
 ## Native PDF viewer
 
+The SDL viewer prompts for a password before displaying protected PDFs.
+Submitting an incorrect password opens a fresh prompt. Dismissing the
+prompt cancels the open request. A reopened or detached viewer may prompt
+again because the password is not saved with the asset or sent to other
+processes.
+
 The native PDF extension scrolls through adjacent pages and reports the current
 page through `pdf-scroll-page` with `page` (one-based) and `pageRequest` (the
 current navigation revision). Persist the page from this event and echo it in
