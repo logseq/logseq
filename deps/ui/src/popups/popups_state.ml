@@ -1533,8 +1533,8 @@ let query_closed_kind kind q =
 let query_closed ac q = query_closed_kind ac.kind q
 
 (* after a buffer change in the open block editor — the model carries
-   the new text/caret; [deleted] marks Delete events (the cljs
-   delete-inputType branch that closes a wiped trigger) *)
+   the new text/caret. Deletion can update or close a popup without
+   starting a new typed trigger. *)
 let on_buffer_change ?before t ~deleted uuid =
   let replaced_source = Option.bind before (fun model ->
     match Edit_model.selection_range model with
@@ -1568,7 +1568,7 @@ let on_buffer_change ?before t ~deleted uuid =
               pos < 2 || (let p = S.get v (pos - 2) in p = ' ' || p = '\n')
             in
             let switched =
-              match c with
+              match (if deleted then None else c) with
               | Some '/' when bounded ->
                   close_ac t;
                   open_for_change Slash;
@@ -1607,6 +1607,7 @@ let on_buffer_change ?before t ~deleted uuid =
                    || (ac.kind = Tag_search && (q = " " || q = "+"))
                 then close_ac t
                 else ac_update t ac q
+      | None when deleted -> ()
       | None ->
           if pos < 1 || pos > S.length v then ()
           else
