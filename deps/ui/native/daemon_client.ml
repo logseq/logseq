@@ -944,6 +944,46 @@ let graph_db_exists repo =
   Filename.concat (Filename.concat (graphs_dir ()) (encode_graph repo)) "db.sqlite"
   |> Sys.file_exists
 
+let account_auth_worker = ref None
+let account_auth_lock = Mutex.create ()
+
+(* A stopped child should produce EPIPE in the pipe writer. *)
+let () = if not Sys.win32 then Sys.set_signal Sys.sigpipe Sys.Signal_ignore
+
+let post_account_auth auth =
+  let handle, resolve, reject = Js.Promise.pending () in
+  ignore
+    (Thread.create
+       (fun () ->
+         try
+           let reply =
+             Mutex.protect account_auth_lock (fun () ->
+                 let channels =
+                   match !account_auth_worker with
+                   | Some channels -> channels
+                   | None ->
+                       let bin = daemon_bin () in
+                       let channels = Unix.open_process_args bin [|bin; "--account-auth"|] in
+                       account_auth_worker := Some channels;
+                       channels
+                 in
+                 let input, output = channels in
+                 try
+                   output_string output (Transit.to_string auth);
+                   output_char output '\n';
+                   flush output;
+                   Transit.of_string (input_line input)
+                 with error ->
+                   account_auth_worker := None;
+                   (try ignore (Unix.close_process channels) with _ -> ());
+                   raise error)
+           in
+           Host.enqueue (fun () -> resolve reply)
+         with error ->
+           Host.enqueue (fun () -> reject error))
+       ());
+  handle
+
 let import_db_binary t repo args =
   if Hashtbl.mem t.opening repo || Hashtbl.mem t.importing repo || graph_db_exists repo then
     Js.Promise.reject (Failure ("Import target is already in use: " ^ repo))
@@ -1086,6 +1126,9 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
     ; app_state; config ] ->
       download_remote_graph t repo [ target; uuid; e2ee ] app_state config
   | None, "thread-api/init", _ -> Js.Promise.resolve Wire.Nil
+  | None, "thread-api/ensure-id&access-token", [auth] ->
+      if t.base_url = "" || not (graph_db_exists t.repo) then post_account_auth auth
+      else post_invoke t.base_url name [Wire.String t.repo; auth]
   | None, "thread-api/list-db", _ -> list_graphs t
   | None, "thread-api/import-db-binary", [Wire.String repo; Wire.Binary _] ->
       import_db_binary t repo args

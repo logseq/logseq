@@ -96,7 +96,33 @@ let with_download_lock run =
   in
   E.finally task (fun () -> Unix.close fd; E.pure ())
 
+(* The desktop host uses a private pipe for account authorization after
+   the last graph daemon has shut down. This process opens no graph or port. *)
+let run_account_auth () =
+  Worker_core.init ();
+  let rec serve () =
+    match input_line stdin with
+    | exception End_of_file -> ()
+    | line ->
+        let auth = Transit_codec.of_string line in
+        let ready = Semaphore.Binary.make false in
+        let result = ref Wire.Nil in
+        let complete value =
+          result := value;
+          Semaphore.Binary.release ready
+        in
+        E.on_any
+          (E.timeout (Dispatcher.invoke "thread-api/ensure-id&access-token" [auth]) 10000.)
+          complete (fun _ -> complete Wire.Nil);
+        Semaphore.Binary.acquire ready;
+        print_endline (Transit_codec.to_string !result);
+        serve ()
+  in
+  serve ()
+
 let () =
+  if Array.length Sys.argv = 2 && Sys.argv.(1) = "--account-auth"
+  then (run_account_auth (); exit 0);
   Sync_state.graph_access := { run = with_graph_access };
   (* parse_argv expects JS argv ([runtime, script, ...args]); native
      argv only has the executable name, so pad one slot. *)
