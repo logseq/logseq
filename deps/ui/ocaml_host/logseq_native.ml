@@ -3914,6 +3914,9 @@ let () =
   let edge_scroll_generation = ref 0 in
   let edge_scroll_last = ref 0. in
   let edge_scroll_due = ref None in
+  let edge_scroll_now () =
+    Int64.to_float (Mtime_clock.elapsed_ns ()) *. 1e-9
+  in
   let edge_scroll_clear_timer () =
     if !edge_scroll_timer <> 0 then Host.clear_timeout !edge_scroll_timer;
     edge_scroll_timer := 0
@@ -3955,7 +3958,7 @@ let () =
        && !edge_scroll_node <> 0 && !edge_scroll_speed <> 0.
        && Lui_store.mem store !edge_scroll_node then begin
       let scroll = !edge_scroll_node in
-      let now = Unix.gettimeofday () in
+      let now = edge_scroll_now () in
       let elapsed =
         if !edge_scroll_last <= 0. then 0.016
         else Float.min 0.25 (Float.max 0.001 (now -. !edge_scroll_last))
@@ -3981,7 +3984,7 @@ let () =
   in
   let edge_scroll_schedule generation =
     if !edge_scroll_timer = 0 && !edge_scroll_speed <> 0. then begin
-      edge_scroll_last := Unix.gettimeofday ();
+      edge_scroll_last := edge_scroll_now ();
       edge_scroll_timer := Host.set_timeout (fun () -> edge_scroll_timer_fire generation) 16
     end
   in
