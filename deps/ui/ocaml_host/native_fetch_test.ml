@@ -672,7 +672,7 @@ let test_remote_graph_cache_after_failed_refresh () =
       Graphs_ops.remote_views := previous_views;
       Graphs_ops.remote_cache := previous_graphs) (fun () ->
       let scheduler = Signal.scheduler () in
-      let view_rows = Signal.state scheduler [] in
+      let view_rows = Signal.state scheduler None in
       Graphs_ops.remote_views := [view_rows];
       (* JWT fixtures with the same sub and different exp claims. *)
       Platform.auth_tokens :=
@@ -727,14 +727,14 @@ let test_remote_graph_cache_after_failed_refresh () =
       ignore (await (Graphs_ops.list_remote_graphs ()));
       Signal.stabilize scheduler;
       check "The mounted view receives the current account's cloud rows"
-        (Ok (Signal.get (Signal.value view_rows)) = known);
+        (Signal.get (Signal.value view_rows) = Result.to_option known);
       (* Simulate a different tab clearing storage without a local auth event. *)
       Platform.auth_tokens := [];
       check "Refreshing after external logout returns an empty list"
         (await (Graphs_ops.list_remote_graphs ()) = Ok []);
       Signal.stabilize scheduler;
       check "Refreshing after external logout clears the mounted view"
-        (Signal.get (Signal.value view_rows) = [])))
+        (Signal.get (Signal.value view_rows) = None)))
 
 let test_all_graphs_follows_auth_session () =
   Native_embed.with_entry_lock (fun () ->
@@ -973,7 +973,8 @@ let test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount =
       Dialogs_state.st := previous_dialogs;
       Dialogs_state.focus_returns := previous_focus) (fun () ->
       let slow_lookup, finish_slow_lookup, _ = Js.Promise.pending () in
-      let cloud_list, finish_cloud_list, _ = Js.Promise.pending () in
+      let cloud_list, finish_cloud_list, reject_cloud_list = Js.Promise.pending () in
+      let cloud_reply = ref cloud_list in
       let tokens =
         ["id-token", "fixture.eyJzdWIiOiJmaXh0dXJlLW1lbWJlciIsImNvZ25pdG86Z3JvdXBzIjpbInRlYW0iXX0.fixture"] in
       Platform.auth_tokens := if signed_in_at_mount then tokens else [];
@@ -985,7 +986,7 @@ let test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount =
       Runtime.worker := Some
         { Worker_client.invoke_fn = (fun endpoint args ->
             match endpoint, args with
-            | "thread-api/db-sync-list-remote-graphs", _ -> cloud_list
+            | "thread-api/db-sync-list-remote-graphs", _ -> !cloud_reply
             | "thread-api/get-rtc-graph-uuid", [Wire.String repo] when repo = slow ->
                 slow_lookup
             | "thread-api/get-rtc-graph-uuid", [Wire.String repo] when repo = synced ->
@@ -1029,13 +1030,21 @@ let test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount =
         end;
         check "The native toolbar waits for the first cloud list before offering upload"
           (upload_button () = None);
-        finish_cloud_list (Wire.Array [Wire.Map
-          [Wire.kw "graph-name", Wire.String "Local";
-           Wire.kw "graph-id", Wire.String "matching-cloud-graph"]]);
-        settle ();
-        check "The initial cloud list blocks upload for the same-name graph"
-          (upload_button () = None);
-        Graphs_ops.set_remote_graphs [];
+        if signed_in_at_mount then begin
+          reject_cloud_list (Failure "503 Service Unavailable");
+          settle ();
+          check "A failed initial cloud list leaves upload unavailable"
+            (upload_button () = None)
+        end else begin
+          finish_cloud_list (Wire.Array [Wire.Map
+            [Wire.kw "graph-name", Wire.String "Local";
+             Wire.kw "graph-id", Wire.String "matching-cloud-graph"]]);
+          settle ();
+          check "The initial cloud list blocks upload for the same-name graph"
+            (upload_button () = None)
+        end;
+        cloud_reply := Js.Promise.resolve (Wire.Array []);
+        ignore (Graphs_ops.list_remote_graphs ());
         settle ();
         let confirmation =
           match upload_button () with

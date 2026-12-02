@@ -99,7 +99,7 @@ type remote_graph =
   ; ready : bool }
 
 let remote_cache : (unit ref * remote_graph list) option ref = ref None
-let remote_views : remote_graph list Signal.state list ref = ref []
+let remote_views : remote_graph list option Signal.state list ref = ref []
 let remote_requests : (unit ref * int ref) option ref = ref None
 let remote_loading_views : bool Signal.state list ref = ref []
 
@@ -116,13 +116,16 @@ let set_remote_loading loading =
   List.iter (fun state -> Signal.set state loading) !remote_loading_views;
   Runtime.flush ()
 
-let remote_graphs () =
+let cached_remote_graphs () =
   match !remote_cache with
-  | Some (owner, graphs) when same_session owner (Rtc_flows.graph_session ()) -> graphs
-  | _ -> []
+  | Some (owner, graphs) when same_session owner (Rtc_flows.graph_session ()) ->
+      Some graphs
+  | _ -> None
+
+let remote_graphs () = Option.value ~default:[] (cached_remote_graphs ())
 
 let publish_remote_graphs () =
-  let graphs = remote_graphs () in
+  let graphs = cached_remote_graphs () in
   List.iter (fun state -> Signal.set state graphs) !remote_views
 
 let reconcile_remote_session () =
@@ -147,12 +150,16 @@ let set_remote_graphs graphs =
   publish_remote_graphs ();
   Runtime.flush ()
 
-let remote_graphs_signal (ctx : Lui_ui.ui_context) =
-  let state = Signal.state ctx.ui_scheduler (remote_graphs ()) in
+let cached_remote_graphs_signal (ctx : Lui_ui.ui_context) =
+  let state = Signal.state ctx.ui_scheduler (cached_remote_graphs ()) in
   remote_views := state :: !remote_views;
   Signal.on_dispose ctx.ui_scope (fun () ->
     remote_views := List.filter (fun view -> view != state) !remote_views);
   Signal.value state
+
+let remote_graphs_signal (ctx : Lui_ui.ui_context) =
+  Signal.own_signal ctx.ui_scope
+    (Signal.map (Option.value ~default:[]) (cached_remote_graphs_signal ctx))
 
 let remote_loading_signal (ctx : Lui_ui.ui_context) =
   let state = Signal.state ctx.ui_scheduler (remote_loading ()) in
@@ -223,10 +230,9 @@ let list_remote_graphs () =
     Js.Promise.resolve graphs
 
 let load_remote_graphs_if_uncached () =
-  match !remote_cache, Rtc_flows.graph_session () with
-  | Some (owner, graphs), Some session when owner == session ->
-      Js.Promise.resolve graphs
-  | _ -> list_remote_graphs ()
+  match cached_remote_graphs () with
+  | Some graphs -> Js.Promise.resolve graphs
+  | None -> list_remote_graphs ()
 
 let removable_from repo local_repos =
   not (is_demo repo) || List.exists (( <> ) repo) local_repos

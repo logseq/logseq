@@ -1903,8 +1903,9 @@ combined-build browser regression checks remain necessary after integration.
 Master loads cloud graphs when an account signs in or restores its session.
 The native toolbar requests an uncached cloud list when it encounters an
 otherwise uploadable local graph. The mounted macOS host regression covers
-both an account present at mount and sign-in after mount. In both cases the
-action stays hidden while the list is pending and when a same-name row arrives.
+both an account present at mount and sign-in after mount. The action stays hidden
+while the list is pending, after an initial failure, and when a same-name row
+arrives. A subsequent successful empty list restores the action.
 
 ## 4. Not live-tested
 

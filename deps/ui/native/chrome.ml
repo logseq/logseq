@@ -298,11 +298,7 @@ let leading_overlay inset : t =
        (row ~key:"leading-overlay" ~width:leading_controls_width ~height:header_height ~min_height:header_height
           ~cross:`center ~padding_horizontal:0 (leading_controls ())))))
 
-let has_matching_cloud_graph repo graphs =
-  let name = Graphs_ops.short_name repo in
-  List.exists (fun (graph : Graphs_ops.remote_graph) -> graph.name = name) graphs
-
-let local_graph_upload_action repo : t =
+let local_graph_upload_action repo cloud_graphs : t =
   Lui_elements.scoped (fun ctx ->
     let open Promise_ext in
     let session = Rtc_flows.graph_session () in
@@ -317,8 +313,8 @@ let local_graph_upload_action repo : t =
           let* remote = Runtime.invoke2 "thread-api/get-key-value"
             (Wire.String repo) (Wire.kw "logseq.kv/graph-remote?") in
           if (remote = Wire.Nil || remote = Wire.Bool false) && still_current () then
-            let* graphs = Graphs_ops.load_remote_graphs_if_uncached () in
-            Js.Promise.resolve (still_current () && not (has_matching_cloud_graph repo graphs))
+            let* _ = Graphs_ops.load_remote_graphs_if_uncached () in
+            Js.Promise.resolve (still_current ())
           else Js.Promise.resolve false
       | _ -> Js.Promise.resolve false
     in
@@ -326,18 +322,23 @@ let local_graph_upload_action repo : t =
       Ui_effect.load ~sched:ctx.ui_scheduler ~scope:ctx.ui_scope
         (Subs_state.task_of_promise lookup)
     in
-    if_ ~test:(reactive (function Ui_effect.Ready true -> true | _ -> false) uploadable)
+    let name = Graphs_ops.short_name repo in
+    if_ ~test:(reactive (fun local graphs ->
+      match local, graphs with
+      | Ui_effect.Ready true, Some graphs ->
+          not (List.exists (fun (graph : Graphs_ops.remote_graph) -> graph.name = name) graphs)
+      | _ -> false) uploadable cloud_graphs)
       (icon_btn ~key:"local-graph-sync" ~icon_name:"cloud"
         ~label:(I18n.t "graph/use-sync-beta") (fun () -> Graphs_ops.ask_upload repo)))
 
 let local_graph_sync_button (ms : Model.t Signal.signal) : t =
   Lui_elements.scoped (fun ctx ->
-    let remote_graphs = Graphs_ops.remote_graphs_signal ctx in
-    let local_repo = Logseq_el.own ctx (Signal.map2 (fun (m : Model.t) graphs ->
+    let cloud_graphs = Graphs_ops.cached_remote_graphs_signal ctx in
+    let local_repo = Logseq_el.own ctx (Signal.map (fun (m : Model.t) ->
       match m.repo with
-      | Some repo when m.phase = Model.Ready && m.rtc = None && List.mem repo m.repos
-                       && not (has_matching_cloud_graph repo graphs) -> Some repo
-      | _ -> None) ms remote_graphs)
+      | Some repo when m.phase = Model.Ready && m.rtc = None && List.mem repo m.repos ->
+          Some repo
+      | _ -> None) ms)
     in
     let auth = Rtc_flows.auth_signal ctx in
     let transfer = Graphs_ops.transfer_signal ~scheduler:ctx.ui_scheduler in
@@ -348,7 +349,8 @@ let local_graph_sync_button (ms : Model.t Signal.signal) : t =
           let uploading = function Some (Graphs_ops.Uploading current) -> current = repo
             | _ -> false in
           reactive ~equal:(fun a b -> uploading a = uploading b)
-            (fun transfer -> if uploading transfer then hidden else local_graph_upload_action repo)
+            (fun transfer ->
+              if uploading transfer then hidden else local_graph_upload_action repo cloud_graphs)
             transfer
       | _ -> hidden) local_repo auth)
 
