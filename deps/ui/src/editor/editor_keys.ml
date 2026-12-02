@@ -506,6 +506,7 @@ type vertical_outcome =
   | Vertical_inside
   | Vertical_noop
   | Vertical_navigate of string
+  | Vertical_title of string
 
 let edit_arrows ~route ~conduit uuid (kev : Edit_model.key_event)
     (m : Edit_model.t) =
@@ -552,13 +553,15 @@ let edit_arrows ~route ~conduit uuid (kev : Edit_model.key_event)
       let target = A.arrow_nav uuid true in
       Edit_model.clear_vertical_goal m,
       (match target with
-       | Some target -> Vertical_navigate target
+       | Some (A.Arrow_nav_block target) -> Vertical_navigate target
+       | Some (A.Arrow_nav_title target) -> Vertical_title target
        | None -> Vertical_noop))
     else if (not up) && last then (
       let target = A.arrow_nav uuid false in
       Edit_model.clear_vertical_goal m,
       (match target with
-       | Some target -> Vertical_navigate target
+       | Some (A.Arrow_nav_block target) -> Vertical_navigate target
+       | Some (A.Arrow_nav_title target) -> Vertical_title target
        | None -> Vertical_noop))
     else
       Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false)),
@@ -1392,6 +1395,7 @@ type vertical_phase =
   | Vmeasuring
   | Vnoop
   | Vnavigate of string
+  | Vtitle of string
   | Vdraining
 
 type vertical_retry =
@@ -1404,6 +1408,7 @@ type vertical_retry =
   ; mutable vr_active : bool
   ; mutable vr_phase : vertical_phase
   ; mutable vr_text_expected : int
+  ; mutable vr_title_target : string option
   }
 
 let pending_vertical : vertical_retry option ref = ref None
@@ -1428,6 +1433,30 @@ let vertical_ignorable_key = function
       true
   | _ -> false
 
+let queue_vertical_input p ev =
+  if vertical_ignorable_key ev then begin
+    p.vr_text_expected <- p.vr_text_expected + 1;
+    true
+  end
+  else if vertical_ordered_input ev then begin
+    (match ev with
+     | Edit_input.Insert _ when p.vr_text_expected > 0 ->
+         p.vr_text_expected <- p.vr_text_expected - 1
+     | _ -> ());
+    Queue.add ev p.vr_queue;
+    true
+  end
+  else false
+
+let intercept_vertical_standalone_input target ev =
+  match !pending_vertical with
+  | Some p when p.vr_active && p.vr_title_target = Some target ->
+      queue_vertical_input p ev
+  | _ -> false
+
+let () =
+  Edit_view.intercept_standalone_input := intercept_vertical_standalone_input
+
 let rec finish_vertical p =
   if p.vr_active then begin
     p.vr_active <- false;
@@ -1436,20 +1465,34 @@ let rec finish_vertical p =
      | _ -> ());
     let queued = Queue.fold (fun acc ev -> ev :: acc) [] p.vr_queue |> List.rev in
     Queue.clear p.vr_queue;
-    match S.editing () with
-    | Some _ -> List.iter (fun ev -> apply_input p.vr_uuid ev) queued
-    | None ->
-        if queued <> [] then
-          Ui_services.log_error "queued editor input cancelled after its editing context ended"
+    let title_input =
+      match p.vr_title_target with
+      | Some target -> Edit_view.standalone_input target
+      | None -> None
+    in
+    match title_input with
+    | Some input -> List.iter input queued
+    | None -> (
+        match S.editing () with
+        | Some _ -> List.iter (fun ev -> apply_input p.vr_uuid ev) queued
+        | None ->
+            if queued <> [] then
+              Ui_services.log_error "queued editor input cancelled after its editing context ended")
   end
 
 and vertical_target_ready target =
+  (* Once the target editing session exists, the normal focus/structure
+     queues already preserve input order. Waiting for them here would
+     serialize one vertical transaction behind the next key for the
+     whole structural commit without adding ordering safety. *)
   match S.editing () with
-  | Some e when e.S.uuid = target ->
-      !S.pending_focus = None && !S.pending_focus_actions = []
-      && not !S.structure_pending && Queue.is_empty S.pending_edit_actions
-      && Editor_sink.is_focused target
-  | _ -> false
+  | Some e -> e.S.uuid = target
+  | None -> false
+
+and vertical_title_ready target =
+  match Edit_view.standalone_input target with
+  | Some _ -> Editor_sink.is_focused target
+  | None -> false
 
 and complete_vertical p =
   if p.vr_text_expected > 0 then begin
@@ -1475,20 +1518,23 @@ and retry_vertical p attempts =
                    | Some e2 when e2.S.uuid = target && vertical_target_ready target ->
                        complete_vertical p
                    | _ -> retry_vertical p (attempts - 1))
+               | Vtitle target ->
+                   if vertical_title_ready target then complete_vertical p
+                   else retry_vertical p (attempts - 1)
                | Vmeasuring -> (
                    match S.editing () with
                    | Some e2 when same_vertical_session p e2 ->
                        apply_input ~vertical_retry:true p.vr_uuid p.vr_event;
                        (match p.vr_phase with
                         | Vnoop -> complete_vertical p
-                        | Vnavigate _ -> retry_vertical p 120
+                        | Vnavigate _ | Vtitle _ -> retry_vertical p 120
                         | Vdraining -> retry_vertical p (attempts - 1)
                         | Vmeasuring -> (
                             match S.editing () with
                             | Some after when same_vertical_session p after
                                  && after.S.model.Edit_model.caret <> p.vr_caret ->
                                 complete_vertical p
-                            | Some after ->
+                            | Some _ ->
                                 retry_vertical p (attempts - 1)
                             | None -> finish_vertical p))
                    | _ -> finish_vertical p))
@@ -1498,10 +1544,11 @@ and start_vertical_phase uuid scope epoch ev caret phase =
   let p =
     { vr_uuid = uuid; vr_scope = scope; vr_epoch = epoch; vr_event = ev
     ; vr_caret = caret; vr_queue = Queue.create (); vr_active = true
-    ; vr_phase = phase; vr_text_expected = 0 }
+    ; vr_phase = phase; vr_text_expected = 0
+    ; vr_title_target = (match phase with Vtitle target -> Some target | _ -> None) }
   in
   pending_vertical := Some p;
-  retry_vertical p (match phase with Vnavigate _ -> 120 | _ -> 30)
+  retry_vertical p (match phase with Vnavigate _ | Vtitle _ -> 120 | _ -> 30)
 
 and start_vertical uuid scope epoch ev caret =
   start_vertical_phase uuid scope epoch ev caret Vmeasuring
@@ -1541,18 +1588,8 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
     | _ -> (
     match !pending_vertical, vertical_retry with
     | Some p, false when p.vr_active ->
-        if vertical_ignorable_key ev then begin
-          p.vr_text_expected <- p.vr_text_expected + 1;
-          true, None
-        end
-        else if vertical_ordered_input ev then begin
-          (match ev with
-           | Edit_input.Insert _ when p.vr_text_expected > 0 ->
-               p.vr_text_expected <- p.vr_text_expected - 1
-           | _ -> ());
-          Queue.add ev p.vr_queue;
-          true, None
-        end else begin
+        if queue_vertical_input p ev then true, None
+        else begin
           false, Some p
         end
     | _ -> false, None)
@@ -1779,11 +1816,18 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
        | Vertical_navigate target, true, Some p
          when p.vr_active ->
            p.vr_phase <- Vnavigate target
+       | Vertical_title target, true, Some p
+         when p.vr_active ->
+           p.vr_phase <- Vtitle target;
+           p.vr_title_target <- Some target
        | _ -> ());
       (match !vertical_outcome with
        | Vertical_navigate target when not vertical_retry ->
            start_vertical_phase uuid e.S.scope e.S.epoch ev m0.Edit_model.caret
              (Vnavigate target)
+       | Vertical_title target when not vertical_retry ->
+           start_vertical_phase uuid e.S.scope e.S.epoch ev m0.Edit_model.caret
+             (Vtitle target)
        | _ -> ());
       (* A caret-only move can measure the unchanged runs before flushing.
          Publish model and overlay together instead of two DOM batches. *)

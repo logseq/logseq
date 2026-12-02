@@ -3638,16 +3638,20 @@ let page_title_focusable () =
   (not journal_title) && Option.is_some (Ui_services.dom_query ".ls-page-title")
 
 let focus_page_title () =
-  if not (page_title_focusable ()) then ()
+  if not (page_title_focusable ()) then None
   else (
       Runtime.send Action.Title_edit_start;
       Runtime.flush ();
       match (Runtime.model ()).Model.route_page with
       | Some p -> (
           match p.Model.page_uuid with
-          | Some u -> Editor_sink.focus_input u
-          | None -> ())
-      | None -> ())
+          | Some u -> Editor_sink.focus_input u; Some u
+          | None -> None)
+      | None -> None)
+
+type arrow_nav_target =
+  | Arrow_nav_block of string
+  | Arrow_nav_title of string
 
 let arrow_nav uuid up =
   let scope =
@@ -3665,13 +3669,12 @@ let arrow_nav uuid up =
       | Some nu ->
           save_if_dirty uuid;
           enter_edit ~scope nu (caret_of uuid);
-          Some nu
+          Some (Arrow_nav_block nu)
       | None -> None)
   | None ->
       if up && scope = "main" && page_title_focusable () then (
         exit_edit ~select:false;
-        focus_page_title ();
-        None)
+        Option.map (fun target -> Arrow_nav_title target) (focus_page_title ()))
       else None
 
 (* ArrowLeft/Right at a collapsed buffer edge crosses into the adjacent
@@ -3705,7 +3708,7 @@ let arrow_edge uuid up =
   | None ->
       if up && scope = "main" && page_title_focusable () then (
         exit_edit ~select:false;
-        focus_page_title ())
+        ignore (focus_page_title ()))
 
 (* The add-button's owner can be a page or a zoomed block in any scope. *)
 let append_block ?for_page ?(scope = "main") ?(library = false) () =

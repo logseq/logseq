@@ -796,13 +796,31 @@ let sink ~scope ~block_id ~source_s ~runs_s ~caret_s ~comp_s ~on_input : t =
 
 type standalone_editor =
   { read_model : unit -> Edit_model.t
-  ; update_model : (Edit_model.t -> Edit_model.t) -> unit }
+  ; update_model : (Edit_model.t -> Edit_model.t) -> unit
+  ; input : Edit_input.event -> unit
+  }
 
 let standalone_editors : (int, standalone_editor) Hashtbl.t = Hashtbl.create 1
 let standalone_editor sink = Hashtbl.find_opt standalone_editors sink
 
+(* Standalone editors such as the page title live outside
+   Editor_state.editing. Index them by block id so input transactions can
+   retarget queued events without going through block editing state. *)
+let standalone_by_block : (string, standalone_editor) Hashtbl.t = Hashtbl.create 1
+
+let standalone_input block_id =
+  Option.map (fun editor -> editor.input) (Hashtbl.find_opt standalone_by_block block_id)
+
+(* Editor_keys installs the input-ordering hook. A true result means the
+   event belongs to an active transaction and is already queued. *)
+let intercept_standalone_input : (string -> Edit_input.event -> bool) ref =
+  ref (fun _ _ -> false)
+
 let render ~scope ~standalone ~model ~frame ~block_id ~on_input ~cls : t =
  fun context parent ->
+  let on_input ev =
+    if !intercept_standalone_input block_id ev then () else on_input ev
+  in
   let host_paints_caret = Ui_services.env_paints_caret () in
   let visible =
     if host_paints_caret || Ui_services.env_css_animations () then None
@@ -857,9 +875,13 @@ let render ~scope ~standalone ~model ~frame ~block_id ~on_input ~cls : t =
     context (Some editor) in
   Option.iter (fun owner ->
     Hashtbl.replace standalone_editors sink_id owner;
+    Hashtbl.replace standalone_by_block block_id owner;
     Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
-      match standalone_editor sink_id with
-      | Some current when current == owner -> Hashtbl.remove standalone_editors sink_id
+      (match standalone_editor sink_id with
+       | Some current when current == owner -> Hashtbl.remove standalone_editors sink_id
+       | _ -> ());
+      match Hashtbl.find_opt standalone_by_block block_id with
+      | Some current when current == owner -> Hashtbl.remove standalone_by_block block_id
       | _ -> ())) standalone;
   editor
 
@@ -873,9 +895,6 @@ let view ~model ~frame ~block_id ~on_input ~cls : t =
 
 let standalone_view ~model ~standalone ~frame ~block_id ~on_input ~cls : t =
  fun context parent ->
-  let standalone =
-    if Lui_ui.host context = GenericHost && Ui_services.env_is_mac () then
-      Some standalone
-    else None in
+  let standalone = Some standalone in
   render ~scope:None ~standalone ~model ~frame ~block_id ~on_input ~cls
     context parent
