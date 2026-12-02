@@ -41,6 +41,7 @@ type geometry = {
 
 type drag = {
   node : int;
+  area : bool;
   x0 : float;
   y0 : float;
   mutable x1 : float;
@@ -2416,7 +2417,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
     find path
   in
   match input with
-  | Lui_window.Input.Button_down (x, y, Lui_window.Input.Left, _, _) -> (
+  | Lui_window.Input.Button_down (x, y, Lui_window.Input.Left, _, mods) -> (
       let dx = x *. scale and dy = y *. scale in
       let path = hit_path ~x:dx ~y:dy in
       if not (List.exists (panel_identifier store) path) then
@@ -2439,8 +2440,9 @@ let handle_input store ~scale ~rect_of ~hit_path input =
           | Some attrs ->
               let state = state_for id attrs in
               let dx = x *. scale and dy = y *. scale in
+              let area = attrs.can_annotate && (attrs.area_mode || mods.meta || mods.shift) in
               state.selection <- None;
-              state.drag <- Some { node = id; x0 = dx; y0 = dy; x1 = dx; y1 = dy };
+              state.drag <- Some { node = id; area; x0 = dx; y0 = dy; x1 = dx; y1 = dy };
               true))
   | Lui_window.Input.Move (x, y) -> (
       last_pointer := (x, y);
@@ -2595,7 +2597,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                      match page_at state attrs geom drag.x0 drag.y0 with
                      | None -> ()
                      | Some (page_number, page) ->
-                       if attrs.area_mode then begin
+                       if drag.area then begin
                          let scale = bounded_raster_scale state attrs page_number
                            (page_scale state attrs geom page_number *. 2.) in
                          match area_png attrs scale page_number page drag.x0 drag.y0 dx dy with
@@ -2617,8 +2619,9 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                                          pending_area_rect = rect_json;
                                          pending_area_png = png };
                                    menu_x = dx; menu_y = dy };
-                             emit store id "pdf-mode"
-                               [ "\"name\":\"area\""; "\"on\":\"false\"" ]
+                             if attrs.area_mode then
+                               emit store id "pdf-mode"
+                                 [ "\"name\":\"area\""; "\"on\":\"false\"" ]
                          | None -> ()
                        end else if attrs.highlight_mode then begin
                          match selection_payload attrs page_number page drag.x0 drag.y0 dx dy with

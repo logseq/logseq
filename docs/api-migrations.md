@@ -101,6 +101,10 @@ Navigating to a native PDF annotation from a linked reference or the
 Highlights panel briefly fades in the destination highlight. Other
 highlights on the page keep their usual appearance.
 
+Hold Command or Shift when starting a drag on a PDF that supports
+annotations to capture an image area. The shortcut uses the same color
+menu as the Area highlight toolbar mode.
+
 Native PDF text selection reads the range between drag endpoints in document
 order, including when the drag is reversed. Copy text and Command+C on macOS
 or Ctrl+C on Linux and Windows copy the same selection while the menu is
