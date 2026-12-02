@@ -3422,15 +3422,28 @@ let () =
          | None -> [])
       @ mods_fields mods
     in
-    let clipboard_shortcut =
-      down && not recording && not repeat && primary_shortcut
-      && not (mods.Input.alt || mods.Input.shift)
+    let block_editor =
+      target <> 0 && Lui_store.kind store target = "extension:logseq-editor"
+    in
+    let clipboard_action =
+      if not down || recording || repeat || mods.Input.alt then None
+      else if primary_shortcut && not mods.Input.shift then
+        match key_name with
+        | "c" -> Some `Copy
+        | "x" -> Some `Cut
+        | "v" -> Some `Paste
+        | _ -> None
+      else if Sys.win32 && block_editor && key_name = "Insert"
+              && mods.Input.shift && not (mods.Input.ctrl || mods.Input.meta)
+      then Some `Paste
+      else None
     in
     (* A bound copy/cut command may already claim the clipboard on keydown.
        A second Wayland selection write with its serial can lose the offer. *)
     let check_clipboard_keydown =
-      clipboard_shortcut && (key_name = "c" || key_name = "x")
-      && Native_window.is_wayland ()
+      match clipboard_action with
+      | Some (`Copy | `Cut) -> Native_window.is_wayland ()
+      | _ -> false
     in
     let activate_external_link =
       Sys.win32 && down && not (before_default || repeat || recording)
@@ -3445,8 +3458,7 @@ let () =
            (Lui_store.string_prop store target "url")
     in
     begin
-      let prevented = if down && not recording && target <> 0
-         && Lui_store.kind store target = "extension:logseq-editor"
+      let prevented = if down && not recording && block_editor
       then begin
         dbg "editor key %s" key_name;
         let values = String.concat ""
@@ -3487,16 +3499,13 @@ let () =
         emit_dom (if down then "keydown" else "keyup") target fields;
         false
       end in
-      (* browsers dispatch copy/cut/paste as their own dom events on
-         mod+c/x/v — the document clipboard listeners (on_copy/on_cut/
-         on_paste) hang off those, not the keydown; a paste event
-         carries the OS clipboard as clipboardData.text like the
-         browser's *)
-      if clipboard_shortcut && not prevented then
-        (match key_name with
-         | "c" -> emit_dom "copy" target []
-         | "x" -> emit_dom "cut" target []
-         | "v" ->
+      (* Dispatch a clipboard event so the document handlers receive the
+         same OS clipboard data as they would from a browser. *)
+      if not prevented then
+        (match clipboard_action with
+         | Some `Copy -> emit_dom "copy" target []
+         | Some `Cut -> emit_dom "cut" target []
+         | Some `Paste ->
              let text =
                Option.value (Lui_shell.clipboard_read ()) ~default:""
              in
@@ -3507,9 +3516,6 @@ let () =
              let items = match Lui_shell.clipboard_read_format "application/logseq" with
                | Some logseq -> items @ ["application/logseq", logseq]
                | None -> items in
-             let block_editor =
-               target <> 0 && Lui_store.kind store target = "extension:logseq-editor"
-             in
              if Host_platform.platform_code = 4 && block_editor
              then
                (match Host_requests.linux_clipboard_paths () with
@@ -3531,7 +3537,7 @@ let () =
                  then clipboard_files () else []
                in
                emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
-         | _ -> ())
+         | None -> ())
     end
     )
   in
