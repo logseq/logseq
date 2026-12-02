@@ -101,23 +101,30 @@ type remote_graph =
 let remote_cache : (unit ref * remote_graph list) option ref = ref None
 let remote_views : remote_graph list Signal.state list ref = ref []
 
-let same_session session =
-  match Rtc_flows.graph_session () with
+let same_session session = function
   | Some current -> session == current
   | None -> false
 
 let remote_graphs () =
   match !remote_cache with
-  | Some (owner, graphs) when same_session owner -> graphs
-  | _ ->
-      remote_cache := None;
-      []
+  | Some (owner, graphs) when same_session owner (Rtc_flows.graph_session ()) -> graphs
+  | _ -> []
 
 let publish_remote_graphs () =
   let graphs = remote_graphs () in
   List.iter (fun state -> Signal.set state graphs) !remote_views
 
-let () = Rtc_flows.on_auth_changed := publish_remote_graphs
+let reconcile_remote_session () =
+  let session = Rtc_flows.graph_session () in
+  (match !remote_cache with
+   | Some (owner, _) when not (same_session owner session) ->
+       remote_cache := None;
+       publish_remote_graphs ();
+       Runtime.flush ()
+   | _ -> ());
+  session
+
+let () = Rtc_flows.on_auth_changed := (fun () -> ignore (reconcile_remote_session ()))
 
 let set_remote_graphs graphs =
   remote_cache := Option.map (fun session -> session, graphs) (Rtc_flows.graph_session ());
@@ -134,13 +141,14 @@ let remote_graphs_signal (ctx : Lui_ui.ui_context) =
 let list_remote_graphs () =
   (* the sync server rejects list-remote-graphs without a token — skip
      the request entirely when logged out and keep the local list *)
-  match Rtc_flows.graph_session () with
+  match reconcile_remote_session () with
   | None -> Js.Promise.resolve []
   | Some session ->
+    let session_current () = same_session session (reconcile_remote_session ()) in
     (let* _ = Rtc_ops.sync_app_state (Runtime.model ()).Model.repo in
-     if not (same_session session) then Js.Promise.resolve [] else
+     if not (session_current ()) then Js.Promise.resolve [] else
      let* w = Runtime.invoke "thread-api/db-sync-list-remote-graphs" [] in
-     if not (same_session session) then Js.Promise.resolve [] else
+     if not (session_current ()) then Js.Promise.resolve [] else
        let entries =
          match w with
          | Wire.Array xs | Wire.List xs -> xs
@@ -169,7 +177,7 @@ let list_remote_graphs () =
        Js.Promise.resolve graphs)
     |> Js.Promise.catch (fun error ->
          Ui_services.log_error ("list-remote-graphs failed", error);
-         Js.Promise.resolve (if same_session session then remote_graphs () else []))
+         Js.Promise.resolve (if session_current () then remote_graphs () else []))
 
 let removable_from repo local_repos =
   not (is_demo repo) || List.exists (( <> ) repo) local_repos

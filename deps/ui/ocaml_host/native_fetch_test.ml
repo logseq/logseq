@@ -347,10 +347,15 @@ let test_remote_graph_cache_after_failed_refresh () =
     let previous_tokens = !Platform.auth_tokens in
     let previous_worker = !Runtime.worker in
     let previous_graphs = !Graphs_ops.remote_cache in
+    let previous_views = !Graphs_ops.remote_views in
     Fun.protect ~finally:(fun () ->
       Platform.auth_tokens := previous_tokens;
       Runtime.worker := previous_worker;
+      Graphs_ops.remote_views := previous_views;
       Graphs_ops.remote_cache := previous_graphs) (fun () ->
+      let scheduler = Signal.scheduler () in
+      let view_rows = Signal.state scheduler [] in
+      Graphs_ops.remote_views := [view_rows];
       (* JWT fixtures with the same sub and different exp claims. *)
       Platform.auth_tokens :=
         ["id-token", "fixture.eyJzdWIiOiJmaXh0dXJlLW1lbWJlciIsImV4cCI6MX0.fixture"];
@@ -399,7 +404,19 @@ let test_remote_graph_cache_after_failed_refresh () =
          && Graphs_ops.remote_graphs () = []);
       resolve successful_reply;
       check "A delayed refresh cannot restore the previous account's graphs"
-        (await previous_refresh = Ok [] && Graphs_ops.remote_graphs () = [])))
+        (await previous_refresh = Ok [] && Graphs_ops.remote_graphs () = []);
+      reply := Js.Promise.resolve successful_reply;
+      ignore (await (Graphs_ops.list_remote_graphs ()));
+      Signal.stabilize scheduler;
+      check "The mounted view receives the current account's cloud rows"
+        (Ok (Signal.get (Signal.value view_rows)) = known);
+      (* Simulate a different tab clearing storage without a local auth event. *)
+      Platform.auth_tokens := [];
+      check "Refreshing after external logout returns an empty list"
+        (await (Graphs_ops.list_remote_graphs ()) = Ok []);
+      Signal.stabilize scheduler;
+      check "Refreshing after external logout clears the mounted view"
+        (Signal.get (Signal.value view_rows) = [])))
 
 let () =
   let owner=Thread.id (Thread.self ()) in
