@@ -98,7 +98,8 @@ let with_download_lock run =
 
 (* The desktop host uses a private pipe for account requests without a
    graph daemon. This process opens no graph or port. *)
-let run_account_auth ~interactive =
+let run_account_auth keys_root =
+  let interactive = Option.is_some keys_root in
   Worker_core.init ();
   let read_frame () = Transit_codec.of_string (input_line stdin) in
   let rec read_ui_replies () =
@@ -141,19 +142,30 @@ let run_account_auth ~interactive =
           result := value;
           Semaphore.Binary.release ready
         in
-        E.on_any
-          (invoke request)
-          complete (fun _ -> complete Wire.Nil);
-        Semaphore.Binary.acquire ready;
-        print_endline (Transit_codec.to_string !result);
-        if not interactive then serve ()
+        let respond () =
+          E.on_any (invoke request) complete (fun _ -> complete Wire.Nil);
+          Semaphore.Binary.acquire ready;
+          print_endline (Transit_codec.to_string !result)
+        in
+        match keys_root with
+        | None -> respond (); serve ()
+        | Some root ->
+            (* Native windows have separate processes. Keep the lock through the
+               initial server check, password prompt, and upload so the next
+               worker discovers the existing key pair. Keep the file in place
+               so a waiting worker and a new worker always lock the same inode. *)
+            let path = Filename.concat root ".account-keys.lock" in
+            let fd = Unix.openfile path [Unix.O_CREAT; Unix.O_RDWR; Unix.O_CLOEXEC] 0o600 in
+            Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+              Unix.lockf fd Unix.F_LOCK 1;
+              respond ())
   in
   serve ()
 
 let () =
   (match Array.to_list Sys.argv with
-   | [_; "--account-auth"] -> run_account_auth ~interactive:false; exit 0
-   | [_; "--account-keys"] -> run_account_auth ~interactive:true; exit 0
+   | [_; "--account-auth"] -> run_account_auth None; exit 0
+   | [_; "--account-keys"; root] -> run_account_auth (Some root); exit 0
    | _ -> ());
   Sync_state.graph_access := { run = with_graph_access };
   (* parse_argv expects JS argv ([runtime, script, ...args]); native

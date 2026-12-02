@@ -979,8 +979,14 @@ let post_account_request ?(interactive = false) t name args =
                    | Some channels -> channels
                    | None ->
                        let bin = daemon_bin () in
-                       let mode = if interactive then "--account-keys" else "--account-auth" in
-                       let channels = Unix.open_process_args bin [|bin; mode|] in
+                       let argv =
+                         if interactive then begin
+                           let root = root_dir () in
+                           mkdir_p root;
+                           [|bin; "--account-keys"; root|]
+                         end else [|bin; "--account-auth"|]
+                       in
+                       let channels = Unix.open_process_args bin argv in
                        if not interactive then account_auth_worker := Some channels;
                        channels
                  in
