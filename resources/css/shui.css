@@ -35,6 +35,7 @@ html[data-theme=dark] {
 html {
   --lx-calendar-today-background: var(--rx-gray-04);
   --lx-calendar-today-foreground: var(--rx-gray-12);
+  --ls-menu-muted: var(--rx-gray-05-hsl);
 
   .ui__dropdown-menu-content,
   .ui__dropdown-menu-sub-content,
@@ -44,7 +45,7 @@ html {
     --accent: var(--rx-gray-04-hsl);
     --accent-foreground: var(--rx-gray-12-hsl);
 
-    --muted: var(--rx-gray-05-hsl);
+    --muted: var(--ls-menu-muted);
   }
 
   &:not([data-color=logseq]) {
@@ -83,6 +84,7 @@ html[data-theme=dark] {
 
   &[data-color=logseq] {
     --lx-calendar-today-background: hsl(196 100% 15%);
+    --ls-menu-muted: 192 100% 13%;
 
     @apply bg-[#002b36];
 
@@ -123,7 +125,6 @@ html[data-theme=dark] {
     .ui__popover-content,
     .ui__select-content {
       --accent: 190 100% 15%;
-      --muted: 192 100% 13%;
       --secondary-foreground: 0 0% 82%;
     }
 
