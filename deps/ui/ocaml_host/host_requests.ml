@@ -1386,6 +1386,44 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
      with
      | Some row -> e.apply_actions (Ui.scroll_show e.ui e.store row)
      | None -> ())
+  | "scroll-table-cell-into-view" ->
+    let rec ancestor cls id =
+      if cls_has e id cls then Some id
+      else Option.bind (Lui_store.parent e.store id) (ancestor cls)
+    in
+    Option.iter (fun cell ->
+      match ancestor "ls-table-rows" cell, ancestor "ls-table-row" cell with
+      | Some scroller, Some row ->
+          let target = e.rect_of cell and viewport = e.rect_of scroller in
+          let left = viewport.x and right = viewport.x +. viewport.w in
+          let free_left =
+            (* Like Web, a clipped row is the scrollport for its sticky
+               columns, which move with the row. *)
+            if Lui_store.string_prop e.store row "overflow" = Some "hidden" then left
+            else
+              let pinned =
+                List.find_map (fun node ->
+                  let id = Lui_store.node_id node in
+                  if cls_has e id "sticky-columns" then Some (e.rect_of id) else None)
+                  (Lui_store.children e.store row)
+              in
+              match pinned with
+              | Some r -> max left (r.x +. r.w)
+              | None -> left
+          in
+          if free_left < right && not (Lui_scene.rect_empty target) then begin
+            (* Keep the same centering and pinned-strip boundary as Web. *)
+            let dx =
+              if target.x < left then
+                min (target.x -. free_left)
+                  (target.x -. left +. (target.w -. viewport.w) /. 2.)
+              else if target.x < free_left then target.x -. free_left
+              else min (target.x -. free_left) (max 0. (target.x +. target.w -. right))
+            in
+            if dx <> 0. then
+              e.apply_actions (Ui.scroll_by ~axis:Ui.X e.ui e.store scroller dx)
+          end
+      | _ -> ()) target
   | "set-scroll-top" ->
     (match target with
      | Some id ->
@@ -1403,7 +1441,8 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
     (match target with
      | Some id when id <> 0 ->
        let pill_control = Lui_query.data_attr e.store id "data-bottom-row-nav" = Some "true" in
-       let kbd = keyboard_focus || (pill_control && Ui.keyboard_input e.ui) in
+       let table_cell = Lui_query.data_attr e.store id "data-table-keyboard-nav" = Some "true" in
+       let kbd = keyboard_focus || ((pill_control || table_cell) && Ui.keyboard_input e.ui) in
        let focus id =
          Ui.set_focused ~kbd e.ui e.store id;
          if Ui.focused e.ui = id then begin

@@ -381,6 +381,10 @@ let ops : Ui_services.dom =
       (fun ~scroller ~row ->
         Dom_ext.scroll_row_into_view ~scroller:(token_el scroller)
           ~row:(token_el row))
+  ; scroll_table_cell_into_view =
+      (fun cell ->
+        Host.dom_op "scroll-table-cell-into-view"
+          (Js.Json.stringify (Js.Json.JObject [("ref", token_el cell)])))
   ; ensure_fixups = (fun () -> ())
       (* the host renders source nodes directly — nothing to strip *)
   ; selected_block_uuids = Platform.selected_block_uuids

@@ -262,6 +262,10 @@ let visible_columns (s : V.vstate) =
           (fun c -> c.V.c_id = "select" || not (List.mem c.V.c_id ord))
           cols
 
+(* The rendered row puts the checkbox and pinned property cells first. *)
+let is_pinned (s : V.vstate) (c : V.column) =
+  c.V.c_id = "select" || c.V.c_id = "id" || V.Sset.mem c.V.c_id s.V.pinned
+
 (* ---------- cell values ---------- *)
 
 let pad2 n =
@@ -553,25 +557,34 @@ let prop_cell ~blk (c : V.column) : t =
       inner_cell [ Ui_components.checkbox ~checked:b ~disabled:true [] ]
   | v -> inner_cell [ text ~value:(fmt_cell_value c v) [] ]
 
-let cell_id inst row_uuid column =
-  Printf.sprintf "table-%d-cell-%s-%s" inst.V.id row_uuid column
+let cell_id inst ~group_key row_uuid column =
+  let group = match group_key with Some key -> key ^ "-" | None -> "" in
+  Printf.sprintf "table-%d-cell-%s%s-%s" inst.V.id group row_uuid column
 
-let focus_cell inst row_uuid column =
-  V.update inst (fun s -> { s with V.table_cell_focus = Some (row_uuid, column) });
-  Option.iter (fun (cell : Ui_services.el) -> cell.focus ())
-    (Ui_services.dom_by_id (cell_id inst row_uuid column))
+let focus_cell inst ~group_key row_uuid (column : V.column) =
+  V.update inst (fun s ->
+    { s with V.table_cell_focus = Some (group_key, row_uuid, column.V.c_id) });
+  Option.iter (fun (cell : Ui_services.el) ->
+    (* Only grouped table bodies keep pinned cells at the viewport edge. *)
+    if Option.is_none group_key || not (is_pinned (V.get inst) column) then
+      Ui_services.dom_scroll_table_cell_into_view cell;
+    cell.focus ())
+    (Ui_services.dom_by_id (cell_id inst ~group_key row_uuid column.V.c_id))
 
-let table_cell_navigation inst ~row_uuid ~column = function
+let table_cell_navigation inst ~group_key ~row_uuid ~column = function
   | {key; _} when V.table_row_selected (V.get inst) row_uuid ->
       (match key with
        | "ArrowLeft" | "ArrowRight" as arrow ->
+           let state = V.get inst in
            let cells = List.filter (fun c -> c.V.c_id <> "select")
-               (visible_columns (V.get inst)) in
+               (visible_columns state) in
+           let pinned, free = List.partition (is_pinned state) cells in
+           let cells = pinned @ free in
            let rec next = function
-             | c :: after :: _ when c.V.c_id = column -> Some after.V.c_id
+             | c :: after :: _ when c.V.c_id = column -> Some after
              | _ :: rest -> next rest
              | [] -> None in
-           Option.iter (focus_cell inst row_uuid)
+           Option.iter (focus_cell inst ~group_key row_uuid)
              (next (if arrow = "ArrowLeft" then List.rev cells else cells))
        | "Enter" ->
            open_row_sidebar row_uuid;
@@ -579,7 +592,9 @@ let table_cell_navigation inst ~row_uuid ~column = function
        | "Escape" ->
            V.update inst (fun s -> { s with V.table_cell_focus = None });
            Option.iter (fun (row : Ui_services.el) -> row.focus ())
-             (Ui_services.dom_by_id ("ls-block-" ^ row_uuid))
+             (Option.bind
+                (Ui_services.dom_by_id (cell_id inst ~group_key row_uuid column))
+                (fun cell -> cell.Ui_services.closest ".ls-table-row"))
        | _ -> ())
   | _ -> ()
 
@@ -655,7 +670,7 @@ let cell_content inst ~row_uuid ~blk (c : V.column) : t =
                             ~style_class:"property-value-inner" [ value_view ]) ]
                | _ -> prop_cell ~blk c))
 
-let item_cell ~reuse inst item (c : V.column) : t =
+let item_cell ~reuse ~group_key inst item (c : V.column) : t =
  Lui_elements.scoped (fun ctx ->
   let content_of (row_uuid, blk) = cell_content inst ~row_uuid ~blk c in
   let content =
@@ -676,27 +691,28 @@ let item_cell ~reuse inst item (c : V.column) : t =
             fmt_cell_value c (cell_value blk c)) item) [] ]
       | _ -> reactive content_of item in
   let focus = Logseq_el.own ctx (Signal.map2 (fun (uuid, _) s ->
-    s.V.table_cell_focus = Some (uuid, c.V.c_id)) item (sig_of inst)) in
+    s.V.table_cell_focus = Some (group_key, uuid, c.V.c_id)) item (sig_of inst)) in
   (with_column_width inst c
     (Ui_components.with_props
        ([ Ui_components.Prop.overflow `hidden ]
         @ (if c.V.c_id = "select" then []
            else
              [ Ui_components.Prop.shadow "inset -1px 0 0 hsl(var(--border))"
+             ; Ui_components.Prop.focus_shadow "inset 0 0 0 2px hsl(var(--ring))"
              ; Ui_components.Prop.padding_right 1 ]))
        (Ui_parts.class_signal focus
           (fun selected -> if selected then "ls-table-cell selected" else "ls-table-cell")
           (box ~height:32
-             ~accessibility_identifier:(reactive (fun (uuid, _) -> cell_id inst uuid c.V.c_id) item)
-             ~data_attrs:["tabindex", "-1"]
+             ~accessibility_identifier:(reactive (fun (uuid, _) ->
+               cell_id inst ~group_key uuid c.V.c_id) item)
+             ~data_attrs:(reactive (fun (uuid, _) state ->
+               if c.V.c_id <> "select" && V.table_row_selected state uuid then
+                 ["tabindex", "0"; "data-table-keyboard-nav", "true"]
+               else ["tabindex", "-1"]) item (sig_of inst))
              ~on_navigation_key:(fun event ->
-               table_cell_navigation inst ~row_uuid:(fst (Signal.get item))
+               table_cell_navigation inst ~group_key ~row_uuid:(fst (Signal.get item))
                  ~column:c.V.c_id event)
              [ content ])))))
-
-let cell_el inst ~row_uuid ~blk c : t =
- Lui_elements.scoped (fun ctx ->
-  (item_cell ~reuse:false inst (Signal.constant ctx.ui_scheduler (row_uuid, blk)) c))
 
 (* ---------- header ---------- *)
 
@@ -800,11 +816,6 @@ let sort_menuitem_els inst (c : V.column) =
     [ ((I.t "view.table/sort-ascending"), true); ((I.t "view.table/sort-descending"), false) ]
 
 let pinned_columns_ident = "logseq.property.table/pinned-columns"
-
-(* cljs pinned-properties: :select and :id are always prepended; the
-   rest are the view entity's pinned-columns property idents *)
-let is_pinned (s : V.vstate) (c : V.column) =
-  c.V.c_id = "select" || c.V.c_id = "id" || V.Sset.mem c.V.c_id s.V.pinned
 
 (* cljs header-cp pin option: toggles membership in the view entity's
    pinned-columns (values are property db/ids) *)
@@ -1288,7 +1299,7 @@ let flat_items (s : V.vstate) = List.map (row_item_of s) (all_row_uuids s)
 let keyed_row_key (u, blk) =
   u ^ "|" ^ string_of_int (Hashtbl.hash blk)
 
-let table_row_navigation inst ~row_uuid ~columns = function
+let table_row_navigation inst ~group_key ~row_uuid ~columns = function
   | {key; _} when V.table_row_selected (V.get inst) row_uuid ->
     (match key with
     | "Enter" ->
@@ -1297,7 +1308,7 @@ let table_row_navigation inst ~row_uuid ~columns = function
     | "ArrowLeft" | "ArrowRight" as arrow ->
         let cells = List.filter (fun c -> c.V.c_id <> "select") columns in
         let pick = List.nth_opt (if arrow = "ArrowLeft" then cells else List.rev cells) 0 in
-        Option.iter (fun c -> focus_cell inst row_uuid c.V.c_id) pick
+        Option.iter (focus_cell inst ~group_key row_uuid) pick
     | "Escape" ->
         (* Dev clears block selection, not the checkbox row selection. *)
         ()
@@ -1312,12 +1323,10 @@ let table_row_navigation inst ~row_uuid ~columns = function
    outline rows use). *)
 let table_row_height = 33
 
-let row_el ?(reuse = false) inst (cols : V.column list) item : t =
+let row_el ?(reuse = false) ~group_key inst (cols : V.column list) item : t =
  Lui_elements.scoped (fun ctx ->
-  let row_uuid, blk = Signal.get item in
-  let cell c =
-    if reuse then item_cell ~reuse inst item c
-    else cell_el inst ~row_uuid ~blk c in
+  let row_uuid, _ = Signal.get item in
+  let cell c = item_cell ~reuse ~group_key inst item c in
   let cell_wrap c = box ~height:(table_row_height - 1) [ cell c ] in
   let row_background selected =
     if selected then "hsl(var(--muted))"
@@ -1357,13 +1366,14 @@ let row_el ?(reuse = false) inst (cols : V.column list) item : t =
               (row ?key:(if reuse then None else Some ("ls-tr-" ^ row_uuid)) ~cross:`stretch
                  ~height:table_row_height ~min_height:table_row_height
                  ~on_navigation_key:(fun event ->
-                   table_row_navigation inst ~row_uuid:(fst (Signal.get item))
+                   table_row_navigation inst ~group_key ~row_uuid:(fst (Signal.get item))
                      ~columns:(pinned @ free) event)
                  ~max_height:table_row_height ~transition:"background-color 150ms"
                  ~accessibility_identifier:(reactive (fun (uuid, _) -> "ls-block-" ^ uuid) item)
-                 ~data_attrs:(reactive (fun (row_uuid, _) ->
+                 ~data_attrs:(reactive (fun (row_uuid, _) selected ->
                    [ ("data-blockid", row_uuid); ("data-id", row_uuid)
-                   ; ("tabindex", "0") ]) item)
+                   ; ("tabindex", "0"); ("data-table-keyboard-nav", string_of_bool selected) ])
+                   item sel_sig)
                  [ (* cljs: .sticky-columns holds pinned cells, sibling
                       row holds the unpinned ones *)
                    Ui_components.with_props
@@ -1388,13 +1398,13 @@ let row_el ?(reuse = false) inst (cols : V.column list) item : t =
    (group membership is fixed per rebuild); the item stream keeps block
    content live from the vstate. [~paginate] forces the virt-end
    listener for a reference window shorter than the 64-row threshold. *)
-let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false)
+let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false) ?group_key
     inst cols uuids : t =
  Lui_elements.custom (fun ctx parent ->
   let render_item ?reuse item =
     Ui_components.with_props
       (if clip_rows then [ Ui_components.Prop.overflow `hidden ] else [])
-      (row_el ?reuse inst cols item) in
+      (row_el ?reuse ~group_key inst cols item) in
   let render_row item : t =
     Lui_elements.scoped (fun ctx -> (render_item (Signal.constant ctx.ui_scheduler item)))
   in
@@ -1748,7 +1758,7 @@ let table_el ?(paginate = false) inst (s : V.vstate) : t =
 
 (* cljs renders a full inner view-table per group — its own column
    header row plus the group's rows *)
-let grouped_table ?(paginate = false) inst ~rows : t =
+let grouped_table ?(paginate = false) ~group_key inst ~rows : t =
  Lui_elements.scoped (fun _ ->
   let s = V.get inst in
   let cols = visible_columns s in
@@ -1765,7 +1775,7 @@ let grouped_table ?(paginate = false) inst ~rows : t =
             [ overlay [ table_header ~rows inst cols ]
             ; box ~accessibility_identifier:"virtuoso-item-list"
                 ~data_attrs:[ ("data-testid", "virtuoso-item-list") ]
-                [ row_stream ~paginate ~clip_rows:false inst cols rows ]
+                [ row_stream ~paginate ~clip_rows:false ~group_key inst cols rows ]
             ])
         ]
     )]))
@@ -2407,13 +2417,14 @@ let render_table inst s : t =
         ~data_attrs:[ ("style", "border-top:1px solid hsl(var(--border));padding-top:8px") ]
         (List.mapi
            (fun i g ->
-             foldable inst ~key:("g" ^ string_of_int i)
+             let key = "g" ^ string_of_int i in
+             foldable inst ~key
                ~title:
                  (box ~margin_top:8 ~margin_bottom:8
                     [ table_group_heading inst s g.Wr.gv ])
                ~body:
-                 (grouped_table ~paginate:(more && i = last) inst
-                    ~rows:g.Wr.grows))
+                 (grouped_table ~paginate:(more && i = last)
+                    ~group_key:key inst ~rows:g.Wr.grows))
            gs)
   | Wr.VGroupedList gs ->
       let last_i = List.length gs - 1 in
@@ -2430,13 +2441,13 @@ let render_table inst s : t =
                  (Logseq_el.fragment
                     (List.mapi
                        (fun j (buuid, rows) ->
-                         foldable inst
-                           ~key:("g" ^ string_of_int i ^ "-" ^ string_of_int j)
+                         let key = "g" ^ string_of_int i ^ "-" ^ string_of_int j in
+                         foldable inst ~key
                            ~title:(text ~value:(row_title s buuid) [])
                            ~body:
                              (grouped_table
                                 ~paginate:(more && i = last_i && j = last_j)
-                                inst ~rows))
+                                ~group_key:key inst ~rows))
                        g.Wr.glparts)))
            gs)
   | _ ->

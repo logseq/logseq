@@ -312,6 +312,7 @@ type dom = {
   open_dialog : string -> unit;
   confirm : string -> bool;
   scroll_row_into_view : scroller:el -> row:el -> unit;
+  scroll_table_cell_into_view : el -> unit;
   ensure_fixups : unit -> unit;
   selected_block_uuids : unit -> string list;
 }
@@ -447,6 +448,7 @@ val dom_emit_json : string -> string -> unit
 val dom_open_dialog : string -> unit
 val dom_confirm : string -> bool
 val dom_scroll_row_into_view : scroller:el -> row:el -> unit
+val dom_scroll_table_cell_into_view : el -> unit
 val dom_ensure_fixups : unit -> unit
 val dom_selected_block_uuids : unit -> string list
 
