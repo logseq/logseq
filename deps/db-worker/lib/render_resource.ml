@@ -1879,7 +1879,60 @@ let execute_query_spec db (spec_kvs : (Wire.t * Wire.t) list) (kind : string)
       execute_custom_query_typed db query_forms inputs rules_forms ctx
   | _ -> []
 
-let query_result_rows db (rows : query_result list list)
+(* Builder queries pull identity and ancestry for the table. Read only the
+   selected rows' single-valued properties for macro evaluation. *)
+let query_macro_property_row db =
+  let many = Hashtbl.create 8 in
+  let is_many attr =
+    match Hashtbl.find_opt many attr with
+    | Some found -> found
+    | None ->
+        let found = Ldb.many_attr db attr in
+        Hashtbl.add many attr found;
+        found
+  in
+  let attr_value id attr =
+    Seq.uncons (datoms db Eavt ~e:id ~a:attr ())
+    |> Option.map (fun ((d : datom), _) -> d.v)
+  in
+  let property_value = function
+    | Ref id ->
+        (match attr_value id "block/title" with
+         | Some value -> value
+         | None -> Option.value (attr_value id "logseq.property/value") ~default:Nil)
+    | value -> value
+  in
+  fun row ->
+    match row with
+    | Wire.Map entries ->
+        (match Plain_value.map_get "db/id" entries with
+         | Some (Wire.Int id) ->
+             Wire.Map (fold_datoms
+               (fun acc (d : datom) ->
+                 if Db_property.property d.a && not (is_many d.a) then
+                   (Wire.Keyword d.a, Ds_wire.transit_of_value (property_value d.v)) :: acc
+                 else acc)
+               [] db Eavt ~e:id ())
+         | _ -> row)
+    | _ -> row
+
+let query_macro_property_title db =
+  let titles = Hashtbl.create 8 in
+  fun ident ->
+    match Hashtbl.find_opt titles ident with
+    | Some title -> title
+    | None ->
+        let title =
+          match Db_property.built_in_property ident with
+          | Some { bip_title = Some title; _ } -> Some title
+          | _ ->
+              Option.bind (Ldb.ent_of_ref db (Ident ident))
+                (fun e -> Ldb.string_value e "block/title")
+        in
+        Hashtbl.add titles ident title;
+        title
+
+let query_result_rows db ~kind (rows : query_result list list)
     (spec_kvs : (Wire.t * Wire.t) list) =
   let get k = List.assoc_opt (Wire.keyword k) spec_kvs in
   let rows' =
@@ -1939,10 +1992,12 @@ let query_result_rows db (rows : query_result list list)
           match get "result-transform-edn" with
           | Some (Wire.String source) when Unicode.trim source <> "" -> rows_wire
           | _ when is_block_result ->
-              List.map (function Wire.Array [ row ] -> row | row -> row) rows_wire
+              let properties = if kind = "dsl" then query_macro_property_row db else Fun.id in
+              List.map (function Wire.Array [ row ] -> properties row | row -> row) rows_wire
           | _ -> rows_wire
         in
-        let rows = Edn_eval.function_macro_rows macro_rows in
+        let rows = Edn_eval.function_macro_rows
+          ~property_title:(query_macro_property_title db) macro_rows in
         let results =
           List.filter_map (function
             | Wire.String expr ->
@@ -1998,14 +2053,18 @@ let render_query db key runtime =
        | _ -> ())
    | _ -> ());
     let watch =
-      query_watch_keys db spec_kvs kind_str query_forms rules_forms
-        query_string
+      match List.assoc_opt (Wire.keyword "function-macros") spec_kvs with
+      | Some (Wire.Array (_ :: _)) ->
+          (* Macro property dependencies are independent of the query filters. *)
+          Watch_all
+      | _ ->
+          query_watch_keys db spec_kvs kind_str query_forms rules_forms query_string
     in
     let rows =
       execute_query_spec db spec_kvs kind_str query_forms rules_forms
         query_string runtime
     in
-    let rows_wire, view, functions = query_result_rows db rows spec_kvs in
+    let rows_wire, view, functions = query_result_rows db ~kind:kind_str rows spec_kvs in
     ( watch
     , Wire.Map
         ([ (Wire.keyword "rows", Wire.Array rows_wire) ]

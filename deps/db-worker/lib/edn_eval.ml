@@ -1824,19 +1824,17 @@ let apply_edn ~(entity_attr : entity_id -> attr -> value) (edn : string)
 
 (* Master macros receive the result after any result transform. Preserve
    projected properties before the query resource converts blocks to UUIDs. *)
-let function_macro_rows rows =
+let function_macro_rows ~property_title rows =
   let properties = function
     | Wire.Map entries ->
         List.concat_map
           (function
             | _, Wire.Set _ -> []
             | Wire.Keyword ident, value when Db_property.property ident ->
-                let alias =
-                  match Db_property.built_in_property ident with
-                  | Some { bip_title = Some title; _ } -> title
-                  | _ -> (match String.rindex_opt ident '/' with
-                          | Some i -> String.sub ident (i + 1) (String.length ident - i - 1)
-                          | None -> ident)
+                let local_name =
+                  match String.rindex_opt ident '/' with
+                  | Some i -> String.sub ident (i + 1) (String.length ident - i - 1)
+                  | None -> ident
                 in
                 let value =
                   match value with
@@ -1847,7 +1845,10 @@ let function_macro_rows rows =
                   | _ -> value
                 in
                 let value = Ds_wire.value_of_transit value in
-                [ Keyword alias, value; Keyword ident, value ]
+                let aliases = [ Keyword local_name, value; Keyword ident, value ] in
+                (match property_title ident with
+                 | Some title when title <> local_name -> (Keyword title, value) :: aliases
+                 | _ -> aliases)
             | _ -> [])
           entries
     | _ -> []
