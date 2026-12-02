@@ -790,6 +790,7 @@ let configured_query ~(page : Model.page) query : t =
   let collapsed = Signal.state ctx.Lui_ui.ui_scheduler true in
   let render_content = Signal.state ctx.Lui_ui.ui_scheduler false in
   let hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
+  let caret_hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
   let collapse_timer = ref None in
   let clear_collapse_timer () =
     match !collapse_timer with
@@ -871,26 +872,39 @@ let configured_query ~(page : Model.page) query : t =
              collapsed_sig)
         []
   in
+  let on_press _ = toggle_collapsed () in
+  let set_hover state value () =
+    Signal.set state value;
+    Runtime.flush ()
+  in
+  let caret =
+    Ui_components.with_props
+      [ Ui_components.Prop.cursor `pointer
+      ; Ui_components.Prop.opacity 0.5
+      ; Ui_components.Prop.hover_opacity 1. ]
+      (Ui_parts.pressable ~on_press
+         (Ui_components.foldable_control
+            ~on_pointer_enter:(set_hover caret_hovered true)
+            ~on_pointer_leave:(set_hover caret_hovered false)
+            [ Ui_parts.float_prop Lui_protocol.Opacity
+                ~value:(reactive
+                   (fun heading caret collapsed ->
+                     if heading || caret || collapsed then 1. else 0.)
+                   (Signal.value hovered) (Signal.value caret_hovered) collapsed_sig)
+                (box ~key:"ch" [ arrow ]) ]))
+  in
   let header =
-    row ~style_class:"ls-foldable-title content"
-      ~on_pointer_enter:(fun _ -> Signal.set hovered true; Runtime.flush ())
-      ~on_pointer_leave:(fun _ -> Signal.set hovered false; Runtime.flush ())
-      [ Ui_parts.pressable
-          ~on_press:(fun _ -> toggle_collapsed ())
+    row ~style_class:"ls-foldable-title content" ~cross:`center ~gap:4
+      ~on_pointer_enter:(set_hover hovered true)
+      ~on_pointer_leave:(set_hover hovered false)
+      (* The gutter sits outside the heading hit area on native. Keep the
+         press targets as siblings so a web click only toggles once. *)
+      [ caret
+      ; Ui_parts.pressable ~on_press
           (row ~style_class:"foldable-title custom-query-title" ~grow:1.
-             [ (row ~cross:`center ~gap:4 ~min_height:24 ~grow:1.
+             [ (row ~cross:`center ~min_height:24 ~grow:1.
                  ~style_class:"ls-foldable-header"
-                 [ Ui_components.with_props
-                     [ Ui_components.Prop.cursor `pointer
-                     ; Ui_components.Prop.opacity 0.5
-                     ; Ui_components.Prop.hover_opacity 1. ]
-                     (Ui_components.foldable_control
-                        [ Ui_parts.float_prop Lui_protocol.Opacity
-                            ~value:(reactive
-                               (fun h c -> if h || c then 1. else 0.)
-                               (Signal.value hovered) collapsed_sig)
-                            (box ~key:"ch" [ arrow ]) ])
-                 ; column ~style_class:"title-text" ~width:0 ~min_width:0 ~grow:1. [ title ]
+                 [ column ~style_class:"title-text" ~width:0 ~min_width:0 ~grow:1. [ title ]
                  ; row ~shrink:0. ~margin_left:8
                      [ Ui_components.with_props [ Ui_components.Prop.opacity 0.6 ]
                          (text ~style_class:"results-count" ~font_size:"0.875rem"
