@@ -1164,6 +1164,19 @@ let sidebar_history ~registry ~profile ~finish =
        && List.map (fun (item : Sidebar_state.item) -> item.title, item.collapsed) (items ())
           = ["Pinned during refresh", false; "Second pinned query", false]
        && (List.hd (items ())).Sidebar_state.key = search_key);
+    let saved_titles () =
+      List.map (fun item -> Wire.map_get_string item "title")
+        (Sidebar_state.saved_sidebar_items (Sidebar_state.saved_right_sidebar ())) in
+    let promoted = [Some "Pinned during refresh"; Some "Second pinned query"] in
+    let saved_after_pin = saved_titles () in
+    let* () = settle 8 in
+    let repin_payload = List.hd (List.rev !payloads) in
+    let* () = restore true repin_payload in
+    let saved_after_undo = saved_titles () in
+    let* () = restore false repin_payload in
+    check "The saved pane order follows re-pinning, Undo and Redo"
+      (saved_after_pin = promoted && saved_after_undo = List.rev promoted
+       && saved_titles () = promoted);
     Sidebar_state.clear_items st;
     let page = Option.get (Sidebar_state.static_item "page-missing" "page" "Missing") in
     let page = {page with Sidebar_state.uuid=Some "missing"} in
