@@ -5004,7 +5004,27 @@ let () = with_test_entry (fun () ->
       List.iter (fun error -> raise error) !errors;
       expect "An invalidated splice must not publish over a fresh load" (current () == loaded);
       expect "An invalidated splice must not mark its revision applied"
-        (not (Page_delta.already_applied 3))
+        (not (Page_delta.already_applied 3));
+      if journals && broadcast then begin
+        let title_delta rev title = W.Map
+          [W.Keyword "rev", W.Int rev;
+           W.Keyword "blocks", W.Map [W.Uuid "first", W.Map
+             [W.Keyword "block/uuid", W.Uuid "first";
+              W.Keyword "block/title", W.String title;
+              W.Keyword "block/order", W.String "a0"]];
+           W.Keyword "deleted", W.Map [];
+           W.Keyword "children", W.Map []] in
+        let latest_title = "alpha  bravoycharlie  delta" in
+        let undo = title_delta 4 "alpha  bravo\ncharlie  delta" in
+        let save = title_delta 5 latest_title in
+        Subs.on_db_changes (W.Map [W.Keyword "delta", undo]);
+        Page_delta.stash_deferred save;
+        Subs.on_db_changes (W.Map [W.Keyword "delta", save]);
+        ignore (Subs.apply_pending ());
+        Host.drain ();
+        expect "A pending Undo broadcast must not rewind a newer deferred save"
+          ((List.hd (current ()).Model.page_blocks).Model.block_title = latest_title)
+      end
     with error -> failures := error :: !failures) [true,false;false,false;true,true;false,true];
     List.iter (fun error -> prerr_endline (Printexc.to_string error)) (List.rev !failures);
     if !failures <> [] then failwith "Optimistic Enter commit ordering failed"));

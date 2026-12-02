@@ -145,9 +145,14 @@ and fire_reload gen =
    route page to patch *)
 and apply_pending () : unit Ui_task.t =
   let h = hooks_or_fail () in
-  (* deferred op deltas are older revs — merge them first so the
-     strict broadcast splices build on the right basis *)
-  let deltas = Page_delta.drain_deferred () @ !pending_deltas in
+  (* Deferred op responses and worker broadcasts are queued independently.
+     Apply them in transaction order so an older broadcast cannot overwrite
+     a newer save after its response has marked the broadcast echo applied. *)
+  let deltas =
+    Page_delta.drain_deferred () @ !pending_deltas
+    |> List.stable_sort (fun a b ->
+      Option.compare Int.compare (Wire.map_get_int a "rev") (Wire.map_get_int b "rev"))
+  in
   let unknown = !pending_unknown_delta in
   let apply_template = !pending_apply_template in
   clear_pending_deltas ();
