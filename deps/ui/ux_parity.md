@@ -1898,6 +1898,15 @@ Table69 items 1/2/5–8 and the repaired Settings interactions as browser-verifi
 on their respective branches. They are not re-listed as open defects here;
 combined-build browser regression checks remain necessary after integration.
 
+### Native toolbar cloud-list eligibility
+
+Master loads cloud graphs when an account signs in or restores its session.
+The native toolbar requests an uncached cloud list when it encounters an
+otherwise uploadable local graph. The mounted macOS host regression covers
+both an account present at mount and sign-in after mount. The action stays hidden
+while the list is pending, after an initial failure, and when a same-name row
+arrives. A subsequent successful empty list restores the action.
+
 ## 4. Not live-tested
 
 | Surface | Coverage boundary |

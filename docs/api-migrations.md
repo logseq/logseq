@@ -815,3 +815,7 @@ once its unsynced status is confirmed and the signed-in account is eligible.
 For example, opening a local graph allows you to start upload from its
 toolbar. The button opens the same confirmation as All Graphs. A same-name
 graph in the cloud list hides the toolbar button.
+If the current account has no cached cloud list, the toolbar waits for a
+successful list response before offering upload. If the initial request fails,
+refreshing from All Graphs can restore the button. A successful empty response
+is cached for the account just like a nonempty list.
