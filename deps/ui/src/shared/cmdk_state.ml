@@ -192,7 +192,8 @@ type t =
 
 let initial_view =
   { open_ = false; input = ""; move_mode = false; groups = []
-  ; expanded = []; hl = -1; mouse = false; filter = None; filter_results = None
+  ; filter_results = None
+  ; expanded = []; hl = -1; mouse = false; filter = None
   ; recents = []; edited = false; tip = 0; sidebar = false
   ; persist = true }
 
