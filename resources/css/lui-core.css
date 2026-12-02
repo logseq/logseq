@@ -771,6 +771,11 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
 
 /* ========================= Right sidebar ================================= */
 
+/* Paint the 16px inline glyphs at 18px, like the native sidebar controls. */
+.cp__right-sidebar .sidebar-item-header .item-actions > .lui-button > .lui-button-icon > svg {
+  scale: 1.125;
+}
+
 .cp__right-sidebar {
   z-index: var(--ls-z-index-level-1);
   position: relative;

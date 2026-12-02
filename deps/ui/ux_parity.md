@@ -1496,6 +1496,19 @@ matching current Web. They previously reached the outer button and
 opened at (945, 80). The icon and label stay at their original positions,
 and right-clicking outside the title row still anchors to the button.
 
+### Right-sidebar panel action glyphs
+
+The Contents header's More and Close controls use centered 18px glyphs
+in 32×32px buttons. The current Chromium Web inline icons previously
+painted at 16px. A Web paint scale matches the Chromium master glyph
+bounds while preserving the button geometry and menu anchor.
+
+At 1280×960 and 1×, in classic and blue light and dark, the visible More
+glyph grew from 12×4px to 14×4px and Close from 10×10px to 12×12px. These
+bounds include pixels with a summed RGB distance greater than 36 from the
+idle button background. Both bounds match Chromium master. The More menu
+opens and dismisses with Escape, and Close removes the panel.
+
 ### Right-sidebar panel title hover and press
 
 The title button keeps its background transparent and its content fully
