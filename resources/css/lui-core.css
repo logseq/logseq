@@ -791,6 +791,15 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
   scale: 1.125;
 }
 
+/* Native fills currently use the solid fallback for the expanded header. */
+.cp__right-sidebar .item-type-block .sidebar-item-header {
+  --sidebar-block-preview-expanded-header: linear-gradient(
+    0deg,
+    var(--ls-secondary-background-color),
+    var(--ls-tertiary-background-color)
+  );
+}
+
 .cp__right-sidebar {
   z-index: var(--ls-z-index-level-1);
   position: relative;
