@@ -329,6 +329,11 @@ let view (ms : Model.t Signal.signal) : t =
                 ~text:(T.t "graph/create-new")
                 ~on_press:(fun _ -> Dialogs_state.open_ "new-graph")
                 []
+            ; if Ui_services.env_native_drag () then
+                Ui_components.button ~key:"add-existing" ~variant:`outline ~size:`sm
+                  ~margin_left:8 ~text:(T.t "graph.add-existing/action")
+                  ~on_press:(fun _ -> Dialogs_state.open_ "add-existing-graph") []
+              else Logseq_el.nothing
             ]
         ; column ~key:"local"
             [ section_heading ~key:"lh" ~value:(T.t "graph/local-graphs")

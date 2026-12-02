@@ -26,6 +26,7 @@ let body_of name (ms : Model.t Signal.signal) : t =
   | "plugin-settings" -> Plugins_view.settings_body ms
   | "login" -> Login_view.body ms
   | "import" | "importer" -> Importer.body ms
+  | "add-existing-graph" -> Importer.existing_graph_body ()
   | "export" | "export-graph" -> Exporter.body ms
   | "export-page" -> Export_view.body ms
   | "publish-page" -> Publish_view.body ms
@@ -60,6 +61,7 @@ let dialog_spec name =
 (* cljs shui/dialog-open! :title — h2.ui__dialog-title (omitted when none) *)
 let title_of = function
   | "new-graph" | "add-graph" -> (I18n.t "graph/create-new")
+  | "add-existing-graph" -> I18n.t "graph.add-existing/action"
   | _ -> ""
 
 (* dialog kind: scrim + centered card + focus trap + outside/Escape
@@ -156,7 +158,7 @@ let confirm_view (c : Dialogs_state.confirm) =
    presses and Escape dismiss through ~on_dismiss. *)
 let prompt_body (p : Dialogs_state.prompt) : t =
  Lui_elements.scoped (fun ctx ->
-  let value = Signal.state ctx.Lui_ui.ui_scheduler "" in
+  let value = Signal.state ctx.Lui_ui.ui_scheduler p.default_value in
   let submit () =
     Dialogs_state.submit_prompt (Runtime.signal_get value)
   in
@@ -197,6 +199,7 @@ let prompt_body (p : Dialogs_state.prompt) : t =
               Ui_components.Prop.margin_top 4; Ui_components.Prop.margin_bottom 16]
             (Ui_components.form_input ~key:"prmt-in" ~height:38 ~min_height:38 ~corner_radius:4
             ~text:(reactive (Signal.value value))
+            ~placeholder:p.placeholder
             ~style_class:"form-input ls-prompt-input"
             ~autofocus:true
             ~on_input:(fun ev ->

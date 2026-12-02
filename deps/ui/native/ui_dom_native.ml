@@ -84,6 +84,9 @@ let task_of (p : 'a Js.Promise.t) : 'a Ui_task.t =
 
 let file_of_json (f : Js.Json.t) : Ui_services.file =
   { Ui_services.file_name = Browser_ui.file_name f
+  ; file_parent_name =
+      Option.map (fun path -> Filename.basename (Filename.dirname path))
+        (Dom_ext.str_prop "path" f)
   ; file_size = Browser_ui.file_size f
   ; file_relative_path = Dom_ext.str_prop "relative-path" f
   ; file_last_modified =

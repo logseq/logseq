@@ -150,6 +150,7 @@ type timers = {
 
 type file = {
   file_name : string;
+  file_parent_name : string option;
   file_size : float;
   (* Inside the selected directory, '/'-separated, without the root name,
      absolute prefixes, empty segments, '.' or '..'. Single files use None. *)
