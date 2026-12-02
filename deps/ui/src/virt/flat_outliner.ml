@@ -133,13 +133,7 @@ let block_row ~state ~library ~source : t =
   in
   let rail_props =
     Ui_components.Prop.inset_left 0. :: guide_props
-    @ (if native_controls then
-         [ Ui_components.Prop.cursor `pointer
-         ; Ui_components.Prop.opacity 0.6
-         ; Ui_components.Prop.hover_background
-             "var(--lx-gray-10, var(--ls-primary-text-color))"
-         ; Ui_components.Prop.hover_opacity 0.7
-         ; Ui_components.Prop.pressed_opacity 1. ]
+    @ (if native_controls then Tree.native_collapse_rail_props
        else [Ui_components.Prop.z_index 1])
   in
   (* Native stacking compares siblings. Raise the guide because the rail

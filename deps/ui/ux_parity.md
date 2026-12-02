@@ -1525,6 +1525,26 @@ native and current Chromium Web, and x=185 and x=215 in Chromium
 master. Nested bullet centers and the measured row-relative text
 tops match across all four renderers.
 
+### Sidebar preview collapse rail feedback
+
+Recursive block previews in the right sidebar now share the flat
+outliner's native rail interaction props. Current Chromium Web also
+uses the existing CSS opacity for each state instead of keeping the
+inline base opacity during hover and press.
+
+At 1280 × 960 and 1×, the first preview rail measures 4 × 58px.
+Signed Cocoa and Metal previously showed no change on hover or press.
+Each state now changes 232 pixels within the rail across the classic
+and blue light and dark palettes. The idle and pointer exit frames
+are identical. Interior pressed samples match current Chromium Web
+in all four palettes, and hover samples differ by at most one RGB
+channel value. Chromium master uses the same interaction colors and
+opacity, with the preview rails 8px lower in this fixture.
+
+Clicks on the rightmost rail column collapsed each tested branch in
+signed Cocoa, signed Metal and current Chromium Web. The disclosure
+controls reopened both branches.
+
 ## 1. Intentional / out of scope
 
 | Surface | Difference / scope |
