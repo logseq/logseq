@@ -646,9 +646,10 @@ let date_label y m d =
 
 (* cljs components/block.cljs timestamp: span.timestamp keeps the
    literal <YYYY-MM-DD ...> text inline (active attr marks <..> vs [..]) *)
-let timestamp_text_el ~literal =
+let timestamp_text_el ?source_start literal =
   (* cljs span.timestamp[active] — the active attr has no readers *)
-  text ~style_class:"timestamp" ~margin_horizontal:4 ~value:literal []
+  text ~style_class:"timestamp" ~margin_horizontal:4
+    ?data_attrs:(Option.map read_source_attrs source_start) ~value:literal []
 
 (* ---------- cloze ---------- *)
 
@@ -1893,6 +1894,7 @@ type phrasing =
   | Inline of t
   | Plain of int * string
   | Code_span of int * string
+  | Timestamp of int * string
   | Hard_break of int
   | Display_math of int * string * string list
   | Styled of string * int * phrasing list
@@ -1910,6 +1912,9 @@ let rec render_phrasing ?(source_offsets = false) ?(base = 0) ~display_math_row 
   | Code_span (start, value) ->
       if source_offsets then code_span ~source_start:(base + start) value
       else code_span value
+  | Timestamp (start, value) ->
+      if source_offsets then timestamp_text_el ~source_start:(base + start) value
+      else timestamp_text_el value
   | Hard_break _ -> text ~value:"\n" []
   | Display_math (_, tex, []) ->
       katex_el ~display_row:display_math_row ~source_formula:true ~block:false ~display:true tex
@@ -1992,7 +1997,7 @@ let render_native_flow ?(source_offsets = false) ~display_math_row ~hard_breaks
     && List.exists (function Display_math _ -> true | _ -> false) pieces
     && List.exists
          (function
-           | Inline _ | Plain _ | Code_span _ | Styled _ | Inline_style _ -> true
+           | Inline _ | Plain _ | Code_span _ | Timestamp _ | Styled _ | Inline_style _ -> true
            | _ -> false)
          pieces
   in
@@ -2704,7 +2709,7 @@ and try_macro ~refs ~self ~table ~query_function s i =
 (* <tag>x</tag> / <day> / <br> *)
 and try_lt ~refs ~self ~table ~query_function s i =
   match try_date s i with
-  | Some (element, len, spec) -> Some (Inline element, len, spec)
+  | Some _ as hit -> hit
   | None -> (
       match try_html_tag ~refs ~self ~table ~query_function s i with
       | Some hit -> Some hit
@@ -2725,10 +2730,8 @@ and try_date s i =
   then
     match find_sub s (i + 10) ">" with
     | j when j > i + 10 ->
-        Some
-          ( timestamp_text_el ~literal:(sub s i (j + 1 - i))
-          , j + 1 - i
-          , Rs_plain )
+        let len = j + 1 - i in
+        Some (Timestamp (i, sub s i len), len, Rs_plain)
     | _ -> None
   else None
 

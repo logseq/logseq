@@ -318,6 +318,23 @@ let check_inline_html_title_hit () =
       (Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
          ~node:leaf ~rect ~x:97. ~y:46. = Some (String.length prefix)))
 
+let check_inline_timestamp_title_hit () =
+  let prefix = "é猫 FIRST [^note] ROWONE\nBEFORE " in
+  let timestamp = "<2026-09-27 Sun>" in
+  with_read_title (prefix ^ timestamp ^ " END") (fun store engine title rows ->
+    let row = List.nth rows 1 in
+    let leaf = List.find
+      (fun id -> Lui_store.string_prop store id "text" = Some timestamp)
+      (Lui_store.child_ids store row) in
+    let title_rect = Lui_scene.{ x = 20.; y = 10.; w = 400.; h = 48. } in
+    let row_rect = { title_rect with y = 34.; h = 24. } in
+    let rect = { row_rect with x = 96.; w = 160. } in
+    let rect_of id =
+      if id = row then Some row_rect else if id = leaf then Some rect else None in
+    check "A click on a timestamp retains the painted source position"
+      (Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
+         ~node:leaf ~rect ~x:97. ~y:46. = Some (String.length prefix)))
+
 let check_display_math_prose_hits () =
   let first = "é猫 FIRST " ^ String.concat "" (List.init 11 (fun _ -> "[^note] ")) ^ "ROWONE" in
   let before_math = first ^ "\nBEFORE " in
@@ -2466,6 +2483,7 @@ let () = with_test_entry (fun () ->
   check_explicit_title_rows ();
   check_explicit_rtl_title_row ();
   check_inline_html_title_hit ();
+  check_inline_timestamp_title_hit ();
   check_display_math_prose_hits ();
   test_published_url_refresh ();
   reset_view_state ();
