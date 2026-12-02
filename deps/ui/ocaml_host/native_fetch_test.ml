@@ -342,6 +342,44 @@ let test_publish_password_retry () =
      ; "POST /pages HTTP/1.1", Some "retry"
      ; "POST /pages HTTP/1.1", None ])
 
+let test_remote_graph_cache_after_failed_refresh () =
+  Native_embed.with_entry_lock (fun () ->
+    let previous_tokens = !Platform.auth_tokens in
+    let previous_worker = !Runtime.worker in
+    let previous_graphs = !Graphs_ops.remote_graphs in
+    Fun.protect ~finally:(fun () ->
+      Platform.auth_tokens := previous_tokens;
+      Runtime.worker := previous_worker;
+      Graphs_ops.remote_graphs := previous_graphs) (fun () ->
+      Platform.auth_tokens := ["id-token", "fixture"];
+      let name = "Known cloud graph" in
+      let uuid = "10000000-0000-4000-8000-000000000001" in
+      let reply = ref (Wire.Array
+        [Wire.Map [Wire.kw "graph-name", Wire.String name;
+                   Wire.kw "graph-id", Wire.String uuid]]) in
+      Runtime.worker := Some
+        { Worker_client.invoke_fn = (fun name _ ->
+            match name with
+            | "thread-api/sync-app-state" -> Js.Promise.resolve Wire.Nil
+            | "thread-api/db-sync-list-remote-graphs" -> Js.Promise.resolve !reply
+            | _ -> Js.Promise.reject (Failure "Unexpected worker endpoint"))
+        ; on_message = (fun _ _ -> ())
+        ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+      let known = await (Graphs_ops.list_remote_graphs ()) in
+      check "A successful refresh caches the known cloud graph"
+        (match known with
+         | Ok [{ Graphs_ops.name = actual_name; uuid = actual_uuid; _ }] ->
+             actual_name = name && actual_uuid = uuid
+         | _ -> false);
+      reply := Wire.Tagged ("error", Wire.Map [Wire.kw "status", Wire.Int 503]);
+      check "A worker error retains the known cloud graph"
+        (await (Graphs_ops.list_remote_graphs ()) = known
+         && Ok !Graphs_ops.remote_graphs = known);
+      reply := Wire.Array [];
+      check "A successful empty list clears the cached cloud graph"
+        (await (Graphs_ops.list_remote_graphs ()) = Ok []
+         && !Graphs_ops.remote_graphs = [])))
+
 let () =
   let owner=Thread.id (Thread.self ()) in
   let payload="{\"value\":\"café 中文 😀\"}" in
@@ -424,6 +462,7 @@ let () =
       ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files);
   if Host_image.supports_publish_variants then test_publish_image_uploads ();
   test_publish_password_retry ();
+  test_remote_graph_cache_after_failed_refresh ();
   if Host_image.supports_publish_variants && not Host_platform.is_macos then
     test_publish_linear_png ();
   Printf.printf "native Fetch: %d failures\n%!" !failures;

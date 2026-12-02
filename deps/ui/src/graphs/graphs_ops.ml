@@ -112,7 +112,7 @@ let list_remote_graphs () =
   let entries =
     match w with
     | Wire.Array xs | Wire.List xs -> xs
-    | _ -> []
+    | _ -> failwith ("Invalid cloud graph list response: " ^ Transit.to_string w)
   in
   remote_graphs :=
     List.filter_map
