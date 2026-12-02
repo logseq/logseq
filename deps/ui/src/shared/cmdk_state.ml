@@ -475,27 +475,14 @@ let filter_items () : item list =
     ; row G_files (svs.Svs.i18n "cmdk.filter/files") "file"
     ; row G_themes (svs.Svs.i18n "cmdk.filter/themes") "palette" ]
 
-let search_files (svs : Svs.t) repo q : item list Ui_task.t =
-  if svs.Svs.publishing () || String.trim q = "" then Ui_task.resolve []
+let file_items paths q : item list =
+  let svs = services () in
+  if svs.Svs.publishing () || String.trim (Fuzzy.clean_str q) = "" then []
   else
-    (* Match master file-search over graph file entities. Markdown is
-       already represented by nodes in the palette. *)
-    let* result =
-      svs.Svs.invoke "thread-api/q"
-        [ Wire.String repo
-        ; Wire.Array
-            [ Wire.String
-                "[:find [(pull ?file [:file/path]) ...] :where [?file :file/path]]" ]
-        ]
-    in
-    let paths =
-      Wire.elems result
-      |> List.rev
-      |> List.filter_map (fun entity -> Wire.map_get_string entity "file/path")
-      |> List.filter (fun path ->
-             match String.lowercase_ascii (Filename.extension path) with
-             | ".md" | ".markdown" -> false
-             | _ -> true)
+    let paths = List.filter (fun path ->
+        match String.lowercase_ascii (Filename.extension path) with
+        | ".md" | ".markdown" -> false
+        | _ -> true) paths
     in
     svs.Svs.fuzzy_search ~extract:(fun path -> path) ~limit:99 paths q
     |> List.map (fun path ->
@@ -503,7 +490,20 @@ let search_files (svs : Svs.t) repo q : item list Ui_task.t =
            ; info = None; header = None; iicon = Some (Node_icon.tabler "file"); inline_icon = None; isc = ""
            ; ibadge = No_badge; act = Open_file path
            ; ihl = false; imouse = false; iq = "" })
-    |> Ui_task.resolve
+
+let search_files (svs : Svs.t) repo q : item list Ui_task.t =
+  if svs.Svs.publishing () || String.trim (Fuzzy.clean_str q) = "" then
+    Ui_task.resolve []
+  else
+    let* result =
+      svs.Svs.invoke "thread-api/q"
+        [ Wire.String repo
+        ; Wire.Array
+            [ Wire.String "[:find [?path ...] :where [?file :file/path ?path]]" ]
+        ]
+    in
+    let paths = Wire.elems result |> List.rev |> List.filter_map Wire.as_string in
+    Ui_task.resolve (file_items paths q)
 
 let str_field w k = Wire.map_get_string w k
 
