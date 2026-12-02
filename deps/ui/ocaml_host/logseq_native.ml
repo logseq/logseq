@@ -2453,12 +2453,24 @@ let () =
              (shifted_rect node) ~x ~y)
     | _ -> None
   in
-  let handle_input ?key_name input =
-    let invalidate_component_paint () =
-      match !host_cell with
-      | Some host -> Lui_host.invalidate_paint host; host_req_repaint := true
-      | None -> ()
-    in
+  let invalidate_component_paint () =
+    match !host_cell with
+    | Some host -> Lui_host.invalidate_paint host; host_req_repaint := true
+    | None -> ()
+  in
+  let handle_pdf_key ?key_name input =
+    if not (Host_pdf_viewer.has_viewer ())
+       || Keyboard_capture.active ()
+       || (Ui.ime ui).Lui_ime.marked_text <> ""
+    then false
+    else
+      let handled = Native_embed.with_entry_lock (fun () ->
+        Host_pdf_viewer.handle_key store ~ui ~scale:!scale_cell ~rect_of:shifted_rect
+          ?key_name input) in
+      if handled then invalidate_component_paint ();
+      handled
+  in
+  let handle_input input =
     (match input with
      | Input.Button_down (_, _, Input.Left, _, _) ->
          Native_embed.with_entry_lock Editor_keys.cancel_pending_vertical
@@ -2504,12 +2516,6 @@ let () =
              ~rect_of:shifted_rect
              ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
              input
-         | Input.Key_down _ when Host_pdf_viewer.has_viewer ()
-                                 && not (Keyboard_capture.active ())
-                                 && (Ui.ime ui).Lui_ime.marked_text = "" ->
-           Native_embed.with_entry_lock (fun () ->
-             Host_pdf_viewer.handle_key store ~ui ~scale:!scale_cell ~rect_of:shifted_rect
-               ?key_name input)
          | _ -> false)
       in
       if pdf_owned then begin
@@ -4209,8 +4215,10 @@ let () =
       when mods.ctrl
            && Asset_dom.zoom_lightbox_by_wheel ~capture_anchor:capture_lightbox_wheel_anchor dy ->
         on_component_input (); []
-    | _ when handle_windowed_input input -> on_component_input (); []
-    | _ -> handle_input ?key_name input
+    | _ when Host_interaction.handle_key_or_default input
+                ~handle_key:(handle_pdf_key ?key_name) ~handle_default:handle_windowed_input ->
+        on_component_input (); []
+    | _ -> handle_input input
   in
   let e = Sdl.Event.create () in
   (* Scripted-input channel: LOGSEQ_NATIVE_INPUT_FIFO=<path> reads one

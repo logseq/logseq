@@ -2381,8 +2381,11 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
           | _ when Lazy.force keyboard_blocked ->
               Keymap_data.reset_chord state.page_keys;
               None
-          | Prefix -> Some ()
+          (* Global chords can share this prefix. Only claim a complete
+             PDF command, and clear the global chord when its stroke is eaten. *)
+          | Prefix -> None
           | Command command ->
+              Editor_keys.cancel_pending_chord ();
               step_page id state attrs (if command = "pdf/next-page" then 1 else -1);
               Some ()))
     | _ -> false

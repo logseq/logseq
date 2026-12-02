@@ -113,6 +113,11 @@ Previous buttons, starting from the page shown in the pager. For example,
 Alt+N on page 2 of 3 requests page 3. At the first or last page, the shortcut
 preserves the current page if there is no adjacent page in that direction.
 Editable fields and active modal dialogs keep keyboard input.
+A PDF shortcut prefix can also begin a global shortcut. With Next Page
+bound to `g PageDown`, `g h` can still navigate Home. A completed PDF
+shortcut takes precedence over the All Pages scroll default. For example,
+a PDF Next Page binding of PageDown turns the page with an All Pages cell
+focused. Unbound PageDown scrolls the table.
 
 Ctrl-wheel or Command-wheel over the PDF zooms around the pointer,
 clamped by the scroll boundaries. The host reports the resulting numeric
