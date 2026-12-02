@@ -83,7 +83,7 @@ type viewer_state = {
   mutable menu : menu option;
   mutable settings_open : bool;
   key : string * string;
-  document_retained : bool;
+  document : Host_pdf.retained option;
   mutable page_request : int;
   mutable scroll_page : int option;
   page_count : int;
@@ -203,7 +203,7 @@ let dispose_state id state =
   Hashtbl.remove states id;
   clear_search state;
   let _, path = state.key in
-  if state.document_retained then Host_pdf.release path;
+  Option.iter Host_pdf.release state.document;
   if not (Seq.exists (fun other -> snd other.key = path) (Hashtbl.to_seq_values states)) then
     Hashtbl.filter_map_inplace
       (fun (cached_path, _, _, _) page ->
@@ -239,14 +239,14 @@ let state_for id attrs =
       state
   | old ->
       Option.iter (dispose_state id) old;
-      let page_count, document_retained =
+      let page_count, document =
         match Host_pdf.retain attrs.path with
-        | count -> max 1 count, true
-        | exception _ -> attrs.page, false in
+        | count, entry -> max 1 count, Some entry
+        | exception _ -> attrs.page, None in
       let state =
         { anchor_page = min attrs.page page_count; scroll_x = 0.; scroll_y = 0.;
           drag = None; menu = None; settings_open = false; key; page_count;
-          document_retained;
+          document;
           page_request = attrs.page_request; scroll_page = None; page_sizes = Hashtbl.create 16;
           rendered_scale = 0.; last_jump = None;
           search = None; search_job = None; last_command = None; reveal = None;

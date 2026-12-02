@@ -178,7 +178,15 @@ let prompt_body (p : Dialogs_state.prompt) : t =
                ~data_attrs:[ ("style", "padding-bottom:0.5rem") ]
                ~accessibility_identifier:"ls-prompt-title" []
            ])
-      @ [ (if p.multiline then
+      @ [ (if p.secure then
+             Ui_components.with_props
+               [Ui_components.Prop.margin_top 4; Ui_components.Prop.margin_bottom 16]
+               (Ui_components.secure_field ~key:"prmt-in" ~height:38 ~min_height:38
+                 ~corner_radius:4 ~autofocus:true ~label:p.title ~placeholder:p.placeholder
+                 ~text:(reactive (Signal.value value))
+                 ~style_class:"form-input ls-prompt-input"
+                 ~on_input:(Signal.set value) ~on_submit:(fun _ -> submit ()) [])
+           else if p.multiline then
              Ui_components.textarea ~key:"prmt-in"
                ~text:(reactive (Signal.value value))
                ~placeholder:p.placeholder ~height:240 ~autofocus:true
@@ -347,7 +355,7 @@ let render (ms : Model.t Signal.signal) : t =
       let close () = match layer with
         | Dialogs_state.Named name -> Dialogs_state.close_named name
         | Dialogs_state.Confirm -> Dialogs_state.close_confirm ()
-        | Dialogs_state.Prompt -> Dialogs_state.close_prompt ()
+        | Dialogs_state.Prompt -> Dialogs_state.dismiss_prompt ()
         | Dialogs_state.Pdf_asset -> Dialogs_state.close_pdf_asset ()
         | Dialogs_state.Ui_request -> Dialogs_state.close_top ()
         | Dialogs_state.Docinfo -> Dialogs_state.close_docinfo ()
@@ -361,9 +369,9 @@ let render (ms : Model.t Signal.signal) : t =
                   Ui_components.dialog ~key:"dlg-prompt" ~padding:24
                     ~style_class:"ls-dialog-prompt"
                     ~data_attrs:[ ("aria-labelledby", "ls-prompt-title") ]
-                    ~on_dismiss:(fun _ -> Dialogs_state.close_prompt ())
+                    ~on_dismiss:(fun _ -> Dialogs_state.dismiss_prompt ())
                     [ prompt_body p
-                    ; dialog_close ~key:"prmt-close" Dialogs_state.close_prompt ]
+                    ; dialog_close ~key:"prmt-close" Dialogs_state.dismiss_prompt ]
               | None -> Logseq_el.nothing) ds
       | Dialogs_state.Pdf_asset ->
           reactive ~equal:(fun a b -> a.Dialogs_state.pdf_asset == b.Dialogs_state.pdf_asset)

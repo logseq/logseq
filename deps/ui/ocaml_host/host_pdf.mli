@@ -1,8 +1,12 @@
 val page_count : string -> int
+val needs_password : string -> string option -> bool
+val forget_unlocked : string -> unit
+
+type retained
 
 (** Hold the document open for a mounted viewer and return its page count. *)
-val retain : string -> int
-val release : string -> unit
+val retain : string -> int * retained
+val release : retained -> unit
 
 val page_size : string -> int -> float * float
 val render_ppm : string -> int -> float -> Bytes.t

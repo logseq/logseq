@@ -16,9 +16,11 @@ type prompt =
   { title : string
   ; desc : string (* optional subtitle (cljs pdf-password-input) *)
   ; multiline : bool
+  ; secure : bool
   ; placeholder : string
   ; submit_label : string
   ; on_submit : string -> unit (* handler closes via close_prompt *)
+  ; on_dismiss : unit -> unit
   }
 
 type pdf_asset_form =
@@ -91,7 +93,7 @@ let has_layer (d : t) =
   || Option.is_some d.prompt || Option.is_some d.ui_request
   || Option.is_some d.docinfo || Option.is_some d.pdf_asset
 
-let set f =
+let set ?(dismiss = true) f =
   let before = value () in
   let next = sync_layers (f before) in
   let opened = List.filter (fun layer -> not (List.mem layer before.order)) next.order in
@@ -108,12 +110,14 @@ let set f =
   then Settings_state.deactivate ();
   Signal.set (state ()) next;
   Runtime.flush ();
-  match return_to with
-  | Some (Some el) when el.Ui_services.connected () ->
-      Ui_services.timers_later ~ms:0 (fun () ->
-          if (value ()).order = next.order && el.Ui_services.connected ()
-          then el.Ui_services.focus ())
-  | _ -> ()
+  (match return_to with
+   | Some (Some el) when el.Ui_services.connected () ->
+       Ui_services.timers_later ~ms:0 (fun () ->
+           if (value ()).order = next.order && el.Ui_services.connected ()
+           then el.Ui_services.focus ())
+   | _ -> ());
+  if dismiss && before.prompt != next.prompt then
+    Option.iter (fun p -> p.on_dismiss ()) before.prompt
 
 let is_open name = List.mem name (value ()).dialogs
 
@@ -121,6 +125,10 @@ let open_ name =
   if not (is_open name) then
     set (fun d -> { d with dialogs = d.dialogs @ [ name ];
       order = push_layer (Named name) d.order })
+
+let close_prompt () = set ~dismiss:false (fun d -> { d with prompt = None })
+
+let dismiss_prompt () = set (fun d -> { d with prompt = None })
 
 let close_top () =
   (match List.rev (value ()).order, (value ()).ui_request with
@@ -165,17 +173,16 @@ let confirm () =
       c.on_confirm ()
   | None -> ()
 
-let prompt ~title ?(desc = "") ?(multiline = false) ?(placeholder = "")
-    ?(submit_label = I18n.t "ui/submit") ~on_submit () =
-  set (fun d -> { d with prompt = Some { title; desc; multiline; placeholder; submit_label; on_submit };
+let prompt ~title ?(desc = "") ?(multiline = false) ?(secure = false) ?(placeholder = "")
+    ?(submit_label = I18n.t "ui/submit") ?(on_dismiss = fun () -> ()) ~on_submit () =
+  set (fun d -> { d with prompt = Some { title; desc; multiline; secure; placeholder;
+      submit_label; on_submit; on_dismiss };
     order = push_layer Prompt d.order })
 
 let submit_prompt v =
   match (value ()).prompt with
   | Some p -> p.on_submit v
   | None -> ()
-
-let close_prompt () = set (fun d -> { d with prompt = None })
 
 let open_pdf_asset form =
   set (fun d -> { d with pdf_asset = Some form;
