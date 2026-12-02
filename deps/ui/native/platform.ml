@@ -40,6 +40,9 @@ open Promise_ext
 include Platform_native
 
 let keychain_sequence = ref 0
+exception Keychain_access_required
+exception Keychain_access_cancelled
+
 let keychain_pending :
     (string, string * (string option -> unit) * (exn -> unit)) Hashtbl.t = Hashtbl.create 4
 
@@ -73,9 +76,11 @@ let note_keychain_result json =
         try match string "status" with
         | "ok" -> resolve (match operation, List.assoc_opt "value" fields with
             | "get", Some (`String value) -> Some value
-            | ("set" | "delete"), None -> None
+            | ("add" | "set" | "delete"), None -> None
             | _ -> invalid_arg "Invalid keychain value")
         | "not-found" when operation = "get" || operation = "delete" -> resolve None
+        | "access-required" when operation = "get" -> reject Keychain_access_required
+        | "access-cancelled" when operation = "get" -> reject Keychain_access_cancelled
         | "unsupported" -> reject (Credential_storage_error "OS keychain is unavailable")
         | "error" -> reject (Credential_storage_error "OS keychain operation failed")
         | "invalid-data" -> reject (Credential_storage_error "OS keychain data is invalid")
@@ -111,42 +116,77 @@ let keychain_request action payload =
 
 let auth_json tokens = `Assoc (List.map (fun (key, value) -> key, `String value) tokens)
 
+type saved_auth_recovery = Request_access | Migrate_legacy of (string * string) list
+
+let saved_auth_recovery = ref None
+let has_saved_auth_recovery () = Option.is_some !saved_auth_recovery
+
+let read_saved_auth ~interactive =
+  secret_operation ~operation:"get" ~service:auth_service ~account:auth_account ~interactive ()
+
+let auth_storage_failure = function
+  | Credential_storage_error _ | Incompatible_auth_record
+  | Unix.Unix_error _ | Sys_error _ -> Js.Promise.resolve (Error ())
+  | error -> Js.Promise.reject error
+
+let install_saved_auth tokens =
+  auth_managed := true;
+  auth_tokens := tokens
+
 let restore_auth () =
-  (let* stored = secret_operation ~operation:"get" ~service:auth_service
-      ~account:auth_account ~interactive:false () in
-  load_state ();
-  let* tokens = match stored with
-    | Some text -> Js.Promise.resolve (parse_auth_record text)
+  (let* stored = read_saved_auth ~interactive:false in
+   load_state ();
+   (match stored with
+    | Some text -> install_saved_auth (parse_auth_record text)
     | None ->
-        let tokens = legacy_auth_tokens () in
-        if tokens = [] then Js.Promise.resolve []
-        else
-          let* _ = secret_operation ~operation:"set" ~service:auth_service ~account:auth_account
-              ~interactive:false ~value:(Yojson.Safe.to_string (auth_json tokens)) () in
-          Js.Promise.resolve tokens in
-  auth_managed := stored <> None || tokens <> []
-    || not (List.exists (Hashtbl.mem ls) auth_token_keys);
-  (* Only remove the old native plaintext after the atomic system-store write. *)
-  if !auth_managed then begin
-    if List.exists (Hashtbl.mem ls) auth_token_keys then save_state_strict ();
-    List.iter (Hashtbl.remove ls) auth_token_keys
-  end;
-  auth_tokens := tokens;
-  Js.Promise.resolve (Ok ()))
+        match legacy_auth_tokens () with
+        | [] -> auth_managed := not (unmigrated_legacy_tokens ())
+        | tokens -> saved_auth_recovery := Some (Migrate_legacy tokens));
+   Js.Promise.resolve (Ok ()))
   |> Js.Promise.catch (function
-    | Credential_storage_error _ | Incompatible_auth_record
-    | Unix.Unix_error _ | Sys_error _ -> Js.Promise.resolve (Error ())
-    | error -> Js.Promise.reject error)
+    | Keychain_access_required ->
+        (* A changed code signature can require fresh permission for an existing item. *)
+        saved_auth_recovery := Some Request_access;
+        Js.Promise.resolve (Ok ())
+    | error -> auth_storage_failure error)
+
+let finish_saved_auth_write tokens =
+  auth_managed := true;
+  (* Clear embedded plaintext and finalize the profile only after the
+     system-store write succeeds. The CLI still owns its own auth file. *)
+  if unmigrated_legacy_tokens () || deferred_preferences_exist () || not (state_exists ()) then
+    save_state_strict ();
+  saved_auth_recovery := None;
+  auth_tokens := tokens
+
+let restore_saved_auth () =
+  let recovery = !saved_auth_recovery in
+  (* Consume the attempt before sending any request so reopening Login cannot prompt again. *)
+  saved_auth_recovery := None;
+  (match recovery with
+   | None -> Js.Promise.resolve (Ok false)
+   | Some Request_access ->
+       let* stored = read_saved_auth ~interactive:true in
+       (match stored with
+        | None -> Js.Promise.resolve (Ok false)
+        | Some text ->
+            install_saved_auth (parse_auth_record text);
+            Js.Promise.resolve (Ok true))
+   | Some (Migrate_legacy tokens) ->
+       let* _ = secret_operation ~operation:"add" ~service:auth_service ~account:auth_account
+           ~interactive:false ~value:(Yojson.Safe.to_string (auth_json tokens)) () in
+       finish_saved_auth_write tokens;
+       Js.Promise.resolve (Ok true))
+  |> Js.Promise.catch (function
+    | Keychain_access_cancelled -> Js.Promise.resolve (Ok false)
+    | error -> auth_storage_failure error)
 
 let save_auth_tokens id access refresh =
   let tokens = auth_tokens_of_json (auth_json
     [ "id-token", id; "access-token", access; "refresh-token", refresh ]) in
   let* _ = secret_operation ~operation:"set" ~service:auth_service ~account:auth_account
       ~value:(Yojson.Safe.to_string (auth_json tokens)) () in
-  auth_managed := true;
-  if List.exists (Hashtbl.mem ls) auth_token_keys then save_state_strict ();
-  List.iter (Hashtbl.remove ls) auth_token_keys;
-  auth_tokens := tokens;
+  finish_saved_auth_write tokens;
   Js.Promise.resolve ()
 
 let clear_auth_tokens () =
@@ -157,7 +197,7 @@ let clear_auth_tokens () =
       ~account:"logseq-encrypted-password" () in
   let* _ = secret_operation ~operation:"delete" ~service:auth_service
       ~account:auth_account () in
-  List.iter (Hashtbl.remove ls) auth_token_keys;
+  saved_auth_recovery := None;
   auth_tokens := [];
   Js.Promise.resolve ()
 

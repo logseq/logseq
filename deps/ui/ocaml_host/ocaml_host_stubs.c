@@ -67,6 +67,11 @@ static OSStatus credential_operation(int operation, CFMutableDictionaryRef query
     return SecItemCopyMatching(query, found);
   }
   if (operation == 2) return SecItemDelete(query);
+  if (operation == 3) {
+    CFDictionarySetValue(query, kSecValueData, input);
+    CFDictionarySetValue(query, kSecAttrLabel, CFDictionaryGetValue(query, kSecAttrService));
+    return SecItemAdd(query, NULL);
+  }
 
   const void *update_key = kSecValueData, *update_value = input;
   CFDictionaryRef update = CFDictionaryCreate(NULL, &update_key, &update_value,
@@ -105,7 +110,8 @@ static OSStatus credential_without_interaction(int operation, CFMutableDictionar
 }
 #endif
 
-/* Result tags: success, absent, invalid UTF-8, OS error, unsupported. */
+/* Result tags: success, absent, invalid UTF-8, OS error, unsupported,
+   access needed for a silent read, cancelled interactive read. */
 CAMLprim value logseq_native_credential(value operation_v, value service_v,
                                         value account_v, value input_v,
                                         value interactive_v) {
@@ -116,7 +122,7 @@ CAMLprim value logseq_native_credential(value operation_v, value service_v,
 #if defined(__APPLE__)
   int operation = Int_val(operation_v);
   bool interactive = Bool_val(interactive_v);
-  if (operation < 0 || operation > 2)
+  if (operation < 0 || operation > 3)
     caml_invalid_argument("Unknown native credential operation");
   CFStringRef service = CFStringCreateWithBytes(NULL,
     (const UInt8 *)String_val(service_v), caml_string_length(service_v),
@@ -150,6 +156,11 @@ CAMLprim value logseq_native_credential(value operation_v, value service_v,
   CFRelease(input);
   caml_leave_blocking_section();
   result = status == errSecSuccess ? 0 : status == errSecItemNotFound ? 1 : 3;
+  if (operation == 0 && !interactive &&
+      (status == errSecInteractionNotAllowed || status == errSecAuthFailed))
+    result = 5;
+  else if (operation == 0 && interactive && status == errSecUserCanceled)
+    result = 6;
   if (result == 0 && operation == 0) {
     if (!found || CFGetTypeID(found) != CFDataGetTypeID()) result = 2;
     else {
