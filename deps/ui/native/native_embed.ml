@@ -943,7 +943,7 @@ let keyboard_event node payload values =
        | Some _ -> invalid_arg "Keyboard target is not an editor conduit"
        | None -> ());
       ignore (Lui_app.flush app)) !current_app;
-    take_patches_dbg "keyboard")
+    prevented, take_patches_dbg "keyboard")
 
 let dispose () =
   (* daemons deliberately outlive the app — they keep the repo admitted

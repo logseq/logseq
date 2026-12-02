@@ -441,8 +441,8 @@ let grouped_table_selection ~registry ~profile =
             [ { gv = Wire.Nil; grows = ["b"; "a"] }
             ; { gv = Wire.Nil; grows = ["c"; "b"] } ] };
         Lui_elements.column
-          [ Views_table.grouped_table inst ~rows:["b"; "a"]
-          ; Views_table.grouped_table inst ~rows:["c"; "b"] ]) () in
+          [ Views_table.grouped_table ~group_key:"g0" inst ~rows:["b"; "a"]
+          ; Views_table.grouped_table ~group_key:"g1" inst ~rows:["c"; "b"] ]) () in
   Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose session.S.app))
     (fun () ->
       let inst = Option.get !instance in
@@ -3634,7 +3634,8 @@ let run_views ~registry ~profile ~finish =
               let column={(Views_table.tags_column ()) with Views_state.c_id=ident;
                 c_prop=(if metadata then Some prop else None)} in
               let blk=Wire.Map [Wire.kw ident,values] in
-              Views_table.cell_el inst ~row_uuid:ctx.block_uuid ~blk column in
+              let item = Signal.constant context.Lui_ui.ui_scheduler (ctx.block_uuid, blk) in
+              Views_table.item_cell ~reuse:false ~group_key:None inst item column in
             (Lui_elements.column [cell;Properties_view.overlays]))) in
           if table_view && ident="block/tags" then
             check "Table Tags hide the implicit Page chip without changing stored references"
@@ -5685,7 +5686,7 @@ let run_views ~registry ~profile ~finish =
          Views_table.with_column_width inst (Views_table.created_column ())
            (Lui_elements.column ~accessibility_identifier:"table-width-fixture" []);
          Views_table.table_el inst initial;
-         Views_table.grouped_table inst ~rows:[];
+         Views_table.grouped_table ~group_key:"g0" inst ~rows:[];
          (Lui_elements.scoped (fun context ->
            let grouped = Views_state.make ~sched:context.Lui_ui.ui_scheduler
              ~kind:(Views_state.KQuery {block_uuid="group-query-fixture"}) ~feature:"query" ~owner:Wire.Nil in
@@ -5702,7 +5703,7 @@ let run_views ~registry ~profile ~finish =
              [ Lui_elements.column ~accessibility_identifier:"flat-select-fixture"
                  [Views_table.table_el grouped state]
              ; Lui_elements.column ~accessibility_identifier:"grouped-select-fixture"
-                 [Views_table.grouped_table grouped ~rows:["group-row-fixture"]]
+                 [Views_table.grouped_table ~group_key:"g0" grouped ~rows:["group-row-fixture"]]
              ; Lui_elements.column ~accessibility_identifier:"pages-select-fixture"
                  [Views_table.table_el {grouped with Views_state.kind=Views_state.KAllPages} state]
              ; Views_table.table_group_heading grouped state

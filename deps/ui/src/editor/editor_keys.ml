@@ -74,6 +74,13 @@ let control_owned_key ev =
       | "Home" | "End" | "PageUp" | "PageDown" -> true
       | _ -> false)
 
+let table_horizontal_navigation_key ev =
+  not (mods ev || ev.Ui_services.alt)
+  && (ev_key ev = "ArrowLeft" || ev_key ev = "ArrowRight")
+  && Option.exists
+       (fun target -> target.Ui_services.attr "data-table-keyboard-nav" = Some "true")
+       ev.Ui_services.target
+
 let input_composing ev =
   ev.Ui_services.composing
   || (match S.editing () with
@@ -1106,7 +1113,7 @@ let on_global_key ev =
     ev.Ui_services.stop_immediate ())
   else if ev.Ui_services.default_prevented || input_composing ev
      || closest ".pswp" ev.Ui_services.target <> None
-     || control_owned_key ev
+     || control_owned_key ev || table_horizontal_navigation_key ev
   then chord_seq := []
   (* the open cmdk palette owns every key *)
   else if not (ac_popup_open ()) then
@@ -2391,6 +2398,7 @@ let consume_drag_click () =
 
 let on_keydown ev =
   if Ui_services.env_native_drag () && ev_key ev = "Escape" then drag_cancel ();
+  if table_horizontal_navigation_key ev then () else
   let control = control_target ev in
   if blocked_default ~control ev then begin
     ev.Ui_services.prevent_default ();

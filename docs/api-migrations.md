@@ -72,6 +72,11 @@ Clicking the drawn PDF surface releases text-field focus so PDF keyboard
 shortcuts are available again. Focusing the search or page input routes
 text editing shortcuts back to that field.
 
+On macOS, a space in a PDF search query can match a line break within a page.
+For example, searching for `total due` highlights both words when one line
+ends with `total` and the next starts with `due`. This reports one match
+through the existing `pdf-find-result` event.
+
 Native PDF text selection reads the range between drag endpoints in document
 order, including when the drag is reversed. Copy text and Command+C on macOS
 or Ctrl+C on Linux and Windows copy the same selection while the menu is
