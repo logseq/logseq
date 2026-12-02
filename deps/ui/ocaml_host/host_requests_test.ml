@@ -216,7 +216,7 @@ let () =
          && Lui_query.data_attr store id Render_inline.read_source_start_attr
             = Some (string_of_int (String.length prefix))) (Lui_store.preorder store)))
 
-let with_read_title source f =
+let with_read_title ?query_function source f =
   let store = Lui_store.create () in
   let backend =
     { backend_profile = profile MacOS GenericHost
@@ -228,7 +228,7 @@ let with_read_title source f =
   Logseq_codemirror.register registry;
   Logseq_editor.register registry;
   let app = Lui_app.create_with_extensions backend registry () (fun () () -> ())
-    (fun _ _ _ -> Render.wrap ~source_offsets:true source) in
+    (fun _ _ _ -> Render.wrap ~source_offsets:true ?query_function source) in
   Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
     ignore (Lui_app.start app);
     ignore (Lui_app.flush app);
@@ -352,6 +352,33 @@ let check_inline_timestamp_title_hit () =
     check "A click on a timestamp retains the painted source position"
       (Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
          ~node:leaf ~rect ~x:97. ~y:46. = Some (String.length prefix)))
+
+let check_function_macro_title_hit () =
+  let prefix = "é猫 FIRST [^note] ROWONE\nBEFORE " in
+  let expression = "UNRESOLVED" in
+  let literal = "{{function " ^ expression ^ "}}" in
+  let query_function context expression =
+    let result = if expression = "RESOLVED" then
+        Wire.Map [Wire.String expression, Wire.String "computed result"]
+      else Wire.Nil in
+    Signal.constant context.Lui_ui.ui_scheduler result in
+  let source = prefix ^ literal ^ " {{function RESOLVED}} END" in
+  with_read_title ~query_function source (fun store engine title rows ->
+    let row = List.nth rows 1 in
+    let leaf value = List.find
+      (fun id -> Lui_store.string_prop store id "text" = Some value)
+      (Lui_store.child_ids store row) in
+    let title_rect = Lui_scene.{ x = 20.; y = 10.; w = 400.; h = 48. } in
+    let row_rect = { title_rect with y = 34.; h = 24. } in
+    let hit node =
+      let rect = { row_rect with x = 96.; w = 200. } in
+      let rect_of id =
+        if id = row then Some row_rect else if id = node then Some rect else None in
+      Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
+        ~node ~rect ~x:97. ~y:46. in
+    check "A click on a literal function macro retains its source position"
+      (hit (leaf literal) = Some (String.length prefix)
+       && hit (leaf "computed result") = None))
 
 let check_display_math_prose_hits () =
   let first = "é猫 FIRST " ^ String.concat "" (List.init 11 (fun _ -> "[^note] ")) ^ "ROWONE" in
@@ -2514,6 +2541,7 @@ let () = with_test_entry (fun () ->
   check_explicit_title_text_box_hit ();
   check_inline_html_title_hit ();
   check_inline_timestamp_title_hit ();
+  check_function_macro_title_hit ();
   check_display_math_prose_hits ();
   test_published_url_refresh ();
   reset_view_state ();
