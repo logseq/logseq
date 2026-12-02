@@ -1296,16 +1296,6 @@ let build_inverse_save_block db_before (block : Wire.t) (opts : Wire.t)
       let keys_to_restore =
         save_block_keys (wire_map_keys block) transient_block_keys
       in
-      (* Editor saves omit empty refs and tags after deleting the last inline
-         reference. Replay the original relations with the canonical title so
-         its UUIDs are not parsed again as page or tag names. *)
-      let keys_to_restore =
-        if List.mem "block/title" keys_to_restore then
-          keys_to_restore
-          @ List.filter (fun key -> not (List.mem key keys_to_restore))
-              [ "block/refs"; "block/tags" ]
-        else keys_to_restore
-      in
       let inverse_block =
         Wire.Map
           (( Wire.keyword "block/uuid"
