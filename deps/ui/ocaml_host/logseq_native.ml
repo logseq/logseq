@@ -5322,16 +5322,21 @@ let () =
     Host_interaction.advance_frame ui host ~now:started
       ~reduced_motion:(Native_window.reduced_motion ());
     let w,h = Sdl.get_window_size !win in
-    if (w, h) <> !window_size then
-      apply_actions (handle_input (Input.Resize (w, h)));
-    if memory_replay || Native_window.presentable (Sdl.get_window_id !win) then begin
-      paint_frame ();
-      (* When SDL still resizes the drawable, retain the drain to limit
-         size races. Otherwise waiting would block AppKit's tracking loop. *)
-      if not stabilize_metal_resize then Option.iter Lui_metal.present metal
+    let resized = (w, h) <> !window_size || (use_cocoa && drawable () <> !window_pixels) in
+    if resized then apply_actions (handle_input (Input.Resize (w, h)));
+    let can_paint = memory_replay || Native_window.presentable (Sdl.get_window_id !win) in
+    (* Cocoa keeps the presented IOSurface layers across window exposures. *)
+    let reuse_backing = can_paint && use_cocoa && !frame > 0 && not resized
+      && not continuous_replay && not !host_req_repaint && not (Ui.want_frame ui host) in
+    if not reuse_backing then begin
+      if can_paint then begin
+        paint_frame ();
+        (* When SDL still resizes the drawable, retain the drain to limit
+           size races. Otherwise waiting would block AppKit's tracking loop. *)
+        if not stabilize_metal_resize then Option.iter Lui_metal.present metal
+      end else host_req_repaint := true;
+      Renderer_metrics.record_phase metrics Active_frame ((perf_s () -. started) *. 1000.)
     end
-    else host_req_repaint := true;
-    Renderer_metrics.record_phase metrics Active_frame ((perf_s () -. started) *. 1000.)
   in
   Native_window.install !win repaint_exposed;
   (* Cocoa's live-resize tracking loop starves ordinary SDL event delivery.
