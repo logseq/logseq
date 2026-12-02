@@ -3614,6 +3614,19 @@ let () =
         block_context_menu_key_target ()
       | _ -> false
   in
+  let rec vertical_scroll_ancestor id =
+    match Lui_store.parent store id with
+    | Some parent when Ui.scrollable store parent && Ui.scroll_cap ui parent > 0. -> parent
+    | Some parent -> vertical_scroll_ancestor parent
+    | None -> 0
+  in
+  let scroll_page scroll ~fraction direction =
+    if scroll <> 0 then begin
+      let height = (Rects.get rects scroll).Lui_scene.h in
+      if height > 1. then
+        apply_actions (Ui.scroll_by ui store scroll (direction *. fraction *. height))
+    end
+  in
   let on_dom_key ?(before_default = false) ?(keycode = 0) ?(modified_keycode = 0) ~down ~scancode ~keymod ~repeat () =
     let key = Input.key_of_sdl_scancode scancode in
     if down && key = Input.Escape then cancel_captured_pointer ();
@@ -3752,6 +3765,17 @@ let () =
         let prevented, patches =
           Native_embed.keyboard_event target (dom_payload target fields) values in
         apply_patches patches;
+        (* In a Windows block editor, plain paging scrolls the containing
+           pane by Chromium's page step while the caret stays in place. *)
+        (match key with
+         | Input.Page_up | Input.Page_down
+           when Sys.win32 && not prevented
+                && not (mods.Input.ctrl || mods.shift || mods.alt || mods.meta)
+                && target = Ui.focused ui && Ui.open_menu ui = 0 && Ui.overlay_top ui = 0
+                && (Ui.ime ui).Lui_ime.marked_text = "" ->
+           let direction = if key = Input.Page_up then -1. else 1. in
+           scroll_page (vertical_scroll_ancestor target) ~fraction:0.875 direction
+         | _ -> ());
         if before_default then on_component_input ();
         (* A Windows key binding can cancel the default paste on keydown. *)
         Sys.win32 && prevented && (windows_clipboard_insert || clipboard_action = Some `Paste)
@@ -4102,12 +4126,6 @@ let () =
       | None ->
         main_scroller := 0;
         0
-  in
-  let rec vertical_scroll_ancestor id =
-    match Lui_store.parent store id with
-    | Some parent when Ui.scrollable store parent && Ui.scroll_cap ui parent > 0. -> parent
-    | Some parent -> vertical_scroll_ancestor parent
-    | None -> 0
   in
   (* Browser/master text-selection and HTML5 block dragging auto-scroll a
      scrollport while the primary button is held near its edge. Native input
@@ -4863,12 +4881,7 @@ let () =
                  if media_page_scroll then vertical_scroll_ancestor fid
                  else main_scroller_id ()
                in
-               if sc <> 0 then begin
-                 let h = (Rects.get rects sc).Lui_scene.h in
-                 if h > 1. then
-                   apply_actions
-                     (Ui.scroll_by ui store sc (page_dir *. 0.9 *. h))
-               end
+               scroll_page sc ~fraction:0.9 page_dir
            end;
            (match input, editor_target () with
             | Input.Text_input s, Some tgt when not !component_input ->
