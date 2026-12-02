@@ -213,6 +213,7 @@ let rust_highlighter =
        ; [type_name], "rust-type"
        ; [namespace], "rust-namespace"
        ; [variable_name], "rust-variable"
+       ; [special variable_name; label_name], "rust-lifetime"
        ; [property_name], "rust-field"
        ; [character], "rust-character"
        ; [operator], "rust-operator"
@@ -285,7 +286,8 @@ let rust_reference_ink style token =
   | "Some" | "None" | "Ok" | "Err" -> Some "builtin"
   | _ when is_rust_primitive token -> Some "atom"
   | ("Self" | "Option")
-    when style = "rust-type" || style = "rust-field" || style = "rust-namespace" ->
+    when style = "rust-type" || style = "rust-field" || style = "rust-namespace"
+         || style = "rust-lifetime" ->
       Some "atom"
   | "union" when style = "rust-field" || style = "rust-namespace" -> Some "keyword"
   | _ when style = "rust-type" -> Some "variable"
@@ -495,6 +497,16 @@ let spans tree text =
           add (if web_rust_character (String.sub text first (last - first))
                then "string-2" else "string")
       | "meta rust-character" -> add "meta string"
+      | "rust-lifetime" ->
+          (* Web skips the apostrophe and tokenizes the name as Rust code. *)
+          let first = if text.[first] = '\'' then first + 1 else first in
+          let name = String.sub text first (last - first) in
+          let ink = match name with
+            | "static" | "union" -> "keyword"
+            | _ -> Option.value ~default:"variable" (rust_reference_ink style name)
+          in
+          add ~first ink
+      | "meta rust-lifetime" -> add "meta"
       | "rust-operator" ->
           (* Web skips these operator glyphs and still colors the assignment equals. *)
           (match String.sub text first (last - first) with

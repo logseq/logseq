@@ -15735,6 +15735,44 @@ let () =
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
+  let rust = {|// 😀 'outer and 'static stay in the comment
+fn pick<'a>(text: &'a str, fallback: &'static str) -> &'a str {
+  let _: &'_ str = text;
+  let quote = "'outer";
+  let marker = 'x';
+  'outer: loop {
+    if text.starts_with(marker) { break 'outer; }
+    if text.is_empty() { return fallback; }
+    continue 'outer;
+  }
+  text
+}|} in
+  let expected = ["// 😀 'outer and 'static stay in the comment", "comment";
+                  "a", "variable"; "a", "variable"; "static", "keyword";
+                  "a", "variable"; "_", "variable"; {|"'outer"|}, "string";
+                  "'x'", "string-2"; "outer", "variable"; "outer", "variable";
+                  "outer", "variable"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          let token = String.sub source span.first (span.last - span.first) in
+          match span.style with
+          | "comment" | "string" | "string-2" -> Some (token, span.style)
+          | _ when source.[span.first] = '\''
+                || (span.first > 0 && source.[span.first - 1] = '\'') ->
+              Some (token, span.style)
+          | _ -> None) in
+    check ("Rust lifetime and loop label ink in " ^ language) (styles = expected))
+    ["Rust", rust; "Markdown", "```rust\n" ^ rust ^ "\n```"];
+  print_endline "native Rust lifetime and loop label highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
   let source = {|// 😀 'x' stays in the comment
 fn demo<'a>(text: &'a str) {
   let chars = ['x', '♥', '\t', '\u{002764}', b'x', b'\\', b'\x41'];
