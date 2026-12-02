@@ -538,7 +538,10 @@ let block_bg_css = function
   | "gray" -> "var(--ls-highlight-color-gray, #e8e8e8)"
   | c -> c
 
-let content_el ?highlight ~scope ~editable uuid (b : Model.block) : t =
+let query_owner (b : Model.block) =
+  if Render.is_query_block b || Render.is_cards_block b then b.block_uuid else None
+
+let content_el ?query_function ?highlight ~scope ~editable uuid (b : Model.block) : t =
   (* style width:100% — cljs parity (block.cljs): gives the inline element a
      nonzero box so empty blocks stay clickable. cursor:text in the style
      string is ignored by the native host; the cursor prop is what it
@@ -570,7 +573,7 @@ let content_el ?highlight ~scope ~editable uuid (b : Model.block) : t =
          match Render_inline.plain_text ~allow_newlines:true resolved_title with
          | Some _ ->
              Some
-               (Render.title_block ~self:uuid ~annot:true ~editable
+               (Render.title_block ~self:uuid ~annot:true ?query_function ~editable
                   ~resolved:resolved_title b)
          | None -> None
        else None
@@ -590,12 +593,12 @@ let content_el ?highlight ~scope ~editable uuid (b : Model.block) : t =
                        match Render.title_outer_kind b with
                        | Some `block ->
                            [ column ~key:("bt-" ^ uuid) ~grow:1. ~min_width:0 ~cross:`stretch
-                               (Render.title_block ~self:uuid ~annot:true ?highlight
+                               (Render.title_block ~self:uuid ~annot:true ?query_function ?highlight
                                   ~editable
                                   ~resolved:resolved_title b) ]
                        | Some `flex ->
                            [ row ~key:("bt-" ^ uuid) ~grow:1.
-                               (Render.title_block ~self:uuid ~annot:true ?highlight
+                               (Render.title_block ~self:uuid ~annot:true ?query_function ?highlight
                                   ~editable
                                   ~resolved:resolved_title
                                   b)
@@ -607,7 +610,7 @@ let content_el ?highlight ~scope ~editable uuid (b : Model.block) : t =
                                   else
                                     Some
                                       (row ~key:("bt-" ^ uuid)
-                                         (Render.title_block ~self:uuid ~annot:true
+                                         (Render.title_block ~self:uuid ~annot:true ?query_function
                                             ?highlight ~editable
                                             ~resolved:resolved_title
                                             b)))
@@ -615,20 +618,20 @@ let content_el ?highlight ~scope ~editable uuid (b : Model.block) : t =
                        | Some `inline ->
                            [ row ~key:("bt-" ^ uuid)
                                ~grow:(if block_heading_lvl b <> None then 1. else 0.)
-                               (Render.title_block ~self:uuid ~annot:true ?highlight
+                               (Render.title_block ~self:uuid ~annot:true ?query_function ?highlight
                                   ~editable
                                   ~resolved:resolved_title
                                   b)
                            ]
                        | None ->
-                           Render.title_block ~self:uuid ~annot:true ?highlight
+                           Render.title_block ~self:uuid ~annot:true ?query_function ?highlight
                              ~editable ~resolved:resolved_title
                              b))       ]
          ]))
 
 let editor_el ?(cls = "") uuid scope : t = Editor_surface.mount ~cls uuid scope
 
-let content_wrapper ?highlight ~scope ~editable uuid (b : Model.block) : t =
+let content_wrapper ?query_function ?highlight ~scope ~editable uuid (b : Model.block) : t =
   (* cljs puts .block-content-wrapper only around display content;
      the editor replaces it directly under .block-row. Native hit testing
      reads data-blockid/data-edit-scope from block-content itself, so the
@@ -637,7 +640,7 @@ let content_wrapper ?highlight ~scope ~editable uuid (b : Model.block) : t =
     Jump_state.target ~enabled:editable ~key:"content"
       ~owner:(Jump_state.owner ~scope ~container:uuid)
       ~activate:(fun () -> Editor_actions.enter_edit ~scope uuid (-1))
-      (content_el ?highlight ~scope ~editable uuid b)
+      (content_el ?query_function ?highlight ~scope ~editable uuid b)
   in
   if Ui_services.env_paints_caret () then target
   else
@@ -646,7 +649,7 @@ let content_wrapper ?highlight ~scope ~editable uuid (b : Model.block) : t =
       ~data_attrs:[ ("style", "user-select:text;overflow-x:visible") ]
       [ target ]
 
-let content_or_editor ?highlight ~editable ~editing uuid scope (b : Model.block) : t =
+let content_or_editor ?query_function ?highlight ~editable ~editing uuid scope (b : Model.block) : t =
   (* cljs unmounts .block-content while editing and removes the editor
      entirely in normal mode — .block-title-wrap must be absent for the
      edited block or e2e counts a stale title *)
@@ -669,7 +672,7 @@ let content_or_editor ?highlight ~editable ~editing uuid scope (b : Model.block)
               if editing && editable && Editor_state.is_raw_code uuid then
                 editor_el uuid scope
               else
-                content_wrapper ?highlight ~scope ~editable uuid b
+                content_wrapper ?query_function ?highlight ~scope ~editable uuid b
           | _ ->
               if editing && editable then
                 (* cljs styles the editor textarea uniline-block.hN —
@@ -682,7 +685,7 @@ let content_or_editor ?highlight ~editable ~editing uuid scope (b : Model.block)
                   | None -> ""
                 in
                 editor_el ~cls uuid scope
-              else content_wrapper ?highlight ~scope ~editable uuid b))
+              else content_wrapper ?query_function ?highlight ~scope ~editable uuid b))
     editing
 
 (* -- tags chips (components/block.cljs tags-cp): sibling of the content
@@ -957,7 +960,7 @@ let rec block_row
 
 (* The title/editor row; properties, query results and children follow
    in the block shell. *)
-and row_main ?extras ?(flat = false) ~editable ~library scope (b : Model.block) : t =
+and row_main ?extras ?inherited_query ?(flat = false) ~editable ~library scope (b : Model.block) : t =
  Lui_elements.scoped (fun ctx ->
   let uuid = Option.value b.block_uuid ~default:"" in
   let editing = editing_occurrence ctx ~scope uuid in
@@ -1013,7 +1016,11 @@ and row_main ?extras ?(flat = false) ~editable ~library scope (b : Model.block) 
        ; (if Comments.is_comments_area b then
             Comments.area_view uuid b
           else
-            content_or_editor ~editable ~editing uuid
+            let owner = match query_owner b with Some _ as owner -> owner | None -> inherited_query in
+            let query_function = Option.map (fun owner context expression ->
+              Views_view.watch_function context ~owner expression) owner in
+            content_or_editor ?query_function
+              ~editable ~editing uuid
               scope b)
        ]
       @ (match extras with None -> []
@@ -1117,7 +1124,7 @@ and row_el ?extras ~depth ~editable ~virtualize scope ~(library : bool)
 (* keyed-row variant of row_el: the .ls-block shell is a stable node
    (keyed reconcile needs a node per item) and the content inside it is
    rebuilt only when the row's own block record changes *)
-and row_sig ?extras ?depth_signal ?(flat = false) ~depth ~editable ~library ~virtualize scope
+and row_sig ?extras ?depth_signal ~inherited_query ?(flat = false) ~depth ~editable ~library ~virtualize scope
     (bs : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let b0 = Signal.get bs in
@@ -1169,18 +1176,20 @@ and row_sig ?extras ?depth_signal ?(flat = false) ~depth ~editable ~library ~vir
              (Option.value b.block_uuid ~default:"") b collapse in
            if flat then ("data-cid", scope) :: attrs else attrs)
          bs (S.collapse_sig ()) depth_signal)
-    ([ reactive
+    (let render_inputs = Logseq_el.own ctx
+       (Signal.map2 (fun b (_tick : int) ->
+         let g, i = Render_inline.invalidation () in
+         (b, g, i))
+         bs (S.invalidation_sig ())) in
+    [ reactive
         ~equal:
-          (fun ((a : Model.block), ga, ia) ((b : Model.block), gb, ib) ->
-          a == b && ga = gb && not (gen_bumped a ia ib))
-        (fun ((b : Model.block), _g, _i) ->
-          row_main ?extras ~flat ~editable ~library scope b)
+          (fun ((a : Model.block), ga, ia, qa) ((b : Model.block), gb, ib, qb) ->
+          a == b && ga = gb && qa = qb && not (gen_bumped a ia ib))
+        (fun ((b : Model.block), _g, _i, inherited_query) ->
+          row_main ?extras ?inherited_query ~flat ~editable ~library scope b)
         (Logseq_el.own ctx
-           (Signal.map2
-              (fun (b : Model.block) (_tick : int) ->
-                let g, i = Render_inline.invalidation () in
-                (b, g, i))
-              bs (S.invalidation_sig ())))
+           (Signal.map2 (fun (b, g, i) inherited_query -> (b, g, i, inherited_query))
+              render_inputs inherited_query))
     ; Properties_area.block_area ~scope
         ~uuid:(Option.value b0.Model.block_uuid ~default:"")
     ; (* the query/cards shell keys off the live block record — a block
@@ -1205,11 +1214,11 @@ and row_sig ?extras ?depth_signal ?(flat = false) ~depth ~editable ~library ~vir
                  | Some extras -> Option.to_list (extras.below_block b)))) bs)
     ]
       @ (if flat then []
-         else [ row_children ?extras ~depth ~editable ~library ~virtualize scope bs ])
+         else [ row_children ?extras ~inherited_query ~depth ~editable ~library ~virtualize scope bs ])
       @ row_drop_indicators ~scope
           (Option.value b0.Model.block_uuid ~default:""))))))))
 
-and row_children ?extras ~depth ~editable ~library ~virtualize scope
+and row_children ?extras ~inherited_query ~depth ~editable ~library ~virtualize scope
     (bs : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   (* gate only on show/hide: children membership changes go through the
@@ -1230,15 +1239,23 @@ and row_children ?extras ~depth ~editable ~library ~virtualize scope
   in
   let b = Signal.get bs in
   let uuid = Option.value b.block_uuid ~default:"" in
+  let inherited_query =
+    Logseq_el.own ctx (Signal.map2 (fun block parent ->
+      match query_owner block with Some _ as owner -> owner | None -> parent)
+      bs inherited_query)
+  in
   (if_ ~test:show_sig
-    (children_dom ?extras ~depth ~editable ~library ~virtualize uuid scope bs)))
+    (children_dom ?extras ~inherited_query ~depth ~editable ~library ~virtualize uuid scope bs)))
 
 and block_row_sig
     ?(depth = 0) ?(scope = "main") ?(editable = true) ?(library = false)
-    ?(virtualize = false) ?depth_signal ?(flat = false) ?extras
+    ?(virtualize = false) ?depth_signal ?(flat = false) ?extras ?inherited_query
     (bs : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   S.ensure ctx;
+  let inherited_query = match inherited_query with
+    | Some source -> source
+    | None -> Signal.constant ctx.Lui_ui.ui_scheduler None in
   (reactive
      ~equal:(fun (a : Model.block) (b : Model.block) ->
        a.Model.block_is_comments_area = b.Model.block_is_comments_area)
@@ -1246,7 +1263,7 @@ and block_row_sig
        if b.Model.block_is_comments_area then
          comments_row ?depth_signal ~flat ~scope ~depth ~editable ~library bs
        else
-         row_sig ?extras ?depth_signal ~flat ~depth
+         row_sig ?extras ?depth_signal ~inherited_query ~flat ~depth
            ~editable:(editable && not (Ui_services.env_publishing ())) ~library ~virtualize scope bs)
      bs))
 
@@ -1266,7 +1283,7 @@ and estimate_children_height (b : Model.block) : float =
 (* the content of .block-children: cljs virtualizable-block-list is the
    render-children at every nesting level — a sibling list of >=64 gets
    its own windowed list inside .blocks-list-wrap *)
-and child_list ?extras ~depth ~editable ~library ~virtualize uuid scope
+and child_list ?extras ?inherited_query ~depth ~editable ~library ~virtualize uuid scope
     (bs : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let kids = S.children_of (Signal.get bs) in
@@ -1283,14 +1300,15 @@ and child_list ?extras ~depth ~editable ~library ~virtualize uuid scope
                | Some (uuid, target_scope) when target_scope=scope -> Some uuid
                | _ -> None) (S.editing_target_sig ()))))
            ~estimate_height:(fun block -> 32. +. estimate_children_height block)
-           ~mount:(block_row_sig ?extras ~depth:(depth + 1) ~scope ~editable
+           ~mount:(block_row_sig ?extras ?inherited_query ~depth:(depth + 1) ~scope ~editable
                      ~library ~virtualize)
            (Logseq_el.own ctx (Signal.map S.children_of bs)) ]
      else if virtualize && List.length kids >= 64 then
        [ Virt_list.list ~key_of:block_key ~estimate_size:(fun _ -> 32.)
            ~initial_rows:48
-           ~render:(block_row ?extras ~scope ~editable ~depth:(depth + 1) ~library
-                      ~virtualize)
+           ~render:(fun block ->
+             block_row_sig ?extras ?inherited_query ~scope ~editable ~depth:(depth + 1)
+               ~library ~virtualize (Signal.constant ctx.Lui_ui.ui_scheduler block))
            (Array.of_list kids) ]
      else
        (* keyed like the top-level list: indent/outdent/move splices a
@@ -1299,10 +1317,10 @@ and child_list ?extras ~depth ~editable ~library ~virtualize uuid scope
        [ Lui_elements.keyed
            ~source:(Logseq_el.own ctx (Signal.map S.children_of bs))
            ~key:block_key ~cmp:String.compare
-           ~mount:(block_row_sig ?extras ~depth:(depth + 1) ~scope ~editable
+           ~mount:(block_row_sig ?extras ?inherited_query ~depth:(depth + 1) ~scope ~editable
                      ~library ~virtualize) ])))
 
-and children_dom ?extras ~depth ~editable ~library ~virtualize uuid scope
+and children_dom ?extras ~inherited_query ~depth ~editable ~library ~virtualize uuid scope
     (bs : Model.block Signal.signal) : t =
   let b = Signal.get bs in
   children_container ~library uuid bs
@@ -1311,15 +1329,17 @@ and children_dom ?extras ~depth ~editable ~library ~virtualize uuid scope
          [ Lazy_children.lazy_children ~key:("clist-" ^ uuid) ~uuid
              ~min_height:(estimate_children_height b)
              ~render:(fun () ->
-               child_list ?extras ~depth ~editable ~library ~virtualize uuid scope bs) ]
+               child_list ?extras ~inherited_query ~depth ~editable ~library ~virtualize uuid scope bs) ]
      else
        column ~key:("clist-" ^ uuid) ~style_class:"block-children" ~grow:1. ~min_width:0
-         [ child_list ?extras ~depth ~editable ~library ~virtualize uuid scope bs ])
+         [ child_list ?extras ~inherited_query ~depth ~editable ~library ~virtualize uuid scope bs ])
 
 and children_el ?extras ~depth ~editable ~library ~virtualize uuid scope
     (b : Model.block) : t =
  Lui_elements.scoped (fun ctx ->
   let bs = Signal.constant ctx.Lui_ui.ui_scheduler b in
+  let inherited_query = Signal.constant ctx.Lui_ui.ui_scheduler
+    (query_owner b) in
   (if_
     ~test:
       (Logseq_el.own ctx
@@ -1329,7 +1349,7 @@ and children_el ?extras ~depth ~editable ~library ~virtualize uuid scope
                 (effective_collapsed_cv ~scope uuid
                    b.block_default_collapsed v))
             (S.collapse_sig ())))
-    (children_dom ?extras ~depth ~editable ~library ~virtualize uuid scope bs)))
+    (children_dom ?extras ~inherited_query ~depth ~editable ~library ~virtualize uuid scope bs)))
 
 (* Snapshot rows own a separate editing scope from the main outliner. *)
 and block_row_static ?(depth = 0) ?(library = false) ?(siblings = []) ?highlight ~collapse_scope
@@ -1453,5 +1473,6 @@ let () =
 
 (* Named signal arguments let a projected row borrow its live block and
    depth through the reactive prop form without remounting its editor. *)
-let projected_block_row ~extras ~scope ~library ~depth_signal ~source =
-  block_row_sig ~extras ~scope ~library ~flat:true ~depth_signal source
+let projected_block_row ~extras ~scope ~library ~depth_signal ~inherited_query_signal ~source =
+  block_row_sig ~extras ~scope ~library ~flat:true ~depth_signal
+    ~inherited_query:inherited_query_signal source

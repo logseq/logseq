@@ -183,6 +183,9 @@ let block_row ~state ~library ~source : t =
                         []) ]))))
       ; Tree.projected_block_row ~extras ~scope:initial.scope ~library
                 ~depth:(reactive (fun row -> (block_of_row row).depth) source)
+                ~inherited_query:(reactive (fun row ->
+                  List.find_map (fun ancestor -> Tree.query_owner ancestor.P.ancestor_block)
+                    (block_of_row row).ancestors) source)
                 ~source:(reactive (fun (block : Model.block) count ->
                   if block.block_ref_count = count then block
                   else {block with block_ref_count=count})

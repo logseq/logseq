@@ -1364,7 +1364,8 @@ let install_ops () =
 (* ---------- mount ---------- *)
 
 (* One inst per repo/query block: row saves re-attach the existing source
-   draft and editor. Model publications retire fetches, not the draft. *)
+   draft and editor. Scoped macros use the same result even when a
+   virtualized outliner unmounts the query's result view. *)
 let query_insts : (string * string, V.inst) Hashtbl.t = Hashtbl.create 8
 
 (* currently-mounted insts — refreshed on the worker's sync-db-changes
@@ -1378,7 +1379,8 @@ let query_inst ~sched ~kind ~owner block_uuid =
       if !(inst.V.data_context_revision) <>
           (Runtime.model ()).Model.context_revision then begin
         incr inst.V.data_gen;
-        Signal.set inst.V.st (V.table_clear_selection (V.get inst))
+        Signal.set inst.V.st (V.table_clear_selection (V.get inst));
+        Option.iter (fun state -> Signal.set state.V.results W.Nil) inst.V.query_functions
       end;
       (inst, false)
   | None ->
@@ -1396,6 +1398,11 @@ let query_inst ~sched ~kind ~owner block_uuid =
         ; view_uuid = block_uuid
         };
       (inst, true)
+
+let watch_function context ~owner expression =
+  let inst, _ = query_inst ~sched:context.Lui_ui.ui_scheduler
+      ~kind:(V.KQuery { block_uuid = owner }) ~owner:(W.Uuid owner) owner in
+  Views_query.watch_function context inst expression
 
 let query_title_owners : (int, int) Hashtbl.t = Hashtbl.create 8
 
@@ -1492,6 +1499,7 @@ let view_with_virtualization ~initial ~virtualize ~kind ~owner : t =
     }
   in
   Hashtbl.replace live inst.V.id inst;
+  Views_query.attach_function_owner ctx.Lui_ui.ui_scope inst (fun () -> refresh inst);
   (* defer to post-mount: refresh flushes signals, which must not run
      while the mount is still emitting ops (a microtask, so the current
      mount + its enclosing flush settle first) *)

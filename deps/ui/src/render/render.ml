@@ -116,7 +116,7 @@ let heading_typography_props tag =
 
 let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
     ?(video_macros = [])
-    ?(wrap_attrs = []) ?(prefix : t option = None) ?highlight ?parsed s : t =
+    ?(wrap_attrs = []) ?(prefix : t option = None) ?query_function ?highlight ?parsed s : t =
   let plain_text s =
     match highlight, parsed with
     | None, None ->
@@ -131,7 +131,7 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
   let inline_children display_math_row ~hard_breaks =
     match parsed with
     | Some children -> children
-    | None -> Render_inline.parse ~self ~display_math_row ~hard_breaks ?highlight s
+    | None -> Render_inline.parse ~self ?query_function ~display_math_row ~hard_breaks ?highlight s
   in
   if tag = "div" then
     (* cljs uses div.block-title-wrap.has-video-embed for video titles —
@@ -143,7 +143,7 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
       if String.trim before = "" then children
       else
         D.el ~tag:"div" ~style_class:"video-inline-text"
-          (Render_inline.parse ~self ~display_math_row:`Outline_width ?highlight before)
+          (Render_inline.parse ~self ?query_function ~display_math_row:`Outline_width ?highlight before)
           :: children
     in
     let rec segments start children = function
@@ -612,7 +612,7 @@ let block_els ~self ~wrap_attrs ~prefix s : t list =
     segs
 
 (* content for a (possibly quoted) body — headings nest inside quote *)
-let content ?(heading : int option) ?(self = "") ?(wrap_attrs = [])
+let content ?(heading : int option) ?(self = "") ?query_function ?(wrap_attrs = [])
     ?(prefix : t option = None) ?highlight s =
   let rest, lvl =
     match heading with
@@ -631,13 +631,13 @@ let content ?(heading : int option) ?(self = "") ?(wrap_attrs = [])
       ~cls:
         ("block-title-wrap has-video-embed"
          ^ match lvl with Some _ -> " as-heading" | None -> "")
-      ~self ~wrap_attrs ~prefix ~video_macros ?highlight rest
+      ~self ?query_function ~wrap_attrs ~prefix ~video_macros ?highlight rest
   else
     match lvl with
     | Some lvl ->
         let heading_line =
           wrap ~tag:("h" ^ string_of_int lvl)
-            ~cls:"block-title-wrap as-heading" ~self ~wrap_attrs ~prefix
+            ~cls:"block-title-wrap as-heading" ~self ?query_function ~wrap_attrs ~prefix
             ?highlight
         in
         (match (if Platform.desktop then String.index_opt rest '\n' else None) with
@@ -653,7 +653,7 @@ let content ?(heading : int option) ?(self = "") ?(wrap_attrs = [])
                   with_body (heading_line (String.sub rest 0 i))
                     (wrap ~cls:"block-body" body)
               | _ ->
-                  let first, body = Render_inline.native_heading_lines ~self ?highlight rest in
+                  let first, body = Render_inline.native_heading_lines ~self ?query_function ?highlight rest in
                   let heading = heading_line ~parsed:first "" in
                   match body with
                   | None -> heading
@@ -664,7 +664,7 @@ let content ?(heading : int option) ?(self = "") ?(wrap_attrs = [])
             ~style_class:"block-title-wrap" ~attrs:wrap_attrs
             ((match prefix with Some p -> [ p ] | None -> [])
              @ [ text ~key:"btw-empty-line" ~value:{js|​|js} [] ])
-        else wrap ~self ~wrap_attrs ~prefix ?highlight rest
+        else wrap ~self ?query_function ~wrap_attrs ~prefix ?highlight rest
 
 
 (* @@html:<fragment> whole-title — parsed into real elements so the e2e
@@ -691,11 +691,11 @@ let quote_body s =
     Some (String.trim rest)
   else None
 
-let quote_el ~self body : t =
+let quote_el ~self ?query_function body : t =
   D.el ~key:("qbody-" ^ self) ~tag:"div" ~style_class:"block-body"
     [ D.el ~tag:"blockquote" ~style_class:"ls-blockquote"
         [ D.el ~tag:"div" ~style_class:"is-paragraph"
-            (Render_inline.parse ~self body @ [ text ~key:"q-newline" ~value:"\n" [] ]) ] ]
+            (Render_inline.parse ~self ?query_function body @ [ text ~key:"q-newline" ~value:"\n" [] ]) ] ]
 
 (* markdown pipe table — cljs markup renders
    .table-wrapper.classic-table.force-visible-scrollbar.markdown-table >
@@ -743,7 +743,7 @@ let table_parts s =
       Some (cells l0, List.map cells rest)
   | _ -> None
 
-let table_el ~self (header, rows) : t =
+let table_el ~self ?query_function (header, rows) : t =
   let cell tag c =
     (* data-style: native inline-style channel — cell border/padding +
        header fill live in lui-core.css rules the native renderer
@@ -760,7 +760,7 @@ let table_el ~self (header, rows) : t =
                   white-space:nowrap"
                else "") )
         ]
-      (Render_inline.parse ~self c)
+      (Render_inline.parse ~self ?query_function c)
   in
   D.el ~key:("tbody-" ^ self) ~tag:"div" ~style_class:"block-body"
     [ D.el ~tag:"div"
@@ -820,11 +820,11 @@ let rule_el ~self : t =
      ~height:1 ~border_width:0
      ~background:"var(--lx-gray-05, var(--ls-border-color, var(--rx-gray-05)))" []))))
 
-let body_el ~self s : t option =
+let body_el ~self ?query_function s : t option =
   if horizontal_rule s then Some (rule_el ~self)
   else match quote_body s with
-  | Some rest -> Some (quote_el ~self rest)
-  | None -> Option.map (table_el ~self) (table_parts s)
+  | Some rest -> Some (quote_el ~self ?query_function rest)
+  | None -> Option.map (table_el ~self ?query_function) (table_parts s)
 
 (* cljs block-title picks the .block-head-wrap carrier by
    logseq.property.node/display-type: code -> .flex.flex-1.w-full,
@@ -851,7 +851,7 @@ let title_outer_kind (b : Model.block) =
    (cljs :ref-set) that suppresses self/cycle references.
    is_cards: class-Cards blocks append "Practice". *)
 let rec title ?heading ?(is_cards = false)
-    ?(card_eid : int option = None) ?(self = "")
+    ?(card_eid : int option = None) ?(self = "") ?query_function
     ?(wrap_attrs = []) ?(prefix : t option = None) ?highlight
     ?(editable = true) (s : string) : t list =
   match html_body s with
@@ -864,12 +864,12 @@ let rec title ?heading ?(is_cards = false)
          if src_block body <> None then
            (* Footnote extraction changed the editor's source. Render the
               fence as a preview so edits use the original full title. *)
-           [ content ?heading ~self ~wrap_attrs ~prefix ?highlight body ]
-         else title ?heading ~card_eid ~self ~wrap_attrs ~prefix ?highlight ~editable body)
+           [ content ?heading ~self ?query_function ~wrap_attrs ~prefix ?highlight body ]
+         else title ?heading ~card_eid ~self ?query_function ~wrap_attrs ~prefix ?highlight ~editable body)
         @ List.mapi (fun index {Str_util.name; body; _} ->
             row ~key:("footnote-" ^ string_of_int index) ~display:`block
               ~data_attrs:["data-footnote-definition", name]
-              (Render_inline.parse ~self body
+              (Render_inline.parse ~self ?query_function body
                @ [Render_inline.footnote_anchor ~back:true name])) notes
         @ (if is_cards then [practice_el ~eid:card_eid] else [])
       else if deprecated_quote s then
@@ -882,7 +882,7 @@ let rec title ?heading ?(is_cards = false)
       else if deprecated_latex_export s then
         [ deprecated_warning "block/deprecated-latex-export" ]
       else
-        match body_el ~self s with
+        match body_el ~self ?query_function s with
         (* block-level mldoc constructs render as the head's direct
            content — no .block-title-wrap line (cljs mldoc puts
            .block-body inside .block-content-inner) *)
@@ -892,18 +892,18 @@ let rec title ?heading ?(is_cards = false)
         | Some (lang, code, save_source, trailing) ->
             code_block ~self ~editable ~save_source lang code
             :: (if String.trim trailing = "" then []
-                else [ content ~self ?highlight trailing ])
+                else [ content ~self ?query_function ?highlight trailing ])
         | None -> (
             (* {{query}} is a normal inline macro — macro_el renders the
                deprecation .warning inside .block-title-wrap like cljs *)
             let tail = if is_cards then [ practice_el ~eid:card_eid ] else [] in
-            content ?heading ~self ~wrap_attrs ~prefix ?highlight s :: tail))
+            content ?heading ~self ?query_function ~wrap_attrs ~prefix ?highlight s :: tail))
 
 (* display-type/heading aware variant — the block model carries
    logseq.property.node/display-type + logseq.property/heading.
    ~resolved: the caller's ref-resolved title (uuid refs rendered to page
    titles); code/math surfaces keep the raw block_title. *)
-let title_block ?(self = "") ?resolved ?(annot = false) ?highlight
+let title_block ?(self = "") ?resolved ?(annot = false) ?query_function ?highlight
     ?(editable = true) (b : Model.block) : t list =
   let s = b.Model.block_title in
   let heading = b.Model.block_heading in
@@ -935,5 +935,5 @@ let title_block ?(self = "") ?resolved ?(annot = false) ?highlight
                     ~uuid:(Option.value b.Model.block_uuid ~default:"") ] ]
       | None ->
           title ?heading ~is_cards:(is_cards_block b)
-            ~card_eid:b.Model.block_db_id ~self ~wrap_attrs ~prefix ?highlight
+            ~card_eid:b.Model.block_db_id ~self ?query_function ~wrap_attrs ~prefix ?highlight
             ~editable (Option.value resolved ~default:s))

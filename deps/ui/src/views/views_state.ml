@@ -119,6 +119,13 @@ type vstate =
 
   }
 
+type query_functions =
+  { expressions : (string, int) Hashtbl.t
+  ; results : W.t Signal.state
+  ; refreshers : (unit -> unit) list ref
+  ; refresh_pending : bool ref
+  }
+
 type inst =
   { id : int
   ; collapse_scope : string
@@ -132,6 +139,7 @@ type inst =
   ; pending_data : int option ref
   ; pending_selection : int option ref
   ; pending_query_source : string option ref
+  ; query_functions : query_functions option
   ; reconfigure_request : Ui_effect.request
         (* bumped at every data fetch issue — a response resolving
            under an older generation is stale (the view already moved
@@ -217,6 +225,15 @@ let make_with_state ?staging_current ~sched ~kind ~feature ~owner state : inst =
   ; pending_data = ref None
   ; pending_selection = ref None
   ; pending_query_source = ref None
+  ; query_functions =
+      (match kind with
+       | KQuery _ -> Some
+           { expressions = Hashtbl.create 4
+           ; results = Signal.state sched W.Nil
+           ; refreshers = ref []
+           ; refresh_pending = ref false
+           }
+       | _ -> None)
   ; reconfigure_request = Ui_effect.request ()
   ; data_context_revision = ref (Runtime.model ()).Model.context_revision
   ; gallery_display_request = Ui_effect.request ()
