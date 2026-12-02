@@ -6561,7 +6561,7 @@ let run_views ~registry ~profile ~finish =
      && not (List.mem "#/page/first-page" !footer_effects)
      && not (Cmdk_state.get footer_st).open_);
   select ~move:true pages 1;
-  press_footer "cmdk.action/open";
+  press_footer "cmdk.action/trigger";
   check "footer primary action preserves move-block mode"
     (!footer_effects = ["moving-block->second-page"]
      && not (Cmdk_state.get footer_st).open_);

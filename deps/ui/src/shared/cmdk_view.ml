@@ -752,37 +752,26 @@ let tip_el svs (filtered, tip) =
        else separate_el svs "tipsc" keys)
     ; text ~key:"post" ~value:(String.trim post) [] ]
 
-let hint_action_of (it : S.item) =
+let hint_action_of ~move_mode (it : S.item) =
   match it.S.act with
   | S.Create_page _ | S.Create_tag _ -> (`create, false)
   | S.Set_filter _ -> (`filter, false)
   | S.Run _ -> (`trigger, false)
-  | S.Open_page _ -> (`open_, true)
-  | S.Open_block _ -> (`open_, true)
+  | S.Open_page _ | S.Open_block _ ->
+      if move_mode then (`trigger, false) else (`open_, true)
   | S.Open_file _ -> (`open_, false)
   | S.Select_theme _ -> (`theme, false)
 
-let hint_variant (it : S.item option) : int =
-  match it with
-  | None -> 0
-  | Some it -> (
-      match hint_action_of it with
-      | `open_, has_ref -> if has_ref then 1 else 2
-      | `create, _ -> 3
-      | `filter, _ -> 4
-      | `trigger, _ -> 5
-      | `theme, _ -> 6)
-
-let action_hints svs st (it : S.item option) =
+let action_hints svs st action =
   let primary label =
     hint_button svs (svs.Svs.i18n label) [ "return" ]
       (fun () -> S.run_highlighted st)
   in
   let btns =
-    match it with
+    match action with
     | None -> []
-    | Some it -> (
-        match hint_action_of it with
+    | Some action -> (
+        match action with
         | `open_, has_ref ->
             [ primary "cmdk.action/open"
             ; hint_button svs
@@ -820,24 +809,21 @@ let hints svs st : t =
                 (Signal.value (st.S.vs))
             ]
         ]
-    ; (* the hint bar's shape is the action variant, not the item's
-         identity — remount only when the variant flips; ~equal compares
-         the derived source value (the highlighted item), so the item
-         projection stays a separate signal *)
+    ; (* The hint bar only changes when the highlighted action changes. *)
       reactive
-        ~equal:(fun (a : S.item option) b ->
-          hint_variant a = hint_variant b)
         (action_hints svs st)
         (Signal.map
            (fun v ->
              let selected = S.highlighted_item v in
-             match selected, S.flat_items v with
-             | Some { S.act = (S.Create_page _ | S.Create_tag _); _ }, items
-               when Array.length items > 0 ->
-                 (match items.(0).S.act with
-                  | S.Open_page _ | S.Open_block _ -> Some items.(0)
-                  | _ -> selected)
-             | _ -> selected)
+             let item =
+               match selected, S.flat_items v with
+               | Some { S.act = (S.Create_page _ | S.Create_tag _); _ }, items
+                 when Array.length items > 0 ->
+                   (match items.(0).S.act with
+                    | S.Open_page _ | S.Open_block _ -> Some items.(0)
+                    | _ -> selected)
+               | _ -> selected in
+             Option.map (hint_action_of ~move_mode:v.S.move_mode) item)
            (Signal.value (st.S.vs)))
     ]))
 
