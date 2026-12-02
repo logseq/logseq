@@ -517,7 +517,44 @@ let check_hiccup_title_hit () =
          && hit last (left +. last.ll_line.width -. 0.5)
             = Some (start + String.length token))) in
   check_edges "HICCUP" "";
-  check_edges "HICCUP HICCUP HICCUP" " Z"
+  check_edges "HICCUP HICCUP HICCUP" " Z";
+  let first_line = "HICCUP HICCUP HICCUP" in
+  let first = first_line ^ " ENDLEFT" and second = first_line ^ " STARTRIGHT" in
+  let token = Printf.sprintf {|[:span "%s" "%s"]|} first second in
+  with_read_title (prefix ^ token ^ " END") (fun store engine title rows ->
+    let row = List.nth rows 1 in
+    let leaf text =
+      List.find (fun id -> Lui_store.string_prop store id "text" = Some text)
+        (Lui_store.preorder store) in
+    let left = leaf first and right = leaf second in
+    let parent = Option.get (Lui_store.parent store left) in
+    let width, _ = Text_engine.measure_text engine left first_line in
+    let box = Lui_scene.{ x = 96.; y = 34.; w = width +. 1.; h = 0. } in
+    let shape id rect text =
+      let layout, _, _ = Text_engine.text_layout engine id rect text in
+      check "Each Hiccup child wraps into two painted rows"
+        (Array.length layout.lay_lines = 2);
+      { rect with Lui_scene.h = layout.lay_height } in
+    let left_box = shape left box first in
+    let right_box = shape right { box with y = box.y +. left_box.h } second in
+    let atomic_box = { box with h = left_box.h +. right_box.h } in
+    let row_rect = { atomic_box with x = 20.; w = 460. } in
+    let title_rect = { row_rect with y = 10.; h = row_rect.h +. 48. } in
+    let rect_of id =
+      if id = row then Some row_rect
+      else if id = parent then Some atomic_box
+      else if id = left then Some left_box
+      else if id = right then Some right_box
+      else None in
+    let hit node rect text ~last =
+      let layout, x, y = Text_engine.text_layout engine node rect text in
+      let line = layout.lay_lines.(if last then 1 else 0) in
+      let x = x +. (if last then line.ll_line.width -. 0.5 else 0.5) in
+      let y = y +. line.ll_top +. line.ll_height /. 2. in
+      Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of ~node ~rect ~x ~y in
+    check "Adjacent wrapped children choose boundaries of the complete Hiccup"
+      (hit left left_box first ~last:true = Some start
+       && hit right right_box second ~last:false = Some (start + String.length token)))
 
 let () =
   if Host_platform.is_macos then begin

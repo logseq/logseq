@@ -1186,14 +1186,19 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
                 let leading =
                   match Lui_store.string_prop store node "text" with
                   | Some text when text <> "" ->
-                      let layout = input_layout t node rect text in
-                      if Array.length layout.shaped.lay_lines < 2 then before_midpoint
-                      else
-                        (* A short final row can end left of the box midpoint.
-                           Use the grapheme position across the wrapped text. *)
-                        let breaks = layout.shaped.lay_breaks in
-                        let midpoint = breaks.(Array.length breaks / 2) in
-                        input_hit t layout ~pan:0. ~x ~y < midpoint
+                      let layout, _, top = text_layout t node rect text in
+                      let scale = t.scale () in
+                      let hit_y = (y -. top) /. scale in
+                      let middle_y = (r.y +. r.h /. 2. -. top) /. scale in
+                      (* Resolve the painted row against the whole token's
+                         center. A text child can cover only part of the token. *)
+                      let line = Array.find_opt (fun (line : Lui_text.line_layout) ->
+                        hit_y < line.ll_top +. line.ll_height) layout.lay_lines in
+                      (match line with
+                       | Some line ->
+                           middle_y >= line.ll_top +. line.ll_height
+                           || (middle_y > line.ll_top && before_midpoint)
+                       | None -> before_midpoint)
                   | _ -> before_midpoint in
                 Some (if leading then start else stop))
         | _ -> Option.bind (Lui_store.parent store id) atomic_element_hit in
