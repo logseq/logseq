@@ -3441,6 +3441,11 @@ let () =
     let windows_clipboard_insert =
       Sys.win32 && block_editor && key_name = "Insert"
     in
+    let windows_shift_delete =
+      Sys.win32 && down && not recording && block_editor && key = Input.Delete
+      && mods.Input.shift && not (mods.Input.ctrl || mods.Input.meta || mods.Input.alt)
+      && (Ui.ime ui).Lui_ime.marked_text = ""
+    in
     let clipboard_action =
       if not down || recording || repeat || mods.Input.alt then None
       else if primary_shortcut && not mods.Input.shift then
@@ -3459,6 +3464,7 @@ let () =
       else if windows_clipboard_insert && mods.Input.shift
               && not (mods.Input.ctrl || mods.Input.meta)
       then Some `Paste
+      else if windows_shift_delete then Some `Cut
       else None
     in
     (* A bound copy/cut command may already claim the clipboard on keydown.
@@ -3481,7 +3487,7 @@ let () =
            (Lui_store.string_prop store target "url")
     in
     begin
-      let prevented = if down && not recording && block_editor
+      let prevented = if down && not recording && block_editor && not windows_shift_delete
       then begin
         dbg "editor key %s" key_name;
         let values = String.concat ""
@@ -3497,10 +3503,14 @@ let () =
         if before_default then on_component_input ();
         windows_clipboard_insert && prevented
       end
-      else if before_default || check_clipboard_keydown || activate_external_link then begin
+      else if before_default || check_clipboard_keydown || activate_external_link
+              || windows_shift_delete then begin
+        (* Shift+Delete uses the cut default. Dispatch its keydown without
+           sending Delete to the editor conduit, which would remove the
+           selection before the cut handler could copy it. *)
         let cmdk_owned = before_default && cmdk_activation key in
         let body =
-          if before_default then dom_payload target fields
+          if before_default || windows_shift_delete then dom_payload target fields
           else dom_event_body target fields in
         let prevented, patches =
           Native_embed.document_event (if down then "keydown" else "keyup")
