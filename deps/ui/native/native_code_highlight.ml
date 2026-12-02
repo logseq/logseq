@@ -323,6 +323,7 @@ let go_highlighter =
            "go-variable"
          ; [definition_operator], "go-definition-operator"
          ; [deref_operator], "go-deref-operator"
+         ; [modifier], "go-modifier"
          ; [punctuation], "go-punctuation" ]) in
   Lezer.Highlighter.make ~scope:is_go
     ~style:(function [] -> Some "go-untagged"
@@ -602,6 +603,9 @@ let spans tree text =
       | "go-deref-operator" ->
           (* Web's number rule consumes a dot even without following digits. *)
           add (if last - first = 1 && text.[first] = '.' then "number" else "operator")
+      | "go-modifier" ->
+          (* Lezer marks pointer type stars as modifiers. *)
+          add (if last - first = 1 && text.[first] = '*' then "operator" else "keyword")
       | "go-punctuation" ->
           if last - first = 3 && String.sub text first 3 = "..." then add "number"
       | "go-untagged" ->
