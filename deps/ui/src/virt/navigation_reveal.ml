@@ -72,8 +72,11 @@ let mounted ~anchor ~uuid target =
     candidates
 
 let visible (element : Ui_services.el) =
-  let _, _, width, height = element.rect () in
-  not (element.rect_pending ()) && width > 0. && height > 0.
+  (* Reading the rect consumes the completed measurement on native. *)
+  if element.rect_pending () then false
+  else
+    let _, _, width, height = element.rect () in
+    width > 0. && height > 0.
 
 let selection_scope (element : Ui_services.el) uuid =
   let title = List.exists (fun (section : P.section) ->
