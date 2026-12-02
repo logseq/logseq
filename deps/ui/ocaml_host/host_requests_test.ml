@@ -389,23 +389,29 @@ let check_function_macro_title_hit () =
 let check_unknown_macro_title_hit () =
   let prefix = "é猫 FIRST [^note] ROWONE\nBEFORE " in
   let literal = "{{auditunknown UNRESOLVED}}" in
-  let source = prefix ^ literal ^ " END\nBEFORE {{auditunknown  UNRESOLVED}} END" in
+  let normalized_prefix = prefix ^ literal ^ " END\nBEFORE " in
+  let source = normalized_prefix ^ "{{auditunknown  UNRESOLVED}} END" in
   with_read_title source (fun store engine title rows ->
     let title_rect = Lui_scene.{ x = 20.; y = 10.; w = 400.; h = 72. } in
+    let shown_offset = String.length "{{auditunknown UNRESO" in
     let hit row y =
       let rec warning id =
         if Lui_store.string_prop store id "text" = Some literal then Some id
         else List.find_map warning (Lui_store.child_ids store id) in
       let leaf = Option.get (warning row) in
       let row_rect = { title_rect with y; h = 24. } in
-      let rect = { row_rect with x = 96.; w = 200. } in
+      let rect = { row_rect with x = 96.; w = 280. } in
       let rect_of id =
         if id = row then Some row_rect else if id = leaf then Some rect else None in
+      let layout = Text_engine.input_layout engine leaf rect literal in
+      let caret = Text_engine.input_caret engine layout shown_offset in
       Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
-        ~node:leaf ~rect ~x:97. ~y:(y +. 12.) in
+        ~node:leaf ~rect ~x:caret.x ~y:(caret.y +. caret.h /. 2.) in
     check "A click on a verbatim unknown macro retains its source position"
-      (hit (List.nth rows 1) 34. = Some (String.length prefix)
-       && hit (List.nth rows 2) 58. = None))
+      (hit (List.nth rows 1) 34. = Some (String.length prefix + shown_offset));
+    check "A click beyond collapsed macro whitespace includes the hidden byte"
+      (hit (List.nth rows 2) 58. =
+       Some (String.length normalized_prefix + shown_offset + 1)))
 
 let check_display_math_prose_hits () =
   let first = "é猫 FIRST " ^ String.concat "" (List.init 11 (fun _ -> "[^note] ")) ^ "ROWONE" in
