@@ -403,6 +403,13 @@ let should_paint ~replay ~visible ~backing ~dirty =
   | Replay_continuous -> true
   | Replay_changes | Replay_off -> can_render ~replay ~visible ~backing && dirty
 
+type presentation_activity = Untracked | Latency_only | Retained_frames
+
+let presentation_activity = function
+  | Lui_window.Input.Button_down _ | Button_up _ -> Latency_only
+  | Key_down _ | Text_input _ | Wheel _ | Wheel_mods _ -> Retained_frames
+  | _ -> Untracked
+
 let presentation () = {pending=false}
 let present state ~ready ~submit scene =
   if ready then begin submit scene; state.pending <- false; true end

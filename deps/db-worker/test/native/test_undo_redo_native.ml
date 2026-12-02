@@ -1748,6 +1748,13 @@ let test_raw_input_saves_canonical_content () =
       let _, alpha = Outliner_page.create_bang conn "Alpha" () in
       let _, tag = Outliner_page.create_bang conn "sampletag"
           ~opts:(fun () -> Outliner_page.create (db_of conn) "sampletag" ~class_:true ()) () in
+      let _, assigned = Outliner_page.create_bang conn "assignedtag"
+          ~opts:(fun () -> Outliner_page.create (db_of conn) "assignedtag" ~class_:true ()) () in
+      let assigned = Option.get assigned in
+      let assigned_id = (Option.get (ent_at_uuid (db_of conn) assigned)).id in
+      ignore (Outliner_op.apply_ops conn
+        (edn_wire (Printf.sprintf "[[:batch-set-property [[%s] :block/tags %d {}]]]"
+          (uuid_lit source) assigned_id)) (Wire.Map []));
       Undo_redo.clear_history test_repo;
       let alpha = Option.get alpha and tag = Option.get tag in
       let tx_id = Uuid_gen.uuid () in
@@ -1760,22 +1767,26 @@ let test_raw_input_saves_canonical_content () =
       in
       let source_entity () = Option.get (ent_at_uuid (db_of conn) source) in
       let initial_title = ent_title_of (source_entity ()) in
-      ignore (apply "## Heading [[Alpha]] #sampletag"
+      let tags block = Ldb.ref_ents block "block/tags" |> List.map ent_uuid_of |> List.sort String.compare in
+      check "the block starts with its assigned tag" (tags (source_entity ()) = [ assigned ]);
+      ignore (apply "## Heading [[Alpha]] #sampletag #assignedtag"
         (edn_wire (Printf.sprintf "{:db-sync/tx-id %s}" (uuid_lit tx_id))));
-      let expected = Printf.sprintf "Heading [[%s]] #[[%s]]" alpha tag in
+      let expected = Printf.sprintf "Heading [[%s]] #[[%s]] #[[%s]]" alpha tag assigned in
       let block = source_entity () in
       check "raw title is UUID-normalized" (ent_title_of block = Some expected);
       check "heading level is retained" (Ldb.int_value block "logseq.property/heading" = Some 2);
       let refs = Ldb.ref_ents block "block/refs" |> List.map ent_uuid_of in
       check "page and tag references use their existing IDs"
         (List.mem alpha refs && List.mem tag refs);
-      check "inline tag is stored" (Ldb.ref_ents block "block/tags" |> List.map ent_uuid_of = [ tag ]);
+      check "inline and assigned tags are stored" (tags block = List.sort String.compare [ tag; assigned ]);
       let history = Option.get (Sync_client_op.get_local_tx_entry test_repo tx_id) in
       check "persisted save is canonical"
         (List.map (fun op -> wire_get_in op [ `I 0 ]) history.forward_outliner_ops
         = [ Some (Wire.Keyword "save-block") ]);
       ignore (Undo_redo.undo test_repo);
       check "undo restores the original block" (ent_title_of (source_entity ()) = initial_title);
+      check "undo restores the original tag membership"
+        (tags (source_entity ()) = [ assigned ]);
       check "undo restores the original heading state"
         (Ldb.int_value (source_entity ()) "logseq.property/heading" = None);
       check "undo keeps the previously existing reference target"

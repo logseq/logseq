@@ -697,6 +697,11 @@ let open_panel_highlight id =
     write_for accepted (fun context ->
       Pdf_assets.goto_block_ref_for ~close_after:(popout_mode ()) context accepted.asset hl))
 
+let metadata_order =
+  [ "PDFFormatVersion"; "Language"; "EncryptFilterName"; "IsLinearized"
+  ; "IsAcroFormPresent"; "IsXFAPresent"; "IsCollectionPresent"; "IsSignaturesPresent"
+  ; "Title"; "Author"; "Subject"; "Keywords"; "Creator"; "Producer"; "CreationDate"; "ModDate" ]
+
 let events =
   "pdf-close pdf-hl-add pdf-hl-area pdf-hl-del pdf-hl-color \
    pdf-hl-ref pdf-hl-link pdf-annots pdf-page pdf-scroll-page pdf-scale pdf-flag \
@@ -807,7 +812,7 @@ let on_dom_event name payload =
   | "pdf-metadata" ->
       (match Option.bind (jobj j "rows") J.decodeArray with
        | Some fields ->
-           let rows =
+           let fields =
              fields |> Array.to_list
              |> List.filter_map (fun entry ->
                   match J.decodeArray entry with
@@ -816,7 +821,10 @@ let on_dom_event name payload =
                       | Some key -> Some (key, pair.(1))
                       | None -> None)
                   | _ -> None)
-             |> List.map (fun (key, value) -> (key ^ "::", "  " ^ J.stringify value))
+           in
+           let rows = metadata_order |> List.filter_map (fun key ->
+             List.assoc_opt key fields
+             |> Option.map (fun value -> key ^ "::", "  " ^ J.stringify value))
            in
            Dialogs_state.open_docinfo
              { di_rows = rows; di_text = String.concat "\n" (List.map (fun (key, value) -> key ^ value) rows) }

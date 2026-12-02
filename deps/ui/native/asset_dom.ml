@@ -457,7 +457,8 @@ let local_mp4_path = local_video_path ~extension:".mp4"
 
 let media_uses_webview ~is_video source =
   if is_video then http_media_url source || Option.is_some (local_webm_path source)
-  else Platform.is_mac () && http_media_url source && not (cleartext_macos_audio source)
+  else http_media_url source
+       && (Sys.win32 || (Platform.is_mac () && not (cleartext_macos_audio source)))
 
 let windows_media_path source =
   if String.length source >= 3 && source.[1] = ':'
@@ -519,7 +520,8 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_fallback
   let has_native_controls =
     not using_local_webview
     && (using_fallback
-        || (Platform.is_mac () && not (media_uses_webview ~is_video source))
+        || ((Platform.is_mac () || context.Lui_ui.ui_profile.profile_os = LinuxOS)
+            && not (media_uses_webview ~is_video source))
         || (Sys.win32 && Option.is_some (windows_media_path source)))
   in
   let local_webview = using_local_webview || (is_video && Option.is_some (local_webm_path source)) in
