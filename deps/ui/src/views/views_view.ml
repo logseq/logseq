@@ -891,16 +891,17 @@ let configured_query ~(page : Model.page) query : t =
                                (Signal.value hovered) collapsed_sig)
                             (box ~key:"ch" [ arrow ]) ])
                  ; column ~style_class:"title-text" ~min_width:0 ~grow:1. [ title ]
-                 ; Ui_components.with_props [ Ui_components.Prop.opacity 0.6 ]
-                     (text ~style_class:"results-count" ~font_size:"0.875rem" ~margin_left:8
-                        ~height:24 ~line_height:"20px"
-                        ~value:
-                          (reactive
-                             (fun s ->
-                               I.result_count
-                                 (List.length s.V.query_rows + List.length s.V.query_scalar_rows))
-                             (sig_of inst))
-                        []) ])
+                 ; row ~shrink:0. ~margin_left:8
+                     [ Ui_components.with_props [ Ui_components.Prop.opacity 0.6 ]
+                         (text ~style_class:"results-count" ~font_size:"0.875rem"
+                            ~height:24 ~line_height:"20px" ~white_space:`nowrap
+                            ~value:
+                              (reactive
+                                 (fun s ->
+                                   I.result_count
+                                     (List.length s.V.query_rows + List.length s.V.query_scalar_rows))
+                                 (sig_of inst))
+                            []) ] ])
              ]) ]
   in
   let results =
