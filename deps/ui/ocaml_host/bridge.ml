@@ -22,8 +22,13 @@ let note_wakeup_event_consumed () =
 let wakeup () =
   Atomic.set pending_wakeup true;
   let fresh = not (Atomic.exchange pending_wake_event true) in
-  if fresh && not (notify_event_loop ()) then
-    Atomic.set pending_wake_event false
+  if fresh then
+    match notify_event_loop () with
+    | true -> ()
+    | false -> Atomic.set pending_wake_event false
+    | exception error ->
+        Atomic.set pending_wake_event false;
+        raise error
 
 let requests : string Queue.t = Queue.create ()
 let requests_lock = Mutex.create ()
