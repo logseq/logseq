@@ -781,7 +781,7 @@ let text_layout t id (r : Lui_scene.rect) s =
   in
   (layout, x0, y0)
 
-let wrapped_title_end_hit t id rect ~rect_of ~x ~y =
+let wrapped_title_final_row t id rect ~rect_of =
   let scale = t.scale () in
   let final_shaped_row (layout : Lui_text.layout) x y =
     let lines = layout.lay_lines in
@@ -792,13 +792,9 @@ let wrapped_title_end_hit t id rect ~rect_of ~x ~y =
       Some Lui_scene.{ x; y = y +. last.ll_top *. scale;
         w = last.ll_line.width *. scale; h = last.ll_height *. scale }
   in
-  let hit (row : Lui_scene.rect) =
-    y >= row.y && y < row.y +. row.h && x >= row.x +. row.w
-  in
   match flow_surface t id rect with
   | Some surface ->
-      Option.map hit
-        (final_shaped_row surface.surface_layout surface.surface_x surface.surface_y)
+      final_shaped_row surface.surface_layout surface.surface_x surface.surface_y
   | None ->
       let store = t.store () in
       let children = Lui_store.child_ids store id in
@@ -837,7 +833,12 @@ let wrapped_title_end_hit t id rect ~rect_of ~x ~y =
                       else right) (row.x +. row.w) earlier in
                     Some { row with w = right -. row.x }
         in
-        Option.map hit (final_wrapped_row id rect)
+        final_wrapped_row id rect
+
+let wrapped_title_end_hit t id rect ~rect_of ~x ~y =
+  Option.map (fun (row : Lui_scene.rect) ->
+    y >= row.y && y < row.y +. row.h && x >= row.x +. row.w)
+    (wrapped_title_final_row t id rect ~rect_of)
 
 let text_flow_ops t ctx id (rect:Lui_scene.rect) fg =
   Option.map (fun (body,layout,(rect:Lui_scene.rect)) ->
@@ -1102,7 +1103,8 @@ let input_hit t g ~pan ~x ~y =
   let x = (x -. g.origin_x +. pan -. input_line_offset g y scale) /. scale in
   Lui_text.hit_test g.shaped (x, y)
 
-let wrapped_title_text_hit t ~title ~title_rect ~node ~(rect : Lui_scene.rect) ~x ~y =
+let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
+    ~(rect : Lui_scene.rect) ~x ~y =
   let store = t.store () in
   match Lui_query.data_attr store node Render_inline.read_source_start_attr,
         Lui_store.string_prop store node "text" with
@@ -1114,10 +1116,14 @@ let wrapped_title_text_hit t ~title ~title_rect ~node ~(rect : Lui_scene.rect) ~
         else
           let layout = input_layout t node rect text in
           let scale = t.scale () in
-          if Array.length layout.shaped.lay_lines < 2
-             || x < rect.x || x >= rect.x +. rect.w
+          if x < rect.x || x >= rect.x +. rect.w
              || y < layout.origin_y
              || y >= layout.origin_y +. layout.shaped.lay_height *. scale
+          then None
+          (* A one-line run can follow another run that wrapped. Its painted
+             origin still belongs to the wrapped title. *)
+          else if Array.length layout.shaped.lay_lines < 2
+                  && Option.is_none (wrapped_title_final_row t title title_rect ~rect_of)
           then None
           else Some (start + input_hit t layout ~pan:0. ~x ~y))
   | _ -> None
