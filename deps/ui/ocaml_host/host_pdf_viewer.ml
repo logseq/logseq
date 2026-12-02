@@ -230,6 +230,9 @@ let numeric_scale value =
     if Float.is_finite scale && scale > 0. then Some scale else None
   with _ -> None
 
+let min_zoom_scale = 0.05
+let max_zoom_scale = 5.
+
 (* Multiple SDL events can arrive before the app echoes pdf-scale in attrs.
    Use the latest requested scale for geometry throughout that burst. *)
 let zoom_attrs state attrs =
@@ -352,7 +355,7 @@ let page_scale state attrs geom page =
         Float.min 1.25 horizontal
     | value ->
         Option.value
-          (numeric_scale value |> Option.map (Float.min 5.))
+          (numeric_scale value |> Option.map (Float.min max_zoom_scale))
           ~default:(Float.min 1.25 fit_width)
 
 let unscrolled_page state attrs geom page =
@@ -444,7 +447,7 @@ let report_viewport_page id state attrs viewport pages =
       [ "page", `Int best; "pageRequest", `Int attrs.page_request ]
   end
 
-let clamp_scale scale = Float.max 0.05 (Float.min 5. scale)
+let clamp_scale scale = Float.max min_zoom_scale (Float.min max_zoom_scale scale)
 
 let zoom_at_pointer id attrs current_attrs state geom ~x ~y ~dy =
   let vertical_distance page =
@@ -458,7 +461,11 @@ let zoom_at_pointer id attrs current_attrs state geom ~x ~y ~dy =
   in
   Option.iter (fun (number, before) ->
     let current = page_scale state current_attrs geom number in
-    let next = clamp_scale (if dy > 0. then current *. 1.05 else current /. 1.05) in
+    (* A fitted scale can already be outside the manual zoom limits. *)
+    let next =
+      if dy > 0. then Float.max current (Float.min max_zoom_scale (current *. 1.05))
+      else Float.min current (Float.max min_zoom_scale (current /. 1.05))
+    in
     if next <> current then begin
       let scale_text = Printf.sprintf "%.12g" next in
       let scaled = { attrs with scale_text } in
