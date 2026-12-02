@@ -167,10 +167,10 @@ let bytes_of_hex value =
 let () =
   if Host_platform.is_macos || Host_platform.platform_code = 4 then begin
     (* Two plays of a transparent 6x6 GIF. The blue patch is cleared before
-       the green patch appears. Each frame lasts 1.5 seconds. *)
+       the green patch appears. The blue frame declares a 10 ms delay. *)
     let encoded = bytes_of_hex (String.concat ""
       [ "47494638396106000600810000000000ff00000000ff00ff0021ff0b4e45545343415045322e30030101000021f90405960000002c0000"
-      ; "00000600060000021c0c4110044110044110044110044110044110044110044110044110050021f90409960000002c0200020002000200"
+      ; "00000600060000021c0c4110044110044110044110044110044110044110044110044110050021f90409010000002c0200020002000200"
       ; "000204144551050021f90405960000002c04000400020002000002041cc77105003b" ]) in
     (* Keep only the first image and end with a comment containing a comma,
        the same byte as an image separator. *)
@@ -209,10 +209,13 @@ let () =
       tick 1.5;
       check "GIF composites a partial frame at its canvas offset"
         (pixel 0 0 = "\xff\x00\x00\xff" && pixel 2 2 = "\x00\x00\xff\xff");
-      tick 3.;
+      tick 1.55;
+      check "GIF holds a frame encoded at 10 ms for 100 ms"
+        (pixel 2 2 = "\x00\x00\xff\xff");
+      tick 1.6;
       check "GIF disposal clears the previous patch to transparency"
         (pixel 2 2 = clear && pixel 4 4 = "\x00\xff\x00\xff");
-      List.iter tick [4.5; 6.; 7.5; 12.];
+      List.iter tick [3.1; 4.61; 4.72; 12.];
       check "GIF holds the final canvas after its two plays"
         (image.iversion = 6 && pixel 4 4 = "\x00\xff\x00\xff");
       check "The oversized GIF preview does not animate" ((Option.get oversized_preview).iversion = 1));
