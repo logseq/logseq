@@ -342,12 +342,11 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
       box ~key:("ctrlspan-" ^ uuid) ~opacity:1. [ arrow ]
     else
       box ~key:("ctrlspan-" ^ uuid)
-        (* control-hide is a stylesheet display:none — the opacity
-           signal carries the same hide to style-less backends *)
+        (* Mirror the visibility of control-hide on style-less backends.
+           The outer control owns the visible and pressed opacity. *)
         ~opacity:(reactive (fun c hovered ->
-          if c then 1.0
-          else if caret_shown c hovered then 0.4
-          else 0.0) cs (Signal.value (Lazy.force hover)))
+          if c || caret_shown c hovered then 1.0 else 0.0)
+          cs (Signal.value (Lazy.force hover)))
         [ arrow ]
   in
   let control_size = bullet_size ~library b in
