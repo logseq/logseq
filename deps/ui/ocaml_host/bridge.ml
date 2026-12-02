@@ -7,11 +7,23 @@
    its entry_lock, so crossing back from a worker mid-dispatch would
    deadlock if handled synchronously. *)
 
+(* Mailbox work and the SDL wake notification are separate bits of
+   state. The host consumes the notification before it drains the
+   mailbox; collapsing those states can lose a wake for work that arrives
+   in between. *)
 let pending_wakeup = Atomic.make false
-external notify_event_loop : unit -> unit = "logseq_native_notify_event_loop"
+let pending_wake_event = Atomic.make false
+let wakeup_event_code = 0x4c53574b
+external notify_event_loop : unit -> bool = "logseq_native_notify_event_loop"
+
+let note_wakeup_event_consumed () =
+  Atomic.set pending_wake_event false
 
 let wakeup () =
-  if not (Atomic.exchange pending_wakeup true) then notify_event_loop ()
+  Atomic.set pending_wakeup true;
+  let fresh = not (Atomic.exchange pending_wake_event true) in
+  if fresh && not (notify_event_loop ()) then
+    Atomic.set pending_wake_event false
 
 let requests : string Queue.t = Queue.create ()
 let requests_lock = Mutex.create ()
