@@ -1583,8 +1583,10 @@ module Account_settings = struct
     reload ();
     run ctx (Graphs_ops.list_remote_graphs ())
       ~ok:(fun rows ->
-        let items = List.map (fun (name, id, e2ee, _) ->
-            (id, name ^ if e2ee then " (E2EE)" else "")) rows in
+        let items = List.filter_map (fun (graph : Graphs_ops.remote_graph) ->
+            if graph.ready then
+              Some (graph.uuid, graph.name ^ if graph.e2ee then " (E2EE)" else "")
+            else None) rows in
         Option.iter (fun (id, _) -> set graph id) (List.nth_opt items 0);
         set graphs items)
       ~error:ignore;
