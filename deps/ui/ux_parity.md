@@ -1388,6 +1388,15 @@ pointer, and AT-SPI entry with both Escape and Close. The next Tab reaches
 Toggle right sidebar. AT-SPI activation and Close also passed on native
 Wayland under software Weston.
 
+### Linux block context menu accessibility
+
+On packaged SDL/X11, AT-SPI initially exposed link activation and standalone
+block editing but lacked the block context menu. Standalone and inline page
+links now expose **Show block menu**. The action opened the same 12 items
+as right-click, and **Open in sidebar** opened the corresponding block.
+Link activation and standalone editing still passed. The localized action
+also opened the inline block menu in Simplified Chinese.
+
 ### Right sidebar Help spacing
 
 Shared layout gives the Help links a 28px row pitch in signed macOS Cocoa
