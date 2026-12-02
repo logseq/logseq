@@ -2791,6 +2791,21 @@ let () = with_test_entry (fun () ->
          && result.anchor = expected_anchor))
       [ "Home", false, 0; "End", false, String.length source
       ; "Home", true, 0; "End", true, String.length source ];
+    let wrapped =
+      Edit_model.set_lines (Edit_model.create "abcdefghijkl") [0, 4; 4, 8; 8, 12]
+    in
+    let wrapped = Edit_model.select wrapped ~anchor:6 ~focus:6 in
+    let press m (key, shift) =
+      Editor_keys.edit_key ~route:Edit_input.no_route ~conduit:Edit_input.no_conduit
+        ~repeat:false "soft-wrap-line-edge" (Edit_model.key_ev ~shift key) m
+    in
+    List.iter (fun (keys, caret, anchor) ->
+      let result = List.fold_left press wrapped keys in
+      check "Windows Home and End stay on the row that owns the caret at a soft wrap"
+        (result.caret = caret && result.anchor = anchor))
+      [ ["End", false; "End", false], 8, None
+      ; ["End", false; "Home", false], 4, None
+      ; ["End", true; "End", true], 8, Some 6 ];
     let model = { (Edit_model.create "alpha  bravo  charlie") with caret = 10 } in
     let key = Edit_model.key_ev ~ctrl:true "Delete" in
     let result =
@@ -2828,8 +2843,8 @@ let () = with_test_entry (fun () ->
     let model = Edit_model.set_lines (Edit_model.create "abcd\nefghijkl\nmnop") lines in
     let conduit =
       { Edit_input.no_conduit with
-        caret_rect = (fun caret ->
-          let row = Edit_model.caret_line { model with caret } in
+        caret_rect = (fun ?(upstream = false) caret ->
+          let row = Edit_model.caret_line { model with caret; caret_upstream = upstream } in
           let lo, _ = List.nth lines row in
           Some { Edit_input.x = caret - lo; y = 10 * row; w = 0; h = 10 })
       ; offset_at = (fun ~x ~y ->
@@ -16100,7 +16115,7 @@ let () = with_test_entry (fun () ->
     S.st := Some (Signal.state scheduler {S.initial with editing=Some editing});
     let measurements = ref 0 in
     let conduit = {Edit_input.no_conduit with
-      caret_rect=(fun _ -> incr measurements; Some caret);
+      caret_rect=(fun ?upstream:_ _ -> incr measurements; Some caret);
       selection_rects=(fun _ -> incr measurements; [selection])} in
     Editor_sink.current := {Editor_sink.no_impl with
       conduit=(fun _ -> Some conduit)};
@@ -16150,7 +16165,7 @@ let () = with_test_entry (fun () ->
       incr line_calls;
       if !line_calls = 1 then [] else [0, 8; 8, 16]
     in
-    let caret_rect off =
+    let caret_rect ?upstream:_ off =
       if off = 0 then Some {Edit_input.x=0; y=0; w=0; h=10}
       else if off = String.length source then
         Some {Edit_input.x=80; y=10; w=0; h=10}
@@ -16195,7 +16210,7 @@ let () = with_test_entry (fun () ->
     let click_uuid = "cold-vertical-click" in
     let click_source = "aaaa\nbbbb" in
     let caret_calls = ref 0 in
-    let caret_rect off =
+    let caret_rect ?upstream:_ off =
       incr caret_calls;
       if !caret_calls = 1 then None
       else if off = 0 then Some {Edit_input.x=0; y=0; w=0; h=10}

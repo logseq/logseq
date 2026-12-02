@@ -656,6 +656,9 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
   in
   if Edit_model.composing m then m
   else if ac_popup_open () && ac_owned_key key then m
+  else if windows_visual_line_key kev then
+    let direction = if key = "Home" then Edit_model.Home else Edit_model.End in
+    Edit_model.move ~keep_end_row:true m direction ~extend:shift
   else if windows_native && ctrl && not (meta || kev.alt)
           && (key = "Home" || key = "End") then
     let direction = if key = "Home" then Edit_model.Doc_start else Edit_model.Doc_end in

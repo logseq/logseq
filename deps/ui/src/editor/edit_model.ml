@@ -356,6 +356,7 @@ type t =
   ; runs : E.run list         (* display runs over [source] *)
   ; units : units             (* what offsets count — see above *)
   ; caret : int               (* focus end; unit offset, codepoint-aligned *)
+  ; caret_upstream : bool     (* use the preceding row at a shared wrap offset *)
   ; anchor : int option       (* selection anchor; None = collapsed *)
   ; composition : (int * int) option
       (* IME marked range. Contract: composing text is NOT in [source];
@@ -423,7 +424,7 @@ let next_word_start m =
 let rebuild m source ~caret ~anchor ~dirty =
   let next =
     { m with source; version = m.version + 1; runs = E.runs source
-    ; caret; anchor; composition = None; composition_text = ""
+    ; caret; caret_upstream = false; anchor; composition = None; composition_text = ""
     ; lines = lines_of_source source; vertical_goal_x = None; dirty }
   in
   let next_caret =
@@ -443,6 +444,7 @@ let create ?(units = Bytes) source =
   ; runs = E.runs source
   ; units
   ; caret = 0
+  ; caret_upstream = false
   ; anchor = None
   ; composition = None
   ; composition_text = ""
@@ -489,17 +491,25 @@ let has_selection m = Option.is_some (selection_range m)
    Line membership is unit-range arithmetic over [lines]; the host owns
    actual line breaking and feeds wrapped ranges back via [set_lines]. *)
 
+let rec shared_line_end off = function
+  | (_, hi) :: ((next, _) :: _ as rest) ->
+      if hi < off then shared_line_end off rest else hi = off && next = off
+  | _ -> false
+
 (* wrapped ranges replace the line table wholesale — no dirty span to
    preserve, the view falls back to a full pass *)
 let set_lines m lines =
-  if m.dirty = None && m.lines = lines then m else { m with lines; dirty = None }
+  if m.dirty = None && m.lines = lines then m
+  else { m with lines; dirty = None
+       ; caret_upstream = m.caret_upstream && shared_line_end m.caret lines }
 
-(* a caret on a line's end offset belongs to that line — the offset
-   sits before the terminating '\n' (or at end of source) *)
+(* A hard line has its own end offset. At a soft wrap the next row
+   shares that offset with the preceding row. *)
 let caret_line m =
   let rec go i = function
     | [] -> max 0 (List.length m.lines - 1)
-    | (_, hi) :: ((next, _) :: _ as tl) when m.caret = hi && hi = next ->
+    | (_, hi) :: ((next, _) :: _ as tl)
+      when m.caret = hi && hi = next && not m.caret_upstream ->
         go (i + 1) tl
     | (lo, hi) :: _ when m.caret >= lo && m.caret <= hi -> i
     | _ :: tl -> go (i + 1) tl
@@ -695,7 +705,7 @@ let clear_vertical_goal m =
 
 let set_vertical_goal m x = { m with vertical_goal_x = Some x }
 
-let move m d ~extend =
+let move ?(keep_end_row = false) m d ~extend =
   let target = move_target m d ~extend in
   let caret =
     match d with
@@ -710,17 +720,21 @@ let move m d ~extend =
     if extend then Some (Option.value m.anchor ~default:m.caret)
     else None
   in
-  { m with caret; anchor; vertical_goal_x = None }
+  let caret_upstream = keep_end_row && d = End && caret = target
+                       && shared_line_end caret m.lines in
+  { m with caret; caret_upstream; anchor; vertical_goal_x = None }
 
 let select m ~anchor ~focus =
   { m with
     anchor = Some (snap_ref m (clamp_caret m.units m.source anchor) ~forward:(anchor > focus))
   ; caret = snap_ref m (clamp_caret m.units m.source focus) ~forward:(focus > anchor)
+  ; caret_upstream = false
   ; vertical_goal_x = None
   }
 
 let select_all m =
-  { m with anchor = Some 0; caret = String.length m.source; vertical_goal_x = None }
+  { m with anchor = Some 0; caret = String.length m.source
+  ; caret_upstream = false; vertical_goal_x = None }
 
 (* --- IME composition -----------------------------------------------------------
    Contract: the conduit does NOT insert marked text into [source];

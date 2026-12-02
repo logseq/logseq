@@ -1014,7 +1014,7 @@ let conduit block_id : Edit_input.conduit option =
       in
       Some
         { Edit_input.caret_rect =
-            (fun off ->
+            (fun ?upstream:_ off ->
               Option.map
                 (fun r ->
                   let ox, oy = origin () in

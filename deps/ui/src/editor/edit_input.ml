@@ -31,7 +31,7 @@ let empty_frame = { caret = None; selection = [] }
    the model's units. Selection rectangles come from the platform range,
    since wrapped/bidirectional ranges cannot be inferred from two carets. *)
 type conduit =
-  { caret_rect : int -> rect option (* byte off -> caret rect *)
+  { caret_rect : ?upstream:bool -> int -> rect option (* byte off -> caret rect *)
   ; selection_rects : int * int -> rect list
   ; offset_at : x:int -> y:int -> int option (* px -> byte off *)
   ; line_ranges : unit -> (int * int) list (* visual lines as [lo, hi) *)
@@ -40,7 +40,7 @@ type conduit =
   }
 
 let no_conduit =
-  { caret_rect = (fun _ -> None)
+  { caret_rect = (fun ?upstream:_ _ -> None)
   ; selection_rects = (fun _ -> [])
   ; offset_at = (fun ~x:_ ~y:_ -> None)
   ; line_ranges = (fun () -> [])
@@ -212,7 +212,7 @@ let paragraph_row (m : Edit_model.t) d =
 (* Hit-test the target row at the original horizontal goal. Use the
    midpoint of its own caret rect to account for the caret's inset. *)
 let vertical ?(by_paragraph = false) ~conduit ~extend m d =
-  match conduit.caret_rect m.Edit_model.caret with
+  match conduit.caret_rect ~upstream:m.Edit_model.caret_upstream m.caret with
   | None -> m
   | Some r ->
       let goal_x = Option.value m.Edit_model.vertical_goal_x ~default:r.x in
@@ -296,7 +296,7 @@ let handle ~route ~conduit m (ev : event) : Edit_model.t =
    the caret bar plus one selection rect per selected visual line *)
 let measure conduit (m : Edit_model.t) : frame =
   let m = Edit_model.display_model m in
-  let caret = conduit.caret_rect m.Edit_model.caret in
+  let caret = conduit.caret_rect ~upstream:m.Edit_model.caret_upstream m.caret in
   let selection =
     match Edit_model.selection_range m with
     | None -> []

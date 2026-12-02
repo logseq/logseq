@@ -256,26 +256,50 @@ let run_of_off ctx off =
   in
   find 0
 
-let fragment_caret_rect e ctx off =
+let layout_caret_rect ~upstream (layout : Lui_text.layout) off =
+  let rect = Lui_text.caret_rect layout off in
+  if not upstream then rect
+  else
+    let lines = layout.lay_lines in
+    match Array.find_index (fun (line : Lui_text.line_layout) ->
+      line.ll_line.start = off) lines with
+    | Some row when row > 0 ->
+        let previous = lines.(row - 1) in
+        let units = previous.ll_units in
+        if previous.ll_line.stop <> off || Array.length units = 0 then rect
+        else
+          let tail = units.(Array.length units - 1) in
+          { rect with rx = (if tail.crtl then tail.cx0 else tail.cx1)
+          ; ry = previous.ll_top; rh = previous.ll_height }
+    | _ -> rect
+
+let fragment_caret_rect ~upstream e ctx off =
   if Array.length ctx.nodes = 0 || Array.length ctx.runs = 0
   then (0., 0., 0.)
   else begin
+    let rect i =
+      let lo, _ = run_at ctx i in
+      let _, _, h = run_rect e ctx i in
+      if h <= 0. then (0., 0., 0.)
+      else
+        let text =
+          Option.value ~default:""
+            (Lui_store.string_prop e.store ctx.nodes.(i) "text")
+        in
+        let local = max 0 (min (off - lo) (String.length text)) in
+        let layout, x0, y0 = e.text_layout ctx.nodes.(i) text in
+        let r = layout_caret_rect ~upstream layout local in
+        let scale = e.scale () in
+        (x0 +. r.rx *. scale -. ctx.ox,
+         y0 +. r.ry *. scale -. ctx.oy, r.rh *. scale)
+    in
     let i = run_of_off ctx off in
-    let lo, _ = run_at ctx i in
-    let _, _, h = run_rect e ctx i in
-    if h <= 0. then (0., 0., 0.)
-    else begin
-      let text =
-        Option.value ~default:""
-          (Lui_store.string_prop e.store ctx.nodes.(i) "text")
-      in
-      let local = max 0 (min (off - lo) (String.length text)) in
-      let layout, x0, y0 = e.text_layout ctx.nodes.(i) text in
-      let r = Lui_text.caret_rect layout local in
-      let scale = e.scale () in
-      (x0 +. r.rx *. scale -. ctx.ox,
-       y0 +. r.ry *. scale -. ctx.oy, r.rh *. scale)
-    end
+    let (_, y, h) as current = rect i in
+    if upstream && i > 0 && fst (run_at ctx i) = off
+       && snd (run_at ctx (i - 1)) = off then
+      let (_, previous_y, previous_h) as previous = rect (i - 1) in
+      if previous_h > 0. && (h <= 0. || previous_y +. 1. <= y) then previous else current
+    else current
   end
 
 let tag_boundary e id ~x lo hi =
@@ -431,15 +455,15 @@ let source_offset ?tag_hit ctx group surface ~bias offset =
   | Some source -> source
   | None -> invalid_arg "A shaped editor offset must belong to a source span"
 
-let caret_rect_with_views e ctx views off =
+let caret_rect_with_views ?(upstream = false) e ctx views off =
   match views with
-  | None -> fragment_caret_rect e ctx off
+  | None -> fragment_caret_rect ~upstream e ctx off
   | Some views ->
     let index=run_of_off ctx off in
     let _,surface=Option.get (Array.find_opt (fun (group,_) ->
       Array.exists ((=) index) group.group_indices) views) in
     match surface with
-    | None -> fragment_caret_rect e ctx off
+    | None -> fragment_caret_rect ~upstream e ctx off
     | Some surface ->
     (* A folded run's source edges are outside its padding. Its label
        range is still used for selecting the visible text. *)
@@ -448,13 +472,17 @@ let caret_rect_with_views e ctx views off =
         let range = Hashtbl.find surface.Text_engine.surface_ranges ctx.nodes.(index) in
         if off >= snd ctx.runs.(index) then range.flow_hi else range.flow_lo
       else display_offset ctx surface index off in
-    let caret=Lui_text.caret_rect surface.surface_layout offset in
+    let caret=layout_caret_rect ~upstream surface.surface_layout offset in
     let scale=e.scale () in
     surface.surface_x+.caret.rx*.scale-.ctx.ox,
     surface.surface_y+.caret.ry*.scale-.ctx.oy,caret.rh*.scale
 
-let caret_rect e ctx off =
-  caret_rect_with_views e ctx (paragraph_views e ctx) off
+let caret_rect ?upstream e ctx off =
+  caret_rect_with_views ?upstream e ctx (paragraph_views e ctx) off
+
+let model_caret_rect e ctx off =
+  let upstream = Lui_store.bool_prop e.store ctx.sink "caret-upstream" in
+  caret_rect ~upstream e ctx off
 
 let offset_at e ctx x y =
   match paragraph_views e ctx with
@@ -639,7 +667,7 @@ let accessibility_bounds ?(visual_order = false) e ctx ~clip ~caret =
            ranges := discard_before lo !ranges;
            emit lo hi rect rtl !ranges))
        views);
-  let x, y, h = caret_rect e ctx caret in
+  let x, y, h = model_caret_rect e ctx caret in
   add caret caret (Lui_scene.rect (ctx.ox +. x) (ctx.oy +. y) scale h) false;
   !bounds
 
@@ -943,7 +971,7 @@ let laid_out_editor_caret (e : env) =
            (* SDL Cocoa reports the AppKit selection as code points. *)
            first + Text_engine.utf8_cursor marked ime.cursor
          | None -> off in
-       let x, y, h = caret_rect e ctx anchor in
+       let x, y, h = model_caret_rect e ctx anchor in
        if h <= 0. then None
        else Some (Lui_scene.rect (ctx.ox +. x) (ctx.oy +. y) (e.scale ()) h)
      | _ -> None)
@@ -1015,7 +1043,7 @@ let editor_caret_ops ~color =
       (match ed_ctx e bid with
        | None -> []
        | Some ctx ->
-         let x, y, h = caret_rect e ctx off in
+         let x, y, h = model_caret_rect e ctx off in
          let clip = Host_interaction.clip_to_scroll_ancestors
            ~store:e.store ~rect_of:e.rect_of ctx.sink in
          Host_interaction.caret_ops ~clip ~scale:(e.scale ()) ~color
@@ -1697,11 +1725,13 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
          | "caret-rect" ->
            (match jint_opt "offset" parsed with
             | Some off ->
-              let x, y, h = caret_rect e ctx off in
+              let upstream = jbool_opt "upstream" parsed = Some true in
+              let x, y, h = caret_rect ~upstream e ctx off in
               reply "caret-rect"
                 (`Assoc
                    [ ("block-id", `String bid)
                    ; ("offset", `Int off)
+                   ; ("upstream", `Bool upstream)
                    ; ("x", `Float (x/.e.scale ())); ("y", `Float (y/.e.scale ()))
                    ; ("h", `Float (h/.e.scale ()))
                    ; ("ox", `Float (ctx.ox/.e.scale ())); ("oy", `Float (ctx.oy/.e.scale ())) ])
