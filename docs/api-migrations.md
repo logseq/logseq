@@ -5,6 +5,8 @@
 While a native SDL modal is open, the AppKit tree exposes the active dialog
 and its owned popovers. Background content returns to the tree after dismissal.
 For example, VoiceOver navigation in Settings stays in the Settings controls.
+If a confirmation opens over Settings, it owns the accessibility tree and
+keyboard focus until dismissed, then returns focus to the initiating control.
 
 ## macOS native Settings shortcut
 
