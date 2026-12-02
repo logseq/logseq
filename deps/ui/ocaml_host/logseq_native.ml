@@ -845,7 +845,7 @@ module Host_media = struct
     | None -> false
     | Some drag -> finish_scrub store drag; true
 
-  let handle_input store ~scale ~rect_of ~hit_path input =
+  let handle_input store ~scale ~rect_of ~hit_path ~before_press input =
     let open Lui_window.Input in
     let controls surface = control_rects store surface ~scale (rect_of surface) in
     match !scrubbing, input with
@@ -876,6 +876,7 @@ module Host_media = struct
       match find path with
       | None -> false
       | Some surface -> (
+        before_press path;
         let target =
           if Lui_store.int_prop store surface "presentation-source-id" <> None then
             presentation_target store surface
@@ -2537,6 +2538,7 @@ let () =
           Host_media.handle_input store ~scale:!scale_cell
             ~rect_of:shifted_rect
             ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
+            ~before_press:(Ui.dismiss_menu_on_outside_press ui store)
             input
         | _ -> false
       in
