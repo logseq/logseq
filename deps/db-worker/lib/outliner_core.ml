@@ -1056,8 +1056,8 @@ let resolve_page_refs (db : db) ?(base_db : db option) ?(pending_uuids : string 
 
 let remove_tags_when_title_changed (block : entity) (new_content : string option)
     : tx_op list =
-  match Ldb.string_value block "block/raw-title", new_content with
-  | Some raw_title, Some new_content ->
+  match Ldb.raw_title block.db block, new_content with
+  | Some (String raw_title), Some new_content ->
       Ldb.ref_ents block "block/tags"
       |> List.filter (fun tag ->
           let in_old =
