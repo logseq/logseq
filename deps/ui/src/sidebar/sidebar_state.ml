@@ -1135,9 +1135,10 @@ let refresh_items repo st =
            (Array.of_list items) arr;
          set_items st
            (List.map (fun current ->
-                match Hashtbl.find_opt refreshed current.key with
-                | None -> current
-                | Some fresh ->
+                match current.kind, Hashtbl.find_opt refreshed current.key with
+                | "search", _ -> current
+                | _, None -> current
+                | _, Some fresh ->
                     { fresh with collapsed = current.collapsed
                     ; props_collapsed = current.props_collapsed })
               (Runtime.signal_get st.items)));
