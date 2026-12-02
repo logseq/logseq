@@ -25,6 +25,7 @@ let toolbar_actions =
   [ "zoom-out", "pdf/zoom-out"
   ; "zoom-in", "pdf/zoom-in"
   ; "auto-fit", "pdf/auto-fit"
+  ; "outline", "pdf/outline"
   ; "search", "pdf/search"
   ; "popout", "pdf/open-in-external-window"
   ]
@@ -49,6 +50,7 @@ type outline = {
   bookmarks : bookmark list;
   highlights_tab : bool;
   active_highlight : string option;
+  return_focus : int option;
 }
 type panel =
   | Closed
@@ -653,14 +655,21 @@ let escape_panel v =
   | Finder (_, f) when String.trim f.draft <> "" -> clear_finder v
   | _ -> close_panel v
 
+let set_panel_view ?focus v =
+  set_view (Some v);
+  Option.iter (fun id ->
+    Dom_ext.focus (J.object_list [ "node-id", J.number (float id) ])) focus
+
 let dismiss_panel close =
   Option.iter (fun v ->
     let next = close v in
-    set_view (Some next);
-    match v.panel, next.panel with
-    | Finder (_, { return_focus = Some id; _ }), Closed ->
-        Dom_ext.focus (J.object_list [ "node-id", J.number (float id) ])
-    | _ -> ()) (get_view ())
+    let focus =
+      match v.panel, next.panel with
+      | (Finder (_, { return_focus; _ }) | Outline (_, { return_focus; _ })), Closed ->
+          return_focus
+      | _ -> None
+    in
+    set_panel_view ?focus next) (get_view ())
 
 let search_view v ~previous ~toggle_case =
   match v.panel with
@@ -699,20 +708,22 @@ let panel_bounds_of_json j =
   let read key = Option.fold ~none:0 ~some:int_of_float (jnum j key) in
   { top = read "top"; width = read "width"; height = read "height" }
 
-let toggle_panel j v =
+let toggle_panel j =
   let bounds = panel_bounds_of_json j in
-  match jstr j "name", v.panel with
-  | Some "search", Finder _ | Some "outline", Outline _ -> close_panel v
-  | Some "search", _ ->
-      let return_focus = Option.map int_of_float (jnum j "returnFocus") in
-      { v with panel = Finder (bounds, { empty_finder with return_focus }) }
-  | Some "outline", _ ->
-      let v = close_panel v in
-      { v with
-        panel = Outline (bounds,
-          { bookmarks = List.map bookmark_of_json (jarr j "bookmarks");
-            highlights_tab = false; active_highlight = None }) }
-  | _ -> v
+  let return_focus = Option.map int_of_float (jnum j "returnFocus") in
+  Option.iter (fun v ->
+    match jstr j "name", v.panel with
+    | Some "search", Finder _ -> set_panel_view (close_panel v)
+    | Some "outline", Outline _ -> set_panel_view ?focus:return_focus (close_panel v)
+    | Some "search", _ ->
+        set_panel_view { v with panel = Finder (bounds, { empty_finder with return_focus }) }
+    | Some "outline", _ ->
+        let v = close_panel v in
+        set_panel_view { v with
+          panel = Outline (bounds,
+            { bookmarks = List.map bookmark_of_json (jarr j "bookmarks");
+              highlights_tab = false; active_highlight = None; return_focus }) }
+    | _ -> ()) (get_view ())
 
 let goto_bookmark (page, x, y, zoom) =
   Option.iter (fun scale -> persist_scale (Printf.sprintf "%.12g" scale)) zoom;
@@ -800,7 +811,7 @@ let on_dom_event name payload =
       match jstr j "id" with
       | Some id -> open_panel_highlight id
       | None -> ())
-  | "pdf-panel" -> update_view (toggle_panel j)
+  | "pdf-panel" -> toggle_panel j
   | "pdf-panel-bounds" ->
       let bounds = panel_bounds_of_json j in
       update_view (fun v ->
@@ -1024,6 +1035,9 @@ let toolbar_position name view =
   Option.bind view (fun view ->
     Option.bind view.toolbar_layout (fun layout -> List.assoc_opt name layout.positions))
 
+let pdf_button_style =
+  Lui_elements.Slot_style.make ~focus_shadow:"inset 0 0 0 1px var(--lx-gray-11, #71717a)" ()
+
 let toolbar_button source (name, label_key) =
   let open Lui_elements in
   let position view = toolbar_position name view in
@@ -1058,7 +1072,7 @@ let toolbar_button source (name, label_key) =
                     ~text:"" ~variant:`ghost ~label ~width:toolbar_button_size
                     ~height:toolbar_button_size ~padding:0 ~border_width:0
                     ~corner_radius:6 ~background:"transparent"
-                    ~style:(Slot_style.make ~focus_shadow:"inset 0 0 0 1px var(--lx-gray-11, #71717a)" ())
+                    ~style:pdf_button_style
                     ~on_press []))))
       in
       button_node := id;
@@ -1204,7 +1218,8 @@ let rec bookmark_rows depth bookmarks =
         let arrow =
           if bookmark.children = [] then spacer ~width:26 ~grow:0. []
           else
-            button ~key:"toggle" ~text:"" ~variant:`ghost ~width:26 ~height:26 ~padding:0
+            button ~style:pdf_button_style ~key:"toggle" ~text:"" ~variant:`ghost
+              ~width:26 ~height:26 ~padding:0
               ~label:bookmark.title
               ~on_press:(fun () -> Signal.set expanded (not (Signal.get_state expanded)))
               [ reactive (fun expanded -> Icons.icon ~size:14.
@@ -1213,7 +1228,7 @@ let rec bookmark_rows depth bookmarks =
         let title =
           match bookmark.destination with
           | Some target ->
-              button ~key:"destination" ~text:bookmark.title ~text_alignment:`start
+              button ~style:pdf_button_style ~key:"destination" ~text:bookmark.title ~text_alignment:`start
                 ~variant:`ghost ~grow:1. ~height:26 ~padding_horizontal:4
                 ~on_press:(fun () -> goto_bookmark target) []
           | None -> text ~key:"title" ~padding_horizontal:4 ~font_size:"12px" ~value:bookmark.title []
@@ -1262,14 +1277,15 @@ let highlight_outline_items view_s =
             ] ])
         item_s)
 
-let outline_el source bookmarks =
+let outline_el source ~focus_contents bookmarks =
   let open Lui_elements in
   let is_highlights = function
     | Some { panel = Outline (_, o); _ } -> o.highlights_tab
     | _ -> false
   in
   let tab key label show_highlights =
-    button ~key ~text:(I18n.t label) ~variant:`ghost ~height:28 ~grow:1.
+    button ~style:pdf_button_style ~key ~text:(I18n.t label) ~variant:`ghost ~height:28 ~grow:1.
+      ~autofocus:(focus_contents && not show_highlights)
       ~selected:(reactive (fun v -> is_highlights v = show_highlights) source)
       ~background:(reactive (fun v -> if is_highlights v = show_highlights then panel_active else "transparent") source)
       ~on_press:(fun () ->
@@ -1324,7 +1340,8 @@ let viewer_el ~toolbar_left : Lui_elements.t =
           in
           let panel_shape = function
             | Some { panel = Finder _; _ } -> `Finder
-            | Some { panel = Outline (_, outline); _ } -> `Outline outline.bookmarks
+            | Some { panel = Outline (_, outline); _ } ->
+                `Outline (outline.bookmarks, Option.is_some outline.return_focus)
             | _ -> `Closed
           in
           Lui_elements.overlay ~key:"pdf-viewer" ~grow:1.
@@ -1335,7 +1352,7 @@ let viewer_el ~toolbar_left : Lui_elements.t =
             ; reactive ~equal:(fun before after -> panel_shape before = panel_shape after) (fun view -> match panel_shape view with
                 | `Closed -> Lui_elements.spacer ~height:0 []
                 | `Finder -> finder_el view_s
-                | `Outline bookmarks -> outline_el view_s bookmarks)
+                | `Outline (bookmarks, focus_contents) -> outline_el view_s ~focus_contents bookmarks)
                 view_s
                ])) (asset_signal context)))
 

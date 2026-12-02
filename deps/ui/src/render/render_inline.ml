@@ -531,6 +531,9 @@ let read_source_deltas_attr = "data-read-source-deltas"
 
 let read_source_attrs start = [ read_source_start_attr, string_of_int start ]
 
+let read_source_atomic_attrs start stop =
+  (read_source_atomic_end_attr, string_of_int stop) :: read_source_attrs start
+
 let code_span ?source_start s =
   text ~as_:`Code ~value:s
     ?data_attrs:(Option.map read_source_attrs source_start)
@@ -1724,7 +1727,7 @@ let hiccup_img_el ~cls ~attrs : t =
     Lui_elements.mount context ?parent (image ?width ?height ?url:media_src ?alt ?loading ?referrer_policy
        ~style_class:cls []))
 
-let rec hiccup_node spec rest =
+let rec hiccup_node ?(data_attrs = []) spec rest =
   let tag, spec_id, spec_cls = split_tag_spec spec in
   if
     (not (List.mem tag hiccup_known_tags))
@@ -1748,7 +1751,10 @@ let rec hiccup_node spec rest =
     Some
       (if tag = "img" then hiccup_img_el ~cls ~attrs
        else
-         D.el ~tag ~style_class:cls ~attrs
+         let ext_props =
+           if data_attrs = [] then []
+           else [ "data-attrs", Lui_protocol.StringValue (Lui_protocol.data_attrs_encode data_attrs) ] in
+         D.el ~tag ~style_class:cls ~attrs ~ext_props
            (List.concat_map hiccup_child rest))
 
 and hiccup_child w =
@@ -1770,7 +1776,7 @@ and hiccup_child w =
   | _ -> []
 
 (* cljs: read failure or a non-element form -> warning div *)
-let hiccup_el literal =
+let hiccup_el ~data_attrs literal =
   let warn () =
     D.el ~tag:"div" ~style_class:"warning"
       ~attrs:[ ("title", U.t "block/invalid-hiccup") ]
@@ -1778,7 +1784,7 @@ let hiccup_el literal =
   in
   match (try Edn.parse literal with _ -> Wire.Nil) with
   | Wire.Array (Wire.Keyword spec :: rest) -> (
-      match hiccup_node spec rest with
+      match hiccup_node ~data_attrs spec rest with
       | Some e -> e
       | None -> warn ())
   | _ -> warn ()
@@ -1896,6 +1902,7 @@ type phrasing =
   | Code_span of int * string
   | Timestamp of int * string
   | Named_emoji of int * int * string
+  | Hiccup of int * string
   | Macro of int * (int option -> t)
   | Hard_break of int
   | Display_math of int * string * string list
@@ -1920,10 +1927,15 @@ let rec render_phrasing ?(source_offsets = false) ?(base = 0) ~display_math_row 
   | Named_emoji (start, length, name) ->
       let data_attrs =
         if source_offsets then
-          (read_source_atomic_end_attr, string_of_int (base + start + length))
-          :: read_source_attrs (base + start)
+          read_source_atomic_attrs (base + start) (base + start + length)
         else [] in
       Logseq_emoji.el ~data_attrs ~name ()
+  | Hiccup (start, literal) ->
+      let data_attrs =
+        if source_offsets && not (String.exists (fun c -> c = '\n' || c = '\r') literal) then
+          read_source_atomic_attrs (base + start) (base + start + String.length literal)
+        else [] in
+      hiccup_el ~data_attrs literal
   | Macro (start, render) ->
       render (if source_offsets then Some (base + start) else None)
   | Hard_break _ -> text ~value:"\n" []
@@ -2008,7 +2020,7 @@ let render_native_flow ?(source_offsets = false) ~display_math_row ~hard_breaks
     && List.exists (function Display_math _ -> true | _ -> false) pieces
     && List.exists
          (function
-           | Inline _ | Plain _ | Code_span _ | Timestamp _ | Named_emoji _ | Macro _
+           | Inline _ | Plain _ | Code_span _ | Timestamp _ | Named_emoji _ | Hiccup _ | Macro _
            | Styled _ | Inline_style _ -> true
            | Display_math _ | Hard_break _ -> false)
          pieces
@@ -2167,6 +2179,7 @@ and try_match ~find ~refs ~self ~table ~query_function s i :
       | '=' -> try_paired_style ~refs ~self ~table ~query_function "==" "mark" "ed-hl" s i
       | '<' -> try_lt ~refs ~self ~table ~query_function s i
       | '{' -> try_macro ~refs ~self ~table ~query_function s i
+      | '[' when Str_util.starts_at s i "[:" -> try_hiccup s i
       | ':' -> try_emoji s i
       | '`' -> try_code s i
       | '\n' -> Some (Hard_break i, 1, Rs_plain)
@@ -2201,7 +2214,6 @@ and try_bracket ~find ~refs ~self ~table ~query_function s i =
          if String.exists (fun c -> c = '\n' || c = '\r') name then None
          else Some (footnote_anchor ~back:false name, j + 1 - i, Rs_plain)
      | _ -> None)
-  else if Str_util.starts_at s i "[:" then try_hiccup ~refs ~self s i
   else
     match find (i + 1) "](" with
     | j when j > i + 1 -> (
@@ -2605,8 +2617,7 @@ and macro_else_el ~refs ~self ~table ~query_function ?source name arguments : t 
 
 (* [:tag {:attrs} children] — cljs Inline_Hiccup; the tag is checked
    against the raw-html whitelist before the vector is read *)
-and try_hiccup ~refs ~self s i =
-  ignore (refs, self);
+and try_hiccup s i =
   match hiccup_tag_end s (i + 2) with
   | te when te > i + 2 -> (
       let spec = sub s (i + 2) (te - i - 2) in
@@ -2618,7 +2629,7 @@ and try_hiccup ~refs ~self s i =
         match hiccup_close s i with
         | j when j > i ->
             let literal = sub s i (j + 1 - i) in
-            Some (hiccup_el literal, j + 1 - i, Rs_atomic (literal, "ed-hiccup"))
+            Some (Hiccup (i, literal), j + 1 - i, Rs_atomic (literal, "ed-hiccup"))
         | _ -> None
       else None)
   | _ -> None

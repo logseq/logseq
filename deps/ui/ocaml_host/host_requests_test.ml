@@ -484,6 +484,177 @@ let check_named_emoji_title_hit () =
     check "Named emoji glyph edges retain both source token boundaries"
       (hit 0 = Some start && hit (String.length glyph) = Some (start + String.length token)))
 
+let check_hiccup_title_hit () =
+  let prefix = "é猫 FIRST [^note] ROWONE\nBEFORE " in
+  let start = String.length prefix in
+  let check_edges ?(blank_before = "") ?(blank_after = "") first_line suffix =
+    let text = blank_before ^ first_line ^ suffix ^ blank_after in
+    let escaped = String.concat "\\n" (String.split_on_char '\n' text) in
+    let token = Printf.sprintf {|[:span "%s"]|} escaped in
+    with_read_title (prefix ^ token ^ " END") (fun store engine title rows ->
+      let row = List.nth rows 1 in
+      let leaf = List.find (fun id -> Lui_store.string_prop store id "text" = Some text)
+        (Lui_store.preorder store) in
+      let parent = Option.get (Lui_store.parent store leaf) in
+      let title_rect = Lui_scene.{ x = 20.; y = 10.; w = 460.; h = 144. } in
+      let row_rect = { title_rect with y = 34.; h = 96. } in
+      let width, _ = Text_engine.measure_text engine leaf first_line in
+      let rect = { row_rect with x = 96.; w = width +. 1. } in
+      let rect_of id =
+        if id = row then Some row_rect
+        else if id = leaf || id = parent then Some rect
+        else None in
+      let layout, left, top = Text_engine.text_layout engine leaf rect text in
+      let lines = Array.to_list layout.lay_lines
+        |> List.filter (fun (line : Lui_text.line_layout) ->
+          let shaped = line.ll_line in
+          String.exists (function 'A' .. 'Z' -> true | _ -> false)
+            (String.sub layout.lay_text shaped.start (shaped.stop - shaped.start)))
+        |> Array.of_list in
+      let last = lines.(Array.length lines - 1) in
+      check "Wrapped Hiccup ends to the left of the element midpoint"
+        (suffix = "" || (Array.length lines = 2 && last.ll_line.width < rect.w /. 2.));
+      let hit (line : Lui_text.line_layout) x =
+        let y = top +. line.ll_top +. line.ll_height /. 2. in
+        Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
+          ~node:leaf ~rect ~x ~y in
+      check (Printf.sprintf "Rendered Hiccup %S retains both visible edge boundaries" text)
+        (hit lines.(0) (left +. 0.5) = Some start
+         && hit last (left +. last.ll_line.width -. 0.5)
+            = Some (start + String.length token))) in
+  check_edges "HICCUP" "";
+  check_edges "HICCUP HICCUP HICCUP" " Z";
+  check_edges ~blank_after:"\n\n" "VISIBLE" "";
+  check_edges ~blank_before:"\n\n" "VISIBLE" "";
+  check_edges ~blank_after:"\n\u{00a0}\n\u{00a0}" "VISIBLE" "";
+  check_edges ~blank_before:"\u{00a0}\n\u{00a0}\n" "VISIBLE" "";
+  let first_line = "HICCUP HICCUP HICCUP" in
+  let first = first_line ^ " ENDLEFT" and second = first_line ^ " STARTRIGHT" in
+  let token = Printf.sprintf {|[:span "%s" "%s"]|} first second in
+  with_read_title (prefix ^ token ^ " END") (fun store engine title rows ->
+    let row = List.nth rows 1 in
+    let leaf text =
+      List.find (fun id -> Lui_store.string_prop store id "text" = Some text)
+        (Lui_store.preorder store) in
+    let left = leaf first and right = leaf second in
+    let parent = Option.get (Lui_store.parent store left) in
+    let width, _ = Text_engine.measure_text engine left first_line in
+    let box = Lui_scene.{ x = 96.; y = 34.; w = width +. 1.; h = 0. } in
+    let shape id rect text =
+      let layout, _, _ = Text_engine.text_layout engine id rect text in
+      check "Each Hiccup child wraps into two painted rows"
+        (Array.length layout.lay_lines = 2);
+      { rect with Lui_scene.h = layout.lay_height } in
+    let left_box = shape left box first in
+    let right_box = shape right { box with y = box.y +. left_box.h } second in
+    let atomic_box = { box with h = left_box.h +. right_box.h } in
+    let row_rect = { atomic_box with x = 20.; w = 460. } in
+    let title_rect = { row_rect with y = 10.; h = row_rect.h +. 48. } in
+    let rect_of id =
+      if id = row then Some row_rect
+      else if id = parent then Some atomic_box
+      else if id = left then Some left_box
+      else if id = right then Some right_box
+      else None in
+    let hit node rect text ~last =
+      let layout, x, y = Text_engine.text_layout engine node rect text in
+      let line = layout.lay_lines.(if last then 1 else 0) in
+      let x = x +. (if last then line.ll_line.width -. 0.5 else 0.5) in
+      let y = y +. line.ll_top +. line.ll_height /. 2. in
+      Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of ~node ~rect ~x ~y in
+    check "Adjacent wrapped children choose boundaries of the complete Hiccup"
+      (hit left left_box first ~last:true = Some start
+       && hit right right_box second ~last:false = Some (start + String.length token)));
+  let token = {|[:span [:img {:src "https://example.org/audit.png" :width 550 :height 120}] "CAPTION"]|} in
+  with_read_title (prefix ^ token ^ " END") (fun store engine title rows ->
+    let row = List.nth rows 1 in
+    let nodes = Lui_store.preorder store in
+    let image = List.find (fun id -> Lui_store.kind store id = "image") nodes in
+    let caption = List.find (fun id -> Lui_store.string_prop store id "text" = Some "CAPTION") nodes in
+    let parent = Option.get (Lui_store.parent store caption) in
+    let image_rect = Lui_scene.{ x = 96.; y = 34.; w = 550.; h = 120. } in
+    let caption_rect = { image_rect with y = image_rect.y +. image_rect.h; w = 80.; h = 24. } in
+    let row_rect = { image_rect with x = 20.; w = 640.; h = 144. } in
+    let title_rect = { row_rect with y = 10.; h = 168. } in
+    let geometry =
+      [ row, row_rect; parent, { image_rect with h = row_rect.h };
+        image, image_rect; caption, caption_rect ] in
+    let rect_of id = List.assoc_opt id geometry in
+    let hit node rect x y =
+      Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of ~node ~rect ~x ~y
+    in
+    let stop = Some (start + String.length token) in
+    check "The leading caption glyph keeps the trailing boundary of the image above it"
+      (hit image image_rect 570. 92. = stop && hit caption caption_rect 98. 166. = stop));
+  let caption_text = "CAPTION CAPTION CAPTION CAPTION" in
+  let token = Printf.sprintf
+    {|[:span [:img {:src "https://example.org/audit.png" :width 30 :height 72}] "%s"]|}
+    caption_text in
+  with_read_title (prefix ^ token ^ " END") (fun store engine title rows ->
+    let row = List.nth rows 1 in
+    let nodes = Lui_store.preorder store in
+    let image = List.find (fun id -> Lui_store.kind store id = "image") nodes in
+    let caption = List.find (fun id -> Lui_store.string_prop store id "text" = Some caption_text) nodes in
+    let parent = Option.get (Lui_store.parent store caption) in
+    let image_rect = Lui_scene.{ x = 96.; y = 34.; w = 30.; h = 72. } in
+    let caption_rect = { image_rect with x = 130.; w = 80.; h = 80. } in
+    let row_rect = { image_rect with x = 20.; w = 640.; h = 104. } in
+    let title_rect = { row_rect with y = 10.; h = 128. } in
+    let atomic_rect = { image_rect with w = 200.; h = 80. } in
+    let geometry =
+      [ row, row_rect; parent, atomic_rect; image, image_rect; caption, caption_rect ] in
+    let rect_of id = List.assoc_opt id geometry in
+    let layout, _, top = Text_engine.text_layout engine caption caption_rect caption_text in
+    check "The tall-image caption wraps into four painted rows"
+      (Array.length layout.lay_lines = 4);
+    let last = layout.lay_lines.(Array.length layout.lay_lines - 1) in
+    let y = top +. last.ll_top +. last.ll_height /. 2. in
+    let hit =
+      Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
+        ~node:caption ~rect:caption_rect ~x:140. ~y in
+    let stop = Some (start + String.length token) in
+    check "A late caption line beside a tall image keeps the trailing source boundary"
+      (hit = stop);
+    let seam_image_rect = { image_rect with w = 150. } in
+    let seam_caption_rect = { caption_rect with x = 250. } in
+    let seam_atomic_rect = { atomic_rect with w = 240. } in
+    let seam_geometry =
+      [ row, row_rect; parent, seam_atomic_rect; image, seam_image_rect; caption, seam_caption_rect ] in
+    let seam_rect_of id = List.assoc_opt id seam_geometry in
+    let first = layout.lay_lines.(0) in
+    let upper_y = top +. first.ll_top +. first.ll_height /. 2. in
+    let hit_seam node rect x =
+      Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of:seam_rect_of
+        ~node ~rect ~x ~y:upper_y in
+    check "Moving right across an upper image-caption seam preserves the trailing source boundary"
+      (hit_seam image seam_image_rect 242. = stop
+       && hit_seam caption seam_caption_rect 254. = stop));
+  let image width height = Printf.sprintf
+    {|[:img {:src "https://example.org/audit.png" :width %d :height %d}]|} width height in
+  let token = Printf.sprintf "[:span %s %s]" (image 320 120) (image 160 24) in
+  with_read_title (prefix ^ token ^ " END") (fun store engine title rows ->
+    let row = List.nth rows 1 in
+    let left, right =
+      match List.filter (fun id -> Lui_store.kind store id = "image") (Lui_store.preorder store) with
+      | [left; right] -> left, right
+      | _ -> failwith "Expected two Hiccup images" in
+    let parent = Option.get (Lui_store.parent store left) in
+    let left_rect = Lui_scene.{ x = 96.; y = 34.; w = 320.; h = 120. } in
+    let seam = left_rect.x +. left_rect.w in
+    let right_rect = { left_rect with x = seam; w = 160.; h = 24. } in
+    let row_rect = { left_rect with x = 20.; w = 640. } in
+    let title_rect = { row_rect with y = 10.; h = 144. } in
+    let geometry =
+      [ row, row_rect; parent, { left_rect with w = 480. };
+        left, left_rect; right, right_rect ] in
+    let rect_of id = List.assoc_opt id geometry in
+    let hit node rect x =
+      Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of ~node ~rect ~x ~y:46.
+    in
+    let stop = Some (start + String.length token) in
+    check "Moving right across same-row images preserves the trailing source boundary"
+      (hit left left_rect (seam -. 4.) = stop && hit right right_rect (seam +. 4.) = stop))
+
 let () =
   if Host_platform.is_macos then begin
     let uses_webview = Asset_dom.video_uses_webview in
@@ -2862,6 +3033,7 @@ let () = with_test_entry (fun () ->
   check_unknown_macro_title_hit ();
   check_display_math_prose_hits ();
   check_named_emoji_title_hit ();
+  check_hiccup_title_hit ();
   test_published_url_refresh ();
   check_pdf_page_shortcuts ();
   reset_view_state ();
@@ -15492,21 +15664,29 @@ let () =
      func count(values []int, _ *Record, _ io.Reader) int {\n\
        record := Record{Name: \"Name\"}\n\
        _ = record.Name\n\
-       // len string\n\
-       _ = \"len\"\n\
+       // 😀 len string Outer\n\
+       _ = \"Outer\"\n\
        _ = make([]int, 0)\n\
        _ = new(struct{})\n\
+     Outer:\n\
+       for { if 0 == 1 { continue Outer }; break Outer }\n\
+       goto Done\n\
+     Done:\n\
        goto len\n\
      len:\n\
+       goto nil\n\
+     nil:\n\
        return len(append(values, minimum(values)))\n\
      }" in
   let expected = ["Record", "variable"; "Name", "variable"; "string", "keyword";
                   "count", "variable"; "int", "keyword"; "Record", "variable";
                   "io", "variable"; "Reader", "variable"; "int", "keyword";
                   "Record", "variable"; "Name", "variable";
-                  "\"Name\"", "string"; "Name", "variable"; "// len string", "comment";
-                  "\"len\"", "string"; "make", "atom"; "int", "keyword";
-                  "new", "atom"; "len", "atom"; "len", "atom";
+                  "\"Name\"", "string"; "Name", "variable"; "// 😀 len string Outer", "comment";
+                  "\"Outer\"", "string"; "make", "atom"; "int", "keyword";
+                  "new", "atom"; "Outer", "variable"; "Outer", "variable";
+                  "Outer", "variable"; "Done", "variable"; "Done", "variable";
+                  "len", "atom"; "len", "atom"; "nil", "atom"; "nil", "atom";
                   "len", "atom"; "append", "atom";
                   "minimum", "variable"] in
   List.iter (fun (language, source) ->

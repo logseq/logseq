@@ -2372,8 +2372,10 @@ let toggle_panel ?return_focus id attrs ctx frame panel =
   emit_fields id attrs "pdf-panel"
     ([ "name", `String panel; "bookmarks", `List bookmarks ] @ focus @ panel_bounds_fields bounds)
 
+let is_panel_trigger = function "search" | "outline" -> true | _ -> false
+
 let run_toolbar_action ?return_focus id attrs state ctx frame geom = function
-  | "search" -> toggle_panel ?return_focus id attrs ctx frame "search"
+  | ("search" | "outline") as panel -> toggle_panel ?return_focus id attrs ctx frame panel
   | ("zoom-in" | "zoom-out") as name ->
       let delta = if name = "zoom-in" then 1.1 else 1. /. 1.1 in
       let current = zoom_attrs state attrs in
@@ -2391,7 +2393,7 @@ let activate_toolbar_action ~repaint store ~scale ~frame ~node_id:id ~instance ~
          && state.key = (attrs.instance, attrs.path)
          && List.mem_assoc name (snd state.toolbar_layout) ->
       state.selection <- None;
-      if attrs.panel <> "" && name <> "search" then
+      if attrs.panel <> "" && not (is_panel_trigger name) then
         emit_fields id attrs "pdf-panel-outside" [];
       if Option.is_some state.menu then state.menu <- None
       else if state.settings_open then state.settings_open <- false
@@ -2572,7 +2574,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
           let is_trigger =
             List.mem id path
             && match hit_button (pdf_context scale frame) attrs frame dx dy with
-               | Some (("search" | "outline"), _) -> true
+               | Some (name, _) -> is_panel_trigger name
                | _ -> false
           in
           if not is_trigger then emit_fields id attrs "pdf-panel-outside" [];
@@ -2712,8 +2714,6 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                        match hit with
                        | Some ("close", _) -> emit store id "pdf-close" []
                        | Some ("settings", _) -> state.settings_open <- not state.settings_open
-                       | Some ("outline", _) ->
-                           toggle_panel id attrs host_ctx frame "outline"
                        | Some (action, _) when List.mem_assoc action Pdf.toolbar_actions ->
                            run_toolbar_action id raw_attrs state host_ctx frame geom action
                        | Some ("annots", _) -> emit store id "pdf-annots" []
