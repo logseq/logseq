@@ -4136,9 +4136,12 @@ let () =
     let go = ref true in
     while !go do
       if Sdl.poll_event (Some e) then begin
-        incr n;
         component_input := false;
         let event = Sdl.Event.value e in
+        (* Count mailbox work when it drains and Cocoa exposures when they paint. *)
+        (match event.kind with
+         | (Sdl.Event.User 0x4c53574b | Window (Exposed, _, _)) when use_cocoa -> ()
+         | _ -> incr n);
         (match event.kind with
          | Sdl.Event.Other kind when linux && kind = Sdl3.Sdl.event_system_theme_changed ->
            Native_embed.enqueue_system_appearance (sdl_prefers_dark ())
@@ -5330,6 +5333,7 @@ let () =
       && not continuous_replay && not !host_req_repaint && not (Ui.want_frame ui host) in
     if not reuse_backing then begin
       if can_paint then begin
+        if use_cocoa then last_busy := started;
         paint_frame ();
         (* When SDL still resizes the drawable, retain the drain to limit
            size races. Otherwise waiting would block AppKit's tracking loop. *)
