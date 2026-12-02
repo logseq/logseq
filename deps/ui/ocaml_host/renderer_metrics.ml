@@ -187,6 +187,7 @@ let snapshot_buffer t ~now =
     (gc.minor_words *. float (Sys.word_size / 8))
     (gc.promoted_words *. float (Sys.word_size / 8))
     ((Gc.get ()).minor_heap_size * (Sys.word_size / 8));
+  Printf.bprintf buffer ",\"patch_ops\":%d" t.patch_ops;
   Printf.bprintf buffer ",\"raster_background_domains\":%d" t.raster_background_domains;
   (match t.process_memory with
    | None -> Buffer.add_string buffer ",\"process_memory\":null"

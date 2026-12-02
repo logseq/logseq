@@ -302,7 +302,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
        | Some hover -> hover
        | None -> invalid_arg "Native block controls require row hover state")
   in
-  let has_children = b.Model.block_children <> [] in
+  let has_children = S.children_of b <> [] in
   (* the web reveals the fold caret only on row hover through the
      lui-core.css [data-has-children] rule; style-less backends use the
      row-wide hover signal for the same visibility contract *)
@@ -381,19 +381,14 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
           ~corner_radius:8 ~width:control_size ~min_width:control_size
           ~height:bullet_height ?background_signal ?data_attrs_signal children
   in
-  row ~key:("ctrlw-" ^ uuid) ~height:24 ~cross:`center
-    ~style_class:"block-control-wrap"
-    ~data_attrs:
-      (heading_attrs
-      @ [ ( "style"
-          , "position:relative"
-            ^
-            match block_heading_lvl b with
-            | Some 1 -> ";top:1rem"
-            | Some 2 -> ";top:0.625rem"
-            | _ -> "" )
-        ])
-    [ Ui_components.with_props
+  let collapse_control =
+    if Ui_services.env_native_block_controls () && not has_children then
+      (* Leaf rows can never expand. Keep the control column width without
+         paying for a link, two visibility wrappers and an icon that are
+         always invisible in the native outliner. *)
+      spacer ~key:("ctrlleaf-" ^ uuid) ~width:24 ~height:24 []
+    else
+      Ui_components.with_props
         [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.line_height "1.42857"
         ; Ui_components.Prop.cursor `default
@@ -413,88 +408,107 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
               if caret_shown c true then "" else "control-hide")
             control_shell
         ])
-    ; row ~key:("blw-" ^ uuid) ~style_class:"bullet-link-wrap" ~cross:`center
-        ~margin_left:(if order_list then -3 else 0)
-        ~foreground:"var(--ls-primary-text-color)"
-        ~data_attrs:
-          [ ( "style"
-            , "display:inline-flex;align-items:center;line-height:1;\
-               vertical-align:middle" )
-          ]
-        [ Ui_parts.class_signal cs
-            (fun c -> bullet_cls ^ if c then " bullet-closed" else "")
-            (Ui_components.with_props
-              (if order_list then [] else
-                [ Ui_components.Prop.hover_background Ui_components.block_bullet_ring ])
-            (bullet_surface
-               ~background:(reactive (fun c ->
-                 if c && not order_list then Ui_components.block_bullet_ring
-                 else "transparent") cs)
-               ~data_attrs:
-                 (reactive
-                    (fun editing ->
-                      [ ("data-blockid", uuid)
-                      ; ("draggable", string_of_bool (not (Ui_services.env_publishing ())))
-                      ; ("data-empty-bullet", string_of_bool (empty_bullet && not editing)) ]
-                      (* This hover-only control keeps its existing Tab order
-                         while remaining available to AppKit. *)
-                      @ (if accessible_preview_bullet then [ ("tabindex", "-1") ] else []))
-                    editing)
-               [ (match node_icon ~library b with
-                  | Some icon -> icon_el uuid icon
-                  | None when order_list ->
-                      (* cljs .bullet-container.as-order-list.typed-list:
-                         the .bullet dot is hidden (unset bg/size) and the
-                         1.4em box centers the number alone with pl-[3px]
-                         pushing it 3px toward the title *)
-                      (match b.Model.block_order_index with
-                       | Some idx ->
-                           label ~key:("ol-" ^ uuid) ~margin_left:3
-                             ~value:(string_of_int idx ^ ".") []
-                       | None -> box [])
-                  | None
-                    when b.Model.block_ls_type = Some "annotation"
-                         || List.mem "logseq.class/Pdf-annotation"
-                              b.block_tag_idents ->
-                      (* cljs annotation bullet is a colored pin, not a
-                         filled dot *)
-                      let color =
-                        match b.Model.block_hl_color with
-                        | Some "yellow" ->
-                            "var(--ls-highlight-color-yellow, #fef2a4)"
-                        | Some "red" ->
-                            "var(--ls-highlight-color-red, #fdd8d8)"
-                        | Some "pink" ->
-                            "var(--ls-highlight-color-pink, #f9d8ec)"
-                        | Some "green" ->
-                            "var(--ls-highlight-color-green, #ccebd7)"
-                        | Some "blue" ->
-                            "var(--ls-highlight-color-blue, #cee7fe)"
-                        | Some "purple" ->
-                            "var(--ls-highlight-color-purple, #eddbf9)"
-                        | Some "gray" ->
-                            "var(--ls-highlight-color-gray, #e8e8e8)"
-                        | Some c -> c
-                        | None -> Ui_components.block_bullet_color
-                      in
-                      icon ~key:("pin-" ^ uuid) ~name:(`app "pin")
-                        ~size:`sm ~foreground:color
-                        ~data_attrs:[ ("data-blockid", uuid) ] []
-                  | None ->
-                      Ui_parts.string_prop Lui_protocol.StyleClass
-                        ~value:(reactive (fun selection ->
-                          if S.is_selected_in_view ~scope uuid selection then
-                            "selected bullet"
-                          else "bullet") (S.selection_sig ()))
-                        (Ui_components.block_bullet ~key:("b-" ^ uuid)
-                           ~opacity:(reactive (fun collapsed _ ->
-                             if not collapsed && Settings_state.document_mode () then 0. else 0.8)
-                             cs (Signal.value (Settings_state.state ())))
-                           ~data_attrs:
-                             [ ("data-blockid", uuid) ]
-                     ()))
-            ]))
-        ]
+  in
+  let bullet_control =
+    Ui_parts.class_signal cs
+                (fun c -> bullet_cls ^ if c then " bullet-closed" else "")
+                (Ui_components.with_props
+                  (if order_list then [] else
+                    [ Ui_components.Prop.hover_background Ui_components.block_bullet_ring ])
+                (bullet_surface
+                   ~background:(reactive (fun c ->
+                     if c && not order_list then Ui_components.block_bullet_ring
+                     else "transparent") cs)
+                   ~data_attrs:
+                     (reactive
+                        (fun editing ->
+                          [ ("data-blockid", uuid)
+                          ; ("draggable", string_of_bool (not (Ui_services.env_publishing ())))
+                          ; ("data-empty-bullet", string_of_bool (empty_bullet && not editing)) ]
+                          (* This hover-only control keeps its existing Tab order
+                             while remaining available to AppKit. *)
+                          @ (if accessible_preview_bullet then [ ("tabindex", "-1") ] else []))
+                        editing)
+                   [ (match node_icon ~library b with
+                      | Some icon -> icon_el uuid icon
+                      | None when order_list ->
+                          (* cljs .bullet-container.as-order-list.typed-list:
+                             the .bullet dot is hidden (unset bg/size) and the
+                             1.4em box centers the number alone with pl-[3px]
+                             pushing it 3px toward the title *)
+                          (match b.Model.block_order_index with
+                           | Some idx ->
+                               label ~key:("ol-" ^ uuid) ~margin_left:3
+                                 ~value:(string_of_int idx ^ ".") []
+                           | None -> box [])
+                      | None
+                        when b.Model.block_ls_type = Some "annotation"
+                             || List.mem "logseq.class/Pdf-annotation"
+                                  b.block_tag_idents ->
+                          (* cljs annotation bullet is a colored pin, not a
+                             filled dot *)
+                          let color =
+                            match b.Model.block_hl_color with
+                            | Some "yellow" ->
+                                "var(--ls-highlight-color-yellow, #fef2a4)"
+                            | Some "red" ->
+                                "var(--ls-highlight-color-red, #fdd8d8)"
+                            | Some "pink" ->
+                                "var(--ls-highlight-color-pink, #f9d8ec)"
+                            | Some "green" ->
+                                "var(--ls-highlight-color-green, #ccebd7)"
+                            | Some "blue" ->
+                                "var(--ls-highlight-color-blue, #cee7fe)"
+                            | Some "purple" ->
+                                "var(--ls-highlight-color-purple, #eddbf9)"
+                            | Some "gray" ->
+                                "var(--ls-highlight-color-gray, #e8e8e8)"
+                            | Some c -> c
+                            | None -> Ui_components.block_bullet_color
+                          in
+                          icon ~key:("pin-" ^ uuid) ~name:(`app "pin")
+                            ~size:`sm ~foreground:color
+                            ~data_attrs:[ ("data-blockid", uuid) ] []
+                      | None ->
+                          Ui_parts.string_prop Lui_protocol.StyleClass
+                            ~value:(reactive (fun selection ->
+                              if S.is_selected_in_view ~scope uuid selection then
+                                "selected bullet"
+                              else "bullet") (S.selection_sig ()))
+                            (Ui_components.block_bullet ~key:("b-" ^ uuid)
+                               ~opacity:(reactive (fun collapsed _ ->
+                                 if not collapsed && Settings_state.document_mode () then 0. else 0.8)
+                                 cs (Signal.value (Settings_state.state ())))
+                               ~data_attrs:
+                                 [ ("data-blockid", uuid) ]
+                         ()))
+                ]))
+  in
+  row ~key:("ctrlw-" ^ uuid) ~height:24 ~cross:`center
+    ~style_class:"block-control-wrap"
+    ~data_attrs:
+      (heading_attrs
+      @ [ ( "style"
+          , "position:relative"
+            ^
+            match block_heading_lvl b with
+            | Some 1 -> ";top:1rem"
+            | Some 2 -> ";top:0.625rem"
+            | _ -> "" )
+        ])
+    [ collapse_control
+    ; (if Ui_services.env_native_block_controls () && not order_list then
+         bullet_control
+       else
+         row ~key:("blw-" ^ uuid) ~style_class:"bullet-link-wrap" ~cross:`center
+           ~margin_left:(if order_list then -3 else 0)
+           ~foreground:"var(--ls-primary-text-color)"
+           ~data_attrs:
+             [ ( "style"
+               , "display:inline-flex;align-items:center;line-height:1;\
+                  vertical-align:middle" )
+             ]
+           [ bullet_control ])
     ]
     ctx parent
 
@@ -534,68 +548,92 @@ let content_el ?highlight ~scope ~editable uuid (b : Model.block) : t =
        match b.Model.block_hl_color with
        | Some c -> [ ("data-hl-color", c) ]
        | None -> [])
-    [ row ~key:("bci-" ^ uuid)
-         ~main:`space_between
-        [ Ui_components.with_props
-            [ Ui_components.Prop.flex_wrap `wrap ]
-            (row ~key:("bh-" ^ uuid) ~style_class:"block-head-wrap"
-               ~main:`space_between ~cross:`center ~grow:1.
-               ~data_attrs:[ ("style", "width:100%") ]
-            (if b.Model.block_is_query && not (Ui_services.env_publishing ()) then [ Query_builder.block_el uuid b ]
-             else
-               match Render.title_outer_kind b with
-               | Some `block ->
-                   [ column ~key:("bt-" ^ uuid) ~grow:1. ~min_width:0 ~cross:`stretch
-                       (Render.title_block ~self:uuid ~annot:true ?highlight
-                          ~editable
-                          ~resolved:(S.title_for uuid b.block_title) b) ]
-               | Some `flex ->
-                   [ row ~key:("bt-" ^ uuid) ~grow:1.
-                       (Render.title_block ~self:uuid ~annot:true ?highlight
-                          ~editable
-                          ~resolved:(S.title_for uuid b.block_title)
-                          b)
-                   ]
-               | Some `inline_flex ->
-                   [ Views_view.query_title_el ~block_uuid:uuid
-                       ~title:
-                         (if String.trim b.Model.block_title = "" then None
-                          else
-                            Some
-                              (row ~key:("bt-" ^ uuid)
-                                 (Render.title_block ~self:uuid ~annot:true
-                                    ?highlight ~editable
-                                    ~resolved:(S.title_for uuid b.block_title)
-                                    b)))
-                   ]
-               | Some `inline ->
-                   [ row ~key:("bt-" ^ uuid)
-                       ~grow:(if block_heading_lvl b <> None then 1. else 0.)
-                       (Render.title_block ~self:uuid ~annot:true ?highlight
-                          ~editable
-                          ~resolved:(S.title_for uuid b.block_title)
-                          b)
-                   ]
-               | None ->
-                   Render.title_block ~self:uuid ~annot:true ?highlight
-                     ~editable ~resolved:(S.title_for uuid b.block_title)
-                     b))       ]
-    ])
+    (let resolved_title = S.title_for uuid b.block_title in
+     let native_plain_title =
+       if Ui_services.env_paints_caret ()
+          && not b.Model.block_is_query
+          && Render.title_outer_kind b = Some `inline
+          && b.Model.block_ls_type <> Some "annotation"
+          && Option.is_none highlight
+       then
+         match Render_inline.plain_text ~allow_newlines:true resolved_title with
+         | Some _ ->
+             Some
+               (Render.title_block ~self:uuid ~annot:true ~editable
+                  ~resolved:resolved_title b)
+         | None -> None
+       else None
+     in
+     match native_plain_title with
+     | Some title -> title
+     | None ->
+         [ row ~key:("bci-" ^ uuid)
+             ~main:`space_between
+             [ Ui_components.with_props
+                 [ Ui_components.Prop.flex_wrap `wrap ]
+                 (row ~key:("bh-" ^ uuid) ~style_class:"block-head-wrap"
+                    ~main:`space_between ~cross:`center ~grow:1.
+                    ~data_attrs:[ ("style", "width:100%") ]
+                    (if b.Model.block_is_query && not (Ui_services.env_publishing ()) then [ Query_builder.block_el uuid b ]
+                     else
+                       match Render.title_outer_kind b with
+                       | Some `block ->
+                           [ column ~key:("bt-" ^ uuid) ~grow:1. ~min_width:0 ~cross:`stretch
+                               (Render.title_block ~self:uuid ~annot:true ?highlight
+                                  ~editable
+                                  ~resolved:resolved_title b) ]
+                       | Some `flex ->
+                           [ row ~key:("bt-" ^ uuid) ~grow:1.
+                               (Render.title_block ~self:uuid ~annot:true ?highlight
+                                  ~editable
+                                  ~resolved:resolved_title
+                                  b)
+                           ]
+                       | Some `inline_flex ->
+                           [ Views_view.query_title_el ~block_uuid:uuid
+                               ~title:
+                                 (if String.trim b.Model.block_title = "" then None
+                                  else
+                                    Some
+                                      (row ~key:("bt-" ^ uuid)
+                                         (Render.title_block ~self:uuid ~annot:true
+                                            ?highlight ~editable
+                                            ~resolved:resolved_title
+                                            b)))
+                           ]
+                       | Some `inline ->
+                           [ row ~key:("bt-" ^ uuid)
+                               ~grow:(if block_heading_lvl b <> None then 1. else 0.)
+                               (Render.title_block ~self:uuid ~annot:true ?highlight
+                                  ~editable
+                                  ~resolved:resolved_title
+                                  b)
+                           ]
+                       | None ->
+                           Render.title_block ~self:uuid ~annot:true ?highlight
+                             ~editable ~resolved:resolved_title
+                             b))       ]
+         ]))
 
 let editor_el ?(cls = "") uuid scope : t = Editor_surface.mount ~cls uuid scope
 
 let content_wrapper ?highlight ~scope ~editable uuid (b : Model.block) : t =
   (* cljs puts .block-content-wrapper only around display content;
-     the editor replaces it directly under .block-row *)
-  row ~key:("cw-" ^ uuid)
-    ~style_class:"block-content-wrapper" ~grow:1.
-    ~data_attrs:[ ("style", "user-select:text;overflow-x:visible") ]
-    [ Jump_state.target ~enabled:editable ~key:"content"
-        ~owner:(Jump_state.owner ~scope ~container:uuid)
-        ~activate:(fun () -> Editor_actions.enter_edit ~scope uuid (-1))
-        (content_el ?highlight ~scope ~editable uuid b)
-    ; row ~key:("bic-" ^ uuid) ~cross:`center []
-    ]
+     the editor replaces it directly under .block-row. Native hit testing
+     reads data-blockid/data-edit-scope from block-content itself, so the
+     web-only wrapper row is not needed there. *)
+  let target =
+    Jump_state.target ~enabled:editable ~key:"content"
+      ~owner:(Jump_state.owner ~scope ~container:uuid)
+      ~activate:(fun () -> Editor_actions.enter_edit ~scope uuid (-1))
+      (content_el ?highlight ~scope ~editable uuid b)
+  in
+  if Ui_services.env_paints_caret () then target
+  else
+    row ~key:("cw-" ^ uuid)
+      ~style_class:"block-content-wrapper" ~grow:1.
+      ~data_attrs:[ ("style", "user-select:text;overflow-x:visible") ]
+      [ target ]
 
 let content_or_editor ?highlight ~editable ~editing uuid scope (b : Model.block) : t =
   (* cljs unmounts .block-content while editing and removes the editor
@@ -920,57 +958,80 @@ and row_main ?extras ?(flat = false) ~editable ~library scope (b : Model.block) 
       Some (Signal.state (Signal.signal_owner (S.collapse_sig ())) false)
     else None
   in
+  let native_flat_simple =
+    let resolved_title = S.title_for uuid b.Model.block_title in
+    flat && Ui_services.env_paints_caret ()
+    && b.Model.block_display_type = None
+    && b.Model.block_asset_type = None
+    && b.Model.block_heading = None
+    && b.Model.block_bg_color = None
+    && b.Model.block_hl_type = None
+    && b.Model.block_ls_type <> Some "annotation"
+    && not b.Model.block_is_query
+    && not (Render.is_cards_block b)
+    && Render.title_outer_kind b = Some `inline
+    && Render_inline.plain_text ~allow_newlines:true resolved_title <> None
+  in
+  let right_items =
+    [ Properties_area.block_right_chips ~scope ~uuid ]
+    @
+    if Comments.is_comments_area b then
+      [ spacer ~key:("tags-" ^ uuid) [] ]
+    else if b.Model.block_tags <> [] then
+      [ tags_el uuid b ]
+    else []
+  in
+  let right_side =
+    if right_items = [] then []
+    else
+      [ row ~key:("br-" ^ key)
+          ~style_class:"ls-block-right"
+          ~gap:4 ~cross:`center
+          ~data_attrs:
+            [ ( "style"
+              , "flex-shrink:0;\
+                 position:relative;\
+                 align-self:flex-start" )
+            ]
+          right_items ]
+  in
+  let block_line =
+    row ~key:("row-" ^ key)
+      ~style_class:"block-row"
+      ~grow:1. ~gap:4 ~cross:`center
+      ~min_width:0
+      ([ Properties_area.block_left_chips ~scope ~uuid ~page_title:false
+       ; (if Comments.is_comments_area b then
+            Comments.area_view uuid b
+          else
+            content_or_editor ~editable ~editing uuid
+              scope b)
+       ]
+      @ (match extras with None -> []
+         | Some extras -> Option.to_list (extras.right_of_block b))
+      @ right_side)
+  in
+  let content_cell =
+    Ui_components.with_props
+      [ Ui_components.Prop.padding_right 4 ]
+      (if native_flat_simple then block_line
+       else
+         column ~key:("cei-" ^ key)
+           ~style_class:"block-content-or-editor-inner"
+           ~grow:1. ~min_width:0
+           [ block_line ])
+  in
   let content =
-    [ content_wrap key b
-        [ Ui_components.with_props
-            [ Ui_components.Prop.padding_right 4 ]
-            (column ~key:("cei-" ^ key)
-            ~style_class:"block-content-or-editor-inner"
-            ~grow:1. ~min_width:0
-            [ row ~key:("row-" ^ key)
-                ~style_class:"block-row"
-                ~grow:1. ~gap:4 ~cross:`center
-                ~min_width:0
-                ([ Properties_area.block_left_chips ~scope ~uuid ~page_title:false
-                ; (if Comments.is_comments_area b then
-                     Comments.area_view uuid b
-                   else
-                     content_or_editor ~editable ~editing uuid
-                       scope b)
-                ] @ (match extras with None -> []
-                     | Some extras -> Option.to_list (extras.right_of_block b))
-                @ [ row ~key:("br-" ^ key)
-                    ~style_class:"ls-block-right"
-                    ~gap:4 ~cross:`center
-                    ~data_attrs:
-                      [ ( "style"
-                        , "flex-shrink:0;\
-                           position:relative;\
-                           align-self:flex-start" )
-                      ]
-                    [ (* cljs .ls-block-right order:
-                         positioned-properties
-                         :block-right (priority pill)
-                         then tag chips *)
-                      Properties_area.block_right_chips ~scope
-                        ~uuid
-                    ; (* a comments area's tag chips stay
-                         hidden — the area view already
-                         announces itself *)
-                      if Comments.is_comments_area b then
-                        spacer ~key:("tags-" ^ uuid) []
-                      else tags_el uuid b
-                    ]
-                ])
-            ])
-        ]
-    ; (* cljs .flex.flex-col.w-full inner column:
-         .positioned-properties.block-below pills sit
-         below the content-or-editor cell, before the
-         reactions and the .ls-block-content-indent
-         properties area *)
-      Properties_area.block_below_pills ~scope ~uuid
-    ] in
+    (if native_flat_simple then [ content_cell ]
+     else [ content_wrap key b [ content_cell ] ])
+    @
+    (* cljs .flex.flex-col.w-full inner column:
+       .positioned-properties.block-below pills sit
+       below the content-or-editor cell, before the
+       reactions and the .ls-block-content-indent
+       properties area *)
+    [ Properties_area.block_below_pills ~scope ~uuid ]
+  in
   let content =
     (* The flat native outliner lays these siblings out in its content column. *)
     if flat && Ui_services.env_paints_caret () then content
@@ -978,8 +1039,9 @@ and row_main ?extras ?(flat = false) ~editable ~library scope (b : Model.block) 
       [row ~key:("bmc-" ^ key) ~gap:8
         [column ~key:("col3-" ^ key) ~grow:1. ~min_width:0 content]]] in
   let reactions = match b.Model.block_db_id with
-    | None -> Logseq_el.nothing
-    | Some _ -> Comments_view.reactions_el uuid in
+    | None -> []
+    | Some _ -> [ Comments_view.reactions_el uuid ]
+  in
   (* data-has-heading feeds block.css selectors — rides ~data_attrs *)
   (row ~key:("main-" ^ key)
       ~style_class:"block-main-container" ~gap:4 ~min_height:24
@@ -995,7 +1057,7 @@ and row_main ?extras ?(flat = false) ~editable ~library scope (b : Model.block) 
             | None -> []))
         [ control_wrap ?hover:row_hover ~editing ~scope ~collapse_scope:scope ~library uuid b
         ; column ~key:("col-" ^ key) ~grow:1. ~min_width:0
-            (content @ [reactions])
+            (content @ reactions)
         ])
     ctx parent
 
@@ -1134,8 +1196,8 @@ and row_sig ?extras ?depth_signal ?(flat = false) ~depth ~editable ~library ~vir
               @ (match extras with None -> []
                  | Some extras -> Option.to_list (extras.below_block b)))) bs)
     ]
-      @ [ (if flat then Logseq_el.nothing
-           else row_children ?extras ~depth ~editable ~library ~virtualize scope bs) ]
+      @ (if flat then []
+         else [ row_children ?extras ~depth ~editable ~library ~virtualize scope bs ])
       @ row_drop_indicators ~scope
           (Option.value b0.Model.block_uuid ~default:"")))))))
     ctx parent
