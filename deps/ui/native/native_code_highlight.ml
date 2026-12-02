@@ -311,9 +311,9 @@ let go_predeclared_ink = function
   | "error" | "float32" | "float64" | "int" | "int8" | "int16" | "int32"
   | "int64" | "rune" | "string" | "uint" | "uint8" | "uint16" | "uint32"
   | "uint64" | "uintptr" -> Some "keyword"
-  | "append" | "cap" | "close" | "complex" | "copy" | "delete" | "imag"
-  | "iota" | "len" | "make" | "new" | "panic" | "print" | "println"
-  | "real" | "recover" -> Some "atom"
+  | "append" | "cap" | "close" | "complex" | "copy" | "delete" | "false"
+  | "imag" | "iota" | "len" | "make" | "new" | "nil" | "panic" | "print"
+  | "println" | "real" | "recover" | "true" -> Some "atom"
   | _ -> None
 
 let go_special_builtins tree text ~start ~first ~last ~add =

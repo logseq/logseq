@@ -15502,6 +15502,8 @@ let () =
      Done:\n\
        goto len\n\
      len:\n\
+       goto nil\n\
+     nil:\n\
        return len(append(values, minimum(values)))\n\
      }" in
   let expected = ["Record", "variable"; "Name", "variable"; "string", "keyword";
@@ -15512,7 +15514,7 @@ let () =
                   "\"Outer\"", "string"; "make", "atom"; "int", "keyword";
                   "new", "atom"; "Outer", "variable"; "Outer", "variable";
                   "Outer", "variable"; "Done", "variable"; "Done", "variable";
-                  "len", "atom"; "len", "atom";
+                  "len", "atom"; "len", "atom"; "nil", "atom"; "nil", "atom";
                   "len", "atom"; "append", "atom";
                   "minimum", "variable"] in
   List.iter (fun (language, source) ->
