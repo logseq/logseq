@@ -2849,7 +2849,7 @@ let () =
   let dom_target node =
     if node > 0 then !Platform.event_target_of node else None
   in
-  let emit_dom name node fields =
+  let dom_event_body node fields =
     let fields =
       match dom_target node with
       | Some target ->
@@ -2859,7 +2859,10 @@ let () =
           fields @ [ ("target", Js.Json.stringify target) ]
       | None -> fields
     in
-    let body = dom_payload node fields in
+    dom_payload node fields
+  in
+  let emit_dom name node fields =
+    let body = dom_event_body node fields in
     dbg "dom %s node=%d %s" name node body;
     Native_embed.platform_event (name ^ "\n" ^ body)
   in
@@ -3328,10 +3331,11 @@ let () =
      | Some direction when not recording ->
          if down && not repeat then apply_content_zoom direction
      | _ ->
-    dbg "dom key down=%b key=%s target=%d identifier=%s" down (dom_key scancode) target
+    let key_name = dom_key scancode in
+    dbg "dom key down=%b key=%s target=%d identifier=%s" down key_name target
       (Option.value (Lui_store.string_prop store target "accessibility-identifier") ~default:"-");
     let fields =
-      [ ("key", jstr (dom_key scancode))
+      [ ("key", jstr key_name)
       ; ("code", jstr (dom_code scancode))
       ; ("repeat", jbool repeat) ]
       @ (match dom_keychar ~shift:mods.Input.shift scancode with
@@ -3339,13 +3343,23 @@ let () =
          | None -> [])
       @ mods_fields mods
     in
+    let clipboard_shortcut =
+      down && not recording && not repeat && primary_shortcut
+      && not (mods.Input.alt || mods.Input.shift)
+    in
+    (* A bound copy/cut command may already claim the clipboard on keydown.
+       A second Wayland selection write with its serial can lose the offer. *)
+    let check_clipboard_keydown =
+      clipboard_shortcut && (key_name = "c" || key_name = "x")
+      && Native_window.is_wayland ()
+    in
     begin
-      if down && not recording && target <> 0
+      let prevented = if down && not recording && target <> 0
          && Lui_store.kind store target = "extension:logseq-editor"
       then begin
-        dbg "editor key %s" (dom_key scancode);
+        dbg "editor key %s" key_name;
         let values = String.concat ""
-          [ "{\"key\":"; jstr (dom_key scancode)
+          [ "{\"key\":"; jstr key_name
           ; ",\"shift\":"; jbool (mods.Input.shift)
           ; ",\"alt\":"; jbool (mods.Input.alt)
           ; ",\"meta\":"; jbool (mods.Input.meta)
@@ -3353,26 +3367,32 @@ let () =
           ; ",\"repeat\":"; jbool repeat; "}" ] in
         apply_patches
           (Native_embed.keyboard_event target (dom_payload target fields) values);
-        if before_default then on_component_input ()
+        if before_default then on_component_input ();
+        false
       end
-      else if before_default then begin
+      else if before_default || check_clipboard_keydown then begin
+        let body =
+          if before_default then dom_payload target fields
+          else dom_event_body target fields in
         let prevented, patches =
           Native_embed.document_event (if down then "keydown" else "keyup")
-            (dom_payload target fields)
+            body
         in
         apply_patches patches;
-        if prevented then on_component_input ()
+        if before_default && prevented then on_component_input ();
+        prevented
       end
-      else emit_dom (if down then "keydown" else "keyup") target fields;
+      else begin
+        emit_dom (if down then "keydown" else "keyup") target fields;
+        false
+      end in
       (* browsers dispatch copy/cut/paste as their own dom events on
          mod+c/x/v — the document clipboard listeners (on_copy/on_cut/
          on_paste) hang off those, not the keydown; a paste event
          carries the OS clipboard as clipboardData.text like the
          browser's *)
-      if down && not recording && (not repeat) && primary_shortcut
-         && not (mods.Input.alt || mods.Input.shift)
-      then
-        (match dom_key scancode with
+      if clipboard_shortcut && not prevented then
+        (match key_name with
          | "c" -> emit_dom "copy" target []
          | "x" -> emit_dom "cut" target []
          | "v" ->

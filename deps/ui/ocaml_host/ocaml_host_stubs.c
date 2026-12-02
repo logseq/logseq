@@ -5881,13 +5881,13 @@ CAMLprim value logseq_native_open_confirmed_clipboard_file(value path_v) {
   CAMLreturn(Val_none);
 }
 
-#ifdef __linux__
 CAMLprim value logseq_native_wayland_video(value unit) {
   (void)unit;
   const char *driver = SDL_GetCurrentVideoDriver();
   return Val_bool(driver && strcmp(driver, "wayland") == 0);
 }
 
+#ifdef __linux__
 CAMLprim value logseq_native_clipboard_read_text_sdl(value unit) {
   CAMLparam1(unit);
   CAMLlocal1(text_v);
