@@ -15857,6 +15857,37 @@ let () =
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
+  let rust = {|// 😀 mut in a comment
+pub fn bump(mut n: i32, out: &mut i32) {
+    let mut total = n;
+    let mut
+        step = 1;
+    let
+        mut offset = 2;
+    let mut (left, right) = (1, 2);
+    let ptr: *mut i32 = out;
+    let text = "mut";
+    *out = total + step + offset + left + right;
+}|} in
+  let expected = ["comment"; "keyword"; "variable"; "variable"; "keyword";
+                  "def"; "variable"; "def"; "variable"; "string"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          match String.sub source span.first (span.last - span.first) with
+          | "mut" | "pub" | "// 😀 mut in a comment" | {|"mut"|} -> Some span.style
+          | _ -> None) in
+    check ("Rust mut foreground in " ^ language) (styles = expected))
+    ["Rust", rust; "Markdown", "```rust\n" ^ rust ^ "\n```"];
+  print_endline "native Rust mut highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
   let rust = {|// 😀 "& | ^ %"
 fn demo(mut x: u8, y: u8) -> u8 {
     let _borrowed = &x;

@@ -217,6 +217,7 @@ let rust_highlighter =
        ; [special variable_name; label_name], "rust-lifetime"
        ; [property_name], "rust-field"
        ; [character], "rust-character"
+       ; [modifier], "rust-modifier"
        ; [operator], "rust-operator"
        ; [macro_name], "rust-macro" ])
 
@@ -281,6 +282,26 @@ let rust_definition_keyword_at tree ~line_start start =
             | _ -> None)
        | _ -> None)
   | _ -> None
+
+let rust_mut_binding_ink text last =
+  (* Web treats mut as part of the binding keyword only when an ASCII
+     identifier starts after it on the same line. Otherwise mut is the name. *)
+  let length = String.length text in
+  let rec skip_space byte =
+    if byte = length then byte
+    else
+      let scalar = String.get_utf_8_uchar text byte in
+      let codepoint = Uchar.to_int (Uchar.utf_decode_uchar scalar) in
+      if codepoint <> 0x0a && codepoint <> 0x0d
+         && Codemirror_unicode.Utf16.is_ecmascript_whitespace codepoint
+      then skip_space (byte + Uchar.utf_decode_length scalar)
+      else byte
+  in
+  let next = skip_space last in
+  if next > last && next < length
+     && (match text.[next] with 'A' .. 'Z' | 'a' .. 'z' | '_' -> true | _ -> false)
+  then "keyword"
+  else "def"
 
 let rust_reference_ink style token =
   match token with
@@ -524,6 +545,12 @@ let spans tree text =
           add (if web_rust_character (String.sub text first (last - first))
                then "string-2" else "string")
       | "meta rust-character" -> add "meta string"
+      | "rust-modifier" ->
+          add (if last - first = 3 && String.sub text first 3 = "mut" then
+                 if rust_definition_keyword_at tree ~line_start:start_of_line start = Some "let"
+                 then rust_mut_binding_ink text last else "variable"
+               else "keyword")
+      | "meta rust-modifier" -> add "meta keyword"
       | "rust-lifetime" ->
           (* Web skips the apostrophe and tokenizes the name as Rust code. *)
           let first = if text.[first] = '\'' then first + 1 else first in
