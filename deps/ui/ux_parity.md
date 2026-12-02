@@ -1336,6 +1336,16 @@ records the supplied acceptance, not a new browser or native visual check.
 Auth/RTC, Electron-native interactions and exhaustive menu permutations
 remain untested; the acceptance does not claim those surfaces.
 
+### Native search input selection
+
+Signed macOS Cocoa and Metal now match Chromium Web's selected search text.
+Both renderers change the light selection fill from `#e4f2ff` to `#e2e2e2`
+and its text from `#433f38` to `#171717`. The dark fill changes from
+`#338fff` to `#08404f` with text at `#a4b5b6`. Command+A, Left Arrow
+to clear the selection, and typing over the selection passed in both themes.
+Search group header geometry, including count and Show more placement, also
+matched current Web in this pass.
+
 ## 1. Intentional / out of scope
 
 | Surface | Difference / scope |

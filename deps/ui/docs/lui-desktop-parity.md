@@ -783,6 +783,7 @@ Uncertain or caveated:
 
 - Property value commit/display feedback is confusing in both apps; the value eventually appeared, but the exact commit timing/gesture needs product-level UX review. Named property picker anchoring is fixed in this branch: native waits for asynchronous block measurement before choosing the picker position, so priority/status pickers open below the block like web instead of falling back to a centered modal. Real macOS validation passed for anchored priority selection and preserved the generic centered Add Property dialog.
 - Search palette footer text may differ because tips are randomized per mount; do not treat the original footer-text difference as a defect without a controlled comparison.
+- The sampled dark Chromium master search row applies 0.6 opacity to the whole row. Current Web and native render the row at full opacity. The search selection color comparison uses current Web's rendered colors.
 - `Copy page URL` remains desktop-only and copies the internal graph/page URL rather than a published public URL.
 - Quick-add focus/draft edge case after closing Help while quick add was open remains low-confidence and convoluted.
 - The web run exposed a separate modal-close regression: after closing quick add with Escape, an inert/invisible layer appeared to intercept sidebar clicks until reload. This is a web issue, not a native parity gap.
