@@ -847,6 +847,7 @@ let configured_query ~(page : Model.page) query : t =
     else None in
   let hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
   let caret_hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
+  let disclosure_focused = Signal.state ctx.Lui_ui.ui_scheduler false in
   let collapse_timer = ref None in
   let clear_collapse_timer () =
     match !collapse_timer with
@@ -877,15 +878,19 @@ let configured_query ~(page : Model.page) query : t =
       end;
     Runtime.flush ()
   in
-  let title = match W.get query "title", W.get query "title-key" with
+  let title, title_label = match W.get query "title", W.get query "title-key" with
     | _, Some (W.Keyword key) ->
-        let label = text ~value:(I.t key) [] in
+        let label = I.t key in
+        let title = text ~value:label [] in
         (match W.map_get_string query "title-icon" with
-        | Some name -> row ~cross:`center ~gap:4 [Icons.icon name; label]
-        | None -> label)
-    | Some (W.String title), _ -> row ~flex_wrap:`wrap (Render_inline.parse title)
-    | Some (W.Array _ as title), _ -> column ~gap:0 (hiccup_els inst title)
-    | _ -> text ~value:(I.t "block/untitled-query") [] in
+         | Some name -> row ~cross:`center ~gap:4 [Icons.icon name; title]
+         | None -> title), Some label
+    | Some (W.String title), _ ->
+        row ~flex_wrap:`wrap (Render_inline.parse title), Some title
+    | Some (W.Array _ as title), _ -> column ~gap:0 (hiccup_els inst title), None
+    | _ ->
+        let label = I.t "block/untitled-query" in
+        text ~value:label [], Some label in
   V.update inst (fun s -> {s with V.qsrc=Edn.to_string query;is_advanced=true;
     display_type=(if W.get query "table-view?"=Some (W.Bool true) then "table" else "list");
     group_by=None});
@@ -935,25 +940,30 @@ let configured_query ~(page : Model.page) query : t =
     Runtime.flush ()
   in
   let caret =
-    Ui_components.with_props
-      [ Ui_components.Prop.cursor `pointer
-      ; Ui_components.Prop.opacity 0.5
-      ; Ui_components.Prop.hover_opacity 1. ]
-      (Ui_parts.pressable ~on_press
-         (Ui_components.foldable_control
-            ~on_pointer_enter:(set_hover caret_hovered true)
-            ~on_pointer_leave:(set_hover caret_hovered false)
-            [ Ui_parts.float_prop Lui_protocol.Opacity
-                ~value:(reactive
-                   (fun heading caret collapsed ->
-                     if heading || caret || collapsed then 1. else 0.)
-                   (Signal.value hovered) (Signal.value caret_hovered) collapsed_sig)
-                (box ~key:"ch" [ arrow ]) ]))
+    Ui_components.with_props [ Ui_components.Prop.opacity 0.5 ]
+      (button ~key:"query-disclosure" ~variant:`ghost ~text:"" ?label:title_label
+         ~style:(Slot_style.make ~cursor:`pointer ~hover_opacity:1.
+                   ~hover_background:"transparent"
+                   ~focus_shadow:"inset 0 0 0 2px var(--ls-primary-text-color)" ())
+         ~foreground:"var(--ls-primary-text-color)"
+         ~style_class:"ls-foldable-title-control block-control"
+         ~width:22 ~height:22 ~padding:2 ~margin_top:1 ~margin_left:(-27)
+         ~on_press:toggle_collapsed
+         ~on_pointer_enter:(set_hover caret_hovered true)
+         ~on_pointer_leave:(set_hover caret_hovered false)
+         [ Ui_parts.float_prop Lui_protocol.Opacity
+             ~value:(reactive
+                (fun heading caret focused collapsed ->
+                  if heading || caret || focused || collapsed then 1. else 0.)
+                (Signal.value hovered) (Signal.value caret_hovered)
+                (Signal.value disclosure_focused) collapsed_sig)
+             (box ~key:"ch" [ arrow ]) ])
   in
   let header =
     row ~style_class:"ls-foldable-title content" ~cross:`center ~gap:4
       ~on_pointer_enter:(set_hover hovered true)
       ~on_pointer_leave:(set_hover hovered false)
+      ~on_focus_within:(fun focused -> set_hover disclosure_focused focused ())
       (* The gutter sits outside the heading hit area on native. Keep the
          press targets as siblings so a web click only toggles once. *)
       [ caret
