@@ -4,6 +4,11 @@
    atoms: *db-sync-client, client-ops sqlite conns, repo->pending-local-tx-count
    is in Worker_state. *)
 
+type graph_access = { run : 'a. (unit -> 'a) -> 'a }
+
+let graph_access = ref { run = (fun f -> f ()) }
+let with_graph_access f = (!graph_access).run f
+
 (* cljs frontend.worker.sync client state — ensure-client-state! *)
 type reconnect_state =
   { mutable attempt : int

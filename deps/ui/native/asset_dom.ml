@@ -413,8 +413,27 @@ let pick_files () =
     if Editor_actions.asset_upload_current upload then upload_files ~upload files))
     (Editor_actions.capture_asset_upload ())
 
-let on_asset_write_finish ~repo':_ ~asset_id:_ = ()
-let retry_pending () = ()
+let pending_assets : ((string * string), (unit -> unit) list) Hashtbl.t =
+  Hashtbl.create 8
+
+let on_asset_write_finish ~repo' ~asset_id =
+  let key = repo', asset_id in
+  let listeners = Hashtbl.find_opt pending_assets key in
+  Hashtbl.remove pending_assets key;
+  Option.iter (List.iter (fun ready -> ready ())) listeners
+
+let request_asset_download repo uuid =
+  ignore
+    (Runtime.invoke2 "thread-api/db-sync-request-asset-download"
+       (Wire.String repo) (Wire.String uuid)
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("Could not request asset download", error);
+          Js.Promise.resolve Wire.Nil))
+
+let retry_pending () =
+  let repo = Runtime.repo () in
+  Hashtbl.iter (fun (owner, uuid) _ ->
+    if owner = repo then request_asset_download repo uuid) pending_assets
 
 let asset_source file =
   Platform.resource_url (Asset_store.asset_path (Runtime.repo ()) file)
@@ -1023,7 +1042,7 @@ let open_image_lightbox ~numbering ~selector ~clicked ~source ~alt =
 
 (* minimal asset render — the asset extension tag carries the block
    uuid + stored file path so the Swift renderer can resolve it *)
-let block_view uuid (b : Model.block) : Lui_elements.t =
+let block_view_content uuid (b : Model.block) : Lui_elements.t =
  Lui_elements.custom (fun context parent ->
   let ext = Option.value b.Model.block_asset_type ~default:"" in
   let is_pdf = ext = "pdf" in
@@ -1109,6 +1128,31 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
          else if video_extension ext then
            media_player ~uuid ~source ~label:file ~is_video:true b
          else Lui_elements.text ~value:file []) ]))
+
+let block_view uuid (b : Model.block) : Lui_elements.t =
+  let content = block_view_content uuid b in
+  match b.block_asset_type, b.block_asset_url with
+  | Some ext, (None | Some "") when ext <> "" ->
+      Lui_elements.scoped (fun ctx ->
+        let repo = Runtime.repo () in
+        if repo = "" || Sys.file_exists (Asset_store.asset_path repo (uuid ^ "." ^ ext))
+        then content
+        else
+          let ready = Signal.state ctx.ui_scheduler false in
+          let listener () = Runtime.signal_set ready true in
+          let key = repo, uuid in
+          let existing = Option.value (Hashtbl.find_opt pending_assets key) ~default:[] in
+          Hashtbl.replace pending_assets key (listener :: existing);
+          Signal.on_dispose ctx.ui_scope (fun () ->
+            match Hashtbl.find_opt pending_assets key with
+            | None -> ()
+            | Some listeners ->
+                match List.filter (fun f -> f != listener) listeners with
+                | [] -> Hashtbl.remove pending_assets key
+                | remaining -> Hashtbl.replace pending_assets key remaining);
+          if existing = [] then request_asset_download repo uuid;
+          Lui_elements.if_ ~test:(Signal.value ready) content)
+  | _ -> content
 
 let content_view = block_view
 

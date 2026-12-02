@@ -316,7 +316,7 @@ let set_graph_sync_metadata repo graph_id graph_e2ee =
                [ Wire.Keyword "db/ident"
                , Wire.Keyword "logseq.kv/graph-rtc-e2ee?"
                ; Wire.Keyword "kv/value", Wire.Bool graph_e2ee ] ]
-           [ ("outliner-op", Keyword "set-kvs") ])
+           [ ("persist-op?", Bool false) ])
   | None -> ()
 
 let ensure_client_graph_uuid repo graph_id =
@@ -414,7 +414,8 @@ let create_remote_graph_aux repo ~graph_e2ee ~graph_ready_for_use
            | Some v -> v
            | None -> Wire.Bool graph_e2ee)
       in
-      ignore (persist_upload_graph_identity repo graph_id graph_e2ee');
+      Sync_state.with_graph_access (fun () ->
+          ignore (persist_upload_graph_identity repo graph_id graph_e2ee'));
       Db_worker_effect.pure
         (Wire.Map
            [ Wire.Keyword "graph-id", Wire.String graph_id

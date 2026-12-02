@@ -2752,7 +2752,8 @@ let apply_remote_txs repo (client : Sync_state.client)
   Db_worker_effect.catch
     (Db_worker_effect.bind (Db_worker_effect.pure ()) (fun () ->
          Db_worker_effect.pure
-           (apply_remote_txs_once repo client remote_txs)))
+           (Sync_state.with_graph_access (fun () ->
+                apply_remote_txs_once repo client remote_txs))))
     (fun error ->
        let local_txs = pending_tx_rows repo () in
        Worker_log.error "db-sync/apply-remote-txs-failed"

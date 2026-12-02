@@ -12,6 +12,20 @@ module E = Db_worker_effect
 let invoke_mu = Mutex.create ()
 let invoke_available = Condition.create ()
 let invoke_busy = ref false
+let graph_access_mu = Mutex.create ()
+let graph_access_owner = Atomic.make None
+
+(* Native RTC continuations run on socket and HTTP threads. Keep their
+   synchronous graph mutations exclusive with the synchronous part of
+   worker invokes. Release this lock before waiting for an effect. *)
+let with_graph_access f =
+  let owner = Some (Thread.id (Thread.self ())) in
+  if Atomic.get graph_access_owner = owner then f ()
+  else
+    Mutex.protect graph_access_mu (fun () ->
+        Atomic.set graph_access_owner owner;
+        Fun.protect ~finally:(fun () -> Atomic.set graph_access_owner None) f)
+
 let last_activity = ref (Time.monotonic_now ())
 let released_major_words = ref (Gc.quick_stat ()).major_words
 
@@ -57,7 +71,7 @@ let serialize (f : 'a -> 'b E.t) : 'a -> 'b E.t =
     invoke_busy := true;
     Mutex.unlock invoke_mu;
     match
-      (try `Task (f arg) with exn -> `Err exn)
+      (try `Task (with_graph_access (fun () -> f arg)) with exn -> `Err exn)
     with
     | `Task task ->
         E.finally task (fun () -> finish_invocation (); E.pure ())
@@ -73,13 +87,17 @@ let with_download_lock run =
     try
       (try Unix.lockf fd Unix.F_TLOCK 1 with
        | Unix.Unix_error ((Unix.EACCES | Unix.EAGAIN), _, _) ->
-           failwith "A graph download is already in progress");
+           raise (Dispatcher.Exn_info
+             ("A graph download is already in progress",
+              [ Wire.Keyword "code", Wire.Keyword "graph-download-in-progress"
+              ; Wire.Keyword "status", Wire.Int 409 ])));
       run ()
     with error -> E.error error
   in
   E.finally task (fun () -> Unix.close fd; E.pure ())
 
 let () =
+  Sync_state.graph_access := { run = with_graph_access };
   (* parse_argv expects JS argv ([runtime, script, ...args]); native
      argv only has the executable name, so pad one slot. *)
   Db_worker_node.argv_fn :=

@@ -599,7 +599,13 @@ let retry_asset_upload repo : unit Db_worker_effect.t =
 let rehydrate_large_titles_from_db repo graph_id =
   Sync_apply.rehydrate_large_titles_from_db repo graph_id
 
-let upload_graph repo = Sync_upload.upload_graph repo
+let upload_graph repo =
+  Db_worker_effect.catch (Sync_upload.upload_graph repo) (fun error ->
+      Sync_upload.update_upload_progress
+        (Wire.Map
+           [ Wire.Keyword "sub-type", Wire.Keyword "upload-completed"
+           ; Wire.Keyword "message", Wire.String "Graph upload failed" ]);
+      Db_worker_effect.error error)
 let create_remote_graph repo ~graph_e2ee ~graph_ready_for_use =
   Sync_upload.create_remote_graph repo ~graph_e2ee ~graph_ready_for_use
 

@@ -240,10 +240,11 @@ let upload_remote_asset repo graph_id asset_uuid asset_type checksum
          notify_asset_progress repo asset_id "upload" 0 total;
          (* Transit ciphertext is Unicode text. Raw asset bytes stay on
             the byte transport so values above 127 are not UTF-8-encoded. *)
-         upload_asset_payload ~url:put_url ~asset_type:at ~checksum:cs ~size ~payload ~text_payload
-         >>= fun () ->
-         notify_asset_progress repo asset_id "upload" total total;
-         Db_worker_effect.pure ())
+         Db_worker_effect.finally
+           (upload_asset_payload ~url:put_url ~asset_type:at ~checksum:cs ~size ~payload ~text_payload)
+           (fun () ->
+             notify_asset_progress repo asset_id "upload" 0 0;
+             Db_worker_effect.pure ()))
         (fun e ->
            match e with
            | Dispatcher.Exn_info (_, kvs)
@@ -362,24 +363,25 @@ let process_asset_op repo graph_id (asset_op : Wire.t)
              Db_worker_effect.catch
                (!upload_remote_asset_fn repo (Some graph_id) asset_uuid (Some at) (Some cs)
                 >>= fun () ->
-                (match entity (Conn.db conn)
-                        (Lookup_ref ("block/uuid", Uuid asset_uuid)) with
-                 | Some _ ->
-                     ignore
-                       (!Db_transact.transact_fn conn
-                          [ Wire.Map
-                              [ Wire.Keyword "block/uuid", Wire.Uuid asset_uuid
-                              ; Wire.Keyword "logseq.property.asset/remote-metadata"
-                              , Wire.Map
-                                  [ Wire.Keyword "checksum", Wire.String cs
-                                  ; Wire.Keyword "type", Wire.String at ] ] ]
-                          [ ("persist-op?", Bool true) ])
-                 | None -> ());
-                Sync_client_op.remove_asset_op repo asset_uuid;
-                (match current_client repo with
-                 | Some client -> broadcast_rtc_state client
-                 | None -> ());
-                Db_worker_effect.pure ())
+                Sync_state.with_graph_access (fun () ->
+                    (* RTC may have rebuilt the display while the upload ran. *)
+                    (match Worker_state.datascript_conn repo with
+                     | Some conn when
+                         Option.is_some (entity (Conn.db conn)
+                           (Lookup_ref ("block/uuid", Uuid asset_uuid))) ->
+                         ignore
+                           (!Db_transact.transact_fn conn
+                              [ Wire.Map
+                                  [ Wire.Keyword "block/uuid", Wire.Uuid asset_uuid
+                                  ; Wire.Keyword "logseq.property.asset/remote-metadata"
+                                  , Wire.Map
+                                      [ Wire.Keyword "checksum", Wire.String cs
+                                      ; Wire.Keyword "type", Wire.String at ] ] ]
+                              [ ("persist-op?", Bool true) ])
+                     | _ -> ());
+                    Sync_client_op.remove_asset_op repo asset_uuid;
+                    Option.iter broadcast_rtc_state (current_client repo);
+                    Db_worker_effect.pure ()))
                (fun e ->
                   match e with
                   | Dispatcher.Exn_info (_, kvs) ->
@@ -498,31 +500,55 @@ let download_remote_asset_impl repo graph_id asset_uuid asset_type
         (graph_aes_key repo >>= fun aes_key ->
          let asset_id = asset_uuid in
          let get_url = asset_url base gid asset_id at in
-         !http_bytes_send_fn
-           { Http_bytes.url = get_url
-           ; method_ = "GET"
-           ; headers = Sync_util.auth_headers ()
-           ; body = None }
-         >>= fun (resp : Http_bytes.response) ->
-         if resp.status < 200 || resp.status >= 300 then
-           raise
-             (err "rtc.exception/download-asset-failed" "download asset failed"
-                ~data:[ (Wire.Keyword "status", Wire.Int resp.status) ]);
-         let total =
-           match header_opt "content-length" resp.headers with
-           | Some s -> Option.value (int_of_string_opt (Unicode.trim s)) ~default:0
-           | None -> 0
-         in
-         notify_asset_progress repo asset_id "download" 0 total;
-         let body = resp.body in
-         notify_asset_progress repo asset_id "download" (String.length body)
-           (if total > 0 then total else String.length body);
-         (match aes_key with
-          | None -> write_asset_bytes repo asset_id at body
-          | Some key ->
-              let untransited = Transit_codec.of_string body in
-              Sync_deps.require "decrypt_bytes" Sync_deps.decrypt_bytes key untransited
-              >>= fun decrypted -> write_asset_bytes repo asset_id at decrypted))
+         Db_worker_effect.finally
+           (Http_bytes.send_stream
+              { Http_bytes.url = get_url
+              ; method_ = "GET"
+              ; headers = Sync_util.auth_headers ()
+              ; body = None }
+              (fun status headers read ->
+                if status < 200 || status >= 300 then
+                  raise
+                    (err "rtc.exception/download-asset-failed" "download asset failed"
+                       ~data:[ Wire.Keyword "status", Wire.Int status ]);
+                let total =
+                  match header_opt "content-encoding" headers, header_opt "content-length" headers with
+                  | (None | Some "identity"), Some length ->
+                      Option.value (int_of_string_opt (Unicode.trim length)) ~default:0
+                  | _ -> 0
+                in
+                let body = Buffer.create 16384 in
+                let last_percent = ref 0 in
+                notify_asset_progress repo asset_id "download" 0 (if total > 0 then total else -1);
+                let rec collect () =
+                  read () >>= function
+                  | None ->
+                      if total > 0 && Buffer.length body <> total then
+                        Db_worker_effect.error (Failure "Incomplete asset download")
+                      else Db_worker_effect.pure (Buffer.contents body)
+                  | Some chunk ->
+                      Buffer.add_string body chunk;
+                      let loaded = Buffer.length body in
+                      if total > 0 then begin
+                        let percent = int_of_float (100. *. float_of_int loaded /. float_of_int total) in
+                        if percent > !last_percent && loaded < total then begin
+                          last_percent := percent;
+                          notify_asset_progress repo asset_id "download" loaded total
+                        end
+                      end;
+                      collect ()
+                in
+                collect ())
+            >>= fun body ->
+            match aes_key with
+            | None -> write_asset_bytes repo asset_id at body
+            | Some key ->
+                let untransited = Transit_codec.of_string body in
+                Sync_deps.require "decrypt_bytes" Sync_deps.decrypt_bytes key untransited
+                >>= fun decrypted -> write_asset_bytes repo asset_id at decrypted)
+           (fun () ->
+             notify_asset_progress repo asset_id "download" 0 0;
+             Db_worker_effect.pure ()))
         (fun e ->
            match e with
            | Dispatcher.Exn_info (_, kvs)
@@ -549,6 +575,41 @@ let download_remote_asset_fn = ref download_remote_asset_impl
 
 let download_remote_asset repo graph_id asset_uuid asset_type =
   !download_remote_asset_fn repo graph_id asset_uuid asset_type
+
+let pending_downloads = Hashtbl.create 16
+
+(* A view request can race the download initiated by RTC replay. Reserve
+   the download before checking storage so both callers share one result. *)
+let download_remote_asset_if_missing repo graph_id asset_uuid asset_type =
+  let key = repo, graph_id, asset_uuid, asset_type in
+  let task, start =
+    Sync_state.with_graph_access (fun () ->
+        match Hashtbl.find_opt pending_downloads key with
+        | Some task -> task, None
+        | None ->
+            let task, resolver = Db_worker_effect.wait () in
+            Hashtbl.add pending_downloads key task;
+            task, Some resolver)
+  in
+  Option.iter (fun resolver ->
+    let download =
+      Db_worker_effect.pure () >>= fun () ->
+      Asset_store.exists ~repo ~name:(asset_file_name asset_uuid asset_type)
+      >>= fun exists ->
+      if exists then Db_worker_effect.pure false
+      else
+        download_remote_asset repo (Some graph_id) asset_uuid (Some asset_type)
+        >>= fun () -> Db_worker_effect.pure true
+    in
+    let download =
+      Db_worker_effect.finally download (fun () ->
+          Sync_state.with_graph_access (fun () -> Hashtbl.remove pending_downloads key);
+          Db_worker_effect.pure ())
+    in
+    Db_worker_effect.on_any download
+      (Db_worker_effect.wakeup resolver) (Db_worker_effect.reject resolver))
+    start;
+  task
 
 let log_request_asset_download_failed repo asset_uuid e =
   Worker_log.error "db-sync/request-asset-download-failed"
@@ -580,31 +641,21 @@ let request_asset_download repo asset_uuid ~current_client ~enqueue_asset_task
                           | Some (String s) -> Some s
                           | _ -> None
                         in
-                        let should_download =
-                          asset_type <> None && asset_type <> Some ""
-                          && Ldb.value ent "logseq.property.asset/remote-metadata"
-                             <> None
-                        in
-                        Db_worker_effect.catch
-                          ((if should_download then
-                              Asset_store.exists ~repo
-                                ~name:
-                                  (asset_file_name asset_uuid
-                                     (Option.get asset_type))
-                              >>= fun exists -> Db_worker_effect.pure (not exists)
-                            else Db_worker_effect.pure false)
-                           >>= fun missing_local ->
-                           (if missing_local then
-                              download_remote_asset repo (Some graph_id)
-                                asset_uuid asset_type
-                              >>= fun () ->
-                              Sync_client_op.remove_asset_op repo asset_uuid;
-                              broadcast_rtc_state client;
-                              Db_worker_effect.pure ()
-                            else Db_worker_effect.pure ()))
-                          (fun e ->
-                             log_request_asset_download_failed repo asset_uuid e;
-                             Db_worker_effect.error e)
+                        (match asset_type with
+                         | Some asset_type when asset_type <> ""
+                             && Ldb.value ent "logseq.property.asset/remote-metadata" <> None ->
+                             Db_worker_effect.catch
+                               (download_remote_asset_if_missing repo graph_id asset_uuid asset_type
+                                >>= fun downloaded ->
+                                if downloaded then begin
+                                  Sync_client_op.remove_asset_op repo asset_uuid;
+                                  broadcast_rtc_state client
+                                end;
+                                Db_worker_effect.pure ())
+                               (fun e ->
+                                  log_request_asset_download_failed repo asset_uuid e;
+                                  Db_worker_effect.error e)
+                         | _ -> Db_worker_effect.pure ())
                     | None -> Db_worker_effect.pure ())
                | None -> Db_worker_effect.pure ())
        | None -> ())
@@ -672,19 +723,10 @@ let download_remote_assets_if_missing_impl repo graph_id candidates :
     match pop () with
     | Some (asset_uuid, asset_type) ->
         Db_worker_effect.catch
-          (Asset_store.exists ~repo
-             ~name:(asset_file_name asset_uuid asset_type)
-           >>= fun exists ->
-           if exists then begin
-             incr skipped_existing;
-             Db_worker_effect.pure ()
-           end
-           else
-             download_remote_asset repo (Some graph_id) asset_uuid
-               (Some asset_type)
-             >>= fun () ->
-             incr downloaded;
-             Db_worker_effect.pure ())
+          (download_remote_asset_if_missing repo graph_id asset_uuid asset_type
+           >>= fun did_download ->
+           if did_download then incr downloaded else incr skipped_existing;
+           Db_worker_effect.pure ())
           (fun e ->
              incr failed;
              log_request_asset_download_failed repo asset_uuid e;

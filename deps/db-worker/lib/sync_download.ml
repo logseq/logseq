@@ -738,6 +738,34 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                               [ Wire.Keyword "repo", Wire.String repo ]))
               in
               stage := "stream-snapshot";
+              let read =
+                let header name =
+                  List.find_map (fun (key, value) ->
+                    if String.lowercase_ascii key = name then Some value else None)
+                    headers
+                in
+                match header "content-encoding",
+                      Option.bind (header "content-length") int_of_string_opt with
+                | (None | Some "identity"), Some total when total > 0 ->
+                    let loaded = ref 0 in
+                    let last_percent = ref 0 in
+                    fun () ->
+                      read () >>= fun chunk ->
+                      Option.iter (fun bytes ->
+                        loaded := !loaded + String.length bytes;
+                        let percent = min 100
+                            (int_of_float (100. *. float_of_int !loaded /. float_of_int total)) in
+                        if percent > !last_percent then begin
+                          last_percent := percent;
+                          rtc_download_log
+                            (Wire.Map
+                               [ Wire.Keyword "sub-type", Wire.Keyword "download-bytes"
+                               ; Wire.Keyword "graph-uuid", Wire.String graph_id
+                               ; Wire.Keyword "percent", Wire.Int percent ])
+                        end) chunk;
+                      Db_worker_effect.pure chunk
+                | _ -> read
+              in
               stream_snapshot_row_batches ~gzip_encoded read 25000
                 (fun rows ->
                    ensure_import () >>= fun import_id ->
@@ -746,7 +774,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
          >>= fun () ->
          rtc_download_log
            (Wire.Map
-              [ Wire.Keyword "sub-type", Wire.Keyword "download-completed"
+              [ Wire.Keyword "sub-type", Wire.Keyword "download-progress"
               ; Wire.Keyword "graph-uuid", Wire.String graph_id
               ; Wire.Keyword "message"
               , Wire.String "Graph snapshot downloaded" ]);
@@ -771,6 +799,10 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
          (* the graph-remote marker just landed: split server/display
             conns now so subsequent remote writes go to the base *)
          Sync_replay.split_off_server_if_remote repo;
+         rtc_download_log
+           (Wire.Map
+              [ Wire.Keyword "sub-type", Wire.Keyword "download-completed"
+              ; Wire.Keyword "graph-uuid", Wire.String graph_id ]);
          Db_worker_effect.pure
            (Wire.Map
               [ Wire.Keyword "repo", Wire.String repo
