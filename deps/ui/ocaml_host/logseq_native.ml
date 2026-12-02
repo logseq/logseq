@@ -5717,19 +5717,21 @@ let () =
     (match input_change with
      | Some id -> Lui_host.note_paint host id; host_req_repaint := true
      | None -> ());
-    (let now = perf_s () in
-     let caret_key = Host_requests.editor_caret_key () in
-     if caret_key <> !caret_last_key then begin
-       caret_last_key := caret_key;
-       caret_blink_on := true;
-       if Option.is_some caret_key then host_req_repaint := true;
-       caret_blink_deadline := now +. 0.5
-     end
-     else if Option.is_some caret_key && now >= !caret_blink_deadline then begin
-       caret_blink_on := not !caret_blink_on;
-       host_req_repaint := true;
-       caret_blink_deadline := now +. 0.5
-     end);
+    let caret_blinked =
+      let now = perf_s () in
+      let caret_key = Host_requests.editor_caret_key () in
+      if caret_key <> !caret_last_key then begin
+        caret_last_key := caret_key;
+        caret_blink_on := true;
+        if Option.is_some caret_key then host_req_repaint := true;
+        caret_blink_deadline := now +. 0.5;
+        false
+      end else if Option.is_some caret_key && now >= !caret_blink_deadline then begin
+        caret_blink_on := not !caret_blink_on;
+        host_req_repaint := true;
+        caret_blink_deadline := now +. 0.5;
+        true
+      end else false in
     let can_present = Native_window.presentable (Sdl.get_window_id !win) in
     let image_dirty = ref false in
     let image_deadline = Host_images.tick images ~now:(perf_s ())
@@ -5756,7 +5758,13 @@ let () =
     let before_paint = if trace_frame then perf_s () else 0. in
     if input_frame_due then begin
       if media_dirty then List.iter (Lui_host.note_paint host) media_ids;
-      paint_frame ();
+      (* The retained scene already contains the body for a caret-only frame. *)
+      if use_cocoa && !frame > 0 && caret_blinked && not ordinary_dirty
+         && Option.is_none input_change && not !image_dirty && not continuous_replay
+         && not (Ui.want_frame ui host) then begin
+        host_req_repaint := false;
+        ignore (renderer_live.Lui_host.render (Lui_host.scene host))
+      end else paint_frame ();
       if presentation.Host_interaction.pending then input_present_retry := true;
       (* A caret blink must not keep the loop in its post-input fast poll. *)
       if ordinary_dirty then last_busy := t0;
