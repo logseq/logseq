@@ -1452,6 +1452,14 @@ opens the menu at (943, 74). Chromium master anchors the three right
 clicks to the full header at (963, 80) and opens the dots menu by left
 click at (1147, 73).
 
+The Contents title row now sits directly inside its button with a 20px
+minimum height. This centers its hit area at y=54–74, matching current
+Web. The previous native row inside the box occupied y=56–72. Right
+clicks at (1010, 54) and (1010, 73) now open the menu at (943, 74),
+matching current Web. They previously reached the outer button and
+opened at (945, 80). The icon and label stay at their original positions,
+and right-clicking outside the title row still anchors to the button.
+
 ## 1. Intentional / out of scope
 
 | Surface | Difference / scope |

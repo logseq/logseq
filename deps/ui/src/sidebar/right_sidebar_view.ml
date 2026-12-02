@@ -214,11 +214,6 @@ let item_title (it : Sidebar_state.item) =
         (icon_els
         @ [ text ~text_overflow:`ellipsis ~value:it.title []
           ])
-  | [], "contents" ->
-      (* cljs: (icon "list-details") + (t :page/contents) — not the
-         English page name, which stays "Contents" in the DB. *)
-      row ~key:"pt-contents" ~cross:`center ~gap:8
-        [ icon_ "list-details"; text ~value:(t "page/contents") [] ]
   | [], "help" ->
       row ~key:"pt-help" ~cross:`center ~gap:8
         [ icon_ "help"; text ~value:it.title [] ]
@@ -322,6 +317,16 @@ let item_drag st (it : Sidebar_state.item) : t =
 
 let item_header st idx (it : Sidebar_state.item) =
   let n = string_of_int idx in
+  let title =
+    let key = "ht-" ^ it.key in
+    match it.breadcrumb, it.kind with
+    | [], "contents" ->
+        (* Center the full title row in the button. Its hit area follows
+           the browser's 20px line box. *)
+        row ~key ~grow:1. ~cross:`center ~gap:8 ~min_height:20
+          [ icon_ "list-details"; text ~value:(t "page/contents") [] ]
+    | _ -> box ~key ~grow:1. [ item_title it ]
+  in
   Ui_components.with_props [Ui_components.Prop.padding_left 8]
     (row ~key:("hd-" ^ it.key) ~main:`space_between ~cross:`center
     ~height:32 ~min_height:32 ~corner_radius:6
@@ -351,8 +356,7 @@ let item_header st idx (it : Sidebar_state.item) =
               Option.iter (Sidebar_state.move_item st it.key) destination
           | _ -> ())
         ~on_press:(fun _ -> Sidebar_state.toggle_collapsed st it.key)
-        [ box ~key:("ht-" ^ it.key) ~grow:1.
-            [ item_title it ] ])
+        [ title ])
     ; row ~key:("ia-" ^ it.key) ~cross:`center
         ~style_class:"item-actions"
         [ Ui_components.icon_button ~key:("more-" ^ it.key) ~variant:`ghost ~size:`icon ~icon:(Icons.name_ref "dots")
