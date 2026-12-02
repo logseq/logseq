@@ -585,7 +585,32 @@ let check_hiccup_title_hit () =
     in
     let stop = Some (start + String.length token) in
     check "The leading caption glyph keeps the trailing boundary of the image above it"
-      (hit image image_rect 570. 92. = stop && hit caption caption_rect 98. 166. = stop))
+      (hit image image_rect 570. 92. = stop && hit caption caption_rect 98. 166. = stop));
+  let image width height = Printf.sprintf
+    {|[:img {:src "https://example.org/audit.png" :width %d :height %d}]|} width height in
+  let token = Printf.sprintf "[:span %s %s]" (image 320 120) (image 160 24) in
+  with_read_title (prefix ^ token ^ " END") (fun store engine title rows ->
+    let row = List.nth rows 1 in
+    let left, right =
+      match List.filter (fun id -> Lui_store.kind store id = "image") (Lui_store.preorder store) with
+      | [left; right] -> left, right
+      | _ -> failwith "Expected two Hiccup images" in
+    let parent = Option.get (Lui_store.parent store left) in
+    let left_rect = Lui_scene.{ x = 96.; y = 34.; w = 320.; h = 120. } in
+    let seam = left_rect.x +. left_rect.w in
+    let right_rect = { left_rect with x = seam; w = 160.; h = 24. } in
+    let row_rect = { left_rect with x = 20.; w = 640. } in
+    let title_rect = { row_rect with y = 10.; h = 144. } in
+    let geometry =
+      [ row, row_rect; parent, { left_rect with w = 480. };
+        left, left_rect; right, right_rect ] in
+    let rect_of id = List.assoc_opt id geometry in
+    let hit node rect x =
+      Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of ~node ~rect ~x ~y:46.
+    in
+    let stop = Some (start + String.length token) in
+    check "Moving right across same-row images preserves the trailing source boundary"
+      (hit left left_rect (seam -. 4.) = stop && hit right right_rect (seam +. 4.) = stop))
 
 let () =
   if Host_platform.is_macos then begin

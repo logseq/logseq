@@ -1176,6 +1176,7 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
       let scale = t.scale () in
       let first_top = ref infinity and last_bottom = ref neg_infinity in
       let hit_row = ref None in
+      let painted_top_at_hit = ref infinity and painted_bottom_at_hit = ref neg_infinity in
       let rec has_visible_text text offset stop =
         offset < stop &&
         let decoded = String.get_utf_8_uchar text offset in
@@ -1187,7 +1188,11 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
           hit_row := Some (top, bottom);
         if visible then begin
           first_top := min !first_top top;
-          last_bottom := max !last_bottom bottom
+          last_bottom := max !last_bottom bottom;
+          if top <= y && y < bottom then begin
+            painted_top_at_hit := min !painted_top_at_hit top;
+            painted_bottom_at_hit := max !painted_bottom_at_hit bottom
+          end
         end
       in
       (* Images also occupy a painted row. Empty text rows only extend
@@ -1212,7 +1217,14 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
               | _ -> ()
             end
         | _ -> ());
-      match !hit_row with
+      (* Neighbors of different heights on the same scanline share its
+         painted extent, so a rightward click cannot go back to the start. *)
+      let row =
+        if !painted_top_at_hit < !painted_bottom_at_hit then
+          Some (!painted_top_at_hit, !painted_bottom_at_hit)
+        else !hit_row
+      in
+      match row with
       | Some (top, bottom) when !first_top < !last_bottom ->
           let middle_y = (!first_top +. !last_bottom) /. 2. in
           middle_y >= bottom || (middle_y > top && left_half)
