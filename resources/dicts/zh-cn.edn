@@ -112,6 +112,7 @@
  :asset/picker-fallback-type "文件"
  :asset/picker-open "选择附件"
  :asset/picker-set-failed "设置附件属性失败"
+ :asset/playback-speed "播放速度"
  :asset/ref-block "资源块引用"
  :asset/reload-file "重新加载文件"
  :asset/select-file "选择附件文件"
