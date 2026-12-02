@@ -4991,11 +4991,14 @@ let () =
   let layout_key () =
     Lui_store.layout_rev store, Lui_host.invalidation_count host, Ui.scroll_epoch ui in
   let linux_editor_layout = ref None in
-  let linux_editor_snapshot id (model : Edit_model.t) =
-    let line_starts, bounds = match !linux_editor_layout with
+  let linux_editor_geometry id text =
+    match !linux_editor_layout with
       | Some (sink, source, layout, lines, bounds)
-        when sink = id && source = model.source && layout = layout_key () -> lines, bounds
-      | _ -> [], [] in
+        when sink = id && source = text && layout = layout_key () -> lines, bounds
+      | _ -> [], []
+  in
+  let linux_editor_snapshot id (model : Edit_model.t) =
+    let line_starts, bounds = linux_editor_geometry id model.source in
     Lui_ax_linux.{ text = model.source;
                    anchor = Option.value model.anchor ~default:model.caret;
                    caret = model.caret; editable = model.composition = None;
@@ -5063,9 +5066,10 @@ let () =
     if linux_editor_accepts_input id then Logseq_codemirror.accessibility_snapshot store id
     else None
   in
-  let linux_code_snapshot ~editable
+  let linux_code_snapshot id ~editable
       ({ text; anchor; head; _ } : Logseq_codemirror.Textarea.snapshot) =
-    Lui_ax_linux.{ text; anchor; caret = head; editable; line_starts = []; bounds = [] }
+    let line_starts, bounds = linux_editor_geometry id text in
+    Lui_ax_linux.{ text; anchor; caret = head; editable; line_starts; bounds }
   in
   let linux_edit id ~source (request : Lui_ax_linux.text_edit) =
     match linux_code_editor id with
@@ -5089,7 +5093,7 @@ let () =
                 if lo < hi && linux_copy source lo hi then replace lo hi "" else None
             | Paste pos -> Option.bind (linux_paste ()) (replace pos pos)
           in
-          Option.map (linux_code_snapshot ~editable:(not read_only)) next
+          Option.map (linux_code_snapshot id ~editable:(not read_only)) next
   in
   (* The scene and Windows UI Automation both use physical client pixels. *)
   let windows_ax_rect (frame : Lui_scene.rect) =
@@ -5811,8 +5815,26 @@ let () =
     let layout_current = painted_layout = layout_key () in
     if Host_platform.Accessibility.active linux_a11y then begin
       let id = Ui.focused ui in
+      let protocol_bounds bounds =
+        let pixel p = int_of_float (Float.round (p /. !backing_scale)) in
+        List.map (fun (a, b, (r : Lui_scene.rect)) ->
+          let x = pixel r.x and y = pixel r.y in
+          a, b, { Lui_ax_linux.x; y; width = pixel (r.x +. r.w) - x;
+                  height = pixel (r.y +. r.h) - y }) bounds
+      in
       linux_editor_layout :=
-        (if layout_current then
+        (if not layout_current then None
+         else match linux_code_editor id with
+         | Some (snapshot, _) ->
+           if Ui.marked ui <> "" || Ui.shadow ui <> snapshot.text then None
+           else
+             Option.map (fun clip ->
+               let bounds =
+                 Text_engine.code_accessibility_bounds text_engine id (shifted_rect id)
+                   ~clip ~text:snapshot.text ~caret:snapshot.head in
+               id, snapshot.text, painted_layout, [], protocol_bounds bounds)
+               (linux_ax_rect id)
+         | None ->
            Option.bind (linux_editor_target id) (fun block_id ->
              Option.bind (Native_embed.editor_model ~sink:id block_id) (fun model ->
                if model.composition <> None then None
@@ -5821,17 +5843,11 @@ let () =
                    let bounds = match linux_ax_rect (ax_rect_node id) with
                      | None -> []
                      | Some clip ->
-                       let pixel p = int_of_float (Float.round (p /. !backing_scale)) in
                        Host_requests.accessibility_bounds e ctx ~clip ~caret:model.caret
-                       |> List.map (fun (a, b, (r : Lui_scene.rect)) ->
-                         let x = pixel r.x and y = pixel r.y in
-                         a, b, { Lui_ax_linux.x; y;
-                                 width = pixel (r.x +. r.w) - x;
-                                 height = pixel (r.y +. r.h) - y }) in
+                       |> protocol_bounds in
                    id, model.source, painted_layout,
                    Host_requests.accessibility_line_starts e ctx model.source, bounds)
-                   (Host_requests.accessibility_editor ~sink:id ~block_id ~source:model.source)))
-         else None)
+                   (Host_requests.accessibility_editor ~sink:id ~block_id ~source:model.source))))
     end;
     sync_accessibility ~layout_current;
     Renderer_metrics.record_phase metrics Accessibility ((perf_s () -. a11y_started) *. 1000.);
@@ -6213,7 +6229,7 @@ let () =
         match linux_code_editor keyboard_focus with
         | Some (snapshot, read_only) ->
             let editable = not read_only && Ui.marked ui = "" in
-            Some (keyboard_focus, linux_code_snapshot ~editable snapshot)
+            Some (keyboard_focus, linux_code_snapshot keyboard_focus ~editable snapshot)
         | None ->
             Option.map (fun model -> keyboard_focus, linux_editor_snapshot keyboard_focus model)
               (linux_editor_model keyboard_focus));

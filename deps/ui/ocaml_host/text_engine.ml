@@ -1115,6 +1115,38 @@ let input_selection t g first last =
 
 let input_offset t id = if t.input_node = id then t.input_pan else 0.
 
+let code_accessibility_bounds t id region ~clip ~text ~caret =
+  let folding = Logseq_codemirror.folding ~node:id text in
+  let layout = input_layout ?folding t id region text in
+  let clip = rect_intersect clip layout.inner in
+  if rect_empty clip then []
+  else
+    let scale = t.scale () and pan = input_offset t id in
+    let bounds = ref [] in
+    let add first last r =
+      let visible = rect_intersect clip r in
+      if not (rect_empty visible) then bounds := (first, last, visible) :: !bounds
+    in
+    Array.iter (fun (line : Lui_text.line_layout) ->
+      let top = layout.origin_y +. line.ll_top *. scale in
+      let height = line.ll_height *. scale in
+      if top < clip.y +. clip.h && top +. height > clip.y then begin
+        let left = layout.origin_x +. input_line_offset layout line.ll_top scale -. pan in
+        Array.iter (fun (unit : Lui_text.cunit) ->
+          let first = layout.from_shown unit.cs and last = layout.from_shown unit.ce in
+          (* The ellipsis represents folded source, which has no drawn character bounds. *)
+          if last - first = unit.ce - unit.cs
+             && not (Option.exists (fun fold -> Native_code_folding.is_placeholder fold unit.cs) folding)
+          then
+            add first last (rect (left +. unit.cx0 *. scale) top
+              ((unit.cx1 -. unit.cx0) *. scale) height))
+          line.ll_units
+      end)
+      layout.shaped.lay_lines;
+    let cursor = input_caret t layout caret in
+    add caret caret { cursor with x = cursor.x -. pan; w = scale };
+    !bounds
+
 let input_hit t g ~pan ~x ~y =
   let scale = t.scale () in
   let y = (y -. g.origin_y) /. scale in
