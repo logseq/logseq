@@ -1176,6 +1176,12 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
       let scale = t.scale () in
       let first_top = ref infinity and last_bottom = ref neg_infinity in
       let hit_row = ref None in
+      let rec has_visible_text text offset stop =
+        offset < stop &&
+        let decoded = String.get_utf_8_uchar text offset in
+        not (Uucp.White.is_white_space (Uchar.utf_decode_uchar decoded))
+        || has_visible_text text (offset + Uchar.utf_decode_length decoded) stop
+      in
       (* Use the visible rows of all text descendants. Empty rows can extend
          the element without changing which side its painted content is on. *)
       Lui_store.iter_preorder ~root store (fun id ->
@@ -1190,7 +1196,7 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
                 hit_row := Some (top, bottom);
               let shaped = line.ll_line in
               if shaped.width > 0.
-                 && String.trim (String.sub layout.lay_text shaped.start (shaped.stop - shaped.start)) <> ""
+                 && has_visible_text layout.lay_text shaped.start shaped.stop
               then begin
                 first_top := min !first_top top;
                 last_bottom := max !last_bottom bottom

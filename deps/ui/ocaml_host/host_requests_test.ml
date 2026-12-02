@@ -489,7 +489,8 @@ let check_hiccup_title_hit () =
   let start = String.length prefix in
   let check_edges ?(blank_before = "") ?(blank_after = "") first_line suffix =
     let text = blank_before ^ first_line ^ suffix ^ blank_after in
-    let token = Printf.sprintf {|[:span %S]|} text in
+    let escaped = String.concat "\\n" (String.split_on_char '\n' text) in
+    let token = Printf.sprintf {|[:span "%s"]|} escaped in
     with_read_title (prefix ^ token ^ " END") (fun store engine title rows ->
       let row = List.nth rows 1 in
       let leaf = List.find (fun id -> Lui_store.string_prop store id "text" = Some text)
@@ -505,7 +506,10 @@ let check_hiccup_title_hit () =
         else None in
       let layout, left, top = Text_engine.text_layout engine leaf rect text in
       let lines = Array.to_list layout.lay_lines
-        |> List.filter (fun (line : Lui_text.line_layout) -> line.ll_line.width > 0.)
+        |> List.filter (fun (line : Lui_text.line_layout) ->
+          let shaped = line.ll_line in
+          String.exists (function 'A' .. 'Z' -> true | _ -> false)
+            (String.sub layout.lay_text shaped.start (shaped.stop - shaped.start)))
         |> Array.of_list in
       let last = lines.(Array.length lines - 1) in
       check "Wrapped Hiccup ends to the left of the element midpoint"
@@ -522,6 +526,8 @@ let check_hiccup_title_hit () =
   check_edges "HICCUP HICCUP HICCUP" " Z";
   check_edges ~blank_after:"\n\n" "VISIBLE" "";
   check_edges ~blank_before:"\n\n" "VISIBLE" "";
+  check_edges ~blank_after:"\n\u{00a0}\n\u{00a0}" "VISIBLE" "";
+  check_edges ~blank_before:"\u{00a0}\n\u{00a0}\n" "VISIBLE" "";
   let first_line = "HICCUP HICCUP HICCUP" in
   let first = first_line ^ " ENDLEFT" and second = first_line ^ " STARTRIGHT" in
   let token = Printf.sprintf {|[:span "%s" "%s"]|} first second in
