@@ -1056,8 +1056,8 @@ let resolve_page_refs (db : db) ?(base_db : db option) ?(pending_uuids : string 
 
 let remove_tags_when_title_changed (block : entity) (new_content : string option)
     : tx_op list =
-  match Ldb.string_value block "block/raw-title", new_content with
-  | Some raw_title, Some new_content ->
+  match Ldb.raw_title block.db block, new_content with
+  | Some (String raw_title), Some new_content ->
       Ldb.ref_ents block "block/tags"
       |> List.filter (fun tag ->
           let in_old =
@@ -1384,13 +1384,14 @@ let save_in_txs ?(orphan_cleanup = Immediate)
         Block_map.dissoc m [ "db/other-tx" ]
     | _ -> m
   in
-  txs_push txs_state [ Block_map.to_tx_op db m ];
   (match block_entity with
    | Some e ->
        if Ldb.values e "block/tags" <> [] then
          txs_push txs_state
            (remove_tags_when_title_changed e (mget_str m "block/title"))
    | None -> ());
+  (* An inverse save can explicitly restore a tag removed from the title. *)
+  txs_push txs_state [ Block_map.to_tx_op db m ];
   (match mget m "block/tags" with
    | Some (Vector vs) | Some (List vs) | Some (Set vs) ->
        txs_push txs_state (add_missing_tag_idents db vs)
