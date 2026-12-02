@@ -565,7 +565,8 @@ let focus_cell inst ~group_key row_uuid (column : V.column) =
   V.update inst (fun s ->
     { s with V.table_cell_focus = Some (group_key, row_uuid, column.V.c_id) });
   Option.iter (fun (cell : Ui_services.el) ->
-    if not (is_pinned (V.get inst) column) then
+    (* Only grouped table bodies keep pinned cells at the viewport edge. *)
+    if Option.is_none group_key || not (is_pinned (V.get inst) column) then
       Ui_services.dom_scroll_table_cell_into_view cell;
     cell.focus ())
     (Ui_services.dom_by_id (cell_id inst ~group_key row_uuid column.V.c_id))

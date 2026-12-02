@@ -559,10 +559,14 @@ let ops : Ui_services.dom =
             let left = Web_dom.rect_left viewport in
             let right = left +. Web_dom.el_client_width scroller in
             let free_left =
-              match Web_dom.el_query row ".sticky-columns" with
-              | Some pinned ->
-                  max left (Web_dom.rect_right (Web_dom.el_bounding_rect pinned))
-              | None -> left
+              (* Clipped rows anchor their own sticky columns, so the
+                 entire row scrolls with the table. *)
+              if Web_dom.computed_style_str row "overflowX" = "hidden" then left
+              else
+                match Web_dom.el_query row ".sticky-columns" with
+                | Some pinned ->
+                    max left (Web_dom.rect_right (Web_dom.el_bounding_rect pinned))
+                | None -> left
             in
             if free_left < right then begin
               let x = Web_dom.rect_left target in

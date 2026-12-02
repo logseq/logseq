@@ -1332,16 +1332,20 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
       | Some scroller, Some row ->
           let target = e.rect_of cell and viewport = e.rect_of scroller in
           let left = viewport.x and right = viewport.x +. viewport.w in
-          let pinned =
-            List.find_map (fun node ->
-              let id = Lui_store.node_id node in
-              if cls_has e id "sticky-columns" then Some (e.rect_of id) else None)
-              (Lui_store.children e.store row)
-          in
           let free_left =
-            match pinned with
-            | Some r -> max left (r.x +. r.w)
-            | None -> left
+            (* Like Web, a clipped row is the scrollport for its sticky
+               columns, which move with the row. *)
+            if Lui_store.string_prop e.store row "overflow" = Some "hidden" then left
+            else
+              let pinned =
+                List.find_map (fun node ->
+                  let id = Lui_store.node_id node in
+                  if cls_has e id "sticky-columns" then Some (e.rect_of id) else None)
+                  (Lui_store.children e.store row)
+              in
+              match pinned with
+              | Some r -> max left (r.x +. r.w)
+              | None -> left
           in
           if free_left < right && not (Lui_scene.rect_empty target) then begin
             (* Keep the same centering and pinned-strip boundary as Web. *)
