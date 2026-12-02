@@ -725,6 +725,7 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
 
   .sidebar-page-actions-slot .sidebar-page-actions:not(:focus-visible, [aria-expanded="true"]) {
     background-color: transparent;
+    color: hsl(var(--foreground));
     opacity: 0.4;
 
     @media (hover: hover) {
