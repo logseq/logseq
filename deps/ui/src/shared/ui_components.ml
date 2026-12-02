@@ -757,7 +757,8 @@ let cmdk_search_only_name ~key ~value : t =
     (row ~key ~gap:0 [ text ~key:"t" ~font_weight:500 ~value [] ])
 
 let cmdk_search_only_clear ~key ~label ~on_press : t =
-  button ~variant:`ghost ~key ~text:"" ~label ~on_press ~width:32 ~height:32
+  button ~variant:`ghost ~key ~style_class:"cp__cmdk-search-only-clear"
+    ~text:"" ~label ~on_press ~width:32 ~height:32
     ~padding:4 ~main:`center ~cross:`center
     [ with_props [ Prop.pointer_enabled false ]
         (icon ~key:"icon" ~name:(`app "x") ~point_size:16 []) ]

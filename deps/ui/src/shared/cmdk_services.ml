@@ -21,6 +21,7 @@ type key_ev =
   ; shift : bool
   ; alt : bool
   ; composing : bool
+  ; query_text_selected : bool
   }
 
 type key_answer = { prevent : bool; stop : bool }

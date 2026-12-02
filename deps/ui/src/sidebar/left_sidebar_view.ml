@@ -349,7 +349,7 @@ let repos_menu_content st refresh_button (m : Model.t) transfer remote_graphs : 
 let repos_menu st (ms : Model.t Signal.signal) : t =
   Lui_elements.scoped (fun ctx ->
   let transfer = Graphs_ops.transfer_signal ~scheduler:ctx.ui_scheduler in
-  let remote_graphs = Signal.state ctx.ui_scheduler !Graphs_ops.remote_graphs in
+  let remote_graphs = Graphs_ops.remote_graphs_signal ctx in
   let refreshing = Signal.state ctx.ui_scheduler false in
   let refreshing_signal = Signal.value refreshing in
   let refresh () =
@@ -357,9 +357,7 @@ let repos_menu st (ms : Model.t Signal.signal) : t =
       Runtime.signal_set refreshing true;
       Ui_effect.task ~scope:ctx.ui_scope
         (Subs_state.task_of_promise (Graphs_ops.list_remote_graphs ()))
-        ~ok:(fun graphs ->
-          Runtime.signal_set remote_graphs graphs;
-          Runtime.signal_set refreshing false)
+        ~ok:(fun _ -> Runtime.signal_set refreshing false)
         ~error:(fun _ -> Runtime.signal_set refreshing false))
   in
   refresh ();
@@ -382,7 +380,7 @@ let repos_menu st (ms : Model.t Signal.signal) : t =
     ~transition:Ui_components.popover_transition
     ~on_dismiss:(fun _ -> Sidebar_state.close_menu st)
     ~style_class:"ui__dropdown-menu-content repos-list"
-    [ reactive (repos_menu_content st refresh_button) ms transfer (Signal.value remote_graphs) ]))
+    [ reactive (repos_menu_content st refresh_button) ms transfer remote_graphs ]))
 
 let menu_host st =
  Lui_elements.scoped (fun _ ->
@@ -734,6 +732,19 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
   (* Web measures the 75%-scaled trigger. In native, inset the menu
      anchor by half the 8px difference from the 32px hit box. *)
   let menu_offset = if css_transform then 0. else -4. in
+  let native = Ui_services.env_native_block_controls () in
+  Lui_elements.scoped (fun ctx ->
+  let hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
+  let on_hover value =
+    if native then Some (fun _ -> Signal.set hovered value) else None
+  in
+  let navigation_opacity element =
+    if native then
+      Ui_parts.float_prop Lui_protocol.Opacity
+        ~value:(reactive (fun h -> if h then 1. else 0.8) (Signal.value hovered))
+        element
+    else element
+  in
   Ui_components.with_props
     [ Ui_components.Prop.position `relative
     ; Ui_components.Prop.font_weight 500
@@ -742,16 +753,15 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
     ; Ui_components.Prop.hover_background
         "var(--lx-gray-04, var(--ls-quaternary-background-color))" ]
     (column ~key ~style_class:li_class ~corner_radius:6
+      ?on_pointer_enter:(on_hover true) ?on_pointer_leave:(on_hover false)
       ~data_attrs:[("tabindex", "0")]
-    [ Ui_components.with_props
-        [ Ui_components.Prop.opacity 0.8
-        ; Ui_components.Prop.hover_opacity 1. ]
+    [ navigation_opacity
         (arm_press ~on_press_detail:(fun ev ->
              match ev with
              | d ->
                  (* Captured Favorites complete through PointerUp. *)
                  if recent then go_page (d.Lui_protocol.modifiers land 2 <> 0))
-          (box ~pointer_capture:(not recent)
+          (box ~style_class:"sidebar-page-navigation" ~pointer_capture:(not recent)
             ~on_pointer_down:drag_down ~on_pointer_move:drag_move
             ~on_pointer_up:drag_up ~on_pointer_cancel:drag_cancel
             [ row ~cross:`center ~main:`space_between
@@ -797,7 +807,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
                       ~width:240
                       ~target:(Menu_anchor {side=`below; align=`center; offset=menu_offset})
                       ~on_dismiss:(fun _ -> ()) page_menu_items) ] ])
-        ])
+        ]))
 
 (* cljs sidebar-content-group: .bd renders only when the group supplies a
    child — favorites passes a child only when non-empty, recent always

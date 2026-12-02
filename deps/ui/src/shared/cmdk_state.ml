@@ -182,7 +182,8 @@ type view =
 
 type t =
   { vs : view Signal.state
-  ; req : Ui_effect.request (* stale-response guard *)
+  ; req : Ui_effect.request (* debounced result search *)
+  ; reveal_req : Ui_effect.request (* selected block navigation *)
   ; recents_req : Ui_effect.request
   ; svs : Svs.t
   ; source_rows : Wire.t list ref (* retain the last search's entity metadata *)
@@ -227,7 +228,8 @@ let make ?(register = true) scheduler svs : t =
    | Some _ -> ());
   let vs = Signal.state scheduler initial_view in
   let st =
-    { vs; req = Ui_effect.request (); recents_req = Ui_effect.request ()
+    { vs; req = Ui_effect.request (); reveal_req = Ui_effect.request ()
+    ; recents_req = Ui_effect.request ()
     ; svs; source_rows = ref []; source_total = ref 0; source_query = ref ""
     ; composing = ref false }
   in
@@ -1122,6 +1124,7 @@ let load_recents st repo =
 
 let on_input st q =
   let gen = Ui_effect.issue st.req in
+  ignore (Ui_effect.issue st.reveal_req);
   set_in st (fun v ->
       let v = { v with input = q; edited = true; hl = -1; mouse = false } in
       if v.move_mode then v else upsert_create ~source_rows:!(st.source_rows) v);
@@ -1135,6 +1138,7 @@ let on_composition st composing =
   if (get st).open_ then (
     st.composing := composing;
     ignore (Ui_effect.issue st.req);
+    ignore (Ui_effect.issue st.reveal_req);
     if not composing then on_input st (get st).input)
 
 (* -- open/close ------------------------------------------------------ *)
@@ -1211,6 +1215,7 @@ let load_last_search (svs : Svs.t) : (string * group_id option) option =
 let cancel_requests st =
   st.composing := false;
   ignore (Ui_effect.issue st.req);
+  ignore (Ui_effect.issue st.reveal_req);
   ignore (Ui_effect.issue st.recents_req)
 
 let open_palette ?(move = false) st =
@@ -1287,6 +1292,7 @@ let open_search_sidebar st =
   if String.trim v.input <> "" then st.svs.Svs.sidebar_add_search v.input
 
 let clear_or_close st =
+  ignore (Ui_effect.issue st.reveal_req);
   let v = get st in
   (* cljs esc: move mode never clears its pinned nodes filter — blank input
      closes the dialog, non-blank just clears the text *)
@@ -1693,6 +1699,7 @@ let shortcut_action cid : (unit -> unit) option =
   )
 
 let rec run_item st it =
+  let reveal_gen = Ui_effect.issue st.reveal_req in
   let repo = st.svs.Svs.repo () in
   let v = get st in
   (match v.move_mode, it.act with
@@ -1711,16 +1718,18 @@ let rec run_item st it =
    | Open_block uuid ->
        Option.iter
          (fun repo ->
-           let gen = Ui_effect.issue st.req in
            ignore
              (let* reveal = resolve_block_reveal st repo uuid in
-              if Ui_effect.is_current st.req gen && st.svs.Svs.repo () = Some repo then
+              if Ui_effect.is_current st.reveal_req reveal_gen
+                 && st.svs.Svs.repo () = Some repo then
                 Option.iter (fun reveal ->
                   if reveal.zoom then goto_page st repo reveal.target_uuid
                   else Option.iter (fun page ->
                     goto_page ~anchor:("ls-block-" ^ reveal.target_uuid) st repo page)
                     reveal.page_uuid;
-                  close st) reveal;
+                  (* An embedded search stays open and its filter refresh
+                     can finish independently of the committed navigation. *)
+                  if not v.sidebar then close st) reveal;
               Ui_task.resolve ()))
          repo
    | Set_filter gid ->
