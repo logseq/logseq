@@ -1554,7 +1554,10 @@ let rec finish_vertical p =
     | Some input -> List.iter input queued
     | None -> (
         match S.editing () with
-        | Some _ -> List.iter (fun ev -> apply_input p.vr_uuid ev) queued
+        | Some _ ->
+            List.iter
+              (fun ev -> apply_input ?frame:!S.active_frame p.vr_uuid ev)
+              queued
         | None ->
             if queued <> [] then
               Ui_services.log_error "queued editor input cancelled after its editing context ended")
@@ -1615,7 +1618,8 @@ and retry_vertical p attempts =
                | Vmeasuring -> (
                    match S.editing () with
                    | Some e2 when same_vertical_session p e2 ->
-                       apply_input ~vertical_retry:true p.vr_uuid p.vr_event;
+                       apply_input ?frame:!S.active_frame ~vertical_retry:true
+                         p.vr_uuid p.vr_event;
                        (match p.vr_phase with
                         | Vnoop -> complete_vertical p
                         | Vnavigate _ | Vtitle _ -> retry_vertical p 120
@@ -2014,19 +2018,14 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
                `fun _ -> m2` would resurrect this event's stale caret *)
             A.update_model uuid (fun m ->
                 Edit_model.set_lines m m2.Edit_model.lines);
-          ignore (A.refresh_overlay ~frame:fr ~flush:false uuid);
+          let overlay_ready = A.refresh_overlay ~frame:fr ~flush:false uuid in
           Runtime.flush_now ();
-          (* a measure taken mid-layout/remount can come back with no
-             caret rect — iOS taps reorder focus/scroll work around the
-             event — leaving the caret invisible until the next input.
-             keep re-measuring until the overlay paints (same recovery
-             apply_focus uses) *)
-          let f =
-            match (Signal.state_pending fr) with
-            | Some v -> v
-            | None -> Signal.get_state fr
-          in
-          if Option.is_none f.Edit_input.caret then begin
+          (* A measure taken mid-layout/remount can come back without a
+             caret rect, and a cold async selection measurement can come
+             back empty before the host surfaces are ready. Keep
+             re-measuring until the overlay is complete (same recovery
+             apply_focus uses). *)
+          if not overlay_ready then begin
             let rec retry_caret n =
               if n > 0 then
                 ignore
@@ -2041,7 +2040,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
                     | _ -> ())
                      40)
             in
-            retry_caret 12
+            retry_caret 25
           end)
       | _ -> ())
   | _ -> ()

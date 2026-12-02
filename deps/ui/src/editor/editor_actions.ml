@@ -379,12 +379,19 @@ and refresh_overlay ?frame ?model ?(flush = true) uuid =
       let current =
         match Signal.state_pending fr with Some v -> v | None -> Signal.get_state fr
       in
+      let selection_missing =
+        (not host_caret_only)
+        && Edit_model.selection_range model <> None
+        && measured.Edit_input.selection = []
+      in
       if (waiting || host_caret_only || Option.is_some measured.Edit_input.caret)
          && measured <> current then begin
         Signal.update fr (fun _ -> measured);
         if flush then Runtime.flush ()
       end;
-      not waiting && (host_caret_only || Option.is_some measured.Edit_input.caret)
+      not waiting
+      && (host_caret_only
+          || (Option.is_some measured.Edit_input.caret && not selection_missing))
   | _ -> false
 
 and set_caret uuid pos =

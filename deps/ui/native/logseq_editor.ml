@@ -296,8 +296,14 @@ let note_measurement name (j : Js.Json.t) : unit =
                 and w=Option.get (jnum "w" value) and h=Option.get (jnum "h" value) in
                 let round value=int_of_float (Float.round value) in
                 {Edit_input.x=round x;y=round y;w=round (x+.w)-round x;h=round (y+.h)-round y}) in
-              cap selection_rects;
-              store_measurement block_id selection_rects (block_id,first,last) (rects,ep)
+              (* An empty reply can mean the host measured before the
+                 editor surfaces were laid out. Do not cache it as a
+                 terminal result; the next overlay retry must issue the
+                 same query again after layout catches up. *)
+              if rects <> [] then begin
+                cap selection_rects;
+                store_measurement block_id selection_rects (block_id,first,last) (rects,ep)
+              end
             end
           | _ -> ())
       | "line-ranges" -> (
