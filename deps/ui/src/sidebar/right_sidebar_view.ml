@@ -32,7 +32,12 @@ let icon_ ?key ?(cls = "") ?(size = 16) name =
 (* ---------- topbar ---------- *)
 
 let topbar_btn key label on_click =
-  Ui_components.with_props [Ui_components.Prop.font_weight 400]
+  Ui_components.with_props
+    [ Ui_components.Prop.font_weight 400
+    ; Ui_components.Prop.hover_background
+        "var(--lx-gray-03, var(--ls-tertiary-background-color, var(--rx-gray-03)))"
+    ; Ui_components.Prop.hover_foreground "inherit"
+    ]
   (Ui_components.button ~variant:`ghost ~key:("tb-" ^ key) ~text:label
     ~height:32 ~padding_horizontal:10 ~padding_vertical:4 ~corner_radius:6
     ~background:"var(--ls-secondary-background-color)"

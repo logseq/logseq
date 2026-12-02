@@ -3396,6 +3396,8 @@ let () = with_test_entry (fun () ->
   let store=Lui_host.store host in
   let buttons=List.filter (fun id -> Lui_store.kind store id="button") (Lui_store.preorder store) in
   let labelled=List.filter (fun id -> Option.value (Lui_store.string_prop store id "text") ~default:""<>"") buttons in
+  let contents_button = List.find (fun id ->
+    Lui_store.string_prop store id "text" = Some (I18n.t "page/contents")) labelled in
   check "Native neutral fixture lost its actual sidebar, keymap or table text controls" (List.length labelled>=5);
   List.iter (fun (mode,override) ->
     let snapshot=Ui_theme.snapshot mode in
@@ -3408,7 +3410,7 @@ let () = with_test_entry (fun () ->
       let inks=Hashtbl.create 16 in
       let scene=Lui_host.scene host in
       let expected id =
-        let token = if not hovered then "foreground"
+        let token = if not hovered || id = contents_button then "foreground"
           else if Lui_store.string_prop store id "variant"=Some "outline"
           then "hsl(var(--accent-foreground))" else "hsl(var(--secondary-foreground))" in
         Option.get (Theme_vars.color_of token) in
