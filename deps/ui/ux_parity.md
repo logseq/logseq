@@ -1626,6 +1626,20 @@ trigger hover are inside the unchanged 24×24px Web button. Favorites and
 Recent still open their menus by click and Enter and dismiss them with
 Escape. Native keeps the actions visible in the existing 32×32px trigger.
 
+### Page action menu placement in Favorites and Recent (macOS)
+
+Chromium Web anchors the menu to the 24×24px rectangle after the
+trigger's 75% CSS transform. Signed Cocoa and Metal used the full
+32×32px trigger rectangle. The native menu anchor is now inset by 4px
+on the selected side, preserving the trigger's hit area.
+
+At 1280×960 and 1×, the Favorites menu top moves from y=296 to y=292
+and the Recent menu top moves from y=364 to y=360. At a viewport height
+of 390px the Recent menu flips above the trigger and moves from y=289
+to y=293. Both results match current Chromium Web. The menu interiors
+are pixel-identical after accounting for the translation. Chromium
+master positions the menu against the clicked icon's bounds.
+
 ## 1. Intentional / out of scope
 
 | Surface | Difference / scope |
