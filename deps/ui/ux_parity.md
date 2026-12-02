@@ -1480,9 +1480,21 @@ the collapsed and expanded states. Classic dark and blue light/dark
 sidebar pixels match before and after. Chromium master uses a different
 blue palette from current Web.
 
-The 16px icon boxes align across platforms. The expanded native glyph's
-topmost visible pixel sits 1px below both Chromium references. Native
-uses a separate downward SVG while Web rotates the right-pointing SVG.
+### Right-sidebar expanded disclosure arrow alignment
+
+The native sidebar now rotates the right-pointing SVG path and its view
+box by 90°, matching the rotation in current Web and Chromium master.
+In signed Cocoa and Metal at 1×, the top of the expanded glyph moves
+from 6px to 5px inside its 16px icon box, matching both Chromium
+references in the classic and blue light and dark palettes. The
+contrast-weighted vertical center moves up 1px and lands within 0.1px
+of current Web. Native antialiasing can still add a faint bottom row
+on hover.
+
+Expanded pixel changes are confined to the sidebar glyph. Collapsed
+sidebar crops, current Web arrow crops and the sampled outliner row
+are pixel-identical before and after. The sidebar collapse and reopen
+actions work on both native renderers.
 
 ## 1. Intentional / out of scope
 
