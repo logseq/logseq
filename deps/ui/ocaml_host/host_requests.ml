@@ -1323,23 +1323,39 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
      | Some row -> e.apply_actions (Ui.scroll_show e.ui e.store row)
      | None -> ())
   | "scroll-table-cell-into-view" ->
-    let rec scrollport id =
-      if cls_has e id "ls-table-rows" then Some id
-      else Option.bind (Lui_store.parent e.store id) scrollport
+    let rec ancestor cls id =
+      if cls_has e id cls then Some id
+      else Option.bind (Lui_store.parent e.store id) (ancestor cls)
     in
     Option.iter (fun cell ->
-      Option.iter (fun scroller ->
-        let target = e.rect_of cell and viewport = e.rect_of scroller in
-        if not (Lui_scene.rect_empty target || Lui_scene.rect_empty viewport) then
-          let left = target.x -. viewport.x in
-          (* Match master for left-clipped cells. On the right, mimic
-             the browser's minimal focus reveal. *)
-          let delta =
-            if left < 0. then left +. (target.w -. viewport.w) /. 2.
-            else max 0. (left +. target.w -. viewport.w)
+      match ancestor "ls-table-rows" cell, ancestor "ls-table-row" cell with
+      | Some scroller, Some row ->
+          let target = e.rect_of cell and viewport = e.rect_of scroller in
+          let left = viewport.x and right = viewport.x +. viewport.w in
+          let pinned =
+            List.find_map (fun node ->
+              let id = Lui_store.node_id node in
+              if cls_has e id "sticky-columns" then Some (e.rect_of id) else None)
+              (Lui_store.children e.store row)
           in
-          e.apply_actions (Ui.scroll_by ~axis:Ui.X e.ui e.store scroller delta))
-        (scrollport cell)) target
+          let free_left =
+            match pinned with
+            | Some r -> max left (r.x +. r.w)
+            | None -> left
+          in
+          if free_left < right && not (Lui_scene.rect_empty target) then begin
+            (* Keep the same centering and pinned-strip boundary as Web. *)
+            let dx =
+              if target.x < left then
+                min (target.x -. free_left)
+                  (target.x -. left +. (target.w -. viewport.w) /. 2.)
+              else if target.x < free_left then target.x -. free_left
+              else min (target.x -. free_left) (max 0. (target.x +. target.w -. right))
+            in
+            if dx <> 0. then
+              e.apply_actions (Ui.scroll_by ~axis:Ui.X e.ui e.store scroller dx)
+          end
+      | _ -> ()) target
   | "set-scroll-top" ->
     (match target with
      | Some id ->

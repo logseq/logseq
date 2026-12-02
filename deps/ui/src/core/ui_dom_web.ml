@@ -551,14 +551,34 @@ let ops : Ui_services.dom =
   ; scroll_table_cell_into_view =
       (fun cell ->
         let cell = token_el cell in
-        let left el = Web_dom.rect_left (Web_dom.el_bounding_rect el) in
-        Option.iter (fun scroller ->
-          if left cell < left scroller then begin
-            let options = Js.Dict.empty () in
-            Js.Dict.set options "inline" (Js.Json.string "center");
-            Js.Dict.set options "block" (Js.Json.string "nearest");
-            Web_dom.el_scroll_into_view_opts cell (Js.Json.object_ options)
-          end) (Web_dom.el_closest cell ".ls-table-rows"))
+        match Web_dom.el_closest cell ".ls-table-rows",
+              Web_dom.el_closest cell ".ls-table-row" with
+        | Some scroller, Some row ->
+            let viewport = Web_dom.el_bounding_rect scroller in
+            let target = Web_dom.el_bounding_rect cell in
+            let left = Web_dom.rect_left viewport in
+            let right = left +. Web_dom.el_client_width scroller in
+            let free_left =
+              match Web_dom.el_query row ".sticky-columns" with
+              | Some pinned ->
+                  max left (Web_dom.rect_right (Web_dom.el_bounding_rect pinned))
+              | None -> left
+            in
+            if free_left < right then begin
+              let x = Web_dom.rect_left target in
+              (* Keep master's centering for a cell left of the scrollport.
+                 A cell behind the pinned strip only needs to clear the strip. *)
+              let dx =
+                if x < left then
+                  min (x -. free_left)
+                    (x -. left +. (Web_dom.rect_width target -. (right -. left)) /. 2.)
+                else if x < free_left then x -. free_left
+                else min (x -. free_left) (max 0. (Web_dom.rect_right target -. right))
+              in
+              if dx <> 0. then
+                Web_dom.el_set_scroll_left scroller (Web_dom.el_scroll_left scroller +. dx)
+            end
+        | _ -> ())
   ; ensure_fixups = (fun () -> Web_dom.ensure_dom_fixups ())
   ; query =
       (fun sel ->
