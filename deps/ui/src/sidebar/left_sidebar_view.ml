@@ -228,7 +228,7 @@ let lp_menu st =
 (* cljs repo.cljs repos-dropdown-content: "Switch to:" header (only
    when >1 repo), the switch list minus the current graph, then the
    quick-actions footer. Remote rows render only for a logged-in user. *)
-let repos_menu_content st ((m : Model.t), transfer) : t =
+let repos_menu_content st (m : Model.t) transfer remote_graphs : t =
   let cur = Option.value m.Model.repo ~default:"" in
   let by_seen a b =
     compare
@@ -242,7 +242,7 @@ let repos_menu_content st ((m : Model.t), transfer) : t =
       let local_names = List.map Graphs_view.short_name m.Model.repos in
       List.filter
         (fun (graph : Graphs_ops.remote_graph) -> not (List.mem graph.name local_names))
-        !Graphs_ops.remote_graphs
+        remote_graphs
     else []
   in
   let switch_repos =
@@ -324,6 +324,10 @@ let repos_menu_content st ((m : Model.t), transfer) : t =
 let repos_menu st (ms : Model.t Signal.signal) : t =
   Lui_elements.scoped (fun ctx ->
   let transfer = Graphs_ops.transfer_signal ~scheduler:ctx.ui_scheduler in
+  let remote_graphs = Signal.state ctx.ui_scheduler !Graphs_ops.remote_graphs in
+  Ui_effect.task ~scope:ctx.ui_scope
+    (Subs_state.task_of_promise (Graphs_ops.list_remote_graphs ()))
+    ~ok:(Runtime.signal_set remote_graphs) ~error:ignore;
   Ui_components.menu_surface (popover ~key:"repos-menu" ~target:(Anchor { side = `below; source = Parent;
                                                           align = `start; offset = 0.; align_offset = (-4.) })
     ~role:`menu ~min_width:300 ~max_width:400
@@ -331,8 +335,7 @@ let repos_menu st (ms : Model.t Signal.signal) : t =
     ~transition:Ui_components.popover_transition
     ~on_dismiss:(fun _ -> Sidebar_state.close_menu st)
     ~style_class:"ui__dropdown-menu-content repos-list"
-    [ reactive
-        (fun m transfer -> repos_menu_content st (m, transfer)) ms transfer ]))
+    [ reactive (repos_menu_content st) ms transfer (Signal.value remote_graphs) ]))
 
 let menu_host st =
  Lui_elements.scoped (fun _ ->
