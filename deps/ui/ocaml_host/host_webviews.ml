@@ -533,6 +533,10 @@ let mute_media_control t id source action on_muted =
 
 let ensure t state source content ~local_path ~frame ~clipped =
   let source_changed = state.source <> source || state.content <> content in
+  let element_fullscreen content = Platform.is_mac () && content = Video in
+  (* Fullscreen permission is set when the WKWebView is created. *)
+  if element_fullscreen state.content <> element_fullscreen content then
+    close_view state;
   let file_error =
     if source_changed then Option.bind local_path local_media_file_error
     else None
@@ -577,7 +581,8 @@ let ensure t state source content ~local_path ~frame ~clipped =
       (try
          let host = t.env.host_window () in
          let view =
-           Lui_webview.create ~composited:true host clipped
+           Lui_webview.create ~composited:true ~element_fullscreen:(element_fullscreen content)
+             host clipped
              (Lui_webview.opts (webview_source ~local_path source content))
          in
          state.view <- Some view;
