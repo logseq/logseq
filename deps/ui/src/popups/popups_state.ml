@@ -2755,18 +2755,7 @@ let apply_item t ac ~meta it =
            Editor_sink.focus_input ac.auuid);
       close_ac t
   | Editor_cmd c ->
-      let to_ = match c with
-       | "date-picker" ->
-           (* cljs :editor/show-date-picker keeps the typed trigger
-              text — the calendar's commit replaces it *)
-           ac.tpos
-       | "link" | "image-link" ->
-           (* cljs [:editor/input "/link"] — the buffer holds the literal
-              command text while the form is open *)
-           insert_text ac "/link" 0;
-           ac.tpos
-       | _ ->
-           ac.tpos + ac.tlen + S.length ac.query in
+      let to_ = ac.tpos + ac.tlen + S.length ac.query in
       emit_cmd ~range:(ac.tpos, to_) c [ "block", Json.String ac.auuid ];
       close_ac t
   | Plugin_slash (pid, tag) ->

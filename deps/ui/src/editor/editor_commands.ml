@@ -1545,16 +1545,12 @@ let toggle_children_list uuid caret =
         Js.Promise.resolve ())
 
 let run_editor_cmd uuid command from to_ =
-  (* date-picker/link/image-link keep the trigger text while the popup
-     is open — [from] anchors it for the commit replace *)
-  match command with
-  | "date-picker" -> open_cal (Cal_insert "") uuid from
-  | "link" -> open_link_form false uuid from
-  | "image-link" -> open_link_form true uuid from
-  | _ ->
   let buffer, caret = replace_range uuid from to_ "" in
   Ops.schedule_save uuid buffer;
   match command with
+  | "date-picker" -> open_cal (Cal_insert "") uuid caret
+  | "link" -> open_link_form false uuid caret
+  | "image-link" -> open_link_form true uuid caret
   | "upload" ->
       (* cljs insert-command! restores the pre-slash input right after
          the steps run — the "/upload" trigger is wiped by the shared
