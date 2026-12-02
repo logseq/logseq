@@ -8,16 +8,6 @@
             [logseq.shui.ui :as shui]
             [io.factorhouse.hsx.core :as hsx]))
 
-(hsx/defc status-history-row
-  [{:keys [created-at status-uuid]}]
-  (let [{status-title :block/title :as status} (db-hooks/use-block status-uuid)]
-    (when status
-      [:div.flex.flex-row.gap-1.items-center.text-sm.justify-between
-       [:div.flex.flex-row.gap-1.items-center
-        (icon-component/get-node-icon-cp status {:size 14 :color? true})
-        [:div status-title]]
-       [:div (date/int->local-time-2 created-at)]])))
-
 (defn- history-scalar-label
   [property scalar-value]
   (if (and (number? scalar-value)
@@ -34,22 +24,16 @@
        [:div (:block/title value)]])))
 
 (hsx/defc property-history-row
-  [{:keys [created-at property-uuid value-uuid scalar-value]}]
-  (let [property (db-hooks/use-block property-uuid)]
-    (when property
+  [{:keys [created-at status-uuid property-uuid value-uuid scalar-value]}]
+  (let [property (:value (db-hooks/use-block-projection-snapshot property-uuid identity))]
+    (when (or status-uuid property)
       [:div.flex.flex-row.gap-1.items-center.text-sm.justify-between
        [:div.flex.flex-row.gap-1.items-center
-        [:div (:block/title property)]
-        (if value-uuid
-          (property-history-ref-value value-uuid)
+        (when property [:div (:block/title property)])
+        (if-let [value (or status-uuid value-uuid)]
+          (property-history-ref-value value)
           [:div (history-scalar-label property scalar-value)])]
        [:div (date/int->local-time-2 created-at)]])))
-
-(hsx/defc property-history-item
-  [item]
-  (if (:status-uuid item)
-    (status-history-row item)
-    (property-history-row item)))
 
 (hsx/defc status-history-cp
   [history]
@@ -65,30 +49,38 @@
                                :on-click #(set-sort-desc! (not sort-desc?))})]
      [:div.flex.flex-col.gap-1
       (for [item (if sort-desc? (reverse history) history)]
-        ^{:key (str (or (:status-uuid item)
-                        (:value-uuid item)
-                        (:property-uuid item))
+        ^{:key (str (:property-uuid item) "-" (or (:status-uuid item) (:value-uuid item))
                     "-" (:created-at item)
                     "-" (:scalar-value item))}
-        (property-history-item item))]]))
+        (property-history-row item))]]))
 
-(hsx/defc task-spent-time-cp
-  [block]
-  (let [resource (db-hooks/use-resource [:block-task-time (:block/uuid block)])
-        history (:history resource)
-        seconds (:seconds resource)
-        latest-created-at (:created-at (last history))
-        label (if (and seconds (pos? seconds))
-                (clock/seconds->days:hours:minutes:seconds seconds)
-                (date/int->local-time-2 latest-created-at))]
-    (when (seq history)
-      [:div.text-sm.time-spent.ml-1
+(hsx/defc block-history-popup
+  [block-uuid]
+  (if-let [resource (db-hooks/use-resource [:block-task-time block-uuid])]
+    (status-history-cp (:history resource))
+    [:div.p-2.text-sm (t :ui/loading)]))
+
+(hsx/defc block-history
+  [{block-uuid :block/uuid summary :block.temp/history-summary}]
+  (when-let [{:keys [latest-created-at non-status? elapsed-ms active-since]} summary]
+    (let [active-ms (if active-since (- (js/Date.now) active-since) 0)
+          seconds (quot (+ elapsed-ms active-ms) 1000)
+          duration (when (pos? seconds)
+                     (clock/seconds->days:hours:minutes:seconds seconds))
+          show-timestamp? (or non-status? (nil? duration))]
+      [:div.text-sm.time-spent.ml-1.flex.items-center.gap-1
        (shui/button
-        {:variant :ghost
-         :size :sm
-         :class "text-muted-foreground !py-0 !px-1 h-6 font-normal"
-         :on-click (fn [e]
-                     (shui/popup-show! (.-target e)
-                                       (fn [] (status-history-cp history))
-                                       {:align :end}))}
-        label)])))
+        (cond-> {:variant :ghost
+                 :size :sm
+                 :class "text-muted-foreground !py-0 !px-1 h-6 font-normal"
+                 :on-click (fn [e]
+                             (shui/popup-show! (.-target e)
+                                               (fn [] (block-history-popup block-uuid))
+                                               {:align :end}))}
+          (not show-timestamp?)
+          (assoc :title (t :block/task-duration)))
+        (if show-timestamp?
+          (date/int->local-time-2 latest-created-at)
+          duration))
+       (when (and non-status? duration)
+         [:span.text-muted-foreground {:title (t :block/task-duration)} duration])])))

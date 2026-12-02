@@ -145,6 +145,7 @@
  :block/status-history "状态历史"
  :block/switch-to-outline-view "切换到大纲视图"
  :block/switch-to-plugin-renderer "切换到插件渲染器"
+ :block/task-duration "任务耗时"
  :block/untitled-query "未命名查询"
 
  :block.comments/add-comment "添加评论"

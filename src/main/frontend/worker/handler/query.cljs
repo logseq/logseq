@@ -4,6 +4,7 @@
             [clojure.string :as string]
             [clojure.walk :as walk]
             [datascript.core :as d]
+            [datascript.db :as ds-db]
             [frontend.common.thread-api :refer [def-thread-api]]
             [frontend.worker.plain-value :as worker-plain]
             [frontend.worker.query-dsl :as query-dsl]
@@ -78,20 +79,15 @@
       (some? scalar-value)
       (assoc :logseq.property.history/scalar-value scalar-value))))
 
-(defn- block-property-history
+(defn- block-history-rows
   [db block-id]
-  (->> (d/q '[:find ?history ?created-at ?property
-              :in $ ?block-id
-              :where
-              [?history :logseq.property.history/block ?block-id]
-              [?history :logseq.property.history/property ?property]
-              [?history :block/created-at ?created-at]]
-            db
-            block-id)
-       (map (fn [[history-id created-at property-id]]
-              (history-item db history-id created-at property-id)))
-       (sort-by :block/created-at)
-       vec))
+  (d/q '[:find ?history ?created-at ?property
+         :in $ ?block-id
+         :where
+         [?history :logseq.property.history/block ?block-id]
+         [?history :logseq.property.history/property ?property]
+         [?history :block/created-at ?created-at]]
+       db block-id))
 
 (defn- block-status-history
   [history]
@@ -101,8 +97,8 @@
                   (:logseq.property.history/ref-value-ident item)))
            history))
 
-(defn- status-spent-seconds
-  [status-history now-ms]
+(defn- status-timing
+  [status-history]
   (loop [[last-item item & others] status-history
          time 0]
     (if item
@@ -110,8 +106,7 @@
             this-status (:logseq.property.history/ref-value-ident item)]
         (if (and (= this-status :logseq.property/status.doing)
                  (empty? others))
-          (-> (+ time (- now-ms (:block/created-at item)))
-              (quot 1000))
+          {:elapsed-ms time :active-since (:block/created-at item)}
           (let [time' (if (or
                            (= last-status :logseq.property/status.doing)
                            (and
@@ -122,17 +117,33 @@
                         (+ time (- (:block/created-at item) (:block/created-at last-item)))
                         time)]
             (recur (cons item others) time'))))
-      (quot time 1000))))
+      {:elapsed-ms time})))
+
+(defn block-history-summary
+  [db block-id]
+  (when (and (ds-db/indexing? db :logseq.property.history/block)
+             (first (d/datoms db :avet :logseq.property.history/block block-id)))
+    (when-let [rows (seq (block-history-rows db block-id))]
+      (let [status-id (d/entid db :logseq.property/status)
+            status-rows (filter #(= status-id (nth % 2)) rows)
+            statuses (keep (fn [[id at]]
+                             (when-let [ident (:db/ident (history-ref-entity db id))]
+                               {:block/created-at at :logseq.property.history/ref-value-ident ident}))
+                           (sort-by (juxt second first) status-rows))]
+        (assoc (status-timing statuses)
+               :latest-created-at (reduce max (map second rows))
+               :non-status? (< (count status-rows) (count rows)))))))
 
 (defn task-spent-time
   [db block-id now-ms]
-  (let [history (block-property-history db block-id)]
+  (let [history (->> (block-history-rows db block-id)
+                     (sort-by (juxt second first))
+                     (mapv (fn [[id at property]] (history-item db id at property))))]
     (when (seq history)
-      (let [status-history (block-status-history history)
-            time (if (seq status-history)
-                   (status-spent-seconds status-history now-ms)
-                   0)]
-        [history time]))))
+      (let [{:keys [elapsed-ms active-since]}
+            (status-timing (block-status-history history))
+            active-ms (if active-since (- now-ms active-since) 0)]
+        [history (quot (+ elapsed-ms active-ms) 1000)]))))
 
 (def-thread-api :thread-api/task-spent-time
   [repo block-id]

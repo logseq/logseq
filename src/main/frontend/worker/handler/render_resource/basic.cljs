@@ -238,28 +238,15 @@
                                 (:block/uuid %))))]))
 
 (defn- history-resource-item
-  [item]
-  (let [status? (= :logseq.property/status
-                   (:logseq.property.history/property-ident item))
-        ref-value-uuid (:logseq.property.history/ref-value-uuid item)]
-    (cond-> {:created-at (:block/created-at item)}
-      status?
-      (assoc :status-uuid
-             (common/require-uuid!
-              :status-uuid
-              ref-value-uuid))
-      (not status?)
-      (assoc :property-ident (:logseq.property.history/property-ident item)
-             :property-uuid
-             (common/require-uuid!
-              :property-uuid
-              (:logseq.property.history/property-uuid item)))
-      (and (not status?) (uuid? ref-value-uuid))
-      (assoc :value-uuid
-             (common/require-uuid! :history-value-uuid ref-value-uuid))
-      (and (not status?)
-           (contains? item :logseq.property.history/scalar-value))
-      (assoc :scalar-value (:logseq.property.history/scalar-value item)))))
+  [{:block/keys [created-at]
+    :logseq.property.history/keys [property-ident property-uuid ref-value-uuid scalar-value]}]
+  (if (= property-ident :logseq.property/status)
+    {:created-at created-at :status-uuid (common/require-uuid! :status-uuid ref-value-uuid)}
+    (cond-> {:created-at created-at
+             :property-ident property-ident
+             :property-uuid (common/require-uuid! :property-uuid property-uuid)}
+      ref-value-uuid (assoc :value-uuid (common/require-uuid! :history-value-uuid ref-value-uuid))
+      (some? scalar-value) (assoc :scalar-value scalar-value))))
 
 (defn- block-task-time
   [db resource-key _runtime]

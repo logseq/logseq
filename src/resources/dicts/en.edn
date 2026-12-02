@@ -145,6 +145,7 @@
  :block/status-history "Status history"
  :block/switch-to-outline-view "Switch to outline view"
  :block/switch-to-plugin-renderer "Switch to plugin renderer"
+ :block/task-duration "Task duration"
  :block/untitled-query "Untitled query"
 
  :block.comments/add-comment "Add comment"

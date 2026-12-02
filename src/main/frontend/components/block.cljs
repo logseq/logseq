@@ -3615,7 +3615,7 @@
          [:div.block-head-wrap
           (block-title config block {:*show-query? *show-query?})])
 
-       (block-status-history/task-spent-time-cp block)]
+       (block-status-history/block-history block)]
 
       (block-content-inner config block ast-body plugin-slotted? collapsed? block-ref-with-title?)]]))
 
