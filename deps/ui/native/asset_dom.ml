@@ -940,6 +940,9 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
   let toggle_zoom () =
     set_zoom (if Runtime.signal_get zoomed then 1. else 2.)
   in
+  let zoom_label zoomed =
+    I18n.t (if zoomed then "pdf/zoom-out" else "pdf/zoom-in")
+  in
   (* A single click on the image is inert (it only prevents backdrop
      dismissal), so detect PhotoSwipe's double-click zoom with the typed
      Press channel. Generic containers cannot use ListItem's
@@ -1125,21 +1128,18 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
            ; Lui_elements.overlay ~key:"lb-chrome" ~alignment:`top_trailing
                ~padding:16
                [ Lui_elements.row ~key:"lb-toolbar" ~gap:8
-                   [ Ui_parts.pressable ~on_press:(fun _ -> ())
-                       (Lui_elements.box ~key:"lb-zoom-hit"
-                          [ Ui_parts.string_prop Lui_protocol.AccessibilityLabel
-                              ~value:(reactive
-                                      (fun z ->
-                                        I18n.t (if z then "pdf/zoom-out" else "pdf/zoom-in"))
-                                      (Signal.value zoomed))
-                              (Lui_elements.icon_button ~variant:`ghost ~size:`icon
-                                 ~icon:(reactive
-                                        (fun z ->
-                                          if z then `app "zoom-out" else `app "zoom-in")
-                                        (Signal.value zoomed))
-                                 ~label:(I18n.t "pdf/zoom-in")
-                                 ~foreground:"#fff" ~background:"rgba(0,0,0,0.35)"
-                                 ~on_press:(fun _ -> toggle_zoom ()) []) ])
+                   [ Ui_parts.string_prop Lui_protocol.AccessibilityLabel
+                       ~value:(reactive zoom_label (Signal.value zoomed))
+                       (Lui_elements.icon_button ~key:"lb-zoom" ~variant:`ghost ~size:`icon
+                          ~style:(Lui_elements.Slot_style.make
+                                    ~focus_shadow:"inset 0 0 0 2px #fff" ())
+                          ~icon:(reactive
+                                 (fun z ->
+                                   if z then `app "zoom-out" else `app "zoom-in")
+                                 (Signal.value zoomed))
+                          ~label:(zoom_label false)
+                          ~foreground:"#fff" ~background:"rgba(0,0,0,0.35)"
+                          ~on_press:(fun _ -> toggle_zoom ()) [])
                    ; Lui_elements.icon_button ~key:"lb-close" ~variant:`ghost
                        ~size:`icon ~icon:(`app "x") ~label:(I18n.t "ui/close")
                        ~autofocus:true
