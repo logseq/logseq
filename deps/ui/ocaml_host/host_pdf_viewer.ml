@@ -2375,7 +2375,7 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
           Keymap_data.reset_chord state.page_keys;
           None
         end else
-          match Keymap_data.match_key state.page_keys ~ids:page_shortcuts
+          match Keymap_data.match_key ~timeout_ms:1500. state.page_keys ~ids:page_shortcuts
               ~key ~meta:mods.meta ~ctrl:mods.ctrl ~shift:mods.shift ~alt:mods.alt with
           | No_match -> None
           | _ when Lazy.force keyboard_blocked ->

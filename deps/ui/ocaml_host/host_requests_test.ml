@@ -2383,6 +2383,21 @@ let check_pdf_page_shortcuts () =
     state.scroll_page <- Some 3;
     let repeated_at_end = press ~repeat:true 78 "PageDown" 0 in
     let table_scrolls = !table_scrolls in
+    let chord_timeout =
+      set_shortcuts {|{:pdf/next-page ["n n"]}|};
+      state.scroll_page <- Some 1;
+      let first_stroke = press_letter 'n' 0 in
+      state.page_keys.time <- Ui_services.time_now () -. 1200.;
+      let second_stroke = press ~repeat:true 17 "n" 0 in
+      Keymap_data.reset_chord state.page_keys;
+      state.scroll_page <- Some 1;
+      let first_tap = press_letter 'n' 0 in
+      state.page_keys.time <- Ui_services.time_now () -. 1800.;
+      let expired = press_letter 'n' 0 in
+      let fresh = press_letter 'n' 0 in
+      first_stroke = no_page && second_stroke = next_page
+      && first_tap = no_page && expired = no_page && fresh = next_page
+    in
     set_shortcuts "{}";
     List.iter (Lui_store.apply_op store)
       [CreateNode (dialog, Dialog); InsertChild (1, dialog, 1)];
@@ -2394,6 +2409,7 @@ let check_pdf_page_shortcuts () =
         && second_stroke = next_page && default = next_page
       ; "A PDF prefix must reach Go Home and a completed PDF chord must clear it",
         first_stroke = no_page && go_home && not orphan_h
+      ; "PDF chords should match within 1500 ms and restart after expiration", chord_timeout
       ; "Focused All Pages should scroll only when no PDF shortcut handles PageDown",
         unbound_pagedown = (true, []) && bound_pagedown = next_page && table_scrolls_after_tap = 1
       ; "Held PDF Next should page through the document without scrolling the table",

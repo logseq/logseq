@@ -119,6 +119,9 @@ shortcut takes precedence over the All Pages scroll default. For example,
 a PDF Next Page binding of PageDown turns the page with an All Pages cell
 focused. Holding the key repeats the PDF action and keeps keyboard input
 with the PDF at the document boundary. Unbound PageDown can scroll the table.
+Native PDF shortcut chords allow less than 1.5 seconds between strokes,
+matching the hosted viewer. A repeated keydown can complete a chord such as
+`n n` within that window.
 
 Ctrl-wheel or Command-wheel over the PDF zooms around the pointer,
 clamped by the scroll boundaries. The host reports the resulting numeric
