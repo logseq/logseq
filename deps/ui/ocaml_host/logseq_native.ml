@@ -645,7 +645,16 @@ module Host_media = struct
       let frame_ops =
         if state.is_video then
           match state.image with
-          | Some image -> [ image_op image (fit_rect image.iw image.ih frame) ]
+          | Some image ->
+            (* Fit the display dimensions while sampling the full decoded frame. *)
+            let width, height =
+              match state.video_player with
+              | Some video ->
+                let ((width, height) as size) = Lui_media.video_natural_size video in
+                if width > 0 && height > 0 then size else (image.iw, image.ih)
+              | None -> (image.iw, image.ih)
+            in
+            [ image_op image (fit_rect width height frame) ]
           | None -> []
         else []
       in
