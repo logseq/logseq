@@ -810,8 +810,8 @@ let final_inline_row t store ~rect_of ~explicit id rect =
     match Lui_store.string_prop store id "text" with
     | Some s when s <> "" ->
         let layout, x, y = text_layout t id r s in
-        (* Let the editor handle the hit when the logical end is on the left. *)
-        if explicit && ends_rtl layout then Error ()
+        (* A right-hand hit needs a shaped offset when the logical end is on the left. *)
+        if explicit && ends_rtl layout then Error (id, r, s, [])
         else Ok (final_shaped_row t layout x y)
     | _ ->
         match List.rev (inline_items (Lui_store.child_ids store id)) with
@@ -819,21 +819,24 @@ let final_inline_row t store ~rect_of ~explicit id rect =
         | (last, last_rect) :: earlier ->
             (* Preserve a wrapped descendant's line edge through
                its containers, including a lone styled child. *)
-            Result.map (fun wrapped ->
+            match final_row ~allow_single:false last last_rect with
+            | Error (node, rect, text, siblings) ->
+                let siblings = List.fold_left (fun acc (_, rect) -> rect :: acc) siblings earlier in
+                Error (node, rect, text, siblings)
+            | Ok wrapped ->
               let row = Option.value wrapped ~default:last_rect in
               let ends_before_row (_, (r : Lui_scene.rect)) = r.y +. r.h <= row.y in
               if not allow_single && Option.is_none wrapped
                  && not (List.exists ends_before_row earlier)
-              then None
+              then Ok None
               else
                 let right = List.fold_left (fun right (_, (r : Lui_scene.rect)) ->
                   if r.y < row.y +. row.h && r.y +. r.h > row.y then
                     Float.max right (r.x +. r.w)
                   else right) (row.x +. row.w) earlier in
-                Some { row with w = right -. row.x })
-              (final_row ~allow_single:false last last_rect)
+                Ok (Some { row with w = right -. row.x })
   in
-  Result.value ~default:None (final_row ~allow_single:explicit id rect)
+  final_row ~allow_single:explicit id rect
 
 let wrapped_title_final_row t id rect ~rect_of =
   match flow_surface t id rect with
@@ -847,7 +850,7 @@ let wrapped_title_final_row t id rect ~rect_of =
       then None
       else
         (* Titles without a shaped flow wrap their inline items separately. *)
-        final_inline_row t store ~rect_of ~explicit:false id rect
+        Result.value ~default:None (final_inline_row t store ~rect_of ~explicit:false id rect)
 
 let trailing_row_hit ~x ~y (row : Lui_scene.rect) =
   y >= row.y && y < row.y +. row.h && x >= row.x +. row.w
@@ -1135,12 +1138,29 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
     in
     (* The explicit row can stretch past its content so a blank click may
        target the row or title container instead of a source-tagged leaf. *)
+    let rtl_margin_hit (node, rect, text, siblings) =
+      Option.bind (read_offset node Render_inline.read_source_start_attr) (fun start ->
+        let layout = input_layout t node rect text in
+        let scale = t.scale () in
+        let local_y = (y -. layout.origin_y) /. scale in
+        if local_y < 0. || List.exists (fun (r : Lui_scene.rect) ->
+             y >= r.y && y < r.y +. r.h && x < r.x +. r.w) siblings
+        then None
+        else
+          let line = Array.find_opt (fun (line : Lui_text.line_layout) ->
+            local_y < line.ll_top +. line.ll_height) layout.shaped.lay_lines in
+          Option.bind line (fun line ->
+            let right = layout.origin_x +. input_line_offset layout local_y scale
+                        +. line.ll_line.width *. scale in
+            if x >= right then Some (start + input_hit t layout ~pan:0. ~x ~y) else None))
+    in
     let row_end = List.find_map (fun (row, stop) ->
       match rect_of row with
       | Some (r : Lui_scene.rect) when y >= r.y && y < r.y +. r.h ->
-          if Option.exists (trailing_row_hit ~x ~y)
-               (final_inline_row t store ~rect_of ~explicit:true row r)
-          then Some stop else None
+          (match final_inline_row t store ~rect_of ~explicit:true row r with
+           | Ok edge when Option.exists (trailing_row_hit ~x ~y) edge -> Some stop
+           | Ok _ -> None
+           | Error rtl -> rtl_margin_hit rtl)
       | _ -> None) explicit_rows in
     match row_end with
     | Some _ -> row_end
