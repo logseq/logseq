@@ -2609,13 +2609,19 @@ let () = with_test_entry (fun () ->
   let graph_actions = List.filter (fun id ->
     Lui_query.is_desc store id graph_popup && Lui_store.kind store id="button")
     (Lui_store.preorder store) in
+  let quick_action_labels =
+    List.map I18n.t
+      [ "graph/create-db"; "import/notes"; "graph.add-existing/action"; "graph/all-graphs" ]
+  in
   check "Graph quick actions must use the shared button interaction and appearance"
-    (List.length graph_actions=3);
+    (List.length graph_actions = List.length quick_action_labels);
   check "Graph quick actions must expose accessible button names on every host"
     (List.map (fun id -> Lui_store.string_prop store id "accessibility-label") graph_actions
-     = List.map Option.some [(I18n.t "graph/create-db");(I18n.t "import/notes");(I18n.t "graph/all-graphs")]);
-  check (Printf.sprintf "Native graph menu height %.1f differs from the 118-point reference" (popup_rect.h/.2.))
-    (abs_float (popup_rect.h-.236.)<0.1);
+     = List.map Option.some quick_action_labels);
+  let expected_height = 22. +. 32. *. float (List.length quick_action_labels) in
+  check (Printf.sprintf "Native graph menu height %.1f differs from the %.1f-point reference"
+    (popup_rect.h /. 2.) expected_height)
+    (abs_float (popup_rect.h -. 2. *. expected_height) < 0.1);
   List.iteri (fun index id ->
     let r = Option.get (Lui_layout.rect layout id) in
     check "Graph quick actions lose the reference 32-point rows and footer insets"
