@@ -96,9 +96,8 @@ let rust_arrow_highlighter =
       | [tag] when Tag.equal tag Tags.punctuation -> Some "rust-punctuation"
       | _ -> None) ()
 
-let rust_macro_invocation tree start =
+let rust_macro_invocation token =
   let module Node = Lezer_common.Syntax_node in
-  let token = Lezer_common.Tree.resolve_inner ~side:Right tree start in
   let parent = Node.parent token in
   let invocation =
     match parent with
@@ -237,7 +236,10 @@ let spans tree text =
     if first < last then
       let add ink = spans := { first; last; style = ink } :: !spans in
       if style = "rust-macro" then begin
-        if rust_macro_invocation tree start then
+        (* Lezer uses macro_name for both macro bangs and operator bangs. *)
+        let module Node = Lezer_common.Syntax_node in
+        let token = Lezer_common.Tree.resolve_inner ~side:Right tree start in
+        if rust_macro_invocation token then
           if text.[first] = '!' then begin
             (* Web includes the adjacent bang in the macro name token. *)
             match !spans with
@@ -257,6 +259,10 @@ let spans tree text =
                   | _ -> false) name in
                 add (if adjacent_bang && ascii_name then "variable-3" else "variable")
           end
+        else if Node.name token = "!"
+                && (Node.match_context token ["EmptyType"]
+                    || Node.match_context token ["UnaryExpression"; "LogicOp"]) then
+          add "operator"
       end else
       match style with
       | "rust-type" | "rust-namespace" | "rust-variable" | "rust-bound" ->
