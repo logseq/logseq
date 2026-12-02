@@ -1218,6 +1218,40 @@ zero pixels in the formula interiors for both display and inline math in
 both themes. The prose retains its decoration on Metal and the formula
 image needs no additional painter decoration.
 
+#### Read-to-edit caret placement
+
+On the 143-byte fixture below, the signed macOS SDL3/Metal build for
+[#14674](https://github.com/logseq/logseq/pull/14674) preserved the source
+positions of the painted prose rows around the centered formula. The 11
+footnote markers on the first line occupied one read row and two editor rows
+on native. The native replay used SDL3 3.4.22 and LUI `4bcedfced`.
+
+```text
+é猫 FIRST [^note] [^note] [^note] [^note] [^note] [^note] [^note] [^note] [^note] [^note] [^note] ROWONE
+BEFORE $$x^2+1$$ AFTERLONG
+FINALTAIL
+```
+
+There is no trailing newline. Chromium `158.0.8127.89` on master
+`b9db4158640470d0b2c8f1d846b6d6d489e0b803` reproduced the following three
+differences twice. Coordinates are viewport-relative CSS pixels in a 620 px
+Web title column. The native clicks used the equivalent locations in its
+own painted layout. Each result is the zero-based UTF-8 caret byte before
+typing `Q` and the resulting source fragment.
+
+| Painted target | Chromium point (x, y) | Chromium master result | Native result with #14674 |
+| --- | --- | --- | --- |
+| Blank after `BEFORE` | (382.1875, 224) | 116, `BEFORE $$Qx^2+1$$` | 114, `BEFORE Q$$x^2+1$$` |
+| Glyph in `AFTERLONG` | (329.7703125, 304.21875) | 143, `FINALTAILQ` on the next source line | 126, `AFQTERLONG` |
+| Blank after `AFTERLONG` | (416.046875, 304.21875) | 143, `FINALTAILQ` on the next source line | 133, `AFTERLONGQ` before the newline |
+
+The first-row blank, `BEFORE` glyph, and final-row blank controls agreed at
+bytes 106, 109, and 143. The Chromium differences are Web source-position
+issues. Native places each insertion on the source boundary represented by
+the clicked prose. Native undo restored all 143 bytes, and representative redo
+and cold-reopen checks passed. The Web harness restored the fixture with
+Backspace between probes.
+
 ### Native KaTeX rasterization
 
 The paired audit used isolated graphs on a `VirtualMac2,1` running macOS
