@@ -1028,6 +1028,15 @@ let pdf_name_matches source index needle =
   string_matches source index needle
   && pdf_name_end source (index + String.length needle)
 
+let find_pdf_name source needle start =
+  let length = String.length source in
+  let rec loop index =
+    if index >= length then None
+    else if pdf_name_matches source index needle then Some index
+    else loop (index + 1)
+  in
+  loop start
+
 let scan_metadata_positions offsets base data =
   let check index token =
     if (not (Hashtbl.mem offsets token)) && pdf_name_matches data index token then
@@ -1036,20 +1045,12 @@ let scan_metadata_positions offsets base data =
   for index = 0 to String.length data - 1 do
     if data.[index] = '/' && index + 1 < String.length data then
       match data.[index + 1] with
-      | 'T' -> check index "/Title"
       | 'A' ->
-          check index "/Author";
           check index "/AcroForm"
       | 'S' ->
-          check index "/Subject";
           check index "/SigFlags"
-      | 'K' -> check index "/Keywords"
       | 'C' ->
-          check index "/Creator";
-          check index "/CreationDate";
           check index "/Collection"
-      | 'P' -> check index "/Producer"
-      | 'M' -> check index "/ModDate"
       | 'L' -> check index "/Linearized"
       | 'E' -> check index "/Encrypt"
       | 'X' -> check index "/XFA"
@@ -1057,7 +1058,7 @@ let scan_metadata_positions offsets base data =
   done
 
 let scan_metadata_markers path =
-  let offsets = Hashtbl.create 16 in
+  let offsets = Hashtbl.create 8 in
   (try
      In_channel.with_open_bin path (fun input ->
        let chunk_size = 65536 and overlap = 31 in
@@ -1080,20 +1081,417 @@ let scan_metadata_markers path =
    with _ -> ());
   Hashtbl.find_opt offsets
 
-let ordered_info_rows marker_offset fields =
+exception Pdf_parse_error
+
+type pdf_dict_entry = { pdf_key : string; pdf_value : string }
+
+let is_pdf_space = function
+  | '\000' | '\009' | '\010' | '\012' | '\013' | ' ' -> true
+  | _ -> false
+
+let is_pdf_delimiter = function
+  | '(' | ')' | '<' | '>' | '[' | ']' | '{' | '}' | '/' | '%' -> true
+  | _ -> false
+
+let pdf_skip_space source index =
+  let length = String.length source in
+  let rec loop index =
+    if index >= length then index
+    else if is_pdf_space source.[index] then loop (index + 1)
+    else if source.[index] = '%' then begin
+      let rec comment cursor =
+        if cursor >= length then cursor
+        else
+          match source.[cursor] with
+          | '\010' | '\013' -> loop (cursor + 1)
+          | _ -> comment (cursor + 1)
+      in
+      comment (index + 1)
+    end
+    else index
+  in
+  loop index
+
+let pdf_name_token_end source index =
+  let length = String.length source in
+  let rec loop cursor =
+    if cursor >= length then cursor
+    else if is_pdf_space source.[cursor] || is_pdf_delimiter source.[cursor] then cursor
+    else loop (cursor + 1)
+  in
+  loop (index + 1)
+
+let pdf_regular_token_end source index =
+  let length = String.length source in
+  let rec loop cursor =
+    if cursor >= length then cursor
+    else if is_pdf_space source.[cursor] || is_pdf_delimiter source.[cursor] then cursor
+    else loop (cursor + 1)
+  in
+  loop index
+
+let pdf_literal_string_end source index =
+  let length = String.length source in
+  let rec loop cursor depth =
+    if cursor >= length then raise Pdf_parse_error;
+    match source.[cursor] with
+    | '\\' ->
+        if cursor + 1 >= length then raise Pdf_parse_error;
+        loop (cursor + 2) depth
+    | '(' -> loop (cursor + 1) (depth + 1)
+    | ')' ->
+        if depth = 1 then cursor + 1 else loop (cursor + 1) (depth - 1)
+    | _ -> loop (cursor + 1) depth
+  in
+  if index >= length || source.[index] <> '(' then raise Pdf_parse_error;
+  loop (index + 1) 1
+
+let pdf_hex_string_end source index =
+  let length = String.length source in
+  let rec loop cursor =
+    if cursor >= length then raise Pdf_parse_error;
+    if source.[cursor] = '>' then cursor + 1 else loop (cursor + 1)
+  in
+  loop (index + 1)
+
+let rec pdf_value_end source index =
+  let index = pdf_skip_space source index in
+  if index >= String.length source then raise Pdf_parse_error;
+  match source.[index] with
+  | '<' when index + 1 < String.length source && source.[index + 1] = '<' ->
+      let _, end_index = pdf_dictionary source index in
+      end_index
+  | '<' -> pdf_hex_string_end source index
+  | '(' -> pdf_literal_string_end source index
+  | '[' -> pdf_array_end source (index + 1)
+  | '/' -> pdf_name_token_end source index
+  | _ ->
+      let first_end = pdf_regular_token_end source index in
+      if first_end = index then raise Pdf_parse_error;
+      let first = String.sub source index (first_end - index) in
+      (match int_of_string_opt first with
+       | None -> first_end
+       | Some _ ->
+           let second_start = pdf_skip_space source first_end in
+           if second_start >= String.length source
+              || not (source.[second_start] >= '0' && source.[second_start] <= '9')
+           then first_end
+           else begin
+             let second_end = pdf_regular_token_end source second_start in
+             let second = String.sub source second_start (second_end - second_start) in
+             match int_of_string_opt second with
+             | None -> first_end
+             | Some _ ->
+                 let reference_start = pdf_skip_space source second_end in
+                 let reference_end = pdf_regular_token_end source reference_start in
+                 if reference_end = reference_start + 1 && source.[reference_start] = 'R'
+                 then reference_end
+                 else first_end
+           end)
+
+and pdf_array_end source index =
+  let index = pdf_skip_space source index in
+  if index >= String.length source then raise Pdf_parse_error;
+  if source.[index] = ']' then index + 1
+  else
+    let value_end = pdf_value_end source index in
+    pdf_array_end source value_end
+
+and pdf_dictionary source index =
+  if not (string_matches source index "<<") then raise Pdf_parse_error;
+  let rec loop cursor entries =
+    let cursor = pdf_skip_space source cursor in
+    if cursor >= String.length source then raise Pdf_parse_error;
+    if string_matches source cursor ">>" then List.rev entries, cursor + 2
+    else if source.[cursor] = '/' then begin
+      let key_end = pdf_name_token_end source cursor in
+      let key = String.sub source (cursor + 1) (key_end - cursor - 1) in
+      let value_start = pdf_skip_space source key_end in
+      let value_end = pdf_value_end source value_start in
+      let pdf_value = String.sub source value_start (value_end - value_start) in
+      loop value_end ({ pdf_key = key; pdf_value } :: entries)
+    end
+    else raise Pdf_parse_error
+  in
+  loop (index + 2) []
+
+let pdf_simple_token source index =
+  let index = pdf_skip_space source index in
+  let end_index = pdf_regular_token_end source index in
+  if end_index = index then raise Pdf_parse_error;
+  String.sub source index (end_index - index), end_index
+
+let parse_xref_entries source =
+  let rec subsection index table =
+    let index = pdf_skip_space source index in
+    if string_matches source index "trailer" then begin
+      let dictionary_start = pdf_skip_space source (index + 7) in
+      let entries, _ = pdf_dictionary source dictionary_start in
+      table, entries
+    end
+    else begin
+      let first_token, index = pdf_simple_token source index in
+      let count_token, index = pdf_simple_token source index in
+      let first = int_of_string first_token and count = int_of_string count_token in
+      let rec entry_loop remaining object_number cursor =
+        if remaining = 0 then cursor
+        else begin
+          let offset_token, cursor = pdf_simple_token source cursor in
+          let _generation_token, cursor = pdf_simple_token source cursor in
+          let kind, cursor = pdf_simple_token source cursor in
+          if kind = "n" then
+            match int_of_string_opt offset_token with
+            | Some offset -> Hashtbl.replace table object_number offset
+            | None -> ()
+          else ();
+          entry_loop (remaining - 1) (object_number + 1) cursor
+        end
+      in
+      let index = entry_loop count first index in
+      subsection index table
+    end
+  in
+  let index = pdf_skip_space source 0 in
+  if not (string_matches source index "xref") then raise Pdf_parse_error;
+  subsection (index + 4) (Hashtbl.create 128)
+
+let parse_xref_stream_dictionary source =
+  let rec skip_tokens count index =
+    if count = 0 then index
+    else
+      let _, end_index = pdf_simple_token source index in
+      skip_tokens (count - 1) end_index
+  in
+  let dictionary_start = pdf_skip_space source (skip_tokens 3 0) in
+  fst (pdf_dictionary source dictionary_start)
+
+let read_range input offset max_length =
+  let size = in_channel_length input in
+  if offset < 0 || offset >= size then ""
+  else begin
+    seek_in input offset;
+    really_input_string input (min max_length (size - offset))
+  end
+
+let parse_startxref input =
+  let size = in_channel_length input in
+  let tail_length = min size (1024 * 1024) in
+  seek_in input (size - tail_length);
+  let tail = really_input_string input tail_length in
+  let width = String.length "startxref" in
+  let rec search index =
+    if index < 0 then raise Pdf_parse_error;
+    if string_matches tail index "startxref" then index else search (index - 1)
+  in
+  let index = search (String.length tail - width) in
+  let token, _ = pdf_simple_token tail (index + width) in
+  match int_of_string_opt token with
+  | Some offset -> offset
+  | None -> raise Pdf_parse_error
+
+let parse_pdf_int entry =
+  let token, _ = pdf_simple_token entry.pdf_value 0 in
+  int_of_string_opt token
+
+let parse_pdf_reference_value value =
+  try
+    Scanf.sscanf value "%d %d R" (fun object_number _generation -> Some object_number)
+  with _ -> None
+
+let parse_pdf_reference entries key =
+  match List.find_opt (fun entry -> entry.pdf_key = key) entries with
+  | Some entry -> parse_pdf_reference_value entry.pdf_value
+  | None -> None
+
+let read_xref_section input offset =
+  let data = read_range input offset (8 * 1024 * 1024) in
+  if data = "" then raise Pdf_parse_error;
+  try
+    let table, trailer = parse_xref_entries data in
+    table, trailer
+  with _ ->
+    Hashtbl.create 0, parse_xref_stream_dictionary data
+
+let collect_xref input startxref =
+  let offsets = Hashtbl.create 256 in
+  let seen = Hashtbl.create 8 in
+  let rec loop offset depth =
+    if depth >= 16 || offset < 0 || Hashtbl.mem seen offset then []
+    else begin
+      Hashtbl.add seen offset ();
+      let table, trailer = read_xref_section input offset in
+      Hashtbl.iter
+        (fun object_number object_offset ->
+          if not (Hashtbl.mem offsets object_number) then
+            Hashtbl.add offsets object_number object_offset)
+        table;
+      let next =
+        match List.find_opt (fun entry -> entry.pdf_key = "Prev") trailer with
+        | Some entry -> (match parse_pdf_int entry with Some value -> value | None -> -1)
+        | None -> -1
+      in
+      trailer :: (if next >= 0 then loop next (depth + 1) else [])
+    end
+  in
+  offsets, loop startxref 0
+
+let trailer_reference trailers key =
+  List.fold_left
+    (fun found trailer ->
+      match found with
+      | Some _ -> found
+      | None -> parse_pdf_reference trailer key)
+    None trailers
+
+let parse_object_dictionary data object_number =
+  let number_token, index = pdf_simple_token data 0 in
+  let _generation_token, index = pdf_simple_token data index in
+  let object_token, index = pdf_simple_token data index in
+  if int_of_string_opt number_token <> Some object_number || object_token <> "obj" then
+    raise Pdf_parse_error;
+  let dictionary_start = pdf_skip_space data index in
+  fst (pdf_dictionary data dictionary_start)
+
+let read_object_dictionary input offsets object_number =
+  match Hashtbl.find_opt offsets object_number with
+  | None -> None
+  | Some offset ->
+      let data = read_range input offset (256 * 1024) in
+      (try Some (parse_object_dictionary data object_number)
+       with _ -> None)
+
+let parse_embedded_dictionary value =
+  try Some (fst (pdf_dictionary value 0)) with _ -> None
+
+let dictionary_entries input offsets entries key =
+  match List.find_opt (fun entry -> entry.pdf_key = key) entries with
+  | None -> None
+  | Some entry ->
+      if String.length entry.pdf_value >= 2 && String.sub entry.pdf_value 0 2 = "<<" then
+        parse_embedded_dictionary entry.pdf_value
+      else
+        match parse_pdf_reference_value entry.pdf_value with
+        | Some object_number -> read_object_dictionary input offsets object_number
+        | None -> None
+
+let dictionary_has entries key =
+  List.exists (fun entry -> entry.pdf_key = key) entries
+
+let dictionary_int entries key =
+  match List.find_opt (fun entry -> entry.pdf_key = key) entries with
+  | Some entry -> parse_pdf_int entry
+  | None -> None
+
+let dictionary_name entries key =
+  match List.find_opt (fun entry -> entry.pdf_key = key) entries with
+  | Some entry ->
+      let value = entry.pdf_value in
+      let start = pdf_skip_space value 0 in
+      if start < String.length value && value.[start] = '/' then begin
+        let end_index = pdf_name_token_end value start in
+        Some (String.sub value (start + 1) (end_index - start - 1))
+      end
+      else None
+  | None -> None
+
+let parse_linearization header file_size =
+  let rec locate index =
+    if index >= String.length header then false
+    else
+      try
+        let number_token, after_number = pdf_simple_token header index in
+        match int_of_string_opt number_token with
+        | Some _object_number -> (
+            let generation_token, after_generation = pdf_simple_token header after_number in
+            let object_token, after_object = pdf_simple_token header after_generation in
+            match int_of_string_opt generation_token, object_token with
+            | Some _, "obj" ->
+                let dictionary_start = pdf_skip_space header after_object in
+                let entries, _ = pdf_dictionary header dictionary_start in
+                if not (dictionary_has entries "Linearized") then false
+                else
+                  (match dictionary_int entries "L" with
+                   | Some length -> length = file_size
+                   | None -> false)
+            | _ -> locate (index + 1))
+        | None -> locate (index + 1)
+      with _ -> locate (index + 1)
+  in
+  locate 0
+
+let metadata_document_facts path =
+  In_channel.with_open_bin path (fun input ->
+    let startxref = parse_startxref input in
+    let offsets, trailers = collect_xref input startxref in
+    let info_entries =
+      match trailer_reference trailers "Info" with
+      | Some object_number -> read_object_dictionary input offsets object_number
+      | None -> None
+    in
+    let catalog_entries =
+      match trailer_reference trailers "Root" with
+      | Some object_number -> read_object_dictionary input offsets object_number
+      | None -> None
+    in
+    let acroform_entries =
+      match catalog_entries with
+      | None -> None
+      | Some entries -> dictionary_entries input offsets entries "AcroForm"
+    in
+    let file_size = in_channel_length input in
+    let header = read_range input 0 1024 in
+    let linearized = parse_linearization header file_size in
+    let encryption_status =
+      let rec find_encrypt = function
+        | [] -> None
+        | trailer :: rest -> (
+            match List.find_opt (fun entry -> entry.pdf_key = "Encrypt") trailer with
+            | Some entry -> Some entry
+            | None -> find_encrypt rest)
+      in
+      match find_encrypt trailers with
+      | None -> `Absent
+      | Some entry -> (
+          let encrypt_entries =
+            if String.length entry.pdf_value >= 2 && String.sub entry.pdf_value 0 2 = "<<" then
+              parse_embedded_dictionary entry.pdf_value
+            else
+              match parse_pdf_reference_value entry.pdf_value with
+              | Some object_number -> read_object_dictionary input offsets object_number
+              | None -> None
+          in
+          match encrypt_entries with
+          | Some entries -> (
+              match dictionary_name entries "Filter" with
+              | Some filter -> `Filter filter
+              | None -> `Unknown)
+          | None -> `Unknown)
+    in
+    (info_entries, catalog_entries, acroform_entries, linearized, encryption_status))
+
+let ordered_info_rows info_entries fields =
   let standard =
     [ "Title"; "Author"; "Subject"; "Keywords"; "Creator"; "Producer";
       "CreationDate"; "ModDate" ]
   in
-  let offset key = marker_offset ("/" ^ key) in
-  let fallback = max_int in
+  let order key =
+    match info_entries with
+    | None -> max_int
+    | Some entries -> (
+        let rec loop index = function
+          | [] -> max_int
+          | entry :: rest ->
+              if entry.pdf_key = key then index else loop (index + 1) rest
+        in
+        match List.find_opt (fun entry -> entry.pdf_key = key) entries with
+        | None -> max_int
+        | Some _ -> loop 0 entries)
+  in
   fields
   |> List.filter (fun (key, _) -> List.mem key standard)
-  |> List.stable_sort (fun (a, _) (b, _) ->
-       compare (Option.value (offset a) ~default:fallback)
-         (Option.value (offset b) ~default:fallback))
+  |> List.stable_sort (fun (a, _) (b, _) -> compare (order a) (order b))
 
-let open_metadata id attrs =
+let metadata_rows attrs =
   try
     let fields = Host_pdf.metadata attrs.path in
     let lookup key =
@@ -1101,34 +1499,81 @@ let open_metadata id attrs =
       | Some text when text <> "" -> `String text
       | _ -> `Null
     in
-    let marker_offset = scan_metadata_markers attrs.path in
-    let present token = marker_offset token <> None in
-    let linearized =
-      match marker_offset "/Linearized" with
-      | Some index -> index < 1024
-      | None -> false
+    let info_entries, catalog_entries, acroform_entries, linearized, encryption_status =
+      try metadata_document_facts attrs.path
+      with _ -> None, None, None, false, `Unknown
+    in
+    let acroform_needs_fallback =
+      match catalog_entries, acroform_entries with
+      | Some entries, None -> dictionary_has entries "AcroForm"
+      | _ -> false
+    in
+    let scan_needed =
+      catalog_entries = None || encryption_status = `Unknown || acroform_needs_fallback
+    in
+    let marker_offset =
+      if scan_needed then scan_metadata_markers attrs.path
+      else
+        let empty_offsets = Hashtbl.create 0 in
+        Hashtbl.find_opt empty_offsets
+    in
+    let marker_present token = scan_needed && marker_offset token <> None in
+    let catalog_present key fallback =
+      match catalog_entries with
+      | Some entries -> dictionary_has entries key
+      | None -> fallback
+    in
+    let acroform_present = catalog_present "AcroForm" (marker_present "/AcroForm") in
+    let acroform_key key =
+      match acroform_entries with
+      | Some entries -> dictionary_has entries key
+      | None -> acroform_present && marker_present ("/" ^ key)
+    in
+    let signatures_present =
+      match acroform_entries with
+      | Some entries -> (
+          match dictionary_int entries "SigFlags" with
+          | Some flags -> flags land 1 <> 0
+          | None -> dictionary_has entries "SigFlags")
+      | None -> acroform_present && marker_present "/SigFlags"
     in
     let head =
       [ "PDFFormatVersion", lookup "PDFFormatVersion"
       ; "Language", lookup "Language"
-      ; "EncryptFilterName", if present "/Encrypt" then `String "Standard" else `Null
+      ; "EncryptFilterName", (match encryption_status with
+          | `Filter filter -> `String filter
+          | `Absent -> if marker_present "/Encrypt" then `String "Standard" else `Null
+          | `Unknown -> if marker_present "/Encrypt" then `String "Standard" else `Null)
       ; "IsLinearized", `Bool linearized
-      ; "IsAcroFormPresent", `Bool (present "/AcroForm")
-      ; "IsXFAPresent", `Bool (present "/XFA")
-      ; "IsCollectionPresent", `Bool (present "/Collection")
-      ; "IsSignaturesPresent", `Bool (present "/SigFlags") ]
+      ; "IsAcroFormPresent", `Bool acroform_present
+      ; "IsXFAPresent", `Bool (acroform_key "XFA")
+      ; "IsCollectionPresent", `Bool (catalog_present "Collection" (marker_present "/Collection"))
+      ; "IsSignaturesPresent", `Bool signatures_present ]
     in
     let tail =
-      ordered_info_rows marker_offset fields
+      ordered_info_rows info_entries fields
       |> List.map (fun (key, text) -> key, `String text)
     in
-    let rows =
-      head @ tail
-      |> List.map (fun (key, value) -> `List [ `String key; value ])
-    in
-    emit_fields id attrs "pdf-metadata" [ "rows", `List rows ]
+    Some (head @ tail
+          |> List.map (fun (key, value) -> `List [ `String key; value ]))
   with exn ->
-    Printf.eprintf "PDF metadata failed: %s\n%!" (Printexc.to_string exn)
+    Printf.eprintf "PDF metadata failed: %s
+%!" (Printexc.to_string exn);
+    None
+
+let open_metadata store id attrs =
+  let instance = attrs.instance and path = attrs.path in
+  let run () =
+    match metadata_rows attrs with
+    | None -> ()
+    | Some rows ->
+        Host.enqueue (fun () ->
+          match attrs_of store id with
+          | Some current when current.instance = instance && current.path = path ->
+              emit_fields id current "pdf-metadata" [ "rows", `List rows ]
+          | _ -> ())
+  in
+  ignore (Thread.create run ())
 
 let publish_match id attrs state serial search =
   let total = Array.length search.hits in
@@ -1829,7 +2274,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                                     [ "\"name\":\"" ^ name ^ "\""; "\"value\":\"" ^ (if current then "false" else "true") ^ "\"" ]
                               | [ "metadata" ] ->
                                   state.settings_open <- false;
-                                  open_metadata id attrs
+                                  open_metadata store id attrs
                               | _ -> ())
                          | None -> state.settings_open <- false)
                        else
