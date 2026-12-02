@@ -13357,6 +13357,19 @@ let () = with_test_entry (fun () ->
           (Array.length context.groups=line_count
            && abs_float (Host_requests.scroll_height env context/.scale-.float line_count*.24.)<1.))
         ["";"**bold**";"hello\n\nworld";"\n"];
+      let image = "![image](../assets/fixture.png)" in
+      let source = "before\n" ^ image ^ "\nafter" in
+      let after = 8 + String.length image in
+      Signal.set (Option.get !model_cell)
+        (Edit_model.select (Edit_model.create ~units:Edit_model.Bytes source)
+           ~anchor:(after + 2) ~focus:(after + 2));
+      ignore (Lui_app.flush app);ignore (Lui_host.repaint h);
+      let context = Option.get (Host_requests.ed_ctx env "rich-editor-flow") in
+      let fragment_env = {env with text_flow = (fun _ -> None)} in
+      let ranges = Host_requests.line_ranges fragment_env context in
+      expect ("Fragment line ranges must cover the collapsed image's full source: " ^ ranges)
+        (ranges = Printf.sprintf "0,6;7,%d;%d,%d"
+           (after - 1) after (String.length source));
       let first="A **bold title** 汉字 café 👋 with enough words to overflow the entire table column" in
       let source = "$hello$" in
       let ending = String.length source in
