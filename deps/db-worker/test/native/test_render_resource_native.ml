@@ -3334,6 +3334,32 @@ let eval_transform_filter_journal_day (rows : Wire.t list) : Wire.t =
          | _ -> false)
        rows)
 
+let test_query_view_skips_empty_results () =
+  let conn, _ = render_resource_fixture () in
+  let db = db_of conn in
+  let check_empty label title transform =
+    let query =
+      wire_of_edn
+        (Printf.sprintf
+           "[:find ?title :where [?b :block/title ?title] [(= ?title %S)]]"
+           title)
+    in
+    let resource_key =
+      wkey [ kw "query"
+           ; Wire.Map
+               ([ kw "kind", kw "datalog"
+                ; kw "query", query
+                ; kw "view-edn",
+                  Wire.String "(fn [rows] (if (empty? rows) (throw (ex-info \"Empty view\" {})) [:div \"Result\"]))" ]
+                @ Option.to_list transform) ]
+    in
+    let result = call_resource db resource_key in
+    check label (wire_eq result.value (Wire.Map [ kw "rows", Wire.Array [] ]))
+  in
+  check_empty "query returns no rows" "No matching title" None;
+  check_empty "transform removes all rows" "Resource block"
+    (Some (kw "result-transform-edn", Wire.String "(fn [rows] [])"))
+
 let test_query_resource_renders_partial_block_pulls_as_blocks () =
   let conn, u = render_resource_fixture () in
   let db = db_of conn in
@@ -3753,6 +3779,8 @@ let cases : unit Alcotest.test_case list =
       test_query_resource_preserves_scalar_tuples
   ; Alcotest.test_case "query-view-uses-normalized-rows" `Quick
       test_query_view_uses_normalized_rows
+  ; Alcotest.test_case "query-view-skips-empty-results" `Quick
+      test_query_view_skips_empty_results
   ; Alcotest.test_case "query-resource-renders-partial-block-pulls-as-blocks-test" `Quick
       test_query_resource_renders_partial_block_pulls_as_blocks
   ; Alcotest.test_case "partial-block-pull-filters-hidden-and-deleted-results-test" `Quick

@@ -1982,10 +1982,10 @@ let query_result_rows db ~kind (rows : query_result list list)
         | cell -> normalize_query_cell cell db)
       rows_wire
   in
-  (* Master calls :view with the normalized rows returned by the query resource. *)
+  (* Master calls :view only when the final normalized result has rows. *)
   let view =
-    match get "view-edn" with
-    | Some (Wire.String edn) when Unicode.trim edn <> "" ->
+    match normalized_rows, get "view-edn" with
+    | (_ :: _), Some (Wire.String edn) when Unicode.trim edn <> "" ->
         Some
           (normalize_query_cell
              (Render_deps.apply_result_transform ~entity_attr edn normalized_rows)
