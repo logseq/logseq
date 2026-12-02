@@ -31,6 +31,10 @@ external pfs_write
 external pfs_unlink : pfs -> string -> unit Js.Promise.t = "unlink"
   [@@mel.send]
 
+external pfs_readdir
+  : pfs -> string -> string array Js.Promise.t = "readdir"
+  [@@mel.send]
+
 external crypto_subtle : Js.Json.t = "subtle" [@@mel.scope "crypto"]
 
 external subtle_digest
@@ -152,6 +156,30 @@ let read_asset ~repo ~name =
   match Js.Undefined.toOption window_pfs with
   | None -> Js.Promise.reject (Failure "window.pfs is not available")
   | Some p -> pfs_read p (asset_path repo name)
+
+let backup_entries ~repo =
+  match Js.Undefined.toOption window_pfs with
+  | None -> Js.Promise.reject (Failure "window.pfs is not available")
+  | Some p ->
+      let dir = assets_dir repo in
+      let* exists =
+        (let* _ = pfs_stat p dir in Js.Promise.resolve true)
+        |> Js.Promise.catch (fun _ -> Js.Promise.resolve false)
+      in
+      if not exists then Js.Promise.resolve []
+      else
+        let* names = pfs_readdir p dir in
+        let* files = Js.Promise.all (Array.map (fun name ->
+            let path = asset_path repo name in
+            let* stat = pfs_stat p path in
+            if stat##type_ <> "file" then Js.Promise.resolve None
+            else
+              let* data = pfs_read p path in
+              let payload = String.init (Js.Typed_array.Uint8Array.length data)
+                  (fun i -> Char.chr (Js.Typed_array.Uint8Array.unsafe_get data i)) in
+              Js.Promise.resolve (Some ("assets/" ^ name, payload))) names)
+        in
+        Js.Promise.resolve (List.filter_map Fun.id (Array.to_list files))
 
 (* (repo,name) -> object URL, cached so re-renders reuse it; revoked in
    delete_asset *)

@@ -18,6 +18,7 @@ type prompt =
   ; multiline : bool
   ; secure : bool
   ; placeholder : string
+  ; default_value : string
   ; submit_label : string
   ; on_submit : string -> unit (* handler closes via close_prompt *)
   ; on_dismiss : unit -> unit
@@ -174,9 +175,10 @@ let confirm () =
   | None -> ()
 
 let prompt ~title ?(desc = "") ?(multiline = false) ?(secure = false) ?(placeholder = "")
-    ?(submit_label = I18n.t "ui/submit") ?(on_dismiss = fun () -> ()) ~on_submit () =
+    ?(default_value = "") ?(submit_label = I18n.t "ui/submit")
+    ?(on_dismiss = fun () -> ()) ~on_submit () =
   set (fun d -> { d with prompt = Some { title; desc; multiline; secure; placeholder;
-      submit_label; on_submit; on_dismiss };
+      default_value; submit_label; on_submit; on_dismiss };
     order = push_layer Prompt d.order })
 
 let submit_prompt v =

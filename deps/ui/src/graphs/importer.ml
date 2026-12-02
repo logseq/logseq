@@ -107,8 +107,9 @@ let cancel_file_graph_import ctx repo =
 
 (* name prompt -> validate -> run import; `run` resolves true only when
    the import actually landed (it may toast a local error itself) *)
-let ask_name_and_run ?(restored=false) run =
-  Dialogs_state.prompt ~title:(T.t "import/new-graph-name") ~on_submit:(fun name ->
+let ask_name_and_run ?(restored=false) ?default_value run =
+  Dialogs_state.prompt ~title:(T.t "import/new-graph-name")
+    ~placeholder:(T.t "graph/name-placeholder") ?default_value ~on_submit:(fun name ->
       let name = String.trim name in
       if name = "" then Toast.error (T.t "import/empty-graph-name")
       else if Graphs_ops.invalid_name name then
@@ -133,14 +134,19 @@ let ask_name_and_run ?(restored=false) run =
           Js.Promise.resolve ())))
   ()
 
-let import_sqlite_db repo (file : Ui_services.file) =
-  let* buf = promise_of (file.Ui_services.file_binary ()) in
-  let* _ =
+let import_sqlite_binary repo payload =
+  let* result =
     Editor_actions.after_pending_input (fun () ->
      Runtime.invoke2 "thread-api/import-db-binary"
        (Wire.String repo)
-       (Wire.Binary buf))
+       (Wire.Binary payload))
   in
+  if Rtc_error.is_error result then failwith "Could not import the SQLite database";
+  Js.Promise.resolve ()
+
+let import_sqlite_db repo (file : Ui_services.file) =
+  let* payload = promise_of (file.file_binary ()) in
+  let* () = import_sqlite_binary repo payload in
   Js.Promise.resolve true
 
 let import_edn repo (file : Ui_services.file) =
@@ -409,7 +415,8 @@ let sqlite_zip_entry (es : Zip.zip_entry list) =
 
 let asset_zip_entry (e : Zip.zip_entry) =
   let n = zip_norm e.Zip.e_name in
-  Str_util.starts_with n "assets/" || Str_util.contains n "/assets/"
+  not (Str_util.ends_with n "/")
+  && (Str_util.starts_with n "assets/" || Str_util.contains n "/assets/")
 
 (* cljs asset-file-name: basename under the assets/ dir *)
 let asset_zip_file_name name =
@@ -439,19 +446,18 @@ let rec copy_zip_assets repo buf assets copied failed =
   | [] -> Js.Promise.resolve (copied, List.rev failed)
   | e :: rest -> (
       let name = asset_zip_file_name e.Zip.e_name in
-      if name = "" then copy_zip_assets repo buf rest copied failed
-      else
-        let* data =
-          zip_entry_data buf e
-          |> Js.Promise.catch (fun _ -> Js.Promise.resolve "")
-        in
-        if data = "" then
-          copy_zip_assets repo buf rest copied (name :: failed)
-        else
-          let* () =
+      let* written =
+        (let* data = zip_entry_data buf e in
+         let* () =
             Asset_store.write_asset ~repo ~name ~u8:(Str_util.binary_to_u8 data)
-          in
-          copy_zip_assets repo buf rest (copied + 1) failed)
+         in
+         Js.Promise.resolve true)
+        |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("Could not restore a ZIP asset", error);
+          Js.Promise.resolve false)
+      in
+      if written then copy_zip_assets repo buf rest (copied + 1) failed
+      else copy_zip_assets repo buf rest copied (name :: failed))
 
 (* cljs <import-from-sqlite-zip!: unzip, import the db.sqlite entry via
    import-db-binary, then copy every assets/ file into the repo *)
@@ -464,11 +470,7 @@ let import_sqlite_zip repo (file : Ui_services.file) =
       Js.Promise.resolve false
   | Some entry -> (
       let* sqlite = zip_entry_data buf entry in
-      let* _ =
-        Editor_actions.after_pending_input (fun () ->
-          Runtime.invoke2 "thread-api/import-db-binary" (Wire.String repo)
-            (Wire.Binary sqlite))
-      in
+      let* () = import_sqlite_binary repo sqlite in
       let assets = List.filter asset_zip_entry es in
       let* copied, failed = copy_zip_assets repo buf assets 0 [] in
       if copied > 0 then Toast.success (T.import_assets_imported copied);
@@ -478,6 +480,64 @@ let import_sqlite_zip repo (file : Ui_services.file) =
       if total > 0 && total <> copied + List.length failed then
         Toast.warning (T.import_assets_partial copied total);
       Js.Promise.resolve true)
+
+let restore_sqlite ?default_value database files =
+  ask_name_and_run ?default_value (fun repo ->
+        let* imported = import_sqlite_db repo database in
+        let assets = List.filter_map (fun (file : Ui_services.file) ->
+          let path = import_path file in
+          if is_import_asset path then Some (Filename.basename path, file)
+          else None) files in
+        let rec copy failed = function
+          | [] -> Js.Promise.resolve failed
+          | (name, (file : Ui_services.file)) :: rest ->
+              let* failed =
+                (let* data = promise_of (file.file_binary ()) in
+                 let* () = Asset_store.write_asset ~repo ~name
+                     ~u8:(Str_util.binary_to_u8 data) in
+                 Js.Promise.resolve failed)
+                |> Js.Promise.catch (fun error ->
+                  Ui_services.log_error ("Could not restore a graph asset", error);
+                  Js.Promise.resolve (failed + 1))
+              in
+              copy failed rest
+        in
+        let* failed = copy 0 assets in
+        if failed > 0 then Toast.warning (T.import_assets_skipped failed);
+        Js.Promise.resolve imported)
+
+let pick_existing_graph ~directory =
+  let accept = if directory then ".sqlite" else ".sqlite,.zip" in
+  Ui_services.files_pick_files ~accept ~directory (function
+    | files when directory ->
+        (match List.find_opt (fun (file : Ui_services.file) ->
+            file.file_relative_path = Some "db.sqlite") files with
+         | None -> Toast.error (T.t "graph.add-existing/missing-db-error")
+         | Some database ->
+             restore_sqlite ?default_value:database.file_parent_name database files)
+    | (file : Ui_services.file) :: assets ->
+        let default_value = Filename.remove_extension file.file_name in
+        (match String.lowercase_ascii (Filename.extension file.file_name) with
+        | ".sqlite" ->
+            let default_value = if file.file_name = "db.sqlite" then
+              Option.value file.file_parent_name ~default:default_value
+              else default_value in
+            restore_sqlite ~default_value file assets
+        | ".zip" -> ask_name_and_run ~default_value (fun repo -> import_sqlite_zip repo file)
+        | _ -> Toast.error (T.t "graph.add-existing/unsupported-error"))
+    | [] -> ())
+
+let existing_graph_body () =
+  let source ~key ~directory label =
+    Ui_components.button ~key ~variant:`outline ~text:(T.t label)
+      ~on_press:(fun _ ->
+        Dialogs_state.close_named "add-existing-graph";
+        pick_existing_graph ~directory) []
+  in
+  column ~gap:12
+    [ source ~key:"add-existing-folder" ~directory:true "graph.add-existing/folder-action"
+    ; source ~key:"add-existing-file" ~directory:false "graph.add-existing/file-action"
+    ]
 
 (* cljs <import-from-debug-transit!: create the graph with the raw
    transit payload as an open opt — the worker bootstrap-transacts the

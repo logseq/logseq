@@ -1186,7 +1186,7 @@ let ignored_import_dir path =
   in
   ignored_parts (String.split_on_char '/' path)
 
-let rec files_below root dir errors acc =
+let rec files_below ?(db_graph = false) root dir errors acc =
   let entries =
     try Sys.readdir dir
     with Sys_error _ ->
@@ -1204,10 +1204,12 @@ let rec files_below root dir errors acc =
         else
         try
           match (Unix.lstat path).Unix.st_kind with
-          | Unix.S_DIR -> files_below root path errors acc
+          | Unix.S_DIR when not db_graph || relative = "assets" ->
+            files_below ~db_graph root path errors acc
           | Unix.S_REG ->
-            let relative = root_relative root path name in
-            if ignored_import_file relative then acc
+            if (if db_graph then relative <> "db.sqlite"
+                  && not (String.starts_with ~prefix:"assets/" relative)
+                else ignored_import_file relative) then acc
             else `Assoc (file_json ~relative path) :: acc
           | _ -> acc
         with Unix.Unix_error _ ->
@@ -1502,6 +1504,10 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
         | Some accept -> accept_filters accept
         | None -> []
       in
+      (* A SQLite-only directory picker is the DB graph recovery picker.
+         Legacy file-graph import keeps its own directory filtering. *)
+      let db_graph = directory && filters = ["sqlite"] in
+      let db_backup = not directory && filters = ["sqlite"; "zip"] in
       let paths =
         Lui_shell.open_dialog ~dirs:directory ~files:(not directory)
           ~multi:multiple ~filters ()
@@ -1517,9 +1523,20 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
             `List
               (List.concat_map
                  (fun path ->
-                   if directory then List.rev (files_below path path errors [])
+                   if directory then List.rev (files_below ~db_graph path path errors [])
                    else
-                     try [ `Assoc (file_json path) ]
+                     try
+                       let primary = `Assoc (file_json path) in
+                       let parent = Filename.dirname path in
+                       let assets = Filename.concat parent "assets" in
+                       if db_backup && String.lowercase_ascii (Filename.extension path) = ".sqlite"
+                       then
+                         (match (Unix.lstat assets).Unix.st_kind with
+                          | Unix.S_DIR ->
+                              primary :: List.rev (files_below ~db_graph:true parent assets errors [])
+                          | _ -> [primary]
+                          | exception Unix.Unix_error (Unix.ENOENT, _, _) -> [primary])
+                       else [primary]
                      with Unix.Unix_error _ ->
                        errors := path :: !errors;
                        [])
@@ -1531,6 +1548,8 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
              (`Assoc
                 [ ("request", `Int request)
                 ; ("error", `String ("Unreadable import path: " ^ unreadable)) ])
+         | [] when db_graph && paths = None ->
+           reply "files-picked" (`Assoc [ ("request", `Int request); ("cancelled", `Bool true) ])
          | [] ->
            reply "files-picked"
              (`Assoc [ ("request", `Int request); ("files", files) ])))

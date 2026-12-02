@@ -88,6 +88,7 @@ let install_pick_listener () =
                        (Json.Object
                           [ "msg", Json.String (I18n.t "import/import-error")
                           ; "cls", Json.String "error" ])
+                 | None when Dom_ext.bool_prop "cancelled" j = Some true -> ()
                  | None ->
                      let files =
                        match Dom_ext.prop "files" j with

@@ -74,6 +74,33 @@ let read_asset ~repo ~name =
     Js.Promise.resolve (Bytes.unsafe_of_string data)
   with Sys_error _ | Invalid_argument _ as exn -> Js.Promise.reject exn
 
+let backup_entries ~repo =
+  let promise, resolve, reject = Js.Promise.pending () in
+  ignore (Thread.create (fun () ->
+      let result =
+        try
+          let dir = asset_dir repo in
+          let names =
+            match Unix.lstat dir with
+            | { Unix.st_kind = Unix.S_DIR; _ } -> Some (Sys.readdir dir)
+            | _ -> failwith "Graph assets path is not a directory"
+            | exception Unix.Unix_error (Unix.ENOENT, _, _) -> None
+          in
+          Ok (match names with
+              | None -> []
+              | Some names ->
+                  Array.sort String.compare names;
+                  Array.to_list names |> List.filter_map (fun name ->
+                      let path = asset_path repo name in
+                      if (Unix.lstat path).Unix.st_kind <> Unix.S_REG then None
+                      else Some ("assets/" ^ name,
+                        In_channel.with_open_bin path In_channel.input_all)))
+        with exn -> Error exn
+      in
+      Host.enqueue (fun () ->
+        match result with Ok entries -> resolve entries | Error exn -> reject exn)) ());
+  promise
+
 let image_variant_encoder : (mime:string -> size:int -> bytes -> (int * bytes) option) option ref =
   ref None
 

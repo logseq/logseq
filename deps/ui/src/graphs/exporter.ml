@@ -144,18 +144,20 @@ let export_binary () =
   | _ -> Js.Promise.resolve ()
 
 let export_zip () =
-  let* w = Runtime.invoke1 "thread-api/export-db-binary" (Wire.String (repo ())) in
-  match w with
-  | Wire.Binary data ->
-      let z =
-        Zip.build [ ("db.sqlite", data) ]
-      in
-      Ui_services.files_download_binary
-        ~filename:
-          (Printf.sprintf "%s_%d.zip" (short_repo ()) (secs ()))
-        ~mime:"application/zip" z;
-      Js.Promise.resolve ()
-  | _ -> Js.Promise.resolve ()
+  let graph = repo () in
+  let filename = Printf.sprintf "%s_%d.zip" (short_repo ()) (secs ()) in
+  (let* w = Runtime.invoke1 "thread-api/export-db-binary" (Wire.String graph) in
+   match w with
+   | Wire.Binary data ->
+       let* assets = Asset_store.backup_entries ~repo:graph in
+       let archive = Zip.build (("db.sqlite", data) :: assets) in
+       Ui_services.files_download_binary ~filename ~mime:"application/zip" archive;
+       Js.Promise.resolve ()
+   | _ -> Js.Promise.reject (Failure "Could not export the database snapshot"))
+  |> Js.Promise.catch (fun error ->
+       Ui_services.log_error ("Graph ZIP export failed", error);
+       Toast.error (T.t "export/zip-error");
+       Js.Promise.resolve ())
 
 let export_edn () =
   let graph = repo () in

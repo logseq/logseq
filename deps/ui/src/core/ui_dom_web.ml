@@ -274,6 +274,7 @@ let file_of_json (f : Js.Json.t) : Ui_services.file =
          | _ -> failwith "Directory-relative file path is missing its root")
   in
   { Ui_services.file_name = Web_dom.file_name f
+  ; file_parent_name = None
   ; file_size = Web_dom.file_size f
   ; file_relative_path = relative_path
   ; file_last_modified =
