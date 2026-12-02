@@ -2606,8 +2606,10 @@ let check_pdf_page_shortcuts () =
   let listeners = Hashtbl.find_opt Platform.window_listeners name in
   let close_name = "pdf-close" in
   let close_listeners = Hashtbl.find_opt Platform.window_listeners close_name in
+  let panel_name = "pdf-panel" in
+  let panel_listeners = Hashtbl.find_opt Platform.window_listeners panel_name in
   let saved_shortcuts = Ui_services.storage_get "ls-shortcuts" in
-  let pages = ref [] and closed = ref false in
+  let pages = ref [] and closed = ref false and find_requested = ref false in
   let global_command = ref false and table_scrolls = ref 0 in
   let saved_global_chord = !Editor_keys.chord_seq
   and saved_global_chord_time = !Editor_keys.chord_ms in
@@ -2616,6 +2618,10 @@ let check_pdf_page_shortcuts () =
       | Js.Json.JObject fields -> List.assoc_opt "page" fields
       | _ -> None) :: !pages);
   Platform.add_event_listener close_name (fun _ -> closed := true);
+  Platform.add_event_listener panel_name (function
+    | Js.Json.JObject fields ->
+        find_requested := List.assoc_opt "name" fields = Some (Js.Json.JString "search")
+    | _ -> ());
   let press ?(repeat = false) scancode key_name modifiers =
     pages := [];
     global_command := false;
@@ -2653,6 +2659,11 @@ let check_pdf_page_shortcuts () =
     let handled, _ = press_letter letter alt in
     handled, !closed
   in
+  let press_find letter =
+    find_requested := false;
+    let handled, _ = press_letter letter alt in
+    handled, !find_requested
+  in
   Fun.protect ~finally:(fun () ->
     Hashtbl.remove Pdf.states id;
     Editor_keys.chord_seq := saved_global_chord;
@@ -2663,6 +2674,9 @@ let check_pdf_page_shortcuts () =
     (match close_listeners with
      | Some callbacks -> Hashtbl.replace Platform.window_listeners close_name callbacks
      | None -> Hashtbl.remove Platform.window_listeners close_name);
+    (match panel_listeners with
+     | Some callbacks -> Hashtbl.replace Platform.window_listeners panel_name callbacks
+     | None -> Hashtbl.remove Platform.window_listeners panel_name);
     (match saved_shortcuts with
      | Some value -> Ui_services.storage_set "ls-shortcuts" value
      | None -> Ui_services.storage_remove "ls-shortcuts");
@@ -2715,10 +2729,24 @@ let check_pdf_page_shortcuts () =
     set_shortcuts {|{:pdf/close []}|};
     let disabled_close = press_close 'x' in
     set_shortcuts "{}";
+    let default_find = press_find 'f' in
+    set_shortcuts {|{:pdf/find ["alt+j"]}|};
+    let old_find = press_find 'f' in
+    let rebound_find = press_find 'j' in
+    set_shortcuts {|{:pdf/find []}|};
+    let disabled_find = press_find 'f' in
+    set_shortcuts "{}";
+    let editor = 5 in
+    List.iter (Lui_store.apply_op store)
+      [CreateNode (editor, TextField); InsertChild (1, editor, 2)];
+    Lui_window.Ui.set_focused ui store editor;
+    let find_while_editing = press_find 'f' in
+    Lui_window.Ui.set_focused ui store table;
     List.iter (Lui_store.apply_op store)
       [CreateNode (dialog, Dialog); InsertChild (1, dialog, 1)];
     let under_dialog = press_letter 'n' alt in
     let close_under_dialog = press_close 'x' in
+    let find_under_dialog = press_find 'f' in
     let failures = List.filter_map (fun (message, passed) ->
         if passed then None else Some message)
       [ "PDF page shortcuts must follow the effective binding",
@@ -2731,6 +2759,10 @@ let check_pdf_page_shortcuts () =
         default_close = (true, true) && original_close = (false, false)
         && rebound_close = (true, true) && disabled_close = (false, false)
         && close_under_dialog = (false, false)
+      ; "PDF Find must follow the effective binding and respect editable and modal input",
+        default_find = (true, true) && old_find = (false, false)
+        && rebound_find = (true, true) && disabled_find = (false, false)
+        && find_while_editing = (false, false) && find_under_dialog = (false, false)
       ; "Focused All Pages should scroll only when no PDF shortcut handles PageDown",
         unbound_pagedown = (true, []) && bound_pagedown = next_page && table_scrolls_after_tap = 1
       ; "Held PDF Next should page through the document without scrolling the table",
