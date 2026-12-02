@@ -106,6 +106,12 @@ go to the earlier page. For example, a page with 60% of its height and 40% of
 its width visible ranks below a page with 30% of its height and all its width
 visible.
 
+Alt+N and Alt+P (Option+N and Option+P on macOS) use the same page navigation
+as Next and Previous, starting from the page shown in the pager. For example,
+Alt+N on page 2 of 3 requests page 3. At the first or last page, the shortcut
+preserves the current page if there is no adjacent page in that direction.
+Editable fields keep keyboard input while focused.
+
 Ctrl-wheel or Command-wheel over the PDF zooms around the pointer,
 clamped by the scroll boundaries. The host reports the resulting numeric
 scale through the existing `pdf-scale` event. Ordinary wheel input scrolls.

@@ -495,6 +495,11 @@ let remember_anchor_scale state attrs geom =
 
 let current_page state attrs = Option.value state.scroll_page ~default:attrs.page
 
+let step_page id state attrs step =
+  let page = current_page state attrs + step in
+  if page >= 1 && page <= state.page_count then
+    emit_fields id attrs "pdf-page" [ "page", `Int page ]
+
 let report_viewport_page id state attrs viewport pages =
   let current = current_page state attrs in
   (* Match pdf.js: compare whole percentages of visible area. Pages arrive in
@@ -2395,6 +2400,15 @@ let handle_key store ~scale ~rect_of ~focused input =
         let frame = rect_of id in
         toggle_panel id attrs (pdf_context scale frame) frame "search";
         Some ())
+  | Lui_window.Input.Key_down (Lui_window.Input.Other scancode, mods, false)
+    when mods.alt && not (mods.ctrl || mods.shift || mods.meta)
+         && not (Lui_text_input.editable store focused) ->
+      (match Lui_window.Input.char_of_scancode scancode with
+       | Some (('n' | 'p') as key) ->
+           handle (fun id attrs ->
+             step_page id (Hashtbl.find states id) attrs (if key = 'n' then 1 else -1);
+             Some ())
+       | _ -> false)
   | _ -> false
 
 let dismiss_menus_outside ~hit_path =
@@ -2590,10 +2604,8 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                        | Some ("auto-fit", _) ->
                            state.pending_wheel_scale <- None;
                            emit store id "pdf-scale" [ "\"scale\":\"auto\"" ]
-                       | Some ("next", _) when current_page < state.page_count ->
-                           emit_fields id attrs "pdf-page" [ "page", `Int (current_page + 1) ]
-                       | Some ("prev", _) when current_page > 1 ->
-                           emit_fields id attrs "pdf-page" [ "page", `Int (current_page - 1) ]
+                       | Some ("next", _) -> step_page id state attrs 1
+                       | Some ("prev", _) -> step_page id state attrs (-1)
                        | _ -> ())
                    else begin
                      state.menu <- None;
