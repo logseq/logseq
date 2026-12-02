@@ -32,6 +32,14 @@ let with_entry_lock f =
   | x -> entry_owner := None; Mutex.unlock entry_lock; x
   | exception e -> entry_owner := None; Mutex.unlock entry_lock; raise e
 
+(* Keyboard input is synchronous while pointer and other platform events
+   use the host mailbox. Drain that mailbox inside the same serialized
+   entry so an earlier click cannot be overtaken by a later key. *)
+let with_ordered_input_entry f =
+  with_entry_lock (fun () ->
+      Host.drain ();
+      f ())
+
 let take_patches () =
   let batches = Queue.fold (fun acc batch -> batch :: acc) [] pending_batches in
   Queue.clear pending_batches;
@@ -917,7 +925,7 @@ let platform_event payload =
   | None -> ()
 
 let document_event name payload =
-  with_entry_lock (fun () ->
+  with_ordered_input_entry (fun () ->
     Platform.emit_event name (Js.Json.parseExn payload);
     let prevented = !Platform.default_prevented in
     (match !current_app with
@@ -928,7 +936,7 @@ let document_event name payload =
 let json_number value = Yojson.Safe.to_string ~std:true (`Float value)
 
 let keyboard_event node payload values =
-  with_entry_lock (fun () ->
+  with_ordered_input_entry (fun () ->
     (* Document and conduit dispatch form one input transaction. Async
        completions must not remount the target between those phases. *)
     Platform.emit_event "keydown" (Js.Json.parseExn payload);

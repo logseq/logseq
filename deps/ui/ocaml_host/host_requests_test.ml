@@ -5053,7 +5053,8 @@ let () =
   let old_app = !Native_embed.current_app
   and old_target = !Platform.event_target_of in
   let old_capture = Hashtbl.find_opt Platform.capture_listeners "keydown"
-  and old_pointer = Hashtbl.find_opt Platform.capture_listeners "mousemove" in
+  and old_pointer = Hashtbl.find_opt Platform.capture_listeners "mousemove"
+  and old_mousedown = Hashtbl.find_opt Platform.capture_listeners "mousedown" in
   let app = Native_embed.with_entry_lock (fun () ->
     let registry = Lui_extension.registry () in
     Logseq_editor.register registry;
@@ -5088,8 +5089,21 @@ let () =
     List.iter (fun (name, previous) -> match previous with
       | Some listeners -> Hashtbl.replace Platform.capture_listeners name listeners
       | None -> Hashtbl.remove Platform.capture_listeners name)
-      ["keydown",old_capture; "mousemove",old_pointer]) (fun () ->
+      ["keydown",old_capture; "mousemove",old_pointer; "mousedown",old_mousedown]) (fun () ->
       let original = editor_id () in
+      ignore (Native_embed.pump ());
+      let order = ref [] in
+      Hashtbl.replace Platform.capture_listeners "mousedown" [fun _ ->
+        order := !order @ ["mousedown"]];
+      Hashtbl.replace Platform.capture_listeners "keydown" [fun _ ->
+        order := !order @ ["keydown"]];
+      Native_embed.platform_event (Printf.sprintf
+        "mousedown\n{\"nodeId\":%d}" original);
+      ignore (key original);
+      check "Queued pointer input must precede a synchronous key"
+        (!order = ["mousedown"; "keydown"]);
+      received := 0;
+      current_model := Edit_model.create "";
       Hashtbl.replace Platform.capture_listeners "keydown" [fun _ ->
         Host.enqueue (fun () -> Signal.set (Option.get !branches) [1]; ignore (Lui_app.flush app))];
       ignore (key original);
