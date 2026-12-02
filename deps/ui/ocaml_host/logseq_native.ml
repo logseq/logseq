@@ -5026,6 +5026,7 @@ let () =
      it, so the 1ms fast poll persists through bursts (boot, typing)
      and the blocking wait only kicks in after sustained quiet. *)
   let last_rev = ref 0 and last_busy = ref (perf_s ()) in
+  let startup_compaction_pending = ref use_cocoa in
   let metrics_log = Option.map open_out (Sys.getenv_opt "LOGSEQ_NATIVE_METRICS") in
   let last_metrics_export = ref (perf_s ()) in
   let previous_loop = ref None in
@@ -5684,8 +5685,22 @@ let () =
     match Renderer_metrics.idle_timeout ~dirty:(dirty || present_interaction) ~now ~last_busy:!last_busy with
     | Some timeout ->
         if not can_present || not presentation.pending then Option.iter Lui_metal.trim metal;
-        if now -. !last_busy >= 10. && Option.is_none !caret_last_key then
+        if now -. !last_busy >= 10. && Option.is_none !caret_last_key then begin
           Option.iter Lui_raster.Tile_renderer.trim cocoa_tiles;
+          if !startup_compaction_pending && now -. !last_busy >= 15.
+             && Native_embed.with_entry_lock (fun () ->
+                  Option.exists (fun app ->
+                    let model : Model.t = Lui_app.model app in
+                    model.phase = Model.Ready && Option.is_some model.repo)
+                    !Native_embed.current_app) then begin
+            (* Release the heap slack left by the first graph load once
+               the window has settled and staging workers have stopped. *)
+            startup_compaction_pending := false;
+            Daemon_client.boot_mark "compact idle startup heap";
+            Gc.compact ();
+            Daemon_client.boot_mark "idle startup heap compacted"
+          end
+        end;
         (* SDL input and bridge notifications interrupt this wait. Keep the
            Linux shell pump and pending presentations at their existing
            cadence; an open metrics panel refreshes four times a second. *)
