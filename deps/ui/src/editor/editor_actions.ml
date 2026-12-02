@@ -683,10 +683,10 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
   if Ui_services.env_publishing () then () else
   let context = Runtime.repo (), Runtime.route () in
   let scope = match scope with Some sc -> sc | None -> scope_of_uuid uuid in
-  let click, math = match !S.click_point with
-    | (Some (u, ms, x, y, math) as point) when u = uuid && Ui_services.time_now () -. ms < 1500. ->
+  let click, read_hit = match !S.click_point with
+    | (Some (u, ms, x, y, read_hit) as point) when u = uuid && Ui_services.time_now () -. ms < 1500. ->
         if !S.click_point == point then S.click_point := None;
-        Some (ms, x, y), math
+        Some (ms, x, y), read_hit
     | _ -> None, None
   in
   let rec enter () =
@@ -732,8 +732,17 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
             if current () then (
             (* Resolve the end position after title/reference conversion. *)
             let caret = if caret = -1 then String.length buffer else caret in
+            let read_offset =
+              match read_hit with
+              | Some (S.Math_hit hit) ->
+                  Edit_runs.math_caret ~block:math_block ~read_source buffer hit
+              | Some (S.Text_hit { offset; source })
+                when source = read_source && source = buffer
+                     && offset >= 0 && offset <= String.length buffer ->
+                  Some offset
+              | _ -> None in
             let caret, click =
-              match Option.bind math (Edit_runs.math_caret ~block:math_block ~read_source buffer) with
+              match read_offset with
               | Some offset -> offset, None
               | None -> caret, click
             in
