@@ -743,7 +743,11 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
             ~on_dismiss:(fun _ -> ()) page_menu_items)
     in
     if native then
-      Ui_components.with_props [Ui_components.Prop.background "transparent"] trigger
+      trigger
+      |> Ui_components.with_props [Ui_components.Prop.background "transparent"]
+      |> Ui_parts.float_prop Lui_protocol.IconOpacity ~value:0.4
+      |> Ui_parts.float_prop Lui_protocol.HoverIconOpacity ~value:0.8
+      |> Ui_parts.float_prop Lui_protocol.PressedIconOpacity ~value:1.
     else trigger
   in
   Lui_elements.scoped (fun ctx ->
