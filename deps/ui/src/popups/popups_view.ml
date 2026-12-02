@@ -21,7 +21,7 @@ module Preview_rows = Map.Make (String)
 (* The Query item's help glyph uses the menu foreground at 30% opacity. *)
 let ac_help_el : t =
   box ~key:"help" ~style_class:"ls-ac-help" ~shrink:0. ~opacity:0.3
-    [ icon ~key:"hc" ~name:(Icons.name_ref "help-circle") ~point_size:16
+    [ icon ~key:"hc" ~name:(Icons.name_ref "query-help") ~point_size:16
         ~style_class:"icon" [] ]
 ;;
 
@@ -158,7 +158,7 @@ let ac_node_label_el (v : S.view) (it : S.ac_item) : t =
 ;;
 
 (* cljs item-render: div[title?|has-help] > (icon+strong.font-normal |
-   bare text) [+ small>help-circle tooltip trigger] *)
+   bare text), with a trailing glyph when the command has help. *)
 let ac_label_el ~chosen (v : S.view) (it : S.ac_item) : t =
   if it.S.ai_node then ac_node_label_el v it
   else (
