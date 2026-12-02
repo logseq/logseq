@@ -137,6 +137,10 @@ let graph_name repo =
 
 let encode_graph repo = Graph_dir.encode_graph_dir_name (graph_name repo)
 
+let open_graph_folder repo =
+  let dir = Filename.concat (graphs_dir ()) (encode_graph repo) in
+  Host.open_url (Platform_native.resource_url dir)
+
 let sha256_hex s =
   Digestif.SHA256.(to_hex (digest_string s))
 

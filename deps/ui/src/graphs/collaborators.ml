@@ -16,7 +16,6 @@ open Lui_elements
 module T = I18n
 
 let if_ = Lui_elements.if_
-let keyed = Lui_elements.keyed
 let fragment = Logseq_el.fragment
 
 type member =
@@ -52,17 +51,15 @@ let members_url uuid = Rtc_ops.http_base () ^ "/graphs/" ^ uuid ^ "/members"
 
 let fetch_members (uuid : string) : member list Js.Promise.t =
   match auth_init ~method_:Fetch.Get () with
-  | None -> Js.Promise.resolve []
+  | None -> Js.Promise.reject (Failure "Missing collaborator session")
   | Some init -> (
       let* resp = Fetch.fetchWithInit (members_url uuid) init in
+      if not (Fetch.Response.ok resp) then failwith "Could not load collaborators";
       let* json = Fetch.Response.json resp in
       let ms =
-        match jfield json "members" with
-        | Some arr -> (
-            match Js.Json.classify arr with
-            | Js.Json.JSONArray xs -> xs
-            | _ -> [||])
-        | None -> [||]
+        match Option.bind (jfield json "members") Js.Json.decodeArray with
+        | Some entries -> entries
+        | None -> failwith "Missing collaborators in response"
       in
       Js.Promise.resolve
         (Array.to_list ms
@@ -79,7 +76,7 @@ let fetch_members (uuid : string) : member list Js.Promise.t =
                      { m_uuid = uuid; m_name = name
                      ; m_email = jstr m "email"
                      ; m_role =
-                         Option.value (jstr m "role") ~default:"member"
+                         Option.value (jstr m "role") ~default:""
                      }
                | None -> None)))
 
@@ -87,13 +84,13 @@ let remove_member ~uuid ~member_id : bool Js.Promise.t =
   match auth_init ~method_:Fetch.Delete () with
   | None -> Js.Promise.resolve false
   | Some init -> (
-      (let* _ = Fetch.fetchWithInit (members_url uuid ^ "/" ^ member_id) init in
-       Js.Promise.resolve true)
+      (let* response = Fetch.fetchWithInit (members_url uuid ^ "/" ^ member_id) init in
+       Js.Promise.resolve (Fetch.Response.ok response))
       |> Js.Promise.catch (fun _ -> Js.Promise.resolve false))
 
 (* cljs <rtc-invite-email: POST member -> grant-graph-access (worker
    encrypts the graph AES key for the invitee) -> refresh + toasts *)
-let invite_email ~repo ~uuid ~email : unit Js.Promise.t =
+let invite_email ~repo ~uuid ~email =
   match
     auth_init ~method_:Fetch.Post
       ~body:
@@ -104,28 +101,29 @@ let invite_email ~repo ~uuid ~email : unit Js.Promise.t =
                  ; ("role", Js.Json.string "member") ])))
       ()
   with
-  | None -> Js.Promise.resolve ()
+  | None -> Js.Promise.reject (Failure "Missing collaborator session")
   | Some init -> (
+      let* encryption = Runtime.invoke2 "thread-api/get-key-value"
+          (Wire.String repo) (Wire.kw "logseq.kv/graph-rtc-e2ee?") in
+      if Rtc_error.is_error encryption then
+        failwith "Could not read graph encryption state";
       let* resp = Fetch.fetchWithInit (members_url uuid) init in
       let* json = Fetch.Response.json resp in
-      match jstr json "error" with
-      | Some "user not found" ->
-          Toast.warning (T.t "sync/user-doesnt-exist-yet");
-          Js.Promise.resolve ()
-      | Some _ ->
-          Toast.error (T.t "sync/something-wrong");
-          Js.Promise.resolve ()
-      | None -> (
-          let* w =
+      match Fetch.Response.ok resp, jstr json "error" with
+      | false, Some "user not found" -> Js.Promise.resolve `unknown_user
+      | true, None when Option.bind (jfield json "ok") Js.Json.decodeBoolean = Some true ->
+          let* () =
+            if encryption <> Wire.Bool true then Js.Promise.resolve ()
+            else
+              let* result =
             Runtime.invoke3 "thread-api/db-sync-grant-graph-access"
               (Wire.String repo) (Wire.String uuid) (Wire.String email)
+              in
+              if Rtc_error.is_error result then failwith "Could not grant graph access";
+              Js.Promise.resolve ()
           in
-          if Rtc_error.is_error w then begin
-            Rtc_error.report_outcome "grant-graph-access" w;
-            Toast.error (T.t "sync/something-wrong")
-          end
-          else Toast.success (T.t "sync/invitation-sent");
-          Js.Promise.resolve ()))
+          Js.Promise.resolve `invited
+      | _ -> Js.Promise.reject (Failure "Invitation request failed"))
 
 (* cljs <rtc-leave-graph!: DELETE the caller's own member row *)
 let leave_graph ~uuid : bool Js.Promise.t =
@@ -205,122 +203,99 @@ let member_row ~manager ~uuid (m : member) ~refresh : t =
       ]
     else [])
 
-(* members come from REST (not the model), so the view mirrors them in
-   a signal refreshed on mount and after invite/remove *)
-let members_sig_ref :
-    (member list * bool) Signal.state option ref =
-  ref None
+let is_manager members =
+  match Rtc_flows.user_uuid () with
+  | None -> false
+  | Some uid ->
+      List.exists (fun m -> m.m_uuid = uid && m.m_role = "manager") members
 
-let members_st ctx =
-  match !members_sig_ref with
-  | Some s -> s
-  | None ->
-      let s = Signal.state ctx.Lui_ui.ui_scheduler ([], false) in
-      members_sig_ref := Some s;
-      s
-
-(* dialog body — cljs dialog content: [:div.p-2.-mb-8
-   [:h1.text-3xl.-mt-2.-ml-2 "Members:"] (settings-collaboration)] *)
 let members_view ~in_settings : t =
- Lui_elements.scoped (fun ctx ->
-  let members_st = members_st ctx in
-  let email_st = Signal.state ctx.Lui_ui.ui_scheduler "" in
-  let repo = (Runtime.model ()).Model.repo in
-  let graph_uuid = ref (if in_settings then None else !Rtc_flows.db_rtc_uuid) in
-  let graph () =
-    repo, !graph_uuid
-  in
-  let rec refresh () =
-    match graph () with
-    | Some _, Some uuid ->
-        ignore
-          (let* ms = fetch_members uuid in
-           let manager =
-             match Rtc_flows.user_uuid () with
-             | Some uid ->
-                 List.exists
-                   (fun (m : member) ->
-                     m.m_uuid = uid && m.m_role = "manager")
-                   ms
-             | None -> false
-           in
-           Runtime.signal_set members_st (ms, manager);
-           Js.Promise.resolve ())
-    | _ -> ()
-  and submit () =
-    match graph () with
-    | Some repo, Some uuid -> (
-        let email = String.trim (Runtime.signal_get email_st) in
-        if email <> "" then begin
-          Runtime.signal_set email_st "";
-          ignore
-            (let* () = invite_email ~repo ~uuid ~email in
-             refresh ();
-             Js.Promise.resolve ())
-        end)
-    | _ -> ()
-  in
-  (* mount-time fetch replaces the old 32ms defer-to-DOM timer *)
-  (match in_settings, repo with
-   | true, Some repo ->
-       Ui_effect.task ~scope:ctx.ui_scope
-         (Subs_state.task_of_promise
-            (Runtime.invoke1 "thread-api/get-rtc-graph-uuid" (Wire.String repo)))
-         ~ok:(fun result -> graph_uuid := Wire.as_uuid result; refresh ())
-         ~error:(fun err -> Ui_services.log_error ("Could not load graph ID", err))
-   | _ -> refresh ());
-  (* own the derived source to the view scope: a bare Signal.map stays
-     subscribed upstream after unmount and leaks computations *)
-  let members_src =
-    Logseq_el.own ctx (Signal.map fst (Signal.value members_st))
-  in
-  (column ~key:"collab" ~padding:(if in_settings then 0 else 8)
-    ~margin_bottom:(if in_settings then 0 else -32)
-    ((if in_settings then [] else
-        [ heading ~key:"collab-h" ~level:`h1 ~font_size:"1.875rem"
-            ~margin_top:(-8) ~margin_left:(-8)
-            ~value:(T.t "collaboration/members") [] ])
-    @ [ column ~key:"collab-w"
-        ~style_class:"panel-wrap" ~margin_bottom:32
-        ?max_width:(if in_settings then Some 592 else None)
-        [ column ~key:"collab-m" ~gap:8 ~margin_top:16
-            [ column ~key:"collab-users" ~gap:4
-               
-                [ keyed
-                    ~source:members_src
-                    ~key:(fun (m : member) -> m.m_uuid)
-                    ~cmp:Stdlib.compare
-                    ~mount:(fun msig ->
-                      let m = Signal.get msig in
-                      let _, manager =
-                        Runtime.signal_get members_st
-                      in
-                      member_row ~manager
-                        ~uuid:
-                          (Option.value !graph_uuid
-                             ~default:"")
-                        m ~refresh)
-                ]
-            ; column ~key:"collab-form" ~gap:16 ~margin_top:16
-                [ box ~key:"collab-inv"
-                    [ Ui_components.input ~key:"collab-in" ~style_class:"ui__input"
-                        ?height:(if in_settings then Some 40 else None)
-                        ~text_signal:(Signal.value email_st)
-                        ~placeholder:(T.t "collaboration/email-address")
-                        ~on_input:(fun ev ->
-                          match ev with
-                          | v ->
-                              Runtime.signal_set email_st v)
-                        ~on_submit:(fun _ -> submit ())
-                        [] ]
-                ; Ui_components.button ~key:"collab-invite-btn" ~variant:`primary
-                       ~text:(T.t "collaboration/invite")
-                       ~on_press:(fun _ -> submit ())
-                       []
-                ]
+  Lui_elements.scoped (fun ctx ->
+    let members_st = Signal.state ctx.ui_scheduler Ui_effect.Loading in
+    let email_st = Signal.state ctx.ui_scheduler "" in
+    let inviting_st = Signal.state ctx.ui_scheduler false in
+    let invite_disabled = Logseq_el.own ctx
+        (Signal.map2 (fun email inviting -> String.trim email = "" || inviting)
+           (Signal.value email_st) (Signal.value inviting_st)) in
+    let repo = Runtime.repo () in
+    let run promise ~ok ~error =
+      Ui_effect.task ~scope:ctx.ui_scope (Subs_state.task_of_promise promise)
+        ~ok ~error
+    in
+    let refresh () =
+      Runtime.signal_set members_st Ui_effect.Loading;
+      let request =
+        let* result = Runtime.invoke1 "thread-api/get-rtc-graph-uuid" (Wire.String repo) in
+        match Wire.as_uuid result with
+        | None -> Js.Promise.reject (Failure "Missing remote graph ID")
+        | Some uuid ->
+            let* members = fetch_members uuid in
+            Js.Promise.resolve (uuid, members)
+      in
+      run request
+        ~ok:(fun result -> Runtime.signal_set members_st (Ui_effect.Ready result))
+        ~error:(fun error ->
+          Ui_services.log_error ("Could not load collaborators", error);
+          Runtime.signal_set members_st (Ui_effect.Failed error))
+    in
+    let submit uuid =
+      let email = String.trim (Runtime.signal_get email_st) in
+      if Runtime.repo () = repo && email <> "" && not (Runtime.signal_get inviting_st) then begin
+        Runtime.signal_set inviting_st true;
+        run (invite_email ~repo ~uuid ~email)
+          ~ok:(fun outcome ->
+            Runtime.signal_set inviting_st false;
+            match outcome with
+            | `unknown_user -> Toast.warning (T.t "sync/user-doesnt-exist-yet")
+            | `invited ->
+                Runtime.signal_set email_st "";
+                Toast.success (T.t "sync/invitation-sent");
+                refresh ())
+          ~error:(fun error ->
+            Runtime.signal_set inviting_st false;
+            Ui_services.log_error ("Invitation failed", error);
+            Toast.error (T.t "sync/something-wrong"))
+      end
+    in
+    let members_section = function
+      | Ui_effect.Loading ->
+          text ~value:(T.t "ui/loading") []
+      | Ui_effect.Failed _ ->
+          column ~gap:8
+            [ text ~value:(T.t "sync/something-wrong") []
+            ; Ui_components.button ~variant:`outline ~text:(T.t "ui/refresh")
+                ~on_press:(fun _ -> refresh ()) []
             ]
-        ]
-    ])))
+      | Ui_effect.Ready (uuid, members) ->
+          let manager = is_manager members in
+          column ~gap:4
+            (List.map (fun m -> member_row ~manager ~uuid m ~refresh) members
+             @ if manager then
+                 [ column ~key:"collab-form" ~gap:16 ~margin_top:16
+                     [ Ui_components.input ~key:"collab-in" ~style_class:"ui__input"
+                         ?height:(if in_settings then Some 40 else None)
+                         ~text_signal:(Signal.value email_st)
+                         ~disabled_signal:(Signal.value inviting_st)
+                         ~placeholder:(T.t "collaboration/email-address")
+                         ~on_input:(Runtime.signal_set email_st)
+                         ~on_submit:(fun _ -> submit uuid) []
+                     ; Ui_components.button ~key:"collab-invite-btn" ~variant:`primary
+                         ~text:(T.t "collaboration/invite")
+                         ~disabled_signal:invite_disabled
+                         ~on_press:(fun _ -> submit uuid) []
+                     ]
+                 ]
+               else [])
+    in
+    refresh ();
+    column ~key:"collab" ~padding:(if in_settings then 0 else 8)
+      ((if in_settings then [] else
+          [ heading ~key:"collab-h" ~level:`h1 ~font_size:"1.875rem"
+              ~value:(T.t "collaboration/members") [] ])
+       @ [ column ~key:"collab-w" ~style_class:"panel-wrap" ~margin_bottom:32
+             ?max_width:(if in_settings then Some 592 else None)
+             ~margin_top:16
+             [ reactive members_section (Signal.value members_st) ] ]))
 
 let body (_ms : Model.t Signal.signal) = members_view ~in_settings:false
 let settings_body = members_view ~in_settings:true

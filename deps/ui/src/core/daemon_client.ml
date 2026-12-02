@@ -7,6 +7,8 @@
 
 open Promise_ext
 
+let open_graph_folder _repo = ()
+
 (* ---------- js surface ---------- *)
 
 external window_ : Js.Json.t = "window" [@@mel.scope "globalThis"]

@@ -151,11 +151,14 @@ let download repo uuid e2ee =
        ; sync_app_state_payload (Some repo); db_sync_config () ]
    in
    if Rtc_error.is_error w then begin
-     if not (Rtc_error.report w) then
+     if not (Rtc_error.report w) then begin
        Ui_services.log_error ("download-graph-by-id failed", w);
+       Toast.error (I18n.t "sync/download-error")
+     end;
      Js.Promise.resolve false
    end
    else Js.Promise.resolve true)
   |> Js.Promise.catch (fun e ->
          Ui_services.log_error ("download-graph-by-id failed", e);
+         Toast.error (I18n.t "sync/download-error");
          Js.Promise.resolve false)
