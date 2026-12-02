@@ -6699,7 +6699,9 @@ let () =
     let now = perf_s () in
     match Renderer_metrics.idle_timeout ~dirty:(dirty || present_interaction) ~now ~last_busy:!last_busy with
     | Some timeout ->
-        if not can_present || not presentation.pending then Option.iter Lui_metal.trim metal;
+        (* Trimming shrinks the drawable to 1x1. Keep it full size while
+           visible so an idle accessibility action can present its update. *)
+        if not can_present then Option.iter Lui_metal.trim metal;
         let idle_for = now -. !last_busy in
         if idle_for >= 10. && Option.is_none !caret_last_key then begin
           Option.iter Lui_raster.Tile_renderer.trim cocoa_tiles;
