@@ -327,6 +327,13 @@ let item_drag st (it : Sidebar_state.item) : t =
 
 let item_header ?search st idx (it : Sidebar_state.item) =
   let n = string_of_int idx in
+  let background =
+    match it.kind, it.collapsed with
+    | "block", true -> "var(--ls-tertiary-background-color)"
+    | "block", false ->
+        "var(--sidebar-block-preview-expanded-header, var(--color-level-2))"
+    | _ -> "var(--color-level-2)"
+  in
   let title =
     let key = "ht-" ^ it.key in
     match it.breadcrumb, it.kind with
@@ -340,7 +347,7 @@ let item_header ?search st idx (it : Sidebar_state.item) =
   Ui_components.with_props [Ui_components.Prop.padding_left 8]
     (row ~key:("hd-" ^ it.key) ~main:`space_between ~cross:`center
     ~height:32 ~min_height:32 ~corner_radius:6
-    ~background:"var(--color-level-2)"
+    ~background
     ~style_class:"sidebar-item-header color-level"
     ~on_pointer_up:(close_on_middle st it.key)
     [ item_drag st it

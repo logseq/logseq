@@ -1630,6 +1630,22 @@ Clicks on the rightmost rail column collapsed each tested branch in
 signed Cocoa, signed Metal and current Chromium Web. The disclosure
 controls reopened both branches.
 
+### Sidebar block preview header background
+
+Ordinary block previews use the tertiary background when collapsed.
+Current Chromium Web also uses Master's upward gradient from the
+secondary background at the bottom to the tertiary background at the
+top when expanded. In the classic light fixture, the former flat
+RGB (243, 243, 243) Web header now runs from (234, 234, 234) at the top to
+(247, 247, 247) at the bottom. At 1280 × 960 and 1×, the header remains
+492 × 32px through collapse and reopen.
+
+The current LUI native paint path emits unit-coordinate endpoints for
+linear background gradients. Both native renderers sample those
+endpoints in device pixels. An expanded-header probe consequently
+painted only the secondary stop in both Cocoa and Metal. Expanded
+native headers retain the existing solid color pending an SDK fix.
+
 ### Long page titles in Favorites and Recent (macOS and Web)
 
 The shared title layout now clips and ellipsizes overflowing text,
