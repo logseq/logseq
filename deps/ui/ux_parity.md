@@ -1405,6 +1405,19 @@ tree. The Keyboard shortcuts action still opens the shortcut settings.
 Current Web continues to draw the CSS list markers, with identical
 pixels before and after.
 
+### Right sidebar page spacing
+
+The sidebar page body uses shared layout for its 8px top inset, 12px
+horizontal page margins, 20px bottom margin, and 64px bottom padding.
+On signed macOS Cocoa and Metal at 1280×960 and 1×, the Contents
+properties button and add-block bullet move 12px right and 8px down.
+The panel body grows from 96px to 188px, matching Chromium master
+and current Chromium Web. Both native renderers retain identical
+collapsed screenshots and pass the properties toggle in light and
+dark mode. Current Web's Contents panel is pixel-identical before and
+after in both states. The add-block bullet retains the current Web
+6×6px layout. Chromium master measures about 6.39×6.39px.
+
 ## 1. Intentional / out of scope
 
 | Surface | Difference / scope |
