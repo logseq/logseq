@@ -8,6 +8,13 @@ let () =
 
 let check message condition = if not condition then failwith message
 
+let () =
+  check
+    "The linked LUI SDK lacks menu-trigger background support. Refresh it with \
+     deps/ui/scripts/install-opam-deps.sh in the active opam switch and check \
+     OCAMLPATH for an older LUI override."
+    (property_supported MenuTrigger BackgroundValue)
+
 let legacy_auth_fixture =
   {|{"id-token":"fixture-id","access-token":"fixture-access","refresh-token":"fixture-refresh"}|}
 
@@ -15853,6 +15860,37 @@ let () =
   check "Rust return and match arrows receive operator ink"
     (operators = [return_arrow, return_arrow + 2; match_arrow, match_arrow + 2]);
   print_endline "native Rust arrow highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
+  let rust = {|// 😀 mut in a comment
+pub fn bump(mut n: i32, out: &mut i32) {
+    let mut total = n;
+    let mut
+        step = 1;
+    let
+        mut offset = 2;
+    let mut (left, right) = (1, 2);
+    let ptr: *mut i32 = out;
+    let text = "mut";
+    *out = total + step + offset + left + right;
+}|} in
+  let expected = ["comment"; "keyword"; "variable"; "variable"; "keyword";
+                  "def"; "variable"; "def"; "variable"; "string"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          match String.sub source span.first (span.last - span.first) with
+          | "mut" | "pub" | "// 😀 mut in a comment" | {|"mut"|} -> Some span.style
+          | _ -> None) in
+    check ("Rust mut foreground in " ^ language) (styles = expected))
+    ["Rust", rust; "Markdown", "```rust\n" ^ rust ^ "\n```"];
+  print_endline "native Rust mut highlighting: OK"
 
 let () =
   let module State = Codemirror_ml_state in
