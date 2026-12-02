@@ -978,7 +978,7 @@ let () =
   and height = Option.value height_override ~default:900 in
   let env = match Sys.getenv_opt "LUI_GPU" with
     | Some value -> value
-    | None -> if Host_platform.is_macos then "metal" else if Sys.win32 then "cpu" else "" in
+    | None -> if Host_platform.is_macos then "cocoa" else if Sys.win32 then "cpu" else "" in
   let use_cocoa = env = "cocoa" in
   if use_cocoa && not Host_platform.is_macos then
     failwith "The CoreGraphics renderer requires macOS";
@@ -2174,10 +2174,23 @@ let () =
         | _ -> 0.
   in
   update_replay_interval ();
+  (* Pointer interactions repaint through the usual input invalidations.
+     Keyboard input and scrolling also renew retained-frame presentation. *)
   let last_presentation_input = ref Float.neg_infinity in
-  let note_interaction ~now ~at =
-    last_presentation_input := now;
-    metrics.input_at <- Some (match metrics.input_at with None -> at | Some old -> min old at)
+  let note_input ?timestamp_ns input =
+    match Host_interaction.presentation_activity input with
+    | Untracked -> ()
+    | (Latency_only | Retained_frames) as activity ->
+      let now = perf_s () in
+      let at =
+        match timestamp_ns with
+        | None -> now
+        | Some timestamp ->
+          let age_ns = Int64.sub (Sdl.get_ticks_ns ()) timestamp in
+          now -. max 0. (Int64.to_float age_ns /. 1e9)
+      in
+      if activity = Retained_frames then last_presentation_input := now;
+      metrics.input_at <- Some (match metrics.input_at with None -> at | Some old -> min old at)
   in
   let sampling_presentation = ref false in
   let presentation_rate () : Ui_services.presentation_rate =
@@ -3806,18 +3819,15 @@ let () =
     let btn_of_name = function "r" -> Input.Right | _ -> Input.Left in
     let step event =
       component_input := false;
-      (match event with
-       | `key (true, sc, _) -> Renderer_metrics.note_key metrics (dom_key sc)
-       | `text text -> Renderer_metrics.note_text metrics text
-       | _ -> ());
-      (match event with
-       | `key (false, _, _) -> ()
-       | `move _ -> last_presentation_input := perf_s ()
-       | _ -> let now = perf_s () in note_interaction ~now ~at:now);
       match event with
       | `key (down, sc, km) ->
           let key = Input.key_of_sdl_scancode sc in
           let mods = Native_window.mods_of_keymod km in
+          let input = Input.Key_down (key, mods, false) in
+          if down then begin
+            Renderer_metrics.note_key metrics (dom_key sc);
+            note_input input
+          end;
           if down then Host_requests.drain_dom_focus ();
           if down && not (Keyboard_capture.active ())
              && not (block_context_menu_key_target ())
@@ -3831,14 +3841,17 @@ let () =
             drain_keydown_focus ~menu_owned key
           end;
           if down && not !component_input then
-            apply_actions (handle_input (Input.Key_down (key, mods, false)));
+            apply_actions (handle_input input);
           if not pre_dispatched && not !component_input then
             on_dom_key ~down ~scancode:sc ~keymod:km ~repeat:false ()
       | `text s ->
+          let input = Input.Text_input s in
+          Renderer_metrics.note_text metrics s;
+          note_input input;
           if not (Keyboard_capture.active ())
              && not (block_context_menu_key_target ())
           then Host_requests.ensure_ed_focus ();
-          apply_actions (handle_input (Input.Text_input s));
+          apply_actions (handle_input input);
           (* same insert emit as the SDL path — the logseq-editor
              extension reads commits as "insert" events *)
           (if not !component_input then
@@ -3856,19 +3869,24 @@ let () =
             ~ry:0. ~mods:(Native_window.current_modifiers input_state)
       | `bdown (window_x, window_y, b, clicks) ->
           let x = window_to_layout window_x and y = window_to_layout window_y in
+          let input = Input.Button_down (x, y, b, clicks, nomods) in
+          note_input input;
           if b = Input.Left then Native_window.hold_pointer text_input true;
-          apply_actions
-            (handle_input (Input.Button_down (x, y, b, clicks, nomods)));
+          apply_actions (handle_input input);
           on_dom_button_down ~x ~y ~btn:b
             ~clicks ~mods:(Native_window.current_modifiers input_state)
       | `bup (window_x, window_y, b) ->
           let x = window_to_layout window_x and y = window_to_layout window_y in
+          let input = Input.Button_up (x, y, b, nomods) in
+          note_input input;
           if b = Input.Left then Native_window.hold_pointer text_input false;
-          apply_actions (handle_input (Input.Button_up (x, y, b, nomods)));
+          apply_actions (handle_input input);
           on_dom_button_up ~x ~y ~btn:b
             ~mods:(Native_window.current_modifiers input_state)
       | `wheel (dx, dy) ->
-          apply_actions (handle_input (Input.Wheel (dx, dy)))
+          let input = Input.Wheel (dx, dy) in
+          note_input input;
+          apply_actions (handle_input input)
     in
     match String.split_on_char ' ' (String.trim line) with
     | "key" :: [s; m] ->
@@ -4127,14 +4145,8 @@ let () =
           | _ -> false
         in
         (match input with
-         | Some (Input.Button_down _ | Input.Button_up _ | Input.Key_down _
-                | Input.Text_input _ | Input.Wheel _ | Input.Wheel_mods _) ->
-           let age_ns = Int64.sub (Sdl.get_ticks_ns ()) event.timestamp_ns in
-           let now = perf_s () in
-           let at = now -. max 0. (Int64.to_float age_ns /. 1e9) in
-           note_interaction ~now ~at
-         | Some (Input.Move _) -> last_presentation_input := perf_s ()
-         | _ -> ());
+         | Some input -> note_input ~timestamp_ns:event.timestamp_ns input
+         | None -> ());
         (match input with
          | Some (Input.Resize (w, h)) when backing_changed || (w, h) <> !window_size ->
            apply_actions
@@ -5544,6 +5556,8 @@ let () =
       ~backing:use_cocoa
       ~dirty:(Ui.want_frame ui host || !host_req_repaint || media_dirty || !image_dirty) in
     let retry = Host_interaction.presentation_due presentation in
+    (* An input that produced no frame cannot time an unrelated repaint. *)
+    if not dirty && not retry then metrics.input_at <- None;
     let retry_input = can_present && pending_input_presentation () in
     let render_at = perf_s () in
     let frame_due = Renderer_metrics.frame_due ~vsync

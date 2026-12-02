@@ -546,6 +546,21 @@ let () =
   check "No viewport work must produce no batches" (Host_interaction.lazy_mount_groups store []=[])
 
 let () =
+  let open Lui_window.Input in
+  let open Host_interaction in
+  check "Pointer motion is driven by regular repaint invalidation"
+    (presentation_activity (Move (10., 20.)) = Untracked);
+  List.iter (fun input ->
+    check "Mouse buttons record input latency without extending retained-frame presentation"
+      (presentation_activity input = Latency_only))
+    [ Button_down (10., 20., Left, 1, mods_none)
+    ; Button_up (10., 20., Left, mods_none) ];
+  List.iter (fun input ->
+    check "Typing and scrolling continue to sample presentation cadence"
+      (presentation_activity input = Retained_frames))
+    [ Key_down (Return, mods_none, false); Text_input "x"; Wheel (0., 1.) ]
+
+let () =
   let state = Host_interaction.presentation () and ready = ref true in
   let presented = ref [] in
   let submit (scene : Lui_scene.t) = presented := scene.ops :: !presented in
