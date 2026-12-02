@@ -3389,6 +3389,18 @@ let () =
       clipboard_shortcut && (key_name = "c" || key_name = "x")
       && Native_window.is_wayland ()
     in
+    let activate_external_link =
+      Sys.win32 && down && not (before_default || repeat || recording)
+      && key = Input.Return
+      && not (mods.Input.ctrl || mods.meta || mods.alt || mods.shift)
+      && target = Ui.focused ui && Lui_store.kind store target = "link"
+      && not (Lui_store.bool_prop store target "press-enabled")
+      && Ui.accepts_accessibility_input ui store target
+      && Option.exists (fun url ->
+           let url = String.lowercase_ascii url in
+           String.starts_with ~prefix:"https://" url || String.starts_with ~prefix:"http://" url)
+           (Lui_store.string_prop store target "url")
+    in
     begin
       let prevented = if down && not recording && target <> 0
          && Lui_store.kind store target = "extension:logseq-editor"
@@ -3406,7 +3418,7 @@ let () =
         if before_default then on_component_input ();
         false
       end
-      else if before_default || check_clipboard_keydown then begin
+      else if before_default || check_clipboard_keydown || activate_external_link then begin
         let body =
           if before_default then dom_payload target fields
           else dom_event_body target fields in
@@ -3416,6 +3428,11 @@ let () =
         in
         apply_patches patches;
         if before_default && prevented then on_component_input ();
+        if (not prevented) && activate_external_link
+           && Ui.accepts_accessibility_input ui store target
+        then
+          (* Links without a typed Press handler use the DOM click default. *)
+          emit_dom "click" target [ ("button", "0"); ("detail", "0") ];
         prevented
       end
       else begin
