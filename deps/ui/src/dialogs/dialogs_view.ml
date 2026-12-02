@@ -49,7 +49,10 @@ let dialog_spec name =
   | "plugins" -> 24, (fun viewport -> Float.min 1246. (viewport *. 0.9)),
       [Ui_components.Prop.max_height_viewport 0.94;Ui_components.Prop.overflow `hidden]
   | "plugin-logs" -> 24, (fun viewport -> Float.min 800. (viewport *. 0.9)), []
-  | "sync-server" | "publish-server" -> 24, (fun _ -> 672.), []
+  | "sync-server" -> 24, (fun _ -> 672.),
+      [Ui_components.Prop.accessibility_label (Settings_url_view.sync_title ())]
+  | "publish-server" -> 24, (fun _ -> 672.),
+      [Ui_components.Prop.accessibility_label (Settings_url_view.publish_title ())]
   | "plugin-readme" -> 24, Ui_components.dialog_width, [Ui_components.Prop.max_height_viewport 0.86]
   | "export-page" -> 24, Ui_components.dialog_width, [Ui_components.Prop.max_height_viewport 0.8]
   | "new-graph" | "add-graph" -> 24, (fun _ -> 500.), []

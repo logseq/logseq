@@ -9,6 +9,8 @@ is open, and its controls are available again when Settings closes.
 If a modal opens without a focused control, AT-SPI first reports the
 dialog as focused. In Settings, the first Tab then moves focus to General
 in the usual keyboard order.
+The Sync Server URL and Publish Server URL dialogs expose their translated
+headings as accessible names through the shared dialog label property.
 
 ## macOS modal accessibility
 
