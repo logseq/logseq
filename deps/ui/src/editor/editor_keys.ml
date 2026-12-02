@@ -625,6 +625,10 @@ let edit_arrows ~route ~conduit uuid (kev : Edit_model.key_event)
       Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false)),
       Vertical_inside
 
+let windows_ctrl_right (key : Edit_model.key_event) =
+  Sys.win32 && Sys.backend_type = Sys.Native
+  && key.key = "ArrowRight" && key.ctrl && not (key.meta || key.alt)
+
 (* the Logseq layer of the editing keymap. Returns the model the key
    produces: buffer ops build it with pure Edit_model transforms, ops
    outside the buffer run their side effect and return [m]; keys the
@@ -638,6 +642,8 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
   in
   if Edit_model.composing m then m
   else if ac_popup_open () && ac_owned_key key then m
+  else if windows_ctrl_right kev then
+    Edit_model.move m Edit_model.Next_word_start ~extend:shift
   else if key = "Backspace" && meta && not (ctrl || kev.alt)
           && Ui_services.env_is_mac () then
     let intent = if Edit_model.has_selection m then Edit_input.Del_selection
@@ -1638,7 +1644,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
     match ev with
     | Edit_input.Key (({ Edit_model.key = "ArrowLeft" | "ArrowRight"
                        ; ctrl = true; meta = false; alt = false; _ } as key), repeat)
-      when not (Ui_services.env_is_mac ()) ->
+      when not (windows_ctrl_right key || Ui_services.env_is_mac ()) ->
         Edit_input.Key ({key with ctrl = false; alt = true}, repeat)
     | Edit_input.Key (key, repeat)
       when key.Edit_model.ctrl && not (key.meta || key.alt)
