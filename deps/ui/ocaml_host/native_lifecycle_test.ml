@@ -398,6 +398,16 @@ let () = Native_embed.with_entry_lock (fun () ->
   Popups_state.active:=previous_context;
   print_endline "native shared menu keyboard ownership: OK")
 
+let () = Native_embed.with_entry_lock (fun () ->
+  let before_body = "[^note]: $x+y$\nBody $x" in
+  let source = before_body ^ "+y$" in
+  let footnote_hit occurrence =
+    Edit_runs.math_caret ~block:false source
+      {tex = "x+y"; display = false; occurrence; count = 2; offset = 2} in
+  check "Native math clicks should follow the rendered order of footnote definitions"
+    (footnote_hit 0 = Some (String.length before_body)
+     && footnote_hit 1 = Some (String.length "[^note]: $x")))
+
 (* Window notifications must reach the shared sidebar observer on the UI entry. *)
 let () =
   let failures = ref [] in

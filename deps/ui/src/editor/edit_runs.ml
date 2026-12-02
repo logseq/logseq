@@ -126,6 +126,26 @@ type math_hit =
   ; offset : int (* byte offset in the source token, including delimiters *)
   }
 
+(* Title rendering appends footnote definitions after the body. Match the
+   native hit's rendered ordinal while keeping each run's source offset. *)
+let math_render_order source matches =
+  let _, definitions = Str_util.footnote_parts source in
+  match definitions with
+  | [] -> matches
+  | _ ->
+      let rec order definitions body notes = function
+        | [] -> List.rev_append body (List.rev notes)
+        | run :: rest as runs ->
+            match definitions with
+            | [] -> List.rev_append body (runs @ List.rev notes)
+            | def :: remaining when run.start_off >= def.Str_util.source_stop ->
+                order remaining body notes runs
+            | def :: _ when run.start_off >= def.Str_util.source_start ->
+                order definitions body (run :: notes) rest
+            | _ -> order definitions (run :: body) notes rest
+      in
+      order definitions [] [] matches
+
 (* Reference expansion can change bytes before the formula. Resolve the
    rendered occurrence in the editable title and verify the match count. *)
 let math_caret ~block source {tex; display; occurrence; count; offset} =
@@ -138,7 +158,11 @@ let math_caret ~block source {tex; display; occurrence; count; offset} =
   else
     let matches = List.filter (fun run -> run.kind = Atomic && run.text = token) (runs source) in
     if List.length matches <> count then None
-    else Option.map (fun run -> run.start_off + offset) (List.nth_opt matches occurrence)
+    else
+      let matches = match matches with
+        | _ :: _ :: _ when String.contains source '^' -> math_render_order source matches
+        | _ -> matches in
+      Option.map (fun run -> run.start_off + offset) (List.nth_opt matches occurrence)
 
 (* Debug/test helper: concatenate the source slices back — must equal
    the original string. *)

@@ -826,43 +826,6 @@ let body_el ~self s : t option =
   | Some rest -> Some (quote_el ~self rest)
   | None -> Option.map (table_el ~self) (table_parts s)
 
-let footnote_parts source =
-  let definition line =
-    if not (Str_util.starts_with line "[^") then None
-    else match String.index_from_opt line 2 ']' with
-      | Some stop when stop > 2 && stop + 1 < String.length line && line.[stop + 1] = ':' ->
-          Some (String.sub line 2 (stop - 2),
-                String.trim (String.sub line (stop + 2) (String.length line - stop - 2)))
-      | _ -> None in
-  let next offset line = offset + String.length line + 1 in
-  let rec continuation offset body = function
-    | line :: rest when Str_util.starts_with line "    " ->
-        continuation (next offset line) (String.sub line 4 (String.length line - 4) :: body) rest
-    | line :: rest when Str_util.starts_with line "\t" ->
-        continuation (next offset line) (String.sub line 1 (String.length line - 1) :: body) rest
-    | rest -> String.concat "\n" (List.rev body), offset, rest in
-  let rec trim_tail = function
-    | line :: rest when String.trim line = "" -> trim_tail rest
-    | lines -> lines in
-  let rec collect offset body definitions = function
-    | [] -> String.concat "\n" (List.rev (trim_tail body)), List.rev definitions
-    | line :: rest as lines ->
-        match Str_util.source_fence_at source offset with
-        | Some fence -> copy_fence fence.stop offset body definitions lines
-        | None ->
-            let offset = next offset line in
-            match definition line with
-            | Some (name, first) ->
-                let value, offset, rest = continuation offset [first] rest in
-                collect offset body ((name, value) :: definitions) rest
-            | None -> collect offset (line :: body) definitions rest
-  and copy_fence stop offset body definitions = function
-    | line :: rest when offset < stop ->
-        copy_fence stop (next offset line) (line :: body) definitions rest
-    | rest -> collect offset body definitions rest in
-  if String.contains source '^' then collect 0 [] [] (String.split_on_char '\n' source)
-  else source, []
-
 (* cljs block-title picks the .block-head-wrap carrier by
    logseq.property.node/display-type: code -> .flex.flex-1.w-full,
    math -> bare .math-block (no carrier), text -> .w-full.inline. *)
@@ -881,7 +844,7 @@ let title_outer_kind (b : Model.block) =
         if src_block s <> None || src_eval_parts s <> None then
           Some `flex
         else if quote_body s <> None || horizontal_rule s
-             || snd (footnote_parts s) <> [] then Some `block
+             || snd (Str_util.footnote_parts s) <> [] then Some `block
         else Some `inline
 
 (* self: uuid of the block whose title this is — seeds the ref chain
@@ -895,9 +858,7 @@ let rec title ?heading ?(is_cards = false)
   | Some frag -> Render_html.els_of_string frag
 
   | None ->
-      let body, notes =
-        if src_block s <> None || src_eval_parts s <> None then s, []
-        else footnote_parts s in
+      let body, notes = Str_util.footnote_parts s in
       if notes <> [] then
         (if body = "" then [] else
          if src_block body <> None then
@@ -905,10 +866,10 @@ let rec title ?heading ?(is_cards = false)
               fence as a preview so edits use the original full title. *)
            [ content ?heading ~self ~wrap_attrs ~prefix ?highlight body ]
          else title ?heading ~card_eid ~self ~wrap_attrs ~prefix ?highlight ~editable body)
-        @ List.mapi (fun index (name, definition) ->
+        @ List.mapi (fun index {Str_util.name; body; _} ->
             row ~key:("footnote-" ^ string_of_int index) ~display:`block
               ~data_attrs:["data-footnote-definition", name]
-              (Render_inline.parse ~self definition
+              (Render_inline.parse ~self body
                @ [Render_inline.footnote_anchor ~back:true name])) notes
         @ (if is_cards then [practice_el ~eid:card_eid] else [])
       else if deprecated_quote s then
