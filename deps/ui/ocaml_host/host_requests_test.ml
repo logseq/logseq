@@ -14535,11 +14535,14 @@ let () =
      (comment (map inc xs)) inc\n\
      [map全 全map inc]\n\
      (comment全 inc)\n\
+     (map全😀 inc)\n\
      ; inc" in
   let expected = ["map", "keyword"; "inc", "keyword"; "inc", "keyword";
                   "reduce", "keyword"; "inc'", "keyword"; "*print-length*", "keyword";
-                  ":inc", "atom"; "\"inc\"", "string"; "map", "keyword";
-                  "inc", "keyword"; "inc", "keyword"; "inc", "keyword";
+                  ":inc", "atom"; "\"inc\"", "string"; "comment", "keyword";
+                  "map", "keyword"; "inc", "keyword"; "inc", "keyword";
+                  "comment全", "builtin"; "inc", "keyword";
+                  "map全😀", "builtin"; "inc", "keyword";
                   "; inc", "comment"] in
   let controls = ["clojure.core/inc"; "increment"] in
   List.iter (fun (language, source) ->

@@ -100,18 +100,20 @@ let clojure_highlighter =
       | [] -> Some "clojure-untagged"
       | tags -> Highlighter.style tagged tags) ()
 
-(* Lezer may split a non-ASCII identifier. Require Web mode delimiters before
-   treating a parsed fragment as a whole core symbol or comment operator. *)
-let is_whole_clojure_symbol text ~first ~last =
-  let is_delimiter byte =
-    let codepoint = String.get_utf_8_uchar text byte
-      |> Uchar.utf_decode_uchar |> Uchar.to_int in
-    if codepoint < 0x80 then
-      String.contains " \t\r\n\011\012\\[]\"(),;@^`{}~" (Char.chr codepoint)
-    else
-      (codepoint >= 0x2000 && codepoint <= 0x200a)
-      || List.mem codepoint [0xa0; 0x1680; 0x2028; 0x2029; 0x202f; 0x205f; 0x3000; 0xfeff]
-  in
+(* Delimiters of the Web Clojure mode, including JavaScript whitespace. *)
+let clojure_delimiter uchar =
+  let codepoint = Uchar.to_int uchar in
+  if codepoint < 0x80 then
+    String.contains " \t\r\n\011\012\\[]\"(),;@^`{}~" (Char.chr codepoint)
+  else
+    (codepoint >= 0x2000 && codepoint <= 0x200a)
+    || List.mem codepoint [0xa0; 0x1680; 0x2028; 0x2029; 0x202f; 0x205f; 0x3000; 0xfeff]
+
+let clojure_delimiter_at text byte =
+  byte = String.length text
+  || clojure_delimiter (Uchar.utf_decode_uchar (String.get_utf_8_uchar text byte))
+
+let clojure_symbol_start text first =
   let rec scalar_start byte =
     if byte > 0 && Char.code text.[byte] land 0xc0 = 0x80 then scalar_start (byte - 1)
     else byte
@@ -120,9 +122,30 @@ let is_whole_clojure_symbol text ~first ~last =
     byte = 0
     || match text.[byte - 1] with
        | '#' | '\'' -> starts_symbol (byte - 1)
-       | _ -> is_delimiter (scalar_start (byte - 1))
+       | _ -> clojure_delimiter_at text (scalar_start (byte - 1))
   in
-  starts_symbol first && (last = String.length text || is_delimiter last)
+  starts_symbol first
+
+let clojure_list_head tree start =
+  let module Tree = Lezer_common.Tree in
+  let module Node = Tree.Syntax_node in
+  let token = Tree.resolve_inner ~side:Right tree start in
+  let rec follows_open_paren operator =
+    match Node.prev_sibling operator with
+    | Some node when Node.name node = "LineComment" -> follows_open_paren node
+    | Some node -> Node.name node = "("
+    | None -> false
+  in
+  match Node.parent token with
+  | Some operator when follows_open_paren operator -> Node.parent operator
+  | _ -> None
+
+let rec clojure_symbol_end text byte =
+  if byte = String.length text then byte
+  else
+    let scalar = String.get_utf_8_uchar text byte in
+    if clojure_delimiter (Uchar.utf_decode_uchar scalar) then byte
+    else clojure_symbol_end text (byte + Uchar.utf_decode_length scalar)
 
 let rust_arrow_highlighter =
   let open Lezer in
@@ -263,6 +286,7 @@ let spans tree text =
   in
   let spans = ref [] in
   let clojure_comment_end = ref 0 in
+  let clojure_call_end = ref 0 in
   let add_clojure_core_symbols start stop =
     let module Tree = Lezer_common.Tree in
     let module Node = Tree.Syntax_node in
@@ -279,8 +303,9 @@ let spans tree text =
               let symbol_end = Node.to_ node in
               if Node.name node = "Symbol" && Node.from node = offset && symbol_end <= stop then begin
                 let last = byte_at symbol_end in
-                if Native_clojure_keywords.is_core_symbol (String.sub text first (last - first))
-                   && is_whole_clojure_symbol text ~first ~last then
+                if first >= !clojure_call_end
+                   && Native_clojure_keywords.is_core_symbol (String.sub text first (last - first))
+                   && clojure_symbol_start text first && clojure_delimiter_at text last then
                   spans := { first; last; style = "keyword" } :: !spans;
                 symbol_end
               end else offset + 1
@@ -295,7 +320,10 @@ let spans tree text =
     let start_of_line = !line_start in
     let last = byte_at stop in
     if first < last then
-      let add ink = spans := { first; last; style = ink } :: !spans in
+      let add ink =
+        let first = max first !clojure_call_end in
+        if first < last then spans := { first; last; style = ink } :: !spans
+      in
       if style = "rust-macro" then begin
         (* Lezer uses macro_name for both macro bangs and operator bangs. *)
         let module Node = Lezer_common.Syntax_node in
@@ -328,19 +356,27 @@ let spans tree text =
       match style with
       | "clojure-operator" ->
           let symbol = String.sub text first (last - first) in
-          if symbol = "comment" && is_whole_clojure_symbol text ~first ~last then begin
-            (* Web treats a comment form's body as comment text. *)
-            let module Tree = Lezer_common.Tree in
-            let module Node = Tree.Syntax_node in
-            let token = Tree.resolve_inner ~side:Right tree start in
-            match Option.bind (Node.parent token) Node.parent with
-            | Some form when Node.name form = "List" ->
-                clojure_comment_end := max !clojure_comment_end (Node.to_ form)
-            | _ -> ()
-          end;
-          (match String.index_opt symbol '/' with
-           | Some slash when slash > 0 && slash + 1 < String.length symbol -> add "builtin"
-           | _ -> add "keyword")
+          let whole = clojure_delimiter_at text last in
+          let head =
+            if first >= !clojure_call_end && clojure_symbol_start text first
+               && (symbol = "comment" || not whole) then clojure_list_head tree start
+            else None
+          in
+          (match head with
+           | Some _ when not whole && Char.code text.[last] >= 0x80
+                         && start >= !clojure_comment_end ->
+               (* Preserve the Web call token when Lezer ends the operator
+                  at a Unicode character. The tail's parser spans are clipped. *)
+               let last = clojure_symbol_end text last in
+               spans := { first; last; style = "builtin" } :: !spans;
+               clojure_call_end := last
+           | _ ->
+               if symbol = "comment" && whole then
+                 Option.iter (fun form ->
+                   clojure_comment_end := max !clojure_comment_end (Lezer_common.Syntax_node.to_ form)) head;
+               (match String.index_opt symbol '/' with
+                | Some slash when slash > 0 && slash + 1 < String.length symbol -> add "builtin"
+                | _ -> add "keyword"))
       | "rust-type" | "rust-namespace" | "rust-variable" | "rust-bound" ->
           let token = String.sub text first (last - first) in
           (match rust_reference_ink style token with
