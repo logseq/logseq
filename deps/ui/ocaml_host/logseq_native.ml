@@ -1173,13 +1173,12 @@ let () =
      Wayland compositors without xdg-toplevel-icon keep their own icon. *)
   let window_icon = Filename.concat exe_dir "../Resources/icons/logseq.png" in
   if linux && Sys.file_exists window_icon then begin
-    match Sdl3.Sdl.load_png window_icon with
-    | Error (`Msg message) -> warn "window icon load failed: %s" message
-    | Ok surface ->
-      (match Sdl3.Categories.Video.Window.set_icon !win surface with
-       | Ok () -> ()
-       | Error (`Msg message) -> warn "window icon unavailable: %s" message);
-      Sdl3.Sdl.Surface.destroy surface
+    let error =
+      match In_channel.with_open_bin window_icon In_channel.input_all with
+      | png -> Native_window.set_icon_png (Sdl.get_window_id !win) png
+      | exception Sys_error message -> Some message
+    in
+    Option.iter (warn "window icon unavailable: %s") error
   end;
   let windowed_size = ref (Sdl.get_window_size !win) in
   let windowed_position =

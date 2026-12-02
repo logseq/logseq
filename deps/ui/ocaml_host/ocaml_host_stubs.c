@@ -5545,6 +5545,39 @@ static enum logseq_publish_status logseq_publish_image_linux(const uint8_t *data
 
 #endif
 
+CAMLprim value logseq_native_set_icon_png(value window_id_v, value png_v) {
+#if defined(__linux__)
+  CAMLparam2(window_id_v, png_v);
+  CAMLlocal1(message_v);
+  SDL_Window *window = SDL_GetWindowFromID(Int_val(window_id_v));
+  if (!window) {
+    message_v = caml_copy_string(SDL_GetError());
+    CAMLreturn(caml_alloc_some(message_v));
+  }
+
+  /* The Linux package also runs with SDL 3.2, which has no SDL_LoadPNG. */
+  size_t width = 0, height = 0;
+  uint8_t *pixels = logseq_publish_read_png((const uint8_t *)String_val(png_v),
+    caml_string_length(png_v), &width, &height);
+  if (!pixels) {
+    message_v = caml_copy_string("could not decode the PNG");
+    CAMLreturn(caml_alloc_some(message_v));
+  }
+
+  SDL_Surface *surface = SDL_CreateSurfaceFrom((int)width, (int)height,
+    SDL_PIXELFORMAT_RGBA32, pixels, (int)(width * 4));
+  bool applied = surface && SDL_SetWindowIcon(window, surface);
+  if (!applied) message_v = caml_copy_string(SDL_GetError());
+  SDL_DestroySurface(surface);
+  free(pixels);
+  CAMLreturn(applied ? Val_none : caml_alloc_some(message_v));
+#else
+  (void)window_id_v;
+  (void)png_v;
+  caml_failwith("setting a PNG window icon is only supported on Linux");
+#endif
+}
+
 #if defined(__APPLE__)
 
 /* HTTP media uses AVPlayer's asynchronous, range-capable transport. The
