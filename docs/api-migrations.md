@@ -1,5 +1,11 @@
 # Plugin API Migrations
 
+## macOS modal accessibility
+
+While a native SDL modal is open, the AppKit tree exposes the active dialog
+and its owned popovers. Background content returns to the tree after dismissal.
+For example, VoiceOver navigation in Settings stays in the Settings controls.
+
 ## macOS native Settings shortcut
 
 On the macOS SDL host, Command+Comma opens Settings through the application
