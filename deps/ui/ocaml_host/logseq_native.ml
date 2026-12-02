@@ -135,6 +135,7 @@ module Host_media = struct
 
   let states : (int, state) Hashtbl.t = Hashtbl.create 8
   let scrubbing : scrub option ref = ref None
+  let picture_press : (int * int * state) option ref = ref None
   let media_debug = lazy (match Sys.getenv_opt "LOGSEQ_NATIVE_MEDIA_DEBUG" with Some ("1" | "true") -> true | _ -> false)
   let media_log fmt = if Lazy.force media_debug then Printf.eprintf (fmt ^^ "\n%!") else Printf.ifprintf stderr fmt
 
@@ -515,6 +516,15 @@ module Host_media = struct
       let w = sw *. k and h = sh *. k in
       rect (frame.x +. ((frame.w -. w) /. 2.)) (frame.y +. ((frame.h -. h) /. 2.)) w h
 
+  let picture_rect state frame image =
+    (* Fit the display dimensions while sampling the full decoded frame. *)
+    match state.video_player with
+    | Some video ->
+      let width, height = Lui_media.video_natural_size video in
+      if width > 0 && height > 0 then fit_rect width height frame
+      else fit_rect image.iw image.ih frame
+    | None -> fit_rect image.iw image.ih frame
+
   let refresh_state id state =
     match state.audio_player, state.video_player with
     | Some player, None ->
@@ -658,16 +668,7 @@ module Host_media = struct
       let frame_ops =
         if state.is_video then
           match state.image with
-          | Some image ->
-            (* Fit the display dimensions while sampling the full decoded frame. *)
-            let width, height =
-              match state.video_player with
-              | Some video ->
-                let ((width, height) as size) = Lui_media.video_natural_size video in
-                if width > 0 && height > 0 then size else (image.iw, image.ih)
-              | None -> (image.iw, image.ih)
-            in
-            [ image_op image (fit_rect width height frame) ]
+          | Some image -> [ image_op image (picture_rect state frame image) ]
           | None -> []
         else []
       in
@@ -841,7 +842,8 @@ module Host_media = struct
         state.playing <- media_playing state.handle
       end else set_playing state true
 
-  let cancel_scrub store =
+  let cancel_pointer store =
+    picture_press := None;
     match !scrubbing with
     | None -> false
     | Some drag -> finish_scrub store drag; true
@@ -849,6 +851,13 @@ module Host_media = struct
   let handle_input store ~scale ~rect_of ~hit_path input =
     let open Lui_window.Input in
     let controls surface = control_rects store surface ~scale (rect_of surface) in
+    let hit_picture state surface bar x y =
+      y < bar.y && local_macos_source state.source
+      && Option.is_some state.video_player
+      && Option.exists
+           (fun image -> inside (picture_rect state (rect_of surface) image) x y)
+           state.image
+    in
     match !scrubbing, input with
     | Some drag, (Move (x, _) | Button_up (x, _, Left, _)) ->
       if Lui_store.mem store drag.surface && scrub_is_live store drag then begin
@@ -863,8 +872,24 @@ module Host_media = struct
       end;
       (match input with Button_up _ -> finish_scrub store drag | _ -> ());
       true
+    | _, Button_up (x, y, Left, _) ->
+      let press = !picture_press in
+      picture_press := None;
+      (match press with
+       | None -> false
+       | Some (id, surface, state) ->
+         let dx = x *. scale and dy = y *. scale in
+         if Option.exists (fun live -> live == state) (Hashtbl.find_opt states id)
+            && not (show_media_error state)
+            && Lui_store.mem store id && media_src store id = state.source
+            && not (video_uses_webview store id state.source)
+            && List.mem surface (hit_path ~x:dx ~y:dy) then begin
+           let bar, _, _, _ = controls surface in
+           if hit_picture state surface bar dx dy then toggle id state
+         end;
+         true)
     | _, Button_down (x, y, Left, _, _) -> (
-      ignore (cancel_scrub store);
+      ignore (cancel_pointer store);
       let path = hit_path ~x:(x *. scale) ~y:(y *. scale) in
       let rec find = function
         | id :: _ when native_video_surface store id -> Some id
@@ -899,7 +924,11 @@ module Host_media = struct
             end;
             seek state ratio;
             true
-          end else true))
+          end else begin
+            if hit_picture state surface bar dx dy then
+              picture_press := Some (id, surface, state);
+            true
+          end))
     | _ -> false
 end
 
@@ -4503,7 +4532,7 @@ let () =
            Native_embed.enqueue_system_appearance (sdl_prefers_dark ())
          | Sdl.Event.Window ((Focus_lost | Hidden | Minimized), _, _)
            when event.window_id = Sdl.get_window_id !win ->
-           if Host_media.cancel_scrub store then begin
+           if Host_media.cancel_pointer store then begin
              Lui_host.invalidate_paint host;
              host_req_repaint := true
            end
@@ -6329,7 +6358,7 @@ let () =
      | surface, None ->
        if Option.is_some surface then Native_embed.with_entry_lock Asset_dom.close_video_fullscreen;
        if !video_owns_window_fullscreen then begin
-         ignore (Host_media.cancel_scrub store);
+         ignore (Host_media.cancel_pointer store);
          video_owns_window_fullscreen := false;
          match Sdl3.Categories.Video.Window.set_fullscreen !win false with
          | Ok () -> ()
