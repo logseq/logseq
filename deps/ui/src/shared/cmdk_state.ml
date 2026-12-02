@@ -1997,6 +1997,7 @@ let copy_highlighted_ref st =
 let open_current_item_link st =
   let warn key = st.svs.Svs.toast (st.svs.Svs.i18n key) "warning" in
   let open_link key = function
+    | Some "" -> Ui_services.env_open_url "about:blank"
     | Some link -> Ui_services.env_open_url link
     | None -> warn key in
   let v = get st in

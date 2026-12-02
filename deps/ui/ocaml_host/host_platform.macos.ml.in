@@ -35,11 +35,19 @@ module Shell = struct
 
   let pump () = ()
 
+  external default_browser_path : unit -> string option = "logseq_native_default_browser_path"
+
   let open_url url =
-    ignore
-      (Unix.create_process "open" [| "open"; url |]
-         Unix.stdin Unix.stdout Unix.stderr);
-    true
+    let launch args =
+      ignore (Unix.create_process "open" args Unix.stdin Unix.stdout Unix.stderr);
+      true
+    in
+    if url = "about:blank" then
+      (* LaunchServices has no default handler for the about scheme. *)
+      match default_browser_path () with
+      | Some app -> launch [| "open"; "-a"; app; url |]
+      | None -> false
+    else launch [| "open"; url |]
 end
 
 module Accessibility = struct
