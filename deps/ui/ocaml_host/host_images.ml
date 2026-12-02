@@ -155,6 +155,14 @@ let decode ~defer_webp task encoded =
       else Result.bind (Host_image.open_gif_animation encoded) (function
         | Some animation -> decode_first_frame task animation
         | None -> still ()))
+  else if not defer_webp && Host_image.animated_avif encoded then
+    decode_animation (fun () ->
+      let cancelled () = Resource.task_cancelled task in
+      if cancelled () then Error "cancelled"
+      else match Host_image.open_avif_animation encoded ~cancelled with
+        | Some animation -> decode_first_frame task animation
+        | None when cancelled () -> Error "cancelled"
+        | None -> still ())
   else still ()
 
 let sync_node t retired store id =

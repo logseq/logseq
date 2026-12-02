@@ -11,6 +11,13 @@ let batch ops={generation=1;ops}
 let add id url=[CreateNode (id,Image);SetProp (id,UrlValue,StringValue url)]
 
 let () =
+  if Host_platform.is_macos then begin
+    let compatible_avif = Bytes.of_string "\000\000\000\024ftypmsf1\000\000\000\000msf1avis" in
+    check "macOS recognizes AVIF sequences with a compatible avis brand"
+      (Host_image.animated_avif compatible_avif)
+  end
+
+let () =
   match Host_images.source_of_url "http://192.168.1.20/image.png" with
   | Lui_resource_loaders.Fetch request ->
       check "remote images follow master private-network behavior" request.allow_private

@@ -34,6 +34,32 @@ external gif_open : bytes -> (gif_decoder * int * int) option = "logseq_native_g
 external gif_frame : gif_decoder -> int -> int -> int -> bytes * float = "logseq_native_gif_frame"
 external gif_close : gif_decoder -> unit = "logseq_native_gif_close"
 
+type avif_decoder
+external avif_info : bytes -> (int * int * int * float array) option = "logseq_native_avif_info"
+external avif_open : bytes -> int -> int -> float array -> avif_decoder option = "logseq_native_avif_open"
+external avif_frame : avif_decoder -> int -> int -> int -> bytes = "logseq_native_avif_frame"
+external avif_close : avif_decoder -> unit = "logseq_native_avif_close"
+
+let ftyp_end encoded =
+  let length = Bytes.length encoded in
+  if length < 16 || Bytes.sub_string encoded 4 4 <> "ftyp" then 0
+  else
+    match Int32.unsigned_to_int (Bytes.get_int32_be encoded 0) with
+    | Some 0 -> length
+    | Some size when size >= 16 && size <= length -> size
+    | _ -> 0
+
+let animated_avif encoded =
+  if not Host_platform.is_macos then false
+  else
+    let box_end = ftyp_end encoded in
+    let rec compatible position =
+      position <= box_end - 4 &&
+      (Bytes.get_int32_be encoded position = 0x61766973l (* avis *) ||
+       compatible (position + 4)) in
+    box_end <> 0 &&
+    (Bytes.sub_string encoded 8 4 = "avis" || compatible 16)
+
 let animated_gif encoded =
   let length = Bytes.length encoded in
   if not Host_platform.is_macos || length < 13
@@ -66,6 +92,7 @@ let animated_gif encoded =
 type decoder =
   | Webp of { handle : webp_decoder; mutable timestamp : int }
   | Gif of { handle : gif_decoder; width : int; height : int; mutable index : int }
+  | Avif of { frames : (bytes * float) array; mutable index : int }
 
 type decoder_state = Available of decoder | Decoding | Closed
 type animation = {
@@ -159,10 +186,50 @@ let open_gif_animation encoded =
           release_reservation reserved;
           match exn with Failure message -> Error message | _ -> raise exn
 
+let open_avif_animation encoded ~cancelled =
+  let length = Bytes.length encoded in
+  (* Charge the adapted container, a loader range, and compressed samples
+     before starting the demuxer. *)
+  if length > max_animation_bytes / 3 || not (reserve_animation (3 * length)) then None
+  else
+    let reserved = ref (3 * length) in
+    try Fun.protect
+      ~finally:(fun () -> release_reservation !reserved)
+      (fun () ->
+        Option.bind (avif_info encoded) (fun (width, height, plays, delays) ->
+          let canvas_bytes = width * height * 4 in
+          let count = Array.length delays in
+          (* Account for AV1 reference frames, conversion scratch, and the
+             canvas alongside the predecoded frames. *)
+          let transient = 12 * canvas_bytes + 1024 * count in
+          if count > max_animation_bytes / canvas_bytes
+             || not (reserve_animation (transient + count * canvas_bytes)) then None
+          else begin
+            reserved := !reserved + transient + count * canvas_bytes;
+            Option.map (fun handle ->
+              (* Decoding ahead avoids reacquiring VideoToolbox sessions at
+                 loop boundaries. Discard the entire sequence on any error. *)
+              let frames = Fun.protect ~finally:(fun () -> avif_close handle)
+                (fun () -> Array.mapi (fun index delay ->
+                  if cancelled () then failwith "Animated AVIF decode cancelled";
+                  avif_frame handle width height index, delay) delays) in
+              let decoder = Avif { frames; index = 0 } in
+              let animation = {
+                decoder = Atomic.make (Available decoder);
+                decoder_bytes = count * canvas_bytes;
+                canvas_bytes = Atomic.make canvas_bytes } in
+              release_reservation (!reserved - (count + 1) * canvas_bytes);
+              reserved := 0;
+              animation, { width; height; frames = count; plays })
+              (avif_open encoded width height delays)
+          end))
+    with Failure _ -> None
+
 let close_decoder animation decoder =
   (match decoder with
    | Webp { handle; _ } -> webp_close handle
-   | Gif { handle; _ } -> gif_close handle);
+   | Gif { handle; _ } -> gif_close handle
+   | Avif _ -> ());
   release_reservation animation.decoder_bytes
 
 let finish_animation animation =
@@ -195,7 +262,13 @@ let next_frame animation ~restart =
                   let index = if restart then 0 else gif.index in
                   let frame = gif_frame gif.handle index gif.width gif.height in
                   gif.index <- index + 1;
-                  frame in
+                  frame
+              | Avif avif ->
+                  let index = if restart then 0 else avif.index in
+                  avif.index <- index + 1;
+                  let pixels, delay = avif.frames.(index) in
+                  (* The first frame initializes the mutable display canvas. *)
+                  (if index = 0 && not restart then Bytes.copy pixels else pixels), delay in
             (* Match browser handling of very short or zero frame delays. *)
             let duration = if delay <= 0.01 then 0.1 else delay in
             Ok { pixels; duration }
@@ -213,28 +286,19 @@ let heif_sequence_brand brand =
   | _ -> false
 
 let sniff_heif encoded =
-  let length=Bytes.length encoded in
-  let be32 position =
-    (Bytes.get_uint8 encoded position lsl 24) lor
-    (Bytes.get_uint8 encoded (position + 1) lsl 16) lor
-    (Bytes.get_uint8 encoded (position + 2) lsl 8) lor
-    Bytes.get_uint8 encoded (position + 3) in
-  if length < 16 || Bytes.sub_string encoded 4 4 <> "ftyp" then false
+  let box_end=ftyp_end encoded in
+  if box_end = 0 then false
   else
-    let box_size=be32 0 in
-    let box_end=if box_size=0 then length else box_size in
-    if box_end < 16 || box_end > length then false
+    let major=Bytes.sub_string encoded 8 4 in
+    if heif_sequence_brand major then false
     else
-      let major=Bytes.sub_string encoded 8 4 in
-      if heif_sequence_brand major then false
-      else
-        let rec compatible position still =
-          if position + 4 > box_end then still
-          else
-            let brand=Bytes.sub_string encoded position 4 in
-            if heif_sequence_brand brand then false
-            else compatible (position + 4) (still || heif_brand brand) in
-        compatible 16 (heif_brand major)
+      let rec compatible position still =
+        if position + 4 > box_end then still
+        else
+          let brand=Bytes.sub_string encoded position 4 in
+          if heif_sequence_brand brand then false
+          else compatible (position + 4) (still || heif_brand brand) in
+      compatible 16 (heif_brand major)
 
 
 let decode encoded =

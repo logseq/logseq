@@ -17,6 +17,8 @@ val animated_webp_preview : bytes -> (Lui_scene.image, string) result
 val open_animation : bytes -> (animation * animation_info, string) result
 val animated_gif : bytes -> bool
 val open_gif_animation : bytes -> ((animation * animation_info) option, string) result
+val animated_avif : bytes -> bool
+val open_avif_animation : bytes -> cancelled:(unit -> bool) -> (animation * animation_info) option
 val next_frame : animation -> restart:bool -> (frame, string) result
 (* Release decoder storage while retaining the displayed canvas's reservation.
    An active decode releases the decoder when it leaves the codec. *)
