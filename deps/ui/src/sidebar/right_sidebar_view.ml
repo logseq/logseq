@@ -336,7 +336,12 @@ let item_header st idx (it : Sidebar_state.item) =
     ~on_pointer_up:(close_on_middle st it.key)
     [ item_drag st it
     ; Ui_components.with_props
-        [ Ui_components.Prop.padding_left 4; Ui_components.Prop.padding_right 8 ]
+        [ Ui_components.Prop.padding_left 4
+        ; Ui_components.Prop.padding_right 8
+        ; Ui_components.Prop.hover_background "transparent"
+        ; Ui_components.Prop.hover_foreground "inherit"
+        ; Ui_components.Prop.pressed_opacity 1.
+        ]
         (Ui_components.button ~text:"" ~key:("hdr-" ^ it.key) ~variant:`ghost ~grow:1. ~min_width:0
         ~height:32
         (* page/block sidebar items can carry an empty title — a button
