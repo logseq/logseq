@@ -127,14 +127,6 @@ static void pdf_autorelease_pool_close(id pool) {
 
 typedef struct { float left; float top; float right; float bottom; } pdfium_rectf;
 
-/* FPDF_TEXT_RENDERMODE values that paint a stroke. */
-enum {
-  PDFIUM_TEXT_STROKE = 1,
-  PDFIUM_TEXT_FILL_STROKE = 2,
-  PDFIUM_TEXT_STROKE_CLIP = 5,
-  PDFIUM_TEXT_FILL_STROKE_CLIP = 6
-};
-
 typedef struct {
   void *handle;
   void (*init)(void);
@@ -157,11 +149,7 @@ typedef struct {
   void (*text_close)(void *);
   int (*text_count)(void *);
   unsigned int (*text_unicode)(void *, int);
-  int (*text_char_box)(void *, int, double *, double *, double *, double *);
   int (*text_loose_char_box)(void *, int, pdfium_rectf *);
-  void *(*text_object)(void *, int);
-  int (*text_render_mode)(void *);
-  int (*object_stroke_width)(void *, float *);
   int (*page_to_device)(void *, int, int, int, int, int, double, double, int *, int *);
   int (*device_to_page)(void *, int, int, int, int, int, int, int, double *, double *);
   void *(*find_start)(void *, const unsigned short *, unsigned long, int);
@@ -262,11 +250,7 @@ static int pdfium_load(void) {
   PDFIUM_SYM(text_close, "FPDFText_ClosePage");
   PDFIUM_SYM(text_count, "FPDFText_CountChars");
   PDFIUM_SYM(text_unicode, "FPDFText_GetUnicode");
-  PDFIUM_SYM(text_char_box, "FPDFText_GetCharBox");
   PDFIUM_SYM(text_loose_char_box, "FPDFText_GetLooseCharBox");
-  PDFIUM_SYM(text_object, "FPDFText_GetTextObject");
-  PDFIUM_SYM(text_render_mode, "FPDFTextObj_GetTextRenderMode");
-  PDFIUM_SYM(object_stroke_width, "FPDFPageObj_GetStrokeWidth");
   PDFIUM_SYM(page_to_device, "FPDF_PageToDevice");
   PDFIUM_SYM(device_to_page, "FPDF_DeviceToPage");
   PDFIUM_SYM(find_start, "FPDFText_FindStart");
@@ -393,26 +377,6 @@ static int pdfium_clip_char_box(pdfium_rectf *box, const pdfium_rectf *crop) {
   box->bottom = fmaxf(box->bottom, crop->bottom);
   box->top = fminf(box->top, crop->top);
   return 1;
-}
-
-static int pdfium_clip_selection_char(void *textpage, int index, pdfium_rectf *box,
-    const pdfium_rectf *crop) {
-  if (pdfium_clip_char_box(box, crop)) return 1;
-  void *object = pdfium.text_object(textpage, index);
-  if (!object) return 0;
-  int mode = pdfium.text_render_mode(object);
-  if (mode != PDFIUM_TEXT_STROKE && mode != PDFIUM_TEXT_FILL_STROKE &&
-      mode != PDFIUM_TEXT_STROKE_CLIP && mode != PDFIUM_TEXT_FILL_STROKE_CLIP) return 0;
-  float width;
-  double left, right, bottom, top;
-  if (!pdfium.object_stroke_width(object, &width) || width <= 0 ||
-      !pdfium.text_char_box(textpage, index, &left, &right, &bottom, &top)) return 0;
-  /* Match PDFium's text-object stroke allowance, using the tight bounds of
-     this glyph so an adjacent glyph's stroke cannot extend its selection. */
-  float half_width = width / 2;
-  *box = (pdfium_rectf){(float)left - half_width, (float)top + half_width,
-                       (float)right + half_width, (float)bottom - half_width};
-  return pdfium_clip_char_box(box, crop);
 }
 #endif
 
@@ -672,8 +636,7 @@ static value pdfium_selection(void *doc, int page_index, const host_point_t *fir
     unsigned int u = pdfium.text_unicode(textpage, i);
     if (!u || u == '\r' || u == '\n' || (u >= 0xdc00 && u < 0xe000)) continue;
     pdfium_rectf box;
-    if (!pdfium.text_loose_char_box(textpage, i, &box) ||
-        !pdfium_clip_selection_char(textpage, i, &box, &crop) ||
+    if (!pdfium.text_loose_char_box(textpage, i, &box) || !pdfium_clip_char_box(&box, &crop) ||
         box.right <= box.left || box.top <= box.bottom) continue;
     int next = i + 1;
     if (u >= 0xd800 && u < 0xdc00 && next < count) {
@@ -713,7 +676,7 @@ static value pdfium_selection(void *doc, int page_index, const host_point_t *fir
     // PDFium's text layer can contain characters outside the rendered crop.
     pdfium_rectf box;
     int has_box = pdfium.text_loose_char_box(textpage, i, &box);
-    if (has_box && !pdfium_clip_selection_char(textpage, i, &box, &crop)) continue;
+    if (has_box && !pdfium_clip_char_box(&box, &crop)) continue;
     if (line_break) {
       if (line_has_rect && !pdfium_push_rect(&rects, &rects_cap, &rects_len, line)) { oom = 1; break; }
       if (rem > 2) { *cur++ = '\n'; rem--; *cur = 0; }
