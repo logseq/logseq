@@ -39,9 +39,6 @@ static SEL pdf_sel(const char *name) { return sel_registerName(name); }
 static id pdf_id0(id obj, const char *name) {
   return ((id (*)(id, SEL))objc_msgSend)(obj, pdf_sel(name));
 }
-static id pdf_id1(id obj, const char *name, id arg) {
-  return ((id (*)(id, SEL, id))objc_msgSend)(obj, pdf_sel(name), arg);
-}
 static unsigned long pdf_ulong0(id obj, const char *name) {
   return ((unsigned long (*)(id, SEL))objc_msgSend)(obj, pdf_sel(name));
 }
@@ -742,27 +739,12 @@ static value pdfium_selection(void *doc, int page_index, const host_point_t *fir
 }
 #endif
 
-CAMLprim value logseq_pdf_selection_json(value doc_v, value page_v,
-    value x1_v, value y1_v, value x2_v, value y2_v) {
-  CAMLparam5(doc_v, page_v, x1_v, y1_v, x2_v);
-  CAMLxparam1(y2_v);
+#if defined(__APPLE__)
+static value pdfkit_selection_json(id page, id selection) {
+  CAMLparam0();
   CAMLlocal1(json_v);
-  host_point_t first = {Double_val(x1_v), Double_val(y1_v)};
-  host_point_t last = {Double_val(x2_v), Double_val(y2_v)};
-#if !defined(__APPLE__)
-  json_v = pdfium_selection((void *)Nativeint_val(doc_v), (int)Long_val(page_v),
-      &first, &last, 0);
-#else
-  id doc = (id)Nativeint_val(doc_v);
-  if (!doc) caml_invalid_argument("PDF document is unavailable");
-  id pool; pdf_autorelease_pool_open(&pool);
-  id page = pdf_page(doc, Long_val(page_v));
   pdfkit_display display = pdfkit_page_display(page);
   double pw = display.size.width, ph = display.size.height;
-  host_point_t start = pdfkit_page_point(display, first);
-  host_point_t end = pdfkit_page_point(display, last);
-  id selection = ((id (*)(id, SEL, host_point_t, host_point_t))objc_msgSend)(
-      page, pdf_sel("selectionFromPoint:toPoint:"), start, end);
   const char *text = "";
   id lines = nil;
   if (selection) {
@@ -818,6 +800,31 @@ CAMLprim value logseq_pdf_selection_json(value doc_v, value page_v,
   }
   json_v = caml_copy_string(json);
   free(json);
+  CAMLreturn(json_v);
+}
+#endif
+
+CAMLprim value logseq_pdf_selection_json(value doc_v, value page_v,
+    value x1_v, value y1_v, value x2_v, value y2_v) {
+  CAMLparam5(doc_v, page_v, x1_v, y1_v, x2_v);
+  CAMLxparam1(y2_v);
+  CAMLlocal1(json_v);
+  host_point_t first = {Double_val(x1_v), Double_val(y1_v)};
+  host_point_t last = {Double_val(x2_v), Double_val(y2_v)};
+#if !defined(__APPLE__)
+  json_v = pdfium_selection((void *)Nativeint_val(doc_v), (int)Long_val(page_v),
+      &first, &last, 0);
+#else
+  id doc = (id)Nativeint_val(doc_v);
+  if (!doc) caml_invalid_argument("PDF document is unavailable");
+  id pool; pdf_autorelease_pool_open(&pool);
+  id page = pdf_page(doc, Long_val(page_v));
+  pdfkit_display display = pdfkit_page_display(page);
+  host_point_t start = pdfkit_page_point(display, first);
+  host_point_t end = pdfkit_page_point(display, last);
+  id selection = ((id (*)(id, SEL, host_point_t, host_point_t))objc_msgSend)(
+      page, pdf_sel("selectionFromPoint:toPoint:"), start, end);
+  json_v = pdfkit_selection_json(page, selection);
   pdf_autorelease_pool_close(pool);
 #endif
   CAMLreturn(json_v);
@@ -837,8 +844,8 @@ static value pdf_cons(value head, value tail) {
   CAMLreturn(pair);
 }
 
-CAMLprim value logseq_pdf_selection_across_pages(value doc_v,
-    value first_page_v, value first_point_v, value last_page_v, value last_point_v) {
+static value pdf_selection_across_pages(value doc_v, value first_page_v,
+    value first_point_v, value last_page_v, value last_point_v, int json) {
   CAMLparam5(doc_v, first_page_v, first_point_v, last_page_v, last_point_v);
   CAMLlocal2(text, fragments);
   int first_page = Int_val(first_page_v), last_page = Int_val(last_page_v);
@@ -854,19 +861,48 @@ CAMLprim value logseq_pdf_selection_across_pages(value doc_v,
   host_point_t end = pdfkit_page_point(pdfkit_page_display(end_page), last);
   id selection = ((id (*)(id, SEL, id, host_point_t, id, host_point_t))objc_msgSend)(
       doc, pdf_sel("selectionFromPage:atPoint:toPage:atPoint:"), start_page, start, end_page, end);
-  id string = selection ? pdf_id0(selection, "string") : nil;
-  text = caml_copy_string(string ? pdf_utf8(string) : "");
+  if (json) {
+    id lines = selection ? pdf_id0(selection, "selectionsByLine") : nil;
+    unsigned long count = lines ? pdf_ulong0(lines, "count") : 0;
+    for (int number = last_page; number >= first_page; number--) {
+      id page = pdf_page(doc, number);
+      id part = ((id (*)(id, SEL, id))objc_msgSend)(
+          pdf_id0((id)objc_getClass("PDFSelection"), "alloc"), pdf_sel("initWithDocument:"), doc);
+      pdf_id0(part, "autorelease");
+      for (unsigned long i = 0; i < count; i++) {
+        id line = ((id (*)(id, SEL, unsigned long))objc_msgSend)(lines, pdf_sel("objectAtIndex:"), i);
+        id pages = pdf_id0(line, "pages");
+        if (((BOOL (*)(id, SEL, id))objc_msgSend)(pages, pdf_sel("containsObject:"), page))
+          ((void (*)(id, SEL, id))objc_msgSend)(part, pdf_sel("addSelection:"), line);
+      }
+      text = pdfkit_selection_json(page, part);
+      fragments = pdf_cons(text, fragments);
+    }
+  } else {
+    id string = selection ? pdf_id0(selection, "string") : nil;
+    text = caml_copy_string(string ? pdf_utf8(string) : "");
+    fragments = pdf_cons(text, fragments);
+  }
   pdf_autorelease_pool_close(pool);
-  fragments = pdf_cons(text, fragments);
 #else
   void *doc = (void *)Nativeint_val(doc_v);
   for (int page = last_page; page >= first_page; page--) {
     text = pdfium_selection(doc, page, page == first_page ? &first : NULL,
-        page == last_page ? &last : NULL, 1);
+        page == last_page ? &last : NULL, !json);
     fragments = pdf_cons(text, fragments);
   }
 #endif
   CAMLreturn(fragments);
+}
+
+CAMLprim value logseq_pdf_selection_across_pages(value doc_v,
+    value first_page_v, value first_point_v, value last_page_v, value last_point_v) {
+  return pdf_selection_across_pages(doc_v, first_page_v, first_point_v, last_page_v, last_point_v, 0);
+}
+
+CAMLprim value logseq_pdf_selection_across_pages_json(value doc_v,
+    value first_page_v, value first_point_v, value last_page_v, value last_point_v) {
+  return pdf_selection_across_pages(doc_v, first_page_v, first_point_v, last_page_v, last_point_v, 1);
 }
 
 static value pdf_rect_cons(value tail, double x1, double y1, double x2, double y2) {

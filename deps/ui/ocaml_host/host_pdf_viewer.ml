@@ -64,6 +64,11 @@ type menu = {
   menu_y : float;
 }
 
+type text_selection = {
+  actions : menu;
+  pages : (int * Yojson.Safe.t list) list;
+}
+
 let last_pointer = ref (0., 0.)
 
 type search = {
@@ -81,6 +86,7 @@ type viewer_state = {
   mutable scroll_y : float;
   mutable drag : drag option;
   mutable menu : menu option;
+  mutable selection : text_selection option;
   mutable settings_open : bool;
   key : string * string;
   document : Host_pdf.retained option;
@@ -221,6 +227,8 @@ let release_unmounted store =
   List.iter (fun (id, state) -> dispose_state id state) retired
 
 let jump_to_page state page =
+  state.selection <- None;
+  state.menu <- None;
   state.anchor_page <- max 1 (min page state.page_count);
   state.scroll_page <- None;
   state.scroll_x <- 0.;
@@ -246,7 +254,7 @@ let state_for id attrs =
         | exception _ -> attrs.page, None in
       let state =
         { anchor_page = min attrs.page page_count; scroll_x = 0.; scroll_y = 0.;
-          drag = None; menu = None; settings_open = false; key; page_count;
+          drag = None; menu = None; selection = None; settings_open = false; key; page_count;
           document;
           page_request = attrs.page_request; scroll_page = None; page_sizes = Hashtbl.create 16;
           rendered_scale = 0.; pending_wheel_scale = None; last_jump = None;
@@ -1859,6 +1867,12 @@ let paint ctx store node frame =
         in
         raster @ highlight_ops attrs page_number page_dst alpha
         @ search_highlight_ops state page_number page_dst
+        @ (match state.selection with
+           | None -> []
+           | Some selection ->
+               Option.value (List.assoc_opt page_number selection.pages) ~default:[]
+               |> List.filter_map (highlight_rect page_dst)
+               |> List.map (fun box -> solid_fill (color 59 130 246 70) box alpha))
       in
       let drag_ops =
         match state.drag with
@@ -2117,12 +2131,21 @@ let selection_payload attrs page_number page x0 y0 x1 y1 =
 let cross_page_selection attrs ((page0, _) as start) ((page1, _) as finish) =
   let first, last = if page0 < page1 then start, finish else finish, start in
   try
+    let fragments =
+      Host_pdf.selection_across_pages_json attrs.path first last
+      |> List.map (fun json ->
+           match json_parse json with Some (`Assoc fields) -> fields | _ -> [])
+    in
     let text =
-      Host_pdf.selection_across_pages attrs.path first last
+      List.map selection_text fragments
       |> List.filter (fun text -> String.trim text <> "")
       |> String.concat "\n" |> Pdf_selection_text.normalize
     in
-    if String.trim text = "" then None else Some text
+    if String.trim text = "" then None
+    else
+      let pages = List.mapi (fun offset fields ->
+        fst first + offset, highlight_rect_values fields) fragments in
+      Some (text, pages)
   with _ -> None
 
 let base64_encode input =
@@ -2282,16 +2305,30 @@ let handle_key store ~scale ~rect_of ~focused input =
       handle (fun id attrs ->
         emit_fields id attrs "pdf-find-previous" [];
         Some ())
+  | Lui_window.Input.Key_down (Lui_window.Input.Escape, _, false) ->
+      handle (fun id _ ->
+        let state = Hashtbl.find states id in
+        if state.selection = None && state.menu = None then None
+        else begin
+          state.selection <- None;
+          state.menu <- None;
+          Some ()
+        end)
   | Lui_window.Input.Key_down (Lui_window.Input.Other scancode, mods, false)
     when Lui_window.Input.char_of_scancode scancode = Some 'c'
          && not (mods.shift || mods.alt)
          && (if Host_platform.is_macos then mods.meta && not mods.ctrl
-             else mods.ctrl && not mods.meta) ->
+             else mods.ctrl && not mods.meta)
+         && not (Lui_text_input.editable store focused) ->
       handle (fun id _ ->
         let state = Hashtbl.find states id in
-        match state.menu with
+        let menu = match state.menu with
+          | Some _ as menu -> menu
+          | None -> Option.map (fun selection -> selection.actions) state.selection in
+        match menu with
         | Some ({ node; copy_text = Some _; _ } as menu) when node = id ->
             state.menu <- None;
+            state.selection <- None;
             run_menu_action store id "copy-text" ~menu menu.hl_id;
             Some ()
         | _ -> None)
@@ -2309,8 +2346,10 @@ let dismiss_menus_outside ~hit_path =
   let path = lazy (hit_path ()) in
   let dismissed = ref false in
   Hashtbl.iter (fun id state ->
-    if Option.is_some state.menu && not (List.mem id (Lazy.force path)) then begin
+    if (Option.is_some state.menu || Option.is_some state.selection)
+       && not (List.mem id (Lazy.force path)) then begin
       state.menu <- None;
+      state.selection <- None;
       dismissed := true
     end) states;
   !dismissed
@@ -2349,6 +2388,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
           | Some attrs ->
               let state = state_for id attrs in
               let dx = x *. scale and dy = y *. scale in
+              state.selection <- None;
               state.drag <- Some { node = id; x0 = dx; y0 = dy; x1 = dx; y1 = dy };
               true))
   | Lui_window.Input.Move (x, y) -> (
@@ -2378,21 +2418,31 @@ let handle_input store ~scale ~rect_of ~hit_path input =
           | Some attrs ->
               let state = state_for id attrs in
               let frame = rect_of id in
+              let attrs = zoom_attrs state attrs in
               let geom = geometry (pdf_context scale frame) attrs frame in
               let dx = x *. scale and dy = y *. scale in
+              let selected = Option.bind state.selection (fun selection ->
+                Option.bind (page_at state attrs geom dx dy) (fun (number, page) ->
+                  let boxes = Option.value (List.assoc_opt number selection.pages) ~default:[] in
+                  if List.exists (fun box ->
+                    Option.fold ~none:false ~some:(fun box -> inside box dx dy)
+                      (highlight_rect page box)) boxes
+                  then Some { selection.actions with menu_x = dx; menu_y = dy }
+                  else None)) in
               let hit = Option.bind (page_at state attrs geom dx dy)
                   (fun (number, page) -> highlight_at attrs number page dx dy) in
               state.menu <-
-                (match hit with
-                 | Some hl_id ->
+                (match selected, hit with
+                 | Some menu, _ -> Some menu
+                 | None, Some hl_id ->
                      if native_pdf_menu store id attrs hl_id ~x ~y then None
                      else
                        Some
                          { node = id; hl_id; copy_text = highlight_text attrs hl_id;
                            pending_text = None; pending_area = None; menu_x = x *. scale; menu_y = y *. scale }
-                 | None -> None);
+                 | None, None -> None);
               true))
-  | Lui_window.Input.Button_up (x, y, Lui_window.Input.Left, _) -> (
+  | Lui_window.Input.Button_up (x, y, Lui_window.Input.Left, mods) -> (
       let result = ref false in
       Hashtbl.iter
         (fun id state ->
@@ -2531,8 +2581,8 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                                 | _ -> payload)
                              )
                          | None -> ()
-                       end else if attrs.automenu then begin
-                         let pending_text, copy_text =
+                       end else begin
+                         let pending_text, selected =
                            match page_at state attrs geom dx dy with
                            | Some (end_number, end_page) when end_number <> page_number ->
                                let start = pdf_point page ~x:drag.x0 ~y:drag.y0 in
@@ -2540,12 +2590,21 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                                None, cross_page_selection attrs (page_number, start) (end_number, finish)
                            | _ ->
                                let payload = selection_payload attrs page_number page drag.x0 drag.y0 dx dy in
-                               payload, Option.bind payload payload_text
+                               let selected = Option.bind payload (fun payload ->
+                                 Option.bind (payload_text payload) (fun text ->
+                                   match json_parse payload with
+                                   | Some (`Assoc fields) ->
+                                       Some (text, [page_number, highlight_rect_values fields])
+                                   | _ -> None)) in
+                               payload, selected
                          in
-                         Option.iter (fun text ->
-                           state.menu <- Some
+                         Option.iter (fun (text, pages) ->
+                           let menu =
                              { node = id; hl_id = ""; copy_text = Some text; pending_text;
-                               pending_area = None; menu_x = dx; menu_y = dy }) copy_text
+                               pending_area = None; menu_x = dx; menu_y = dy } in
+                           state.selection <- Some { actions = menu; pages };
+                           state.menu <- if attrs.automenu || mods.alt then Some menu else None)
+                           selected
                        end
                    end)
           )
