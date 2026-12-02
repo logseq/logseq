@@ -262,6 +262,78 @@ let test_encrypted_cloud_creation_waits_for_keys () =
         finish (Wire.Bool true);
         check "Submit is enabled after the worker prepares encryption keys" (enabled ()))))
 
+let test_graph_upload_replaces_main_content () =
+  Native_embed.with_entry_lock (fun () ->
+    let repo = "logseq_db_Upload fixture" in
+    let model = {Model.initial with phase = Model.Ready; repo = Some repo;
+      repos = [repo]; route = Model.All_graphs} in
+    let previous_model = !Runtime.read_model
+    and previous_worker = !Runtime.worker
+    and previous_flush = !Runtime.app_flush
+    and previous_transfer = !Graphs_ops.active_transfer
+    and previous_transfer_state = !Graphs_ops.transfer_state
+    and previous_repos_changed = !Graphs_ops.on_repos_changed in
+    let request = ref (Js.Promise.resolve Wire.Nil) in
+    let store = Lui_store.create () in
+    let backend =
+      { Lui_protocol.backend_profile = Lui_protocol.profile MacOS GenericHost
+      ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+    let registry = Lui_extension.registry () in
+    Logseq_el.register_all registry;
+    Logseq_katex.register registry;
+    Logseq_codemirror.register registry;
+    Logseq_editor.register registry;
+    let app = ref None in
+    Fun.protect ~finally:(fun () ->
+      Option.iter (fun app -> ignore (Lui_app.dispose app)) !app;
+      Runtime.read_model := previous_model;
+      Runtime.worker := previous_worker;
+      Runtime.app_flush := previous_flush;
+      Graphs_ops.active_transfer := previous_transfer;
+      Graphs_ops.transfer_state := previous_transfer_state;
+      Graphs_ops.on_repos_changed := previous_repos_changed) (fun () ->
+      Runtime.read_model := (fun () -> model);
+      Runtime.worker := Some
+        { Worker_client.invoke_fn = (fun name _ ->
+            if name = "thread-api/db-sync-upload-graph" then !request
+            else Js.Promise.resolve Wire.Nil)
+        ; on_message = (fun _ _ -> ())
+        ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+      Graphs_ops.transfer_state := None;
+      Graphs_ops.on_repos_changed := (fun () -> ());
+      Graphs_ops.set_transfer None;
+      let mounted = Lui_app.create_with_extensions backend registry model (fun old () -> old)
+        (fun _ models _ -> Chrome.shell models) in
+      app := Some mounted;
+      let flush () = ignore (Lui_app.flush mounted) in
+      let settle () = Host.drain (); flush () in
+      let visible label =
+        List.exists (fun id -> Lui_store.string_prop store id "text" = Some label)
+          (Lui_store.preorder store)
+      in
+      Runtime.app_flush := flush;
+      ignore (Lui_app.start mounted);
+      settle ();
+      let route_label = I18n.t "graph/all-graphs" in
+      let upload_label = I18n.t "sync/creating-remote-graph" in
+      check "The current route is visible before upload" (visible route_label);
+      let run finish =
+        let pending, resolve, reject = Js.Promise.pending () in
+        request := pending;
+        let upload = Graphs_ops.upload repo in
+        settle ();
+        check "The upload screen replaces the current route while upload is pending"
+          (visible upload_label && not (visible route_label));
+        finish resolve reject;
+        ignore (await upload);
+        settle ();
+        check "The current route returns when upload settles"
+          (visible route_label && not (visible upload_label))
+      in
+      run (fun _ reject -> reject (Failure "fixture upload failed"));
+      run (fun resolve _ ->
+        resolve (Wire.Map [Wire.Keyword "graph-id", Wire.String "fixture"]))))
+
 let test_publish_linear_png () =
   (* Deflated linear RGB ICC profile. These source samples all round to zero
      at eight bits, but the sRGB transfer function distinguishes them. *)
@@ -963,5 +1035,6 @@ let () =
   test_all_graphs_upload_availability ();
   if Host_image.supports_publish_variants && not Host_platform.is_macos then
     test_publish_linear_png ();
+  test_graph_upload_replaces_main_content ();
   Printf.printf "native Fetch: %d failures\n%!" !failures;
   if !failures<>0 then exit 1

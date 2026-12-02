@@ -794,3 +794,10 @@ For example, a first-time user can set an encryption password from New Graph
 before opening any local graph. The form keeps the typed name while the
 password dialog is open. If preparation fails, toggle encryption or Sync
 off and back on to retry.
+
+## Local graph upload loading state
+
+While a local graph uploads to Logseq Sync, the main pane displays “Creating
+remote graph…” in place of the current page. When the upload succeeds or fails,
+the main pane shows the current route again. For example, starting an upload
+from All Graphs returns to All Graphs when the request settles.
