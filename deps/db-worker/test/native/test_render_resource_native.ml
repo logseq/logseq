@@ -3282,6 +3282,42 @@ let test_query_resource_preserves_scalar_tuples () =
     (datalog_query_watch_keys resource_key)
     expected (call_resource db resource_key)
 
+let test_query_view_uses_normalized_rows () =
+  let conn, u = render_resource_fixture () in
+  let db = db_of conn in
+  let title = Wire.String "Resource block" in
+  let uuid = wu (u "resource-block") in
+  let check_projection ?transform projection expected =
+    let query =
+      wire_of_edn
+        (Printf.sprintf
+           "[:find %s :where [?b :block/title ?title] [(= ?title \"Resource block\")] [?b :block/uuid ?uuid]]"
+           projection)
+    in
+    let resource_key =
+      wkey [ kw "query"
+           ; Wire.Map
+               ([ kw "kind", kw "datalog"
+                ; kw "query", query
+                ; kw "view-edn", Wire.String "(fn [rows] [:div (first rows)])" ]
+                @ Option.to_list transform) ]
+    in
+    let result = call_resource db resource_key in
+    check ("custom view receives normalized row for " ^ projection)
+      (match Wire.get "rows" result.value, Wire.get "view" result.value with
+       | Some rows, Some view ->
+           wire_eq rows (Wire.Array [ expected ])
+           && wire_eq view (Wire.Array [ kw "div"; expected ])
+       | _ -> false)
+  in
+  check_projection "(pull ?b [*])" uuid;
+  check_projection "?title" title;
+  check_projection "(pull ?b [*]) ?title" (Wire.Array [ uuid; title ]);
+  check_projection "?title"
+    ~transform:(kw "result-transform-edn",
+      Wire.String "(fn [rows] [(list (first (first rows)))])")
+    (Wire.Array [ title ])
+
 (* query-resource-renders-partial-block-pulls-as-blocks-test — the cljs
    transform is SCI-evaluated; OCaml routes through
    Render_deps.result_transform_fn, so a small evaluator for this exact EDN
@@ -3715,6 +3751,8 @@ let cases : unit Alcotest.test_case list =
       test_query_resource_injects_builtin_rules
   ; Alcotest.test_case "query-resource-preserves-scalar-tuples-test" `Quick
       test_query_resource_preserves_scalar_tuples
+  ; Alcotest.test_case "query-view-uses-normalized-rows" `Quick
+      test_query_view_uses_normalized_rows
   ; Alcotest.test_case "query-resource-renders-partial-block-pulls-as-blocks-test" `Quick
       test_query_resource_renders_partial_block_pulls_as_blocks
   ; Alcotest.test_case "partial-block-pull-filters-hidden-and-deleted-results-test" `Quick
