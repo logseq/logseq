@@ -2399,7 +2399,7 @@ let activate_toolbar_action ~repaint store ~scale ~frame ~node_id:id ~instance ~
       repaint id
   | _ -> ()
 
-let page_shortcuts = ["pdf/next-page"; "pdf/previous-page"]
+let page_shortcuts = ["pdf/next-page"; "pdf/previous-page"; "pdf/close"]
 
 let handle_key store ~ui ~scale ~rect_of ?key_name input =
   let module Ui = Lui_window.Ui in
@@ -2435,7 +2435,8 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
           | Prefix -> None
           | Command command ->
               Editor_keys.cancel_pending_chord ();
-              step_page id state attrs (if command = "pdf/next-page" then 1 else -1);
+              if command = "pdf/close" then emit_fields id attrs "pdf-close" []
+              else step_page id state attrs (if command = "pdf/next-page" then 1 else -1);
               Some ()))
     | _ -> false
   in

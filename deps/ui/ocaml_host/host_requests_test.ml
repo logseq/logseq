@@ -2602,10 +2602,11 @@ let check_pdf_page_shortcuts () =
   let attrs = Option.get (Pdf.attrs_of store id) in
   let state = { (Pdf.state_for id attrs) with page_count = 3 } in
   Hashtbl.replace Pdf.states id state;
-  let name = "pdf-page" in
+  let name = "pdf-page" and close_name = "pdf-close" in
   let listeners = Hashtbl.find_opt Platform.window_listeners name in
+  let close_listeners = Hashtbl.find_opt Platform.window_listeners close_name in
   let saved_shortcuts = Ui_services.storage_get "ls-shortcuts" in
-  let pages = ref [] in
+  let pages = ref [] and close_count = ref 0 in
   let global_command = ref false and table_scrolls = ref 0 in
   let saved_global_chord = !Editor_keys.chord_seq
   and saved_global_chord_time = !Editor_keys.chord_ms in
@@ -2613,8 +2614,10 @@ let check_pdf_page_shortcuts () =
     pages := (match payload with
       | Js.Json.JObject fields -> List.assoc_opt "page" fields
       | _ -> None) :: !pages);
+  Platform.add_event_listener close_name (fun _ -> incr close_count);
   let press ?(repeat = false) scancode key_name modifiers =
     pages := [];
+    close_count := 0;
     global_command := false;
     let key = Input.key_of_sdl_scancode scancode in
     let input = Input.Key_down (key, Native_window.mods_of_keymod modifiers, repeat) in
@@ -2652,6 +2655,9 @@ let check_pdf_page_shortcuts () =
     (match listeners with
      | Some callbacks -> Hashtbl.replace Platform.window_listeners name callbacks
      | None -> Hashtbl.remove Platform.window_listeners name);
+    (match close_listeners with
+     | Some callbacks -> Hashtbl.replace Platform.window_listeners close_name callbacks
+     | None -> Hashtbl.remove Platform.window_listeners close_name);
     (match saved_shortcuts with
      | Some value -> Ui_services.storage_set "ls-shortcuts" value
      | None -> Ui_services.storage_remove "ls-shortcuts");
@@ -2671,6 +2677,8 @@ let check_pdf_page_shortcuts () =
     state.scroll_page <- None;
     set_shortcuts "{}";
     let default = press_letter 'n' alt in
+    let close_handled = fst (press_letter 'x' alt) in
+    let close_emitted = !close_count in
     Lui_window.Ui.set_focused ui store table;
     let unbound_pagedown = press 78 "PageDown" 0 in
     set_shortcuts {|{:pdf/next-page ["pagedown"]}|};
@@ -2713,6 +2721,7 @@ let check_pdf_page_shortcuts () =
       ; "Held PDF Next should page through the document without scrolling the table",
         repeated_pagedown = (true, [Some (Js.Json.JNumber 3.)])
         && repeated_at_end = (true, []) && table_scrolls = table_scrolls_after_tap
+      ; "PDF Close must follow its default binding", close_handled && close_emitted = 1
       ; "A modal must prevent PDF page navigation behind it", under_dialog = no_page ]
     in
     check (String.concat "\n" failures) (failures = []))
