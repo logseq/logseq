@@ -1023,15 +1023,15 @@ type editor_pointer = { mutable drag : (string * int) option }
 
 type pending_multi_click = {
   multi_bid : string;
-  multi_x : float;
-  multi_y : float;
   multi_clicks : int;
   multi_at : float;
 }
 
 (* Multi-clicks that arrive while the readonly block is being replaced by
    its editor surface. The sink does not exist yet, so keep the final click
-   count until the initial caret resolution has completed. *)
+   count until the initial caret resolution has completed. Replay from that
+   resolved caret: markup delimiters can appear in edit mode and move the
+   original click coordinates away from the visible word. *)
 let pending_multi_click : pending_multi_click option ref = ref None
 
 let content_block_bid e path =
@@ -1084,8 +1084,8 @@ let handle_editor_pointer e state ~path input =
          | None ->
            Option.map
              (fun bid ->
-                { multi_bid = bid; multi_x = x; multi_y = y
-                ; multi_clicks = clicks; multi_at = Unix.gettimeofday () })
+                { multi_bid = bid; multi_clicks = clicks
+                ; multi_at = Unix.gettimeofday () })
              (content_block_bid e path));
     handled
   | Input.Move (x,y) ->
@@ -1146,22 +1146,20 @@ let flush_pending_multi_click e =
       | Some ctx
         when not (Editor_actions.initial_click_pending multi.multi_bid) ->
         let editor = Option.get (Lui_store.parent e.store ctx.sink) in
-        if not (Lui_scene.rect_empty (e.rect_of editor)) then begin
-          pending_multi_click := None;
-          if Ui.focused e.ui <> ctx.sink then
-            ignore (try_set_input_focus e multi.multi_bid true);
-          let off =
-            offset_at e ctx
-              (int_of_float (Float.round (multi.multi_x *. e.scale () -. ctx.ox)))
-              (int_of_float (Float.round (multi.multi_y *. e.scale () -. ctx.oy)))
-          in
-          let fields =
-            J.to_string
-              (`Assoc [ "offset", `Int off; "clicks", `Int multi.multi_clicks ])
-          in
-          List.iter e.apply_batch
-            (Native_embed.extension_event ctx.sink "logseq-editor" "dblclick" fields)
-        end
+        if not (Lui_scene.rect_empty (e.rect_of editor)) then
+          begin match Lui_store.int_prop e.store ctx.sink "caret" with
+          | Some off when off >= 0 ->
+            pending_multi_click := None;
+            if Ui.focused e.ui <> ctx.sink then
+              ignore (try_set_input_focus e multi.multi_bid true);
+            let fields =
+              J.to_string
+                (`Assoc [ "offset", `Int off; "clicks", `Int multi.multi_clicks ])
+            in
+            List.iter e.apply_batch
+              (Native_embed.extension_event ctx.sink "logseq-editor" "dblclick" fields)
+          | _ -> ()
+          end
       | _ -> ()
 
 let flush_pending_focus () =
