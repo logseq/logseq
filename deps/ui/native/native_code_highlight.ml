@@ -55,7 +55,7 @@ let syntax_classes =
     [ [heading], "header"
     ; [keyword], "keyword"
     ; [bracket], "bracket"
-    ; [atom; bool; null], "atom"
+    ; [atom; bool; null; color], "atom"
     ; [number], "number"
     ; [standard variable_name], "builtin"
     ; [definition name], "def"

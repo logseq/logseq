@@ -14293,6 +14293,32 @@ let () =
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
+  let css = "#c00 { color: #c00; background: #11223388; content: \"#c00\"; /* #c00 */ }" in
+  let expected_colors ~offset =
+    [offset + String.index_from css 1 '#', "#c00";
+     offset + String.index css '1' - 1, "#11223388"] in
+  let check_colors language prefix =
+    let source = prefix ^ css in
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let colors = Highlight.spans tree source
+      |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          if span.style = "atom" then
+            Some (span.first, String.sub source span.first (span.last - span.first))
+          else None) in
+    check (language ^ " uses atom ink for hex values only")
+      (colors = expected_colors ~offset:(String.length prefix))
+  in
+  List.iter (fun language -> check_colors language "") ["CSS"; "SCSS"; "Less"];
+  check_colors "Slim" "css:\n  ";
+  print_endline "native CSS hex highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
   let alpha_styles language source =
     let state = State.Editor_state.create
         ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
