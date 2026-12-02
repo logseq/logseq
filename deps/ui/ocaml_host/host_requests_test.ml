@@ -165,6 +165,92 @@ let () =
          && Lui_query.data_attr store id Render_inline.read_source_start_attr
             = Some (string_of_int (String.length prefix))) (Lui_store.preorder store)))
 
+let with_read_title source f =
+  let store = Lui_store.create () in
+  let backend =
+    { backend_profile = profile MacOS GenericHost
+    ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) }
+  in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry;
+  Logseq_katex.register registry;
+  Logseq_codemirror.register registry;
+  Logseq_editor.register registry;
+  let app = Lui_app.create_with_extensions backend registry () (fun () () -> ())
+    (fun _ _ _ -> Render.wrap ~source_offsets:true source) in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    let title = List.find (Text_engine.is_title_flow store) (Lui_store.preorder store) in
+    let column = List.hd (Lui_store.child_ids store title) in
+    let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+      ~scene:(fun () -> failwith "Text hit testing should not paint") in
+    f store engine title (Lui_store.child_ids store column))
+
+let check_explicit_title_rows () =
+  let prefix = "é猫 FIRST [^note]" in
+  let first = prefix ^ " ROWONE" in
+  let source = first ^ "\nSECOND [^note] FINALLONGSUFFIX" in
+  with_read_title source (fun store engine title rows ->
+    let first_row, last_row =
+      match rows with
+      | [first; last] -> first, last
+      | _ -> failwith "Expected two independently rendered title rows"
+    in
+    let bounds x y w h = Lui_scene.{ x; y; w; h } in
+    let title_rect = bounds 20. 10. 260. 48. in
+    let row_geometry row y suffix_width =
+      (row, bounds 20. y 260. 24.)
+      :: List.combine (Lui_store.child_ids store row)
+           [bounds 20. y 75. 24.; bounds 95. y 35. 24.; bounds 130. y suffix_width 24.]
+    in
+    let geometry = row_geometry first_row 10. 78. @ row_geometry last_row 34. 150. in
+    let rect_of id = List.assoc_opt id geometry in
+    let suffix = List.find
+      (fun id -> Lui_store.string_prop store id "text" = Some " ROWONE")
+      (Lui_store.child_ids store first_row) in
+    let hit node rect x y =
+      Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of ~node ~rect ~x ~y in
+    check "Explicit title lines preserve source offsets after footnotes and in trailing space"
+      (hit suffix (Option.get (rect_of suffix)) 130. 22. = Some (String.length prefix)
+       && hit first_row (Option.get (rect_of first_row)) 230. 22. = Some (String.length first)
+       && hit title title_rect 300. 46. = Some (String.length source)))
+
+let check_explicit_rtl_title_row () =
+  let prefix = "é猫 FIRST " ^ String.concat "" (List.init 11 (fun _ -> "[^note] "))
+               ^ "ROWONE\nHEBREW [^note]" in
+  let rtl_text = " שלום עולם שלום עולם שלום עולם שלום עולם" in
+  let source = prefix ^ rtl_text ^ "\nASCII TAIL" in
+  with_read_title source (fun store engine title rows ->
+    let row = match rows with
+      | [_; rtl; _] -> rtl
+      | _ -> failwith "Expected three independently rendered title rows" in
+    let children = Lui_store.child_ids store row in
+    let suffix = List.find
+      (fun id -> Lui_store.string_prop store id "text" = Some rtl_text) children in
+    let title_rect = Lui_scene.{ x = 20.; y = 10.; w = 420.; h = 218. } in
+    let row_rect = { title_rect with y = 34.; h = 170. } in
+    let suffix_rect = { row_rect with x = 130.; w = 78. } in
+    let geometry = (row, row_rect) :: List.combine children
+      [{ row_rect with w = 75.; h = 24. };
+       { row_rect with x = 95.; w = 35.; h = 24. };
+       suffix_rect] in
+    let rect_of id = List.assoc_opt id geometry in
+    let layout, left, top = Text_engine.text_layout engine suffix suffix_rect rtl_text in
+    let lines = layout.lay_lines in
+    check "The explicit-row RTL fixture wraps" (Array.length lines > 1);
+    let last = lines.(Array.length lines - 1) in
+    check "The explicit row ends with right-to-left text"
+      (last.ll_units.(Array.length last.ll_units - 1).crtl);
+    let x = left +. last.ll_line.width +. 2. in
+    let y = top +. last.ll_top +. last.ll_height /. 2. in
+    let local = Lui_text.hit_test layout (x -. left, y -. top) in
+    check "The shaped editor hit lands before the logical end of the RTL run"
+      (local < String.length rtl_text);
+    check "Blank space beside an explicit RTL row retains its painted source byte"
+      (Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
+         ~node:row ~rect:row_rect ~x ~y = Some (String.length prefix + local)))
+
 let () =
   if Host_platform.is_macos then begin
     let uses_webview = Asset_dom.video_uses_webview in
@@ -2111,6 +2197,8 @@ let () = with_test_entry (fun () ->
     ~request_flush:Runtime.flush
     ~dom:{Ui_dom_native.ops with by_id=(fun identifier -> !fixture_element_by_id identifier)}
     ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
+  check_explicit_title_rows ();
+  check_explicit_rtl_title_row ();
   test_published_url_refresh ();
   reset_view_state ();
   test_display_math ();
