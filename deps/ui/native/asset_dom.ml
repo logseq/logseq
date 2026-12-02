@@ -490,8 +490,12 @@ let local_mp4_path = local_video_path ~extension:".mp4"
 let video_uses_webview source =
   http_media_url source || Option.is_some (local_webm_path source)
 
-let audio_uses_webview ~webkit_audio source =
-  webkit_audio || (Sys.win32 && http_media_url source)
+let macos_webview_audio ~http_webm_audio source =
+  macos_webview_media ~is_video:false source || Option.is_some (local_webm_path source)
+  || (http_webm_audio && macos_http_media source)
+
+let audio_uses_webview ~http_webm_audio source =
+  macos_webview_audio ~http_webm_audio source || (Sys.win32 && http_media_url source)
 
 let windows_media_path source =
   if String.length source >= 3 && source.[1] = ':'
@@ -549,13 +553,12 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
     : Lui_elements.t =
  Lui_elements.custom (fun context parent ->
   let local_webm = Option.is_some (local_webm_path source) in
+  let http_webm_audio = audio_webm && macos_http_media source in
   let webkit_audio =
-    not is_video
-    && (macos_webview_media ~is_video:false source || local_webm
-        || (audio_webm && macos_http_media source))
+    not is_video && macos_webview_audio ~http_webm_audio source
   in
   let uses_webview =
-    if is_video then video_uses_webview source else audio_uses_webview ~webkit_audio source
+    if is_video then video_uses_webview source else audio_uses_webview ~http_webm_audio source
   in
   let using_local_webview =
     using_fallback && Option.is_some (local_mp4_path source)
@@ -588,7 +591,7 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
     let id =
       Lui_elements.mount view_context ?parent:view_parent (Logseq_el.el ~key:(key ^ uuid) ~tag ~style_class
         ~ext_props:(("src", Lui_protocol.StringValue source)
-                    :: ("webkit-audio", Lui_protocol.BoolValue webkit_audio)
+                    :: ("http-webm-audio", Lui_protocol.BoolValue http_webm_audio)
                     :: ("mute-control", Lui_protocol.BoolValue has_native_controls)
                     :: (fallback @ media_props b is_video))
         [])

@@ -472,7 +472,8 @@ let is_media_keyboard_transport store id =
       Asset_dom.macos_webview_media ~is_video:true source
       || Option.is_some (local_video_path store child source)
     | "extension:logseq-audio" ->
-      Lui_store.bool_prop store child "webkit-audio"
+      let http_webm_audio = Lui_store.bool_prop store child "http-webm-audio" in
+      Asset_dom.macos_webview_audio ~http_webm_audio (source_of store child)
     | _ -> false)
     (Lui_store.child_ids store id)
 

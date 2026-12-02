@@ -74,6 +74,11 @@ let () =
   end
 
 let () =
+  if Host_platform.is_macos then
+    check "HTTPS audio without an asset hint must use WebKit"
+      (Asset_dom.audio_uses_webview ~http_webm_audio:false "https://example.test/embedded.mp3")
+
+let () =
   let cases =
     [ "2", Some 2; " 03 ", Some 3; "4", Some 3;
       "999999999999999999999999", Some 3; "0", None; "-1", None;

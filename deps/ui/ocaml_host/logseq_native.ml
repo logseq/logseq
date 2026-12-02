@@ -213,7 +213,8 @@ module Host_media = struct
     || (Asset_dom.video_uses_webview source && not (http_video_active store id))
 
   let audio_uses_webview store id source =
-    Asset_dom.audio_uses_webview ~webkit_audio:(Lui_store.bool_prop store id "webkit-audio") source
+    let http_webm_audio = Lui_store.bool_prop store id "http-webm-audio" in
+    Asset_dom.audio_uses_webview ~http_webm_audio source
 
   let is_mp4_container path =
     (* Pass only a media container to WebKit's local document loader. *)
