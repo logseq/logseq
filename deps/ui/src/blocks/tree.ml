@@ -302,7 +302,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
        | Some hover -> hover
        | None -> invalid_arg "Native block controls require row hover state")
   in
-  let has_children = b.Model.block_children <> [] in
+  let has_children = S.children_of b <> [] in
   (* the web reveals the fold caret only on row hover through the
      lui-core.css [data-has-children] rule; style-less backends use the
      row-wide hover signal for the same visibility contract *)
