@@ -15664,21 +15664,29 @@ let () =
      func count(values []int, _ *Record, _ io.Reader) int {\n\
        record := Record{Name: \"Name\"}\n\
        _ = record.Name\n\
-       // len string\n\
-       _ = \"len\"\n\
+       // 😀 len string Outer\n\
+       _ = \"Outer\"\n\
        _ = make([]int, 0)\n\
        _ = new(struct{})\n\
+     Outer:\n\
+       for { if 0 == 1 { continue Outer }; break Outer }\n\
+       goto Done\n\
+     Done:\n\
        goto len\n\
      len:\n\
+       goto nil\n\
+     nil:\n\
        return len(append(values, minimum(values)))\n\
      }" in
   let expected = ["Record", "variable"; "Name", "variable"; "string", "keyword";
                   "count", "variable"; "int", "keyword"; "Record", "variable";
                   "io", "variable"; "Reader", "variable"; "int", "keyword";
                   "Record", "variable"; "Name", "variable";
-                  "\"Name\"", "string"; "Name", "variable"; "// len string", "comment";
-                  "\"len\"", "string"; "make", "atom"; "int", "keyword";
-                  "new", "atom"; "len", "atom"; "len", "atom";
+                  "\"Name\"", "string"; "Name", "variable"; "// 😀 len string Outer", "comment";
+                  "\"Outer\"", "string"; "make", "atom"; "int", "keyword";
+                  "new", "atom"; "Outer", "variable"; "Outer", "variable";
+                  "Outer", "variable"; "Done", "variable"; "Done", "variable";
+                  "len", "atom"; "len", "atom"; "nil", "atom"; "nil", "atom";
                   "len", "atom"; "append", "atom";
                   "minimum", "variable"] in
   List.iter (fun (language, source) ->
