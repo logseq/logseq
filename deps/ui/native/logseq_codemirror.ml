@@ -99,6 +99,7 @@ type mounted = {
   language : State.Compartment.t;
   sync_focus : unit -> unit;
   publish_change : string -> unit;
+  fold_at_selection : unfold:bool -> bool;
   dispose : unit -> unit;
   binding : mount ref;
   autosave_revision : int option ref;
@@ -121,6 +122,13 @@ let accessibility_editor store node =
 let accessibility_snapshot store node =
   Option.map (fun current -> Textarea.snapshot current.editor, !(current.binding).read_only)
     (accessibility_editor store node)
+
+let accessibility_fold ui store node ~unfold =
+  match accessibility_editor store node with
+  | Some current when current.fold_at_selection ~unfold ->
+    Ui.sync_textarea ui store ~node;
+    true
+  | _ -> false
 
 let accessibility_edit ui store node (before : Textarea.snapshot) ?edit ~anchor ~head () =
   Option.bind (accessibility_editor store node) (fun current ->
@@ -567,6 +575,17 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
           [State.Transaction.spec ~selection ()])
     end
   in
+  let fold_key_down (mods : Input.mods) ~unfold =
+    let base, shifted = if unfold then "]", "}" else "[", "{" in
+    let outcome =
+      character_key_down ~repeat:false mods base (if mods.shift then shifted else base)
+    in
+    if outcome.prevent_default then keep_caret_visible ();
+    outcome.prevent_default
+  in
+  let fold_at_selection ~unfold =
+    fold_key_down { Input.mods_none with ctrl = true; shift = true } ~unfold
+  in
   let unfold_at_delete_boundary key =
     let state = state () in
     let selection = State.Editor_selection.main (State.Editor_state.selection state) in
@@ -625,14 +644,7 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
           publish_change previous;
           outcome.prevent_default
         | Input.Other (47 | 48 as scancode) when mods.ctrl || mods.meta ->
-          if repeat then false
-          else
-            let base, shifted = if scancode = 47 then "[", "{" else "]", "}" in
-            let outcome =
-              character_key_down ~repeat mods base (if mods.shift then shifted else base)
-            in
-            if outcome.prevent_default then keep_caret_visible ();
-            outcome.prevent_default
+          not repeat && fold_key_down mods ~unfold:(scancode = 48)
         | (Input.Arrow_left | Input.Arrow_right) when mods.ctrl || mods.meta || mods.alt ->
             move_across_display key mods
         | Input.Tab when not (read_only || mods.ctrl || mods.meta || mods.alt) ->
@@ -663,7 +675,8 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
     cancel ();
     ignore (Textarea.destroy editor)
   in
-  { node; leaf; editor; language; sync_focus; publish_change; dispose; binding; autosave_revision;
+  { node; leaf; editor; language; sync_focus; publish_change; fold_at_selection;
+    dispose; binding; autosave_revision;
     size = (1., 1.); revealed = None; highlighting = None; folding = None }
 
 let model_diff_config = Codemirror_merge.Diff.config ~scan_limit:500 ()

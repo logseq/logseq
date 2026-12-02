@@ -518,6 +518,7 @@
  :editor/display-tag-inline-hint "以内联显示此标签，而不是放在此节点末尾。"
  :editor/edit-block "编辑块"
  :editor/expand-block-children "展开所有子块"
+ :editor/fold-code "折叠代码"
  :editor/heading "标题 {1}"
  :editor/moving-blocks-count "正在移动 {1} 个块"
  :editor/new-page "新页面"
@@ -534,6 +535,7 @@
  :editor/show-block-menu "显示块菜单"
  :editor/template-insert-error "模板插入错误：{1}"
  :editor/undo-error "撤销失败。"
+ :editor/unfold-code "展开代码"
 
  :editor.date-picker/next-month "下个月"
  :editor.date-picker/previous-month "上个月"

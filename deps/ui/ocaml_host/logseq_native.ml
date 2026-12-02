@@ -5296,12 +5296,22 @@ let () =
     | _ -> false
   in
   let edit_block_action = "edit-block" and show_menu_action = "show-menu" in
+  let fold_code_action = "fold-code" and unfold_code_action = "unfold-code" in
+  let linux_can_fold id =
+    linux_editor_accepts_input id && Text_engine.is_code_editor store id
+    && Ui.marked ui = ""
+  in
   let linux_custom_actions_key = ref None in
   let linux_custom_actions ~visibility_changed () =
     let edit_label = I18n.t "editor/edit-block" in
     let block_menu_label = I18n.t "editor/show-block-menu" in
     let page_menu_label = I18n.t "page/show-menu" in
-    let key = Lui_store.revision store, edit_label, block_menu_label, page_menu_label in
+    let fold_label = I18n.t "editor/fold-code" in
+    let unfold_label = I18n.t "editor/unfold-code" in
+    let focused = Ui.focused ui in
+    let fold_editor = if linux_can_fold focused then Some focused else None in
+    let key = Lui_store.revision store, edit_label, block_menu_label, page_menu_label,
+      fold_label, unfold_label, fold_editor in
     if visibility_changed = [] && !linux_custom_actions_key = Some key then None
     else begin
       linux_custom_actions_key := Some key;
@@ -5311,6 +5321,8 @@ let () =
       let edit = custom edit_block_action edit_label in
       let block_menu = custom show_menu_action block_menu_label in
       let page_menu = custom show_menu_action page_menu_label in
+      let fold = custom fold_code_action fold_label in
+      let unfold = custom unfold_code_action unfold_label in
       let nodes = Lui_a11y.flatten a11y in
       let editable_links =
         ax_pure_link_ids nodes |> List.filter ax_link_is_editable |> Ids.of_list
@@ -5325,6 +5337,8 @@ let () =
         let actions =
           if Option.is_some formula || Ids.mem node.id editable_links
           then edit :: actions else actions in
+        let actions =
+          if fold_editor = Some node.id then actions @ [fold; unfold] else actions in
         if actions = [] then None else Some (node.id, actions)) nodes)
     end
   in
@@ -5338,15 +5352,18 @@ let () =
         if node.role = Link then press_ax_node ~link:true ~bounds:visible_press_rect node.id
         else linux_enter_block_editor linux_block_edit_target node)
       ~custom_action:(fun (node : Lui_a11y.node_a11y) action ->
-        let formula = linux_formula_target node in
-        if action = edit_block_action then
+        if action = fold_code_action || action = unfold_code_action then
+          linux_can_fold node.id
+          && Logseq_codemirror.accessibility_fold ui store node.id
+               ~unfold:(action = unfold_code_action)
+        else if action = edit_block_action then
           linux_enter_block_editor (fun node ->
-            match formula with
+            match linux_formula_target node with
             | Some (_, edit) -> Some edit
             | None when ax_link_is_editable node.id -> ax_link_edit_target node
             | None -> None) node
         else action = show_menu_action
-             && (match linux_ax_menu_kind ~formula node with
+             && (match linux_ax_menu_kind ~formula:(linux_formula_target node) node with
                  (* Dispatch on the owner when the originating element has
                     its own context behavior, as in formulas and code editors. *)
                  | Some (`Block target | `Page target) ->
