@@ -1523,6 +1523,26 @@ the fix, the idle, hover, press, and pointer-leave title crops are
 pixel-identical on both renderers in classic and blue light and dark.
 The current Web crops are also pixel-identical before and after.
 
+### Right-sidebar settings button feedback
+
+Contents and Help use the sidebar theme's hover surface and keep the
+idle label color. The topbar's Web opacity override previously masked
+the shared button's 80% pressed opacity. The ghost button's default
+hover colors previously changed both the fill and the label color.
+
+At 1280×960 and 1×, the Web hover and press styles match Chromium
+master in classic and blue light and dark. Signed Cocoa raster and
+Metal match the sampled hover fill and label RGB in all four palettes.
+In classic light the native hover fill moves from (245, 245, 246) to
+(243, 243, 243) and the label moves from (15, 23, 42) to (23, 23, 23).
+Native pressed samples remain within two channel values of Chromium
+master. Both buttons still open their panels, and the idle button
+crops are pixel-identical before and after on each backend.
+
+Current Web still measures about 76×32px for Contents and 49×32px for
+Help, compared with 80×32px and 50×32px in native and Chromium master.
+Master also places a Page graph button between Contents and Help.
+
 ### Right-sidebar disclosure arrow foreground
 
 The sidebar panel arrow uses `--ls-primary-text-color`, matching the Web

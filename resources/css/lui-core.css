@@ -2078,10 +2078,6 @@ a.page-title {
 }
 
 .cp__right-sidebar-topbar {
-  button {
-    opacity: 1;
-  }
-
   a,
   svg,
   button {
