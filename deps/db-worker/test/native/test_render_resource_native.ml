@@ -3287,7 +3287,7 @@ let test_query_view_uses_normalized_rows () =
   let db = db_of conn in
   let title = Wire.String "Resource block" in
   let uuid = wu (u "resource-block") in
-  let check_projection projection expected =
+  let check_projection ?transform projection expected =
     let query =
       wire_of_edn
         (Printf.sprintf
@@ -3297,19 +3297,26 @@ let test_query_view_uses_normalized_rows () =
     let resource_key =
       wkey [ kw "query"
            ; Wire.Map
-               [ kw "kind", kw "datalog"
-               ; kw "query", query
-               ; kw "view-edn", Wire.String "(fn [rows] [:div (first rows)])" ] ]
+               ([ kw "kind", kw "datalog"
+                ; kw "query", query
+                ; kw "view-edn", Wire.String "(fn [rows] [:div (first rows)])" ]
+                @ Option.to_list transform) ]
     in
     let result = call_resource db resource_key in
     check ("custom view receives normalized row for " ^ projection)
-      (match Wire.get "view" result.value with
-       | Some view -> wire_eq view (Wire.Array [ kw "div"; expected ])
-       | None -> false)
+      (match Wire.get "rows" result.value, Wire.get "view" result.value with
+       | Some rows, Some view ->
+           wire_eq rows (Wire.Array [ expected ])
+           && wire_eq view (Wire.Array [ kw "div"; expected ])
+       | _ -> false)
   in
   check_projection "(pull ?b [*])" uuid;
   check_projection "?title" title;
-  check_projection "(pull ?b [*]) ?title" (Wire.Array [ uuid; title ])
+  check_projection "(pull ?b [*]) ?title" (Wire.Array [ uuid; title ]);
+  check_projection "?title"
+    ~transform:(kw "result-transform-edn",
+      Wire.String "(fn [rows] [(list (first (first rows)))])")
+    (Wire.Array [ title ])
 
 (* query-resource-renders-partial-block-pulls-as-blocks-test — the cljs
    transform is SCI-evaluated; OCaml routes through

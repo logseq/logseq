@@ -1977,10 +1977,9 @@ let query_result_rows db ~kind (rows : query_result list list)
   in
   let normalized_rows =
     List.map
-      (fun row ->
-        match row with
-        | Wire.Array cells | Wire.List cells -> normalize_query_row db cells
-        | single -> normalize_query_row db [ single ])
+      (function
+        | Wire.Array cells -> normalize_query_row db cells
+        | cell -> normalize_query_cell cell db)
       rows_wire
   in
   (* Master calls :view with the normalized rows returned by the query resource. *)
