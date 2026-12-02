@@ -2206,6 +2206,16 @@ let () = with_test_entry (fun () ->
     ~request_flush:Runtime.flush
     ~dom:{Ui_dom_native.ops with by_id=(fun identifier -> !fixture_element_by_id identifier)}
     ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
+  if Sys.win32 then begin
+    let model = { (Edit_model.create "alpha  bravo  charlie") with caret = 10 } in
+    let key = Edit_model.key_ev ~ctrl:true "Delete" in
+    let result =
+      Editor_keys.edit_key ~route:Edit_input.no_route ~conduit:Edit_input.no_conduit
+        ~repeat:false "word-delete" key model
+    in
+    check "Windows Ctrl+Delete removes text through the next word start"
+      (result.source = "alpha  bracharlie" && result.caret = 10)
+  end;
   check_explicit_title_rows ();
   check_explicit_rtl_title_row ();
   test_published_url_refresh ();
