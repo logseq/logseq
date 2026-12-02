@@ -125,6 +125,16 @@ let rec hiccup_els inst (w : W.t) : t list =
       Render_inline.parse ~self:u (title_of_uuid inst u)
   | w -> [ text ~value:(Edn.to_string w) [] ]
 
+let rec hiccup_title_text inst = function
+  | (W.Array (W.Keyword _ :: children) | W.List (W.Keyword _ :: children)) ->
+      let children = match children with W.Map _ :: rest -> rest | _ -> children in
+      String.concat "" (List.map (hiccup_title_text inst) children)
+  | W.Array children | W.List children | W.Set children ->
+      String.concat "" (List.map (hiccup_title_text inst) children)
+  | W.String s -> s
+  | W.Uuid u -> title_of_uuid inst u
+  | w -> Edn.to_string w
+
 (* ---------- elements ---------- *)
 
 (* remount key for the body segment: row-relevant fields only — selection,
@@ -881,13 +891,16 @@ let configured_query ~(page : Model.page) query : t =
         let title = text ~value:label [] in
         (match W.map_get_string query "title-icon" with
          | Some name -> row ~cross:`center ~gap:4 [Icons.icon name; title]
-         | None -> title), Some label
+         | None -> title), label
     | Some (W.String title), _ ->
-        row ~flex_wrap:`wrap (Render_inline.parse title), Some title
-    | Some (W.Array _ as title), _ -> column ~gap:0 (hiccup_els inst title), None
+        row ~flex_wrap:`wrap (Render_inline.parse title), title
+    | Some (W.Array _ as title), _ ->
+        let label = String.trim (hiccup_title_text inst title) in
+        let label = if label = "" then I.t "block/untitled-query" else label in
+        column ~gap:0 (hiccup_els inst title), label
     | _ ->
         let label = I.t "block/untitled-query" in
-        text ~value:label [], Some label in
+        text ~value:label [], label in
   V.update inst (fun s -> {s with V.qsrc=Edn.to_string query;is_advanced=true;
     display_type=(if W.get query "table-view?"=Some (W.Bool true) then "table" else "list");
     group_by=None});
@@ -934,7 +947,7 @@ let configured_query ~(page : Model.page) query : t =
   let on_press _ = toggle_collapsed () in
   let caret =
     Ui_components.with_props [ Ui_components.Prop.opacity 0.5 ]
-      (button ~key:"query-disclosure" ~variant:`ghost ~text:"" ?label:title_label
+      (button ~key:"query-disclosure" ~variant:`ghost ~text:"" ~label:title_label
          ~style:(Slot_style.make ~cursor:`pointer ~hover_opacity:1.
                    ~hover_background:"transparent"
                    ~focus_shadow:"inset 0 0 0 2px var(--ls-primary-text-color)" ())
