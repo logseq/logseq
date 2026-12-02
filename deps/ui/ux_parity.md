@@ -1640,6 +1640,21 @@ to y=293. Both results match current Chromium Web. The menu interiors
 are pixel-identical after accounting for the translation. Chromium
 master positions the menu against the clicked icon's bounds.
 
+### Page row hover in Favorites and Recent
+
+Current Chromium Web and native painted the hover background on the
+navigable content inside the page row. This drew square corners and
+cleared the fill when the pointer crossed into the separate action
+button. The shared row now paints the hover background with a 6px
+radius, so the fill stays visible over both the title and the button.
+
+At 1280×960 and 1×, the center fill matches Chromium master in classic
+light (RGB 237, 237, 237) and dark (RGB 9, 75, 90) on Chromium Web,
+signed Cocoa and Metal. Title hover only changes corner pixels, and idle
+row crops are pixel-identical before and after across classic and blue
+palettes. The runtimes still differ in the action button's own hover
+ink and in title opacity when the pointer rests over that button.
+
 ## 1. Intentional / out of scope
 
 | Surface | Difference / scope |

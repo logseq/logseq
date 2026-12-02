@@ -738,14 +738,14 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
     [ Ui_components.Prop.position `relative
     ; Ui_components.Prop.font_weight 500
     ; Ui_components.Prop.cursor `pointer
-    ; Ui_components.Prop.user_select `none ]
-    (column ~key ~style_class:li_class
+    ; Ui_components.Prop.user_select `none
+    ; Ui_components.Prop.hover_background
+        "var(--lx-gray-04, var(--ls-quaternary-background-color))" ]
+    (column ~key ~style_class:li_class ~corner_radius:6
       ~data_attrs:[("tabindex", "0")]
     [ Ui_components.with_props
         [ Ui_components.Prop.opacity 0.8
-        ; Ui_components.Prop.hover_opacity 1.
-        ; Ui_components.Prop.hover_background
-            "var(--lx-gray-04, var(--ls-quaternary-background-color))" ]
+        ; Ui_components.Prop.hover_opacity 1. ]
         (arm_press ~on_press_detail:(fun ev ->
              match ev with
              | d ->
