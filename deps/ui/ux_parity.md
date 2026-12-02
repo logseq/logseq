@@ -1388,8 +1388,19 @@ all five heading positions match Chromium Web vertically in light and dark
 mode. Chromium master has the same link-row positions. The Contents view
 is pixel-identical before and after on each renderer. Current Chromium Web
 retains its vertical geometry and uses a 19px list indent, previously
-19.1875px. The browser still draws the circular list markers. They are
-absent in the native renderers.
+19.1875px.
+
+### Right sidebar Help list markers
+
+Signed macOS Cocoa and Metal draw the 14 circular Help markers in the
+existing list indent. Each marker occupies the same 7×7px bounds as
+Chromium master and current Chromium Web at 1280×960 and 1×. At those
+bounds the native border covers 32 pixels and Chromium covers 28.
+In each light and dark native capture only the markers change. The
+markers are excluded from pointer input and the native accessibility
+tree. The Keyboard shortcuts action still opens the shortcut settings.
+Current Web continues to draw the CSS list markers, with identical
+pixels before and after.
 
 ## 1. Intentional / out of scope
 
