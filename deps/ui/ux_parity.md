@@ -1652,8 +1652,21 @@ At 1280×960 and 1×, the center fill matches Chromium master in classic
 light (RGB 237, 237, 237) and dark (RGB 9, 75, 90) on Chromium Web,
 signed Cocoa and Metal. Title hover only changes corner pixels, and idle
 row crops are pixel-identical before and after across classic and blue
-palettes. The runtimes still differ in the action button's own hover
-ink and in title opacity when the pointer rests over that button.
+palettes.
+
+### Page title and icon opacity over sidebar actions
+
+The title and page icon used to return to 80% opacity when the pointer
+moved from the navigation target to the separate action button. The
+whole row now controls the navigation content's opacity on Web and
+native. It stays at 100% over the title and the action button, matching
+Chromium master.
+
+At 1280×960 and 1× in classic light, the darkest native title pixel
+over the action button changes from RGB (49, 54, 66) to (2, 8, 23)
+on both Cocoa raster and Metal. The button still paints a separate
+surface on hover and press in the LUI runtimes. Chromium master keeps
+the button transparent and changes the icon opacity.
 
 ### Favorites drop feedback and persisted order
 
