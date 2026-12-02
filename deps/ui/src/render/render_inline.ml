@@ -524,8 +524,13 @@ let pdf_link_el ~src ~alt : t =
    (:not(pre) > code, mark {…}) — ~as_ retags the text kind *)
 (* inline `code` — mirrors the ed-code typed props (frag_binds): mono
    family, 0.9em, inline-code bg/fg, 1.45 line-height, 3x5 padding *)
-let code_span s =
+let read_source_start_attr = "data-read-source-start"
+
+let read_source_attrs start = [ read_source_start_attr, string_of_int start ]
+
+let code_span ?source_start s =
   text ~as_:`Code ~value:s
+    ?data_attrs:(Option.map read_source_attrs source_start)
     ~font_family:"MonoLisa, 'Fira Code', Monaco, Menlo, Consolas, \
                  'COURIER NEW', monospace"
     ~font_size:"0.9em"
@@ -1886,11 +1891,10 @@ let highlight_segments ~query text : t list =
 type phrasing =
   | Inline of t
   | Plain of int * string
+  | Code_span of int * string
   | Hard_break
   | Display_math of string * string list
   | Styled of string * int * phrasing list
-
-let read_source_start_attr = "data-read-source-start"
 
 let styled_formula tex styles =
   List.fold_right (fun tag formula -> emph tag [ formula ]) styles
@@ -1899,8 +1903,11 @@ let styled_formula tex styles =
 let rec render_phrasing ?(source_offsets = false) ?(base = 0) ~display_math_row = function
   | Inline element -> element
   | Plain (start, value) when source_offsets ->
-      text ~value ~data_attrs:[ read_source_start_attr, string_of_int (base + start) ] []
+      text ~value ~data_attrs:(read_source_attrs (base + start)) []
   | Plain (_, value) -> D.txt value
+  | Code_span (start, value) ->
+      if source_offsets then code_span ~source_start:(base + start) value
+      else code_span value
   | Hard_break -> text ~value:"\n" []
   | Display_math (tex, []) ->
       katex_el ~display_row:display_math_row ~source_formula:true ~block:false ~display:true tex
@@ -1980,7 +1987,9 @@ let render_native_flow ?(source_offsets = false) ~display_math_row ~hard_breaks 
   let text_width =
     display_math_row = `Text_width
     && List.exists (function Display_math _ -> true | _ -> false) pieces
-    && List.exists (function Inline _ | Plain _ | Styled _ -> true | _ -> false) pieces
+    && List.exists
+         (function Inline _ | Plain _ | Code_span _ | Styled _ -> true | _ -> false)
+         pieces
   in
   let render = List.map (render_phrasing ~source_offsets ~display_math_row:true) in
   if hard_breaks && List.exists (function Hard_break -> true | _ -> false) pieces then
@@ -2074,6 +2083,7 @@ and try_match ~find ~refs ~self ~table ~query_function s i :
       | '^' -> try_paired_style ~refs ~self ~table ~query_function "^^" "mark" "ed-hl" s i
       | '=' -> try_paired_style ~refs ~self ~table ~query_function "==" "mark" "ed-hl" s i
       | '<' -> try_lt ~refs ~self ~table ~query_function s i
+      | '`' -> try_code s i
       | '\n' -> Some (Hard_break, 1, Rs_plain)
       | _ ->
           Option.map (fun (element, len, spec) -> Inline element, len, spec)
@@ -2085,7 +2095,6 @@ and try_inline ~find ~refs ~self ~table ~query_function s i =
   | '#' -> try_hash ~refs ~self ~table s i
   | '(' -> try_paren s i
   | '!' -> try_image s i
-  | '`' -> try_code s i
   | '{' -> try_macro ~refs ~self ~table ~query_function s i
   | ':' -> try_emoji s i
   | 'h' -> try_url s i
@@ -2619,7 +2628,7 @@ and try_code s i =
   match find_sub s (i + 1) "`" with
   | j when j > i + 1 ->
       Some
-        ( code_span (sub s (i + 1) (j - i - 1))
+        ( Code_span (i + 1, sub s (i + 1) (j - i - 1))
         , j + 1 - i
         , Rs_wrapped (1, 1, false, "ed-code", false) )
   | _ -> None

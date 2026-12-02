@@ -3056,7 +3056,8 @@ let () =
             let source_offset =
               Option.bind (title_of_hit node) (fun title ->
                 Text_engine.wrapped_title_text_hit text_engine
-                  ~title ~title_rect:(shifted_rect title) ~node ~rect:(shifted_rect node)
+                  ~title ~title_rect:(shifted_rect title) ~rect_of:shifted_layout_rect
+                  ~node ~rect:(shifted_rect node)
                   ~x:(x *. scale) ~y:(y *. scale)) in
             (match source_offset with
              | Some offset -> [ "readSourceOffset", string_of_int offset ]

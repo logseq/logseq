@@ -85,6 +85,16 @@ let () =
     (end_hit 65. 70. = Some true
      && end_hit 61. 70. = Some false
      && end_hit 203. 46. = Some false);
+  let bold_start = String.length "é猫 *Wrapped prose **" in
+  Lui_store.apply_op store (SetProp (4, DataAttrs, StringValue
+    (Lui_protocol.data_attrs_encode
+       [ Render_inline.read_source_start_attr, string_of_int bold_start ])));
+  let layout, x0, y0 = Text_engine.text_layout engine 4 bold "Bold" in
+  let y = y0 +. layout.lay_lines.(0).ll_height /. 2. in
+  check "Single-line text below wrapped prose retains its painted source position"
+    (Array.length layout.lay_lines = 1
+     && Text_engine.wrapped_title_text_hit engine ~title:1 ~title_rect:rect ~rect_of
+          ~node:4 ~rect:bold ~x:x0 ~y = Some bold_start);
   let wrapped = "words with space words with space words with space words" in
   Lui_store.apply_op store (SetProp (4, TextValue, StringValue wrapped));
   let source_start = String.length "é猫 **" in
@@ -120,7 +130,7 @@ let () =
   let units = line.ll_units in
   let row_end = units.(Array.length units - 1).ce in
   let y = y0 +. line.ll_height /. 2. in
-  let hit x = Text_engine.wrapped_title_text_hit engine ~title:1 ~title_rect
+  let hit x = Text_engine.wrapped_title_text_hit engine ~title:1 ~title_rect ~rect_of
       ~node:4 ~rect:bold_rect ~x ~y in
   check "Wrapped title hits retain the painted row's byte offsets after the prefix"
     (hit x0 = Some source_start
@@ -129,6 +139,31 @@ let () =
   let all_bold = check_final_row ~prefix:false 10. in
   check (Printf.sprintf "Wrapped bold final row: after prose=%b all bold=%b" after_prose all_bold)
     (after_prose && all_bold)
+
+let () =
+  let store = Lui_store.create () in
+  let backend =
+    { backend_profile = profile MacOS GenericHost
+    ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) }
+  in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry;
+  Logseq_katex.register registry;
+  Logseq_codemirror.register registry;
+  Logseq_editor.register registry;
+  let prefix = "é猫 **before `" in
+  let app = Lui_app.create_with_extensions backend registry () (fun () () -> ())
+    (fun _ _ _ ->
+      Lui_elements.row (Render_inline.parse ~source_offsets:true ~display_math_row:`Text_width
+        (prefix ^ "code`**"))) in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    check "Native inline code retains its first content byte within enclosing markup"
+      (List.exists (fun id ->
+         Lui_store.string_prop store id "text" = Some "code"
+         && Lui_query.data_attr store id Render_inline.read_source_start_attr
+            = Some (string_of_int (String.length prefix))) (Lui_store.preorder store)))
 
 let () =
   if Host_platform.is_macos then begin
