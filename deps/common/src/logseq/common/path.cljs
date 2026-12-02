@@ -217,6 +217,7 @@
       (.normalize "NFC")))
 
 (defn- memory-url?
+  "True for LightningFS memory:// URLs."
   [s]
   (string/starts-with? s "memory://"))
 
