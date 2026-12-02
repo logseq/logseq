@@ -3533,12 +3533,20 @@ let () =
       let prevented = if down && not recording && block_editor && not windows_shift_delete
       then begin
         dbg "editor key %s" key_name;
+        (* The Windows text-editing default for Alt+Backspace is Undo.
+           Keep the physical key in the document event for custom bindings. *)
+        let editor_key, editor_alt, editor_ctrl =
+          if Sys.win32 && key = Input.Backspace && mods.Input.alt
+             && not (mods.Input.ctrl || mods.Input.meta || mods.Input.shift)
+             && (Ui.ime ui).Lui_ime.marked_text = ""
+          then "z", false, true
+          else key_name, mods.Input.alt, mods.Input.ctrl in
         let values = String.concat ""
-          [ "{\"key\":"; jstr key_name
+          [ "{\"key\":"; jstr editor_key
           ; ",\"shift\":"; jbool (mods.Input.shift)
-          ; ",\"alt\":"; jbool (mods.Input.alt)
+          ; ",\"alt\":"; jbool editor_alt
           ; ",\"meta\":"; jbool (mods.Input.meta)
-          ; ",\"ctrl\":"; jbool (mods.Input.ctrl)
+          ; ",\"ctrl\":"; jbool editor_ctrl
           ; ",\"repeat\":"; jbool repeat; "}" ] in
         let prevented, patches =
           Native_embed.keyboard_event target (dom_payload target fields) values in
