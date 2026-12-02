@@ -1382,8 +1382,11 @@ on X11 and native Wayland under software Weston. The first Tab still
 focuses General on X11. The nested Sync Server URL and Publish Server URL
 dialogs report the localized heading as their accessible name on entry.
 This passed in English and Simplified Chinese on X11 and in English on
-native Wayland under software Weston. Clicking the Settings Close button
-still leaves accessibility focus unset on the tested X11 setup.
+native Wayland under software Weston. Closing Settings after opening it
+from More returns focus to the More button. Packaged X11 passed keyboard,
+pointer, and AT-SPI entry with both Escape and Close. The next Tab reaches
+Toggle right sidebar. AT-SPI activation and Close also passed on native
+Wayland under software Weston.
 
 ### Right sidebar Help spacing
 
