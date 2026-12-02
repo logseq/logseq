@@ -208,6 +208,19 @@ module Host_media = struct
     local_video_active store id
     || (Asset_dom.video_uses_webview source && not (http_video_active store id))
 
+  let native_video_surface store id =
+    Lui_store.kind store id = "extension:logseq-video"
+    && not (video_uses_webview store id (media_src store id))
+
+  let native_video_transport store id =
+    Lui_store.kind store id = "button"
+    && Lui_store.bool_prop store id "press-enabled"
+    && List.exists (fun child ->
+      native_video_surface store child
+      || Lui_store.string_prop store child "accessibility-identifier"
+         = Some Asset_dom.video_fullscreen_surface)
+      (Lui_store.child_ids store id)
+
   let audio_uses_webview store id source =
     let http_webm_audio = Lui_store.bool_prop store id "http-webm-audio" in
     Asset_dom.audio_uses_webview ~http_webm_audio source
@@ -854,8 +867,7 @@ module Host_media = struct
       ignore (cancel_scrub store);
       let path = hit_path ~x:(x *. scale) ~y:(y *. scale) in
       let rec find = function
-        | id :: _ when Lui_store.kind store id = "extension:logseq-video"
-                       && not (video_uses_webview store id (media_src store id)) -> Some id
+        | id :: _ when native_video_surface store id -> Some id
         | id :: _ when Lui_store.kind store id = "extension:logseq-audio"
                        && not (audio_uses_webview store id (media_src store id)) -> Some id
         | _ :: rest -> find rest
@@ -5507,9 +5519,10 @@ let () =
          | Lui_ax.Custom_action ->
            if not Sys.win32 || ax_link_is_editable id then
              Option.iter (enter_editor id) (ax_link_edit_target node)
-         | Lui_ax.Press when Lui_query.pressable_text store id ->
-           (* The inline control can contain another control at its
-              center; activate the accessibility target directly. *)
+         | Lui_ax.Press when Lui_query.pressable_text store id
+             || (Host_platform.is_macos && Host_media.native_video_transport store id) ->
+           (* The center can hit a nested control or the video surface.
+              Dispatch the requested control's semantic action. *)
            if !dom_buttons = 0 && not (Keyboard_capture.active ()) then begin
              reveal id;
              List.iter (function `Dispatch event -> apply_action (Dispatch event))
