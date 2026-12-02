@@ -1001,17 +1001,6 @@ let pager_layout_of_view = function
   | Some v -> v.pager_layout
   | None -> None
 
-let pager_el source : Lui_elements.t =
- Lui_elements.custom (fun context parent ->
-  let open Lui_elements in
-  let draft = Signal.state context.Lui_ui.ui_scheduler None in
-  let draft_s = Signal.value draft in
-  let set_draft value = Runtime.signal_set draft value in
-  let page_version v = v.instance, v.page, v.page_request in
-  let draft_for v = function
-    | Some (version, input) when version = page_version v -> Some input
-  | _ -> None
-
 let toolbar_position name view =
   Option.bind view (fun view ->
     Option.bind view.toolbar_layout (fun layout -> List.assoc_opt name layout.positions))
@@ -1045,6 +1034,17 @@ let toolbar_button source (name, label_key) =
                 ~corner_radius:6 ~background:"transparent"
                 ~style:(Slot_style.make ~focus_shadow:"inset 0 0 0 1px var(--lx-gray-11, #71717a)" ())
                 ~on_press []))))
+
+let pager_el source : Lui_elements.t =
+ Lui_elements.custom (fun context parent ->
+  let open Lui_elements in
+  let draft = Signal.state context.Lui_ui.ui_scheduler None in
+  let draft_s = Signal.value draft in
+  let set_draft value = Runtime.signal_set draft value in
+  let page_version v = v.instance, v.page, v.page_request in
+  let draft_for v = function
+    | Some (version, input) when version = page_version v -> Some input
+    | _ -> None
   in
   let input_node = ref 0 in
   let select_page _ =
