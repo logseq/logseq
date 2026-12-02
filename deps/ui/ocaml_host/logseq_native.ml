@@ -968,6 +968,13 @@ let () =
   and height_override = dimension "LOGSEQ_HEIGHT"
   and x_override = dimension "LOGSEQ_X"
   and y_override = dimension "LOGSEQ_Y" in
+  let fullscreen_override =
+    match Sys.getenv_opt "LOGSEQ_FULLSCREEN" with
+    | Some value ->
+        Unix.putenv "LOGSEQ_FULLSCREEN" "";
+        value = "1"
+    | None -> false
+  in
   let position_override =
     match x_override, y_override with
     | Some x, Some y -> Some (x, y)
@@ -1103,6 +1110,35 @@ let () =
        let open Sdl3.Categories.Video in
        sdl_ok (Window.set_position !win x y)
    | None -> ());
+  let windowed_size = ref (Sdl.get_window_size !win) in
+  let windowed_position =
+    ref
+      (match position_override with
+       | Some position -> Some position
+       | None -> (
+           match Sdl.get_window_position !win with
+           | Ok position -> Some position
+           | Error _ -> None))
+  in
+  let window_is_fullscreen () =
+    Int64.logand (Sdl3.Categories.Video.Window.get_flags !win)
+      Sdl3.Sdl.window_fullscreen
+    <> 0L
+  in
+  let restore_windowed_frames = ref 0 in
+  let restore_windowed_geometry () =
+    let width, height = !windowed_size in
+    (match Sdl3.Categories.Video.Window.set_size !win width height with
+     | Ok () -> ()
+     | Error (`Msg message) -> warn "windowed size restore failed: %s" message);
+    match !windowed_position with
+    | Some (x, y) -> (
+        match Sdl3.Categories.Video.Window.set_position !win x y with
+        | Ok () -> ()
+        | Error (`Msg message) -> warn "windowed position restore failed: %s" message)
+    | None -> ()
+  in
+  let pending_startup_fullscreen = ref fullscreen_override in
   Daemon_client.boot_mark "window+gpu ctx";
   let gctx =
     if Option.is_some metal || software_window || use_cocoa then None
@@ -3397,11 +3433,21 @@ let () =
       executable :: tail
       @ if hash = "" then [] else [ "--initial-hash"; hash ]
     in
-    let width, height = Sdl.get_window_size !win in
+    let fullscreen = window_is_fullscreen () in
+    let width, height =
+      if fullscreen then !windowed_size else Sdl.get_window_size !win
+    in
     let position =
-      match Sdl.get_window_position !win with
-      | Ok (x, y) -> [ "LOGSEQ_X", string_of_int x; "LOGSEQ_Y", string_of_int y ]
-      | Error _ -> []
+      let current =
+        if fullscreen then !windowed_position
+        else (
+          match Sdl.get_window_position !win with
+          | Ok position -> Some position
+          | Error _ -> None)
+      in
+      match current with
+      | Some (x, y) -> [ "LOGSEQ_X", string_of_int x; "LOGSEQ_Y", string_of_int y ]
+      | None -> []
     in
     let write_nav_state contents =
       let rec attempt suffix =
@@ -3435,6 +3481,7 @@ let () =
     | Some nav_state_path ->
       let replacements =
         [ "LOGSEQ_WIDTH", string_of_int width; "LOGSEQ_HEIGHT", string_of_int height
+        ; "LOGSEQ_FULLSCREEN", if fullscreen then "1" else "0"
         ; "LOGSEQ_NAV_STATE", nav_state_path ]
         @ position
       in
@@ -3904,6 +3951,26 @@ let () =
            window_has_focus := (focus = Focus_gained);
            code_editor_window_focused := (focus = Focus_gained);
            Logseq_codemirror.sync_window_focus ()
+         | _ -> ());
+        (match event.kind with
+         | Sdl.Event.Window (Other_window kind, _, _)
+           when event.window_id = Sdl.get_window_id !win
+             && kind = Sdl3.Sdl.event_window_leave_fullscreen -> (
+           restore_windowed_frames := 2;
+           match Sdl3.Categories.Video.Window.sync !win with
+           | Ok () -> restore_windowed_geometry ()
+           | Error (`Msg message) ->
+             warn "fullscreen exit sync failed: %s" message)
+         | Sdl.Event.Window (Resized, width, height)
+           when event.window_id = Sdl.get_window_id !win
+             && !restore_windowed_frames = 0
+             && not (window_is_fullscreen ()) ->
+           windowed_size := (width, height)
+         | Sdl.Event.Window (Moved, x, y)
+           when event.window_id = Sdl.get_window_id !win
+             && !restore_windowed_frames = 0
+             && not (window_is_fullscreen ()) ->
+           windowed_position := Some (x, y)
          | _ -> ());
         dbg "sdl event window=%d" event.window_id;
         metrics.event_count <- metrics.event_count + 1;
@@ -5008,6 +5075,20 @@ let () =
     sync_accessibility ~layout_current;
     Renderer_metrics.record_phase metrics Accessibility ((perf_s () -. a11y_started) *. 1000.);
     incr frame;
+    if !restore_windowed_frames > 0 then begin
+      decr restore_windowed_frames;
+      if !restore_windowed_frames = 0 && not (window_is_fullscreen ()) then
+        restore_windowed_geometry ()
+    end;
+    (* Let AppKit apply the restored windowed frame before entering
+       fullscreen; entering during startup makes fullscreen remember a
+       default centered restore frame instead. *)
+    if !pending_startup_fullscreen && !frame >= 2 then begin
+      pending_startup_fullscreen := false;
+      match Sdl3.Categories.Video.Window.set_fullscreen !win true with
+      | Ok () -> ()
+      | Error (`Msg message) -> warn "fullscreen restore failed: %s" message
+    end;
     if Daemon_client.boot_trace then
       Native_embed.with_entry_lock (fun () ->
         let model = Lui_app.model (Option.get !Native_embed.current_app) in
