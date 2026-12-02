@@ -655,15 +655,21 @@ let escape_panel v =
   | Finder (_, f) when String.trim f.draft <> "" -> clear_finder v
   | _ -> close_panel v
 
+let set_panel_view ?focus v =
+  set_view (Some v);
+  Option.iter (fun id ->
+    Dom_ext.focus (J.object_list [ "node-id", J.number (float id) ])) focus
+
 let dismiss_panel close =
   Option.iter (fun v ->
     let next = close v in
-    set_view (Some next);
-    match v.panel, next.panel with
-    | (Finder (_, { return_focus = Some id; _ })
-      | Outline (_, { return_focus = Some id; _ })), Closed ->
-        Dom_ext.focus (J.object_list [ "node-id", J.number (float id) ])
-    | _ -> ()) (get_view ())
+    let focus =
+      match v.panel, next.panel with
+      | (Finder (_, { return_focus; _ }) | Outline (_, { return_focus; _ })), Closed ->
+          return_focus
+      | _ -> None
+    in
+    set_panel_view ?focus next) (get_view ())
 
 let search_view v ~previous ~toggle_case =
   match v.panel with
@@ -702,20 +708,22 @@ let panel_bounds_of_json j =
   let read key = Option.fold ~none:0 ~some:int_of_float (jnum j key) in
   { top = read "top"; width = read "width"; height = read "height" }
 
-let toggle_panel j v =
+let toggle_panel j =
   let bounds = panel_bounds_of_json j in
   let return_focus = Option.map int_of_float (jnum j "returnFocus") in
-  match jstr j "name", v.panel with
-  | Some "search", Finder _ | Some "outline", Outline _ -> close_panel v
-  | Some "search", _ ->
-      { v with panel = Finder (bounds, { empty_finder with return_focus }) }
-  | Some "outline", _ ->
-      let v = close_panel v in
-      { v with
-        panel = Outline (bounds,
-          { bookmarks = List.map bookmark_of_json (jarr j "bookmarks");
-            highlights_tab = false; active_highlight = None; return_focus }) }
-  | _ -> v
+  Option.iter (fun v ->
+    match jstr j "name", v.panel with
+    | Some "search", Finder _ -> set_panel_view (close_panel v)
+    | Some "outline", Outline _ -> set_panel_view ?focus:return_focus (close_panel v)
+    | Some "search", _ ->
+        set_panel_view { v with panel = Finder (bounds, { empty_finder with return_focus }) }
+    | Some "outline", _ ->
+        let v = close_panel v in
+        set_panel_view { v with
+          panel = Outline (bounds,
+            { bookmarks = List.map bookmark_of_json (jarr j "bookmarks");
+              highlights_tab = false; active_highlight = None; return_focus }) }
+    | _ -> ()) (get_view ())
 
 let goto_bookmark (page, x, y, zoom) =
   Option.iter (fun scale -> persist_scale (Printf.sprintf "%.12g" scale)) zoom;
@@ -803,7 +811,7 @@ let on_dom_event name payload =
       match jstr j "id" with
       | Some id -> open_panel_highlight id
       | None -> ())
-  | "pdf-panel" -> update_view (toggle_panel j)
+  | "pdf-panel" -> toggle_panel j
   | "pdf-panel-bounds" ->
       let bounds = panel_bounds_of_json j in
       update_view (fun v ->
