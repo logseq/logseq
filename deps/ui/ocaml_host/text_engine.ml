@@ -1218,9 +1218,13 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
             end
         | _ -> ());
       (* Neighbors of different heights on the same scanline share its
-         painted extent, so a rightward click cannot go back to the start. *)
+         painted extent for image hits, so a rightward click cannot go back
+         to the start. A text hit keeps its own shaped line; merging it with
+         a taller adjacent image would move late caption rows across the
+         element midpoint. *)
       let row =
-        if !painted_top_at_hit < !painted_bottom_at_hit then
+        if Lui_store.kind store node <> "text"
+           && !painted_top_at_hit < !painted_bottom_at_hit then
           Some (!painted_top_at_hit, !painted_bottom_at_hit)
         else !hit_row
       in

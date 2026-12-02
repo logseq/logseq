@@ -586,6 +586,34 @@ let check_hiccup_title_hit () =
     let stop = Some (start + String.length token) in
     check "The leading caption glyph keeps the trailing boundary of the image above it"
       (hit image image_rect 570. 92. = stop && hit caption caption_rect 98. 166. = stop));
+  let caption_text = "CAPTION CAPTION CAPTION CAPTION" in
+  let token = Printf.sprintf
+    {|[:span [:img {:src "https://example.org/audit.png" :width 30 :height 72}] "%s"]|}
+    caption_text in
+  with_read_title (prefix ^ token ^ " END") (fun store engine title rows ->
+    let row = List.nth rows 1 in
+    let nodes = Lui_store.preorder store in
+    let image = List.find (fun id -> Lui_store.kind store id = "image") nodes in
+    let caption = List.find (fun id -> Lui_store.string_prop store id "text" = Some caption_text) nodes in
+    let parent = Option.get (Lui_store.parent store caption) in
+    let image_rect = Lui_scene.{ x = 96.; y = 34.; w = 30.; h = 72. } in
+    let caption_rect = { image_rect with x = 130.; w = 80.; h = 80. } in
+    let row_rect = { image_rect with x = 20.; w = 640.; h = 104. } in
+    let title_rect = { row_rect with y = 10.; h = 128. } in
+    let atomic_rect = { image_rect with w = 200.; h = 80. } in
+    let geometry =
+      [ row, row_rect; parent, atomic_rect; image, image_rect; caption, caption_rect ] in
+    let rect_of id = List.assoc_opt id geometry in
+    let layout, _, top = Text_engine.text_layout engine caption caption_rect caption_text in
+    check "The tall-image caption wraps into four painted rows"
+      (Array.length layout.lay_lines = 4);
+    let last = layout.lay_lines.(Array.length layout.lay_lines - 1) in
+    let y = top +. last.ll_top +. last.ll_height /. 2. in
+    let hit =
+      Text_engine.wrapped_title_text_hit engine ~title ~title_rect ~rect_of
+        ~node:caption ~rect:caption_rect ~x:140. ~y in
+    check "A late caption line beside a tall image keeps the trailing source boundary"
+      (hit = Some (start + String.length token)));
   let image width height = Printf.sprintf
     {|[:img {:src "https://example.org/audit.png" :width %d :height %d}]|} width height in
   let token = Printf.sprintf "[:span %s %s]" (image 320 120) (image 160 24) in
