@@ -137,9 +137,11 @@ let find_pdfium_wraps ~query ~match_case =
       | `Self -> u
       | `Uchars [folded] -> folded
       | `Uchars _ ->
-          (* Keep one code point per glyph for the highlight offsets. *)
+          (* Use simple lowercase for folds that expand one character.
+             U+0130 has simple lowercase i, without the combining dot. *)
           match Uucp.Case.Map.to_lower u with
           | `Uchars [lower] -> lower
+          | `Uchars [lower; dot] when Uchar.to_int dot = 0x0307 -> lower
           | _ -> u
   in
   let pattern = lazy (
