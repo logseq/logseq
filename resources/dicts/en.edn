@@ -530,6 +530,7 @@
  :editor/search-for-tag "Search for a tag"
  :editor/search-template-placeholder "Search for a template"
  :editor/select-all "Select all"
+ :editor/show-block-menu "Show block menu"
  :editor/template-insert-error "Template insert error: {1}"
  :editor/undo-error "Undo failed."
 

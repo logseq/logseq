@@ -2618,13 +2618,19 @@ let () = with_test_entry (fun () ->
   let graph_actions = List.filter (fun id ->
     Lui_query.is_desc store id graph_popup && Lui_store.kind store id="button")
     (Lui_store.preorder store) in
+  let quick_action_labels =
+    List.map I18n.t
+      [ "graph/create-db"; "import/notes"; "graph.add-existing/action"; "graph/all-graphs" ]
+  in
   check "Graph quick actions must use the shared button interaction and appearance"
-    (List.length graph_actions=3);
+    (List.length graph_actions = List.length quick_action_labels);
   check "Graph quick actions must expose accessible button names on every host"
     (List.map (fun id -> Lui_store.string_prop store id "accessibility-label") graph_actions
-     = List.map Option.some [(I18n.t "graph/create-db");(I18n.t "import/notes");(I18n.t "graph/all-graphs")]);
-  check (Printf.sprintf "Native graph menu height %.1f differs from the 118-point reference" (popup_rect.h/.2.))
-    (abs_float (popup_rect.h-.236.)<0.1);
+     = List.map Option.some quick_action_labels);
+  let expected_height = 22. +. 32. *. float (List.length quick_action_labels) in
+  check (Printf.sprintf "Native graph menu height %.1f differs from the %.1f-point reference"
+    (popup_rect.h /. 2.) expected_height)
+    (abs_float (popup_rect.h -. 2. *. expected_height) < 0.1);
   List.iteri (fun index id ->
     let r = Option.get (Lui_layout.rect layout id) in
     check "Graph quick actions lose the reference 32-point rows and footer insets"
@@ -14549,11 +14555,14 @@ let () =
     "(defn transform [xs]\n\
        (clojure.core/map clojure.core/inc xs)\n\
        (user.tools/run! :user.tools/run!)\n\
+       (if true (my-fn xs) (démo xs))\n\
+       [my-fn démo]\n\
        \"clojure.core/map\"\n\
        (/ 6 2))\n\
      ; (clojure.core/map xs)" in
   let expected = ["defn", "keyword"; "clojure.core/map", "builtin";
                   "user.tools/run!", "builtin"; ":user.tools/run!", "atom";
+                  "if", "keyword"; "my-fn", "builtin"; "démo", "builtin";
                   "\"clojure.core/map\"", "string"; "/", "keyword";
                   "; (clojure.core/map xs)", "comment"] in
   List.iter (fun (language, source) ->
@@ -14566,10 +14575,10 @@ let () =
       |> List.filter_map (fun (span : Highlight.span) ->
           let token = String.sub source span.first (span.last - span.first) in
           if List.mem_assoc token expected then Some (token, span.style) else None) in
-    check ("Clojure qualified call highlighting in " ^ language) (styles = expected))
+    check ("Clojure call highlighting in " ^ language) (styles = expected))
     ["Clojure", source; "ClojureScript", source;
      "Markdown", "```clojure\n" ^ source ^ "\n```"];
-  print_endline "native Clojure qualified call highlighting: OK"
+  print_endline "native Clojure call highlighting: OK"
 
 let () =
   let module State = Codemirror_ml_state in
@@ -14577,15 +14586,16 @@ let () =
   let source =
     "(defn answer [xs] (map inc xs))\n\
      [\"😀\" inc reduce inc' *print-length* clojure.core/inc :inc \"inc\" increment]\n\
-     (comment (map inc xs)) inc\n\
+     (comment\n  (map inc xs) \"😀\"\n  reduce) inc\n\
      [map全 全map inc]\n\
      (comment全 inc)\n\
      (map全😀 inc)\n\
      ; inc" in
   let expected = ["map", "keyword"; "inc", "keyword"; "inc", "keyword";
                   "reduce", "keyword"; "inc'", "keyword"; "*print-length*", "keyword";
-                  ":inc", "atom"; "\"inc\"", "string"; "comment", "keyword";
-                  "map", "keyword"; "inc", "keyword"; "inc", "keyword";
+                  ":inc", "atom"; "\"inc\"", "string";
+                  "comment\n  (map inc xs) \"😀\"\n  reduce", "comment";
+                  "inc", "keyword"; "inc", "keyword";
                   "comment全", "builtin"; "inc", "keyword";
                   "map全😀", "builtin"; "inc", "keyword";
                   "; inc", "comment"] in

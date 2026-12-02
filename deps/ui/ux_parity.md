@@ -1388,6 +1388,20 @@ pointer, and AT-SPI entry with both Escape and Close. The next Tab reaches
 Toggle right sidebar. AT-SPI activation and Close also passed on native
 Wayland under software Weston.
 
+### Linux block context menu accessibility
+
+On packaged SDL/X11, AT-SPI initially exposed link activation and standalone
+block editing but lacked the block context menu. Standalone and inline page
+links now expose **Show block menu**. The action opened the same 12 items
+as right-click, and **Open in sidebar** opened the corresponding block.
+Link activation and standalone editing still passed. The localized action
+also opened the inline block menu in Simplified Chinese.
+
+Plain block text and headings also expose **Show block menu** alongside
+press-to-edit. On packaged SDL/X11, both opened the same 12 items as
+right-click, and **Open in sidebar** opened the source block. The plain-text
+menu also opened through AT-SPI on native SDL Wayland under software Weston.
+
 ### Right sidebar Help spacing
 
 Shared layout gives the Help links a 28px row pitch in signed macOS Cocoa
@@ -1459,6 +1473,33 @@ clicks at (1010, 54) and (1010, 73) now open the menu at (943, 74),
 matching current Web. They previously reached the outer button and
 opened at (945, 80). The icon and label stay at their original positions,
 and right-clicking outside the title row still anchors to the button.
+
+### Right-sidebar disclosure arrow foreground
+
+The sidebar panel arrow uses `--ls-primary-text-color`, matching the Web
+arrow. In the classic light theme, signed Cocoa and Metal change the
+peak RGB from (133, 133, 133) to (155, 153, 149) at idle and from
+(23, 23, 23) to (67, 63, 56) on hover. Both Chromium references show
+those same peak values. The change affects 40 pixels per arrow in both
+the collapsed and expanded states. Classic dark and blue light/dark
+sidebar pixels match before and after. Chromium master uses a different
+blue palette from current Web.
+
+### Right-sidebar expanded disclosure arrow alignment
+
+The native sidebar now rotates the right-pointing SVG path and its view
+box by 90°, matching the rotation in current Web and Chromium master.
+In signed Cocoa and Metal at 1×, the top of the expanded glyph moves
+from 6px to 5px inside its 16px icon box, matching both Chromium
+references in the classic and blue light and dark palettes. The
+contrast-weighted vertical center moves up 1px and lands within 0.1px
+of current Web. Native antialiasing can still add a faint bottom row
+on hover.
+
+Expanded pixel changes are confined to the sidebar glyph. Collapsed
+sidebar crops, current Web arrow crops and the sampled outliner row
+are pixel-identical before and after. The sidebar collapse and reopen
+actions work on both native renderers.
 
 ## 1. Intentional / out of scope
 

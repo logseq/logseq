@@ -311,8 +311,9 @@ let item_drag st (it : Sidebar_state.item) : t =
                 (if Ui_services.env_css_transform_icons ()
                    || it.Sidebar_state.collapsed
                  then "rotating-arrow"
-                 else "rotating-arrow-down"))
+                 else "rotating-arrow-clockwise"))
               ~point_size:16
+              ~foreground:"var(--ls-primary-text-color)"
               ~transition:"transform 100ms ease-in" [] ]) ])))
 
 let item_header st idx (it : Sidebar_state.item) =

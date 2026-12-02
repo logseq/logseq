@@ -3290,6 +3290,17 @@ let test_platform_delete (h : host) =
         run rest
   in run cases
 
+let test_ctrl_shift_vertical_arrows (_h : host) =
+  List.iter (fun key ->
+      let original = EM.key_ev ~shift:true ~ctrl:true key in
+      let normalized = Editor_keys.normalize_nonmac_key original in
+      check ("ctrl+shift " ^ key ^ " uses text vertical movement on Linux")
+        (normalized.EM.shift && not normalized.EM.ctrl
+         && not normalized.EM.alt && not normalized.EM.meta
+         && normalized.EM.key = key))
+    [ "ArrowUp"; "ArrowDown" ];
+  Js.Promise.resolve ()
+
 let test_text_selection_arrows (h : host) =
   let cases = List.concat_map (fun source ->
     List.concat_map (fun up -> List.map (fun reverse -> source, up, reverse)
@@ -4251,6 +4262,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_scoped_indent_target h in
   let* () = test_move_block_chord h in
   let* () = test_platform_delete h in
+  let* () = test_ctrl_shift_vertical_arrows h in
   let* () = test_text_selection_arrows h in
   test_multi_selection_arrows h;
   let* () = test_zoom_structure_boundary h in

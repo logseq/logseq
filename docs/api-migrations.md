@@ -21,6 +21,16 @@ headings as accessible names through the shared dialog label property.
 When Settings is opened from the More menu, closing Settings restores
 keyboard and AT-SPI focus to the More button while it is available.
 
+## Linux block context menu accessibility
+
+AT-SPI exposes a `show-menu` action with the localized label **Show block
+menu** on block links and on block text and headings that expose `press`
+for editing, outside modal content. For example, invoking `show-menu` on a
+heading opens the same block menu as right-clicking the heading. The
+existing `press` and standalone **Edit block** actions retain their order.
+Clients can discover the stable name through `GetName` and invoke the
+corresponding index with `DoAction`.
+
 ## macOS modal accessibility
 
 While a native SDL modal is open, the AppKit tree exposes the active dialog
@@ -102,7 +112,8 @@ For example, searching for `total due` highlights both words when one line
 ends with `total` and the next starts with `due`. This reports one match
 through the existing `pdf-find-result` event.
 
-On macOS, PDF search also joins words split by a hyphen at the end of a line.
+PDF search also joins words split by a hyphen at the end of a line when
+PDFKit or PDFium identifies the wrap.
 Searching for `international` finds `inter-` followed by `national` on the
 next line as one match and highlights both fragments. Hyphens within a line
 remain searchable as written.

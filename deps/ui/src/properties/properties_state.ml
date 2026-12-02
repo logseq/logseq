@@ -335,7 +335,10 @@ let area_displays_value area uuid =
   let data = Runtime.signal_get area.a_state in
   let row_hit row = references (D.row_effective_value row) in
   List.exists (List.exists row_hit)
-    [ data.left; data.right; data.below; data.rows; data.hidden; data.class_rows ]
+    [ data.left; data.right; data.below; data.rows; data.hidden ]
+  || List.exists (fun row ->
+       D.entity_uuid_of (D.row_prop row) = Some uuid
+       || references (D.row_description row)) data.class_rows
 
 (* A backing text value can change without the property owner changing.
    Match entity updates against the displayed references as well. *)

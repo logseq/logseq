@@ -19,7 +19,8 @@ external select_across_pages : document -> int -> (float * float) -> int -> (flo
   = "logseq_pdf_selection_across_pages"
 external select_across_pages_json : document -> int -> (float * float) -> int -> (float * float) -> string list
   = "logseq_pdf_selection_across_pages_json"
-external find_page : document -> int -> string -> bool -> box list list = "logseq_pdf_search_page"
+external find_page : document -> int -> string -> bool ->
+  (int array -> (int * int) list) -> box list list = "logseq_pdf_search_page"
 external read_outline : document -> bookmark list = "logseq_pdf_outline"
 external read_metadata : document -> (string * string) list = "logseq_pdf_metadata"
 
@@ -125,6 +126,98 @@ let with_selection_across_pages select path (first, start) (last, finish) =
 let selection_across_pages = with_selection_across_pages select_across_pages
 let selection_across_pages_json = with_selection_across_pages select_across_pages_json
 
+(* PDFium supplies ordinary matches. Find only ranges that cross one of its
+   discretionary hyphens and return the original character indices. *)
+let find_pdfium_wraps ~query ~match_case =
+  let is_space = function 0x20 | 0xd | 0xa | 0xa0 -> true | _ -> false in
+  let fold_case u =
+    if match_case then u
+    else
+      match Uucp.Case.Fold.fold u with
+      | `Self -> u
+      | `Uchars [folded] -> folded
+      | `Uchars _ ->
+          (* Use simple lowercase for folds that expand one character.
+             U+0130 has simple lowercase i, without the combining dot. *)
+          match Uucp.Case.Map.to_lower u with
+          | `Uchars [lower] -> lower
+          | `Uchars [lower; dot] when Uchar.to_int dot = 0x0307 -> lower
+          | _ -> u
+  in
+  let pattern = lazy (
+    let encoded = Buffer.create (String.length query) in
+    let rec encode offset after_space =
+      if offset < String.length query then (
+        let decoded = String.get_utf_8_uchar query offset in
+        let u = Uchar.utf_decode_uchar decoded in
+        let space = is_space (Uchar.to_int u) in
+        if space then (
+          if not after_space then Buffer.add_char encoded ' '
+        ) else Buffer.add_utf_8_uchar encoded (fold_case u);
+        encode (offset + Uchar.utf_decode_length decoded) space)
+    in
+    encode 0 false;
+    let query = Buffer.contents encoded in
+    Str.regexp_string query, String.length query
+  ) in
+  fun chars ->
+    let pattern, length = Lazy.force pattern in
+    if length < 2 then []
+    else
+      let count = Array.length chars in
+      let text = Buffer.create count in
+      (* Each mapped UTF-8 endpoint is a PDFium character index. *)
+      let original = Array.make (4 * count) 0 in
+      let wraps = ref [] in
+      let rec encode i after_space =
+        if i < count then
+          match chars.(i) with
+          | -1 ->
+              wraps := Buffer.length text :: !wraps;
+              encode (i + 1) after_space
+          | cp when after_space && is_space cp -> encode (i + 1) true
+          | cp ->
+              let space = is_space cp in
+              let cp, next =
+                if cp >= 0xd800 && cp < 0xdc00 && i + 1 < count then
+                  let low = chars.(i + 1) in
+                  if low >= 0xdc00 && low < 0xe000 then
+                    0x10000 + ((cp - 0xd800) lsl 10) + low - 0xdc00, i + 2
+                  else cp, i + 1
+                else cp, i + 1
+              in
+              let u =
+                if space then Uchar.of_char ' '
+                else if Uchar.is_valid cp then Uchar.of_int cp else Uchar.rep
+              in
+              let start = Buffer.length text in
+              Buffer.add_utf_8_uchar text (fold_case u);
+              let finish = Buffer.length text in
+              original.(start) <- i;
+              original.(finish - 1) <- next - 1;
+              encode next space
+      in
+      encode 0 false;
+      let text = Buffer.contents text in
+      let rec search offset wraps hits =
+        match List.drop_while (fun wrap -> wrap <= offset) wraps with
+        | [] -> List.rev hits
+        | wraps ->
+            match Str.search_forward pattern text offset with
+            | exception Not_found -> List.rev hits
+            | start ->
+                let finish = start + length in
+                let wraps = List.drop_while (fun wrap -> wrap <= start) wraps in
+                let hits = match wraps with
+                  | wrap :: _ when wrap < finish ->
+                      let i = original.(start) in
+                      (i, original.(finish - 1) + 1 - i) :: hits
+                  | _ -> hits
+                in
+                search (start + 1) wraps hits
+      in
+      search 0 (List.rev !wraps) []
+
 let search path ~query ~match_case ~cancelled =
   let utf16 = Buffer.create (2 * String.length query + 2) in
   let rec encode offset =
@@ -136,13 +229,14 @@ let search path ~query ~match_case ~cancelled =
   encode 0;
   Buffer.add_string utf16 "\000\000";
   let encoded = Buffer.contents utf16 in
+  let wraps = find_pdfium_wraps ~query ~match_case in
   let count = page_count path in
   let rec scan index hits =
     if cancelled () then [||]
     else if index = count then Array.of_list (List.rev hits)
     else
       let page_hits =
-        with_document path (fun doc -> find_page doc index encoded match_case)
+        with_document path (fun doc -> find_page doc index encoded match_case wraps)
       in
       let hits = List.fold_right (fun boxes rest -> (index + 1, List.rev boxes) :: rest)
           page_hits hits in
