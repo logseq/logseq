@@ -3424,9 +3424,8 @@ let () =
     let block_editor =
       target <> 0 && Lui_store.kind store target = "extension:logseq-editor"
     in
-    let shift_insert_paste =
-      Sys.win32 && block_editor && key_name = "Insert" && mods.Input.shift
-      && not (mods.Input.ctrl || mods.Input.meta)
+    let windows_clipboard_insert =
+      Sys.win32 && block_editor && key_name = "Insert"
     in
     let clipboard_action =
       if not down || recording || repeat || mods.Input.alt then None
@@ -3435,8 +3434,17 @@ let () =
         | "c" -> Some `Copy
         | "x" -> Some `Cut
         | "v" -> Some `Paste
+        | "Insert" when windows_clipboard_insert ->
+            (* Ctrl+Insert copies a selection without copying a block reference
+               at a collapsed caret. *)
+            if Option.exists (fun editing -> Edit_model.has_selection editing.Editor_state.model)
+                 (Editor_state.editing ())
+            then Some `Copy
+            else None
         | _ -> None
-      else if shift_insert_paste then Some `Paste
+      else if windows_clipboard_insert && mods.Input.shift
+              && not (mods.Input.ctrl || mods.Input.meta)
+      then Some `Paste
       else None
     in
     (* A bound copy/cut command may already claim the clipboard on keydown.
@@ -3473,7 +3481,7 @@ let () =
           Native_embed.keyboard_event target (dom_payload target fields) values in
         apply_patches patches;
         if before_default then on_component_input ();
-        shift_insert_paste && prevented
+        windows_clipboard_insert && prevented
       end
       else if before_default || check_clipboard_keydown || activate_external_link then begin
         let cmdk_owned = before_default && cmdk_activation key in
