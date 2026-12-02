@@ -459,6 +459,17 @@ let media_uses_webview ~is_video source =
   if is_video then http_media_url source || Option.is_some (local_webm_path source)
   else Platform.is_mac () && http_media_url source && not (cleartext_macos_audio source)
 
+let windows_media_path source =
+  if String.length source >= 3 && source.[1] = ':'
+     && (source.[2] = '\\' || source.[2] = '/') then Some source
+  else
+    let uri = Uri.of_string source in
+    match Uri.scheme uri, Uri.host uri with
+    | Some "file", (None | Some "" | Some "localhost") ->
+      Some (Platform_native.file_uri_path uri)
+    | None, None -> Some source
+    | _ -> None
+
 let on_native_media_control = ref (fun (_ : int) (_ : [ `Toggle | `Navigate of Lui_elements.navigation ]) -> ())
 
 let local_media_failed = ref (fun (_ : int) (_ : string) -> false)
@@ -507,7 +518,9 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_fallback
   in
   let has_native_controls =
     not using_local_webview
-    && (using_fallback || (Platform.is_mac () && not (media_uses_webview ~is_video source)))
+    && (using_fallback
+        || (Platform.is_mac () && not (media_uses_webview ~is_video source))
+        || (Sys.win32 && Option.is_some (windows_media_path source)))
   in
   let local_webview = using_local_webview || (is_video && Option.is_some (local_webm_path source)) in
   let local_controls = local_webview || (has_native_controls && not (macos_http_media source)) in

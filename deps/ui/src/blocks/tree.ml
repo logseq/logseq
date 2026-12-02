@@ -175,9 +175,10 @@ let bullet_size ~library (b : Model.block) =
     | _ -> 16
 
 let children_indent = 30
+let collapse_control_width = 22
 
 let guide_offset ~library b =
-  22 + bullet_size ~library b / 2 - children_indent
+  collapse_control_width + bullet_size ~library b / 2 - children_indent
   - (if b.Model.block_order_list = Some "number" then 3 else 0)
 
 let children_container ?on_toggle ~library uuid
@@ -386,7 +387,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
       (* Leaf rows can never expand. Keep the control column width without
          paying for a link, two visibility wrappers and an icon that are
          always invisible in the native outliner. *)
-      spacer ~key:("ctrlleaf-" ^ uuid) ~width:24 ~height:24 []
+      spacer ~key:("ctrlleaf-" ^ uuid) ~width:collapse_control_width ~height:24 []
     else
       Ui_components.with_props
         [ Ui_components.Prop.font_size "0.875rem"
@@ -396,7 +397,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
         ; Ui_components.Prop.opacity 0.4
         ; Ui_components.Prop.pressed_opacity 0.3 ]
         (link ~key:("ctrl-" ^ uuid) ~style_class:"block-control"
-           ~url:"#" ~target:`self_ ~min_width:22 ~min_height:22
+           ~url:"#" ~target:`self_ ~min_width:collapse_control_width ~min_height:22
            ~padding:2 ~margin_top:1
            ~accessibility_identifier:("control-" ^ uuid)
            ?on_press:(Option.map (fun on_toggle -> fun _ -> on_toggle ()) on_toggle)
