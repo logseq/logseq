@@ -1795,6 +1795,33 @@ let test_raw_input_saves_canonical_content () =
       Alcotest.(check (option string)) "redo restores the same title"
         (Some expected) (ent_title_of (source_entity ())))
 
+let test_undo_inline_tag_removal_restores_tag () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let _, _, source = seed_page_parent_child () in
+      let save title relations =
+        ignore (Outliner_op.apply_ops conn
+          (edn_wire (Printf.sprintf
+             "[[:save-block [{:block/uuid %s :block/title %s %s} {}]]]"
+             (uuid_lit source) (qstr title) relations)) (Wire.Map []))
+      in
+      let _, tag = Outliner_page.create_bang conn "AuditTag"
+          ~opts:(fun () -> Outliner_page.create (db_of conn) "AuditTag" ~class_:true ()) () in
+      let tag = Option.get tag in
+      let block () = Option.get (ent_at_uuid (db_of conn) source) in
+      let tags () = Ldb.ref_ents (block ()) "block/tags" |> List.map ent_uuid_of in
+      let canonical = Printf.sprintf "Del #[[%s]] z" tag in
+      let lookup = Printf.sprintf "[:block/uuid %s]" (uuid_lit tag) in
+      save canonical (Printf.sprintf ":block/refs (%s) :block/tags (%s)" lookup lookup);
+      Alcotest.(check (list string)) "seeded tag" [ tag ] (tags ());
+      save "Del  z" "";
+      Alcotest.(check (list string)) "deletion clears the tag" [] (tags ());
+      ignore (Undo_redo.undo test_repo);
+      Alcotest.(check (option string)) "undo restores canonical title"
+        (Some canonical) (ent_title_of (block ()));
+      Alcotest.(check (list string)) "undo restores the original tag UUID"
+        [ tag ] (tags ()))
+
 let test_raw_input_code_preserves_leading_comment () =
   with_worker_conns (fun () ->
       let conn = conn () in
@@ -3250,6 +3277,8 @@ let cases =
       test_raw_input_preview_isolated
   ; Alcotest.test_case "raw-input-saves-canonical-content" `Quick
       test_raw_input_saves_canonical_content
+  ; Alcotest.test_case "undo-inline-tag-removal-restores-tag" `Quick
+      test_undo_inline_tag_removal_restores_tag
   ; Alcotest.test_case "raw-input-code-preserves-leading-comment" `Quick
       test_raw_input_code_preserves_leading_comment
   ; Alcotest.test_case "raw-input-inventory-and-additional-tx" `Quick
