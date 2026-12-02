@@ -438,7 +438,7 @@ let http_media_url source =
   (String.length source > 8 && Str_util.starts_with_ci source "https://")
   || (String.length source > 7 && Str_util.starts_with_ci source "http://")
 
-let local_webm_path source =
+let local_video_path ~extension source =
   if not (Platform.is_mac () && Str_util.starts_with_ci source "file://") then None
   else
     let uri = Uri.of_string source in
@@ -448,9 +448,12 @@ let local_webm_path source =
            && Uri.query uri = [] && Uri.fragment uri = None ->
         let path = Platform_native.file_uri_path uri in
         if String.starts_with ~prefix:"/" path && not (String.contains path '\000')
-           && Filename.check_suffix (String.lowercase_ascii path) ".webm" then Some path
+               && Filename.check_suffix (String.lowercase_ascii path) extension then Some path
         else None
     | _ -> None
+
+let local_webm_path = local_video_path ~extension:".webm"
+let local_mp4_path = local_video_path ~extension:".mp4"
 
 let media_uses_webview ~is_video source =
   if is_video then http_media_url source || Option.is_some (local_webm_path source)
@@ -478,10 +481,10 @@ let notify_local_media_failure id source =
   |> Seq.exists (fun disable -> disable id source)
   |> ignore
 
-let http_video_fallback_targets = Hashtbl.create 8
+let video_fallback_targets = Hashtbl.create 8
 
-let activate_http_video_fallback id source =
-  Hashtbl.to_seq_values http_video_fallback_targets
+let activate_video_fallback id source =
+  Hashtbl.to_seq_values video_fallback_targets
   |> Seq.exists (fun activate -> activate id source)
 
 let on_native_media_mute =
@@ -508,17 +511,21 @@ let media_props (b : Model.block) video =
   [ "width", Lui_protocol.StringValue (Printf.sprintf "%dpx" width)
   ; "height", Lui_protocol.StringValue (Printf.sprintf "%dpx" height) ]
 
-let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
+let render_media_player ~uuid ~source ~label ~is_video b mode using_fallback
     : Lui_elements.t =
  Lui_elements.custom (fun context parent ->
-  let has_native_controls =
-    using_native_video
-    || ((Platform.is_mac () || context.Lui_ui.ui_profile.profile_os = LinuxOS)
-        && not (media_uses_webview ~is_video source))
-    || (Sys.win32 && Option.is_some (windows_media_path source))
+  let using_local_webview =
+    using_fallback && Option.is_some (local_mp4_path source)
   in
-  let local_webm = is_video && Option.is_some (local_webm_path source) in
-  let local_controls = local_webm || (has_native_controls && not (macos_http_media source)) in
+  let has_native_controls =
+    not using_local_webview
+    && (using_fallback
+        || ((Platform.is_mac () || context.Lui_ui.ui_profile.profile_os = LinuxOS)
+            && not (media_uses_webview ~is_video source))
+        || (Sys.win32 && Option.is_some (windows_media_path source)))
+  in
+  let local_webview = using_local_webview || (is_video && Option.is_some (local_webm_path source)) in
+  let local_controls = local_webview || (has_native_controls && not (macos_http_media source)) in
   let controls_disabled = Signal.state context.Lui_ui.ui_scheduler false in
   let media_node = ref 0 in
   let live_media_node () =
@@ -529,10 +536,10 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
   in
   let media = Lui_elements.custom (fun view_context view_parent ->
     let fallback =
-      if Option.is_some mode then
-        [ "http-video-fallback",
-          Lui_protocol.StringValue (if using_native_video then "active" else "available") ]
-      else []
+      match mode with
+      | Some (prop, _) ->
+        [ prop, Lui_protocol.StringValue (if using_fallback then "active" else "available") ]
+      | None -> []
     in
     let id =
       Lui_elements.mount view_context ?parent:view_parent (Logseq_el.el ~key:(key ^ uuid) ~tag ~style_class
@@ -562,7 +569,7 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
           Signal.set controls_disabled true)
     end;
     (match mode with
-     | Some mode when not using_native_video ->
+     | Some (_, mode) when not using_fallback ->
       let scope = view_context.Lui_ui.ui_scope in
       let activate target expected_source =
         if expected_source = source && not (Signal.scope_is_disposed scope)
@@ -571,16 +578,16 @@ let render_media_player ~uuid ~source ~label ~is_video b mode using_native_video
           true
         end else false
       in
-      Hashtbl.replace http_video_fallback_targets id activate;
+      Hashtbl.replace video_fallback_targets id activate;
       Signal.on_dispose scope (fun () ->
-        match Hashtbl.find_opt http_video_fallback_targets id with
-        | Some current when current == activate -> Hashtbl.remove http_video_fallback_targets id
+        match Hashtbl.find_opt video_fallback_targets id with
+        | Some current when current == activate -> Hashtbl.remove video_fallback_targets id
         | _ -> ())
      | _ -> ());
     id)
   in
   let base =
-    if has_native_controls || local_webm then
+    if has_native_controls || local_webview then
       let control action = !on_native_media_control (live_media_node ()) action in
       let controls_key = if is_video then "vd-controls-" else "au-controls-" in
       Lui_elements.button ~key:(controls_key ^ uuid)
@@ -633,18 +640,22 @@ let media_player ~uuid ~source ~label ~is_video b : Lui_elements.t =
       if http_media_url url then url else source
     else source
   in
-  let can_fallback =
-    is_video && macos_http_media playback_source
-    && Option.exists
-      (fun ext -> List.mem (String.lowercase_ascii ext) [ "mp4"; "mov" ])
-      b.Model.block_asset_type
+  let fallback_prop =
+    if not is_video then None
+    else if Option.is_some (local_mp4_path playback_source) then Some "local-video-fallback"
+    else if macos_http_media playback_source
+            && Option.exists
+              (fun ext -> List.mem (String.lowercase_ascii ext) [ "mp4"; "mov" ])
+              b.Model.block_asset_type then Some "http-video-fallback"
+    else None
   in
   let render = render_media_player ~uuid ~source:playback_source ~label ~is_video b in
-  if can_fallback then
+  match fallback_prop with
+  | Some prop ->
     Lui_elements.scoped (fun context ->
       let mode = Signal.state context.Lui_ui.ui_scheduler false in
-      (reactive (render (Some mode)) (Signal.value mode)))
-  else render None false
+      (reactive (render (Some (prop, mode))) (Signal.value mode)))
+  | None -> render None false
 
 let file_cell_el (w : Wire.t) : Lui_elements.t =
   let uuid = Option.value (Wire.map_get_uuid w "block/uuid") ~default:"" in

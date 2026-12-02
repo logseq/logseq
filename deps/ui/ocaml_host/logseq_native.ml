@@ -100,6 +100,8 @@ module Host_media = struct
 
   type audio_output_check = Waiting_for_metadata of int | Scheduled of int
 
+  type local_video_fallback = No_fallback | Pending_fallback | Requested_fallback
+
   type state = {
     source : string;
     is_video : bool;
@@ -116,6 +118,7 @@ module Host_media = struct
     mutable error : string;
     mutable audio_output_check : audio_output_check option;
     mutable pending_seek_ratio : float option;
+    mutable local_video_fallback : local_video_fallback;
     mutable awaiting_metadata : bool;
     mutable refresh_until : float;
     mutable last_seen : float;
@@ -204,6 +207,28 @@ module Host_media = struct
   let http_video_active store id =
     Lui_store.string_prop store id "http-video-fallback" = Some "active"
 
+  let local_video_active store id =
+    Lui_store.string_prop store id "local-video-fallback" = Some "active"
+
+  let video_uses_webview store id source =
+    local_video_active store id
+    || (use_webview ~is_video:true source && not (http_video_active store id))
+
+  let is_mp4_container path =
+    (* Pass only a media container to WebKit's local document loader. *)
+    try
+      let fd = Unix.openfile path [Unix.O_RDONLY; Unix.O_NONBLOCK; Unix.O_CLOEXEC] 0 in
+      Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+        let stat = Unix.LargeFile.fstat fd in
+        let header = Bytes.create 16 in
+        stat.st_kind = Unix.S_REG
+        && Unix.read fd header 0 16 = 16
+        && Bytes.sub_string header 4 4 = "ftyp"
+        && let size = Int64.logand 0xffffffffL
+             (Int64.of_int32 (Bytes.get_int32_be header 0)) in
+           size >= 16L && size <= stat.st_size)
+    with Unix.Unix_error _ -> false
+
   let remote_macos_media state =
     state.http_video || cleartext_macos_audio ~is_video:state.is_video state.source
 
@@ -283,6 +308,9 @@ module Host_media = struct
           | `Unavailable -> I18n.t "asset/media-open-error"
           | `Load_error detail ->
             media_log "media open error id=%d: %s" id detail;
+            if state.is_video && Option.exists is_mp4_container
+                (Asset_dom.local_mp4_path state.source) then
+              state.local_video_fallback <- Pending_fallback;
             I18n.t "asset/media-open-error")
       | Error _ -> open_backend ()
     end
@@ -299,7 +327,9 @@ module Host_media = struct
     if state.handle = -3 then begin
       (if Sys.win32 then open_windows_player id state else open_posix_player id state);
       if state.muted then ignore (set_player_muted state true);
-      if state.handle = -1 && (Sys.win32 || local_macos_source state.source) then
+      if state.handle = -1
+         && (Sys.win32 || (local_macos_source state.source
+                           && state.local_video_fallback = No_fallback)) then
         Asset_dom.notify_local_media_failure id state.source;
       media_log "media open id=%d video=%b handle=%d audio=%b native-video=%b src=%s" id state.is_video state.handle (Option.is_some state.audio_player) (Option.is_some state.video_player) state.source
     end
@@ -307,7 +337,9 @@ module Host_media = struct
   let local_media_failed id source =
     match Hashtbl.find_opt states id with
     | Some state ->
-      state.source = source && state.handle = -1 && (Sys.win32 || local_macos_source source)
+      state.source = source && state.handle = -1
+      && (Sys.win32 || (local_macos_source source
+                        && state.local_video_fallback = No_fallback))
     | None -> false
 
   let state_for id source is_video http_video =
@@ -324,6 +356,7 @@ module Host_media = struct
         image = None; generation = 0;
         playing = false; muted = false; position_ms = 0; duration_ms = 0; error = "";
         audio_output_check = None; pending_seek_ratio = None;
+        local_video_fallback = No_fallback;
         awaiting_metadata = false;
         refresh_until = now +. 8.; last_seen = now; last_paint_log = 0.;
       } in
@@ -337,6 +370,7 @@ module Host_media = struct
     Hashtbl.filter_map_inplace
       (fun id state ->
       if not (Lui_store.mem store id) || media_src store id <> state.source
+         || (state.is_video && local_video_active store id)
          || (state.http_video && (not (http_video_active store id)
                                   || not (Lui_focus.chain_visible store id))) then begin
           media_log "media close detached id=%d src=%s" id state.source;
@@ -344,6 +378,24 @@ module Host_media = struct
           None
         end else Some state)
       states
+
+  let activate_local_video_fallbacks store =
+    (* Schedule the subtree update outside paint. The runtime can publish it
+       in a later frame, so keep the native error suppressed after handoff. *)
+    let pending = Hashtbl.fold (fun id state pending ->
+      if state.local_video_fallback = Pending_fallback then (id, state) :: pending else pending)
+        states [] in
+    List.iter (fun (id, state) ->
+      if Lui_store.mem store id && media_src store id = state.source then
+        if Lui_store.string_prop store id "local-video-fallback" = Some "available"
+           && Asset_dom.activate_video_fallback id state.source then begin
+          state.local_video_fallback <- Requested_fallback;
+          media_log "media local WebKit fallback id=%d src=%s" id state.source
+        end else begin
+          state.local_video_fallback <- No_fallback;
+          Asset_dom.notify_local_media_failure id state.source
+        end)
+      pending
 
   let state_active now state =
     (state.handle >= 0 || Option.is_some state.audio_player || Option.is_some state.video_player)
@@ -626,7 +678,7 @@ module Host_media = struct
   let paint_video webviews ctx store node frame =
     let id = Lui_store.node_id node in
     let source = media_src store id in
-    if use_webview ~is_video:true source && not (http_video_active store id) then
+    if video_uses_webview store id source then
       Host_webviews.paint_video webviews source ctx store node frame
     else paint true ctx store node frame
 
@@ -774,8 +826,7 @@ module Host_media = struct
       let path = hit_path ~x:(x *. scale) ~y:(y *. scale) in
       let rec find = function
         | id :: _ when Lui_store.kind store id = "extension:logseq-video"
-                       && (http_video_active store id
-                           || not (use_webview ~is_video:true (media_src store id))) -> Some id
+                       && not (video_uses_webview store id (media_src store id)) -> Some id
         | id :: _ when Lui_store.kind store id = "extension:logseq-audio"
                        && not (use_webview ~is_video:false (media_src store id)) -> Some id
         | _ :: rest -> find rest
@@ -4233,10 +4284,10 @@ let () =
              let fid = Ui.focused ui in
              (* LUI dispatches Page Up and Page Down as navigation to the
                 WebM transport, which leaves both keys for the outline. *)
-             let webm_page_scroll =
+             let local_video_page_scroll =
                !component_input && not composing_before
                && Ui.open_menu ui = 0 && Ui.overlay_top ui = 0
-               && Host_webviews.is_local_webm_transport store fid
+               && Host_webviews.is_local_video_transport store fid
              in
              let editor_owns =
                fid <> 0
@@ -4245,9 +4296,9 @@ let () =
                | "textarea" | "extension:logseq-editor" -> true
                | _ -> false
              in
-             if (not !component_input || webm_page_scroll) && not editor_owns then
+             if (not !component_input || local_video_page_scroll) && not editor_owns then
                let sc =
-                 if webm_page_scroll then vertical_scroll_ancestor fid
+                 if local_video_page_scroll then vertical_scroll_ancestor fid
                  else main_scroller_id ()
                in
                if sc <> 0 then begin
@@ -5522,6 +5573,7 @@ let () =
       Lui_host.invalidate_layout host;
       host_req_repaint := true
     end;
+    Host_media.activate_local_video_fallbacks store;
     Host_media.sweep store;
     let media_ids = Host_media.active_ids ~visible:visible_in_viewport in
     let media_dirty = media_ids <> [] in
