@@ -228,7 +228,7 @@ let lp_menu st =
 (* cljs repo.cljs repos-dropdown-content: "Switch to:" header (only
    when >1 repo), the switch list minus the current graph, then the
    quick-actions footer. Remote rows render only for a logged-in user. *)
-let repos_menu_content st (m : Model.t) : t =
+let repos_menu_content st ((m : Model.t), transfer) : t =
   let cur = Option.value m.Model.repo ~default:"" in
   let by_seen a b =
     compare
@@ -260,7 +260,13 @@ let repos_menu_content st (m : Model.t) : t =
       ()
   in
   let remote_item (n, uuid, e2ee, _role) =
-    Menu_item.el ~key:("rr-" ^ uuid) ~cls:Menu_item.graphs_cls ~label:n
+    let label =
+      if transfer = Some (Graphs_ops.Downloading uuid) then
+        n ^ " · " ^ I18n.t "graph/downloading"
+      else n
+    in
+    Menu_item.el ~key:("rr-" ^ uuid) ~cls:Menu_item.graphs_cls ~label
+      ~disabled:(Option.is_some transfer)
       ~after:[ icon_ ~size:18 (if e2ee then "lock" else "cloud") ]
       ~on_click:(fun () ->
         close ();
@@ -315,6 +321,8 @@ let repos_menu_content st (m : Model.t) : t =
                     (Runtime.nav_hash "#/graphs")) ]) ]
 
 let repos_menu st (ms : Model.t Signal.signal) : t =
+  Lui_elements.scoped (fun ctx ->
+  let transfer = Graphs_ops.transfer_signal ~scheduler:ctx.ui_scheduler in
   Ui_components.menu_surface (popover ~key:"repos-menu" ~target:(Anchor { side = `below; source = Parent;
                                                           align = `start; offset = 0.; align_offset = (-4.) })
     ~role:`menu ~min_width:300 ~max_width:400
@@ -323,8 +331,7 @@ let repos_menu st (ms : Model.t Signal.signal) : t =
     ~on_dismiss:(fun _ -> Sidebar_state.close_menu st)
     ~style_class:"ui__dropdown-menu-content repos-list"
     [ reactive
-        ~equal:(fun (a : Model.t) b -> a.repo=b.repo && a.repos=b.repos)
-        (repos_menu_content st) ms ])
+        (fun m transfer -> repos_menu_content st (m, transfer)) ms transfer ]))
 
 let menu_host st =
  Lui_elements.scoped (fun _ ->
