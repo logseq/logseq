@@ -15578,6 +15578,36 @@ let () =
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
+  let source = {|// 😀 'x' stays in the comment
+fn demo<'a>(text: &'a str) {
+  let chars = ['x', '♥', '\t', '\u{002764}', b'x', b'\\', b'\x41'];
+  let legacy = ['🦀', '\u{2764}', '\\'];
+  let string = "'x'";
+}|} in
+  let expected =
+    ["// 😀 'x' stays in the comment", "comment";
+     "'x'", "string-2"; "'♥'", "string-2"; {|'\t'|}, "string-2";
+     {|'\u{002764}'|}, "string-2"; "b'x'", "string-2"; {|b'\\'|}, "string-2";
+     {|b'\x41'|}, "string-2"; "'🦀'", "string"; {|'\u{2764}'|}, "string";
+     {|'\\'|}, "string"; {|"'x'"|}, "string"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          match span.style with
+          | "string" | "string-2" | "comment" ->
+              Some (String.sub source span.first (span.last - span.first), span.style)
+          | _ -> None) in
+    check ("Rust character literal ink in " ^ language) (styles = expected))
+    ["Rust", source; "Markdown", "```rust\n" ^ source ^ "\n```"];
+  print_endline "native Rust character highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
   let source =
     "// 😀\n\
      struct Point { field: i32, Option: i32, Some: i32, union: i32 }\n\

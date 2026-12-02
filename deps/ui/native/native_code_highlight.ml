@@ -214,7 +214,36 @@ let rust_highlighter =
        ; [namespace], "rust-namespace"
        ; [variable_name], "rust-variable"
        ; [property_name], "rust-field"
+       ; [character], "rust-character"
        ; [macro_name], "rust-macro" ])
+
+(* The Web Rust mode recognizes one UTF-16 code unit or a fixed escape as a
+   character literal. Keep the native string ink for other Lezer Char nodes. *)
+let web_rust_character literal =
+  let byte_literal = String.starts_with ~prefix:"b'" literal in
+  let first = if byte_literal then 2 else 1 in
+  let last = String.length literal - 1 in
+  let hex first length =
+    String.for_all (function '0' .. '9' | 'a' .. 'f' | 'A' .. 'F' -> true | _ -> false)
+      (String.sub literal first length) in
+  last > first && literal.[first - 1] = '\'' && literal.[last] = '\''
+  && (match literal.[first] with
+      | '\'' -> false
+      | '\\' ->
+          (match last - first with
+           | 1 -> byte_literal
+           | 2 ->
+               let escapes = if byte_literal then "'\\nrt0" else "'\"nrt0" in
+               String.contains escapes literal.[first + 1]
+           | 4 -> literal.[first + 1] = 'x' && hex (first + 2) 2
+           | 10 -> not byte_literal && literal.[first + 1] = 'u'
+                   && literal.[first + 2] = '{' && literal.[last - 1] = '}'
+                   && hex (first + 3) 6
+           | _ -> false)
+      | _ ->
+          let scalar = String.get_utf_8_uchar literal first in
+          Uchar.utf_decode_length scalar = last - first
+          && Uchar.to_int (Uchar.utf_decode_uchar scalar) <= 0xffff)
 
 (* Primitive spellings in the CodeMirror 5 Rust mode's atom rule. *)
 let is_rust_primitive = function
@@ -460,6 +489,10 @@ let spans tree text =
       | "clojure-number" ->
           let last = max last (clojure_radix_end text last) in
           spans := { first; last; style = "number" } :: !spans
+      | "rust-character" ->
+          add (if web_rust_character (String.sub text first (last - first))
+               then "string-2" else "string")
+      | "meta rust-character" -> add "meta string"
       | "rust-type" | "rust-namespace" | "rust-variable" | "rust-bound" | "rust-field" ->
           let token = String.sub text first (last - first) in
           (match rust_reference_ink style token with
