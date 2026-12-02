@@ -68,13 +68,13 @@ let pick_lang uuid lang =
        [ Outliner_ops.set_block_property uuid
            "logseq.property.code/lang" (W.String lang) ])
 
-let languages =
+let languages () =
   [ "calc"; "clojure"; "csv"; "diff"; "graphql"; "haskell"
   ; "html"; "java"; "javascript"; "json"; "julia"; "kotlin"; "latex"
   ; "lua"; "markdown"; "ocaml"; "perl"; "php"; "python"; "r"; "ruby"
   ; "rust"; "scala"; "shell"; "sql"; "swift"; "typescript"; "xml"
   ; "yaml" ]
-  @ List.map String.lowercase_ascii (Native_code_highlight.languages ())
+  @ List.map String.lowercase_ascii (Native_code_backend.languages ())
   |> List.sort_uniq String.compare
 
 let open_lang_picker uuid =
@@ -83,7 +83,7 @@ let open_lang_picker uuid =
   with
   | Some anchor ->
       Views_popup.show_native_code_language_picker ~anchor
-        ~languages ~on_choose:(pick_lang uuid)
+        ~languages:(languages ()) ~on_choose:(pick_lang uuid)
   | None -> ()
 
 (* file route: no native CodeMirror — the plain textarea stays the editor

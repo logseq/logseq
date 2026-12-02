@@ -1363,6 +1363,7 @@ let () =
   let exe_dir = Filename.dirname
     (if Host_platform.is_macos then Unix.realpath Sys.executable_name
      else Sys.executable_name) in
+  Native_code_backend.set_loader (fun () -> Code_editor_loader.load ~exe_dir);
   let bundled = Filename.concat exe_dir "../Resources/fonts" in
   let in_tree = Filename.concat exe_dir "../../../assets/fonts" in
   (if Host_platform.is_macos then [bundled; in_tree]
@@ -5460,7 +5461,7 @@ let () =
     else None
   in
   let linux_code_snapshot id ~editable
-      ({ text; anchor; head; _ } : Logseq_codemirror.Textarea.snapshot) =
+      ({ text; anchor; head; _ } : Native_code_backend.accessibility_snapshot) =
     let line_starts, bounds = linux_editor_geometry id text in
     Lui_ax_linux.{ text; anchor; caret = head; editable; line_starts; bounds }
   in
@@ -5473,7 +5474,7 @@ let () =
           let edit = Logseq_codemirror.accessibility_edit ui store id before in
           let replace from_ to_ insert =
             let caret = from_ + String.length insert in
-            edit ~edit:{ Logseq_codemirror.Textarea.from = from_; to_; insert }
+            edit ~edit:{ Lui_event_payloads.from_; to_; insert }
               ~anchor:caret ~head:caret ()
           in
           let next =
@@ -6217,7 +6218,7 @@ let () =
   let last_rev = ref 0 and last_busy = ref (perf_s ()) in
   let last_compacted_heap_words = ref 0 in
   let last_idle_heap_check = ref Float.neg_infinity in
-  let heap_growth_limit = 12 * 1024 * 1024 / (Sys.word_size / 8) in
+  let heap_growth_limit = 8 * 1024 * 1024 / (Sys.word_size / 8) in
   let metrics_log = Option.map open_out (Sys.getenv_opt "LOGSEQ_NATIVE_METRICS") in
   let last_metrics_export = ref (perf_s ()) in
   let previous_loop = ref None in
@@ -6967,10 +6968,18 @@ let () =
             let heap_words = (Gc.quick_stat ()).heap_words in
             if (first_compaction || heap_words - !last_compacted_heap_words >= heap_growth_limit)
                && Native_embed.with_entry_lock (fun () ->
-                  Option.exists (fun app ->
+                  let ready = Option.exists (fun app ->
                     let model : Model.t = Lui_app.model app in
                     model.phase = Model.Ready && Option.is_some model.repo)
-                    !Native_embed.current_app) then begin
+                    !Native_embed.current_app in
+                  if ready then begin
+                    Hashtbl.reset Native_embed.shallow_cache;
+                    Hashtbl.reset Native_embed.subtree_cache
+                  end;
+                  ready) then begin
+              Lui_text.Cache.clear text_engine.layouts;
+              Hashtbl.reset text_engine.flow_bodies;
+              Lui_host.invalidate_paint host;
               (* Reclaim major heap capacity after staging or sustained activity. *)
               Daemon_client.boot_mark "compact idle heap";
               Gc.compact ();

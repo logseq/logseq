@@ -1008,22 +1008,21 @@ let comments_row ?depth_signal ?(flat = false) ~scope ~depth ~editable ~library
 let row_drop_indicators ~scope uuid =
   if not (Ui_services.env_native_drag ()) then []
   else
-    let indicator zone offset edge =
-      if_
-        ~test:(reactive
-          (fun drag -> drag_target_zone ~scope uuid drag = Some zone)
-          (S.drag_sig ()))
-        (Ui_components.with_props
+    let zone = drag_target_zone ~scope uuid in
+    [ reactive ~equal:(fun before after -> zone before = zone after) (fun drag ->
+        match zone drag with
+        | None -> Logseq_el.fragment []
+        | Some target ->
+          let offset, edge = match target with
+            | Block_drag.Top -> 20., Ui_components.Prop.inset_top 0.
+            | Block_drag.Sibling -> 20., Ui_components.Prop.inset_bottom 0.
+            | Block_drag.Nested -> 48., Ui_components.Prop.inset_bottom 0. in
+          Ui_components.with_props
            [ Ui_components.Prop.position `absolute
            ; Ui_components.Prop.inset_left offset
            ; Ui_components.Prop.inset_right 0.
            ; edge ]
-           (box ~height:3 ~background:"#cccccc" []))
-    in
-    [ indicator Block_drag.Top 20. (Ui_components.Prop.inset_top 0.)
-    ; indicator Block_drag.Sibling 20. (Ui_components.Prop.inset_bottom 0.)
-    ; indicator Block_drag.Nested 48. (Ui_components.Prop.inset_bottom 0.)
-    ]
+           (box ~height:3 ~background:"#cccccc" [])) (S.drag_sig ()) ]
 
 let rec block_row
     ?(depth = 0) ?(scope = "main") ?(editable = true) ?(library = false)
