@@ -1420,6 +1420,21 @@ dark mode. Current Web's Contents panel is pixel-identical before and
 after in both states. The add-block bullet retains the current Web
 6×6px layout. Chromium master measures about 6.39×6.39px.
 
+### Dropdown menu separators
+
+Shared menu separators now resolve the same muted palette as Web
+popovers. In signed macOS Cocoa and Metal Contents menus at 1280×960 and
+1×, the classic light separator moves from RGB (241, 245, 249) to
+(232, 232, 232) for both menu triggers, with exactly 118 changed pixels
+per capture. Classic dark retains RGB (0, 53, 66) and identical native
+frames. Cocoa with the blue accent also matches current Chromium Web
+in both themes, including RGB (46, 46, 46) in dark mode. Current Web's
+classic menu crops are pixel-identical before and after. Chromium master
+uses an opacity-modulated border with 0.5 opacity in light and 0.2 in
+classic dark. At the measured header click, the context-menu origins
+differ across the three hosts. The dots menu is at (1147, 80) on native
+and current Web and at (1147, 73) on master.
+
 ## 1. Intentional / out of scope
 
 | Surface | Difference / scope |

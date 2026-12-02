@@ -49,13 +49,12 @@ let dropdown_el ?(cls = base_cls) ~key ?(data_attrs = []) ?icon ?label ?label_si
     ~foreground:"inherit"
     ~on_press:(fun () -> on_click ()) after
 
-(* retained-tree separator — the old lui-core rule carried height:1px,
-   margin:0.25rem -0.25rem, background:hsl(var(--muted)); ls-property-
-   dropdown menus override margins to 0.5rem 0 via ~mv:~mh *)
+(* Share the popup's muted color across hosts. Property dropdowns
+   override the default margins via ~mv and ~mh. *)
 let separator ?(mv = 4) ?(mh = -4) ~key () =
   separator ~key ~style_class:separator_cls ~height:1
     ~margin_vertical:mv ~margin_horizontal:mh
-    ~background:"hsl(var(--muted))" []
+    ~background:"hsl(var(--ls-menu-muted))" []
 
 (* dots ghost-icon + anchored dropdown_menu — the cljs shui
    dropdown-menu pairing used by the graphs rows and the collaborators
