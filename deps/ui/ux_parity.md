@@ -1380,6 +1380,17 @@ Settings and its date-format popup remain accessible, and the toolbar
 returns after dismissal. Clicking the Settings Close button still leaves
 accessibility focus unset on the tested X11 setup.
 
+### Right sidebar Help spacing
+
+Shared layout gives the Help links a 28px row pitch in signed macOS Cocoa
+and Metal at 1280×960 and 1×, up from 24px. All 14 link-row positions and
+all five heading positions match Chromium Web vertically in light and dark
+mode. Chromium master has the same link-row positions. The Contents view
+is pixel-identical before and after on each renderer. Current Chromium Web
+retains its vertical geometry and uses a 19px list indent, previously
+19.1875px. The browser still draws the circular list markers. They are
+absent in the native renderers.
+
 ## 1. Intentional / out of scope
 
 | Surface | Difference / scope |
