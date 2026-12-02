@@ -1,5 +1,10 @@
 # Plugin API Migrations
 
+## Graph access token authentication
+
+Listing, creating, and revoking graph access tokens in Settings now renews
+the Logseq Sync login when needed, including when no local graph is open.
+
 ## All Graphs cloud refresh availability
 
 The cloud Refresh button stays disabled while the current account's cloud

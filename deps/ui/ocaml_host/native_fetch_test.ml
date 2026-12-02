@@ -93,6 +93,104 @@ let test_graph_delete_requests_use_worker_token_without_local_graph () =
     ("/graphs/" ^ uuid)
     (fun () -> Graphs_ops.delete_remote_http uuid)
 
+let test_graph_access_token_management_with_expired_login () =
+  let path = "/api/v1/personal-access-tokens" in
+  let renewed_token = "renewed-fixture-token" in
+  let saved_token = "fixture.eyJzdWIiOiJmaXh0dXJlLW1lbWJlciIsImV4cCI6MX0.fixture" in
+  let json = "Content-Type: application/json\r\n" in
+  let revoked = ref false in
+  let respond request headers _ =
+    if List.assoc_opt "authorization" headers <> Some ("Bearer " ^ renewed_token)
+    then 401, json, "{}"
+    else if request = "GET " ^ path ^ " HTTP/1.1" then
+      200, json,
+      (if !revoked then {|{"tokens":[]}|}
+       else {|{"tokens":[{"id":"test-token","token-prefix":"existing-prefix"}]}|})
+    else if request = "POST " ^ path ^ " HTTP/1.1" then
+      201, json, {|{"token":"new-test-token"}|}
+    else if request = "DELETE " ^ path ^ "/test-token HTTP/1.1" then begin
+      revoked := true;
+      204, "", ""
+    end else 404, json, "{}"
+  in
+  let (), requests = with_server ~requests:5 respond (fun base ->
+    Native_embed.with_entry_lock (fun () ->
+      let previous_tokens = !Platform.auth_tokens
+      and previous_worker = !Runtime.worker
+      and previous_model = !Runtime.read_model
+      and previous_flush = !Runtime.app_flush
+      and previous_session = !Rtc_flows.graph_session_state
+      and previous_graphs = !Graphs_ops.remote_cache
+      and previous_dialogs = !Dialogs_state.st
+      and previous_server = Ui_services.storage_get "sync-server-url" in
+      Fun.protect ~finally:(fun () ->
+        Platform.auth_tokens := previous_tokens;
+        Runtime.worker := previous_worker;
+        Runtime.read_model := previous_model;
+        Runtime.app_flush := previous_flush;
+        Rtc_flows.graph_session_state := previous_session;
+        Graphs_ops.remote_cache := previous_graphs;
+        Dialogs_state.st := previous_dialogs;
+        (match previous_server with
+         | Some url -> Ui_services.storage_set "sync-server-url" url
+         | None -> Ui_services.storage_remove "sync-server-url")) (fun () ->
+        let model = {Model.initial with phase = Model.Ready} in
+        Runtime.read_model := (fun () -> model);
+        Platform.auth_tokens := ["id-token", saved_token];
+        Ui_services.storage_set "sync-server-url" base;
+        Runtime.worker := Some
+          { Worker_client.invoke_fn = (fun name _ ->
+              match name with
+              | "thread-api/ensure-id&access-token" -> Js.Promise.resolve
+                  (Wire.Map [Wire.kw "id-token", Wire.String renewed_token])
+              | "thread-api/db-sync-list-remote-graphs" -> Js.Promise.resolve
+                  (Wire.Array [Wire.Map [Wire.kw "graph-name", Wire.String "Fixture graph";
+                                         Wire.kw "graph-id", Wire.String "fixture-graph"]])
+              | _ -> Js.Promise.reject (Failure "Unexpected worker endpoint"))
+          ; on_message = (fun _ _ -> ())
+          ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+        let store = Lui_store.create () in
+        let backend =
+          { Lui_protocol.backend_profile = Lui_protocol.profile MacOS GenericHost
+          ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+        Dialogs_state.st := None;
+        let app = Lui_app.create backend model (fun old () -> old)
+            (fun _ _ _ -> Lui_elements.scoped (fun ctx ->
+              Dialogs_state.ensure ctx;
+              Settings_page.Account_settings.tokens)) in
+        Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+          let flush () = ignore (Lui_app.flush app) in
+          Runtime.app_flush := flush;
+          let find text = List.find_opt (fun id ->
+              Lui_store.string_prop store id "text" = Some text) (Lui_store.preorder store) in
+          let visible text = Option.is_some (find text) in
+          let button label = find (I18n.t ("sync.personal-access-token/" ^ label)) in
+          let press id = ignore (Lui_app.dispatch_event app (Press id)); flush () in
+          let wait_for condition =
+            let deadline = Unix.gettimeofday () +. 1.5 in
+            while not (condition ()) && Unix.gettimeofday () < deadline do
+              Host.drain (); flush (); Thread.delay 0.001
+            done
+          in
+          ignore (Lui_app.start app);
+          let listed () = visible "existing-prefix..." in
+          let error () = visible (I18n.t "sync.personal-access-token/request-error") in
+          wait_for (fun () -> listed () || error ());
+          check "Graph token settings list existing tokens after login renewal" (listed ());
+          if listed () then begin
+            Option.iter press (button "create");
+            wait_for (fun () -> visible "new-test-token");
+            check "Graph token settings create a token after login renewal" (visible "new-test-token");
+            Option.iter (fun id -> press id; Dialogs_state.confirm ()) (button "revoke");
+            let empty () = visible (I18n.t "sync.personal-access-token/empty") in
+            wait_for empty;
+            check "Graph token settings reload after revoking the token" (empty ())
+          end)))) in
+  check "Graph token management authorizes each HTTP request using the renewed login"
+    (List.length requests = 5 &&
+     List.for_all (fun (_, headers, _) ->
+       List.assoc_opt "authorization" headers = Some ("Bearer " ^ renewed_token)) requests)
+
 let test_publish_linear_png () =
   (* Deflated linear RGB ICC profile. These source samples all round to zero
      at eight bits, but the sRGB transfer function distinguishes them. *)
@@ -783,6 +881,7 @@ let () =
       ~assert_owner:Native_embed.assert_entry_owner ~request_flush:Runtime.flush
       ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files);
   test_graph_delete_requests_use_worker_token_without_local_graph ();
+  test_graph_access_token_management_with_expired_login ();
   if Host_image.supports_publish_variants then test_publish_image_uploads ();
   test_publish_password_retry ();
   test_remote_graph_encryption_default ();
