@@ -451,30 +451,33 @@ module Host_media = struct
   let inside r x y =
     x >= r.x && x <= r.x +. r.w && y >= r.y && y <= r.y +. r.h
 
-  let bar_height ctx = 36. *. ctx.Lui_paint.scale
+  let bar_height ctx = float Asset_dom.Media_bar.height *. ctx.Lui_paint.scale
 
   let control_rects store id ~scale:s frame =
+    let open Asset_dom.Media_bar in
     let has_mute = Lui_store.bool_prop store id "mute-control" in
     let has_video_controls = Lui_store.bool_prop store id "fullscreen-control" in
-    let h = Float.min frame.h (36. *. s) in
+    let h = Float.min frame.h (float height *. s) in
     let bar = rect frame.x (frame.y +. frame.h -. h) frame.w h in
-    let button_size = Float.max 20. (bar.h -. (8. *. s)) in
-    let button = rect (bar.x +. (6. *. s)) (bar.y +. ((bar.h -. button_size) /. 2.)) button_size button_size in
+    let button_size = Float.max 20. (bar.h -. (float play_button_padding *. s)) in
+    let button = rect (bar.x +. (float play_inset *. s))
+        (bar.y +. ((bar.h -. button_size) /. 2.)) button_size button_size in
     (* Leave room for the controls drawn by LUI, including their margins. *)
     let volume_width =
       if Lui_store.bool_prop store id "volume-slider-in-bar"
-      then float (Asset_dom.video_volume_slider_width + Asset_dom.video_controls_gap)
-      else 0.
+      then volume_reserve
+      else 0
     in
     let trailing =
-      ((if has_mute then 40. else 0.) +. (if has_video_controls then 74. else 0.)
-       +. volume_width) *. s
+      float ((if has_mute then mute_reserve else 0)
+             + (if has_video_controls then video_controls_reserve else 0)
+             + volume_width) *. s
     in
-    let progress_x = button.x +. button.w +. (12. *. s) in
-    let controls_end = bar.x +. bar.w -. trailing -. (10. *. s) in
-    let time_width = 78. *. s in
+    let progress_x = button.x +. button.w +. (float seek_gap *. s) in
+    let controls_end = bar.x +. bar.w -. trailing -. (float end_inset *. s) in
+    let time_width = float clock_width *. s in
     let time_w =
-      if has_mute && controls_end -. progress_x < time_width +. (32. *. s)
+      if has_mute && controls_end -. progress_x < time_width +. (float min_seek_width *. s)
       then 0.
       else time_width
     in

@@ -597,14 +597,33 @@ let native_media_controls ?width base controls =
     [ Lui_elements.box ~key:"player" [ base ]
     ; Lui_elements.align `bottom_trailing controls ]
 
-let video_controls_gap = 4
-let video_volume_slider_width = 64
+module Media_bar = struct
+  let height = 36
+  let play_inset = 6
+  let play_button_padding = 8
+  let seek_gap = 12
+  let mute_reserve = 40
+  let video_controls_reserve = 74
+  let end_inset = 10
+  let clock_width = 78
+  let min_seek_width = 32
+
+  let controls_gap = 4
+  let volume_slider_width = 64
+  let volume_reserve = volume_slider_width + controls_gap
+
+  let volume_fits width =
+    width >= play_inset + (height - play_button_padding) + seek_gap
+             + mute_reserve + video_controls_reserve + volume_reserve
+             + end_inset + clock_width + min_seek_width
+end
+
 let video_volume_slider_id = "native-video-volume"
 
 let video_volume_slider ~disabled_signal ~level ~set_volume =
   Lui_elements.slider ~key:"video-volume"
     ~accessibility_identifier:video_volume_slider_id
-    ~width:video_volume_slider_width ~height:28 ~margin_bottom:4 ~corner_radius:4
+    ~width:Media_bar.volume_slider_width ~height:28 ~margin_bottom:4 ~corner_radius:4
     ~background:"rgba(255,255,255,0.14)" ~border_color:"#666" ~foreground:"#fff"
     ~label:(I18n.t "asset/video-volume") ~disabled_signal
     ~value:(reactive (fun (volume, muted) -> if muted then 0. else volume) level)
@@ -660,7 +679,7 @@ let open_video_fullscreen ~id ~source ~label ~mute ~volume ~speed =
             ~background:"#000" ~border_width:0 ~corner_radius:0 ~padding:0
             ~on_dismiss:(fun _ -> close_video_fullscreen ())
             [ native_media_controls base
-                (Lui_elements.row ~gap:video_controls_gap
+                (Lui_elements.row ~gap:Media_bar.controls_gap
                    [ mute; volume; speed
                    ; video_fullscreen_button ~exit:true close_video_fullscreen ]) ]))
     in
@@ -694,8 +713,7 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
   let has_fullscreen =
     is_video && has_native_controls && Platform.is_mac () && local_media_source source
   in
-  (* Keep the seek track usable on narrow, resized attachments. *)
-  let volume_in_bar = has_fullscreen && media_width b is_video >= 272 in
+  let volume_in_bar = has_fullscreen && Media_bar.volume_fits (media_width b is_video) in
   let local_webview = using_local_webview || local_webm in
   let webkit_controls = webkit_audio || webkit_video in
   let webkit_video_mute = webkit_video && not using_fallback in
@@ -856,7 +874,7 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
               open_video_fullscreen ~id:(live_media_node ()) ~source ~label ~mute:button ~volume ~speed)
         in
         let controls_row =
-          Lui_elements.row ~gap:video_controls_gap
+          Lui_elements.row ~gap:Media_bar.controls_gap
             (if volume_in_bar then [ button; volume; speed; fullscreen ]
              else [ button; speed; fullscreen ])
         in
