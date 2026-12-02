@@ -33,6 +33,12 @@ through the existing explicit navigation path, clamped to `pageCount`.
 Clicking the drawn PDF surface clears focus from the page input so PDF
 keyboard shortcuts are available again.
 
+Native PDF text selection reads the range between drag endpoints in document
+order, including when the drag is reversed. Copy text and Command+C on macOS
+or Ctrl+C on Linux and Windows copy the same selection while the menu is
+open. A drag between two visible pages offers Copy text. Annotation
+positions continue to be stored per page.
+
 Settings opens the shared metadata dialog through `pdf-metadata`. The `rows`
 array contains the PDF format version, catalog language, and available Info
 values from the native PDF backend (PDFKit or PDFium). The native dialog and

@@ -304,6 +304,25 @@ static int pdfium_push_rect(pdfium_norm_rect **rects, size_t *cap, size_t *len, 
   (*rects)[(*len)++] = r;
   return 1;
 }
+
+typedef struct {
+  double x, y;
+  double line_distance, char_distance;
+  int index;
+} pdfium_text_caret;
+
+static void pdfium_nearest_caret(pdfium_text_caret *caret, pdfium_norm_rect r,
+    int index, int end_index) {
+  double line_distance = fmax(0, fmax(r.y1 - caret->y, caret->y - r.y2));
+  double middle = (r.x1 + r.x2) / 2;
+  double char_distance = fabs(caret->x - middle);
+  if (line_distance < caret->line_distance ||
+      (line_distance == caret->line_distance && char_distance < caret->char_distance)) {
+    caret->line_distance = line_distance;
+    caret->char_distance = char_distance;
+    caret->index = caret->x < middle ? index : end_index;
+  }
+}
 #endif
 
 CAMLprim value logseq_pdf_open(value path_v, value password_v) {
@@ -534,59 +553,76 @@ CAMLprim value logseq_pdf_selection_json(value doc_v, value page_v,
   if (!page) caml_invalid_argument("PDF page is unavailable");
   double x1 = Double_val(x1_v), y1 = Double_val(y1_v);
   double x2 = Double_val(x2_v), y2 = Double_val(y2_v);
-  double sx1 = x1 < x2 ? x1 : x2, sx2 = x1 > x2 ? x1 : x2;
-  double sy1 = y1 < y2 ? y1 : y2, sy2 = y1 > y2 ? y1 : y2;
   void *textpage = pdfium.text_load(page);
   if (!textpage) {
     pdfium.close_page(page);
     caml_failwith("PDF text page is unavailable");
   }
   int count = pdfium.text_count(textpage);
-  size_t cap = 4096 + (size_t)(count > 0 ? count * 6 : 0);
+  pdfium_text_caret a = {x1, y1, INFINITY, INFINITY, 0};
+  pdfium_text_caret b = {x2, y2, INFINITY, INFINITY, 0};
+  /* Resolve both drag endpoints to carets, then read the contiguous range
+     in PDFium's text order. The drag rectangle is not a text filter. */
+  for (int i = 0; i < count; i++) {
+    unsigned int u = pdfium.text_unicode(textpage, i);
+    if (!u || u == '\r' || u == '\n' || (u >= 0xdc00 && u < 0xe000)) continue;
+    pdfium_rectf box;
+    pdfium_norm_rect r;
+    if (!pdfium.text_loose_char_box(textpage, i, &box) ||
+        !pdfium_char_rect(page, &box, &r) || r.x2 <= r.x1 || r.y2 <= r.y1) continue;
+    int next = i + 1;
+    if (u >= 0xd800 && u < 0xdc00 && next < count) {
+      unsigned int low = pdfium.text_unicode(textpage, next);
+      if (low >= 0xdc00 && low < 0xe000) next++;
+    }
+    pdfium_nearest_caret(&a, r, i, next);
+    pdfium_nearest_caret(&b, r, i, next);
+  }
+  int start = a.index < b.index ? a.index : b.index;
+  int end = a.index > b.index ? a.index : b.index;
+  size_t cap = 4096 + (size_t)(end - start) * 6;
   char *text = (char *)calloc(cap, 1);
   char *cur = text;
   size_t rem = cap;
   size_t rects_cap = 16, rects_len = 0;
   pdfium_norm_rect *rects = (pdfium_norm_rect *)malloc(rects_cap * sizeof(*rects));
   pdfium_norm_rect line = {0, 0, 0, 0};
-  int selected = 0, in_line = 0, pending_space = 0, line_break = 0, oom = !text || !rects;
-  for (int i = 0; i < count && !oom; i++) {
+  int line_has_rect = 0, pending_space = 0, line_break = 0, oom = !text || !rects;
+  for (int i = start; i < end && !oom; i++) {
     unsigned int u = pdfium.text_unicode(textpage, i);
     if (u >= 0xd800 && u < 0xdc00 && i + 1 < count) {
       unsigned int low = pdfium.text_unicode(textpage, i + 1);
       if (low >= 0xdc00 && low < 0xe000) u = 0x10000 + ((u - 0xd800) << 10) + (low - 0xdc00);
     }
-    if (u >= 0xdc00 && u < 0xe000) continue;
+    if (!u || (u >= 0xdc00 && u < 0xe000)) continue;
     /* PDFium emits generated CR/LF between text lines it detects. */
     if (u == '\r' || u == '\n') {
-      if (in_line) line_break = 1;
+      if (cur != text) line_break = 1;
       continue;
     }
-    pdfium_rectf box;
-    pdfium_norm_rect r = {0, 0, 0, 0};
-    int has_box = pdfium.text_loose_char_box(textpage, i, &box) &&
-        pdfium_char_rect(page, &box, &r) && r.x2 > r.x1 && r.y2 > r.y1;
     if (u == ' ' || u == 0xa0) {
-      if (in_line) pending_space = 1;
+      if (cur != text) pending_space = 1;
       continue;
     }
-    if (!has_box) continue;
-    if (r.x2 < sx1 || r.x1 > sx2 || r.y2 < sy1 || r.y1 > sy2) continue;
     if (line_break) {
-      if (!pdfium_push_rect(&rects, &rects_cap, &rects_len, line)) { oom = 1; break; }
+      if (line_has_rect && !pdfium_push_rect(&rects, &rects_cap, &rects_len, line)) { oom = 1; break; }
       if (rem > 2) { *cur++ = '\n'; rem--; *cur = 0; }
-      in_line = 0;
+      line_has_rect = 0;
       line_break = 0;
       pending_space = 0;
     }
     if (pending_space && rem > 2) { *cur++ = ' '; rem--; *cur = 0; }
     pending_space = 0;
     pdfium_utf8_append(&cur, &rem, u);
-    if (!in_line) { line = r; in_line = 1; }
-    else pdfium_union_rect(&line, &r);
-    selected++;
+    pdfium_rectf box;
+    pdfium_norm_rect r;
+    if (pdfium.text_loose_char_box(textpage, i, &box) &&
+        pdfium_char_rect(page, &box, &r) && r.x2 > r.x1 && r.y2 > r.y1) {
+      if (line_has_rect) pdfium_union_rect(&line, &r);
+      else { line = r; line_has_rect = 1; }
+    }
   }
-  if (!oom && in_line && !pdfium_push_rect(&rects, &rects_cap, &rects_len, line)) oom = 1;
+  if (!oom && line_has_rect && !pdfium_push_rect(&rects, &rects_cap, &rects_len, line)) oom = 1;
   char *json = NULL;
   size_t json_cap = 0;
   if (!oom) {
@@ -604,7 +640,7 @@ CAMLprim value logseq_pdf_selection_json(value doc_v, value page_v,
   cur = json; rem = json_cap;
   cur += snprintf(cur, rem, "{\"text\":\""); rem = json_cap - (cur - json);
   json_escape_append(&cur, &rem, text);
-  if (selected) {
+  if (rects_len > 0) {
     pdfium_norm_rect b = rects[0];
     for (size_t k = 1; k < rects_len; k++) pdfium_union_rect(&b, &rects[k]);
     cur += snprintf(cur, rem,
@@ -634,20 +670,13 @@ CAMLprim value logseq_pdf_selection_json(value doc_v, value page_v,
   id page = pdf_page(doc, Long_val(page_v));
   host_rect_t crop = pdf_rect1long(page, "boundsForBox:", 1);
   double pw = crop.size.width, ph = crop.size.height;
-  double x1 = Double_val(x1_v) * pw;
-  double y1 = Double_val(y1_v) * ph;
-  double x2 = Double_val(x2_v) * pw;
-  double y2 = Double_val(y2_v) * ph;
   /* UI coordinates are top-left; PDF crop coordinates are bottom-left. */
-  host_rect_t rect;
-  rect.origin.x = crop.origin.x + (x1 < x2 ? x1 : x2);
-  rect.origin.y = crop.origin.y + ph - (y1 > y2 ? y1 : y2);
-  rect.size.width = x1 > x2 ? x1 - x2 : x2 - x1;
-  rect.size.height = y1 > y2 ? y1 - y2 : y2 - y1;
-  if (rect.size.width < 1) rect.size.width = 1;
-  if (rect.size.height < 1) rect.size.height = 1;
-  id selection = ((id (*)(id, SEL, host_rect_t))objc_msgSend)(
-      page, pdf_sel("selectionForRect:"), rect);
+  host_point_t start = {crop.origin.x + Double_val(x1_v) * pw,
+                        crop.origin.y + (1 - Double_val(y1_v)) * ph};
+  host_point_t end = {crop.origin.x + Double_val(x2_v) * pw,
+                      crop.origin.y + (1 - Double_val(y2_v)) * ph};
+  id selection = ((id (*)(id, SEL, host_point_t, host_point_t))objc_msgSend)(
+      page, pdf_sel("selectionFromPoint:toPoint:"), start, end);
   const char *text = "";
   id lines = nil;
   if (selection) {

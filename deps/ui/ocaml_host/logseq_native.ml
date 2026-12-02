@@ -2364,9 +2364,21 @@ let () =
     | _ -> None
   in
   let handle_input input =
+    let invalidate_component_paint () =
+      match !host_cell with
+      | Some host -> Lui_host.invalidate_paint host; host_req_repaint := true
+      | None -> ()
+    in
     (match input with
      | Input.Button_down (_, _, Input.Left, _, _) ->
          Native_embed.with_entry_lock Editor_keys.cancel_pending_vertical
+     | _ -> ());
+    (match input with
+     | Input.Button_down (x, y, (Input.Left | Input.Right), _, _) ->
+         let dismissed = Host_pdf_viewer.dismiss_menus_outside ~hit_path:(fun () ->
+           hit_path ~spatial:(spatial_index ()) store rects
+             ~x:(x *. !scale_cell) ~y:(y *. !scale_cell)) in
+         if dismissed then invalidate_component_paint ()
      | _ -> ());
     let editor_actions=match input with
       | Input.Move _ when Option.is_none editor_pointer.drag -> None
@@ -2410,9 +2422,7 @@ let () =
       in
       if pdf_owned then begin
         component_input := true;
-        (match !host_cell with
-         | Some host -> Lui_host.invalidate_paint host; host_req_repaint := true
-         | None -> ());
+        invalidate_component_paint ();
         match input with
         | Input.Button_down (_, _, (Input.Left | Input.Right), _, _)
           when not media_owned

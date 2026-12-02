@@ -792,15 +792,13 @@ let menu_row_h ctx = 26. *. ctx.Lui_paint.scale
 let color_actions = [ "yellow"; "red"; "green"; "blue"; "purple" ]
 
 let menu_actions menu =
-  let rest =
-    if menu.pending_text <> None then [ "copy-text" ]
-    else if menu.pending_area <> None then []
-    else
-      [ "copy"; "open" ]
-      @ (if menu.copy_text = None then [] else [ "copy-text" ])
-      @ [ "delete" ]
-  in
-  color_actions @ rest
+  if menu.pending_text <> None then color_actions @ [ "copy-text" ]
+  else if menu.pending_area <> None then color_actions
+  else if menu.hl_id = "" then [ "copy-text" ]
+  else
+    color_actions @ [ "copy"; "open" ]
+    @ (if menu.copy_text = None then [] else [ "copy-text" ])
+    @ [ "delete" ]
 
 let menu_label attrs action =
   match action with
@@ -2016,12 +2014,9 @@ let run_menu_action store node_id action ?menu hl_id =
   | "open" -> emit_hl store node_id "pdf-hl-link" hl_id []
   | "copy-text" ->
       let text =
-        match pending_text with
-        | Some payload -> payload_text payload
-        | None -> (
-            match attrs_of store node_id with
-            | Some attrs -> highlight_text attrs hl_id
-            | None -> None)
+        match menu with
+        | Some menu -> menu.copy_text
+        | None -> Option.bind (attrs_of store node_id) (fun attrs -> highlight_text attrs hl_id)
       in
       Option.iter (fun text -> ignore (Host_platform.Shell.clipboard_write text)) text
   | "delete" -> emit_hl store node_id "pdf-hl-del" hl_id []
@@ -2094,28 +2089,47 @@ let scale_position_fields page fields =
   | Some (`List rects) -> replace "rects" (`List (List.map (scale_position_rect page) rects)) fields
   | _ -> fields
 
+let selection_fields attrs page_number (x0, y0) (x1, y1) =
+  match json_parse (Host_pdf.selection_json attrs.path page_number x0 y0 x1 y1) with
+  | Some (`Assoc fields) -> fields
+  | _ -> []
+
+let selection_text fields =
+  match List.assoc_opt "text" fields with
+  | Some (`String text) -> text
+  | _ -> ""
+
 let selection_payload attrs page_number page x0 y0 x1 y1 =
-  let nx0, ny0 = pdf_point page ~x:x0 ~y:y0 in
-  let nx1, ny1 = pdf_point page ~x:x1 ~y:y1 in
   try
-    let json = Host_pdf.selection_json attrs.path page_number nx0 ny0 nx1 ny1 in
-    match json_parse json with
-    | Some (`Assoc fields) ->
-        let text =
-          match List.assoc_opt "text" fields with
-          | Some (`String value) -> value
-          | _ -> ""
-        in
-        if String.trim text = "" then None
-        else
-          let additions =
-            [ ("id", `String (Host.random_uuid ()));
-              ("page", `Int page_number);
-              ("color", `String attrs.last_color) ]
-          in
-          let cleaned = List.filter (fun (key, _) -> not (List.mem key [ "id"; "page"; "color" ])) fields in
-          Some (Yojson.Safe.to_string (`Assoc (additions @ scale_position_fields page cleaned)))
-    | _ -> None
+    let fields = selection_fields attrs page_number
+        (pdf_point page ~x:x0 ~y:y0) (pdf_point page ~x:x1 ~y:y1) in
+    let text = Pdf_selection_text.normalize (selection_text fields) in
+    if String.trim text = "" then None
+    else
+      let fields = List.filter (fun (key, _) -> key <> "text") fields in
+      Some (Yojson.Safe.to_string (`Assoc
+        ([ "id", `String (Host.random_uuid ());
+           "page", `Int page_number;
+           "color", `String attrs.last_color;
+           "text", `String text ] @ scale_position_fields page fields)))
+  with _ -> None
+
+let cross_page_selection attrs (page0, point0) (page1, point1) =
+  let (first, start), (last, finish) =
+    if page0 < page1 then (page0, point0), (page1, point1)
+    else (page1, point1), (page0, point0)
+  in
+  try
+    let fragments = List.init (last - first + 1) (fun index ->
+      let page = first + index in
+      let from_ = if page = first then start else (0., 0.) in
+      let to_ = if page = last then finish else (1., 1.) in
+      selection_text (selection_fields attrs page from_ to_)) in
+    let text =
+      fragments |> List.filter (fun text -> String.trim text <> "")
+      |> String.concat "\n" |> Pdf_selection_text.normalize
+    in
+    if String.trim text = "" then None else Some text
   with _ -> None
 
 let base64_encode input =
@@ -2276,6 +2290,19 @@ let handle_key store ~scale ~rect_of ~focused input =
         emit_fields id attrs "pdf-find-previous" [];
         Some ())
   | Lui_window.Input.Key_down (Lui_window.Input.Other scancode, mods, false)
+    when Lui_window.Input.char_of_scancode scancode = Some 'c'
+         && not (mods.shift || mods.alt)
+         && (if Host_platform.is_macos then mods.meta && not mods.ctrl
+             else mods.ctrl && not mods.meta) ->
+      handle (fun id _ ->
+        let state = Hashtbl.find states id in
+        match state.menu with
+        | Some ({ node; copy_text = Some _; _ } as menu) when node = id ->
+            state.menu <- None;
+            run_menu_action store id "copy-text" ~menu menu.hl_id;
+            Some ()
+        | _ -> None)
+  | Lui_window.Input.Key_down (Lui_window.Input.Other scancode, mods, false)
     when Lui_window.Input.char_of_scancode scancode = Some 'f'
          && mods.alt && not (mods.ctrl || mods.shift || mods.meta)
          && (in_panel || not (Lui_text_input.editable store focused)) ->
@@ -2284,6 +2311,16 @@ let handle_key store ~scale ~rect_of ~focused input =
         toggle_panel id attrs (pdf_context scale frame) frame "search";
         Some ())
   | _ -> false
+
+let dismiss_menus_outside ~hit_path =
+  let path = lazy (hit_path ()) in
+  let dismissed = ref false in
+  Hashtbl.iter (fun id state ->
+    if Option.is_some state.menu && not (List.mem id (Lazy.force path)) then begin
+      state.menu <- None;
+      dismissed := true
+    end) states;
+  !dismissed
 
 let handle_input store ~scale ~rect_of ~hit_path input =
   let find_pdf x y =
@@ -2459,7 +2496,8 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                        | Some ("prev", _) when current_page > 1 ->
                            emit_fields id attrs "pdf-page" [ "page", `Int (current_page - 1) ]
                        | _ -> ())
-                   else
+                   else begin
+                     state.menu <- None;
                      match page_at state attrs geom drag.x0 drag.y0 with
                      | None -> ()
                      | Some (page_number, page) ->
@@ -2501,15 +2539,22 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                              )
                          | None -> ()
                        end else if attrs.automenu then begin
-                         match selection_payload attrs page_number page drag.x0 drag.y0 dx dy with
-                         | Some payload ->
-                             state.menu <-
-                               Some
-                                 { node = id; hl_id = ""; copy_text = payload_text payload;
-                                   pending_text = Some payload; pending_area = None;
-                                   menu_x = dx; menu_y = dy }
-                         | None -> ()
-                       end)
+                         let pending_text, copy_text =
+                           match page_at state attrs geom dx dy with
+                           | Some (end_number, end_page) when end_number <> page_number ->
+                               let start = pdf_point page ~x:drag.x0 ~y:drag.y0 in
+                               let finish = pdf_point end_page ~x:dx ~y:dy in
+                               None, cross_page_selection attrs (page_number, start) (end_number, finish)
+                           | _ ->
+                               let payload = selection_payload attrs page_number page drag.x0 drag.y0 dx dy in
+                               payload, Option.bind payload payload_text
+                         in
+                         Option.iter (fun text ->
+                           state.menu <- Some
+                             { node = id; hl_id = ""; copy_text = Some text; pending_text;
+                               pending_area = None; menu_x = dx; menu_y = dy }) copy_text
+                       end
+                   end)
           )
         states;
       !result)
