@@ -1,5 +1,12 @@
 # Plugin API Migrations
 
+## macOS native Settings shortcut
+
+On the macOS SDL host, Command+Comma opens Settings through the application
+menu. When SDL also delivers the same keystroke to Logseq's keymap, the
+Settings shortcut processes it once. For example, Command+Comma leaves
+Settings open whether it was closed or already on screen.
+
 ## Linux native system appearance
 
 On the Linux SDL host, System mode follows the desktop color scheme on
