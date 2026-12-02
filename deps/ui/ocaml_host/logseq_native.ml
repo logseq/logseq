@@ -3545,7 +3545,8 @@ let () =
           Native_embed.keyboard_event target (dom_payload target fields) values in
         apply_patches patches;
         if before_default then on_component_input ();
-        windows_clipboard_insert && prevented
+        (* A Windows key binding can cancel the default paste on keydown. *)
+        Sys.win32 && prevented && (windows_clipboard_insert || clipboard_action = Some `Paste)
       end
       else if before_default || check_clipboard_keydown || activate_external_link
               || windows_shift_delete then begin
