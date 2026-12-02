@@ -18,10 +18,11 @@ module Preview_rows = Map.Make (String)
 
 (* -- autocomplete item ----------------------------------------------- *)
 
-(* cljs svg/help-circle used inside the Query item's doc tooltip *)
-let help_circle_svg : t =
-  icon ~key:"hc" ~name:(Icons.name_ref "help-circle") ~point_size:16
-    ~style_class:"icon" []
+(* The Query item's help glyph uses the menu foreground at 30% opacity. *)
+let ac_help_el : t =
+  box ~key:"help" ~style_class:"ls-ac-help" ~shrink:0. ~opacity:0.3
+    [ icon ~key:"hc" ~name:(Icons.name_ref "help-circle") ~point_size:16
+        ~style_class:"icon" [] ]
 ;;
 
 (* cljs search-handler/highlight-exact-query: a whole-word hit renders
@@ -160,14 +161,14 @@ let ac_node_label_el (v : S.view) (it : S.ac_item) : t =
    bare text) [+ small>help-circle tooltip trigger] *)
 let ac_label_el ~chosen (v : S.view) (it : S.ac_item) : t =
   if it.S.ai_node then ac_node_label_el v it
-  else
-  let txt =
-    match it.S.ai_info with
-    | Some info -> it.S.ai_label ^ {js| — |js} ^ info
-    | None -> it.S.ai_label
-  in
-  box ~key:"lbl"
-    ((match it.S.ai_icon with
+  else (
+    let txt =
+      match it.S.ai_info with
+      | Some info -> it.S.ai_label ^ {js| — |js} ^ info
+      | None -> it.S.ai_label
+    in
+    let label =
+      match it.S.ai_icon with
       | Some ic ->
           let glyph = icon ~key:"icn" ~name:(Icons.name_ref ic) ~point_size:18
               ~style_class:"ui__icon" [] in
@@ -183,14 +184,17 @@ let ac_label_el ~chosen (v : S.view) (it : S.ac_item) : t =
                 , Some Menu_item.menu_link_foreground )
             | _ -> glyph, None
           in
-          [ row ~key:"ic" ~style_class:"ls-ac-ic" ~cross:`center ~gap:4
-              ~min_width:0 ?foreground
-              [ glyph; text ~key:"s" ~value:txt [] ] ]
+          row ~key:"ic" ~style_class:"ls-ac-ic" ~cross:`center ~gap:4
+            ~min_width:0 ?foreground
+            [ glyph; text ~key:"s" ~value:txt [] ]
       (* no-icon commands render the label as a bare text node *)
-      | None -> [ text ~key:"t" ~value:txt [] ])
-    @ if it.S.ai_help then
-        [ box ~key:"help" [ help_circle_svg ] ]
-      else [])
+      | None -> text ~key:"t" ~value:txt []
+    in
+    if it.S.ai_help then
+      row ~key:"lbl" ~main:`space_between ~cross:`center ~min_width:0
+        ~foreground:Menu_item.menu_link_foreground [ label; ac_help_el ]
+    else
+      box ~key:"lbl" [ label ])
 ;;
 
 let ac_item_el ~key (st : S.t) (item_sig : S.ac_item Signal.signal) : t =
