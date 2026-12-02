@@ -18,6 +18,8 @@ dialog as focused. In Settings, the first Tab then moves focus to General
 in the usual keyboard order.
 The Sync Server URL and Publish Server URL dialogs expose their translated
 headings as accessible names through the shared dialog label property.
+When Settings is opened from the More menu, closing Settings restores
+keyboard and AT-SPI focus to the More button while it is available.
 
 ## macOS modal accessibility
 
