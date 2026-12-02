@@ -174,6 +174,12 @@ let custom_icons : (string * string) list =
        5.54515)\" rx=\"2.95326\" ry=\"3.37606\"/><ellipse \
        transform=\"matrix(0.987073 0.160274 -0.239143 0.970984 13.0843 \
        14.72)\" rx=\"7.78547\" ry=\"6.13006\"/></svg>" )
+  ; (* The Query command uses the help-circle drawing from components/svg.cljs. *)
+    ( "query-help"
+    , svg_of_children ~size:16. "query-help"
+        [ "circle", [ "cx", "12"; "cy", "12"; "r", "9" ]
+        ; "line", [ "x1", "12"; "y1", "17"; "x2", "12"; "y2", "17.01" ]
+        ; "path", [ "d", "M12 13.5a1.5 1.5 0 0 1 1 -1.5a2.6 2.6 0 1 0 -3 -4" ] ] )
   ; slash_icon "block-embed"
       [ "M22 10H13V14H22M7 12C7 12.5523 6.55228 13 6 13C5.44772 13 5 12.5523 5 12C5 11.4477 5.44772 11 6 11C6.55228 11 7 11.4477 7 12ZM7 20H17C20.3137 20 23 17.3137 23 14V10C23 6.68629 20.3137 4 17 4H7C3.68629 4 1 6.68629 1 10V14C1 17.3137 3.68629 20 7 20Z" ]
   ; slash_icon "calendar-dots"

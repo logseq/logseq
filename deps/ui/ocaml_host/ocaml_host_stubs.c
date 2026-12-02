@@ -2078,11 +2078,17 @@ CAMLprim value logseq_native_software_begin(value id_v, value dimensions) {
     logseq_set_window_data(window, logseq_software_key, surface);
   }
   if (surface->w != w || surface->h != h || surface->rows != rows) {
+    int count = (h + rows - 1) / rows;
+    LogseqSoftwareBand *bands = calloc(count, sizeof(*bands));
+    if (!bands) caml_raise_out_of_memory();
+    /* Layer ordering during resize must also be free of implicit actions. */
+    Class transaction = objc_getClass("CATransaction");
+    ((void (*)(Class, SEL))objc_msgSend)(transaction, sel_registerName("begin"));
+    ((void (*)(Class, SEL, int))objc_msgSend)(transaction, sel_registerName("setDisableActions:"), 1);
     logseq_software_clear(surface);
     surface->w = w; surface->h = h; surface->rows = rows;
-    surface->count = (h + rows - 1) / rows;
-    surface->bands = calloc(surface->count, sizeof(LogseqSoftwareBand));
-    if (!surface->bands) caml_raise_out_of_memory();
+    surface->count = count;
+    surface->bands = bands;
     id root = ((id (*)(id, SEL))objc_msgSend)(surface->view, sel_registerName("layer"));
     for (int i=0; i<surface->count; i++) {
       for (int part=0; part<5; part++) {
@@ -2091,6 +2097,7 @@ CAMLprim value logseq_native_software_begin(value id_v, value dimensions) {
         surface->bands[i].layers[part] = layer;
       }
     }
+    ((void (*)(Class, SEL))objc_msgSend)(transaction, sel_registerName("commit"));
   }
   objc_autoreleasePoolPop(pool);
   CAMLreturn(Val_unit);
@@ -5872,6 +5879,103 @@ CAMLprim value logseq_native_open_confirmed_clipboard_file(value path_v) {
   CAMLreturn(result);
 #endif
   CAMLreturn(Val_none);
+}
+
+CAMLprim value logseq_native_wayland_video(value unit) {
+  (void)unit;
+  const char *driver = SDL_GetCurrentVideoDriver();
+  return Val_bool(driver && strcmp(driver, "wayland") == 0);
+}
+
+#ifdef __linux__
+CAMLprim value logseq_native_clipboard_read_text_sdl(value unit) {
+  CAMLparam1(unit);
+  CAMLlocal1(text_v);
+  if (!SDL_HasClipboardText()) CAMLreturn(Val_none);
+  char *text = SDL_GetClipboardText();
+  if (!text) CAMLreturn(Val_none);
+  text_v = caml_copy_string(text);
+  SDL_free(text);
+  CAMLreturn(caml_alloc_some(text_v));
+}
+
+CAMLprim value logseq_native_clipboard_write_text_sdl(value text_v) {
+  return Val_bool(SDL_SetClipboardText(String_val(text_v)));
+}
+
+static const char *const logseq_block_clipboard_mimes[] = {
+  "text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "text/html",
+  "application/logseq"
+};
+static const size_t logseq_block_clipboard_mime_items[] = {0, 0, 0, 1, 2};
+
+typedef struct {
+  bool *cancelled;
+  size_t offsets[4];
+  char data[];
+} logseq_block_clipboard;
+
+static const void *SDLCALL logseq_block_clipboard_data(void *userdata,
+    const char *mime, size_t *size) {
+  const logseq_block_clipboard *payload = userdata;
+  for (size_t i = 0; i < SDL_arraysize(logseq_block_clipboard_mimes); ++i) {
+    if (strcmp(mime, logseq_block_clipboard_mimes[i]) == 0) {
+      size_t item = logseq_block_clipboard_mime_items[i];
+      *size = payload->offsets[item + 1] - payload->offsets[item];
+      return payload->data + payload->offsets[item];
+    }
+  }
+  *size = 0;
+  return NULL;
+}
+
+static void SDLCALL logseq_block_clipboard_cleanup(void *userdata) {
+  logseq_block_clipboard *payload = userdata;
+  if (payload->cancelled) *payload->cancelled = true;
+  free(payload);
+}
+#endif
+
+CAMLprim value logseq_native_clipboard_write_blocks_sdl(value text_v,
+    value html_v, value logseq_v, value require_rich_v) {
+#ifdef __linux__
+  CAMLparam4(text_v, html_v, logseq_v, require_rich_v);
+  bool require_rich = Bool_val(require_rich_v);
+  SDL_Window *window = require_rich ? SDL_GetKeyboardFocus() : NULL;
+  if (require_rich && !window) CAMLreturn(Val_false);
+  const value items[] = {text_v, html_v, logseq_v};
+  size_t offsets[4] = {0};
+  for (size_t i = 0; i < SDL_arraysize(items); ++i) {
+    size_t size = caml_string_length(items[i]);
+    if (size >= INT_MAX || size > SIZE_MAX - sizeof(logseq_block_clipboard) - offsets[i])
+      CAMLreturn(Val_false);
+    offsets[i + 1] = offsets[i] + size;
+  }
+  logseq_block_clipboard *payload = malloc(sizeof(*payload) + offsets[3]);
+  if (!payload) caml_raise_out_of_memory();
+  bool cancelled = false;
+  payload->cancelled = require_rich ? &cancelled : NULL;
+  memcpy(payload->offsets, offsets, sizeof(offsets));
+  for (size_t i = 0; i < SDL_arraysize(items); ++i)
+    memcpy(payload->data + offsets[i], String_val(items[i]),
+           offsets[i + 1] - offsets[i]);
+  bool offered = SDL_SetClipboardData(logseq_block_clipboard_data,
+    logseq_block_clipboard_cleanup, payload, logseq_block_clipboard_mimes,
+    SDL_arraysize(logseq_block_clipboard_mimes));
+  /* Wayland window sync round-trips the SDL connection. Let the initial
+     offer, SDL's source check, and any resulting cancellation arrive before
+     acknowledging a rich write that may be followed by deleting cut blocks. */
+  if (offered && require_rich)
+    offered = SDL_SyncWindow(window) && SDL_SyncWindow(window) && SDL_SyncWindow(window);
+  if (require_rich && !cancelled) payload->cancelled = NULL;
+  CAMLreturn(Val_bool(offered && !cancelled));
+#else
+  (void)text_v;
+  (void)html_v;
+  (void)logseq_v;
+  (void)require_rich_v;
+  return Val_false;
+#endif
 }
 
 CAMLprim value logseq_native_clipboard_read_sdl(value mime_v) {

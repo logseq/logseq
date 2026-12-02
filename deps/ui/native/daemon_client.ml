@@ -137,6 +137,10 @@ let graph_name repo =
 
 let encode_graph repo = Graph_dir.encode_graph_dir_name (graph_name repo)
 
+let open_graph_folder repo =
+  let dir = Filename.concat (graphs_dir ()) (encode_graph repo) in
+  Host.open_url (Platform_native.resource_url dir)
+
 let sha256_hex s =
   Digestif.SHA256.(to_hex (digest_string s))
 
@@ -935,6 +939,39 @@ let graph_db_exists repo =
   Filename.concat (Filename.concat (graphs_dir ()) (encode_graph repo)) "db.sqlite"
   |> Sys.file_exists
 
+let import_db_binary t repo args =
+  if Hashtbl.mem t.opening repo || Hashtbl.mem t.importing repo || graph_db_exists repo then
+    Js.Promise.reject (Failure ("Import target is already in use: " ^ repo))
+  else begin
+    let background = Wire.Map [Wire.kw "background?", Wire.Bool true] in
+    (* Keep the current graph's worker attached until the imported graph opens. *)
+    Hashtbl.add t.importing repo None;
+    (let* base = runtime_base repo background in
+     if graph_db_exists repo then failwith ("Import target is already in use: " ^ repo);
+     Hashtbl.replace t.importing repo (Some base);
+     let* result = post_invoke base "thread-api/import-db-binary" args in
+     (match result with
+      | Wire.Tagged (("error" | "js/Error"), _) -> failwith "Could not import SQLite"
+      | _ -> ());
+     Hashtbl.remove t.importing repo;
+     Js.Promise.resolve result)
+    |> Js.Promise.catch (fun error ->
+           let* () =
+             match Hashtbl.find t.importing repo with
+             | None -> Js.Promise.resolve ()
+             | Some base ->
+                 (let* _ = post_invoke base "thread-api/unsafe-unlink-db"
+                     [Wire.String repo; background] in
+                  Js.Promise.resolve ())
+                 |> Js.Promise.catch (fun cleanup_error ->
+                        prerr_endline ("[daemon] SQLite import cleanup failed: "
+                          ^ Printexc.to_string cleanup_error);
+                        Js.Promise.resolve ())
+           in
+           Hashtbl.remove t.importing repo;
+           Js.Promise.reject error)
+  end
+
 let shutdown_download_worker base exited =
   let complete, resolve, reject = Js.Promise.pending () in
   let host, port = host_port base in
@@ -1045,6 +1082,8 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
       download_remote_graph t repo [ target; uuid; e2ee ] app_state config
   | None, "thread-api/init", _ -> Js.Promise.resolve Wire.Nil
   | None, "thread-api/list-db", _ -> list_graphs t
+  | None, "thread-api/import-db-binary", [Wire.String repo; Wire.Binary _] ->
+      import_db_binary t repo args
   | None, "thread-api/create-or-open-db", Wire.String repo :: options :: _
     when Wire.get options "background?" = Some (Wire.Bool true) ->
         if Hashtbl.mem t.opening repo || Hashtbl.mem t.importing repo

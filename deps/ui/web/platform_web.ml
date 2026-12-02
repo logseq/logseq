@@ -217,7 +217,8 @@ let install ~request_flush ~dom ~timers ~files =
     ; clipboard =
         { copy = Platform.copy_to_clipboard
         ; write_text = (fun s -> task_of (Platform.clipboard_write_text s))
-        ; write_blocks = (fun data -> task_of (Platform.clipboard_write_blocks (promise_of data)))
+        ; write_blocks = (fun ~cut:_ data ->
+            task_of (Platform.clipboard_write_blocks (promise_of data)))
         ; read_blocks = (if Platform.supports_logseq_clipboard () then
             Some (fun () -> task_of (Platform.clipboard_read_blocks ()))
           else None)

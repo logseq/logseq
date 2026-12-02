@@ -150,6 +150,51 @@ let source_fence_at s i =
               if inline_span then None
               else Some { marker_end; body_start; body_end = n; stop = n; markdown }
 
+type footnote_definition =
+  { name : string
+  ; body : string
+  ; source_start : int
+  ; source_stop : int
+  }
+
+let footnote_parts source =
+  let definition line =
+    if not (starts_with line "[^") then None
+    else match String.index_from_opt line 2 ']' with
+      | Some stop when stop > 2 && stop + 1 < String.length line && line.[stop + 1] = ':' ->
+          Some (String.sub line 2 (stop - 2),
+                String.trim (String.sub line (stop + 2) (String.length line - stop - 2)))
+      | _ -> None in
+  let next offset line = offset + String.length line + 1 in
+  let rec continuation offset body = function
+    | line :: rest when starts_with line "    " ->
+        continuation (next offset line) (String.sub line 4 (String.length line - 4) :: body) rest
+    | line :: rest when starts_with line "\t" ->
+        continuation (next offset line) (String.sub line 1 (String.length line - 1) :: body) rest
+    | rest -> String.concat "\n" (List.rev body), offset, rest in
+  let rec trim_tail = function
+    | line :: rest when String.trim line = "" -> trim_tail rest
+    | lines -> lines in
+  let rec collect offset body definitions = function
+    | [] -> String.concat "\n" (List.rev (trim_tail body)), List.rev definitions
+    | line :: rest as lines ->
+        match source_fence_at source offset with
+        | Some fence -> copy_fence fence.stop offset body definitions lines
+        | None ->
+            let after_line = next offset line in
+            match definition line with
+            | Some (name, first) ->
+                let value, source_stop, rest = continuation after_line [first] rest in
+                let note = {name; body = value; source_start = offset; source_stop} in
+                collect source_stop body (note :: definitions) rest
+            | None -> collect after_line (line :: body) definitions rest
+  and copy_fence stop offset body definitions = function
+    | line :: rest when offset < stop ->
+        copy_fence stop (next offset line) (line :: body) definitions rest
+    | rest -> collect offset body definitions rest in
+  if not (String.contains source '^') || source_fence_at source 0 <> None then source, []
+  else collect 0 [] [] (String.split_on_char '\n' source)
+
 let replace_all s ~pat ~rep =
   let n = String.length s and m = String.length pat in
   if m = 0 then s

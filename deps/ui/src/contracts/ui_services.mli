@@ -100,7 +100,7 @@ type block_clipboard = { text : string; html : string; logseq : string }
 type clipboard = {
   copy : string -> unit;
   write_text : string -> unit Ui_task.t;
-  write_blocks : block_clipboard Ui_task.t -> unit Ui_task.t;
+  write_blocks : cut:bool -> block_clipboard Ui_task.t -> unit Ui_task.t;
   read_blocks : (unit -> string option Ui_task.t) option;
   read_text : unit -> string Ui_task.t;
 }
@@ -150,6 +150,7 @@ type timers = {
 
 type file = {
   file_name : string;
+  file_parent_name : string option;
   file_size : float;
   (* Inside the selected directory, '/'-separated, without the root name,
      absolute prefixes, empty segments, '.' or '..'. Single files use None. *)
@@ -393,7 +394,7 @@ val perf_mark : string -> unit
 val uri_encode_component : string -> string
 val clipboard_copy : string -> unit
 val clipboard_write_text : string -> unit Ui_task.t
-val clipboard_write_blocks : block_clipboard Ui_task.t -> unit Ui_task.t
+val clipboard_write_blocks : cut:bool -> block_clipboard Ui_task.t -> unit Ui_task.t
 val clipboard_read_blocks : unit -> (unit -> string option Ui_task.t) option
 val clipboard_read_text : unit -> string Ui_task.t
 val session_get : string -> string option

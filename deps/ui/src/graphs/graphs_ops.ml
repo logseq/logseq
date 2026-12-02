@@ -8,6 +8,37 @@ module T = I18n
 (* The reducer owns local graph membership for views and operations. *)
 let repos () = (Runtime.model ()).Model.repos
 
+type transfer = Downloading of string | Uploading of string
+
+let active_transfer = ref None
+let transfer_state : transfer option Signal.state option ref = ref None
+
+let transfer_signal ~scheduler =
+  match !transfer_state with
+  | Some state -> Signal.value state
+  | None ->
+      let state = Signal.state scheduler !active_transfer in
+      transfer_state := Some state;
+      Signal.value state
+
+let set_transfer value =
+  active_transfer := value;
+  Option.iter (fun state -> Runtime.signal_set state value) !transfer_state
+
+let with_transfer transfer ~on_error run =
+  if Option.is_some !active_transfer then Js.Promise.resolve ()
+  else begin
+    set_transfer (Some transfer);
+    (let* () = Js.Promise.resolve () in
+     let* () = run () in
+     set_transfer None;
+     Js.Promise.resolve ())
+    |> Js.Promise.catch (fun error ->
+           set_transfer None;
+           on_error error;
+           Js.Promise.resolve ())
+  end
+
 (* cljs repo.cljs invalid-graph-name? reserved chars *)
 let reserved_characters () =
   [ '<', T.t "graph.validation/reserved-character-less-than"
@@ -214,16 +245,21 @@ let create_remote name e2ee =
    the same *)
 let download_remote ~name ~uuid ~e2ee =
   let repo = Graph.full_graph_name name in
-  let* ok = Editor_actions.after_pending_input (fun () ->
-      Rtc_ops.download repo uuid e2ee) in
-  if not ok then Js.Promise.resolve ()
-  else begin
-    add_repo repo;
-    let* _ = list_remote_graphs () in
-    let* () = navigate_journal repo in
-    Rtc_ops.start repo;
-    Js.Promise.resolve ()
-  end
+  with_transfer (Downloading uuid)
+    ~on_error:(fun error ->
+      Ui_services.log_error ("Graph download failed", error);
+      Toast.error (T.t "sync/download-error"))
+    (fun () ->
+      let* ok = Editor_actions.after_pending_input (fun () ->
+          Rtc_ops.download repo uuid e2ee) in
+      if not ok then Js.Promise.resolve ()
+      else begin
+        add_repo repo;
+        let* _ = list_remote_graphs () in
+        let* () = navigate_journal repo in
+        Rtc_ops.start repo;
+        Js.Promise.resolve ()
+      end)
 
 let remember_open repo =
   Graphs_meta.touch repo;
@@ -245,12 +281,12 @@ let delete_remote_http uuid =
                [| ("Authorization", "Bearer " ^ token) |])
           ()
       in
-      (let* _ =
+      (let* response =
          Fetch.fetchWithInit
            (Rtc_ops.http_base () ^ "/graphs/" ^ uuid)
            init
        in
-       Js.Promise.resolve true)
+       Js.Promise.resolve (Fetch.Response.ok response))
       |> Js.Promise.catch (fun e ->
              Ui_services.log_error ("remote graph delete failed", e);
              Js.Promise.resolve false)
@@ -297,9 +333,9 @@ let handle_local_graph_gone repo =
 
 let () = Runtime.local_graph_gone := handle_local_graph_gone
 
-let delete_graph repo ~remote =
+let delete_graph repo =
   Hashtbl.replace locally_deleting repo ();
-  let finish () =
+  let run =
     Editor_actions.after_pending_input (fun () ->
     let* ok =
       (let* w = Runtime.invoke2 "thread-api/unsafe-unlink-db" (Wire.String repo)
@@ -315,22 +351,6 @@ let delete_graph repo ~remote =
     if not ok then Js.Promise.resolve ()
     else finish_deleted_graph repo)
   in
-  let run =
-    if remote then
-      match
-        List.find_opt
-          (fun (n, _, _, _) -> n = short_name repo)
-          !remote_graphs
-      with
-      | Some (_, uuid, _, _) ->
-          let* remote_ok = delete_remote_http uuid in
-          if remote_ok then finish ()
-          else (
-            Toast.error (I18n.t "graph/delete-remote-server-error");
-            Js.Promise.resolve ())
-      | None -> finish ()
-    else finish ()
-  in
   (let* () = run in
    Hashtbl.remove locally_deleting repo;
    Js.Promise.resolve ())
@@ -339,15 +359,25 @@ let delete_graph repo ~remote =
          Ui_services.log_error ("delete graph failed", error);
          Js.Promise.resolve ())
 
-let ask_delete ~remote repo =
-  (* cljs delete-local-graph!/delete-remotely: confirm with
-     :title = confirm-desc, :description = delete-warning *)
+let ask_delete repo =
   Dialogs_state.ask
-    ~title:
-      (if remote then T.delete_remote_confirm (short_name repo)
-       else T.delete_local_confirm (short_name repo))
+    ~title:(T.delete_local_confirm (short_name repo))
     ~desc:(T.t "graph/delete-warning")
-    ~on_confirm:(fun () -> ignore (delete_graph repo ~remote))
+    ~on_confirm:(fun () -> ignore (delete_graph repo))
+    ()
+
+let ask_delete_remote ~name ~uuid ~refresh =
+  Dialogs_state.ask
+    ~title:(T.delete_remote_confirm name)
+    ~desc:(T.t "graph/delete-warning")
+    ~on_confirm:(fun () ->
+      ignore (let* deleted = delete_remote_http uuid in
+        if deleted then begin
+          if !Rtc_flows.db_rtc_uuid = Some uuid then Rtc_ops.stop ();
+          refresh ()
+        end
+        else Toast.error (T.t "graph/delete-remote-server-error");
+        Js.Promise.resolve ()))
     ()
 
 (* cljs sync.cljs <rtc-upload-graph!: sync-auth-state ->
@@ -355,26 +385,34 @@ let ask_delete ~remote repo =
    failures resolve as error transits — toast the known ones and skip
    list/start like the cljs rejected chain *)
 let upload repo =
-  let* () =
-    (* cljs <ensure-current-graph-for-upload! — switch first so the
-       upload binds the open repo *)
-    if (Runtime.model ()).Model.repo = Some repo then Js.Promise.resolve ()
-    else navigate_journal repo
-  in
-  let* _ = Rtc_ops.sync_app_state (Some repo) in
-  let* _ = Rtc_ops.set_sync_config () in
-  let* w =
-    Runtime.invoke1 "thread-api/db-sync-upload-graph" (Wire.String repo)
-  in
-  if Rtc_error.is_error w then begin
-    Rtc_error.report_outcome "upload-graph" w;
-    Js.Promise.resolve ()
-  end
-  else begin
-    let* _ = list_remote_graphs () in
-    Rtc_ops.start repo;
-    Js.Promise.resolve ()
-  end
+  with_transfer (Uploading repo)
+    ~on_error:(fun error ->
+      Ui_services.log_error ("Graph upload failed", error);
+      Toast.error (T.t "sync/something-wrong"))
+    (fun () ->
+      (* Switch first so the upload binds to the target graph's worker. *)
+      let* () =
+        if (Runtime.model ()).Model.repo = Some repo then Js.Promise.resolve ()
+        else navigate_journal repo
+      in
+      if (Runtime.model ()).Model.repo <> Some repo then
+        failwith "The graph selected for upload is no longer open";
+      let* _ = Rtc_ops.sync_app_state (Some repo) in
+      let* _ = Rtc_ops.set_sync_config () in
+      let* w =
+        Runtime.invoke1 "thread-api/db-sync-upload-graph" (Wire.String repo)
+      in
+      if Rtc_error.is_error w then begin
+        if not (Rtc_error.report w) then
+          failwith ("Graph upload failed: " ^ Transit.to_string w);
+        Js.Promise.resolve ()
+      end
+      else begin
+        let* _ = list_remote_graphs () in
+        Rtc_ops.start repo;
+        !on_repos_changed ();
+        Js.Promise.resolve ()
+      end)
 
 (* cljs repo.cljs upload-local-graph-with-confirm!: confirm dialog
    (content-only alert) then the upload chain *)

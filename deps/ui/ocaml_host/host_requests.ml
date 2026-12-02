@@ -434,7 +434,13 @@ let caret_rect_with_views e ctx views off =
     match surface with
     | None -> fragment_caret_rect e ctx off
     | Some surface ->
-    let offset=display_offset ctx surface index off in
+    (* A folded run's source edges are outside its padding. Its label
+       range is still used for selecting the visible text. *)
+    let offset =
+      if ctx.kinds.(index) = "a" then
+        let range = Hashtbl.find surface.Text_engine.surface_ranges ctx.nodes.(index) in
+        if off >= snd ctx.runs.(index) then range.flow_hi else range.flow_lo
+      else display_offset ctx surface index off in
     let caret=Lui_text.caret_rect surface.surface_layout offset in
     let scale=e.scale () in
     surface.surface_x+.caret.rx*.scale-.ctx.ox,
@@ -1186,7 +1192,7 @@ let ignored_import_dir path =
   in
   ignored_parts (String.split_on_char '/' path)
 
-let rec files_below root dir errors acc =
+let rec files_below ?(db_graph = false) root dir errors acc =
   let entries =
     try Sys.readdir dir
     with Sys_error _ ->
@@ -1204,10 +1210,12 @@ let rec files_below root dir errors acc =
         else
         try
           match (Unix.lstat path).Unix.st_kind with
-          | Unix.S_DIR -> files_below root path errors acc
+          | Unix.S_DIR when not db_graph || relative = "assets" ->
+            files_below ~db_graph root path errors acc
           | Unix.S_REG ->
-            let relative = root_relative root path name in
-            if ignored_import_file relative then acc
+            if (if db_graph then relative <> "db.sqlite"
+                  && not (String.starts_with ~prefix:"assets/" relative)
+                else ignored_import_file relative) then acc
             else `Assoc (file_json ~relative path) :: acc
           | _ -> acc
         with Unix.Unix_error _ ->
@@ -1502,6 +1510,10 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
         | Some accept -> accept_filters accept
         | None -> []
       in
+      (* A SQLite-only directory picker is the DB graph recovery picker.
+         Legacy file-graph import keeps its own directory filtering. *)
+      let db_graph = directory && filters = ["sqlite"] in
+      let db_backup = not directory && filters = ["sqlite"; "zip"] in
       let paths =
         Lui_shell.open_dialog ~dirs:directory ~files:(not directory)
           ~multi:multiple ~filters ()
@@ -1517,9 +1529,20 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
             `List
               (List.concat_map
                  (fun path ->
-                   if directory then List.rev (files_below path path errors [])
+                   if directory then List.rev (files_below ~db_graph path path errors [])
                    else
-                     try [ `Assoc (file_json path) ]
+                     try
+                       let primary = `Assoc (file_json path) in
+                       let parent = Filename.dirname path in
+                       let assets = Filename.concat parent "assets" in
+                       if db_backup && String.lowercase_ascii (Filename.extension path) = ".sqlite"
+                       then
+                         (match (Unix.lstat assets).Unix.st_kind with
+                          | Unix.S_DIR ->
+                              primary :: List.rev (files_below ~db_graph:true parent assets errors [])
+                          | _ -> [primary]
+                          | exception Unix.Unix_error (Unix.ENOENT, _, _) -> [primary])
+                       else [primary]
                      with Unix.Unix_error _ ->
                        errors := path :: !errors;
                        [])
@@ -1531,6 +1554,8 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
              (`Assoc
                 [ ("request", `Int request)
                 ; ("error", `String ("Unreadable import path: " ^ unreadable)) ])
+         | [] when db_graph && paths = None ->
+           reply "files-picked" (`Assoc [ ("request", `Int request); ("cancelled", `Bool true) ])
          | [] ->
            reply "files-picked"
              (`Assoc [ ("request", `Int request); ("files", files) ])))
@@ -1646,12 +1671,15 @@ let linux_clipboard_paths () =
         (clipboard_read_sdl "x-special/gnome-copied-files")
   | paths -> paths
 
-let linux_clipboard_image () =
+let clipboard_image () =
+  let formats =
+    if Sys.win32 then [ "image/png", "image.png" ]
+    else [ "image/png", "image.png"; "image/jpeg", "image.jpg"
+         ; "image/webp", "image.webp" ]
+  in
   List.find_map (fun (mime, name) ->
     Option.map (Ui_dom_native.clipboard_memory_file ~name ~mime)
-      (clipboard_read_sdl mime))
-    [ "image/png", "image.png"; "image/jpeg", "image.jpg"
-    ; "image/webp", "image.webp" ]
+      (clipboard_read_sdl mime)) formats
 
 external open_confirmed_clipboard_file : string -> Unix.file_descr option
   = "logseq_native_open_confirmed_clipboard_file"
@@ -1668,11 +1696,14 @@ let open_linux_picked_file path =
 external clipboard_write_png_call : string -> bool
   = "logseq_native_clipboard_write_png"
 
+external clipboard_write_blocks_sdl : string -> string -> string -> bool -> bool
+  = "logseq_native_clipboard_write_blocks_sdl"
+
 let clipboard_write payload =
   let invalid () = invalid_arg "Invalid native clipboard write request" in
   if not (String.is_valid_utf_8 payload) then invalid ();
   let parsed = try J.from_string payload with Yojson.Json_error _ -> invalid () in
-  let id,text,formats,png = match parsed with
+  let id,content = match parsed with
     | `Assoc fields ->
         let keys = List.sort String.compare (List.map fst fields) in
         let string_field name = match List.assoc_opt name fields with
@@ -1680,41 +1711,63 @@ let clipboard_write payload =
           | _ -> invalid () in
         let id = string_field "request-id" in
         (match keys with
-         | ["request-id";"text"] -> id,string_field "text",None,None
-         | ["html";"logseq";"request-id";"text"] ->
-             let text = string_field "text" in
-             id,text,Some
-               [ "text/plain",text
-               ; "text/html",string_field "html"
-               ; "application/logseq",string_field "logseq" ],None
+         | ["request-id";"text"] -> id,`Text (string_field "text")
+         | ["html";"logseq";"request-id";"text"]
+         | ["html";"logseq";"request-id";"require-rich";"text"] ->
+             let require_rich = match List.assoc_opt "require-rich" fields with
+               | None -> false
+               | Some (`Bool required) -> required
+               | _ -> invalid () in
+             id,`Blocks (string_field "text", string_field "html",
+                         string_field "logseq", require_rich)
          | ["image-png";"request-id"] ->
              let encoded = string_field "image-png" in
              let data =
                try Transit.base64_decode encoded
                with _ -> invalid ()
              in
-             id,"",None,Some data
+             id,`Png data
          | _ -> invalid ())
     | _ -> invalid () in
   let sequence = match int_of_string_opt id with
     | Some n when n > 0 && string_of_int n = id -> n
     | _ -> invalid () in
   if Option.is_none !env then invalid_arg "Native host is disconnected";
-  Native_embed.with_entry_lock (fun () ->
-    if sequence <= !clipboard_write_id || sequence > !(Platform.clipboard_write_id)
-    then invalid ();
-    clipboard_write_id := sequence;
-    if Hashtbl.mem Platform.clipboard_writes id then begin
-      let ok = match png, formats with
-        | Some data, None -> clipboard_write_png_call data
-        | None, Some formats -> Lui_shell.clipboard_write_formats formats
-        | None, None -> Lui_shell.clipboard_write text
-        | Some _, Some _ -> invalid () in
-      let fields = ["request-id",`String id;"ok",`Bool ok] in
-      let fields = if ok then fields else
-        fields @ ["error",`String "Native clipboard ownership was refused"] in
-      reply "clipboard-write-result" (`Assoc fields)
-    end)
+  let wayland = Native_window.is_wayland () in
+  let write () =
+    match content with
+    | `Png data -> clipboard_write_png_call data
+    | `Text text -> Lui_shell.clipboard_write text
+    | `Blocks (text, html, logseq, require_rich) ->
+        if wayland then
+          String.is_valid_utf_8 text && not (String.contains text '\000')
+          && String.is_valid_utf_8 html && String.is_valid_utf_8 logseq
+          && clipboard_write_blocks_sdl text html logseq require_rich
+        else
+          Lui_shell.clipboard_write_formats
+            ["text/plain", text; "text/html", html; "application/logseq", logseq] in
+  let respond ok =
+    let fields = ["request-id",`String id;"ok",`Bool ok] in
+    let fields = if ok then fields else
+      fields @ ["error",`String "Native clipboard ownership was refused"] in
+    reply "clipboard-write-result" (`Assoc fields) in
+  let sync_wayland = match content with
+    | `Blocks (_, _, _, require_rich) -> wayland && require_rich
+    | _ -> false in
+  let write_after_unlock =
+    Native_embed.with_entry_lock (fun () ->
+      if sequence <= !clipboard_write_id || sequence > !(Platform.clipboard_write_id)
+      then invalid ();
+      clipboard_write_id := sequence;
+      if not (Hashtbl.mem Platform.clipboard_writes id) then false
+      else if sync_wayland then true
+      else (respond (write ()); false)) in
+  (* Wayland synchronization can dispatch SDL window events, whose callbacks
+     may enter the application. Keep the entry lock free during the write. *)
+  if write_after_unlock then begin
+    let ok = write () in
+    Native_embed.with_entry_lock (fun () -> respond ok)
+  end
 
 type credential_operation = Get | Set of string | Delete
 

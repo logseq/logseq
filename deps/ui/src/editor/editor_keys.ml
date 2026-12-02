@@ -271,8 +271,54 @@ let delete_pair (m : Edit_model.t) =
         Edit_model.splice m previous (pos + String.length closer) ""
     | _ -> m
 
-(* Follow master's keydown ordering: dollar pairs before overtype;
-   formatting markers pair only around nonblank selected text. *)
+(* Master's dollar rule distinguishes the middle of an empty pair from
+   the second character of an existing display-math closer. Backtick
+   runs only open code if a matching closing run exists. *)
+let closing_display_math_dollar source pos =
+  let length = String.length source in
+  let rec run_end mark i =
+    if i < length && source.[i] = mark then run_end mark (i + 1) else i in
+  let last_backticks = lazy (
+    let positions = Hashtbl.create 4 in
+    let rec collect i =
+      match String.index_from_opt source i '`' with
+      | None -> positions
+      | Some start ->
+          let stop = run_end '`' (start + 1) in
+          Hashtbl.replace positions (stop - start) start;
+          collect stop
+    in
+    collect 0) in
+  let rec scan i code_width display_math =
+    if i > pos || i >= length then false
+    else
+      match source.[i], code_width with
+      | '`', Some width ->
+          let stop = run_end '`' (i + 1) in
+          scan stop (if stop - i = width then None else code_width) false
+      | _, Some _ -> scan (i + 1) code_width false
+      | '\\', None -> scan (i + 2) None display_math
+      | '`', None ->
+          let stop = run_end '`' (i + 1) in
+          let width = stop - i in
+          let opens_code = not display_math &&
+            match Hashtbl.find_opt (Lazy.force last_backticks) width with
+            | Some last -> i < last
+            | None -> false in
+          scan stop (if opens_code then Some width else None) display_math
+      | '$', None ->
+          let stop = run_end '$' (i + 1) in
+          if pos < stop then display_math && pos = i + 1
+          else
+            let display_math = match stop - i with
+              | 1 -> display_math
+              | 2 -> not display_math
+              | _ -> false in
+            scan stop None display_math
+      | _, None -> scan (i + 1) None display_math
+  in
+  scan 0 None false
+
 let insert_autopair (m : Edit_model.t) text =
   let lo, hi = A.sel_span_of m in
   let selected = String.sub m.source lo (hi - lo) in
@@ -284,7 +330,12 @@ let insert_autopair (m : Edit_model.t) text =
     Edit_model.select updated ~anchor:(lo + String.length text)
       ~focus:(lo + String.length text + String.length selected)
   in
-  if text = "$" && not selected_nonblank then pair "$"
+  if text = "$" && not selected_nonblank then
+    if Str_util.starts_at m.source lo "$"
+       && (not (Str_util.starts_at m.source (lo - 1) "$")
+           || closing_display_math_dollar m.source lo)
+    then overtype m text
+    else pair "$"
   else
     let skipped = overtype m text in
     if skipped != m then skipped
@@ -2238,10 +2289,29 @@ let native_drag_target ev (src : S.drag_owner) =
         match el.Ui_services.attr "data-blockid" with
         | Some t when A.can_drop_dragged_block src.S.uuid t ->
             let pending = el.Ui_services.rect_pending () in
-            let left, top, width, height = el.Ui_services.rect () in
-            if pending || width <= 0. || height <= 0.
-            then None, pending
+            let row_left, top, width, height = el.Ui_services.rect () in
+            let content =
+              el.Ui_services.query_all ".block-content"
+              |> List.find_opt (fun content ->
+                   content.Ui_services.attr "data-blockid" = Some t)
+            in
+            let content_pending =
+              match content with
+              | Some content -> content.Ui_services.rect_pending ()
+              | None -> false
+            in
+            if pending || content_pending || width <= 0. || height <= 0.
+            then None, pending || content_pending
             else
+              let left =
+                (* Match the web path: indentation starts at the text
+                   content, not at the row's bullet gutter. *)
+                match content with
+                | Some content ->
+                    let content_left, _, _, _ = content.Ui_services.rect () in
+                    content_left
+                | None -> row_left
+              in
               (* Native closest returns a shallow ancestor. The original
                  hit still owns the complete data-cid container chain. *)
               let scope = A.scope_of_el hit in
@@ -2686,9 +2756,16 @@ let on_click ev =
                                                    the tree where the click
                                                    landed mounts the editor *)
                                                 let scope = A.scope_of_el el in
-                                                A.enter_edit ~scope u
-                                                  (String.length
-                                                     (A.model_title u))
+                                                let title = A.model_title u in
+                                                if ev.Ui_services.detail "afterBlockTitle" = Some "true"
+                                                   && not (String.contains title '\n')
+                                                then begin
+                                                  (* Blank space after the read title belongs to its
+                                                     end even when the edit surface is wider. *)
+                                                  S.click_point := None;
+                                                  A.enter_edit ~scope u (-1)
+                                                end
+                                                else A.enter_edit ~scope u (String.length title)
                                             | None -> ())
                                         | None -> (
                                             (* web parity: .block-content
@@ -2844,14 +2921,13 @@ let on_mousedown (ev : Ui_services.ev) =
      | u, _, stale when u <> "" && u <> "*"
                         && (u <> stale || closest ".editor-wrapper" ev.Ui_services.target = None) ->
          let math =
-           Option.bind (ev.Ui_services.detail "mathSourceOffset") (fun value ->
-             (* A user macro can render math whose literal source belongs
-                to its definition, or happens to match a different token. *)
-             if closest ".macro[data-macro-name]" ev.Ui_services.target <> None
-             then None
-             else Option.bind (int_of_string_opt value) (fun offset ->
-               Option.map (fun (tex, display) -> (tex, display, offset))
-                 (Option.bind ev.Ui_services.target Logseq_katex.source_of_element)))
+           let detail = ev.Ui_services.detail in
+           let int name = Option.bind (detail name) int_of_string_opt in
+           match detail "mathSourceTex", detail "mathSourceDisplay",
+                 int "mathSourceOccurrence", int "mathSourceCount", int "mathSourceOffset" with
+           | Some tex, Some display, Some occurrence, Some count, Some offset ->
+               Some Edit_runs.{tex; display = display = "true"; occurrence; count; offset}
+           | _ -> None
          in
          S.click_point :=
            Some (u, now, ev.Ui_services.x, ev.Ui_services.y, math)

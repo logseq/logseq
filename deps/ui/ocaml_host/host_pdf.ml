@@ -15,6 +15,8 @@ external count_pages : document -> int = "logseq_pdf_page_count"
 external size_of_page : document -> int -> float * float = "logseq_pdf_page_size"
 external render_page_ppm : document -> int -> float -> Bytes.t = "logseq_pdf_render_ppm"
 external select_json : document -> int -> float -> float -> float -> float -> string = "logseq_pdf_selection_json_bytecode" "logseq_pdf_selection_json"
+external select_across_pages : document -> int -> (float * float) -> int -> (float * float) -> string list
+  = "logseq_pdf_selection_across_pages"
 external find_page : document -> int -> string -> bool -> box list list = "logseq_pdf_search_page"
 external read_outline : document -> bookmark list = "logseq_pdf_outline"
 external read_metadata : document -> (string * string) list = "logseq_pdf_metadata"
@@ -110,6 +112,13 @@ let selection_json path page x1 y1 x2 y2 =
   if not (List.for_all finite [ x1; y1; x2; y2 ]) then invalid_arg "PDF selection coordinates must be finite";
   with_document path (fun document ->
     select_json document (page - 1) x1 y1 x2 y2)
+
+let selection_across_pages path (first, start) (last, finish) =
+  if first < 1 || first >= last then invalid_arg "PDF selection pages must be in ascending order";
+  let finite (x, y) = Float.is_finite x && Float.is_finite y in
+  if not (finite start && finite finish) then invalid_arg "PDF selection coordinates must be finite";
+  with_document path (fun document ->
+    select_across_pages document (first - 1) start (last - 1) finish)
 
 let search path ~query ~match_case ~cancelled =
   let utf16 = Buffer.create (2 * String.length query + 2) in

@@ -28,6 +28,14 @@ let current_mode () = Ui_services.theme_mode ()
    documentElement, dark-theme vs white-theme light-theme on body *)
 let last_theme_mode = ref ""
 
+module Effective_theme = State_cell.Make (struct
+  type t = string
+  let name = "effective theme"
+end)
+
+let effective_theme_signal scheduler =
+  Signal.value (Effective_theme.get_or_init scheduler !last_theme_mode)
+
 (* cljs theme.cljs :theme-mode-changed — fires on effective-mode
    transitions (user toggle or system-follow), not on boot apply.
    Ordering is semantic: dataset -> plugin hook -> classes. *)
@@ -39,6 +47,7 @@ let apply_theme_dom effective =
   if effective <> !last_theme_mode then (
     let first_apply = !last_theme_mode = "" in
     last_theme_mode := effective;
+    Option.iter (fun state -> Signal.set state effective) !(Effective_theme.st);
     if not first_apply then Plugin_host.fire_theme_mode_changed effective);
   Ui_services.theme_apply_classes effective
 

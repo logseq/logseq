@@ -49,6 +49,12 @@ let open_in_another_tab_label () =
     (if Ui_services.env_native_drag () then "graph/open-in-new-window-action"
      else "graph/open-in-another-tab-action")
 
+let open_folder_item repo =
+  if Ui_services.env_native_drag () then
+    [ ("open-graph-folder-menu-item", T.t "graph/open-folder-action", false,
+       fun () -> Daemon_client.open_graph_folder repo) ]
+  else []
+
 let selector ~remove (ms : Model.t Signal.signal) : t = Lui_elements.scoped (fun ctx ->
   let query = Signal.state ctx.Lui_ui.ui_scheduler "" in
   let chosen = Signal.state ctx.Lui_ui.ui_scheduler 0 in
@@ -60,7 +66,7 @@ let selector ~remove (ms : Model.t Signal.signal) : t = Lui_elements.scoped (fun
     else Fuzzy.fuzzy_search ~extract:short_name ~limit:(List.length repos) repos query in
   let select repo =
     Dialogs_state.close_named (if remove then "graph-remove" else "graph-open");
-    if remove then Graphs_ops.ask_delete ~remote:false repo
+    if remove then Graphs_ops.ask_delete repo
     else ignore (Graphs_ops.navigate_journal repo) in
   let submit () =
     Option.iter select (List.nth_opt
@@ -96,7 +102,8 @@ let selector ~remove (ms : Model.t Signal.signal) : t = Lui_elements.scoped (fun
 
 (* cljs repo.cljs repo-item row *)
 let graph_row repo : t =
- Lui_elements.scoped (fun _ ->
+ Lui_elements.scoped (fun ctx ->
+  let transfer = Graphs_ops.transfer_signal ~scheduler:ctx.ui_scheduler in
   let sync_item =
     (* cljs repo.cljs: "Use Logseq Sync (Beta testing)" only for a
        local, non-remote graph that is currently open, logged in +
@@ -129,6 +136,10 @@ let graph_row repo : t =
                 ~on_press:(fun _ ->
                   ignore (Graphs_ops.navigate_journal repo))
                 []
+            ; reactive (function
+                | Some (Graphs_ops.Uploading selected) when selected = repo ->
+                    text ~value:(T.t "sync/uploading") []
+                | _ -> Logseq_el.nothing) transfer
             ]
         ] @ (match (match Graphs_ops.meta_last_seen repo with
           | Some _ as time -> time | None -> Graphs_meta.created_at repo) with
@@ -149,9 +160,9 @@ let graph_row repo : t =
              ; ( "delete-local-graph-menu-item"
                , (T.t "graph/delete-local-action")
                , not (Graphs_ops.removable repo)
-               , fun () -> Graphs_ops.ask_delete ~remote:false repo )
+               , fun () -> Graphs_ops.ask_delete repo )
              ]
-            @ sync_item)
+            @ open_folder_item repo @ sync_item)
         ]
     ]))
 
@@ -160,6 +171,7 @@ let graph_row repo : t =
 let remote_row (name, uuid, e2ee, role) : t =
  Lui_elements.scoped (fun ctx ->
   let local_repo = Graph.full_graph_name name in
+  let transfer = Graphs_ops.transfer_signal ~scheduler:ctx.ui_scheduler in
   let leave_item =
     (* cljs repo.cljs: leave-shared-graph only for a remote graph the
        caller doesn't manage *)
@@ -169,10 +181,9 @@ let remote_row (name, uuid, e2ee, role) : t =
               ~desc:(I18n.t "graph/leave-confirm-desc")
               ~on_confirm:(fun () ->
                 ignore
-                  ((if (Runtime.model ()).Model.repo = Some local_repo
-                    then Rtc_ops.stop ());
-                   let* ok = Collaborators.leave_graph ~uuid in
+                  (let* ok = Collaborators.leave_graph ~uuid in
                    if ok then begin
+                     if !Rtc_flows.db_rtc_uuid = Some uuid then Rtc_ops.stop ();
                      Toast.success (I18n.t "graph/left");
                      refresh_remote ctx
                    end
@@ -194,14 +205,15 @@ let remote_row (name, uuid, e2ee, role) : t =
        ; ( "delete-local-graph-menu-item"
          , (T.t "graph/delete-local-action")
          , not (Graphs_ops.removable local_repo)
-         , fun () -> Graphs_ops.ask_delete ~remote:false local_repo )
-       ]
+         , fun () -> Graphs_ops.ask_delete local_repo )
+       ] @ open_folder_item local_repo
      else [])
-    @ ( "delete-remote-graph-menu-item"
-      , (T.t "graph/delete-server-action")
-      , false
-      , fun () -> Graphs_ops.ask_delete ~remote:true local_repo )
-      :: leave_item
+    @ (if role = "manager" then
+         [ ( "delete-remote-graph-menu-item", T.t "graph/delete-server-action"
+           , false
+           , fun () -> Graphs_ops.ask_delete_remote ~name ~uuid
+               ~refresh:(fun () -> ignore (refresh_remote ctx)) ) ]
+       else leave_item)
   in
   let last_opened =
     if not local then []
@@ -236,7 +248,7 @@ let remote_row (name, uuid, e2ee, role) : t =
                   let repo = Graph.full_graph_name name in
                   if List.mem repo (Graphs_ops.repos ()) then
                     ignore (Graphs_ops.navigate_journal repo)
-                  else
+                  else if Option.is_none !Graphs_ops.active_transfer then
                     ignore (Graphs_ops.download_remote ~name ~uuid ~e2ee))
                 []
             ; (* cljs repos-cp: strong.px-1 > ui/icon lock (e2ee) |
@@ -244,6 +256,10 @@ let remote_row (name, uuid, e2ee, role) : t =
               icon ~key:("rri-" ^ uuid)
                 ~name:(Icons.name_ref (if e2ee then "lock" else "cloud"))
                 ~point_size:14 []
+            ; reactive (function
+                | Some (Graphs_ops.Downloading selected) when selected = uuid ->
+                    text ~value:(T.t "graph/downloading") []
+                | _ -> Logseq_el.nothing) transfer
             ]
         ] @ last_opened)
     ; column ~key:("rrc-" ^ uuid) ~style_class:"controls"
@@ -258,7 +274,7 @@ let section_heading ~key ~value =
    button + rows — only rendered for a logged-in user with remote
    graphs. The refresh button stays disabled while loading (e2e
    asserts the [disabled] toggle) *)
-let remote_section (remote_sig : remote_graph list Signal.signal) : t =
+let remote_section graphs : t =
  Lui_elements.scoped (fun ctx ->
   let refreshing = Signal.state ctx.Lui_ui.ui_scheduler false in
   (column ~key:"remote-sec"
@@ -279,11 +295,20 @@ let remote_section (remote_sig : remote_graph list Signal.signal) : t =
                         Js.Promise.resolve ())))
             []
         ]
-    ; keyed ~source:remote_sig
-        ~key:(fun (_, u, _, _) -> u)
-        ~cmp:String.compare
-        ~mount:(fun rs -> remote_row (Signal.get rs))
+    ; column (List.map remote_row graphs)
     ]))
+
+let remote_sections remote_sig =
+  reactive (fun graphs ->
+    let owned, shared = List.partition (fun (_, _, _, role) -> role = "manager") graphs in
+    column
+      ((if owned = [] then [] else [remote_section owned])
+       @ if shared = [] then [] else
+           [ column ~key:"shared-graphs"
+               (divider ~margin_top:32 []
+                :: section_heading ~key:"sh" ~value:(T.t "graph/shared-graphs")
+                :: List.map remote_row shared) ]))
+    remote_sig
 
 let view (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
@@ -317,9 +342,6 @@ let view (ms : Model.t Signal.signal) : t =
   let merged_src =
     Logseq_el.own ctx (Signal.map2 local_repos ms remote_sig)
   in
-  let remote_non_empty =
-    Logseq_el.own ctx (Signal.map (fun r -> r <> []) remote_sig)
-  in
   (column ~key:"graphs-root"
     [ Ui_components.page_heading ~key:"title" ~value:(T.t "graph/all-graphs") ()
     ; Ui_components.with_props [Ui_components.Prop.padding_left 4]
@@ -329,6 +351,11 @@ let view (ms : Model.t Signal.signal) : t =
                 ~text:(T.t "graph/create-new")
                 ~on_press:(fun _ -> Dialogs_state.open_ "new-graph")
                 []
+            ; if Ui_services.env_native_drag () then
+                Ui_components.button ~key:"add-existing" ~variant:`outline ~size:`sm
+                  ~margin_left:8 ~text:(T.t "graph.add-existing/action")
+                  ~on_press:(fun _ -> Dialogs_state.open_ "add-existing-graph") []
+              else Logseq_el.nothing
             ]
         ; column ~key:"local"
             [ section_heading ~key:"lh" ~value:(T.t "graph/local-graphs")
@@ -336,6 +363,6 @@ let view (ms : Model.t Signal.signal) : t =
                 ~cmp:String.compare
                 ~mount:(fun rs -> graph_row (Signal.get rs))
             ]
-        ; if_ ~test:remote_non_empty (remote_section remote_sig)
+        ; remote_sections remote_sig
         ])
     ]))

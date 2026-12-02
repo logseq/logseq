@@ -1,5 +1,27 @@
 # Plugin API Migrations
 
+## Linux native system appearance
+
+On the Linux SDL host, System mode follows the desktop color scheme on
+startup and as it changes. If SDL reports no preference, System uses Light.
+Explicit Light and Dark selections override the desktop preference.
+For example, switching the desktop from Light to Dark with System selected
+applies the dark palette to the open window.
+
+## Wayland native clipboard
+
+On native Wayland, the SDL host reads and writes text and block clipboard
+formats through its focused Wayland connection. For example, copying text
+from a Wayland text editor and pasting it into a Logseq block now inserts it
+at the caret. Logseq block copies still offer plain text, HTML, and
+`application/logseq`. Copies retain Logseq's in-app block clipboard if
+the compositor falls back to plain text. Native block cuts send
+`"require-rich": true` in the `clipboard-write` request alongside
+`text`, `html`, and `logseq`. On Wayland this fails the write if the
+compositor cancels the rich selection during publication, leaving the source
+blocks in place. Omit `require-rich` for ordinary copies. The response format
+is unchanged.
+
 ## Linux native media controls
 
 The Linux SDL host exposes Mute and Unmute for the audio and video
@@ -32,6 +54,15 @@ no visible slot, the event omits those fields. Submit a positive page number
 through the existing explicit navigation path, clamped to `pageCount`.
 Clicking the drawn PDF surface clears focus from the page input so PDF
 keyboard shortcuts are available again.
+
+Native PDF text selection reads the range between drag endpoints in document
+order, including when the drag is reversed. Copy text and Command+C on macOS
+or Ctrl+C on Linux and Windows copy the same selection while the menu is
+open. A drag between two visible pages offers Copy text. Annotation
+positions continue to be stored per page. The native `Host_pdf.selection_across_pages`
+helper accepts ascending one-based pages with normalized top-left endpoint
+coordinates and returns text fragments in document order. For example, pass
+`(1, (0.5, 0.8))` and `(2, (0.4, 0.2))` for a range from page 1 to page 2.
 
 Settings opens the shared metadata dialog through `pdf-metadata`. The `rows`
 array contains the PDF format version, catalog language, and available Info

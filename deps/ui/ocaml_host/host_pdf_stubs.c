@@ -9,6 +9,8 @@
 #include <math.h>
 #include <stdint.h>
 
+typedef struct { double x; double y; } host_point_t;
+
 #if defined(__APPLE__)
 #include <objc/objc.h>
 #include <objc/message.h>
@@ -19,7 +21,6 @@
 #include <dlfcn.h>
 #include <pthread.h>
 
-typedef struct { double x; double y; } host_point_t;
 typedef struct { double width; double height; } host_size_t;
 typedef struct { host_point_t origin; host_size_t size; } host_rect_t;
 
@@ -57,6 +58,34 @@ static host_rect_t pdf_rect1id(id obj, const char *name, id arg) {
 #else
   return ((host_rect_t (*)(id, SEL, id))objc_msgSend)(obj, pdf_sel(name), arg);
 #endif
+}
+
+typedef struct { CGSize size; CGAffineTransform transform; } pdfkit_display;
+
+static pdfkit_display pdfkit_page_display(id page) {
+  host_rect_t crop = pdf_rect1long(page, "boundsForBox:", 1);
+#if defined(__x86_64__)
+  CGAffineTransform transform = ((CGAffineTransform (*)(id, SEL, long))objc_msgSend_stret)(
+      page, pdf_sel("transformForBox:"), 1);
+#else
+  CGAffineTransform transform = ((CGAffineTransform (*)(id, SEL, long))objc_msgSend)(
+      page, pdf_sel("transformForBox:"), 1);
+#endif
+  CGRect bounds = CGRectMake(crop.origin.x, crop.origin.y, crop.size.width, crop.size.height);
+  return (pdfkit_display){CGRectApplyAffineTransform(bounds, transform).size, transform};
+}
+
+static host_point_t pdfkit_page_point(pdfkit_display display, host_point_t point) {
+  /* The viewer uses top-left coordinates in the rotated crop. */
+  CGPoint viewport = CGPointMake(point.x * display.size.width, (1 - point.y) * display.size.height);
+  CGPoint page = CGPointApplyAffineTransform(viewport, CGAffineTransformInvert(display.transform));
+  return (host_point_t){page.x, page.y};
+}
+
+static CGRect pdfkit_display_rect(pdfkit_display display, host_rect_t rect) {
+  return CGRectApplyAffineTransform(
+      CGRectMake(rect.origin.x, rect.origin.y, rect.size.width, rect.size.height),
+      display.transform);
 }
 static id pdf_string(const char *utf8) {
   return ((id (*)(id, SEL, const char *))objc_msgSend)(
@@ -108,6 +137,9 @@ typedef struct {
   int (*page_size)(void *, int, double *, double *);
   void *(*load_page)(void *, int);
   void (*close_page)(void *);
+  int (*page_bounds)(void *, pdfium_rectf *);
+  int (*get_rotation)(void *);
+  void (*set_rotation)(void *, int);
   void *(*bitmap_create)(int, int, int, void *, int);
   void (*bitmap_fill)(void *, int, int, int, int, unsigned long);
   void (*render)(void *, void *, int, int, int, int, int, int);
@@ -119,6 +151,7 @@ typedef struct {
   unsigned int (*text_unicode)(void *, int);
   int (*text_loose_char_box)(void *, int, pdfium_rectf *);
   int (*page_to_device)(void *, int, int, int, int, int, double, double, int *, int *);
+  int (*device_to_page)(void *, int, int, int, int, int, int, int, double *, double *);
   void *(*find_start)(void *, const unsigned short *, unsigned long, int);
   int (*find_next)(void *);
   int (*find_index)(void *);
@@ -205,6 +238,9 @@ static int pdfium_load(void) {
   PDFIUM_SYM(page_size, "FPDF_GetPageSizeByIndex");
   PDFIUM_SYM(load_page, "FPDF_LoadPage");
   PDFIUM_SYM(close_page, "FPDF_ClosePage");
+  PDFIUM_SYM(page_bounds, "FPDF_GetPageBoundingBox");
+  PDFIUM_SYM(get_rotation, "FPDFPage_GetRotation");
+  PDFIUM_SYM(set_rotation, "FPDFPage_SetRotation");
   PDFIUM_SYM(bitmap_create, "FPDFBitmap_CreateEx");
   PDFIUM_SYM(bitmap_fill, "FPDFBitmap_FillRect");
   PDFIUM_SYM(render, "FPDF_RenderPageBitmap");
@@ -216,6 +252,7 @@ static int pdfium_load(void) {
   PDFIUM_SYM(text_unicode, "FPDFText_GetUnicode");
   PDFIUM_SYM(text_loose_char_box, "FPDFText_GetLooseCharBox");
   PDFIUM_SYM(page_to_device, "FPDF_PageToDevice");
+  PDFIUM_SYM(device_to_page, "FPDF_DeviceToPage");
   PDFIUM_SYM(find_start, "FPDFText_FindStart");
   PDFIUM_SYM(find_next, "FPDFText_FindNext");
   PDFIUM_SYM(find_index, "FPDFText_GetSchResultIndex");
@@ -304,6 +341,43 @@ static int pdfium_push_rect(pdfium_norm_rect **rects, size_t *cap, size_t *len, 
   (*rects)[(*len)++] = r;
   return 1;
 }
+
+typedef struct {
+  double x, y;
+  double line_distance, char_distance;
+  int index;
+} pdfium_text_caret;
+
+static void pdfium_nearest_caret(pdfium_text_caret *caret, pdfium_rectf box,
+    int index, int end_index) {
+  double line_distance = fmax(0, fmax(box.bottom - caret->y, caret->y - box.top));
+  double middle = (box.left + box.right) / 2;
+  double char_distance = fabs(caret->x - middle);
+  if (line_distance < caret->line_distance ||
+      (line_distance == caret->line_distance && char_distance < caret->char_distance)) {
+    caret->line_distance = line_distance;
+    caret->char_distance = char_distance;
+    caret->index = caret->x < middle ? index : end_index;
+  }
+}
+
+/* Use the unrotated page space for caret placement. The display transform
+   still applies when exporting the highlight rectangles. */
+static int pdfium_caret_point(void *page, const host_point_t *point, pdfium_text_caret *caret) {
+  return point && pdfium.device_to_page(page, 0, 0, PDFIUM_NORM_DEVICE, PDFIUM_NORM_DEVICE, 0,
+      (int)lround(point->x * PDFIUM_NORM_DEVICE), (int)lround(point->y * PDFIUM_NORM_DEVICE),
+      &caret->x, &caret->y);
+}
+
+static int pdfium_clip_char_box(pdfium_rectf *box, const pdfium_rectf *crop) {
+  if (box->right < crop->left || box->left > crop->right ||
+      box->top < crop->bottom || box->bottom > crop->top) return 0;
+  box->left = fmaxf(box->left, crop->left);
+  box->right = fminf(box->right, crop->right);
+  box->bottom = fmaxf(box->bottom, crop->bottom);
+  box->top = fminf(box->top, crop->top);
+  return 1;
+}
 #endif
 
 CAMLprim value logseq_pdf_open(value path_v, value password_v) {
@@ -381,8 +455,8 @@ CAMLprim value logseq_pdf_page_size(value doc_v, value page_v) {
     id pool; pdf_autorelease_pool_open(&pool);
     id page = pdf_page(doc, Long_val(page_v));
     if (page) {
-      host_rect_t r = pdf_rect1long(page, "boundsForBox:", 1); /* crop box */
-      w = r.size.width; h = r.size.height;
+      CGSize display = pdfkit_page_display(page).size;
+      w = display.width; h = display.height;
     }
     pdf_autorelease_pool_close(pool);
   }
@@ -412,9 +486,9 @@ CAMLprim value logseq_pdf_render_ppm(value doc_v, value page_v, value scale_v) {
     pdf_autorelease_pool_close(pool);
     caml_invalid_argument("PDF page is unavailable");
   }
-  host_rect_t crop = pdf_rect1long(page, "boundsForBox:", 1);
-  size_t width = (size_t)(crop.size.width * scale + 0.5);
-  size_t height = (size_t)(crop.size.height * scale + 0.5);
+  CGSize display = pdfkit_page_display(page).size;
+  size_t width = (size_t)(display.width * scale + 0.5);
+  size_t height = (size_t)(display.height * scale + 0.5);
   if (width == 0 || height == 0 || width > 20000 || height > 20000) {
     pdf_autorelease_pool_close(pool);
     caml_invalid_argument("PDF raster size is invalid");
@@ -521,72 +595,113 @@ static void json_escape_append(char **cursor, size_t *remaining, const char *tex
   **cursor = 0;
 }
 
-CAMLprim value logseq_pdf_selection_json(value doc_v, value page_v,
-    value x1_v, value y1_v, value x2_v, value y2_v) {
-  CAMLparam5(doc_v, page_v, x1_v, y1_v, x2_v);
-  CAMLxparam1(y2_v);
-  CAMLlocal1(json_v);
 #if !defined(__APPLE__)
-  void *doc = (void *)Nativeint_val(doc_v);
+/* A missing endpoint means the logical start or end of this page. */
+static value pdfium_selection(void *doc, int page_index, const host_point_t *first,
+    const host_point_t *last, int text_only) {
+  CAMLparam0();
+  CAMLlocal1(result);
   if (!doc || !pdfium_load()) caml_invalid_argument("PDF document is unavailable");
-  int page_index = (int)Long_val(page_v);
   void *page = pdfium.load_page(doc, page_index);
   if (!page) caml_invalid_argument("PDF page is unavailable");
-  double x1 = Double_val(x1_v), y1 = Double_val(y1_v);
-  double x2 = Double_val(x2_v), y2 = Double_val(y2_v);
-  double sx1 = x1 < x2 ? x1 : x2, sx2 = x1 > x2 ? x1 : x2;
-  double sy1 = y1 < y2 ? y1 : y2, sy2 = y1 > y2 ? y1 : y2;
+  pdfium_rectf crop;
+  if (!pdfium.page_bounds(page, &crop)) {
+    pdfium.close_page(page);
+    caml_failwith("PDF page bounds are unavailable");
+  }
+  /* PDFium orders its text page using the display transform at load time.
+     Index the unrotated text, then restore the page's display geometry
+     before converting the drag points and highlight rectangles. */
+  int rotation = pdfium.get_rotation(page);
+  if (rotation > 0) pdfium.set_rotation(page, 0);
   void *textpage = pdfium.text_load(page);
+  if (rotation > 0) pdfium.set_rotation(page, rotation);
   if (!textpage) {
     pdfium.close_page(page);
     caml_failwith("PDF text page is unavailable");
   }
   int count = pdfium.text_count(textpage);
-  size_t cap = 4096 + (size_t)(count > 0 ? count * 6 : 0);
+  if (count < 0) {
+    pdfium.text_close(textpage);
+    pdfium.close_page(page);
+    caml_failwith("PDF text count is unavailable");
+  }
+  pdfium_text_caret a = {0, 0, INFINITY, INFINITY, 0};
+  pdfium_text_caret b = {0, 0, INFINITY, INFINITY, last ? 0 : count};
+  int has_first = pdfium_caret_point(page, first, &a);
+  int has_last = pdfium_caret_point(page, last, &b);
+  /* Resolve both drag endpoints to carets, then read the contiguous range
+     in PDFium's text order. The drag rectangle is not a text filter. */
+  for (int i = 0; (has_first || has_last) && i < count; i++) {
+    unsigned int u = pdfium.text_unicode(textpage, i);
+    if (!u || u == '\r' || u == '\n' || (u >= 0xdc00 && u < 0xe000)) continue;
+    pdfium_rectf box;
+    if (!pdfium.text_loose_char_box(textpage, i, &box) || !pdfium_clip_char_box(&box, &crop) ||
+        box.right <= box.left || box.top <= box.bottom) continue;
+    int next = i + 1;
+    if (u >= 0xd800 && u < 0xdc00 && next < count) {
+      unsigned int low = pdfium.text_unicode(textpage, next);
+      if (low >= 0xdc00 && low < 0xe000) next++;
+    }
+    if (has_first) pdfium_nearest_caret(&a, box, i, next);
+    if (has_last) pdfium_nearest_caret(&b, box, i, next);
+  }
+  int start = a.index < b.index ? a.index : b.index;
+  int end = a.index > b.index ? a.index : b.index;
+  size_t cap = 4096 + (size_t)(end - start) * 6;
   char *text = (char *)calloc(cap, 1);
   char *cur = text;
   size_t rem = cap;
   size_t rects_cap = 16, rects_len = 0;
-  pdfium_norm_rect *rects = (pdfium_norm_rect *)malloc(rects_cap * sizeof(*rects));
+  pdfium_norm_rect *rects = text_only ? NULL : malloc(rects_cap * sizeof(*rects));
   pdfium_norm_rect line = {0, 0, 0, 0};
-  int selected = 0, in_line = 0, pending_space = 0, line_break = 0, oom = !text || !rects;
-  for (int i = 0; i < count && !oom; i++) {
+  int line_has_rect = 0, pending_space = 0, line_break = 0;
+  int oom = !text || (!text_only && !rects);
+  for (int i = start; i < end && !oom; i++) {
     unsigned int u = pdfium.text_unicode(textpage, i);
     if (u >= 0xd800 && u < 0xdc00 && i + 1 < count) {
       unsigned int low = pdfium.text_unicode(textpage, i + 1);
       if (low >= 0xdc00 && low < 0xe000) u = 0x10000 + ((u - 0xd800) << 10) + (low - 0xdc00);
     }
-    if (u >= 0xdc00 && u < 0xe000) continue;
+    if (!u || (u >= 0xdc00 && u < 0xe000)) continue;
     /* PDFium emits generated CR/LF between text lines it detects. */
     if (u == '\r' || u == '\n') {
-      if (in_line) line_break = 1;
+      if (cur != text) line_break = 1;
       continue;
     }
-    pdfium_rectf box;
-    pdfium_norm_rect r = {0, 0, 0, 0};
-    int has_box = pdfium.text_loose_char_box(textpage, i, &box) &&
-        pdfium_char_rect(page, &box, &r) && r.x2 > r.x1 && r.y2 > r.y1;
     if (u == ' ' || u == 0xa0) {
-      if (in_line) pending_space = 1;
+      if (cur != text) pending_space = 1;
       continue;
     }
-    if (!has_box) continue;
-    if (r.x2 < sx1 || r.x1 > sx2 || r.y2 < sy1 || r.y1 > sy2) continue;
+    // PDFium's text layer can contain characters outside the rendered crop.
+    pdfium_rectf box;
+    int has_box = pdfium.text_loose_char_box(textpage, i, &box);
+    if (has_box && !pdfium_clip_char_box(&box, &crop)) continue;
     if (line_break) {
-      if (!pdfium_push_rect(&rects, &rects_cap, &rects_len, line)) { oom = 1; break; }
+      if (line_has_rect && !pdfium_push_rect(&rects, &rects_cap, &rects_len, line)) { oom = 1; break; }
       if (rem > 2) { *cur++ = '\n'; rem--; *cur = 0; }
-      in_line = 0;
+      line_has_rect = 0;
       line_break = 0;
       pending_space = 0;
     }
     if (pending_space && rem > 2) { *cur++ = ' '; rem--; *cur = 0; }
     pending_space = 0;
     pdfium_utf8_append(&cur, &rem, u);
-    if (!in_line) { line = r; in_line = 1; }
-    else pdfium_union_rect(&line, &r);
-    selected++;
+    pdfium_norm_rect r;
+    if (!text_only && has_box &&
+        pdfium_char_rect(page, &box, &r) && r.x2 > r.x1 && r.y2 > r.y1) {
+      if (line_has_rect) pdfium_union_rect(&line, &r);
+      else { line = r; line_has_rect = 1; }
+    }
   }
-  if (!oom && in_line && !pdfium_push_rect(&rects, &rects_cap, &rects_len, line)) oom = 1;
+  pdfium.text_close(textpage);
+  pdfium.close_page(page);
+  if (text_only && !oom) {
+    result = caml_copy_string(text);
+    free(text);
+    CAMLreturn(result);
+  }
+  if (!oom && line_has_rect && !pdfium_push_rect(&rects, &rects_cap, &rects_len, line)) oom = 1;
   char *json = NULL;
   size_t json_cap = 0;
   if (!oom) {
@@ -597,14 +712,12 @@ CAMLprim value logseq_pdf_selection_json(value doc_v, value page_v,
   if (oom) {
     free(rects);
     free(text);
-    pdfium.text_close(textpage);
-    pdfium.close_page(page);
     caml_raise_out_of_memory();
   }
   cur = json; rem = json_cap;
   cur += snprintf(cur, rem, "{\"text\":\""); rem = json_cap - (cur - json);
   json_escape_append(&cur, &rem, text);
-  if (selected) {
+  if (rects_len > 0) {
     pdfium_norm_rect b = rects[0];
     for (size_t k = 1; k < rects_len; k++) pdfium_union_rect(&b, &rects[k]);
     cur += snprintf(cur, rem,
@@ -622,32 +735,34 @@ CAMLprim value logseq_pdf_selection_json(value doc_v, value page_v,
     snprintf(cur, rem, "\",\"bounding\":null,\"rects\":[]}");
   }
   free(rects);
-  json_v = caml_copy_string(json);
+  result = caml_copy_string(json);
   free(json);
   free(text);
-  pdfium.text_close(textpage);
-  pdfium.close_page(page);
+  CAMLreturn(result);
+}
+#endif
+
+CAMLprim value logseq_pdf_selection_json(value doc_v, value page_v,
+    value x1_v, value y1_v, value x2_v, value y2_v) {
+  CAMLparam5(doc_v, page_v, x1_v, y1_v, x2_v);
+  CAMLxparam1(y2_v);
+  CAMLlocal1(json_v);
+  host_point_t first = {Double_val(x1_v), Double_val(y1_v)};
+  host_point_t last = {Double_val(x2_v), Double_val(y2_v)};
+#if !defined(__APPLE__)
+  json_v = pdfium_selection((void *)Nativeint_val(doc_v), (int)Long_val(page_v),
+      &first, &last, 0);
 #else
   id doc = (id)Nativeint_val(doc_v);
   if (!doc) caml_invalid_argument("PDF document is unavailable");
   id pool; pdf_autorelease_pool_open(&pool);
   id page = pdf_page(doc, Long_val(page_v));
-  host_rect_t crop = pdf_rect1long(page, "boundsForBox:", 1);
-  double pw = crop.size.width, ph = crop.size.height;
-  double x1 = Double_val(x1_v) * pw;
-  double y1 = Double_val(y1_v) * ph;
-  double x2 = Double_val(x2_v) * pw;
-  double y2 = Double_val(y2_v) * ph;
-  /* UI coordinates are top-left; PDF crop coordinates are bottom-left. */
-  host_rect_t rect;
-  rect.origin.x = crop.origin.x + (x1 < x2 ? x1 : x2);
-  rect.origin.y = crop.origin.y + ph - (y1 > y2 ? y1 : y2);
-  rect.size.width = x1 > x2 ? x1 - x2 : x2 - x1;
-  rect.size.height = y1 > y2 ? y1 - y2 : y2 - y1;
-  if (rect.size.width < 1) rect.size.width = 1;
-  if (rect.size.height < 1) rect.size.height = 1;
-  id selection = ((id (*)(id, SEL, host_rect_t))objc_msgSend)(
-      page, pdf_sel("selectionForRect:"), rect);
+  pdfkit_display display = pdfkit_page_display(page);
+  double pw = display.size.width, ph = display.size.height;
+  host_point_t start = pdfkit_page_point(display, first);
+  host_point_t end = pdfkit_page_point(display, last);
+  id selection = ((id (*)(id, SEL, host_point_t, host_point_t))objc_msgSend)(
+      page, pdf_sel("selectionFromPoint:toPoint:"), start, end);
   const char *text = "";
   id lines = nil;
   if (selection) {
@@ -671,13 +786,9 @@ CAMLprim value logseq_pdf_selection_json(value doc_v, value page_v,
   cur += snprintf(cur, rem, "null,\"rects\":["); rem = cap - (cur - json);
   for (unsigned long i = 0; i < count; i++) {
     id line = ((id (*)(id, SEL, unsigned long))objc_msgSend)(lines, pdf_sel("objectAtIndex:"), i);
-    host_rect_t r = pdf_rect1id(line, "boundsForPage:", page);
-    double lx1 = r.origin.x - crop.origin.x;
-    double lx2 = lx1 + r.size.width;
-    /* Convert each bottom-left PDF rect into top-left normalized coordinates. */
-    double ly1 = ph - ((r.origin.y - crop.origin.y) + r.size.height);
-    double ly2 = ly1 + r.size.height;
-    double nx1 = lx1 / pw, ny1 = ly1 / ph, nx2 = lx2 / pw, ny2 = ly2 / ph;
+    CGRect r = pdfkit_display_rect(display, pdf_rect1id(line, "boundsForPage:", page));
+    double nx1 = CGRectGetMinX(r) / pw, ny1 = 1. - CGRectGetMaxY(r) / ph;
+    double nx2 = CGRectGetMaxX(r) / pw, ny2 = 1. - CGRectGetMinY(r) / ph;
     if (nx2 <= nx1 || ny2 <= ny1) continue;
     if (!wrote_rects) { bx1 = nx1; by1 = ny1; bx2 = nx2; by2 = ny2; }
     else {
@@ -726,6 +837,38 @@ static value pdf_cons(value head, value tail) {
   CAMLreturn(pair);
 }
 
+CAMLprim value logseq_pdf_selection_across_pages(value doc_v,
+    value first_page_v, value first_point_v, value last_page_v, value last_point_v) {
+  CAMLparam5(doc_v, first_page_v, first_point_v, last_page_v, last_point_v);
+  CAMLlocal2(text, fragments);
+  int first_page = Int_val(first_page_v), last_page = Int_val(last_page_v);
+  host_point_t first = {Double_val(Field(first_point_v, 0)), Double_val(Field(first_point_v, 1))};
+  host_point_t last = {Double_val(Field(last_point_v, 0)), Double_val(Field(last_point_v, 1))};
+  fragments = Val_emptylist;
+#if defined(__APPLE__)
+  id doc = (id)Nativeint_val(doc_v);
+  if (!doc) caml_invalid_argument("PDF document is unavailable");
+  id pool; pdf_autorelease_pool_open(&pool);
+  id start_page = pdf_page(doc, first_page), end_page = pdf_page(doc, last_page);
+  host_point_t start = pdfkit_page_point(pdfkit_page_display(start_page), first);
+  host_point_t end = pdfkit_page_point(pdfkit_page_display(end_page), last);
+  id selection = ((id (*)(id, SEL, id, host_point_t, id, host_point_t))objc_msgSend)(
+      doc, pdf_sel("selectionFromPage:atPoint:toPage:atPoint:"), start_page, start, end_page, end);
+  id string = selection ? pdf_id0(selection, "string") : nil;
+  text = caml_copy_string(string ? pdf_utf8(string) : "");
+  pdf_autorelease_pool_close(pool);
+  fragments = pdf_cons(text, fragments);
+#else
+  void *doc = (void *)Nativeint_val(doc_v);
+  for (int page = last_page; page >= first_page; page--) {
+    text = pdfium_selection(doc, page, page == first_page ? &first : NULL,
+        page == last_page ? &last : NULL, 1);
+    fragments = pdf_cons(text, fragments);
+  }
+#endif
+  CAMLreturn(fragments);
+}
+
 static value pdf_rect_cons(value tail, double x1, double y1, double x2, double y2) {
   CAMLparam1(tail);
   CAMLlocal2(box, coord);
@@ -742,11 +885,6 @@ static value pdf_rect_cons(value tail, double x1, double y1, double x2, double y
 
 #if defined(__APPLE__)
 typedef struct { unsigned long location, length; } pdf_range;
-
-static CGAffineTransform pdf_display_transform(host_rect_t crop, CGPDFPageRef cg_page) {
-  return CGPDFPageGetDrawingTransform(cg_page, kCGPDFCropBox,
-      CGRectMake(0, 0, crop.size.width, crop.size.height), 0, false);
-}
 #endif
 
 /* A list of matches, each containing display-space rectangles. Results are
@@ -760,13 +898,12 @@ CAMLprim value logseq_pdf_search_page(value doc_v, value page_v, value query_v, 
   id pool; pdf_autorelease_pool_open(&pool);
   id page = pdf_page(doc, Long_val(page_v));
   id text = page ? pdf_id0(page, "string") : nil;
-  CGPDFPageRef cg_page = page ? (CGPDFPageRef)pdf_id0(page, "pageRef") : NULL;
   CFStringRef query = CFStringCreateWithBytes(kCFAllocatorDefault,
       (const UInt8 *)String_val(query_v), caml_string_length(query_v) - 2,
       kCFStringEncodingUTF16LE, false);
-  if (text && cg_page && query) {
-    host_rect_t crop = pdf_rect1long(page, "boundsForBox:", 1);
-    CGAffineTransform transform = pdf_display_transform(crop, cg_page);
+  if (text && query) {
+    pdfkit_display display = pdfkit_page_display(page);
+    double pw = display.size.width, ph = display.size.height;
     unsigned long len = pdf_ulong0(text, "length");
     /* NSString NSDiacriticInsensitiveSearch and NSCaseInsensitiveSearch. */
     unsigned long options = 128 | (Bool_val(case_v) ? 0 : 1);
@@ -785,12 +922,10 @@ CAMLprim value logseq_pdf_search_page(value doc_v, value page_v, value query_v, 
       for (unsigned long i = 0; i < (count ? count : 1); i++) {
         id line = count ? ((id (*)(id, SEL, unsigned long))objc_msgSend)(
             lines, pdf_sel("objectAtIndex:"), i) : selection;
-        host_rect_t box = pdf_rect1id(line, "boundsForPage:", page);
-        CGRect display = CGRectApplyAffineTransform(
-            CGRectMake(box.origin.x, box.origin.y, box.size.width, box.size.height), transform);
+        CGRect r = pdfkit_display_rect(display, pdf_rect1id(line, "boundsForPage:", page));
         rects = pdf_rect_cons(rects,
-            CGRectGetMinX(display) / crop.size.width, 1. - CGRectGetMaxY(display) / crop.size.height,
-            CGRectGetMaxX(display) / crop.size.width, 1. - CGRectGetMinY(display) / crop.size.height);
+            CGRectGetMinX(r) / pw, 1. - CGRectGetMaxY(r) / ph,
+            CGRectGetMaxX(r) / pw, 1. - CGRectGetMinY(r) / ph);
       }
       matches = pdf_cons(rects, matches);
     }
@@ -864,15 +999,13 @@ static value pdf_outline_children(id doc, id parent, unsigned depth) {
       unsigned long index = ((unsigned long (*)(id, SEL, id))objc_msgSend)(
           doc, pdf_sel("indexForPage:"), page);
       if (index < pdf_ulong0(doc, "pageCount")) {
-        host_rect_t crop = pdf_rect1long(page, "boundsForBox:", 1);
-        CGPDFPageRef cg_page = (CGPDFPageRef)pdf_id0(page, "pageRef");
         host_point_t point = ((host_point_t (*)(id, SEL))objc_msgSend)(destination, pdf_sel("point"));
         double x = 0., y = 0.;
-        if (cg_page && fabs(point.x) < 1e12 && fabs(point.y) < 1e12) {
-          CGPoint display = CGPointApplyAffineTransform(CGPointMake(point.x, point.y),
-              pdf_display_transform(crop, cg_page));
-          x = display.x / crop.size.width;
-          y = 1. - display.y / crop.size.height;
+        if (fabs(point.x) < 1e12 && fabs(point.y) < 1e12) {
+          pdfkit_display display = pdfkit_page_display(page);
+          CGPoint viewport = CGPointApplyAffineTransform(CGPointMake(point.x, point.y), display.transform);
+          x = viewport.x / display.size.width;
+          y = 1. - viewport.y / display.size.height;
         }
         dest = pdf_destination((long)index + 1, x, y);
       }

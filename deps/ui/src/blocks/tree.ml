@@ -281,11 +281,12 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
          | None -> false)
     | None -> S.has_siblings_on_both_sides ~scope uuid
   in
+  let heading = block_heading_lvl b in
   let heading_attrs =
     ( "data-has-children"
     , string_of_bool (b.block_children <> []) )
     ::
-    (match block_heading_lvl b with
+    (match heading with
     | Some lvl -> [ ("data-heading", string_of_int lvl) ]
     | None -> [])
   in
@@ -322,7 +323,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
       (fun c ->
         "rotating-arrow"
         ^ if c then " collapsed" else " not-collapsed")
-      (box ~key:("ra-" ^ uuid)
+      (box ~key:("ra-" ^ uuid) ~foreground:"var(--ls-primary-text-color)"
          [ (* the web rotates .not-collapsed 90° — style-less
               backends have no element transform, so they swap
               in the pre-rotated svg *)
@@ -341,12 +342,11 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
       box ~key:("ctrlspan-" ^ uuid) ~opacity:1. [ arrow ]
     else
       box ~key:("ctrlspan-" ^ uuid)
-        (* control-hide is a stylesheet display:none — the opacity
-           signal carries the same hide to style-less backends *)
+        (* Mirror the visibility of control-hide on style-less backends.
+           The outer control owns the visible and pressed opacity. *)
         ~opacity:(reactive (fun c hovered ->
-          if c then 1.0
-          else if caret_shown c hovered then 0.4
-          else 0.0) cs (Signal.value (Lazy.force hover)))
+          if c || caret_shown c hovered then 1.0 else 0.0)
+          cs (Signal.value (Lazy.force hover)))
         [ arrow ]
   in
   let control_size = bullet_size ~library b in
@@ -485,14 +485,25 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
                          ()))
                 ]))
   in
+  (* Native ignores the browser's relative top offset. Paired margins
+     shift the heading controls and their hit targets within the same row space. *)
+  let native_heading_offset =
+    if Ui_services.env_native_block_controls () then
+      match heading with
+      | Some 1 -> Some 16
+      | Some 2 -> Some 10
+      | _ -> None
+    else None
+  in
   (row ~key:("ctrlw-" ^ uuid) ~height:24 ~cross:`center
+    ?margin_top:native_heading_offset ?margin_bottom:(Option.map Int.neg native_heading_offset)
     ~style_class:"block-control-wrap"
     ~data_attrs:
       (heading_attrs
       @ [ ( "style"
           , "position:relative"
             ^
-            match block_heading_lvl b with
+            match heading with
             | Some 1 -> ";top:1rem"
             | Some 2 -> ";top:0.625rem"
             | _ -> "" )

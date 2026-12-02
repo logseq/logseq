@@ -33,6 +33,7 @@ type state = {
   mutable playback_wall_at : float;
   mutable player_poll_at : float;
   mutable http_video_fallback : bool;
+  mutable local_video : bool;
   mutable local_video_committed : bool;
   mutable video_source_rejected : bool;
   mutable cache_bypass_requested : bool;
@@ -252,11 +253,13 @@ let http_source s =
   (String.length s > 8 && Str_util.starts_with_ci s "https://")
   || (String.length s > 7 && Str_util.starts_with_ci s "http://")
 
-let local_webm_path content source =
-  if content = Video then Asset_dom.local_webm_path source else None
+let local_video_path store id source =
+  if Lui_store.string_prop store id "local-video-fallback" = Some "active" then
+    Asset_dom.local_mp4_path source
+  else Asset_dom.local_webm_path source
 
-let accepts_source content source =
-  http_source source || Option.is_some (local_webm_path content source)
+let local_path_for content store id source =
+  if content = Video then local_video_path store id source else None
 
 let youtube_driver frame_id start =
   let start_script =
@@ -431,13 +434,13 @@ let close_view state =
     (try Lui_webview.destroy view with _ -> ())
   | None -> ()
 
-let webview_source source = function
+let webview_source ~local_path source = function
   | Audio -> Lui_webview.Html (media_html ~tag:"audio" ~attributes:"" source, "")
   | Video when Sys.win32 -> Lui_webview.Html (windows_video_html source, "")
   | Video ->
-    (match Asset_dom.local_webm_path source with
+    (match local_path with
      (* WebKit needs an explicit local read grant in a packaged macOS app.
-        The file URL loads as WebKit's built-in video/webm media document. *)
+        The file URL loads as WebKit's built-in media document. *)
      | Some path -> Lui_webview.File path
      | None -> Lui_webview.Html (media_html ~tag:"video" ~attributes:" playsinline" source, ""))
   | Embed sandbox ->
@@ -455,21 +458,22 @@ let local_media_file_error path =
 
 let local_media_failed t id source =
   match Hashtbl.find_opt t.states id with
-  | Some state when state.source = source && state.error <> "" ->
-    Option.is_some (local_webm_path state.content source)
+  | Some state when state.source = source && state.error <> "" -> state.local_video
   | _ -> false
 
-let is_local_webm_transport store id =
+let is_video_keyboard_transport store id =
   Lui_store.kind store id = "button"
   && List.exists (fun child ->
     Lui_store.kind store child = "extension:logseq-video"
-    && Option.is_some (Asset_dom.local_webm_path (source_of store child)))
+    && let source = source_of store child in
+       Asset_dom.macos_remote_video source
+       || Option.is_some (local_video_path store child source))
     (Lui_store.child_ids store id)
 
 let keyboard_media_control t id action =
   match Hashtbl.find_opt t.states id with
-  | Some { view = Some view; content = Video; source; _ }
-    when Option.is_some (Asset_dom.local_webm_path source) ->
+  | Some { view = Some view; content = Video; local_video; source; _ }
+    when local_video || Asset_dom.macos_remote_video source ->
     let command =
       match action with
       | `Toggle -> "if (video.paused) video.play().catch(() => {}); else video.pause();"
@@ -493,12 +497,13 @@ let keyboard_media_control t id action =
     true
   | _ -> false
 
-let ensure t state source content ~frame ~clipped =
+let ensure t state source content ~local_path ~frame ~clipped =
   let source_changed = state.source <> source || state.content <> content in
   let file_error =
-    if source_changed then Option.bind (local_webm_path content source) local_media_file_error
+    if source_changed then Option.bind local_path local_media_file_error
     else None
   in
+  state.local_video <- Option.is_some local_path;
   match file_error, state.view with
   | Some message, _ ->
     close_view state;
@@ -510,7 +515,7 @@ let ensure t state source content ~frame ~clipped =
     Asset_dom.notify_local_media_failure state.id source
   | None, Some view ->
     if source_changed then begin
-      (match webview_source source content with
+      (match webview_source ~local_path source content with
        | Lui_webview.Url url -> Lui_webview.load_url view url
        | Lui_webview.Html (html, base_url) -> Lui_webview.load_html view ~base_url html
        | Lui_webview.File path -> Lui_webview.load_file view path
@@ -539,7 +544,7 @@ let ensure t state source content ~frame ~clipped =
          let host = t.env.host_window () in
          let view =
            Lui_webview.create ~composited:true host clipped
-             (Lui_webview.opts (webview_source source content))
+             (Lui_webview.opts (webview_source ~local_path source content))
          in
          state.view <- Some view;
          if Sys.win32
@@ -676,7 +681,8 @@ let solid_black r =
 
 let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
   let id = Lui_store.node_id node in
-  if not (accepts_source content source) then []
+  let local_path = local_path_for content store id source in
+  if not (http_source source || Option.is_some local_path) then []
   else begin
     let state =
       match Hashtbl.find_opt t.states id with
@@ -686,7 +692,8 @@ let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
           { id; source = ""; content; view = None; composited = false
         ; input_frame = None; image = None; error = ""; painted_frame = 0
         ; player_ready = false; playback_seconds = 0.; playback_state = -1; playback_rate = 1.; playback_wall_at = 0.; player_poll_at = 0.
-        ; http_video_fallback = false; local_video_committed = false; video_source_rejected = false
+        ; http_video_fallback = false; local_video = false
+        ; local_video_committed = false; video_source_rejected = false
         ; cache_bypass_requested = false; load_generation = 0 }
         in
         Hashtbl.replace t.states id state;
@@ -732,7 +739,7 @@ let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
       end;
       state.http_video_fallback <-
         content = Video && Lui_store.string_prop store id "http-video-fallback" = Some "available";
-      ensure t state source content
+      ensure t state source content ~local_path
         ~frame:(window_rect scale frame) ~clipped:visible;
       if Option.is_none state.view then hide t state
       else if state.composited then begin
@@ -804,7 +811,7 @@ let watch_video_source_error state view ~local =
   let generation = state.load_generation in
   let script =
     if local then
-      {|if (document.contentType !== 'video/webm') return 4;
+      {|if (!['video/webm', 'video/mp4'].includes(document.contentType)) return 4;
         if (!document.querySelector('video') && document.readyState === 'loading') {
           await new Promise(resolve =>
             document.addEventListener('DOMContentLoaded', resolve, {once:true}));
@@ -865,19 +872,18 @@ let retry_windows_video state view =
 let drain_state state =
   match state.view with
   | Some view ->
-    let local_video = Option.is_some (local_webm_path state.content state.source) in
     List.iter
       (fun event ->
         match event with
         | Lui_webview.Load_error (url, message) ->
-          if local_video then begin
+          if state.local_video then begin
             (* WebKit can report a navigation error after handing off to its
                media document. Once committed, the video element reports errors. *)
             if not state.local_video_committed then state.video_source_rejected <- true
           end
           else state.error <- message;
           log "webview load error id=%d url=%s error=%s" state.id url message
-        | Lui_webview.Did_commit _ when local_video ->
+        | Lui_webview.Did_commit _ when state.local_video ->
           state.local_video_committed <- true;
           watch_video_source_error state view ~local:true
         | Lui_webview.Did_finish url ->
@@ -918,19 +924,19 @@ let pump t store =
           let changed =
             if state.video_source_rejected
                && Lui_store.mem store id && source_of store id = state.source then
-              match local_webm_path state.content state.source with
-              | Some _ ->
-                log "local WebM source rejected id=%d src=%s" id state.source;
+              if state.local_video then begin
+                log "local video source rejected id=%d src=%s" id state.source;
                 hide t state;
                 close_view state;
                 state.video_source_rejected <- false;
                 state.error <- I18n.t "asset/media-open-error";
                 Asset_dom.notify_local_media_failure id state.source;
                 id :: changed
-              | None ->
+              end else begin
                 if Lui_store.string_prop store id "http-video-fallback" = Some "available" then
                   fallback := (id, state.source) :: !fallback;
                 changed
+              end
             else changed
           in
           match state.view with
@@ -949,7 +955,7 @@ let pump t store =
         t.states []
     in
     List.fold_left (fun changed (id, source) ->
-      if Asset_dom.activate_http_video_fallback id source then begin
+      if Asset_dom.activate_video_fallback id source then begin
         log "webview video source rejected id=%d src=%s" id source;
         discard t id;
         id :: changed
@@ -965,7 +971,10 @@ let end_frame t store =
     (fun id state ->
       if not (Lui_store.mem store id)
          || (match state.content with
-             | Audio | Video -> not (accepts_source state.content (source_of store id))
+             | Audio | Video ->
+               let source = source_of store id in
+               not (http_source source
+                    || Option.is_some (local_path_for state.content store id source))
              | Embed _ -> false) then begin
         log "webview destroy detached id=%d src=%s" id state.source;
         hide t state;

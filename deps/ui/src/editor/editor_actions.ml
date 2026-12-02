@@ -726,14 +726,14 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
             if math_block && not (Ui_services.env_native_block_controls ())
             then None else click
           in
+          let read_source = display_title uuid in
           let p =
-            (let* buffer = Ops.title_on_entry uuid (display_title uuid) in
+            (let* buffer = Ops.title_on_entry uuid read_source in
             if current () then (
             (* Resolve the end position after title/reference conversion. *)
             let caret = if caret = -1 then String.length buffer else caret in
             let caret, click =
-              match Option.bind math (fun (tex, display, offset) ->
-                Edit_runs.math_caret ~block:math_block buffer ~tex ~display ~offset) with
+              match Option.bind math (Edit_runs.math_caret ~block:math_block ~read_source buffer) with
               | Some offset -> offset, None
               | None -> caret, click
             in
@@ -2683,7 +2683,7 @@ let write_selection_copy ?(capture = fun () -> ()) ~plain ~cut () =
           (fun () -> S.clipboard := None))
       else
         let data = block_clipboard ~repo:(Runtime.repo ()) ~cut blocks in
-        let written = Ui_services.clipboard_write_blocks data in
+        let written = Ui_services.clipboard_write_blocks ~cut data in
         ignore (Ui_task.bind (after_clipboard_write ~current written ignore) (fun () ->
           Ui_task.bind data (fun content ->
               if current () then (

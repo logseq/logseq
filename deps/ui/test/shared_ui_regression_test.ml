@@ -3460,7 +3460,7 @@ let run_views ~registry ~profile ~finish =
       List.exists (fun (toast : Model.toast) -> toast.toast_text = I18n.removed name) (!state).toasts in
     let open Promise_ext in
     ignore (
-      let deletion = Graphs_ops.delete_graph first ~remote:false in
+      let deletion = Graphs_ops.delete_graph first in
       let* () = Js.Promise.resolve () in
       check "Pending graph deletion retains its row and metadata until storage completes"
         (!requests = ["thread-api/unsafe-unlink-db",
@@ -3479,7 +3479,7 @@ let run_views ~registry ~profile ~finish =
         | failure :: rest ->
             mode := failure;
             state := { !state with toasts = [] };
-            let* () = Graphs_ops.delete_graph last ~remote:false in
+            let* () = Graphs_ops.delete_graph last in
             check "Failed graph deletion restores membership and retains metadata without a success toast"
               ((!state).repos = [last] && Graphs_meta.uuid_of last = Some last
                && (!state).toasts = []);
@@ -3487,7 +3487,7 @@ let run_views ~registry ~profile ~finish =
       in
       let* () = failures [`Error;`Reject] in
       mode := `Success;
-      let* () = Graphs_ops.delete_graph last ~remote:false in
+      let* () = Graphs_ops.delete_graph last in
       check "Deleting the final listed graph leaves an empty list and uses its display name"
         ((!state).repos = [] && success_text "Last fixture" && Graphs_meta.uuid_of last = None);
       Runtime.worker := previous_worker;
@@ -6690,10 +6690,8 @@ let run_views ~registry ~profile ~finish =
   Cmdk_state.latest_st := shortcuts;
   Cmdk_state.services_ref := services;
   let remote_before = !Graphs_view.remote_st_ref in
-  let members_before = !Collaborators.members_sig_ref in
   let repos_changed_before = !Graphs_ops.on_repos_changed in
   Graphs_view.remote_st_ref := None;
-  Collaborators.members_sig_ref := None;
   let visible = ref None in
   let s = mount (fun ms -> Lui_elements.scoped (fun ctx ->
       let st = Signal.state ctx.Lui_ui.ui_scheduler false in
@@ -6717,7 +6715,6 @@ let run_views ~registry ~profile ~finish =
   in
   let publish_work () =
     Signal.set (st Graphs_view.remote_st_ref []) [];
-    Signal.set (st Collaborators.members_sig_ref ([], false)) ([], false);
     Signal.stabilize sched;
     let d = Signal.last_stabilization sched in
     d.Signal.stabilization_rounds + d.Signal.stabilization_dirty_tasks
@@ -6764,7 +6761,7 @@ let run_views ~registry ~profile ~finish =
     end;
     Signal.set (Option.get !visible) false;
     S.flush s;
-    check (Printf.sprintf "unmounted graph and members views release subscriptions (%d)" cycle)
+    check (Printf.sprintf "unmounted graph views release subscriptions (%d)" cycle)
       (publish_work () = baseline)
   done;
   ignore (Lui_app.dispose s.S.app);
@@ -6772,7 +6769,6 @@ let run_views ~registry ~profile ~finish =
      them finish against their original state before restoring globals. *)
   ignore (Js.Promise.then_ (fun () ->
       Graphs_view.remote_st_ref := remote_before;
-      Collaborators.members_sig_ref := members_before;
       Graphs_ops.on_repos_changed := repos_changed_before;
       builder_property_values_check (fun () ->
       async_selection_check (fun () -> reference_facet_check (fun () -> filter_value_check (fun () ->

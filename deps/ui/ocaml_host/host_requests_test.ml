@@ -9,6 +9,29 @@ let () =
 let check message condition = if not condition then failwith message
 
 let () =
+  let store = Lui_store.create () in
+  let tex = "\\frac{X^2}{g_j}" in
+  let math = Result.get_ok (Native_katex.layout ~tex ~display:false) in
+  let width, height, _ = Native_katex.logical_size math in
+  List.iter (Lui_store.apply_op store)
+    [ CreateExtension (1, "logseq-span", "")
+    ; SetExtensionProp (1, "style-class", StringValue "block-title-wrap")
+    ; SetExtensionProp (1, "font-size", FloatValue 16.)
+    ; SetExtensionProp (1, "line-height", FloatValue 24.)
+    ; CreateNode (2, Text); SetProp (2, TextValue, StringValue "Before ")
+    ; CreateNode (3, Image); SetProp (3, WidthValue, IntValue width)
+    ; SetProp (3, HeightValue, IntValue height)
+    ; SetProp (3, UrlValue, StringValue (Native_katex.resource_url ~tex ~display:false ~dark:false))
+    ; CreateNode (4, Text); SetProp (4, TextValue, StringValue " after")
+    ; InsertChild (1, 2, 0); InsertChild (1, 3, 1); InsertChild (1, 4, 2) ];
+  let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Text measurement should not paint") in
+  let flow = Option.get (Text_engine.text_flow engine 1 300.) in
+  let image = List.assoc 3 flow.Lui_paint.flow_rects in
+  check "A read-mode title must contain a tall inline formula"
+    (image.Lui_scene.y >= 0. && image.y +. image.h <= flow.flow_height +. 0.001)
+
+let () =
   if Host_platform.is_macos then begin
     let uses_webview = Asset_dom.media_uses_webview ~is_video:true in
     List.iter (fun (url, expected) ->
@@ -1610,7 +1633,7 @@ let with_test_entry run =
       Editor_state.st := previous; Editor_state.field_sigs_opt := fields;
       Settings_state.st := preferences) run)
 
-let test_local_video_keyboard_focus extension =
+let test_video_keyboard_focus ~source ~extension ~remote =
   with_test_entry (fun () ->
     let store = Lui_store.create () in
     let backend =
@@ -1622,7 +1645,6 @@ let test_local_video_keyboard_focus extension =
     Logseq_katex.register registry;
     Logseq_codemirror.register registry;
     Logseq_editor.register registry;
-    let source = "file:///media/local-video." ^ extension in
     let uuid = "10000000-0000-4000-8000-000000000013" in
     let block = { (Model.empty_block ~uuid ~title:"Video" ~is_page:false) with
       block_asset_type = Some extension; block_asset_url = Some source }
@@ -1654,11 +1676,11 @@ let test_local_video_keyboard_focus extension =
       let focusables () = Lui_focus.focusables store ~scope:None in
       let transport, last =
         match focusables () with
-        | [first; transport; _mute; last] when first = before && extension = "mp4" ->
+        | [first; transport; _mute; last] when first = before && not remote && extension = "mp4" ->
           transport, last
-        | [first; transport; last] when first = before && extension = "webm" ->
+        | [first; transport; last] when first = before && (remote || extension = "webm") ->
           transport, last
-        | _ -> failwith ("Tab skipped the local " ^ extension ^ " player")
+        | _ -> failwith ("Tab skipped the video player for " ^ source)
       in
       check "Tab must reach the local video transport before the next control"
         (Lui_store.string_prop store transport "accessibility-label" = Some (uuid ^ "." ^ extension)
@@ -1667,23 +1689,54 @@ let test_local_video_keyboard_focus extension =
       Asset_dom.on_native_media_control := (fun id action -> activated := Some (id, action));
       ignore (Lui_app.dispatch_event app (Press transport));
       ignore (Lui_app.flush app);
-      check "Activating the transport must toggle the local video"
+      check "Activating the transport must toggle the video"
         (!activated = Some (media, `Toggle));
-      Asset_dom.notify_local_media_failure media source;
-      ignore (Lui_app.flush app);
-      check "Tab must skip the controls after local video fails to open"
-        (focusables () = [before; after]);
-      Asset_dom.local_media_failed := (fun id checked_source ->
-        id = media && checked_source = source);
-      ignore (Lui_app.send app ());
-      ignore (Lui_app.flush app);
-      check "The rebuilt view must retain the failed player and skip its controls"
-        (find "src" source = media
-         && focusables () = [find "text" "Before"; find "text" "After rebuild"]);
-      Printf.printf "native local %s keyboard focus: OK\n%!" extension))
+      if not remote && extension = "mp4" then begin
+        check "The local MP4 must accept a playback fallback"
+          (Asset_dom.activate_video_fallback media source);
+        ignore (Lui_app.flush app);
+        check "Switching playback backends must keep the local MP4 keyboard stop"
+          (focusables () = [before; transport; after])
+      end;
+      if not remote then begin
+        Asset_dom.notify_local_media_failure media source;
+        ignore (Lui_app.flush app);
+        check "Tab must skip the controls after local video fails to open"
+          (focusables () = [before; after]);
+        Asset_dom.local_media_failed := (fun id checked_source ->
+          id = media && checked_source = source);
+        ignore (Lui_app.send app ());
+        ignore (Lui_app.flush app);
+        check "The rebuilt view must retain the failed player and skip its controls"
+          (find "src" source = media
+           && focusables () = [find "text" "Before"; find "text" "After rebuild"])
+      end;
+      Printf.printf "native %s %s keyboard focus: OK\n%!"
+        (if remote then "remote" else "local") extension))
 
 let () =
-  if Platform.is_mac () then List.iter test_local_video_keyboard_focus ["mp4"; "webm"]
+  if Platform.is_mac () then begin
+    List.iter (fun extension ->
+      test_video_keyboard_focus ~remote:false ~extension
+        ~source:("file:///media/local-video." ^ extension)) ["mp4"; "webm"];
+    test_video_keyboard_focus ~remote:true ~extension:"mp4"
+      ~source:"http://example.test/remote-video.mp4"
+  end
+
+let () =
+  if Platform.is_mac () then begin
+    let resource = "example.test:8080/some%20file.mp4?sig=%2b%2F%3D#t=2" in
+    List.iter (fun (source, expected) ->
+      check ("macOS media playback source for " ^ String.escaped source)
+        (Asset_dom.media_playback_source source = expected))
+      [ ("http:/" ^ resource, "http://" ^ resource)
+      ; ("http:\t//" ^ resource, "http://" ^ resource)
+      ; (" HTTPS://" ^ resource ^ " ", "https://" ^ resource)
+      ; ("file:///tmp/local%20video.mp4", "file:///tmp/local%20video.mp4")
+      ; ("note:shared.mp4", "note:shared.mp4")
+      ];
+    print_endline "native HTTP media playback sources: OK"
+  end
 
 let test_published_url_refresh () =
   let module W = Wire in
@@ -12252,6 +12305,17 @@ let () = with_test_entry (fun () ->
            && abs_float (Host_requests.scroll_height env context/.scale-.float line_count*.24.)<1.))
         ["";"**bold**";"hello\n\nworld";"\n"];
       let first="A **bold title** 汉字 café 👋 with enough words to overflow the entire table column" in
+      let source = "$hello$" in
+      let ending = String.length source in
+      let model = Edit_model.select (Edit_model.create ~units:Edit_model.Bytes source)
+        ~anchor:ending ~focus:ending in
+      Signal.set (Option.get !model_cell) model;
+      ignore (Lui_app.flush app); ignore (Lui_host.repaint h);
+      let context = Option.get (Host_requests.ed_ctx env "rich-editor-flow") in
+      let pill = rect context.nodes.(0) in
+      let x, _, _ = Host_requests.caret_rect env context ending in
+      expect "The native caret after a collapsed formula must clear its right padding"
+        (abs_float (x +. context.ox -. (pill.x +. pill.w)) < 1.);
       let source=first ^ "\ncode `x` tail" in
       let model=Edit_model.select (Edit_model.create ~units:Edit_model.Bytes source)
         ~anchor:(String.length source) ~focus:(String.length source) in

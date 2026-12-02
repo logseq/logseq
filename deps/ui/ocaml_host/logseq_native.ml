@@ -100,6 +100,8 @@ module Host_media = struct
 
   type audio_output_check = Waiting_for_metadata of int | Scheduled of int
 
+  type local_video_fallback = No_fallback | Pending_fallback | Requested_fallback
+
   type state = {
     source : string;
     is_video : bool;
@@ -116,6 +118,7 @@ module Host_media = struct
     mutable error : string;
     mutable audio_output_check : audio_output_check option;
     mutable pending_seek_ratio : float option;
+    mutable local_video_fallback : local_video_fallback;
     mutable awaiting_metadata : bool;
     mutable refresh_until : float;
     mutable last_seen : float;
@@ -204,6 +207,28 @@ module Host_media = struct
   let http_video_active store id =
     Lui_store.string_prop store id "http-video-fallback" = Some "active"
 
+  let local_video_active store id =
+    Lui_store.string_prop store id "local-video-fallback" = Some "active"
+
+  let video_uses_webview store id source =
+    local_video_active store id
+    || (use_webview ~is_video:true source && not (http_video_active store id))
+
+  let is_mp4_container path =
+    (* Pass only a media container to WebKit's local document loader. *)
+    try
+      let fd = Unix.openfile path [Unix.O_RDONLY; Unix.O_NONBLOCK; Unix.O_CLOEXEC] 0 in
+      Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+        let stat = Unix.LargeFile.fstat fd in
+        let header = Bytes.create 16 in
+        stat.st_kind = Unix.S_REG
+        && Unix.read fd header 0 16 = 16
+        && Bytes.sub_string header 4 4 = "ftyp"
+        && let size = Int64.logand 0xffffffffL
+             (Int64.of_int32 (Bytes.get_int32_be header 0)) in
+           size >= 16L && size <= stat.st_size)
+    with Unix.Unix_error _ -> false
+
   let remote_macos_media state =
     state.http_video || cleartext_macos_audio ~is_video:state.is_video state.source
 
@@ -283,6 +308,9 @@ module Host_media = struct
           | `Unavailable -> I18n.t "asset/media-open-error"
           | `Load_error detail ->
             media_log "media open error id=%d: %s" id detail;
+            if state.is_video && Option.exists is_mp4_container
+                (Asset_dom.local_mp4_path state.source) then
+              state.local_video_fallback <- Pending_fallback;
             I18n.t "asset/media-open-error")
       | Error _ -> open_backend ()
     end
@@ -299,7 +327,9 @@ module Host_media = struct
     if state.handle = -3 then begin
       (if Sys.win32 then open_windows_player id state else open_posix_player id state);
       if state.muted then ignore (set_player_muted state true);
-      if state.handle = -1 && (Sys.win32 || local_macos_source state.source) then
+      if state.handle = -1
+         && (Sys.win32 || (local_macos_source state.source
+                           && state.local_video_fallback = No_fallback)) then
         Asset_dom.notify_local_media_failure id state.source;
       media_log "media open id=%d video=%b handle=%d audio=%b native-video=%b src=%s" id state.is_video state.handle (Option.is_some state.audio_player) (Option.is_some state.video_player) state.source
     end
@@ -307,7 +337,9 @@ module Host_media = struct
   let local_media_failed id source =
     match Hashtbl.find_opt states id with
     | Some state ->
-      state.source = source && state.handle = -1 && (Sys.win32 || local_macos_source source)
+      state.source = source && state.handle = -1
+      && (Sys.win32 || (local_macos_source source
+                        && state.local_video_fallback = No_fallback))
     | None -> false
 
   let state_for id source is_video http_video =
@@ -324,6 +356,7 @@ module Host_media = struct
         image = None; generation = 0;
         playing = false; muted = false; position_ms = 0; duration_ms = 0; error = "";
         audio_output_check = None; pending_seek_ratio = None;
+        local_video_fallback = No_fallback;
         awaiting_metadata = false;
         refresh_until = now +. 8.; last_seen = now; last_paint_log = 0.;
       } in
@@ -337,6 +370,7 @@ module Host_media = struct
     Hashtbl.filter_map_inplace
       (fun id state ->
       if not (Lui_store.mem store id) || media_src store id <> state.source
+         || (state.is_video && local_video_active store id)
          || (state.http_video && (not (http_video_active store id)
                                   || not (Lui_focus.chain_visible store id))) then begin
           media_log "media close detached id=%d src=%s" id state.source;
@@ -344,6 +378,24 @@ module Host_media = struct
           None
         end else Some state)
       states
+
+  let activate_local_video_fallbacks store =
+    (* Schedule the subtree update outside paint. The runtime can publish it
+       in a later frame, so keep the native error suppressed after handoff. *)
+    let pending = Hashtbl.fold (fun id state pending ->
+      if state.local_video_fallback = Pending_fallback then (id, state) :: pending else pending)
+        states [] in
+    List.iter (fun (id, state) ->
+      if Lui_store.mem store id && media_src store id = state.source then
+        if Lui_store.string_prop store id "local-video-fallback" = Some "available"
+           && Asset_dom.activate_video_fallback id state.source then begin
+          state.local_video_fallback <- Requested_fallback;
+          media_log "media local WebKit fallback id=%d src=%s" id state.source
+        end else begin
+          state.local_video_fallback <- No_fallback;
+          Asset_dom.notify_local_media_failure id state.source
+        end)
+      pending
 
   let state_active now state =
     (state.handle >= 0 || Option.is_some state.audio_player || Option.is_some state.video_player)
@@ -626,7 +678,7 @@ module Host_media = struct
   let paint_video webviews ctx store node frame =
     let id = Lui_store.node_id node in
     let source = media_src store id in
-    if use_webview ~is_video:true source && not (http_video_active store id) then
+    if video_uses_webview store id source then
       Host_webviews.paint_video webviews source ctx store node frame
     else paint true ctx store node frame
 
@@ -774,8 +826,7 @@ module Host_media = struct
       let path = hit_path ~x:(x *. scale) ~y:(y *. scale) in
       let rec find = function
         | id :: _ when Lui_store.kind store id = "extension:logseq-video"
-                       && (http_video_active store id
-                           || not (use_webview ~is_video:true (media_src store id))) -> Some id
+                       && not (video_uses_webview store id (media_src store id)) -> Some id
         | id :: _ when Lui_store.kind store id = "extension:logseq-audio"
                        && not (use_webview ~is_video:false (media_src store id)) -> Some id
         | _ :: rest -> find rest
@@ -1019,6 +1070,17 @@ let () =
    else [bundled; in_tree; Filename.concat (Sys.getcwd ()) "deps/ui/assets/fonts"])
   |> List.filter Sys.file_exists
   |> Host_platform.register_font_directories;
+  let linux = Host_platform.platform_code = 4 in
+  let sdl_prefers_dark () =
+    Sdl3.Sdl.SystemTheme.get () = Sdl3.Sdl.system_theme_dark
+  in
+  let init_sdl () = sdl_ok (Sdl.init Sdl.Init.(video + events)) in
+  let prefers_dark =
+    if linux then begin
+      init_sdl ();
+      Some (sdl_prefers_dark ())
+    end else None
+  in
   (* The embedded app's bootstrap (~70ms) is pure OCaml work — it
      touches no SDL/Metal state. Run it on a spare domain while this
      thread does window + renderer setup; joined below right before
@@ -1030,13 +1092,14 @@ let () =
     Domain.spawn
       (fun () ->
         Virt_list.enable_table_windows ();
-        Native_embed.initialize Host_platform.platform_code 0 {|{"paintsCaret":true}|})
+        Native_embed.initialize ?prefers_dark Host_platform.platform_code 0
+          {|{"paintsCaret":true}|})
   in
   if Sys.win32 && Sys.getenv_opt "SDL_IME_IMPLEMENTED_UI" = None then
     (* Request SDL preedit events for the self-drawn editor and let Windows
        display its candidate list. SDL reads the hint during initialization. *)
     sdl_ok (Sdl3.Sdl.Hint.set "SDL_IME_IMPLEMENTED_UI" "composition");
-  sdl_ok (Sdl.init Sdl.Init.(video + events));
+  if not linux then init_sdl ();
   Daemon_client.boot_mark "sdl init";
   sdl_ok (Sdl.gl_set_attribute Sdl.Gl.context_major_version 3);
   sdl_ok (Sdl.gl_set_attribute Sdl.Gl.context_minor_version 3);
@@ -2368,9 +2431,21 @@ let () =
     | _ -> None
   in
   let handle_input input =
+    let invalidate_component_paint () =
+      match !host_cell with
+      | Some host -> Lui_host.invalidate_paint host; host_req_repaint := true
+      | None -> ()
+    in
     (match input with
      | Input.Button_down (_, _, Input.Left, _, _) ->
          Native_embed.with_entry_lock Editor_keys.cancel_pending_vertical
+     | _ -> ());
+    (match input with
+     | Input.Button_down (x, y, (Input.Left | Input.Right), _, _) ->
+         let dismissed = Host_pdf_viewer.dismiss_menus_outside ~hit_path:(fun () ->
+           hit_path ~spatial:(spatial_index ()) store rects
+             ~x:(x *. !scale_cell) ~y:(y *. !scale_cell)) in
+         if dismissed then invalidate_component_paint ()
      | _ -> ());
     let editor_actions=match input with
       | Input.Move _ when Option.is_none editor_pointer.drag -> None
@@ -2414,9 +2489,7 @@ let () =
       in
       if pdf_owned then begin
         component_input := true;
-        (match !host_cell with
-         | Some host -> Lui_host.invalidate_paint host; host_req_repaint := true
-         | None -> ());
+        invalidate_component_paint ();
         match input with
         | Input.Button_down (_, _, (Input.Left | Input.Right), _, _)
           when not media_owned
@@ -2802,7 +2875,7 @@ let () =
   let dom_target node =
     if node > 0 then !Platform.event_target_of node else None
   in
-  let emit_dom name node fields =
+  let dom_event_body node fields =
     let fields =
       match dom_target node with
       | Some target ->
@@ -2812,7 +2885,10 @@ let () =
           fields @ [ ("target", Js.Json.stringify target) ]
       | None -> fields
     in
-    let body = dom_payload node fields in
+    dom_payload node fields
+  in
+  let emit_dom name node fields =
+    let body = dom_event_body node fields in
     dbg "dom %s node=%d %s" name node body;
     Native_embed.platform_event (name ^ "\n" ^ body)
   in
@@ -2874,33 +2950,53 @@ let () =
     ; ("buttons", string_of_int buttons) ]
     @ mods_fields mods @ extra
   in
+  let click_after_title ~node ~x ~y =
+    let has_class id cls =
+      Option.exists (fun classes -> List.mem cls (String.split_on_char ' ' classes))
+        (Lui_store.string_prop store id "style-class")
+    in
+    let rec find_title child =
+      let id = Lui_store.node_id child in
+      if has_class id "block-title-wrap" then Some id
+      else List.find_map find_title (Lui_store.children store id)
+    in
+    has_class node "block-head-wrap"
+    && Option.exists (fun id ->
+         (* Native display math can split one source line into several
+            rendered rows. Their trailing space still needs hit testing. *)
+         let multi_row =
+           List.exists (fun child -> Lui_store.kind store (Lui_store.node_id child) = "column")
+             (Lui_store.children store id)
+         in
+         let r = shifted_rect id in
+         let x = x *. !scale_cell and y = y *. !scale_cell in
+         not multi_row && r.w > 0. && x >= r.x +. r.w && y >= r.y && y < r.y +. r.h)
+         (List.find_map find_title (Lui_store.children store node))
+  in
   let on_dom_button_down ~x ~y ~btn ~clicks ~mods =
     let node = dom_hit ~x ~y () in
     dom_down_node := node;
     dom_down_clicks := clicks;
     dom_buttons := !dom_buttons lor dom_button_bit btn;
     let button = Input.button_to_int btn in
-    let math_offset =
-      if btn <> Input.Left || not (Lui_store.mem store node)
-         || Lui_store.kind store node <> "image" then []
+    let math_hit =
+      if btn <> Input.Left || not (Lui_store.mem store node) then []
       else
-        match Option.bind (Lui_store.string_prop store node "url") Native_katex.resource_of_url with
-        | Some (tex, display) ->
-            let r = Rects.get rects node in
-            let scale = !scale_cell in
-            (match Native_katex.layout ~tex ~display with
-             | Ok layout when r.Lui_scene.w > 0. && r.Lui_scene.h > 0. ->
-                 let offset = Native_katex.source_offset_at layout
-                   ~x:((x *. scale -. r.x) /. r.w) ~y:((y *. scale -. r.y) /. r.h) in
-                 (match offset with
-                  | Some offset -> [ "mathSourceOffset", string_of_int offset ]
-                  | None -> [])
-             | Ok _ | Error _ -> [])
+        let scale = !scale_cell in
+        match Host_math.pointer_hit ~store ~rect_of:shifted_rect
+          ~text_layout:(fun id text -> Text_engine.text_layout text_engine id (shifted_rect id) text)
+          ~scale ~node ~x:(x *. scale) ~y:(y *. scale) with
+        | Some { Edit_runs.tex; display; occurrence; count; offset } ->
+            [ "mathSourceTex", jstr tex
+            ; "mathSourceDisplay", jbool display
+            ; "mathSourceOccurrence", string_of_int occurrence
+            ; "mathSourceCount", string_of_int count
+            ; "mathSourceOffset", string_of_int offset ]
         | None -> []
     in
     emit_dom "mousedown" node
       (pointer_fields ~x ~y ~button ~buttons:!dom_buttons ~mods
-         ~extra:(("detail", string_of_int clicks) :: math_offset));
+         ~extra:(("detail", string_of_int clicks) :: math_hit));
     emit_dom "pointerdown" node
       (pointer_fields ~x ~y ~button ~buttons:!dom_buttons ~mods
          ~extra:[ ("detail", "0") ])
@@ -2920,7 +3016,10 @@ let () =
      | Input.Left ->
        if node <> 0 && node = !dom_down_node then begin
          let clicks = max 1 !dom_down_clicks in
-         emit_dom "click" node (fields ~detail:clicks);
+         let title_end =
+           if click_after_title ~node ~x ~y then [ "afterBlockTitle", "true" ] else []
+         in
+         emit_dom "click" node (fields ~detail:clicks @ title_end);
          if clicks >= 2 then emit_dom "dblclick" node (fields ~detail:clicks)
        end
      | Input.Right ->
@@ -3183,6 +3282,13 @@ let () =
           | Some parent -> in_block_context_menu ~depth:(depth + 1) parent
           | None -> false))
   in
+  let is_cmdk_overlay node =
+    Lui_store.string_prop store node "style-class" = Some "ls-dialog-cmdk"
+  in
+  let cmdk_activation key =
+    (key = Input.Return || key = Input.Escape)
+    && is_cmdk_overlay (Ui.overlay_top ui)
+  in
   let dom_key_target () =
     let menu = Ui.open_menu ui in
     let overlay = Ui.overlay_top ui in
@@ -3193,6 +3299,9 @@ let () =
     then focused
     else if menu <> 0 then menu
     else if in_block_context_menu overlay then overlay
+    else if is_cmdk_overlay overlay
+            && focused <> overlay && not (Lui_query.is_desc store focused overlay)
+    then overlay
     else focused
   in
   let block_context_menu_key_target () =
@@ -3217,10 +3326,14 @@ let () =
     | _ -> false
   in
   let shared_keydown_first key mods =
-    if mods.Input.ctrl || mods.Input.meta || mods.Input.alt
-       || Keyboard_capture.active ()
-       || block_context_menu_editable_focus ()
+    if Keyboard_capture.active ()
        || (Ui.ime ui).Lui_ime.marked_text <> ""
+    then false
+    (* The palette handles Return and stepped Escape before the native
+       text field's Submit and the dialog's Dismiss defaults. *)
+    else if cmdk_activation key then true
+    else if mods.Input.ctrl || mods.Input.meta || mods.Input.alt
+       || block_context_menu_editable_focus ()
     then false
     else
       match key with
@@ -3248,6 +3361,8 @@ let () =
     let key = Input.key_of_sdl_scancode scancode in
     if not down && Hashtbl.mem overlay_key_releases key then
       Hashtbl.remove overlay_key_releases key
+    else if before_default && repeat && Hashtbl.mem overlay_key_releases key then
+      on_component_input ()
     else
     let recording = Keyboard_capture.active () in
     let mods = mods_of_keymod keymod in
@@ -3284,10 +3399,11 @@ let () =
      | Some direction when not recording ->
          if down && not repeat then apply_content_zoom direction
      | _ ->
-    dbg "dom key down=%b key=%s target=%d identifier=%s" down (dom_key scancode) target
+    let key_name = dom_key scancode in
+    dbg "dom key down=%b key=%s target=%d identifier=%s" down key_name target
       (Option.value (Lui_store.string_prop store target "accessibility-identifier") ~default:"-");
     let fields =
-      [ ("key", jstr (dom_key scancode))
+      [ ("key", jstr key_name)
       ; ("code", jstr (dom_code scancode))
       ; ("repeat", jbool repeat) ]
       @ (match dom_keychar ~shift:mods.Input.shift scancode with
@@ -3295,13 +3411,35 @@ let () =
          | None -> [])
       @ mods_fields mods
     in
+    let clipboard_shortcut =
+      down && not recording && not repeat && primary_shortcut
+      && not (mods.Input.alt || mods.Input.shift)
+    in
+    (* A bound copy/cut command may already claim the clipboard on keydown.
+       A second Wayland selection write with its serial can lose the offer. *)
+    let check_clipboard_keydown =
+      clipboard_shortcut && (key_name = "c" || key_name = "x")
+      && Native_window.is_wayland ()
+    in
+    let activate_external_link =
+      Sys.win32 && down && not (before_default || repeat || recording)
+      && key = Input.Return
+      && not (mods.Input.ctrl || mods.meta || mods.alt || mods.shift)
+      && target = Ui.focused ui && Lui_store.kind store target = "link"
+      && not (Lui_store.bool_prop store target "press-enabled")
+      && Ui.accepts_accessibility_input ui store target
+      && Option.exists (fun url ->
+           let url = String.lowercase_ascii url in
+           String.starts_with ~prefix:"https://" url || String.starts_with ~prefix:"http://" url)
+           (Lui_store.string_prop store target "url")
+    in
     begin
-      if down && not recording && target <> 0
+      let prevented = if down && not recording && target <> 0
          && Lui_store.kind store target = "extension:logseq-editor"
       then begin
-        dbg "editor key %s" (dom_key scancode);
+        dbg "editor key %s" key_name;
         let values = String.concat ""
-          [ "{\"key\":"; jstr (dom_key scancode)
+          [ "{\"key\":"; jstr key_name
           ; ",\"shift\":"; jbool (mods.Input.shift)
           ; ",\"alt\":"; jbool (mods.Input.alt)
           ; ",\"meta\":"; jbool (mods.Input.meta)
@@ -3309,26 +3447,42 @@ let () =
           ; ",\"repeat\":"; jbool repeat; "}" ] in
         apply_patches
           (Native_embed.keyboard_event target (dom_payload target fields) values);
-        if before_default then on_component_input ()
+        if before_default then on_component_input ();
+        false
       end
-      else if before_default then begin
+      else if before_default || check_clipboard_keydown || activate_external_link then begin
+        let cmdk_owned = before_default && cmdk_activation key in
+        let body =
+          if before_default then dom_payload target fields
+          else dom_event_body target fields in
         let prevented, patches =
           Native_embed.document_event (if down then "keydown" else "keyup")
-            (dom_payload target fields)
+            body
         in
         apply_patches patches;
-        if prevented then on_component_input ()
+        if before_default && prevented then begin
+          if cmdk_owned && not (cmdk_activation key) then
+            Hashtbl.replace overlay_key_releases key ();
+          on_component_input ()
+        end;
+        if (not prevented) && activate_external_link
+           && Ui.accepts_accessibility_input ui store target
+        then
+          (* Links without a typed Press handler use the DOM click default. *)
+          emit_dom "click" target [ ("button", "0"); ("detail", "0") ];
+        prevented
       end
-      else emit_dom (if down then "keydown" else "keyup") target fields;
+      else begin
+        emit_dom (if down then "keydown" else "keyup") target fields;
+        false
+      end in
       (* browsers dispatch copy/cut/paste as their own dom events on
          mod+c/x/v — the document clipboard listeners (on_copy/on_cut/
          on_paste) hang off those, not the keydown; a paste event
          carries the OS clipboard as clipboardData.text like the
          browser's *)
-      if down && not recording && (not repeat) && primary_shortcut
-         && not (mods.Input.alt || mods.Input.shift)
-      then
-        (match dom_key scancode with
+      if clipboard_shortcut && not prevented then
+        (match key_name with
          | "c" -> emit_dom "copy" target []
          | "x" -> emit_dom "cut" target []
          | "v" ->
@@ -3342,12 +3496,14 @@ let () =
              let items = match Lui_shell.clipboard_read_format "application/logseq" with
                | Some logseq -> items @ ["application/logseq", logseq]
                | None -> items in
-             if Host_platform.platform_code = 4 && target <> 0
-                && Lui_store.kind store target = "extension:logseq-editor"
+             let block_editor =
+               target <> 0 && Lui_store.kind store target = "extension:logseq-editor"
+             in
+             if Host_platform.platform_code = 4 && block_editor
              then
                (match Host_requests.linux_clipboard_paths () with
                 | [] ->
-                    let files = Option.to_list (Host_requests.linux_clipboard_image ()) in
+                    let files = Option.to_list (Host_requests.clipboard_image ()) in
                     emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
                 | paths ->
                     Host.enqueue (fun () ->
@@ -3358,7 +3514,9 @@ let () =
                           (Editor_actions.capture_asset_upload ())))
              else
                let files =
-                 if Host_platform.is_macos && Option.is_some (Editor_state.editing ())
+                 if Sys.win32 && block_editor
+                 then Option.to_list (Host_requests.clipboard_image ())
+                 else if Host_platform.is_macos && Option.is_some (Editor_state.editing ())
                  then clipboard_files () else []
                in
                emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
@@ -3971,6 +4129,8 @@ let () =
         component_input := false;
         let event = Sdl.Event.value e in
         (match event.kind with
+         | Sdl.Event.Other kind when linux && kind = Sdl3.Sdl.event_system_theme_changed ->
+           Native_embed.enqueue_system_appearance (sdl_prefers_dark ())
          | Sdl.Event.Window ((Focus_lost | Hidden | Minimized), _, _)
            when event.window_id = Sdl.get_window_id !win ->
            if Host_media.cancel_scrub store then begin
@@ -4235,12 +4395,11 @@ let () =
            if page_dir <> 0. && not (Keyboard_capture.active ())
               && Ui.scroll_epoch ui = epoch0 then begin
              let fid = Ui.focused ui in
-             (* LUI dispatches Page Up and Page Down as navigation to the
-                WebM transport, which leaves both keys for the outline. *)
-             let webm_page_scroll =
+             (* The video transport leaves page navigation to its outline. *)
+             let video_page_scroll =
                !component_input && not composing_before
                && Ui.open_menu ui = 0 && Ui.overlay_top ui = 0
-               && Host_webviews.is_local_webm_transport store fid
+               && Host_webviews.is_video_keyboard_transport store fid
              in
              let editor_owns =
                fid <> 0
@@ -4249,9 +4408,9 @@ let () =
                | "textarea" | "extension:logseq-editor" -> true
                | _ -> false
              in
-             if (not !component_input || webm_page_scroll) && not editor_owns then
+             if (not !component_input || video_page_scroll) && not editor_owns then
                let sc =
-                 if webm_page_scroll then vertical_scroll_ancestor fid
+                 if video_page_scroll then vertical_scroll_ancestor fid
                  else main_scroller_id ()
                in
                if sc <> 0 then begin
@@ -5529,6 +5688,7 @@ let () =
       Lui_host.invalidate_layout host;
       host_req_repaint := true
     end;
+    Host_media.activate_local_video_fallbacks store;
     Host_media.sweep store;
     let media_ids = Host_media.active_ids ~visible:visible_in_viewport in
     let media_dirty = media_ids <> [] in
