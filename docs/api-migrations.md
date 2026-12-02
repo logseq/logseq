@@ -27,9 +27,10 @@ Clicking the drawn PDF surface clears focus from the page input so PDF
 keyboard shortcuts are available again.
 
 Settings opens the shared metadata dialog through `pdf-metadata`. The `rows`
-object contains available standard PDF Info fields, catalog language, and
-file format version. Advanced PDF.js document flags and XMP fields are outside
-this native metadata view.
+object contains available standard PDF Info fields, catalog language, file
+format version, and document flags. Native metadata resolves cross-reference
+streams compressed with FlateDecode and PNG prediction so it can retain Info
+dictionary order and look up indirect document flags.
 
 Native Popout uses independent processes. A detached viewer starts on the
 embedded viewer's page and navigates independently. Dock closes the detached
@@ -383,6 +384,12 @@ because bottom placement overrides sibling placement. Empty-block uploads still
 replace their target; for example, dropping an image onto a text block inserts
 the image after that block, while uploading without a block target appends it
 to the page. The wire shape is unchanged.
+
+## Linux animated GIF playback
+
+Local and HTTP(S) GIFs animate in native Linux image blocks when the system
+GdkPixbuf GIF loader is installed. A GIF with one frame or an animation above
+the native decoder limits displays its first frame.
 
 ## Keyboard-layout shortcut names
 

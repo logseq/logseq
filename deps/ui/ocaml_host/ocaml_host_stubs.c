@@ -5780,17 +5780,19 @@ CAMLprim value logseq_native_missing_audio_output(value unit_v) {
 #endif
 }
 
+#if !defined(_WIN32)
 CAMLprim value logseq_native_media_set_muted(value handle_v, value muted_v) {
   CAMLparam2(handle_v, muted_v);
 #if defined(__APPLE__)
   id player = logseq_av_player(handle_v);
   ((void (*)(id, SEL, BOOL))objc_msgSend)(player, sel_registerName("setMuted:"),
     Bool_val(muted_v) ? YES : NO);
-  CAMLreturn(Val_unit);
+  CAMLreturn(Val_true);
 #else
   caml_failwith("Native media mute is unsupported on this platform");
 #endif
 }
+#endif
 
 CAMLprim value logseq_native_media_pending(value handle_v) {
 #if defined(__APPLE__)
@@ -7013,6 +7015,80 @@ static double logseq_gif_property(CFDictionaryRef properties, CFStringRef key,
     && CFNumberGetValue(number, kCFNumberDoubleType, &value) && isfinite(value)
     ? value : absent;
 }
+#elif defined(__linux__)
+/* Load the system GIF decoder without requiring GTK headers or a display. */
+typedef struct { long seconds, microseconds; } LogseqGifTime;
+typedef struct {
+  void *animation, *iter;
+  long elapsed_ms;
+} LogseqLinuxGif;
+
+static struct {
+  void *(*loader_new)(const char *, void **);
+  int (*write)(void *, const uint8_t *, size_t, void **);
+  int (*close)(void *, void **);
+  void *(*animation)(void *);
+  int (*is_static)(void *);
+  void *(*iter)(void *, const LogseqGifTime *);
+  int (*advance)(void *, const LogseqGifTime *);
+  void *(*pixbuf)(void *);
+  int (*delay)(void *);
+  uint8_t *(*pixels)(void *);
+  int (*width)(void *);
+  int (*height)(void *);
+  int (*stride)(void *);
+  int (*channels)(void *);
+  void *(*ref)(void *);
+  void (*unref)(void *);
+  bool ready;
+} logseq_gif;
+static pthread_once_t logseq_gif_once = PTHREAD_ONCE_INIT;
+
+static void logseq_load_gif(void) {
+  void *library = dlopen("libgdk_pixbuf-2.0.so.0", RTLD_NOW | RTLD_LOCAL);
+  if (!library) return;
+#define LOAD_GIF(member, symbol) do { \
+  if (!(logseq_gif.member = dlsym(library, symbol))) { dlclose(library); return; } \
+} while (0)
+  LOAD_GIF(loader_new, "gdk_pixbuf_loader_new_with_type");
+  LOAD_GIF(write, "gdk_pixbuf_loader_write");
+  LOAD_GIF(close, "gdk_pixbuf_loader_close");
+  LOAD_GIF(animation, "gdk_pixbuf_loader_get_animation");
+  LOAD_GIF(is_static, "gdk_pixbuf_animation_is_static_image");
+  LOAD_GIF(iter, "gdk_pixbuf_animation_get_iter");
+  LOAD_GIF(advance, "gdk_pixbuf_animation_iter_advance");
+  LOAD_GIF(pixbuf, "gdk_pixbuf_animation_iter_get_pixbuf");
+  LOAD_GIF(delay, "gdk_pixbuf_animation_iter_get_delay_time");
+  LOAD_GIF(pixels, "gdk_pixbuf_get_pixels");
+  LOAD_GIF(width, "gdk_pixbuf_get_width");
+  LOAD_GIF(height, "gdk_pixbuf_get_height");
+  LOAD_GIF(stride, "gdk_pixbuf_get_rowstride");
+  LOAD_GIF(channels, "gdk_pixbuf_get_n_channels");
+  LOAD_GIF(ref, "g_object_ref");
+  LOAD_GIF(unref, "g_object_unref");
+#undef LOAD_GIF
+  logseq_gif.ready = true;
+}
+
+#define LinuxGif_val(v) ((LogseqLinuxGif *)Data_custom_val(v))
+
+static void logseq_free_linux_gif(value animation_v) {
+  LogseqLinuxGif *gif = LinuxGif_val(animation_v);
+  if (gif->iter) logseq_gif.unref(gif->iter);
+  if (gif->animation) logseq_gif.unref(gif->animation);
+  *gif = (LogseqLinuxGif){0};
+}
+
+static struct custom_operations logseq_linux_gif_ops = {
+  "logseq.gif.linux",
+  logseq_free_linux_gif,
+  custom_compare_default,
+  custom_hash_default,
+  custom_serialize_default,
+  custom_deserialize_default,
+  custom_compare_ext_default,
+  custom_fixed_length_default
+};
 #endif
 
 CAMLprim value logseq_native_gif_open(value encoded_v) {
@@ -7059,6 +7135,40 @@ CAMLprim value logseq_native_gif_open(value encoded_v) {
 #endif
 }
 
+CAMLprim value logseq_native_gif_open_linux(value encoded_v) {
+  CAMLparam1(encoded_v);
+#if defined(__linux__)
+  CAMLlocal1(animation_v);
+  size_t length = caml_string_length(encoded_v);
+  animation_v = caml_alloc_custom_mem(&logseq_linux_gif_ops, sizeof(LogseqLinuxGif), length);
+  *LinuxGif_val(animation_v) = (LogseqLinuxGif){0};
+  uint8_t *data = malloc(length);
+  if (!data) caml_raise_out_of_memory();
+  memcpy(data, Bytes_val(encoded_v), length);
+  void *animation = NULL;
+  caml_enter_blocking_section();
+  if (pthread_once(&logseq_gif_once, logseq_load_gif) == 0 && logseq_gif.ready) {
+    void *loader = logseq_gif.loader_new("gif", NULL);
+    if (loader) {
+      bool wrote = logseq_gif.write(loader, data, length, NULL);
+      if (logseq_gif.close(loader, NULL) && wrote) {
+        void *borrowed = logseq_gif.animation(loader);
+        if (borrowed && !logseq_gif.is_static(borrowed))
+          animation = logseq_gif.ref(borrowed);
+      }
+      logseq_gif.unref(loader);
+    }
+  }
+  free(data);
+  caml_leave_blocking_section();
+  if (!animation) CAMLreturn(Val_none);
+  LinuxGif_val(animation_v)->animation = animation;
+  CAMLreturn(caml_alloc_some(animation_v));
+#else
+  CAMLreturn(Val_none);
+#endif
+}
+
 CAMLprim value logseq_native_gif_frame(value animation_v, value index_v,
                                      value width_v, value height_v) {
   CAMLparam4(animation_v, index_v, width_v, height_v);
@@ -7094,6 +7204,47 @@ CAMLprim value logseq_native_gif_frame(value animation_v, value index_v,
   Store_field(result_v, 0, pixels_v);
   Store_field(result_v, 1, delay_v);
   CAMLreturn(result_v);
+#elif defined(__linux__)
+  CAMLlocal3(result_v, pixels_v, delay_v);
+  LogseqLinuxGif *gif = LinuxGif_val(animation_v);
+  if (!gif->animation) caml_invalid_argument("Animated GIF decoder is closed");
+  int width = Int_val(width_v), height = Int_val(height_v);
+  bool restart = Long_val(index_v) == 0;
+  void *animation = gif->animation, *iter = gif->iter;
+  long elapsed_ms = gif->elapsed_ms;
+  uint8_t *pixels = NULL;
+  int delay = -1, stride = 0;
+  caml_enter_blocking_section();
+  if (restart) {
+    if (iter) logseq_gif.unref(iter);
+    iter = logseq_gif.iter(animation, &(LogseqGifTime){0, 0});
+    elapsed_ms = 0;
+  } else if (iter) {
+    LogseqGifTime time = {elapsed_ms / 1000, (elapsed_ms % 1000) * 1000};
+    logseq_gif.advance(iter, &time);
+  }
+  void *pixbuf = iter ? logseq_gif.pixbuf(iter) : NULL;
+  if (pixbuf && logseq_gif.width(pixbuf) == width &&
+      logseq_gif.height(pixbuf) == height && logseq_gif.channels(pixbuf) == 4) {
+    pixels = logseq_gif.pixels(pixbuf);
+    stride = logseq_gif.stride(pixbuf);
+    delay = logseq_gif.delay(iter);
+  }
+  caml_leave_blocking_section();
+  gif = LinuxGif_val(animation_v);
+  gif->iter = iter;
+  if (!pixels || stride < width * 4 || delay <= 0)
+    caml_failwith("Cannot decode animated GIF frame");
+  gif->elapsed_ms = elapsed_ms + delay;
+  size_t row_size = (size_t)width * 4;
+  pixels_v = caml_alloc_string(row_size * height);
+  for (int y = 0; y < height; y++)
+    memcpy(Bytes_val(pixels_v) + (size_t)y * row_size, pixels + (size_t)y * stride, row_size);
+  delay_v = caml_copy_double(delay / 1000.0);
+  result_v = caml_alloc_tuple(2);
+  Store_field(result_v, 0, pixels_v);
+  Store_field(result_v, 1, delay_v);
+  CAMLreturn(result_v);
 #else
   caml_failwith("Animated GIF is not supported on this host");
 #endif
@@ -7102,6 +7253,8 @@ CAMLprim value logseq_native_gif_frame(value animation_v, value index_v,
 CAMLprim value logseq_native_gif_close(value animation_v) {
 #if defined(__APPLE__)
   logseq_free_gif_animation(animation_v);
+#elif defined(__linux__)
+  logseq_free_linux_gif(animation_v);
 #else
   (void)animation_v;
 #endif

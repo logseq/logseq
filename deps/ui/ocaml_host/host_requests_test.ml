@@ -51,6 +51,39 @@ let () =
     (wide_page.w <= frame.w -. 2. *. geom.page_margin)
 
 let () =
+  (* None, Sub, Up, Average and Paeth applied to five xref rows. *)
+  let encoded_rows = String.concat "" [
+    "\x00\x01\x00\xfa\x00";
+    "\x01\x01\x00\x02\xfd";
+    "\x02\x00\x00\x02\x00";
+    "\x03\x01\x01\x04\xfd";
+    "\x04\x00\x01\x02\x00";
+  ] in
+  let data = Host_png.deflate_stored (Bytes.of_string encoded_rows) in
+  let stream = Printf.sprintf
+    "11 0 obj\n<< /Type /XRef /Size 12 /Index [1 2 8 3] /W [1 2 1] \
+     /Filter /FlateDecode /DecodeParms << /Predictor 15 /Columns 4 >> \
+     /Length %d >>\nstream\n%s\nendstream\nendobj\n"
+    (String.length data) data in
+  let offsets, _ = Host_pdf_viewer.parse_xref_stream stream in
+  check "PNG prediction preserves all object offsets across xref subsections"
+    (Hashtbl.length offsets = 5
+     && List.for_all (fun (object_number, offset) ->
+       Hashtbl.find_opt offsets object_number = Some offset)
+       [ 1, 250; 2, 259; 8, 261; 9, 519; 10, 777 ])
+
+let () =
+  let data = Host_png.deflate_stored (Bytes.of_string "\x01\x00\xfa\x00") in
+  let stream = Printf.sprintf
+    "2 0 obj\n<< /Type /XRef /Size 3 /Index [1 1] /W [1 2 1] \
+     /Filter /FlateDecode /DecodeParms << /Predictor null >> \
+     /Length %d >>\nstream\n%s\nendstream\nendobj\n"
+    (String.length data) data in
+  let offsets, _ = Host_pdf_viewer.parse_xref_stream stream in
+  check "A null predictor defaults to plain FlateDecode"
+    (Hashtbl.find_opt offsets 1 = Some 250)
+
+let () =
   let module Pdf = Host_pdf_viewer in
   let store = Lui_store.create () in
   let path = "shared-raster-fixture.pdf" in

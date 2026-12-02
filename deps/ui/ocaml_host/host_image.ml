@@ -31,6 +31,7 @@ external webp_close : webp_decoder -> unit = "logseq_native_webp_close"
 
 type gif_decoder
 external gif_open : bytes -> (gif_decoder * int * int) option = "logseq_native_gif_open"
+external gif_open_linux : bytes -> gif_decoder option = "logseq_native_gif_open_linux"
 external gif_frame : gif_decoder -> int -> int -> int -> bytes * float = "logseq_native_gif_frame"
 external gif_close : gif_decoder -> unit = "logseq_native_gif_close"
 
@@ -60,13 +61,15 @@ let animated_avif encoded =
     box_end <> 0 &&
     (Bytes.sub_string encoded 8 4 = "avis" || compatible 16)
 
-let animated_gif encoded =
+let linux = Host_platform.platform_code = 4
+
+let gif_frames ~scan_all encoded =
   let length = Bytes.length encoded in
-  if not Host_platform.is_macos || length < 13
-     || Lui_image.sniff encoded <> Some Lui_image.Gif
-  then false
+  if length < 13 || Lui_image.sniff encoded <> Some Lui_image.Gif then None
   else
     let byte position = Bytes.get_uint8 encoded position in
+    let uint16 position = Bytes.get_uint16_le encoded position in
+    let width = uint16 6 and height = uint16 8 in
     let skip_color_table position flags =
       if flags land 0x80 = 0 then position
       else position + (3 lsl ((flags land 7) + 1)) in
@@ -76,22 +79,56 @@ let animated_gif encoded =
         let size = byte position in
         if size = 0 then position + 1
         else skip_sub_blocks (position + 1 + size) in
-    (* Skip GIF blocks without copying the input or reserving decoder memory. *)
-    let rec find_second_image position seen_image =
-      if position >= length then false
+    (* Bound the Linux decoder's frame list and the sum of its millisecond
+       delays before handing the data to GdkPixbuf. *)
+    let rec scan position frames plays delay delays =
+      if position >= length || frames > 2048 then None
       else
         match byte position with
-        | 0x21 -> find_second_image (skip_sub_blocks (position + 2)) seen_image
+        | 0x3b -> Some (frames, plays, List.rev delays)
+        | 0x21 when position + 1 < length ->
+            let first = position + 2 in
+            let plays =
+              if scan_all && byte (position + 1) = 0xff && first <= length - 17
+                 && byte first = 11 && byte (first + 12) = 3
+                 && byte (first + 13) = 1 && byte (first + 16) = 0
+                 && (match Bytes.sub_string encoded (first + 1) 11 with
+                     | "NETSCAPE2.0" | "ANIMEXTS1.0" -> true | _ -> false)
+              then let repeat = uint16 (first + 14) in
+                if repeat = 0 then 0 else repeat + 1
+              else plays in
+            let delay =
+              match byte (position + 1) with
+              | 0xf9 when scan_all && first <= length - 6
+                          && byte first = 4 && byte (first + 5) = 0 ->
+                  uint16 (first + 2)
+              | 0x01 -> 0
+              | _ -> delay in
+            scan (skip_sub_blocks first) frames plays delay delays
         | 0x2c when position <= length - 10 ->
             let data = skip_color_table (position + 10) (byte (position + 9)) in
-            data < length &&
-            (seen_image || find_second_image (skip_sub_blocks (data + 1)) true)
-        | _ -> false in
-    find_second_image (skip_color_table 13 (byte 10)) false
+            let fits_canvas () =
+              let x = uint16 (position + 1) and y = uint16 (position + 3)
+              and w = uint16 (position + 5) and h = uint16 (position + 7) in
+              w > 0 && h > 0 && x + w <= width && y + h <= height
+              && byte data >= 2 && byte data <= 8 in
+            if data >= length || (scan_all && not (fits_canvas ())) then None
+            else if not scan_all && frames = 1 then Some (2, plays, [])
+            else scan (skip_sub_blocks (data + 1)) (frames + 1) plays 0
+              (if scan_all then delay :: delays else delays)
+        | _ -> None in
+    scan (skip_color_table 13 (byte 10)) 0 1 0 []
+
+let animated_gif encoded =
+  (Host_platform.is_macos || linux)
+  && (match gif_frames ~scan_all:false encoded with
+      | Some (frames, _, _) -> frames >= 2
+      | None -> false)
 
 type decoder =
   | Webp of { handle : webp_decoder; mutable timestamp : int }
-  | Gif of { handle : gif_decoder; width : int; height : int; mutable index : int }
+  | Gif of { handle : gif_decoder; width : int; height : int;
+             encoded_delays : int array option; mutable index : int }
   | Avif of { frames : (bytes * float) array; mutable index : int }
 
 type decoder_state = Available of decoder | Decoding | Closed
@@ -167,24 +204,34 @@ let open_gif_animation encoded =
   if width = 0 || height = 0 || width > max_canvas_bytes / 4 / height then Ok None
   else
     let canvas_bytes = width * height * 4 in
-    let decoder_bytes = Bytes.length encoded + 4 * canvas_bytes in
-    let reserved = decoder_bytes + canvas_bytes in
-    (* Reserve before ImageIO copies the input. Outside the animation
-       budget the caller can still use the existing first-frame decoder. *)
-    if not (reserve_animation reserved) then Ok None
-    else
-      match gif_open encoded with
-      | None ->
-          release_reservation reserved;
-          Ok None
-      | Some (handle, frames, plays) ->
-          let decoder = Gif { handle; width; height; index = 0 } in
-          Ok (Some ({ decoder = Atomic.make (Available decoder); decoder_bytes;
-                      canvas_bytes = Atomic.make canvas_bytes },
-                    { width; height; frames; plays }))
-      | exception exn ->
-          release_reservation reserved;
-          match exn with Failure message -> Error message | _ -> raise exn
+    let open_with_decoder ~input_bytes ~encoded_delays open_decoder =
+      let decoder_bytes = input_bytes + 4 * canvas_bytes in
+      let reserved = decoder_bytes + canvas_bytes in
+      (* Outside the animation budget, the caller can use the first-frame decoder. *)
+      if not (reserve_animation reserved) then Ok None
+      else
+        match open_decoder () with
+        | None ->
+            release_reservation reserved;
+            Ok None
+        | Some (handle, frames, plays) ->
+            let decoder = Gif { handle; width; height; encoded_delays; index = 0 } in
+            Ok (Some ({ decoder = Atomic.make (Available decoder); decoder_bytes;
+                        canvas_bytes = Atomic.make canvas_bytes },
+                      { width; height; frames; plays }))
+        | exception exn ->
+            release_reservation reserved;
+            match exn with Failure message -> Error message | _ -> raise exn in
+    if linux then
+      match gif_frames ~scan_all:true encoded with
+      | Some (frames, plays, delays) when frames > 1 ->
+          (* The loader retains compressed blocks and per-frame palettes. *)
+          let input_bytes = 4 * Bytes.length encoded + 2048 * frames in
+          open_with_decoder ~input_bytes ~encoded_delays:(Some (Array.of_list delays)) (fun () ->
+            Option.map (fun handle -> handle, frames, plays) (gif_open_linux encoded))
+      | _ -> Ok None
+    else open_with_decoder ~input_bytes:(Bytes.length encoded)
+      ~encoded_delays:None (fun () -> gif_open encoded)
 
 let open_avif_animation encoded ~cancelled =
   let length = Bytes.length encoded in
@@ -260,9 +307,13 @@ let next_frame animation ~restart =
                   pixels, float delay /. 1000.
               | Gif gif ->
                   let index = if restart then 0 else gif.index in
-                  let frame = gif_frame gif.handle index gif.width gif.height in
+                  let pixels, delay = gif_frame gif.handle index gif.width gif.height in
                   gif.index <- index + 1;
-                  frame
+                  (* GdkPixbuf clamps short delays when advancing its iterator.
+                     The host scheduler applies browser timing to the raw delay. *)
+                  pixels, (match gif.encoded_delays with
+                    | Some delays -> float delays.(index) /. 100.
+                    | None -> delay)
               | Avif avif ->
                   let index = if restart then 0 else avif.index in
                   avif.index <- index + 1;
