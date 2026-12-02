@@ -413,23 +413,20 @@ let sqlite_zip_entry (es : Zip.zip_entry list) =
   | e :: _ -> Some e
   | [] -> None
 
-let asset_zip_entry (e : Zip.zip_entry) =
-  let n = zip_norm e.Zip.e_name in
-  not (Str_util.ends_with n "/")
-  && (Str_util.starts_with n "assets/" || Str_util.contains n "/assets/")
-
-(* cljs asset-file-name: basename under the assets/ dir *)
-let asset_zip_file_name name =
-  let n = Str_util.replace_all name ~pat:"+" ~rep:"/" in
-  let rel =
-    match Str_util.index_of (String.lowercase_ascii n) "/assets/" with
-    | Some i -> String.sub n (i + 8) (String.length n - (i + 8))
-    | None ->
-        (if Str_util.starts_with n "assets/"
-         then String.sub n 7 (String.length n - 7)
-         else n)
+let named_zip_asset (entry : Zip.zip_entry) =
+  let under_assets path =
+    let path = String.lowercase_ascii path in
+    Str_util.starts_with path "assets/" || Str_util.contains path "/assets/"
   in
-  Filename.basename rel
+  let name = entry.e_name in
+  let path =
+    if under_assets name then name
+    else Str_util.replace_all name ~pat:"+" ~rep:"/"
+  in
+  if not (Str_util.ends_with name "/") && not (Str_util.ends_with path "/")
+     && under_assets path then
+    Some (Filename.basename path, entry)
+  else None
 
 (* STORE passes through; DEFLATE inflates via DecompressionStream *)
 let zip_entry_data buf (e : Zip.zip_entry) : string Js.Promise.t =
@@ -444,8 +441,7 @@ let zip_entry_data buf (e : Zip.zip_entry) : string Js.Promise.t =
 let rec copy_zip_assets repo buf assets copied failed =
   match assets with
   | [] -> Js.Promise.resolve (copied, List.rev failed)
-  | e :: rest -> (
-      let name = asset_zip_file_name e.Zip.e_name in
+  | (name, e) :: rest -> (
       let* written =
         (let* data = zip_entry_data buf e in
          let* () =
@@ -471,7 +467,7 @@ let import_sqlite_zip repo (file : Ui_services.file) =
   | Some entry -> (
       let* sqlite = zip_entry_data buf entry in
       let* () = import_sqlite_binary repo sqlite in
-      let assets = List.filter asset_zip_entry es in
+      let assets = List.filter_map named_zip_asset es in
       let* copied, failed = copy_zip_assets repo buf assets 0 [] in
       if copied > 0 then Toast.success (T.import_assets_imported copied);
       if failed <> [] then
