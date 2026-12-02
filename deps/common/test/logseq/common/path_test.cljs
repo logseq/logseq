@@ -109,4 +109,18 @@
 
   (testing "already-decoded filesystem path is unchanged"
     (is (= "/Users/me/My Graphs/a.txt"
-           (path/url-to-path "/Users/me/My Graphs/a.txt")))))
+           (path/url-to-path "/Users/me/My Graphs/a.txt"))))
+
+  (testing "memory:// LightningFS keys stay percent-encoded"
+    (is (= "/My%20Graph/assets"
+           (path/url-to-path (path/path-join "memory:///My Graph" "assets"))))
+    (is (= "/My%20Graph/assets/photo.png"
+           (path/url-to-path (path/path-join "memory:///My Graph" "assets" "photo.png"))))
+    (is (= "/Lambda%20RTC/assets"
+           (path/url-to-path (path/path-join "memory:///Lambda RTC" "assets")))))
+
+  (testing "literal percent in filename is decoded once"
+    (is (= "/docs/Report%23.pdf"
+           (path/url-to-path "file:///docs/Report%2523.pdf")))
+    (is (= "/docs/Report#.pdf"
+           (path/url-to-path "file:///docs/Report%23.pdf")))))

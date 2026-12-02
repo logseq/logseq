@@ -215,10 +215,9 @@
 (defn- file-url->encoded-path
   "Extract the still percent-encoded pathname of a file:// or assets:// URL.
 
-  path/url-to-path is not used here because it decodes the URL before
-  reading the pathname: that collapses `%2520` (a literal `%20` in the
-  filename) into `%20` (a space).  Decoding the raw pathname once keeps
-  the two apart."
+  path/url-to-path is not used here because this helper must return the
+  still percent-encoded pathname. url-to-path returns a decoded
+  filesystem path for file:// and assets:// URLs."
   [file-url]
   (if-let [^js url (try
                      (js/URL. (string/replace file-url "assets://" "file://"))
