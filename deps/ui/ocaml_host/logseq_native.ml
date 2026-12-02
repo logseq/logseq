@@ -4751,11 +4751,11 @@ let () =
       | Some scope, Some uuid -> Some (scope, uuid)
       | _ -> None)
   in
-  let rec find_ax_block_content id =
+  let rec find_ax_block_content ?(through_focusable = false) id =
     match Lui_a11y.find a11y id with
-    | Some parent when not parent.state.focusable ->
+    | Some parent when through_focusable || not parent.state.focusable ->
       if is_ax_block_content id then Some parent
-      else Option.bind parent.parent find_ax_block_content
+      else Option.bind parent.parent (find_ax_block_content ~through_focusable)
     | _ -> None
   in
   let ax_edit_target (node : Lui_a11y.node_a11y) =
@@ -4814,12 +4814,15 @@ let () =
     Lui_overlay.overlay_class store id = `modal
     || Option.exists in_modal_subtree (Lui_store.parent store id)
   in
-  let ax_show_menu (node : Lui_a11y.node_a11y) =
+  let ax_show_menu ?(through_focusable = false) (node : Lui_a11y.node_a11y) =
     node.role = Link
-    && Option.is_some (Option.bind node.parent find_ax_block_content)
+    && Option.is_some
+         (Option.bind node.parent (find_ax_block_content ~through_focusable))
     (* The block context menu is a global popup with no modal owner. *)
     && not (in_modal_subtree node.id)
   in
+  (* A revealed cloze's focusable toggle can contain a link in the block. *)
+  let linux_ax_show_menu = ax_show_menu ~through_focusable:true in
   let ax_frames = Hashtbl.create 64 in
   let ax_frame id = Option.value (Hashtbl.find_opt ax_frames id) ~default:Rects.zero in
   let editor_block id =
@@ -4957,8 +4960,8 @@ let () =
   let visible_press_rect id =
     Option.value (linux_ax_rect id) ~default:Rects.zero
   in
-  let show_ax_block_menu (node : Lui_a11y.node_a11y) =
-    if not (ax_show_menu node) || !dom_buttons <> 0 || Keyboard_capture.active ()
+  let show_ax_block_menu ~eligible (node : Lui_a11y.node_a11y) =
+    if not (eligible node) || !dom_buttons <> 0 || Keyboard_capture.active ()
        || Ui.modal_scope ui store <> None || (Ui.ime ui).Lui_ime.marked_text <> ""
     then false
     else begin
@@ -5043,7 +5046,7 @@ let () =
         ax_pure_link_ids nodes |> List.filter ax_link_is_editable |> Ids.of_list
       in
       Some (List.filter_map (fun (node : Lui_a11y.node_a11y) ->
-        let actions = if ax_show_menu node then [show_menu] else [] in
+        let actions = if linux_ax_show_menu node then [show_menu] else [] in
         let actions = if Ids.mem node.id editable_links then edit :: actions else actions in
         if actions = [] then None else Some (node.id, actions)) nodes)
     end
@@ -5060,7 +5063,7 @@ let () =
       ~custom_action:(fun (node : Lui_a11y.node_a11y) action ->
         if action = edit_block_action then
           ax_link_is_editable node.id && linux_enter_block_editor ax_link_edit_target node
-        else action = show_menu_action && show_ax_block_menu node)
+        else action = show_menu_action && show_ax_block_menu ~eligible:linux_ax_show_menu node)
       ~focus:(fun id ->
         if !window_has_focus then begin
           Ui.set_focused ~kbd:true ui store id;
@@ -5315,7 +5318,7 @@ let () =
       match Lui_a11y.find a11y id with
       | Some node when Ui.accepts_accessibility_input ui store id && visible id ->
         (match action with
-         | Lui_ax.Show_menu -> ignore (show_ax_block_menu node)
+         | Lui_ax.Show_menu -> ignore (show_ax_block_menu ~eligible:ax_show_menu node)
          | Lui_ax.Custom_action ->
            if not Sys.win32 || ax_link_is_editable id then
              Option.iter (enter_editor id) (ax_link_edit_target node)
