@@ -14568,15 +14568,16 @@ let () =
   let source =
     "(defn answer [xs] (map inc xs))\n\
      [\"😀\" inc reduce inc' *print-length* clojure.core/inc :inc \"inc\" increment]\n\
-     (comment (map inc xs)) inc\n\
+     (comment\n  (map inc xs) \"😀\"\n  reduce) inc\n\
      [map全 全map inc]\n\
      (comment全 inc)\n\
      (map全😀 inc)\n\
      ; inc" in
   let expected = ["map", "keyword"; "inc", "keyword"; "inc", "keyword";
                   "reduce", "keyword"; "inc'", "keyword"; "*print-length*", "keyword";
-                  ":inc", "atom"; "\"inc\"", "string"; "comment", "keyword";
-                  "map", "keyword"; "inc", "keyword"; "inc", "keyword";
+                  ":inc", "atom"; "\"inc\"", "string";
+                  "comment\n  (map inc xs) \"😀\"\n  reduce", "comment";
+                  "inc", "keyword"; "inc", "keyword";
                   "comment全", "builtin"; "inc", "keyword";
                   "map全😀", "builtin"; "inc", "keyword";
                   "; inc", "comment"] in
