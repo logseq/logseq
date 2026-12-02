@@ -2939,7 +2939,9 @@ let () =
         let outside =
           overlay <> 0
           && Lui_query.data_attr store overlay "data-dismiss-on-backdrop" = Some "true"
-          && not (List.mem overlay (dom_hit_path ~x ~y ()))
+          && (match dom_hit_path ~x ~y () with
+              | target :: _ -> not (Lui_query.in_scope store ~scope:overlay target)
+              | [] -> true)
         in
         backdrop_pressed := outside;
         if outside then apply_action (Dispatch (Lui_protocol.Dismiss overlay));
