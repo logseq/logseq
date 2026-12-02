@@ -3630,6 +3630,12 @@ let () =
         main_scroller := 0;
         0
   in
+  let rec vertical_scroll_ancestor id =
+    match Lui_store.parent store id with
+    | Some parent when Ui.scrollable store parent && Ui.scroll_cap ui parent > 0. -> parent
+    | Some parent -> vertical_scroll_ancestor parent
+    | None -> 0
+  in
   let window_target = ref None and window_drag = ref None in
   let window_request = ref None and window_geometry = ref None in
   let painted_window = ref None in
@@ -4234,7 +4240,10 @@ let () =
                | _ -> false
              in
              if (not !component_input || webm_page_scroll) && not editor_owns then
-               let sc = main_scroller_id () in
+               let sc =
+                 if webm_page_scroll then vertical_scroll_ancestor fid
+                 else main_scroller_id ()
+               in
                if sc <> 0 then begin
                  let h = (Rects.get rects sc).Lui_scene.h in
                  if h > 1. then
