@@ -15775,6 +15775,42 @@ let () =
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
+  let rust = {|// 😀 Vec<T> is a generic type
+#[doc = "Vec<T>"]
+fn collect<T: Clone>(value: T) -> Vec<Option<T>> {
+    let value = Option::<T>::Some(value);
+    let text = "Vec<T>";
+    let ch = '>';
+    let shifted = (1 << 2) >> 1;
+    let ok = 1 < 2 && 2 >= 1;
+    vec![value]
+}|} in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let spans = Highlight.spans tree source in
+    let ink_at byte =
+      Array.find_map (fun (span : Highlight.span) ->
+        if span.first <= byte && byte < span.last then Some span.style else None) spans
+    in
+    let styles = ref [] in
+    String.iteri (fun byte -> function
+      | '<' | '>' -> styles := ink_at byte :: !styles
+      | _ -> ()) source;
+    let expected = List.map Option.some
+        (["comment"; "comment"; "meta string"; "meta string"]
+         @ List.init 9 (fun _ -> "operator")
+         @ ["string"; "string"; "string-2"]
+         @ List.init 6 (fun _ -> "operator")) in
+    check ("Rust angle bracket ink in " ^ language) (List.rev !styles = expected))
+    ["Rust", rust; "Markdown", "```rust\n" ^ rust ^ "\n```"];
+  print_endline "native Rust generic angle highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
   let rust = {|// 😀 'outer and 'static stay in the comment
 fn pick<'a>(text: &'a str, fallback: &'static str) -> &'a str {
   let _: &'_ str = text;
