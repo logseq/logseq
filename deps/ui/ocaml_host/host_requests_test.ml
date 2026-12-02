@@ -85,13 +85,13 @@ let () =
 
 let () =
   let info = "<< /Producer (First) /Creator (Last) >>\n" in
-  let acroform = "<< /Fields [] /SigFlags 5 0 R >>\n" in
+  let acroform = "<< /Fields [] /SigFlags 5 0 R /XFA null >>\n" in
   let index = Printf.sprintf "2 0 4 %d 5 %d\n"
     (String.length info) (String.length info + String.length acroform) in
   let compressed = Host_png.deflate_stored (Bytes.of_string (index ^ info ^ acroform ^ "2")) in
   let header = "%PDF-1.5\n" in
   let prologue =
-    header ^ "1 0 obj\n<< /Type /Catalog /Pages 7 0 R /AcroForm 4 0 R >>\nendobj\n"
+    header ^ "1 0 obj\n<< /Type /Catalog /Pages 7 0 R /AcroForm 4 0 R /Collection null >>\nendobj\n"
   in
   let object_stream = Printf.sprintf
     "3 0 obj\n<< /Type /ObjStm /N 3 /First %d /Filter /FlateDecode /Length %d >>\n\
@@ -116,10 +116,13 @@ let () =
   Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
     Out_channel.with_open_bin path (fun output ->
       Out_channel.output_string output (prologue ^ object_stream ^ pages ^ xref));
-    let info, _, _, _, _, sigflags = Host_pdf_viewer.metadata_document_facts path in
+    let info, catalog, acroform, _, _, sigflags = Host_pdf_viewer.metadata_document_facts path in
     check "PDF metadata resolves compressed Info, AcroForm and SigFlags objects"
       (Option.map (List.map (fun entry -> entry.Host_pdf_viewer.pdf_key)) info
-       = Some ["Producer"; "Creator"] && sigflags = Some 2))
+       = Some ["Producer"; "Creator"] && sigflags = Some 2);
+    check "PDF metadata treats explicit null dictionary entries as absent"
+      (not (Host_pdf_viewer.dictionary_has (Option.get catalog) "Collection")
+       && not (Host_pdf_viewer.dictionary_has (Option.get acroform) "XFA")))
 
 let () =
   let module Pdf = Host_pdf_viewer in

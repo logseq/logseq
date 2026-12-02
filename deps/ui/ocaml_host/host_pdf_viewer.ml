@@ -1784,7 +1784,7 @@ let dictionary_entries read_object entries key =
         | None -> None
 
 let dictionary_has entries key =
-  List.exists (fun entry -> entry.pdf_key = key) entries
+  List.exists (fun entry -> entry.pdf_key = key && entry.pdf_value <> "null") entries
 
 let dictionary_int entries key =
   match List.find_opt (fun entry -> entry.pdf_key = key) entries with
