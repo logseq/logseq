@@ -1249,13 +1249,17 @@ and build_core_fns () =
 
   (* higher order *)
   let map_cols colls =
+    let width = List.length colls in
+    if width = 0 then eval_error "map requires a collection";
     let cols = List.map elems_of_rt colls in
     let rec go acc cols =
       if List.exists (fun c -> c = []) cols then List.rev acc
-      else
+      else begin
+        spend width;
         go
           ((List.map (fun c -> List.hd c) cols) :: acc)
           (List.map List.tl cols)
+      end
     in
     go [] cols
   in
