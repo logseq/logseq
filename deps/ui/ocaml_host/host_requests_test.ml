@@ -14529,6 +14529,36 @@ let () =
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
+  let source =
+    "(defn answer [xs] (map inc xs))\n\
+     [\"😀\" inc reduce inc' *print-length* clojure.core/inc :inc \"inc\" increment]\n\
+     (comment (map inc xs)) inc\n\
+     ; inc" in
+  let expected = ["map", "keyword"; "inc", "keyword"; "inc", "keyword";
+                  "reduce", "keyword"; "inc'", "keyword"; "*print-length*", "keyword";
+                  ":inc", "atom"; "\"inc\"", "string"; "map", "keyword";
+                  "inc", "keyword"; "; inc", "comment"] in
+  let controls = ["clojure.core/inc"; "increment"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source
+      |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          let token = String.sub source span.first (span.last - span.first) in
+          if List.mem_assoc token expected || List.mem token controls then
+            Some (token, span.style)
+          else None) in
+    check ("Clojure core symbol highlighting in " ^ language) (styles = expected))
+    ["Clojure", source; "ClojureScript", source;
+     "Markdown", "```clojure\n" ^ source ^ "\n```"];
+  print_endline "native Clojure core symbol highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
   let source = "// 😀 -> =>\nfn arrow() -> Range { match 0 { _ => 3 }; 1..2 }" in
   let state = State.Editor_state.create
       ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
