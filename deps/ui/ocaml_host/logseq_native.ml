@@ -1287,12 +1287,13 @@ let () =
     <> 0L
   in
   let video_owns_window_fullscreen = ref false in
+  let wayland = linux && Native_window.is_wayland () in
   let restore_windowed_geometry () =
     let width, height = !windowed_size in
     (match Sdl3.Categories.Video.Window.set_size !win width height with
      | Ok () -> ()
      | Error (`Msg message) -> warn "windowed size restore failed: %s" message);
-    if Sdl3.Categories.Video.Video.get_current_driver () <> "wayland" then
+    if not wayland then
       match !windowed_position with
       | Some (x, y) -> (
           match Sdl3.Categories.Video.Window.set_position !win x y with
@@ -4582,6 +4583,9 @@ let () =
            Logseq_codemirror.sync_window_focus ()
          | _ -> ());
         (match event.kind with
+         | Sdl.Event.Window (Exposed, _, _)
+           when wayland && event.window_id = Sdl.get_window_id !win ->
+           host_req_repaint := true
          | Sdl.Event.Window (Other_window kind, _, _)
            when event.window_id = Sdl.get_window_id !win
              && kind = Sdl3.Sdl.event_window_leave_fullscreen -> (
@@ -5991,7 +5995,9 @@ let () =
     else host_req_repaint := true;
     Renderer_metrics.record_phase metrics Active_frame ((perf_s () -. started) *. 1000.)
   in
-  Native_window.install !win repaint_exposed;
+  (* On Wayland, SDL can emit Exposed during an xdg_surface configure.
+     Rendering there could commit a new-sized buffer before SDL acks it. *)
+  if not wayland then Native_window.install !win repaint_exposed;
   (* Cocoa's live-resize tracking loop starves ordinary SDL event delivery.
      The Metal display link calls this registered entry once per refresh while
      SDL is blocked in its runtime-lock-releasing wait, so the newest layout
