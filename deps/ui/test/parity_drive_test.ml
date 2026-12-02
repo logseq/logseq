@@ -400,6 +400,18 @@ let test_ac_page_ref st (s : ('m, 'a) S.t) =
     (ac_of st = None && Editor_state.editing_uuid () = Some "b1");
   clear_editing ()
 
+let test_ac_delete_in_page_ref st =
+  let source = "[[AuditTarget]] z" in
+  stage_main_session [ block "b1" source ];
+  List.iter (fun (key, caret) ->
+    set_editing "b1" source ~caret;
+    Editor_keys.apply_input "b1" (Edit_input.Key (Edit_model.key_ev key, false));
+    check (key ^ " deletes one reference character without pairing brackets")
+      (Editor_actions.live_buffer "b1" = "[[uditTarget]] z" && ac_of st = None);
+    P.close_ac st;
+    clear_editing ())
+    [ "Delete", 2; "Backspace", 3 ]
+
 (* cljs: (( opens the block search popup (the popup, not the typed
    parens — the trigger is registered for Embed_ref parity). Here the
    popup is opened the way the app opens it — open_ac Block_ref — and
@@ -2218,6 +2230,7 @@ let run ~finish =
   test_ac_slash_switch st s;
   test_ac_slash_embed st s;
   test_ac_page_ref st s;
+  test_ac_delete_in_page_ref st;
   test_ac_block_ref st s;
   test_ac_template st s;
   test_ac_tag st s;
