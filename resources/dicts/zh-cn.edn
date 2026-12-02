@@ -124,6 +124,7 @@
  :asset/transfer-placeholder "{1}资源..."
  :asset/uploading "上传中"
 
+ :block/children-label "子块"
  :block/click-to-fix-query "点击修复查询：{1}"
  :block/copy-ref "复制块引用"
  :block/copy-url "复制块 URL"
