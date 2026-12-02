@@ -197,6 +197,9 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
       (* a managed daemon inits itself on spawn *)
       Js.Promise.resolve Wire.Nil
   | "thread-api/list-db" -> list_graphs ()
+  | "thread-api/ensure-id&access-token" ->
+      if t.repo = "" then Js.Promise.reject (Failure "No attached desktop worker")
+      else post_invoke t.base_url name (Wire.String t.repo :: args)
   | "thread-api/create-or-open-db" -> (
       match args with
       | Wire.String repo :: _ ->
