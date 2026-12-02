@@ -2114,19 +2114,12 @@ let selection_payload attrs page_number page x0 y0 x1 y1 =
            "text", `String text ] @ scale_position_fields page fields)))
   with _ -> None
 
-let cross_page_selection attrs (page0, point0) (page1, point1) =
-  let (first, start), (last, finish) =
-    if page0 < page1 then (page0, point0), (page1, point1)
-    else (page1, point1), (page0, point0)
-  in
+let cross_page_selection attrs ((page0, _) as start) ((page1, _) as finish) =
+  let first, last = if page0 < page1 then start, finish else finish, start in
   try
-    let fragments = List.init (last - first + 1) (fun index ->
-      let page = first + index in
-      let from_ = if page = first then start else (0., 0.) in
-      let to_ = if page = last then finish else (1., 1.) in
-      selection_text (selection_fields attrs page from_ to_)) in
     let text =
-      fragments |> List.filter (fun text -> String.trim text <> "")
+      Host_pdf.selection_across_pages attrs.path first last
+      |> List.filter (fun text -> String.trim text <> "")
       |> String.concat "\n" |> Pdf_selection_text.normalize
     in
     if String.trim text = "" then None else Some text

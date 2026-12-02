@@ -9,6 +9,8 @@
 #include <math.h>
 #include <stdint.h>
 
+typedef struct { double x; double y; } host_point_t;
+
 #if defined(__APPLE__)
 #include <objc/objc.h>
 #include <objc/message.h>
@@ -19,7 +21,6 @@
 #include <dlfcn.h>
 #include <pthread.h>
 
-typedef struct { double x; double y; } host_point_t;
 typedef struct { double width; double height; } host_size_t;
 typedef struct { host_point_t origin; host_size_t size; } host_rect_t;
 
@@ -57,6 +58,11 @@ static host_rect_t pdf_rect1id(id obj, const char *name, id arg) {
 #else
   return ((host_rect_t (*)(id, SEL, id))objc_msgSend)(obj, pdf_sel(name), arg);
 #endif
+}
+
+static host_point_t pdfkit_page_point(host_rect_t crop, host_point_t point) {
+  return (host_point_t){crop.origin.x + point.x * crop.size.width,
+                        crop.origin.y + (1 - point.y) * crop.size.height};
 }
 static id pdf_string(const char *utf8) {
   return ((id (*)(id, SEL, const char *))objc_msgSend)(
@@ -119,6 +125,7 @@ typedef struct {
   unsigned int (*text_unicode)(void *, int);
   int (*text_loose_char_box)(void *, int, pdfium_rectf *);
   int (*page_to_device)(void *, int, int, int, int, int, double, double, int *, int *);
+  int (*device_to_page)(void *, int, int, int, int, int, int, int, double *, double *);
   void *(*find_start)(void *, const unsigned short *, unsigned long, int);
   int (*find_next)(void *);
   int (*find_index)(void *);
@@ -216,6 +223,7 @@ static int pdfium_load(void) {
   PDFIUM_SYM(text_unicode, "FPDFText_GetUnicode");
   PDFIUM_SYM(text_loose_char_box, "FPDFText_GetLooseCharBox");
   PDFIUM_SYM(page_to_device, "FPDF_PageToDevice");
+  PDFIUM_SYM(device_to_page, "FPDF_DeviceToPage");
   PDFIUM_SYM(find_start, "FPDFText_FindStart");
   PDFIUM_SYM(find_next, "FPDFText_FindNext");
   PDFIUM_SYM(find_index, "FPDFText_GetSchResultIndex");
@@ -311,10 +319,10 @@ typedef struct {
   int index;
 } pdfium_text_caret;
 
-static void pdfium_nearest_caret(pdfium_text_caret *caret, pdfium_norm_rect r,
+static void pdfium_nearest_caret(pdfium_text_caret *caret, pdfium_rectf box,
     int index, int end_index) {
-  double line_distance = fmax(0, fmax(r.y1 - caret->y, caret->y - r.y2));
-  double middle = (r.x1 + r.x2) / 2;
+  double line_distance = fmax(0, fmax(box.bottom - caret->y, caret->y - box.top));
+  double middle = (box.left + box.right) / 2;
   double char_distance = fabs(caret->x - middle);
   if (line_distance < caret->line_distance ||
       (line_distance == caret->line_distance && char_distance < caret->char_distance)) {
@@ -322,6 +330,14 @@ static void pdfium_nearest_caret(pdfium_text_caret *caret, pdfium_norm_rect r,
     caret->char_distance = char_distance;
     caret->index = caret->x < middle ? index : end_index;
   }
+}
+
+/* Use the unrotated page space for caret placement. The display transform
+   still applies when exporting the highlight rectangles. */
+static int pdfium_caret_point(void *page, const host_point_t *point, pdfium_text_caret *caret) {
+  return point && pdfium.device_to_page(page, 0, 0, PDFIUM_NORM_DEVICE, PDFIUM_NORM_DEVICE, 0,
+      (int)lround(point->x * PDFIUM_NORM_DEVICE), (int)lround(point->y * PDFIUM_NORM_DEVICE),
+      &caret->x, &caret->y);
 }
 #endif
 
@@ -540,43 +556,45 @@ static void json_escape_append(char **cursor, size_t *remaining, const char *tex
   **cursor = 0;
 }
 
-CAMLprim value logseq_pdf_selection_json(value doc_v, value page_v,
-    value x1_v, value y1_v, value x2_v, value y2_v) {
-  CAMLparam5(doc_v, page_v, x1_v, y1_v, x2_v);
-  CAMLxparam1(y2_v);
-  CAMLlocal1(json_v);
 #if !defined(__APPLE__)
-  void *doc = (void *)Nativeint_val(doc_v);
+/* A missing endpoint means the logical start or end of this page. */
+static value pdfium_selection(void *doc, int page_index, const host_point_t *first,
+    const host_point_t *last, int text_only) {
+  CAMLparam0();
+  CAMLlocal1(result);
   if (!doc || !pdfium_load()) caml_invalid_argument("PDF document is unavailable");
-  int page_index = (int)Long_val(page_v);
   void *page = pdfium.load_page(doc, page_index);
   if (!page) caml_invalid_argument("PDF page is unavailable");
-  double x1 = Double_val(x1_v), y1 = Double_val(y1_v);
-  double x2 = Double_val(x2_v), y2 = Double_val(y2_v);
   void *textpage = pdfium.text_load(page);
   if (!textpage) {
     pdfium.close_page(page);
     caml_failwith("PDF text page is unavailable");
   }
   int count = pdfium.text_count(textpage);
-  pdfium_text_caret a = {x1, y1, INFINITY, INFINITY, 0};
-  pdfium_text_caret b = {x2, y2, INFINITY, INFINITY, 0};
+  if (count < 0) {
+    pdfium.text_close(textpage);
+    pdfium.close_page(page);
+    caml_failwith("PDF text count is unavailable");
+  }
+  pdfium_text_caret a = {0, 0, INFINITY, INFINITY, 0};
+  pdfium_text_caret b = {0, 0, INFINITY, INFINITY, last ? 0 : count};
+  int has_first = pdfium_caret_point(page, first, &a);
+  int has_last = pdfium_caret_point(page, last, &b);
   /* Resolve both drag endpoints to carets, then read the contiguous range
      in PDFium's text order. The drag rectangle is not a text filter. */
-  for (int i = 0; i < count; i++) {
+  for (int i = 0; (has_first || has_last) && i < count; i++) {
     unsigned int u = pdfium.text_unicode(textpage, i);
     if (!u || u == '\r' || u == '\n' || (u >= 0xdc00 && u < 0xe000)) continue;
     pdfium_rectf box;
-    pdfium_norm_rect r;
     if (!pdfium.text_loose_char_box(textpage, i, &box) ||
-        !pdfium_char_rect(page, &box, &r) || r.x2 <= r.x1 || r.y2 <= r.y1) continue;
+        box.right <= box.left || box.top <= box.bottom) continue;
     int next = i + 1;
     if (u >= 0xd800 && u < 0xdc00 && next < count) {
       unsigned int low = pdfium.text_unicode(textpage, next);
       if (low >= 0xdc00 && low < 0xe000) next++;
     }
-    pdfium_nearest_caret(&a, r, i, next);
-    pdfium_nearest_caret(&b, r, i, next);
+    if (has_first) pdfium_nearest_caret(&a, box, i, next);
+    if (has_last) pdfium_nearest_caret(&b, box, i, next);
   }
   int start = a.index < b.index ? a.index : b.index;
   int end = a.index > b.index ? a.index : b.index;
@@ -585,9 +603,10 @@ CAMLprim value logseq_pdf_selection_json(value doc_v, value page_v,
   char *cur = text;
   size_t rem = cap;
   size_t rects_cap = 16, rects_len = 0;
-  pdfium_norm_rect *rects = (pdfium_norm_rect *)malloc(rects_cap * sizeof(*rects));
+  pdfium_norm_rect *rects = text_only ? NULL : malloc(rects_cap * sizeof(*rects));
   pdfium_norm_rect line = {0, 0, 0, 0};
-  int line_has_rect = 0, pending_space = 0, line_break = 0, oom = !text || !rects;
+  int line_has_rect = 0, pending_space = 0, line_break = 0;
+  int oom = !text || (!text_only && !rects);
   for (int i = start; i < end && !oom; i++) {
     unsigned int u = pdfium.text_unicode(textpage, i);
     if (u >= 0xd800 && u < 0xdc00 && i + 1 < count) {
@@ -616,11 +635,18 @@ CAMLprim value logseq_pdf_selection_json(value doc_v, value page_v,
     pdfium_utf8_append(&cur, &rem, u);
     pdfium_rectf box;
     pdfium_norm_rect r;
-    if (pdfium.text_loose_char_box(textpage, i, &box) &&
+    if (!text_only && pdfium.text_loose_char_box(textpage, i, &box) &&
         pdfium_char_rect(page, &box, &r) && r.x2 > r.x1 && r.y2 > r.y1) {
       if (line_has_rect) pdfium_union_rect(&line, &r);
       else { line = r; line_has_rect = 1; }
     }
+  }
+  pdfium.text_close(textpage);
+  pdfium.close_page(page);
+  if (text_only && !oom) {
+    result = caml_copy_string(text);
+    free(text);
+    CAMLreturn(result);
   }
   if (!oom && line_has_rect && !pdfium_push_rect(&rects, &rects_cap, &rects_len, line)) oom = 1;
   char *json = NULL;
@@ -633,8 +659,6 @@ CAMLprim value logseq_pdf_selection_json(value doc_v, value page_v,
   if (oom) {
     free(rects);
     free(text);
-    pdfium.text_close(textpage);
-    pdfium.close_page(page);
     caml_raise_out_of_memory();
   }
   cur = json; rem = json_cap;
@@ -658,11 +682,23 @@ CAMLprim value logseq_pdf_selection_json(value doc_v, value page_v,
     snprintf(cur, rem, "\",\"bounding\":null,\"rects\":[]}");
   }
   free(rects);
-  json_v = caml_copy_string(json);
+  result = caml_copy_string(json);
   free(json);
   free(text);
-  pdfium.text_close(textpage);
-  pdfium.close_page(page);
+  CAMLreturn(result);
+}
+#endif
+
+CAMLprim value logseq_pdf_selection_json(value doc_v, value page_v,
+    value x1_v, value y1_v, value x2_v, value y2_v) {
+  CAMLparam5(doc_v, page_v, x1_v, y1_v, x2_v);
+  CAMLxparam1(y2_v);
+  CAMLlocal1(json_v);
+  host_point_t first = {Double_val(x1_v), Double_val(y1_v)};
+  host_point_t last = {Double_val(x2_v), Double_val(y2_v)};
+#if !defined(__APPLE__)
+  json_v = pdfium_selection((void *)Nativeint_val(doc_v), (int)Long_val(page_v),
+      &first, &last, 0);
 #else
   id doc = (id)Nativeint_val(doc_v);
   if (!doc) caml_invalid_argument("PDF document is unavailable");
@@ -671,10 +707,8 @@ CAMLprim value logseq_pdf_selection_json(value doc_v, value page_v,
   host_rect_t crop = pdf_rect1long(page, "boundsForBox:", 1);
   double pw = crop.size.width, ph = crop.size.height;
   /* UI coordinates are top-left; PDF crop coordinates are bottom-left. */
-  host_point_t start = {crop.origin.x + Double_val(x1_v) * pw,
-                        crop.origin.y + (1 - Double_val(y1_v)) * ph};
-  host_point_t end = {crop.origin.x + Double_val(x2_v) * pw,
-                      crop.origin.y + (1 - Double_val(y2_v)) * ph};
+  host_point_t start = pdfkit_page_point(crop, first);
+  host_point_t end = pdfkit_page_point(crop, last);
   id selection = ((id (*)(id, SEL, host_point_t, host_point_t))objc_msgSend)(
       page, pdf_sel("selectionFromPoint:toPoint:"), start, end);
   const char *text = "";
@@ -753,6 +787,38 @@ static value pdf_cons(value head, value tail) {
   Store_field(pair, 0, head);
   Store_field(pair, 1, tail);
   CAMLreturn(pair);
+}
+
+CAMLprim value logseq_pdf_selection_across_pages(value doc_v,
+    value first_page_v, value first_point_v, value last_page_v, value last_point_v) {
+  CAMLparam5(doc_v, first_page_v, first_point_v, last_page_v, last_point_v);
+  CAMLlocal2(text, fragments);
+  int first_page = Int_val(first_page_v), last_page = Int_val(last_page_v);
+  host_point_t first = {Double_val(Field(first_point_v, 0)), Double_val(Field(first_point_v, 1))};
+  host_point_t last = {Double_val(Field(last_point_v, 0)), Double_val(Field(last_point_v, 1))};
+  fragments = Val_emptylist;
+#if defined(__APPLE__)
+  id doc = (id)Nativeint_val(doc_v);
+  if (!doc) caml_invalid_argument("PDF document is unavailable");
+  id pool; pdf_autorelease_pool_open(&pool);
+  id start_page = pdf_page(doc, first_page), end_page = pdf_page(doc, last_page);
+  host_point_t start = pdfkit_page_point(pdf_rect1long(start_page, "boundsForBox:", 1), first);
+  host_point_t end = pdfkit_page_point(pdf_rect1long(end_page, "boundsForBox:", 1), last);
+  id selection = ((id (*)(id, SEL, id, host_point_t, id, host_point_t))objc_msgSend)(
+      doc, pdf_sel("selectionFromPage:atPoint:toPage:atPoint:"), start_page, start, end_page, end);
+  id string = selection ? pdf_id0(selection, "string") : nil;
+  text = caml_copy_string(string ? pdf_utf8(string) : "");
+  pdf_autorelease_pool_close(pool);
+  fragments = pdf_cons(text, fragments);
+#else
+  void *doc = (void *)Nativeint_val(doc_v);
+  for (int page = last_page; page >= first_page; page--) {
+    text = pdfium_selection(doc, page, page == first_page ? &first : NULL,
+        page == last_page ? &last : NULL, 1);
+    fragments = pdf_cons(text, fragments);
+  }
+#endif
+  CAMLreturn(fragments);
 }
 
 static value pdf_rect_cons(value tail, double x1, double y1, double x2, double y2) {

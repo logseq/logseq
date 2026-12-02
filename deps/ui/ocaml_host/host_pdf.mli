@@ -11,6 +11,11 @@ val release : retained -> unit
 val page_size : string -> int -> float * float
 val render_ppm : string -> int -> float -> Bytes.t
 val selection_json : string -> int -> float -> float -> float -> float -> string
+
+(** Text fragments in document order between points on different pages.
+    Endpoints are one-based pages and normalized top-left coordinates. *)
+val selection_across_pages : string -> int * (float * float) -> int * (float * float) -> string list
+
 type box = float * float * float * float
 type destination = int * float * float
 type bookmark = { title : string; destination : destination option; children : bookmark list }
