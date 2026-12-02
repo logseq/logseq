@@ -653,7 +653,9 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
   else if ctrl && not (meta || kev.alt) && not (Ui_services.env_is_mac ())
           && (key = "Backspace" || key = "Delete") then
     let intent =
-      if key = "Backspace" then Edit_input.Del_word_backward
+      if key = "Backspace" then
+        if windows_native && not shift then Edit_input.Del_word_backward_with_line_stops
+        else Edit_input.Del_word_backward
       else if windows_native && not shift then Edit_input.Del_to_next_word_start
       else Edit_input.Del_word_forward
     in

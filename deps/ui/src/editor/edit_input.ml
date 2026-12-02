@@ -80,6 +80,7 @@ type delete_kind =
   | Del_backward
   | Del_forward
   | Del_word_backward
+  | Del_word_backward_with_line_stops
   | Del_word_forward
   | Del_to_next_word_start
   | Del_line_backward
@@ -179,6 +180,8 @@ let delete m = function
   | Del_backward -> Edit_model.delete_backward m
   | Del_forward -> Edit_model.delete_forward m
   | Del_word_backward -> Edit_model.delete_word_backward m
+  | Del_word_backward_with_line_stops ->
+      Edit_model.delete_word_backward ~separate_line_endings:true m
   | Del_word_forward -> Edit_model.delete_word_forward m
   | Del_to_next_word_start -> Edit_model.delete_word_forward ~to_next_word_start:true m
   | Del_line_backward ->
