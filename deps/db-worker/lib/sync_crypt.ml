@@ -1486,15 +1486,22 @@ let grant_graph_access_impl repo graph_id target_email : unit t =
                                    (Wire.kw_map
                                       [ ("type", Wire.keyword "e2ee/grant-access");
                                         ("body", Wire.Nil) ]));
-                            map
-                              (fun _ -> ())
+                            bind
                               (!fetch_json_fn
                                  (base ^ "/e2ee/graphs/" ^ Option.get graph_id
                                   ^ "/grant-access")
                                  ~method_:"POST"
                                  ~headers:[ ("content-type", "application/json") ]
                                  ~body:(Json.stringify (Option.get body))
-                                 ~response_schema:"e2ee/grant-access" ())))
+                                 ~response_schema:"e2ee/grant-access" ())
+                              (fun response ->
+                                let missing = Option.fold ~none:[] ~some:Wire.as_seq
+                                    (Wire.get "missing-users" response) in
+                                match Wire.get "ok" response, missing with
+                                | Some (Wire.Bool true), [] -> pure ()
+                                | _ ->
+                                    error (ex_info "Graph encryption key grant incomplete"
+                                      [ (Wire.keyword "code", Wire.keyword "db-sync/incomplete-key-grant") ]))))
                 | _ ->
                     fail_fast "db-sync/missing-field"
                       (Wire.kw_map

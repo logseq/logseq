@@ -1993,6 +1993,7 @@
  :sync/downloading-graph "Downloading {1} ..."
  :sync/failed-local-changes-warning "Some local changes could not sync. Recovery data is saved on this device."
  :sync/graph-count-exceed-limit "Sync graph count exceed limit"
+ :sync/invitation-key-grant-incomplete "The collaborator was added, but sharing the graph encryption key could not be confirmed."
  :sync/invitation-sent "Invitation sent!"
  :sync/invitee-encryption-not-ready "Check the email address and ask the invitee to set up sync encryption before trying again."
  :sync/last-synced-time-label "Last synced time: {1}"

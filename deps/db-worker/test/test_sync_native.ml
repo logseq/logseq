@@ -390,6 +390,8 @@ let () =
      | _ -> false)
 
 let () =
+  let repo = "repo-new-encrypted-remote" in
+  let graph_id = "d0b8c38e-8846-4724-86da-eb7ee1d81fd5" in
   let calls = ref [] in
   let fetch url ?(meth = "GET") ?(headers = []) ?body:_ ?response_schema:_
       ?error_schema:_ () : Wire.t Db_worker_effect.t =
@@ -403,7 +405,7 @@ let () =
       calls := "create-remote-graph" :: !calls;
       Db_worker_effect.pure
         (Wire.Map
-           [ kw "graph-id", Wire.String "new-graph-id"
+           [ kw "graph-id", Wire.String graph_id
            ; kw "graph-e2ee?", Wire.Bool true ])
     end
   in
@@ -422,19 +424,35 @@ let () =
     (fun () ->
       set_sync_config "https://sync.example.test";
       set_auth_token ();
+      let schema = Datascript.schema_of_edn_string
+          "{:db/ident {:db/unique :db.unique/identity}}" in
+      let conn = Datascript.create_conn ~schema () in
+      ignore (Datascript.transact_conn_string conn
+          "[{:db/ident :logseq.kv/graph-remote? :kv/value true}]");
+      Worker_state.set_datascript_conn repo conn;
+      Sync_replay.split_off_server_if_remote repo;
       let result =
         await
-          (Sync_upload.create_remote_graph "repo-1" ~graph_e2ee:true
+          (Sync_upload.create_remote_graph repo ~graph_e2ee:true
              ~graph_ready_for_use:true)
       in
       check "create-remote-graph returns new graph"
-        (wire_get "graph-id" result = Some (Wire.String "new-graph-id")
+        (wire_get "graph-id" result = Some (Wire.String graph_id)
          && wire_get "graph-e2ee?" result = Some (Wire.Bool true));
+      Sync_replay.rebuild_display repo ~jump_tx_data:[];
+      let display = Option.get (Worker_state.datascript_conn repo) in
+      check "created graph identity survives display rebuild"
+        (Ldb.get_graph_rtc_e2ee (Datascript.db display) = Some (Datascript.Bool true)
+         && Ldb.get_graph_rtc_uuid (Datascript.db display) = Some (Datascript.Uuid graph_id));
       check "create-remote-graph call order (e2ee)"
         (List.rev !calls
          = [ "list-remote-graphs"; "preflight:true"; "ensure-rsa"
            ; "create-remote-graph" ]))
-    ~finally:clear_sync_hooks
+    ~finally:(fun () ->
+      Worker_state.drop_datascript_conn repo;
+      Sync_state.drop_server_conn repo;
+      Sync_state.close_client_ops_conn repo;
+      clear_sync_hooks ())
 
 let () =
   let calls = ref [] in
