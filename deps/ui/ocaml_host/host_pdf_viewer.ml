@@ -2480,7 +2480,7 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
   | Lui_window.Input.Key_down (Lui_window.Input.Other scancode, mods, false)
     when Lui_window.Input.char_of_scancode scancode = Some 'f'
          && mods.alt && not (mods.ctrl || mods.shift || mods.meta)
-         && (in_panel || not editable) ->
+         && not editable ->
       handle (fun id attrs ->
         let frame = rect_of id in
         toggle_panel id attrs (pdf_context scale frame) frame "search";
