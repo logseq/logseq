@@ -84,10 +84,20 @@ let language_scope name =
 
 let is_rust = language_scope "rust"
 let is_go = language_scope "go"
+let is_clojure = language_scope "clojure"
 
 let highlighter =
   Lezer.Highlighter.of_tags
-    ~scope:(fun top -> not (is_rust top || is_go top)) syntax_classes
+    ~scope:(fun top -> not (is_rust top || is_go top || is_clojure top)) syntax_classes
+
+let clojure_highlighter =
+  let open Lezer in
+  let tagged = Highlighter.of_tags syntax_classes in
+  Highlighter.make ~scope:is_clojure
+    ~style:(function
+      (* Lezer uses the unmodified keyword tag for symbols in call position. *)
+      | [tag] when Tag.equal tag Tags.keyword -> Some "clojure-operator"
+      | tags -> Highlighter.style tagged tags) ()
 
 let rust_arrow_highlighter =
   let open Lezer in
@@ -263,6 +273,11 @@ let spans tree text =
           add "operator"
       end else
       match style with
+      | "clojure-operator" ->
+          let symbol = String.sub text first (last - first) in
+          (match String.index_opt symbol '/' with
+           | Some slash when slash > 0 && slash + 1 < String.length symbol -> add "builtin"
+           | _ -> add "keyword")
       | "rust-type" | "rust-namespace" | "rust-variable" | "rust-bound" ->
           let token = String.sub text first (last - first) in
           (match rust_reference_ink style token with
@@ -301,5 +316,5 @@ let spans tree text =
     | style -> put_style first last style
   in
   Lezer.highlight_tree ~put_style:put_arrow_style tree
-    [highlighter; rust_highlighter; rust_arrow_highlighter; go_highlighter];
+    [highlighter; rust_highlighter; rust_arrow_highlighter; go_highlighter; clojure_highlighter];
   Array.of_list (List.rev !spans)
