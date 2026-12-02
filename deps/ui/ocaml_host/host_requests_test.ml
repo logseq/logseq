@@ -3063,6 +3063,48 @@ let () = with_test_entry (fun () ->
       && not (List.mem "Added" (popup_texts ()))
       && not (List.mem (I18n.t "graph.switch/prompt") (popup_texts ())));
   Signal.set sidebar_state.open_menu "";
+  ignore (Lui_app.flush app);
+  let previous_auth = !Platform.auth_tokens
+  and previous_remote = !Graphs_ops.remote_graphs
+  and previous_host_op = !Host.host_op in
+  Fun.protect ~finally:(fun () ->
+    Platform.auth_tokens := previous_auth;
+    Graphs_ops.remote_graphs := previous_remote;
+    Host.host_op := previous_host_op;
+    Signal.set sidebar_state.open_menu "") (fun () ->
+    let repo = "logseq_db_Cloud fixture & copy" in
+    let name = "Cloud fixture & copy" in
+    Platform.auth_tokens := ["id-token", "fixture"];
+    Graphs_ops.remote_graphs := [
+      { name; uuid = "11111111-1111-4111-8111-111111111111"; e2ee = true;
+        role = "manager"; ready = true }];
+    let requests = ref [] in
+    Host.host_op := (fun kind payload ->
+      if kind = "open-url" then requests := payload :: !requests);
+    ignore (Lui_app.send app {graph_model with repos = ["logseq_db_Demo"]});
+    Signal.set sidebar_state.open_menu "repos";
+    ignore (Lui_app.flush app);
+    let graph_row () =
+      let popup = find_class "repos-list" in
+      let rows = List.filter (fun id ->
+        Lui_query.is_desc store id popup && Lui_store.kind store id = "menu-item"
+        && Lui_store.string_prop store id "text" = Some name)
+        (Lui_store.preorder store) in
+      match rows with [id] -> id | _ -> failwith "The cloud graph must appear once" in
+    let locked id = Host_icons.icon_name store id = Some "app:lock" in
+    check "The remote-only encrypted graph must offer its lock indicator" (locked (graph_row ()));
+    ignore (Lui_app.send app {graph_model with repos = ["logseq_db_Demo"; repo]});
+    ignore (Lui_app.flush app);
+    let id = graph_row () in
+    check "A downloaded encrypted graph keeps its lock" (locked id);
+    let nav_req = !Graphs_ops.nav_req in
+    let detail = { x = 0.; y = 0.; modifiers = 2; button = 0; target_class = "" } in
+    ignore (Lui_app.dispatch_event app (PressDetail (id, detail)));
+    ignore (Lui_app.dispatch_event app (Press id));
+    ignore (Lui_app.flush app);
+    check "Shift-click opens the selected graph once and leaves this window in place"
+      (!requests = ["#/?graph-repo=logseq_db_Cloud%20fixture%20%26%20copy"]
+       && !Graphs_ops.nav_req = nav_req));
   ignore (Lui_app.send app initial);
   ignore (Lui_app.flush app);
   Runtime.worker := saved_worker;
