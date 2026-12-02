@@ -732,8 +732,7 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
             (* Resolve the end position after title/reference conversion. *)
             let caret = if caret = -1 then String.length buffer else caret in
             let caret, click =
-              match Option.bind math (fun (tex, display, offset) ->
-                Edit_runs.math_caret ~block:math_block buffer ~tex ~display ~offset) with
+              match Option.bind math (Edit_runs.math_caret ~block:math_block buffer) with
               | Some offset -> offset, None
               | None -> caret, click
             in

@@ -2869,27 +2869,24 @@ let () =
     dom_down_clicks := clicks;
     dom_buttons := !dom_buttons lor dom_button_bit btn;
     let button = Input.button_to_int btn in
-    let math_offset =
-      if btn <> Input.Left || not (Lui_store.mem store node)
-         || Lui_store.kind store node <> "image" then []
+    let math_hit =
+      if btn <> Input.Left || not (Lui_store.mem store node) then []
       else
-        match Option.bind (Lui_store.string_prop store node "url") Native_katex.resource_of_url with
-        | Some (tex, display) ->
-            let r = Rects.get rects node in
-            let scale = !scale_cell in
-            (match Native_katex.layout ~tex ~display with
-             | Ok layout when r.Lui_scene.w > 0. && r.Lui_scene.h > 0. ->
-                 let offset = Native_katex.source_offset_at layout
-                   ~x:((x *. scale -. r.x) /. r.w) ~y:((y *. scale -. r.y) /. r.h) in
-                 (match offset with
-                  | Some offset -> [ "mathSourceOffset", string_of_int offset ]
-                  | None -> [])
-             | Ok _ | Error _ -> [])
+        let scale = !scale_cell in
+        match Host_math.pointer_hit ~store ~rect_of:shifted_rect
+          ~text_layout:(fun id text -> Text_engine.text_layout text_engine id (shifted_rect id) text)
+          ~scale ~node ~x:(x *. scale) ~y:(y *. scale) with
+        | Some { Edit_runs.tex; display; occurrence; count; offset } ->
+            [ "mathSourceTex", jstr tex
+            ; "mathSourceDisplay", jbool display
+            ; "mathSourceOccurrence", string_of_int occurrence
+            ; "mathSourceCount", string_of_int count
+            ; "mathSourceOffset", string_of_int offset ]
         | None -> []
     in
     emit_dom "mousedown" node
       (pointer_fields ~x ~y ~button ~buttons:!dom_buttons ~mods
-         ~extra:(("detail", string_of_int clicks) :: math_offset));
+         ~extra:(("detail", string_of_int clicks) :: math_hit));
     emit_dom "pointerdown" node
       (pointer_fields ~x ~y ~button ~buttons:!dom_buttons ~mods
          ~extra:[ ("detail", "0") ])

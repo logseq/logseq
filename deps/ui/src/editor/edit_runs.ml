@@ -118,16 +118,27 @@ let runs s : run list =
   let sb = Bytes.of_string s in
   merge_plains (List.rev (seg [] sb 0 (String.length s) ~cls:""))
 
-(* Math hits carry ASCII TeX offsets. Add them to the source run's byte offset. *)
-let math_caret ?(block = false) source ~tex ~display ~offset =
+type math_hit =
+  { tex : string
+  ; display : bool
+  ; occurrence : int
+  ; count : int
+  ; offset : int (* byte offset in the source token, including delimiters *)
+  }
+
+(* Reference expansion can change bytes before the formula. Resolve the
+   rendered occurrence in the editable title and verify the match count. *)
+let math_caret ~block source {tex; display; occurrence; count; offset} =
   let delim = if display then "$$" else "$" in
   let token = delim ^ tex ^ delim in
-  if offset < 0 || offset >= String.length tex then None
-  else if block then (if source = tex then Some offset else None)
+  if offset < 0 then None
+  else if block then
+    if source = tex && offset < String.length tex then Some offset else None
+  else if occurrence < 0 || offset > String.length token then None
   else
-    match List.filter (fun run -> run.kind = Atomic && run.text = token) (runs source) with
-    | [ run ] -> Some (run.start_off + String.length delim + offset)
-    | _ -> None
+    let matches = List.filter (fun run -> run.kind = Atomic && run.text = token) (runs source) in
+    if List.length matches <> count then None
+    else Option.map (fun run -> run.start_off + offset) (List.nth_opt matches occurrence)
 
 (* Debug/test helper: concatenate the source slices back — must equal
    the original string. *)

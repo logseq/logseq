@@ -167,3 +167,79 @@ let png_bytes ~dark ~tex ~display =
              Hashtbl.add png_cache key bytes
          | None -> ());
         encoded)
+
+let pointer_hit ~store ~rect_of ~text_layout ~scale ~node ~x ~y =
+  let source_kind id =
+    Option.bind (Lui_store.string_prop store id "data-attrs") (fun raw ->
+      List.assoc_opt Logseq_katex.source_attr (Lui_protocol.data_attrs_decode raw))
+  in
+  let formula id =
+    Option.bind (Lui_store.string_prop store id "url") Native_katex.resource_of_url in
+  let inline_formula id =
+    if source_kind id = Some "inline" then formula id else None in
+  let classes id =
+    match Lui_store.string_prop store id "style-class" with
+    | None -> []
+    | Some classes -> String.split_on_char ' ' classes in
+  let embedded classes =
+    List.exists (fun cls -> List.mem cls classes) ["macro"; "cloze"; "preview-ref-link"] in
+  let rec owner id =
+    let classes = classes id in
+    if embedded classes then None
+    else if List.mem "block-content" classes then Some id
+    else Option.bind (Lui_store.parent store id) owner in
+  let inline_hit id (tex, display) offset =
+    Option.bind (owner id) (fun root ->
+      let occurrence = ref None and count = ref 0 in
+      let rec visit child =
+        let cls = classes child in
+        if not (List.mem "block-content" cls || embedded cls) then begin
+          if inline_formula child = Some (tex, display) then begin
+            if child = id then occurrence := Some !count;
+            incr count
+          end;
+          List.iter (fun node -> visit (Lui_store.node_id node)) (Lui_store.children store child)
+        end
+      in
+      List.iter (fun node -> visit (Lui_store.node_id node)) (Lui_store.children store root);
+      Option.map (fun occurrence -> Edit_runs.{tex; display; occurrence; count = !count; offset})
+        !occurrence)
+  in
+  let glyph_hit block (tex, display) =
+    let r = rect_of node in
+    if not (Lui_scene.rect_contains r x y) then None
+    else match Native_katex.layout ~tex ~display with
+      | Error _ -> None
+      | Ok layout ->
+          Option.bind (Native_katex.source_offset_at layout
+            ~x:((x -. r.x) /. r.w) ~y:((y -. r.y) /. r.h)) (fun offset ->
+            if block then Some Edit_runs.{tex; display; occurrence = 0; count = 1; offset}
+            else inline_hit node (tex, display) (offset + if display then 2 else 1))
+  in
+  let prose_hit text =
+    Option.bind (Lui_store.parent store node) (fun parent ->
+      let rec neighbors prev = function
+        | id :: rest when id = node -> prev, List.nth_opt rest 0
+        | id :: rest -> neighbors (Some id) rest
+        | [] -> None, None in
+      let prev, next = neighbors None (List.map Lui_store.node_id (Lui_store.children store parent)) in
+      let prev_formula = Option.bind prev (fun id -> Option.map (fun f -> id, f) (inline_formula id))
+      and next_formula = Option.bind next (fun id -> Option.map (fun f -> id, f) (inline_formula id)) in
+      if prev_formula = None && next_formula = None then None
+      else
+        (* The same screen coordinate can fall on the wider edit-mode pill.
+           Resolve clicks at the edge of prose against its read-mode layout. *)
+        let layout, x0, y0 = text_layout node text in
+        let off = Lui_text.hit_test layout ((x -. x0) /. scale, (y -. y0) /. scale) in
+        match prev_formula, next_formula with
+        | Some (id, ((tex, display) as f)), _ when off = 0 ->
+            inline_hit id f (String.length tex + if display then 4 else 2)
+        | _, Some (id, f) when off = String.length text -> inline_hit id f 0
+        | _ -> None)
+  in
+  match source_kind node with
+  | Some "block" -> Option.bind (formula node) (glyph_hit true)
+  | Some "inline" -> Option.bind (formula node) (glyph_hit false)
+  | _ when Lui_store.kind store node = "text" ->
+      Option.bind (Lui_store.string_prop store node "text") prose_hit
+  | _ -> None
