@@ -15319,8 +15319,18 @@ let () =
         ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
         ~extensions:(Highlight.extension language) () in
     let tree = Codemirror_ml_language.Language.syntax_tree state in
-    let styles = Highlight.spans tree source
-      |> Array.to_list
+    let spans = Highlight.spans tree source |> Array.to_list in
+    let has_class (span : Highlight.span) name =
+      List.mem name (String.split_on_char ' ' span.style) in
+    let attribute_start = String.index source '#' in
+    check ("Rust delimiter ink in " ^ language)
+      (List.for_all (fun span -> not (has_class span "bracket")) spans
+       && List.for_all (fun delimiter ->
+           let byte = String.index_from source attribute_start delimiter in
+           List.exists (fun (span : Highlight.span) ->
+             span.first <= byte && byte < span.last && has_class span "meta") spans)
+          ['['; '('; ')'; ']']);
+    let styles = spans
       |> List.filter_map (fun (span : Highlight.span) ->
            let token = String.sub source span.first (span.last - span.first) in
            match token with

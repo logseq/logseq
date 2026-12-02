@@ -74,6 +74,10 @@ let syntax_classes =
     ; [meta], "meta"
     ]
 
+(* Web CodeMirror leaves structural delimiters unstyled in Go and Rust. *)
+let syntax_classes_without_brackets =
+  List.filter (fun (_, style) -> style <> "bracket") syntax_classes
+
 let language_scope name =
   let language_data = lazy (Option.map Language.data (Logseq_native_modes.find name)) in
   fun node_type ->
@@ -185,7 +189,7 @@ let rust_macro_invocation token =
 let rust_highlighter =
   let open Lezer.Tags in
   Lezer.Highlighter.of_tags ~scope:is_rust
-    (syntax_classes
+    (syntax_classes_without_brackets
      @ [ [function_ (definition variable_name)], "def"
        ; [definition variable_name], "rust-bound"
        ; [type_name], "rust-type"
@@ -241,10 +245,8 @@ let rust_reference_ink style token =
 
 let go_highlighter =
   let open Lezer.Tags in
-  (* The Web Go mode leaves structural delimiters in the default text color. *)
-  let go_syntax_classes = List.filter (fun (_, style) -> style <> "bracket") syntax_classes in
   let tagged = Lezer.Highlighter.of_tags
-      (go_syntax_classes
+      (syntax_classes_without_brackets
        @ [ [definition type_name; type_name; variable_name; property_name], "go-variable"
          ; [label_name], "go-label" ]) in
   Lezer.Highlighter.make ~scope:is_go
