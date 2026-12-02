@@ -2693,8 +2693,10 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                 end else begin
                   (* Use the same points per SDL wheel unit as the Linux graph scroller. *)
                   let wheel_scale = if Host_platform.platform_code = 4 then 44. *. scale else scale in
-                  state.scroll_x <- Float.max 0. (state.scroll_x +. dx *. wheel_scale);
-                  state.scroll_y <- state.scroll_y -. dy *. wheel_scale;
+                  let anchor_page = state.anchor_page in
+                  let scroll_x = state.scroll_x and scroll_y = state.scroll_y in
+                  state.scroll_x <- Float.max 0. (scroll_x +. dx *. wheel_scale);
+                  state.scroll_y <- scroll_y -. dy *. wheel_scale;
                   normalize_scroll state current_attrs geom;
                   let pages = pages_in_view state current_attrs geom in
                   remember_anchor_scale state current_attrs geom;
@@ -2702,7 +2704,8 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                     List.fold_left (fun limit (_, page) -> Float.max limit (horizontal_limit geom page)) 0. pages
                   in
                   state.scroll_x <- Float.min state.scroll_x horizontal_max;
-                  if dx <> 0. || dy <> 0. then
+                  if state.anchor_page <> anchor_page
+                     || state.scroll_x <> scroll_x || state.scroll_y <> scroll_y then
                     report_viewport_page id state current_attrs geom.content pages
                 end
               end;

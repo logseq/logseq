@@ -95,10 +95,12 @@ current navigation revision). Persist the page from this event and echo it in
 from the pager or a bookmark, publish the target `page` and increment
 `page_request` so the host moves the viewport.
 During scrolling, the pager and saved page follow the page with the greatest
-percentage of its area visible, including horizontal clipping. A fully visible
-current page remains current. Other ties in whole percentages go to the earlier
-page. For example, a page with 60% of its height and 40% of its width visible ranks
-below a page with 30% of its height and all its width visible.
+percentage of its area visible, including horizontal clipping. Wheel input
+that leaves the viewport at a scroll boundary preserves the current page.
+A fully visible current page remains current. Other ties in whole percentages
+go to the earlier page. For example, a page with 60% of its height and 40% of
+its width visible ranks below a page with 30% of its height and all its width
+visible.
 
 Ctrl-wheel or Command-wheel over the PDF zooms around the pointer,
 clamped by the scroll boundaries. The host reports the resulting numeric
