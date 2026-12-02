@@ -11609,6 +11609,61 @@ let () = with_test_entry (fun () ->
     check "Native graph page typography, colors and spacing" (!failures=[]);
     print_endline "native graph page theme typography and spacing: OK"))
 
+let () = with_test_entry (fun () ->
+  let local = "logseq_db_Local" and downloaded = "logseq_db_Downloaded" in
+  let model = {Model.initial with route = Model.All_graphs; repos = [local; downloaded]} in
+  let previous_model = !Runtime.read_model and previous_worker = !Runtime.worker
+  and previous_transfer = !Graphs_ops.active_transfer
+  and previous_transfer_state = !Graphs_ops.transfer_state
+  and previous_metadata = Graphs_meta.read () in
+  let opened = ref [] in
+  let store = Lui_store.create () in
+  let backend = {backend_profile = profile MacOS GenericHost;
+    apply_batch = (fun batch -> Lui_store.apply_batch store batch; true)} in
+  let app = Lui_app.create backend model (fun current () -> current) (fun _ _ _ ->
+    Lui_elements.column
+      [ Graphs_view.graph_row local;
+        Graphs_view.remote_row
+          {name = "Downloaded"; uuid = "downloaded"; role = "manager";
+           ready = true; e2ee = false} ]) in
+  Fun.protect ~finally:(fun () ->
+    ignore (Lui_app.dispose app);
+    Runtime.read_model := previous_model;
+    Runtime.worker := previous_worker;
+    Graphs_ops.active_transfer := previous_transfer;
+    Graphs_ops.transfer_state := previous_transfer_state;
+    Graphs_meta.write previous_metadata) (fun () ->
+    Runtime.read_model := (fun () -> model);
+    Runtime.worker := Some {Worker_client.invoke_fn = (fun name args ->
+      (match name, args with
+       | "thread-api/create-or-open-db", [Wire.String repo; _] -> opened := repo :: !opened
+       | _ -> ());
+      Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()));
+      on_message = (fun _ _ -> ());
+      dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+    Graphs_ops.transfer_state := None;
+    Graphs_ops.set_transfer None;
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    let press label =
+      let id = List.find (fun id -> Lui_store.string_prop store id "text" = Some label)
+        (Lui_store.preorder store) in
+      ignore (Lui_app.dispatch_event app (Press id));
+      ignore (Lui_app.flush app);
+      Host.drain () in
+    let snapshot, finish_snapshot, _ = Js.Promise.pending () in
+    ignore (Graphs_ops.with_transfer (Graphs_ops.Downloading "pending")
+      ~on_error:raise (fun () -> snapshot));
+    press "Local";
+    press "Downloaded";
+    check "All Graphs leaves local copies unopened while a cloud graph downloads" (!opened = []);
+    finish_snapshot ();
+    Host.drain ();
+    press "Local";
+    press "Downloaded";
+    check "All Graphs can open both local copies once the download finishes"
+      (List.rev !opened = [local; downloaded])))
+
 
 let () = with_test_entry (fun () ->
   let previous_state = !Dialogs_state.st
