@@ -209,12 +209,7 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
                   }
             | None -> ())
           true)
-  ; toast =
-      (fun msg cls ->
-        D.dispatch_custom "ls:toast"
-          (Js.Json.object_
-             (Js.Dict.fromList
-                [ "message", Js.Json.string msg; "type", Js.Json.string cls ])))
+  ; toast = (fun msg kind -> Toast.show ~kind msg)
   ; fuzzy_search = Fuzzy.fuzzy_search
   ; fuzzy_search_multi = Fuzzy.fuzzy_search_multi
   ; commands = (fun () -> List.map cmd_of (Commands_data.current_table ()))
