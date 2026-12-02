@@ -378,7 +378,7 @@ let test_input_mapping () =
      neighbouring block *)
   let conduit =
     { E.no_conduit with
-      caret_rect = (fun _ -> Some { E.x = 4; y = 2; w = 0; h = 8 })
+      caret_rect = (fun ?upstream:_ _ -> Some { E.x = 4; y = 2; w = 0; h = 8 })
     ; offset_at = (fun ~x:_ ~y -> if y < 2 then Some 0 else Some 2)
     }
   in
@@ -402,7 +402,7 @@ let test_input_mapping () =
   let seen_x = ref [] in
   let goal_conduit =
     { E.no_conduit with
-      caret_rect = (fun off ->
+      caret_rect = (fun ?upstream:_ off ->
         if off = 11 then Some { E.x = 0; y = 20; w = 0; h = 10 }
         else if off = 14 then Some { E.x = 0; y = 40; w = 0; h = 10 }
         else if off = 8 then Some { E.x = 80; y = 0; w = 0; h = 10 }

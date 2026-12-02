@@ -58,6 +58,7 @@ type frag =
   ; text : string (* source[start_off, end_off) *)
   ; display : string (* pill label *)
   ; shown : bool (* delim: caret/selection inside the construct *)
+  ; opening : bool (* delim: opens the construct *)
   }
 
 (* order tag — also the kind marker in the `runs` prop *)
@@ -118,6 +119,7 @@ let frag_of_run m sb (r : Edit_runs.run) lo hi idx : frag option =
       ; display = if List.mem "ed-page-ref" (String.split_on_char ' ' r.cls)
                   then "[[" ^ r.display ^ "]]" else r.display
       ; shown = Edit_model.delim_shown m r
+      ; opening = r.kind = Edit_runs.Delim && r.start_off = fst r.reveal
       }
 
 type line =
@@ -343,7 +345,9 @@ let runs_prop_of (ls : line list) : string =
     Buffer.add_string b kind in
   List.iter
     (fun l ->
-      List.iter (fun f -> append f.start_off f.end_off (frag_tag f.kind)) l.frags;
+      List.iter
+        (fun f -> append f.start_off f.end_off (if f.opening then "o" else frag_tag f.kind))
+        l.frags;
       append l.hi l.hi "z")
     ls;
   Buffer.contents b
@@ -728,7 +732,7 @@ let overlay ?visible (frame : frame Signal.signal) : t =
 
 (* --- input sink ---------------------------------------------------------------- *)
 
-let sink ~scope ~block_id ~source_s ~runs_s ~caret_s ~comp_s ~on_input : t =
+let sink ~scope ~block_id ~source_s ~runs_s ~model ~comp_s ~on_input : t =
  Lui_elements.custom (fun context parent ->
   let node = Lui_ui.extension context Editor_sink.identifier in
   Lui_ui.key context node ("ed-sink-" ^ block_id);
@@ -751,7 +755,11 @@ let sink ~scope ~block_id ~source_s ~runs_s ~caret_s ~comp_s ~on_input : t =
        (Printf.sprintf {|{"data-block-id":"%s"}|} block_id));
   Lui_ui.extension_property_signal context node "source" source_s;
   Lui_ui.extension_property_signal context node "runs" runs_s;
-  Lui_ui.extension_property_signal context node "caret" caret_s;
+  Lui_ui.extension_property_signal context node "caret"
+    (own context (Signal.map caret_prop model));
+  if Ui_services.env_paints_caret () then
+    Lui_ui.extension_property_signal context node "caret-upstream"
+      (own context (Signal.map (fun m -> BoolValue m.Edit_model.caret_upstream) model));
   Lui_ui.extension_property_signal context node "composition" comp_s;
   Lui_ui.on_event context node
     (fun ev ->
@@ -852,7 +860,6 @@ let render ~scope ~standalone ~model ~frame ~block_id ~on_input ~cls : t =
   let source_s =
     own context (Signal.map (fun m -> StringValue m.Edit_model.source) model)
   in
-  let caret_s = own context (Signal.map caret_prop model) in
   let comp_s = own context (Signal.map composition_prop model) in
   let editor = Lui_elements.mount context ?parent (column ~style_class:("block-editor" ^ cls) ~grow:1. []) in
   (* An empty source still has a first line for the caret. *)
@@ -866,7 +873,7 @@ let render ~scope ~standalone ~model ~frame ~block_id ~on_input ~cls : t =
       if_ ~test:(reactive (fun f -> f.Edit_input.selection <> []) frame) (overlay frame)
     else overlay ?visible frame in
   ignore (Lui_elements.mount context ~parent:editor selection);
-  let sink_id = Lui_elements.mount context ~parent:editor (sink ~scope ~block_id ~source_s ~runs_s ~caret_s ~comp_s ~on_input) in
+  let sink_id = Lui_elements.mount context ~parent:editor (sink ~scope ~block_id ~source_s ~runs_s ~model ~comp_s ~on_input) in
   Option.iter (fun owner ->
     Hashtbl.replace standalone_editors sink_id owner;
     Hashtbl.replace standalone_by_block block_id owner;

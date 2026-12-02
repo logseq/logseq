@@ -33,7 +33,8 @@
 
    Commands (OCaml -> host via Host.dom_op; measurement replies come
    back through the platform-event channel under the same name):
-     caret-rect      {block-id, source, offset} -> {block-id, offset, x, y, h, ox, oy}
+     caret-rect      {block-id, source, offset, upstream?}
+                     -> {block-id, offset, upstream?, x, y, h, ox, oy}
                      x/y/h relative to .block-editor; ox/oy its
                      window-space origin (popup anchors add them)
      selection-rects {block-id, source, first, last} -> {block-id, first, last, rects}
@@ -87,6 +88,7 @@ let schema =
         None
     ; Lui_extension.property "source" Lui_extension.StringScalar true None
     ; Lui_extension.property "caret" Lui_extension.IntScalar false None
+    ; Lui_extension.property "caret-upstream" Lui_extension.BoolScalar false None
     ; Lui_extension.property "composition" Lui_extension.StringScalar
         false None
     ; Lui_extension.property "runs" Lui_extension.StringScalar false None
@@ -166,8 +168,10 @@ let register registry =
 type caret_rect_reply =
   { cx : int; cy : int; ch : int; ox : int; oy : int }
 
-let caret_rects : (string * int, caret_rect_reply * int) Hashtbl.t =
+let caret_rects : (string * int * bool, caret_rect_reply * int) Hashtbl.t =
   Hashtbl.create 64
+
+let caret_arg off upstream = Printf.sprintf "%d,%b" off upstream
 
 let selection_rects : (string * int * int, Edit_input.rect list * int) Hashtbl.t =
   Hashtbl.create 64
@@ -258,11 +262,13 @@ let note_measurement name (j : Js.Json.t) : unit =
       | "caret-rect" -> (
           match (jnum "offset" j, jnum "x" j, jnum "y" j, jnum "h" j) with
           | Some off, Some x, Some y, Some h ->
-              let arg = string_of_int (int_of_float off) in
+              let off = int_of_float off in
+              let upstream = Js.Json.decodeBoolean (jprop "upstream" j) = Some true in
+              let arg = caret_arg off upstream in
               if reply_fresh block_id name arg then begin
                 Hashtbl.remove pending (block_id, name ^ "|" ^ arg);
                 cap caret_rects;
-                store_measurement block_id caret_rects (block_id, int_of_float off)
+                store_measurement block_id caret_rects (block_id, off, upstream)
                   ( { cx = int_of_float x
                     ; cy = int_of_float y
                     ; ch = int_of_float h
@@ -344,6 +350,15 @@ let request_geometry block_id name arg fields =
       true
   | _ -> false
 
+let query_caret_rect block_id ~upstream off =
+  let fields = [ ("offset", jnum_v off) ] in
+  let fields = if upstream then ("upstream", Js.Json.JBoolean true) :: fields else fields in
+  if not (request_geometry block_id "caret-rect" (caret_arg off upstream) fields)
+  then None
+  else match Hashtbl.find_opt caret_rects (block_id, off, upstream) with
+  | Some (r, ep) when ep = epoch_of block_id && r.ch > 0 -> Some r
+  | _ -> None
+
 (* Unlike the web adapter there is no per-element create callback on the
    native backends, so mountedness is a host fact — the conduit is always
    constructible and each op degrades to the no-data answer (None / [])
@@ -352,14 +367,9 @@ let request_geometry block_id name arg fields =
 let conduit block_id : Edit_input.conduit option =
   Some
     { Edit_input.caret_rect =
-        (fun off ->
-          if not (request_geometry block_id "caret-rect" (string_of_int off)
-                    [ ("offset", jnum_v off) ]) then None
-          else
-          match Hashtbl.find_opt caret_rects (block_id, off) with
-          | Some (r, ep) when ep = epoch_of block_id && r.ch > 0 ->
-              Some { Edit_input.x = r.cx; y = r.cy; w = 0; h = r.ch }
-          | _ -> None)
+        (fun ?(upstream = false) off ->
+          Option.map (fun r -> { Edit_input.x = r.cx; y = r.cy; w = 0; h = r.ch })
+            (query_caret_rect block_id ~upstream off))
     ; async_measurement = true
     ; selection_rects =
         (fun (first,last) ->
@@ -411,22 +421,14 @@ let popup_pos block_id : (float * float * float) option =
     match Editor_state.editing () with
     | Some e when e.Editor_state.uuid = block_id ->
         let model = Edit_model.display_model e.Editor_state.model in
-        let off = model.Edit_model.caret in
-        if not (request_geometry block_id "caret-rect" (string_of_int off)
-                  [ ("offset", jnum_v off) ]) then None
-        else
         (* reply coords are container-relative — re-anchor into viewport
            space (x-20, line bottom - 3, line top), matching the web
            twin's popup_pos *)
-        (match Hashtbl.find_opt caret_rects (block_id, off) with
-         | Some (r, ep) when ep = epoch_of block_id && r.ch > 0 ->
-             (* ch=0 is the contract's no-data reply — the run is not
-                measured yet; None keeps the caller's sentinel retry
-                polling instead of freezing a bogus anchor *)
-             let vx = Float.of_int (r.cx + r.ox)
-             and vy = Float.of_int (r.cy + r.oy) in
-             Some (vx -. 20., vy +. Float.of_int r.ch -. 3., vy)
-         | _ -> None)
+        Option.map (fun r ->
+            let vx = Float.of_int (r.cx + r.ox)
+            and vy = Float.of_int (r.cy + r.oy) in
+            (vx -. 20., vy +. Float.of_int r.ch -. 3., vy))
+          (query_caret_rect block_id ~upstream:model.Edit_model.caret_upstream model.caret)
     | _ -> None
   in
   match live with

@@ -2096,6 +2096,56 @@ let () =
   check "Line ranges must describe every visual line"
     (List.length (String.split_on_char ';' (Host_requests.line_ranges env ctx))
        = Array.length layout.Lui_text.lay_lines);
+  let prefix = "alphabet " in
+  let edge = String.length prefix in
+  List.iter (Lui_store.apply_op store)
+    [CreateNode (6, Paragraph); SetProp (6, StyleClass, StringValue "ed-line");
+     CreateNode (7, Text); SetProp (7, TextValue, StringValue prefix);
+     CreateNode (8, Text); SetProp (8, TextValue, StringValue "code");
+     SetProp (8, PaddingHorizontal, IntValue 6);
+     InsertChild (6, 7, 0); InsertChild (6, 8, 1)];
+  let prefix_width, _ = Text_engine.measure_text engine 7 prefix in
+  let narrow = { rect with w = prefix_width +. 2. } in
+  let padded = { env with text_flow = (fun id -> Text_engine.flow_surface engine id narrow) } in
+  let padded_ctx = { ctx with runs = [|0, edge; edge, edge + 4|];
+    kinds = [|"p"; "p"|]; nodes = [|7; 8|];
+    groups = [|{Host_requests.group_node = 6; group_indices = [|0; 1|]}|] } in
+  let padded_ranges = Host_requests.line_ranges padded padded_ctx in
+  check ("Padded text fixture must wrap at the start of the padded run: " ^ padded_ranges)
+    (padded_ranges = "0,9;9,13");
+  let _, before_y, _ = Host_requests.caret_rect padded padded_ctx (edge - 1) in
+  let _, end_y, _ = Host_requests.caret_rect ~upstream:true padded padded_ctx edge in
+  check "An upstream caret before a wrapped padded run stays on the preceding row"
+    (abs_float (before_y -. end_y) < 0.01);
+  if Sys.win32 then begin
+    List.iter (Lui_store.apply_op store)
+      [CreateNode (9, Text); SetProp (9, TextValue, StringValue "`");
+       SetProp (9, DisplayValue, StringValue "none"); InsertChild (6, 9, 1);
+       CreateNode (10, Text); SetProp (10, TextValue, StringValue "`");
+       SetProp (10, DisplayValue, StringValue "none"); InsertChild (6, 10, 3)];
+    let source = prefix ^ "`code`" in
+    let ctx = { padded_ctx with
+      runs = [|0, edge; edge, edge + 1; edge + 1, edge + 5; edge + 5, edge + 6|];
+      kinds = [|"p"; "o"; "p"; "d"|]; nodes = [|7; 9; 8; 10|];
+      groups = [|{Host_requests.group_node = 6; group_indices = [|0; 1; 2; 3|]}|]
+    } in
+    let ranges = Host_requests.line_ranges padded ctx |> String.split_on_char ';'
+      |> List.map (fun range -> Scanf.sscanf range "%d,%d" (fun lo hi -> lo, hi)) in
+    let model = Edit_model.set_lines (Edit_model.create source) ranges in
+    let model = Edit_model.select model ~anchor:2 ~focus:2 in
+    let press ?(shift = false) key m =
+      Editor_keys.edit_key ~route:Edit_input.no_route ~conduit:Edit_input.no_conduit
+        ~repeat:false "wrapped-code" (Edit_model.key_ev ~shift key) m in
+    let at_end = press "End" model in
+    let selected = press ~shift:true "End" model in
+    let at_code = Edit_model.select model ~anchor:(edge + 1) ~focus:(edge + 1) in
+    check "End before wrapped code edits before its hidden opening delimiter"
+      ((press "Backspace" at_end).source = "alphabet`code`"
+       && Edit_model.revealed_delims at_end = []
+       && Edit_model.revealed_delims selected = []
+       && (Edit_model.insert_text selected "X").source = "alX`code`"
+       && List.length (Edit_model.revealed_delims at_code) = 2)
+  end;
   (* A fragment layout can include hidden runs whose layout frame is empty. *)
   let source = "**é🧪**" in
   List.iter (Lui_store.apply_op store)
@@ -3004,6 +3054,40 @@ let () = with_test_entry (fun () ->
          && result.anchor = expected_anchor))
       [ "Home", false, 0; "End", false, String.length source
       ; "Home", true, 0; "End", true, String.length source ];
+    let wrapped =
+      Edit_model.set_lines (Edit_model.create "abcdefghijkl") [0, 4; 4, 8; 8, 12]
+    in
+    let wrapped = Edit_model.select wrapped ~anchor:6 ~focus:6 in
+    let press m (key, shift) =
+      Editor_keys.edit_key ~route:Edit_input.no_route ~conduit:Edit_input.no_conduit
+        ~repeat:false "soft-wrap-line-edge" (Edit_model.key_ev ~shift key) m
+    in
+    List.iter (fun (keys, caret, anchor) ->
+      let result = List.fold_left press wrapped keys in
+      check "Windows Home and End stay on the row that owns the caret at a soft wrap"
+        (result.caret = caret && result.anchor = anchor))
+      [ ["End", false; "End", false], 8, None
+      ; ["End", false; "Home", false], 4, None
+      ; ["End", true; "End", true], 8, Some 6 ];
+    let lines = [0, 8; 8, 12; 12, 20] in
+    let model = Edit_model.set_lines (Edit_model.create "abcdefghijklmnopqrst") lines in
+    let model = Edit_model.select model ~anchor:5 ~focus:5 in
+    let conduit =
+      { Edit_input.no_conduit with
+        caret_rect = (fun ?(upstream = false) caret ->
+          let row = Edit_model.caret_line { model with caret; caret_upstream = upstream } in
+          let lo, _ = List.nth lines row in
+          Some { Edit_input.x = caret - lo; y = 10 * row; w = 0; h = 10 })
+      ; offset_at = (fun ~x ~y ->
+          let lo, hi = List.nth lines (y / 10) in
+          Some (min hi (lo + x)))
+      }
+    in
+    let at_end = press model ("End", false) in
+    let shorter = Editor_keys.edit_key ~route:Edit_input.no_route ~conduit
+      ~repeat:false "soft-wrap-line-edge" (Edit_model.key_ev "ArrowDown") at_end in
+    check "Down from End followed by Home stays on the shorter wrapped row"
+      (shorter.caret = 12 && (press shorter ("Home", false)).caret = 8);
     let model = { (Edit_model.create "alpha  bravo  charlie") with caret = 10 } in
     let key = Edit_model.key_ev ~ctrl:true "Delete" in
     let result =
@@ -3041,8 +3125,8 @@ let () = with_test_entry (fun () ->
     let model = Edit_model.set_lines (Edit_model.create "abcd\nefghijkl\nmnop") lines in
     let conduit =
       { Edit_input.no_conduit with
-        caret_rect = (fun caret ->
-          let row = Edit_model.caret_line { model with caret } in
+        caret_rect = (fun ?(upstream = false) caret ->
+          let row = Edit_model.caret_line { model with caret; caret_upstream = upstream } in
           let lo, _ = List.nth lines row in
           Some { Edit_input.x = caret - lo; y = 10 * row; w = 0; h = 10 })
       ; offset_at = (fun ~x ~y ->
@@ -16389,7 +16473,7 @@ let () = with_test_entry (fun () ->
     S.st := Some (Signal.state scheduler {S.initial with editing=Some editing});
     let measurements = ref 0 in
     let conduit = {Edit_input.no_conduit with
-      caret_rect=(fun _ -> incr measurements; Some caret);
+      caret_rect=(fun ?upstream:_ _ -> incr measurements; Some caret);
       selection_rects=(fun _ -> incr measurements; [selection])} in
     Editor_sink.current := {Editor_sink.no_impl with
       conduit=(fun _ -> Some conduit)};
@@ -16439,7 +16523,7 @@ let () = with_test_entry (fun () ->
       incr line_calls;
       if !line_calls = 1 then [] else [0, 8; 8, 16]
     in
-    let caret_rect off =
+    let caret_rect ?upstream:_ off =
       if off = 0 then Some {Edit_input.x=0; y=0; w=0; h=10}
       else if off = String.length source then
         Some {Edit_input.x=80; y=10; w=0; h=10}
@@ -16484,7 +16568,7 @@ let () = with_test_entry (fun () ->
     let click_uuid = "cold-vertical-click" in
     let click_source = "aaaa\nbbbb" in
     let caret_calls = ref 0 in
-    let caret_rect off =
+    let caret_rect ?upstream:_ off =
       incr caret_calls;
       if !caret_calls = 1 then None
       else if off = 0 then Some {Edit_input.x=0; y=0; w=0; h=10}
