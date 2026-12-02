@@ -1362,6 +1362,15 @@ the button to its right edge and is vertically centered in both themes at
 1×. The adjacent sidebar tooltip stays below its button. The native arrow
 still renders as a square because Web rotates it with CSS.
 
+### Right sidebar toolbar tooltip placement
+
+The native right sidebar toggle requests the same left-side placement as
+both Web triggers. At 1280×960 and 1×, signed macOS Cocoa and Metal place
+the 140×54px bubble flush with the button's left edge in both themes.
+Chromium master shows a gap under 1px. Current Chromium Web wraps the
+label near the viewport edge and its bubble overlaps the button in this
+fixture. The Web crop stays pixel-identical through the native change.
+
 ## 1. Intentional / out of scope
 
 | Surface | Difference / scope |
