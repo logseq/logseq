@@ -2706,6 +2706,33 @@ let () = with_test_entry (fun () ->
     Host_requests.dom_op env "measure-node" (Queue.pop requests);Host.drain ();
     check "A missing native measurement target rejects instead of hanging"
       (match !seen with [Error (Invalid_argument _)]->Hashtbl.length Dom_ext.rect_requests=0 | _->false));
+  let selection_requests = ref 0 in
+  let old_editor_state = !Editor_state.st in
+  Editor_state.st := Some (Signal.state (Signal.scheduler ()) Editor_state.initial);
+  Fun.protect ~finally:(fun () ->
+    Host.host_op:=previous_op;
+    Editor_state.st := old_editor_state) (fun () ->
+    Host.host_op:=(fun op payload ->
+      if op = "dom-op" && String.starts_with ~prefix:"selection-rects" payload then
+        incr selection_requests);
+    let bid = "selection-retry-test" in
+    let previous_editing = Editor_state.editing () in
+    let source = "ab\ncd" in
+    Editor_state.set_silent (fun state ->
+      { state with editing = Some (Editor_state.mk_editing ~uuid:bid ~buffer:source
+        ~scope:"main" ~base:source ()) });
+    let conduit = Option.get (Logseq_editor.conduit bid) in
+    ignore (conduit.Edit_input.selection_rects (2, 6));
+    let empty_reply = Js.Json.JObject
+      [ "block-id", Js.Json.JString bid
+      ; "first", Js.Json.JNumber 2.
+      ; "last", Js.Json.JNumber 6.
+      ; "rects", Js.Json.JArray [||] ] in
+    Logseq_editor.note_measurement "selection-rects" empty_reply;
+    ignore (conduit.Edit_input.selection_rects (2, 6));
+    check "An empty native selection measurement must not terminate retries"
+      (!selection_requests = 2);
+    Editor_state.set_silent (fun state -> { state with editing = previous_editing }));
   print_endline "native popup rectangle handoff: OK";
   List.iter (fun (source, expected) ->
     check "Native command-palette spacing must preserve UTF-8 text"
