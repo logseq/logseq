@@ -75,6 +75,7 @@ let run path =
   let id = success (plugin_id "ui-probe") in
   let source = source path in
   let grants = [Editor_read; Editor_command; Graph_read] in
+  Plugin_broker.chrome_wired := true;
   let runner = task (Plugin_host.load_command_plugin ~id ~grants ~source) |> success in
 
   let surfaces = Plugin_host.portable_surfaces () in
@@ -83,6 +84,19 @@ let run path =
   check "surface id" (surface.Plugin_host.surface_id = "ui-probe");
   check "surface key" (Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor = "main");
   check "surface title" (Plugin_protocol.surface_title surface.Plugin_host.surface_descriptor = "UI probe");
+
+  let chrome_items = Plugin_host.portable_chrome () in
+  check "two chrome contributions" (List.length chrome_items = 2);
+  check "toolbar contribution registered"
+    (List.exists (fun descriptor ->
+       Plugin_protocol.chrome_key descriptor = "probe-toolbar"
+       && Plugin_protocol.chrome_kind_of descriptor = Plugin_protocol.Chrome_toolbar
+       && Plugin_protocol.chrome_icon_of descriptor = Some "calendar") chrome_items);
+  check "shortcut contribution registered"
+    (List.exists (fun descriptor ->
+       Plugin_protocol.chrome_key descriptor = "probe-shortcut"
+       && Plugin_protocol.chrome_kind_of descriptor = Plugin_protocol.Chrome_shortcut
+       && Plugin_protocol.chrome_binding_of descriptor = Some "mod+shift+k") chrome_items);
 
   let tree_of () =
     match (List.hd (Plugin_host.portable_surfaces ())).Plugin_host.surface_tree with
@@ -96,9 +110,13 @@ let run path =
   let initial = tree_of () in
   check "initial tree renders count zero" (find_text initial = Some "count:0 text: enabled:true label:def");
   let children = children_of initial in
-  check "five root children" (Array.length children = 5);
+  check "six root children" (Array.length children = 6);
+  check "grid child renders seven columns"
+    (match children.(4) with
+     | Plugin_ui.Grid grid -> grid.columns = 7 && Array.length grid.children = 7
+     | _ -> false);
   let press_slot, input_slot, toggle_slot, nav_slot =
-    match children.(1), children.(2), children.(3), children.(4) with
+    match children.(1), children.(2), children.(3), children.(5) with
     | Plugin_ui.Button button, Plugin_ui.Text_input input, Plugin_ui.Checkbox checkbox, Plugin_ui.Button nav ->
         button.on_press, input.on_change, checkbox.on_toggle, nav.on_press
     | _ -> failwith "unexpected child kinds" in

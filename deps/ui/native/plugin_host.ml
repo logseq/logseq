@@ -310,6 +310,13 @@ let portable_commands () =
           (Plugin_runner.commands plugin.runner) @ result
     | Some _ | None -> result) command_plugins []
 
+let portable_chrome () =
+  Hashtbl.fold (fun _id slot result ->
+    match !slot with
+    | Some plugin when Plugin_runner.current plugin.runner ->
+        Plugin_runner.chrome plugin.runner @ result
+    | Some _ | None -> result) command_plugins []
+
 let command_instance handle =
   let id = Plugin_protocol.plugin_id_value (Plugin_protocol.command_plugin handle) in
   match Hashtbl.find_opt command_plugins id with

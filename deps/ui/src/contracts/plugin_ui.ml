@@ -40,6 +40,7 @@ type node =
   | Link of { label : string; url_target : string }
   | Column of { gap : int; padding : int; children : node array }
   | Row of { gap : int; padding : int; children : node array }
+  | Grid of { columns : int; gap : int; padding : int; children : node array }
   | Scroll of { child : node }
   | Divider
   | Spacer of { size : length }
@@ -196,6 +197,19 @@ and decode_kind budget depth kind obj =
          | Some _, Ok None -> Error (Invalid_field "onPress")
          | Some _, Error error -> Error error
          | None, _ -> Error (Invalid_field "label"))
+  | "grid" ->
+      finish [ "columns"; "gap"; "padding"; "children" ]
+        (match decode_children budget depth obj with
+         | Error error -> Error error
+         | Ok children ->
+             let columns = (match List.assoc_opt "columns" obj with
+               | Some (Json.Number n) when Float.floor n = n -> int_of_float n
+               | _ -> 0) in
+             if columns < 1 || columns > 24 then Error (Invalid_field "columns")
+             else
+               let gap = (match List.assoc_opt "gap" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
+               let padding = (match List.assoc_opt "padding" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
+               Ok (Grid { columns; gap; padding; children }))
   | "column" | "row" ->
       finish [ "gap"; "padding"; "children" ]
         (match decode_children budget depth obj with
@@ -270,4 +284,5 @@ let rec callbacks node =
   | Checkbox checkbox -> [ checkbox.on_toggle ]
   | Column column -> List.concat_map callbacks (Array.to_list column.children)
   | Row row -> List.concat_map callbacks (Array.to_list row.children)
+  | Grid grid -> List.concat_map callbacks (Array.to_list grid.children)
   | Scroll scroll -> callbacks scroll.child

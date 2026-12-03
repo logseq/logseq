@@ -1,6 +1,14 @@
 type plugin_id = string
 type callback_id = { owner : int; slot : int }
 type command_descriptor = { key : string; label : string }
+type chrome_kind = Chrome_toolbar | Chrome_shortcut
+type chrome_descriptor = {
+  chrome_kind : chrome_kind;
+  chrome_key : string;
+  chrome_label : string;
+  chrome_binding : string option;
+  chrome_icon : string option;
+}
 type command_handle = { plugin : plugin_id; generation : int; descriptor : command_descriptor }
 type editing_context = { block_uuid : string; text : string }
 type entity = Json.t
@@ -86,6 +94,7 @@ type request =
   | Navigate of navigation_target
   | Open_sidebar of navigation_target
   | Get_host_info
+  | Register_chrome of chrome_descriptor * callback_id
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list
@@ -108,6 +117,7 @@ type reply =
   | Setting_updated
   | Navigation_accepted
   | Host_info of Json.t
+  | Chrome_registered
   | Properties of Json.t
   | Mutation_applied
   | Block_created of string
@@ -325,6 +335,64 @@ let command_handle ~id ~generation descriptor = { plugin = id; generation; descr
 let command_plugin handle = handle.plugin
 let command_generation handle = handle.generation
 let command_metadata handle = handle.descriptor
+
+let valid_binding value =
+  (* modifiers+key grammar: one or more modifiers then a single key
+     segment, all lowercase — mod/ctrl/alt/shift only *)
+  let parts = String.split_on_char '+' value in
+  match List.rev parts with
+  | key :: mods when key <> "" && List.length mods >= 1 ->
+      String.length value <= 64
+      && String.for_all (function 'a'..'z' | '0'..'9' | '+' | '-' | '[' | ']' | ';' | '\'' | ',' | '.' | '/' | '\\' | '=' -> true | _ -> false) value
+      && List.for_all (fun m -> List.mem m ["mod"; "ctrl"; "alt"; "shift"; "meta"]) mods
+      && not (List.mem key ["mod"; "ctrl"; "alt"; "shift"; "meta"])
+  | _ -> false
+
+let valid_icon value =
+  String.length value <= 48
+  && String.length value > 0
+  && String.for_all (function 'a'..'z' | '0'..'9' | '-' -> true | _ -> false) value
+
+let chrome_descriptor value =
+  let* () = validate_value value in
+  match value with
+  | Json.Object fields ->
+      let keys = List.sort_uniq String.compare (List.map fst fields) in
+      let allowed = ["binding"; "icon"; "key"; "kind"; "label"] in
+      if not (List.for_all (fun k -> List.mem k allowed) keys) then Error Invalid_request
+      else (
+        match Json.get "kind" value, Json.get "key" value, Json.get "label" value with
+        | Some (Json.String kind), Some (Json.String key), Some (Json.String label)
+          when key <> "" && label <> "" && String.length key <= 64 && String.length label <= 128
+               && String.for_all (function
+                    | 'a'..'z' | 'A'..'Z' | '0'..'9' | '-' | '_' | '.' -> true
+                    | _ -> false) key -> (
+            let chrome_kind =
+              if kind = "toolbar" then Some Chrome_toolbar
+              else if kind = "shortcut" then Some Chrome_shortcut
+              else None in
+            match chrome_kind with
+            | None -> Error Invalid_request
+            | Some chrome_kind ->
+                let binding = (match Json.get "binding" value with Some (Json.String b) -> Some b | _ -> None) in
+                let icon = (match Json.get "icon" value with Some (Json.String i) -> Some i | _ -> None) in
+                if chrome_kind = Chrome_shortcut && (match binding with Some b -> not (valid_binding b) | None -> true) then
+                  Error Invalid_request
+                else if (match icon with Some i -> not (valid_icon i) | None -> false) then
+                  Error Invalid_request
+                else if chrome_kind = Chrome_toolbar && binding <> None then
+                  Error Invalid_request
+                else
+                  Ok { chrome_kind; chrome_key = key; chrome_label = label; chrome_binding = binding; chrome_icon = icon })
+        | _ -> Error Invalid_request)
+  | _ -> Error Invalid_request
+
+let chrome_key descriptor = descriptor.chrome_key
+let chrome_kind_of descriptor = descriptor.chrome_kind
+let chrome_label_of descriptor = descriptor.chrome_label
+let chrome_binding_of descriptor = descriptor.chrome_binding
+let chrome_icon_of descriptor = descriptor.chrome_icon
+let chrome_kind_name = function Chrome_toolbar -> "toolbar" | Chrome_shortcut -> "shortcut"
 
 let editing_context ~block_uuid ~text =
   let uuid_valid = String.length block_uuid = 36 &&
@@ -714,7 +782,7 @@ let reply_value = function
       Json.Array (Array.of_list (List.map (fun (page, blocks) ->
         Json.Array [|page; Json.Array (Array.of_list blocks)|]) groups))
   | Editing_state None | Block None | Page None | Logged | Editor_command_registered
-  | Surface_registered | Ui_tree_updated | Settings_schema_registered | Setting_updated | Navigation_accepted -> Json.Null
+  | Surface_registered | Ui_tree_updated | Settings_schema_registered | Setting_updated | Navigation_accepted | Chrome_registered -> Json.Null
   | Settings value -> value
   | Callback_allocated slot -> Json.Object ["slot", Json.Number (float_of_int slot)]
   | Current_page value | Query_result value | Properties value | Host_info value

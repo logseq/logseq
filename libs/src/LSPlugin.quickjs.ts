@@ -189,6 +189,7 @@ export interface QuickjsHost {
   navigate(target: Data): Promise<void>
   openInSidebar(target: Data): Promise<void>
   getHostInfo(): Promise<Data>
+  registerChrome(descriptor: Data, fn: unknown): Promise<void>
 }
 
 export interface SettingSchemaEntry {
@@ -851,6 +852,17 @@ export const ui = surface({
     checkedKeys(props as UiProps, ['gap', 'padding', 'children'], 'row')
     return frozenNode('row', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
+  grid(props: { columns: unknown; gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
+    if (Array.isArray(props)) return frozenNode('grid', { columns: 1, children: props })
+    checkedKeys(props as UiProps, ['columns', 'gap', 'padding', 'children'], 'grid')
+    const columns = (props as UiProps).columns
+    if (
+      typeof columns !== 'number' &&
+      !(columns !== null && typeof columns === 'object' && stateRefs.has(columns as object))
+    )
+      failure('Invalid_request')
+    return frozenNode('grid', { ...(props as UiProps), children: children ?? (props as UiProps).children })
+  },
   scroll(child: unknown): UiTree {
     return frozenNode('scroll', { child })
   },
@@ -864,6 +876,44 @@ export const ui = surface({
     return frozenNode('progress', { value })
   },
 })
+
+function registerChromeContribution(
+  kind: 'toolbar' | 'shortcut',
+  descriptor: { key: string; label: string; icon?: string; binding?: string },
+  handler: () => unknown
+): Promise<void> {
+  if (!activating) return Promise.reject(new PluginError('Unsupported'))
+  if (typeof handler !== 'function') failure('Invalid_request')
+  const copy = data(descriptor) as Record<string, unknown> | null
+  if (
+    !copy ||
+    typeof copy.key !== 'string' ||
+    typeof copy.label !== 'string' ||
+    !copy.key.length ||
+    !copy.label.length ||
+    copy.key.length > 64 ||
+    copy.label.length > 128 ||
+    !/^[a-zA-Z0-9_.-]+$/.test(copy.key)
+  )
+    failure('Invalid_request')
+  if (kind === 'shortcut' && typeof copy.binding !== 'string')
+    failure('Invalid_request')
+  const wire: Record<string, unknown> = {
+    kind,
+    key: copy.key,
+    label: copy.label,
+  }
+  if (typeof copy.icon === 'string') wire.icon = copy.icon
+  if (typeof copy.binding === 'string') wire.binding = copy.binding
+  return call((host) =>
+    host.registerChrome(data(wire) as Data, (current: QuickjsHost) =>
+      withHost(current, async () => {
+        await handler()
+        return []
+      })
+    )
+  )
+}
 
 /* Navigation targets are typed intents: the host resolves journal
    titles, page identity, and routing policy. The date format is
@@ -1270,6 +1320,24 @@ export const logseq = surface({
     },
     openInSidebar(target: unknown): Promise<void> {
       return call((host) => host.openInSidebar(navigationTarget(target) as Data))
+    },
+    /* Chrome contributions are activation-time registrations, same
+       lifecycle as editor commands: the callback slot is stashed by the
+       host and fired when the toolbar item is clicked or the shortcut
+       is pressed. Icons are semantic names from the host icon set, not
+       arbitrary assets; shortcut bindings follow the modifiers+key
+       grammar and lose to host-reserved bindings. */
+    registerToolbarItem(
+      descriptor: { key: string; label: string; icon?: string },
+      handler: () => unknown
+    ): Promise<void> {
+      return registerChromeContribution('toolbar', descriptor, handler)
+    },
+    registerShortcut(
+      descriptor: { key: string; label: string; binding: string },
+      handler: () => unknown
+    ): Promise<void> {
+      return registerChromeContribution('shortcut', descriptor, handler)
     },
     /* Host projection: graph identity and user preferences the host
        chooses to expose. Shape is host-owned; unknown or missing keys

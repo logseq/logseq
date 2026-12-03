@@ -161,3 +161,42 @@ Two lessons, both applied:
   message. As a stopgap the SDK test fixture validation is strict enough
   to fail fast, but a diagnostic channel for activation errors is a
   follow-up (today they are indistinguishable from host rejections).
+
+## C stub callback positions are a per-op hardcoded trap (2026-12-03)
+
+Adding op 44 (`registerChrome`) required a function argument at payload
+index 1, exactly like op 9. Everything compiled and the SDK/OCaml decode
+sides were correct, yet every registration failed activation with a
+bare `Invalid_request`: `host_request` decides which argument is a
+callback with the hardcoded chain
+`operation == 9 ? 1 : operation == 35 ? 0 : -1`, so the function was
+never substituted with a slot number nor stashed in the callback table —
+the payload reached OCaml with a hole where the slot integer should be.
+
+Reproduced by bisecting fixture variants; the failure gives no signal
+about which layer rejected the request. Lesson recorded for future
+protocol additions: a new op carrying a callback MUST update the
+stub's `callback_arg` chain in the same commit, and the long-term fix
+is a table keyed by operation rather than a ternary chain (left as-is
+for now since only three ops carry callbacks).
+
+## Startup autoload raced reducer settling; plugins never appeared (2026-12-03)
+
+First real-device test of hello-panel in the native mac app: with a
+clean single-plugin install the panel never appeared, but inserting
+inert command-only plugins whose ids sort before it — purely delaying
+its activation — made it work. Autoload ran in the Boot.run completion
+chain, but the reducer absorbs `Boot_graph_ready` through the flush
+pipeline, so activation could snapshot the editing context before the
+model carried the open repo. Because coherence is snapshot equality,
+`repo = None` at capture vs `Some _` later makes every read permanently
+stale: the async view threw during the initial render, activation
+failed, and the package sat in load-error state invisible to the user.
+
+Fix: autoload is gated on `(Runtime.model()).Model.repo <> None`,
+re-checked at every UI flush (constant in a live app) instead of
+relying on boot-chain ordering. Challenge note: the probe harness sets
+`Runtime.read_model` to a static initial model and never exercises this
+settling window — only real-device testing caught it. A probe-level
+regression test would need a synthetic model that starts repo-less and
+transitions mid-flight; recorded as a testing-gap follow-up.

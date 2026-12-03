@@ -416,6 +416,95 @@ let perf_mark name t0 =
   if Lazy.force perf_log
   then Printf.eprintf "[perf] %s %.1fms\n%!" name (perf_ms () -. t0)
 
+(* Portable plugin autoload is gated on a settled graph context:
+   activation snapshots the editing/graph state, and loading while the
+   reducer has not yet absorbed Boot_graph_ready captures a repo-less
+   snapshot that stays permanently stale (every read then fails its
+   coherence check). The boot chain attempts autoload directly, and
+   every UI flush re-checks the gate — events are constant in a live
+   app, so the load lands within the first interaction frames after the
+   graph is actually ready rather than racing it. *)
+let plugins_booted = ref false
+
+let maybe_autoload_plugins () =
+  if not !plugins_booted && (Runtime.model ()).Model.repo <> None then begin
+    plugins_booted := true;
+    ignore (Plugin_packages.autoload ())
+  end
+
+(* Plugin navigation intents resolve to the same routing the app's own
+   chrome uses: main-pane navigation goes through
+   Sidebar_state.navigate_to_page (route-info gating, alias redirects),
+   sidebar intents through Sidebar_state.open_uuid. Title targets need a
+   lookup-ref pull before a sidebar open; entity-id targets cannot route
+   at all (numeric ids are session-local) and are dropped. *)
+let journal_day_of_date s =
+  int_of_string
+    (String.sub s 0 4 ^ String.sub s 5 2 ^ String.sub s 8 2)
+
+let sidebar_open_uuid uuid =
+  match !Sidebar_state.st_ref with
+  | Some st -> Sidebar_state.open_uuid st uuid
+  | None -> ()
+
+let plugin_navigate_uuid uuid ~in_sidebar =
+  if in_sidebar then sidebar_open_uuid uuid
+  else if Runtime.repo () <> "" then Sidebar_state.navigate_to_page uuid
+
+let plugin_navigate_journal date ~in_sidebar =
+  let repo = Runtime.repo () in
+  if repo <> "" then
+    ignore
+      (Js.Promise.then_
+         (fun page ->
+           (match Wire.map_get_uuid page "block/uuid" with
+            | Some uuid -> plugin_navigate_uuid uuid ~in_sidebar
+            | None -> ());
+           Js.Promise.resolve ())
+         (Runtime.invoke2 "thread-api/get-journal-page-by-day" (Wire.String repo)
+            (Wire.Int (journal_day_of_date date))))
+
+let plugin_navigate_title title ~in_sidebar =
+  if in_sidebar then
+    let repo = Runtime.repo () in
+    if repo <> "" then
+      ignore
+        (Js.Promise.then_
+           (fun pulled ->
+             (match Wire.map_get_uuid pulled "block/uuid" with
+              | Some uuid -> sidebar_open_uuid uuid
+              | None -> ());
+             Js.Promise.resolve ())
+           (Runtime.invoke3 "thread-api/pull" (Wire.String repo)
+              (Wire.String "[:block/uuid]")
+              (Wire.Array [ Wire.Keyword "block/title"; Wire.String title ])))
+  else if Runtime.repo () <> "" then Sidebar_state.navigate_to_page title
+
+let plugin_navigation_hook (target : Plugin_protocol.navigation_target) ~in_sidebar =
+  match target with
+  | Navigate_journal date -> plugin_navigate_journal date ~in_sidebar
+  | Navigate_page (Uuid uuid) | Navigate_block (Uuid uuid) ->
+      plugin_navigate_uuid uuid ~in_sidebar
+  | Navigate_page (Page_name title) -> plugin_navigate_title title ~in_sidebar
+  | Navigate_block (Page_name _) | Navigate_page (Entity_id _)
+  | Navigate_block (Entity_id _) ->
+      ()
+
+let plugin_host_info () =
+  let model = Runtime.model () in
+  Json.Object
+    [ ( "graph"
+      , Json.Object
+          [ ( "name"
+            , Json.String (Option.value model.Model.repo ~default:"") ) ] )
+    ; ( "preferences"
+      , Json.Object [ "dateFormat", Json.String "yyyy-MM-dd" ] )
+    ]
+
+let () =
+  Plugin_broker.navigation_hook := Some plugin_navigation_hook;
+  Plugin_broker.host_info_hook := Some plugin_host_info
+
 let initialize_unlocked ?prefers_dark platform_code host_code (payload : string) =
   let fields =
     match Yojson.Safe.from_string payload with
@@ -571,11 +660,10 @@ let initialize_unlocked ?prefers_dark platform_code host_code (payload : string)
   ignore
     (Js.Promise.then_
        (fun () ->
-         (* Hot-load enabled portable plugin packages once a graph is open:
-            activation snapshots the editing/graph context, so loading
-            earlier would capture repo = None and go permanently stale.
-            Per-plugin failures are isolated in the package store. *)
-         ignore (Plugin_packages.autoload ());
+         (* Hot-load enabled portable plugin packages once a graph is
+            open — gated on the reducer actually carrying the repo; the
+            flush hook covers the still-settling case. *)
+         maybe_autoload_plugins ();
          Js.Promise.resolve ())
        (Boot.run ~on_worker_ready:Graphs_ops.ensure_remote_graphs ()));
   perf_mark "init.boot" t2;
@@ -599,6 +687,7 @@ let dispatch_lui (event : Lui_protocol.event) =
            let t1 = perf_ms () in
            ignore (Lui_app.flush app);
            perf_mark "flush" t1;
+           maybe_autoload_plugins ();
        | None -> ());
       let t3 = perf_ms () in
       let out = take_patches_dbg "lui" in
