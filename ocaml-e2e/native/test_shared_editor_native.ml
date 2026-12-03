@@ -6,6 +6,10 @@ let shared_test name scenario =
       scenario (E2e_driver_native.of_fixture fixture)))
 
 let () = shared_test "shared-page-reference-opens-target" Shared_navigation.page_reference_opens_target
+let () = shared_test "shared-history-restores-reference-pages" Shared_navigation.history_restores_reference_pages
+let () = shared_test "shared-saved-page-survives-restart" Shared_navigation.saved_page_survives_restart
+let () = shared_test "shared-exports-current-page-edn" Shared_exchange.exports_current_page_edn
+let () = shared_test "shared-imports-page-edn" Shared_exchange.imports_page_edn
 let () = shared_test "shared-page-reference-appears-in-linked-references"
   Shared_navigation.page_reference_appears_in_linked_references
 let () = shared_test "shared-insert-edit-and-readback" Shared_editor.insert_edit_and_readback

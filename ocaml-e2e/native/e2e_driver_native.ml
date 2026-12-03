@@ -322,6 +322,31 @@ let of_fixture fixture =
     let* () = await_focused_input ~kind:"input" "search input focus" in
     type_text title
   in
+  let run_command title =
+    let* () = search title in
+    let* result = find_search_result title in
+    click_id result
+  in
+  let wait_for_text text =
+    until text (fun () ->
+      let* nodes = tree ["kind", Json.string "text"; "text", Json.string text] in
+      Js.Promise.resolve (if nodes = [] then None else Some ()))
+  in
+  let export_current_page_edn () =
+    let* () = run_command "Export page EDN data" in
+    let* () = wait_for_text "Copied page's data!" in
+    Native_fixture.read_clipboard ()
+  in
+  let import_edn data =
+    let* () = run_command "Import EDN data" in
+    let* () = await_focused_input ~kind:"textarea" "EDN import prompt focus" in
+    let* () = Native_fixture.write_clipboard fixture data in
+    let* () = press_key "Ctrl+V" in
+    let* () = send "click"
+      ["target", obj ["kind", Json.string "button"; "text", Json.string "Import"]]
+    in
+    wait_for_text "Import successful!"
+  in
   let new_page () =
     let* () = until "native app boot" (fun () ->
       let* snapshot = state () in
@@ -419,6 +444,11 @@ let of_fixture fixture =
       let* page = page () in
       Js.Promise.resolve (string page "title"))
   ; open_page_reference
+  ; history_back = (fun () -> click "identifier" (Json.string "nav-back"))
+  ; history_forward = (fun () -> click "identifier" (Json.string "nav-fwd"))
+  ; restart_app = (fun () -> Native_fixture.restart fixture)
+  ; export_current_page_edn
+  ; import_edn
   ; wait_for_linked_reference
   ; set_text_property
   ; wait_for_text_property
