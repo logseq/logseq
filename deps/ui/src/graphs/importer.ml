@@ -437,8 +437,8 @@ let zip_entry_checksum data =
     if next = size then Js.Promise.resolve crc
     else
       (* A zero-delay native timer can run in the same host queue drain. *)
-      let* () = Js.Promise.make (fun ~resolve ~reject:_ ->
-        Ui_services.timers_later ~ms:1 (fun () -> resolve () [@u]))
+      let* () = promise_of (Ui_task.create (fun ~resolve ~reject:_ ->
+        Ui_services.timers_later ~ms:1 (fun () -> resolve ())))
       in
       consume crc next
   in
