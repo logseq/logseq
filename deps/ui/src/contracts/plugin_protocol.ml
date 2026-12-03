@@ -49,6 +49,10 @@ type surface_descriptor = {
   surface_kind : surface_kind;
 }
 type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write
+type navigation_target =
+  | Navigate_page of identity
+  | Navigate_block of identity
+  | Navigate_journal of string
 type request =
   | Get_editing_context
   | Get_plugin_info
@@ -79,6 +83,9 @@ type request =
   | Register_settings_schema of settings_entry list
   | Get_settings
   | Update_setting of string * Json.t
+  | Navigate of navigation_target
+  | Open_sidebar of navigation_target
+  | Get_host_info
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list
@@ -99,6 +106,8 @@ type reply =
   | Settings_schema_registered
   | Settings of Json.t
   | Setting_updated
+  | Navigation_accepted
+  | Host_info of Json.t
   | Properties of Json.t
   | Mutation_applied
   | Block_created of string
@@ -534,6 +543,36 @@ let move_options = function
         else Ok (if before then Move_before else if children then Move_into else Move_after)
   | _ -> Error Invalid_request
 
+let valid_journal_date value =
+  String.length value = 10
+  && String.for_all (fun c -> c >= '0' && c <= '9') (String.concat "" [String.sub value 0 4; String.sub value 5 2; String.sub value 8 2])
+  && value.[4] = '-' && value.[7] = '-'
+
+let navigation_target value =
+  match value with
+  | Json.Object fields -> (
+      let field key = List.assoc_opt key fields in
+      match field "kind" with
+      | Some (Json.String "page") -> (
+          match field "title", field "uuid" with
+          | Some (Json.String title), _ when String.length title > 0 ->
+              Result.map (fun identity -> Navigate_page identity) (decode_identity ~page:true (Json.String title))
+          | _, Some (Json.String uuid) ->
+              Result.map (fun identity -> Navigate_page identity) (decode_identity ~page:true (Json.String uuid))
+          | _ -> Error Invalid_request)
+      | Some (Json.String "block") -> (
+          match field "uuid" with
+          | Some (Json.String uuid) ->
+              Result.map (fun identity -> Navigate_block identity) (decode_identity ~page:false (Json.String uuid))
+          | _ -> Error Invalid_request)
+      | Some (Json.String "journal") -> (
+          match field "date" with
+          | Some (Json.String date) when valid_journal_date date ->
+              Ok (Navigate_journal date)
+          | _ -> Error Invalid_request)
+      | _ -> Error Invalid_request)
+  | _ -> Error Invalid_request
+
 let decode_request ~operation value =
   let* () = validate_value value in
   match operation, value with
@@ -645,9 +684,13 @@ let decode_request ~operation value =
   | 39, Json.Array [||] -> Ok Get_settings
   | 40, Json.Array [|Json.String key; value|] when valid_settings_key key ->
       let* () = validate_value value in Ok (Update_setting (key, value))
+  | 43, Json.Array [||] -> Ok Get_host_info
+  | (41 | 42) as operation, Json.Array [|target|] ->
+      let* target = navigation_target target in
+      Ok (if operation = 41 then Navigate target else Open_sidebar target)
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
      | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
-     | 36 | 37 | 38 | 39 | 40), _ -> Error Invalid_request
+     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function
@@ -671,10 +714,10 @@ let reply_value = function
       Json.Array (Array.of_list (List.map (fun (page, blocks) ->
         Json.Array [|page; Json.Array (Array.of_list blocks)|]) groups))
   | Editing_state None | Block None | Page None | Logged | Editor_command_registered
-  | Surface_registered | Ui_tree_updated | Settings_schema_registered | Setting_updated -> Json.Null
+  | Surface_registered | Ui_tree_updated | Settings_schema_registered | Setting_updated | Navigation_accepted -> Json.Null
   | Settings value -> value
   | Callback_allocated slot -> Json.Object ["slot", Json.Number (float_of_int slot)]
-  | Current_page value | Query_result value | Properties value
+  | Current_page value | Query_result value | Properties value | Host_info value
   | Property_value value | Page_properties value -> value
   | Entity_list values | Blocks values -> Json.Array (Array.of_list values)
   | Mutation_applied -> Json.Null

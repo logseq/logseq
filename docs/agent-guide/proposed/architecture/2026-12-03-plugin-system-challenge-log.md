@@ -139,3 +139,25 @@ with the code it describes.
 - Entries written without reproduction evidence degrade into opinion.
   Mitigation: the acceptance criteria require evidence per entry, and
   reviewers of plugin PRs should reject entries that lack it.
+
+## Reactive SDK: `unknown`-typed views hide a missing `await` (2026-12-03)
+
+`UI.panel` serialized the view result with `serializeUiTree(view())` —
+the view typed as `() => unknown`, so an async view handed the promise
+itself to the serializer. The promise is an object with a non-plain
+prototype, so serialization raised `Invalid_request` inside the plugin
+and activation failed with no useful diagnostic: the probe only saw
+`Fatal error: exception Failure("Invalid_request")` at load time.
+Reproduction was purely empirical bisection over fixture variants
+(settings read inside vs outside the view), since the failure carries
+no information about where in the plugin it originated.
+
+Two lessons, both applied:
+
+- Views are typed `() => unknown` precisely because they may be sync or
+  async — every consume site must `await view()`. The initial render in
+  `panel` missed it while `scheduleRender` did not.
+- Plugin-originated activation failures need to surface the plugin-side
+  message. As a stopgap the SDK test fixture validation is strict enough
+  to fail fast, but a diagnostic channel for activation errors is a
+  follow-up (today they are indistinguishable from host rejections).

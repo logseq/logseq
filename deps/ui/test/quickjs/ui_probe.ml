@@ -96,11 +96,11 @@ let run path =
   let initial = tree_of () in
   check "initial tree renders count zero" (find_text initial = Some "count:0 text: enabled:true label:def");
   let children = children_of initial in
-  check "four root children" (Array.length children = 4);
-  let press_slot, input_slot, toggle_slot =
-    match children.(1), children.(2), children.(3) with
-    | Plugin_ui.Button button, Plugin_ui.Text_input input, Plugin_ui.Checkbox checkbox ->
-        button.on_press, input.on_change, checkbox.on_toggle
+  check "five root children" (Array.length children = 5);
+  let press_slot, input_slot, toggle_slot, nav_slot =
+    match children.(1), children.(2), children.(3), children.(4) with
+    | Plugin_ui.Button button, Plugin_ui.Text_input input, Plugin_ui.Checkbox checkbox, Plugin_ui.Button nav ->
+        button.on_press, input.on_change, checkbox.on_toggle, nav.on_press
     | _ -> failwith "unexpected child kinds" in
 
   let services, reads = Plugin_read_services.capture ~id in
@@ -118,10 +118,26 @@ let run path =
   fire toggle_slot Json.Null;
   check "checkbox toggle adds ten and updates settings" (find_text (tree_of ()) = Some "count:11 text:hi enabled:false label:set");
 
+  let navigated = ref [] in
+  Plugin_broker.host_info_hook :=
+    Some (fun () ->
+      Json.Object
+        [ "graph", Json.Object ["name", Json.String "testgraph"]
+        ; "preferences", Json.Object ["dateFormat", Json.String "yyyy-MM-dd"] ]);
+  Plugin_broker.navigation_hook :=
+    Some (fun target ~in_sidebar -> navigated := (target, in_sidebar) :: !navigated);
+  fire nav_slot Json.Null;
+  check "host info projection round-trips"
+    (find_text (tree_of ()) = Some "count:11 text:g:testgraph enabled:false label:set");
+  check "journal navigation recorded"
+    (List.mem (Plugin_protocol.Navigate_journal "2026-12-03", false) !navigated);
+  check "sidebar page navigation recorded"
+    (List.mem (Plugin_protocol.Navigate_page (Plugin_protocol.Page_name "contents"), true) !navigated);
+
   let invalid =
     task (Plugin_host.invoke_surface_event ~id:"ui-probe" ~slot:99999 ~args:Json.Null services reads) in
   check "unknown slot rejected" (invalid = Error Invalid_request);
-  check "plugin survives invalid slot" (find_text (tree_of ()) = Some "count:11 text:hi enabled:false label:set");
+  check "plugin survives invalid slot" (find_text (tree_of ()) = Some "count:11 text:g:testgraph enabled:false label:set");
 
   Plugin_host.unload_command_plugin runner;
   check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);

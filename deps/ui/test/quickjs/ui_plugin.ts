@@ -1,51 +1,51 @@
-import { logseq } from '@logseq/libs'
+import { logseq, ui } from '@logseq/libs'
 
 void logseq.ready(async () => {
   await logseq.useSettingsSchema([
     { key: 'enabled', type: 'boolean', title: 'Enabled', default: true },
     { key: 'label', type: 'string', title: 'Label', default: 'def' },
   ])
-  await logseq.UI.registerPanel({ key: 'main', title: 'UI probe' })
-  let count = 0
-  let text = ''
-  const render = async (): Promise<void> => {
+  const count = logseq.state(0)
+  const text = logseq.state('')
+  await logseq.UI.panel({ key: 'main', title: 'UI probe' }, async () => {
     const settings = await logseq.Settings.all()
-    await logseq.UI.setTree('main', {
-      type: 'column',
-      gap: 8,
-      children: [
-        { type: 'text', content: `count:${count} text:${text} enabled:${String(settings.enabled)} label:${String(settings.label)}` },
-        {
-          type: 'button',
-          label: 'increment',
-          onPress: async () => {
-            count += 1
-            await render()
-          },
+    return ui.column({ gap: 8 }, [
+      ui.text(
+        `count:${count.value} text:${text.value} enabled:${String(settings.enabled)} label:${String(settings.label)}`
+      ),
+      ui.button({
+        label: 'increment',
+        onPress: () => {
+          count.value += 1
         },
-        {
-          type: 'text-input',
-          value: text,
-          placeholder: 'type here',
-          onChange: async (args: unknown) => {
-            text = String((args as { value?: unknown }).value ?? '')
-            await render()
-          },
+      }),
+      ui.input({
+        value: text,
+        placeholder: 'type here',
+        onChange: (args) => {
+          text.value = String((args as { value?: unknown }).value ?? '')
         },
-        {
-          type: 'checkbox',
-          label: 'flag',
-          checked: count % 2 === 1,
-          onToggle: async () => {
-            count += 10
-            const settings = await logseq.Settings.all()
-            await logseq.Settings.set('enabled', settings.enabled !== true)
-            await logseq.Settings.set('label', 'set')
-            await render()
-          },
+      }),
+      ui.checkbox({
+        label: 'flag',
+        checked: count.value % 2 === 1,
+        onToggle: async () => {
+          count.value += 10
+          const current = await logseq.Settings.all()
+          await logseq.Settings.set('enabled', current.enabled !== true)
+          await logseq.Settings.set('label', 'set')
         },
-      ],
-    })
-  }
-  await render()
+      }),
+      ui.button({
+        label: 'navigate',
+        onPress: async () => {
+          await logseq.App.navigate({ kind: 'journal', date: '2026-12-03' })
+          await logseq.App.openInSidebar({ kind: 'page', title: 'contents' })
+          const info = await logseq.App.getHostInfo()
+          const graph = info.graph as { name?: unknown } | null
+          text.value = 'g:' + String(graph && graph.name)
+        },
+      }),
+    ])
+  })
 })

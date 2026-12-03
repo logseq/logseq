@@ -601,7 +601,8 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
         {"getTodayPage", 31, 0}, {"getAllPages", 32, 0},
         {"insertBatchBlock", 33, 3}, {"insertPageBlock", 34, 4},
         {"allocateCallback", 35, 1}, {"registerSurface", 36, 1}, {"setUiTree", 37, 2},
-        {"useSettingsSchema", 38, 1}, {"getSettings", 39, 0}, {"updateSetting", 40, 2}
+        {"useSettingsSchema", 38, 1}, {"getSettings", 39, 0}, {"updateSetting", 40, 2},
+        {"navigate", 41, 1}, {"openInSidebar", 42, 1}, {"getHostInfo", 43, 0}
     };
     if (JS_IsException(host)) bridge->error = RESOURCE;
     for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]) && bridge->error < 0; i++) {

@@ -140,6 +140,44 @@ let run command_source read_source url_base =
   spin (fun () -> List.mem "lifecycle-echo" (portable_command_keys ()));
   check "enable reloads" (loaded ());
 
+  (* hot reload: rewriting the bundle swaps the runtime without restart *)
+  let write_file path contents =
+    let oc = open_out_bin path in
+    Fun.protect ~finally:(fun () -> close_out_noerr oc)
+      (fun () -> output_string oc contents)
+  in
+  let main_path =
+    Filename.concat
+      (Filename.concat (Plugin_packages.plugins_dir ()) "lifecycle-probe")
+      "main.mjs"
+  in
+  let replace_first text pattern target =
+    let plen = String.length pattern in
+    let rec find i =
+      if i + plen > String.length text then None
+      else if String.sub text i plen = pattern then Some i
+      else find (i + 1)
+    in
+    match find 0 with
+    | None -> text
+    | Some i ->
+        String.sub text 0 i ^ target
+        ^ String.sub text (i + plen) (String.length text - i - plen)
+  in
+  let swapped = replace_first command_source "lifecycle-echo" "lifecycle-echO2" in
+  check "rewrite actually differs" (swapped <> command_source);
+  write_file main_path swapped;
+  check "reload reports no errors" (task (Plugin_packages.check_reload ()) = []);
+  check "old command revoked after reload"
+    (not (List.mem "lifecycle-echo" (portable_command_keys ())));
+  check "new command live after reload"
+    (List.mem "lifecycle-echO2" (portable_command_keys ()));
+  (* unchanged files are not reloaded again; rewriting back is *)
+  write_file main_path command_source;
+  check "second reload clean" (task (Plugin_packages.check_reload ()) = []);
+  check "original command restored"
+    (List.mem "lifecycle-echo" (portable_command_keys ()));
+
   (* read-only package load path *)
   let read_manifest =
     Printf.sprintf
