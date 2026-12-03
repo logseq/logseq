@@ -2261,6 +2261,70 @@ let render_list ?list_row_prefix inst s : t =
         (List.map (block_line inst s) (all_row_uuids s))
   | _ -> list_stream ?list_row_prefix ~paginate:more inst (all_row_uuids s)
 
+let find_sub_from s start pat =
+  let n = String.length s and m = String.length pat in
+  let rec loop i =
+    if i + m > n then -1
+    else if Str_util.starts_at s i pat then i
+    else loop (i + 1)
+  in
+  if m = 0 then start else loop start
+
+(* Native entity maps keep stored [[uuid]] title refs. Gallery cards display
+   the title as plain text like cljs, so resolve those refs through the
+   row's embedded block/refs before rendering them. *)
+let gallery_display_title blk title =
+  let refs = Hashtbl.create 8 in
+  (match W.get blk "block/refs" with
+   | Some (W.Array xs) | Some (W.List xs) | Some (W.Set xs) ->
+       List.iter
+         (fun r ->
+           match W.map_get_uuid r "block/uuid", W.map_get_string r "block/title" with
+           | Some uuid, Some ref_title -> Hashtbl.replace refs uuid ref_title
+           | _ -> ())
+         xs
+   | _ -> ());
+  if Hashtbl.length refs = 0 then title
+  else
+    let n = String.length title in
+    let out = Buffer.create n in
+    let rec loop i =
+      if i >= n then ()
+      else
+        let hash = title.[i] = '#' && i + 2 < n && title.[i + 1] = '[' && title.[i + 2] = '[' in
+        let bracket = i + 1 < n && title.[i] = '[' && title.[i + 1] = '[' in
+        if hash || bracket then begin
+          let inner_start = i + if hash then 3 else 2 in
+          let close = find_sub_from title inner_start "]]" in
+          if close > inner_start then begin
+            let uuid = String.sub title inner_start (close - inner_start) in
+            match Hashtbl.find_opt refs uuid with
+            | Some ref_title when Wire.is_uuid_string uuid ->
+                if hash && not (String.contains ref_title ' ') then begin
+                  Buffer.add_char out '#';
+                  Buffer.add_string out ref_title
+                end else begin
+                  if hash then Buffer.add_char out '#';
+                  Buffer.add_string out "[[";
+                  Buffer.add_string out ref_title;
+                  Buffer.add_string out "]]"
+                end;
+                loop (close + 2)
+            | _ ->
+                Buffer.add_char out title.[i];
+                loop (i + 1)
+          end else begin
+            Buffer.add_char out title.[i];
+            loop (i + 1)
+          end
+        end else begin
+          Buffer.add_char out title.[i];
+          loop (i + 1)
+        end
+    in
+    loop 0;
+    Buffer.contents out
+
 let gallery_configuration inst (s : V.vstate) =
   let cover_columns = List.filter
     (fun c -> List.mem c.V.c_type ["asset"; "url"]) s.V.columns in
@@ -2366,7 +2430,7 @@ let gallery_card inst (row_uuid, blk) : t =
           ; column ~padding_horizontal:4 ~padding_vertical:6 ~gap:4 ~min_width:0
             (List.filter_map (fun ident ->
               if ident = "block/title" then
-                let title = Wr.prop_text (cell_value blk (title_column ())) in
+                let title = gallery_display_title blk (Wr.prop_text (cell_value blk (title_column ()))) in
                 Some (Ui_parts.pressable
                   ~on_press:(fun _ -> Runtime.mark_nav ();
                     Platform.set_location_hash
