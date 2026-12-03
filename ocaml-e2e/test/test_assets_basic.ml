@@ -191,6 +191,55 @@ let () =
     in
     Fixtures.validate_graph env)
 
+external write_file_sync : string -> string -> unit = "writeFileSync"
+  [@@mel.module "node:fs"]
+
+let ends_with s suffix =
+  let n = String.length s and m = String.length suffix in
+  n >= m && String.sub s (n - m) m = suffix
+
+let () =
+  Fest.Promise.test "non-media-asset-upload-and-reuse-test" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let title = "logseq e2e notes " ^ Util.random_uuid () in
+    let txt_file = "/tmp/" ^ title ^ ".txt" in
+    write_file_sync txt_file "notes payload";
+    let page = Env.page env in
+    let chooser_handler (fc : Playwright.file_chooser) =
+      ignore (Playwright.file_chooser_set_files fc [| txt_file |])
+    in
+    Playwright.on_event page "filechooser" chooser_handler;
+    let* () = Block.new_block env "" in
+    let* () = Util.input_command env "Upload an asset" in
+    let* () = Util.exit_edit env in
+    let asset_ref_q = ".page-blocks-inner .ls-block a[download]" in
+    let* () = E2e_assert.have_count env asset_ref_q 1 in
+    let* href = Pw.attr env asset_ref_q "href" in
+    Fest.equal (String.trim (Option.value ~default:"" href) <> "") true
+      Fest.expect;
+    let* (link_label : string) =
+      Pw.eval_js env
+        "(() => { const link = document.querySelector('.page-blocks-inner .ls-block a[download]'); return link?.getAttribute('download') || link?.textContent || ''; })()"
+    in
+    Fest.equal (ends_with link_label ".txt") true Fest.expect;
+    let* () = Block.new_block env "" in
+    let* _ =
+      Pw.eval_js_arg env
+        "contents => { const transfer = new DataTransfer(); const file = new File([contents], 'notes.txt', {type: 'text/plain'}); transfer.items.add(file); transfer.items.add(file); document.querySelector('.editor-wrapper textarea').dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: transfer})); }"
+        "notes payload"
+    in
+    let* _ =
+      Playwright.wait_for_function page
+        "() => document.querySelector('.editor-wrapper textarea')?.value.startsWith('[[')"
+    in
+    let* () = Util.exit_edit env in
+    let* () = E2e_assert.have_count env asset_ref_q 3 in
+    let* () = Pw.refresh env in
+    let* () = E2e_assert.have_count env asset_ref_q 3 in
+    Playwright.off_event page "filechooser" chooser_handler;
+    Fixtures.validate_graph env)
+
 let () =
   Fest.Promise.test "image-action-menu-delete-test" (fun () ->
     let* env = env in
