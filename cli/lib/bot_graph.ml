@@ -34,53 +34,69 @@ let lookup_page config repo attr input =
   | [ value ] -> Cli_effect.pure (Some (page value))
   | _ -> failwith "More than one active bot page matches"
 
-let register_tag config repo name =
-  let full_name = "bot/" ^ name in
-  let find () =
-    Cli_effect.map
-      (fun result ->
-        match values result with
-        | [] -> None
-        | [ value ] -> Some (page value)
-        | _ -> failwith ("More than one active tag matches #" ^ full_name))
-      (query config repo
-         "[:find [(pull ?p [:db/id :block/uuid]) ...] :in $ ?name :where
-           [?p :block/name ?name] [?p :block/tags ?class]
-           [?p :logseq.property.class/extends ?parent]
-           [?parent :block/name \"bot\"] [?parent :block/tags ?class]
-           [?class :db/ident :logseq.class/Tag]
-           (not [?parent :logseq.property/deleted-at _])
-           (not [?p :logseq.property/deleted-at _])]"
-         [ Edn_util.string name ])
+let lookup_named_page config repo ~name ~class_ident =
+  query config repo
+    "[:find [(pull ?p [:db/id :block/uuid]) ...] :in $ ?name ?ident :where
+      [?p :block/name ?name] [?p :block/tags ?class] [?class :db/ident ?ident]
+      (not [?p :logseq.property/deleted-at _])]"
+    [ Edn_util.string name; kw class_ident ]
+  >>= fun result ->
+  match values result with
+  | [] -> Cli_effect.pure None
+  | [ value ] -> Cli_effect.pure (Some (page value))
+  | _ -> failwith ("More than one active page matches " ^ name)
+
+let register_page config repo name =
+  let ensure ~name ~class_ident create =
+    let find () = lookup_named_page config repo ~name ~class_ident in
+    find () >>= function
+    | Some page -> Cli_effect.pure page
+    | None ->
+        create () >>= fun _ ->
+        find () >>= function
+        | Some page -> Cli_effect.pure page
+        | None -> failwith ("Cannot register " ^ name)
   in
-  find () >>= function
-  | Some tag -> Cli_effect.pure tag
-  | None ->
+  ensure ~name:"bot" ~class_ident:"logseq.class/Tag"
+    (fun () ->
       let op =
         Edn_util.vector
           [ kw "create-page";
             Edn_util.vector
-              [ Edn_util.string full_name;
-                Edn_util.map
-                  [ (kw "class?", Edn_util.bool true);
-                    (kw "split-namespace?", Edn_util.bool true) ] ] ]
+              [ Edn_util.string "bot"; Edn_util.map [ kw "class?", Edn_util.bool true ] ] ]
       in
-      Add.apply_outliner_ops config repo (Vec.singleton op) >>= fun _ ->
-      find () >>= function
-      | Some tag -> Cli_effect.pure tag
-      | None -> failwith ("Cannot register tag #" ^ full_name)
+      Add.apply_outliner_ops config repo (Vec.singleton op))
+  >>= fun tag ->
+  ensure ~name ~class_ident:"logseq.class/Page"
+    (fun () -> Add.create_page config repo name (Add.generate_uuid ()))
+  >>= fun bot ->
+  query config repo
+    "[:find [?p ...] :in $ ?p ?tag :where [?p :block/tags ?tag]]"
+    [ Edn_util.int64 bot.id; Edn_util.int64 tag.id ]
+  >>= fun result ->
+  if values result <> [] then Cli_effect.pure bot
+  else
+    let op =
+      Edn_util.vector
+        [ kw "batch-set-property";
+          Edn_util.vector
+            [ Edn_util.vector [ Edn_util.uuid bot.uuid ]; kw "block/tags";
+              Edn_util.int64 tag.id; Edn_util.map [] ] ]
+    in
+    Cli_effect.map (fun _ -> bot) (Add.apply_outliner_ops config repo (Vec.singleton op))
 
-let bot_tag_ids config repo =
-  Cli_effect.map (fun result -> List.filter_map Edn_util.as_int64 (values result))
+module Bot_ids = Set.Make (Int64)
+
+let bot_page_ids config repo =
+  Cli_effect.map (fun result -> List.filter_map Edn_util.as_int64 (values result) |> Bot_ids.of_list)
     (query config repo
-       "[:find [?tag ...] :where
-         [?tag :block/tags ?class] [?tag :logseq.property.class/extends ?parent]
-         [?parent :block/name \"bot\"] [?parent :block/tags ?class]
-         [?class :db/ident :logseq.class/Tag]
+       "[:find [?page ...] :where
+         [?page :block/name _] [?page :block/tags ?tag]
+         [?tag :block/name \"bot\"] [?tag :block/tags :logseq.class/Tag]
          (not [?tag :logseq.property/deleted-at _])
-         (not [?parent :logseq.property/deleted-at _])]" [])
+         (not [?page :logseq.property/deleted-at _])]" [])
 
-let children ?(bot_tags = []) config repo root =
+let children ?(bot_pages = Bot_ids.empty) config repo root =
   query config repo
     "[:find [(pull ?b [* {:block/refs [:block/uuid :block/title]}]) ...] :in $ ?page :where
       [?b :block/page ?page] [?b :block/parent _]
@@ -108,7 +124,7 @@ let children ?(bot_tags = []) config repo root =
                (fun author -> Edn_util.get_int64 author "db/id")
            in
            { uuid = Option.get (Edn_util.get_string raw "block/uuid");
-             raw; bot_authored = Option.exists (fun id -> List.mem id bot_tags) author;
+             raw; bot_authored = Option.exists (fun id -> Bot_ids.mem id bot_pages) author;
              children = tree id })
   in
   Cli_effect.pure (tree root.id)
@@ -118,27 +134,32 @@ let tags node =
   |> Option.map values |> Option.value ~default:[]
   |> List.filter_map (fun tag -> Edn_util.get_int64 tag "db/id")
 
-let journal config repo ~tag =
+let journal config repo ~(bot_page : page) =
   let year, month, day = Time.local_date (Time.now ()) in
   let date = (year * 10_000) + (month * 100) + day in
   lookup_page config repo ":block/journal-day" (Edn_util.int date) >>= function
   | None -> Cli_effect.pure []
   | Some today ->
-      bot_tag_ids config repo >>= fun bot_tags ->
+      bot_page_ids config repo >>= fun bot_pages ->
       Cli_effect.map
-        (List.filter (fun node -> List.mem tag.id (tags node)))
-        (children ~bot_tags config repo today)
+        (List.filter (fun node ->
+             Option.exists
+               (fun refs ->
+                 List.exists (fun ref_ -> Edn_util.get_string ref_ "block/uuid" = Some bot_page.uuid)
+                   (values refs))
+               (Edn_util.get node.raw "block/refs")))
+        (children ~bot_pages config repo today)
 
-let tagged_journal_root config repo ~tag uuid =
+let references_bot_page config repo ~bot_page uuid =
   Cli_effect.map
     (fun result -> values result <> [])
     (query config repo
-       "[:find [?b ...] :in $ ?uuid ?tag :where
-         [?b :block/uuid ?uuid] [?b :block/tags ?tag]
+       "[:find [?b ...] :in $ ?uuid ?bot :where
+         [?b :block/uuid ?uuid] [?b :block/refs ?bot]
          [?b :block/parent ?p] [?p :block/journal-day _]
          (not [?b :logseq.property/deleted-at _])
          (not [?p :logseq.property/deleted-at _])]"
-       [ Edn_util.uuid uuid; Edn_util.int64 tag.id ])
+       [ Edn_util.uuid uuid; Edn_util.int64 bot_page.id ])
 
 let memory config repo name =
   query config repo
@@ -216,14 +237,14 @@ let exists config repo uuid =
     (Add.pull_entity config repo Add.created_id_selector
        (Add.block_uuid_lookup uuid))
 
-let reaction_uuid ~(tag : page) target =
-  let hash = Digest.to_hex (Digest.string ("journal-bot:eyes:" ^ tag.uuid ^ ":" ^ target)) in
+let reaction_uuid ~(bot_page : page) target =
+  let hash = Digest.to_hex (Digest.string ("journal-bot:eyes:" ^ bot_page.uuid ^ ":" ^ target)) in
   let part = String.sub hash in
   let variant = "89ab".[(int_of_string ("0x" ^ part 16 1)) land 3] in
   Printf.sprintf "%s-%s-3%s-%c%s-%s"
     (part 0 8) (part 8 4) (part 13 3) variant (part 17 3) (part 20 12)
 
-let acknowledge config repo ~tag uuids =
+let acknowledge config repo ~bot_page uuids =
   if uuids = [] then Cli_effect.pure ()
   else
     query config repo
@@ -234,7 +255,7 @@ let acknowledge config repo ~tag uuids =
           [?reaction :logseq.property.reaction/target ?target]
           [?reaction :logseq.property.reaction/emoji-id \"eyes\"]
           [?reaction :logseq.property/created-by-ref ?bot])]"
-      [ Edn_util.int64 tag.id; Edn_util.vector (List.map Edn_util.uuid uuids) ]
+      [ Edn_util.int64 bot_page.id; Edn_util.vector (List.map Edn_util.uuid uuids) ]
     >>= fun result ->
     let now = Time.time_to_epoch_ms (Time.now ()) in
     let reactions =
@@ -243,11 +264,11 @@ let acknowledge config repo ~tag uuids =
         | [ uuid; target ] ->
             let uuid = Option.get (Edn_util.as_string_like uuid) in
             Edn_util.map
-              [ kw "block/uuid", Edn_util.uuid (reaction_uuid ~tag uuid);
+              [ kw "block/uuid", Edn_util.uuid (reaction_uuid ~bot_page uuid);
                 kw "block/created-at", Edn_util.int64 now;
                 kw "logseq.property.reaction/emoji-id", Edn_util.string "eyes";
                 kw "logseq.property.reaction/target", target;
-                kw "logseq.property/created-by-ref", Edn_util.int64 tag.id ]
+                kw "logseq.property/created-by-ref", Edn_util.int64 bot_page.id ]
         | _ -> failwith "Invalid Journal bot reaction target")
     in
     match reactions with
@@ -262,7 +283,7 @@ let acknowledge config repo ~tag uuids =
         in
         Cli_effect.map ignore (Add.apply_outliner_ops config repo (Vec.singleton op))
 
-let append config repo ~tag ~remember_authored ~target ~uuid ~title ~children ~tasks =
+let append config repo ~bot_page ~remember_authored ~target ~uuid ~title ~children ~tasks =
   exists config repo uuid >>= function
   | true -> Cli_effect.pure ()
   | false ->
@@ -276,7 +297,7 @@ let append config repo ~tag ~remember_authored ~target ~uuid ~title ~children ~t
                remember_authored (Option.get block.Block.uuid);
                let creator = Property.{
                  key = Key_ident (Edn_util.keyword_t "logseq.property/created-by-ref");
-                 value = Edn_util.int64 tag.id;
+                 value = Edn_util.int64 bot_page.id;
                } in
                let block = { block with Block.properties = Vec.push_back block.properties creator } in
                Edn_util.any (Block.to_value block))

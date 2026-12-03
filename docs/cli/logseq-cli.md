@@ -171,7 +171,7 @@ Debug commands:
   - if `--graph` is omitted, CLI falls back to current graph config
 
 Utility commands:
-- `bot listen --graph <name> --bot <name> [--workspace <directory>]` - register `#bot/<name>` and process tagged top-level blocks in today's Journal
+- `bot listen --graph <name> --bot <name> [--workspace <directory>]` - register a page named `<name>` with `#bot` and process top-level blocks that reference it in today's Journal
 - `completion <zsh|bash>` - generate shell completion script to stdout
 - `example <command-or-prefix...>` - show runnable command examples for a command path or command prefix (phase 1 covers Graph Inspect and Edit commands)
   - exact selector example: `logseq example upsert page`
@@ -189,7 +189,7 @@ Install the Codex CLI and sign in, then start one listener for each bot you want
 logseq bot listen --graph work --bot review --workspace ~/projects/release
 ```
 
-Add `#bot/review` to a top-level block in today's Journal. The listener processes qualifying blocks on startup and reuses each block's session when you edit the block or its children. It appends important results as child blocks. A tagged block can start work automatically in the configured workspace. If you omit `--workspace`, the listener creates a workspace in that bot's graph-local state directory.
+Reference the bot page with `[[review]]` in a top-level block in today's Journal. The listener processes qualifying blocks on startup and reuses each block's session when you edit the block or its children. It appends important results as child blocks. A block referencing the bot page can start work automatically in the configured workspace. If you omit `--workspace`, the listener creates a workspace in that bot's graph-local state directory.
 
 The listener reads `[[bot-memory/review]]` each turn. You can edit that page directly. The listener appends new memory entries and skips an append when the page changed during the turn. When a turn is interrupted, edit the Journal block to continue the session.
 

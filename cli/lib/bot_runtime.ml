@@ -11,7 +11,7 @@ let revision text = Digest.string text |> Digest.to_hex
 let memory_name bot = "bot-memory/" ^ bot.name
 let warn bot message = prerr_endline ("[bot/" ^ bot.name ^ "] " ^ message)
 
-let publish_memory bot config tag (result : Bot_state.turn_result) =
+let publish_memory bot config bot_page (result : Bot_state.turn_result) =
   match result.memory with
   | [] -> Cli_effect.pure ()
   | title :: children ->
@@ -32,24 +32,24 @@ let publish_memory bot config tag (result : Bot_state.turn_result) =
             Cli_effect.pure ())
           else
             let page : Bot_graph.page = Option.get page in
-            Bot_graph.append config bot.repo ~tag ~remember_authored:(Bot_store.remember_authored bot.store)
+            Bot_graph.append config bot.repo ~bot_page ~remember_authored:(Bot_store.remember_authored bot.store)
               ~target:page.uuid ~uuid:result.memory_id
               ~title ~children ~tasks:[]
 
-let publish bot config tag uuid result =
-  Bot_graph.tagged_journal_root config bot.repo ~tag uuid >>= function
+let publish bot config bot_page uuid result =
+  Bot_graph.references_bot_page config bot.repo ~bot_page uuid >>= function
   | false -> Cli_effect.pure false
   | true ->
       (match result.Bot_state.reply with
       | None -> Cli_effect.pure ()
       | Some reply ->
-          Bot_graph.append config bot.repo ~tag ~remember_authored:(Bot_store.remember_authored bot.store)
+          Bot_graph.append config bot.repo ~bot_page ~remember_authored:(Bot_store.remember_authored bot.store)
             ~target:uuid ~uuid:result.response_id
             ~title:reply.conclusion ~children:reply.details ~tasks:reply.tasks)
       >>= fun () ->
-      publish_memory bot config tag result >>= fun () -> Cli_effect.pure true
+      publish_memory bot config bot_page result >>= fun () -> Cli_effect.pure true
 
-let process bot config tag root =
+let process bot config bot_page root =
   let uuid = root.Bot_graph.uuid in
   let authored = Bot_store.authored bot.store in
   let state = ref (Bot_store.load bot.store uuid) in
@@ -71,7 +71,7 @@ let process bot config tag root =
     (outline, Bot_state.Observed (revision (Bot_graph.outline outline)))
   in
   let publish_ready result =
-    publish bot config tag uuid result >>= fun published ->
+    publish bot config bot_page uuid result >>= fun published ->
     if published then ignore (send Published);
     Cli_effect.pure ()
   in
@@ -114,7 +114,7 @@ let process bot config tag root =
     | [ Bot_state.Publish result ] -> publish_ready result
     | [ Bot_state.Execute _ ] ->
         Bot_graph.memory config bot.repo bot.name >>= fun (_, nodes) ->
-        Bot_graph.journal config bot.repo ~tag >>= fun roots ->
+        Bot_graph.journal config bot.repo ~bot_page >>= fun roots ->
         (match List.find_opt (fun root -> root.Bot_graph.uuid = uuid) roots with
         | None -> Cli_effect.pure ()
         | Some root ->
@@ -125,14 +125,14 @@ let process bot config tag root =
                 let seen = Option.value ~default:Ids.empty (Bot_store.load_inputs bot.store uuid) in
                 let current = Ids.of_list (Bot_graph.input_uuids outline) in
                 let unseen = Ids.diff current seen in
-                Bot_graph.acknowledge config bot.repo ~tag (Ids.elements unseen) >>= fun () ->
+                Bot_graph.acknowledge config bot.repo ~bot_page (Ids.elements unseen) >>= fun () ->
                 if not (Ids.is_empty unseen) then
                   Bot_store.save_inputs bot.store uuid (Ids.union seen unseen);
                 execute outline nodes event
             | _ -> Cli_effect.pure ()))
     | _ -> failwith "Unexpected Journal bot transition"
 
-let watch bot config tag =
+let watch bot config bot_page =
   let dirty = ref true in
   let next_scan = ref 0. in
   let stop_watching = ref (fun () -> Cli_effect.pure ()) in
@@ -159,14 +159,14 @@ let watch bot config tag =
     (if !dirty || now >= !next_scan then (
        dirty := false;
        next_scan := now +. 5_000.;
-       Bot_graph.journal config bot.repo ~tag >>= fun roots ->
+       Bot_graph.journal config bot.repo ~bot_page >>= fun roots ->
        let roots =
          List.filter
            (fun (node : Bot_graph.node) ->
               not (node.bot_authored || Bot_store.authored bot.store node.uuid))
            roots
        in
-       Cli_effect.map ignore (Cli_effect.map_s (process bot config tag) (Vec.of_list roots)))
+       Cli_effect.map ignore (Cli_effect.map_s (process bot config bot_page) (Vec.of_list roots)))
      else Cli_effect.pure ())
     >>= fun () -> Cli_effect.sleep 250.
   in
@@ -191,11 +191,11 @@ let listen cli_config bot =
        >>= function
        | Error error -> Cli_effect.pure (Error error)
        | Ok config ->
-           Bot_graph.register_tag config bot.repo bot.name >>= fun tag ->
+           Bot_graph.register_page config bot.repo bot.name >>= fun bot_page ->
            if not !connected then
-             warn bot ("Listening for #bot/" ^ bot.name ^ " in today's Journal.");
+             warn bot ("Listening for [[" ^ bot.name ^ "]] in today's Journal.");
            connected := true;
-           watch bot config tag >>= fun () -> Cli_effect.pure (Ok ()))
+           watch bot config bot_page >>= fun () -> Cli_effect.pure (Ok ()))
     in
     Cli_effect.on_any watch_graph (Cli_effect.wakeup resolver)
       (fun exn ->

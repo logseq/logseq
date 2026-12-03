@@ -70,7 +70,7 @@ let metadata () =
   let id = Command_id.Bot_listen in
   Vec.singleton
     { Command_registry.id; path = Command_id.to_path id;
-      doc = "Listen for a named bot tag in today's Journal";
+      doc = "Listen for references to a named bot page in today's Journal";
       long_doc = None;
       examples = Vec.singleton "logseq bot listen --graph work --bot review";
       options = Vec.empty; category = Command_registry.Utilities;
