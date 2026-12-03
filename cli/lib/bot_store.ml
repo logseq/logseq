@@ -101,6 +101,29 @@ let decode_phase value =
 
 let path store uuid = Filename.concat store.directory (uuid ^ ".edn")
 
+module Input_ids = Set.Make (String)
+
+let input_path store uuid =
+  Filename.concat store.directory (uuid ^ ".inputs.edn")
+
+let inputs_recorded store uuid = Cli_unix.file_exists (input_path store uuid)
+
+let load_inputs store uuid =
+  let path = input_path store uuid in
+  if Cli_unix.file_exists path then
+    let value = Cli_unix.read_text_file path |> Melange_edn_melange.of_edn_string in
+    Some (strings value |> Input_ids.of_list)
+  else None
+
+let write_atomic destination text =
+  let temporary = destination ^ ".tmp" in
+  Cli_unix.write_text_file temporary text;
+  Cli_unix.rename temporary destination
+
+let save_inputs store uuid ids =
+  let value = list (Input_ids.elements ids) |> Melange_edn_melange.to_edn_string in
+  write_atomic (input_path store uuid) value
+
 let load store uuid =
   let path = path store uuid in
   let snapshot =
@@ -123,7 +146,4 @@ let save store uuid state =
           ("phase", encode_phase snapshot.phase) ]
     |> Melange_edn_melange.to_edn_string
   in
-  let destination = path store uuid in
-  let temporary = destination ^ ".tmp" in
-  Cli_unix.write_text_file temporary value;
-  Cli_unix.rename temporary destination
+  write_atomic (path store uuid) value
