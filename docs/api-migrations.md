@@ -1,5 +1,11 @@
 # Plugin API Migrations
 
+## Collaborator avatar email privacy
+
+The collaborator avatar's accessible email label now honors the graph's
+`:ui/mask-email?` setting. The label is masked by default and updates when the
+setting changes. For example, `:ui/mask-email? false` exposes the full address.
+
 ## Native cloud download attachments
 
 Native desktop cloud downloads fetch missing graph attachments after importing
@@ -16,6 +22,12 @@ target so it can be retried after the user signs in again.
 
 Listing, creating, and revoking graph access tokens in Settings now renews
 the Logseq Sync login when needed, including when no local graph is open.
+
+## Collaborator removal confirmation
+
+Remove Access and Leave confirm success only when the Sync server acknowledges
+the member deletion with `{"ok":true}`. For example, an HTTP 200 response with
+an empty object displays the action's existing error message.
 
 ## All Graphs cloud refresh availability
 

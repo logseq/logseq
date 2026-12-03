@@ -94,7 +94,7 @@ type event =
   | Composition of comp_state * string (* state, marked/committed text *)
   | Focus
   | Blur
-  | Pointer of int * bool (* byte off hit-tested host-side, extend *)
+  | Pointer of { offset : int; extend : bool; upstream : bool }
   | Dblclick of int * int (* byte off, click count — word/line selection *)
   | Menu of string
 
@@ -165,7 +165,9 @@ let decode name fields : event option =
   | "blur" -> Some Blur
   | "pointer" -> (
       match int_field fields "offset" with
-      | Some off -> Some (Pointer (off, bool_field fields "extend"))
+      | Some offset ->
+          Some (Pointer { offset; extend = bool_field fields "extend"
+                        ; upstream = bool_field fields "upstream" })
       | None -> None)
   | "dblclick" -> (
       match int_field fields "offset" with
@@ -241,7 +243,8 @@ let vertical ?(by_paragraph = false) ~conduit ~extend m d =
           let anchor = if extend then Option.value m.anchor ~default:m.caret else off in
           (* A hit at the target row's trailing edge can share the next row's start. *)
           let upstream =
-            match row with Some (_, hi) -> off = hi | None -> false
+            (match row with Some (_, hi) -> off = hi | None -> false)
+            && Edit_model.shared_line_end off m.lines
           in
           Edit_model.set_vertical_goal
             (Edit_model.select ~upstream m ~anchor ~focus:off) goal_x
@@ -283,12 +286,12 @@ let handle ~route ~conduit m (ev : event) : Edit_model.t =
   | Composition (Comp_cancel, _) -> Edit_model.composition_cancel m
   | Focus -> route.focused true; m
   | Blur -> route.focused false; Edit_model.composition_cancel m
-  | Pointer (off, extend) ->
+  | Pointer { offset; extend; upstream } ->
       let anchor =
         if extend then Option.value m.Edit_model.anchor ~default:m.caret
-        else off
+        else offset
       in
-      Edit_model.select m ~anchor ~focus:off
+      Edit_model.select ~upstream m ~anchor ~focus:offset
   | Dblclick (off, clicks) ->
       let anchor, focus =
         if clicks >= 3 then Edit_model.line_bounds_at m off

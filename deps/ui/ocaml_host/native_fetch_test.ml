@@ -52,11 +52,11 @@ let test_graph_delete_requests_use_worker_token_without_local_graph () =
   (* Expired JWT fixture with sub=fixture-member. *)
   let expired_token = "fixture.eyJzdWIiOiJmaXh0dXJlLW1lbWJlciIsImV4cCI6MX0.fixture" in
   let renewed_token = "renewed-fixture-token" in
-  let check_delete message path perform =
+  let check_delete message ~path ~response ~expected perform =
     let respond request headers _ =
       if request = "DELETE " ^ path ^ " HTTP/1.1"
          && List.assoc_opt "authorization" headers = Some ("Bearer " ^ renewed_token)
-      then 200, "", ""
+      then response
       else 401, "", ""
     in
     let result, _ =
@@ -84,13 +84,19 @@ let test_graph_delete_requests_use_worker_token_without_local_graph () =
               ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
             await (perform ()))))
     in
-    check message (result = Ok true)
+    check message (result = Ok expected)
   in
+  let member_path = "/graphs/" ^ uuid ^ "/members/fixture-member" in
   check_delete "A shared graph can be left with the worker-renewed token and no open local graph"
-    ("/graphs/" ^ uuid ^ "/members/fixture-member")
+    ~path:member_path ~response:(200, "Content-Type: application/json\r\n", {|{"ok":true}|})
+    ~expected:true
+    (fun () -> Collaborators.leave_graph ~uuid);
+  check_delete "A successful HTTP status without a member removal acknowledgement does not leave the graph"
+    ~path:member_path ~response:(200, "Content-Type: application/json\r\n", "{}")
+    ~expected:false
     (fun () -> Collaborators.leave_graph ~uuid);
   check_delete "A cloud graph can be deleted with the worker-renewed token and no open local graph"
-    ("/graphs/" ^ uuid)
+    ~path:("/graphs/" ^ uuid) ~response:(200, "", "") ~expected:true
     (fun () -> Graphs_ops.delete_remote_http uuid)
 
 let test_graph_access_token_management_with_expired_login () =
@@ -1119,6 +1125,56 @@ let test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount =
         check "Removing the cloud collision restores the toolbar upload button"
           (upload_button () <> None))))
 
+let test_collaborator_avatar_email_privacy () =
+  Native_embed.with_entry_lock (fun () ->
+    let tokens = !Platform.auth_tokens
+    and rtc_repo = !Rtc_flows.db_rtc_repo
+    and rtc_uuid = !Rtc_flows.db_rtc_uuid in
+    Fun.protect ~finally:(fun () ->
+      Platform.auth_tokens := tokens;
+      Rtc_flows.db_rtc_repo := rtc_repo;
+      Rtc_flows.db_rtc_uuid := rtc_uuid) (fun () ->
+      let repo = Some "logseq_db_Shared" in
+      let graph_uuid = Some "10000000-0000-4000-8000-000000000001" in
+      Platform.auth_tokens :=
+        ["id-token", "fixture.eyJzdWIiOiJmaXh0dXJlLW1lbWJlciIsImNvZ25pdG86Z3JvdXBzIjpbInRlYW0iXX0.fixture"];
+      Rtc_flows.db_rtc_repo := repo;
+      Rtc_flows.db_rtc_uuid := graph_uuid;
+      let email = "alice@example.org" in
+      let user : Model.rtc_user =
+        {ru_uuid = "alice"; ru_name = "Alice"; ru_email = Some email; ru_editing_block = None} in
+      let rtc : Model.rtc =
+        {rtc_lock = true; rtc_graph_uuid = graph_uuid; rtc_ws_state = "open";
+         rtc_local_tx = None; rtc_remote_tx = None; rtc_pending_local = 0;
+         rtc_failed_local = 0; rtc_pending_asset = 0; rtc_pending_server = 0;
+         rtc_online_users = [user]; rtc_missing_files = []} in
+      let model = {Model.initial with repo; rtc = Some rtc} in
+      let store = Lui_store.create () in
+      let backend =
+        {Lui_protocol.backend_profile = Lui_protocol.profile MacOS GenericHost;
+         apply_batch = (fun batch -> Lui_store.apply_batch store batch; true)} in
+      let app = Lui_app.create backend model (fun _ next -> next)
+          (fun _ models _ -> Lui_elements.column [Collaborators.widget models]) in
+      Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+        let avatar_has_label label =
+          List.exists (fun id ->
+            Lui_store.string_prop store id "text" = Some "AL"
+            && Lui_store.string_prop store id "accessibility-label" = Some label)
+            (Lui_store.preorder store) in
+        ignore (Lui_app.start app);
+        ignore (Lui_app.flush app);
+        check "The collaborator avatar masks email by default"
+          (avatar_has_label "a****@*******.**g");
+        ignore (Lui_app.send app {model with
+          graph_config = Wire.Map [Wire.kw "ui/mask-email?", Wire.Bool false]});
+        ignore (Lui_app.flush app);
+        check "The collaborator avatar follows the graph's email preference"
+          (avatar_has_label email);
+        ignore (Lui_app.send app model);
+        ignore (Lui_app.flush app);
+        check "The mounted avatar masks the email again"
+          (avatar_has_label "a****@*******.**g"))))
+
 let () =
   let owner=Thread.id (Thread.self ()) in
   let payload="{\"value\":\"café 中文 😀\"}" in
@@ -1209,6 +1265,7 @@ let () =
   test_all_graphs_follows_auth_session ();
   test_all_graphs_refresh_button ();
   test_all_graphs_upload_availability ();
+  test_collaborator_avatar_email_privacy ();
   if Host_image.supports_publish_variants && not Host_platform.is_macos then
     test_publish_linear_png ();
   test_graph_upload_replaces_main_content ();
