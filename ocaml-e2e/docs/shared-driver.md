@@ -43,6 +43,26 @@ The native lane binds the nine enabled shared editor cases in
 after input and polls semantic state when it needs a worker result, such as
 a newly opened page or a saved block title.
 
+## Run the Linux X11 input smoke
+
+Build the [native SDL host and DB worker](../../deps/ui/ocaml_host/README.md)
+and install Node.js, Xvfb, xauth, xdotool, and xwininfo (from `x11-utils`
+on Debian and Ubuntu). Run from the repository root on a private X display:
+
+```sh
+xvfb-run -a -s '-screen 0 1600x1000x24' node --test ocaml-e2e/smoke/linux-x11.cjs
+```
+
+The smoke uses the same isolated host fixture and binary overrides as the
+native editor lane. It uses xdotool to focus the fixture window, click
+Search and the Create Page result, type two blocks, and press Escape. Click
+positions come from retained-tree rectangles and the X11 client origin
+reported by xwininfo. Use a screen large enough to fit the native window.
+Protocol v1 supplies target discovery, quiescence,
+and the final assertion that the editor closed and the page contains
+exactly two sibling blocks. This command runs independently of the shared
+editor scenarios.
+
 ## Rules
 
 - Shared scenarios must assert product state (block tree, editing text,

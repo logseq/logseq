@@ -137,6 +137,7 @@ async function withHost(run) {
         LUI_GPU: 'cpu',
       },
     }));
+    fixture.hostPid = host.child.pid;
     closeSync(logFd);
     logFd = undefined;
     await waitFor('the native control socket', 15_000, async () => {
