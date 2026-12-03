@@ -5367,6 +5367,9 @@ let run_views ~registry ~profile ~finish =
     (List.length categories)
     (List.length (category_headers ()));
   let all_rows = List.length (keymap_rows ()) in
+  S.text_changed keymap input.M.id "Undo";
+  let undo_matches = List.length (keymap_rows ()) in
+  S.text_changed keymap input.M.id "";
   let first_category () = List.hd (category_headers ()) in
   S.press keymap (first_category ()).M.id;
   check "individual category collapse leaves other commands visible"
@@ -5375,8 +5378,7 @@ let run_views ~registry ~profile ~finish =
   eqi "global category toggle collapses a partly collapsed list" 0
     (List.length (keymap_rows ()));
   S.text_changed keymap input.M.id "Undo";
-  (* Catalog rows that fuzzy-match "Undo" after G4 Keymap parity (116). *)
-  eqi "search ignores category collapse" 13 (List.length (keymap_rows ()));
+  eqi "search ignores category collapse" undo_matches (List.length (keymap_rows ()));
   eqi "query results hide category actions" 0 (List.length (category_tools ()));
   S.text_changed keymap input.M.id "";
   eqi "clearing search retains category collapse" 0
@@ -5402,7 +5404,7 @@ let run_views ~registry ~profile ~finish =
   check "keymap search uses fuzzy command identifiers and descriptions"
     (List.length (keymap_rows ()) > 1);
   check "query results flatten categories" (category_headers () = []);
-  eqi "query results retain matches in their original categories" 13
+  eqi "query results retain matches in their original categories" undo_matches
     (List.length (keymap_rows ()));
   check "query counts follow matching commands"
     (M.string_prop (pill "All") "accessibility-label"
@@ -5415,7 +5417,7 @@ let run_views ~registry ~profile ~finish =
   S.press keymap (pill "Disabled").M.id;
   eqi "filter applies to fuzzy query results" 1 (List.length (keymap_rows ()));
   S.press keymap (pill "Disabled").M.id;
-  eqi "pressing the active filter restores all query results" 13
+  eqi "pressing the active filter restores all query results" undo_matches
     (List.length (keymap_rows ()));
   S.press keymap (pill "Disabled").M.id;
   (match clear_buttons () with
