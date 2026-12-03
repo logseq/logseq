@@ -25,6 +25,7 @@ type portable_plugin_info = {
 let portable_plugin_infos () = []
 let write_portable_setting ~id:_ _key _value = false
 let invoke_chrome_toolbar ~id:(_ : string) ~key:(_ : string) = ()
+let invoke_chrome_toolbar_click ~id:(_ : string) ~key:(_ : string) = ()
 let fire_shortcut_chord (_ : string) = false
 
 let portable_commands () : Plugin_protocol.command_handle list = []
@@ -145,6 +146,15 @@ let marketplace : Js.Json.t Js.Promise.t option ref = ref None
    lsp-updates onlyCheck payloads) — declared up here because
    on_lsp_update writes it *)
 let updates : (string, string) Hashtbl.t = Hashtbl.create 4
+
+module Popup_visible = State_cell.Make (struct
+  type t = (string * string * string option) option
+  let name = "plugin popup visible"
+end)
+
+let popup_visible_value owner = Signal.value (Popup_visible.get_or_init owner None)
+let close_popup () = ()
+let popup_anchor_target (_ : string) (_ : string option) = None
 
 let dirty_signal owner = Dirty.get_or_init owner 0
 

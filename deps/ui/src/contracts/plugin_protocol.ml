@@ -50,7 +50,7 @@ type settings_entry = {
   settings_title : string;
   settings_default : Json.t option;
 }
-type surface_kind = Panel
+type surface_kind = Panel | Popup
 type surface_descriptor = {
   surface_key : string;
   surface_title : string;
@@ -90,6 +90,7 @@ type request =
   | Allocate_callback of callback_id
   | Register_surface of surface_descriptor
   | Set_ui_tree of string * Json.t
+  | Set_surface_visible of string * bool
   | Register_settings_schema of settings_entry list
   | Get_settings
   | Update_setting of string * Json.t
@@ -247,12 +248,18 @@ let surface_descriptor value =
   | Json.Object _ -> (
       match Json.get "key" value, Json.get "title" value with
       | Some (Json.String key), Some (Json.String title)
-        when valid_surface_key key && String.length title >= 1 && String.length title <= 128 ->
-          Ok { surface_key = key; surface_title = title; surface_kind = Panel }
+        when valid_surface_key key && String.length title >= 1 && String.length title <= 128 -> (
+          match Json.get "kind" value with
+          | None | Some (Json.String "panel") ->
+              Ok { surface_key = key; surface_title = title; surface_kind = Panel }
+          | Some (Json.String "popup") ->
+              Ok { surface_key = key; surface_title = title; surface_kind = Popup }
+          | _ -> Error Invalid_request)
       | _ -> Error Invalid_request)
   | _ -> Error Invalid_request
 
 let surface_key descriptor = descriptor.surface_key
+let surface_kind_of descriptor = descriptor.surface_kind
 let valid_settings_key key =
   String.length key >= 1 && String.length key <= 64
   && String.for_all (fun c -> (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
@@ -760,6 +767,8 @@ let decode_request ~operation value =
       Result.map (fun descriptor -> Register_surface descriptor) (surface_descriptor descriptor)
   | 37, Json.Array [|Json.String key; tree|] when valid_surface_key key ->
       Ok (Set_ui_tree (key, tree))
+  | 46, Json.Array [|Json.String key; Json.Bool visible|] when valid_surface_key key ->
+      Ok (Set_surface_visible (key, visible))
   | 38, Json.Array [|Json.Array entries|] when Array.length entries <= 64 ->
       let rec loop index acc =
         if index = Array.length entries then Ok (Register_settings_schema (List.rev acc))
@@ -776,7 +785,7 @@ let decode_request ~operation value =
       Ok (if operation = 41 then Navigate target else Open_sidebar target)
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
      | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
-     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43), _ -> Error Invalid_request
+     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function

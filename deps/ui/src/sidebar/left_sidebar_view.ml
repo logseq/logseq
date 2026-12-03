@@ -1036,11 +1036,12 @@ let plugins_toolbar (ms : Model.t Signal.signal) : t =
           (* same chrome button component and sizing as every other
              topbar trailing icon — plugin UI must be indistinguishable
              from host UI *)
-          let chrome_icon_button ~key ~icon_name ~label on_press =
+          let chrome_icon_button ~key ~icon_name ~label ?owner on_press =
             Ui_components.icon_button ~key ~label ~icon:(Icons.name_ref icon_name)
               ~variant:`ghost ~size:`icon ~width:32 ~height:32
               ~main:`center ~cross:`center
-              ~accessibility_identifier:("plugin-toolbar-" ^ key)
+              ~accessibility_identifier:("plugin-toolbar-"
+                ^ (match owner with Some id -> id ^ "-" | None -> "") ^ key)
               ~on_press:(fun _ -> on_press ())
               []
           in
@@ -1048,13 +1049,13 @@ let plugins_toolbar (ms : Model.t Signal.signal) : t =
             let key =
               Plugin_protocol.chrome_key item.Plugin_host.chrome_descriptor
             in
-            chrome_icon_button ~key
+            chrome_icon_button ~key ~owner:item.Plugin_host.chrome_plugin_id
               ~icon_name:(match Plugin_protocol.chrome_icon_of item.Plugin_host.chrome_descriptor with
                 | Some name -> name
                 | None -> "puzzle")
               ~label:(Plugin_protocol.chrome_label_of item.Plugin_host.chrome_descriptor)
               (fun () ->
-                Plugin_host.invoke_chrome_toolbar
+                Plugin_host.invoke_chrome_toolbar_click
                   ~id:item.Plugin_host.chrome_plugin_id ~key)
           in
           row ~key:"ui-items" ~cross:`center

@@ -68,7 +68,43 @@ let bump () =
   | Some s -> Runtime.signal_set s (Runtime.signal_get s + 1)
   | None -> ()
 
+module Popup_visible = State_cell.Make (struct
+  (* plugin id, surface key, chrome contribution key that opened it —
+     the anchor target is the toolbar button for that contribution *)
+  type t = (string * string * string option) option
+  let name = "plugin popup visible"
+end)
+
+let popup_visible_value owner = Signal.value (Popup_visible.get_or_init owner None)
+
+let close_popup () =
+  match !(Popup_visible.st) with
+  | None -> ()
+  | Some cell ->
+      (match Runtime.signal_get cell with
+       | Some _ -> Runtime.signal_set cell None; bump ()
+       | None -> ())
+
+
 let () = Plugin_broker.surface_change_hook := bump
+
+let () =
+  Plugin_broker.surface_visibility_hook := (fun plugin key visible ->
+    match !(Popup_visible.st) with
+    | None -> ()
+    | Some cell ->
+        let id = Plugin_protocol.plugin_id_value plugin in
+        if visible then begin
+          Runtime.signal_set cell (Some (id, key, None));
+          bump ()
+        end else
+          (* hide only closes the popup it names — clearing
+             unconditionally would close whatever happens to be open *)
+          (match Runtime.signal_get cell with
+           | Some (open_id, open_key, _) when open_id = id && open_key = key ->
+               Runtime.signal_set cell None;
+               bump ()
+           | _ -> ()))
 
 (* Minimal HTTPS fetch through the platform curl binary — the daemon's
    HTTP client is localhost-only and the switch has no TLS stack, so
@@ -483,12 +519,74 @@ let write_portable_setting ~id key value =
   | Some result -> (match result with Ok _ -> true | Error _ -> false)
   | None -> false
 
+
+let toggle_popup id chrome_key =
+  match !(Popup_visible.st) with
+  | None -> ()
+  | Some cell ->
+      let popups =
+        match Hashtbl.find_opt command_plugins id with
+        | Some slot -> (
+            match !slot with
+            | Some plugin ->
+                List.filter_map (fun (descriptor, _) ->
+                  if Plugin_protocol.surface_kind_of descriptor = Plugin_protocol.Popup
+                  then Some (Plugin_protocol.surface_key descriptor) else None)
+                  (Plugin_runner.surfaces plugin.runner)
+            | None -> [])
+        | None -> [] in
+      (match popups with
+       | [key] ->
+           (* only an unambiguous single popup auto-toggles; a plugin
+              with several popups drives visibility explicitly through
+              setPopupVisible *)
+           let current = Signal.get_state cell in
+           Runtime.signal_set cell
+             (match current with
+              | Some (open_id, open_key, _) when open_id = id && open_key = key -> None
+              | _ -> Some (id, key, Some chrome_key));
+           bump ()
+       | _ -> ())
+
+let popup_anchor_target id chrome_key =
+  (* the toolbar button that opened the popup when known; otherwise the
+     plugin's first toolbar contribution — popup plugins realistically
+     always have one *)
+  let key =
+    match chrome_key with
+    | Some key -> Some key
+    | None -> (
+        match Hashtbl.find_opt command_plugins id with
+        | Some slot -> (
+            match !slot with
+            | Some plugin ->
+                Plugin_runner.chrome plugin.runner
+                |> List.filter_map (fun descriptor ->
+                  if Plugin_protocol.chrome_kind_of descriptor = Plugin_protocol.Chrome_toolbar
+                  then Some (Plugin_protocol.chrome_key descriptor) else None)
+                |> (fun keys -> (match keys with key :: _ -> Some key | [] -> None))
+            | None -> None)
+        | None -> None) in
+  match key with
+  | Some key -> Some ("plugin-toolbar-" ^ id ^ "-" ^ key)
+  | None ->
+      (* a plugin without a toolbar contribution anchors to the
+         plugins-manager button — always present in the topbar — so the
+         popup stays a dismissible anchored popover instead of
+         degrading to a modal cover *)
+      Some "plugin-toolbar-plugins-manager"
+
+
 let invoke_chrome_toolbar ~id ~key =
   match Plugin_protocol.plugin_id id with
   | Error _ -> ()
   | Ok pid ->
       let services, reads, _writes = Plugin_read_services.capture_editor ~id:pid in
       ignore (invoke_chrome ~id ~key services reads)
+
+let invoke_chrome_toolbar_click ~id ~key =
+  toggle_popup id key;
+  invoke_chrome_toolbar ~id ~key
 
 (* Single-stroke chord match against shortcut-kind contributions,
    canonicalized exactly like the host keymap (sorted modifiers, ctrl

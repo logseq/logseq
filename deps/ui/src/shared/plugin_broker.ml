@@ -60,6 +60,8 @@ let create () = { identity = ref () }
    the shared layer cannot depend on the host signal system, so the host
    registers a bump here *)
 let surface_change_hook = ref (fun () -> ())
+let surface_visibility_hook : (Plugin_protocol.plugin_id -> string -> bool -> unit) ref =
+  ref (fun _ _ _ -> ())
 
 (* host-installed navigation sink; the shared layer cannot depend on the
    host router, so the host registers a handler here. The bool is true
@@ -191,7 +193,7 @@ let required_capabilities = function
   | Subscribe_event _ -> []
   | Allocate_callback _ -> []
   | Register_surface _ -> [Editor_command]
-  | Set_ui_tree _ -> [Editor_command]
+  | Set_ui_tree _ | Set_surface_visible _ -> [Editor_command]
   | Register_settings_schema _ -> []
   | Get_settings | Update_setting _ -> []
   (* Navigation that can materialize a page is a write: main-pane journal
@@ -316,6 +318,15 @@ let service t invocation request =
                    (Hashtbl.hash (Json.stringify tree));
                  !surface_change_hook ();
                  Ok Ui_tree_updated))
+  | Set_surface_visible (key, visible) ->
+      let session = invocation.session in
+      Ui_task.resolve
+        (if List.exists (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces
+         then begin
+           !surface_visibility_hook session.plugin key visible;
+           Ok Ui_tree_updated
+         end
+         else Error Invalid_request)
   | Register_settings_schema schema ->
       let session = invocation.session in
       let result =
@@ -392,7 +403,7 @@ let service t invocation request =
           | Allocate_callback _ | Register_surface _ | Set_ui_tree _
           | Register_settings_schema _ | Get_settings | Update_setting _
           | Navigate _ | Open_sidebar _ | Get_host_info | Register_chrome _
-           | Subscribe_event _ -> assert false
+           | Subscribe_event _ | Set_surface_visible _ -> assert false
 
 let dispatch t session invocation request =
   match check t session invocation with

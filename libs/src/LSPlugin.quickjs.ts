@@ -183,6 +183,7 @@ export interface QuickjsHost {
   ): Promise<{ slot: number }>
   registerSurface(descriptor: UiSurfaceDescriptor): Promise<void>
   setUiTree(key: string, tree: Data): Promise<void>
+  setSurfaceVisible(key: string, visible: boolean): Promise<void>
   useSettingsSchema(schema: Data[]): Promise<void>
   getSettings(): Promise<Data>
   updateSetting(key: string, value: Data): Promise<void>
@@ -993,6 +994,37 @@ function onHostEvent(
   })
 }
 
+
+async function registerSurfaceWithKind(
+  kind: 'panel' | 'popup',
+  descriptor: UiSurfaceDescriptor,
+  view: () => unknown
+): Promise<void> {
+  if (typeof view !== 'function') failure('Invalid_request')
+  const copy = data(descriptor)
+  if (
+    !copy ||
+    typeof copy !== 'object' ||
+    Array.isArray(copy) ||
+    Object.keys(copy).length !== 2 ||
+    typeof copy.key !== 'string' ||
+    typeof copy.title !== 'string' ||
+    !/^[a-zA-Z0-9_.-]+$/.test(copy.key) ||
+    !copy.title.length
+  )
+    failure('Invalid_request')
+  if (bytes(copy.key) > 64 || bytes(copy.title) > 128)
+    failure('Resource_limit')
+  const key = copy.key as string
+  const surface = { key, title: copy.title as string, kind }
+  await call((host) => host.registerSurface(surface))
+  panelBindings.set(key, view)
+  const pending = new Map<string, UiEventHandler>()
+  const tree = await serializeUiTree(await view(), 0, [key], pending)
+  await call((host) => host.setUiTree(key, tree))
+  commitHandlers(pending)
+}
+
 export const logseq = surface({
   ready,
   get baseInfo(): Readonly<PortablePluginInfo> {
@@ -1331,29 +1363,23 @@ export const logseq = surface({
       descriptor: UiSurfaceDescriptor,
       view: () => unknown
     ): Promise<void> {
-      if (typeof view !== 'function') failure('Invalid_request')
-      const copy = data(descriptor)
-      if (
-        !copy ||
-        typeof copy !== 'object' ||
-        Array.isArray(copy) ||
-        Object.keys(copy).length !== 2 ||
-        typeof copy.key !== 'string' ||
-        typeof copy.title !== 'string' ||
-        !/^[a-zA-Z0-9_.-]+$/.test(copy.key) ||
-        !copy.title.length
-      )
-        failure('Invalid_request')
-      if (bytes(copy.key) > 64 || bytes(copy.title) > 128)
-        failure('Resource_limit')
-      const key = copy.key as string
-      const surface = { key, title: copy.title as string }
-      await call((host) => host.registerSurface(surface))
-      panelBindings.set(key, view)
-      const pending = new Map<string, UiEventHandler>()
-      const tree = await serializeUiTree(await view(), 0, [key], pending)
-      await call((host) => host.setUiTree(key, tree))
-      commitHandlers(pending)
+      return registerSurfaceWithKind('panel', descriptor, view)
+    },
+    /* a popup surface floats anchored below the toolbar instead of
+       living in the sidebar — visibility toggles when any toolbar item
+       of the owning plugin is pressed, mirroring the original
+       journals-calendar interaction */
+    async popup(
+      descriptor: UiSurfaceDescriptor,
+      view: () => unknown
+    ): Promise<void> {
+      return registerSurfaceWithKind('popup', descriptor, view)
+    },
+    /* plugin-controlled popup visibility: close after selection, open
+       from a command, etc. Toolbar toggling stays host-driven. */
+    async setPopupVisible(key: string, visible: boolean): Promise<void> {
+      if (typeof key !== 'string' || typeof visible !== 'boolean') failure('Invalid_request')
+      await call((host) => host.setSurfaceVisible(key, visible))
     },
   }),
   App: surface({
