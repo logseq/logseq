@@ -34,12 +34,19 @@ let lookup_page config repo attr input =
   | [ value ] -> Cli_effect.pure (Some (page value))
   | _ -> failwith "More than one active bot page matches"
 
+(* A namespace root can be parentless or directly under the built-in Library. *)
+let root_page =
+  "(or-join [?p]
+     (not [?p :block/parent _])
+     (and [?p :block/parent ?library] [?library :block/title \"Library\"]
+          [?library :logseq.property/built-in? true]))
+   (not [?p :logseq.property/deleted-at _])"
+
 let lookup_named_page config repo ~name ~class_ident =
   query config repo
-    "[:find [(pull ?p [:db/id :block/uuid]) ...] :in $ ?name ?ident :where
-      [?p :block/name ?name] [?p :block/tags ?class] [?class :db/ident ?ident]
-      (not [?p :block/parent _])
-      (not [?p :logseq.property/deleted-at _])]"
+    ("[:find [(pull ?p [:db/id :block/uuid]) ...] :in $ ?name ?ident :where
+       [?p :block/name ?name] [?p :block/tags ?class] [?class :db/ident ?ident] "
+     ^ root_page ^ "]")
     [ Edn_util.string name; kw class_ident ]
   >>= fun result ->
   match values result with
@@ -69,11 +76,9 @@ let register_page config repo name =
       Add.apply_outliner_ops config repo (Vec.singleton op))
   >>= fun tag ->
   query config repo
-    "[:find [(pull ?p [:db/id :block/uuid]) ...] :in $ ?name ?tag :where
-      [?p :block/name ?name] [?p :block/tags ?tag]
-      [?p :block/tags :logseq.class/Page]
-      (not [?p :block/parent _])
-      (not [?p :logseq.property/deleted-at _])]"
+    ("[:find [(pull ?p [:db/id :block/uuid]) ...] :in $ ?name ?tag :where
+       [?p :block/name ?name] [?p :block/tags ?tag] [?p :block/tags :logseq.class/Page] "
+     ^ root_page ^ "]")
     [ Edn_util.string name; Edn_util.int64 tag.id ]
   >>= fun result ->
   match values result with
