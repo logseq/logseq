@@ -76,6 +76,121 @@ let get_page_name env =
   let* page = Api.ls_api_call env "editor.getCurrentPage" [||] in
   Js.Promise.resolve (Api.get_string page "name")
 
+let set_flashcards_enabled env enabled =
+  let* _ =
+    Api.ls_api_call env "app.setCurrentGraphConfigs"
+      [| Api.obj [ "feature/enable-flashcards?", Api.bool enabled ] |]
+  in
+  let* _ =
+    Playwright.wait_for_function (Env.page env)
+      (Printf.sprintf
+         "async () => (await logseq.api.get_user_configs()).enabledFlashcards === %s"
+         (if enabled then "true" else "false"))
+  in
+  Js.Promise.resolve ()
+
+let press_flashcards_shortcut env first_key second_key =
+  let* () = Util.double_esc env in
+  let* _ = E2e_assert.in_normal_mode env in
+  let* () = Keyboard.press env first_key in
+  Keyboard.press env second_key
+
+let exact_menu_option_visible env text =
+  Pw.eval_js_arg env
+    "text => [...document.querySelectorAll('#ui__ac a.menu-link > span')].some(el => el.textContent.trim() === text && el.offsetParent !== null)"
+    text
+
+let assert_card_tag_suggestions env query enabled =
+  let* () = Util.double_esc env in
+  let* journal = Api.ls_api_call env "editor.getCurrentPage" [||] in
+  let journal_name = Option.value ~default:"" (Api.get_string journal "name") in
+  let* note =
+    Api.ls_api_call env "editor.appendBlockInPage"
+      [| Api.str journal_name; Api.str "Sample note" |]
+  in
+  let note_uuid = Option.value ~default:"" (Api.get_uuid note ()) in
+  let* () =
+    Pw.click env
+      (Printf.sprintf "#ls-block-%s .block-content" note_uuid)
+  in
+  let* () = Util.move_cursor_to_end env in
+  let* () = Util.press_seq ~delay:20. env (" #" ^ query) in
+  let* _ =
+    E2e_assert.is_visible_l
+      (Ls_locator.filter env "#ui__ac a.menu-link > span" ~has_text:"Card sample")
+  in
+  let* card_visible = exact_menu_option_visible env "Card" in
+  let* cards_visible = exact_menu_option_visible env "Cards" in
+  Fest.equal card_visible enabled Fest.expect;
+  Fest.equal cards_visible enabled Fest.expect;
+  Util.double_esc env
+
+let flashcards_feature_flag_body env =
+  let* _ = Api.ls_api_call env "editor.createTag" [| Api.str "Card sample" |] in
+  let* () = Util.goto_journals env in
+  let* journal = Api.ls_api_call env "editor.getCurrentPage" [||] in
+  let journal_name = Option.value ~default:"" (Api.get_string journal "name") in
+  let* cards =
+    Api.ls_api_call env "editor.getTag" [| Api.str "logseq.class/Cards" |]
+  in
+  let cards_id =
+    match Api.get_id cards () with
+    | Some id -> float_of_int id
+    | None -> failwith "cards id missing"
+  in
+  let* deck =
+    Api.ls_api_call env "editor.appendBlockInPage"
+      [| Api.str journal_name; Api.str "Sample deck";
+         Api.obj [ "properties", Api.obj [ "block/tags", Api.arr [| Api.num cards_id |] ] ] |]
+  in
+  let deck_uuid = Option.value ~default:"" (Api.get_uuid deck ()) in
+  let practice =
+    Ls_locator.filter env
+      (Printf.sprintf "#ls-block-%s button" deck_uuid)
+      ~has_text:"Practice"
+  in
+  let* _ = E2e_assert.is_visible_l practice in
+  let* () = set_flashcards_enabled env false in
+  let* _ = E2e_assert.is_hidden_l practice in
+  let rec assert_shortcuts_hidden = function
+    | [] -> Js.Promise.resolve ()
+    | (first_key, second_key) :: rest ->
+        let* () = press_flashcards_shortcut env first_key second_key in
+        let* _ = E2e_assert.is_hidden env "#cards-modal" in
+        assert_shortcuts_hidden rest
+  in
+  let* () = assert_shortcuts_hidden [ "g", "f"; "t", "c" ] in
+  let* () = assert_card_tag_suggestions env "" false in
+  let* () = Pw.refresh env in
+  let* _ = E2e_assert.graph_loaded env in
+  let* () = assert_card_tag_suggestions env "card" false in
+  let* () = set_flashcards_enabled env true in
+  let* () = Util.goto_journals env in
+  let* _ = E2e_assert.is_visible_l practice in
+  let rec assert_shortcuts_visible = function
+    | [] -> Js.Promise.resolve ()
+    | (first_key, second_key) :: rest ->
+        let* () = press_flashcards_shortcut env first_key second_key in
+        let* _ = E2e_assert.is_visible env "#cards-modal" in
+        let* () = Keyboard.esc env in
+        let* _ = E2e_assert.is_hidden env "#cards-modal" in
+        assert_shortcuts_visible rest
+  in
+  let* () = assert_shortcuts_visible [ "g", "f"; "t", "c" ] in
+  assert_card_tag_suggestions env "card" true
+
+let () =
+  Fest.Promise.test "flashcards-feature-flag-gates-shortcuts-and-tags-test" (fun () ->
+    let* env = env in
+    let run () = flashcards_feature_flag_body env in
+    run ()
+    |> Js.Promise.then_ (fun () ->
+        let* () = set_flashcards_enabled env true in
+        Fixtures.validate_graph env)
+    |> Js.Promise.catch (fun error ->
+        let* () = set_flashcards_enabled env true in
+        Playwright.throw_error error))
+
 let () =
   Fest.Promise.test "flashcards-plus-and-switching-test" (fun () ->
     let* env = env in

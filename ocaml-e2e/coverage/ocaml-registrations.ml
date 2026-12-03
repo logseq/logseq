@@ -14,6 +14,7 @@ let registrations path =
     match Longident.flatten name with
     | ["Fest"; "Promise"; "test"] -> true
     | ["t"] -> uses_test_helper
+    | ["shared_test"] -> true
     | _ -> false
   in
   let iterator =
@@ -22,6 +23,7 @@ let registrations path =
         match binding.pvb_pat.ppat_desc with
         (* The local registration helper forwards its caller's name to Fest. *)
         | Ppat_var { txt = "t"; _ } when uses_test_helper -> ()
+        | Ppat_var { txt = "shared_test"; _ } -> ()
         | _ -> default_iterator.value_binding self binding);
       expr = (fun self expr ->
         (match expr.pexp_desc with

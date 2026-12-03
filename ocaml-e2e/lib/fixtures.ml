@@ -36,6 +36,10 @@ let setup_page_env ~env ~port =
   lap "developer_mode";
   let* r = Settings.refresh_test_env env in
   lap "refresh_test_env";
+  (* The header/search button mounts before the startup graph finishes
+     opening in LUI. Page fixtures immediately use the worker, so wait for
+     the initial journal/page title rather than racing graph creation. *)
+  let* _ = E2e_assert.graph_loaded env in
   Js.Promise.resolve r
 
 (** wally's [make-page {:persistent false}]: [chromium.launch] then

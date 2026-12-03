@@ -271,6 +271,97 @@ let () =
     let* _ = E2e_assert.is_visible_l (has_text env "All" ".views > button") in
     Fixtures.validate_graph env)
 
+external write_file_sync : string -> string -> unit = "writeFileSync"
+  [@@mel.module "node:fs"]
+
+let upload_asset_file env title extension mime_type content =
+  ignore mime_type;
+  let path =
+    Printf.sprintf "/tmp/%s-%s.%s" title (Util.random_uuid ()) extension
+  in
+  write_file_sync path content;
+  let chooser_p = Playwright.wait_for_event (Env.page env) "filechooser" in
+  let* () = Util.input_command env "Upload an asset" in
+  let* (chooser : Playwright.file_chooser) = chooser_p in
+  let* _ = Playwright.file_chooser_set_files chooser [| path |] in
+  E2e_assert.is_visible_l
+    (has_text env title ".page-blocks-inner .ls-block .block-content")
+
+let goto_asset_tag_page env =
+  let* asset_tag =
+    Api.ls_api_call env "editor.getTag" [| Api.str "logseq.class/Asset" |]
+  in
+  let uuid = Option.value ~default:"" (Api.get_uuid asset_tag ()) in
+  Api.ls_api_call env "app.pushState"
+    [| Api.str "page"; Api.obj [ "name", Api.str uuid ]; Api.null |]
+
+let () =
+  Fest.Promise.test "table-search-keeps-focus-through-debounced-refresh-test" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* _ = seed_table_view env "table-search-focus" in
+    let* () = Pw.click_l (view_action_button env "search") in
+    let input = Pw.q env "input[placeholder='Type to search']" in
+    let* () = Pw.fill_l input "Alpha" in
+    let* _ =
+      E2e_assert.is_visible_l
+        (has_text env "Alpha table object" ".ls-view-body .ls-table-row")
+    in
+    let* () =
+      E2e_assert.have_count_l
+        (has_text env "Beta table object" ".ls-view-body .ls-table-row")
+        0
+    in
+    let* _ =
+      Pw.eval_js env
+        "(() => { const el = document.activeElement; el.dataset.searchFocusProbe = 'kept'; return el.matches(\"input[placeholder='Type to search']\"); })()"
+    in
+    let* () = Util.wait_timeout env 700. in
+    let* (same_input : bool) =
+      Pw.eval_js env
+        "(() => document.activeElement?.dataset?.searchFocusProbe === 'kept')()"
+    in
+    Fest.equal same_input true Fest.expect;
+    let* () = Util.press_seq env " table" in
+    let* value = Pw.input_value_l input in
+    Fest.equal value "Alpha table" Fest.expect;
+    Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "table-view-raw-number-zero-filter-does-not-crash-test" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let zero_name = "Empty document" in
+    let five_name = "Sample document" in
+    let* () = Block.new_block env "Assets" in
+    let* _ = upload_asset_file env zero_name "pdf" "application/pdf" "" in
+    let* _ = upload_asset_file env five_name "txt" "text/plain" "hello" in
+    let* () = Util.double_esc env in
+    let* _ = goto_asset_tag_page env in
+    let* _ = E2e_assert.is_visible env ".ls-view-body .ls-table-header-cell" in
+    let zero_row = has_text env zero_name ".ls-view-body .ls-table-row" in
+    let five_row = has_text env five_name ".ls-view-body .ls-table-row" in
+    let* _ = E2e_assert.is_visible_l zero_row in
+    let* _ = E2e_assert.is_visible_l five_row in
+    let* () = Pw.click_l (view_action_button env "filter") in
+    let* () =
+      Pw.click_l (has_text env "File Size" ".cp__select-results a")
+    in
+    let zero_choice = Playwright.locator_last (Util.get_by_text env "0" true) in
+    let* _ = E2e_assert.is_visible_l zero_choice in
+    let* () = Pw.click_l zero_choice in
+    let* () = Util.double_esc env in
+    let* () =
+      E2e_assert.have_count_l (Util.get_by_text env "Something went wrong" false) 0
+    in
+    let* _ = E2e_assert.is_visible env ".ls-view-body .ls-table-row" in
+    let* _ = E2e_assert.is_visible_l zero_row in
+    let* () = E2e_assert.have_count_l five_row 0 in
+    let* () = Pw.refresh env in
+    let* _ = E2e_assert.is_visible_l zero_row in
+    let* () = E2e_assert.have_count_l five_row 0 in
+    Fixtures.validate_graph env)
+
 let () =
   Fest.Promise.test "table-view-search-filter-and-new-record-actions-test"
     (fun () ->

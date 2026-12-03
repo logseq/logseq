@@ -13,6 +13,28 @@ let has_text env text sel =
   Ls_locator.filter env ~has_text:text sel
 
 let () =
+  Fest.Promise.test "graph-open-empty-state-navigates-in-app-test" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = Util.search_and_click env "Select graph to open" in
+    let* () = Pw.wait_for env ".ls-dialog-select" in
+    let* () = Pw.fill env ".cp__select-input" "zzz-no-such-graph" in
+    let* () = Util.wait_timeout env 200. in
+    let add_button = has_text env "Yes, add another graph" "button" in
+    let* _ = E2e_assert.is_visible_l add_button in
+    let* () = Pw.click_l add_button in
+    let* _ =
+      E2e_assert.is_visible_l
+        (has_text env "All graphs" "#graphs, #main-content-container")
+    in
+    let* _ =
+      E2e_assert.is_visible_l
+        (has_text env "Create a new graph" "#main-content-container")
+    in
+    Fest.equal (Util.contains_sub (Pw.url env) "graphs") true Fest.expect;
+    Fixtures.validate_graph env)
+
+let () =
   Fest.Promise.test "graph-empty-state-and-name-validation-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
