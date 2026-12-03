@@ -969,3 +969,6 @@ bytes. Callers restoring ZIP entries pass the uncompressed byte count from the
 central directory. For example, use
 `Ui_services.files_inflate_raw ~expected_size:entry.e_size raw`. The desktop
 and web services reject entries whose decoded size differs from that value.
+The desktop service limits each compressed entry to 200 MiB after
+decompression. An oversized database entry fails the restore. An oversized
+attachment is reported as skipped.

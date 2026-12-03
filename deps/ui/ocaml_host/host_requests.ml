@@ -75,6 +75,8 @@ let install e = env := Some e
 
 let inflate_zip_entry ~expected_size data =
   if expected_size < 0 then failwith "Invalid inflated ZIP entry size";
+  if expected_size > 200 * 1024 * 1024 then
+    failwith "Compressed ZIP entry exceeds the 200 MiB limit";
   let input = De.bigstring_create De.io_buffer_size
   and output = De.bigstring_create De.io_buffer_size in
   let window = De.make_window ~bits:15 in

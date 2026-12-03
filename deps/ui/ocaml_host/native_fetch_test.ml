@@ -10,6 +10,14 @@ let await ?(timeout=4.) promise =
   while !result=None && Unix.gettimeofday ()<deadline do Host.drain ();Thread.delay 0.001 done;
   match !result with Some value -> value | None -> failwith "Native Fetch completion timed out"
 
+let test_native_zip_entry_limit () =
+  let above_limit = (200 * 1024 * 1024) + 1 in
+  match Host_requests.inflate_zip_entry ~expected_size:above_limit "" with
+  | _ -> check "Oversized ZIP entry is rejected" false
+  | exception Failure reason ->
+      check "Oversized ZIP entry is rejected before decoding"
+        (reason = "Compressed ZIP entry exceeds the 200 MiB limit")
+
 let with_server ?(requests=1) respond run =
   let socket=Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
   Unix.bind socket (Unix.ADDR_INET (Unix.inet_addr_loopback,0));Unix.listen socket 4;
@@ -1268,6 +1276,7 @@ let () =
   if Host_image.supports_publish_variants then test_publish_image_uploads ();
   test_publish_password_retry ();
   test_remote_graph_encryption_default ();
+  test_native_zip_entry_limit ();
   test_remote_graph_cache_after_failed_refresh ();
   test_all_graphs_follows_auth_session ();
   test_all_graphs_refresh_button ();
