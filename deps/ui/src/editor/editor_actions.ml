@@ -3415,7 +3415,7 @@ module History_ui = struct
   let restoring : string option ref = ref None
 
   let record_states old_state new_state =
-    if not !paused && old_state <> new_state then
+    if not (Ui_services.env_publishing ()) && not !paused && old_state <> new_state then
       match (Runtime.model ()).Model.repo with
       | None -> ()
       | Some repo ->
