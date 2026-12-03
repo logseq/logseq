@@ -567,7 +567,8 @@ let initialize_unlocked ?prefers_dark platform_code host_code (payload : string)
   perf_mark "init.installs" t1;
   let t2 = perf_ms () in
   Graph.boot_trace := Daemon_client.boot_trace;
-  ignore (Boot.run ());
+  (* Load the restored account's cloud list while the first local graph opens. *)
+  ignore (Boot.run ~on_worker_ready:Graphs_ops.ensure_remote_graphs ());
   perf_mark "init.boot" t2;
   take_patches ()
 

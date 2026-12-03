@@ -100,7 +100,7 @@ let published_boot : (unit -> unit Js.Promise.t) ref =
 
 let boot_mark = Graph.boot_mark
 
-let run () =
+let run ?(on_worker_ready = fun () -> ()) () =
   Editor_actions.after_pending_input (fun () ->
   apply_storage_env ();
   (* emoji-mart: registers <em-emoji> + SearchIndex *)
@@ -119,6 +119,7 @@ let run () =
    | Ok () -> ()
    | Error () -> Toast.error (I18n.t "account/restore-error"));
   let* () = Graph.init_worker () in
+  on_worker_ready ();
   let* repos = Graph.list_graphs () in
   boot_mark "list_graphs";
   let* repo =

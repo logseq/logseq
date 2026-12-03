@@ -313,8 +313,8 @@ let local_graph_upload_action repo cloud_graphs : t =
           let* remote = Runtime.invoke2 "thread-api/get-key-value"
             (Wire.String repo) (Wire.kw "logseq.kv/graph-remote?") in
           if (remote = Wire.Nil || remote = Wire.Bool false) && still_current () then
-            let* _ = Graphs_ops.load_remote_graphs_if_uncached () in
-            Js.Promise.resolve (still_current ())
+            (Graphs_ops.ensure_remote_graphs ();
+             Js.Promise.resolve true)
           else Js.Promise.resolve false
       | _ -> Js.Promise.resolve false
     in

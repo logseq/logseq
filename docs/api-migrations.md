@@ -29,6 +29,11 @@ Opening it while a cloud list request is pending shows its loading indicator
 and skips the redundant request. Refresh becomes available again when the
 pending request finishes, including after a failure.
 
+Native desktop starts loading the cloud list when saved sign-in is restored at
+launch. Local graph startup can finish while that request is pending. For
+example, opening All Graphs during startup uses the pending request for the
+current account.
+
 ## All Graphs upload action availability
 
 All Graphs updates the local upload action when the login session or current

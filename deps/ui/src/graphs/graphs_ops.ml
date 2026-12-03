@@ -229,10 +229,10 @@ let list_remote_graphs () =
      | _ -> ());
     Js.Promise.resolve graphs
 
-let load_remote_graphs_if_uncached () =
-  match cached_remote_graphs () with
-  | Some graphs -> Js.Promise.resolve graphs
-  | None -> list_remote_graphs ()
+let ensure_remote_graphs () =
+  if Rtc_flows.logged_in () && Option.is_none (cached_remote_graphs ())
+     && not (remote_loading ()) then
+    ignore (list_remote_graphs ())
 
 let removable_from repo local_repos =
   not (is_demo repo) || List.exists (( <> ) repo) local_repos
