@@ -254,15 +254,15 @@ let block_row ~state ~library ~source : t =
                               max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
                             else 1) threading)
                           (Ui_parts.string_prop Lui_protocol.BackgroundValue
-                            ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain ->
-                              let own_uuid = (block_of_row (Signal.get source)).block.Model.block_uuid in
+                            ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain guide ->
+                              let ancestor_uuid = guide.ancestor.ancestor_block.Model.block_uuid in
                               let active = config.threading_enabled
-                                && (match own_uuid with Some u -> List.mem u chain | None -> false) in
+                                && (match ancestor_uuid with Some u -> List.mem u chain | None -> false) in
                               if active then
                                 Option.value config.threading_color
                                   ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
                               else "var(--lx-gray-04-alpha, var(--ls-guideline-color))")
-                              threading active_chain)
+                              threading active_chain guide)
                             (box ~key:"guide-line" ~width:1
                               ~style_class:"block-children-indent-guide"
                               ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" []))))

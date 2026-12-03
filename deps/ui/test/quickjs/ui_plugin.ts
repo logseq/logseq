@@ -37,7 +37,7 @@ void logseq.ready(async () => {
   })
   const count = logseq.state(0)
   const text = logseq.state('')
-  logseq.UI.panel({ key: 'main', title: 'UI probe' }, async () => {
+  await logseq.UI.panel({ key: 'main', title: 'UI probe' }, async () => {
     const settings = await logseq.Settings.all()
     return ui.column({ gap: 8 }, [
       ui.text(
