@@ -79,6 +79,8 @@ let owned runner task =
 
 let perform ?event_args runner ~read_only invocation callback =
   runner.busy <- true;
+  Printf.eprintf "[plugin:%s] invoke start (queued=%d)\n%!" runner.id
+    (List.length runner.queued_events);
   let activation =
     if read_only then Ui_task.bind
       (Quickjs_runtime.invoke_read_only runner.runtime invocation callback)
@@ -92,6 +94,8 @@ let perform ?event_args runner ~read_only invocation callback =
       let observer = Ui_task.bind activation (fun result ->
         pending := false;
         runner.busy <- false;
+        Printf.eprintf "[plugin:%s] invoke end (%s)\n%!" runner.id
+          (match result with Ok _ -> "ok" | Error error -> error_name error);
         stop_timer runner;
         (* deferred: invoking the next queued event synchronously here
            would start a new pump cycle while the runtime is still
@@ -188,6 +192,8 @@ let invoke_event ?writes runner ~slot ~args services reads =
        resolve when the flush reaches them — user-driven surface events
        keep their order behind advisory change events *)
     Ui_task.create (fun ~resolve ~reject:_ ->
+      Printf.eprintf "[plugin:%s] event queued (slot=%d depth=%d)\n%!" runner.id slot
+        (List.length runner.queued_events + 1);
       runner.queued_events <-
         runner.queued_events @ [slot, args, writes, services, reads, resolve])
   else invoke_event_now ?writes runner ~slot ~args services reads
