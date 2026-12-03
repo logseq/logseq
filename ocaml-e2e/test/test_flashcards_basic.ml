@@ -97,7 +97,7 @@ let press_flashcards_shortcut env first_key second_key =
 
 let exact_menu_option_visible env text =
   Pw.eval_js_arg env
-    "text => [...document.querySelectorAll('#ui__ac a.menu-link > span')].some(el => el.textContent.trim() === text && el.offsetParent !== null)"
+    "text => [...document.querySelectorAll('#ui__ac a.menu-link .ls-ac-node-row')].some(el => el.textContent.trim() === text && el.offsetParent !== null)"
     text
 
 let assert_card_tag_suggestions env query enabled =
@@ -116,7 +116,7 @@ let assert_card_tag_suggestions env query enabled =
   let* () = Util.press_seq ~delay:20. env (" #" ^ query) in
   let* _ =
     E2e_assert.is_visible_l
-      (Ls_locator.filter env "#ui__ac a.menu-link > span" ~has_text:"Card sample")
+      (Ls_locator.filter env "#ui__ac a.menu-link span" ~has_text:"Card sample")
   in
   let* card_visible = exact_menu_option_visible env "Card" in
   let* cards_visible = exact_menu_option_visible env "Cards" in
