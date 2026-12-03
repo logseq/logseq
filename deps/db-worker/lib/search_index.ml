@@ -675,6 +675,7 @@ type search_opts =
   ; opt_include_breadcrumb : bool
   ; opt_include_matched_count : bool
   ; opt_enable_semantic_search : bool
+  ; opt_remove_accents : bool
   ; opt_query_embedding : float array option
   }
 
@@ -684,6 +685,7 @@ let default_opts =
   ; opt_page_only = false; opt_built_in = false
   ; opt_library_page_search = false; opt_include_breadcrumb = false
   ; opt_include_matched_count = false; opt_enable_semantic_search = false
+  ; opt_remove_accents = true
   ; opt_query_embedding = None }
 
 let result_of_row ~(id : string) ?page ?title ?snippet ?keyword_score
@@ -1148,7 +1150,7 @@ let rrf_score_by_id (result_lists : result list list) (weights : float list) :
             let cur = Option.value (Hashtbl.find_opt scores r.id) ~default:0. in
             Hashtbl.replace scores r.id
               (cur +. (weight /. (rrf_k +. float_of_int rank +. 1.))))
-         results)
+         (unique_search_results results))
     result_lists;
   scores
 
@@ -1891,6 +1893,52 @@ let rec take n = function
   | _ when n <= 0 -> []
   | x :: tl -> x :: take (n - 1) tl
 
+let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents =
+  let prefix = Fz.search_normalize remove_accents (Ldb.page_name_sanity_lc q) in
+  if is_blank prefix || limit <= 0 then []
+  else
+    let indexed_prefix = Fz.search_normalize true prefix in
+    let codepoints =
+      Array.fold_left
+        (fun n unit -> if unit >= 0xDC00 && unit <= 0xDFFF then n else n + 1)
+        0 (Unicode.utf16_units indexed_prefix)
+    in
+    let sql, query =
+      if codepoints >= 3 then
+        "select id from blocks_fts where id = page and title match ?",
+        fts_phrase_input indexed_prefix
+      else
+        let escaped = Buffer.create (String.length indexed_prefix + 2) in
+        Buffer.add_char escaped '%';
+        String.iter
+          (fun c ->
+             (match c with '%' | '_' | '\\' -> Buffer.add_char escaped '\\' | _ -> ());
+             Buffer.add_char escaped c)
+          indexed_prefix;
+        Buffer.add_char escaped '%';
+        (* Trigrams need three code points and LIKE only folds ASCII. *)
+        "select id from blocks where id = page and (title like ? escape '\\' or title glob '*[^ -~]*')",
+        Buffer.contents escaped
+    in
+    exec_rows search_db ~sql ~bind:[| Sqlite.Text query |]
+    |> List.filter_map (function
+           | [| Sqlite.Text id |] ->
+               Option.bind
+                 (Datascript.entity graph_db (Lookup_ref ("block/uuid", Uuid id)))
+                 (fun entity ->
+                    let page = Ev.of_entity entity in
+                    match Ev.string_value page "block/name", Ev.title page with
+                    | Some name, Some title
+                      when Ev.is_page page && not (hidden_entity page)
+                           && String.starts_with ~prefix
+                                (Fz.search_normalize remove_accents name) ->
+                        Some (result_of_row ~id ~page:id ~title
+                                ~keyword_score:(Fz.score q title) ())
+                    | _ -> None)
+           | _ -> None)
+    |> List.stable_sort (fun a b -> compare b.keyword_score a.keyword_score)
+    |> take limit
+
 let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
     ~(vector_index : Vector_index.index option) ~(q0 : string) ~(opts : search_opts)
     : search_outcome =
@@ -1911,6 +1959,11 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
     in
     let limit = opts.opt_limit in
     let limit_p = Option.value opts.opt_search_limit ~default:limit in
+    let page_prefix_result =
+      if opts.opt_page <> None || tag_title || opts.opt_code_only then []
+      else page_name_prefix_results db_ctx db ~q ~limit:limit_p
+             ~remove_accents:opts.opt_remove_accents
+    in
     let exact_title_result =
       if (not opts.opt_page_only) && exact_title_query q then
         search_blocks_exact_title_aux db ~q ~page:opts.opt_page ~limit:limit_p
@@ -1960,7 +2013,8 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
     in
     let combined =
       combine_results ~vector_results:vector_result ~q db_ctx
-        (exact_title_result @ fuzzy_result @ matched_result @ non_match_result)
+        (page_prefix_result @ exact_title_result @ fuzzy_result @ matched_result
+         @ non_match_result)
     in
     let code_class =
       if opts.opt_code_only then

@@ -603,6 +603,8 @@ let decode_search_opts (t : Wire.t) : Search_index.search_opts =
   ; opt_include_breadcrumb = bool "include-breadcrumb?"
   ; opt_include_matched_count = bool "include-matched-count?"
   ; opt_enable_semantic_search = bool "feature/enable-semantic-search?"
+  ; opt_remove_accents =
+      Wire.get "feature/enable-search-remove-accents?" t <> Some (Wire.Bool false)
   ; opt_query_embedding = embedding_opt
   }
 

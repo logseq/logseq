@@ -151,6 +151,7 @@ let opts ?(limit = 100) ?enable_snippet ?include_breadcrumb ?built_in
   ; opt_search_limit = search_limit
   ; opt_page = page
   ; opt_enable_semantic_search = get false enable_semantic
+  ; opt_remove_accents = true
   ; opt_query_embedding = query_embedding
   }
 
@@ -898,6 +899,36 @@ let test_search_blocks_skips_direct_page_scan_after_exact_title () =
   in
   check "exact title hit returns Tag"
     (result_titles (outcome_rows res) = [ "Tag" ])
+
+let test_search_blocks_ranks_page_prefixes_before_candidate_limit () =
+  let archive_titles = List.init 105 (Printf.sprintf "Qz Project Archive %d") in
+  let target_uuid = test_uuid_string 1501 in
+  let conn =
+    T.create_conn_with_blocks
+      ~pages_and_blocks:
+        (List.map
+           (fun title ->
+              T.{ page = { default_page with pg_title = Some title }
+                ; blocks = [] })
+           archive_titles)
+      ()
+  in
+  ignore (transact_conn_string conn
+    (Printf.sprintf
+       "[{:block/uuid #uuid \"%s\" :block/title \"Qz Próject Z\" :block/name \"qz próject z\" :block/tags [:logseq.class/Page]}]"
+       target_uuid));
+  let sdb = open_search_db () in
+  let _ = index_conn_blocks conn sdb in
+  List.iter
+    (fun query ->
+       let rows =
+         run_search conn sdb query
+           ~opts:(opts ~limit:1 ~search_limit:1 ~enable_snippet:false ()) ()
+         |> outcome_rows
+       in
+       check_list ("page prefix ranked first for " ^ query)
+         [ "Qz Próject Z" ] (result_titles rows) Fun.id)
+    [ "qz project"; "qz" ]
 
 let test_combine_results_large_result_benchmark () =
   (* 2500 blocks "Result n", one page "Result 42" (page boost) *)
@@ -1741,6 +1772,17 @@ let test_reciprocal_rank_fusion () =
   check_list "rrf promotes shared" [ "shared"; "keyword-only"; "vector-only" ]
     (List.map (fun r -> r.Search_index.id) result) Fun.id
 
+let test_combine_results_ranks_unique_candidates () =
+  let db = Datascript.db (T.create_conn_with_blocks ()) in
+  let r n = Search_index.result_of_row ~id:(test_uuid_string n) () in
+  let vector_results = [ r 2; r 3 ] in
+  let result = Search_index.combine_results db ~vector_results [ r 1; r 3 ] in
+  let duplicates =
+    Search_index.combine_results db ~vector_results [ r 1; r 1; r 3 ]
+  in
+  check "duplicate hits neither add weight nor consume a rank"
+    (duplicates = result)
+
 let test_combine_results_uses_vector_context_terms () =
   let conn =
     T.create_conn_with_blocks
@@ -2307,6 +2349,7 @@ let () =
   test_search_blocks_skips_fts_for_enough_exact_title_hits ();
   test_search_blocks_normalizes_tag_title_query ();
   test_search_blocks_skips_direct_page_scan_after_exact_title ();
+  test_search_blocks_ranks_page_prefixes_before_candidate_limit ();
   test_combine_results_large_result_benchmark ();
   test_search_blocks_applies_final_limit ();
   test_search_blocks_can_return_matched_count ();
@@ -2332,6 +2375,7 @@ let () =
   test_sync_indice_adds_when_parent_visible ();
   test_sync_indice_reindexes_holders_when_property_deleted ();
   test_reciprocal_rank_fusion ();
+  test_combine_results_ranks_unique_candidates ();
   test_combine_results_uses_vector_context_terms ();
   test_benchmark_scoring_keyword_ahead ();
   test_search_result_keeps_page_title_when_alias_matches ();
