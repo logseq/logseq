@@ -119,7 +119,7 @@ let export_edn (st : S.t) =
     Runtime.invoke2 "thread-api/export-edn" (W.String (repo ()))
       options_v
   in
-  Js.Promise.resolve (Edn.to_string w)
+  Js.Promise.resolve (Edn.pretty w)
 
 let preview_path = ref ""
 
