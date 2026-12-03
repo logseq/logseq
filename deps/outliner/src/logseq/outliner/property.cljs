@@ -647,13 +647,14 @@
 
 (defn- stored-property-value-entities
   "Entities actually stored on the block for this property. Entity lookup can
-   return a virtual default, so value cleanup must not use it."
-  [db block property-id]
-  (keep (fn [datom]
-          (let [v (:v datom)]
-            (when (or (integer? v) (keyword? v))
-              (d/entity db v))))
-        (d/datoms db :eavt (:db/id block) property-id)))
+   return a virtual default, so value cleanup must not use it. Non-ref values
+   such as datetime timestamps are not entity ids."
+  [db block property]
+  (when (db-property-type/all-ref-property-types
+         (get property :logseq.property/type :default))
+    (keep (fn [datom]
+            (d/entity db (:v datom)))
+          (d/datoms db :eavt (:db/id block) (:db/ident property)))))
 
 (defn- property-default-value-entity?
   [property value]
@@ -675,7 +676,7 @@
       (when-let [property (d/entity @conn property-id)]
         (let [txs (mapcat
                    (fn [block]
-                     (let [entities (stored-property-value-entities @conn block property-id)
+                     (let [entities (stored-property-value-entities @conn block property)
                            deleting-entities (filter
                                               (fn [value]
                                                 (let [value-referrers*
@@ -875,14 +876,15 @@
           (= :logseq.property/status property-id)
           (remove-status! conn [eid] {} tx-meta)
 
-          (and suppress-default?
-               (or (property-value-empty-placeholder? value)
-                   (and default-value (= default-value value))))
-          (when-not (property-value-empty-placeholder? value)
-            (ldb/transact! conn
-                           [{:db/id (:db/id block)
-                             property-id :logseq.property/empty-placeholder}]
-                           tx-meta))
+          (property-value-empty-placeholder? value)
+          (when-not suppress-default?
+            (batch-remove-property! conn [eid] property-id))
+
+          (and default-value (= default-value value))
+          (ldb/transact! conn
+                         [{:db/id (:db/id block)
+                           property-id :logseq.property/empty-placeholder}]
+                         tx-meta)
 
           (and (ldb/class? block) (= property-id :logseq.property.class/extends))
           (ldb/transact! conn
