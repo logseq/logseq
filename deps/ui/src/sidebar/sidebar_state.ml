@@ -1166,6 +1166,10 @@ let favorite_order ~source ~target uuids =
     insert (List.filter ((<>) source) uuids)
   | _ -> uuids
 
+let favorite_order_end ~source uuids =
+  if List.mem source uuids then List.filter ((<>) source) uuids @ [ source ]
+  else uuids
+
 let favorite_drop_at st x y =
   let target =
     Option.bind (Ui_services.dom_element_at x y) (fun hit ->
@@ -1175,23 +1179,26 @@ let favorite_drop_at st x y =
   in
   Runtime.signal_set st.favorite_drop target
 
-let finish_favorite_drag st ~repo ~source =
+let finish_favorite_drag st ~repo ~source ~to_end =
   let target = Runtime.signal_get st.favorite_drop in
   Runtime.signal_set st.favorite_drop None;
-  if Runtime.repo () = repo then
-    match target with
-    | None -> ()
-    | Some target ->
-        let uuids = List.filter_map (fun (p : Model.page) -> p.page_uuid)
-            (Runtime.signal_get st.favorites) in
-        let reordered = favorite_order ~source ~target uuids in
-        if reordered <> uuids then begin
-          incr favorites_gen;
-          then_keep
-            (Runtime.invoke2 "thread-api/reorder-favorites" (Wire.String repo)
-               (Wire.Array (List.map (fun uuid -> Wire.Uuid uuid) reordered)))
-            (fun _ -> if Runtime.repo () = repo then load_favorites repo st)
-        end
+  if Runtime.repo () = repo then begin
+    let uuids = List.filter_map (fun (p : Model.page) -> p.page_uuid)
+        (Runtime.signal_get st.favorites) in
+    let reordered =
+      match target with
+      | Some target -> favorite_order ~source ~target uuids
+      | None when to_end -> favorite_order_end ~source uuids
+      | None -> uuids
+    in
+    if reordered <> uuids then begin
+      incr favorites_gen;
+      then_keep
+        (Runtime.invoke2 "thread-api/reorder-favorites" (Wire.String repo)
+           (Wire.Array (List.map (fun uuid -> Wire.Uuid uuid) reordered)))
+        (fun _ -> if Runtime.repo () = repo then load_favorites repo st)
+    end
+  end
 
 let toggle_favorite_uuid st u =
   match (model ()).Model.repo with

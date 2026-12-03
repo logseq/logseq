@@ -704,9 +704,14 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
   let drag_up (d : pointer_detail) =
     if not recent && d.button = 0 then begin
         (match !origin, p.Model.page_uuid with
-         | Some (repo, _, _), Some source when !dragged ->
+         | Some (repo, _, start_y), Some source when !dragged ->
              Sidebar_state.favorite_drop_at st d.x d.y;
-             Sidebar_state.finish_favorite_drag st ~repo ~source
+             let to_end =
+               d.x <= Runtime.signal_get st.Sidebar_state.left_width
+               && d.y > start_y
+               && Runtime.signal_get st.Sidebar_state.favorite_drop = None
+             in
+             Sidebar_state.finish_favorite_drag st ~repo ~source ~to_end
          | Some (repo, _, _), _ when not !dragged && Runtime.repo () = repo ->
              go_page (d.modifiers land 2 <> 0)
          | _ -> ());
