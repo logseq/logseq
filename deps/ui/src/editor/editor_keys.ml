@@ -639,8 +639,8 @@ let vertical_text_key (key : Edit_model.key_event) =
   (key.key = "ArrowUp" || key.key = "ArrowDown")
   && (not (key.meta || key.alt || key.ctrl) || windows_paragraph_selection key)
 
-let windows_visual_line_key (key : Edit_model.key_event) =
-  windows_native && (key.key = "Home" || key.key = "End")
+let visual_line_key (key : Edit_model.key_event) =
+  (key.key = "Home" || key.key = "End")
   && not (key.meta || key.alt || key.ctrl)
 
 (* the Logseq layer of the editing keymap. Returns the model the key
@@ -656,7 +656,7 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
   in
   if Edit_model.composing m then m
   else if ac_popup_open () && ac_owned_key key then m
-  else if windows_visual_line_key kev then
+  else if visual_line_key kev then
     let direction = if key = "Home" then Edit_model.Home else Edit_model.End in
     Edit_model.move ~keep_end_row:true m direction ~extend:shift
   else if windows_native && ctrl && not (meta || kev.alt)
@@ -1908,7 +1908,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
         match ev with
         | Edit_input.Key (kev, _)
           when (vertical_text_key kev
-                || (windows_visual_line_key kev && m0.source <> ""))
+                || (visual_line_key kev && m0.source <> ""))
                && conduit_mounted && conduit.Edit_input.async_measurement
                && Ui_services.env_edit_units () = `Bytes
                && not (Edit_model.composing e.S.model) ->
@@ -1940,7 +1940,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
         | Edit_input.Key _ when defer_measured_key -> m0
         | Edit_input.Key (kev, repeat) ->
             (* A measured line edge can resolve without moving the caret. *)
-            if vertical_retry && windows_visual_line_key kev then
+            if vertical_retry && visual_line_key kev then
               vertical_outcome := Vertical_noop;
             edit_key ~route ~conduit ~repeat ~vertical_outcome uuid kev m0
         | Edit_input.Insert text -> insert_autopair m0 text
