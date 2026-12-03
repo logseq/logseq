@@ -52,7 +52,10 @@ It requires an interactive macOS desktop session on a disposable test
 account. Native startup can restore credentials from the account's
 Keychain, which is outside the fixture's filesystem roots.
 
-On a configured macOS build machine, run
+On a configured macOS build machine, first run
+`pnpm install --frozen-lockfile` from the repository root in a fresh
+worktree. The native bundle scripts import root dependencies such as
+`postcss`; `NODE_PATH` does not make those ESM imports resolve. Then run
 `python3 deps/ui/ocaml_host/build.py` from the repository root to build the
 [ad hoc-signed app bundle](../../deps/ui/ocaml_host/README.md#packaging)
 with its matching worker. Set `NATIVE_APP` to that bundle's absolute path
@@ -67,26 +70,35 @@ LUI_GPU=metal node --test \
   ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
 ```
 
-The first macOS run must verify startup, socket access, all three assertions,
-and cleanup of the owned host and worker. The starter lane covers injected
-SDL input and block readback. System clipboard cases still use an X11
-fixture. Real input, IME, native menus, and accessibility need a separate
-macOS smoke run on the signed bundle. Keep the semantic lane out of CI
-until the starter passes on a macOS runner with a usable desktop session.
+The macOS starter lane has been validated on an interactive macOS desktop:
+startup, private socket access, all three assertions, and host/worker
+cleanup passed. The lane covers injected SDL input and block readback.
+System clipboard cases still use an X11 fixture. Real input, IME, native
+menus, and accessibility need a separate macOS smoke run on the signed
+bundle.
 
 ## Windows lane prerequisites
 
-The Windows native host has no protocol v1 listener. Reuse the JSON request
-and reply schema and SDL dispatch once a Windows local transport is in
-place. A named pipe restricted to the fixture's Windows user would let the
-Node client use the same stream framing. The host needs Windows-appropriate
-checks for ownership and isolation of the fixture roots. The Windows
-launcher also needs a way to stop its owned host and worker together, such
-as a Job Object, in place of the POSIX process-group cleanup.
+OCaml supports `Unix.PF_UNIX` on Windows 10 version 1803 and later,
+starting with OCaml 4.14. The blocker for reusing the socket directly is
+the current Node client. On Windows, Node 22 routes
+`net.createConnection(path)` through libuv's named-pipe backend. That path
+calls `CreateFileW` for pipe IPC and cannot connect to the host's Winsock
+AF_UNIX socket. An AF_UNIX lane would need a Winsock-capable client or
+bridge. The v1 JSON framing and SDL input dispatch can be reused.
 
-Build the experimental Windows native host and worker with
-`deps/ui/ocaml_host/build.py`. Start with the same three editor scenarios
-on an interactive Windows desktop. Clipboard setup and real input/UI
+A Windows listener must enforce ownership and ACLs for the fixture
+directory, its `root`, `graphs` and `state` children, and the socket.
+OCaml's Windows `getuid` returns a constant, so the current POSIX owner and
+mode checks cannot establish Windows isolation. Verify that a different
+unprivileged Windows account cannot connect. The launcher also needs to
+contain and stop the owned host and worker on normal exit, restart, and
+failure, for example with a Job Object.
+
+The Windows lane is disabled. Build the experimental Windows native host
+and worker with `deps/ui/ocaml_host/build.py`. Verify connectivity,
+isolation, and cleanup before running the same three editor scenarios on
+an interactive Windows desktop. Clipboard setup and real input/UI
 Automation smoke coverage require separate Windows work. The existing
 Windows release job packages Electron with a native DB worker.
 
