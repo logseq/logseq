@@ -397,6 +397,34 @@ let invoke_chrome_toolbar ~id ~key =
       let services, reads, _writes = Plugin_read_services.capture_editor ~id:pid in
       ignore (invoke_chrome ~id ~key services reads)
 
+(* Single-stroke chord match against shortcut-kind contributions,
+   canonicalized exactly like the host keymap (sorted modifiers, ctrl
+   folded to mod). Returns true when a contribution claimed the chord —
+   callers only consult this on strokes the host keymap left dead, so
+   host bindings always win conflicts. *)
+let canonical_chord_binding b =
+  let fold ms = List.sort compare (List.map (function "ctrl" -> "mod" | m -> m) ms) in
+  match List.rev (String.split_on_char '+' b) with
+  | key :: ms -> String.concat "+" (fold ms @ [key])
+  | [] -> b
+
+let fire_shortcut_chord stroke =
+  let hit =
+    List.find_opt
+      (fun item ->
+        Plugin_protocol.chrome_kind_of item.chrome_descriptor = Plugin_protocol.Chrome_shortcut
+        && (match Plugin_protocol.chrome_binding_of item.chrome_descriptor with
+            | Some binding -> canonical_chord_binding binding = stroke
+            | None -> false))
+      (portable_chrome_items ())
+  in
+  match hit with
+  | None -> false
+  | Some item ->
+      invoke_chrome_toolbar ~id:item.chrome_plugin_id
+        ~key:(Plugin_protocol.chrome_key item.chrome_descriptor);
+      true
+
 type portable_surface = {
   surface_id : string;
   surface_descriptor : Plugin_protocol.surface_descriptor;

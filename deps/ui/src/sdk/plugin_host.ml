@@ -16,6 +16,7 @@ type portable_chrome_item = {
 
 let portable_chrome_items () : portable_chrome_item list = []
 let invoke_chrome_toolbar ~id:(_ : string) ~key:(_ : string) = ()
+let fire_shortcut_chord (_ : string) = false
 
 let portable_commands () : Plugin_protocol.command_handle list = []
 let command_pending () = false

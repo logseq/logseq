@@ -529,7 +529,10 @@ let plugin_host_info () =
 
 let () =
   Plugin_broker.navigation_hook := Some plugin_navigation_hook;
-  Plugin_broker.host_info_hook := Some plugin_host_info
+  Plugin_broker.host_info_hook := Some plugin_host_info;
+  (* toolbar contributions render in plugins_toolbar and shortcut chords
+     dispatch through the global key handler — both consumers are live *)
+  Plugin_broker.chrome_wired := true
 
 let initialize_unlocked ?prefers_dark platform_code host_code (payload : string) =
   let fields =
