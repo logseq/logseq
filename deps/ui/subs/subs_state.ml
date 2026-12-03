@@ -191,6 +191,10 @@ let key_tag (k : Wire.t) =
   | _ -> None
 
 let run_sync_subs (affected : Wire.t list) =
+  Ui_services.log_error_message
+    (Printf.sprintf "[diag] run_sync_subs affected=%d tags=[%s]"
+       (List.length affected)
+       (String.concat "," (List.filter_map key_tag affected)));
   let tags = List.filter_map key_tag affected in
   let hits w =
     w.w_all

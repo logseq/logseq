@@ -380,8 +380,14 @@ let refresh_affected affected =
       ignore (Ui_services.timers_timeout (fun () ->
         let changed = Option.get !pending_affected in
         pending_affected := None;
+        Ui_services.log_error_message
+          (Printf.sprintf "[diag] prop refresh_affected fired changed=%d areas=%d"
+             (List.length changed) (Hashtbl.length areas));
         Hashtbl.iter (fun key a ->
-          if changed = [] || area_hit changed key a then
+          let hit = changed = [] || area_hit changed key a in
+          Ui_services.log_error_message
+            (Printf.sprintf "[diag] area %s hit=%b" key hit);
+          if hit then
             ignore (guarded a.a_fetch)) areas) 150)
 
 let refresh_all () = refresh_affected []

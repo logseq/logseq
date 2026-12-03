@@ -572,6 +572,9 @@ let block_fetch uuid (publish : S.area_data -> unit) : unit Js.Promise.t =
        let rows, hidden = D.split_display display in
        let rows = List.filter is_panel_row rows in
        let hidden = List.filter is_panel_row hidden in
+       Ui_services.log_error_message
+         (Printf.sprintf "[diag] block_fetch %s rows=%d hidden=%d display_nil=%b"
+            uuid (List.length rows) (List.length hidden) (display = W.Nil));
        publish
          { S.empty_area_data with left; right; below; rows; hidden }
    | _ -> ());
