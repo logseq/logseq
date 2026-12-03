@@ -71,7 +71,10 @@ let fetch_members (uuid : string) : member list Js.Promise.t =
 let remove_member ~uuid ~member_id : bool Js.Promise.t =
   (let* fetch = Rtc_ops.authenticated_fetch () in
    let* response = fetch ~method_:Fetch.Delete (members_url uuid ^ "/" ^ member_id) in
-   Js.Promise.resolve (Fetch.Response.ok response))
+   if not (Fetch.Response.ok response) then Js.Promise.resolve false
+   else
+     let* json = Fetch.Response.json response in
+     Js.Promise.resolve (Option.bind (jfield json "ok") Js.Json.decodeBoolean = Some true))
   |> Js.Promise.catch (fun _ -> Js.Promise.resolve false)
 
 (* cljs <rtc-invite-email: POST member -> grant-graph-access (worker
