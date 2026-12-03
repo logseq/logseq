@@ -6,9 +6,9 @@
 set -eu
 demos="${PLUGIN_DEMOS_DIR:-$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)/plugin-demos}"
 if [ ! -d "$demos/excalidraw" ]; then
-  echo "plugin-demos checkout not found at $demos" >&2
-  echo "clone https://github.com/logseq/plugin-demos or set PLUGIN_DEMOS_DIR" >&2
-  exit 1
+  # reproducible packaging: fetch the pinned plugin sources rather than
+  # depending on a hand-maintained sibling checkout
+  git clone --depth 1 https://github.com/logseq/plugin-demos "$demos"
 fi
 if [ ! -f "$demos/excalidraw/dist/index.html" ] || [ ! -f "$demos/tldraw/dist/index.html" ]; then
   (cd "$demos" && sh build-webview.sh)
