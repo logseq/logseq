@@ -61,6 +61,8 @@ type navigation_target =
   | Navigate_page of identity
   | Navigate_block of identity
   | Navigate_journal of string
+type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed
+
 type request =
   | Get_editing_context
   | Get_plugin_info
@@ -95,6 +97,7 @@ type request =
   | Open_sidebar of navigation_target
   | Get_host_info
   | Register_chrome of chrome_descriptor * callback_id
+  | Subscribe_event of event_kind * callback_id
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list
@@ -118,6 +121,7 @@ type reply =
   | Navigation_accepted
   | Host_info of Json.t
   | Chrome_registered
+  | Event_subscribed
   | Properties of Json.t
   | Mutation_applied
   | Block_created of string
@@ -648,6 +652,12 @@ let navigation_target value =
       | _ -> Error Invalid_request)
   | _ -> Error Invalid_request
 
+let event_kind_of_string = function
+  | "settings" -> Ok Event_settings_changed
+  | "theme" -> Ok Event_theme_changed
+  | "graph" -> Ok Event_graph_changed
+  | _ -> Error Invalid_request
+
 let decode_request ~operation value =
   let* () = validate_value value in
   match operation, value with
@@ -789,7 +799,7 @@ let reply_value = function
       Json.Array (Array.of_list (List.map (fun (page, blocks) ->
         Json.Array [|page; Json.Array (Array.of_list blocks)|]) groups))
   | Editing_state None | Block None | Page None | Logged | Editor_command_registered
-  | Surface_registered | Ui_tree_updated | Settings_schema_registered | Setting_updated | Navigation_accepted | Chrome_registered -> Json.Null
+  | Surface_registered | Ui_tree_updated | Settings_schema_registered | Setting_updated | Navigation_accepted | Chrome_registered | Event_subscribed -> Json.Null
   | Settings value -> value
   | Callback_allocated slot -> Json.Object ["slot", Json.Number (float_of_int slot)]
   | Current_page value | Query_result value | Properties value | Host_info value

@@ -125,3 +125,13 @@ let invoke_event ?writes runner ~slot ~args services reads =
     | Ok callback ->
         let invocation = Plugin_broker.begin_invocation ~reads ?writes runner.broker runner.session services in
         perform ~event_args:args runner ~read_only:false invocation callback
+
+let fire_event runner kind ~args services reads =
+  (* fire-and-forget fan-out to the plugin's own subscriptions of this
+     kind; a busy runtime drops the event rather than queueing — events
+     are advisory change signals, the next one re-reads the world *)
+  List.iter (fun (subscribed, callback) ->
+    if subscribed = kind then
+      ignore (invoke_event runner ~slot:(Plugin_protocol.callback_slot callback) ~args services reads))
+    (Plugin_broker.events runner.broker runner.session)
+

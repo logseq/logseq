@@ -190,6 +190,7 @@ export interface QuickjsHost {
   openInSidebar(target: Data): Promise<void>
   getHostInfo(): Promise<Data>
   registerChrome(descriptor: Data, fn: unknown): Promise<void>
+  subscribeEvent(name: string, fn: unknown): Promise<void>
 }
 
 export interface SettingSchemaEntry {
@@ -951,6 +952,38 @@ function navigationTarget(target: unknown): Record<string, unknown> {
   failure('Invalid_request')
 }
 
+/* Event subscriptions multiplex user handlers over one host
+   registration per kind: the host dedupes per plugin+kind, so repeated
+   onXxx calls must not re-subscribe. Events are advisory edges — the
+   payload is intentionally thin and plugins re-read the world. */
+type EventKind = 'settings' | 'theme' | 'graph'
+const eventHandlers: Record<EventKind, ((payload: Record<string, unknown>) => unknown)[]> = {
+  settings: [],
+  theme: [],
+  graph: [],
+}
+const eventSubscribed: Record<EventKind, boolean> = { settings: false, theme: false, graph: false }
+
+function onHostEvent(
+  kind: EventKind,
+  handler: (payload: Record<string, unknown>) => unknown
+): Promise<void> {
+  if (typeof handler !== 'function') failure('Invalid_request')
+  eventHandlers[kind].push(handler)
+  if (eventSubscribed[kind]) return Promise.resolve()
+  return call((host) =>
+    host.subscribeEvent(kind, (current: QuickjsHost, args: Data) =>
+      withHost(current, async () => {
+        const payload = data(args) as Record<string, unknown>
+        for (const fn of eventHandlers[kind]) await fn(payload)
+        return []
+      })
+    )
+  ).then(() => {
+    eventSubscribed[kind] = true
+  })
+}
+
 export const logseq = surface({
   ready,
   get baseInfo(): Readonly<PortablePluginInfo> {
@@ -1338,6 +1371,19 @@ export const logseq = surface({
       handler: () => unknown
     ): Promise<void> {
       return registerChromeContribution('shortcut', descriptor, handler)
+    },
+    /* Change notifications: the callback fires when the plugin's own
+       settings are written, when the effective theme mode flips, or
+       (rate-limited) when graph data changes. The payload is advisory;
+       plugins re-read state rather than diffing it. */
+    onSettingsChanged(handler: (payload: Record<string, unknown>) => unknown): Promise<void> {
+      return onHostEvent('settings', handler)
+    },
+    onThemeModeChanged(handler: (payload: Record<string, unknown>) => unknown): Promise<void> {
+      return onHostEvent('theme', handler)
+    },
+    onGraphChanged(handler: (payload: Record<string, unknown>) => unknown): Promise<void> {
+      return onHostEvent('graph', handler)
     },
     /* Host projection: graph identity and user preferences the host
        chooses to expose. Shape is host-owned; unknown or missing keys
