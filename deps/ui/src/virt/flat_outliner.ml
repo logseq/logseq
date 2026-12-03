@@ -24,6 +24,21 @@ let section_of_row = function
   | P.Header section | P.Footer section -> section
   | _ -> invalid_arg "Projected section changed its semantic kind"
 
+let section_page_title route (page : Model.page) =
+  match route with
+  | Model.Block_zoom uuid ->
+      (* The zoom heading displays the block's text. Query inputs still use
+         the containing page, even when the zoom root is itself a link. *)
+      (* Breadcrumb ancestors are root first. The closest page is the
+         containing page when it belongs to a namespace. *)
+      (match List.find_opt (fun (b : Model.block) -> b.block_is_page)
+          (List.rev page.page_parents) with
+       | Some parent -> Some parent.block_title
+       | None -> List.find_map (fun (b : Model.block) ->
+           if b.block_uuid = Some uuid then b.block_page_name else None)
+           page.page_blocks)
+  | _ -> Some page.page_title
+
 let block_attrs row =
   let parent = match row.P.ancestors with
     | {P.ancestor_scope; ancestor_block} :: _ when ancestor_scope = row.scope ->
@@ -154,11 +169,12 @@ let block_row ~state ~library ~source : t =
         else {block with block_ref_count=count})
         block_source (Signal.value count)) in
   let projection = state.Outline_viewport_state.projection in
+  let route = (Signal.get state.Outline_viewport_state.model).Model.route in
   let embed_page_title row projection =
     let row = block_of_row row in
     match P.row_for_key projection row.header_key with
     | Some (P.Header section) when row.scope <> section.scope ->
-        Some section.page.Model.page_title
+        section_page_title route section.page
     | _ -> None in
   let content =
     match embed_page_title (P.Block initial) (Signal.get projection) with
