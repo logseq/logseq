@@ -9,7 +9,7 @@ type t = {
 
 let revision text = Digest.string text |> Digest.to_hex
 let memory_name bot = "bot-memory/" ^ bot.name
-let warn bot message = prerr_endline ("[bot/" ^ bot.name ^ "] " ^ message)
+let warn bot message = prerr_endline ("[bot " ^ bot.name ^ "] " ^ message)
 
 let publish_memory bot config bot_page (result : Bot_state.turn_result) =
   match result.memory with
