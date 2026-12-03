@@ -36,6 +36,15 @@ void logseq.ready(async () => {
           await logseq.Settings.set('label', 'set')
         },
       }),
+      ui.grid({ columns: 7, gap: 2 }, [
+        ui.text({ content: 'Mo', size: 10 }),
+        ui.text({ content: 'Tu', size: 10 }),
+        ui.text({ content: 'We', size: 10 }),
+        ui.text({ content: 'Th', size: 10 }),
+        ui.text({ content: 'Fr', size: 10 }),
+        ui.text({ content: 'Sa', size: 10 }),
+        ui.text({ content: 'Su', size: 10 }),
+      ]),
       ui.button({
         label: 'navigate',
         onPress: async () => {

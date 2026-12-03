@@ -96,9 +96,13 @@ let run path =
   let initial = tree_of () in
   check "initial tree renders count zero" (find_text initial = Some "count:0 text: enabled:true label:def");
   let children = children_of initial in
-  check "five root children" (Array.length children = 5);
+  check "six root children" (Array.length children = 6);
+  check "grid child renders seven columns"
+    (match children.(4) with
+     | Plugin_ui.Grid grid -> grid.columns = 7 && Array.length grid.children = 7
+     | _ -> false);
   let press_slot, input_slot, toggle_slot, nav_slot =
-    match children.(1), children.(2), children.(3), children.(4) with
+    match children.(1), children.(2), children.(3), children.(5) with
     | Plugin_ui.Button button, Plugin_ui.Text_input input, Plugin_ui.Checkbox checkbox, Plugin_ui.Button nav ->
         button.on_press, input.on_change, checkbox.on_toggle, nav.on_press
     | _ -> failwith "unexpected child kinds" in

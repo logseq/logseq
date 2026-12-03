@@ -54,6 +54,10 @@ let rec fingerprint node buffer =
       chr 'R'; num gap; chr ','; num padding; chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
+  | Grid { columns; gap; padding; children } ->
+      chr 'G'; num columns; chr ','; num gap; chr ','; num padding; chr ',';
+      num (Array.length children);
+      Array.iter (fun child -> chr ';'; fingerprint child buffer) children
   | Scroll { child } -> chr 'S'; fingerprint child buffer
   | Divider -> chr 'D'
   | Spacer { size } -> (
@@ -79,6 +83,8 @@ let rec at_path root path =
           at_path column.children.(index) rest
       | Row row when index >= 0 && index < Array.length row.children ->
           at_path row.children.(index) rest
+      | Grid grid when index >= 0 && index < Array.length grid.children ->
+          at_path grid.children.(index) rest
       | Scroll scroll when index = 0 -> at_path scroll.child rest
       | _ -> None)
 
@@ -152,6 +158,10 @@ let rec render_signaled dispatch tree_s path node =
       row ~gap ~padding
         (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [index]) child)
            (Array.to_list children))
+  | Grid { columns; gap; padding; children } ->
+      grid ~columns ~gap ~padding
+        (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [index]) child)
+           (Array.to_list children))
   | Scroll { child } -> scroll [render_signaled dispatch tree_s (path @ [0]) child]
   | Divider -> divider []
   | Spacer { size } -> (
@@ -196,6 +206,8 @@ let render dispatch node =
         column ~gap ~padding (List.map static (Array.to_list children))
     | Row { gap; padding; children } ->
         row ~gap ~padding (List.map static (Array.to_list children))
+    | Grid { columns; gap; padding; children } ->
+        grid ~columns ~gap ~padding (List.map static (Array.to_list children))
     | Scroll { child } -> scroll [static child]
     | Divider -> divider []
     | Spacer { size } -> (
