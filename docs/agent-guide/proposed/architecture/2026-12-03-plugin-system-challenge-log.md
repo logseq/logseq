@@ -278,3 +278,27 @@ renderer passed it as the visible label unconditionally, so composed
 buttons (icon + children) rendered the label overlapping their content —
 `< previous month` instead of a chevron, `day N` struck through the day
 digit. Visible content is now exactly one of children / icon / label.
+
+## Device-verified: the dirty-cell reset that froze every plugin surface (2026-12-04)
+
+The "settings wedge": after changing a setting in the plugins manager,
+the running calendar never re-rendered again — yet stderr tracing showed
+invocations completing `ok` and changed trees reaching the host broker.
+Three rounds of device instrumentation (invoke lifecycle, then tree-push
+content hashes — after fixing `Hashtbl.hash` sampling only a structure
+prefix) proved the fault was downstream of delivery entirely.
+
+Root cause: the native `plugin_host` dirty signal was re-created on
+every `dirty_signal` call, overwriting the single reference. Opening the
+plugins manager calls it, so the bump path then wrote increments to a
+fresh cell while the sidebar's keyed surfaces stayed subscribed to the
+orphaned one — every plugin surface froze from that point, for tree
+pushes of any kind, until restart. It was never about settings: opening
+the manager alone triggered it. The melange SDK host already used the
+memoized `State_cell` pattern; the native host now shares it.
+
+Diagnostic lessons: (1) when the runtime looks healthy, suspect the
+render/reconciler seam and instrument content, not just control flow;
+(2) verify your instrumentation on known-changing data first — the
+broken hash wasted one full device round-trip producing consistent
+nonsense.

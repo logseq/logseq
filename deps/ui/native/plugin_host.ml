@@ -22,20 +22,20 @@ let getf (o : Js.Json.t) (k : string) : Js.Json.t =
 let jstr o k = Option.value ~default:"" (Js.Json.decodeString (getf o k))
 let jbool o k = Option.value ~default:false (Js.Json.decodeBoolean (getf o k))
 
-let dirty : int Signal.state option ref = ref None
+module Dirty = State_cell.Make (struct
+  type t = int
+  let name = "plugin_host dirty"
+end)
 
+(* one cell per scheduler, memoized: re-creating the cell on every call
+   overwrote the reference, so opening the plugins manager reset it —
+   bumps then wrote to a cell the sidebar never subscribed to, freezing
+   every plugin surface until restart *)
 let dirty_signal (owner : Signal.scheduler) : int Signal.signal =
-  let st = Signal.state owner 0 in
-  dirty := Some st;
-  Signal.value st
+  Signal.value (Dirty.get_or_init owner 0)
 
 let dirty_value (owner : Signal.scheduler) : int Signal.signal =
-  match !dirty with
-  | Some st -> Signal.value st
-  | None ->
-      let st = Signal.state owner 0 in
-      dirty := Some st;
-      Signal.value st
+  dirty_signal owner
 let toolbar_items () : ui_item list = []
 let has_installed_plugins () = false
 let diagnostic_plugins () : (string * string) list = []
@@ -64,7 +64,7 @@ let meth _o method_ _args : Js.Json.t = invalid_arg (unavailable method_)
 let installed : Js.Json.t Js.Dict.t = Js.Dict.empty ()
 
 let bump () =
-  match !dirty with
+  match !(Dirty.st) with
   | Some s -> Runtime.signal_set s (Runtime.signal_get s + 1)
   | None -> ()
 
