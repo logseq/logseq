@@ -782,6 +782,9 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
                  (* Captured Favorites complete through PointerUp. *)
                  if recent then go_page (d.Lui_protocol.modifiers land 2 <> 0))
           (box ~style_class:"sidebar-page-navigation" ~pointer_capture:(not recent)
+            ~data_attrs:
+              [ ("data-lp-ref", lp_ref)
+              ; ("data-lp-recent", if recent then "1" else "0") ]
             ~on_pointer_down:drag_down ~on_pointer_move:drag_move
             ~on_pointer_up:drag_up ~on_pointer_cancel:drag_cancel
             [ row ~cross:`center ~main:`space_between
