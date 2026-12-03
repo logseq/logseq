@@ -175,6 +175,11 @@ let required_capabilities = function
   | Set_ui_tree _ -> [Editor_command]
   | Register_settings_schema _ -> []
   | Get_settings | Update_setting _ -> []
+  (* Navigation that can materialize a page is a write: main-pane journal
+     and title routes create the target on the fly, so a plugin with no
+     write authority must not reach them. Sidebar intents stay read-only
+     — their path is lookup-only and never persists anything. *)
+  | Navigate (Navigate_journal _) | Navigate (Navigate_page (Page_name _)) -> [Graph_write]
   | Navigate _ | Open_sidebar _ -> []
   | Get_host_info -> []
 
