@@ -4479,6 +4479,58 @@ let () =
       edge_scroll_timer := Host.set_timeout (fun () -> edge_scroll_timer_fire generation) 16
     end
   in
+  (* PhotoSwipe pan: while the zoomed lightbox scroll view is mounted
+     (it only exists at zoom > 1x), a primary drag moves the image with
+     the pointer. At 1x the scroll node is absent, so arming is
+     impossible and the gesture stays inert — matching PhotoSwipe. *)
+  let lb_pan_scroll = ref 0 in
+  let lb_pan_start = ref (0., 0.) in
+  let lb_pan_last = ref (0., 0.) in
+  let lb_pan_engaged = ref false in
+  let observe_lightbox_pan input =
+    match input with
+    | Input.Button_down (x, y, Input.Left, _, _) ->
+        lb_pan_scroll := 0;
+        (match Lui_store.find_identifier store Asset_dom.lightbox_scroll_id with
+         | Some scroll ->
+             (* PhotoSwipe pans from anywhere in the zoomed viewport, not
+                just the image, so arm on viewport containment instead of
+                the hit chain — interactive flags of intermediate
+                containers do not matter here. *)
+             let r = Rects.get rects scroll in
+             let px = x *. !scale_cell and py = y *. !scale_cell in
+             if px >= r.Lui_scene.x && px < r.Lui_scene.x +. r.Lui_scene.w
+                && py >= r.Lui_scene.y && py < r.Lui_scene.y +. r.Lui_scene.h
+             then begin
+               lb_pan_scroll := scroll;
+               lb_pan_start := (x, y);
+               lb_pan_last := (x, y);
+               lb_pan_engaged := false
+             end
+         | None -> ())
+    | Input.Move (x, y) when !lb_pan_scroll <> 0 ->
+        let start_x, start_y = !lb_pan_start in
+        if not !lb_pan_engaged
+           && (abs_float (x -. start_x) > 4. || abs_float (y -. start_y) > 4.)
+        then lb_pan_engaged := true;
+        if !lb_pan_engaged && Lui_store.mem store !lb_pan_scroll then begin
+          let last_x, last_y = !lb_pan_last in
+          let dx = (x -. last_x) *. !scale_cell and dy = (y -. last_y) *. !scale_cell in
+          if dx <> 0. || dy <> 0. then begin
+            (* Dragging right/down moves the image with the pointer, so
+               the scroll offset decreases by the drag delta. *)
+            apply_actions
+              (Ui.scroll_by ~axis:Ui.X ui store !lb_pan_scroll (-. dx));
+            apply_actions
+              (Ui.scroll_by ui store !lb_pan_scroll (-. dy));
+            Host_interaction.prepare_paint ui host
+          end
+        end;
+        lb_pan_last := (x, y)
+    | Input.Button_up (_, _, Input.Left, _) ->
+        lb_pan_scroll := 0
+    | _ -> ()
+  in
   let observe_edge_scroll input =
     match input with
     | Input.Button_down (x, y, Input.Left, _, _) ->
@@ -5048,7 +5100,13 @@ let () =
           | _ -> false
         in
         (match input with
-         | Some input -> note_input ~timestamp_ns:event.timestamp_ns input
+         | Some input ->
+           note_input ~timestamp_ns:event.timestamp_ns input;
+           (* Pan observing must precede the consume/component gates: a
+              lightbox press is legitimately consumed by overlay or
+              component input handling, but the gesture still needs the
+              button stream to arm and release. *)
+           observe_lightbox_pan input
          | None -> ());
         (match input with
          | Some (Input.Resize (w, h)) when backing_changed || (w, h) <> !window_size ->
