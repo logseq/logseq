@@ -145,7 +145,7 @@ let add_new_properties env title_prefix =
                 E2e_assert.is_visible env ".ls-property-dialog"
               in
               let* () = Keyboard.enter env in
-              Keyboard.esc env
+              Util.double_esc env
           | "Checkbox" | "URL" -> Js.Promise.resolve ()
           | "Node" ->
               let* () =
@@ -155,7 +155,7 @@ let add_new_properties env title_prefix =
                 (* the value picker's search field sits in a focus-trapped
                    popover; *:focus can resolve to the popover div itself
                    under load — fill the field directly *)
-                Pw.fill env ".ui__popover-content input"
+                Pw.fill env ".lui-popup-portal input"
                   (title_prefix ^ "-Node-value")
               in
               Pw.click_l (Util.get_by_text env "New option:" false)
