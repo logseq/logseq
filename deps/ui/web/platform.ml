@@ -322,6 +322,17 @@ let copy_to_clipboard s = ignore (clipboard_write_text s)
 
 external decode_uri : string -> string = "decodeURIComponent"
 
+let legacy_graph_dir_pattern = Js.Re.fromString "[+](?:[+]|3A[+])"
+
+let decode_graph_dir_name name =
+  match Js.Re.exec ~str:name legacy_graph_dir_pattern with
+  | Some _ -> None
+  | None ->
+      (try
+         let decoded = decode_uri (String.concat "%" (String.split_on_char '~' name)) in
+         if decoded <> "" && decoded = String.trim decoded then Some decoded else None
+       with _ -> None)
+
 external encode_uri_component : string -> string = "encodeURIComponent"
 
 external new_url : string -> Js.Json.t = "URL" [@@mel.new]
