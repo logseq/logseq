@@ -505,13 +505,24 @@ let plugin_navigation_hook (target : Plugin_protocol.navigation_target) ~in_side
 
 let plugin_host_info () =
   let model = Runtime.model () in
+  let config_string key default =
+    match Wire.get model.Model.graph_config key with
+    | Some (Wire.String value) -> value
+    | _ -> default
+  in
   Json.Object
     [ ( "graph"
       , Json.Object
           [ ( "name"
             , Json.String (Option.value model.Model.repo ~default:"") ) ] )
     ; ( "preferences"
-      , Json.Object [ "dateFormat", Json.String "yyyy-MM-dd" ] )
+      , Json.Object
+          [ ( "dateFormat"
+            , Json.String
+                (config_string "journal/page-title-format" "MMM do, yyyy") )
+          ; ( "themeMode"
+            , Json.String (if model.Model.theme_dark then "dark" else "light") )
+          ] )
     ]
 
 let () =
