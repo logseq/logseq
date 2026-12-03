@@ -9637,6 +9637,7 @@ let () = with_test_entry (fun () ->
           click trigger;
           Views_state.update (Option.get !inst_cell)
             (fun state -> {state with Views_state.selected=Views_state.Sset.empty});refresh ();
+          Host.drain (); refresh ();
           expect "Removing a property trigger leaves a detached active workflow"
             (not (Properties_dialog.is_open ()))) popup)
       ) [1.;2.]);

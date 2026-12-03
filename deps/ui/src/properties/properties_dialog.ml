@@ -58,6 +58,7 @@ let current_sig : dlg_state option Signal.state option ref = ref None
 let open_requests = Ui_effect.request ()
 let open_scope : Signal.scope option ref = ref None
 let pending_open : Signal.scope option ref = ref None
+let live_triggers : (string, int) Hashtbl.t = Hashtbl.create 16
 
 let retire_open () =
   ignore (Ui_effect.issue open_requests);
@@ -824,24 +825,27 @@ let open_dialog ?on_close ?(remove = false) ?(phase = Prop_select) ?anchor targe
    the dialog together with the button row. *)
 let trigger ~key ?margin_left ~remove ~target make_button : t =
  Lui_elements.scoped (fun context ->
+  Hashtbl.replace live_triggers key
+    (1 + Option.value ~default:0 (Hashtbl.find_opt live_triggers key));
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
+    (match Hashtbl.find_opt live_triggers key with
+     | Some count when count > 1 -> Hashtbl.replace live_triggers key (count - 1)
+     | _ -> Hashtbl.remove live_triggers key);
     match !current with
     | Some d when d.d_placement = Trigger key ->
         (* Properties panels refresh asynchronously and can replace the
            trigger while a picker is still in its first flush. The dialog
-           itself is mounted globally, so keep it alive when a connected
-           trigger with the same semantic key reappears; close only when
-           the trigger is genuinely gone (navigation, collapse, removal). *)
+           itself is mounted globally, so keep it alive when a trigger with
+           the same semantic key reappears; close only when no instance
+           survives reconciliation (navigation, collapse, removal). *)
         ignore
           (Ui_services.timers_timeout
              (fun () ->
                match !current with
-               | Some active when active == d -> (
-                   match Ui_services.dom_by_id key with
-                   | Some el when el.Ui_services.connected () -> ()
-                   | _ -> close ())
+               | Some active when active == d ->
+                   if not (Hashtbl.mem live_triggers key) then close ()
                | _ -> ())
-             32)
+             0)
     | _ -> ());
   (button_group ~key ~gap:0 ?margin_left ~background:"transparent"
      ~accessibility_identifier:key
