@@ -1,0 +1,172 @@
+const { execFile, spawn } = require('node:child_process');
+const { constants, accessSync, closeSync, mkdirSync, mkdtempSync,
+  openSync, readFileSync, readdirSync, rmSync } = require('node:fs');
+const { createConnection } = require('node:net');
+const { join, resolve } = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
+const { promisify } = require('node:util');
+
+const runFile = promisify(execFile);
+
+function request({ socketPath }, op, fields) {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection(socketPath);
+    let reply = '';
+    socket.setEncoding('utf8');
+    socket.setTimeout(12_000, () => socket.destroy(new Error(`Native ${op} socket timeout`)));
+    socket.once('connect', () => socket.write(JSON.stringify({ v: 1, op, ...fields }) + '\n'));
+    socket.on('data', chunk => { reply += chunk; });
+    socket.once('error', reject);
+    socket.once('end', () => {
+      try {
+        const response = JSON.parse(reply);
+        if (response.v !== 1 || response.ok !== true) {
+          throw new Error(`Native ${op}: ${JSON.stringify(response.error ?? response)}`);
+        }
+        resolve(response.result);
+      } catch (error) {
+        reject(error);
+      }
+    });
+  });
+}
+
+function observe(child) {
+  const running = { child, status: null };
+  running.done = new Promise(resolve => {
+    const finish = status => {
+      running.status = status;
+      resolve();
+    };
+    child.once('error', error => finish(error.message));
+    child.once('exit', (code, signal) => finish(signal ?? `exit ${code}`));
+  });
+  return running;
+}
+
+async function stop(running, { group = false } = {}) {
+  if (!running?.child.pid) return;
+  function signal(name) {
+    try {
+      if (group) process.kill(-running.child.pid, name);
+      else if (!running.status) running.child.kill(name);
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+    }
+  }
+  signal('SIGTERM');
+  await Promise.race([running.done, delay(2000, undefined, { ref: false })]);
+  // The worker can outlive its host. Keep the final signal scoped to the
+  // detached process group created by this fixture.
+  if (group || !running.status) signal('SIGKILL');
+  await running.done;
+}
+
+async function waitFor(description, deadlineMs, read) {
+  const deadline = performance.now() + deadlineMs;
+  do {
+    const value = await read();
+    if (value) return value;
+    await delay(25);
+  } while (performance.now() < deadline);
+  throw new Error(`Timed out waiting for ${description}`);
+}
+
+async function writeClipboard(fixture, text) {
+  await stop(fixture.clipboard);
+  // Protocol v1 injects Ctrl+V through SDL. A foreground X11 selection
+  // owner supplies the clipboard contents until the host requests them.
+  const clipboard = observe(spawn('xclip', ['-selection', 'clipboard', '-quiet', '-in'],
+    { stdio: ['pipe', 'ignore', 'ignore'] }));
+  fixture.clipboard = clipboard;
+  clipboard.child.stdin.on('error', () => {}); // Report an early child exit below.
+  clipboard.child.stdin.end(text, 'utf8');
+  await waitFor('X11 clipboard ownership', 2500, async () => {
+    if (clipboard.status) throw new Error(`xclip: ${clipboard.status}`);
+    try {
+      const { stdout } = await runFile('xclip', ['-selection', 'clipboard', '-out'],
+        { timeout: 500, encoding: 'utf8' });
+      return stdout === text;
+    } catch {
+      return false;
+    }
+  });
+}
+
+function printLogs(dir) {
+  const paths = [join(dir, 'host.log')];
+  const root = join(dir, 'root');
+  for (const name of readdirSync(root)) {
+    if (name.startsWith('db-worker-') && name.endsWith('.log')) paths.push(join(root, name));
+  }
+  for (const path of paths) {
+    const log = readFileSync(path, 'utf8').trim();
+    if (log) console.error(`${path}:\n${log.slice(-4000)}`);
+  }
+}
+
+async function withHost(run) {
+  if (process.platform !== 'linux' || !process.env.DISPLAY) {
+    throw new Error('The native E2E lane requires Linux and an X11 display (use xvfb-run)');
+  }
+  const hostBin = resolve(process.env.LOGSEQ_NATIVE_HOST_BIN ??
+    'deps/ui/_build/default/ocaml_host/logseq_native.exe');
+  const workerBin = resolve(process.env.LOGSEQ_DB_WORKER_BIN ??
+    'deps/db-worker/_build/default/bin/main.exe');
+  for (const binary of [hostBin, workerBin]) accessSync(binary, constants.X_OK);
+  const dir = mkdtempSync('/tmp/ls-e2e-');
+  const fixture = { socketPath: join(dir, 'control.sock'), clipboard: null };
+  let host;
+  let logFd;
+  try {
+    for (const leaf of ['root', 'graphs', 'state']) mkdirSync(join(dir, leaf), { mode: 0o700 });
+    logFd = openSync(join(dir, 'host.log'), 'w', 0o600);
+    host = observe(spawn(hostBin, [], {
+      detached: true,
+      stdio: ['ignore', logFd, logFd],
+      env: {
+        ...process.env,
+        LOGSEQ_NATIVE_TEST_DIR: dir,
+        LOGSEQ_ROOT_DIR: join(dir, 'root'),
+        LOGSEQ_GRAPHS_DIR: join(dir, 'graphs'),
+        LOGSEQ_UI_STATE_DIR: join(dir, 'state'),
+        LOGSEQ_NAV_STATE: '',
+        LOGSEQ_DB_WORKER_BIN: workerBin,
+        LOGSEQ_NO_LOGIN_DAEMON: '1',
+        SDL_VIDEODRIVER: 'x11',
+        LUI_GPU: 'cpu',
+      },
+    }));
+    closeSync(logFd);
+    logFd = undefined;
+    await waitFor('the native control socket', 15_000, async () => {
+      if (host.status) throw new Error(`Native host: ${host.status}`);
+      try {
+        return await request(fixture, 'state', {});
+      } catch (error) {
+        if (['ENOENT', 'ECONNREFUSED'].includes(error.code)) return false;
+        throw error;
+      }
+    });
+    return await run(fixture);
+  } catch (error) {
+    if (host) {
+      try {
+        printLogs(dir);
+      } catch (logError) {
+        console.error('Could not read native fixture logs:', logError);
+      }
+    }
+    throw error;
+  } finally {
+    if (logFd !== undefined) closeSync(logFd);
+    try {
+      await stop(fixture.clipboard);
+    } finally {
+      await stop(host, { group: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+}
+
+module.exports = { request, withHost, writeClipboard };
