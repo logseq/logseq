@@ -4239,13 +4239,26 @@ typedef struct {
   void *gobject_handle;
   int (*gst_init_check)(void *, void *, LogseqGError **);
   void *(*gst_element_factory_make)(const char *, const char *);
+  void *(*gst_element_get_factory)(void *);
   int (*gst_element_set_state)(void *, int);
   int (*gst_element_query_position)(void *, int, int64_t *);
   int (*gst_element_query_duration)(void *, int, int64_t *);
   int (*gst_element_seek_simple)(void *, int, int, int64_t);
   void *(*gst_element_get_bus)(void *);
+  void *(*gst_element_get_static_pad)(void *, const char *);
+  void *(*gst_parse_bin_from_description)(const char *, int, LogseqGError **);
+  int (*gst_bin_add)(void *, void *);
+  void *(*gst_bin_get_by_name)(void *, const char *);
+  void *(*gst_ghost_pad_get_target)(void *);
+  int (*gst_ghost_pad_set_target)(void *, void *);
+  unsigned long (*gst_pad_add_probe)(void *, int,
+    int (*)(void *, void *, void *), void *, void (*)(void *));
+  void *(*gst_pad_probe_info_get_buffer)(void *);
+  int (*gst_mini_object_is_writable)(const void *);
+  int (*gst_buffer_unset_flags)(void *, unsigned int);
   void (*gst_pipeline_use_clock)(void *, void *);
   void *(*gst_system_clock_obtain)(void);
+  char *(*gst_object_get_name)(void *);
   void (*gst_object_unref)(void *);
   void (*gst_mini_object_unref)(void *);
   void *(*gst_caps_from_string)(const char *);
@@ -4315,13 +4328,25 @@ static int logseq_media_api_load(void) {
 
   LOGSEQ_MEDIA_SYM(logseq_gst.gst_init_check, core, "libgstreamer", "gst_init_check", error, sizeof(error));
   LOGSEQ_MEDIA_SYM(logseq_gst.gst_element_factory_make, core, "libgstreamer", "gst_element_factory_make", error, sizeof(error));
+  LOGSEQ_MEDIA_SYM(logseq_gst.gst_element_get_factory, core, "libgstreamer", "gst_element_get_factory", error, sizeof(error));
   LOGSEQ_MEDIA_SYM(logseq_gst.gst_element_set_state, core, "libgstreamer", "gst_element_set_state", error, sizeof(error));
   LOGSEQ_MEDIA_SYM(logseq_gst.gst_element_query_position, core, "libgstreamer", "gst_element_query_position", error, sizeof(error));
   LOGSEQ_MEDIA_SYM(logseq_gst.gst_element_query_duration, core, "libgstreamer", "gst_element_query_duration", error, sizeof(error));
   LOGSEQ_MEDIA_SYM(logseq_gst.gst_element_seek_simple, core, "libgstreamer", "gst_element_seek_simple", error, sizeof(error));
   LOGSEQ_MEDIA_SYM(logseq_gst.gst_element_get_bus, core, "libgstreamer", "gst_element_get_bus", error, sizeof(error));
+  LOGSEQ_MEDIA_SYM(logseq_gst.gst_element_get_static_pad, core, "libgstreamer", "gst_element_get_static_pad", error, sizeof(error));
+  LOGSEQ_MEDIA_SYM(logseq_gst.gst_parse_bin_from_description, core, "libgstreamer", "gst_parse_bin_from_description", error, sizeof(error));
+  LOGSEQ_MEDIA_SYM(logseq_gst.gst_bin_add, core, "libgstreamer", "gst_bin_add", error, sizeof(error));
+  LOGSEQ_MEDIA_SYM(logseq_gst.gst_bin_get_by_name, core, "libgstreamer", "gst_bin_get_by_name", error, sizeof(error));
+  LOGSEQ_MEDIA_SYM(logseq_gst.gst_ghost_pad_get_target, core, "libgstreamer", "gst_ghost_pad_get_target", error, sizeof(error));
+  LOGSEQ_MEDIA_SYM(logseq_gst.gst_ghost_pad_set_target, core, "libgstreamer", "gst_ghost_pad_set_target", error, sizeof(error));
+  LOGSEQ_MEDIA_SYM(logseq_gst.gst_pad_add_probe, core, "libgstreamer", "gst_pad_add_probe", error, sizeof(error));
+  LOGSEQ_MEDIA_SYM(logseq_gst.gst_pad_probe_info_get_buffer, core, "libgstreamer", "gst_pad_probe_info_get_buffer", error, sizeof(error));
+  LOGSEQ_MEDIA_SYM(logseq_gst.gst_mini_object_is_writable, core, "libgstreamer", "gst_mini_object_is_writable", error, sizeof(error));
+  LOGSEQ_MEDIA_SYM(logseq_gst.gst_buffer_unset_flags, core, "libgstreamer", "gst_buffer_unset_flags", error, sizeof(error));
   LOGSEQ_MEDIA_SYM(logseq_gst.gst_pipeline_use_clock, core, "libgstreamer", "gst_pipeline_use_clock", error, sizeof(error));
   LOGSEQ_MEDIA_SYM(logseq_gst.gst_system_clock_obtain, core, "libgstreamer", "gst_system_clock_obtain", error, sizeof(error));
+  LOGSEQ_MEDIA_SYM(logseq_gst.gst_object_get_name, core, "libgstreamer", "gst_object_get_name", error, sizeof(error));
   LOGSEQ_MEDIA_SYM(logseq_gst.gst_object_unref, core, "libgstreamer", "gst_object_unref", error, sizeof(error));
   LOGSEQ_MEDIA_SYM(logseq_gst.gst_mini_object_unref, core, "libgstreamer", "gst_mini_object_unref", error, sizeof(error));
   LOGSEQ_MEDIA_SYM(logseq_gst.gst_caps_from_string, core, "libgstreamer", "gst_caps_from_string", error, sizeof(error));
@@ -4472,6 +4497,107 @@ static int logseq_media_new_preroll(void *sink, void *userdata) {
   return 0;
 }
 
+static int logseq_media_write_gap_samples(void *pad, void *info, void *data) {
+  (void)pad;
+  (void)data;
+  enum { LOGSEQ_GST_BUFFER_FLAG_GAP = 1 << 11, LOGSEQ_GST_PAD_PROBE_OK = 1 };
+  /* With sync disabled, GstAudioBaseSink skips GAP buffers. Write the
+     silence from audiorate into the Pulse stream as ordinary samples. */
+  void *buffer = logseq_gst.gst_pad_probe_info_get_buffer(info);
+  if (buffer && logseq_gst.gst_mini_object_is_writable(buffer))
+    logseq_gst.gst_buffer_unset_flags(buffer, LOGSEQ_GST_BUFFER_FLAG_GAP);
+  return LOGSEQ_GST_PAD_PROBE_OK;
+}
+
+static int logseq_media_route_audio_filter(void *filter, void *timeline) {
+  void *input = logseq_gst.gst_element_get_static_pad(filter, "sink");
+  void *output = logseq_gst.gst_element_get_static_pad(filter, "src");
+  void *timeline_input = logseq_gst.gst_element_get_static_pad(timeline, "sink");
+  void *timeline_output = logseq_gst.gst_element_get_static_pad(timeline, "src");
+  void *previous_input = input ? logseq_gst.gst_ghost_pad_get_target(input) : NULL;
+  void *previous_output = output ? logseq_gst.gst_ghost_pad_get_target(output) : NULL;
+  int routed = 0;
+  if (previous_input && previous_output && timeline_input && timeline_output) {
+    routed = logseq_gst.gst_ghost_pad_set_target(input, timeline_input)
+      && logseq_gst.gst_ghost_pad_set_target(output, timeline_output);
+    if (!routed) {
+      logseq_gst.gst_ghost_pad_set_target(input, previous_input);
+      logseq_gst.gst_ghost_pad_set_target(output, previous_output);
+    }
+  }
+  if (input) logseq_gst.gst_object_unref(input);
+  if (output) logseq_gst.gst_object_unref(output);
+  if (timeline_input) logseq_gst.gst_object_unref(timeline_input);
+  if (timeline_output) logseq_gst.gst_object_unref(timeline_output);
+  if (previous_input) logseq_gst.gst_object_unref(previous_input);
+  if (previous_output) logseq_gst.gst_object_unref(previous_output);
+  return routed;
+}
+
+static void logseq_media_configure_video_audio(void *pipeline, void *element,
+    void *data) {
+  (void)data;
+  void *factory = logseq_gst.gst_element_get_factory(element);
+  if (!factory) return;
+  char *name = logseq_gst.gst_object_get_name(factory);
+  int is_pulse = name && strcmp(name, "pulsesink") == 0;
+  logseq_gst.g_free(name);
+  if (!is_pulse) return;
+
+  /* Playbin skips its audio filter for encoded passthrough. */
+  void *filter = logseq_gst.gst_bin_get_by_name(pipeline, "logseq-video-audio-filter");
+  if (!filter) return;
+  /* After a flushing seek, Pulse's clock can be ahead of its ring buffer.
+     Feed it a continuous PCM timeline instead of slaving its clock to the
+     video's system clock. Keep the sink's usual preroll. */
+  void *timeline = logseq_gst.gst_bin_get_by_name(filter, "pulse-timeline");
+  if (timeline) {
+    if (logseq_media_route_audio_filter(filter, timeline))
+      logseq_gst.g_object_set(element, "sync", 0, NULL);
+    logseq_gst.gst_object_unref(timeline);
+  }
+  logseq_gst.gst_object_unref(filter);
+}
+
+static void logseq_media_install_video_audio_filter(void *pipeline) {
+  enum { LOGSEQ_GST_PAD_PROBE_TYPE_BUFFER = 1 << 4 };
+  LogseqGError *error = NULL;
+  /* Normalize edit-list segment times before audiorate fills their gaps. */
+  void *timeline = logseq_gst.gst_parse_bin_from_description(
+    "identity single-segment=true ! audiorate name=fill", 1, &error);
+  if (error) {
+    logseq_gst.g_error_free(error);
+    if (timeline) logseq_gst.gst_object_unref(timeline);
+    return;
+  }
+  if (!timeline) return;
+  void *fill = logseq_gst.gst_bin_get_by_name(timeline, "fill");
+  void *output = fill ? logseq_gst.gst_element_get_static_pad(fill, "src") : NULL;
+  if (fill) logseq_gst.gst_object_unref(fill);
+  unsigned long probe = 0;
+  if (output) {
+    probe = logseq_gst.gst_pad_add_probe(output, LOGSEQ_GST_PAD_PROBE_TYPE_BUFFER,
+      logseq_media_write_gap_samples, NULL, NULL);
+    logseq_gst.gst_object_unref(output);
+  }
+  void *filter = probe
+    ? logseq_gst.gst_parse_bin_from_description("identity", 1, NULL) : NULL;
+  if (!filter) {
+    logseq_gst.gst_object_unref(timeline);
+    return;
+  }
+  logseq_gst.g_object_set(timeline, "name", "pulse-timeline", NULL);
+  if (!logseq_gst.gst_bin_add(filter, timeline)) {
+    logseq_gst.gst_object_unref(filter);
+    return;
+  }
+  logseq_gst.g_object_set(filter, "name", "logseq-video-audio-filter", NULL);
+  /* Playbin owns the filter. It passes samples through until Pulse is selected. */
+  logseq_gst.g_object_set(pipeline, "audio-filter", filter, NULL);
+  logseq_gst.g_signal_connect_data(pipeline, "element-setup",
+    (void *)logseq_media_configure_video_audio, NULL, NULL, 0);
+}
+
 static void logseq_media_poll(LogseqMediaPlayer *player) {
   if (!player->used) return;
   if (player->bus) {
@@ -4595,6 +4721,7 @@ CAMLprim value logseq_native_media_open(value source_v, value video_v) {
       /* use_clock takes its own reference; release ours */
       logseq_gst.gst_pipeline_use_clock(player->pipeline, clock);
       logseq_gst.gst_object_unref(clock);
+      logseq_media_install_video_audio_filter(player->pipeline);
     }
   }
   int state_result = logseq_gst.gst_element_set_state(player->pipeline,
