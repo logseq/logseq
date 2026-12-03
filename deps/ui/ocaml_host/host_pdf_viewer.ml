@@ -21,7 +21,6 @@ type attrs = {
   can_register : bool;
   highlight_mode : bool;
   area_mode : bool;
-  colored : bool;
   dashed : bool;
   automenu : bool;
   last_color : string;
@@ -95,7 +94,6 @@ type viewer_state = {
   mutable drag : drag option;
   mutable menu : menu option;
   mutable selection : text_selection option;
-  mutable settings_open : bool;
   key : string * string;
   document : Host_pdf.retained option;
   mutable page_request : int;
@@ -187,7 +185,6 @@ let attrs_of store id =
             can_register = bool_string (string_member json "can_register");
             highlight_mode = can_annotate && bool_string (string_member json "hl_mode");
             area_mode = can_annotate && bool_string (string_member json "area_mode");
-            colored = bool_string (string_member json "colored");
             dashed = bool_string (string_member json "dashed");
             automenu = bool_string (string_member json "automenu");
             last_color =
@@ -259,8 +256,7 @@ let state_for id attrs =
         state.page_request <- attrs.page_request;
         jump_to_page state attrs.page;
         state.drag <- None;
-        state.menu <- None;
-        state.settings_open <- false
+        state.menu <- None
       end;
       state
   | old ->
@@ -272,7 +268,7 @@ let state_for id attrs =
       let state =
         { anchor_page = min attrs.page page_count; scroll_x = 0.; scroll_y = 0.;
           keyboard_scroll_focus = None;
-          drag = None; menu = None; selection = None; settings_open = false; key; page_count;
+          drag = None; menu = None; selection = None; key; page_count;
           document; shortcut_keys = Keymap_data.chord ();
           page_request = attrs.page_request; scroll_page = None; page_sizes = Hashtbl.create 16;
           rendered_scale = 0.; pending_scale = None; last_jump = None;
@@ -1001,154 +997,6 @@ let menu_ops ctx node_id frame attrs menu fg alpha =
        (List.mapi (fun index item -> (index, item)) (menu_actions menu))
 
 
-let theme_names = [ "light"; "warm"; "dark" ]
-let flag_names = [ "dashed"; "colored"; "automenu" ]
-
-let settings_frame ctx attrs frame =
-  let s = ctx.Lui_paint.scale in
-  let w = 260. *. s in
-  rect (frame.x +. frame.w -. w -. (10. *. s))
-    (frame.y +. toolbar_height ctx attrs frame.w +. (4. *. s)) w (175. *. s)
-
-let theme_picker_rect ctx outer =
-  rect (outer.x +. (10. *. ctx.Lui_paint.scale)) (outer.y +. (12. *. ctx.Lui_paint.scale))
-    (outer.w -. (20. *. ctx.Lui_paint.scale)) (30. *. ctx.Lui_paint.scale)
-
-let theme_circle_rect ctx outer index =
-  let picker = theme_picker_rect ctx outer in
-  let s = ctx.Lui_paint.scale in
-  let diameter = 30. *. s in
-  let center = picker.x +. (picker.w *. (float index +. 0.5) /. 3.) in
-  rect (center -. (diameter /. 2.)) (picker.y +. ((picker.h -. diameter) /. 2.)) diameter diameter
-
-let settings_flag_rect ctx outer index =
-  let s = ctx.Lui_paint.scale in
-  let h = if index = 2 then 34. else 22. in
-  rect (outer.x +. (10. *. s)) (outer.y +. (56. *. s) +. (float index *. 25. *. s))
-    (outer.w -. (20. *. s)) (h *. s)
-
-let settings_metadata_rect ctx outer =
-  let s = ctx.Lui_paint.scale in
-  rect (outer.x +. 10. *. s) (outer.y +. 141. *. s)
-    (outer.w -. 20. *. s) (26. *. s)
-
-let settings_hit ctx attrs frame x y =
-  let outer = settings_frame ctx attrs frame in
-  if inside outer x y then
-    let picker = theme_picker_rect ctx outer in
-    if inside picker x y then
-      let index = min 2 (max 0 (int_of_float (((x -. picker.x) /. picker.w) *. 3.))) in
-      Some ("theme:" ^ List.nth theme_names index)
-    else
-      let rec find index = function
-        | [] -> Some (if inside (settings_metadata_rect ctx outer) x y then "metadata" else "inside")
-        | name :: rest ->
-            if inside (settings_flag_rect ctx outer index) x y then Some ("flag:" ^ name)
-            else find (index + 1) rest
-      in
-      find 0 flag_names
-  else None
-
-let switch_ops ctx r on alpha =
-  let s = ctx.Lui_paint.scale in
-  let h = Float.min (16. *. s) (r.h -. (4. *. s)) in
-  let w = 30. *. s in
-  let x = r.x +. r.w -. w in
-  let y = r.y +. ((r.h -. h) /. 2.) in
-  let track = if on then color 59 130 246 220 else color 120 120 128 90 in
-  let knob_x = if on then x +. w -. h +. (2. *. s) else x +. (2. *. s) in
-  [ rounded_fill track (h /. 2.) (rect x y w h) alpha;
-    rounded_fill (color 255 255 255 245) ((h -. (4. *. s)) /. 2.) (rect knob_x (y +. (2. *. s)) (h -. (4. *. s)) (h -. (4. *. s))) alpha ]
-
-let utf8_length s =
-  let count = ref 0 in
-  String.iter (fun c -> if Char.code c land 0xc0 <> 0x80 then incr count) s;
-  !count
-
-let wrap_balanced_label value =
-  let total = utf8_length value in
-  if total <= 30 then value
-  else begin
-    let best = ref None in
-    let best_distance = ref max_int in
-    let seen = ref 0 in
-    String.iteri
-      (fun index c ->
-        if Char.code c land 0xc0 <> 0x80 then begin
-          if c = ' ' then begin
-            let distance = abs ((2 * !seen) - total) in
-            if !seen > 0 && distance < !best_distance then begin
-              best := Some index;
-              best_distance := distance
-            end
-          end;
-          incr seen
-        end)
-      value;
-    match !best with
-    | Some space ->
-        String.sub value 0 space ^ "\n"
-        ^ String.sub value (space + 1) (String.length value - space - 1)
-    | None -> value
-  end
-
-let settings_ops ctx node_id frame attrs fg alpha =
-  let dark = Theme_vars.current_dark () in
-  let outer = settings_frame ctx attrs frame in
-  let bg = if dark then color 39 39 42 245 else color 255 255 255 245 in
-  let line = if dark then color 82 82 91 160 else color 199 199 199 180 in
-  let popup_fg = if dark then color 228 228 231 255 else color 63 63 70 255 in
-  let theme_ops =
-    List.concat
-      (List.mapi
-         (fun index theme ->
-           let r = theme_circle_rect ctx outer index in
-           let swatch =
-             match theme with
-             | "warm" -> color 249 239 219 255
-             | "dark" -> color 10 66 81 255
-             | _ -> color 255 255 255 255
-           in
-           let check_color = if theme = "dark" then color 255 255 255 255 else popup_fg in
-           rounded_fill line (r.w /. 2.) r alpha
-           :: rounded_fill swatch ((r.w -. 2.) /. 2.)
-                (rect (r.x +. 1.) (r.y +. 1.) (r.w -. 2.) (r.h -. 2.)) alpha
-           :: if attrs.theme = theme then label_ops ctx node_id r "✓" check_color alpha else [])
-         theme_names)
-  in
-  let flag_ops =
-    List.concat
-      (List.mapi
-         (fun index name ->
-           let r = settings_flag_rect ctx outer index in
-           let on =
-             match name with
-             | "dashed" -> attrs.dashed
-             | "colored" -> attrs.colored
-             | _ -> attrs.automenu
-           in
-           let label_r = rect r.x r.y (r.w -. (36. *. ctx.Lui_paint.scale)) r.h in
-           let clip = Push_clip { crect = label_r; cradii = (0., 0., 0., 0.); ccontinuous = false } in
-           let label =
-             let value = label_of attrs name name in
-             if name = "automenu" then wrap_balanced_label value else value
-           in
-           [ clip ]
-           @ label_ops ctx node_id label_r label popup_fg alpha
-           @ [ Pop_clip ]
-           @ switch_ops ctx r on alpha)
-         flag_names)
-  in
-  solid_fill line outer alpha
-  :: rounded_fill bg (8. *. ctx.Lui_paint.scale)
-       (rect (outer.x +. 1.) (outer.y +. 1.) (outer.w -. 2.) (outer.h -. 2.)) alpha
-  :: theme_ops @ flag_ops
-  @ (let row = settings_metadata_rect ctx outer in
-     let label = rect row.x row.y (row.w -. row.h) row.h in
-     let icon = rect (row.x +. row.w -. row.h) row.y row.h row.h in
-     label_ops ctx node_id label (label_of attrs "metadata" "Document metadata") popup_fg alpha
-     @ icon_ops icon "metadata" popup_fg alpha)
-
 let string_matches source index needle =
   let length = String.length source and width = String.length needle in
   if index + width > length then false
@@ -1843,6 +1691,7 @@ let apply_command store id attrs state =
            state.last_command <- Some serial;
            (match List.assoc_opt "action" fields with
             | Some (`String "clear") -> clear_search state
+            | Some (`String "metadata") -> open_metadata store id attrs
             | Some (`String "find") when attrs.panel = "search" ->
                 let query = string_member (`Assoc fields) "query" in
                 let match_case = List.assoc_opt "case" fields = Some (`Bool true) in
@@ -2013,7 +1862,6 @@ let paint ~repaint ctx store node frame =
          | Some menu when menu.node = id ->
              menu_ops ctx id frame attrs menu fg alpha
          | _ -> [])
-        @ if state.settings_open then settings_ops ctx id frame attrs fg alpha else []
       in
       let before = !image_cache_clock in
       let page_ops = List.concat_map page_ops pages in
@@ -2372,10 +2220,10 @@ let toggle_panel ?return_focus id attrs ctx frame panel =
   emit_fields id attrs "pdf-panel"
     ([ "name", `String panel; "bookmarks", `List bookmarks ] @ focus @ panel_bounds_fields bounds)
 
-let is_panel_trigger = function "search" | "outline" -> true | _ -> false
+let is_panel_trigger = function "search" | "outline" | "settings" -> true | _ -> false
 
 let run_toolbar_action ?return_focus id attrs state ctx frame geom = function
-  | ("search" | "outline") as panel -> toggle_panel ?return_focus id attrs ctx frame panel
+  | name when is_panel_trigger name -> toggle_panel ?return_focus id attrs ctx frame name
   | ("zoom-in" | "zoom-out") as name ->
       let delta = if name = "zoom-in" then 1.1 else 1. /. 1.1 in
       let current = zoom_attrs state attrs in
@@ -2396,7 +2244,6 @@ let activate_toolbar_action ~repaint store ~scale ~frame ~node_id:id ~instance ~
       if attrs.panel <> "" && not (is_panel_trigger name) then
         emit_fields id attrs "pdf-panel-outside" [];
       if Option.is_some state.menu then state.menu <- None
-      else if state.settings_open then state.settings_open <- false
       else begin
         let ctx = pdf_context scale frame in
         run_toolbar_action ~return_focus:trigger id attrs state ctx frame
@@ -2515,24 +2362,24 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
           in
           scroll_document id attrs state geom ~dx vertical;
           Some ())
-  | Lui_window.Input.Key_down (Lui_window.Input.Escape, _, false) when in_panel ->
+  | Lui_window.Input.Key_down (Lui_window.Input.Escape, _, false) ->
       handle (fun id attrs ->
-        emit_fields id attrs "pdf-panel-escape" [];
-        Some ())
+        if in_panel || attrs.panel = "settings" then begin
+          emit_fields id attrs "pdf-panel-escape" [];
+          Some ()
+        end else
+          let state = Hashtbl.find states id in
+          if state.selection = None && state.menu = None then None
+          else begin
+            state.selection <- None;
+            state.menu <- None;
+            Some ()
+          end)
   | Lui_window.Input.Key_down (Lui_window.Input.Return, mods, false)
     when in_finder && mods.shift && not (mods.ctrl || mods.alt || mods.meta) ->
       handle (fun id attrs ->
         emit_fields id attrs "pdf-find-previous" [];
         Some ())
-  | Lui_window.Input.Key_down (Lui_window.Input.Escape, _, false) ->
-      handle (fun id _ ->
-        let state = Hashtbl.find states id in
-        if state.selection = None && state.menu = None then None
-        else begin
-          state.selection <- None;
-          state.menu <- None;
-          Some ()
-        end)
   | Lui_window.Input.Key_down (Lui_window.Input.Other scancode, mods, false)
     when Lui_window.Input.char_of_scancode scancode = Some 'c'
          && not (mods.shift || mods.alt)
@@ -2580,7 +2427,11 @@ let handle_input store ~scale ~rect_of ~hit_path input =
   | Lui_window.Input.Button_down (x, y, Lui_window.Input.Left, _, mods) -> (
       let dx = x *. scale and dy = y *. scale in
       let path = hit_path ~x:dx ~y:dy in
-      if not (List.exists (panel_identifier store) path) then
+      let in_panel id = panel_identifier store id
+        || Lui_store.string_prop store id "accessibility-identifier"
+           = Some (Pdf.toolbar_action_identifier "settings")
+      in
+      if not (List.exists in_panel path) then
         ignore (current_viewer store (fun id attrs ->
           if attrs.panel = "" then None else
           let frame = rect_of id in
@@ -2689,12 +2540,8 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                      in
                      if menu_handled then ()
                      else
-                       let hl_hit =
-                         if not state.settings_open then
-                           Option.bind (page_at state attrs geom dx dy)
-                             (fun (number, page) -> highlight_at attrs number page dx dy)
-                         else None
-                       in
+                       let hl_hit = Option.bind (page_at state attrs geom dx dy)
+                         (fun (number, page) -> highlight_at attrs number page dx dy) in
                        match hl_hit with
                        | Some hl_id ->
                            state.menu <-
@@ -2702,31 +2549,9 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                                { node = id; hl_id; copy_text = highlight_text attrs hl_id;
                                  pending_text = None; pending_area = None; menu_x = dx; menu_y = dy }
                        | None ->
-                       if state.settings_open then (
-                         match settings_hit host_ctx attrs frame dx dy with
-                         | Some action ->
-                             (match String.split_on_char ':' action with
-                              | [ "theme"; value ] ->
-                                  emit store id "pdf-flag" [ "\"name\":\"theme\""; "\"value\":\"" ^ value ^ "\"" ]
-                              | [ "flag"; name ] ->
-                                  let current =
-                                    match name with
-                                    | "dashed" -> attrs.dashed
-                                    | "colored" -> attrs.colored
-                                    | _ -> attrs.automenu
-                                  in
-                                  emit store id "pdf-flag"
-                                    [ "\"name\":\"" ^ name ^ "\""; "\"value\":\"" ^ (if current then "false" else "true") ^ "\"" ]
-                              | [ "metadata" ] ->
-                                  state.settings_open <- false;
-                                  open_metadata store id attrs
-                              | _ -> ())
-                         | None -> state.settings_open <- false)
-                       else
                        let hit = hit_button host_ctx attrs frame dx dy in
                        match hit with
                        | Some ("close", _) -> emit store id "pdf-close" []
-                       | Some ("settings", _) -> state.settings_open <- not state.settings_open
                        | Some (action, _) when List.mem_assoc action Pdf.toolbar_actions ->
                            run_toolbar_action id raw_attrs state host_ctx frame geom action
                        | Some ("annots", _) -> emit store id "pdf-annots" []
