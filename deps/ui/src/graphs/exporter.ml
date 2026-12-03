@@ -195,29 +195,36 @@ let export_markdown () =
     | Some _ -> invalid_arg "Invalid export/bullet-indentation in graph config"
   in
   let* w =
-    Runtime.invoke2 "thread-api/export-get-all-page->content"
+    Runtime.invoke2 "thread-api/export-get-all-markdown-files"
       (Wire.String (repo ()))
       (Wire.Map [Wire.kw "export-bullet-indentation", Wire.String indentation])
   in
   match w with
   | Wire.Array pairs ->
+      let strip_leading_slashes name =
+        let n = String.length name in
+        let rec first i = if i < n && name.[i] = '/' then first (i + 1) else i in
+        let i = first 0 in
+        String.sub name i (n - i)
+      in
+      let zip_base = Printf.sprintf "%s_markdown_%d" (short_repo ()) (secs ()) in
       let files =
         List.filter_map
           (fun p ->
             match p with
             | Wire.Array [ Wire.String name; Wire.String content ]
             | Wire.List [ Wire.String name; Wire.String content ] ->
-                Some (name ^ ".md", Platform.encode_utf8_bytes content)
-            | Wire.Array [ Wire.Nil; Wire.String content ] ->
-                Some ("page.md", Platform.encode_utf8_bytes content)
+                if String.trim content = "" then None
+                else
+                  Some
+                    ( zip_base ^ "/" ^ strip_leading_slashes name
+                    , Platform.encode_utf8_bytes content )
             | _ -> None)
           pairs
       in
       let z = Zip.build files in
       Ui_services.files_download_binary
-        ~filename:
-          (Printf.sprintf "%s_markdown_%d.zip" (short_repo ())
-             (secs ()))
+        ~filename:(zip_base ^ ".zip")
         ~mime:"application/zip" z;
       Js.Promise.resolve ()
   | _ -> Js.Promise.resolve ()
