@@ -48,6 +48,33 @@ let parse_event line =
   if String.trim line = "" then None
   else try Json_util.object_of_json_string line with _ -> None
 
+let stream_lines ~on_line ~on_oversized =
+  let line = Buffer.create 4096 in
+  let discarding = ref false in
+  let finish_line () =
+    if not !discarding && Buffer.length line > 0 then on_line (Buffer.contents line);
+    Buffer.clear line;
+    discarding := false
+  in
+  let rec consume chunk start =
+    let length = String.length chunk in
+    if start < length then (
+      let newline = String.index_from_opt chunk start '\n' in
+      let count = Option.value newline ~default:length - start in
+      if not !discarding then (
+        if count > 4_000_000 - Buffer.length line then (
+          Buffer.reset line;
+          discarding := true;
+          on_oversized ())
+        else Buffer.add_substring line chunk start count);
+      match newline with
+      | None -> ()
+      | Some stop ->
+          finish_line ();
+          consume chunk (stop + 1))
+  in
+  ((fun chunk -> consume chunk 0), finish_line)
+
 let string_array object_ key =
   let decode value = Option.get (Js.Json.decodeString value) |> String.trim in
   Json_util.field object_ key |> Option.get |> Js.Json.decodeArray |> Option.get
@@ -80,16 +107,18 @@ let run ~workspace ~session ~on_session ~outline ~memory =
     @ [ "-" ]
   in
   let started = ref None in
-  let line = ref "" in
-  let on_stdout chunk =
-    if !started = None then (
-      let lines = String.split_on_char '\n' (!line ^ chunk) |> List.rev in
-      line := List.hd lines;
-      List.rev (List.tl lines)
-      |> List.filter_map parse_event
-      |> List.find_map session_id
-      |> Option.iter (fun id -> started := Some id; on_session id))
+  let final_message = ref (Error "Codex did not return a final message") in
+  let on_line line =
+    parse_event line |> Option.iter (fun event ->
+      if !started = None then
+        session_id event |> Option.iter (fun id -> started := Some id; on_session id);
+      message event |> Option.iter (fun text -> final_message := Ok text))
   in
+  let on_oversized () =
+    (* The skipped event could be a newer agent message. *)
+    final_message := Error "Codex returned an oversized event without a subsequent final message"
+  in
+  let on_stdout, finish_stdout = stream_lines ~on_line ~on_oversized in
   Cli_unix.run_process_with_input ~cwd:workspace
     ~input:(prompt ~outline ~memory (Option.is_some session)) ~env:(environment ())
     ~on_stdout (executable ()) (Vec.of_list args)
@@ -98,10 +127,8 @@ let run ~workspace ~session ~on_session ~outline ~memory =
     failwith
       ("Codex exited with status " ^ string_of_int result.status
        ^ (if !started = None then ". Check that Codex CLI is installed and signed in" else ""))
-  else
-    let events =
-      String.split_on_char '\n' result.stdout |> List.filter_map parse_event
-    in
+  else (
+    finish_stdout ();
     let session =
       match (!started, session) with
       | Some id, (None | Some _) when Option.fold ~none:true ~some:(String.equal id) session -> id
@@ -109,9 +136,9 @@ let run ~workspace ~session ~on_session ~outline ~memory =
       | _ -> failwith "Codex returned a different session ID"
     in
     let text =
-      match List.find_map message (List.rev events) with
-      | Some text -> text
-      | None -> failwith "Codex did not return a final message"
+      match !final_message with
+      | Ok text -> text
+      | Error reason -> failwith reason
     in
     let reply, memory = decode_response text in
-    Cli_effect.pure (session, reply, memory)
+    Cli_effect.pure (session, reply, memory))

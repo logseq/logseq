@@ -454,11 +454,11 @@ let run_process_with_input ~cwd ~input ~env ~on_stdout command args =
   let collect stream buffer on_chunk =
     set_encoding stream "utf8";
     on_data stream "data" (fun chunk ->
-        if Buffer.length buffer + String.length chunk > 4_000_000 then (
-          record_failure (Failure "Worker output exceeded its limit");
-          ignore (kill child "SIGKILL"))
-        else (
-          Buffer.add_string buffer chunk;
+        if Option.is_none !failure then (
+          (* Stream every chunk and keep only a diagnostic excerpt. *)
+          let remaining = 65_536 - Buffer.length buffer in
+          if remaining > 0 then
+            Buffer.add_substring buffer chunk 0 (min remaining (String.length chunk));
           try on_chunk chunk with exn ->
             record_failure exn;
             ignore (kill child "SIGKILL")))
