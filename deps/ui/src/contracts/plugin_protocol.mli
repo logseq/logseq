@@ -47,6 +47,12 @@ type navigation_target =
   | Navigate_page of identity
   | Navigate_block of identity
   | Navigate_journal of string
+type bullet_threading_config =
+  { threading_enabled : bool
+  ; threading_width : float option
+  ; threading_color : string option
+  }
+
 type request =
   | Get_editing_context
   | Get_plugin_info
@@ -75,6 +81,7 @@ type request =
   | Register_surface of surface_descriptor
   | Set_ui_tree of string * Json.t
   | Set_surface_visible of string * bool
+  | Set_bullet_threading of bullet_threading_config
   | Register_settings_schema of settings_entry list
   | Get_settings
   | Update_setting of string * Json.t

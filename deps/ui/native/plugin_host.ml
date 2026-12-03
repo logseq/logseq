@@ -86,6 +86,23 @@ let close_popup () =
        | None -> ())
 
 
+module Bullet_threading = State_cell.Make (struct
+  type t = Plugin_protocol.bullet_threading_config
+  let name = "plugin bullet threading"
+end)
+
+let default_threading_config : Plugin_protocol.bullet_threading_config =
+  { threading_enabled = false; threading_width = None; threading_color = None }
+
+let bullet_threading_value owner =
+  Signal.value (Bullet_threading.get_or_init owner default_threading_config)
+
+let () =
+  Plugin_broker.bullet_threading_hook := (fun config ->
+    match !(Bullet_threading.st) with
+    | None -> ()
+    | Some cell -> Runtime.signal_set cell config; bump ())
+
 let () = Plugin_broker.surface_change_hook := bump
 
 let () =

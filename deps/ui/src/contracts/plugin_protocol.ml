@@ -63,6 +63,12 @@ type navigation_target =
   | Navigate_journal of string
 type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed
 
+type bullet_threading_config =
+  { threading_enabled : bool
+  ; threading_width : float option
+  ; threading_color : string option
+  }
+
 type request =
   | Get_editing_context
   | Get_plugin_info
@@ -91,6 +97,7 @@ type request =
   | Register_surface of surface_descriptor
   | Set_ui_tree of string * Json.t
   | Set_surface_visible of string * bool
+  | Set_bullet_threading of bullet_threading_config
   | Register_settings_schema of settings_entry list
   | Get_settings
   | Update_setting of string * Json.t
@@ -769,6 +776,21 @@ let decode_request ~operation value =
       Ok (Set_ui_tree (key, tree))
   | 46, Json.Array [|Json.String key; Json.Bool visible|] when valid_surface_key key ->
       Ok (Set_surface_visible (key, visible))
+  | 47, Json.Array [|config|] ->
+      (match config with
+       | Json.Object fields ->
+           let field name = List.assoc_opt name fields in
+           let enabled = match field "enabled" with
+             | Some (Json.Bool value) -> value
+             | _ -> true in
+           let width = match field "width" with
+             | Some (Json.Number value) -> Some value
+             | _ -> None in
+           let color = match field "color" with
+             | Some (Json.String value) when String.length value <= 64 -> Some value
+             | _ -> None in
+           Ok (Set_bullet_threading { threading_enabled = enabled; threading_width = width; threading_color = color })
+       | _ -> Error Invalid_request)
   | 38, Json.Array [|Json.Array entries|] when Array.length entries <= 64 ->
       let rec loop index acc =
         if index = Array.length entries then Ok (Register_settings_schema (List.rev acc))
@@ -785,7 +807,7 @@ let decode_request ~operation value =
       Ok (if operation = 41 then Navigate target else Open_sidebar target)
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
      | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
-     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46), _ -> Error Invalid_request
+     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46 | 47), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function

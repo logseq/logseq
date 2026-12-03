@@ -1032,6 +1032,18 @@ export const logseq = surface({
     return info
   },
   Editor: surface({
+    /* semantic editor decoration: bullet threading visuals are rendered
+       by the host outliner; the plugin only supplies configuration.
+       Width in px, color any CSS color — both optional, host theme
+       defaults apply when omitted. */
+    async setBulletThreading(config: { enabled?: boolean; width?: number; color?: string }): Promise<void> {
+      if (config === null || typeof config !== 'object') failure('Invalid_request')
+      await call((host) => host.setBulletThreading({
+        enabled: config.enabled !== false,
+        width: typeof config.width === 'number' ? config.width : undefined,
+        color: typeof config.color === 'string' ? config.color : undefined,
+      }))
+    },
     insertBatchBlock(
       value: Identity,
       batch: PortableBatchBlock | ReadonlyArray<PortableBatchBlock>,

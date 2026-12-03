@@ -60,6 +60,9 @@ let create () = { identity = ref () }
    the shared layer cannot depend on the host signal system, so the host
    registers a bump here *)
 let surface_change_hook = ref (fun () -> ())
+let bullet_threading_hook : (Plugin_protocol.bullet_threading_config -> unit) ref =
+  ref (fun _ -> ())
+
 let surface_visibility_hook : (Plugin_protocol.plugin_id -> string -> bool -> unit) ref =
   ref (fun _ _ _ -> ())
 
@@ -193,7 +196,7 @@ let required_capabilities = function
   | Subscribe_event _ -> []
   | Allocate_callback _ -> []
   | Register_surface _ -> [Editor_command]
-  | Set_ui_tree _ | Set_surface_visible _ -> [Editor_command]
+  | Set_ui_tree _ | Set_surface_visible _ | Set_bullet_threading _ -> [Editor_command]
   | Register_settings_schema _ -> []
   | Get_settings | Update_setting _ -> []
   (* Navigation that can materialize a page is a write: main-pane journal
@@ -327,6 +330,9 @@ let service t invocation request =
            Ok Ui_tree_updated
          end
          else Error Invalid_request)
+  | Set_bullet_threading config ->
+      !bullet_threading_hook config;
+      Ui_task.resolve (Ok Ui_tree_updated)
   | Register_settings_schema schema ->
       let session = invocation.session in
       let result =
@@ -403,7 +409,7 @@ let service t invocation request =
           | Allocate_callback _ | Register_surface _ | Set_ui_tree _
           | Register_settings_schema _ | Get_settings | Update_setting _
           | Navigate _ | Open_sidebar _ | Get_host_info | Register_chrome _
-           | Subscribe_event _ | Set_surface_visible _ -> assert false
+           | Subscribe_event _ | Set_surface_visible _ | Set_bullet_threading _ -> assert false
 
 let dispatch t session invocation request =
   match check t session invocation with

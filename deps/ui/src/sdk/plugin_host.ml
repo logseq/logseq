@@ -154,6 +154,9 @@ end)
 
 let popup_visible_value owner = Signal.value (Popup_visible.get_or_init owner None)
 let close_popup () = ()
+let bullet_threading_value owner =
+  Signal.constant owner
+    { Plugin_protocol.threading_enabled = false; threading_width = None; threading_color = None }
 let popup_anchor_target (_ : string) (_ : string option) = None
 
 let dirty_signal owner = Dirty.get_or_init owner 0

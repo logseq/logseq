@@ -72,6 +72,7 @@ val get_page_linked_references : t -> session -> invocation -> Plugin_protocol.i
 val accept_program : t -> session -> invocation -> Plugin_protocol.program ->
   (Plugin_protocol.program, Plugin_protocol.error) result
 val surface_change_hook : (unit -> unit) ref
+val bullet_threading_hook : (Plugin_protocol.bullet_threading_config -> unit) ref
 val surface_visibility_hook : (Plugin_protocol.plugin_id -> string -> bool -> unit) ref
 val settings_event_hook : (Plugin_protocol.plugin_id -> unit) ref
 val settings_load_hook : (Plugin_protocol.plugin_id -> (string * Json.t) list) ref

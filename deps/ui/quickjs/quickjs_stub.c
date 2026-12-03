@@ -615,6 +615,7 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
         {"useSettingsSchema", 38, 1}, {"getSettings", 39, 0}, {"updateSetting", 40, 2},
         {"navigate", 41, 1}, {"openInSidebar", 42, 1}, {"getHostInfo", 43, 0},
         {"registerChrome", 44, 2}, {"setSurfaceVisible", 46, 2},
+        {"setBulletThreading", 47, 1},
         {"subscribeEvent", 45, 2}
     };
     if (JS_IsException(host)) bridge->error = RESOURCE;

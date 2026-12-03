@@ -16,6 +16,25 @@ let guides ~library (row : P.block_row) =
     (0, []) (List.rev row.ancestors) in
   List.rev reversed
 
+let threading_active_chain projection editing =
+  (* uuids on the path from the root to the editing block — the active
+     thread. Rows scan once per projection/editing change; the cutoff
+     below keeps repaint traffic bounded to actual chain changes. *)
+  match editing with
+  | None -> []
+  | Some (e : Editor_state.editing) ->
+      let rec scan = function
+        | [] -> []
+        | P.Block row :: rest ->
+            (match row.block.Model.block_uuid with
+             | Some uuid when uuid = e.uuid && row.scope = e.scope ->
+                 List.filter_map (fun a -> a.P.ancestor_block.Model.block_uuid) row.ancestors
+                 @ [uuid]
+             | _ -> scan rest)
+        | _ :: rest -> scan rest
+      in
+      scan (P.rows projection)
+
 let block_of_row = function
   | P.Block block -> block
   | _ -> invalid_arg "Projected row changed its semantic kind"
@@ -141,6 +160,9 @@ let block_row ~state ~library ~source : t =
       (fun row selection -> selection_inset (block_of_row row) selection)
       source (S.selection_sig ())))) in
   let native_controls = Ui_services.env_native_block_controls () in
+  let threading =
+    own (Signal.cutoff (fun (a : Plugin_protocol.bullet_threading_config) b ->
+      a = b) (own (Plugin_host.bullet_threading_value ctx.Lui_ui.ui_scheduler))) in
   let guide_props =
     [ Ui_components.Prop.position `absolute
     ; Ui_components.Prop.inset_top 0.
@@ -169,6 +191,12 @@ let block_row ~state ~library ~source : t =
         else {block with block_ref_count=count})
         block_source (Signal.value count)) in
   let projection = state.Outline_viewport_state.projection in
+  let active_chain =
+    own (Signal.cutoff (fun a b -> a = b)
+      (own (Signal.map2 (fun projection editing ->
+        threading_active_chain projection editing)
+        projection (S.editing_sig ())))) in
+
   let route = (Signal.get state.Outline_viewport_state.model).Model.route in
   let embed_page_title row projection =
     let row = block_of_row row in
@@ -220,9 +248,24 @@ let block_row ~state ~library ~source : t =
                         ~value:(reactive (fun guide ->
                           let size = Tree.bullet_size ~library guide.ancestor.ancestor_block in
                           1.5 +. float_of_int size /. 2. -. float_of_int (size / 2)) guide)
-                        (box ~key:"guide-line" ~width:1
-                          ~style_class:"block-children-indent-guide"
-                          ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" []))
+                        (Ui_parts.int_prop Lui_protocol.WidthValue
+                          ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
+                            if config.threading_enabled then
+                              max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
+                            else 1) threading)
+                          (Ui_parts.string_prop Lui_protocol.BackgroundValue
+                            ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain ->
+                              let own_uuid = (block_of_row (Signal.get source)).block.Model.block_uuid in
+                              let active = config.threading_enabled
+                                && (match own_uuid with Some u -> List.mem u chain | None -> false) in
+                              if active then
+                                Option.value config.threading_color
+                                  ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
+                              else "var(--lx-gray-04-alpha, var(--ls-guideline-color))")
+                              threading active_chain)
+                            (box ~key:"guide-line" ~width:1
+                              ~style_class:"block-children-indent-guide"
+                              ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" []))))
                   ; Ui_components.with_props rail_props
                       (box ~key:"guide-rail" ~width:4 ?corner_radius:rail_radius
                         ~style_class:"block-children-left-border"

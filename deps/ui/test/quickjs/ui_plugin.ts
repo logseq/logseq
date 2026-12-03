@@ -37,7 +37,7 @@ void logseq.ready(async () => {
   })
   const count = logseq.state(0)
   const text = logseq.state('')
-  await logseq.UI.panel({ key: 'main', title: 'UI probe' }, async () => {
+  logseq.UI.panel({ key: 'main', title: 'UI probe' }, async () => {
     const settings = await logseq.Settings.all()
     return ui.column({ gap: 8 }, [
       ui.text(
@@ -90,4 +90,5 @@ void logseq.ready(async () => {
       }),
     ])
   })
+  await logseq.Editor.setBulletThreading({ enabled: true, width: 2, color: '#ff8800' })
 })
