@@ -796,6 +796,15 @@ let () =
               in
               Js.Promise.resolve ())
         in
+        (* Multi-block paste can produce more than one local transaction.
+           Waiting only for the first remote echo lets later paste datoms
+           apply after the next paste (or the sync trigger), scrambling block
+           order under parallel load. Let the originating page settle before
+           issuing the next paste. *)
+        let* _ =
+          Env.with_page env p1 (fun () ->
+              Util.settled_page_blocks_contents env)
+        in
         paste_n (n - 1)
     in
     let* () = paste_n 5 in
