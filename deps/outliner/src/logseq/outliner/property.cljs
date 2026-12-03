@@ -853,6 +853,10 @@
   [value]
   (= :logseq.property/empty-placeholder (:db/ident value)))
 
+(defn- stored-property-attr?
+  [db eid property-id]
+  (some? (seq (d/datoms db :eavt eid property-id))))
+
 (defn- suppress-default-with-empty-placeholder?
   "Class-declared properties stay on the node. Retracting them would make the
    class default visible again, so keep empty-placeholder as the cleared value."
@@ -880,7 +884,12 @@
           (when-not suppress-default?
             (batch-remove-property! conn [eid] property-id))
 
-          (and default-value (= default-value value))
+          ;; A stored value (the configured default or any other value) is
+          ;; cleared to empty-placeholder so entity lookup does not immediately
+          ;; re-apply :logseq.property/default-value. A later remove of that
+          ;; placeholder retracts the node-owned property.
+          (and default-value
+               (stored-property-attr? @conn (:db/id block) property-id))
           (ldb/transact! conn
                          [{:db/id (:db/id block)
                            property-id :logseq.property/empty-placeholder}]
