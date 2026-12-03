@@ -6429,7 +6429,8 @@ let run_views ~registry ~profile ~finish =
     in
     let pane = mount (fun _ -> Lui_elements.scoped (fun ctx ->
       let query = Signal.state ctx.Lui_ui.ui_scheduler "page" in
-      let search = Cmdk_view.make_sidebar ~services:sidebar_services ~query:(Signal.value query) ctx in
+      let search = Cmdk_view.make_sidebar ~services:sidebar_services
+        ~query:(Signal.value query) ~is_collapsed:(fun () -> false) ctx in
       instance := Some search;
       Cmdk_view.sidebar ~commit_query:(fun query -> committed_query := Some query) search)) in
     let search = Option.get !instance in
