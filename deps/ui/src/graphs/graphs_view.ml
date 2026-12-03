@@ -339,7 +339,7 @@ let view (ms : Model.t Signal.signal) : t =
         session := current;
         if Option.is_some current then ignore (refresh_remote ())
       end)));
-  ignore (refresh_remote ());
+  if not (Graphs_ops.remote_loading ()) then ignore (refresh_remote ());
   Graphs_ops.on_repos_changed :=
     (fun () -> ignore (refresh_remote ()));
   (* own the derived source signals to the view scope: a bare Signal.map

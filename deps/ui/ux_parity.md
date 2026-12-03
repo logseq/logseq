@@ -1956,6 +1956,12 @@ account's cloud graph list, matching master. A mounted macOS host probe
 verified that the icon updates when the list arrives, when switching between
 cloud and local graphs, and when signing out clears the list.
 
+### Cloud graph list after restoring native sign-in
+
+Like master, native desktop loads the account's cloud graph list after
+restoring saved sign-in. The first local graph can open while the list is
+still loading, and the graph switcher and All Graphs use the shared list.
+
 ## 4. Not live-tested
 
 | Surface | Coverage boundary |
