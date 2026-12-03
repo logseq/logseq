@@ -1,5 +1,11 @@
 # Plugin API Migrations
 
+## Demo graph removal
+
+The All Graphs menu updates its Delete local graph action for Demo as the
+local graph list changes. Adding another local graph enables the action, and
+removing the last other local graph disables it, even while the menu is open.
+
 ## Graph Markdown export indentation
 
 Graph Markdown export honors the effective `:export/bullet-indentation`

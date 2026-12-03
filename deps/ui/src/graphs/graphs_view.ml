@@ -90,11 +90,23 @@ let download_in_progress () =
   | Some (Graphs_ops.Downloading _) -> true
   | _ -> false
 
+let local_delete_class = "delete-local-graph-menu-item"
+
+let local_delete_item repo =
+  (local_delete_class, T.t "graph/delete-local-action", false,
+   fun () -> Graphs_ops.ask_delete repo)
+
+let local_delete_signals ctx (ms : Model.t Signal.signal) repo =
+  let disabled = Logseq_el.own ctx (Signal.map (fun model ->
+    not (Graphs_ops.removable_from repo model.Model.repos)) ms) in
+  [local_delete_class, disabled]
+
 (* cljs repo.cljs repo-item row *)
 let graph_row repo (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let transfer = Graphs_ops.transfer_signal ~scheduler:ctx.ui_scheduler in
   let auth = Rtc_flows.auth_signal ctx in
+  let disabled_signals = local_delete_signals ctx ms repo in
   let can_upload model =
     model.Model.repo = Some repo
     && Rtc_flows.logged_in () && Rtc_flows.rtc_group ()
@@ -142,15 +154,12 @@ let graph_row repo (ms : Model.t Signal.signal) : t =
                    fun () ->
                      if can_upload (Runtime.model ()) then Graphs_ops.ask_upload repo) ]
               else [] in
-            Menu_item.dots_menu ~key:("grm-" ^ repo) ~compact:true
+            Menu_item.dots_menu ~key:("grm-" ^ repo) ~compact:true ~disabled_signals
               ([ ( "open-in-another-tab-menu-item"
                  , (open_in_another_tab_label ())
                  , false
                  , fun () -> open_in_another_tab repo )
-               ; ( "delete-local-graph-menu-item"
-                 , (T.t "graph/delete-local-action")
-                 , not (Graphs_ops.removable repo)
-                 , fun () -> Graphs_ops.ask_delete repo )
+               ; local_delete_item repo
                ] @ open_folder_item repo @ sync_item))
             upload_available
         ]
@@ -163,6 +172,7 @@ let remote_row ms (({name; uuid; e2ee; role; ready; _} : Graphs_ops.remote_graph
   let local_repo = Graph.full_graph_name name in
   let has_local_copy model = List.mem local_repo model.Model.repos in
   let local = Logseq_el.own ctx (Signal.map has_local_copy ms) in
+  let disabled_signals = local_delete_signals ctx ms local_repo in
   let transfer = Graphs_ops.transfer_signal ~scheduler:ctx.ui_scheduler in
   let leave_item =
     (* cljs repo.cljs: leave-shared-graph only for a remote graph the
@@ -195,10 +205,7 @@ let remote_row ms (({name; uuid; e2ee; role; ready; _} : Graphs_ops.remote_graph
          , (open_in_another_tab_label ())
          , false
          , fun () -> open_in_another_tab local_repo )
-       ; ( "delete-local-graph-menu-item"
-         , (T.t "graph/delete-local-action")
-         , not (Graphs_ops.removable local_repo)
-         , fun () -> Graphs_ops.ask_delete local_repo )
+       ; local_delete_item local_repo
        ] @ open_folder_item local_repo
      else [])
     @ (if role = "manager" then
@@ -254,7 +261,8 @@ let remote_row ms (({name; uuid; e2ee; role; ready; _} : Graphs_ops.remote_graph
         ]
     ; column ~key:("rrc-" ^ uuid) ~style_class:"controls"
         [ reactive (fun local ->
-            Menu_item.dots_menu ~key:("rrm-" ^ uuid) ~compact:true (items local)) local ]
+            Menu_item.dots_menu ~key:("rrm-" ^ uuid) ~compact:true ~disabled_signals
+              (items local)) local ]
     ]))
 
 let section_heading ~key ~value =
