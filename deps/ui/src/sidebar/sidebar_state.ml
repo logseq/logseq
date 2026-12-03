@@ -1195,6 +1195,20 @@ let favorite_uuids st =
   List.filter_map (fun (p : Model.page) -> p.Model.page_uuid)
     (Runtime.signal_get st.favorites)
 
+(* Drag previews are captured at drag start. Intersect them with the live
+   membership before saving so a concurrent favorite/unfavorite cannot be
+   resurrected or dropped by the reorder write. *)
+let favorite_preview_for_current ~current preview =
+  let current_members = Hashtbl.create (List.length current) in
+  List.iter (fun uuid -> Hashtbl.replace current_members uuid ()) current;
+  let previewed =
+    List.filter (fun uuid -> Hashtbl.mem current_members uuid) preview
+  in
+  let preview_members = Hashtbl.create (List.length previewed) in
+  List.iter (fun uuid -> Hashtbl.replace preview_members uuid ()) previewed;
+  previewed
+  @ List.filter (fun uuid -> not (Hashtbl.mem preview_members uuid)) current
+
 let favorite_drop_at st ~source x y =
   (* Pointer capture makes element-at-point keep returning the dragged row on
      native, so hit-test favorite rows geometrically instead. *)
@@ -1242,9 +1256,12 @@ let finish_favorite_drag st ~repo ~source ~to_end ~commit_preview =
     match drop with
     | Some drop when drop.drop_source = source ->
         let uuids = favorite_uuids st in
+        let preview =
+          favorite_preview_for_current ~current:uuids drop.drop_preview
+        in
         let reordered =
-          if to_end then favorite_order_end ~source drop.drop_preview
-          else if commit_preview then drop.drop_preview
+          if to_end then favorite_order_end ~source preview
+          else if commit_preview then preview
           else uuids
         in
         if reordered <> uuids then begin
