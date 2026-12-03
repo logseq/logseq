@@ -21,16 +21,22 @@ type text_style = {
   mono : bool;
 }
 
+(* Event targets are opaque callback slot references. Ownership is not
+   part of the wire form: a tree arrives from exactly one plugin, so every
+   callback in it belongs to that plugin by construction — the broker
+   re-associates slots with the owning runtime when dispatching events. *)
+type callback_ref = int
+
 type node =
   | Text of { content : string; style : text_style }
-  | Button of { label : string; on_press : Plugin_protocol.callback_id; primary : bool }
+  | Button of { label : string; on_press : callback_ref; primary : bool }
   | Text_input of {
       value : string;
       placeholder : string;
-      on_change : Plugin_protocol.callback_id;
-      on_submit : Plugin_protocol.callback_id option;
+      on_change : callback_ref;
+      on_submit : callback_ref option;
     }
-  | Checkbox of { checked : bool; label : string; on_toggle : Plugin_protocol.callback_id }
+  | Checkbox of { checked : bool; label : string; on_toggle : callback_ref }
   | Link of { label : string; url_target : string }
   | Column of { gap : int; padding : int; children : node array }
   | Row of { gap : int; padding : int; children : node array }
@@ -99,18 +105,15 @@ let get_string key obj =
   | Some (Json.String s) when String.length s <= max_string -> Some s
   | _ -> None
 
+let valid_slot slot =
+  slot >= 1. && slot < 1e15 && Float.floor slot = slot
+
 let get_callback key obj =
   match List.assoc_opt key obj with
   | None -> Ok None
   | Some (Json.Object _ as value) -> (
-      (* callback identities cross the bridge as {owner, slot} objects;
-         both fields bounded positive ints *)
-      match Json.get "owner" value, Json.get "slot" value with
-      | Some (Json.Number owner), Some (Json.Number slot)
-        when owner >= 0. && owner < 1e15 -> (
-          match Plugin_protocol.command_callback_id ~owner:(int_of_float owner) ~slot:(int_of_float slot) with
-          | Ok callback -> Ok (Some callback)
-          | Error _ -> Error Invalid_callback)
+      match Json.get "slot" value with
+      | Some (Json.Number slot) when valid_slot slot -> Ok (Some (int_of_float slot))
       | _ -> Error Invalid_callback)
   | Some _ -> Error Invalid_callback
 
@@ -255,3 +258,16 @@ and decode_kind budget depth kind obj =
   | _ -> Error (Unknown_node_type kind)
 
 let decode json = decode_node (ref max_nodes) 0 json
+
+(* every callback slot referenced anywhere in the tree — the broker uses
+   this to validate slots and the host to dispatch events *)
+let rec callbacks node =
+  match node with
+  | Text _ | Divider | Spacer _ | Progress _ | Link _ -> []
+  | Button button -> [ button.on_press ]
+  | Text_input input ->
+      input.on_change :: (match input.on_submit with Some s -> [ s ] | None -> [])
+  | Checkbox checkbox -> [ checkbox.on_toggle ]
+  | Column column -> List.concat_map callbacks (Array.to_list column.children)
+  | Row row -> List.concat_map callbacks (Array.to_list row.children)
+  | Scroll scroll -> callbacks scroll.child

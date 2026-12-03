@@ -22,7 +22,7 @@ dune_in() (
 dune_in "$worker" build --build-dir="$worker/_build/quickjs-sdk" bin/main.exe
 dune_in "$ui" build --build-dir="$ui/_build/quickjs-sdk" \
   native/logseq_ui_native.cmxa js_app test/quickjs/sdk_read_probe.exe \
-  test/quickjs/sdk_command_probe.exe test/quickjs/package_probe.exe
+  test/quickjs/sdk_command_probe.exe test/quickjs/package_probe.exe test/quickjs/ui_probe.exe
 dune_in "$ui" runtest --build-dir="$ui/_build/quickjs-sdk" test/quickjs
 pnpm --dir "$root/libs" run build:quickjs \
   --env "plugin=$ui/test/quickjs/read_plugin.ts" --env "output=$run/plugin.mjs"
@@ -40,6 +40,16 @@ env -i HOME="$HOME" PATH="$prefix/bin:$PATH" \
   LOGSEQ_UI_STATE_DIR="$run/command-ui" LOGSEQ_NO_LOGIN_DAEMON=1 \
   LOGSEQ_DB_WORKER_BIN="$worker/_build/quickjs-sdk/default/bin/main.exe" \
   "$ui/_build/quickjs-sdk/default/test/quickjs/sdk_command_probe.exe" "$run/command.mjs"
+
+pnpm --dir "$root/libs" run build:quickjs \
+  --env "plugin=$ui/test/quickjs/ui_plugin.ts" --env "output=$run/ui.mjs"
+mkdir -p "$run/ui-state"
+touch "$run/ui-state/.quickjs-sdk-probe"
+env -i HOME="$HOME" PATH="$prefix/bin:$PATH" \
+  LOGSEQ_ROOT_DIR="$run/ui-state" LOGSEQ_GRAPHS_DIR="$run/ui-graphs" \
+  LOGSEQ_UI_STATE_DIR="$run/ui-ui" LOGSEQ_NO_LOGIN_DAEMON=1 \
+  LOGSEQ_DB_WORKER_BIN="$worker/_build/quickjs-sdk/default/bin/main.exe" \
+  "$ui/_build/quickjs-sdk/default/test/quickjs/ui_probe.exe" "$run/ui.mjs"
 
 pnpm --dir "$root/libs" run build:quickjs \
   --env "plugin=$ui/test/quickjs/lifecycle_plugin.ts" --env "output=$run/lifecycle.mjs"

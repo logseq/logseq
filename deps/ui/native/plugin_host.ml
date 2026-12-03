@@ -341,3 +341,41 @@ let invoke_command ?writes handle services reads =
               if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin;
               resolve result; Ui_task.resolve ()))
             (fun error -> unload_command_plugin plugin; reject error; Ui_task.resolve ())))
+
+type portable_surface = {
+  surface_id : string;
+  surface_descriptor : Plugin_protocol.surface_descriptor;
+  surface_tree : Plugin_ui.node option;
+}
+
+let portable_surfaces () =
+  Hashtbl.fold (fun id slot result ->
+    match !slot with
+    | Some plugin when Plugin_runner.current plugin.runner ->
+        List.map (fun (surface_descriptor, surface_tree) ->
+          { surface_id = id; surface_descriptor; surface_tree })
+          (Plugin_runner.surfaces plugin.runner) @ result
+    | Some _ | None -> result) command_plugins []
+
+let surface_instance id =
+  match Hashtbl.find_opt command_plugins id with
+  | Some slot -> (
+      match !slot with
+      | Some plugin when Plugin_runner.current plugin.runner -> Some plugin
+      | Some _ | None -> None)
+  | None -> None
+
+let invoke_surface_event ?writes ~id ~slot ~args services reads =
+  match surface_instance id with
+  | None -> Ui_task.resolve (Error Plugin_protocol.Cancelled)
+  | Some plugin ->
+      let invocation = Plugin_runner.invoke_event ?writes plugin.runner ~slot ~args services reads in
+      Ui_task.create ~cancel:(fun () ->
+        Ui_task.cancel invocation;
+        if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin)
+        (fun ~resolve ~reject ->
+          ignore (Ui_task.catch
+            (Ui_task.bind invocation (fun result ->
+              if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin;
+              resolve result; Ui_task.resolve ()))
+            (fun error -> unload_command_plugin plugin; reject error; Ui_task.resolve ())))

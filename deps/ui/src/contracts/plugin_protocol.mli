@@ -35,6 +35,8 @@ type mutation =
   | Rename_page of identity * string
   | Delete_page of identity
 type log_level = Log_debug | Log_info | Log_warn | Log_error
+type surface_kind = Panel
+type surface_descriptor
 type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write
 type request =
   | Get_editing_context
@@ -60,6 +62,9 @@ type request =
   | Datascript_query of query
   | Log of log_level * string
   | Register_editor_command of command_descriptor * callback_id
+  | Allocate_callback of callback_id
+  | Register_surface of surface_descriptor
+  | Set_ui_tree of string * Json.t
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list
@@ -74,6 +79,9 @@ type reply =
   | Page_properties of Json.t
   | Logged
   | Editor_command_registered
+  | Callback_allocated of int
+  | Surface_registered
+  | Ui_tree_updated
   | Properties of Json.t
   | Mutation_applied
   | Block_created of string
@@ -109,6 +117,10 @@ val command_handle : id:plugin_id -> generation:int -> command_descriptor -> com
 val command_plugin : command_handle -> plugin_id
 val command_generation : command_handle -> int
 val command_metadata : command_handle -> command_descriptor
+val valid_surface_key : string -> bool
+val surface_descriptor : Json.t -> (surface_descriptor, error) result
+val surface_key : surface_descriptor -> string
+val surface_title : surface_descriptor -> string
 val owns_callback : owner:int -> callback_id -> bool
 val editing_context : block_uuid:string -> text:string -> (editing_context, error) result
 val entity : Json.t -> (entity, error) result

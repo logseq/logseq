@@ -17,6 +17,12 @@
  (libraries logseq_ui_native unix threads.posix))
 
 (executable
+ (name ui_probe)
+ (modules ui_probe)
+ (modes native)
+ (libraries logseq_ui_native unix threads.posix))
+
+(executable
  (name package_probe)
  (modules package_probe)
  (modes native)

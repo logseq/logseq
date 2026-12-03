@@ -17,6 +17,7 @@ static const char *error_names[] = {
     "Cancelled", "Resource_limit", "Runtime_failure"
 };
 #define MAX_CALLS 32
+#define MAX_CALLBACKS 1024
 
 typedef struct {
     int state, id, operation;
@@ -27,7 +28,7 @@ typedef struct Bridge {
     JSRuntime *runtime;
     JSContext *context;
     JSValue handler, result, object_proto, array_proto;
-    JSValue callbacks[MAX_CALLS];
+    JSValue callbacks[MAX_CALLBACKS];
     int callback_count, selected_slot;
     JSClassID object_class, array_class;
     pthread_t owner;
@@ -433,11 +434,12 @@ static JSValue host_request(JSContext *context, JSValueConst this_value, int arg
         return JS_Throw(context, JS_NewString(context, error_names[INVALID]));
     if (!bridge->active || JS_VALUE_GET_INT(data[0]) != bridge->epoch)
         return JS_Throw(context, JS_NewString(context, error_names[CANCELLED]));
+    int callback_arg = operation == 9 ? 1 : operation == 35 ? 0 : -1;
     if (operation == 9 && bridge->selected_slot != 0)
         return JS_Throw(context, JS_NewString(context, error_names[UNSUPPORTED]));
-    if (operation == 9 && !JS_IsFunction(context, argv[1]))
+    if (callback_arg >= 0 && !JS_IsFunction(context, argv[callback_arg]))
         return JS_Throw(context, JS_NewString(context, error_names[INVALID]));
-    if (operation == 9 && bridge->callback_count >= MAX_CALLS)
+    if (callback_arg >= 0 && bridge->callback_count >= MAX_CALLBACKS)
         return JS_Throw(context, JS_NewString(context, error_names[RESOURCE]));
     if (bridge->calls >= MAX_CALLS || bridge->next_request == INT_MAX) {
         bridge->error = RESOURCE;
@@ -449,7 +451,7 @@ static JSValue host_request(JSContext *context, JSValueConst this_value, int arg
     JSValue input = JS_NewArray(context);
     if (JS_IsException(input)) { bridge->error = RESOURCE; return input; }
     for (int i = 0; i < argc; i++) {
-        JSValue argument = operation == 9 && i == 1
+        JSValue argument = callback_arg == i
             ? JS_NewInt32(context, bridge->callback_count + 1) : JS_DupValue(context, argv[i]);
         if (JS_DefinePropertyValueUint32(context, input, i, argument,
                                         JS_PROP_ENUMERABLE) < 0) {
@@ -467,8 +469,8 @@ static JSValue host_request(JSContext *context, JSValueConst this_value, int arg
     }
     bridge->pending[index] = (Pending){1, ++bridge->next_request, operation,
                                       functions[0], functions[1], input};
-    if (operation == 9)
-        bridge->callbacks[bridge->callback_count++] = JS_DupValue(context, argv[1]);
+    if (callback_arg >= 0)
+        bridge->callbacks[bridge->callback_count++] = JS_DupValue(context, argv[callback_arg]);
     bridge->calls++;
     return promise;
 }
@@ -567,8 +569,8 @@ CAMLprim value logseq_quickjs_has_callback(value handle, value slot) {
     CAMLreturn(Val_bool(Int_val(slot) >= 1 && Int_val(slot) <= bridge->callback_count));
 }
 
-CAMLprim value logseq_quickjs_start(value handle, value slot) {
-    CAMLparam2(handle, slot);
+static value start_impl(value handle, value slot, int with_args, value payload) {
+    CAMLparam3(handle, slot, payload);
     Bridge *bridge = owned(handle);
     if (bridge->active || JS_IsUndefined(bridge->handler)) CAMLreturn(Val_int(INVALID + 1));
     int selected = Int_val(slot);
@@ -597,7 +599,8 @@ CAMLprim value logseq_quickjs_start(value handle, value slot) {
         {"getCurrentPageBlocksTree", 27, 0}, {"getSelectedBlocks", 28, 0},
         {"getBlockProperty", 29, 2}, {"getPageProperties", 30, 1},
         {"getTodayPage", 31, 0}, {"getAllPages", 32, 0},
-        {"insertBatchBlock", 33, 3}, {"insertPageBlock", 34, 4}
+        {"insertBatchBlock", 33, 3}, {"insertPageBlock", 34, 4},
+        {"allocateCallback", 35, 1}, {"registerSurface", 36, 1}, {"setUiTree", 37, 2}
     };
     if (JS_IsException(host)) bridge->error = RESOURCE;
     for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]) && bridge->error < 0; i++) {
@@ -611,13 +614,36 @@ CAMLprim value logseq_quickjs_start(value handle, value slot) {
     if (bridge->error < 0) {
         JS_PreventExtensions(bridge->context, host);
         JSValue handler = selected == 0 ? bridge->handler : bridge->callbacks[selected - 1];
-        bridge->result = JS_Call(bridge->context, handler, JS_UNDEFINED, 1, &host);
+        if (with_args) {
+            JSValue arguments[2];
+            arguments[0] = host;
+            arguments[1] = from_json(bridge->context, payload);
+            if (JS_IsException(arguments[1])) bridge->error = RESOURCE;
+            else {
+                bridge->result = JS_Call(bridge->context, handler, JS_UNDEFINED, 2, arguments);
+                JS_FreeValue(bridge->context, arguments[1]);
+            }
+        } else {
+            bridge->result = JS_Call(bridge->context, handler, JS_UNDEFINED, 1, &host);
+        }
         if (JS_IsException(bridge->result)) bridge->error = RUNTIME;
     }
     JS_FreeValue(bridge->context, host);
     leave(bridge, before);
     if (bridge->error >= 0) clear_exception(bridge);
     CAMLreturn(Val_int(bridge->error + 1));
+}
+
+CAMLprim value logseq_quickjs_start(value handle, value slot) {
+    CAMLparam2(handle, slot);
+    value result = start_impl(handle, slot, 0, Val_unit);
+    CAMLreturn(result);
+}
+
+CAMLprim value logseq_quickjs_start_event(value handle, value slot, value payload) {
+    CAMLparam3(handle, slot, payload);
+    value result = start_impl(handle, slot, 1, payload);
+    CAMLreturn(result);
 }
 
 static value failed_event(int error) {

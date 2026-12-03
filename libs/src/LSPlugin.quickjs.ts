@@ -178,7 +178,20 @@ export interface QuickjsHost {
     descriptor: EditorCommandDescriptor,
     handler: (host: QuickjsHost) => Promise<EditorCommandProgram>
   ): Promise<void>
+  allocateCallback(
+    handler: (host: QuickjsHost, args: Data) => Promise<EditorCommandProgram>
+  ): Promise<{ slot: number }>
+  registerSurface(descriptor: UiSurfaceDescriptor): Promise<void>
+  setUiTree(key: string, tree: Data): Promise<void>
 }
+
+export interface UiSurfaceDescriptor {
+  readonly key: string
+  readonly title: string
+}
+
+export type UiEventHandler = (args: Data) => unknown
+export type UiTree = { readonly type: string; readonly [key: string]: unknown }
 
 export class PluginError extends Error {
   constructor(readonly code: ErrorCode) {
@@ -590,6 +603,76 @@ function datascriptQuery<T = Data>(
   ) as Promise<T>
 }
 
+const uiCallbackSlots = new Map<UiEventHandler, Promise<number>>()
+
+function allocateUiCallback(fn: UiEventHandler): Promise<number> {
+  const existing = uiCallbackSlots.get(fn)
+  if (existing) return existing
+  const allocated = call((host) =>
+    host.allocateCallback((current, args) =>
+      withHost(current, async () => {
+        await fn(args == null ? null : args)
+        return []
+      })
+    )
+  ).then((reply) => {
+    if (
+      !reply ||
+      typeof reply !== 'object' ||
+      typeof reply.slot !== 'number' ||
+      !Number.isInteger(reply.slot) ||
+      reply.slot < 1
+    )
+      failure('Invalid_request')
+    return reply.slot
+  })
+  uiCallbackSlots.set(fn, allocated)
+  return allocated
+}
+
+async function serializeUiTree(node: unknown, depth: number): Promise<Data> {
+  if (depth > 64) failure('Resource_limit')
+  if (typeof node === 'function')
+    return { slot: await allocateUiCallback(node as UiEventHandler) }
+  if (node === null || typeof node === 'boolean') return node
+  if (typeof node === 'string') {
+    if (bytes(node) > 65536) failure('Resource_limit')
+    return node
+  }
+  if (typeof node === 'number') {
+    if (!Number.isFinite(node)) failure('Invalid_request')
+    return node
+  }
+  if (Array.isArray(node)) {
+    if (node.length > 512) failure('Resource_limit')
+    const out: Data[] = []
+    for (const item of node) out.push(await serializeUiTree(item, depth + 1))
+    return out
+  }
+  if (typeof node === 'object') {
+    const prototype = Object.getPrototypeOf(node)
+    if (prototype !== Object.prototype && prototype !== null)
+      failure('Invalid_request')
+    const out: { [key: string]: Data } = Object.create(null)
+    for (const key of Object.keys(node as object)) {
+      if (bytes(key) > 128) failure('Resource_limit')
+      out[key] = await serializeUiTree(
+        (node as { [key: string]: unknown })[key],
+        depth + 1
+      )
+    }
+    return out
+  }
+  failure('Invalid_request')
+}
+
+function surfaceKey(value: string): string {
+  if (typeof value !== 'string' || !/^[a-zA-Z0-9_.-]+$/.test(value))
+    failure('Invalid_request')
+  if (bytes(value) > 64) failure('Resource_limit')
+  return value
+}
+
 export const logseq = surface({
   ready,
   get baseInfo(): Readonly<PortablePluginInfo> {
@@ -847,6 +930,32 @@ export const logseq = surface({
   DB: surface({
     q: datascriptQuery,
     datascriptQuery,
+  }),
+  UI: surface({
+    registerPanel(descriptor: UiSurfaceDescriptor): Promise<void> {
+      if (!activating) return Promise.reject(new PluginError('Unsupported'))
+      const copy = data(descriptor)
+      if (
+        !copy ||
+        typeof copy !== 'object' ||
+        Array.isArray(copy) ||
+        Object.keys(copy).length !== 2 ||
+        typeof copy.key !== 'string' ||
+        typeof copy.title !== 'string' ||
+        !/^[a-zA-Z0-9_.-]+$/.test(copy.key) ||
+        !copy.title.length
+      )
+        failure('Invalid_request')
+      if (bytes(copy.key) > 64 || bytes(copy.title) > 128)
+        failure('Resource_limit')
+      const surface = { key: copy.key, title: copy.title }
+      return call((host) => host.registerSurface(surface))
+    },
+    async setTree(key: string, tree: UiTree): Promise<void> {
+      const surface = surfaceKey(key)
+      const serialized = await serializeUiTree(tree, 0)
+      return call((host) => host.setUiTree(surface, serialized))
+    },
   }),
   Commands: surface({
     registerEditorCommand(

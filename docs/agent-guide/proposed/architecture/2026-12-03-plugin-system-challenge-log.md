@@ -49,6 +49,45 @@ Fix: the lifecycle probe builds a real `empty_read_plugin.ts` fixture through
 the same webpack pipeline as shipping plugins. Documented because it means
 dev/test tooling cannot shortcut the bundling step when validating packages.
 
+#### 2026-12-03 Callback slots share the invocation call budget
+
+Symptom: the QuickJS stub sized its callback stash with `MAX_CALLS` (32), the
+same constant that budgets host calls per invocation. UI trees re-allocate a
+slot for every event handler, so a plugin re-rendering a panel with a handful
+of buttons would have exhausted all 32 slots within a few user interactions
+and then failed closed with `resource-limit`. Found while wiring the
+declarative UI event path, before it could bite a real plugin.
+
+Root cause: two unrelated budgets (per-invocation host calls, lifetime event
+handler allocations) shared one constant because the first callback-using
+feature (editor commands) allocates exactly one slot per command.
+
+Fix: split into `MAX_CALLS` (unchanged, per-invocation) and `MAX_CALLBACKS`
+(1024, lifetime slots per runtime), mirrored in the runtime slot validation.
+The SDK additionally deduplicates allocations by function identity so
+re-renders that pass the same handler closure reuse its slot instead of
+leaking — plugins that allocate fresh closures per render can still exhaust
+the table, which is a documented SDK constraint rather than a silent crash.
+
+#### 2026-12-03 LUI vocabulary lookup is compiler-driven
+
+Symptom: the first draft of the plugin surface renderer used constructor
+parameters that do not exist (`scroll ~label`, `spacer ~value`, button
+variant `` `accent ``) because the underlying LUI widget signatures differ
+from what the contract vocabulary names suggest.
+
+Root cause: the plugin UI contract names concepts (scroll region, spacer
+size, primary button) while LUI constructors expose mechanism (grow factors,
+width/height ints, a closed variant type). No type-level correspondence
+exists between the two vocabularies beyond the renderer itself.
+
+Fix: renderer compiles against the real signatures; the mapping is
+intentionally lossy in one direction only (contract concepts never expose
+raw mechanism, so portability is preserved). Noted because every future
+contract vocabulary addition needs the same compile-checked mapping pass,
+and the contract test suite cannot catch a renderer that drops a property
+on the floor — only the per-plugin visual verification can.
+
 ## Alternatives considered
 
 ### Pull request descriptions

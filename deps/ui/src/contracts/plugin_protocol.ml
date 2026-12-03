@@ -35,6 +35,12 @@ type mutation =
   | Rename_page of identity * string
   | Delete_page of identity
 type log_level = Log_debug | Log_info | Log_warn | Log_error
+type surface_kind = Panel
+type surface_descriptor = {
+  surface_key : string;
+  surface_title : string;
+  surface_kind : surface_kind;
+}
 type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write
 type request =
   | Get_editing_context
@@ -60,6 +66,9 @@ type request =
   | Datascript_query of query
   | Log of log_level * string
   | Register_editor_command of command_descriptor * callback_id
+  | Allocate_callback of callback_id
+  | Register_surface of surface_descriptor
+  | Set_ui_tree of string * Json.t
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list
@@ -74,6 +83,9 @@ type reply =
   | Page_properties of Json.t
   | Logged
   | Editor_command_registered
+  | Callback_allocated of int
+  | Surface_registered
+  | Ui_tree_updated
   | Properties of Json.t
   | Mutation_applied
   | Block_created of string
@@ -176,9 +188,30 @@ let plugin_id id =
 
 let callback_id ~owner = { owner; slot = 0 }
 let command_callback_id ~owner ~slot =
-  if slot < 1 || slot > max_calls then Error Invalid_request
+  if slot < 1 || slot > 1024 then Error Invalid_request
   else Ok { owner; slot }
 let callback_slot callback = callback.slot
+let valid_surface_key key =
+  let valid c =
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+    || c = '_' || c = '.' || c = '-'
+  in
+  String.length key >= 1 && String.length key <= 64 && String.for_all valid key
+
+let surface_descriptor value =
+  let* () = validate_value value in
+  match value with
+  | Json.Object _ -> (
+      match Json.get "key" value, Json.get "title" value with
+      | Some (Json.String key), Some (Json.String title)
+        when valid_surface_key key && String.length title >= 1 && String.length title <= 128 ->
+          Ok { surface_key = key; surface_title = title; surface_kind = Panel }
+      | _ -> Error Invalid_request)
+  | _ -> Error Invalid_request
+
+let surface_key descriptor = descriptor.surface_key
+let surface_title descriptor = descriptor.surface_title
+
 let plugin_id_value id = id
 let owns_callback ~owner callback = owner = callback.owner
 
@@ -526,8 +559,13 @@ let decode_request ~operation value =
         | "warn" -> Ok (Log (Log_warn, text))
         | "error" -> Ok (Log (Log_error, text))
         | _ -> Error Invalid_request)
+  | 36, Json.Array [|descriptor|] ->
+      Result.map (fun descriptor -> Register_surface descriptor) (surface_descriptor descriptor)
+  | 37, Json.Array [|Json.String key; tree|] when valid_surface_key key ->
+      Ok (Set_ui_tree (key, tree))
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
-     | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34), _ -> Error Invalid_request
+     | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
+     | 36 | 37), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function
@@ -550,7 +588,9 @@ let reply_value = function
   | Page_linked_references (Some groups) ->
       Json.Array (Array.of_list (List.map (fun (page, blocks) ->
         Json.Array [|page; Json.Array (Array.of_list blocks)|]) groups))
-  | Editing_state None | Block None | Page None | Logged | Editor_command_registered -> Json.Null
+  | Editing_state None | Block None | Page None | Logged | Editor_command_registered
+  | Surface_registered | Ui_tree_updated -> Json.Null
+  | Callback_allocated slot -> Json.Object ["slot", Json.Number (float_of_int slot)]
   | Current_page value | Query_result value | Properties value
   | Property_value value | Page_properties value -> value
   | Entity_list values | Blocks values -> Json.Array (Array.of_list values)

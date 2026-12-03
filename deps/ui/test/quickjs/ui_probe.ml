@@ -1,0 +1,130 @@
+open Plugin_protocol
+
+let check name value = if not value then failwith name
+let success = function Ok value -> value | Error error -> failwith (error_name error)
+let repo = "logseq_db_quickjs_ui_probe"
+let model = ref Model.initial
+
+let spin ready =
+  let deadline = Unix.gettimeofday () +. 20. in
+  let rec loop () =
+    Host.drain ();
+    if not (ready ()) then begin
+      if Unix.gettimeofday () > deadline then failwith "ui probe deadline";
+      Thread.delay 0.001;
+      loop ()
+    end in
+  loop ()
+
+let promise task =
+  spin (fun () -> match task.Js.Promise.state with Js.Promise.Pending -> false | _ -> true);
+  match task.Js.Promise.state with
+  | Js.Promise.Resolved value -> value
+  | Js.Promise.Rejected error -> raise error
+  | Js.Promise.Pending -> assert false
+
+let observe task =
+  let result = ref None in
+  ignore (Ui_task.catch
+    (Ui_task.bind task (fun value -> result := Some (Ok value); Ui_task.resolve ()))
+    (fun error -> result := Some (Error error); Ui_task.resolve ()));
+  result
+
+let await result =
+  spin (fun () -> Option.is_some !result);
+  match Option.get !result with Ok value -> value | Error error -> raise error
+let task pending = await (observe pending)
+
+let source path =
+  let channel = open_in_bin path in
+  Fun.protect ~finally:(fun () -> close_in channel)
+    (fun () -> really_input_string channel (in_channel_length channel))
+
+let rec find_text node =
+  let open Plugin_ui in
+  match node with
+  | Text text -> Some text.content
+  | Column column ->
+      List.filter_map find_text (Array.to_list column.children) |> (fun l -> match l with [] -> None | x :: _ -> Some x)
+  | Row row ->
+      List.filter_map find_text (Array.to_list row.children) |> (fun l -> match l with [] -> None | x :: _ -> Some x)
+  | Scroll scroll -> find_text scroll.child
+  | _ -> None
+
+let run path =
+  check "owned graph root" (Sys.file_exists
+    (Filename.concat (Sys.getenv "LOGSEQ_ROOT_DIR") ".quickjs-sdk-probe"));
+  let owner = Thread.id (Thread.self ()) in
+  Platform.install_ui_services ~paints_caret:true
+    ~assert_owner:(fun () -> check "owner thread" (Thread.id (Thread.self ()) = owner))
+    ~request_flush:(fun () -> ()) ~dom:Ui_dom_native.ops
+    ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
+  Runtime.read_model := (fun () -> !model);
+  let worker = Worker_client.create () in
+  Runtime.worker := Some worker;
+  let invoke name args = promise (Worker_client.invoke worker name args) in
+  ignore (invoke "thread-api/create-or-open-db" [Wire.String repo; Wire.Map []]);
+  model := {Model.initial with repo=Some repo};
+  let scheduler = Signal.scheduler () in
+  let backend = {Lui_protocol.backend_profile=Lui_protocol.profile Lui_protocol.MacOS Lui_protocol.GenericHost;
+    apply_batch=(fun _ -> true)} in
+  let application = Lui_runtime.create scheduler backend in
+  Runtime.app_flush := (fun () -> ignore (Lui_runtime.flush application));
+  Runtime.schedule_flush := (fun callback -> callback ());
+  ignore application;
+  let id = success (plugin_id "ui-probe") in
+  let source = source path in
+  let grants = [Editor_read; Editor_command; Graph_read] in
+  let runner = task (Plugin_host.load_command_plugin ~id ~grants ~source) |> success in
+
+  let surfaces = Plugin_host.portable_surfaces () in
+  check "one surface registered" (List.length surfaces = 1);
+  let surface = List.hd surfaces in
+  check "surface id" (surface.Plugin_host.surface_id = "ui-probe");
+  check "surface key" (Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor = "main");
+  check "surface title" (Plugin_protocol.surface_title surface.Plugin_host.surface_descriptor = "UI probe");
+
+  let tree_of () =
+    match (List.hd (Plugin_host.portable_surfaces ())).Plugin_host.surface_tree with
+    | Some node -> node
+    | None -> failwith "surface has no tree" in
+  let children_of node =
+    match node with
+    | Plugin_ui.Column column -> column.children
+    | _ -> failwith "root is not a column" in
+
+  let initial = tree_of () in
+  check "initial tree renders count zero" (find_text initial = Some "count:0 text:");
+  let children = children_of initial in
+  check "four root children" (Array.length children = 4);
+  let press_slot, input_slot, toggle_slot =
+    match children.(1), children.(2), children.(3) with
+    | Plugin_ui.Button button, Plugin_ui.Text_input input, Plugin_ui.Checkbox checkbox ->
+        button.on_press, input.on_change, checkbox.on_toggle
+    | _ -> failwith "unexpected child kinds" in
+
+  let services, reads = Plugin_read_services.capture ~id in
+  let fire slot args =
+    match task (Plugin_host.invoke_surface_event ~id:"ui-probe" ~slot ~args services reads) with
+    | Ok _ -> ()
+    | Error error -> failwith ("event: " ^ error_name error) in
+
+  fire press_slot Json.Null;
+  check "button press increments" (find_text (tree_of ()) = Some "count:1 text:");
+
+  fire input_slot (Json.Object ["value", Json.String "hi"]);
+  check "input change updates text" (find_text (tree_of ()) = Some "count:1 text:hi");
+
+  fire toggle_slot Json.Null;
+  check "checkbox toggle adds ten" (find_text (tree_of ()) = Some "count:11 text:hi");
+
+  let invalid =
+    task (Plugin_host.invoke_surface_event ~id:"ui-probe" ~slot:99999 ~args:Json.Null services reads) in
+  check "unknown slot rejected" (invalid = Error Invalid_request);
+  check "plugin survives invalid slot" (find_text (tree_of ()) = Some "count:11 text:hi");
+
+  Plugin_host.unload_command_plugin runner;
+  check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);
+  print_endline "ui probe ok"
+
+let () = run Sys.argv.(1)
