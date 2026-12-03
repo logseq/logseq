@@ -165,19 +165,37 @@ let avatar_of ms (usig : Model.rtc_user Signal.signal) : t =
 
 (* ---------- members panel (dialog body) ---------- *)
 
-let member_row ~manager ~uuid (m : member) ~current ~refresh : t =
+let member_email (ms : Model.t Signal.signal) email =
+  let address = text ~as_:`Small ~foreground:"var(--ls-secondary-text-color)" in
+  reactive
+    ~equal:(fun a b -> mask_emails a.Model.graph_config = mask_emails b.Model.graph_config)
+    (fun model ->
+      if mask_emails model.Model.graph_config then
+        Lui_elements.scoped (fun ctx ->
+          let masked = Signal.state ctx.ui_scheduler true in
+          let masked_s = Signal.value masked in
+          let label masked =
+            T.t (if masked then "account/show-email-address" else "account/hide-email-address")
+          in
+          row ~cross:`center ~gap:2
+            [ address ~value:(reactive (fun masked ->
+                if masked then Page_menu.mask_email email else email) masked_s) []
+            ; Ui_parts.string_prop Lui_protocol.AccessibilityLabel
+                ~value:(reactive label masked_s)
+                (Ui_components.icon_button ~variant:`ghost ~size:`icon
+                   ~width:24 ~height:24 ~padding:0
+                   ~label:(label true) ~tooltip:(reactive label masked_s)
+                   ~icon:(reactive (fun masked -> `app (if masked then "eye" else "eye-off")) masked_s)
+                   ~on_press:(fun _ ->
+                     Runtime.signal_set masked (not (Runtime.signal_get masked))) [])
+            ])
+      else address ~value:email [])
+    ms
+
+let member_row ms ~manager ~uuid (m : member) ~current ~refresh : t =
   row ~key:("mr-" ^ m.m_uuid) ~cross:`center ~gap:8
     ([ text ~key:("mrn-" ^ m.m_uuid) ~value:m.m_name [] ]
-    @ (match m.m_email with
-       | Some e ->
-           let shown =
-             if mask_emails (Runtime.model ()).Model.graph_config then Page_menu.mask_email e else e
-           in
-           [ text ~key:("mre-" ^ m.m_uuid) ~as_:`Small
-               ~foreground:"var(--ls-secondary-text-color)"
-               ~value:shown []
-           ]
-       | None -> [])
+    @ Option.to_list (Option.map (member_email ms) m.m_email)
     @ (if m.m_role <> "" then
          [ text ~key:("mrr-" ^ m.m_uuid) ~as_:`Small
              ~foreground:"var(--ls-secondary-text-color)"
@@ -211,7 +229,7 @@ let is_manager members =
   | Some uid ->
       List.exists (fun m -> m.m_uuid = uid && m.m_role = "manager") members
 
-let members_view ~in_settings ~repo ~session : t =
+let members_view ms ~in_settings ~repo ~session : t =
   Lui_elements.scoped (fun ctx ->
     let members_st = Signal.state ctx.ui_scheduler None in
     let status_st = Signal.state ctx.ui_scheduler `Loading in
@@ -285,7 +303,7 @@ let members_view ~in_settings ~repo ~session : t =
       | Some (uuid, members) ->
           let manager = is_manager members in
           column ~gap:4
-            (List.map (fun m -> member_row ~manager ~uuid m ~current ~refresh) members
+            (List.map (fun m -> member_row ms ~manager ~uuid m ~current ~refresh) members
              @ if manager then
                  [ column ~key:"collab-form" ~gap:16 ~margin_top:16
                      [ Ui_components.input ~key:"collab-in" ~style_class:"ui__input"
@@ -332,7 +350,7 @@ let for_current_graph ~in_settings (ms : Model.t Signal.signal) =
       ~equal:(fun (a, auth_a) (b, auth_b) -> a.Model.repo = b.Model.repo && auth_a = auth_b)
       (fun model _ ->
         match model.Model.repo, Rtc_flows.graph_session () with
-        | Some repo, Some session -> members_view ~in_settings ~repo ~session
+        | Some repo, Some session -> members_view ms ~in_settings ~repo ~session
         | _ -> Logseq_el.nothing)
       ms auth)
 

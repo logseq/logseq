@@ -37,6 +37,13 @@ The collaborator avatar's accessible email label now honors the graph's
 `:ui/mask-email?` setting. The label is masked by default and updates when the
 setting changes. For example, `:ui/mask-email? false` exposes the full address.
 
+## Collaborator member email privacy
+
+The Collaborators dialog and settings pane mask member email addresses by
+default. Each member with an email address has a Show or Hide email address
+button. For example, changing `:ui/mask-email?` to `false` shows full addresses
+and removes the buttons. Turning masking back on clears temporary reveals.
+
 ## Collaborator button availability
 
 The header shows the Collaborators button as soon as the worker reports a Sync
