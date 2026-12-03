@@ -59,7 +59,7 @@ let loaded () =
   | Some package -> package.Plugin_packages.loaded <> None
   | None -> false
 
-let run command_source read_source =
+let run command_source read_source url_base =
   check "owned graph root"
     (Sys.file_exists (Filename.concat (Sys.getenv "LOGSEQ_ROOT_DIR") ".quickjs-sdk-probe"));
   let owner = Thread.id (Thread.self ()) in
@@ -175,6 +175,36 @@ let run command_source read_source =
          List.mem_assoc id errors
      | Error _ -> false);
 
+  (* a directory in place of the main module is a load error, never a
+     boot-breaking exception *)
+  (match
+     Plugin_packages.install_files
+       ~manifest_text:
+         {|{"id": "dir-probe", "name": "Dir", "version": "1", "main": "adir.mjs", "capabilities": ["editor-command"]}|}
+       ~main_text:command_source
+   with
+   | Ok id ->
+       let dir = Filename.concat (Plugin_packages.plugins_dir ()) id in
+       Sys.remove (Filename.concat dir "adir.mjs");
+       Unix.mkdir (Filename.concat dir "adir.mjs") 0o755;
+       ignore (Plugin_packages.scan ());
+       let errors = task (Plugin_packages.autoload ()) in
+       check "directory main surfaces as load error" (List.mem_assoc id errors);
+       Plugin_packages.uninstall id
+   | Error _ -> failwith "dir install should succeed");
+
+  (* install_from_url downloads the two package files and hot-loads *)
+  Plugin_packages.uninstall "lifecycle-probe";
+  (match task (Plugin_packages.install_from_url url_base) with
+   | Ok "lifecycle-probe" -> ()
+   | Ok other -> failwith ("url install wrong id: " ^ other)
+   | Error error -> failwith ("url install: " ^ error));
+  check "url install hot-loads" (List.mem "lifecycle-echo" (portable_command_keys ()));
+  check "url bad base fails closed"
+    (match task (Plugin_packages.install_from_url (url_base ^ "/missing")) with
+     | Error _ -> true
+     | Ok _ -> false);
+
   (* uninstall removes files and registrations *)
   Plugin_packages.uninstall "lifecycle-probe";
   Plugin_packages.uninstall "read-probe";
@@ -187,7 +217,7 @@ let run command_source read_source =
 
 let () =
   match Sys.argv with
-  | [| _; command_source; read_source |] -> run command_source read_source
+  | [| _; command_source; read_source; url_base |] -> run command_source read_source url_base
   | _ ->
-      prerr_endline "usage: package_probe <command.mjs> <read.mjs>";
+      prerr_endline "usage: package_probe <command.mjs> <read.mjs> <url-base>";
       exit 2

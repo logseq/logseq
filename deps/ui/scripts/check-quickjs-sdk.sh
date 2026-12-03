@@ -45,11 +45,21 @@ pnpm --dir "$root/libs" run build:quickjs \
   --env "plugin=$ui/test/quickjs/lifecycle_plugin.ts" --env "output=$run/lifecycle.mjs"
 pnpm --dir "$root/libs" run build:quickjs \
   --env "plugin=$ui/test/quickjs/empty_read_plugin.ts" --env "output=$run/empty-read.mjs"
-mkdir -p "$run/package-state"
+mkdir -p "$run/package-state" "$run/www"
 touch "$run/package-state/.quickjs-sdk-probe"
+printf '%s' '{"id": "lifecycle-probe", "name": "Lifecycle probe", "version": "0.0.1", "main": "main.mjs", "capabilities": ["editor-command", "editor-read"]}' > "$run/www/manifest.json"
+cp "$run/lifecycle.mjs" "$run/www/main.mjs"
+port=$((20000 + $$ % 20000))
+python3 -m http.server "$port" --directory "$run/www" >/dev/null 2>&1 &
+www_pid=$!
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  curl -sf -o /dev/null "http://127.0.0.1:$port/manifest.json" && break
+  sleep 0.2
+done
+trap 'rm -rf "$run"; kill $www_pid 2>/dev/null || true' EXIT HUP INT TERM
 env -i HOME="$HOME" PATH="$prefix/bin:$PATH" \
   LOGSEQ_ROOT_DIR="$run/package-state" LOGSEQ_GRAPHS_DIR="$run/package-graphs" \
   LOGSEQ_UI_STATE_DIR="$run/package-ui" LOGSEQ_NO_LOGIN_DAEMON=1 \
   LOGSEQ_DB_WORKER_BIN="$worker/_build/quickjs-sdk/default/bin/main.exe" \
   "$ui/_build/quickjs-sdk/default/test/quickjs/package_probe.exe" \
-  "$run/lifecycle.mjs" "$run/empty-read.mjs"
+  "$run/lifecycle.mjs" "$run/empty-read.mjs" "http://127.0.0.1:$port"
