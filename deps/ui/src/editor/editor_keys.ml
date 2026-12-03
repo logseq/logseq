@@ -1477,8 +1477,6 @@ let local_input_during_split uuid ev =
   | _ -> false
 
 let ignore_pending_insert_key uuid = function
-  | Edit_input.Key ({Edit_model.key = "Enter"; meta = false; ctrl = false; alt = false; shift}, _)
-    when shift = Settings_state.doc_mode_newline () -> A.awaiting_insert ()
   | Edit_input.Key ({Edit_model.key = "Backspace"; meta = false; ctrl = false; alt = false; _}, _)
     when A.awaiting_insert () ->
       (match S.editing () with
@@ -1741,8 +1739,9 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
       | _ -> false)
   then ()
   else
-  (* An unconfirmed insert owns Enter. Backspace from its old sink may
-     still erase buffered typing, but cannot merge the untouched row. *)
+  (* Enter splits are ordered through the optimistic split queue and must
+     not be swallowed. Backspace from an old sink may still erase buffered
+     typing, but cannot merge the untouched row. *)
   if ignore_pending_insert_key uuid ev then ()
   else
   if (match S.editing () with
