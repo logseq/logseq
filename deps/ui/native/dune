@@ -307,6 +307,7 @@
    logseq_ui_native_services
    logseq_ui_shared
    logseq_plugin_quickjs
+   codemirror-ml.unicode
    ocaml-signal
    melange-transit-core
    melange-transit-native

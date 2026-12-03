@@ -23,7 +23,6 @@
  (libraries logseq_native_code_runtime)
  ; Dynlink initializes the embedded libraries in this order.
  (embed_in_plugin_libraries
-   codemirror-ml.unicode
    codemirror-ml.typed_key
    codemirror-ml.state
    codemirror-ml.style-mod
