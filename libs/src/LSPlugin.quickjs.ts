@@ -615,12 +615,16 @@ function datascriptQuery<T = Data>(
   ) as Promise<T>
 }
 
-const uiCallbackSlots = new Map<UiEventHandler, Promise<number>>()
+/* Event handler slots are keyed by tree path + prop name rather than
+   closure identity: reactive view functions produce fresh closures on
+   every run, so identity-keyed allocation would churn slots and defeat
+   in-place updates. The stashed host callback is a stable trampoline
+   that looks up the current handler for its slot key at event time. */
+const uiHandlers = new Map<string, UiEventHandler>()
+const uiSlots = new Map<string, Promise<number>>()
 
 function allocateUiCallback(fn: UiEventHandler): Promise<number> {
-  const existing = uiCallbackSlots.get(fn)
-  if (existing) return existing
-  const allocated = call((host) =>
+  return call((host) =>
     host.allocateCallback((current, args) =>
       withHost(current, async () => {
         await fn(args == null ? null : args)
@@ -638,14 +642,35 @@ function allocateUiCallback(fn: UiEventHandler): Promise<number> {
       failure('Invalid_request')
     return reply.slot
   })
-  uiCallbackSlots.set(fn, allocated)
-  return allocated
 }
 
-async function serializeUiTree(node: unknown, depth: number): Promise<Data> {
+function slotFor(slotKey: string, fn: UiEventHandler): Promise<number> {
+  uiHandlers.set(slotKey, fn)
+  let slot = uiSlots.get(slotKey)
+  if (!slot) {
+    slot = allocateUiCallback((args) => {
+      const current = uiHandlers.get(slotKey)
+      if (current) return current(args) as never
+    })
+    uiSlots.set(slotKey, slot)
+  }
+  return slot
+}
+
+async function serializeUiTree(
+  node: unknown,
+  depth: number,
+  path: string[] = []
+): Promise<Data> {
   if (depth > 64) failure('Resource_limit')
+  if (
+    node !== null &&
+    typeof node === 'object' &&
+    stateRefs.has(node as object)
+  )
+    return serializeUiTree((node as StateRef<unknown>).value, depth, path)
   if (typeof node === 'function')
-    return { slot: await allocateUiCallback(node as UiEventHandler) }
+    return { slot: await slotFor(path.join('/'), node as UiEventHandler) }
   if (node === null || typeof node === 'boolean') return node
   if (typeof node === 'string') {
     if (bytes(node) > 65536) failure('Resource_limit')
@@ -658,7 +683,8 @@ async function serializeUiTree(node: unknown, depth: number): Promise<Data> {
   if (Array.isArray(node)) {
     if (node.length > 512) failure('Resource_limit')
     const out: Data[] = []
-    for (const item of node) out.push(await serializeUiTree(item, depth + 1))
+    for (let index = 0; index < node.length; index++)
+      out.push(await serializeUiTree(node[index], depth + 1, [...path, String(index)]))
     return out
   }
   if (typeof node === 'object') {
@@ -670,12 +696,65 @@ async function serializeUiTree(node: unknown, depth: number): Promise<Data> {
       if (bytes(key) > 128) failure('Resource_limit')
       out[key] = await serializeUiTree(
         (node as { [key: string]: unknown })[key],
-        depth + 1
+        depth + 1,
+        [...path, key]
       )
     }
     return out
   }
   failure('Invalid_request')
+}
+
+/* Reactive authoring layer: plugins declare state refs and bind panels
+   to view functions once; any state write re-runs the affected views
+   and pushes the serialized tree. The wire protocol is unchanged — the
+   host still receives validated static trees. */
+export interface StateRef<T> {
+  value: T
+}
+
+const panelBindings = new Map<string, () => unknown>()
+let renderQueued = false
+
+function scheduleRender(): void {
+  if (renderQueued || panelBindings.size === 0) return
+  renderQueued = true
+  const task = Promise.resolve().then(async () => {
+    renderQueued = false
+    for (const [key, view] of panelBindings) {
+      try {
+        const tree = await serializeUiTree(await view(), 0, [])
+        await call((host) => host.setUiTree(key, tree))
+      } catch (error) {
+        if (error instanceof PluginError && error.code === 'Invalid_request') {
+          // no active invocation — state written outside a host context
+          return
+        }
+        diagnostic('error', [
+          error instanceof Error ? error : String(error),
+        ])
+      }
+    }
+  })
+  track(task)
+}
+
+const stateRefs = new WeakSet<object>()
+
+export function state<T>(initial: T): StateRef<T> {
+  let current = initial
+  const ref = {
+    get value() {
+      return current
+    },
+    set value(next: T) {
+      if (Object.is(next, current)) return
+      current = next
+      scheduleRender()
+    },
+  }
+  stateRefs.add(ref)
+  return ref
 }
 
 function surfaceKey(value: string): string {
@@ -684,6 +763,87 @@ function surfaceKey(value: string): string {
   if (bytes(value) > 64) failure('Resource_limit')
   return value
 }
+
+/* Element constructors: typed factories for the declarative vocabulary.
+   They fail fast on unknown props or wrong types at authoring time,
+   instead of letting malformed trees travel to the host. Props accept
+   StateRef values anywhere — the serializer unwraps them. */
+type UiProps = Record<string, unknown>
+
+function checkedKeys(props: UiProps, allowed: string[], kind: string): void {
+  for (const key of Object.keys(props)) {
+    if (!allowed.includes(key)) failure('Invalid_request')
+  }
+  if (typeof kind !== 'string') failure('Invalid_request')
+}
+
+function frozenNode(kind: string, props: UiProps): UiTree {
+  return Object.freeze({ type: kind, ...props }) as UiTree
+}
+
+export const ui = surface({
+  text(
+    props: string | { content: unknown; size?: unknown; weight?: unknown; color?: unknown; mono?: unknown }
+  ): UiTree {
+    if (typeof props === 'string') return frozenNode('text', { content: props })
+    checkedKeys(props as UiProps, ['content', 'size', 'weight', 'color', 'mono'], 'text')
+    return frozenNode('text', props as UiProps)
+  },
+  button(props: {
+    label: unknown
+    onPress: UiEventHandler
+    primary?: unknown
+  }): UiTree {
+    checkedKeys(props as UiProps, ['label', 'onPress', 'primary'], 'button')
+    if (typeof props.onPress !== 'function') failure('Invalid_request')
+    return frozenNode('button', props as UiProps)
+  },
+  input(props: {
+    value?: unknown
+    placeholder?: unknown
+    onChange: UiEventHandler
+    onSubmit?: UiEventHandler
+  }): UiTree {
+    checkedKeys(props as UiProps, ['value', 'placeholder', 'onChange', 'onSubmit'], 'input')
+    if (typeof props.onChange !== 'function') failure('Invalid_request')
+    return frozenNode('text-input', props as UiProps)
+  },
+  checkbox(props: {
+    checked?: unknown
+    label: unknown
+    onToggle: UiEventHandler
+  }): UiTree {
+    checkedKeys(props as UiProps, ['checked', 'label', 'onToggle'], 'checkbox')
+    if (typeof props.onToggle !== 'function') failure('Invalid_request')
+    return frozenNode('checkbox', props as UiProps)
+  },
+  link(props: { label: unknown; url: unknown }): UiTree {
+    checkedKeys(props as UiProps, ['label', 'url'], 'link')
+    return frozenNode('link', props as UiProps)
+  },
+  column(props: { gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
+    if (Array.isArray(props)) return frozenNode('column', { children: props })
+    checkedKeys(props as UiProps, ['gap', 'padding', 'children'], 'column')
+    return frozenNode('column', { ...(props as UiProps), children: children ?? (props as UiProps).children })
+  },
+  row(props: { gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
+    if (Array.isArray(props)) return frozenNode('row', { children: props })
+    checkedKeys(props as UiProps, ['gap', 'padding', 'children'], 'row')
+    return frozenNode('row', { ...(props as UiProps), children: children ?? (props as UiProps).children })
+  },
+  scroll(child: unknown): UiTree {
+    return frozenNode('scroll', { child })
+  },
+  divider(): UiTree {
+    return frozenNode('divider', {})
+  },
+  spacer(size?: unknown): UiTree {
+    return frozenNode('spacer', size === undefined ? {} : { size })
+  },
+  progress(value: unknown): UiTree {
+    return frozenNode('progress', { value })
+  },
+})
 
 export const logseq = surface({
   ready,
@@ -943,6 +1103,8 @@ export const logseq = surface({
     q: datascriptQuery,
     datascriptQuery,
   }),
+  state,
+  ui,
   useSettingsSchema(entries: readonly SettingSchemaEntry[]): Promise<void> {
     if (!activating) return Promise.reject(new PluginError('Unsupported'))
     if (!Array.isArray(entries) || entries.length > 64) failure('Invalid_request')
@@ -1012,8 +1174,34 @@ export const logseq = surface({
     },
     async setTree(key: string, tree: UiTree): Promise<void> {
       const surface = surfaceKey(key)
-      const serialized = await serializeUiTree(tree, 0)
+      const serialized = await serializeUiTree(tree, 0, [])
       return call((host) => host.setUiTree(surface, serialized))
+    },
+    async panel(
+      descriptor: UiSurfaceDescriptor,
+      view: () => unknown
+    ): Promise<void> {
+      if (typeof view !== 'function') failure('Invalid_request')
+      const copy = data(descriptor)
+      if (
+        !copy ||
+        typeof copy !== 'object' ||
+        Array.isArray(copy) ||
+        Object.keys(copy).length !== 2 ||
+        typeof copy.key !== 'string' ||
+        typeof copy.title !== 'string' ||
+        !/^[a-zA-Z0-9_.-]+$/.test(copy.key) ||
+        !copy.title.length
+      )
+        failure('Invalid_request')
+      if (bytes(copy.key) > 64 || bytes(copy.title) > 128)
+        failure('Resource_limit')
+      const key = copy.key as string
+      const surface = { key, title: copy.title as string }
+      await call((host) => host.registerSurface(surface))
+      panelBindings.set(key, view)
+      const tree = await serializeUiTree(await view(), 0, [])
+      await call((host) => host.setUiTree(key, tree))
     },
   }),
   Commands: surface({
