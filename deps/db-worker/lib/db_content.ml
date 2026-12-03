@@ -191,7 +191,7 @@ let title_ref_replacement id_to_title ~match_ ~groups ~offset:_ ~input:_ =
   | None -> match_
 
 let replace_title_refs_once content id_to_title =
-  Regexp.replace id_or_tag_ref_re
+  Regexp.replace_all id_or_tag_ref_re
     ~f:(title_ref_replacement id_to_title)
     content
 
