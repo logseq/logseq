@@ -18,3 +18,5 @@ let () = shared_test "shared-indent-outdent-nested-structure" Shared_editor.inde
 let () = shared_test "shared-copy-paste-preserves-structure" Shared_editor.copy_paste_preserves_structure
 let () = shared_test "shared-undo-redo-restores-structure" Shared_editor.undo_redo_restores_structure
 let () = shared_test "shared-search-opens-created-page" Shared_editor.search_opens_created_page
+
+let () = shared_test "shared-right-sidebar-toggles-open-state" Shared_editor.right_sidebar_toggles_open_state

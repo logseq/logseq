@@ -98,6 +98,11 @@ let of_env env =
   ; undo = (fun () -> Block.undo env)
   ; redo = (fun () -> Block.redo env)
   ; search_open = (fun text -> Ls_page.goto_page env text)
+  ; toggle_right_sidebar = (fun () -> Pw.click env ".toggle-right-sidebar")
+  ; right_sidebar_open =
+      (fun () ->
+        Pw.eval_js env
+          "(() => { const el = document.querySelector('.cp__right-sidebar'); return !!el && el.classList.contains('open'); })()")
   ; clipboard_write = (fun text -> Util.clipboard_write env text)
   ; wait_ms = (fun ms -> Util.wait_timeout env ms)
   }
