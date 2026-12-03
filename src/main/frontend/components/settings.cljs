@@ -1339,10 +1339,13 @@
           (shui/select-item {:key value :value value} label)))))]))
 
 (hsx/defc personal-access-token-create-form
-  [graph-items pending? set-pending! on-created!]
-  (let [[selected-graph set-selected-graph!] (hooks/use-state nil)
+  [graph-items owner-only? pending? set-pending! on-created!]
+  (let [[graph-choice set-graph-choice!] (hooks/use-state nil)
         [permission set-permission!] (hooks/use-state "both")
         [expiration set-expiration!] (hooks/use-state (default-pat-expiration-date))
+        selected-graph (if (some #(= graph-choice (:value %)) graph-items)
+                         graph-choice
+                         (:value (first graph-items)))
         permission-items [{:value "read" :label (pat-permission-label "read")}
                           {:value "write" :label (pat-permission-label "write")}
                           {:value "both" :label (pat-permission-label "both")}]
@@ -1364,19 +1367,13 @@
                                     :error)
                                    (log/error :db-sync/pat-create-failed {:error error})))
                         (p/finally #(set-pending! false)))))]
-    (hooks/use-effect!
-     (fn []
-       (when (and (nil? selected-graph) (seq graph-items))
-         (set-selected-graph! (:value (first graph-items))))
-       nil)
-     [graph-items selected-graph])
     [:section.flex.flex-col.gap-3
      [:h2.text-base.font-semibold (t :sync.personal-access-token/create-title)]
      (if (seq graph-items)
        [:div.grid.gap-3.md:grid-cols-3
         (personal-access-token-select
          (t :sync.personal-access-token/graph)
-         selected-graph graph-items set-selected-graph!)
+         selected-graph graph-items set-graph-choice!)
         (personal-access-token-select
          (t :sync.personal-access-token/permission)
          permission permission-items set-permission!)
@@ -1388,7 +1385,10 @@
            :min (local-date-str (js/Date.))
            :max (local-date-str (js/Date. (+ (.now js/Date) pat-one-year-ms)))
            :on-change #(set-expiration! (util/evalue %))})]]
-       [:p.text-sm.opacity-70 (t :sync.personal-access-token/no-graphs)])
+       [:p.text-sm.opacity-70
+        (if owner-only?
+          (t :sync.personal-access-token/no-owned-graphs)
+          (t :sync.personal-access-token/no-graphs))])
      (shui/button
       {:class "self-start"
        :disabled (or pending? (empty? graph-items) (not form-valid?))
@@ -1416,12 +1416,15 @@
        (ui/icon "copy" {:size 16}))]]))
 
 (hsx/defc personal-access-token-list
-  [tokens load-error? pending? revoke!]
+  [tokens load-error? pending? revoke! retry!]
   [:section.flex.flex-col.gap-2
    [:h2.text-base.font-semibold (t :sync.personal-access-token/existing-title)]
    (cond
      load-error?
-     [:p.text-sm.text-red-500 (t :sync.personal-access-token/request-error)]
+     [:div.flex.flex-col.items-start.gap-2
+      [:p.text-sm.text-red-500 (t :sync.personal-access-token/request-error)]
+      (shui/button {:size :sm :variant :outline :disabled pending? :on-click retry!}
+        (t :sync.personal-access-token/retry-list))]
 
      (nil? tokens)
      (ui/loading (t :ui/loading))
@@ -1451,26 +1454,32 @@
           (ui/icon "trash" {:size 16})
           (t :sync.personal-access-token/revoke))])])])
 
+(defn- pat-graph-items
+  [graphs creatable-graphs]
+  (let [options (or creatable-graphs
+                    (->> graphs
+                         (remove #(false? (:graph-ready-for-use? %)))
+                         (map (fn [{:keys [GraphName GraphUUID graph-e2ee?]}]
+                                {:graph-id (str GraphUUID)
+                                 :graph-name GraphName
+                                 :graph-e2ee? graph-e2ee?}))))]
+    (mapv (fn [{:keys [graph-id graph-name graph-e2ee?]}]
+            {:value graph-id
+             :label (if graph-e2ee? (str graph-name " (E2EE)") graph-name)})
+          options)))
+
 (hsx/defc settings-personal-access-tokens
   []
   (let [graphs (rfx/use-sub [:rtc/graphs])
-        [tokens set-tokens!] (hooks/use-state nil)
+        [pat-data set-pat-data!] (hooks/use-state nil)
         [created-token set-created-token!] (hooks/use-state nil)
         [pending? set-pending!] (hooks/use-state false)
         [load-error? set-load-error!] (hooks/use-state false)
-        graph-items (->> graphs
-                         (filter (fn [{:keys [graph-ready-for-use?]}]
-                                   (not= false graph-ready-for-use?)))
-                         (mapv (fn [{:keys [GraphName GraphUUID graph-e2ee?]}]
-                                 {:value (str GraphUUID)
-                                  :label (if graph-e2ee?
-                                           (str GraphName " (E2EE)")
-                                           GraphName)})))
+        {:keys [tokens creatable-graphs]} pat-data
         load-tokens! (fn []
                        (set-load-error! false)
                        (-> (rtc-handler/<personal-access-tokens)
-                           (p/then (fn [result]
-                                     (set-tokens! (:tokens result))))
+                           (p/then set-pat-data!)
                            (p/catch (fn [error]
                                       (set-load-error! true)
                                       (log/error :db-sync/pat-list-failed {:error error})))))
@@ -1482,7 +1491,7 @@
                     (set-pending! true)
                     (-> (rtc-handler/<revoke-personal-access-token! token-id)
                         (p/then (fn []
-                                  (set-tokens! (filterv #(not= token-id (:id %)) tokens))))
+                                  (set-pat-data! (assoc pat-data :tokens (filterv #(not= token-id (:id %)) tokens)))))
                         (p/catch (fn [error]
                                    (notification/show!
                                     (t :sync.personal-access-token/request-error)
@@ -1505,10 +1514,12 @@
         :target "_blank"
         :rel "noreferrer"}
        (t :sync.personal-access-token/api-docs)]]
-     (personal-access-token-create-form
-      graph-items pending? set-pending! on-created!)
+     (when pat-data
+       (personal-access-token-create-form
+        (pat-graph-items graphs creatable-graphs)
+        (some? creatable-graphs) pending? set-pending! on-created!))
      (personal-access-token-created created-token)
-     (personal-access-token-list tokens load-error? pending? revoke!)]))
+     (personal-access-token-list tokens load-error? pending? revoke! load-tokens!)]))
 
 (hsx/defc forgot-password
   [token refresh-token user-uuid]
