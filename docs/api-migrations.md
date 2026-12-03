@@ -32,6 +32,13 @@ Changing the Sync server also updates toolbar eligibility. For example, the
 button disappears when a user who has Sync access only through a custom server
 resets that server.
 
+## Collaborator panel graph and account context
+
+The Collaborators dialog and settings pane reload the member list when the
+active graph or signed-in account changes. For example, switching to another
+graph while a member lookup is pending shows only the new graph's members.
+Signing out clears the open list.
+
 ## Native cloud download attachments
 
 Native desktop cloud downloads fetch missing graph attachments after importing

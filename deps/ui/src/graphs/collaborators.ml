@@ -165,7 +165,7 @@ let avatar_of ms (usig : Model.rtc_user Signal.signal) : t =
 
 (* ---------- members panel (dialog body) ---------- *)
 
-let member_row ~manager ~uuid (m : member) ~refresh : t =
+let member_row ~manager ~uuid (m : member) ~current ~refresh : t =
   row ~key:("mr-" ^ m.m_uuid) ~cross:`center ~gap:8
     ([ text ~key:("mrn-" ^ m.m_uuid) ~value:m.m_name [] ]
     @ (match m.m_email with
@@ -193,11 +193,14 @@ let member_row ~manager ~uuid (m : member) ~refresh : t =
             , T.t "collaboration/remove-access"
             , false
             , fun () ->
-                ignore
-                  (let* ok = remove_member ~uuid ~member_id:m.m_uuid in
-                   if ok then refresh ()
-                   else Toast.error (T.t "collaboration/remove-access-error");
-                   Js.Promise.resolve ()) )
+                if current () then
+                  ignore
+                    (let* ok = remove_member ~uuid ~member_id:m.m_uuid in
+                     if current () then begin
+                       if ok then refresh ()
+                       else Toast.error (T.t "collaboration/remove-access-error")
+                     end;
+                     Js.Promise.resolve ()) )
           ]
       ]
     else [])
@@ -208,7 +211,7 @@ let is_manager members =
   | Some uid ->
       List.exists (fun m -> m.m_uuid = uid && m.m_role = "manager") members
 
-let members_view ~in_settings : t =
+let members_view ~in_settings ~repo ~session : t =
   Lui_elements.scoped (fun ctx ->
     let members_st = Signal.state ctx.ui_scheduler None in
     let status_st = Signal.state ctx.ui_scheduler `Loading in
@@ -217,19 +220,25 @@ let members_view ~in_settings : t =
     let invite_disabled = Logseq_el.own ctx
         (Signal.map2 (fun email inviting -> String.trim email = "" || inviting)
            (Signal.value email_st) (Signal.value inviting_st)) in
-    let repo = Runtime.repo () in
+    let current () =
+      Ui_effect.alive ctx.ui_scope && Runtime.repo () = repo
+      && Option.equal ( == ) (Rtc_flows.graph_session ()) (Some session)
+    in
     let refresh_request = Ui_effect.request () in
     let run promise ~ok ~error =
       Ui_effect.task ~scope:ctx.ui_scope (Subs_state.task_of_promise promise)
-        ~ok ~error
+        ~ok:(fun value -> if current () then ok value)
+        ~error:(fun failure -> if current () then error failure)
     in
     let refresh () =
       let ticket = Ui_effect.issue refresh_request in
+      let latest () = Ui_effect.is_current refresh_request ticket in
       Runtime.signal_set status_st
         (if Runtime.signal_get members_st = None then `Loading else `Idle);
       let request =
         let* result = Runtime.invoke1 "thread-api/get-rtc-graph-uuid" (Wire.String repo) in
-        match Wire.as_uuid result with
+        if not (current () && latest ()) then Js.Promise.reject Ui_task.Cancelled
+        else match Wire.as_uuid result with
         | None -> Js.Promise.reject (Failure "Missing remote graph ID")
         | Some uuid ->
             let* members = fetch_members uuid in
@@ -237,18 +246,19 @@ let members_view ~in_settings : t =
       in
       run request
         ~ok:(fun result ->
-          if Ui_effect.is_current refresh_request ticket then begin
+          if latest () then begin
             Runtime.signal_set members_st (Some result);
             Runtime.signal_set status_st `Idle
           end)
         ~error:(fun error ->
-          Ui_services.log_error ("Could not load collaborators", error);
-          if Ui_effect.is_current refresh_request ticket then
-            Runtime.signal_set status_st `Failed)
+          if latest () then begin
+            Ui_services.log_error ("Could not load collaborators", error);
+            Runtime.signal_set status_st `Failed
+          end)
     in
     let submit uuid =
       let email = String.trim (Runtime.signal_get email_st) in
-      if Runtime.repo () = repo && email <> "" && not (Runtime.signal_get inviting_st) then begin
+      if current () && email <> "" && not (Runtime.signal_get inviting_st) then begin
         Runtime.signal_set inviting_st true;
         run (invite_email ~repo ~uuid ~email)
           ~ok:(fun outcome ->
@@ -275,7 +285,7 @@ let members_view ~in_settings : t =
       | Some (uuid, members) ->
           let manager = is_manager members in
           column ~gap:4
-            (List.map (fun m -> member_row ~manager ~uuid m ~refresh) members
+            (List.map (fun m -> member_row ~manager ~uuid m ~current ~refresh) members
              @ if manager then
                  [ column ~key:"collab-form" ~gap:16 ~margin_top:16
                      [ Ui_components.input ~key:"collab-in" ~style_class:"ui__input"
@@ -300,7 +310,7 @@ let members_view ~in_settings : t =
           column ~gap:8
             [ text ~value:(T.t "sync/something-wrong") []
             ; Ui_components.button ~variant:`outline ~text:(T.t "ui/refresh")
-                ~on_press:(fun _ -> refresh ()) []
+                ~on_press:(fun _ -> if current () then refresh ()) []
             ]
     in
     refresh ();
@@ -315,8 +325,19 @@ let members_view ~in_settings : t =
              ; reactive status_section (Signal.value status_st)
              ] ]))
 
-let body (_ms : Model.t Signal.signal) = members_view ~in_settings:false
-let settings_body = members_view ~in_settings:true
+let for_current_graph ~in_settings (ms : Model.t Signal.signal) =
+  Lui_elements.scoped (fun ctx ->
+    let auth = Rtc_flows.auth_signal ctx in
+    reactive
+      ~equal:(fun (a, auth_a) (b, auth_b) -> a.Model.repo = b.Model.repo && auth_a = auth_b)
+      (fun model _ ->
+        match model.Model.repo, Rtc_flows.graph_session () with
+        | Some repo, Some session -> members_view ~in_settings ~repo ~session
+        | _ -> Logseq_el.nothing)
+      ms auth)
+
+let body = for_current_graph ~in_settings:false
+let settings_body = for_current_graph ~in_settings:true
 
 (* ---------- header widget (.rtc-collaborators) ---------- *)
 
