@@ -46,10 +46,18 @@ type item_source =
   ; unregister : unit -> unit
   }
 
+type favorite_drop =
+  { drop_source : string
+  ; drop_hit : string option
+  ; drop_target : string option
+  ; drop_placement : string option
+  ; drop_preview : string list
+  }
+
 type t =
   { favorites : Model.page list Signal.state
   ; home_page : Model.page option Signal.state
-  ; favorite_drop : string option Signal.state
+  ; favorite_drop : favorite_drop option Signal.state
   ; recents : Model.page list Signal.state
   ; nav_checked : string list Signal.state
   ; nav_tag_uuids : (string * string) list Signal.state
@@ -1170,35 +1178,104 @@ let favorite_order_end ~source uuids =
   if List.mem source uuids then List.filter ((<>) source) uuids @ [ source ]
   else uuids
 
-let favorite_drop_at st x y =
-  let target =
-    Option.bind (Ui_services.dom_element_at x y) (fun hit ->
-      Option.bind (hit.Ui_services.closest "#left-sidebar .favorites [data-lp-ref]")
-        (fun row ->
-          row.Ui_services.attr "data-lp-ref"))
+let favorite_pages_in_order pages uuids =
+  let by_uuid = Hashtbl.create (List.length pages) in
+  List.iter
+    (fun (p : Model.page) ->
+      match p.Model.page_uuid with
+      | Some uuid -> Hashtbl.replace by_uuid uuid p
+      | None -> ())
+    pages;
+  let ordered =
+    List.filter_map (fun uuid -> Hashtbl.find_opt by_uuid uuid) uuids
   in
-  Runtime.signal_set st.favorite_drop target
+  if List.length ordered = List.length pages then ordered else pages
 
-let finish_favorite_drag st ~repo ~source ~to_end =
-  let target = Runtime.signal_get st.favorite_drop in
+let favorite_visual_pages pages = function
+  | Some drop -> favorite_pages_in_order pages drop.drop_preview
+  | None -> pages
+
+let favorite_uuids st =
+  List.filter_map (fun (p : Model.page) -> p.Model.page_uuid)
+    (Runtime.signal_get st.favorites)
+
+(* Drag previews are captured at drag start. Intersect them with the live
+   membership before saving so a concurrent favorite/unfavorite cannot be
+   resurrected or dropped by the reorder write. *)
+let favorite_preview_for_current ~current preview =
+  let current_members = Hashtbl.create (List.length current) in
+  List.iter (fun uuid -> Hashtbl.replace current_members uuid ()) current;
+  let previewed =
+    List.filter (fun uuid -> Hashtbl.mem current_members uuid) preview
+  in
+  let preview_members = Hashtbl.create (List.length previewed) in
+  List.iter (fun uuid -> Hashtbl.replace preview_members uuid ()) previewed;
+  previewed
+  @ List.filter (fun uuid -> not (Hashtbl.mem preview_members uuid)) current
+
+let favorite_drop_at st ~source x y =
+  (* Pointer capture makes element-at-point keep returning the dragged row on
+     native, so hit-test favorite rows geometrically instead. *)
+  let target =
+    Ui_services.dom_query_all "#left-sidebar .favorites [data-lp-ref]"
+    |> List.find_map (fun row ->
+      let rx, ry, rw, rh = row.Ui_services.rect () in
+      if x >= rx && x <= rx +. rw && y >= ry && y <= ry +. rh then
+        row.Ui_services.attr "data-lp-ref"
+      else None)
+  in
+  let current =
+    match Runtime.signal_get st.favorite_drop with
+    | Some drop when drop.drop_source = source -> drop
+    | _ ->
+        { drop_source = source
+        ; drop_hit = None
+        ; drop_target = None
+        ; drop_placement = None
+        ; drop_preview = favorite_uuids st
+        }
+  in
+  let next =
+    match target with
+    | Some target when target = source ->
+        { current with drop_hit = Some target }
+    | Some target ->
+        if current.drop_placement = Some target then
+          { current with drop_hit = Some target; drop_target = Some target }
+        else
+          { drop_source = source
+          ; drop_hit = Some target
+          ; drop_target = Some target
+          ; drop_placement = Some target
+          ; drop_preview = favorite_order ~source ~target current.drop_preview
+          }
+    | None -> { current with drop_hit = None; drop_target = None }
+  in
+  Runtime.signal_set st.favorite_drop (Some next)
+
+let finish_favorite_drag st ~repo ~source ~to_end ~commit_preview =
+  let drop = Runtime.signal_get st.favorite_drop in
   Runtime.signal_set st.favorite_drop None;
-  if Runtime.repo () = repo then begin
-    let uuids = List.filter_map (fun (p : Model.page) -> p.page_uuid)
-        (Runtime.signal_get st.favorites) in
-    let reordered =
-      match target with
-      | Some target -> favorite_order ~source ~target uuids
-      | None when to_end -> favorite_order_end ~source uuids
-      | None -> uuids
-    in
-    if reordered <> uuids then begin
-      incr favorites_gen;
-      then_keep
-        (Runtime.invoke2 "thread-api/reorder-favorites" (Wire.String repo)
-           (Wire.Array (List.map (fun uuid -> Wire.Uuid uuid) reordered)))
-        (fun _ -> if Runtime.repo () = repo then load_favorites repo st)
-    end
-  end
+  if Runtime.repo () = repo then
+    match drop with
+    | Some drop when drop.drop_source = source ->
+        let uuids = favorite_uuids st in
+        let preview =
+          favorite_preview_for_current ~current:uuids drop.drop_preview
+        in
+        let reordered =
+          if to_end then favorite_order_end ~source preview
+          else if commit_preview then preview
+          else uuids
+        in
+        if reordered <> uuids then begin
+          incr favorites_gen;
+          then_keep
+            (Runtime.invoke2 "thread-api/reorder-favorites" (Wire.String repo)
+               (Wire.Array (List.map (fun uuid -> Wire.Uuid uuid) reordered)))
+            (fun _ -> if Runtime.repo () = repo then load_favorites repo st)
+        end
+    | _ -> ()
 
 let toggle_favorite_uuid st u =
   match (model ()).Model.repo with
