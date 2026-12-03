@@ -5215,7 +5215,6 @@ let () =
     then Lui_store.string_prop store id "block-id"
     else None
   in
-  let macos_editor_sink id = if Host_platform.is_macos then Some id else None in
   let ax_rect_node id =
     match editor_block id with
     | Some _ -> Option.value (Lui_store.parent store id) ~default:id
@@ -5670,8 +5669,9 @@ let () =
       in
       let editor = Option.bind focus (fun id ->
         Option.bind (editor_block id) (fun bid ->
+          (* A standalone title draft belongs to the focused editor sink. *)
           Option.map (fun model -> id, bid, model)
-            (Native_embed.editor_model ?sink:(macos_editor_sink id) bid))) in
+            (Native_embed.editor_model ~sink:id bid))) in
       let editor_hit =
         if Option.is_some ax_bridge then
           Option.map (fun (sink, _, _) -> ax_rect_node sink, sink) editor
@@ -5808,7 +5808,7 @@ let () =
     let edit_text id update =
       if Ui.focused ui = id && not (Keyboard_capture.active ()) then
         Option.iter (fun bid ->
-          apply_patches (Native_embed.update_editor_model ?sink:(macos_editor_sink id) bid
+          apply_patches (Native_embed.update_editor_model ~sink:id bid
             (fun (model : Edit_model.t) ->
               if model.composition = None then update model else model)))
           (editor_block id)

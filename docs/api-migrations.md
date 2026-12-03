@@ -126,13 +126,18 @@ modal content. For example, invoking `show-menu` on a revealed formula
 cloze opens the same block menu as right-clicking its opening bracket.
 The toggle's `press` action still reveals or hides the answer.
 
-## Linux page title editor accessibility
+## Linux and Windows page title editor accessibility
 
 While a native SDL page title is being edited, its focused text node exposes
 the AT-SPI `Text` and `EditableText` interfaces. For example, an assistive
 client can read the current draft with `GetText`, move the caret with
 `SetCaretOffset`, and insert text with `InsertText`. The title still commits
 through the editor's usual Enter or blur behavior.
+
+On Windows, the focused title editor exposes UI Automation `ValuePattern`
+and `TextPattern`. A client can read or replace the live draft with
+`ValuePattern` and read its text and selection with `TextPattern`. The draft
+commits through the same title editor.
 
 ## Linux code block editor accessibility
 
