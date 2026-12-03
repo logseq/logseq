@@ -498,9 +498,11 @@ let wraps_after (lines : Lui_text.line_layout array) index =
   index + 1 < Array.length lines
   && lines.(index).ll_line.stop = lines.(index + 1).ll_line.start
 
-let offset_at e ctx x y =
+type editor_hit = { offset : int; upstream : bool }
+
+let editor_hit_at e ctx x y =
   match paragraph_views e ctx with
-  | None -> fragment_offset_at e ctx x y
+  | None -> { offset = fragment_offset_at e ctx x y; upstream = false }
   | Some views ->
     let wx=ctx.ox+.float x and wy=ctx.oy+.float y and scale=e.scale () in
     let best=ref 0 and distance=ref infinity in
@@ -511,14 +513,16 @@ let offset_at e ctx x y =
       if dy< !distance then (distance:=dy;best:=index)) views;
     let group,surface=views.(!best) in
     match surface with
-    | None -> fragment_offset_at e (group_context ctx group) x y
+    | None -> { offset = fragment_offset_at e (group_context ctx group) x y
+              ; upstream = false }
     | Some surface ->
     let x = (wx -. surface.surface_x) /. scale
     and y = (wy -. surface.surface_y) /. scale in
     let layout = surface.surface_layout in
     let offset = Lui_text.hit_test layout (x, y) in
     let lines = layout.lay_lines in
-    let before_opening =
+    (* The two rows at a soft wrap can share the same hit offset. *)
+    let upstream =
       Sys.win32
       && (match Array.find_index (fun (line : Lui_text.line_layout) ->
            y < line.ll_top +. line.ll_height) lines with
@@ -528,7 +532,10 @@ let offset_at e ctx x y =
       if cls_has e id "ed-tag-ref" then Some (tag_boundary e id ~x:wx first last)
       else None
     in
-    source_offset ~tag_hit ~before_opening ctx group surface ~bias:`Hit offset
+    { offset = source_offset ~tag_hit ~before_opening:upstream ctx group surface ~bias:`Hit offset
+    ; upstream }
+
+let offset_at e ctx x y = (editor_hit_at e ctx x y).offset
 
 let iter_line_ranges ?(skip_hidden = false) ?(keyboard = false) e ctx emit =
   match paragraph_views e ctx with
@@ -1083,7 +1090,7 @@ let editor_caret_ops ~color =
 let ensure_ed_focus () =
   match !env with Some e -> ensure_ed_focus_ e | None -> ()
 
-type editor_pointer = { mutable drag : (string * int) option }
+type editor_pointer = { mutable drag : (string * editor_hit) option }
 
 type pending_multi_click = {
   multi_bid : string;
@@ -1111,13 +1118,14 @@ let reset_editor_pointer state = state.drag <- None
 
 let handle_editor_pointer e state ~path input =
   let context bid=Option.map (fun ctx -> bid,ctx) (ed_ctx e bid) in
-  let offset ctx x y =
-    offset_at e ctx (int_of_float (Float.round (x*.e.scale ()-.ctx.ox)))
+  let hit_at ctx x y =
+    editor_hit_at e ctx (int_of_float (Float.round (x*.e.scale ()-.ctx.ox)))
       (int_of_float (Float.round (y*.e.scale ()-.ctx.oy))) in
   let event ctx name fields=Dispatch (ExtensionEvent
     (ctx.sink,"logseq-editor",name,fields)) in
-  let pointer ctx off extend=event ctx "pointer" (String_map.empty
-    |> String_map.add "offset" (IntValue off)
+  let pointer ctx hit extend=event ctx "pointer" (String_map.empty
+    |> String_map.add "offset" (IntValue hit.offset)
+    |> String_map.add "upstream" (BoolValue hit.upstream)
     |> String_map.add "extend" (BoolValue extend)) in
   match input with
   | Input.Button_down (x,y,Left,clicks,mods) ->
@@ -1128,16 +1136,16 @@ let handle_editor_pointer e state ~path input =
         (* Use the clipped hit ancestry, so a menu above the editor owns its
            own click even when its rectangle overlaps the text surface. *)
         if not (List.mem editor path) then None else
-        let off=offset ctx x y in
-        state.drag <- Some (bid,off);
+        let hit=hit_at ctx x y in
+        state.drag <- Some (bid,hit);
         let focused=Ui.focused e.ui=ctx.sink in
         Ui.set_focused e.ui e.store ctx.sink;
         editor_focus_bid := Some bid;
         let action=if clicks>=2 then
           event ctx "dblclick" (String_map.empty
-            |> String_map.add "offset" (IntValue off)
+            |> String_map.add "offset" (IntValue hit.offset)
             |> String_map.add "clicks" (IntValue clicks))
-          else pointer ctx off mods.shift in
+          else pointer ctx hit mods.shift in
         Some ((if focused then [] else [Focus_changed ctx.sink]) @ [action]))
     in
     if clicks = 1 then pending_multi_click := None
@@ -1157,9 +1165,9 @@ let handle_editor_pointer e state ~path input =
       match context bid with
       | None -> reset_editor_pointer state;None
       | Some (_,ctx) ->
-        let off=offset ctx x y in
-        state.drag <- Some (bid,off);
-        Some (if off=previous then [] else [pointer ctx off true]))
+        let hit=hit_at ctx x y in
+        state.drag <- Some (bid,hit);
+        Some (if hit=previous then [] else [pointer ctx hit true]))
   | Input.Button_up (_,_,Left,_) ->
     let captured=Option.is_some state.drag in
     reset_editor_pointer state;

@@ -495,7 +495,9 @@ let frag_view ~on_input ~start_off_of (frag_s : frag Signal.signal) : t =
               ~on_press:(fun _ ->
                 on_input
                   (Edit_input.Pointer
-                     (start_off_of (Signal.sample frag_s).idx + 1, false)))
+                     { offset = start_off_of (Signal.sample frag_s).idx + 1
+                     ; extend = false
+                     ; upstream = false }))
               []))
 
 let same_rendered_frags before after =
