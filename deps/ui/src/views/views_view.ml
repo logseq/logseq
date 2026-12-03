@@ -288,7 +288,7 @@ let query_setting_el inst : t =
     ~foreground:"var(--ls-secondary-text-color, var(--lx-gray-11))"
     ~label ~tooltip:label ~data_attrs:[ "data-tooltip", "" ]
     ~icon:(`app "settings")
-    ~on_pointer_down:(fun _ -> Views_query.toggle_source_editor inst)
+    ~on_press:(fun _ -> Views_query.toggle_source_editor inst)
     []
 
 let query_builder_el inst ~active (s : V.vstate) : t =
