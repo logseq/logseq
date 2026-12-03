@@ -715,6 +715,26 @@ let dialog_content ?compact_width ~phase d : t =
        | Value_edit prop -> Properties_popup.with_value_hover ~property_type:(type_of prop)
            (value_edit_view d prop)])) phase
 
+let trigger_popover key d phase =
+  Ui_components.with_props
+    [ Ui_components.Prop.overflow `auto; Ui_components.card_shadow ]
+    (Ui_parts.int_prop Lui_protocol.MaxHeight
+       ~value:(reactive (fun p ->
+         if date_phase p || icon_phase p then
+           max 0 (int_of_float (Ui_services.dom_viewport_height ()) - 16)
+         else 288) phase)
+       (popover ~target:(Anchor { side = `below; source = Target key
+          ; align = `start; offset = 0.; align_offset = 0. })
+          ~padding:0 ~border_width:1
+          ~corner_radius:6 ~background:"hsl(var(--popover))"
+          ~foreground:"hsl(var(--popover-foreground))"
+          ~border_color:"hsl(var(--border))"
+          ~style_class:"ui__popover-content ls-property-dialog"
+          ~data_attrs:[ ("role", "dialog") ]
+          ~transition:Ui_components.popover_transition
+          ~on_dismiss:(fun _ -> close ())
+          [ dialog_content ~compact_width:224 ~phase d ]))
+
 (* the dialog rendered inside .cp__overlays: with an anchor point it
    is the anchored ui__popover-content dropdown master uses (title
    actions, properties-area buttons); without one it stays a centered
@@ -733,10 +753,9 @@ let view : t =
      (fun dopt ->
         match dopt with
         | None -> column ~gap:2 []
-        | Some {d_placement=Trigger _;_} -> column ~gap:0 []
         | Some d -> with_phase d (fun phase ->
             match d.d_placement with
-            | Trigger _ -> assert false
+            | Trigger key -> trigger_popover key d phase
             | (Point _ | Anchor_rect _) as placement ->
                 let target = match placement with
                   | Point (x, y) -> At (x, y)
@@ -800,21 +819,29 @@ let open_at ?(on_close = fun () -> ()) ~remove ~phase placement target =
 let open_dialog ?on_close ?(remove = false) ?(phase = Prop_select) ?anchor target =
   open_at ?on_close ~remove ~phase (match anchor with Some (x,y) -> Point (x,y) | None -> Centered) target
 
-(* Retain the popup under its trigger so both renderers track layout,
-   scrolling and resizing without asynchronous rectangle polling. *)
+(* Trigger-owned dialogs render in the global overlay and anchor to
+   this accessibility identifier, so panel reconciliation cannot unmount
+   the dialog together with the button row. *)
 let trigger ~key ?margin_left ~remove ~target make_button : t =
  Lui_elements.scoped (fun context ->
-  let state = state_signal context.Lui_ui.ui_scheduler in
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
     match !current with
     | Some d when d.d_placement = Trigger key ->
-        retire_open ();
-        current := None;
-        (* Teardown owns the flush; do not remount siblings during disposal. *)
-        Signal.set state None;
-        let on_close = !current_on_close in
-        current_on_close := (fun () -> ());
-        on_close ()
+        (* Properties panels refresh asynchronously and can replace the
+           trigger while a picker is still in its first flush. The dialog
+           itself is mounted globally, so keep it alive when a connected
+           trigger with the same semantic key reappears; close only when
+           the trigger is genuinely gone (navigation, collapse, removal). *)
+        ignore
+          (Ui_services.timers_timeout
+             (fun () ->
+               match !current with
+               | Some active when active == d -> (
+                   match Ui_services.dom_by_id key with
+                   | Some el when el.Ui_services.connected () -> ()
+                   | _ -> close ())
+               | _ -> ())
+             32)
     | _ -> ());
   (button_group ~key ~gap:0 ?margin_left ~background:"transparent"
      ~accessibility_identifier:key
@@ -824,30 +851,6 @@ let trigger ~key ?margin_left ~remove ~target make_button : t =
          | _ -> match target () with
            | Some target -> open_at ~remove ~phase:Prop_select (Trigger key) target
            | None -> ())
-     ; reactive ~equal:(==)
-         (fun current -> match current with
-           | Some d when d.d_placement = Trigger key ->
-               with_phase d (fun phase -> Ui_components.with_props
-                 [Ui_components.Prop.overflow `auto; Ui_components.card_shadow]
-                 (Ui_parts.int_prop Lui_protocol.MaxHeight
-                    ~value:(reactive (fun p ->
-                      if date_phase p || icon_phase p then max 0 (int_of_float (Ui_services.dom_viewport_height ())-16)
-                      else 288) phase)
-                  (popover ~target:(Anchor {side = `below;
-                    source = (match Properties_popup.virtual_anchor_for_id key with
-                      | Some (x, y, width, height) -> Rect {x; y; width; height}
-                      | None -> Parent);
-                    align = `start; offset = 0.; align_offset = 0.})
-                    ~padding:0 ~border_width:1
-                    ~corner_radius:6 ~background:"hsl(var(--popover))"
-                    ~foreground:"hsl(var(--popover-foreground))"
-                    ~border_color:"hsl(var(--border))"
-                    ~style_class:"ui__popover-content ls-property-dialog"
-                    ~data_attrs:["role","dialog"]
-                    ~transition:Ui_components.popover_transition
-                    ~on_dismiss:(fun _ -> close ()) [dialog_content ~compact_width:224 ~phase d])))
-           | _ -> column ~gap:0 [])
-         (Signal.value state)
      ]))
 
 (* anchored-open helper for click triggers: measure the element and
