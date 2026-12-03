@@ -390,6 +390,13 @@ let invoke_command ?writes handle services reads =
               resolve result; Ui_task.resolve ()))
             (fun error -> unload_command_plugin plugin; reject error; Ui_task.resolve ())))
 
+let invoke_chrome_toolbar ~id ~key =
+  match Plugin_protocol.plugin_id id with
+  | Error _ -> ()
+  | Ok pid ->
+      let services, reads, _writes = Plugin_read_services.capture_editor ~id:pid in
+      ignore (invoke_chrome ~id ~key services reads)
+
 type portable_surface = {
   surface_id : string;
   surface_descriptor : Plugin_protocol.surface_descriptor;

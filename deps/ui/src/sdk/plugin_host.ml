@@ -9,6 +9,14 @@ let invoke_surface_event ?writes:(_ : Plugin_broker.write_services option) ~id:(
     ~slot:(_ : int) ~args:(_ : Json.t) (_ : Plugin_broker.services) (_ : Plugin_broker.read_services) =
   Ui_task.resolve (Error Plugin_protocol.Unsupported)
 
+type portable_chrome_item = {
+  chrome_plugin_id : string;
+  chrome_descriptor : Plugin_protocol.chrome_descriptor;
+}
+
+let portable_chrome_items () : portable_chrome_item list = []
+let invoke_chrome_toolbar ~id:(_ : string) ~key:(_ : string) = ()
+
 let portable_commands () : Plugin_protocol.command_handle list = []
 let command_pending () = false
 let command_current (_ : Plugin_protocol.command_handle) = false
