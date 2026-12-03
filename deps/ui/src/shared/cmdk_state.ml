@@ -399,11 +399,33 @@ let command_item svs (c : Svs.cmd) : item =
   ; ibadge = No_badge; act = Run c.Svs.id
   ; ihl = false; imouse = false; iq = "" }
 
+(* Match the JavaScript whitespace and line terminators used by
+   ClojureScript's string/blank?. *)
+let query_is_blank input =
+  let is_whitespace = function
+    | 0x09 | 0x0A | 0x0B | 0x0C | 0x0D | 0x20 | 0xA0 | 0x1680
+    | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF -> true
+    | cp -> cp >= 0x2000 && cp <= 0x200A
+  in
+  let length = String.length input in
+  (* All whitespace code points fit in one UTF-16 code unit. *)
+  let melange = Sys.backend_type = Other "Melange" in
+  let rec loop offset =
+    if offset = length then true
+    else if melange then
+      is_whitespace (Char.code input.[offset]) && loop (offset + 1)
+    else
+      let decoded = String.get_utf_8_uchar input offset in
+      is_whitespace (Uchar.to_int (Uchar.utf_decode_uchar decoded))
+      && loop (offset + Uchar.utf_decode_length decoded)
+  in
+  loop 0
+
 (* cljs load-results :commands — locale + English, with initials in zh-CN. *)
 let commands_matched q : Svs.cmd list =
   let svs = services () in
   let cmds = command_table () |> List.take 1000 in
-  if String.trim q = "" then cmds
+  if query_is_blank q then cmds
   else
     let english (c : Svs.cmd) =
       if c.i18n then svs.Svs.i18n_en c.label else c.label in
@@ -429,7 +451,7 @@ let hidden_create_names = [ "config.edn"; "custom.js"; "custom.css" ]
 let create_items q =
   let svs = services () in
   if svs.Svs.publishing () then []
-  else if String.trim q = "" then []
+  else if query_is_blank q then []
   else if
     List.exists
       (fun n -> n = String.lowercase_ascii (String.trim q))
@@ -714,7 +736,7 @@ let node_exists ?(source_rows = []) q rows =
       | Open_page uuid -> Hashtbl.replace pages uuid ()
       | _ -> ())
     rows;
-  String.trim q <> ""
+  not (query_is_blank q)
   && let q = page_name_sanity_lc q in
      List.exists
        (fun w ->
@@ -783,7 +805,7 @@ let theme_items (svs : Svs.t) q =
   let installed = svs.Svs.installed_themes () in
   let name theme = Option.value (Wire.map_get_string theme "name") ~default:"" in
   let installed =
-    if String.trim q = "" then installed
+    if query_is_blank q then installed
     else svs.Svs.fuzzy_search ~extract:name ~limit:100 installed q in
   let mode =
     match Ui_services.theme_mode () with
@@ -810,6 +832,7 @@ let theme_items (svs : Svs.t) q =
 
 let search_groups ?(source_rows = []) v q rows total =
   let svs = services () in
+  let blank = query_is_blank q in
   let create_g () =
     if node_exists ~source_rows q rows then None
     else
@@ -863,7 +886,7 @@ let search_groups ?(source_rows = []) v q rows total =
   in
   let recents_g () =
     let items =
-      if String.trim q = "" then v.recents
+      if blank then v.recents
       else
         svs.Svs.fuzzy_search ~extract:(fun it -> strip_pfts it.ititle)
           ~limit:99 v.recents q
@@ -919,7 +942,7 @@ let search_groups ?(source_rows = []) v q rows total =
       else if has_slash then
         cp () @ [ nodes_g (); files_g () ]
         @ Option.to_list (create_g ()) @ [ filters_g () ]
-      else if String.trim q = "" then
+      else if blank then
         cp () @ [ recents_g () ]
       else
         cp () @ [ nodes_g (); recents_g (); commands_g (); files_g () ]
@@ -1042,17 +1065,18 @@ let refresh ?(clear = true) st =
   match st.svs.Svs.repo () with
   | None -> ()
   | Some repo ->
+      let blank = query_is_blank v.input in
       let files =
         match v.filter with
-        | None | Some G_files ->
+        | (None | Some G_files) when not blank ->
             Ui_task.catch (search_files st.svs repo v.input) (fun e ->
                 st.svs.Svs.console_error "cmdk file search failed" e;
                 Ui_task.resolve [])
-        | Some _ -> Ui_task.resolve []
+        | _ -> Ui_task.resolve []
       in
       ignore
         ((let* (source_rows, total) =
-           if String.trim v.input = "" then Ui_task.resolve ([], 0)
+           if blank then Ui_task.resolve ([], 0)
            else match v.filter with
            | Some (G_commands | G_files | G_filters | G_themes) -> Ui_task.resolve ([], 0)
            | Some G_current_page ->
@@ -1288,26 +1312,6 @@ let open_search_sidebar st =
   let v = get st in
   close st;
   st.svs.Svs.sidebar_add_search v.input
-
-let query_is_blank input =
-  let bytes = Fuzzy.utf8_bytes input in
-  let length = String.length bytes in
-  let rec loop offset =
-    if offset = length then true
-    else
-      let decoded = String.get_utf_8_uchar bytes offset in
-      let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
-      (* Match the JavaScript whitespace and line terminators used by
-         ClojureScript's string/blank?. *)
-      let whitespace =
-        match cp with
-        | 0x09 | 0x0A | 0x0B | 0x0C | 0x0D | 0x20 | 0xA0 | 0x1680
-        | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF -> true
-        | _ -> cp >= 0x2000 && cp <= 0x200A
-      in
-      whitespace && loop (offset + Uchar.utf_decode_length decoded)
-  in
-  loop 0
 
 let clear_or_close st =
   ignore (Ui_effect.issue st.reveal_req);
