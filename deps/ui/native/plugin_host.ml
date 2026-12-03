@@ -68,7 +68,32 @@ let bump () =
   | Some s -> Runtime.signal_set s (Runtime.signal_get s + 1)
   | None -> ()
 
+module Popup_visible = State_cell.Make (struct
+  type t = (string * string) option  (* plugin id, surface key *)
+  let name = "plugin popup visible"
+end)
+
+let popup_visible_value owner = Signal.value (Popup_visible.get_or_init owner None)
+
+let close_popup () =
+  match !(Popup_visible.st) with
+  | None -> ()
+  | Some cell ->
+      (match Runtime.signal_get cell with
+       | Some _ -> Runtime.signal_set cell None; bump ()
+       | None -> ())
+
+
 let () = Plugin_broker.surface_change_hook := bump
+
+let () =
+  Plugin_broker.surface_visibility_hook := (fun plugin key visible ->
+    match !(Popup_visible.st) with
+    | None -> ()
+    | Some cell ->
+        let id = Plugin_protocol.plugin_id_value plugin in
+        Runtime.signal_set cell (if visible then Some (id, key) else None);
+        bump ())
 
 (* Minimal HTTPS fetch through the platform curl binary — the daemon's
    HTTP client is localhost-only and the switch has no TLS stack, so
@@ -483,12 +508,6 @@ let write_portable_setting ~id key value =
   | Some result -> (match result with Ok _ -> true | Error _ -> false)
   | None -> false
 
-module Popup_visible = State_cell.Make (struct
-  type t = (string * string) option  (* plugin id, surface key *)
-  let name = "plugin popup visible"
-end)
-
-let popup_visible_value owner = Signal.value (Popup_visible.get_or_init owner None)
 
 let toggle_popup id =
   match !(Popup_visible.st) with
@@ -506,22 +525,28 @@ let toggle_popup id =
             | None -> [])
         | None -> [] in
       (match popups with
-       | [] -> ()
-       | key :: _ ->
+       | [key] ->
+           (* only an unambiguous single popup auto-toggles; a plugin
+              with several popups drives visibility explicitly through
+              setPopupVisible *)
            let current = Signal.get_state cell in
            Runtime.signal_set cell
              (match current with
               | Some (open_id, open_key) when open_id = id && open_key = key -> None
               | _ -> Some (id, key));
-           bump ())
+           bump ()
+       | _ -> ())
 
 let invoke_chrome_toolbar ~id ~key =
   match Plugin_protocol.plugin_id id with
   | Error _ -> ()
   | Ok pid ->
-      toggle_popup id;
       let services, reads, _writes = Plugin_read_services.capture_editor ~id:pid in
       ignore (invoke_chrome ~id ~key services reads)
+
+let invoke_chrome_toolbar_click ~id ~key =
+  toggle_popup id;
+  invoke_chrome_toolbar ~id ~key
 
 (* Single-stroke chord match against shortcut-kind contributions,
    canonicalized exactly like the host keymap (sorted modifiers, ctrl

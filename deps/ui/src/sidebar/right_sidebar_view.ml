@@ -907,29 +907,32 @@ let plugin_popup_overlay ctx =
             List.filter_map (fun (surface : Plugin_host.portable_surface) ->
               if surface.Plugin_host.surface_id = id
                  && Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor = key
-              then Some (id ^ "/" ^ key, surface)
+              then Some ((id, key), surface)
               else None)
               (Plugin_host.portable_surfaces ()))
       visible_s
       (Plugin_host.dirty_value ctx.Lui_ui.ui_scheduler))
-    ~key:(fun (key, _) -> key)
+    ~key:(fun ((id, key), _) -> id ^ "/" ^ key)
     ~cmp:String.compare
     ~mount:(fun entry ->
       Lui_elements.scoped (fun scope_ctx ->
-        (* anchored below the trailing toolbar area — mirrors the
-           original v-calendar popup placement; the cover is click-through
-           except on the card itself *)
-        Ui_parts.viewport_cover
-          (Ui_parts.hit_transparent
-          (row ~key:"plugin-popup-anchor" ~cross:`start
-            [ spacer ~key:"ppx" ~grow:1. []
-            ; column ~key:"plugin-popup" ~margin_top:36 ~margin_right:8 ~width:300
-                ~style_class:"cp__plugin-popup"
-                ~background:"var(--ls-primary-background-color, hsl(var(--background)))"
-                ~corner_radius:8 ~padding:8
-                [ plugin_surface_panel
-                    (Logseq_el.own scope_ctx (Signal.map (fun (_, surface) -> surface) entry)) ]
-            ]))))
+        let (id, key), _surface = Signal.get entry in
+        (* anchored below the toolbar button that opened it — same
+           placement as the original v-calendar popup; the popover
+           dismisses on outside clicks *)
+        Ui_components.with_props
+          [Ui_components.Prop.shadow "0 10px 15px -3px rgb(0 0 0 / 0.2), 0 4px 6px -4px rgb(0 0 0 / 0.2)"]
+          (popover ~key:"plugin-popup" ~style_class:"cp__plugin-popup"
+            ~role:`dialog
+            ~target:(Anchor { side = `below; source = Target ("plugin-toolbar-" ^ id ^ "-" ^ key);
+              align = `end_; offset = 4.; align_offset = 0. })
+            ~width:300 ~padding:8 ~border_width:1
+            ~border_color:"var(--ls-border-color, hsl(var(--border)))"
+            ~corner_radius:8
+            ~background:"var(--ls-primary-background-color, hsl(var(--background)))"
+            ~on_dismiss:(fun _ -> Plugin_host.close_popup ())
+            [ plugin_surface_panel
+                (Logseq_el.own scope_ctx (Signal.map (fun (_, surface) -> surface) entry)) ])))
 
 let plugin_surfaces ctx =
   let open Lui_elements in

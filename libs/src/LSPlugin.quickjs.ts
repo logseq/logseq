@@ -183,6 +183,7 @@ export interface QuickjsHost {
   ): Promise<{ slot: number }>
   registerSurface(descriptor: UiSurfaceDescriptor): Promise<void>
   setUiTree(key: string, tree: Data): Promise<void>
+  setSurfaceVisible(key: string, visible: boolean): Promise<void>
   useSettingsSchema(schema: Data[]): Promise<void>
   getSettings(): Promise<Data>
   updateSetting(key: string, value: Data): Promise<void>
@@ -1373,6 +1374,12 @@ export const logseq = surface({
       view: () => unknown
     ): Promise<void> {
       return registerSurfaceWithKind('popup', descriptor, view)
+    },
+    /* plugin-controlled popup visibility: close after selection, open
+       from a command, etc. Toolbar toggling stays host-driven. */
+    async setPopupVisible(key: string, visible: boolean): Promise<void> {
+      if (typeof key !== 'string' || typeof visible !== 'boolean') failure('Invalid_request')
+      await call((host) => host.setSurfaceVisible(key, visible))
     },
   }),
   App: surface({

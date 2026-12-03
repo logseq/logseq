@@ -90,6 +90,7 @@ type request =
   | Allocate_callback of callback_id
   | Register_surface of surface_descriptor
   | Set_ui_tree of string * Json.t
+  | Set_surface_visible of string * bool
   | Register_settings_schema of settings_entry list
   | Get_settings
   | Update_setting of string * Json.t
@@ -766,6 +767,8 @@ let decode_request ~operation value =
       Result.map (fun descriptor -> Register_surface descriptor) (surface_descriptor descriptor)
   | 37, Json.Array [|Json.String key; tree|] when valid_surface_key key ->
       Ok (Set_ui_tree (key, tree))
+  | 46, Json.Array [|Json.String key; Json.Bool visible|] when valid_surface_key key ->
+      Ok (Set_surface_visible (key, visible))
   | 38, Json.Array [|Json.Array entries|] when Array.length entries <= 64 ->
       let rec loop index acc =
         if index = Array.length entries then Ok (Register_settings_schema (List.rev acc))
@@ -782,7 +785,7 @@ let decode_request ~operation value =
       Ok (if operation = 41 then Navigate target else Open_sidebar target)
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
      | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
-     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43), _ -> Error Invalid_request
+     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function

@@ -74,6 +74,7 @@ type request =
   | Allocate_callback of callback_id
   | Register_surface of surface_descriptor
   | Set_ui_tree of string * Json.t
+  | Set_surface_visible of string * bool
   | Register_settings_schema of settings_entry list
   | Get_settings
   | Update_setting of string * Json.t

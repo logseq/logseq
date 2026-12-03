@@ -25,6 +25,7 @@ type portable_plugin_info = {
 let portable_plugin_infos () = []
 let write_portable_setting ~id:_ _key _value = false
 let invoke_chrome_toolbar ~id:(_ : string) ~key:(_ : string) = ()
+let invoke_chrome_toolbar_click ~id:(_ : string) ~key:(_ : string) = ()
 let fire_shortcut_chord (_ : string) = false
 
 let portable_commands () : Plugin_protocol.command_handle list = []
@@ -152,6 +153,7 @@ module Popup_visible = State_cell.Make (struct
 end)
 
 let popup_visible_value owner = Signal.value (Popup_visible.get_or_init owner None)
+let close_popup () = ()
 
 let dirty_signal owner = Dirty.get_or_init owner 0
 
