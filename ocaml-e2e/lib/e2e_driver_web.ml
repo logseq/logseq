@@ -91,6 +91,9 @@ let of_env env =
   { E2e_driver.new_page = (fun () -> new_unique_page env)
   ; current_page_name = (fun () -> Ls_page.get_page_name env)
   ; open_page_reference = open_page_reference env
+  ; wait_for_linked_reference = (fun ~block_text ->
+      Pw.wait_for_l (Ls_locator.filter env ".references .block-content"
+        ~has_text:block_text))
   ; open_last_block = (fun () -> open_last_block env)
   ; new_blocks = (fun texts -> type_blocks env texts)
   ; input_text = (fun text -> Playwright.press_sequentially (Pw.q env ".editor-wrapper textarea >> nth=-1") text)
