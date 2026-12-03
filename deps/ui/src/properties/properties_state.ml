@@ -322,7 +322,7 @@ let drop_row ~owner_uuid ~title =
     areas
 
 let area_owner key =
-  match String.index_opt key ':' with
+  match String.rindex_opt key ':' with
   | Some i -> String.sub key (i + 1) (String.length key - i - 1)
   | None -> key
 

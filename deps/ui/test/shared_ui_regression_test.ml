@@ -1337,7 +1337,8 @@ let mounted_property_value_refresh ~profile =
           publish {Properties_state.empty_area_data with rows= !source};
           Js.Promise.resolve ())
       in
-      states := List.map subscribe [Properties_area.block_key owner; Properties_area.page_key owner];
+      states := List.map subscribe [Properties_area.block_key owner; Properties_area.page_key owner;
+        "sb:sidebar-page-x:" ^ owner];
       Lui_elements.column []) () in
   let titles () =
     List.map (fun state ->
@@ -1353,14 +1354,14 @@ let mounted_property_value_refresh ~profile =
     ignore (Lui_app.dispose session.S.app)) (fun () ->
     Stub_dom.set_field window "setTimeout" (fun callback _ ->
       Queue.add callback timers; Queue.length timers);
-    check "Mounted property areas show the prior value" (titles () = [["Prior value"]; ["Prior value"]]);
+    check "Mounted property areas show the prior value" (titles () = [["Prior value"]; ["Prior value"]; ["Prior value"]]);
     source := rows "Committed value";
     let changed uuid = [Wire.Array [Wire.kw "entity"; Wire.Uuid uuid]] in
     Properties_state.refresh_affected (changed "00000000-0000-4000-8000-000000000034");
     Properties_state.refresh_affected (changed value_uuid);
     while not (Queue.is_empty timers) do Queue.take timers () done;
     check "Mounted property areas refresh when a displayed value block changes"
-      (titles () = [["Committed value"]; ["Committed value"]]))
+      (titles () = [["Committed value"]; ["Committed value"]; ["Committed value"]]))
 
 let bottom_pills ~profile =
   let previous_flush = !Runtime.app_flush in
