@@ -138,6 +138,13 @@ let max_string_bytes = 32768
 let max_nodes = 4096
 let max_depth = 16
 let max_calls = 32
+(* Per-activation-round host-request budget for the QuickJS stub,
+   deliberately decoupled from the per-request mutation complexity cap
+   above: one activation round spans a whole microtask chain (register,
+   tree pushes, reads, re-renders) and legitimately issues dozens of
+   requests. Must match MAX_CALLS in quickjs_stub.c — the stub rejects
+   bridge creation otherwise. *)
+let max_activation_calls = 256
 let ( let* ) = Result.bind
 
 let valid_utf8 text =

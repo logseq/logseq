@@ -175,6 +175,11 @@ let required_capabilities = function
   | Set_ui_tree _ -> [Editor_command]
   | Register_settings_schema _ -> []
   | Get_settings | Update_setting _ -> []
+  (* Navigation that can materialize a page is a write: main-pane journal
+     and title routes create the target on the fly, so a plugin with no
+     write authority must not reach them. Sidebar intents stay read-only
+     — their path is lookup-only and never persists anything. *)
+  | Navigate (Navigate_journal _) | Navigate (Navigate_page (Page_name _)) -> [Graph_write]
   | Navigate _ | Open_sidebar _ -> []
   | Get_host_info -> []
 
@@ -336,7 +341,7 @@ let dispatch t session invocation request =
   | Ok () when not (List.for_all (fun capability -> List.mem capability session.capabilities)
                     (required_capabilities request)) ->
       Ui_task.resolve (Error Permission_denied)
-  | Ok () when invocation.calls >= max_calls -> Ui_task.resolve (Error Resource_limit)
+  | Ok () when invocation.calls >= max_activation_calls -> Ui_task.resolve (Error Resource_limit)
   | Ok () ->
       invocation.calls <- invocation.calls + 1;
       let request_task = service t invocation request in

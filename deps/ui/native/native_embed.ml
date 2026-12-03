@@ -451,21 +451,33 @@ let plugin_navigate_uuid uuid ~in_sidebar =
   if in_sidebar then sidebar_open_uuid uuid
   else if Runtime.repo () <> "" then Sidebar_state.navigate_to_page uuid
 
+(* Main-pane journal navigation goes by title route rather than the
+   page uuid: the route materializes missing journal pages on the fly,
+   so clicking a date with no journal yet still navigates (the uuid
+   lookup path silently no-ops for those). The sidebar path has no
+   materializing equivalent and keeps the lookup. *)
 let plugin_navigate_journal date ~in_sidebar =
-  let repo = Runtime.repo () in
-  if repo <> "" then
-    ignore
-      (Js.Promise.then_
-         (fun page ->
-           (match Wire.map_get_uuid page "block/uuid" with
-            | Some uuid -> plugin_navigate_uuid uuid ~in_sidebar
-            | None -> ());
-           Js.Promise.resolve ())
-         (Runtime.invoke2 "thread-api/get-journal-page-by-day" (Wire.String repo)
-            (Wire.Int (journal_day_of_date date))))
+  let y = int_of_string (String.sub date 0 4) in
+  let m = int_of_string (String.sub date 5 2) in
+  let d = int_of_string (String.sub date 8 2) in
+  if in_sidebar then begin
+    let repo = Runtime.repo () in
+    if repo <> "" then
+      ignore
+        (Js.Promise.then_
+           (fun page ->
+             (match Wire.map_get_uuid page "block/uuid" with
+              | Some uuid -> sidebar_open_uuid uuid
+              | None -> ());
+             Js.Promise.resolve ())
+           (Runtime.invoke2 "thread-api/get-journal-page-by-day" (Wire.String repo)
+              (Wire.Int (journal_day_of_date date))))
+  end
+  else if Runtime.repo () <> "" then
+    Sidebar_state.navigate_to_page (Dates.journal_title_ymd ~y ~m ~d)
 
 let plugin_navigate_title title ~in_sidebar =
-  if in_sidebar then
+  if in_sidebar then begin
     let repo = Runtime.repo () in
     if repo <> "" then
       ignore
@@ -478,6 +490,7 @@ let plugin_navigate_title title ~in_sidebar =
            (Runtime.invoke3 "thread-api/pull" (Wire.String repo)
               (Wire.String "[:block/uuid]")
               (Wire.Array [ Wire.Keyword "block/title"; Wire.String title ])))
+  end
   else if Runtime.repo () <> "" then Sidebar_state.navigate_to_page title
 
 let plugin_navigation_hook (target : Plugin_protocol.navigation_target) ~in_sidebar =
@@ -498,7 +511,20 @@ let plugin_host_info () =
           [ ( "name"
             , Json.String (Option.value model.Model.repo ~default:"") ) ] )
     ; ( "preferences"
-      , Json.Object [ "dateFormat", Json.String "yyyy-MM-dd" ] )
+      , Json.Object
+          [ ( "dateFormat"
+            (* the effective format lives on the Journal class entity,
+               mirrored into settings state — the config-file key is a
+               fallback only *)
+            , Json.String (Settings_state.value ()).Settings_state.date_format )
+          ; ( "themeMode"
+            (* Model.theme_dark is never maintained; the applied
+               effective mode lives in Settings_view.last_theme_mode *)
+            , Json.String
+                (match !Settings_view.last_theme_mode with
+                 | "dark" -> "dark"
+                 | _ -> "light") )
+          ] )
     ]
 
 let () =

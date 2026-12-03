@@ -74,7 +74,9 @@ let run path =
   ignore application;
   let id = success (plugin_id "ui-probe") in
   let source = source path in
-  let grants = [Editor_read; Editor_command; Graph_read] in
+  (* Graph_write because the fixture exercises journal navigation, which
+     can materialize the target page — the broker gates it as a write. *)
+  let grants = [Editor_read; Editor_command; Graph_read; Graph_write] in
   Plugin_broker.chrome_wired := true;
   let runner = task (Plugin_host.load_command_plugin ~id ~grants ~source) |> success in
 

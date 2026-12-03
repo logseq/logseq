@@ -200,3 +200,42 @@ relying on boot-chain ordering. Challenge note: the probe harness sets
 settling window — only real-device testing caught it. A probe-level
 regression test would need a synthetic model that starts repo-less and
 transitions mid-flight; recorded as a testing-gap follow-up.
+
+## Invocation staleness was over-coupled to editing state (2026-12-03)
+
+`capture_editor` gated every request in an invocation on the full
+coherence snapshot: repo, route, context revision, editing state and
+selection all unchanged. On a live device the reducer mutates the
+context revision constantly during startup settling — and on any user
+navigation afterward — so any plugin whose activation performs an
+async read (settings, query) died with `Stale_context` before its
+panel ever appeared. Device bisect: static panels autoload fine,
+settings+input and rapid-re-render fixtures fail, always with
+`Stale_context`.
+
+Split into two levels: graph reads now gate on graph identity only
+(repo unchanged, graph not reloaded) — their results do not depend on
+where the user is looking. Writes and editing-text reads keep the
+strict snapshot, since they genuinely reason about the editing
+surface. The original web API never had this failure mode; the strict
+coupling was a new-design invention that turned out to be unusable in
+practice.
+
+## Per-round host-request budget too small for real panels (2026-12-03)
+
+The QuickJS stub counts host requests per activation round and capped
+them at 32. A month-grid calendar legitimately issues more: surface
+registration, initial tree push, settings reads, the journal-range
+query and the re-render pushes that follow state writes — all inside
+one microtask chain. Activation died with `Resource_limit` on device.
+Raised to 256; the wall-clock/execution deadlines remain the primary
+runaway guard.
+
+## Journal navigation silently no-opped for missing pages (2026-12-03)
+
+The navigation hook resolved journal dates through
+`thread-api/get-journal-page-by-day` and navigated to the returned
+uuid — for a date with no journal page yet the lookup returns nothing
+and the click silently did nothing. Fixed by routing main-pane journal
+intents through the title route, which materializes journal pages on
+the fly (the same path the app's own journal navigation uses).

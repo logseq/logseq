@@ -16,7 +16,13 @@ static const char *error_names[] = {
     "Invalid_request", "Unsupported", "Permission_denied", "Stale_context",
     "Cancelled", "Resource_limit", "Runtime_failure"
 };
-#define MAX_CALLS 32
+/* Per-activation-round host-request budget. The round spans the whole
+   microtask chain of one event delivery, so a UI plugin's activation
+   (register, initial tree push, settings reads, query, re-render pushes)
+   legitimately issues dozens of requests — 32 killed real panels with
+   Resource_limit. Still bounded: the wall/execution deadlines are the
+   primary runaway guard. */
+#define MAX_CALLS 256
 #define MAX_CALLBACKS 1024
 
 typedef struct {

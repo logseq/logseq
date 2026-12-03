@@ -118,3 +118,78 @@ Capability build order vs. what landed:
    the month view from existing vocabulary, so no bespoke calendar
    widget was needed. journals-calendar is ported against grid +
    datascriptQuery + navigation intents in logseq/plugin-demos.
+
+
+## journals-calendar parity inventory (from the original source, 2026-12-03)
+
+The original plugin is a floating-popup v-calendar driven by ten
+settings. Feature-by-feature parity requirements for the portable port:
+
+| original feature | portable status | gap |
+| --- | --- | --- |
+| month grid with weekday headers | done (grid vocabulary) | — |
+| dots on days with journal pages | partial (text marker `•`) | needs cell-level emphasis, not text hacks |
+| today highlight ring | missing | vocabulary needs a highlighted/accent cell variant |
+| month navigation re-querying the visible range | done | — |
+| click day -> open journal, creating missing pages | done (title-route navigation) | — |
+| firstDayOfWeek setting (1-7) | missing | settings schema supports it; port must implement |
+| showWeekNumbers / ISO week numbers | missing | grid column of week numbers |
+| prev/next day journal hotkeys | missing | chrome shortcut contributions wired in shell |
+| toolbar today button | missing | chrome toolbar contributions wired in shell |
+| theme-aware colors (dark/light) | missing | host info needs theme mode; vocabulary needs themed emphasis |
+| custom container background colors | out of scope | per-plugin custom colors conflict with semantic-token theming; deliberately dropped |
+| keepOpenOnSelect / popup close semantics | out of scope | panel surfaces do not auto-close; popup surfaces are a separate surface kind if ever needed |
+| locale-aware first day / language | partial | host info projection needs preferredLanguage/dateFormat from graph config |
+
+Host-side additions needed for full parity, in order:
+1. theme mode + user config projection in `host_info` (dateFormat,
+   preferredLanguage, dark/light) — the graph config Wire is already in
+   the model;
+2. chrome contribution consumers in the native shell (toolbar item in
+   the top bar, shortcut registration in the keymap) — protocol and
+   broker are done, `chrome_wired` is still false;
+3. plugin event subscriptions (settings:changed, journal created,
+   theme changed) — not yet in the protocol at all;
+4. vocabulary: emphasized/accent cell variant for today highlight.
+
+
+## Chrome wiring implementation plan (2026-12-03, pre-implementation)
+
+Protocol, broker storage and SDK registration for toolbar/shortcut
+contributions are done; `Plugin_broker.chrome_wired` stays false until
+the native shell consumes them. Wiring steps:
+
+1. Broker enumeration: add a session-list accessor (or fold into
+   `surface_change_hook` consumers) so the shell can collect
+   `chrome : t -> session -> chrome_descriptor list` across all live
+   sessions, re-collecting whenever the hook fires.
+2. Toolbar: render one icon button per toolbar contribution in the app
+   top bar (icon names validated lowercase-alnum-dash map onto the
+   existing `Icons` vocabulary; unknown icons fall back to a labeled
+   button). Press resolves `chrome_callback` and fires it through the
+   owning runner's event invocation — same path as editor commands.
+3. Shortcuts: register `binding` strings in the native keymap at
+   contribution time, scoped to the plugin; firing resolves the same
+   callback. Conflicts with existing keys lose (host wins) and the
+   registration is rejected at activation — the broker already rejects
+   duplicate keys within a session; cross-session/host collision
+   handling goes in the shell layer.
+4. Only then `chrome_wired := true`, so activations that register
+   chrome stop failing with Unsupported.
+5. Probe coverage: ui_probe already asserts registration plumbing with
+   the flag forced on; the shell path is verified on-device with the
+   journals-calendar today button + prev/next day hotkeys.
+
+
+### chrome wiring progress checkpoint (2026-12-03)
+
+Done: broker storage/callback resolution, `Plugin_runner.invoke_chrome`,
+host-layer enumeration (`portable_chrome_items`) + `invoke_chrome_toolbar`,
+toolbar buttons rendering in `plugins_toolbar` (left sidebar chrome).
+
+Remaining before `chrome_wired := true`:
+1. shortcut-kind registration in the native keymap (mod+shift+x style
+   bindings dispatching `invoke_chrome`); host keymap conflicts lose.
+2. flip `Plugin_broker.chrome_wired := true` in native_embed init.
+3. probe assertion update if needed + device verification with the
+   journals-calendar today button and prev/next-day hotkeys.

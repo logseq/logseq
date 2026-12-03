@@ -105,6 +105,16 @@ let invoke ?writes runner ~key services reads =
         let invocation = Plugin_broker.begin_invocation ~reads ?writes runner.broker runner.session services in
         perform runner ~read_only:false invocation callback
 
+let invoke_chrome ?writes runner ~key services reads =
+  (Ui_services.get ()).assert_owner ();
+  if not (current runner) then Ui_task.resolve (Error Cancelled)
+  else if runner.busy then Ui_task.resolve (Error Invalid_request)
+  else match Plugin_broker.chrome_callback runner.broker runner.session ~key with
+    | Error error -> Ui_task.resolve (Error error)
+    | Ok callback ->
+        let invocation = Plugin_broker.begin_invocation ~reads ?writes runner.broker runner.session services in
+        perform runner ~read_only:false invocation callback
+
 let invoke_event ?writes runner ~slot ~args services reads =
   (Ui_services.get ()).assert_owner ();
   if not (current runner) then Ui_task.resolve (Error Cancelled)
