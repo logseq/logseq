@@ -1175,6 +1175,8 @@ let clipboard_files () =
                     ; "data-b64", JString (Platform_native.base64_encode png) ]))
 
 let () =
+  let test_control = Host_test_control.start ~linux:(Host_platform.platform_code = 4) in
+  let test_events = Queue.create () in
   Ui_dom_native.install_raw_inflater Host_requests.inflate_zip_entry;
   if Host_image.supports_publish_variants then
     Asset_store.install_image_variant_encoder Host_image.publish_variant_with_width;
@@ -2411,16 +2413,17 @@ let () =
       Host_interaction.rect_approaches_viewport
         ~width:(float !win_w *. !scale_cell)
         ~height:(float !win_h *. !scale_cell) r);
-  let visible_in_viewport id =
+  let visible_rect_in_viewport id =
     match shifted_layout_rect id with
-    | None -> false
-    | Some rect ->
-        Lui_focus.chain_visible store id && not (Ui.hidden ui store id)
-        && not (Lui_scene.rect_empty (clip_scroll_frame id
+    | Some rect when Lui_focus.chain_visible store id && not (Ui.hidden ui store id) ->
+        let clipped = clip_scroll_frame id
           (Lui_scene.rect_intersect rect
             (Lui_scene.rect 0. 0. (float !win_w *. !scale_cell)
-              (float !win_h *. !scale_cell)))))
+              (float !win_h *. !scale_cell))) in
+        if Lui_scene.rect_empty clipped then None else Some clipped
+    | _ -> None
   in
+  let visible_in_viewport id = Option.is_some (visible_rect_in_viewport id) in
   overlay_viewport := (fun () -> (!win_w, !win_h, !scale_cell));
   (* Content-space visible range for virtual-list nodes. Rects are
      published after this callback on the sync that creates the list,
@@ -4821,11 +4824,7 @@ let () =
   let pending_composition_cancel = ref None in
   let window_has_focus = ref false in
   let drain_events ~open_link_block_menu () =
-    let n = ref 0 in
-    let go = ref true in
-    while !go do
-      if Sdl.poll_event (Some e) then begin
-        incr n;
+    let handle_event ~injected e =
         component_input := false;
         let event = Sdl.Event.value e in
         (match event.kind with
@@ -4941,7 +4940,8 @@ let () =
             | _ -> input
           else input
         in
-        let webview_handled = event.window_id = Sdl.get_window_id !win
+        (* Injected snapshots have no raw SDL payload for embedded WebKit. *)
+        let webview_handled = not injected && event.window_id = Sdl.get_window_id !win
           && Host_webviews.forward_sdl_event webviews
                ~hit_path:(fun ~x ~y -> dom_hit_path ~x:(window_to_layout x) ~y:(window_to_layout y) ())
                e event in
@@ -5164,9 +5164,18 @@ let () =
          | None -> ());
         if not !component_input && not key_pre_dispatched then emit_dom_event e
         end
-      end
-      else go := false
-    done;
+    in
+    let rec drain n =
+      if Sdl.poll_event (Some e) then begin
+        handle_event ~injected:false e;
+        drain (n + 1)
+      end else
+        match Queue.take_opt test_events with
+        | Some event ->
+            handle_event ~injected:true event;
+            drain (n + 1)
+        | None -> n in
+    let n = drain 0 in
     (match !pending_composition_cancel with
      | Some tgt ->
        pending_composition_cancel := None;
@@ -5174,7 +5183,7 @@ let () =
          (Native_embed.extension_event tgt "logseq-editor" "composition"
             {|{"state":"cancel","text":"","range":"0,0"}|})
      | None -> ());
-    !n
+    n
   in
   (* ---- boot the embedded app ---- *)
   Lui_shell.set_app_name app_name;
@@ -6115,6 +6124,65 @@ let () =
   log "logseq_native: %dx%d drawable (scale %.2f), renderer=%s, icons=%d"
     dw dh scale (!renderer_cell).Lui_host.name (Host_icons.count ());
   let frame = ref 0 in
+  let run_test_command ~idle =
+    let open Host_test_control in
+    let enqueue kind =
+      let event = Sdl.Event.make ~timestamp_ns:(Sdl.get_ticks_ns ())
+        ~window_id:(Sdl.get_window_id !win) kind in
+      Queue.add (Sdl.Event.of_event event) test_events in
+    let input_reply = `Assoc ["frame", `Int !frame] in
+    function
+    | Tree (target, visible) ->
+        Some (tree store ~visible_rect:visible_rect_in_viewport
+          ~focused:(Ui.focused ui) ~frame:!frame target visible)
+    | State ->
+        Native_embed.with_entry_lock (fun () ->
+          let app = Option.get !Native_embed.current_app in
+          Some (state (Lui_app.model app) ~route:(Router.route_path ()) ~frame:!frame))
+    | Click target ->
+        let matching = Lui_store.preorder store |> List.filter_map (fun id ->
+          if matches store target id then
+            Option.map (fun rect -> id, rect) (visible_rect_in_viewport id)
+          else None) in
+        let id, (rect : Lui_scene.rect) = match matching with
+          | [node] -> node
+          | [] -> fail "target_not_found" "No visible retained node matches the selector"
+          | _ -> fail "ambiguous_target" "More than one visible retained node matches" in
+        let x = rect.x +. rect.w /. 2. and y = rect.y +. rect.h /. 2. in
+        let path = dom_hit_path ~x:(x /. !scale_cell) ~y:(y /. !scale_cell) () in
+        if not (List.mem id path) then
+          fail "target_obscured" "Target center is outside its current hit path";
+        let x = x /. !backing_scale and y = y /. !backing_scale in
+        let button : Sdl.Event.button = { x; y; button = 1; clicks = 1 } in
+        enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
+        enqueue (Mouse_button_down button);
+        enqueue (Mouse_button_up button);
+        Some input_reply
+    | Type text ->
+        enqueue (Text_input text);
+        Some input_reply
+    | Keypress (name, modifiers) ->
+        let module Scancode = Sdl3.Categories.Keyboard.Scancode in
+        let scancode = Scancode.get_from_name name in
+        if scancode = 0 then invalid ("Unknown SDL key: " ^ name);
+        let keymod = List.fold_left (fun mask modifier ->
+          mask lor (match modifier with
+          | "Ctrl" -> Sdl.Kmod.lctrl
+          | "Shift" -> Sdl.Kmod.lshift
+          | "Alt" -> Sdl.Kmod.lalt
+          | "Meta" -> Sdl.Kmod.lgui
+          | _ -> invalid ("Unknown modifier: " ^ modifier))) 0 modifiers in
+        let key : Sdl.Event.key = {
+          scancode; keymod; repeat = false;
+          keycode = Scancode.get_key_from scancode keymod true;
+          modified_keycode = Scancode.get_key_from scancode keymod false } in
+        enqueue (Key_down key);
+        enqueue (Key_up { key with keymod = Sdl.get_mod_state () });
+        Some input_reply
+    | Wait (after_frame, _) ->
+        if idle && Option.fold ~none:true ~some:(fun after -> !frame > after) after_frame
+        then Some input_reply
+        else None in
   let mem_mark = ref 0. in
   (* LOGSEQ_MEM_TRACE=1: periodic GC/node-count line for leak hunts *)
   let mem_trace =
@@ -6857,6 +6925,12 @@ let () =
          !(Host_pdf_viewer.image_cache_bytes)
      end);
     let now = perf_s () in
+    (match test_control with
+     | None -> ()
+     | Some control ->
+         let idle = !frame > 0 && can_present && not dirty && not presentation.pending
+           && not (Atomic.get Bridge.pending_wakeup) && now -. !last_busy >= 0.05 in
+         Host_test_control.tick control ~now ~run:(run_test_command ~idle));
     match Renderer_metrics.idle_timeout ~dirty:(dirty || present_interaction) ~now ~last_busy:!last_busy with
     | Some timeout ->
         (* Trimming shrinks the drawable to 1x1. Keep it full size while
