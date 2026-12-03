@@ -177,7 +177,7 @@ let export_edn () =
   in
   if Wire.get w "export-edn-error" <> None then Js.Promise.resolve () else
   let text =
-    try Edn.to_string w with _ -> Transit.to_string w
+    try Edn.pretty w with _ -> Transit.to_string w
   in
   Ui_services.files_download_text
     ~filename:(Printf.sprintf "%s_%d.edn" graph (secs ()))
