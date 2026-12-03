@@ -305,6 +305,9 @@ type t =
                       block trees are never structurally compared *)
   }
 
+let flashcards_enabled model =
+  Wire.get model.graph_config "feature/enable-flashcards?" <> Some (Wire.Bool false)
+
 let initial =
   { phase = Booting
   ; repo = None

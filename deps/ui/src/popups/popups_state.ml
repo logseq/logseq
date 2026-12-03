@@ -210,6 +210,7 @@ type tag_choice =
   { label : string
   ; title : string
   ; class_id : int
+  ; flashcard_class : bool
   ; icon : string option
   }
 
@@ -883,11 +884,16 @@ let page_items_for t kind q =
         (* cljs search-pages blank q: all classes (private excluded, no
            Page). Non-empty q: get-matched-classes fuzzy (limit 20), and
            a non-page block edit also fuzzies the Page class. *)
+        let show_flashcards = Model.flashcards_enabled (Runtime.model ()) in
+        let visible choices =
+          if show_flashcards then choices
+          else List.filter (fun choice -> not choice.flashcard_class) choices
+        in
         if q = "" then
-          List.filter (fun choice -> choice.label = choice.title) !(t.tag_titles)
+          List.filter (fun choice -> choice.label = choice.title) (visible !(t.tag_titles))
           |> List.map wrap_tag
         else
-          let choices = !(t.tag_titles) @ !(t.tag_page_class) in
+          let choices = visible !(t.tag_titles) @ !(t.tag_page_class) in
           let seen = Hashtbl.create 20 in
           Fuzzy.fuzzy_search ~extract:(fun choice -> choice.label)
             ~limit:(List.length choices) choices q
@@ -1271,7 +1277,12 @@ let class_titles_of rows =
       in
       match title, Wire.map_get_int row "db/id" with
       | Some title, Some class_id ->
-          let choice = { label = title; title; icon; class_id } in
+          let flashcard_class =
+            match Wire.get row "db/ident" with
+            | Some (Wire.Keyword ("logseq.class/Card" | "logseq.class/Cards")) -> true
+            | _ -> false
+          in
+          let choice = { label = title; title; icon; class_id; flashcard_class } in
           choice :: List.map (fun label -> { choice with label }) aliases
       | _ -> [])
     rows
@@ -2994,7 +3005,7 @@ let dev_entries () =
 (* cljs state/enable-flashcards? — the :feature/enable-flashcards?
    config flag (default on) gates the make-a-flashcard menu items *)
 let flashcards_enabled () =
-  Settings_state.config_bool "feature/enable-flashcards?" ~default:true
+  Model.flashcards_enabled (Runtime.model ())
 
 (* cljs base-ui auto-side: stay below while the space under the
    anchor exceeds 280px, flip above only when the top side wins by

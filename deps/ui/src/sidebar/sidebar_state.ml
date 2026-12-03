@@ -691,7 +691,9 @@ let fetch_blocks (p : Model.page) =
     }
 let open_dialog name = Ui_services.dom_open_dialog name
 
-let open_cards () = Ui_services.dom_dispatch "ls:open-cards"
+let open_cards () =
+  if Model.flashcards_enabled (Runtime.model ()) then
+    Ui_services.dom_dispatch "ls:open-cards"
 
 let ensure_right_open () =
   if not (model ()).Model.right_sidebar_open then

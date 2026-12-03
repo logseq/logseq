@@ -3639,7 +3639,7 @@ let test_popups_state () =
     (let items = Popups_state.page_items_for popup Popups_state.Page_ref "Exist" in
      List.exists (fun it -> it.Popups_state.ai_key = "new:Exist") items);
   let tag_choice title class_id =
-    Popups_state.{ label = title; title; class_id; icon = None }
+    Popups_state.{ label = title; title; class_id; icon = None; flashcard_class = false }
   in
   popup.Popups_state.tag_titles := [ tag_choice "MyTag" 1; tag_choice "Task" 2 ];
   popup.Popups_state.tag_page_class := [ tag_choice "Page" 3 ];
@@ -3650,6 +3650,24 @@ let test_popups_state () =
   check "non-empty tag query can match Page class"
     (let items = Popups_state.page_items_for popup Popups_state.Tag_search "Pag" in
      List.exists (fun it -> it.Popups_state.ai_label = "Page") items);
+  let cards = ["Card", "logseq.class/Card"; "Cards", "logseq.class/Cards";
+               "Card sample", "user.class/Card-sample"] in
+  popup.Popups_state.tag_titles :=
+    Popups_state.class_titles_of (List.mapi
+      (fun id (title, ident) ->
+         Wire.Map [ Wire.kw "db/id", Wire.Int (id + 10)
+                  ; Wire.kw "db/ident", Wire.kw ident
+                  ; Wire.kw "block/title", Wire.String title ]) cards);
+  let saved = !model_stub in
+  model_stub := {saved with Model.graph_config =
+    Wire.Map [Wire.kw "feature/enable-flashcards?", Wire.Bool false]};
+  List.iter (fun query ->
+    let labels = Popups_state.page_items_for popup Popups_state.Tag_search query
+      |> List.map (fun item -> item.Popups_state.ai_label) in
+    check ("disabled flashcards filter built-in tags for query " ^ query)
+      (List.mem "Card sample" labels && not (List.mem "Card" labels || List.mem "Cards" labels)))
+    [""; "Car"];
+  model_stub := saved;
   let now = Dates.date_now () in
   let ms_diff en = Popups_state.nlp_date_of en -. now in
   check "nlp tomorrow" (ms_diff "Tomorrow" > 86000000. && ms_diff "Tomorrow" < 87000000.);
@@ -3737,8 +3755,8 @@ let test_popups_state () =
            ; "logseq.property/icon", wmap [ "id", Wire.String "ico" ]
            ; "block/alias", Wire.List [ wmap [ "block/title", Wire.String "Al" ] ] ] ]
      = Popups_state.
-         [ { label = "Cls"; title = "Cls"; class_id = 42; icon = Some "ico" }
-         ; { label = "Al"; title = "Cls"; class_id = 42; icon = Some "ico" } ]);
+         [ { label = "Cls"; title = "Cls"; class_id = 42; icon = Some "ico"; flashcard_class = false }
+         ; { label = "Al"; title = "Cls"; class_id = 42; icon = Some "ico"; flashcard_class = false } ]);
   check "class_titles no title"
     (Popups_state.class_titles_of [ wmap [ "x", Wire.Int 1 ] ] = []);
   (* detail_obj *)
@@ -4214,7 +4232,22 @@ let test_cards_state () =
        [ ("u1", "A"); ("u2", "B C"); ("u3", "D") ]
      = "x [[A]] #[[B C]] and #u3");
   check "refs_to_names untouched"
-    (Cards_state.refs_to_names "plain" [ ("u", "T") ] = "plain")
+    (Cards_state.refs_to_names "plain" [ ("u", "T") ] = "plain");
+  let saved = !model_stub in
+  let previous_cards = !Cards_state.st_ref in
+  let source = Signal.(value (state (scheduler ()) Model.initial)) in
+  let cards = Cards_state.init source in
+  Fun.protect
+    ~finally:(fun () ->
+      Cards_state.close cards;
+      model_stub := saved;
+      Cards_state.st_ref := previous_cards)
+    (fun () ->
+       model_stub := {Model.initial with Model.graph_config =
+         Wire.Map [ Wire.kw "feature/enable-flashcards?", Wire.Bool false ]};
+       Cards_state.open_cards None;
+       check "disabled flashcards block the modal entry point"
+         (not (Runtime.signal_get cards.Cards_state.open_)))
 
 let test_graphs_ops () =
   check "invalid_chars"
