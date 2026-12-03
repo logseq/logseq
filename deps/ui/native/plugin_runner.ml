@@ -192,6 +192,10 @@ let invoke_event ?writes runner ~slot ~args services reads =
         runner.queued_events @ [slot, args, writes, services, reads, resolve])
   else invoke_event_now ?writes runner ~slot ~args services reads
 
+let has_subscription runner kind =
+  List.exists (fun (subscribed, _) -> subscribed = kind)
+    (Plugin_broker.events runner.broker runner.session)
+
 let fire_event runner kind ~args services reads =
   (* fire-and-forget fan-out to the plugin's own subscriptions of this
      kind. Graph edges are a continuous signal — one is always followed
@@ -202,7 +206,15 @@ let fire_event runner kind ~args services reads =
     if subscribed = kind then begin
       let slot = Plugin_protocol.callback_slot callback in
       let contended = runner.busy || runner.queued_events <> [] in
-      if not (contended && kind = Event_graph_changed) then
+      (* graph edges coalesce instead of dropping: at most one queued
+         entry per subscription — the signal is advisory and the latest
+         state matters, never the count. Dropping outright (the previous
+         behavior) could lose the FINAL edge of a burst, leaving the
+         panel stale until an unrelated later edit *)
+      let already_queued =
+        kind = Event_graph_changed
+        && List.exists (fun (queued_slot, _, _, _, _, _) -> queued_slot = slot) runner.queued_events in
+      if not (contended && kind = Event_graph_changed && already_queued) then
         ignore (invoke_event runner ~slot ~args services reads)
     end)
     (Plugin_broker.events runner.broker runner.session)

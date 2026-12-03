@@ -248,9 +248,7 @@ let open_pdf_viewer (_ : Js.Json.t) (_ : Js.Json.t) (_ : Js.Json.t)
 
 type read_plugin = Plugin_runner.t
 let load_read_plugin = Plugin_runner.start_read
-let unload_read_plugin runner =
-  Plugin_runner.close runner;
-  Plugin_runner.forget_instance runner
+let unload_read_plugin = Plugin_runner.close
 
 type command_plugin = { id : string; generation : int; runner : Plugin_runner.t }
 let command_plugins : (string, command_plugin option ref) Hashtbl.t = Hashtbl.create 8
@@ -296,7 +294,6 @@ let load_command_plugin ~id ~grants ~source =
 
 let unload_command_plugin plugin =
   Plugin_runner.close plugin.runner;
-  Plugin_runner.forget_instance plugin.runner;
   (match Hashtbl.find_opt command_plugins plugin.id with
   | Some slot when Option.fold ~none:false
       ~some:(fun live -> live.generation = plugin.generation) !slot ->
@@ -335,7 +332,13 @@ let rec fire_event ?only kind args =
     ignore (Host.set_timeout (fun () ->
       Plugin_runner.iter_instances (fun id runner ->
         let targeted = match only with None -> true | Some keep -> id = keep in
-        if targeted && Plugin_runner.current runner then
+        (* capture only when the plugin actually subscribes: capture_editor
+           snapshots editing state on the invoking thread, and doing that
+           per-instance-per-broadcast during a deadline-sensitive command
+           invocation was enough to push batch writes over the wall clock
+           budget *)
+        if targeted && Plugin_runner.current runner
+           && Plugin_runner.has_subscription runner kind then
           match Plugin_protocol.plugin_id id with
           | Error _ -> ()
           | Ok pid ->

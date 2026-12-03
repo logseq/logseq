@@ -89,9 +89,15 @@ let settings_path id =
   Filename.concat (plugins_dir ()) ("settings-" ^ Plugin_protocol.plugin_id_value id ^ ".json")
 
 let persist_settings id values =
+  (* atomic through write-temp-then-rename: a failure mid-write must not
+     truncate the previous snapshot, or the next launch silently falls
+     back to defaults for every setting *)
   try
     mkdir_p (plugins_dir ());
-    write_file (settings_path id) (Json.stringify (Json.Object values))
+    let target = settings_path id in
+    let temp = target ^ ".tmp" in
+    write_file temp (Json.stringify (Json.Object values));
+    (try Unix.rename temp target with Unix.Unix_error _ -> ())
   with _ -> ()
 
 let load_persisted_settings id =
@@ -191,9 +197,16 @@ let load_package pkg =
                      | Error error -> Error (Plugin_protocol.error_name error)))))
 
 let unload_package pkg =
+  (* deliberate lifecycle unload: forget the instance so the manager does
+     not show a dead card for a plugin the user disabled or removed —
+     crash-close paths keep theirs for diagnostics *)
   (match pkg.loaded with
-   | Some (Command plugin) -> Plugin_host.unload_command_plugin plugin
-   | Some (Read plugin) -> Plugin_host.unload_read_plugin plugin
+   | Some (Command plugin) ->
+       Plugin_host.unload_command_plugin plugin;
+       Plugin_runner.forget_instance plugin.Plugin_host.runner
+   | Some (Read plugin) ->
+       Plugin_host.unload_read_plugin plugin;
+       Plugin_runner.forget_instance plugin
    | None -> ());
   pkg.loaded <- None
 
