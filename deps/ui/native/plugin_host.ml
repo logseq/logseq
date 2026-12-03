@@ -312,15 +312,19 @@ let fire_event kind args =
   if throttle && now -. !last_graph_fire < 0.3 then ()
   else begin
     if throttle then last_graph_fire := now;
-    Hashtbl.iter (fun id slot ->
-      match !slot with
-      | Some plugin when Plugin_runner.current plugin.runner -> (
+    (* deferred delivery: events fire from inside broadcast and dispatch
+       paths, where invoking a plugin synchronously would reenter the
+       invocation machinery mid-cycle. The timer queues behind the
+       in-flight work and the runner's FIFO preserves ordering from
+       there *)
+    ignore (Host.set_timeout (fun () ->
+      Plugin_runner.iter_instances (fun id runner ->
+        if Plugin_runner.current runner then
           match Plugin_protocol.plugin_id id with
           | Error _ -> ()
           | Ok pid ->
               let services, reads, _writes = Plugin_read_services.capture_editor ~id:pid in
-              Plugin_runner.fire_event plugin.runner kind ~args services reads)
-      | Some _ | None -> ()) command_plugins
+              Plugin_runner.fire_event runner kind ~args services reads)) 0)
   end
 
 let fire_theme_mode_changed mode =
