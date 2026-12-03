@@ -314,8 +314,8 @@
  :command.editor/toggle-open-blocks "Alternar bloques abiertos, (colapsar o expandir todos)"
  :command.editor/undo "Deshacer"
  :command.editor/up "Mover cursor arriba / Seleccionar arriba"
- :command.editor/zoom-in "Acercar / Adelante"
- :command.editor/zoom-out "Alejar / Atrás"
+ :command.editor/zoom-in "Acercar la vista al bloque en edición"
+ :command.editor/zoom-out "Alejar la vista del bloque en edición"
 
  :command.go/all-graphs "Ir a todos los grafos"
  :command.go/all-pages "Ir a todas las páginas"
@@ -574,6 +574,7 @@
  :export/debug-transit-desc "Exporta a un archivo .transit para enviárnoslo para depuración. Los datos sensibles serán eliminados del archivo exportado."
  :export/debug-transit-file "Exportar archivo transit de depuración"
  :export/edn-desc "Exporta a un archivo .edn legible y editable. No dependas de esto como respaldo principal."
+ :export/error-unexpected "Ocurrió un error inesperado durante la exportación. Consulta la consola de JavaScript para más detalles."
  :export/exporting "Exportando"
  :export/finalizing "Finalizando"
  :export/format-text "Texto"
@@ -1646,6 +1647,7 @@
  :sidebar.right/resize-handle "Right sidebar resize handler "
  :sidebar.right/toggle "Alternar barra lateral derecha"
 
+ :storage/invalid-data-writing "Escritura de datos inválida."
  :storage/sqlitedb-error "Error de SQLiteDB: {1}"
  :storage/sqlitedb-import-error "Error de importación de SQLiteDB: {1}"
  :storage/sqlitedb-save-error "Error al guardar SQLiteDB: {1}"

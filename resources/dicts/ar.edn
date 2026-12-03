@@ -314,8 +314,8 @@
  :command.editor/toggle-open-blocks "تبديل الكتل المفتوحة"
  :command.editor/undo "تراجع"
  :command.editor/up "أعلى"
- :command.editor/zoom-in "التركيز على الكتلة المحررة / أو الانتقال للأمام"
- :command.editor/zoom-out "الخروج من تركيز الكتلة / أو الرجوع للخلف"
+ :command.editor/zoom-in "التركيز على الكتلة قيد التحرير"
+ :command.editor/zoom-out "الخروج من وضع التركيز على الكتلة قيد التحرير"
 
  :command.go/all-graphs "كل الرسوم البيانية"
  :command.go/all-pages "كل الصفحات"
@@ -574,6 +574,7 @@
  :export/debug-transit-desc "يصدّر إلى ملف .transit لإرساله إلينا لتصحيح الأخطاء. ستتم إزالة أي بيانات حساسة من الملف المصدّر."
  :export/debug-transit-file "تصدير ملف transit للتصحيح"
  :export/edn-desc "يصدّر إلى ملف .edn قابل للقراءة والتعديل. لا تعتمد على هذا كنسخة احتياطية أساسية."
+ :export/error-unexpected "حدث خطأ غير متوقع أثناء التصدير. راجع وحدة تحكم جافا سكريبت للحصول على التفاصيل."
  :export/exporting "جارٍ التصدير"
  :export/finalizing "جارٍ الإنهاء"
  :export/format-text "نص"
@@ -1646,6 +1647,7 @@
  :sidebar.right/resize-handle "فاصل"
  :sidebar.right/toggle "تبديل الشريط الجانبي الأيمن"
 
+ :storage/invalid-data-writing "كتابة بيانات غير صالحة."
  :storage/sqlitedb-error "خطأ SQLiteDB: {1}"
  :storage/sqlitedb-import-error "خطأ في استيراد SQLiteDB: {1}"
  :storage/sqlitedb-save-error "خطأ في حفظ SQLiteDB: {1}"
