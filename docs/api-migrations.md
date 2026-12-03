@@ -1,5 +1,13 @@
 # Plugin API Migrations
 
+## Unicode filenames in graph ZIP exports
+
+Graph ZIP backups and Markdown exports mark non-ASCII UTF-8 entry names in
+both ZIP headers. Standard extractors preserve filenames such as
+`assets/附件.png` and `笔记.md`. On the web, Markdown ZIP payloads are also
+encoded as UTF-8, and restoring a backup decodes UTF-8 archive names before
+writing local assets.
+
 ## Graph name conflicts
 
 Creating or importing a graph checks name conflicts against local graphs,
