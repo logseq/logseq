@@ -1287,21 +1287,40 @@ let make_sidebar scheduler svs q : t =
 let open_search_sidebar st =
   let v = get st in
   close st;
-  if String.trim v.input <> "" then st.svs.Svs.sidebar_add_search v.input
+  st.svs.Svs.sidebar_add_search v.input
+
+let query_is_blank input =
+  let bytes = Fuzzy.utf8_bytes input in
+  let length = String.length bytes in
+  let rec loop offset =
+    if offset = length then true
+    else
+      let decoded = String.get_utf_8_uchar bytes offset in
+      let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+      (* Match the JavaScript whitespace and line terminators used by
+         ClojureScript's string/blank?. *)
+      let whitespace =
+        match cp with
+        | 0x09 | 0x0A | 0x0B | 0x0C | 0x0D | 0x20 | 0xA0 | 0x1680
+        | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF -> true
+        | _ -> cp >= 0x2000 && cp <= 0x200A
+      in
+      whitespace && loop (offset + Uchar.utf_decode_length decoded)
+  in
+  loop 0
 
 let clear_or_close st =
   ignore (Ui_effect.issue st.reveal_req);
   let v = get st in
   (* cljs esc: move mode never clears its pinned nodes filter — blank input
      closes the dialog, non-blank just clears the text *)
-  if v.move_mode && v.input = "" then (close st; true)
-  else if v.filter <> None && not v.move_mode then (clear_filter st; true)
-  else if v.input <> "" then (
+  if v.filter <> None && not v.move_mode then (clear_filter st; true)
+  else if query_is_blank v.input then (close st; true)
+  else (
     set_in st (fun v -> { v with input = "" });
     st.svs.Svs.set_input_value "";
     refresh st;
     true)
-  else (close st; true)
 
 (* -- highlight ------------------------------------------------------- *)
 

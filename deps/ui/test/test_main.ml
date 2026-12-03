@@ -2204,6 +2204,45 @@ let test_cmdk_control_arrow_aliases () =
      && press ~mac:true ~expanded:false "n" = (false, 2)
      && press ~mac:true ~expanded:false "p" = (false, 0))
 
+let test_cmdk_blank_sidebar_pin () =
+  let module C = Cmdk_state in
+  let pins_query input =
+    let pinned = ref None in
+    let services =
+      { (Cmdk_host.services ()) with
+        is_mac = (fun () -> true);
+        matches_shortcut = (fun _ _ -> false);
+        sidebar_add_search = (fun query -> pinned := Some query) } in
+    let st = C.make ~register:false (Signal.scheduler ()) services in
+    C.set st { C.initial_view with open_ = true; input; persist = false };
+    ignore (Cmdk_view.handle_keydown st
+      { key = "Enter"; ctrl = false; meta = true; shift = false; alt = false;
+        composing = false; query_text_selected = false });
+    not (C.get st).open_ && !pinned = Some input
+  in
+  check "Cmd+K pins the original blank query" (List.for_all pins_query [ ""; "   " ])
+
+let test_cmdk_whitespace_escape () =
+  let module C = Cmdk_state in
+  let escape ~move_mode input =
+    let services =
+      { (Cmdk_host.services ()) with
+        repo = (fun () -> None);
+        set_input_value = (fun _ -> ()) } in
+    let st = C.make ~register:false (Signal.scheduler ()) services in
+    C.set st
+      { C.initial_view with open_ = true; move_mode; input; persist = false;
+        filter = (if move_mode then Some C.G_nodes else None) };
+    ignore (C.clear_or_close st);
+    let v = C.get st in
+    (v.open_, v.input)
+  in
+  check "Cmd+K Escape closes whitespace-only queries in one press"
+    (escape ~move_mode:false "   " = (false, "   ")
+     && escape ~move_mode:false {js| |js} = (false, {js| |js})
+     && escape ~move_mode:true "   " = (false, "   ")
+     && escape ~move_mode:false "query" = (true, ""))
+
 let test_cmdk_move_shift_return () =
   let module C = Cmdk_state in
   let selected = [ "first"; "second" ] in
@@ -5768,6 +5807,8 @@ let () =
   test_cmdk_groups ();
   test_cmdk_cached_filters ();
   test_cmdk_control_arrow_aliases ();
+  test_cmdk_blank_sidebar_pin ();
+  test_cmdk_whitespace_escape ();
   test_cmdk_move_shift_return ();
   test_model_delete ();
   test_model_indent ();
