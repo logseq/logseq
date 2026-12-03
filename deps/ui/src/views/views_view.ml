@@ -281,17 +281,15 @@ let query_content inst (s : V.vstate) : t =
   | `Loading -> spacer ~key:"query-loading" []
 
 let query_setting_el inst : t =
-  let current = V.current_view inst in
   let label = I.t "block/set-query" in
   Ui_components.icon_button ~key:"qs" ~variant:`ghost ~size:`icon
     ~width:24 ~height:24 ~style_class:"ls-query-setting"
     ~transition:"opacity .3s ease-in"
     ~foreground:"var(--ls-secondary-text-color, var(--lx-gray-11))"
-    ~label ~data_attrs:[ "data-tooltip", "" ]
+    ~label ~tooltip:label ~data_attrs:[ "data-tooltip", "" ]
     ~icon:(`app "settings")
-    ~on_press:(fun _ -> if current () then Views_query.toggle_source_editor inst)
-    [ tooltip ~key:"query-setting-tip" ~text:label ~anchor:`above
-        ~anchor_alignment:`center ~anchor_offset:8. ~tooltip_delay:500 [] ]
+    ~on_pointer_down:(fun _ -> Views_query.toggle_source_editor inst)
+    []
 
 let query_builder_el inst ~active (s : V.vstate) : t =
   let tree = Views_builder.tree_for inst in
@@ -1515,7 +1513,7 @@ let query_title_on_page ~page_title ~block_uuid ~(title : t option) : t =
     else Hashtbl.replace query_title_owners inst.V.id (owners - 1));
   let active () = Runtime.repo () = repo && Runtime.route () = route
     && Hashtbl.mem query_title_owners inst.V.id in
-  (row ~key:"query-title" ~cross:`center ~gap:4 ~min_width:0
+  (row ~key:"query-title" ~style_class:"block-head-wrap" ~cross:`center ~gap:4 ~min_width:0
     [ (match title with
        | Some t -> t
        | None -> reactive ~equal:(fun a b ->

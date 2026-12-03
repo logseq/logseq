@@ -488,41 +488,68 @@ let cm_host inst : Lui_elements.t =
          (fun s -> s.V.query_editor_open)
          (Signal.value (inst.V.st)))
   in
-  Lui_elements.mount ctx ?parent (Lui_elements.if_ ~test:open_sig
-    (Lui_elements.scoped (fun _ ->
-      let cur =
-        match parse_src_result (V.get inst).V.qsrc with
-        | Ok (QDsl s) -> s
-        | Ok (QDatalog _) | Error _ -> (V.get inst).V.qsrc
-        | Ok QBlank -> ""
-      in
-      (* cljs's CodeMirror editor evaluates as you type — fire the query
-         eval immediately on input (the spec carries the source; it does
-         not wait for the save to land) and persist on a debounce *)
-      let autosave = Ui_services.timers_debounce 300 in
-      let pending_save = ref None in
-      let flush_save () =
-        match !pending_save with
-        | Some src ->
-            pending_save := None;
-            save_src inst src
-        | None -> ()
-      in
-      (Logseq_codemirror.cm ~key:"cm" ~source_role:"query" ~value:cur
-        ~style_class:"CodeMirror"
-        ~on_event:(fun ~name ~value ~key ->
-          match (name, key) with
-          | "input", _ ->
-              let src = Option.value value ~default:"" |> String.trim in
-              pending_save := Some src;
-              (V.ops ()).V.o_refresh_src inst src;
-              autosave flush_save
-          | "key", Some "Escape" ->
-              (* Another placement may have saved since this editor's last
-                 input. Only a local edit waiting for autosave can be flushed. *)
-              flush_save ()
-          | _ -> ())
-        ())))))
+  Lui_elements.mount ctx ?parent
+    (Lui_elements.if_ ~test:open_sig
+       (Lui_elements.scoped (fun ctx ->
+         let cur =
+           match parse_src_result (V.get inst).V.qsrc with
+           | Ok (QDsl s) -> s
+           | Ok (QDatalog _) | Error _ -> (V.get inst).V.qsrc
+           | Ok QBlank -> ""
+         in
+         (* cljs's CodeMirror editor evaluates as you type — fire the query
+            eval immediately on input (the spec carries the source; it does
+            not wait for the save to land) and persist on a debounce *)
+         let autosave = Ui_services.timers_debounce 300 in
+         let pending_save = ref None in
+         let flush_save () =
+           match !pending_save with
+           | Some src ->
+               pending_save := None;
+               save_src inst src
+           | None -> ()
+         in
+         let refresh_and_save src =
+           let src = String.trim src in
+           pending_save := Some src;
+           (V.ops ()).V.o_refresh_src inst src;
+           autosave flush_save
+         in
+         if Lui_ui.host ctx <> Lui_protocol.WebHost then begin
+           (* The CodeMirror extension only supports the web host. Native
+              hosts already have a typed multiline text control, so use it
+              for the same query-source editing contract. *)
+           let editor_id = "query-source-editor-" ^ (V.get inst).V.view_uuid in
+           Ui_services.dom_subscribe_document_event ~scope:ctx.Lui_ui.ui_scope
+             ~capture:true "keydown" (fun ev ->
+               match ev.Ui_services.key, ev.Ui_services.target with
+               | Some "Escape", Some target
+                 when target.Ui_services.attr "accessibility-identifier" = Some editor_id ->
+                   ev.Ui_services.prevent_default ();
+                   ev.Ui_services.stop_propagation ();
+                   flush_save ()
+               | _ -> ());
+           Ui_components.with_props
+             [ Ui_components.Prop.font_family "var(--ls-font-family-code, monospace)"
+             ; Ui_components.Prop.font_size "0.875rem"
+             ; Ui_components.Prop.line_height "1.5" ]
+             (Lui_elements.textarea ~key:"cm" ~style_class:"CodeMirror"
+                ~accessibility_identifier:editor_id ~grow:1. ~min_height:72
+                ~padding:8 ~text:cur ~autofocus:true
+                ~on_input:refresh_and_save [])
+         end else
+           Logseq_codemirror.cm ~key:"cm" ~source_role:"query" ~value:cur
+             ~style_class:"CodeMirror"
+             ~on_event:(fun ~name ~value ~key ->
+               match (name, key) with
+               | "input", _ ->
+                   refresh_and_save (Option.value value ~default:"")
+               | "key", Some "Escape" ->
+                   (* Another placement may have saved since this editor's last
+                      input. Only a local edit waiting for autosave can be flushed. *)
+                   flush_save ()
+               | _ -> ())
+             ()))))
 
 (* toggle the raw-source editor for `inst` — called from the
    .ls-query-setting button in the query shell *)
