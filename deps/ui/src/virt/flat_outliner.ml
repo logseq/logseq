@@ -266,6 +266,51 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
                            | Some uuid -> ["data-blockid", uuid]
                            | None -> [])) guide)
                         []) ]))))
+      ; (* threading elbow: the horizontal connector from the parent guide
+           line into this row's bullet — the vertical half of the original
+           plugin's rounded elbow coincides with the guide line itself in
+           the flat projection. Row-local like the guides, reactive to the
+           same threading inputs. *)
+        (let depth = List.length initial.ancestors in
+         if depth = 0 then spacer ~key:"elbow-none" []
+         else
+           Ui_components.with_props
+             [ Ui_components.Prop.position `absolute
+             ; Ui_components.Prop.inset_top 12. ]
+             (Ui_parts.float_prop Lui_protocol.InsetLeft
+               ~value:(reactive (fun row ->
+                 let guides = guides ~library (block_of_row row) in
+                 match List.rev guides with
+                 | innermost :: _ -> float_of_int innermost.inset
+                 | [] -> 0.) source)
+               (Ui_parts.int_prop Lui_protocol.WidthValue
+                 ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) row ->
+                   if config.threading_enabled && List.length (block_of_row row).ancestors > 0
+                   then Tree.children_indent - 4
+                   else 0) threading source)
+                 (Ui_parts.int_prop Lui_protocol.HeightValue
+                   ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
+                     if config.threading_enabled then
+                       max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
+                     else 1) threading)
+                   (Ui_parts.string_prop Lui_protocol.BackgroundValue
+                     ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain row ->
+                       (* the elbow belongs to the parent thread: it lights
+                          when the row's parent is on the active path — the
+                          same semantics as the parent's vertical guide *)
+                       let parent_uuid =
+                         match List.rev (block_of_row row).ancestors with
+                         | parent :: _ -> parent.P.ancestor_block.Model.block_uuid
+                         | [] -> None in
+                       let active = config.threading_enabled
+                         && (match parent_uuid with Some u -> List.mem u chain | None -> false) in
+                       if active then
+                         Option.value config.threading_color
+                           ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
+                       else "var(--lx-gray-04-alpha, var(--ls-guideline-color))")
+                       threading active_chain source)
+                     (box ~key:"threading-elbow" ~width:0 ~height:1
+                       ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" []))))))
       ; content ]))))
 
 let view ~state ~library ~header ~footer ?section_minimum_height ?(section_blocks_only = false)
