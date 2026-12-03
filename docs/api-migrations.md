@@ -975,4 +975,5 @@ attachment is reported as skipped.
 
 Graph restores verify each entry's CRC-32 before writing its contents. A
 checksum mismatch in `db.sqlite` fails the restore. A mismatch in an
-attachment is reported as skipped.
+attachment is reported as skipped. Verification yields between chunks so
+the app can process input while checking large entries.

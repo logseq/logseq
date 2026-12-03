@@ -13,18 +13,19 @@ let crc_table = lazy (
       done;
       !c))
 
-let crc32 (s : string) : int32 =
+let crc32_update crc (s : string) ~offset ~length : int32 =
   let table = Lazy.force crc_table in
-  let c = ref 0xFFFFFFFFl in
-  String.iter
-    (fun ch ->
-      let idx =
-        Int32.logxor !c (Int32.of_int (Char.code ch))
-        |> Int32.logand 0xFFl |> Int32.to_int
-      in
-      c := Int32.logxor table.(idx) (Int32.shift_right_logical !c 8))
-    s;
+  let c = ref (Int32.logxor crc 0xFFFFFFFFl) in
+  for i = offset to offset + length - 1 do
+    let idx =
+      Int32.logxor !c (Int32.of_int (Char.code s.[i]))
+      |> Int32.logand 0xFFl |> Int32.to_int
+    in
+    c := Int32.logxor table.(idx) (Int32.shift_right_logical !c 8)
+  done;
   Int32.logxor !c 0xFFFFFFFFl
+
+let crc32 s = crc32_update 0l s ~offset:0 ~length:(String.length s)
 
 let u16 b n =
   Buffer.add_char b (Char.chr (n land 0xFF));

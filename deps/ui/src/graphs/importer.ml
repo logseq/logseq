@@ -428,6 +428,22 @@ let named_zip_asset (entry : Zip.zip_entry) =
     Some (Filename.basename path, entry)
   else None
 
+let zip_entry_checksum data =
+  let size = String.length data in
+  let rec consume crc offset =
+    let length = min (512 * 1024) (size - offset) in
+    let crc = Zip.crc32_update crc data ~offset ~length in
+    let next = offset + length in
+    if next = size then Js.Promise.resolve crc
+    else
+      (* A zero-delay native timer can run in the same host queue drain. *)
+      let* () = Js.Promise.make (fun ~resolve ~reject:_ ->
+        Ui_services.timers_later ~ms:1 (fun () -> resolve () [@u]))
+      in
+      consume crc next
+  in
+  consume 0l 0
+
 let zip_entry_data buf (e : Zip.zip_entry) : string Js.Promise.t =
   let* data =
     match Zip.raw_data buf e with
@@ -440,7 +456,8 @@ let zip_entry_data buf (e : Zip.zip_entry) : string Js.Promise.t =
          | method_ ->
              Js.Promise.reject (Failure ("unsupported zip method " ^ string_of_int method_)))
   in
-  if Zip.crc32 data = e.e_crc then Js.Promise.resolve data
+  let* crc = zip_entry_checksum data in
+  if crc = e.e_crc then Js.Promise.resolve data
   else Js.Promise.reject (Failure "ZIP entry checksum mismatch")
 
 let rec copy_zip_assets repo buf assets copied failed =
