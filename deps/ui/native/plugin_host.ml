@@ -94,11 +94,17 @@ end)
 let default_threading_config : Plugin_protocol.bullet_threading_config =
   { threading_enabled = false; threading_width = None; threading_color = None }
 
+(* plugins can configure threading during activation, before any block row
+   has mounted the cell — the latest config therefore lives outside the
+   cell and seeds it on first use *)
+let latest_threading_config = ref default_threading_config
+
 let bullet_threading_value owner =
-  Signal.value (Bullet_threading.get_or_init owner default_threading_config)
+  Signal.value (Bullet_threading.get_or_init owner !latest_threading_config)
 
 let () =
   Plugin_broker.bullet_threading_hook := (fun config ->
+    latest_threading_config := config;
     match !(Bullet_threading.st) with
     | None -> ()
     | Some cell -> Runtime.signal_set cell config; bump ())

@@ -184,6 +184,7 @@ export interface QuickjsHost {
   registerSurface(descriptor: UiSurfaceDescriptor): Promise<void>
   setUiTree(key: string, tree: Data): Promise<void>
   setSurfaceVisible(key: string, visible: boolean): Promise<void>
+  setBulletThreading(config: Data): Promise<void>
   useSettingsSchema(schema: Data[]): Promise<void>
   getSettings(): Promise<Data>
   updateSetting(key: string, value: Data): Promise<void>
@@ -1038,11 +1039,10 @@ export const logseq = surface({
        defaults apply when omitted. */
     async setBulletThreading(config: { enabled?: boolean; width?: number; color?: string }): Promise<void> {
       if (config === null || typeof config !== 'object') failure('Invalid_request')
-      await call((host) => host.setBulletThreading({
-        enabled: config.enabled !== false,
-        width: typeof config.width === 'number' ? config.width : undefined,
-        color: typeof config.color === 'string' ? config.color : undefined,
-      }))
+      const wire: Record<string, unknown> = { enabled: config.enabled !== false }
+      if (typeof config.width === 'number') wire.width = config.width
+      if (typeof config.color === 'string') wire.color = config.color
+      await call((host) => host.setBulletThreading(wire as Data))
     },
     insertBatchBlock(
       value: Identity,
