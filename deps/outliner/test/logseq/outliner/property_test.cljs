@@ -417,7 +417,12 @@
 
       (outliner-property/remove-block-property! conn (:db/id block) :user.property/p1)
       (is (nil? (stored-property-id @conn (:db/id block) :user.property/p1))
-          "Delete-from-node retracts the property instead of leaving empty-placeholder")))
+          "Delete-from-node retracts the property instead of leaving empty-placeholder")
+      (is (some? (d/entity @conn (:db/id default-value)))
+          "The default-value entity is not deleted")
+      (is (= (:db/id default-value)
+             (:db/id (:logseq.property/default-value (d/entity @conn :user.property/p1))))
+          "The property still points at its configured default")))
 
   (testing "A second remove after empty-placeholder retracts the property"
     (let [conn (db-test/create-conn-with-blocks
@@ -506,7 +511,56 @@
       (is (some? (stored-property-id @conn (:db/id block) :user.property/p1)))
       (outliner-property/remove-block-property! conn (:db/id block) :user.property/p1)
       (is (nil? (stored-property-id @conn (:db/id block) :user.property/p1))
-          "A class-provided property without a default is not converted to empty-placeholder"))))
+          "A class-provided property without a default is not converted to empty-placeholder")))
+
+  (testing "Removing an absent node-owned property does not delete the graph default"
+    (let [conn (db-test/create-conn-with-blocks
+                {:properties {:p1 {:logseq.property/type :default}}
+                 :pages-and-blocks
+                 [{:page {:block/title "page1"}
+                   :blocks [{:block/title "b1"}]}]})
+          property (d/entity @conn :user.property/p1)
+          _ (outliner-property/create-property-text-block!
+             conn (:db/id property) :logseq.property/default-value "hello" {})
+          default-value (:logseq.property/default-value (d/entity @conn :user.property/p1))
+          block (db-test/find-block-by-content @conn "b1")]
+      (is (nil? (stored-property-id @conn (:db/id block) :user.property/p1))
+          "The node does not store the property")
+      (outliner-property/remove-block-property! conn (:db/id block) :user.property/p1)
+      (is (nil? (stored-property-id @conn (:db/id block) :user.property/p1)))
+      (is (some? (d/entity @conn (:db/id default-value)))
+          "The default-value entity is not deleted")
+      (is (= (:db/id default-value)
+             (:db/id (:logseq.property/default-value (d/entity @conn :user.property/p1))))
+          "The property still points at its configured default"))))
+
+(deftest remove-block-property-status-from-todo-task
+  (testing "Removing Todo from a Task with no other task properties also removes #Task"
+    (let [conn (db-test/create-conn-with-blocks
+                [{:page {:block/title "page1"}
+                  :blocks [{:block/title "task"
+                            :build/tags [:logseq.class/Task]
+                            :build/properties {:logseq.property/status :logseq.property/status.todo}}]}])
+          block (db-test/find-block-by-content @conn "task")]
+      (outliner-property/remove-block-property! conn (:db/id block) :logseq.property/status)
+      (is (nil? (stored-property-id @conn (:db/id block) :logseq.property/status))
+          "Status is retracted instead of being saved as empty-placeholder")
+      (is (not (contains? (set (map :db/ident (:block/tags (d/entity @conn (:db/id block)))))
+                          :logseq.class/Task))
+          "The Task tag is removed when status is the only task property")))
+
+  (testing "Removing implicit Todo from a Task with no other task properties also removes #Task"
+    (let [conn (db-test/create-conn-with-blocks
+                [{:page {:block/title "page1"}
+                  :blocks [{:block/title "implicit task"
+                            :build/tags [:logseq.class/Task]}]}])
+          block (db-test/find-block-by-content @conn "implicit task")]
+      (is (nil? (stored-property-id @conn (:db/id block) :logseq.property/status)))
+      (outliner-property/remove-block-property! conn (:db/id block) :logseq.property/status)
+      (is (nil? (stored-property-id @conn (:db/id block) :logseq.property/status)))
+      (is (not (contains? (set (map :db/ident (:block/tags (d/entity @conn (:db/id block)))))
+                          :logseq.class/Task))
+          "The Task tag is removed when the implicit default is cleared"))))
 
 (deftest batch-set-property!
   (testing "Set built-in property values for multiple blocks"

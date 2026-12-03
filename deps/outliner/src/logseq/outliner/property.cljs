@@ -645,6 +645,21 @@
                  blocks)]
         (ldb/transact! conn txs tx-meta)))))
 
+(defn- stored-property-value-entities
+  "Entities actually stored on the block for this property. Entity lookup can
+   return a virtual default, so value cleanup must not use it."
+  [db block property-id]
+  (keep (fn [datom]
+          (let [v (:v datom)]
+            (when (or (integer? v) (keyword? v))
+              (d/entity db v))))
+        (d/datoms db :eavt (:db/id block) property-id)))
+
+(defn- property-default-value-entity?
+  [property value]
+  (when-let [default-id (:db/id (:logseq.property/default-value property))]
+    (= default-id (:db/id value))))
+
 (defn batch-remove-property!
   ([conn block-ids property-id]
    (batch-remove-property! conn block-ids property-id {}))
@@ -660,11 +675,7 @@
       (when-let [property (d/entity @conn property-id)]
         (let [txs (mapcat
                    (fn [block]
-                     (let [value (get block property-id)
-                           entities (cond
-                                      (de/entity? value) [value]
-                                      (and (sequential? value) (every? de/entity? value)) value
-                                      :else nil)
+                     (let [entities (stored-property-value-entities @conn block property-id)
                            deleting-entities (filter
                                               (fn [value]
                                                 (let [value-referrers*
@@ -686,6 +697,7 @@
                                                         :else
                                                         #{value-referrers*})]
                                                   (and
+                                                   (not (property-default-value-entity? property value))
                                                    (:logseq.property/created-from-property value)
                                                    (not (or (entity-util/page? value) (ldb/closed-value? value)))
                                                    (empty? (set/difference value-referrers block-id-set)))))
@@ -860,6 +872,9 @@
             default-value (:logseq.property/default-value property)
             suppress-default? (suppress-default-with-empty-placeholder? @conn block property-id)]
         (cond
+          (= :logseq.property/status property-id)
+          (remove-status! conn [eid] {} tx-meta)
+
           (and suppress-default?
                (or (property-value-empty-placeholder? value)
                    (and default-value (= default-value value))))
@@ -868,9 +883,6 @@
                            [{:db/id (:db/id block)
                              property-id :logseq.property/empty-placeholder}]
                            tx-meta))
-
-          (= :logseq.property/status property-id)
-          (remove-status! conn [eid] {} tx-meta)
 
           (and (ldb/class? block) (= property-id :logseq.property.class/extends))
           (ldb/transact! conn
