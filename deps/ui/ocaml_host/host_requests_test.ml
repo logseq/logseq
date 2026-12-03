@@ -12966,6 +12966,7 @@ let () = with_test_entry (fun () ->
                   (Lui_store.string_prop store id "text")) (Lui_store.preorder store)))
           [String.concat " " (List.init 12 (fun _ -> "long title"));
            "A **bold title** followed by enough plain words to overflow its table column";
+           "[[Parity Alpha]] link [[Parity Beta]] tag #ParityTag query fixture";
            "A Unicode title 汉字 café 👋 with enough words to overflow its table column"])
         [false;true]) [180.;320.]) [1.;2.];
   List.iter prerr_endline (List.rev !failures);
