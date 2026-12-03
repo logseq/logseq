@@ -364,7 +364,7 @@ let () =
           in
           let* () =
             Pw.wait_for env
-              (Printf.sprintf "#ls-block-%s .property-k:text('%s')"
+              (Printf.sprintf "#ls-block-%s .property-k[aria-label='%s']"
                  !block_uuid property_name)
           in
           Assert.is_visible_l
