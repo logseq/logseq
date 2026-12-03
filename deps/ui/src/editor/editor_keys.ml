@@ -1208,6 +1208,11 @@ let on_global_key ev =
               else if cid = "editor/add-comment" then
                 (* cljs comments-handler/add-comment-to-current-context! *)
                 Comments.add_comment ()
+              else if (cid = "editor/indent" || cid = "editor/outdent")
+                      && A.split_input_pending ()
+              then
+                A.enqueue_after_structure ~wake:false (fun () ->
+                  Cmdk_state.dispatch_id cid)
               else if not
                 (cid = "ui/toggle-settings" && stroke = "mod+,"
                  && Settings_state.consume_menu_open_shortcut ())
@@ -1495,11 +1500,13 @@ let local_input_during_split uuid ev =
        | Edit_input.Focus | Edit_input.Blur | Edit_input.Menu _ -> false)
   | _ -> false
 
-let ignore_pending_insert_key uuid = function
+let ignore_pending_insert_key _uuid = function
   | Edit_input.Key ({Edit_model.key = "Backspace"; meta = false; ctrl = false; alt = false; _}, _)
-    when A.awaiting_insert () ->
+    when A.split_input_pending () ->
       (match S.editing () with
-       | Some editing -> editing.S.uuid <> uuid && editing.S.buffer = editing.S.base
+       | Some editing ->
+           let lo, hi = A.sel_span_of editing.S.model in
+           editing.S.buffer = editing.S.base && lo = 0 && hi = 0
        | None -> false)
   | _ -> false
 

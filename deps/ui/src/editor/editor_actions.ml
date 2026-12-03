@@ -495,12 +495,17 @@ let awaiting_insert () =
   | Some batch -> batch.awaiting_insert && split_current batch
   | None -> false
 
+let split_input_pending () =
+  match !active_split_batch with
+  | Some batch -> batch.running && split_current batch
+  | None -> false
+
 let wake_split_reconciliation batch =
   Option.iter (fun wake -> wake ()) batch.wake_reconcile
 
-let enqueue_after_structure action =
+let enqueue_after_structure ?(wake = true) action =
   S.enqueue_edit_action ~real:true action;
-  Option.iter wake_split_reconciliation !active_split_batch
+  if wake then Option.iter wake_split_reconciliation !active_split_batch
 
 let retire_split batch =
   batch.owner.cursor <- None;
@@ -3586,7 +3591,8 @@ let route_of uuid : Edit_input.route =
     | _ -> false in
   { Edit_input.split_block = (fun () ->
       if Option.is_some (draft ()) then submit_draft uuid
-      else if submit_on_enter () then exit_edit ~select:false else split_at_cursor uuid)
+      else if submit_on_enter () then exit_edit ~select:false
+      else if not (awaiting_insert ()) then split_at_cursor uuid)
   ; merge_prev = (fun () -> if Option.is_none (draft ()) then merge_prev uuid)
   ; indent = (fun () -> if Option.is_none (draft ()) then indent_or_outdent ~indent:true)
   ; outdent = (fun () -> if Option.is_none (draft ()) then indent_or_outdent ~indent:false)
