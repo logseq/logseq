@@ -195,9 +195,10 @@ scheme that SDL reports at startup and while the app runs.
 Windows stores UI state under `%LOCALAPPDATA%\Logseq` and also accepts
 `LOGSEQ_UI_STATE_DIR`.
 
-## Linux semantic test control
+## Native semantic test control
 
-Set `LOGSEQ_NATIVE_TEST_DIR` to enable the native host's test endpoint.
+Set `LOGSEQ_NATIVE_TEST_DIR` to enable the native host's test endpoint
+on Linux or macOS.
 Use a fresh, short absolute path owned by the running user with mode 0700.
 The host requires `LOGSEQ_ROOT_DIR`, `LOGSEQ_GRAPHS_DIR` and
 `LOGSEQ_UI_STATE_DIR` to point to that directory's `root`, `graphs` and
@@ -229,6 +230,12 @@ The client opens a blank block editor, types text, checks the UTF-8
 caret offset, closes the editor and waits for the block title to appear
 in the journal model. Close the app and stop its disposable DB worker
 before removing the test directory.
+
+The experimental macOS editor lane uses the same protocol and directory
+checks. On macOS, resolve `/tmp` to its canonical path before passing a
+fixture directory to the host. See the
+[macOS starter lane](../../../ocaml-e2e/docs/shared-driver.md#macos-starter-lane)
+for the app bundle and runner requirements.
 
 ### Protocol v1
 

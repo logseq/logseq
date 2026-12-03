@@ -15,7 +15,7 @@ app and the experimental native desktop host.
    New operations should be added only when a real shared scenario needs
    them.
 3. **Platform adapters** implement the contract. `lib/e2e_driver_web.ml`
-   adapts the existing Playwright infrastructure. The Linux adapter in
+   adapts the existing Playwright infrastructure. The native adapter in
    `native/e2e_driver_native.ml` uses the SDL host's opt-in protocol v1.
 4. **Lane tests** (`test/test_shared_*.ml`) bind scenarios to a concrete
    adapter. A scenario file should be runnable unchanged by web and native
@@ -43,6 +43,65 @@ command, exchange, and asset cases in `native/test_shared_editor_native.ml`.
 The adapter waits for host quiescence after input and polls semantic state
 when it needs a worker result, such as a newly opened page, a saved block
 title, a query result, or a reloaded asset.
+
+## macOS starter lane
+
+This opt-in lane reuses protocol v1 over the same private Unix socket,
+the isolated graph fixture, and the existing editor scenarios.
+It requires an interactive macOS desktop session on a disposable test
+account. Native startup can restore credentials from the account's
+Keychain, which is outside the fixture's filesystem roots.
+
+On a configured macOS build machine, run
+`python3 deps/ui/ocaml_host/build.py` from the repository root to build the
+[ad hoc-signed app bundle](../../deps/ui/ocaml_host/README.md#packaging)
+with its matching worker. Set `NATIVE_APP` to that bundle's absolute path
+and run:
+
+```sh
+opam exec -- dune build --root ocaml-e2e @native/test_native
+LOGSEQ_NATIVE_HOST_BIN="$NATIVE_APP/Contents/MacOS/LogseqNative" \
+LOGSEQ_DB_WORKER_BIN="$NATIVE_APP/Contents/Resources/logseq-db-worker" \
+LUI_GPU=metal node --test \
+  --test-name-pattern='^shared-(insert-edit-and-readback|enter-creates-sibling-blocks|backspace-merges-at-block-start)$' \
+  ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
+```
+
+The first macOS run must verify startup, socket access, all three assertions,
+and cleanup of the owned host and worker. The starter lane covers injected
+SDL input and block readback. System clipboard cases still use an X11
+fixture. Real input, IME, native menus, and accessibility need a separate
+macOS smoke run on the signed bundle. Keep the semantic lane out of CI
+until the starter passes on a macOS runner with a usable desktop session.
+
+## Windows lane prerequisites
+
+The Windows native host has no protocol v1 listener. Reuse the JSON request
+and reply schema and SDL dispatch once a Windows local transport is in
+place. A named pipe restricted to the fixture's Windows user would let the
+Node client use the same stream framing. The host needs Windows-appropriate
+checks for ownership and isolation of the fixture roots. The Windows
+launcher also needs a way to stop its owned host and worker together, such
+as a Job Object, in place of the POSIX process-group cleanup.
+
+Build the experimental Windows native host and worker with
+`deps/ui/ocaml_host/build.py`. Start with the same three editor scenarios
+on an interactive Windows desktop. Clipboard setup and real input/UI
+Automation smoke coverage require separate Windows work. The existing
+Windows release job packages Electron with a native DB worker.
+
+## Native RTC readiness
+
+The native desktop initializes the RTC flows and the native worker
+implements sync. The existing Web RTC tests use the local db-sync adapter
+and a browser init script to set the server URL and test session.
+Native startup restores credentials through the OS credential store.
+The native fixture has no isolated account provisioning or two-client
+sync fixture. A native RTC lane needs a supported way to give two
+disposable profiles test credentials, point both at the local server,
+and observe a change made in one host arriving in the other. Keep the
+existing Web RTC suite as the end-to-end sync lane until that path is
+validated on the native host.
 
 ## Run the Linux X11 input smoke
 
