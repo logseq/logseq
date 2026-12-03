@@ -85,5 +85,11 @@ let rec show ~anchor ~column_width (block : Model.block) =
          treated as an outside click and immediately blur-commits the new
          table editor. *)
       ignore (Ui_services.timers_timeout (fun () ->
-        if owns session then
-          A.enter_edit ~scope ~submit_on_enter:true uuid (-1)) 0)
+        if owns session then begin
+          (* Table activation opens at the title end, matching master. Do
+             not consume the ordinary block click point here: its glyph
+             geometry belongs to the read row, not this overlay editor,
+             and can leave the initial focus arm waiting forever. *)
+          S.click_point := None;
+          A.enter_edit ~scope ~submit_on_enter:true uuid (-1)
+        end) 0)
