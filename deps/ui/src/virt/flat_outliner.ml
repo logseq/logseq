@@ -88,7 +88,7 @@ let selection_inset row selection =
     row.ancestors
   |> snd
 
-let block_row ~state ~library ~source : t =
+let block_row ~state ~library ~threading ~active_chain ~source : t =
  Lui_elements.scoped (fun ctx ->
   S.ensure ctx;
   let own signal = Signal.own_signal ctx.Lui_ui.ui_scope signal in
@@ -160,9 +160,6 @@ let block_row ~state ~library ~source : t =
       (fun row selection -> selection_inset (block_of_row row) selection)
       source (S.selection_sig ())))) in
   let native_controls = Ui_services.env_native_block_controls () in
-  let threading =
-    own (Signal.cutoff (fun (a : Plugin_protocol.bullet_threading_config) b ->
-      a = b) (own (Plugin_host.bullet_threading_value ctx.Lui_ui.ui_scheduler))) in
   let guide_props =
     [ Ui_components.Prop.position `absolute
     ; Ui_components.Prop.inset_top 0.
@@ -190,14 +187,8 @@ let block_row ~state ~library ~source : t =
         if block.block_ref_count = count then block
         else {block with block_ref_count=count})
         block_source (Signal.value count)) in
-  let projection = state.Outline_viewport_state.projection in
-  let active_chain =
-    own (Signal.cutoff (fun a b -> a = b)
-      (own (Signal.map2 (fun projection editing ->
-        threading_active_chain projection editing)
-        projection (S.editing_sig ())))) in
-
   let route = (Signal.get state.Outline_viewport_state.model).Model.route in
+  let projection = state.Outline_viewport_state.projection in
   let embed_page_title row projection =
     let row = block_of_row row in
     match P.row_for_key projection row.header_key with
@@ -302,10 +293,25 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
       ~padding_horizontal
       ~style_class:"blocks-list-wrap" ~data_attrs:["data-level", "0"] []) in
   Outline_viewport_state.register_rows ctx state root;
+  (* threading config and the active thread chain are view-level inputs:
+     rows subscribe read-only, so their disposal never tears down the
+     shared chain computation underneath a sibling still observing it *)
+  let own signal = Signal.own_signal ctx.Lui_ui.ui_scope signal in
+  (* ownership ties lifetime: wrapping a shared input signal in [own] would
+     dispose it with this view — the cutoff/map2 computations are the fresh
+     nodes this view owns, their inputs stay shared *)
+  let threading =
+    own (Signal.cutoff (fun (a : Plugin_protocol.bullet_threading_config) b ->
+      a = b) (Plugin_host.bullet_threading_value ctx.Lui_ui.ui_scheduler)) in
+  let active_chain =
+    own (Signal.cutoff (fun a b -> a = b)
+      (Signal.map2 (fun projection editing ->
+        threading_active_chain projection editing)
+        state.Outline_viewport_state.projection (S.editing_sig ()))) in
   let mount source =
     let initial = Signal.get source in
     let content = match initial with
-    | P.Block _ -> block_row ~state ~library ~source
+    | P.Block _ -> block_row ~state ~library ~threading ~active_chain ~source
     | P.Header _ -> header ~source:(reactive section_of_row source)
     | P.Footer section ->
         footer ~source:(reactive section_of_row source)

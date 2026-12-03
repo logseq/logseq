@@ -86,28 +86,29 @@ let close_popup () =
        | None -> ())
 
 
-module Bullet_threading = State_cell.Make (struct
-  type t = Plugin_protocol.bullet_threading_config
-  let name = "plugin bullet threading"
-end)
-
 let default_threading_config : Plugin_protocol.bullet_threading_config =
   { threading_enabled = false; threading_width = None; threading_color = None }
 
-(* plugins can configure threading during activation, before any block row
-   has mounted the cell — the latest config therefore lives outside the
-   cell and seeds it on first use *)
+(* threading state is memoized per scheduler: a single global cell would
+   bind the first mounting instance's scheduler, and a later instance in
+   the same process (tests, reload) would observe a disposed signal *)
 let latest_threading_config = ref default_threading_config
+let threading_cells :
+  (Signal.scheduler * Plugin_protocol.bullet_threading_config Signal.state) list ref = ref []
 
 let bullet_threading_value owner =
-  Signal.value (Bullet_threading.get_or_init owner !latest_threading_config)
+  match List.find_opt (fun (scheduler, _) -> scheduler == owner) !threading_cells with
+  | Some (_, cell) -> Signal.value cell
+  | None ->
+      let cell = Signal.state owner !latest_threading_config in
+      threading_cells := (owner, cell) :: !threading_cells;
+      Signal.value cell
 
 let () =
   Plugin_broker.bullet_threading_hook := (fun config ->
     latest_threading_config := config;
-    match !(Bullet_threading.st) with
-    | None -> ()
-    | Some cell -> Runtime.signal_set cell config; bump ())
+    List.iter (fun (_, cell) -> Runtime.signal_set cell config) !threading_cells;
+    bump ())
 
 let () = Plugin_broker.surface_change_hook := bump
 

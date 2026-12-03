@@ -3374,7 +3374,11 @@ let run_views ~registry ~profile ~finish =
       let state=Outline_viewport_state.ensure context ms in
       let source=Signal.state context.ui_scheduler (target before) in
       row_source := Some source;
-      (Flat_outliner.block_row ~state ~library:false ~source:(Signal.value source)))) in
+      (Flat_outliner.block_row ~state ~library:false
+        ~threading:(Signal.constant context.Lui_ui.ui_scheduler
+          {Plugin_protocol.threading_enabled=false; threading_width=None; threading_color=None})
+        ~active_chain:(Signal.constant context.Lui_ui.ui_scheduler [])
+        ~source:(Signal.value source)))) in
     let visible () = S.flush mounted;
       List.exists (fun node -> class_has node "block-refs-count") (nodes mounted) in
     let changed () = Subs_state.run_sync_subs [Wire.Array [Wire.kw "refs";Wire.Uuid "ordinary-reference-target"]] in
