@@ -416,6 +416,22 @@ let perf_mark name t0 =
   if Lazy.force perf_log
   then Printf.eprintf "[perf] %s %.1fms\n%!" name (perf_ms () -. t0)
 
+(* Portable plugin autoload is gated on a settled graph context:
+   activation snapshots the editing/graph state, and loading while the
+   reducer has not yet absorbed Boot_graph_ready captures a repo-less
+   snapshot that stays permanently stale (every read then fails its
+   coherence check). The boot chain attempts autoload directly, and
+   every UI flush re-checks the gate — events are constant in a live
+   app, so the load lands within the first interaction frames after the
+   graph is actually ready rather than racing it. *)
+let plugins_booted = ref false
+
+let maybe_autoload_plugins () =
+  if not !plugins_booted && (Runtime.model ()).Model.repo <> None then begin
+    plugins_booted := true;
+    ignore (Plugin_packages.autoload ())
+  end
+
 let initialize_unlocked ?prefers_dark platform_code host_code (payload : string) =
   let fields =
     match Yojson.Safe.from_string payload with
@@ -588,22 +604,6 @@ let initialize ?prefers_dark platform_code host_code payload =
    inside drain/dispatch (blocking daemon IO) can let another entry emit
    into the shared queue first; clearing here would drop those batches and
    skip a wire generation, which the host rejects as invalidBatch. *)
-(* Portable plugin autoload is gated on a settled graph context:
-   activation snapshots the editing/graph state, and loading while the
-   reducer has not yet absorbed Boot_graph_ready captures a repo-less
-   snapshot that stays permanently stale (every read then fails its
-   coherence check). The boot chain attempts autoload directly, and
-   every UI flush re-checks the gate — events are constant in a live
-   app, so the load lands within the first interaction frames after the
-   graph is actually ready rather than racing it. *)
-let plugins_booted = ref false
-
-let maybe_autoload_plugins () =
-  if not !plugins_booted && (Runtime.model ()).Model.repo <> None then begin
-    plugins_booted := true;
-    ignore (Plugin_packages.autoload ())
-  end
-
 let dispatch_lui (event : Lui_protocol.event) =
   with_entry_lock (fun () ->
       let t0 = perf_ms () in
