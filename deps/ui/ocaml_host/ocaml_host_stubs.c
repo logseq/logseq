@@ -5903,6 +5903,23 @@ CAMLprim value logseq_native_media_set_muted(value handle_v, value muted_v) {
   caml_failwith("Native media mute is unsupported on this platform");
 #endif
 }
+
+CAMLprim value logseq_native_media_set_volume(value handle_v, value volume_v) {
+  CAMLparam2(handle_v, volume_v);
+#if defined(__linux__)
+  LogseqMediaPlayer *player = logseq_media_player(handle_v);
+  logseq_gst.g_object_set(player->pipeline, "volume", Double_val(volume_v), NULL);
+  CAMLreturn(Val_true);
+#else
+  CAMLreturn(Val_false);
+#endif
+}
+
+CAMLprim value logseq_native_media_rate(value handle_v, value rate_v) {
+  (void)handle_v;
+  (void)rate_v;
+  caml_failwith("Native media playback rate is unavailable through this backend");
+}
 #endif
 
 CAMLprim value logseq_native_media_pending(value handle_v) {

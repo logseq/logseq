@@ -85,7 +85,19 @@ let rec in_text_flow context node =
 let child_identifiers =
   List.map identifier tags @ [ Logseq_codemirror.identifier; "logseq-katex" ]
 
+let video_fullscreen_event = "toggle-fullscreen"
+
 let schema_of tag =
+  let dom_event =
+    Lui_extension.event "dom-event"
+      [ Lui_extension.event_field "name" Lui_extension.StringScalar true
+      ; Lui_extension.event_field "payload" Lui_extension.StringScalar false
+      ]
+  in
+  let events =
+    if tag = "video" then [dom_event; Lui_extension.event video_fullscreen_event []]
+    else [dom_event]
+  in
   Lui_extension.component (identifier tag)
     (web_profile :: native_profiles)
     true (* standard_children *)
@@ -95,6 +107,8 @@ let schema_of tag =
     ; Lui_extension.property "http-webm-audio" Lui_extension.BoolScalar false None
     ; Lui_extension.property "mute-control" Lui_extension.BoolScalar false None
     ; Lui_extension.property "fullscreen-control" Lui_extension.BoolScalar false None
+    ; Lui_extension.property "speed-control" Lui_extension.BoolScalar false None
+    ; Lui_extension.property "volume-slider" Lui_extension.BoolScalar false None
     ; Lui_extension.property "volume-slider-in-bar" Lui_extension.BoolScalar false None
     ; Lui_extension.property "presentation-source-id" Lui_extension.IntScalar false None
     ; Lui_extension.property "presentation-source" Lui_extension.StringScalar false None
@@ -190,12 +204,7 @@ let schema_of tag =
     ; Lui_extension.property "cross" Lui_extension.StringScalar false
         None
     ]
-    [ Lui_extension.event "dom-event"
-        [ Lui_extension.event_field "name" Lui_extension.StringScalar true
-        ; Lui_extension.event_field "payload" Lui_extension.StringScalar
-            false
-        ]
-    ]
+    events
 
 (* The invisible document-event carrier: standard_children off so it
    takes no real children — one node mounted at the tree root. *)

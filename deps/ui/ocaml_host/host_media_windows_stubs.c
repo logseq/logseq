@@ -324,6 +324,20 @@ CAMLprim value logseq_native_media_set_muted(value handle_v, value muted_v) {
   CAMLreturn(Val_bool(SUCCEEDED(hr)));
 }
 
+CAMLprim value logseq_native_media_set_volume(value handle_v, value volume_v) {
+  CAMLparam2(handle_v, volume_v);
+  WindowsMedia *player = get_player(handle_v);
+  HRESULT hr = IMFMediaEngine_SetVolume(player->engine, Double_val(volume_v));
+  CAMLreturn(Val_bool(SUCCEEDED(hr)));
+}
+
+CAMLprim value logseq_native_media_rate(value handle_v, value rate_v) {
+  CAMLparam2(handle_v, rate_v);
+  IMFMediaEngine *engine = get_player(handle_v)->engine;
+  if (Is_block(rate_v)) IMFMediaEngine_SetPlaybackRate(engine, Double_val(Field(rate_v, 0)));
+  CAMLreturn(caml_copy_double(IMFMediaEngine_GetPlaybackRate(engine)));
+}
+
 static void apply_seek(WindowsMedia *player, double duration) {
   if (player->seek_ratio < 0. || !isfinite(duration) || duration <= 0. ||
       IMFMediaEngine_GetReadyState(player->engine) < MF_MEDIA_ENGINE_READY_HAVE_METADATA)
