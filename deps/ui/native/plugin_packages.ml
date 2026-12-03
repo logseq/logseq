@@ -19,6 +19,11 @@ type package = {
   mutable dir : string;
   mutable loaded : loaded option;
   mutable load_error : string option;
+  (* stamp of the main file at the last load attempt (mtime, size);
+     hot reload compares the on-disk stamp against this and reloads
+     when it diverges — including retrying after a load error once the
+     file is rewritten *)
+  mutable attempted_stamp : (float * int) option;
 }
 
 type scan_error = {
@@ -94,6 +99,13 @@ let valid_combination caps =
   not (List.mem Plugin_protocol.Graph_write caps)
   || List.mem Plugin_protocol.Editor_command caps
 
+let main_stamp pkg =
+  let path = Filename.concat pkg.dir pkg.manifest.Plugin_manifest.main in
+  try
+    let st = Unix.stat path in
+    Some (st.Unix.st_mtime, st.Unix.st_size)
+  with Unix.Unix_error _ -> None
+
 let load_package pkg =
   let open Plugin_manifest in
   let manifest = pkg.manifest in
@@ -104,6 +116,7 @@ let load_package pkg =
   end
   else
     let main_path = Filename.concat pkg.dir manifest.main in
+    pkg.attempted_stamp <- main_stamp pkg;
     if not (Sys.file_exists main_path) then begin
       pkg.load_error <- Some "manifest:missing-main";
       Ui_task.resolve (Error "manifest:missing-main")
@@ -188,7 +201,7 @@ let scan () =
                        pkg.dir <- dir
                    | None ->
                        Hashtbl.replace packages manifest.id
-                         { manifest; dir; loaded = None; load_error = None }
+                         { manifest; dir; loaded = None; load_error = None; attempted_stamp = None }
                  end
              | Error error ->
                  scan_errors := { scan_dir = entry; scan_error = error } :: !scan_errors)
@@ -240,6 +253,41 @@ let autoload () =
     List.filter (fun pkg -> not (List.mem pkg.manifest.Plugin_manifest.id disabled)) scanned
   in
   load_all enabled []
+
+(* Hot reload for local development: rescan the store, then for every
+   enabled package compare the on-disk main stamp with the stamp at the
+   last attempt. Divergence — a rebuilt bundle, a fixed syntax error, a
+   new directory — triggers unload + reload with a completely fresh
+   runtime. Plugin state does not survive a reload; this matches the
+   stateless snapshot rendering model and keeps the semantics obvious.
+   The host shell calls this on a timer; cheap because it is stat-only
+   when nothing changed. *)
+let check_reload () =
+  let scanned = scan () in
+  let disabled = read_prefs () in
+  let rec loop pkgs errors =
+    match pkgs with
+    | [] -> Ui_task.resolve (List.rev errors)
+    | pkg :: rest ->
+        let id = pkg.manifest.Plugin_manifest.id in
+        if List.mem id disabled then loop rest errors
+        else if main_stamp pkg = pkg.attempted_stamp && pkg.loaded <> None then
+          loop rest errors
+        else if main_stamp pkg = pkg.attempted_stamp && pkg.attempted_stamp <> None then
+          (* unchanged file that already failed — do not retry-loop *)
+          loop rest errors
+        else begin
+          unload_package pkg;
+          Ui_task.bind (load_package pkg) (fun result ->
+              let errors =
+                match result with
+                | Ok () -> errors
+                | Error error -> (id, error) :: errors
+              in
+              loop rest errors)
+        end
+  in
+  loop scanned []
 
 let set_disabled id disabled =
   let current = read_prefs () in
