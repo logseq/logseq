@@ -99,3 +99,22 @@ visualizations.
 
 - The download ranking is a snapshot; re-scan if the queue is revisited
   after a long pause.
+
+## Implementation status (2026-12-03, updated in flight)
+
+Capability build order vs. what landed:
+
+1. Settings — DONE (schema declare, typed validation, defaults, writes).
+2. Navigation intents — DONE at protocol level (`navigate`/`openInSidebar`
+   with page/block/journal targets); app-shell router wiring pending.
+3. Host preference + graph info projection — DONE at protocol level
+   (`getHostInfo`); shell wiring pending.
+4. Chrome contributions — toolbar items + keyboard shortcuts
+   (`registerToolbarItem`/`registerShortcut`, activation-time, semantic
+   icon names, modifiers+key binding grammar).
+5. App event subscriptions — not started.
+6. Vocabulary widgets — the calendar question resolved differently than
+   the original analysis predicted: a generic `grid` container composes
+   the month view from existing vocabulary, so no bespoke calendar
+   widget was needed. journals-calendar is ported against grid +
+   datascriptQuery + navigation intents in logseq/plugin-demos.

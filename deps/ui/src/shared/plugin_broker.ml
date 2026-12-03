@@ -37,6 +37,7 @@ type session = {
   mutable invocations : invocation list;
   mutable registering : bool;
   mutable commands : (command_descriptor * callback_id) list;
+  mutable chrome : (chrome_descriptor * callback_id) list;
   mutable surfaces : (surface_descriptor * Plugin_ui.node option) list;
   mutable settings_schema : settings_entry list;
   mutable settings_values : (string * Json.t) list;
@@ -77,7 +78,7 @@ let require_owner t session =
 
 let open_session broker plugin capabilities =
   { broker; plugin; capabilities; closed = false; invocations = [];
-    registering = true; commands = []; surfaces = [];
+    registering = true; commands = []; chrome = []; surfaces = [];
     settings_schema = []; settings_values = [] }
 
 let session_current t session =
@@ -103,6 +104,19 @@ let surface_tree t session ~key =
   match List.find_opt (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces with
   | Some (_, tree) -> tree
   | None -> None
+
+let chrome t session =
+  require_owner t session;
+  if session.closed || session.registering then [] else List.map fst session.chrome
+
+let chrome_callback t session ~key =
+  require_owner t session;
+  if session.closed then Error Cancelled
+  else if not (List.mem Editor_command session.capabilities) then Error Permission_denied
+  else if session.registering then Error Invalid_request
+  else match List.find_opt (fun (descriptor, _) -> chrome_key descriptor = key) session.chrome with
+    | Some (_, callback) -> Ok callback
+    | None -> Error Invalid_request
 
 let command_callback t session ~key =
   require_owner t session;
@@ -150,7 +164,7 @@ let required_capabilities = function
   | Get_today_page | Get_all_pages -> [Graph_read]
   | Mutate _ -> [Graph_write]
   | Datascript_query _ -> [Graph_read; Db_query]
-  | Register_editor_command _ -> [Editor_command]
+  | Register_editor_command _ | Register_chrome _ -> [Editor_command]
   | Allocate_callback _ -> []
   | Register_surface _ -> [Editor_command]
   | Set_ui_tree _ -> [Editor_command]
@@ -182,6 +196,18 @@ let service t invocation request =
         else begin
           session.commands <- session.commands @ [descriptor, callback];
           Ok Editor_command_registered
+        end in
+      Ui_task.resolve result
+  | Register_chrome (descriptor, callback) ->
+      let session = invocation.session in
+      let result =
+        if not session.registering then Error Unsupported
+        else if List.exists (fun (existing, _) -> chrome_key existing = chrome_key descriptor)
+                  session.chrome then Error Invalid_request
+        else if List.length session.chrome >= max_calls then Error Resource_limit
+        else begin
+          session.chrome <- session.chrome @ [descriptor, callback];
+          Ok Chrome_registered
         end in
       Ui_task.resolve result
   | Allocate_callback callback ->
@@ -296,7 +322,7 @@ let service t invocation request =
           | Get_editing_context | Get_plugin_info | Register_editor_command _ | Mutate _
           | Allocate_callback _ | Register_surface _ | Set_ui_tree _
           | Register_settings_schema _ | Get_settings | Update_setting _
-          | Navigate _ | Open_sidebar _ | Get_host_info -> assert false
+          | Navigate _ | Open_sidebar _ | Get_host_info | Register_chrome _ -> assert false
 
 let dispatch t session invocation request =
   match check t session invocation with

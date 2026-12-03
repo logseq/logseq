@@ -434,7 +434,7 @@ static JSValue host_request(JSContext *context, JSValueConst this_value, int arg
         return JS_Throw(context, JS_NewString(context, error_names[INVALID]));
     if (!bridge->active || JS_VALUE_GET_INT(data[0]) != bridge->epoch)
         return JS_Throw(context, JS_NewString(context, error_names[CANCELLED]));
-    int callback_arg = operation == 9 ? 1 : operation == 35 ? 0 : -1;
+    int callback_arg = operation == 9 || operation == 44 ? 1 : operation == 35 ? 0 : -1;
     if (operation == 9 && bridge->selected_slot != 0)
         return JS_Throw(context, JS_NewString(context, error_names[UNSUPPORTED]));
     if (callback_arg >= 0 && !JS_IsFunction(context, argv[callback_arg]))
@@ -602,7 +602,8 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
         {"insertBatchBlock", 33, 3}, {"insertPageBlock", 34, 4},
         {"allocateCallback", 35, 1}, {"registerSurface", 36, 1}, {"setUiTree", 37, 2},
         {"useSettingsSchema", 38, 1}, {"getSettings", 39, 0}, {"updateSetting", 40, 2},
-        {"navigate", 41, 1}, {"openInSidebar", 42, 1}, {"getHostInfo", 43, 0}
+        {"navigate", 41, 1}, {"openInSidebar", 42, 1}, {"getHostInfo", 43, 0},
+        {"registerChrome", 44, 2}
     };
     if (JS_IsException(host)) bridge->error = RESOURCE;
     for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]) && bridge->error < 0; i++) {

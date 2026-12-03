@@ -84,6 +84,19 @@ let run path =
   check "surface key" (Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor = "main");
   check "surface title" (Plugin_protocol.surface_title surface.Plugin_host.surface_descriptor = "UI probe");
 
+  let chrome_items = Plugin_host.portable_chrome () in
+  check "two chrome contributions" (List.length chrome_items = 2);
+  check "toolbar contribution registered"
+    (List.exists (fun descriptor ->
+       Plugin_protocol.chrome_key descriptor = "probe-toolbar"
+       && Plugin_protocol.chrome_kind_of descriptor = Plugin_protocol.Chrome_toolbar
+       && Plugin_protocol.chrome_icon_of descriptor = Some "calendar") chrome_items);
+  check "shortcut contribution registered"
+    (List.exists (fun descriptor ->
+       Plugin_protocol.chrome_key descriptor = "probe-shortcut"
+       && Plugin_protocol.chrome_kind_of descriptor = Plugin_protocol.Chrome_shortcut
+       && Plugin_protocol.chrome_binding_of descriptor = Some "mod+shift+k") chrome_items);
+
   let tree_of () =
     match (List.hd (Plugin_host.portable_surfaces ())).Plugin_host.surface_tree with
     | Some node -> node

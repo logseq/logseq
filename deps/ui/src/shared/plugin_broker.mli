@@ -39,6 +39,8 @@ val open_session : t -> Plugin_protocol.plugin_id -> Plugin_protocol.capability 
 val session_current : t -> session -> bool
 val activate_commands : t -> session -> (unit, Plugin_protocol.error) result
 val commands : t -> session -> Plugin_protocol.command_descriptor list
+val chrome : t -> session -> Plugin_protocol.chrome_descriptor list
+val chrome_callback : t -> session -> key:string -> (Plugin_protocol.callback_id, Plugin_protocol.error) result
 val command_callback : t -> session -> key:string ->
   (Plugin_protocol.callback_id, Plugin_protocol.error) result
 val begin_invocation : ?reads:read_services -> ?writes:write_services -> t -> session -> services -> invocation

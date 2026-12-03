@@ -5,6 +5,14 @@ void logseq.ready(async () => {
     { key: 'enabled', type: 'boolean', title: 'Enabled', default: true },
     { key: 'label', type: 'string', title: 'Label', default: 'def' },
   ])
+  await logseq.App.registerToolbarItem(
+    { key: 'probe-toolbar', label: 'Probe toolbar', icon: 'calendar' },
+    () => []
+  )
+  await logseq.App.registerShortcut(
+    { key: 'probe-shortcut', label: 'Probe shortcut', binding: 'mod+shift+k' },
+    () => []
+  )
   const count = logseq.state(0)
   const text = logseq.state('')
   await logseq.UI.panel({ key: 'main', title: 'UI probe' }, async () => {
