@@ -349,3 +349,20 @@ lives in the one file you keep restoring verbatim from the same backup;
 (3) environmental contamination (zombie daemons holding graph locks)
 invalidates every concurrent experiment — clean the machine before
 bisecting, not after.
+
+## own() on a shared input signal disposes it with the view (2026-12-04)
+
+The bullet-threading render wiring crashed every native test that mounts
+more than one app instance with `cannot observe a disposed signal`. Root
+cause: `own (Signal.cutoff eq (own shared_input))` — the inner `own` tied
+the *shared* cell signal's lifetime to the first view's scope, so tearing
+that view down disposed the shared input underneath every later instance.
+`own` must cover only the fresh computation nodes a view creates, never
+the shared signals it reads. Two adjacent traps surfaced with it: a
+state cell memoized once globally binds the first instance's scheduler
+(per-scheduler memoization is the multi-instance-safe shape), and the
+failure only surfaced because threading is observed by every outliner
+row — plugin-panel-only state never hit it in tests.
+
+Lesson: ownership annotations are lifetime contracts, not bookkeeping —
+before wrapping a signal in `own`, ask who else reads it.
