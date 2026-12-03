@@ -17,8 +17,14 @@ void logseq.ready(async () => {
   /* a repeating kind must still re-render: append a sequence number so
      consecutive same-kind events never collapse into a no-op write */
   let sequence = 0
-  await logseq.App.onSettingsChanged(() => {
+  await logseq.App.onSettingsChanged(async () => {
     sequence += 1
+    const label = logseq.Settings.get('label')
+    const rows = (await logseq.DB.datascriptQuery(
+      '[:find (count ?b) :where [?b :block/uuid]]'
+    )) as number[][]
+    void label
+    void rows
     events.value = 'settings' + String(sequence)
   })
   await logseq.App.onThemeModeChanged(() => {

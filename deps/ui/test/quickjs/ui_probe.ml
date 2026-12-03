@@ -76,7 +76,7 @@ let run path =
   let source = source path in
   (* Graph_write because the fixture exercises journal navigation, which
      can materialize the target page — the broker gates it as a write. *)
-  let grants = [Editor_read; Editor_command; Graph_read; Graph_write] in
+  let grants = [Editor_read; Editor_command; Graph_read; Graph_write; Db_query] in
   Plugin_broker.chrome_wired := true;
   let runner = task (Plugin_host.load_command_plugin ~id ~grants ~source) |> success in
 
