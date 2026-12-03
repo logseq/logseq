@@ -93,15 +93,30 @@ let get_all_classes_maps db ~except_root_class ~except_private_tags
     ~except_extends_hidden_tags : Wire.t list =
   List.map
     (fun (cls : entity) ->
-       let row = Ds_wire.entity_map_wire cls in
-       match Ldb.ref_ents cls "block/alias" with
+       let row =
+         match Ldb.ident_of cls with
+         | Some ident ->
+             wire_assoc "db/ident" (Wire.Keyword ident)
+               (Ds_wire.entity_map_wire cls)
+         | None -> Ds_wire.entity_map_wire cls
+       in
+       let aliases =
+         List.filter_map (Ldb.ent_of_id db) (Db_view.get_block_alias db cls.id)
+       in
+       match aliases with
        | [] -> row
        | aliases ->
            let summaries =
              List.map
                (fun alias ->
-                  select_keys_wire [ "db/id"; "block/uuid"; "block/title" ]
-                    (Ds_wire.entity_map_wire alias))
+                  Wire.Map
+                    ( [ Wire.keyword "db/id", Wire.Int alias.id ]
+                      @ (match Ldb.value alias "block/uuid" with
+                         | Some (Uuid u) -> [ Wire.keyword "block/uuid", Wire.Uuid u ]
+                         | _ -> [])
+                      @ (match Ldb.string_value alias "block/title" with
+                         | Some title -> [ Wire.keyword "block/title", Wire.String title ]
+                         | None -> []) ))
                aliases
            in
            wire_assoc "block/alias" (Wire.Array summaries) row)

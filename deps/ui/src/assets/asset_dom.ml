@@ -797,7 +797,4 @@ let gallery_cover ~width ~height (value : W.t) : t =
 (* Inline references reuse the asset renderers through a boot-time hook. *)
 let install () =
   Render_inline.inline_asset_renderer :=
-    Some (fun uuid b ->
-        match b.Model.block_asset_type with
-        | Some ext when is_image ext -> image_block uuid b
-        | _ -> file_block uuid b)
+    Some (fun uuid b -> content_view uuid b)
