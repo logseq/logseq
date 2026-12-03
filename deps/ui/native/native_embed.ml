@@ -460,7 +460,7 @@ let plugin_navigate_journal date ~in_sidebar =
   let y = int_of_string (String.sub date 0 4) in
   let m = int_of_string (String.sub date 5 2) in
   let d = int_of_string (String.sub date 8 2) in
-  if in_sidebar then
+  if in_sidebar then begin
     let repo = Runtime.repo () in
     if repo <> "" then
       ignore
@@ -472,11 +472,12 @@ let plugin_navigate_journal date ~in_sidebar =
              Js.Promise.resolve ())
            (Runtime.invoke2 "thread-api/get-journal-page-by-day" (Wire.String repo)
               (Wire.Int (journal_day_of_date date))))
+  end
   else if Runtime.repo () <> "" then
     Sidebar_state.navigate_to_page (Dates.journal_title_ymd ~y ~m ~d)
 
 let plugin_navigate_title title ~in_sidebar =
-  if in_sidebar then
+  if in_sidebar then begin
     let repo = Runtime.repo () in
     if repo <> "" then
       ignore
@@ -489,6 +490,7 @@ let plugin_navigate_title title ~in_sidebar =
            (Runtime.invoke3 "thread-api/pull" (Wire.String repo)
               (Wire.String "[:block/uuid]")
               (Wire.Array [ Wire.Keyword "block/title"; Wire.String title ])))
+  end
   else if Runtime.repo () <> "" then Sidebar_state.navigate_to_page title
 
 let plugin_navigation_hook (target : Plugin_protocol.navigation_target) ~in_sidebar =
