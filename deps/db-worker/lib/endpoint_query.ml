@@ -324,12 +324,8 @@ let execute_custom_query (db : db) (query_m : Wire.t)
          else [])
     in
     let query_edn = Ds_wire.edn_of_query_form (QueryFormVector resolved_query) in
-    let rows = Datascript.q_string db query_edn ~inputs:query_args in
-    Db_worker_effect.pure
-      (Wire.Array
-         (List.map
-            (fun row -> Wire.Array (List.map Ds_wire.transit_of_query_result row))
-            rows))
+    let output = Datascript.q_return_map_string db query_edn ~inputs:query_args in
+    Db_worker_effect.pure (Ds_wire.wire_of_query_output output)
 
 (* ---------- endpoints ---------- *)
 

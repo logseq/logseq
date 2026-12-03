@@ -394,6 +394,36 @@ let () =
   check "query-custom plain"
     (string_contains res "b1 content" && string_contains res "task one");
 
+  (* DataScript find clauses determine the public result shape. *)
+  let find query_find title =
+    invoke "thread-api/query-custom"
+      [ Wire.String repo;
+        Wire.Map
+          [ (kw "query",
+              Wire.Array
+                (kw "find" :: query_find
+                 @ [ kw "where";
+                     Wire.Array [ Wire.Symbol "?b"; kw "block/title"; Wire.Symbol "?t" ];
+                     Wire.Array [ Wire.List [ Wire.Symbol "="; Wire.Symbol "?t"; Wire.String title ] ] ])) ];
+        Wire.Map [] ]
+    |> Transit_codec.of_string
+  in
+  let title = Wire.String "b1 content" in
+  let t = Wire.Symbol "?t" in
+  let b = Wire.Symbol "?b" in
+  let scalar = [ t; Wire.Symbol "." ] in
+  check "query-custom scalar result" (find scalar "b1 content" = title);
+  check "query-custom absent scalar is nil" (find scalar "No matching result" = Wire.Nil);
+  check "query-custom collection is flat"
+    (find [ Wire.Array [ t; Wire.Symbol "..." ] ] "b1 content" = Wire.Array [ title ]);
+  check "query-custom tuple is a single row"
+    (match find [ Wire.Array [ b; t ] ] "b1 content" with
+     | Wire.Array [_; actual] -> actual = title
+     | _ -> false);
+  check "query-custom return map uses the requested keys"
+    (find [ t; kw "keys"; Wire.Symbol "title" ] "b1 content"
+     = Wire.Set [ Wire.Map [ kw "title", title ] ]);
+
   List.iter
     (fun (name, clause, expected) ->
       let res =
@@ -465,7 +495,7 @@ let () =
     | _ -> -999
   in
   check "query-custom between rule + :today"
-    (res = Printf.sprintf "[[%d]]" jblock_id);
+    (Transit_codec.of_string res = Wire.Set [ Wire.Array [ Wire.Int jblock_id ] ]);
 
   (* task-spent-time *)
   let b1_id =

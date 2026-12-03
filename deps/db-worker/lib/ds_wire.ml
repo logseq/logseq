@@ -345,13 +345,13 @@ let wire_map_of_pairs pairs =
        pairs)
 
 (* cljs (apply d/q ...) honours the :find spec: relation -> #{[row]},
-   collection -> #{value}, tuple -> [value], scalar -> value;
+   collection -> [value], tuple -> [value], scalar -> value;
    :keys/:syms/:strs produce result maps instead of tuples. *)
 let wire_of_query_output (output : query_output) : Wire.t =
   match output with
   | Query_scalar (Some r) -> transit_of_query_result r
   | Query_scalar None -> Wire.nil
-  | Query_collection rs -> Wire.Set (List.map transit_of_query_result rs)
+  | Query_collection rs -> Wire.Array (List.map transit_of_query_result rs)
   | Query_tuple (Some rs) -> Wire.Array (List.map transit_of_query_result rs)
   | Query_tuple None -> Wire.nil
   | Query_relation rows ->
