@@ -96,7 +96,7 @@
  (name logseq_native_code_dynlink)
  (wrapped false)
  (modules native_code_dynlink)
- (libraries dynlink)
+ (libraries dynlink codemirror-ml.unicode)
  (enabled_if (= %{system} macosx)))
 
 (library
@@ -107,14 +107,6 @@
   (select code_editor_loader.ml from
    (logseq_native_code_dynlink -> code_editor_loader.macos.ml)
    (logseq_native_code_runtime -> code_editor_loader.static.ml))))
-
-(test
- (name native_code_dynlink_test)
- (modules native_code_dynlink_test)
- (enabled_if (= %{system} macosx))
- (deps ../native/code_editor/logseq_code_editor.cmxs)
- (libraries logseq_native_code_dynlink logseq_native_entry mtime.clock.os)
- (link_flags -linkall))
 
 (executable
  (name logseq_native)

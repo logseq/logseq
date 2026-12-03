@@ -17,6 +17,35 @@ let () = shared_test "shared-page-reference-appears-in-linked-references"
 let () = shared_test "shared-insert-edit-and-readback" Shared_editor.insert_edit_and_readback
 let () = shared_test "shared-enter-creates-sibling-blocks" Shared_editor.enter_creates_sibling_blocks
 let () = shared_test "shared-backspace-merges-at-block-start" Shared_editor.backspace_merges_at_block_start
+
+let () =
+  let open Fest.Promise in
+  Fest.Promise.test "native-code-block-opens-editor" (fun () ->
+    Native_fixture.with_host (fun fixture ->
+      let module Driver = E2e_driver_native in
+      let driver = Driver.of_fixture fixture in
+      let request op fields = Native_fixture.request fixture op (Driver.obj fields) in
+      let textarea ?(matches = fun _ -> true) () =
+        let* tree = request "tree"
+            ["target", Driver.obj ["kind", Js.Json.string "textarea"];
+             "visible", Js.Json.boolean true] in
+        Js.Promise.resolve (match Driver.list tree "nodes" with
+          | [node] when matches node -> Some node
+          | _ -> None)
+      in
+      let* () = driver.new_page () in
+      let* () = driver.run_slash_command "Code block" in
+      let* editor = Driver.until "the visible code editor" (fun () -> textarea ()) in
+      let* _ = request "click" ["target", Driver.obj ["id", Driver.field editor "id"]] in
+      let* _ = Driver.until "the focused code editor"
+          (textarea ~matches:(fun node -> Driver.bool node "focused")) in
+      let source = "const café = 1;" in
+      let* _ = request "type" ["text", Js.Json.string source] in
+      let* _ = Driver.until "text in the code editor"
+          (textarea ~matches:(fun node ->
+            Option.bind (Driver.optional node "text") Js.Json.decodeString = Some source)) in
+      Js.Promise.resolve ()))
+
 let () = shared_test "shared-plain-text-paste-edits-current-block" Shared_editor.plain_text_paste_edits_current_block
 let () = shared_test "shared-delete-joins-next-block-at-end" Shared_editor.delete_joins_next_block_at_end
 let () = shared_test "shared-indent-outdent-nested-structure" Shared_editor.indent_outdent_nested_structure

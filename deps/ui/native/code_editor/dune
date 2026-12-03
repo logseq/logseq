@@ -1,7 +1,7 @@
 (library
  (name logseq_native_code_runtime)
  (wrapped false)
- (modules grammar_catalog native_code_highlight native_code_runtime)
+ (modules grammar_catalog native_clojure_keywords native_code_highlight native_code_runtime)
  (libraries logseq_ui_native
    codemirror-ml.native
    codemirror-ml.state
