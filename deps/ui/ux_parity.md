@@ -1696,6 +1696,23 @@ The glyph-size change leaves the current Web row pixels unchanged
 in the idle, row hover and trigger hover captures. The runtimes retain
 their own antialiasing and trigger dimensions.
 
+### Page action glyph placement in Favorites and Recent (Web)
+
+Chromium master fits the Tabler dots into a 12px-wide SVG viewport after
+the trigger's 75% scale. Current Web had a 13.5px viewport and drew the
+dots 1.75px to the right and 1px higher relative to the row. The Web
+stylesheet now scales and translates only the SVG to match the master's
+row-relative path geometry.
+
+At 1280 × 960, the sum of absolute RGB differences from Chromium master
+fell by 41–73% across both rows and the three pointer states in four
+themes at 1×. It fell by 83–84% in classic light at 2× with a wider
+sidebar. Antialiasing still differs. The full idle rows, trigger bounds
+and popup crops match their pre-change web captures. Both actions open
+from the right edge and with Enter, dismiss with Escape and preserve
+Recent navigation. The native theme generator emits identical output
+with the added CSS rule.
+
 ### Page action hover visibility in Favorites and Recent (Web)
 
 In freshly opened Chromium pages, moving the pointer from the page

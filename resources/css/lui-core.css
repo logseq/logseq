@@ -723,6 +723,13 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
     opacity: 0.8;
   }
 
+  /* Match Chromium master's 12px glyph viewport and row-relative
+     position. The enclosing trigger already scales by 75%. */
+  .sidebar-page-actions-slot .sidebar-page-actions > .lui-menu-item-icon > svg {
+    scale: calc(16 / 18);
+    translate: calc(-7px / 3) calc(4px / 3);
+  }
+
   .sidebar-page-actions-slot .sidebar-page-actions:not(:focus-visible, [aria-expanded="true"]) {
     background-color: transparent;
     color: hsl(var(--foreground));
