@@ -479,13 +479,15 @@
                              (clear-import-state! import-id))]
                    (throw error))))))
 
-(defn- set-graph-sync-metadata!
-  [conn graph-id graph-e2ee?]
-  (assert (uuid? graph-id))
-  (ldb/transact! conn [(ldb/kv :logseq.kv/graph-uuid graph-id)
-                       (ldb/kv :logseq.kv/graph-remote? true)
-                       (ldb/kv :logseq.kv/graph-rtc-e2ee? (true? graph-e2ee?))]
-    {:persist-op? false}))
+(defn- persist-downloaded-graph-metadata!
+  [repo graph-id graph-e2ee?]
+  (when-let [conn (worker-state/get-datascript-conn repo)]
+    (ldb/transact! conn [(ldb/kv :logseq.kv/graph-uuid (uuid graph-id))
+                         (ldb/kv :logseq.kv/graph-remote? true)
+                         (ldb/kv :logseq.kv/graph-rtc-e2ee? (true? graph-e2ee?))]
+      {:persist-op? false})
+    (when (= :electron (get-in (platform/current) [:env :owner-source]))
+      (client-op/mark-snapshot-assets-pending! repo graph-id))))
 
 (defn download-graph-by-id!
   [repo graph-id graph-e2ee?]
@@ -543,8 +545,7 @@
                         _ (when-let [import-id @import-id*]
                             (reset! stage* :finalize-import)
                             (finalize-import! repo graph-id remote-tx import-id))]
-                  (when-let [conn (worker-state/get-datascript-conn repo)]
-                    (set-graph-sync-metadata! conn (uuid graph-id) graph-e2ee?))
+                  (persist-downloaded-graph-metadata! repo graph-id graph-e2ee?)
                   (log-f {:sub-type :download-completed
                           :graph-uuid graph-id
                           :message "Graph is ready!"})

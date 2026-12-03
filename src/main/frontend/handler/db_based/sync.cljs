@@ -327,11 +327,16 @@
                        _ (<ensure-download-runtime-bound! graph #(vreset! ownership %))
                        _ (state/<invoke-db-worker :thread-api/db-sync-download-graph-by-id
                                                  graph graph-uuid graph-e2ee?)
-                       _ (vreset! ownership nil)
-                       _ (when (util/electron?)
-                           (state/<invoke-db-worker :thread-api/db-sync-download-missing-assets
-                                                   graph graph-uuid))]
-                 true)
+                       _ (vreset! ownership nil)]
+                 ;; Keep this in a regular do so p/let only awaits the snapshot.
+                 (do
+                   (when (util/electron?)
+                     (-> (p/do! (state/<invoke-db-worker :thread-api/db-sync-download-missing-assets
+                                                        graph graph-uuid))
+                         (p/catch (fn [error]
+                                    (log/warn :db-sync/background-asset-download-failed
+                                              {:repo graph :error error})))))
+                   true))
                (p/rejected (ex-info "db-sync missing graph info"
                                     {:type :db-sync/invalid-graph
                                      :graph-uuid graph-uuid
