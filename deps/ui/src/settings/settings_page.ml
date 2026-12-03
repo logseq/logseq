@@ -1873,7 +1873,7 @@ let nav_item ~key (id, label, icn) =
              (List.nth_opt (Plugins_view.settings_plugins ()) 0)
          else S.set_tab id) ())
 
-let pane_of ~modal ~keymap ctx tab =
+let pane_of ~modal ~keymap ms ctx tab =
   match tab with
   | "editor" -> editor_pane ctx
   | "keymap" ->
@@ -1885,7 +1885,7 @@ let pane_of ~modal ~keymap ctx tab =
   | "personal-access-tokens" when Rtc_flows.logged_in () && Rtc_flows.rtc_group () ->
       Account_settings.tokens
   | "encryption" when Rtc_flows.logged_in () -> Account_settings.encryption
-  | "collaboration" when Rtc_flows.logged_in () -> Collaborators.settings_body
+  | "collaboration" -> Collaborators.settings_body ms
   | _ -> general_pane ~modal ctx
 
 let same_config ((s : S.t),(a : Model.t)) ((t : S.t),(b : Model.t)) =
@@ -1912,7 +1912,7 @@ let article ~modal ~keymap ms ctx =
                    (S.signal ()))
               []
           ])
-      ; pane_of ~modal ~keymap ctx s.tab
+      ; pane_of ~modal ~keymap ms ctx s.tab
       ]
     in
     let body =
