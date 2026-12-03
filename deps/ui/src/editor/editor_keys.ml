@@ -1462,8 +1462,10 @@ let local_input_during_split uuid ev =
        | Edit_input.Pointer _ | Edit_input.Dblclick _ -> true
        | Edit_input.Key (k, _) ->
            (match k.Edit_model.key with
-            | "Enter" -> not (k.meta || k.ctrl) && not (ac_popup_open ())
-                         && (k.shift || A.can_split_optimistically uuid)
+            | "Enter" ->
+                not (k.meta || k.ctrl) && not (ac_popup_open ())
+                && (k.shift <> Settings_state.doc_mode_newline ()
+                    || A.can_split_optimistically uuid)
             | "Home" | "End" -> true
             | "Backspace" -> lo > 0 || hi > lo
                 || (not (k.meta || k.ctrl || k.alt || k.shift) && A.can_backspace_optimistically uuid)
