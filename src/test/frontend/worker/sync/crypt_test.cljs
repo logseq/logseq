@@ -237,45 +237,45 @@
                           (is false (str e))))
                (p/finally done)))))
 
-(deftest save-e2ee-password-uses-secret-storage-in-electron-runtime-test
+(deftest electron-reuses-the-cached-e2ee-password-for-different-graphs
   (async done
-         (let [platform-map {:env {:runtime :node
-                                   :owner-source :electron}}
-               secret-calls (atom [])
-               file-calls (atom [])
-               auth-read-calls (atom [])
-               encrypt-calls (atom [])]
-           (-> (p/with-redefs [crypt/<encrypt-text-by-text-password (fn [refresh-token password]
-                                                                      (swap! encrypt-calls conj [refresh-token password])
-                                                                      {:cipher "payload"})
-                               platform/current (fn [] platform-map)
-                               platform/read-text! (fn [platform' path]
-                                                     (swap! auth-read-calls conj {:platform platform'
-                                                                                  :path path})
-                                                     (p/resolved "{\"refresh-token\":\"refresh-from-auth-file\"}"))
-                               platform/save-secret-text! (fn [platform' key text]
-                                                            (swap! secret-calls conj {:platform platform'
-                                                                                      :key key
-                                                                                      :text text})
-                                                            (p/resolved nil))
-                               platform/write-text! (fn [platform' path text]
-                                                      (swap! file-calls conj {:platform platform'
-                                                                              :path path
-                                                                              :text text})
-                                                      (p/resolved nil))]
-                 (#'sync-crypt/<save-e2ee-password "password"))
-               (p/then (fn [_]
-                         (is (= 1 (count @auth-read-calls)))
-                         (is (= "~/logseq/auth.json" (:path (first @auth-read-calls))))
-                         (is (= [["refresh-from-auth-file" "password"]] @encrypt-calls))
-                         (is (= 1 (count @secret-calls)))
-                         (is (= platform-map (:platform (first @secret-calls))))
-                         (is (= "logseq-encrypted-password" (:key (first @secret-calls))))
-                         (is (string? (:text (first @secret-calls))))
-                         (is (empty? @file-calls))))
-               (p/catch (fn [e]
-                          (is false (str e))))
-               (p/finally done)))))
+    (let [state-prev @worker-state/*state
+          encrypted (atom nil)
+          first-graph (str (random-uuid))
+          second-graph (str (random-uuid))
+          account-key-pair {:public-key "test-public-key"
+                            :encrypted-private-key (ldb/write-transit-str :test-encrypted-private-key)}]
+      (swap! worker-state/*state assoc :auth/refresh-token "electron-session-token")
+      (-> (p/with-redefs [platform/current (constantly {:env {:runtime :node :owner-source :electron}})
+                          platform/read-text! (fn [& _]
+                                                (p/resolved "{\"refresh-token\":\"separate-cli-file-token\"}"))
+                          platform/save-secret-text! (fn [_platform _key text]
+                                                       (p/resolved (reset! encrypted text)))
+                          platform/read-secret-text (fn [_platform _key]
+                                                      (p/resolved @encrypted))
+                          platform/kv-set! (fn [& _] (p/resolved nil))
+                          sync-crypt/e2ee-base (constantly "https://sync.example.test")
+                          sync-crypt/<get-user-rsa-key-pair-raw (fn [_base] (p/resolved account-key-pair))
+                          sync-crypt/<fetch-graph-encrypted-aes-key-raw
+                          (fn [_base graph-id]
+                            (p/resolved {:encrypted-aes-key (ldb/write-transit-str graph-id)}))
+                          crypt/<decrypt-private-key
+                          (fn [password _encrypted-private-key]
+                            (is (= "e2ee-password" password))
+                            (p/resolved :test-private-key))
+                          crypt/<decrypt-aes-key (fn [_private-key graph-id] (p/resolved graph-id))
+                          ui-request/<request
+                          (fn [& _]
+                            (p/rejected (ex-info "Unexpected E2EE password prompt" {})))]
+            (p/let [_ (#'sync-crypt/<save-e2ee-password "e2ee-password")
+                    first-key (sync-crypt/<fetch-graph-aes-key-for-download first-graph)
+                    second-key (sync-crypt/<fetch-graph-aes-key-for-download second-graph)]
+              (is (= [first-graph second-graph] [first-key second-key]))))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally (fn []
+                       (swap! @#'sync-crypt/*graph->aes-key dissoc first-graph second-graph)
+                       (reset! worker-state/*state state-prev)
+                       (done)))))))
 
 (deftest save-e2ee-password-missing-refresh-token-in-auth-file-test
   (async done

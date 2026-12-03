@@ -59,31 +59,24 @@
 
 (hsx/defc e2ee-request-password
   [password-promise]
-  (let [*password-input (hooks/use-ref nil)
-        [password set-password!] (hooks/use-state "")
-        on-submit (fn []
-                    (p/resolve! password-promise
-                                (-> (hooks/deref *password-input)
-                                    .-value))
-                    (shui/dialog-close!))]
+  (let [[password set-password!] (hooks/use-state "")
+        blank-password? (string/blank? password)]
     [:div.e2ee-password-modal-overlay
      [:div.e2ee-password-modal-content.flex.flex-col.gap-8.p-4
       [:div.text-2xl.font-medium (t :encryption/enter-password-title)]
-      [:div.flex.flex-col.gap-4
+      [:form.flex.flex-col.gap-4
+       {:on-submit (fn [^js event]
+                     (.preventDefault event)
+                     (when-not blank-password?
+                       (p/resolve! password-promise password)
+                       (shui/dialog-close!)))}
        (shui/toggle-password
-        {:ref *password-input
-         :value password
-         :on-key-press (fn [e]
-                         (when (= "Enter" (util/ekey e))
-                           (on-submit)))
+        {:value password
          :on-change (fn [e]
                       (set-password! (-> e .-target .-value)))})
        (shui/button
-        {:on-click on-submit
-         :disabled (string/blank? password)
-         :on-key-press (fn [e]
-                         (when (= "Enter" (util/ekey e))
-                           (on-submit)))}
+        {:type "submit"
+         :disabled blank-password?}
         (t :ui/submit))]]]))
 
 (hsx/defc e2ee-password-to-decrypt-private-key

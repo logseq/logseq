@@ -406,45 +406,49 @@
         (p/finally (fn []
                      (swap! conn dissoc :skip-store?))))))
 
+(defn- <prepare-import-with-key!
+  [repo reset? graph-id graph-e2ee? total-datoms aes-key]
+  (when (and graph-e2ee? (nil? aes-key))
+    (fail-fast :db-sync/missing-field {:repo repo :field :aes-key}))
+  (-> (p/let [close-db-f (require-thread-api-f! :thread-api/db-sync-close-db)
+              unlink-db-f (require-thread-api-f! :thread-api/unsafe-unlink-db)
+              invalidate-search-db-f (require-thread-api-f! :thread-api/db-sync-invalidate-search-db)
+              create-or-open-db-f (require-thread-api-f! :thread-api/create-or-open-db)
+              _ (when-let [state @*import-state]
+                  (p/do!
+                   (clear-import-state! (:import-id state))
+                   (close-db-f (:repo state))))
+              _ (when reset? (close-db-f repo))
+              _ (when reset? (unlink-db-f repo))
+              _ (when reset? (invalidate-search-db-f repo))
+              import-id (str (random-uuid))
+              _ (create-or-open-db-f repo {:close-other-db? true
+                                           :sync-download-graph? true})
+              conn (worker-state/get-datascript-conn repo)
+              _ (when-not conn
+                  (fail-fast :db-sync/missing-field {:repo repo :field :datascript-conn}))]
+        (reset! *import-state {:aes-key aes-key
+                               :conn conn
+                               :graph-e2ee? graph-e2ee?
+                               :graph-id graph-id
+                               :import-id import-id
+                               :imported-datoms 0
+                               :rows-db nil
+                               :rows-imported? false
+                               :rows-pool nil
+                               :repo repo
+                               :total-datoms total-datoms})
+        {:import-id import-id})
+      (p/catch (fn [error]
+                 (reset! *import-state nil)
+                 (throw error)))))
+
 (defn prepare-import!
   [repo reset? graph-id graph-e2ee? & [total-datoms]]
   (let [graph-e2ee? (if (nil? graph-e2ee?) true (true? graph-e2ee?))]
-    (-> (p/let [close-db-f (require-thread-api-f! :thread-api/db-sync-close-db)
-                unlink-db-f (require-thread-api-f! :thread-api/unsafe-unlink-db)
-                invalidate-search-db-f (require-thread-api-f! :thread-api/db-sync-invalidate-search-db)
-                create-or-open-db-f (require-thread-api-f! :thread-api/create-or-open-db)
-                _ (when-let [state @*import-state]
-                    (p/do!
-                     (clear-import-state! (:import-id state))
-                     (close-db-f (:repo state))))
-                _ (when reset? (close-db-f repo))
-                _ (when reset? (unlink-db-f repo))
-                _ (when reset? (invalidate-search-db-f repo))
-                import-id (str (random-uuid))
-                aes-key (when graph-e2ee?
-                          (sync-crypt/<fetch-graph-aes-key-for-download graph-id))
-                _ (when (and graph-e2ee? (nil? aes-key))
-                    (fail-fast :db-sync/missing-field {:repo repo :field :aes-key}))
-                _ (create-or-open-db-f repo {:close-other-db? true
-                                             :sync-download-graph? true})
-                conn (worker-state/get-datascript-conn repo)
-                _ (when-not conn
-                    (fail-fast :db-sync/missing-field {:repo repo :field :datascript-conn}))]
-          (reset! *import-state {:aes-key aes-key
-                                 :conn conn
-                                 :graph-e2ee? graph-e2ee?
-                                 :graph-id graph-id
-                                 :import-id import-id
-                                 :imported-datoms 0
-                                 :rows-db nil
-                                 :rows-imported? false
-                                 :rows-pool nil
-                                 :repo repo
-                                 :total-datoms total-datoms})
-          {:import-id import-id})
-        (p/catch (fn [error]
-                   (reset! *import-state nil)
-                   (throw error))))))
+    (p/let [aes-key (when graph-e2ee?
+                      (sync-crypt/<fetch-graph-aes-key-for-download graph-id))]
+      (<prepare-import-with-key! repo reset? graph-id graph-e2ee? total-datoms aes-key))))
 
 (defn import-rows-chunk!
   [rows graph-id import-id]
@@ -485,7 +489,8 @@
 
 (defn download-graph-by-id!
   [repo graph-id graph-e2ee?]
-  (let [base (sync-auth/http-base-url @worker-state/*db-sync-config)]
+  (let [base (sync-auth/http-base-url @worker-state/*db-sync-config)
+        graph-e2ee? (if (nil? graph-e2ee?) true (true? graph-e2ee?))]
     (if (and (seq repo) (seq graph-id) (seq base))
       (let [stage* (atom :init)
             import-id* (atom nil)
@@ -499,9 +504,9 @@
                     snapshot-resp (fetch-json (str base "/sync/" graph-id "/snapshot/download")
                                               {:method "GET"}
                                               :sync/snapshot-download)
-                    _ (when graph-e2ee?
-                        (reset! stage* :prepare-e2ee)
-                        (sync-crypt/<fetch-graph-aes-key-for-download graph-id))
+                    aes-key (when graph-e2ee?
+                              (reset! stage* :prepare-e2ee)
+                              (sync-crypt/<fetch-graph-aes-key-for-download graph-id))
                     _ (reset! stage* :fetch-snapshot-stream)
                     snapshot-url (snapshot-stream-request-url base graph-id (:url snapshot-resp))
                     _ (reset! snapshot-url* snapshot-url)
@@ -523,7 +528,8 @@
                                      (if-let [import-id @import-id*]
                                        (p/resolved import-id)
                                        (p/let [_ (reset! stage* :prepare-import)
-                                               {:keys [import-id]} (prepare-import! repo true graph-id graph-e2ee?)]
+                                               {:keys [import-id]} (<prepare-import-with-key!
+                                                                    repo true graph-id graph-e2ee? nil aes-key)]
                                          (reset! import-id* import-id)
                                          import-id)))]
                 (p/let [_ (do

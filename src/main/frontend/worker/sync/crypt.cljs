@@ -113,7 +113,8 @@
 (defn- <save-e2ee-password
   [password]
   (p/let [platform' (platform/current)
-          refresh-token (if (browser-runtime? platform')
+          refresh-token (if (or (browser-runtime? platform')
+                                (= :electron (owner-source platform')))
                           (:auth/refresh-token @worker-state/*state)
                           (<read-refresh-token-from-auth-file platform'))
           _ (ensure-refresh-token! refresh-token)

@@ -514,16 +514,16 @@
                                                              (case schema
                                                                :sync/snapshot-download (p/resolved {:t 77 :url "https://snapshot.example.test"})
                                                                (p/rejected (ex-info "unexpected schema" {:schema schema}))))
-                                  sync-download/prepare-import! (fn [repo _reset? gid _graph-e2ee? & _]
-                                                                  (reset! @#'sync-download/*import-state
-                                                                          {:import-id import-id
-                                                                           :repo repo
-                                                                           :graph-id gid
-                                                                           :rows-db rows-db
-                                                                           :rows-pool rows-pool
-                                                                           :rows-path "/download-import.sqlite"
-                                                                           :rows-imported? false})
-                                                                  (p/resolved {:import-id import-id}))
+                                  sync-download/<prepare-import-with-key! (fn [repo _reset? gid _graph-e2ee? & _]
+                                                                           (reset! @#'sync-download/*import-state
+                                                                                   {:import-id import-id
+                                                                                    :repo repo
+                                                                                    :graph-id gid
+                                                                                    :rows-db rows-db
+                                                                                    :rows-pool rows-pool
+                                                                                    :rows-path "/download-import.sqlite"
+                                                                                    :rows-imported? false})
+                                                                           (p/resolved {:import-id import-id}))
                                   sync-download/import-rows-chunk! (fn [_rows _graph-id _import-id]
                                                                      (p/resolved true))
                                   sync-download/finalize-import! (fn [& _]
