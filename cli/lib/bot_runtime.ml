@@ -20,6 +20,20 @@ let input revision (root : Bot_graph.node) =
     human_blocks = Bot_graph.input_uuids outline;
     legacy_digest = digest (Bot_graph.outline outline) }
 
+let journal_observation config repo ~bot_page =
+  Bot_graph.revision config repo >>= fun revision ->
+  Bot_graph.journal config repo ~bot_page >>= fun roots ->
+  Bot_graph.revision config repo >>= fun observed ->
+  Cli_effect.pure
+    (if observed <> revision then None
+     else Some (List.map (fun (root : Bot_graph.node) ->
+       Manager.{ root = root.uuid; input = input revision root }) roots))
+
+let rec first_observation config repo ~bot_page =
+  journal_observation config repo ~bot_page >>= function
+  | Some roots -> Cli_effect.pure roots
+  | None -> Cli_effect.sleep 250. >>= fun () -> first_observation config repo ~bot_page
+
 let publication_ops bot config bot_page ~root (result : Session.turn_result) =
   let reply_ops =
     match result.reply with
@@ -88,8 +102,10 @@ type active_run = {
   mutable codex : Bot_codex.run option;
 }
 
-let watch bot config (bot_page : Bot_graph.page) =
-  let scope = Manager.{ graph = Cli_primitive.string_of_repo bot.repo; bot_page = bot_page.uuid } in
+let watch bot config (bot_page : Bot_graph.page) ~startup ~roots =
+  let scope =
+    Manager.{ graph = Cli_primitive.string_of_repo bot.repo; bot_page = bot_page.uuid; startup }
+  in
   let manager = ref (Result.get_ok (Manager.initial scope)) in
   let active = Hashtbl.create 8 in
   let watching = ref true in
@@ -219,29 +235,26 @@ let watch bot config (bot_page : Bot_graph.page) =
         (fun _ -> Cli_effect.pure ())
   in
   let finished, resolver = Cli_effect.wait () in
+  let observe roots =
+    incr sequence;
+    send (Manager.Journal_observed { sequence = !sequence; roots })
+  in
   let poll () =
     let now = Time.now () |> Time.time_to_epoch_ms |> Int64.to_float in
     subscribe now >>= fun () ->
     (if !dirty || now >= !next_scan then (
        dirty := false;
        next_scan := now +. 5_000.;
-       Bot_graph.revision config bot.repo >>= fun revision ->
-       Bot_graph.journal config bot.repo ~bot_page >>= fun roots ->
-       Bot_graph.revision config bot.repo >>= fun observed ->
-       if observed <> revision then dirty := true
-       else (
-         incr sequence;
-         let roots = List.map (fun (root : Bot_graph.node) ->
-           Manager.{ root = root.uuid; input = input revision root }) roots
-         in
-         send (Manager.Journal_observed { sequence = !sequence; roots }));
-       Cli_effect.pure ())
+       Cli_effect.map
+         (function None -> dirty := true | Some roots -> observe roots)
+         (journal_observation config bot.repo ~bot_page))
      else Cli_effect.pure ())
     >>= fun () -> Cli_effect.sleep 250.
   in
   let rec loop () =
     Cli_effect.on_any (Cli_effect.pure () >>= poll) (fun () -> loop ()) (Cli_effect.wakeup resolver)
   in
+  observe roots;
   loop ();
   Cli_effect.finally (finished >>= Cli_effect.error) (fun () ->
     watching := false;
@@ -255,6 +268,7 @@ let watch bot config (bot_page : Bot_graph.page) =
 
 let listen cli_config bot =
   let finished, resolver = Cli_effect.wait () in
+  let startup = ref None in
   let fail exn =
     Cli_effect.wakeup resolver (Error (Error.make Error.Exception (Printexc.to_string exn)))
   in
@@ -266,10 +280,18 @@ let listen cli_config bot =
        | Error error -> Cli_effect.pure (Error error)
        | Ok config ->
            Bot_graph.register_page config bot.repo bot.name >>= fun bot_page ->
-           if not !connected then
-             warn bot ("Listening for [[" ^ bot.name ^ "]] in today's Journal.");
            connected := true;
-           watch bot config bot_page >>= fun () -> Cli_effect.pure (Ok ()))
+           first_observation config bot.repo ~bot_page >>= fun roots ->
+           let baseline =
+             match !startup with
+             | Some (uuid, baseline) when uuid = bot_page.uuid -> baseline
+             | _ ->
+                 startup := Some (bot_page.uuid, roots);
+                 warn bot ("Listening for [[" ^ bot.name ^ "]] in today's Journal.");
+                 roots
+           in
+           watch bot config bot_page ~startup:baseline ~roots >>= fun () ->
+           Cli_effect.pure (Ok ()))
     in
     Cli_effect.on_any watch_graph (Cli_effect.wakeup resolver)
       (fun exn ->

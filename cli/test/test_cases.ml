@@ -25,6 +25,54 @@ let bot_result =
     memory_id = "44444444-4444-4444-8444-444444444444" }
 
 let () =
+  test "Journal bot checkpoints missing startup sessions and runs only new input"
+    (fun () ->
+      let open Bot_session_manager in
+      let original = bot_input 1L "original" in
+      let startup = [ { root = bot_key.root; input = original } ] in
+      let manager =
+        initial { graph = bot_key.graph; bot_page = bot_key.bot_page; startup }
+        |> Result.get_ok
+      in
+      let scanned = step manager (Journal_observed { sequence = 1; roots = startup }) in
+      let session =
+        match scanned.effects with
+        | [ Open_session session ] -> session
+        | _ -> failwith "Expected to look for the startup block's checkpoint"
+      in
+      let opened = step scanned.next (Session_opened { session; result = New }) in
+      let checkpoint =
+        match opened.effects with
+        | [ Dispatch { checkpoint; effects = []; _ } ] -> checkpoint
+        | _ -> failwith "Missing startup checkpoint should be saved without executing"
+      in
+      let follow_up_id = "55555555-5555-4555-8555-555555555555" in
+      let follow_up =
+        { (bot_input 2L "original with follow-up") with
+          human_blocks = [ bot_key.root; follow_up_id ] }
+      in
+      let new_root = "66666666-6666-4666-8666-666666666666" in
+      let new_input = { (bot_input 2L "new request") with human_blocks = [ new_root ] } in
+      let roots = [ { root = bot_key.root; input = follow_up };
+                    { root = new_root; input = new_input } ] in
+      let reopened_scan = step manager (Journal_observed { sequence = 1; roots }) in
+      let open_session s result =
+        step reopened_scan.next (Session_opened { session = s; result })
+      in
+      let expect_start s result expected_input acknowledged =
+        match (open_session s result).effects with
+        | [ Dispatch { effects = [ Bot_session.Start { thread = None; input; _ };
+                                 Bot_session.Acknowledge [ id ] ]; _ } ]
+          when input = expected_input && id = acknowledged -> ()
+        | _ -> fail_test "Expected one turn and a reaction only for the new block"
+      in
+      match reopened_scan.effects with
+      | [ Open_session existing; Open_session added ] ->
+          expect_start existing (Restored { snapshot = checkpoint; outcomes = [] })
+            follow_up follow_up_id;
+          expect_start added New new_input new_root
+      | _ -> fail_test "Expected to open both Journal sessions");
+
   test "Journal bot resumes edits after restarting without replaying a published turn"
     (fun () ->
       let directory = temp_dir "logseq-cli-bot-restart-" in

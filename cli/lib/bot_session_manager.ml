@@ -1,8 +1,8 @@
-type config = { graph : string; bot_page : string }
 type init_error = Invalid_scope
 type root = string
 type session = { key : Bot_session.key; generation : int }
 type observation = { root : root; input : Bot_session.input }
+type config = { graph : string; bot_page : string; startup : observation list }
 
 type restored = {
   snapshot : Bot_session.snapshot;
@@ -32,16 +32,24 @@ module Roots = Map.Make (String)
 type phase = Opening | Open of Bot_session.t | Blocked
 type entry = { session : session; phase : phase }
 type t = {
-  scope : config;
+  graph : string;
+  bot_page : string;
+  startup : Bot_session.input Roots.t;
   sequence : int option;
   roots : Bot_session.input Roots.t;
   sessions : entry Roots.t;
 }
 type transition = { next : t; effects : output_instruction list }
 
-let initial scope =
-  if scope.graph = "" || not (Cli_primitive.is_uuid_string scope.bot_page) then Error Invalid_scope
-  else Ok { scope; sequence = None; roots = Roots.empty; sessions = Roots.empty }
+let index observations =
+  List.fold_left (fun roots { root; input } -> Roots.add root input roots)
+    Roots.empty observations
+
+let initial ({ graph; bot_page; startup } : config) =
+  if graph = "" || not (Cli_primitive.is_uuid_string bot_page) then Error Invalid_scope
+  else
+    Ok { graph; bot_page; startup = index startup; sequence = None;
+         roots = Roots.empty; sessions = Roots.empty }
 
 let entry_for state session =
   match Roots.find_opt session.key.root state.sessions with
@@ -59,8 +67,8 @@ let store state session phase =
 
 let unchanged state = { next = state; effects = [] }
 
-let open_session state root generation =
-  let key = Bot_session.{ graph = state.scope.graph; bot_page = state.scope.bot_page; root } in
+let open_session (state : t) root generation =
+  let key = Bot_session.{ graph = state.graph; bot_page = state.bot_page; root } in
   let session = { key; generation } in
   { next = store state session Opening; effects = [ Open_session session ] }
 
@@ -104,10 +112,7 @@ let restore state session snapshot outcomes =
 
 let observe state sequence roots =
   let previous = state.roots in
-  let inputs =
-    List.fold_left (fun roots observation -> Roots.add observation.root observation.input roots)
-      Roots.empty roots
-  in
+  let inputs = index roots in
   let state = { state with sequence = Some sequence; roots = inputs } in
   let next, effects =
     Roots.fold (fun root input (state, effects) ->
@@ -133,7 +138,13 @@ let step state = function
       | Some { phase = Opening; _ } ->
           (match result with
           | Open_failed reason -> block state session reason
-          | New -> restore state session (Bot_session.empty session.key) []
+          | New ->
+              let snapshot =
+                match Roots.find_opt session.key.root state.startup with
+                | Some input -> Bot_session.at_startup session.key input
+                | None -> Bot_session.empty session.key
+              in
+              restore state session snapshot []
           | Restored { snapshot; outcomes } -> restore state session snapshot outcomes)
       | _ -> unchanged state)
   | Session_event { session; event } ->

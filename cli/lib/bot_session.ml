@@ -70,6 +70,9 @@ let empty key =
   { key; thread = None; latest = None; legacy = None; seen = Block_ids.empty;
     pending = Block_ids.empty; turn = 0; run = 0; phase = Idle }
 
+let at_startup key (input : input) =
+  { (empty key) with latest = Some input; seen = Block_ids.of_list input.human_blocks }
+
 let snapshot state = state
 let key state = state.key
 

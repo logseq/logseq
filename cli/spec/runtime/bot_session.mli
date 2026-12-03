@@ -127,6 +127,10 @@ include Stm_spec_melange.S
    and type output_instruction := output_instruction
 
 val empty : key -> snapshot
+val at_startup : key -> input -> snapshot
+(** Record the startup outline and its human block IDs in an idle session.
+    Only a later change to the outline can start a turn. No reactions for
+    the startup inputs are pending. *)
 val snapshot : t -> snapshot
 val key : t -> key
 

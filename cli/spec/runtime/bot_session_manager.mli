@@ -3,7 +3,6 @@
     {!Bot_session.t} per block. It delegates all turn and steer decisions to
     [Bot_session.step]. *)
 
-type config = { graph : string; bot_page : string }
 type init_error = Invalid_scope
 
 type root = string
@@ -17,6 +16,11 @@ type session = private {
     and gets a new generation. *)
 
 type observation = { root : root; input : Bot_session.input }
+
+type config = { graph : string; bot_page : string; startup : observation list }
+(** [startup] is the first complete observation for this listener and Bot
+    page. Keep it fixed across reconnects. Use it to seed roots with no
+    checkpoint, so their startup content does not trigger any work. *)
 
 type restored = {
   snapshot : Bot_session.snapshot;
@@ -36,9 +40,10 @@ type input_event =
           read leaves the last view in place. For a newly eligible root,
           open its session once and retain the newest input while it opens. *)
   | Session_opened of { session : session; result : open_result }
-      (** Initialize one child reducer from its checkpoint or from
-          [Bot_session.empty]. Apply recovered outcomes first, then deliver
-          the latest input if its root is still eligible. *)
+      (** Initialize one child reducer from its checkpoint, its startup input,
+          or [Bot_session.empty] for a root absent at startup. Apply recovered
+          outcomes first, then deliver the latest input if the root is still
+          eligible. *)
   | Session_event of { session : session; event : Bot_session.input_event }
       (** Route a runtime outcome to its issuing session. Ignore callbacks
           from superseded generations. Graph observations enter through
