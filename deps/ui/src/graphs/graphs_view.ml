@@ -167,7 +167,7 @@ let graph_row repo (ms : Model.t Signal.signal) : t =
 
 (* cljs remote row — e2e: (.last (w/-query "div[data-testid='logseq_db_<n>']
    span:has-text('<n>')")) clicks the remote row to download+switch *)
-let remote_row ms (({name; uuid; e2ee; role; ready; _} : Graphs_ops.remote_graph), date) : t =
+let remote_row ms (({name; uuid; e2ee; role; ready; _} as graph : Graphs_ops.remote_graph), date) : t =
  Lui_elements.scoped (fun ctx ->
   let local_repo = Graph.full_graph_name name in
   let has_local_copy model = List.mem local_repo model.Model.repos in
@@ -244,7 +244,7 @@ let remote_row ms (({name; uuid; e2ee; role; ready; _} : Graphs_ops.remote_graph
                     if List.mem local_repo (Graphs_ops.repos ()) then
                       ignore (Graphs_ops.navigate_journal local_repo)
                     else if ready && Option.is_none !Graphs_ops.active_transfer then
-                      ignore (Graphs_ops.download_remote ~name ~uuid ~e2ee))
+                      ignore (Graphs_ops.download_remote graph))
                 []
             ; (* cljs repos-cp: strong.px-1 > ui/icon lock (e2ee) |
                  cloud for every remote row *)

@@ -3784,7 +3784,7 @@ let () = with_test_entry (fun () ->
     Platform.auth_tokens := ["id-token", "fixture"];
     Graphs_ops.set_remote_graphs [
       { name; uuid = "11111111-1111-4111-8111-111111111111"; e2ee = true;
-        role = "manager"; ready = true; created_at = None }];
+        role = "manager"; ready = true; schema_version = None; created_at = None }];
     let requests = ref [] in
     Host.host_op := (fun kind payload ->
       if kind = "open-url" then requests := payload :: !requests);
@@ -12229,7 +12229,7 @@ let () = with_test_entry (fun () ->
       [ Graphs_view.graph_row local models;
         Graphs_view.remote_row models
           ({name = "Downloaded"; uuid = "downloaded"; role = "manager";
-            ready = true; e2ee = false; created_at = None}, None) ]) in
+            ready = true; e2ee = false; schema_version = None; created_at = None}, None) ]) in
   Fun.protect ~finally:(fun () ->
     ignore (Lui_app.dispose app);
     Runtime.read_model := previous_model;

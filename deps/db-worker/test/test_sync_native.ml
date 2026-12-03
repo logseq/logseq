@@ -619,6 +619,7 @@ let () =
     (List.rev !batches = [ rows ])
 
 let () =
+  Worker_core.init ();
   let calls = ref [] in
   let fetch url ?(meth = "GET") ?(headers = []) ?body:_ ?response_schema
       ?error_schema:_ () : Wire.t Db_worker_effect.t =
@@ -652,7 +653,24 @@ let () =
     (fun () ->
       set_sync_config "https://sync.example.test";
       set_auth_token ();
-      ignore (await (Sync_download.download_graph_by_id "repo" "graph-1" true));
+      let major = Db_schema.version.sv_major in
+      let download schema =
+        Dispatcher.invoke "thread-api/db-sync-download-graph-by-id"
+          [ Wire.String "repo"; Wire.String "graph-1"; Wire.Bool true
+          ; Wire.Bool false; schema ]
+      in
+      List.iter
+        (fun schema ->
+          let mismatch =
+            match await (download schema) with
+            | _ -> false
+            | exception Dispatcher.Exn_info (_, fields) ->
+                List.assoc_opt (kw "code") fields = Some (kw "graph-schema-version-mismatch")
+          in
+          check "incompatible cloud schema is rejected before fetching the snapshot"
+            (mismatch && !calls = []))
+        [ Wire.String (Printf.sprintf "%d.0" (major + 1)); Wire.String "invalid"; Wire.Nil ];
+      ignore (await (download (Wire.String (Printf.sprintf "%d.0" major))));
       check "encrypted download preflights e2ee before snapshot stream"
         (List.rev !calls = [ "snapshot-metadata"; "e2ee-preflight"; "snapshot-stream" ]))
     ~finally:clear_sync_hooks

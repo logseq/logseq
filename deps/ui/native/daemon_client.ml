@@ -1090,7 +1090,7 @@ let shutdown_download_worker base exited =
       prerr_endline ("[daemon] download worker cleanup failed: " ^ Printexc.to_string error);
       Js.Promise.resolve ()) complete
 
-let download_remote_graph t repo uuid e2ee app_state config =
+let download_remote_graph t repo uuid e2ee app_state config schema =
   if Option.is_some t.download_requests then
     Js.Promise.resolve (download_error "graph-download-in-progress")
   else if Hashtbl.mem t.opening repo || Hashtbl.mem t.importing repo
@@ -1155,7 +1155,7 @@ let download_remote_graph t repo uuid e2ee app_state config =
      let* _ = post_invoke base "thread-api/set-db-sync-config" [ config ] in
      let* snapshot =
        post_invoke base "thread-api/db-sync-download-graph-by-id"
-         [ Wire.String repo; uuid; e2ee; Wire.Bool true ]
+         [ Wire.String repo; uuid; e2ee; Wire.Bool true; schema ]
      in
      (* Worker operation failures can arrive as error transit in an HTTP 200. *)
      let* result =
@@ -1205,8 +1205,8 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
   | Some base, _, _ -> post_invoke base name args
   | None, "ui/download-remote-graph",
     [ Wire.String repo; (Wire.String _ as uuid); (Wire.Bool _ as e2ee)
-    ; app_state; config ] ->
-      download_remote_graph t repo uuid e2ee app_state config
+    ; app_state; config; schema ] ->
+      download_remote_graph t repo uuid e2ee app_state config schema
   | None, "thread-api/init", _ -> Js.Promise.resolve Wire.Nil
   | None, "thread-api/ensure-id&access-token", [auth] ->
       if t.base_url = "" || not (graph_db_exists t.repo) then post_account_request t name args

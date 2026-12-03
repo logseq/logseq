@@ -836,7 +836,7 @@ let test_all_graphs_refresh_button () =
       Platform.auth_tokens := ["id-token", "fixture-refresh-account"];
       Graphs_ops.set_remote_graphs
         [{name = "Cached cloud graph"; uuid = "cached"; role = "manager";
-          ready = true; e2ee = false; created_at = None}];
+          ready = true; e2ee = false; schema_version = None; created_at = None}];
       let first_response, resolve_first, _ = Js.Promise.pending () in
       let retry_response, resolve_retry, _ = Js.Promise.pending () in
       let cloud_response = ref first_response in
@@ -1123,7 +1123,7 @@ let test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount =
           (upload_button () <> None);
         Graphs_ops.set_remote_graphs
           [{name = "Local"; uuid = "matching-cloud-graph"; role = "manager";
-            ready = true; e2ee = false; created_at = None}];
+            ready = true; e2ee = false; schema_version = None; created_at = None}];
         settle ();
         check "A matching cloud graph hides upload for the current local graph"
           (upload_button () = None);

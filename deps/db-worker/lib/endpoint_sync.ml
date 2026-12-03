@@ -196,11 +196,28 @@ let () =
 
 (* ---- download ---- *)
 
+let compatible_download_schema = function
+  | Wire.String version ->
+      (try
+         let remote = Db_schema.parse_schema_version (Datascript.String version) in
+         remote.sv_major = Db_schema.version.sv_major
+       with Failure _ | Invalid_argument _ -> false)
+  | _ -> false
+
 let () =
   Dispatcher.register "thread-api/db-sync-download-graph-by-id"
     (fun args ->
-       Sync_download.download_graph_by_id ~fresh:(arg_bool args 3 false) (arg_str args 0)
-         (arg_str args 1) (arg_bool args 2 false))
+       match List.nth_opt args 4 with
+       | Some schema when not (compatible_download_schema schema) ->
+           Db_worker_effect.error
+             (Dispatcher.Exn_info
+                ( "Incompatible cloud graph schema version"
+                , [ Wire.keyword "code", Wire.keyword "graph-schema-version-mismatch"
+                  ; Wire.keyword "app", Wire.String (Db_schema.schema_version_to_string Db_schema.version)
+                  ; Wire.keyword "remote-graph", schema ] ))
+       | _ ->
+           Sync_download.download_graph_by_id ~fresh:(arg_bool args 3 false)
+             (arg_str args 0) (arg_str args 1) (arg_bool args 2 false))
 
 (* ---- import state machine (from worker.db-core) ---- *)
 
