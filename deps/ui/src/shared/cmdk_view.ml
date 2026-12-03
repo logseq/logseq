@@ -944,7 +944,7 @@ let sidebar_counter = ref 0
 
 (* Allocate in the keyed pane's scope, outside its index/item rendering.
    The opaque root also keeps arbitrary query text out of selectors. *)
-let make_sidebar ~services ~query ctx =
+let make_sidebar ~services ~query ~is_collapsed ctx =
   incr sidebar_counter;
   let owner = "cmdk-sidebar-" ^ string_of_int !sidebar_counter in
   let root = "[data-cmdk-owner=\"" ^ owner ^ "\"]" in
@@ -981,6 +981,11 @@ let make_sidebar ~services ~query ctx =
     ; click = (fun _ -> ())
     ; mousemove = (fun _ -> ())
     ; composition = S.on_composition state };
+  (* Focus after the keyed pane mounts. Reordering or expanding a
+     retained pane does not mount a new search. *)
+  if not (is_collapsed ()) then
+    ignore (Ui_effect.timeout ~scope:ctx.Lui_ui.ui_scope 0 (fun () ->
+      if not (is_collapsed () || S.is_open ()) then services.Svs.focus_search_input ()));
   instance
 
 let handle_click st (ev : Svs.click_ev) =
