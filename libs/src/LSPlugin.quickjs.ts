@@ -644,8 +644,17 @@ function allocateUiCallback(fn: UiEventHandler): Promise<number> {
   })
 }
 
-function slotFor(slotKey: string, fn: UiEventHandler): Promise<number> {
-  uiHandlers.set(slotKey, fn)
+/* Handler bindings are transactional: serialization collects them into
+   a per-render pending map and the caller commits them only after the
+   host accepts the tree. A rejected render therefore never rebinds the
+   controls that are still visible. Slot keys are namespaced by surface
+   key, so identical paths in different panels stay independent. */
+function slotFor(
+  slotKey: string,
+  fn: UiEventHandler,
+  pending: Map<string, UiEventHandler>
+): Promise<number> {
+  pending.set(slotKey, fn)
   let slot = uiSlots.get(slotKey)
   if (!slot) {
     slot = allocateUiCallback((args) => {
@@ -657,10 +666,15 @@ function slotFor(slotKey: string, fn: UiEventHandler): Promise<number> {
   return slot
 }
 
+function commitHandlers(pending: Map<string, UiEventHandler>): void {
+  for (const [key, fn] of pending) uiHandlers.set(key, fn)
+}
+
 async function serializeUiTree(
   node: unknown,
   depth: number,
-  path: string[] = []
+  path: string[],
+  pending: Map<string, UiEventHandler>
 ): Promise<Data> {
   if (depth > 64) failure('Resource_limit')
   if (
@@ -668,9 +682,9 @@ async function serializeUiTree(
     typeof node === 'object' &&
     stateRefs.has(node as object)
   )
-    return serializeUiTree((node as StateRef<unknown>).value, depth, path)
+    return serializeUiTree((node as StateRef<unknown>).value, depth, path, pending)
   if (typeof node === 'function')
-    return { slot: await slotFor(path.join('/'), node as UiEventHandler) }
+    return { slot: await slotFor(path.join('/'), node as UiEventHandler, pending) }
   if (node === null || typeof node === 'boolean') return node
   if (typeof node === 'string') {
     if (bytes(node) > 65536) failure('Resource_limit')
@@ -684,7 +698,7 @@ async function serializeUiTree(
     if (node.length > 512) failure('Resource_limit')
     const out: Data[] = []
     for (let index = 0; index < node.length; index++)
-      out.push(await serializeUiTree(node[index], depth + 1, [...path, String(index)]))
+      out.push(await serializeUiTree(node[index], depth + 1, [...path, String(index)], pending))
     return out
   }
   if (typeof node === 'object') {
@@ -697,7 +711,8 @@ async function serializeUiTree(
       out[key] = await serializeUiTree(
         (node as { [key: string]: unknown })[key],
         depth + 1,
-        [...path, key]
+        [...path, key],
+        pending
       )
     }
     return out
@@ -723,8 +738,10 @@ function scheduleRender(): void {
     renderQueued = false
     for (const [key, view] of panelBindings) {
       try {
-        const tree = await serializeUiTree(await view(), 0, [])
+        const pending = new Map<string, UiEventHandler>()
+        const tree = await serializeUiTree(await view(), 0, [key], pending)
         await call((host) => host.setUiTree(key, tree))
+        commitHandlers(pending)
       } catch (error) {
         if (error instanceof PluginError && error.code === 'Invalid_request') {
           // no active invocation — state written outside a host context
@@ -1174,8 +1191,10 @@ export const logseq = surface({
     },
     async setTree(key: string, tree: UiTree): Promise<void> {
       const surface = surfaceKey(key)
-      const serialized = await serializeUiTree(tree, 0, [])
-      return call((host) => host.setUiTree(surface, serialized))
+      const pending = new Map<string, UiEventHandler>()
+      const serialized = await serializeUiTree(tree, 0, [surface], pending)
+      await call((host) => host.setUiTree(surface, serialized))
+      commitHandlers(pending)
     },
     async panel(
       descriptor: UiSurfaceDescriptor,
@@ -1200,8 +1219,10 @@ export const logseq = surface({
       const surface = { key, title: copy.title as string }
       await call((host) => host.registerSurface(surface))
       panelBindings.set(key, view)
-      const tree = await serializeUiTree(await view(), 0, [])
+      const pending = new Map<string, UiEventHandler>()
+      const tree = await serializeUiTree(await view(), 0, [key], pending)
       await call((host) => host.setUiTree(key, tree))
+      commitHandlers(pending)
     },
   }),
   Commands: surface({
