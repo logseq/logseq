@@ -112,6 +112,18 @@ def main():
     assert heading_title == f"Heading [[{current_alpha_uuid}]]", heading_title
     assert heading_level == 2, heading_level
     assert heading_refs == [alpha_id], heading_refs
+
+    reviewed_id = run("upsert", "property", "--name", "reviewed", "--type", "checkbox")["result"][0]
+    reviewed_attr = query(f"[:find ?attr . :where [{reviewed_id} :db/ident ?attr]]")
+    run("upsert", "page", "--page", "Alpha", "--update-properties", "{:reviewed true}")
+    reviewed_query = f"[:find ?reviewed . :where [{alpha_id} :{reviewed_attr} ?reviewed]]"
+    assert query(reviewed_query) is True
+    update("Persisted [[Beta]]", ["Beta"])
+    backlinks_query = f"[:find [?b ...] :where [?b :block/refs {alpha_id}]]"
+    assert query(backlinks_query) == [heading]
+    run("upsert", "block", "--id", str(heading), "--content", "No page reference")
+    assert query(backlinks_query) == []
+    assert query(reviewed_query) is True, "Removing the last link must preserve page properties"
     print("block update page refs: passed")
 
 
