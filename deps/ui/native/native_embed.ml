@@ -505,11 +505,6 @@ let plugin_navigation_hook (target : Plugin_protocol.navigation_target) ~in_side
 
 let plugin_host_info () =
   let model = Runtime.model () in
-  let config_string key default =
-    match Wire.get model.Model.graph_config key with
-    | Some (Wire.String value) -> value
-    | _ -> default
-  in
   Json.Object
     [ ( "graph"
       , Json.Object
@@ -518,10 +513,17 @@ let plugin_host_info () =
     ; ( "preferences"
       , Json.Object
           [ ( "dateFormat"
-            , Json.String
-                (config_string "journal/page-title-format" "MMM do, yyyy") )
+            (* the effective format lives on the Journal class entity,
+               mirrored into settings state — the config-file key is a
+               fallback only *)
+            , Json.String (Settings_state.value ()).Settings_state.date_format )
           ; ( "themeMode"
-            , Json.String (if model.Model.theme_dark then "dark" else "light") )
+            (* Model.theme_dark is never maintained; the applied
+               effective mode lives in Settings_view.last_theme_mode *)
+            , Json.String
+                (match !Settings_view.last_theme_mode with
+                 | "dark" -> "dark"
+                 | _ -> "light") )
           ] )
     ]
 
