@@ -6906,6 +6906,22 @@ let () =
         ":invalid-options"
         [| "graph"; "validate"; "--fields"; "id" |]);
 
+  test "CLI parity zsh completion quotes apostrophes in command descriptions"
+    (fun () ->
+      let registry = (Cli.make_app_context ()).Cli.registry in
+      let command =
+        expect_some "graph list command"
+          (Command_registry.find_by_path
+             (Vec.of_array [| "graph"; "list" |]) registry)
+      in
+      let registry =
+        Command_registry.make
+          (Vec.singleton { command with doc = "List today's Journal" })
+      in
+      let zsh = Completion.generate Cli_primitive.Zsh registry in
+      expect_named_contains "zsh subcommand description" zsh
+        "'list:List today'\\''s Journal'");
+
   test "CLI parity completion generation includes top nested and value cases"
     (fun () ->
       let registry = (Cli.make_app_context ()).Cli.registry in
