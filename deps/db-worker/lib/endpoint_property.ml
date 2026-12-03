@@ -101,7 +101,7 @@ let get_all_classes_maps db ~except_root_class ~except_private_tags
          | None -> Ds_wire.entity_map_wire cls
        in
        let aliases =
-         List.filter_map (Ldb.ent_of_id db) (Db_view.get_block_alias db cls.id)
+         List.filter_map (Ldb.ent_of_id db) (Db_view.get_block_alias_ids db cls.id)
        in
        match aliases with
        | [] -> row
