@@ -1544,6 +1544,23 @@ of master across idle, edge, icon, and pressed states.
 More opens from the button edge, icon center, and keyboard in current
 Web. Escape dismisses the menu, and Close removes the panel.
 
+### Right-sidebar dark panel surface
+
+The typed LUI panel background uses the dark palette's third gray
+surface when present, with the same fallback as Chromium master.
+The theme token is declared on the body, where accent palettes set
+`--lx-gray-03` and `--ls-secondary-background-color`. The previous
+background used the second surface and visually merged with the sidebar.
+
+At 1280×960 and 1× in dark blue, the Contents body and transparent
+header go from RGB (26, 29, 30) to (32, 36, 37) in Chromium Web, signed
+Cocoa raster, and signed Metal. In dark None they go from (51, 51, 51)
+to (35, 35, 35). Both final surfaces match Chromium master exactly.
+Chromium Web also matches master in dark red (35, 35, 38) and green
+(31, 36, 33). The tested More hover fill is within one RGB channel value
+of master, and the native action hit areas and menu anchors agree
+with the baseline.
+
 ### Right-sidebar panel title hover and press
 
 The title button keeps its background transparent and its content fully
