@@ -843,6 +843,29 @@ Follow-up runtime results:
 - Linux same-process structured nested copy/paste passed. While the source app stayed alive, X11 exposed `text/plain`, `text/html`, and `application/logseq`. After it exited, the selection owner disappeared and all formats became unavailable in the environment without clipboard-manager/SAVE_TARGETS persistence. Cross-application paste after source exit remains unverified on a desktop with a clipboard manager.
 - Linux table controls: objectively validated on the SDL host with direct db-worker fixtures and hit-node-confirmed input. Sort direction passes (owner ascending Alice/Alice/Bob/Carol/Carol, descending reversed), filter apply/clear passes (`rating=high` narrowed 4 rows to 2 and deleting the clause restored all 4), and grouping by rating clusters rows under the expected group headers. No product failure found.
 
+## macOS editor vertical selection
+
+In a focused block with text `abc def\nsecond line\nthird line`, start at
+UTF-16 offset 3 and press Command+Shift+Down twice, then Command+Shift+Up.
+The ranges below are UTF-16 start and end offsets.
+
+| Runtime | First Down | Second Down | Up |
+| --- | --- | --- | --- |
+| Signed native SDL/Metal `7f58e39365`, LUI `76142bb7` | `[3, 30)` | `[3, 30)` | `[0, 3)` (`abc`) |
+| Hosted master `b9db415864`, Chrome 158 on macOS | `[3, 3)` | `[3, 3)` | `[3, 3)` |
+| TextEdit on the same Mac | `[3, 30)` | `[3, 30)` | `[0, 30)` (entire text) |
+
+Hosted master prevented the default action for all three keydowns in two
+runs. Its macOS shortcut map binds these chords to moving blocks. Plain
+Shift+Down selected `[3, 11)`, confirming that the focused textarea could
+extend a selection. In a separate comparator, setting the textarea selection
+to `[3, 30)` forward and sending Command+Shift+Up left that range and the
+rendered block order unchanged. Moving across an eligible sibling was
+untested. The hosted replay used the demo graph in an existing Chrome profile.
+
+The master comparison leaves the intended native reverse-selection behavior
+open. [Runtime evidence](https://app.devin.ai/sessions/080ddc2ca5e04e0e9b04ce829fb74951)
+
 ## Surfaces that appeared parity-passing in runtime comparison
 
 - Fresh journal home/startup layout, allowing for host chrome and intentional desktop deltas.
