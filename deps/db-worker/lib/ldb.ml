@@ -207,13 +207,6 @@ let pages_by_name db page_name : datom list =
   List.of_seq
     (datoms db Avet ~a:"block/name" ~v:(String (page_name_sanity_lc page_name)) ())
 
-(* initial-data/get-first-page-by-name — oldest page id. *)
-let first_page_by_name db page_name : entity_id option =
-  pages_by_name db page_name
-  |> List.map (fun d -> d.e)
-  |> List.sort compare
-  |> fun l -> List.nth_opt l 0
-
 (* initial-data/get-first-page-by-title — oldest page? id for :block/title. *)
 let first_page_by_title db page_name : entity_id option =
   datoms db Avet ~a:"block/title" ~v:(String page_name) ()
@@ -249,6 +242,36 @@ let journal_title_of_day (day : int) (fmt : string) : string =
      EEE E + literals); Date_time_util.formatter_of_date is the port. *)
   Date_time_util.formatter_of_date fmt
     (day / 10000, day / 100 mod 100, day mod 100)
+
+(* A custom journal title can collide with an ordinary page name. Keep the
+   ordinary name addressable, while journals still resolve by day or UUID. *)
+let first_page_by_name db page_name : entity_id option =
+  let ids = pages_by_name db page_name |> List.map (fun d -> d.e) |> List.sort compare in
+  match ids with
+  | [] -> None
+  | [ id ] -> Some id
+  | id :: others ->
+      let is_custom_journal =
+        match ent_of_id db id with
+        | Some page when is_journal page ->
+            (match int_value page "block/journal-day" with
+             | Some day ->
+                 let default_name =
+                   journal_title_of_day day Date_time_util.default_journal_title_formatter
+                   |> page_name_sanity_lc
+                 in
+                 page_name_sanity_lc page_name <> default_name
+             | None -> false)
+        | _ -> false
+      in
+      if is_custom_journal then
+        let ordinary_id =
+          List.find_opt
+            (fun id -> Option.exists (fun page -> not (is_journal page)) (ent_of_id db id))
+            others
+        in
+        Some (Option.value ordinary_id ~default:id)
+      else Some id
 
 let journal_title_format db : string =
   match counted_entity db (Ident "logseq.class/Journal") with

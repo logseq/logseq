@@ -4008,6 +4008,7 @@ let test_migrate_65_38_repairs_journal_names () =
   let conn = Db_test_util.create_conn () in
   ignore (Datascript.transact_conn_string conn
     "[{:db/ident :logseq.kv/schema-version :kv/value {:major 65 :minor 36}}
+      {:db/ident :logseq.class/Journal :logseq.property.journal/title-format \"dd.MM.yyyy\"}
       {:block/uuid #uuid \"11111111-1111-1111-1111-111111111111\"
        :block/title \"2024-01-01\" :block/name \"2024-01-01\"
        :block/journal-day 20240101 :block/tags :logseq.class/Journal}
@@ -4015,7 +4016,7 @@ let test_migrate_65_38_repairs_journal_names () =
        :block/title \"2024-01-02\" :block/name \"2024-01-02\"
        :block/journal-day 20240102 :block/tags :logseq.class/Journal}
       {:block/uuid #uuid \"33333333-3333-3333-3333-333333333333\"
-       :block/title \"Jan 2nd, 2024\" :block/name \"jan 2nd, 2024\"
+       :block/title \"02.01.2024\" :block/name \"02.01.2024\"
        :block/tags :logseq.class/Page}]");
   check "migration runs on a graph at 65.36" (Db_migrate.migrate conn <> None);
   let db = Datascript.db conn in
@@ -4029,9 +4030,16 @@ let test_migrate_65_38_repairs_journal_names () =
       (Ldb.value page "block/title" = Some (String title)
        && Ldb.value page "block/name" = Some (String name))
   in
-  check_page "11111111-1111-1111-1111-111111111111" "Jan 1st, 2024" "jan 1st, 2024";
-  check_page "22222222-2222-2222-2222-222222222222" "Jan 2nd, 2024" "jan 2nd, 2024";
-  check_page "33333333-3333-3333-3333-333333333333" "Jan 2nd, 2024" "jan 2nd, 2024";
+  check_page "11111111-1111-1111-1111-111111111111" "01.01.2024" "01.01.2024";
+  check_page "22222222-2222-2222-2222-222222222222" "02.01.2024" "02.01.2024";
+  check_page "33333333-3333-3333-3333-333333333333" "02.01.2024" "02.01.2024";
+  let uuid page = Option.bind page (fun e -> Ldb.uuid_value e "block/uuid") in
+  check "ordinary name resolves to the ordinary page after a journal rename"
+    (uuid (Ldb.get_page db (String "02.01.2024"))
+     = Some "33333333-3333-3333-3333-333333333333");
+  check "the journal remains addressable by its day"
+    (uuid (Ldb.get_journal_page_by_day db 20240102)
+     = Some "22222222-2222-2222-2222-222222222222");
   check "migration is idempotent" (Db_migrate.migrate conn = None)
 
 let () =
