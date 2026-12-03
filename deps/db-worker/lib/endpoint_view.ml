@@ -76,7 +76,7 @@ let value_after_operator_change (operator : string) (value : Wire.t) : Wire.t =
   let is_number = function Wire.Int _ | Wire.Float _ -> true | _ -> false in
   match operator with
   | "is" | "is-not" ->
-      (match value with Wire.Set _ -> value | _ -> Wire.Nil)
+      (match value with Wire.Set _ | Wire.Keyword "empty" -> value | _ -> Wire.Nil)
   | "text-contains" | "text-not-contains" ->
       (match value with Wire.String _ -> value | _ -> Wire.Nil)
   | "number-gt" | "number-lt" | "number-gte" | "number-lte" ->
