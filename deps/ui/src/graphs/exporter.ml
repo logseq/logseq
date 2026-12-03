@@ -197,9 +197,9 @@ let export_markdown () =
             match p with
             | Wire.Array [ Wire.String name; Wire.String content ]
             | Wire.List [ Wire.String name; Wire.String content ] ->
-                Some (name ^ ".md", content)
+                Some (name ^ ".md", Platform.encode_utf8_bytes content)
             | Wire.Array [ Wire.Nil; Wire.String content ] ->
-                Some ("page.md", content)
+                Some ("page.md", Platform.encode_utf8_bytes content)
             | _ -> None)
           pairs
       in

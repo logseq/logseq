@@ -245,8 +245,8 @@ let body (_ms : Model.t Signal.signal) : t =
                   pipeline — web keeps the tab hidden because html2canvas
                   cannot capture windowed-outliner content faithfully *)
                @ (if P.png_export_supported then
-                    match (S.cur (S.st ctx)).S.block_uuids with
-                    | [] | [ _ ] -> [ fmt_btn ctx "ft-png" "PNG" S.Png ]
+                    match ((S.cur (S.st ctx)).S.block_uuids, (S.cur (S.st ctx)).S.page_uuid) with
+                    | [ _ ], None -> [ fmt_btn ctx "ft-png" "PNG" S.Png ]
                     | _ -> []
                   else if (S.cur (S.st ctx)).S.has_top_level then []
                   else [ fmt_btn ctx "ft-png" "PNG" S.Png ])

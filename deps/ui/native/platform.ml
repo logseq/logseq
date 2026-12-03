@@ -451,7 +451,9 @@ let open_url (u : string) = Host.open_url u
 let decode_uri = Uri.pct_decode
 let encode_uri_component s = Uri.pct_encode ~component:`Query_value s
 let js_escape s = s
-let decode_utf8_bytes s = s (* OCaml strings are already UTF-8 bytes *)
+(* Native strings already contain UTF-8 bytes. *)
+let encode_utf8_bytes s = s
+let decode_utf8_bytes ?preserve_bom:_ s = s
 
 let desktop_os () = true
 let is_mac = Platform_native.is_mac
