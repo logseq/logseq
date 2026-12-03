@@ -210,13 +210,25 @@ let run path =
     unit_result (Plugin_broker.get_all_pages broker session invocation)] in
   let pending_tree = Plugin_broker.get_block_tree broker session invocation (Uuid first_uuid) in
   let pending_refs = Plugin_broker.get_page_linked_references broker session invocation (Uuid uuid) in
+  (* Reads gate on graph identity only: a context-revision bump (route
+     or reducer noise) must NOT invalidate in-flight graph reads —
+     startup settling produces these constantly on a live device. *)
   model := {!model with context_revision = (!model).context_revision + 1};
-  check "late reply must be stale" (task pending = Error Stale_context);
-  check "late sibling reply must be stale" (task pending_sibling = Error Stale_context);
+  let not_stale result = match result with Error Stale_context -> false | _ -> true in
+  check "late reply survives revision noise" (not_stale (task pending));
+  check "late sibling reply survives revision noise" (not_stale (task pending_sibling));
   List.iter (fun pending ->
-    check "late batch-4 reply must be stale" (task pending = Error Stale_context)) pending_batch;
-  check "late tree reply must be stale" (task pending_tree = Error Stale_context);
-  check "late reference reply must be stale" (task pending_refs = Error Stale_context);
+    check "late batch reply survives revision noise" (not_stale (task pending))) pending_batch;
+  check "late tree reply survives revision noise" (not_stale (task pending_tree));
+  check "late reference reply survives revision noise" (not_stale (task pending_refs));
+  (* Graph reload DOES invalidate: a read started before a load_gen bump
+     resolves stale, and fresh reads fail immediately. *)
+  let reload_pending = reads.get_block (Uuid uuid) in
+  Runtime.load_gen := !Runtime.load_gen + 1;
+  check "late reply after graph reload is stale" (task reload_pending = Error Stale_context);
+  check "read after graph reload is stale"
+    (task (reads.get_block (Uuid uuid)) = Error Stale_context);
+  Runtime.load_gen := !Runtime.load_gen - 1;
   Plugin_broker.close_session broker session;
   remove_source ();
   check "read runner cannot receive command grants"

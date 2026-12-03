@@ -124,6 +124,7 @@ val max_string_bytes : int
 val max_nodes : int
 val max_depth : int
 val max_calls : int
+val max_activation_calls : int
 val valid_utf8 : string -> bool
 val validate_value : Json.t -> (unit, error) result
 val plugin_id : string -> (plugin_id, error) result

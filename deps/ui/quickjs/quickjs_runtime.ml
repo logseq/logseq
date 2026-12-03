@@ -35,7 +35,7 @@ let create broker session =
     try
     let handle = native_create
       [|24 * 1024 * 1024; 512 * 1024; 256 * 1024; max_message_bytes;
-        max_string_bytes; max_nodes; max_depth; max_calls|] in
+        max_string_bytes; max_nodes; max_depth; max_activation_calls|] in
     incr next_owner;
     Ok { handle; broker; session; owner = !next_owner;
          closed = false; loaded = false; active = None }

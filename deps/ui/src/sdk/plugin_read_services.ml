@@ -68,7 +68,17 @@ let capture_editor ~id =
         && Editor_actions.live_buffer after.uuid = text
     | _ -> false
   in
-  let current () =
+  (* Two coherence levels. `coherent` is the strict invocation snapshot:
+     route, editing state and selection all unchanged — required for
+     writes, which reason about the editing surface (an insert relative
+     to a block the user has since moved away from is a real hazard).
+     `current` is graph-identity coherence only: same repo, graph not
+     reloaded. Reads use `current` — they serve point-in-time answers
+     like the original web API, and gating them on route/selection made
+     every read fail during startup settling or ordinary navigation
+     (observed on-device as activation dying with Stale_context for any
+     plugin whose activation performs an async read). *)
+  let coherent () =
     let model = Runtime.model () in
     model.Model.repo = snapshot.Model.repo
     && model.Model.route = snapshot.Model.route
@@ -77,6 +87,11 @@ let capture_editor ~id =
     && editing_current ()
     && Editor_state.selection_scope () = selection_scope
     && Editor_actions.selected_uuids () = selected
+  in
+  let current () =
+    let model = Runtime.model () in
+    model.Model.repo = snapshot.Model.repo
+    && !(Runtime.load_gen) = generation
   in
   let immediate run =
     Ui_task.resolve
@@ -221,7 +236,7 @@ let capture_editor ~id =
     let guard () =
       if !cancelled then stop Cancelled;
       (match check () with Ok () -> () | Error error -> stop error);
-      if not (current ()) then stop Stale_context in
+      if not (coherent ()) then stop Stale_context in
     let run () =
       let open Promise_ext in
       guard ();
