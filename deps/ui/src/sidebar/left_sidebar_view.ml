@@ -706,9 +706,14 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
         (match !origin, p.Model.page_uuid with
          | Some (repo, _, start_y), Some source when !dragged ->
              Sidebar_state.favorite_drop_at st d.x d.y;
+             let sidebar_width =
+               float_of_int
+                 (Sidebar_state.left_inner_width
+                    (Runtime.signal_get st.Sidebar_state.left_width)
+                    (Runtime.signal_get st.Sidebar_state.viewport_w))
+             in
              let to_end =
-               d.x <= Runtime.signal_get st.Sidebar_state.left_width
-               && d.y > start_y
+               d.x <= sidebar_width && d.y > start_y
                && Runtime.signal_get st.Sidebar_state.favorite_drop = None
              in
              Sidebar_state.finish_favorite_drag st ~repo ~source ~to_end
