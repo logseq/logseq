@@ -458,7 +458,28 @@ module Host_media = struct
 
   let bar_height ctx = float Asset_dom.Media_bar.height *. ctx.Lui_paint.scale
 
-  let control_rects store id ~scale:s frame =
+  type clock = Inline_clock of rect | Raised_clock of rect
+
+  let hour_ms = 3_600_000
+
+  let format_time ~hours ms =
+    let total = max 0 ms / 1000 in
+    let minutes = total / 60 in
+    let seconds = total mod 60 in
+    if hours && minutes >= 60 then
+      Printf.sprintf "%d:%02d:%02d" (minutes / 60) (minutes mod 60) seconds
+    else Printf.sprintf "%d:%02d" minutes seconds
+
+  let long_clock_size measure id state =
+    if Option.is_some state.video_player && state.duration_ms >= hour_ms then
+      (* Budget for the longest elapsed label from the start, so the seek
+         track stays put at the hour boundary. *)
+      let sample = String.map (function '0' .. '9' -> '8' | c -> c)
+          (format_time ~hours:true state.duration_ms) in
+      Some (measure id (sample ^ " / " ^ sample))
+    else None
+
+  let control_rects store id ~scale:s ?long_clock frame =
     let open Asset_dom.Media_bar in
     let has_mute = Lui_store.bool_prop store id "mute-control" in
     let has_fullscreen = Lui_store.bool_prop store id "fullscreen-control" in
@@ -484,18 +505,42 @@ module Host_media = struct
     in
     let progress_x = button.x +. button.w +. (float seek_gap *. s) in
     let controls_end = bar.x +. bar.w -. trailing -. (float end_inset *. s) in
-    let time_width = float clock_width *. s in
-    let time_w =
-      if has_mute && controls_end -. progress_x < time_width +. (float min_seek_width *. s)
-      then 0.
-      else time_width
+    let clock_gap = 8. *. s in
+    let available = controls_end -. progress_x -. (float min_seek_width *. s) in
+    let min_clock_width = float clock_width *. s in
+    let clock_reserve, raised_clock =
+      match long_clock with
+      | Some (w, h) ->
+        let clock_padding = 4. *. s in
+        let text_width = Float.ceil w +. clock_padding in
+        let reserve = Float.max min_clock_width (clock_gap +. text_width) in
+        let raised_w = text_width +. 2. *. clock_padding in
+        let raised_h = Float.ceil h +. 2. *. clock_padding in
+        let leading = float play_inset *. s in
+        let raised_volume_width =
+          if volume_width = 0 then float volume_reserve *. s else 0.
+        in
+        if available >= reserve then reserve, None
+        else if bar.y -. frame.y >= raised_h
+             && leading +. raised_w +. raised_volume_width <= bar.w then
+          0., Some (rect (bar.x +. leading) (bar.y -. raised_h) raised_w raised_h)
+        else 0., None
+      | None ->
+        (if has_mute && available < min_clock_width then 0. else min_clock_width), None
     in
-    let progress_end = controls_end -. time_w in
+    let progress_end = controls_end -. clock_reserve in
     let progress_w = Float.max 0. (progress_end -. progress_x) in
     let progress_h = 6. *. s in
     let progress = rect progress_x (bar.y +. ((bar.h -. progress_h) /. 2.)) progress_w progress_h in
-    let time = rect (progress_end +. (8. *. s)) bar.y time_w bar.h in
-    (bar, button, progress, time)
+    let clock =
+      match raised_clock with
+      | Some r -> Some (Raised_clock r)
+      | None when clock_reserve > 0. ->
+        Some (Inline_clock (rect (progress_end +. clock_gap) bar.y
+          (clock_reserve -. clock_gap) bar.h))
+      | None -> None
+    in
+    (bar, button, progress, clock)
 
   let icon_images : (string * int, image option) Hashtbl.t = Hashtbl.create 4
 
@@ -640,12 +685,6 @@ module Host_media = struct
           with _ -> ()
       end
 
-  let format_time ms =
-    if ms <= 0 then "0:00"
-    else
-      let total = ms / 1000 in
-      Printf.sprintf "%d:%02d" (total / 60) (total mod 60)
-
   let show_media_error state =
     (state.handle = -1 && (Sys.win32 || local_macos_source state.source || local_linux_video state))
     || (state.error <> "" && remote_macos_media state)
@@ -667,7 +706,7 @@ module Host_media = struct
     Option.bind (Lui_store.find_identifier store Asset_dom.video_fullscreen_surface)
       (fun id -> List.nth_opt (Lui_store.child_ids store id) 0)
 
-  let paint_state ctx store ~surface frame id state =
+  let paint_state ~measure ctx store ~surface frame id state =
       let now = Unix.gettimeofday () in
       if now -. state.last_paint_log >= 1. then begin
         state.last_paint_log <- now;
@@ -698,7 +737,8 @@ module Host_media = struct
           | None -> []
         else []
       in
-      let bar, button, progress, time_r = control_rects store surface ~scale:s frame in
+      let long_clock = long_clock_size measure id state in
+      let bar, button, progress, clock = control_rects store surface ~scale:s ?long_clock frame in
       let progress_ratio, position_ms =
         match !scrubbing with
         | Some drag when drag.state == state ->
@@ -721,10 +761,18 @@ module Host_media = struct
         @ [ rounded_fill track_bg (progress.h /. 2.) progress alpha;
             rounded_fill track_fg (progress.h /. 2.) (rect progress.x progress.y (progress.w *. progress_ratio) progress.h) alpha ]
       in
-      let time_text = format_time position_ms ^ " / " ^ format_time state.duration_ms in
-      let text_ops =
-        if time_r.w > 0. then ctx.Lui_paint.hooks.text_ops id time_r dim time_text
-        else []
+      let time ms = format_time ~hours:(Option.is_some long_clock) ms in
+      let paint_clock region =
+        ctx.Lui_paint.hooks.text_ops id region dim (time position_ms ^ " / " ^ time state.duration_ms)
+      in
+      let clock_ops =
+        match clock with
+        | None -> []
+        | Some (Inline_clock region) -> paint_clock region
+        | Some (Raised_clock region) ->
+          let pad = 4. *. s in
+          let text_region = rect (region.x +. pad) region.y (region.w -. 2. *. pad) region.h in
+          rounded_fill bar_bg pad region alpha :: paint_clock text_region
       in
       let error_ops =
         if state.error = "" then []
@@ -732,33 +780,33 @@ module Host_media = struct
           let r = rect frame.x frame.y frame.w (Float.max 0. (frame.h -. bar.h)) in
           ctx.Lui_paint.hooks.text_ops id r (color 252 165 165 255) state.error
       in
-      base @ frame_ops @ control_ops @ text_ops @ error_ops
+      base @ frame_ops @ control_ops @ clock_ops @ error_ops
 
-  let paint is_video ctx store node frame =
+  let paint ~measure is_video ctx store node frame =
     let id = Lui_store.node_id node in
     let source = media_src store id in
     if source = "" then []
     else
       let state = state_for id source is_video (is_video && http_video_active store id) in
-      paint_state ctx store ~surface:id frame id state
+      paint_state ~measure ctx store ~surface:id frame id state
 
-  let paint_video webviews ctx store node frame =
+  let paint_video ~measure webviews ctx store node frame =
     let id = Lui_store.node_id node in
     let source = media_src store id in
     if Lui_store.int_prop store id "presentation-source-id" <> None then
       match presentation_target store id with
-      | Some (target, state) -> paint_state ctx store ~surface:id frame target state
+      | Some (target, state) -> paint_state ~measure ctx store ~surface:id frame target state
       | None -> []
     else if video_uses_webview store id source then
       Host_webviews.paint_video webviews source ctx store node frame
-    else paint true ctx store node frame
+    else paint ~measure true ctx store node frame
 
-  let paint_audio webviews ctx store node frame =
+  let paint_audio ~measure webviews ctx store node frame =
     let id = Lui_store.node_id node in
     let source = media_src store id in
     if audio_uses_webview store id source then
       Host_webviews.paint_audio webviews source ctx store node frame
-    else paint false ctx store node frame
+    else paint ~measure false ctx store node frame
 
   let seek state ratio =
     cancel_audio_output_check state;
@@ -913,12 +961,15 @@ module Host_media = struct
     && Lui_store.string_prop store id "accessibility-identifier"
        = Some Asset_dom.video_volume_slider_id
 
-  let handle_input store ~scale ~rect_of ~hit_path ~before_press
+  let handle_input store ~scale ~measure ~rect_of ~hit_path ~before_press
       ~accepts_input ~focus_control input =
     let open Lui_window.Input in
-    let controls surface = control_rects store surface ~scale (rect_of surface) in
-    let hit_picture state surface bar x y =
+    let controls id state surface =
+      let long_clock = long_clock_size measure id state in
+      control_rects store surface ~scale ?long_clock (rect_of surface) in
+    let hit_picture state surface bar clock x y =
       y < bar.y && local_macos_source state.source
+      && (match clock with Some (Raised_clock r) -> not (inside r x y) | _ -> true)
       && Option.is_some state.video_player
       && Option.exists
            (fun image -> inside (picture_rect state (rect_of surface) image) x y)
@@ -942,7 +993,7 @@ module Host_media = struct
       Some (if volume_slider store id && accepts_input id then volume_actions id x else [])
     | _, Some drag, (Move (x, _) | Button_up (x, _, Left, _)) ->
       if Lui_store.mem store drag.surface && scrub_is_live store drag then begin
-        let _, _, progress, _ = controls drag.surface in
+        let _, _, progress, _ = controls drag.id drag.state drag.surface in
         if progress.w > 0. then begin
           let ratio = Float.min 1. (Float.max 0. ((x *. scale -. progress.x) /. progress.w)) in
           if ratio <> drag.ratio then begin
@@ -965,8 +1016,8 @@ module Host_media = struct
             && Lui_store.mem store id && media_src store id = state.source
             && not (video_uses_webview store id state.source)
             && List.mem surface (hit_path ~x:dx ~y:dy) then begin
-           let bar, _, _, _ = controls surface in
-           if hit_picture state surface bar dx dy then toggle id state
+           let bar, _, _, clock = controls id state surface in
+           if hit_picture state surface bar clock dx dy then toggle id state
          end;
          Some [])
     | _, _, Button_down (x, y, Left, _, _) -> (
@@ -999,7 +1050,7 @@ module Host_media = struct
         | None -> Some []
         | Some (_, state) when show_media_error state -> Some []
         | Some (id, state) ->
-          let bar, button, progress, _ = controls surface in
+          let bar, button, progress, clock = controls id state surface in
           let dx = x *. scale and dy = y *. scale in
           let focus () =
             if local_macos_source state.source && Option.is_some state.video_player
@@ -1023,7 +1074,7 @@ module Host_media = struct
             end;
             seek state ratio;
             Some actions
-          end else if hit_picture state surface bar dx dy then begin
+          end else if hit_picture state surface bar clock dx dy then begin
             picture_press := Some (id, surface, state);
             Some (focus_control path)
           end else Some []))
@@ -2140,10 +2191,11 @@ let () =
       Option.iter (fun frame ->
         Host_pdf_viewer.activate_toolbar_action ~repaint:repaint_pdf store
           ~scale:!scale_cell ~frame ~node_id ~instance ~trigger action) (shifted_layout_rect node_id));
+  let measure_media_text = Text_engine.measure_text text_engine in
   Lui_paint.register_extension ~identifier:"logseq-video"
-    { Lui_paint.paint = Host_media.paint_video webviews };
+    { Lui_paint.paint = Host_media.paint_video ~measure:measure_media_text webviews };
   Lui_paint.register_extension ~identifier:"logseq-audio"
-    { Lui_paint.paint = Host_media.paint_audio webviews };
+    { Lui_paint.paint = Host_media.paint_audio ~measure:measure_media_text webviews };
   Asset_dom.on_native_media_control := (fun id action ->
     if not (Host_webviews.keyboard_media_control webviews id action) then
       Host_media.keyboard_control id action);
@@ -2684,6 +2736,7 @@ let () =
         match input with
         | Input.Move _ | Input.Button_down _ | Input.Button_up _ ->
           Host_media.handle_input store ~scale:!scale_cell
+            ~measure:measure_media_text
             ~rect_of:shifted_rect
             ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
             ~before_press:(Ui.dismiss_menu_on_outside_press ui store)
