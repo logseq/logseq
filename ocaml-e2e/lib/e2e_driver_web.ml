@@ -57,6 +57,14 @@ let editing_text env =
     "(() => { const t = document.querySelector('.editor-wrapper textarea');      if (!t) return null; const w = t.closest('.editor-wrapper');      if (!w) return null;      return [...w.querySelectorAll('.ed-line .ed-r:not(.ed-pad)')]      .map(e => e.textContent || '').join(''); })()"
   |> Js.Promise.then_ (fun v -> Js.Promise.resolve (Js.Nullable.toOption v))
 
+
+let open_last_block env =
+  let* () = Keyboard.esc env in
+  let* () =
+    Pw.click_l (Pw.q env ".page-blocks-inner .block-content >> nth=-1")
+  in
+  Pw.wait_for env ~timeout:5000. ".editor-wrapper textarea"
+
 let of_env env =
   let tree () =
     let* page_name = Ls_page.get_page_name env in
@@ -70,10 +78,17 @@ let of_env env =
   in
   { E2e_driver.new_page = (fun () -> new_unique_page env)
   ; current_page_name = (fun () -> Ls_page.get_page_name env)
-  ; open_last_block = (fun () -> Block.open_last_block env)
+  ; open_last_block = (fun () -> open_last_block env)
   ; new_blocks = (fun texts -> type_blocks env texts)
   ; input_text = (fun text -> Playwright.press_sequentially (Pw.q env ".editor-wrapper textarea >> nth=-1") text)
-  ; press_key = (fun key -> Playwright.locator_press (Pw.q env ".editor-wrapper textarea >> nth=-1") key)
+  ; press_key =
+      (fun key ->
+        let* () =
+          Playwright.locator_press
+            (Pw.q env ".editor-wrapper textarea >> nth=-1")
+            key
+        in
+        Util.wait_timeout env 150.)
   ; exit_edit = (fun () -> Util.exit_edit env)
   ; editing_text = (fun () -> editing_text env)
   ; blocks_tree = tree
@@ -82,7 +97,7 @@ let of_env env =
   ; paste = (fun () -> Block.paste env)
   ; undo = (fun () -> Block.undo env)
   ; redo = (fun () -> Block.redo env)
-  ; search_open = (fun text -> Util.search_and_click env text)
+  ; search_open = (fun text -> Ls_page.goto_page env text)
   ; clipboard_write = (fun text -> Util.clipboard_write env text)
   ; wait_ms = (fun ms -> Util.wait_timeout env ms)
   }

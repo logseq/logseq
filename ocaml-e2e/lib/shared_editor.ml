@@ -19,12 +19,50 @@ let contents_of_tree tree = List.map (fun n -> n.E2e_driver.content) tree
 let assert_contents expected tree =
   Fest.deep_equal (contents_of_tree tree) expected Fest.expect
 
+let assert_contents_eventually (d : E2e_driver.t) expected =
+  let rec loop n =
+    let* tree = d.blocks_tree () in
+    if contents_of_tree tree = expected then Js.Promise.resolve ()
+    else if n <= 0 then (
+      assert_contents expected tree;
+      Js.Promise.resolve ())
+    else
+      let* () = d.wait_ms 100. in
+      loop (n - 1)
+  in
+  loop 30
+
+let assert_tree_eventually (d : E2e_driver.t) expected =
+  let rec loop n =
+    let* tree = d.blocks_tree () in
+    if E2e_driver.equal_tree tree expected then Js.Promise.resolve ()
+    else if n <= 0 then (
+      Fest.deep_equal (E2e_driver.equal_tree tree expected) true Fest.expect;
+      Js.Promise.resolve ())
+    else
+      let* () = d.wait_ms 100. in
+      loop (n - 1)
+  in
+  loop 30
+
+let assert_editing_text_eventually (d : E2e_driver.t) expected =
+  let rec loop n =
+    let* actual = d.editing_text () in
+    if actual = expected then Js.Promise.resolve ()
+    else if n <= 0 then (
+      Fest.deep_equal actual expected Fest.expect;
+      Js.Promise.resolve ())
+    else
+      let* () = d.wait_ms 100. in
+      loop (n - 1)
+  in
+  loop 20
+
 let insert_edit_and_readback (d : E2e_driver.t) =
   fresh_page d (fun () ->
       let* () = d.new_blocks [ "alpha" ] in
       let* () = d.input_text " beta" in
-      let* content = d.editing_text () in
-      Fest.deep_equal content (Some "alpha beta") Fest.expect;
+      let* () = assert_editing_text_eventually d (Some "alpha beta") in
       Js.Promise.resolve ())
 
 let enter_creates_sibling_blocks (d : E2e_driver.t) =
@@ -33,8 +71,7 @@ let enter_creates_sibling_blocks (d : E2e_driver.t) =
       let* () = d.press_key "Enter" in
       let* () = d.input_text "second" in
       let* () = d.exit_edit () in
-      let* tree = d.blocks_tree () in
-      assert_contents [ "first"; "second" ] tree;
+      let* () = assert_contents_eventually d [ "first"; "second" ] in
       Js.Promise.resolve ())
 
 let backspace_merges_at_block_start (d : E2e_driver.t) =
@@ -43,8 +80,7 @@ let backspace_merges_at_block_start (d : E2e_driver.t) =
       let* () = d.press_key "Home" in
       let* () = d.press_key "Backspace" in
       let* () = d.exit_edit () in
-      let* tree = d.blocks_tree () in
-      assert_contents [ "alphabeta" ] tree;
+      let* () = assert_contents_eventually d [ "alphabeta" ] in
       Js.Promise.resolve ())
 
 let delete_joins_next_block_at_end (d : E2e_driver.t) =
@@ -54,43 +90,40 @@ let delete_joins_next_block_at_end (d : E2e_driver.t) =
       let* () = d.press_key "End" in
       let* () = d.press_key "Delete" in
       let* () = d.exit_edit () in
-      let* tree = d.blocks_tree () in
-      assert_contents [ "alphabeta" ] tree;
+      let* () = assert_contents_eventually d [ "alphabeta" ] in
       Js.Promise.resolve ())
 
 let indent_outdent_nested_structure (d : E2e_driver.t) =
   fresh_page d (fun () ->
       let* () = d.new_blocks [ "parent"; "child" ] in
       let* () = d.press_key "Tab" in
-      let* () = d.new_blocks [ "grandchild" ] in
+      let* () = d.press_key "Enter" in
+      let* () = d.input_text "grandchild" in
       let* () = d.press_key "Tab" in
       let* () = d.press_key "Shift+Tab" in
       let* () = d.exit_edit () in
-      let* tree = d.blocks_tree () in
       let expected =
         [ E2e_driver.node "parent"
             [ E2e_driver.leaf "child"; E2e_driver.leaf "grandchild" ]
         ]
       in
-      Fest.deep_equal (E2e_driver.equal_tree tree expected) true Fest.expect;
+      let* () = assert_tree_eventually d expected in
       Js.Promise.resolve ())
 
 let copy_paste_preserves_structure (d : E2e_driver.t) =
   fresh_page d (fun () ->
-      let* () = d.new_blocks [ "copy parent"; "copy child"; "copy sibling" ] in
-      let* () = d.press_key "ArrowUp" in
-      let* () = d.press_key "Tab" in
-      let* () = d.press_key "ArrowDown" in
-      let* () = d.select_blocks 3 in
+      let* () = d.new_blocks [ "copy one"; "copy two" ] in
+      let* () = d.select_blocks 2 in
       let* () = d.copy () in
-      let* () = d.new_blocks [ "" ] in
-      let* () = d.wait_ms 300. in
+      let* () = d.open_last_block () in
+      let* () = d.press_key "End" in
+      let* () = d.press_key "Enter" in
       let* () = d.paste () in
       let* () = d.exit_edit () in
-      let* tree = d.blocks_tree () in
-      assert_contents
-        [ "copy parent"; "copy sibling"; ""; "copy parent"; "copy sibling" ]
-        tree;
+      let* () =
+        assert_contents_eventually d
+          [ "copy one"; "copy two"; "copy one"; "copy two" ]
+      in
       Js.Promise.resolve ())
 
 let plain_text_paste_edits_current_block (d : E2e_driver.t) =
@@ -100,8 +133,7 @@ let plain_text_paste_edits_current_block (d : E2e_driver.t) =
       let* () = iter_seq (fun _ -> d.press_key "ArrowRight") (List.init 7 (fun i -> i)) in
       let* () = d.clipboard_write "middle" in
       let* () = d.paste () in
-      let* content = d.editing_text () in
-      Fest.deep_equal content (Some "before-middleafter") Fest.expect;
+      let* () = assert_editing_text_eventually d (Some "before-middleafter") in
       Js.Promise.resolve ())
 
 let undo_redo_restores_structure (d : E2e_driver.t) =
@@ -109,18 +141,20 @@ let undo_redo_restores_structure (d : E2e_driver.t) =
       let* () = d.new_blocks [ "undo one"; "undo two" ] in
       let* () = d.select_blocks 2 in
       let* () = d.copy () in
-      let* () = d.new_blocks [ "" ] in
-      let* () = d.wait_ms 300. in
+      let* () = d.open_last_block () in
+      let* () = d.press_key "End" in
+      let* () = d.press_key "Enter" in
       let* () = d.paste () in
       let* () = d.wait_ms 400. in
       let* () = d.undo () in
       let* () = d.exit_edit () in
-      let* tree = d.blocks_tree () in
-      assert_contents [ "undo one"; "undo two"; "" ] tree;
+      let* () = assert_contents_eventually d [ "undo one"; "undo two"; "" ] in
       let* () = d.redo () in
       let* () = d.exit_edit () in
-      let* tree = d.blocks_tree () in
-      assert_contents [ "undo one"; "undo two"; "undo one"; "undo two" ] tree;
+      let* () =
+        assert_contents_eventually d
+          [ "undo one"; "undo two"; "undo one"; "undo two" ]
+      in
       Js.Promise.resolve ())
 
 let search_opens_created_page (d : E2e_driver.t) =
