@@ -94,7 +94,8 @@ let select_column () : V.column =
 (* cljs views.cljs keeps the :id column in `columns` but unconditionally
    hides it in `visible-columns` (assoc :id false) — never added here *)
 
-let title_column () : V.column = builtin_column "block/title" (I.t "view.table/name-column") "node" ()
+let title_column () : V.column =
+  builtin_column "block/title" (I.t "view.table/name-column") "node" ~disable_hide:true ()
 
 (* all_pages.cljs uses (t :page/name) — "Page name" — for its title column *)
 let page_title_column () : V.column =
