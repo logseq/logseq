@@ -1,0 +1,46 @@
+(** Platform-neutral driver surface for shared end-to-end scenarios.
+
+    Scenarios in this layer must not know whether they are running against
+    the web DOM or the native retained UI tree.  The operations are
+    intentionally small and product-shaped; platform adapters hide the
+    transport (Playwright, native test control, or a focused real-input
+    smoke driver). *)
+
+type block_node =
+  { content : string
+  ; children : block_node list
+  }
+
+type t =
+  { new_page : unit -> unit Js.Promise.t
+  ; current_page_name : unit -> string Js.Promise.t
+  ; open_last_block : unit -> unit Js.Promise.t
+  ; new_blocks : string list -> unit Js.Promise.t
+  ; input_text : string -> unit Js.Promise.t
+  ; press_key : string -> unit Js.Promise.t
+  ; exit_edit : unit -> unit Js.Promise.t
+  ; editing_text : unit -> string option Js.Promise.t
+  ; blocks_tree : unit -> block_node list Js.Promise.t
+  ; select_blocks : int -> unit Js.Promise.t
+  ; copy : unit -> unit Js.Promise.t
+  ; paste : unit -> unit Js.Promise.t
+  ; undo : unit -> unit Js.Promise.t
+  ; redo : unit -> unit Js.Promise.t
+  ; search_open : string -> unit Js.Promise.t
+  ; clipboard_write : string -> unit Js.Promise.t
+  ; wait_ms : float -> unit Js.Promise.t
+  }
+
+let contents nodes =
+  List.map (fun n -> n.content) nodes
+
+let rec equal_node a b =
+  a.content = b.content
+  && List.length a.children = List.length b.children
+  && List.for_all2 equal_node a.children b.children
+
+let equal_tree a b =
+  List.length a = List.length b && List.for_all2 equal_node a b
+
+let node content children = { content; children }
+let leaf content = { content; children = [] }

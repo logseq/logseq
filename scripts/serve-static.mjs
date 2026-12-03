@@ -36,6 +36,9 @@ createServer(async (req, res) => {
       // dev server: always revalidate so code/css edits can't be masked
       // by heuristic caching in the persistent parity profiles
       'cache-control': 'no-store',
+      // The sqlite OPFS backend requires cross-origin isolation.
+      'cross-origin-opener-policy': 'same-origin',
+      'cross-origin-embedder-policy': 'credentialless',
     })
     res.end(body)
   } catch {

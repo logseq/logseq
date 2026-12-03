@@ -5,6 +5,10 @@
       "slow": false
     },
     {
+      "file": "test_shared_editor_basic.js",
+      "slow": false
+    },
+    {
       "file": "test_rtc_extra_part2.js",
       "shard": "slow:online-two-clients-u",
       "shardNames": [
