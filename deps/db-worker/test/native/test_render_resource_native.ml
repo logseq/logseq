@@ -3360,6 +3360,30 @@ let test_query_view_skips_empty_results () =
   check_empty "transform removes all rows" "Resource block"
     (Some (kw "result-transform-edn", Wire.String "(fn [rows] [])"))
 
+let test_query_view_error_preserves_rows () =
+  let conn, _ = render_resource_fixture () in
+  let db = db_of conn in
+  let query =
+    wire_of_edn
+      "[:find ?title :where [?b :block/title ?title] [(= ?title \"Resource block\")]]"
+  in
+  let resource_key =
+    wkey [ kw "query"
+         ; Wire.Map
+             [ kw "kind", kw "datalog"
+             ; kw "query", query
+             ; kw "view-edn", Wire.String "(fn [_] (throw (ex-info \"View failure\" {})))" ] ]
+  in
+  let result = call_resource db resource_key in
+  check "a custom view error retains the matched row"
+    (match Wire.get "rows" result.value, Wire.get "view-error" result.value with
+     | Some rows, Some (Wire.String message) ->
+         wire_eq rows (Wire.Array [ Wire.String "Resource block" ])
+         && message <> ""
+         && Wire.get "error" result.value = None
+         && Wire.get "view" result.value = None
+     | _ -> false)
+
 let test_query_resource_renders_partial_block_pulls_as_blocks () =
   let conn, u = render_resource_fixture () in
   let db = db_of conn in
@@ -3781,6 +3805,8 @@ let cases : unit Alcotest.test_case list =
       test_query_view_uses_normalized_rows
   ; Alcotest.test_case "query-view-skips-empty-results" `Quick
       test_query_view_skips_empty_results
+  ; Alcotest.test_case "query-view-error-preserves-rows" `Quick
+      test_query_view_error_preserves_rows
   ; Alcotest.test_case "query-resource-renders-partial-block-pulls-as-blocks-test" `Quick
       test_query_resource_renders_partial_block_pulls_as_blocks
   ; Alcotest.test_case "partial-block-pull-filters-hidden-and-deleted-results-test" `Quick

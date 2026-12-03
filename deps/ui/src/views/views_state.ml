@@ -88,7 +88,7 @@ type vstate =
   ; query_idents : string list (* property idents from view-data *)
   ; is_advanced : bool (* datalog query source *)
   ; query_scalar_rows : W.t list (* non-block query rows *)
-  ; query_view : W.t option (* :view output, including an explicit nil *)
+  ; query_view : (W.t, string) result option (* :view output (including nil) or error *)
   ; qsrc : string (* query source text (value block title) *)
   ; query_builder_revision : int
   ; query_block_uuid : string

@@ -197,19 +197,24 @@ let decode_state (v : W.t) (s : V.vstate) =
       in
       let uuids =
         List.filter_map (function W.Uuid uuid -> Some uuid | _ -> None) items in
+      let query_view =
+        match W.map_get_string v "view-error" with
+        | Some message -> Some (Error message)
+        | None -> Option.map (fun view -> Ok view) (W.get v "view")
+      in
       if items <> [] && List.length uuids = List.length items then
             { s with
               V.query_error = None
             ; query_rows = uuids
             ; query_scalar_rows = []
-            ; query_view = W.get v "view"
+            ; query_view
             }
       else
             { s with
               V.query_error = None
             ; query_rows = []
             ; query_scalar_rows = items
-            ; query_view = W.get v "view"
+            ; query_view
             ; data = Wr.VEmpty
             ; items_count = 0
             ; query_idents = []
@@ -226,7 +231,9 @@ let collect_uuids view acc =
         List.fold_left (fun a (k, v) -> collect (collect a k) v) acc kvs
     | _ -> acc
   in
-  Option.fold ~none:acc ~some:(collect acc) view
+  match view with
+  | Some (Ok value) -> collect acc value
+  | None | Some (Error _) -> acc
 
 let run ?page_title ?(built_in=false) ?source inst f =
   match inst.V.kind with

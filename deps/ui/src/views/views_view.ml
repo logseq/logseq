@@ -237,7 +237,8 @@ let query_content_key (s : V.vstate) =
         | _ -> false in
       match s.V.query_error, s.V.query_view with
       | Some message, _ -> `Error message
-      | None, Some view -> `Custom view
+      | None, Some (Ok view) -> `Custom view
+      | None, Some (Error message) -> `Custom_error message
       | None, None ->
           if s.V.query_scalar_rows <> [] then
             `Scalar (List.filter (function W.Nil -> false | _ -> true) s.V.query_scalar_rows)
@@ -252,6 +253,8 @@ let query_content inst (s : V.vstate) : t =
   | `Custom view ->
     (* :view fn output replaces the default table (cljs custom-query) *)
     column ~min_width:0 ~gap:0 (hiccup_els inst view)
+  | `Custom_error message ->
+    text ~value:(I.tf "query/custom-view-error" [message]) []
   | `Error error ->
     Views_table.error_el ~title:(I.t "query/error") ~content:error
   | `Scalar [] -> D.nothing
@@ -321,8 +324,8 @@ let query_view_el inst : t =
         [ column ~gap:0 ~min_width:0 ~min_height:0 ~grow:1.
             [ reactive ~equal:(fun a b -> query_content_key a=query_content_key b
                 && (match a.V.query_view with
-                    | None | Some W.Nil -> true
-                    | Some _ -> a.V.blocks == b.V.blocks))
+                    | None | Some (Ok W.Nil | Error _) -> true
+                    | Some (Ok _) -> a.V.blocks == b.V.blocks))
                 (query_content inst) (sig_of inst)
             ]
         ]
