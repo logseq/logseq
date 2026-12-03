@@ -504,10 +504,36 @@ let math_image_source store id =
 let inline_span_kind kind =
   kind = "extension:logseq-span" || kind = "extension:lui-dom-span"
 
+let inline_extension_container_kind kind =
+  let tag_of_prefix prefix =
+    let prefix_length = String.length prefix in
+    if String.length kind > prefix_length
+       && String.sub kind 0 prefix_length = prefix then
+      Some (String.sub kind prefix_length (String.length kind - prefix_length))
+    else None
+  in
+  match tag_of_prefix "extension:logseq-" with
+  | Some tag ->
+      List.mem tag
+        [ "span"; "a"; "b"; "i"; "em"; "strong"; "code"; "small"; "kbd"; "u"
+        ; "mark"; "del"; "ins"; "sub"; "sup"; "tspan"; "label"; "em-emoji" ]
+  | None -> (
+      match tag_of_prefix "extension:lui-dom-" with
+      | Some tag ->
+          List.mem tag
+            [ "span"; "a"; "abbr"; "b"; "bdi"; "bdo"; "cite"; "code"; "data"
+            ; "del"; "dfn"; "em"; "i"; "ins"; "kbd"; "mark"; "q"; "rp"; "rt"
+            ; "ruby"; "s"; "samp"; "small"; "strong"; "sub"; "sup"; "time"
+            ; "u"; "var"; "wbr" ]
+      | None -> false)
+
+let inline_container_kind kind =
+  inline_span_kind kind || inline_extension_container_kind kind
+
 let rec contains_inline_math store id =
   match math_image_source store id with
   | Some (_, false) -> true
-  | _ when inline_span_kind (Lui_store.kind store id) ->
+  | _ when inline_container_kind (Lui_store.kind store id) ->
       List.exists (contains_inline_math store) (Lui_store.child_ids store id)
   | _ -> false
 
@@ -622,7 +648,8 @@ let flow_body t id =
       let content_start=Buffer.length buffer in
       if visible then begin
         if node<>id && (not (List.mem (Lui_store.kind store node)
-          ["text";"row";"column";"stack";"box";"link";"paragraph";"kbd";"extension:logseq-span";"extension:lui-dom-span"])
+          ["text";"row";"column";"stack";"box";"link";"paragraph";"kbd"]
+          || inline_container_kind (Lui_store.kind store node))
           || List.exists (fun key -> match num_prop store node key with
              | Some value -> value<>0. | None -> false) edge_keys) then supported:=false;
         let pad = match Lui_store.string_prop store node "style-class" with
@@ -898,6 +925,32 @@ let text_flow_ops t ctx id (rect:Lui_scene.rect) fg =
           let own,_=Lui_paint.paint_own ctx store node state (Lui_store.kind store node) rect style 1. in
           own @ List.concat_map paint (Lui_store.child_ids store node) in
         paint range.range_node) (flow_node_rects t layout range)) body.flow_objects in
+    let decorations=List.concat_map (fun range ->
+      if not range.range_visible
+         || range.range_projection.flow_lo=range.range_projection.flow_hi then [] else
+      match Lui_store.string_prop store range.range_node "text-decoration" with
+      | None -> []
+      | Some deco ->
+        let fg=Lui_paint.text_fg ctx store range.range_node in
+        List.concat_map (fun (r:Lui_text.rect) ->
+          let x=rect.x+.r.rx*.scale and y=rect.y+.r.ry*.scale in
+          let width=r.rw*.scale and height=r.rh*.scale in
+          let fill line_y =
+            Lui_scene.Fill
+              { frect=Lui_scene.rect x line_y width 2.;
+                fradii=(0.,0.,0.,0.); fcontinuous=false; fcolor=fg;
+                fpaint=Lui_scene.Solid; fcolor2=fg; fgradient=(0.,0.,0.,0.);
+                fborder=(0.,0.,0.,0.); fborder_color=Lui_scene.color 0 0 0 0;
+                fdashed=false; fwide=0; fopacity=1. }
+          in
+          String.split_on_char ' ' deco
+          |> List.filter_map (fun token ->
+            match String.trim token with
+            | "underline" -> Some (fill (y+.height-.2.))
+            | "line-through" -> Some (fill (y+.height*.0.55))
+            | "overline" -> Some (fill y)
+            | _ -> None))
+          (flow_node_rects t layout range)) body.flow_ranges in
     let first=List.length scene.glyphs in
     Array.iter (fun (line:Lui_text.line_layout) ->
       let baseline = Float.round (rect.y +. line.ll_baseline *. scale) in
@@ -909,7 +962,8 @@ let text_flow_ops t ctx id (rect:Lui_scene.rect) fg =
     let last=List.length scene.glyphs in
     if first=last then backgrounds @ objects else backgrounds @ objects @
       [Glyphs {gstart=first;gend=last;gpaint=Solid;gcolor=fg;gcolor2=fg;
-        ggradient=(0.,0.,0.,0.);gwide2=0;gopacity=1.}]) (shaped_flow_in_rect t id rect)
+        ggradient=(0.,0.,0.,0.);gwide2=0;gopacity=1.}] @ decorations)
+      (shaped_flow_in_rect t id rect)
 
 let text_ops ?ink_at t id r fg s =
   let scene = t.scene () in
