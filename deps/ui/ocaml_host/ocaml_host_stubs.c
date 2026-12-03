@@ -297,7 +297,11 @@ static void logseq_cancel_titlebar_drag(LogseqWindowState *state);
 CAMLprim value logseq_native_drag_regions(value id, value regions) {
   CAMLparam2(id, regions);
   SDL_Window *window = SDL_GetWindowFromID(Int_val(id));
-  if (!window) caml_invalid_argument("Native drag regions require a live window");
+  /* Drag regions are window-scoped state: once the window is gone there
+     is nothing to configure. Window teardown and frame flushing are not
+     strictly ordered in SDL, so a late flush can legitimately race the
+     destroy — treat it as a no-op rather than crashing the host. */
+  if (!window) CAMLreturn(Val_unit);
   size_t count = Wosize_val(regions) / Double_wosize;
   if (count % 5) caml_invalid_argument("Invalid native drag rectangles");
   LogseqWindowState *state = logseq_window_state(window);
