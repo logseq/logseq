@@ -21,6 +21,10 @@ let optional json name =
   let value = field json name in
   if Json.test value Json.Null then None else Some value
 
+let parent_id node =
+  Option.map (fun value -> int_of_float (require "parent" (Json.decodeNumber value)))
+    (optional node "parent")
+
 let uuid json = Option.map (fun value -> require "uuid" (Json.decodeString value)) (optional json "uuid")
 
 let rec block_node json =
@@ -100,10 +104,6 @@ let of_fixture fixture =
       let* nodes = tree ~visible:false [] in
       let by_id = Hashtbl.create (List.length nodes) in
       let children = Hashtbl.create 32 in
-      let parent_id node =
-        Option.map (fun value -> int_of_float (require "parent" (Json.decodeNumber value)))
-          (optional node "parent")
-      in
       List.iter (fun node ->
         Hashtbl.add by_id (int node "id") node;
         match parent_id node with
@@ -191,13 +191,60 @@ let of_fixture fixture =
       in
       Js.Promise.resolve (if List.exists matches nodes then Some () else None))
   in
-  let search title =
-    let* () = click "identifier" (Json.string "search-button") in
-    let* () = until "search input focus" (fun () ->
-      let* nodes = tree ["kind", Json.string "input"] in
+  let await_focused_input ~kind description =
+    until description (fun () ->
+      let* nodes = tree ["kind", Json.string kind] in
       Js.Promise.resolve (if List.exists (fun node -> bool node "focused") nodes
         then Some () else None))
+  in
+  let set_text_property ~name ~value =
+    let* editor = await_editor () in
+    let pick_text text =
+      let* choice = until ("property picker item " ^ text) (fun () ->
+        let* nodes = tree ["kind", Json.string "text"; "text", Json.string text] in
+        Js.Promise.resolve (match nodes with [node] -> Some node | _ -> None))
+      in
+      click_id choice
     in
+    let* () = type_text " /" in
+    let* () = type_text "Add property" in
+    let* () = pick_text "Add property" in
+    let* () = await_focused_input ~kind:"text-field" "property picker input focus" in
+    let* () = type_text name in
+    let* () = pick_text name in
+    let* _ = await_editor ~after:(string editor "uuid") () in
+    let* () = type_text value in
+    press_key "Enter"
+  in
+  let wait_for_text_property ~value =
+    until ("text property value " ^ value) (fun () ->
+      let* nodes = tree ["kind", Json.string "button"; "label", Json.string value] in
+      Js.Promise.resolve (if nodes = [] then None else Some ()))
+  in
+  let wait_for_tagged_object ~block_text =
+    until ("tagged object " ^ block_text) (fun () ->
+      let* nodes = tree ~visible:false [] in
+      let by_id = Hashtbl.create (List.length nodes) in
+      List.iter (fun node -> Hashtbl.add by_id (int node "id") node) nodes;
+      (* The same block can also appear in Linked References. *)
+      let rec in_table node =
+        if Option.bind (optional node "identifier") Json.decodeString = Some "virtuoso-item-list"
+        then true
+        else
+          Option.bind (parent_id node) (Hashtbl.find_opt by_id)
+          |> Option.exists in_table
+      in
+      let matches node =
+        optional node "rect" <> None
+        && Option.exists (fun text -> String.trim text = block_text)
+          (Option.bind (optional node "text") Json.decodeString)
+        && in_table node
+      in
+      Js.Promise.resolve (if List.exists matches nodes then Some () else None))
+  in
+  let search title =
+    let* () = click "identifier" (Json.string "search-button") in
+    let* () = await_focused_input ~kind:"input" "search input focus" in
     type_text title
   in
   let new_page () =
@@ -288,6 +335,9 @@ let of_fixture fixture =
       Js.Promise.resolve (string page "title"))
   ; open_page_reference
   ; wait_for_linked_reference
+  ; set_text_property
+  ; wait_for_text_property
+  ; wait_for_tagged_object
   ; open_last_block
   ; new_blocks
   ; input_text

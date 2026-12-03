@@ -16,6 +16,9 @@ type t =
   ; current_page_name : unit -> string Js.Promise.t
   ; open_page_reference : string -> unit Js.Promise.t
   ; wait_for_linked_reference : block_text:string -> unit Js.Promise.t
+  ; set_text_property : name:string -> value:string -> unit Js.Promise.t
+  ; wait_for_text_property : value:string -> unit Js.Promise.t
+  ; wait_for_tagged_object : block_text:string -> unit Js.Promise.t
   ; open_last_block : unit -> unit Js.Promise.t
   ; new_blocks : string list -> unit Js.Promise.t
   ; input_text : string -> unit Js.Promise.t

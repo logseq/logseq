@@ -77,6 +77,19 @@ let open_page_reference env title =
   if landed = title then Js.Promise.resolve ()
   else Js.Promise.reject (Failure ("Page reference did not open " ^ title))
 
+let set_text_property env ~name ~value =
+  let block_editor = Pw.q env ".editor-wrapper textarea >> nth=-1" in
+  let* () = Playwright.press_sequentially block_editor " /Add property" in
+  let* () = Pw.click_l
+      (Playwright.locator_get_by_text ~exact:true (Pw.q env ".ui__popover-content") "Add property") in
+  let picker = Pw.q env ".ls-property-dialog" in
+  let* () = Pw.fill_l (Pw.sub picker "input") name in
+  let* () = Pw.click_l
+      (Playwright.locator_get_by_text ~exact:true picker name) in
+  let editor = Pw.q env ".property-value-container .editor-wrapper textarea" in
+  let* () = Playwright.press_sequentially editor value in
+  Playwright.locator_press editor "Enter"
+
 let of_env env =
   let tree () =
     let* page_name = Ls_page.get_page_name env in
@@ -94,6 +107,12 @@ let of_env env =
   ; wait_for_linked_reference = (fun ~block_text ->
       Pw.wait_for_l (Ls_locator.filter env ".references .block-content"
         ~has_text:block_text))
+  ; set_text_property = set_text_property env
+  ; wait_for_text_property = (fun ~value ->
+      Pw.wait_for_l (Playwright.get_by_role ~name:value (Pw.page env) "button"))
+  ; wait_for_tagged_object = (fun ~block_text ->
+      Pw.wait_for_l (Playwright.locator_get_by_text ~exact:true
+        (Pw.q env ".page-tabs #virtuoso-item-list") block_text))
   ; open_last_block = (fun () -> open_last_block env)
   ; new_blocks = (fun texts -> type_blocks env texts)
   ; input_text = (fun text -> Playwright.press_sequentially (Pw.q env ".editor-wrapper textarea >> nth=-1") text)

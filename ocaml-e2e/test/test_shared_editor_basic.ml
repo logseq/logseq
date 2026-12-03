@@ -23,3 +23,9 @@ let () = shared_test "shared-undo-redo-restores-structure" Shared_editor.undo_re
 let () = shared_test "shared-search-opens-created-page" Shared_editor.search_opens_created_page
 
 let () = shared_test "shared-right-sidebar-toggles-open-state" Shared_editor.right_sidebar_toggles_open_state
+
+let () = shared_test "shared-block-description-survives-navigation"
+  Shared_properties.block_description_survives_navigation
+
+let () = shared_test "shared-tagged-block-appears-in-tag-objects"
+  Shared_properties.tagged_block_appears_in_tag_objects
