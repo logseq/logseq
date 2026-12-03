@@ -222,7 +222,14 @@ let value_cell ~(hover : bool Signal.state option) ctx row : t =
             ]
         ]
       else [])
-    @ [ V.view ~panel_indent:true ~hover ctx row ])
+    @ [ (* cljs property.cljs nests the value view inside
+           .property-value.property-value-panel-inner (flex flex-1) —
+           the class contract is load-bearing for tests, plugins and
+           custom CSS *)
+        Lui_elements.row ~grow:1.0 ~min_width:0 ~cross:`start
+          ~style_class:"property-value property-value-panel-inner"
+          [ V.view ~panel_indent:true ~hover ctx row ]
+      ])
 
 let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?(reorder_rows = []) row : t =
  Lui_elements.scoped (fun context ->
