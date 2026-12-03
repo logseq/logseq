@@ -228,6 +228,7 @@ type index_build =
   ; ib_progress : int (* 0-100 *)
   ; ib_repo : string
   ; ib_build_id : string option
+  ; ib_notify_repo : string option
   }
 
 (* one decoded search-index-build-progress event *)
@@ -344,6 +345,7 @@ let initial =
       ; ib_progress = 0
       ; ib_repo = ""
       ; ib_build_id = None
+      ; ib_notify_repo = None
       }
   ; rtc_downloading = false
   ; rtc_uploading = false

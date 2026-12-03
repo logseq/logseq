@@ -35,6 +35,10 @@ let on_index_progress repo (payload : Wire.t) =
     | Some (Wire.String s) -> Some s
     | _ -> None
   in
+  let notify_completion =
+    status = "completed"
+    && (Runtime.model ()).Model.index_build.ib_notify_repo = Some repo
+  in
   Runtime.send
     (Action.Search_index_progress
        { Model.ip_repo = repo
@@ -45,6 +49,8 @@ let on_index_progress repo (payload : Wire.t) =
        ; ip_build_id = build_id
        });
   Runtime.flush ();
+  if notify_completion then
+    Toast.show ~kind:"success" (I18n.t "search/indices-rebuilt-success");
   match status, build_id with
   | "completed", Some bid ->
       ignore

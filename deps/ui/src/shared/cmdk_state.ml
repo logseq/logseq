@@ -1903,9 +1903,11 @@ and run_command st repo (cid : string) =
   | "publish/open-dialog" -> close st; st.svs.Svs.publish_page ()
   | "search/re-index" ->
       close st;
-      Option.iter (fun repo -> ignore (st.svs.Svs.invoke
-        "thread-api/search-build-blocks-indice-in-worker"
-        [Wire.String repo; Wire.Bool true])) repo
+      Option.iter (fun repo ->
+        st.svs.Svs.search_index_notice repo;
+        ignore (st.svs.Svs.invoke
+          "thread-api/search-build-blocks-indice-in-worker"
+          [Wire.String repo; Wire.Bool true])) repo
   | "ui/clear-all-notifications" -> close st; st.svs.Svs.clear_notifications ()
   | "misc/export-block-data" ->
       close st;

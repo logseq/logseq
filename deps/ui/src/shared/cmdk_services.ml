@@ -95,6 +95,7 @@ type t =
   ; route_page_journal_day : unit -> int option
     (* -- worker -------------------------------------------------------- *)
   ; invoke : string -> Wire.t list -> Wire.t Ui_task.t
+  ; search_index_notice : string -> unit
     (* -- navigation ------------------------------------------------------ *)
   ; mark_nav : unit -> unit
   ; nav_hash : string -> string
