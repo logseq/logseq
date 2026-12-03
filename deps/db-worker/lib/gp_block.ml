@@ -66,11 +66,11 @@ let convert_page_if_journal ?(export_to_db_graph : bool option)
           | Some fmt -> Ldb.journal_title_of_day day fmt
           | None -> original_page_name
         in
-        let default_name =
-          Ldb.page_name_sanity_lc
-            (Ldb.journal_title_of_day day Date_time_util.default_journal_title_formatter)
+        let name_title =
+          if export_to_db_graph then original'
+          else Ldb.journal_title_of_day day Date_time_util.default_journal_title_formatter
         in
-        (original', default_name, Some day)
+        (original', Ldb.page_name_sanity_lc name_title, Some day)
       | None -> (original_page_name, page_name, None)
     in
     CPJ.H.add CPJ.tbl key r;

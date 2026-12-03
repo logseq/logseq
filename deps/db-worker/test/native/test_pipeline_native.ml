@@ -68,12 +68,6 @@ let raw_block_title (db : db) (block : entity option) : string option =
        | { v; _ } :: _ -> (match v with String s -> Some s | _ -> None)
        | [] -> None)
 
-(* cljs default-journal-page-name *)
-let default_journal_page_name (journal_day : int) : string =
-  Ldb.journal_title_of_day journal_day
-    Date_time_util.default_journal_title_formatter
-  |> Ldb.page_name_sanity_lc
-
 (* cljs (fn [] (register pipeline) (f) (finally register identity)) *)
 let with_transact_pipeline (f : unit -> 'a) : 'a =
   Db_tx.transact_pipeline_fn := Some Worker_pipeline.transact_pipeline;
@@ -1387,7 +1381,7 @@ let test_apply_template_tomorrow_dynamic_variable_creates_missing_journal_ref_te
   let expected_tomorrow_title =
     Ldb.journal_title_of_day tomorrow journal_title_format
   in
-  let expected_tomorrow_name = default_journal_page_name tomorrow in
+  let expected_tomorrow_name = Ldb.page_name_sanity_lc expected_tomorrow_title in
   let conn =
     Db_test_util.create_pipeline_conn_with_blocks
       ~pages_and_blocks:
@@ -1634,7 +1628,7 @@ let test_tag_template_insertion_creates_missing_journal_ref_test () =
   let expected_tomorrow_title =
     Ldb.journal_title_of_day tomorrow journal_title_format
   in
-  let expected_tomorrow_name = default_journal_page_name tomorrow in
+  let expected_tomorrow_name = Ldb.page_name_sanity_lc expected_tomorrow_title in
   let conn =
     Db_test_util.create_pipeline_conn_with_blocks
       ~pages_and_blocks:
