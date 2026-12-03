@@ -38,7 +38,7 @@ createServer(async (req, res) => {
       'cache-control': 'no-store',
       // The sqlite OPFS backend requires cross-origin isolation.
       'cross-origin-opener-policy': 'same-origin',
-      'cross-origin-embedder-policy': 'require-corp',
+      'cross-origin-embedder-policy': 'credentialless',
     })
     res.end(body)
   } catch {
