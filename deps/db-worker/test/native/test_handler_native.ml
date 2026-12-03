@@ -1899,6 +1899,7 @@ let test_positioned_node_property_preserves_selector_and_icon_contract () =
   let assignment = block_by_content db "Assignment" in
   let person = ident_ent_exn db "user.class/Person" in
   let person_uuid = uuid_of person in
+  let unrelated = block_by_content db "Unrelated" in
   ignore
     (Datascript.transact_conn_string conn
        (Printf.sprintf
@@ -1906,8 +1907,8 @@ let test_positioned_node_property_preserves_selector_and_icon_contract () =
           \  :logseq.property/classes [%d]}\n\
           [:db/add [:db/ident :user.property/owner] :logseq.property/icon\n\
           \  {:type :tabler-icon :id \"user\"}]\n\
-          {:db/id %d :block/tx-id 1}]"
-          person.id assignment.id));
+          {:db/id %d :block/tx-id 1 :user.property/owner %d}]"
+          person.id assignment.id unrelated.id));
   let db = db_of conn in
   let block = canonical_block db (ent_of_ref_exn db (Entity_id assignment.id)) in
   let property =
@@ -1942,6 +1943,13 @@ let test_positioned_node_property_preserves_selector_and_icon_contract () =
           (Option.value (wg selector "initial-choices")
              ~default:(Wire.Array [])))
      = [ "Alice" ]);
+  check "selected nodes include existing values outside the allowed class"
+    (List.filter_map
+       (fun row -> wstr (wg row "label"))
+       (wseq
+          (Option.value (wg selector "selected-nodes")
+             ~default:(Wire.Array [])))
+     = [ "Unrelated" ]);
   check "configured icon survives"
     (match wg property "logseq.property/icon" with
      | Some icon ->

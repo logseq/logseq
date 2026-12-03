@@ -533,6 +533,26 @@ let property_node_selector_data db (option : Wire.t) : Wire.t =
                      | None -> []) ))
              class_ids)
       in
+      let selected_nodes =
+        match classes, block with
+        | _ :: _, Some b ->
+            Ldb.ref_ents b property_ident
+            |> List.filter_map (fun value ->
+                   if Ldb.ident_of value = Some "logseq.property/empty-placeholder"
+                   then None
+                   else
+                     let id = Plain_value.node_property_target_id db value.id property_ident in
+                     Option.map
+                       (fun target ->
+                          Wire.Map
+                            [ Wire.keyword "value", Plain_value.worker_plain_entity db target
+                            ; Wire.keyword "label",
+                              (match Db_content.recur_replace_uuid_in_block_title target with
+                               | Some title -> Wire.String title
+                               | None -> Wire.Nil) ])
+                       (Ldb.ent_of_id db id))
+        | _ -> []
+      in
       Wire.Map
         [ ( Wire.keyword "all-classes"
           , Wire.Array (List.map Ds_wire.entity_map_wire all_classes) )
@@ -541,6 +561,7 @@ let property_node_selector_data db (option : Wire.t) : Wire.t =
         ; ( Wire.keyword "structured-children-by-class-id"
           , structured_children_by_class_id )
         ; (Wire.keyword "extends-by-class-id", extends_by_class_id)
+        ; (Wire.keyword "selected-nodes", Wire.Array selected_nodes)
         ; ( Wire.keyword "initial-choices"
           , property_node_selector_initial_choices db property
               non_root_classes option ) ]
