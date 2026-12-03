@@ -8,6 +8,9 @@ both ZIP headers. Standard extractors preserve filenames such as
 encoded as UTF-8, and restoring a backup decodes UTF-8 archive names before
 writing local assets.
 
+Restoring a backup with an invalid UTF-8 filename marked as UTF-8 fails
+before importing the database or writing attachments.
+
 ## Graph name conflicts
 
 Creating or importing a graph checks name conflicts against local graphs,

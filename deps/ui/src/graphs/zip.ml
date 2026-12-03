@@ -161,8 +161,11 @@ let entries s : zip_entry list =
           let nlen = rd_u16 s (p + 28) in
           let name = String.sub s (p + 46) nlen in
           let name =
-            if rd_u16 s (p + 8) land 0x0800 <> 0 then
+            if rd_u16 s (p + 8) land 0x0800 <> 0 then begin
+              if not (String.is_valid_utf_8 name) then
+                failwith "Invalid UTF-8 ZIP entry name";
               Platform.decode_utf8_bytes ~preserve_bom:true name
+            end
             else name
           in
           let e =
