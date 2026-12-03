@@ -140,6 +140,29 @@ let import_edn env data =
   let* () = Pw.click_l (Playwright.get_by_role ~name:"Import" (Pw.page env) "button") in
   wait_for_toast env "Import successful!"
 
+let clipboard_write_png env ~base64 =
+  Pw.eval_js_arg env
+    {|base64 => {
+      const png = Uint8Array.from(atob(base64), byte => byte.charCodeAt(0));
+      const blob = new Blob([png], { type: 'image/png' });
+      return navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+    }|}
+    base64
+
+let wait_for_image_asset env =
+  let read =
+    {|(() => {
+      const image = document.querySelector('.page-blocks-inner .asset-container img');
+      if (!image || image.naturalWidth === 0) return null;
+      return image.closest('.ls-block[data-blockid]')?.dataset.blockid ?? null;
+    })()|}
+  in
+  let* id = Playwright.wait_for_function_value (Pw.page env) read in
+  (* A decoded image can precede LightningFS's IndexedDB commit. It
+     releases logseq_lock once it has saved its filesystem index. *)
+  let* () = Pw.eval_js env "navigator.locks.request('logseq_lock', () => {})" in
+  Js.Promise.resolve id
+
 let of_env env =
   let tree () =
     let* page_name = Ls_page.get_page_name env in
@@ -208,5 +231,7 @@ let of_env env =
         Pw.eval_js env
           "(() => { const el = document.querySelector('.cp__right-sidebar'); return !!el && el.classList.contains('open'); })()")
   ; clipboard_write = (fun text -> Util.clipboard_write env text)
+  ; clipboard_write_png = clipboard_write_png env
+  ; wait_for_image_asset = (fun () -> wait_for_image_asset env)
   ; wait_ms = (fun ms -> Util.wait_timeout env ms)
   }

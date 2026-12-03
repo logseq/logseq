@@ -72,29 +72,41 @@ async function waitFor(description, deadlineMs, read) {
   throw new Error(`Timed out waiting for ${description}`);
 }
 
-async function readClipboard() {
-  const { stdout } = await runFile('xclip', ['-selection', 'clipboard', '-out'],
-    { timeout: 500, encoding: 'utf8' });
+async function readClipboardData(target) {
+  const { stdout } = await runFile('xclip', ['-selection', 'clipboard', '-out', '-t', target],
+    { timeout: 500, encoding: 'buffer' });
   return stdout;
 }
 
-async function writeClipboard(fixture, text) {
+async function readClipboard() {
+  return (await readClipboardData('UTF8_STRING')).toString('utf8');
+}
+
+async function writeClipboardData(fixture, target, data) {
   await stop(fixture.clipboard);
   // Protocol v1 injects Ctrl+V through SDL. A foreground X11 selection
   // owner supplies the clipboard contents until the host requests them.
-  const clipboard = observe(spawn('xclip', ['-selection', 'clipboard', '-quiet', '-in'],
+  const clipboard = observe(spawn('xclip', ['-selection', 'clipboard', '-quiet', '-in', '-t', target],
     { stdio: ['pipe', 'ignore', 'ignore'] }));
   fixture.clipboard = clipboard;
   clipboard.child.stdin.on('error', () => {}); // Report an early child exit below.
-  clipboard.child.stdin.end(text, 'utf8');
+  clipboard.child.stdin.end(data);
   await waitFor('X11 clipboard ownership', 2500, async () => {
     if (clipboard.status) throw new Error(`xclip: ${clipboard.status}`);
     try {
-      return await readClipboard() === text;
+      return (await readClipboardData(target)).equals(data);
     } catch {
       return false;
     }
   });
+}
+
+function writeClipboard(fixture, text) {
+  return writeClipboardData(fixture, 'UTF8_STRING', Buffer.from(text, 'utf8'));
+}
+
+function writeClipboardPng(fixture, base64) {
+  return writeClipboardData(fixture, 'image/png', Buffer.from(base64, 'base64'));
 }
 
 function printLogs(dir) {
@@ -187,4 +199,6 @@ async function withHost(run) {
   }
 }
 
-module.exports = { request, restart: fixture => fixture.restart(), withHost, readClipboard, writeClipboard };
+module.exports = {
+  request, restart: fixture => fixture.restart(), withHost, readClipboard, writeClipboard, writeClipboardPng,
+};

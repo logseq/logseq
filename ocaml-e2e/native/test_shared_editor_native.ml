@@ -10,6 +10,8 @@ let () = shared_test "shared-history-restores-reference-pages" Shared_navigation
 let () = shared_test "shared-saved-page-survives-restart" Shared_navigation.saved_page_survives_restart
 let () = shared_test "shared-exports-current-page-edn" Shared_exchange.exports_current_page_edn
 let () = shared_test "shared-imports-page-edn" Shared_exchange.imports_page_edn
+let () = shared_test "shared-pasted-image-asset-survives-restart"
+  Shared_assets.pasted_image_asset_survives_restart
 let () = shared_test "shared-page-reference-appears-in-linked-references"
   Shared_navigation.page_reference_appears_in_linked_references
 let () = shared_test "shared-insert-edit-and-readback" Shared_editor.insert_edit_and_readback
