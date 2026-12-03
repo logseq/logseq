@@ -104,7 +104,8 @@
           :else
           (p/let [db (aget env "DB")
                   eligible-graph? (if owner-only?
-                                    (index/<user-owns-ready-graph? db user-id graph-id)
+                                    (p/let [graphs (index/<owned-ready-graphs db user-id graph-id)]
+                                      (seq graphs))
                                     (index/<semantic-graph-get db user-id graph-id))]
             (if-not eligible-graph?
               (http/forbidden)
@@ -149,8 +150,11 @@
           (http/forbidden)
 
           (and (= method "GET") (= path collection-path))
-          (p/let [tokens (index/<personal-access-tokens-list (aget env "DB") user-id)]
-            (http/json-response nil {:tokens tokens}))
+          (p/let [db (aget env "DB")
+                  tokens (index/<personal-access-tokens-list db user-id)
+                  owned-graphs (when-not rtc-user? (index/<owned-ready-graphs db user-id nil))]
+            (http/json-response nil (cond-> {:tokens tokens}
+                                      owned-graphs (assoc :creatable-graphs owned-graphs))))
 
           (and (= method "POST") (= path collection-path))
           (<create! request env user-id (not rtc-user?))
@@ -167,7 +171,7 @@
   [request env]
   (if (= "OPTIONS" (.-method request))
     (common/options-response)
-    (p/let [claims (auth/auth-claims request env)]
+    (p/let [claims (auth/<verified-id-token-claims request env)]
       (if claims
         (<handle-authenticated request env claims)
         (http/unauthorized)))))

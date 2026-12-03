@@ -68,7 +68,7 @@
       (and (number? exp)
            (<= exp now-s)))))
 
-(defn auth-claims [request env]
+(defn- <auth-claims [request env allow-unverified?]
   (let [token (token-from-request request)]
     (if (string? token)
       (if (expired-token? token)
@@ -79,12 +79,23 @@
                          (recoverable-auth-error? error)
                          nil
 
-                         (allow-unverified-jwt-claims? env)
+                         allow-unverified?
                          (unsafe-jwt-claims token)
 
                          :else
                          (p/rejected error))))))
       (p/resolved nil))))
+
+(defn auth-claims [request env]
+  (<auth-claims request env (allow-unverified-jwt-claims? env)))
+
+(defn <verified-id-token-claims [request env]
+  (p/let [claims (<auth-claims request env false)
+          audience (some-> claims (aget "aud"))]
+    (when (and (string? audience)
+               (= audience (aget env "COGNITO_CLIENT_ID"))
+               (= "id" (aget claims "token_use")))
+      claims)))
 
 (defn personal-access-token?
   [token]

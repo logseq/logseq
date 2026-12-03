@@ -365,13 +365,18 @@
          :created-at (aget row "created_at")
          :updated-at (aget row "updated_at")}))))
 
-(defn <user-owns-ready-graph?
+(defn <owned-ready-graphs
   [db user-id graph-id]
-  (p/let [result (common/<d1-all db
-                                 (str "select graph_id from graphs "
-                                      "where graph_id = ? and user_id = ? and graph_ready_for_use = 1")
-                                 graph-id user-id)]
-    (boolean (seq (common/get-sql-rows result)))))
+  (let [sql (str "select graph_id, graph_name, graph_e2ee from graphs where user_id = ? and graph_ready_for_use = 1"
+                 (when graph-id " and graph_id = ?")
+                 " order by updated_at desc, graph_id")
+        args (cond-> [user-id] graph-id (conj graph-id))]
+    (p/let [result (apply common/<d1-all db sql args)]
+      (mapv (fn [row]
+              {:graph-id (aget row "graph_id")
+               :graph-name (aget row "graph_name")
+               :graph-e2ee? (graph-e2ee-sql->bool (aget row "graph_e2ee"))})
+            (common/get-sql-rows result)))))
 
 (defn <personal-access-token-create!
   [db {:keys [id user-id graph-id token-hash token-prefix permission created-at expires-at]}]

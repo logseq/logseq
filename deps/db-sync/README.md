@@ -148,6 +148,10 @@ ownership without consulting Logseq Cloud for groups. To enable it on a
 self-hosted Cloudflare Worker, set `DB_SYNC_PAT_ALLOW_GRAPH_OWNERS` to `true`
 in the Worker variables.
 
+Token management requires a verified Cognito ID token issued for the server's
+`COGNITO_CLIENT_ID`. For users limited to their own graphs, the token list
+includes `creatable-graphs`, the ready graphs that the user owns.
+
 ### Tests
 
 Run db-sync tests (includes Node adapter tests):
