@@ -30,7 +30,7 @@ let rec fingerprint node buffer =
   let num n = str (string_of_int n) in
   let opt f = function None -> chr '-' | Some v -> f v in
   let flt v = str (string_of_float v) in
-  let color c = str c in
+  let color c = num (String.length c); chr ':'; str c in
   match node with
   | Text { style; _ } ->
       chr 'T';
@@ -39,9 +39,13 @@ let rec fingerprint node buffer =
       opt color style.color; chr ',';
       str (if style.mono then "1" else "0")
   | Button { primary; _ } -> chr 'B'; str (if primary then "1" else "0")
-  | Text_input _ -> chr 'I'
-  | Checkbox { label; _ } -> chr 'C'; str label
-  | Link { label; url_target } -> chr 'L'; str label; chr ','; str url_target
+  | Text_input { on_submit; _ } ->
+      chr 'I'; str (match on_submit with Some _ -> "1" | None -> "0")
+  | Checkbox { label; _ } -> chr 'C'; num (String.length label); chr ':'; str label
+  | Link { label; url_target } ->
+      chr 'L';
+      num (String.length label); chr ':'; str label;
+      num (String.length url_target); chr ':'; str url_target
   | Column { gap; padding; children } ->
       chr 'M'; num gap; chr ','; num padding; chr ',';
       num (Array.length children);
@@ -82,9 +86,22 @@ let rec at_path root path =
    at mount time — binding lensed props reactively into [tree_s]. Paths
    are child indexes from the root; a lens falls back to the mount-time
    value if the shape ever mismatches (a fingerprint change remounts
-   first, so this is only a transient-delivery guard). *)
+   first, so this is only a transient-delivery guard).
+
+   Callback slots are resolved lazily at event time from the latest tree:
+   a re-render that swaps a handler closure (new slot, same shape) must
+   not leave the control invoking the stale mount-time slot. *)
+let slot_at tree path extract =
+  match at_path tree path with
+  | Some node_at_path -> extract node_at_path
+  | None -> None
+
 let rec render_signaled dispatch tree_s path node =
   let open Plugin_ui in
+  let fire extract args =
+    match slot_at (Signal.get tree_s) path extract with
+    | Some slot -> dispatch ~slot ~args
+    | None -> () in
   match node with
   | Text { content; style } ->
       let font_size = Option.map (fun n -> string_of_int (int_of_float n) ^ "px") style.size in
@@ -94,30 +111,37 @@ let rec render_signaled dispatch tree_s path node =
           | Some (Text text) -> text.content | _ -> content) tree_s)
         ?font_size ?font_weight:style.weight ?foreground:style.color ?font_family
         []
-  | Button { label; on_press; primary } ->
+  | Button { label; primary; _ } ->
       button
         ~text:(reactive (fun tree -> match at_path tree path with
           | Some (Button button) -> button.label | _ -> label) tree_s)
         ~variant:(if primary then `primary else `default)
-        ~on_press:(fun () -> dispatch ~slot:on_press ~args:Json.Null)
+        ~on_press:(fun () ->
+          fire (function Button button -> Some button.on_press | _ -> None) Json.Null)
         []
-  | Text_input { value; placeholder; on_change; on_submit } ->
+  | Text_input { value; placeholder; on_submit; _ } ->
       input
         ~text:(reactive (fun tree -> match at_path tree path with
           | Some (Text_input input) -> input.value | _ -> value) tree_s)
         ~placeholder:(reactive (fun tree -> match at_path tree path with
           | Some (Text_input input) -> input.placeholder | _ -> placeholder) tree_s)
-        ~on_input:(fun value -> dispatch ~slot:on_change ~args:(json_string "value" value))
+        ~on_input:(fun value ->
+          fire (function Text_input input -> Some input.on_change | _ -> None)
+            (json_string "value" value))
         ?on_submit:(match on_submit with
-          | Some slot -> Some (fun () -> dispatch ~slot ~args:Json.Null)
+          | Some _ ->
+              Some (fun () ->
+                fire (function Text_input input -> input.on_submit | _ -> None) Json.Null)
           | None -> None)
         []
-  | Checkbox { checked; label; on_toggle } ->
+  | Checkbox { checked; label; _ } ->
       checkbox
         ~label
         ~checked:(reactive (fun tree -> match at_path tree path with
           | Some (Checkbox checkbox) -> checkbox.checked | _ -> checked) tree_s)
-        ~on_toggle:(fun checked -> dispatch ~slot:on_toggle ~args:(json_bool "checked" checked))
+        ~on_toggle:(fun checked ->
+          fire (function Checkbox checkbox -> Some checkbox.on_toggle | _ -> None)
+            (json_bool "checked" checked))
         []
   | Link { label; url_target } -> link ~url:url_target ~text:label []
   | Column { gap; padding; children } ->

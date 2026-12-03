@@ -183,6 +183,18 @@ export interface QuickjsHost {
   ): Promise<{ slot: number }>
   registerSurface(descriptor: UiSurfaceDescriptor): Promise<void>
   setUiTree(key: string, tree: Data): Promise<void>
+  useSettingsSchema(schema: Data[]): Promise<void>
+  getSettings(): Promise<Data>
+  updateSetting(key: string, value: Data): Promise<void>
+}
+
+export interface SettingSchemaEntry {
+  readonly key: string
+  readonly type: 'boolean' | 'number' | 'string' | 'enum'
+  readonly title?: string
+  readonly description?: string
+  readonly default?: boolean | number | string
+  readonly choices?: readonly string[]
 }
 
 export interface UiSurfaceDescriptor {
@@ -930,6 +942,50 @@ export const logseq = surface({
   DB: surface({
     q: datascriptQuery,
     datascriptQuery,
+  }),
+  useSettingsSchema(entries: readonly SettingSchemaEntry[]): Promise<void> {
+    if (!activating) return Promise.reject(new PluginError('Unsupported'))
+    if (!Array.isArray(entries) || entries.length > 64) failure('Invalid_request')
+    const schema = entries.map((entry) => {
+      const copy = data(entry)
+      if (
+        !copy ||
+        typeof copy !== 'object' ||
+        Array.isArray(copy) ||
+        typeof copy.key !== 'string' ||
+        !/^[a-zA-Z0-9_.-]+$/.test(copy.key) ||
+        !['boolean', 'number', 'string', 'enum'].includes(String(copy.type))
+      )
+        failure('Invalid_request')
+      if (copy.type === 'enum' && !Array.isArray(copy.choices))
+        failure('Invalid_request')
+      return copy
+    })
+    return call((host) => host.useSettingsSchema(schema as Data[]))
+  },
+  Settings: surface({
+    async all(): Promise<Record<string, Data>> {
+      const value = await call((host) => host.getSettings())
+      if (!value || typeof value !== 'object' || Array.isArray(value))
+        failure('Invalid_request')
+      return value as Record<string, Data>
+    },
+    async get(key: string): Promise<Data> {
+      const all = await (this as { all(): Promise<Record<string, Data>> }).all()
+      return Object.prototype.hasOwnProperty.call(all, key) ? all[key] : null
+    },
+    set(key: string, value: boolean | number | string): Promise<void> {
+      if (typeof key !== 'string' || !/^[a-zA-Z0-9_.-]+$/.test(key))
+        failure('Invalid_request')
+      const copy = data(value)
+      if (
+        typeof copy !== 'boolean' &&
+        typeof copy !== 'number' &&
+        typeof copy !== 'string'
+      )
+        failure('Unsupported')
+      return call((host) => host.updateSetting(key, copy))
+    },
   }),
   UI: surface({
     registerPanel(descriptor: UiSurfaceDescriptor): Promise<void> {

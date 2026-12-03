@@ -38,6 +38,8 @@ type session = {
   mutable registering : bool;
   mutable commands : (command_descriptor * callback_id) list;
   mutable surfaces : (surface_descriptor * Plugin_ui.node option) list;
+  mutable settings_schema : settings_entry list;
+  mutable settings_values : (string * Json.t) list;
 }
 and invocation = {
   session : session;
@@ -61,7 +63,8 @@ let require_owner t session =
 
 let open_session broker plugin capabilities =
   { broker; plugin; capabilities; closed = false; invocations = [];
-    registering = true; commands = []; surfaces = [] }
+    registering = true; commands = []; surfaces = [];
+    settings_schema = []; settings_values = [] }
 
 let session_current t session =
   require_owner t session;
@@ -137,6 +140,8 @@ let required_capabilities = function
   | Allocate_callback _ -> []
   | Register_surface _ -> [Editor_command]
   | Set_ui_tree _ -> [Editor_command]
+  | Register_settings_schema _ -> []
+  | Get_settings | Update_setting _ -> []
 
 let service t invocation request =
   let map task f = Ui_task.bind task (fun result -> Ui_task.resolve (Result.map f result)) in
@@ -190,6 +195,40 @@ let service t invocation request =
                      if surface_key d = key then (d, Some node) else (d, current)) session.surfaces;
                  !surface_change_hook ();
                  Ok Ui_tree_updated))
+  | Register_settings_schema schema ->
+      let session = invocation.session in
+      let result =
+        if not session.registering then Error Unsupported
+        else if session.settings_schema <> [] then Error Invalid_request
+        else begin
+          session.settings_schema <- schema;
+          Ok Settings_schema_registered
+        end in
+      Ui_task.resolve result
+  | Get_settings ->
+      let session = invocation.session in
+      let resolved = List.filter_map (fun entry ->
+        let key = settings_key entry in
+        match List.assoc_opt key session.settings_values with
+        | Some value -> Some (key, value)
+        | None -> (
+            match settings_default entry with
+            | Some value -> Some (key, value)
+            | None -> None))
+        session.settings_schema in
+      Ui_task.resolve (Ok (Settings (Json.Object resolved)))
+  | Update_setting (key, value) ->
+      let session = invocation.session in
+      Ui_task.resolve
+        (match List.find_opt (fun entry -> settings_key entry = key) session.settings_schema with
+         | None -> Error Invalid_request
+         | Some entry ->
+             if not (valid_setting_value entry value) then Error Invalid_request
+             else begin
+               session.settings_values <-
+                 (key, value) :: List.remove_assoc key session.settings_values;
+               Ok Setting_updated
+             end)
   | request ->
       match invocation.reads with
       | None -> Ui_task.resolve (Error Unsupported)
@@ -223,7 +262,8 @@ let service t invocation request =
               if invocation.diagnostic_bytes > 8192 then Ui_task.resolve (Error Resource_limit)
               else map (reads.log level text) (fun () -> Logged)
           | Get_editing_context | Get_plugin_info | Register_editor_command _ | Mutate _
-          | Allocate_callback _ | Register_surface _ | Set_ui_tree _ -> assert false
+          | Allocate_callback _ | Register_surface _ | Set_ui_tree _
+          | Register_settings_schema _ | Get_settings | Update_setting _ -> assert false
 
 let dispatch t session invocation request =
   match check t session invocation with

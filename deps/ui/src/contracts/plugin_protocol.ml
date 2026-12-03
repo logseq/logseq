@@ -35,6 +35,13 @@ type mutation =
   | Rename_page of identity * string
   | Delete_page of identity
 type log_level = Log_debug | Log_info | Log_warn | Log_error
+type settings_type = Settings_boolean | Settings_number | Settings_string | Settings_enum of string list
+type settings_entry = {
+  settings_key : string;
+  settings_type : settings_type;
+  settings_title : string;
+  settings_default : Json.t option;
+}
 type surface_kind = Panel
 type surface_descriptor = {
   surface_key : string;
@@ -69,6 +76,9 @@ type request =
   | Allocate_callback of callback_id
   | Register_surface of surface_descriptor
   | Set_ui_tree of string * Json.t
+  | Register_settings_schema of settings_entry list
+  | Get_settings
+  | Update_setting of string * Json.t
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list
@@ -86,6 +96,9 @@ type reply =
   | Callback_allocated of int
   | Surface_registered
   | Ui_tree_updated
+  | Settings_schema_registered
+  | Settings of Json.t
+  | Setting_updated
   | Properties of Json.t
   | Mutation_applied
   | Block_created of string
@@ -210,6 +223,65 @@ let surface_descriptor value =
   | _ -> Error Invalid_request
 
 let surface_key descriptor = descriptor.surface_key
+let valid_settings_key key =
+  String.length key >= 1 && String.length key <= 64
+  && String.for_all (fun c -> (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+       || (c >= '0' && c <= '9') || c = '_' || c = '-' || c = '.') key
+
+let settings_entry value =
+  match value with
+  | Json.Object _ -> (
+      match Json.get "key" value, Json.get "type" value with
+      | Some (Json.String key), Some (Json.String kind) when valid_settings_key key -> (
+          let title = match Json.get "title" value with
+            | Some (Json.String title) when String.length title <= 256 -> title
+            | _ -> "" in
+          let settings_default = Json.get "default" value in
+          let valid_default valid =
+            match settings_default with
+            | None -> true
+            | Some value -> valid value in
+          match kind with
+          | "boolean" when valid_default (function Json.Bool _ -> true | _ -> false) ->
+              Ok { settings_key = key; settings_type = Settings_boolean;
+                   settings_title = title; settings_default }
+          | "number" when valid_default (function Json.Number _ -> true | _ -> false) ->
+              Ok { settings_key = key; settings_type = Settings_number;
+                   settings_title = title; settings_default }
+          | "string" when valid_default (function Json.String s -> String.length s <= 4096 | _ -> false) ->
+              Ok { settings_key = key; settings_type = Settings_string;
+                   settings_title = title; settings_default }
+          | "enum" -> (
+              match Json.get "choices" value with
+              | Some (Json.Array choices)
+                when Array.length choices >= 1 && Array.length choices <= 64
+                     && Array.for_all (function Json.String s -> String.length s <= 256 | _ -> false) choices ->
+                  let choice_list = List.filter_map (function Json.String s -> Some s | _ -> None)
+                    (Array.to_list choices) in
+                  let default_valid = match settings_default with
+                    | None -> true
+                    | Some (Json.String value) -> List.mem value choice_list
+                    | Some _ -> false in
+                  if default_valid then
+                    Ok { settings_key = key; settings_type = Settings_enum choice_list;
+                         settings_title = title; settings_default }
+                  else Error Invalid_request
+              | _ -> Error Invalid_request)
+          | _ -> Error Invalid_request)
+      | _ -> Error Invalid_request)
+  | _ -> Error Invalid_request
+
+let settings_key entry = entry.settings_key
+let settings_title entry = entry.settings_title
+let settings_default entry = entry.settings_default
+
+let valid_setting_value entry value =
+  match entry.settings_type with
+  | Settings_boolean -> (match value with Json.Bool _ -> true | _ -> false)
+  | Settings_number -> (match value with Json.Number _ -> true | _ -> false)
+  | Settings_string -> (match value with Json.String s -> String.length s <= 4096 | _ -> false)
+  | Settings_enum choices -> (match value with Json.String s -> List.mem s choices | _ -> false)
+
 let surface_title descriptor = descriptor.surface_title
 
 let plugin_id_value id = id
@@ -563,9 +635,19 @@ let decode_request ~operation value =
       Result.map (fun descriptor -> Register_surface descriptor) (surface_descriptor descriptor)
   | 37, Json.Array [|Json.String key; tree|] when valid_surface_key key ->
       Ok (Set_ui_tree (key, tree))
+  | 38, Json.Array [|Json.Array entries|] when Array.length entries <= 64 ->
+      let rec loop index acc =
+        if index = Array.length entries then Ok (Register_settings_schema (List.rev acc))
+        else match settings_entry entries.(index) with
+          | Ok entry -> loop (index + 1) (entry :: acc)
+          | Error error -> Error error
+      in loop 0 []
+  | 39, Json.Array [||] -> Ok Get_settings
+  | 40, Json.Array [|Json.String key; value|] when valid_settings_key key ->
+      let* () = validate_value value in Ok (Update_setting (key, value))
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
      | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
-     | 36 | 37), _ -> Error Invalid_request
+     | 36 | 37 | 38 | 39 | 40), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function
@@ -589,7 +671,8 @@ let reply_value = function
       Json.Array (Array.of_list (List.map (fun (page, blocks) ->
         Json.Array [|page; Json.Array (Array.of_list blocks)|]) groups))
   | Editing_state None | Block None | Page None | Logged | Editor_command_registered
-  | Surface_registered | Ui_tree_updated -> Json.Null
+  | Surface_registered | Ui_tree_updated | Settings_schema_registered | Setting_updated -> Json.Null
+  | Settings value -> value
   | Callback_allocated slot -> Json.Object ["slot", Json.Number (float_of_int slot)]
   | Current_page value | Query_result value | Properties value
   | Property_value value | Page_properties value -> value

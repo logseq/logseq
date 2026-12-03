@@ -94,7 +94,7 @@ let run path =
     | _ -> failwith "root is not a column" in
 
   let initial = tree_of () in
-  check "initial tree renders count zero" (find_text initial = Some "count:0 text:");
+  check "initial tree renders count zero" (find_text initial = Some "count:0 text: enabled:true label:def");
   let children = children_of initial in
   check "four root children" (Array.length children = 4);
   let press_slot, input_slot, toggle_slot =
@@ -110,18 +110,18 @@ let run path =
     | Error error -> failwith ("event: " ^ error_name error) in
 
   fire press_slot Json.Null;
-  check "button press increments" (find_text (tree_of ()) = Some "count:1 text:");
+  check "button press increments" (find_text (tree_of ()) = Some "count:1 text: enabled:true label:def");
 
   fire input_slot (Json.Object ["value", Json.String "hi"]);
-  check "input change updates text" (find_text (tree_of ()) = Some "count:1 text:hi");
+  check "input change updates text" (find_text (tree_of ()) = Some "count:1 text:hi enabled:true label:def");
 
   fire toggle_slot Json.Null;
-  check "checkbox toggle adds ten" (find_text (tree_of ()) = Some "count:11 text:hi");
+  check "checkbox toggle adds ten and updates settings" (find_text (tree_of ()) = Some "count:11 text:hi enabled:false label:set");
 
   let invalid =
     task (Plugin_host.invoke_surface_event ~id:"ui-probe" ~slot:99999 ~args:Json.Null services reads) in
   check "unknown slot rejected" (invalid = Error Invalid_request);
-  check "plugin survives invalid slot" (find_text (tree_of ()) = Some "count:11 text:hi");
+  check "plugin survives invalid slot" (find_text (tree_of ()) = Some "count:11 text:hi enabled:false label:set");
 
   Plugin_host.unload_command_plugin runner;
   check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);
