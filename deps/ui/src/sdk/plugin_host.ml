@@ -1,3 +1,14 @@
+type portable_surface = {
+  surface_id : string;
+  surface_descriptor : Plugin_protocol.surface_descriptor;
+  surface_tree : Plugin_ui.node option;
+}
+
+let portable_surfaces () : portable_surface list = []
+let invoke_surface_event ?writes:(_ : Plugin_broker.write_services option) ~id:(_ : string)
+    ~slot:(_ : int) ~args:(_ : Json.t) (_ : Plugin_broker.services) (_ : Plugin_broker.read_services) =
+  Ui_task.resolve (Error Plugin_protocol.Unsupported)
+
 let portable_commands () : Plugin_protocol.command_handle list = []
 let command_pending () = false
 let command_current (_ : Plugin_protocol.command_handle) = false

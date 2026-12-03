@@ -51,6 +51,11 @@ and invocation = {
 }
 
 let create () = { identity = ref () }
+
+(* host-installed notification fired after a surface tree is replaced;
+   the shared layer cannot depend on the host signal system, so the host
+   registers a bump here *)
+let surface_change_hook = ref (fun () -> ())
 let require_owner t session =
   if t.identity != session.broker.identity then invalid_arg "Foreign plugin session"
 
@@ -183,6 +188,7 @@ let service t invocation request =
                  session.surfaces <-
                    List.map (fun (d, current) ->
                      if surface_key d = key then (d, Some node) else (d, current)) session.surfaces;
+                 !surface_change_hook ();
                  Ok Ui_tree_updated))
   | request ->
       match invocation.reads with

@@ -848,6 +848,48 @@ let sidebar_item ?search st idx (it : Sidebar_state.item) =
         ; item_menu_host st it ])
     ])
 
+(* ---------- plugin surfaces ---------- *)
+
+(* Portable plugin panels: validated declarative trees pushed by plugins
+   through the broker, rendered here as host-owned widgets. Events are
+   dispatched back to the owning runtime as opaque callback slots. *)
+let plugin_surface_panel (surface : Plugin_host.portable_surface) =
+  let open Lui_elements in
+  let key = surface.Plugin_host.surface_id ^ "/" ^
+    Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor in
+  let dispatch ~slot ~args =
+    match Plugin_protocol.plugin_id surface.Plugin_host.surface_id with
+    | Error _ -> ()
+    | Ok id ->
+        let services, reads, writes = Plugin_read_services.capture_editor ~id in
+        ignore
+          (Plugin_host.invoke_surface_event ~writes ~id:surface.Plugin_host.surface_id
+             ~slot ~args services reads) in
+  column ~key:("plugin-surface-" ^ key) ~corner_radius:6 ~margin_bottom:8
+    ~background:"var(--ls-sidebar-panel-background, var(--lx-gray-02, var(--color-level-1)))"
+    ~style_class:"sidebar-item content color-level item-type-plugin"
+    ~accessibility_identifier:("sbi-plugin-" ^ key)
+    [ row ~key:("psh-" ^ key) ~padding_horizontal:12 ~padding_vertical:8
+        ~cross:`center
+        [ text ~role:`headline
+            ~value:(Plugin_protocol.surface_title surface.Plugin_host.surface_descriptor) [] ]
+    ; box ~key:("psb-" ^ key) ~padding_horizontal:12 ~padding_vertical:4
+        [ (match surface.Plugin_host.surface_tree with
+           | Some tree -> Plugin_surface_view.render dispatch tree
+           | None -> text ~role:`footnote ~value:"" []) ]
+    ]
+
+let plugin_surfaces ctx =
+  let open Lui_elements in
+  reactive
+    (fun _dirty ->
+       match Plugin_host.portable_surfaces () with
+       | [] -> box ~key:"plugin-surfaces-empty" []
+       | surfaces ->
+           column ~key:"plugin-surfaces" ~padding_horizontal:8 ~margin_left:4
+             (List.map plugin_surface_panel surfaces))
+    (Plugin_host.dirty_value ctx.Lui_ui.ui_scheduler)
+
 (* ---------- inner ---------- *)
 
 (* reactive MinWidth = the dock's expanded width in px — while the
@@ -893,7 +935,7 @@ let inner st ms ~cap_dock_width =
                         (fun (_, (item : Sidebar_state.item)) -> item.title) entry)) ctx)
                     else None in
                   (reactive (fun (idx, it) -> sidebar_item ?search st idx it) entry)))
-            ]) ]
+            ; Lui_elements.scoped (fun ctx -> plugin_surfaces ctx) ]) ]
     ])
 
 let render ?(cap_dock_width=false) (ms : Model.t Signal.signal) : t =

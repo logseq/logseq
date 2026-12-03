@@ -237,6 +237,8 @@
 (rule
  (copy ../src/sdk/plugin_read_services.ml plugin_read_services.ml))
 (rule
+ (copy ../src/sdk/plugin_surface_view.ml plugin_surface_view.ml))
+(rule
  (copy ../src/sdk/plugin_read_services.mli plugin_read_services.mli))
 (rule
  (copy ../src/sdk/sdk_ui.ml sdk_ui.ml))

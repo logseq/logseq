@@ -68,6 +68,8 @@ let bump () =
   | Some s -> Runtime.signal_set s (Runtime.signal_get s + 1)
   | None -> ()
 
+let () = Plugin_broker.surface_change_hook := bump
+
 (* Minimal HTTPS fetch through the platform curl binary — the daemon's
    HTTP client is localhost-only and the switch has no TLS stack, so
    marketplace JSON arrives via a background curl process whose result
