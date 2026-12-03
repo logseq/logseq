@@ -7,6 +7,11 @@ let install () =
     Platform.add_event_listener name (fun _ -> Runtime.send action)
   in
   route "menu-toggle-left-sidebar" Action.Toggle_left_sidebar;
+  (* Mouse X1/X2 navigation buttons arrive as dedicated platform events
+     rather than key events, so keymap shortcut recording cannot capture
+     them as keystrokes. *)
+  Platform.add_event_listener "nav-back" (fun _ -> Ui_services.nav_back ());
+  Platform.add_event_listener "nav-forward" (fun _ -> Ui_services.nav_forward ());
   Platform.add_event_listener "menu-toggle-right-sidebar" (fun _ ->
       Runtime.send Action.Toggle_right_sidebar;
       Option.iter Sidebar_state.ensure_contents !Sidebar_state.st_ref);
