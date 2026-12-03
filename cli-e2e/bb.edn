@@ -1,5 +1,4 @@
 {:paths ["src" "test"]
- :deps {cheshire/cheshire {:mvn/version "6.2.0"}}
  :tasks
  {:requires ([babashka.cli :as cli]
              [logseq.cli.e2e.main :as main]
