@@ -146,6 +146,13 @@ let marketplace : Js.Json.t Js.Promise.t option ref = ref None
    on_lsp_update writes it *)
 let updates : (string, string) Hashtbl.t = Hashtbl.create 4
 
+module Popup_visible = State_cell.Make (struct
+  type t = (string * string) option
+  let name = "plugin popup visible"
+end)
+
+let popup_visible_value owner = Signal.value (Popup_visible.get_or_init owner None)
+
 let dirty_signal owner = Dirty.get_or_init owner 0
 
 let dirty_value owner = Signal.value (dirty_signal owner)

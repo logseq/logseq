@@ -895,11 +895,50 @@ let plugin_surface_panel surface_s =
               [ Plugin_surface_view.render_signaled dispatch tree_s [] tree ]))
     ]
 
+let plugin_popup_overlay ctx =
+  let open Lui_elements in
+  let visible_s = Plugin_host.popup_visible_value ctx.Lui_ui.ui_scheduler in
+  keyed
+    ~source:(reactive
+      (fun visible _dirty ->
+        match visible with
+        | None -> []
+        | Some (id, key) ->
+            List.filter_map (fun (surface : Plugin_host.portable_surface) ->
+              if surface.Plugin_host.surface_id = id
+                 && Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor = key
+              then Some (id ^ "/" ^ key, surface)
+              else None)
+              (Plugin_host.portable_surfaces ()))
+      visible_s
+      (Plugin_host.dirty_value ctx.Lui_ui.ui_scheduler))
+    ~key:(fun (key, _) -> key)
+    ~cmp:String.compare
+    ~mount:(fun entry ->
+      Lui_elements.scoped (fun scope_ctx ->
+        (* anchored below the trailing toolbar area — mirrors the
+           original v-calendar popup placement; the cover is click-through
+           except on the card itself *)
+        Ui_parts.viewport_cover
+          (Ui_parts.hit_transparent
+          (row ~key:"plugin-popup-anchor" ~cross:`start
+            [ spacer ~key:"ppx" ~grow:1. []
+            ; column ~key:"plugin-popup" ~margin_top:36 ~margin_right:8
+                ~style_class:"cp__plugin-popup"
+                ~background:"var(--ls-primary-background-color, hsl(var(--background)))"
+                ~corner_radius:8 ~padding:8
+                [ plugin_surface_panel
+                    (Logseq_el.own scope_ctx (Signal.map (fun (_, surface) -> surface) entry)) ]
+            ]))))
+
 let plugin_surfaces ctx =
   let open Lui_elements in
   keyed
     ~source:(reactive
-      (fun _dirty -> Plugin_host.portable_surfaces ())
+      (fun _dirty ->
+        List.filter (fun (surface : Plugin_host.portable_surface) ->
+          Plugin_protocol.surface_kind_of surface.Plugin_host.surface_descriptor = Plugin_protocol.Panel)
+          (Plugin_host.portable_surfaces ()))
       (Plugin_host.dirty_value ctx.Lui_ui.ui_scheduler))
     ~key:(fun (surface : Plugin_host.portable_surface) ->
       surface.Plugin_host.surface_id ^ "/" ^

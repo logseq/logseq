@@ -483,10 +483,43 @@ let write_portable_setting ~id key value =
   | Some result -> (match result with Ok _ -> true | Error _ -> false)
   | None -> false
 
+module Popup_visible = State_cell.Make (struct
+  type t = (string * string) option  (* plugin id, surface key *)
+  let name = "plugin popup visible"
+end)
+
+let popup_visible_value owner = Signal.value (Popup_visible.get_or_init owner None)
+
+let toggle_popup id =
+  match !(Popup_visible.st) with
+  | None -> ()
+  | Some cell ->
+      let popups =
+        match Hashtbl.find_opt command_plugins id with
+        | Some slot -> (
+            match !slot with
+            | Some plugin ->
+                List.filter_map (fun (descriptor, _) ->
+                  if Plugin_protocol.surface_kind_of descriptor = Plugin_protocol.Popup
+                  then Some (Plugin_protocol.surface_key descriptor) else None)
+                  (Plugin_runner.surfaces plugin.runner)
+            | None -> [])
+        | None -> [] in
+      (match popups with
+       | [] -> ()
+       | key :: _ ->
+           let current = Signal.get_state cell in
+           Runtime.signal_set cell
+             (match current with
+              | Some (open_id, open_key) when open_id = id && open_key = key -> None
+              | _ -> Some (id, key));
+           bump ())
+
 let invoke_chrome_toolbar ~id ~key =
   match Plugin_protocol.plugin_id id with
   | Error _ -> ()
   | Ok pid ->
+      toggle_popup id;
       let services, reads, _writes = Plugin_read_services.capture_editor ~id:pid in
       ignore (invoke_chrome ~id ~key services reads)
 

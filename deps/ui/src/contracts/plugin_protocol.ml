@@ -50,7 +50,7 @@ type settings_entry = {
   settings_title : string;
   settings_default : Json.t option;
 }
-type surface_kind = Panel
+type surface_kind = Panel | Popup
 type surface_descriptor = {
   surface_key : string;
   surface_title : string;
@@ -247,12 +247,18 @@ let surface_descriptor value =
   | Json.Object _ -> (
       match Json.get "key" value, Json.get "title" value with
       | Some (Json.String key), Some (Json.String title)
-        when valid_surface_key key && String.length title >= 1 && String.length title <= 128 ->
-          Ok { surface_key = key; surface_title = title; surface_kind = Panel }
+        when valid_surface_key key && String.length title >= 1 && String.length title <= 128 -> (
+          match Json.get "kind" value with
+          | None | Some (Json.String "panel") ->
+              Ok { surface_key = key; surface_title = title; surface_kind = Panel }
+          | Some (Json.String "popup") ->
+              Ok { surface_key = key; surface_title = title; surface_kind = Popup }
+          | _ -> Error Invalid_request)
       | _ -> Error Invalid_request)
   | _ -> Error Invalid_request
 
 let surface_key descriptor = descriptor.surface_key
+let surface_kind_of descriptor = descriptor.surface_kind
 let valid_settings_key key =
   String.length key >= 1 && String.length key <= 64
   && String.for_all (fun c -> (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')

@@ -39,7 +39,7 @@ type mutation =
 type log_level = Log_debug | Log_info | Log_warn | Log_error
 type settings_type = Settings_boolean | Settings_number | Settings_string | Settings_enum of string list
 type settings_entry
-type surface_kind = Panel
+type surface_kind = Panel | Popup
 type surface_descriptor
 type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write
 type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed
@@ -152,6 +152,7 @@ val command_metadata : command_handle -> command_descriptor
 val valid_surface_key : string -> bool
 val surface_descriptor : Json.t -> (surface_descriptor, error) result
 val surface_key : surface_descriptor -> string
+val surface_kind_of : surface_descriptor -> surface_kind
 val surface_title : surface_descriptor -> string
 val settings_key : settings_entry -> string
 val settings_title : settings_entry -> string
