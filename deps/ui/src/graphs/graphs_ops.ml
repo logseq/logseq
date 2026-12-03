@@ -122,8 +122,8 @@ let cached_remote_graphs () =
 let remote_graphs () = Option.value ~default:[] (cached_remote_graphs ())
 
 let already_exists name =
-  let repo = Fuzzy.lowercase (Graph.full_graph_name name) in
-  let matches candidate = Fuzzy.lowercase candidate = repo in
+  let repo = Js.String.toLowerCase (Graph.full_graph_name name) in
+  let matches candidate = Js.String.toLowerCase candidate = repo in
   List.exists matches (repos ())
   || Seq.exists matches (Hashtbl.to_seq_keys importing_file_graphs)
   || List.exists (fun graph -> matches (Graph.full_graph_name graph.name)) (remote_graphs ())
