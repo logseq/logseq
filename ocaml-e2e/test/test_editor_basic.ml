@@ -693,14 +693,12 @@ let () =
     in
     let* () = Util.press_seq ~delay:20. env "1. " in
     let* _ = Util.wait_edit_content env "" in
-    let* first_container = Util.get_edit_block_container env in
-    let* first_uuid = Pw.attr_l first_container "blockid" in
+    let* first_uuid = Util.editing_uuid env in
     let first_uuid = Option.value ~default:"" first_uuid in
     let* () = wait_order_list env first_uuid true in
     let* () = Util.press_seq env "first" in
     let* () = B.new_block env "second" in
-    let* second_container = Util.get_edit_block_container env in
-    let* second_uuid = Pw.attr_l second_container "blockid" in
+    let* second_uuid = Util.editing_uuid env in
     let second_uuid = Option.value ~default:"" second_uuid in
     let* () = wait_order_list env second_uuid true in
     let* () = Util.repeat_keyboard_in_editor env 6 "Backspace" in

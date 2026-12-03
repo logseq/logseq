@@ -2062,12 +2062,23 @@ let shift_arrow_select up =
    block's parent (all blocks when the parent is the page); without one,
    select all blocks *)
 let select_parent () =
+  let scope = S.selection_scope () in
+  let zoom_root =
+    match Runtime.route () with
+    | Model.Block_zoom uuid when scope = "zoom-" ^ uuid -> Some uuid
+    | _ -> None
+  in
   match selected_uuids () with
+  | u :: _ when Some u = zoom_root ->
+      (* The zoom root is the top of the visible outliner. Master keeps
+         repeated select-parent there instead of widening to hidden page
+         siblings. *)
+      ()
   | u :: _ -> (
       match S.find_parent u with
       | Some (Some p, _) -> (
           match p.Model.block_uuid with
-          | Some pu -> select_single_in ~scope:(S.selection_scope ()) pu
+          | Some pu -> select_single_in ~scope pu
           | None -> select_all ())
       | _ -> select_all ())
   | [] -> select_all ()
