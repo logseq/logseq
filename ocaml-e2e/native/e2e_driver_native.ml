@@ -179,6 +179,18 @@ let of_fixture fixture =
     let* _ = await_page title in
     Js.Promise.resolve ()
   in
+  let wait_for_linked_reference ~block_text =
+    (* On the destination page, the off-page block is rendered in Linked
+       References. Inline text runs may include surrounding whitespace. *)
+    until ("linked reference containing " ^ block_text) (fun () ->
+      let* nodes = tree ["kind", Json.string "text"] in
+      let matches node =
+        Option.exists
+          (fun text -> String.trim (require "retained text" (Json.decodeString text)) = block_text)
+          (optional node "text")
+      in
+      Js.Promise.resolve (if List.exists matches nodes then Some () else None))
+  in
   let search title =
     let* () = click "identifier" (Json.string "search-button") in
     let* () = until "search input focus" (fun () ->
@@ -275,6 +287,7 @@ let of_fixture fixture =
       let* page = page () in
       Js.Promise.resolve (string page "title"))
   ; open_page_reference
+  ; wait_for_linked_reference
   ; open_last_block
   ; new_blocks
   ; input_text
