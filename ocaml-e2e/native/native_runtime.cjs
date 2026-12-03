@@ -172,6 +172,9 @@ async function withHost(run) {
   const hostBin = resolve(launch.hostBin);
   const workerBin = resolve(process.env.LOGSEQ_DB_WORKER_BIN ??
     'deps/db-worker/_build/default/bin/main.exe');
+  const hostEnv = { ...process.env, ...launch.hostEnv };
+  // The packaged macOS host already links the SDL3 library inside its bundle.
+  if (process.platform === 'darwin') delete hostEnv.SDL3_LIBRARY;
   for (const binary of [hostBin, workerBin]) accessSync(binary, constants.X_OK);
   // Keep the socket path short and canonical. macOS /tmp is a symlink.
   const dir = mkdtempSync(join(realpathSync('/tmp'), 'ls-e2e-'));
@@ -184,7 +187,7 @@ async function withHost(run) {
         detached: true,
         stdio: ['ignore', logFd, logFd],
         env: {
-          ...process.env,
+          ...hostEnv,
           LOGSEQ_NATIVE_TEST_DIR: dir,
           LOGSEQ_ROOT_DIR: join(dir, 'root'),
           LOGSEQ_GRAPHS_DIR: join(dir, 'graphs'),
@@ -192,7 +195,6 @@ async function withHost(run) {
           LOGSEQ_NAV_STATE: '',
           LOGSEQ_DB_WORKER_BIN: workerBin,
           LOGSEQ_NO_LOGIN_DAEMON: '1',
-          ...launch.hostEnv,
         },
       }));
       fixture.hostPid = host.child.pid;
