@@ -1013,3 +1013,102 @@
         recur-unit-property))
       (is (some #{[:unit-id nil]} @calls*)
           "When the block no longer has a recur unit, stale local selection is cleared."))))
+
+(defn- render-scalar-property-value
+  [block property value opts]
+  (with-redefs [state/get-current-repo (constantly "test")
+                state/get-selection-block-ids (constantly [])
+                state/get-selection-blocks (constantly [])
+                state/get-state (constantly nil)
+                state/clear-selection! (constantly nil)
+                hooks/use-ref (fn [_] #js {:current nil})
+                hooks/use-memo (fn [f _] (f))
+                hooks/use-effect! (fn [_ _] nil)
+                hooks/use-callback (fn [f _] f)
+                hooks/use-state (fn [init] [init (fn [_])])
+                hooks/use-atom (fn [a] [@a (fn [_])])]
+    (render-static
+     (property-value/property-scalar-value-aux
+      block property value
+      (merge {:inline-text (fn [_ _ content] [:span content])
+              :page-cp (fn [_ page] [:span (:block/title page)])}
+             opts)))))
+
+(defn- choice-checkbox-property-fixture
+  []
+  (let [property {:db/id 10
+                  :db/ident :user.property/mood
+                  :logseq.property/type :default
+                  :property/closed-values
+                  [{:db/id 21
+                    :block/uuid #uuid "21111111-1111-1111-1111-111111111111"
+                    :block/title "Yes"
+                    :logseq.property/choice-checkbox-state true}
+                   {:db/id 22
+                    :block/uuid #uuid "22111111-1111-1111-1111-111111111111"
+                    :block/title "No"
+                    :logseq.property/choice-checkbox-state false}]}
+        hydrated-value {:db/id 21
+                        :block/uuid #uuid "21111111-1111-1111-1111-111111111111"
+                        :block/title "Yes"
+                        :logseq.property/choice-checkbox-state true}
+        ;; Canonical positioned chips load the current value as a shallow ref
+        ;; (block_breadcrumb/shallow-ref-identity) that omits the mapping.
+        positioned-value {:db/id 21
+                          :block/uuid #uuid "21111111-1111-1111-1111-111111111111"
+                          :block/title "Yes"}
+        block {:db/id 1
+               :block/uuid #uuid "11111111-1111-1111-1111-111111111111"
+               :logseq.property/checkbox-display-properties [{:db/id 10}]}]
+    {:property property
+     :block block
+     :hydrated-value hydrated-value
+     :positioned-value positioned-value}))
+
+(deftest show-as-checkbox-on-node-renders-for-block-properties-test
+  (let [{:keys [block property hydrated-value]} (choice-checkbox-property-fixture)
+        html (render-scalar-property-value block property hydrated-value {})]
+    (is (string/includes? html "role=\"checkbox\"")
+        "Default Block properties still display the mapped choice as a checkbox.")
+    (is (not (string/includes? html "select-item"))
+        "Block properties must not fall back to a choice chip.")))
+
+(deftest show-as-checkbox-on-node-renders-for-non-default-ui-position-test
+  (let [{:keys [block property positioned-value]} (choice-checkbox-property-fixture)
+        html (render-scalar-property-value
+              block property positioned-value
+              {:other-position? true
+               :property-position :block-left})]
+    (is (string/includes? html "role=\"checkbox\"")
+        "Show as checkbox on node must still render at a non-default UI position (db-test#1576).")
+    (is (not (string/includes? html "select-item"))
+        "A positioned checkbox must not turn into a choice chip.")))
+
+(deftest show-as-checkbox-on-node-renders-for-block-below-ui-position-test
+  (let [{:keys [block property positioned-value]} (choice-checkbox-property-fixture)
+        html (render-scalar-property-value
+              block property positioned-value
+              {:other-position? true
+               :property-position :block-below})]
+    (is (string/includes? html "role=\"checkbox\"")
+        "Show as checkbox on node must still render at the block-below UI position.")
+    (is (not (string/includes? html "select-item"))
+        "A bottom-positioned checkbox must not turn into a choice chip.")))
+
+(deftest show-as-checkbox-on-node-toggle-uses-mapped-choices-test
+  (let [{:keys [block property positioned-value hydrated-value]} (choice-checkbox-property-fixture)]
+    (is (true? (#'property-value/choice-checkbox-state property positioned-value))
+        "Positioned snapshots recover checked state from closed values.")
+    (is (false? (#'property-value/choice-checkbox-state
+                 property
+                 {:db/id 22
+                  :block/uuid #uuid "22111111-1111-1111-1111-111111111111"
+                  :block/title "No"}))
+        "Unchecked mapped choices recover false, not nil, from closed values.")
+    (is (true? (#'property-value/choice-checkbox-state property hydrated-value))
+        "Hydrated Block properties values still read checkbox state from the value.")
+    (is (true? (#'property-value/choice-checkbox-display? block property positioned-value)))
+    (is (= 22 (:db/id (#'property-value/checkbox-mapped-choice property false)))
+        "Unchecking maps to the closed value with checkbox state false.")
+    (is (= 21 (:db/id (#'property-value/checkbox-mapped-choice property true)))
+        "Checking maps to the closed value with checkbox state true.")))

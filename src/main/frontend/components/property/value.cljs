@@ -368,6 +368,37 @@
       (and (empty-placeholder-value? value)
            (built-in-closed-choice-property? property))))
 
+(defn- choice-checkbox-state
+  "Checked/unchecked mapping for a closed choice. Positioned chips load the
+  current value as a shallow ref without this attribute (db-test#1576); recover
+  it from the property's closed values by db/id."
+  [property value]
+  (let [direct (:logseq.property/choice-checkbox-state value)]
+    (if (boolean? direct)
+      direct
+      (when-let [value-id (:db/id value)]
+        (when-let [choice (some (fn [choice]
+                                  (when (= value-id (:db/id choice))
+                                    choice))
+                                (:property/closed-values property))]
+          (:logseq.property/choice-checkbox-state choice))))))
+
+(defn- checkbox-mapped-choice
+  [property checked?]
+  (some (fn [choice]
+          (when (= checked? (:logseq.property/choice-checkbox-state choice))
+            choice))
+        (:property/closed-values property)))
+
+(defn- choice-checkbox-display?
+  [block property value]
+  (and (some (fn [owner]
+               (-> (set (map :db/id (:logseq.property/checkbox-display-properties owner)))
+                   (contains? (:db/id property))))
+             (conj (:block/tags block) block))
+       (seq (:property/closed-values property))
+       (boolean? (choice-checkbox-state property value))))
+
 (defn direct-value-picker-type?
   [type]
   (contains? #{:date :datetime :asset} type))
@@ -2558,29 +2589,18 @@
       :else
       (if (and select-type?'
                (not (and (not closed-values?) (contains? #{:date :datetime} type))))
-        (let [classes (:block/tags block)
-              display-as-checkbox? (and (some
-                                         (fn [block]
-                                           (-> (set (map :db/id (:logseq.property/checkbox-display-properties block)))
-                                               (contains? (:db/id property))))
-                                         (conj classes block))
-                                        (seq (:property/closed-values property))
-                                        (boolean? (:logseq.property/choice-checkbox-state value*)))]
-          (if display-as-checkbox?
-            (let [checked? (:logseq.property/choice-checkbox-state value*)]
-              (shui/checkbox {:checked checked?
-                              :class "mt-1"
-                              :on-checked-change (fn [value]
-                                                   (let [choices (:property/closed-values property)
-                                                         choice (some (fn [choice] (when (= value (:logseq.property/choice-checkbox-state choice))
-                                                                                     choice)) choices)]
-                                                     (when choice
-                                                       (db-property-handler/set-block-property! (:db/id block) (:db/ident property) (:db/id choice)))))}))
-            (single-value-select block property select-value
-                                 select-opts
-                                 (assoc opts
-                                        :editing? editing?
-                                        :value-render (fn [] (select-item property type select-value opts))))))
+        (if (choice-checkbox-display? block property value*)
+          (let [checked? (choice-checkbox-state property value*)]
+            (shui/checkbox {:checked checked?
+                            :class "mt-1"
+                            :on-checked-change (fn [value]
+                                                 (when-let [choice (checkbox-mapped-choice property value)]
+                                                   (db-property-handler/set-block-property! (:db/id block) (:db/ident property) (:db/id choice))))}))
+          (single-value-select block property select-value
+                               select-opts
+                               (assoc opts
+                                      :editing? editing?
+                                      :value-render (fn [] (select-item property type select-value opts)))))
         (case type
           (:date :datetime)
           (property-value-date-picker block property value (merge opts {:editing? editing?}))
