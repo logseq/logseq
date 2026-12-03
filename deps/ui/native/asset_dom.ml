@@ -540,8 +540,10 @@ let on_native_media_mute =
 let on_native_video_rate =
   ref (fun (_ : int) (_ : string) (_ : [ `Read | `Set of float ]) -> (None : float option))
 
+type video_volume_action = [ `Read | `Toggle | `Set of float | `Adjust of float ]
+
 let on_native_video_volume =
-  ref (fun (_ : int) (_ : string) (_ : [ `Read | `Toggle | `Set of float ]) ->
+  ref (fun (_ : int) (_ : string) (_ : video_volume_action) ->
     (None : (float * bool) option))
 
 let webkit_video_mute_targets : (int, string * (bool -> unit)) Hashtbl.t =
@@ -593,13 +595,17 @@ let on_video_fullscreen context node toggle =
       when name = Logseq_el.video_fullscreen_event -> toggle ()
     | _ -> ())
 
-let media_transport_button ~key ~label ?disabled_signal ?autofocus control media =
+let media_transport_button ~key ~label ?disabled_signal ?autofocus ?adjust_volume control media =
   Lui_elements.button ~key ~variant:`ghost ~padding:0 ~text:"" ~label
     (* The player paints its error message inside the transport. *)
     ~style:(Lui_elements.Slot_style.make ~disabled_opacity:1. ())
     ?disabled_signal ?autofocus
     ~on_press:(fun () -> control `Toggle)
-    ~on_navigate:(fun navigation -> control (`Navigate navigation))
+    ~on_navigate:(fun navigation ->
+      match navigation, adjust_volume with
+      | Lui_elements.Key { key = "ArrowUp"; _ }, Some adjust -> adjust 0.05
+      | Lui_elements.Key { key = "ArrowDown"; _ }, Some adjust -> adjust (-0.05)
+      | _ -> control (`Navigate navigation))
     [ media ]
 
 let native_media_controls ?width base controls =
@@ -668,7 +674,7 @@ let video_speed_button ~disabled_signal ~rate ~set_rate =
        (Ui_components.dropdown_menu ~min_width:88
           ~foreground:"hsl(var(--popover-foreground))" items) ]
 
-let open_video_fullscreen ~id ~source ~label ~controls ~has_speed =
+let open_video_fullscreen ~id ~source ~label ~controls ~has_speed ~adjust_volume =
   let video = Lui_elements.custom (fun context parent ->
     let node =
       Lui_elements.mount context ?parent
@@ -693,7 +699,7 @@ let open_video_fullscreen ~id ~source ~label ~controls ~has_speed =
   in
   let control action = !on_native_media_control id action in
   let base = media_transport_button ~key:"fullscreen-transport" ~label
-      ~autofocus:true control surface in
+      ~autofocus:true ~adjust_volume control surface in
   let view = Lui_elements.custom (fun context parent ->
     let dialog = Lui_elements.mount context ?parent
       (viewport_modal_cover
@@ -810,13 +816,13 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
      | _ -> ());
     id)
   in
-  let base ?toggle_fullscreen () =
+  let base ?toggle_fullscreen ?adjust_volume () =
     let media = media ?toggle_fullscreen () in
     if has_native_controls || local_webview || webkit_controls then
       let control action = !on_native_media_control (live_media_node ()) action in
       let controls_key = if is_video then "vd-controls-" else "au-controls-" in
       media_transport_button ~key:(controls_key ^ uuid) ~label
-        ~disabled_signal:(Signal.value controls_disabled)
+        ~disabled_signal:(Signal.value controls_disabled) ?adjust_volume
         control media
     else media
   in
@@ -829,7 +835,7 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
     in
     let mute (action : [ `Read | `Toggle ]) update =
       if has_fullscreen then
-        video_volume (action :> [ `Read | `Toggle | `Set of float ]) update
+        video_volume (action :> video_volume_action) update
       else begin
         incr request;
         let current = !request in
@@ -903,9 +909,10 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
           if volume_in_bar then fullscreen_controls, None
           else button :: speed_controls, Some volume
         in
+        let adjust_volume delta = video_volume (`Adjust delta) Runtime.signal_set in
         let enter_fullscreen () =
           open_video_fullscreen ~id:(live_media_node ()) ~source ~label
-            ~controls:fullscreen_controls ~has_speed:has_video_speed
+            ~controls:fullscreen_controls ~has_speed:has_video_speed ~adjust_volume
         in
         let fullscreen =
           video_fullscreen_button ~exit:false
@@ -917,7 +924,7 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
             (inline_controls @ [fullscreen])
         in
         native_media_controls ~width:(media_width b is_video)
-          (base ~toggle_fullscreen:enter_fullscreen ()) (match raised_volume with
+          (base ~toggle_fullscreen:enter_fullscreen ~adjust_volume ()) (match raised_volume with
             | Some slider -> Lui_elements.column ~cross:`end_ [slider; controls_row]
             | None -> controls_row)
       else native_media_controls (base ()) button
