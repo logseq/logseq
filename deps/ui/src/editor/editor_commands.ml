@@ -353,7 +353,9 @@ let open_choice_menu sel items =
    handles ISO / "Sep 30, 2026" style input and Dates.parse_natural
    covers the common natural-language phrases, else the warning toast *)
 let parse_nlp_date s =
-  match Dates.parse_natural s with
+  match
+    Dates.parse_natural ~week_starts_on:(Sdk_config.calendar_week_starts_on ()) s
+  with
   | Some d -> Some d
   | None -> Dates.parse s
 

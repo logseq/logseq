@@ -197,7 +197,7 @@ let short_date_of_ts (t : t) =
    recent past occurrence. Month-name dates without a year roll forward
    to the next occurrence when already past. Returns a local-midnight
    [t], or None for input outside these patterns. *)
-let parse_natural ?(now = date_now ()) (s : string) : t option =
+let parse_natural ?(week_starts_on = 0) ?(now = date_now ()) (s : string) : t option =
   let len = String.length s in
   let buf = Buffer.create len in
   String.iter
@@ -313,7 +313,9 @@ let parse_natural ?(now = date_now ()) (s : string) : t option =
   | [ "last"; "month" ] -> Some (shift_month today0 (-1))
   | [ "next"; "year" ] -> Some (shift_year today0 1)
   | [ "last"; "year" ] -> Some (shift_year today0 (-1))
-  | [ "this"; "week" ] -> Some (shift_day today0 (-today_f.wday))
+  | [ "this"; "week" ] ->
+      Some
+        (shift_day today0 (-(weekday_offset ~week_starts_on today_f.wday)))
   | [ "this"; "month" ] ->
       Some (make ~year:today_f.year ~month:today_f.month ~day:1 ())
   | [ "this"; "year" ] -> Some (make ~year:today_f.year ~month:1 ~day:1 ())
