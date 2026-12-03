@@ -854,7 +854,12 @@ export const ui = surface({
   grid(props: { columns: unknown; gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('grid', { columns: 1, children: props })
     checkedKeys(props as UiProps, ['columns', 'gap', 'padding', 'children'], 'grid')
-    if (typeof (props as UiProps).columns !== 'number') failure('Invalid_request')
+    const columns = (props as UiProps).columns
+    if (
+      typeof columns !== 'number' &&
+      !(columns !== null && typeof columns === 'object' && stateRefs.has(columns as object))
+    )
+      failure('Invalid_request')
     return frozenNode('grid', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
   scroll(child: unknown): UiTree {
