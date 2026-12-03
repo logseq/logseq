@@ -80,8 +80,8 @@ let parse_local_datetime s =
 (* Zoned dates and journal titles use host parsing; unzoned datetime input is shared. *)
 let parse s =
   let length=String.length s in
-  if List.mem length [16;19;23] && s.[4]='-' && s.[7]='-'
-     && (s.[10]='T' || s.[10]=' ') then parse_local_datetime s
+  if List.mem length [10;16;19;23] && s.[4]='-' && s.[7]='-'
+     && (length = 10 || s.[10]='T' || s.[10]=' ') then parse_local_datetime s
   else Ui_services.time_parse s
 
 let weekday_offset ~week_starts_on weekday =
