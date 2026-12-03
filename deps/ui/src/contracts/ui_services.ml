@@ -258,7 +258,7 @@ type files = {
     -> unit;
   download_text : filename:string -> mime:string -> string -> unit;
   download_binary : filename:string -> mime:string -> string -> unit;
-  inflate_raw : string -> string Ui_task.t;
+  inflate_raw : expected_size:int -> string -> string Ui_task.t;
   dir_picker_supported : unit -> bool;
   show_dir_picker : unit -> fs_dir Ui_task.t;
 }
@@ -609,6 +609,6 @@ let files_download_text ~filename ~mime text =
   (get ()).files.download_text ~filename ~mime text
 let files_download_binary ~filename ~mime data =
   (get ()).files.download_binary ~filename ~mime data
-let files_inflate_raw s = (get ()).files.inflate_raw s
+let files_inflate_raw ~expected_size s = (get ()).files.inflate_raw ~expected_size s
 let files_dir_picker_supported () = (get ()).files.dir_picker_supported ()
 let files_show_dir_picker () = (get ()).files.show_dir_picker ()

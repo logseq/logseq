@@ -13,18 +13,19 @@ let crc_table = lazy (
       done;
       !c))
 
-let crc32 (s : string) : int32 =
+let crc32_update crc (s : string) ~offset ~length : int32 =
   let table = Lazy.force crc_table in
-  let c = ref 0xFFFFFFFFl in
-  String.iter
-    (fun ch ->
-      let idx =
-        Int32.logxor !c (Int32.of_int (Char.code ch))
-        |> Int32.logand 0xFFl |> Int32.to_int
-      in
-      c := Int32.logxor table.(idx) (Int32.shift_right_logical !c 8))
-    s;
+  let c = ref (Int32.logxor crc 0xFFFFFFFFl) in
+  for i = offset to offset + length - 1 do
+    let idx =
+      Int32.logxor !c (Int32.of_int (Char.code s.[i]))
+      |> Int32.logand 0xFFl |> Int32.to_int
+    in
+    c := Int32.logxor table.(idx) (Int32.shift_right_logical !c 8)
+  done;
   Int32.logxor !c 0xFFFFFFFFl
+
+let crc32 s = crc32_update 0l s ~offset:0 ~length:(String.length s)
 
 let u16 b n =
   Buffer.add_char b (Char.chr (n land 0xFF));
@@ -110,13 +111,14 @@ let build (files : (string * string) list) : string =
 
 (* Minimal ZIP reader (STORE + raw-DEFLATE extraction) — enough for the
    sqlite-zip graph import: central-directory parse + local-header seeks.
-   DEFLATE payloads (method 8) are inflated by the caller via
-   DecompressionStream; the reader itself stays pure OCaml. *)
+   DEFLATE payloads (method 8) are inflated by the caller. *)
 
 type zip_entry =
   { e_name : string
   ; e_method : int
   ; e_csize : int
+  ; e_size : int
+  ; e_crc : int32
   ; e_offset : int (* offset of the local file header *)
   }
 
@@ -170,7 +172,9 @@ let entries s : zip_entry list =
           in
           let e =
             { e_method = rd_u16 s (p + 10)
+            ; e_crc = rd_u32 s (p + 16)
             ; e_csize = rd_i32 s (p + 20)
+            ; e_size = rd_i32 s (p + 24)
             ; e_offset = rd_i32 s (p + 42)
             ; e_name = name
             }
@@ -183,11 +187,12 @@ let entries s : zip_entry list =
 
 (* compressed payload of an entry — seek its local header and skip the
    name/extra fields, then take e_csize bytes *)
-let raw_data s (e : zip_entry) =
+let raw_data s (e : zip_entry) : string option =
   let p = e.e_offset in
-  if is_sig s p 3 4 then
+  let size = String.length s in
+  if p >= 0 && p <= size - 30 && is_sig s p 3 4 then
     let start = p + 30 + rd_u16 s (p + 26) + rd_u16 s (p + 28) in
-    if start + e.e_csize <= String.length s then
-      String.sub s start e.e_csize
-    else ""
-  else ""
+    if e.e_csize >= 0 && e.e_csize <= size - start then
+      Some (String.sub s start e.e_csize)
+    else None
+  else None

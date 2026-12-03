@@ -671,7 +671,13 @@ let files : Ui_services.files =
   ; download_binary =
       (fun ~filename ~mime data ->
         Web_dom.download_binary ~filename ~mime data)
-  ; inflate_raw = (fun data -> task_of (inflate_raw_js data))
+  ; inflate_raw = (fun ~expected_size data ->
+      task_of
+        (Js.Promise.then_ (fun inflated ->
+           if String.length inflated <> expected_size then
+             Js.Promise.reject (Failure "Unexpected inflated ZIP entry size")
+           else Js.Promise.resolve inflated)
+          (inflate_raw_js data)))
   ; dir_picker_supported
   ; show_dir_picker =
       (fun () ->

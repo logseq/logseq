@@ -409,6 +409,9 @@ let timers : Ui_services.timers =
   ; later = (fun ~ms f -> ignore (Host.set_timeout f ms))
   }
 
+let raw_inflater : (expected_size:int -> string -> string) option ref = ref None
+let install_raw_inflater inflate = raw_inflater := Some inflate
+
 let files : Ui_services.files =
   let no_fs_access what =
     failwith
@@ -426,9 +429,15 @@ let files : Ui_services.files =
       (fun ~filename ~mime data ->
         Browser_ui.download_binary ~filename ~mime data)
 
-  ; inflate_raw =
-      (fun _data ->
-        Ui_task.reject (Failure "inflate_raw: not implemented on native"))
+  ; inflate_raw = (fun ~expected_size data ->
+      match !raw_inflater with
+      | None -> Ui_task.reject (Failure "ZIP decompression is unavailable on this host")
+      | Some inflate ->
+          Ui_task.create (fun ~resolve ~reject ->
+            ignore (Thread.create (fun () ->
+              match inflate ~expected_size data with
+              | result -> resolve result
+              | exception error -> reject error) ())))
   ; dir_picker_supported = (fun () -> false)
   ; show_dir_picker = (fun () -> no_fs_access "show_dir_picker")
   }

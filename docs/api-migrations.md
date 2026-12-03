@@ -973,3 +973,21 @@ If the current account has no cached cloud list, the toolbar waits for a
 successful list response before offering upload. If the initial request fails,
 refreshing from All Graphs can restore the button. A successful empty response
 is cached for the account just like a nonempty list.
+
+## Compressed graph ZIP restores
+
+The native desktop host can restore DEFLATE-compressed ZIPs containing
+`db.sqlite` and attachments such as `assets/photo.png`. The file service's
+`inflate_raw` function now takes `~expected_size` before the compressed
+bytes. Callers restoring ZIP entries pass the uncompressed byte count from the
+central directory. For example, use
+`Ui_services.files_inflate_raw ~expected_size:entry.e_size raw`. The desktop
+and web services reject entries whose decoded size differs from that value.
+The desktop service limits each compressed entry to 200 MiB after
+decompression. An oversized database entry fails the restore. An oversized
+attachment is reported as skipped.
+
+Graph restores verify each entry's CRC-32 before writing its contents. A
+checksum mismatch in `db.sqlite` fails the restore. A mismatch in an
+attachment is reported as skipped. Verification yields between chunks so
+the app can process input while checking large entries.

@@ -428,15 +428,37 @@ let named_zip_asset (entry : Zip.zip_entry) =
     Some (Filename.basename path, entry)
   else None
 
-(* STORE passes through; DEFLATE inflates via DecompressionStream *)
+let zip_entry_checksum data =
+  let size = String.length data in
+  let rec consume crc offset =
+    let length = min (512 * 1024) (size - offset) in
+    let crc = Zip.crc32_update crc data ~offset ~length in
+    let next = offset + length in
+    if next = size then Js.Promise.resolve crc
+    else
+      (* A zero-delay native timer can run in the same host queue drain. *)
+      let* () = promise_of (Ui_task.create (fun ~resolve ~reject:_ ->
+        Ui_services.timers_later ~ms:1 (fun () -> resolve ())))
+      in
+      consume crc next
+  in
+  consume 0l 0
+
 let zip_entry_data buf (e : Zip.zip_entry) : string Js.Promise.t =
-  let raw = Zip.raw_data buf e in
-  if e.Zip.e_method = 0 then Js.Promise.resolve raw
-  else if e.Zip.e_method = 8 then
-    promise_of (Ui_services.files_inflate_raw raw)
-  else
-    Js.Promise.reject
-      (Failure ("unsupported zip method " ^ string_of_int e.Zip.e_method))
+  let* data =
+    match Zip.raw_data buf e with
+    | None -> Js.Promise.reject (Failure "Invalid ZIP entry payload")
+    | Some raw ->
+        (match e.e_method with
+         | 0 when String.length raw = e.e_size -> Js.Promise.resolve raw
+         | 0 -> Js.Promise.reject (Failure "Unexpected stored ZIP entry size")
+         | 8 -> promise_of (Ui_services.files_inflate_raw ~expected_size:e.e_size raw)
+         | method_ ->
+             Js.Promise.reject (Failure ("unsupported zip method " ^ string_of_int method_)))
+  in
+  let* crc = zip_entry_checksum data in
+  if crc = e.e_crc then Js.Promise.resolve data
+  else Js.Promise.reject (Failure "ZIP entry checksum mismatch")
 
 let rec copy_zip_assets repo buf assets copied failed =
   match assets with

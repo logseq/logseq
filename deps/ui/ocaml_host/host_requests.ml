@@ -73,6 +73,37 @@ type env = {
 let env : env option ref = ref None
 let install e = env := Some e
 
+let inflate_zip_entry ~expected_size data =
+  if expected_size < 0 then failwith "Invalid inflated ZIP entry size";
+  if expected_size > 200 * 1024 * 1024 then
+    failwith "Compressed ZIP entry exceeds the 200 MiB limit";
+  let input = De.bigstring_create De.io_buffer_size
+  and output = De.bigstring_create De.io_buffer_size in
+  let window = De.make_window ~bits:15 in
+  let result = Buffer.create (min expected_size De.io_buffer_size) in
+  let output_bytes = Bytes.create De.io_buffer_size in
+  let offset = ref 0 in
+  let refill chunk =
+    let len = min (String.length data - !offset) De.io_buffer_size in
+    for i = 0 to len - 1 do
+      chunk.{i} <- data.[!offset + i]
+    done;
+    offset := !offset + len;
+    len
+  in
+  let flush chunk len =
+    if len > expected_size - Buffer.length result then
+      failwith "Unexpected inflated ZIP entry size";
+    for i = 0 to len - 1 do
+      Bytes.set output_bytes i chunk.{i}
+    done;
+    Buffer.add_subbytes result output_bytes 0 len
+  in
+  match De.Higher.uncompress ~w:window ~refill ~flush input output with
+  | Ok () when Buffer.length result = expected_size -> Buffer.contents result
+  | Ok () -> failwith "Unexpected inflated ZIP entry size"
+  | Error (`Msg message) -> failwith ("Could not inflate ZIP entry: " ^ message)
+
 (* Out-of-range scroll-top writes are geometry-dependent: content
    mounted in the same commit only receives its scroll range after the
    next layout. Queue those writes for the post-layout flush instead of
