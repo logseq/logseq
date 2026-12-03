@@ -349,9 +349,13 @@ let open_choice_menu sel items =
                 } })
   | None -> ()
 
-(* cljs nld-parse covers natural language; here a plain JS Date parse
-   handles ISO / "Sep 30, 2026" style input, else the warning toast *)
-let parse_nlp_date s = Dates.parse s
+(* cljs nld-parse covers natural language; here the strict host parse
+   handles ISO / "Sep 30, 2026" style input and Dates.parse_natural
+   covers the common natural-language phrases, else the warning toast *)
+let parse_nlp_date s =
+  match Dates.parse s with
+  | Some d -> Some d
+  | None -> Dates.parse_natural s
 
 let nlp_commit p =
   if accept_popup p then
