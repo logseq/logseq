@@ -74,6 +74,13 @@ let surface_change_hook = ref (fun () -> ())
    did not change *)
 let settings_event_hook : (plugin_id -> unit) ref = ref (fun _ -> ())
 
+(* persistence is platform-specific (the native host writes files, the
+   web host would use storage): the broker owns the semantics, the host
+   owns the bytes. Load is consulted once when a session opens, persist
+   fires after every accepted write with the full current values *)
+let settings_load_hook : (plugin_id -> (string * Json.t) list) ref = ref (fun _ -> [])
+let settings_persist_hook : (plugin_id -> (string * Json.t) list -> unit) ref = ref (fun _ _ -> ())
+
 let navigation_hook = ref None
 
 (* Host projection: graph identity and user preferences plugins are
@@ -91,7 +98,7 @@ let require_owner t session =
 let open_session broker plugin capabilities =
   { broker; plugin; capabilities; closed = false; invocations = [];
     registering = true; commands = []; chrome = []; surfaces = [];
-    settings_schema = []; settings_values = []; events = [] }
+    settings_schema = []; settings_values = !settings_load_hook plugin; events = [] }
 
 let session_current t session =
   require_owner t session;
@@ -205,6 +212,7 @@ let write_setting session key value =
       else begin
         session.settings_values <-
           (key, value) :: List.remove_assoc key session.settings_values;
+        !settings_persist_hook session.plugin session.settings_values;
         !settings_event_hook session.plugin;
         Ok Setting_updated
       end

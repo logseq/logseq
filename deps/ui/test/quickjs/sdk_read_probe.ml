@@ -252,9 +252,16 @@ let run path =
   let log_channel = Unix.in_channel_of_descr log_reader in
   let diagnostic = Fun.protect ~finally:(fun () -> close_in log_channel)
     (fun () -> In_channel.input_all log_channel) in
+  (* exact equality is wrong here: crash reporting deliberately adds a
+     runtime-closed line with the error name, so the initialization
+     diagnostic is now one of several lines *)
+  let contains haystack needle =
+    match String.split_on_char '
+' haystack with
+    | lines -> List.exists (fun line -> String.trim line = needle) lines in
   check "initialization diagnostics survive failure"
     (failed = Error Runtime_failure
-     && String.trim diagnostic = "[plugin:sdk-probe-failure] initialization failed");
+     && contains diagnostic "[plugin:sdk-probe-failure] initialization failed");
   print_endline "SDK/QuickJS/application/worker graph contract passed"
 
 let () =

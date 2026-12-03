@@ -83,6 +83,37 @@ let write_prefs disabled =
   in
   write_file (prefs_path ()) (Js.Json.stringify json)
 
+(* ---------- settings persistence ---------- *)
+
+let settings_path id =
+  Filename.concat (plugins_dir ()) ("settings-" ^ Plugin_protocol.plugin_id_value id ^ ".json")
+
+let persist_settings id values =
+  try
+    mkdir_p (plugins_dir ());
+    write_file (settings_path id) (Json.stringify (Json.Object values))
+  with _ -> ()
+
+let load_persisted_settings id =
+  let path = settings_path id in
+  if not (Sys.file_exists path) then []
+  else
+    try
+      match Sdk_json.of_js (Js.Json.parseExn (read_file path)) with
+      | Json.Object values ->
+          (* keep only scalar values: anything else cannot have come from
+             a validated write and must not reenter the session *)
+          List.filter (fun (_, value) ->
+            match value with
+            | Json.Bool _ | Json.Number _ | Json.String _ -> true
+            | _ -> false) values
+      | _ -> []
+    with _ -> []
+
+let () =
+  Plugin_broker.settings_load_hook := load_persisted_settings;
+  Plugin_broker.settings_persist_hook := persist_settings
+
 (* ---------- scanning ---------- *)
 
 let packages = Hashtbl.create 8

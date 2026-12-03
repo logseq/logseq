@@ -71,6 +71,9 @@ void logseq.ready(async () => {
       ]),
       ui.button({
         label: 'navigate',
+        icon: 'calendar',
+        variant: 'ghost',
+        children: [ui.text({ content: 'nav', align: 'center' })],
         onPress: async () => {
           await logseq.App.navigate({ kind: 'journal', date: '2026-12-03' })
           await logseq.App.openInSidebar({ kind: 'page', title: 'contents' })

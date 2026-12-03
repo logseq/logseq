@@ -248,7 +248,9 @@ let open_pdf_viewer (_ : Js.Json.t) (_ : Js.Json.t) (_ : Js.Json.t)
 
 type read_plugin = Plugin_runner.t
 let load_read_plugin = Plugin_runner.start_read
-let unload_read_plugin = Plugin_runner.close
+let unload_read_plugin runner =
+  Plugin_runner.close runner;
+  Plugin_runner.forget_instance runner
 
 type command_plugin = { id : string; generation : int; runner : Plugin_runner.t }
 let command_plugins : (string, command_plugin option ref) Hashtbl.t = Hashtbl.create 8
@@ -294,6 +296,7 @@ let load_command_plugin ~id ~grants ~source =
 
 let unload_command_plugin plugin =
   Plugin_runner.close plugin.runner;
+  Plugin_runner.forget_instance plugin.runner;
   (match Hashtbl.find_opt command_plugins plugin.id with
   | Some slot when Option.fold ~none:false
       ~some:(fun live -> live.generation = plugin.generation) !slot ->
@@ -305,11 +308,23 @@ let unload_command_plugin plugin =
    Graph events are rate-limited: tx batches land many times per second
    while typing, but plugins only need an advisory edge to re-query. *)
 let last_graph_fire = ref 0.
+(* trailing-edge guard: intermediate graph edges may drop for rate
+   limiting, but the final state of a burst must always deliver —
+   otherwise the plugin's view of the graph stays stale until some
+   unrelated later edit happens to fire *)
+let graph_trailing_pending = ref false
 
-let fire_event ?only kind args =
+let rec fire_event ?only kind args =
   let throttle = kind = Plugin_protocol.Event_graph_changed in
   let now = Unix.gettimeofday () in
-  if throttle && now -. !last_graph_fire < 0.3 then ()
+  if throttle && now -. !last_graph_fire < 0.3 then begin
+    if not !graph_trailing_pending then begin
+      graph_trailing_pending := true;
+      ignore (Host.set_timeout (fun () ->
+        graph_trailing_pending := false;
+        fire_event Plugin_protocol.Event_graph_changed (Json.Object [])) 300)
+    end
+  end
   else begin
     if throttle then last_graph_fire := now;
     (* deferred delivery: events fire from inside broadcast and dispatch
@@ -343,6 +358,7 @@ let fire_settings_changed plugin =
     Plugin_protocol.Event_settings_changed (Json.Object [])
 
 let () = Plugin_broker.settings_event_hook := fire_settings_changed
+let () = Plugin_runner.close_hook_ref := (fun _runner -> bump ())
 let () = Runtime.graph_changed_hook := fire_graph_changed
 
 let portable_commands () =
@@ -439,13 +455,20 @@ let invoke_command ?writes handle services reads =
 type portable_plugin_info = {
   info_id : string;
   info_settings : (Plugin_protocol.settings_entry * Json.t) list;
+  info_alive : bool;
+  info_error : Plugin_protocol.error option;
 }
 
 let portable_plugin_infos () =
+  (* crashed instances stay visible with their error: a plugin that
+     vanished from the manager with no explanation was the worst
+     debugging experience in device testing *)
   let result = ref [] in
   Plugin_runner.iter_instances (fun id runner ->
-    if Plugin_runner.current runner then
-      result := { info_id = id; info_settings = Plugin_runner.settings_snapshot runner } :: !result);
+    result := { info_id = id
+              ; info_settings = Plugin_runner.settings_snapshot runner
+              ; info_alive = Plugin_runner.current runner
+              ; info_error = Plugin_runner.last_error runner } :: !result);
   List.rev !result
 
 let write_portable_setting ~id key value =

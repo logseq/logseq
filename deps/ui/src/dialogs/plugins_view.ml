@@ -575,11 +575,22 @@ let portable_setting_control ~id entry value : t =
 
 let portable_plugin_card ~key info : t =
   let id = info.Plugin_host.info_id in
+  let status =
+    if info.Plugin_host.info_alive then []
+    else
+      [ text ~key:"err" ~font_size:"0.75rem" ~foreground:"hsl(var(--destructive))"
+          ~value:(match info.Plugin_host.info_error with
+            | Some error -> "crashed: " ^ Plugin_protocol.error_name error
+            | None -> "stopped")
+          [] ]
+  in
   column ~key ~style_class:"cp__plugins-portable-card" ~gap:6 ~padding:8
     ([ text ~key:"name" ~value:id ~font_weight:600 ~font_size:"0.875rem" [] ]
-     @ List.map (fun (entry, value) ->
-         portable_setting_control ~id entry value)
-       info.Plugin_host.info_settings)
+     @ status
+     @ (if not info.Plugin_host.info_alive then []
+        else List.map (fun (entry, value) ->
+          portable_setting_control ~id entry value)
+          info.Plugin_host.info_settings))
 
 let portable_section ~key : t =
   reactive

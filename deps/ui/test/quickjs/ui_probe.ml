@@ -175,10 +175,18 @@ let run path =
   check "sidebar page navigation recorded"
     (List.mem (Plugin_protocol.Navigate_page (Plugin_protocol.Page_name "contents"), true) !navigated);
 
+  (* rapid user-driven events must queue and all land: a burst of presses
+     exercises the busy/queued flush path that kills runtimes on device *)
+  let burst = List.init 8 (fun _ ->
+    observe (Plugin_host.invoke_surface_event ~id:"ui-probe" ~slot:press_slot ~args:Json.Null services reads)) in
+  List.iter (fun pending -> ignore (await pending)) burst;
+  spin (fun () -> text_is "count:19 text:g:testgraph enabled:false label:set" (tree_of ()));
+  check "burst of rapid presses all land" (text_is "count:19 text:g:testgraph enabled:false label:set" (tree_of ()));
+
   let invalid =
     task (Plugin_host.invoke_surface_event ~id:"ui-probe" ~slot:99999 ~args:Json.Null services reads) in
   check "unknown slot rejected" (invalid = Error Invalid_request);
-  check "plugin survives invalid slot" (text_is "count:11 text:g:testgraph enabled:false label:set" (tree_of ()));
+  check "plugin survives invalid slot" (text_is "count:19 text:g:testgraph enabled:false label:set" (tree_of ()));
 
   (* host-side settings write — the plugins manager path: the write must
      land in the session AND deliver the settings-changed event, whose
@@ -200,7 +208,7 @@ let run path =
         | parts -> List.exists (fun part -> part = "label:host") parts) in
   spin host_value_visible;
   check "host-side settings write re-renders with fresh values" (host_value_visible ());
-  check "host-side value visible" (text_is "count:11 text:g:testgraph enabled:false label:host" (tree_of ()));
+  check "host-side value visible" (text_is "count:19 text:g:testgraph enabled:false label:host" (tree_of ()));
 
   Plugin_host.unload_command_plugin runner;
   check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);

@@ -239,3 +239,15 @@ uuid — for a date with no journal page yet the lookup returns nothing
 and the click silently did nothing. Fixed by routing main-pane journal
 intents through the title route, which materializes journal pages on
 the fly (the same path the app's own journal navigation uses).
+
+## Event delivery had zero end-to-end coverage and hid behind a fixture artifact (2026-12-04)
+
+The ui probe stripped the trailing `event:` segment for stable assertions, so host-fired change events were never actually verified end to end. When a host-side settings write test was finally added, it appeared to fail — but the cause was a fixture artifact: the settings-changed handler wrote the same string (`settings`) the state ref already held, and the reactive runtime collapses equal writes, so no re-render happened. The tree already contained `event:settings` from an earlier plugin-side write, making the probe positive-looking while proving nothing. Fixture events now carry a sequence suffix and the probe waits for the host-written value itself. Lesson carried forward: reactive state equality collapse is invisible in test design; assertions must key on values that can only appear after the full round-trip.
+
+## Crashed plugins vanished with no diagnostics (2026-12-04)
+
+A failing invocation closed the QuickJS runtime silently: the panel, toolbar items, and the manager row all disappeared with no trace in any log. Device testing of rapid month switching reproduced this as "the plugin is just gone". Two gaps compounded it: the instance registry evicted closed runners, so even postmortem inspection was impossible, and no error was recorded anywhere. Runners now keep their last error, closed instances stay registered (deliberate unloads still forget), the manager shows `crashed: <error>` instead of an empty list, and every crash prints `[plugin:<id>] runtime closed: <error>` to stderr.
+
+## Settings were never persisted (2026-12-04)
+
+Session settings lived only in memory: a restart reverted every plugin setting to schema defaults. Device verification caught this only because the manager happened to be reopened after a restart. Persistence is now broker-mediated with platform hooks: the broker owns load-on-open and persist-on-write semantics, the native host writes one JSON object per plugin into the package store directory.
