@@ -1,5 +1,11 @@
 # Plugin API Migrations
 
+## Graph Markdown export indentation
+
+Graph Markdown export honors the effective `:export/bullet-indentation`
+setting. Nested bullets use tabs by default. For example, set
+`:export/bullet-indentation :four-spaces` to use four spaces per level.
+
 ## Graph name conflicts
 
 Creating or importing a graph checks name conflicts against local graphs,

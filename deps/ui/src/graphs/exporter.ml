@@ -185,9 +185,19 @@ let export_edn () =
   Js.Promise.resolve ()
 
 let export_markdown () =
+  let config = (Runtime.model ()).Model.graph_config in
+  let indentation =
+    match Wire.get config "export/bullet-indentation" with
+    | None | Some (Wire.Keyword "tab") -> "\t"
+    | Some (Wire.Keyword "two-spaces") -> "  "
+    | Some (Wire.Keyword "four-spaces") -> "    "
+    | Some (Wire.Keyword "eight-spaces") -> "        "
+    | Some _ -> invalid_arg "Invalid export/bullet-indentation in graph config"
+  in
   let* w =
     Runtime.invoke2 "thread-api/export-get-all-page->content"
-      (Wire.String (repo ())) (Wire.Map [])
+      (Wire.String (repo ()))
+      (Wire.Map [Wire.kw "export-bullet-indentation", Wire.String indentation])
   in
   match w with
   | Wire.Array pairs ->
