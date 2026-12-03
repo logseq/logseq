@@ -97,6 +97,44 @@ let esc_attr b s =
 
 let pad b n = Buffer.add_string b (String.make (2 * n) ' ')
 
+(* mldoc serializes inline footnote references as [name] in OPML, while
+   preserving the source caret in a leading footnote definition. *)
+let opml_inline s =
+  let n = String.length s in
+  let b = Buffer.create n in
+  let next_close = Array.make n (-1) in
+  let last_close = ref (-1) in
+  for j = n - 1 downto 0 do
+    if s.[j] = ']' then last_close := j;
+    next_close.(j) <- !last_close
+  done;
+  let rec emit i =
+    if i < n then begin
+      if i + 2 < n && s.[i] = '[' && s.[i + 1] = '^' then begin
+        let close = next_close.(i + 2) in
+        let leading_definition =
+          i = 0 && close + 1 < n && s.[close + 1] = ':'
+        in
+        if close > i + 2 && not leading_definition then begin
+          Buffer.add_char b '[';
+          Buffer.add_substring b s (i + 2) (close - i - 2);
+          Buffer.add_char b ']';
+          emit (close + 1)
+        end
+        else begin
+          Buffer.add_char b s.[i];
+          emit (i + 1)
+        end
+      end
+      else begin
+        Buffer.add_char b s.[i];
+        emit (i + 1)
+      end
+    end
+  in
+  emit 0;
+  Buffer.contents b
+
 let opml ~title ~indent_unit content =
   let roots = tree_of_content ~indent_unit content in
   let b = Buffer.create 1024 in
@@ -107,7 +145,7 @@ let opml ~title ~indent_unit content =
   let rec node depth (n : node) =
     pad b depth;
     Buffer.add_string b "<outline text=\"";
-    esc_attr b n.text;
+    esc_attr b (opml_inline n.text);
     match n.kids with
     | [] -> Buffer.add_string b "\"/>\n"
     | kids ->
@@ -117,7 +155,7 @@ let opml ~title ~indent_unit content =
         Buffer.add_string b "</outline>\n"
   in
   List.iter (node 2) roots;
-  Buffer.add_string b "  </body>\n</opml>\n";
+  Buffer.add_string b "  </body>\n</opml>";
   Buffer.contents b
 
 (* Inline markdown-subset -> html, on already-escaped text — bold,
