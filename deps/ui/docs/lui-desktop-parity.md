@@ -97,6 +97,9 @@ These differences are deliberate desktop-host behavior. They should not be count
 - Collapse/expand toggle validated on macOS: clicking the block arrow flips rotating-arrow between not-collapsed and collapsed and hides/shows children, matching master.
 - Macro shell validation: typing `{{query [[PageRef]]}}` parses as a macro and renders the master's deprecation shell ("{{query}} is deprecated. Use '/Query' command instead."), confirming macro parsing/rendering for db graphs.
 - Page-reference bracket input validated: typing `[[TestRef]]` inline produces a working page reference with no input loss. Tester note: a block still in edit mode shows raw markup split across editor render segments in the retained tree, so treedump text nodes must not be read as the committed block content; always leave edit mode (Escape) before asserting on rendered text.
+- Block-reference embed chain validated end-to-end on macOS: context menu Copy block ref, then paste into another block inserts `((uuid))`, which resolves and renders the referenced block content inline as a live block-ref link, matching master.
+- Drag visual state validated: mid-drag retained tree carries `block-dragging` on the dragged block and `block-drag-over block-drag-over-<zone>` on the current drop target, so the shared drop-zone logic drives native rendering state correctly.
+- Input fifo protocol correction: lines are `key|keydown|keyup <sc> <mod>` (two numeric fields); modifier mask uses SDL keymod bits (1024=GUI/Cmd, 1=Shift). The earlier three-field doc comment was wrong and lines in that shape were silently dropped (fixed in #14899).
 
 ## Remaining confirmed gaps or architectural differences
 
