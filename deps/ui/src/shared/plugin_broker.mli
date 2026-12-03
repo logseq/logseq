@@ -33,6 +33,12 @@ type write_services = {
   apply : check:(unit -> (unit, Plugin_protocol.error) result) -> Plugin_protocol.mutation ->
     (Plugin_protocol.reply, Plugin_protocol.error) result Ui_task.t;
 }
+type asset_services = {
+  asset_read : string -> (Json.t, Plugin_protocol.error) result Ui_task.t;
+  asset_write : string -> Plugin_protocol.asset_encoding -> string -> (unit, Plugin_protocol.error) result Ui_task.t;
+  asset_list : string -> (string list, Plugin_protocol.error) result Ui_task.t;
+  asset_delete : string -> (unit, Plugin_protocol.error) result Ui_task.t;
+}
 
 val create : unit -> t
 val open_session : t -> Plugin_protocol.plugin_id -> Plugin_protocol.capability list -> session
@@ -76,6 +82,7 @@ val settings_event_hook : (Plugin_protocol.plugin_id -> unit) ref
 val settings_load_hook : (Plugin_protocol.plugin_id -> (string * Json.t) list) ref
 val settings_persist_hook : (Plugin_protocol.plugin_id -> (string * Json.t) list -> unit) ref
 val navigation_hook : (Plugin_protocol.navigation_target -> in_sidebar:bool -> unit) option ref
+val asset_services_hook : (unit -> asset_services option) ref
 val host_info_hook : (unit -> Json.t) option ref
 val chrome_wired : bool ref
 val surfaces : t -> session -> (Plugin_protocol.surface_descriptor * Plugin_ui.node option) list

@@ -21,11 +21,16 @@ type error =
   | Duplicate_capability of string
   | Version_not_supported of string
 
+type kind =
+  | Headless
+  | Webview of { entry : string }
+
 type t = {
   id : string;
   name : string;
   version : string;
   main : string;
+  kind : kind;
   capabilities : Plugin_protocol.capability list;
   description : string option;
   author : string option;
@@ -47,7 +52,7 @@ let error_name = function
 
 let known_keys =
   [ "id"; "name"; "version"; "main"; "capabilities"; "description"
-  ; "author"; "settings"; "minHostVersion" ]
+  ; "author"; "settings"; "minHostVersion"; "kind"; "entry" ]
 
 (* Ids are lowercase reverse-dns-ish tokens: letters, digits, '-', '_',
    '.', 1-128 chars, no leading/trailing separator. They become
@@ -80,6 +85,7 @@ let capability_of_string = function
   | "graph-read" -> Some Plugin_protocol.Graph_read
   | "db-query" -> Some Plugin_protocol.Db_query
   | "graph-write" -> Some Plugin_protocol.Graph_write
+  | "assets" -> Some Plugin_protocol.Assets
   | _ -> None
 
 let capability_to_string = function
@@ -88,6 +94,7 @@ let capability_to_string = function
   | Plugin_protocol.Graph_read -> "graph-read"
   | Plugin_protocol.Db_query -> "db-query"
   | Plugin_protocol.Graph_write -> "graph-write"
+  | Plugin_protocol.Assets -> "assets"
 
 let required_string json key =
   match Json.get key json with
@@ -155,13 +162,28 @@ let validate json =
             in
             if not (valid_main main) then Error (Invalid_main main)
             else
+              let* kind =
+                match Json.get "kind" json with
+                | None | Some (Json.String "headless") -> Ok Headless
+                | Some (Json.String "webview") -> (
+                    let entry =
+                      match Json.get "entry" json with
+                      | None -> "index.html"
+                      | Some (Json.String s) -> s
+                      | Some _ -> ""
+                    in
+                    if entry <> "" && valid_main entry then Ok (Webview { entry })
+                    else Error (Invalid_field "entry"))
+                | Some (Json.String _) -> Error (Invalid_field "kind")
+                | Some _ -> Error (Invalid_field "kind")
+              in
               let* capabilities = parse_capabilities json in
               let* description = optional_string json "description" in
               let* author = optional_string json "author" in
               let* min_host_version = optional_string json "minHostVersion" in
               let settings_schema = Json.get "settings" json in
               Ok {
-                id; name; version; main; capabilities;
+                id; name; version; main; kind; capabilities;
                 description; author; settings_schema; min_host_version;
                 raw = json;
               }

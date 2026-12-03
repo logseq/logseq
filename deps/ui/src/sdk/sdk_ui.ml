@@ -228,6 +228,13 @@ let get_current_route _a _b _c _d =
            ; ( "pathParams"
              , detail_obj [ ("path", Js.Json.string path) ] )
            ])
+  | Some (Model.Plugin_page id) ->
+      resolved
+        (detail_obj
+           [ ("to", Js.Json.string "plugin")
+           ; ( "pathParams"
+             , detail_obj [ ("id", Js.Json.string id) ] )
+           ])
   | Some (Model.Not_found _) ->
       resolved (detail_obj [ ("to", Js.Json.string "404") ])
   | None -> resolved_nil

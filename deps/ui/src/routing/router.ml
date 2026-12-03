@@ -37,6 +37,7 @@ let parse_path (p : string) : Model.route =
           match seg with
           | "page" -> Model.Page (decode rest)
           | "file" -> Model.File (decode rest)
+          | "plugin" -> Model.Plugin_page (decode rest)
           | "all-journals" | "journals" -> Model.Journals
           | "all-pages" -> Model.All_pages
           | "graphs" -> Model.All_graphs
@@ -333,7 +334,8 @@ let reload_current_view_owned origin =
         else Js.Promise.resolve Runtime.Reload_superseded
     | Model.All_pages | Model.All_graphs | Model.Import
     | Model.Bug_report | Model.Bug_report_clipboard
-    | Model.File _ | Model.Not_found _ | Model.Settings | Model.Plugins | Model.Login ->
+    | Model.File _ | Model.Not_found _ | Model.Settings | Model.Plugins | Model.Login
+    | Model.Plugin_page _ ->
         Js.Promise.resolve (Runtime.Reload_unchanged origin)
 
 let () = Runtime.reload_current_view_owned := reload_current_view_owned

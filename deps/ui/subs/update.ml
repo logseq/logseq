@@ -92,6 +92,7 @@ let effects (action : Action.t) : unit =
            Ui_services.doc_set_title ((!Subs_state.i18n) "import/title")
        | Model.Bug_report -> Ui_services.doc_set_title ((!Subs_state.i18n) "bug-report/title")
        | Model.Bug_report_clipboard -> Ui_services.doc_set_title ((!Subs_state.i18n) "bug-report.inspector/title")
+       | Model.Plugin_page id -> Ui_services.doc_set_title ("Logseq — " ^ id)
        | Model.Library | Model.Not_found _
        | Model.File _ ->
            Ui_services.doc_set_title "Logseq"

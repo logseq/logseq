@@ -400,6 +400,7 @@ let nav r =
     | Model.Page t -> "#/page/" ^ encode_uri_component t
     | Model.Block_zoom u -> "#/page/" ^ u
     | Model.File p -> "#/file/" ^ encode_uri_component p
+    | Model.Plugin_page id -> "#/plugin/" ^ encode_uri_component id
     | Model.Library -> "#/page/Library"
     | Model.Not_found _ -> ""
   in

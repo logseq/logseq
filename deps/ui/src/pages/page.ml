@@ -1708,6 +1708,9 @@ let region (ms : Model.t Signal.signal) : t =
           (* cljs plugins/plugins-page — reuse dialog body as full page *)
           column ~key:"plugins-route" ~grow:1. ~padding:16
             [ Plugins_view.body ms ]
+      | Model.Ready, Model.Plugin_page id ->
+          column ~key:"webview-plugin-route" ~grow:1. ~min_height:0
+            [ Webview_view.view ~id ]
       | Model.Ready, Model.Login ->
           (* cljs login/page wraps page-impl in pt-10 *)
           (Ui_components.with_props

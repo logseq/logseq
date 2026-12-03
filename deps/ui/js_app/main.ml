@@ -257,6 +257,8 @@ let main root =
          ; Js.Json.null |] in
       Js.Promise.resolve ());
   Sdk_api.install ();
+  Webview_host.install ();
+  Webview_builtins.register ();
   Properties_view.install ();
   Editor_commands.install ();
   Editor_keys.install_once ();

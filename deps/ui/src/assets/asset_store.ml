@@ -149,8 +149,20 @@ let write_asset ~repo ~name ~u8 =
   | None ->
       Js.Promise.reject (Failure "window.pfs is not available")
   | Some p ->
-      let* () = ensure_dir p (assets_dir repo) in
+      (* parent of the full path, not just the assets root: plugin asset
+         files can live in subdirectories (whiteboards/x.excalidraw) *)
+      let* () = ensure_dir p (Filename.dirname (asset_path repo name)) in
       pfs_write p (asset_path repo name) u8
+
+(* directory listing inside the assets tree; [path] is assets-relative,
+   "" lists the assets root. Rejects when the directory does not exist —
+   callers treating absence as empty catch at the promise boundary *)
+let list_assets ~repo ~path =
+  match Js.Undefined.toOption window_pfs with
+  | None -> Js.Promise.reject (Failure "window.pfs is not available")
+  | Some p ->
+      let dir = if path = "" then assets_dir repo else asset_path repo path in
+      pfs_readdir p dir
 
 let read_asset ~repo ~name =
   match Js.Undefined.toOption window_pfs with

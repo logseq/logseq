@@ -644,6 +644,7 @@ let installed_panel ~key ~search ~cat ~search_st ~cat_st =
   column ~key ~style_class:"cp__plugins-installed" ~gap:8
     [ control_tabs ~key:(key ^ "-tabs") ~search_st ~cat_st
         ~nums:(Some (n_plugins, n_themes)) []
+    ; Webview_launcher.section ~key:(key ^ "-webview")
     ; portable_section ~key:(key ^ "-portable")
     ; list_wrap ~key:(key ^ "-list") (List.map installed_card plugins)
     ]
