@@ -10941,6 +10941,52 @@ let test_apply_remote_txs_delete_parent_with_child_no_local () =
           check "unrelated child kept"
             (ent_by_block_uuid db child1_uuid <> None)))
 
+let test_local_fallback_delete_preserves_moved_subtree () =
+  let conn, _, parent, moved, left_behind, _ = setup_parent_child () in
+  let grandchild_uuid = fresh_uuid () in
+  let page = Option.get (Ldb.ref_ent parent "block/page") in
+  let destination_uuid = fresh_uuid () in
+  let destination = Wire.String "destination" in
+  let temp = Wire.String "grandchild" in
+  raw_transact_string conn
+    [ db_add destination "block/uuid" (Wire.Uuid destination_uuid)
+    ; db_add destination "block/name" (Wire.String "destination")
+    ; db_add destination "block/title" (Wire.String "destination")
+    ; db_add destination "block/created-at" (Wire.Int 1)
+    ; db_add destination "block/updated-at" (Wire.Int 1)
+    ; db_add temp "block/uuid" (Wire.Uuid grandchild_uuid)
+    ; db_add temp "block/title" (Wire.String "grandchild")
+    ; db_add temp "block/order" (Wire.String "a0")
+    ; db_add temp "block/created-at" (Wire.Int 1)
+    ; db_add temp "block/updated-at" (Wire.Int 1)
+    ; db_add temp "block/parent" (Wire.Int moved.id)
+    ; db_add temp "block/page" (Wire.Int page.id) ];
+  let tx =
+    [ db_retract_entity (Wire.Int parent.id)
+    ; db_add (Wire.Int moved.id) "block/parent"
+        (block_uuid_lookup (Wire.Uuid destination_uuid)) ]
+  in
+  ignore
+    (Sync_replay.replay_canonical_outliner_op conn
+       (Wire.Array
+          [ kw "transact"
+          ; Wire.Array [ Wire.Array tx; Wire.Map [] ] ])
+       None);
+  let db = Datascript.db conn in
+  let moved = Ldb.ent_of_id db moved.id in
+  let grandchild = ent_by_block_uuid db grandchild_uuid in
+  let target_uuid attr entity =
+    Option.map ent_block_uuid (Option.bind entity (fun ent -> Ldb.ref_ent ent attr))
+  in
+  check "moved child retains its title"
+    (Option.bind moved (fun ent -> Ldb.string_value ent "block/title") = Some "child 1");
+  check "moved child has new parent"
+    (target_uuid "block/parent" moved = Some destination_uuid);
+  check "moved subtree follows the new page"
+    (List.map (target_uuid "block/page") [ moved; grandchild ]
+     = [ Some destination_uuid; Some destination_uuid ]);
+  check "descendant left behind is deleted" (Ldb.ent_of_id db left_behind.id = None)
+
 (* cljs delete-expansion-includes-generated-property-value-children-test *)
 let test_delete_expansion_includes_generated_pvalue_children () =
   preserve_state (fun () ->
@@ -16426,6 +16472,9 @@ let () =
         ; Alcotest.test_case
             "apply-remote-txs-delete-parent-with-child-no-local" `Quick
             test_apply_remote_txs_delete_parent_with_child_no_local
+        ; Alcotest.test_case
+            "local-fallback-delete-preserves-moved-subtree" `Quick
+            test_local_fallback_delete_preserves_moved_subtree
         ; Alcotest.test_case
             "delete-expansion-includes-generated-pvalue-children" `Quick
             test_delete_expansion_includes_generated_pvalue_children

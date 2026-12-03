@@ -16,6 +16,7 @@
             [logseq.db-sync.worker.routes.semantic :as semantic-routes]
             [logseq.db-sync.worker.routes.sync :as sync-routes]
             [logseq.db-sync.worker.ws :as ws]
+            [logseq.db.common.delete-blocks :as delete-blocks]
             [promesa.core :as p]))
 
 (def ^:private snapshot-download-batch-size 10000)
@@ -430,9 +431,7 @@
              (contains? replaced [entity attr]))
         (conj [::value-replacement entity attr])))
 
-    (and (vector? item)
-         (contains? #{:db/retractEntity :db.fn/retractEntity} (first item))
-         (= 2 (count item))
+    (and (tx-sanitize/retract-entity-op? item)
          (tempid? (second item)))
     #{(second item)}
 
@@ -453,8 +452,16 @@
         (recur (next remaining) [[start end]]))
       merged)))
 
+(defn- delete-reparent-range
+  [tx-data]
+  (let [retract-index (first (keep-indexed #(when (tx-sanitize/retract-entity-op? %2) %1) tx-data))
+        parent-index (last (keep-indexed #(when (delete-blocks/parent-op? %2) %1) tx-data))]
+    ;; A chunk must see the moves that keep descendants of a retracted block alive.
+    (when (and retract-index parent-index (< retract-index parent-index))
+      [retract-index parent-index])))
+
 (defn- group-range-by-start
-  [db tx-data]
+  [db tx-data outliner-op]
   (let [replaced (replaced-value-attrs db tx-data)
         ranges-by-key
         (reduce-kv
@@ -467,9 +474,12 @@
                    acc
                    (tx-item-group-keys db replaced item)))
          {}
-         tx-data)]
+         tx-data)
+        delete-range (when (contains? delete-outliner-ops outliner-op)
+                       (delete-reparent-range tx-data))
+        ranges (cond-> (vals ranges-by-key) delete-range (conj delete-range))]
     (into {} (map (fn [[start end]] [start end])
-                  (merge-ranges (vals ranges-by-key))))))
+                  (merge-ranges ranges)))))
 
 (defn- next-ordered-tx-group
   [tx-data range-by-start idx]
@@ -482,10 +492,10 @@
   (into items group))
 
 (defn- reduce-ordered-tx-chunks
-  [db f init tx-data]
+  [db outliner-op f init tx-data]
   (let [tx-data (vec tx-data)
         item-count (count tx-data)
-        range-by-start (group-range-by-start db tx-data)]
+        range-by-start (group-range-by-start db tx-data outliner-op)]
     (loop [idx 0
            chunk []
            acc init]
@@ -545,6 +555,7 @@
       (try
         (reduce-ordered-tx-chunks
          db-before
+         outliner-op
          (fn [_ chunk]
            (vswap! chunk-count inc)
            (ldb/transact! conn

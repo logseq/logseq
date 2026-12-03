@@ -260,6 +260,44 @@ let block_subtree_entities (root : entity) : entity list =
   in
   loop [ root ] Int_set.empty []
 
+let page_anchor ent =
+  Ldb.is_page ent || Ldb.value ent "block/name" <> None || Ldb.ident_of ent <> None
+
+let detached_ids db txs candidate_ids =
+  let parent_op = function
+    | Add (_, "block/parent", _) | Retract (_, "block/parent", _)
+    | RetractAttr (_, "block/parent")
+    | CompareAndSet (_, "block/parent", _, _)
+    | Raw_datom { a = "block/parent"; _ } -> true
+    | Entity entity -> List.mem_assoc "block/parent" entity.attrs
+    | _ -> false
+  in
+  if candidate_ids = [] || not (List.exists parent_op txs) then candidate_ids
+  else
+    let db_after = Datascript.db_with txs db in
+    let attached_by_id = Hashtbl.create 16 in
+    let attached eid =
+      let rec walk seen id =
+        match Hashtbl.find_opt attached_by_id id with
+        | Some result -> (result, seen)
+        | None when Int_set.mem id seen -> (false, seen)
+        | None ->
+            let seen = Int_set.add id seen in
+            match Ldb.ent_of_id db_after id with
+            | None -> (false, seen)
+            | Some ent ->
+                if page_anchor ent then (true, seen)
+                else
+                  match Ldb.value ent "block/parent" with
+                  | Some (Ref parent_id) -> walk seen parent_id
+                  | _ -> (false, seen)
+      in
+      let result, seen = walk Int_set.empty eid in
+      Int_set.iter (fun id -> Hashtbl.replace attached_by_id id result) seen;
+      result
+    in
+    List.filter (fun id -> not (attached id)) candidate_ids
+
 let expand_delete_blocks_tx (db : db) (txs : tx_op list) ~(outliner_op : string)
     : tx_op list =
   if outliner_op = "delete-blocks" then
@@ -267,7 +305,9 @@ let expand_delete_blocks_tx (db : db) (txs : tx_op list) ~(outliner_op : string)
       retracted_entities db txs
       |> List.filter block_entity
       |> List.concat_map block_subtree_entities
-      |> List.map (fun e -> RetractEntity (Entity_id e.id))
+      |> List.map (fun e -> e.id)
+      |> detached_ids db txs
+      |> List.map (fun id -> RetractEntity (Entity_id id))
     in
     let all = txs @ subtree_tx in
     distinct_txs all
