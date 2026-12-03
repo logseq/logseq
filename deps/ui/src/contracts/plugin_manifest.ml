@@ -1,0 +1,175 @@
+(* Portable plugin manifest (manifest.json) validation.
+
+   A portable plugin package is a directory containing:
+     manifest.json — declarative metadata validated here
+     <main>        — a single DOM-free ESM bundle (default "main.js")
+
+   The manifest declares the capabilities the plugin asks for. Unknown
+   capabilities, malformed fields and unknown top-level keys are hard
+   errors: a package that cannot state what it needs is never loaded.
+   Validation is pure and portable (byte/native/melange); filesystem
+   access belongs to the platform package store. *)
+
+type error =
+  | Not_an_object
+  | Unknown_keys of string list
+  | Missing_field of string
+  | Invalid_field of string
+  | Invalid_id of string
+  | Invalid_main of string
+  | Unknown_capability of string
+  | Duplicate_capability of string
+  | Version_not_supported of string
+
+type t = {
+  id : string;
+  name : string;
+  version : string;
+  main : string;
+  capabilities : Plugin_protocol.capability list;
+  description : string option;
+  author : string option;
+  settings_schema : Json.t option;
+  min_host_version : string option;
+  raw : Json.t;
+}
+
+let error_name = function
+  | Not_an_object -> "manifest:not-an-object"
+  | Unknown_keys _ -> "manifest:unknown-keys"
+  | Missing_field f -> "manifest:missing-" ^ f
+  | Invalid_field f -> "manifest:invalid-" ^ f
+  | Invalid_id _ -> "manifest:invalid-id"
+  | Invalid_main _ -> "manifest:invalid-main"
+  | Unknown_capability c -> "manifest:unknown-capability:" ^ c
+  | Duplicate_capability c -> "manifest:duplicate-capability:" ^ c
+  | Version_not_supported _ -> "manifest:version-not-supported"
+
+let known_keys =
+  [ "id"; "name"; "version"; "main"; "capabilities"; "description"
+  ; "author"; "settings"; "minHostVersion" ]
+
+(* Ids are lowercase reverse-dns-ish tokens: letters, digits, '-', '_',
+   '.', 1-128 chars, no leading/trailing separator. They become
+   filesystem segments, so '/' , '\\' and '..' are impossible by
+   construction. *)
+let valid_id s =
+  let n = String.length s in
+  n >= 1 && n <= 128
+  && (let sep c = c = '-' || c = '_' || c = '.' in
+      not (sep s.[0]) && not (sep s.[n - 1])
+      && String.for_all
+           (fun c ->
+              (c >= 'a' && c <= 'z')
+              || (c >= '0' && c <= '9')
+              || c = '-' || c = '_' || c = '.')
+           s)
+
+let valid_main s =
+  let n = String.length s in
+  n >= 1 && n <= 256
+  && not (String.length s >= 1 && s.[0] = '/')
+  && not (String.exists (fun c -> c = '\\') s)
+  && List.for_all
+       (fun seg -> seg <> "" && seg <> "." && seg <> "..")
+       (String.split_on_char '/' s)
+
+let capability_of_string = function
+  | "editor-read" -> Some Plugin_protocol.Editor_read
+  | "editor-command" -> Some Plugin_protocol.Editor_command
+  | "graph-read" -> Some Plugin_protocol.Graph_read
+  | "db-query" -> Some Plugin_protocol.Db_query
+  | "graph-write" -> Some Plugin_protocol.Graph_write
+  | _ -> None
+
+let capability_to_string = function
+  | Plugin_protocol.Editor_read -> "editor-read"
+  | Plugin_protocol.Editor_command -> "editor-command"
+  | Plugin_protocol.Graph_read -> "graph-read"
+  | Plugin_protocol.Db_query -> "db-query"
+  | Plugin_protocol.Graph_write -> "graph-write"
+
+let required_string json key =
+  match Json.get key json with
+  | Some (Json.String s) when s <> "" -> Ok s
+  | Some _ -> Error (Invalid_field key)
+  | None -> Error (Missing_field key)
+
+let optional_string json key =
+  match Json.get key json with
+  | None | Some Json.Null -> Ok None
+  | Some (Json.String s) -> Ok (Some s)
+  | Some _ -> Error (Invalid_field key)
+
+let parse_capabilities json =
+  match Json.get "capabilities" json with
+  | None -> Ok []
+  | Some (Json.Array items) ->
+      let rec loop acc seen i =
+        if i >= Array.length items then Ok (List.rev acc)
+        else
+          match items.(i) with
+          | Json.String name -> (
+              match capability_of_string name with
+              | None -> Error (Unknown_capability name)
+              | Some cap ->
+                  if List.mem cap seen then Error (Duplicate_capability name)
+                  else loop (cap :: acc) (cap :: seen) (i + 1))
+          | _ -> Error (Invalid_field "capabilities")
+      in
+      loop [] [] 0
+  | Some _ -> Error (Invalid_field "capabilities")
+
+(* semver-ish "x.y.z" (or "x.y") of digits and dots only; exact version
+   policy (minimum host comparison) is the host's decision, the manifest
+   only guarantees a parseable shape. *)
+let valid_version s =
+  s <> ""
+  && String.length s <= 64
+  && String.for_all (fun c -> (c >= '0' && c <= '9') || c = '.' || c = '-' || (c >= 'a' && c <= 'z')) s
+
+let validate json =
+  match Json.as_object json with
+  | None -> Error Not_an_object
+  | Some kvs ->
+      let unknown =
+        List.filter_map
+          (fun (k, _) -> if List.mem k known_keys then None else Some k)
+          kvs
+      in
+      if unknown <> [] then Error (Unknown_keys unknown)
+      else
+        let ( let* ) = Result.bind in
+        let* id = required_string json "id" in
+        if not (valid_id id) then Error (Invalid_id id)
+        else
+          let* name = required_string json "name" in
+          let* version = required_string json "version" in
+          if not (valid_version version) then Error (Invalid_field "version")
+          else
+            let* main =
+              match Json.get "main" json with
+              | None -> Ok "main.js"
+              | Some (Json.String s) -> Ok s
+              | Some _ -> Error (Invalid_field "main")
+            in
+            if not (valid_main main) then Error (Invalid_main main)
+            else
+              let* capabilities = parse_capabilities json in
+              let* description = optional_string json "description" in
+              let* author = optional_string json "author" in
+              let* min_host_version = optional_string json "minHostVersion" in
+              let settings_schema = Json.get "settings" json in
+              Ok {
+                id; name; version; main; capabilities;
+                description; author; settings_schema; min_host_version;
+                raw = json;
+              }
+
+(* editor_command implies command-mode loading; graph_write without it
+   is meaningless in the current protocol (writes only execute inside
+   command invocations), so the store rejects that combination at load
+   time rather than silently granting a no-op. *)
+let load_mode t =
+  if List.mem Plugin_protocol.Editor_command t.capabilities then `commands
+  else `read_only

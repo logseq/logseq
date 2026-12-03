@@ -1,0 +1,223 @@
+(* Package store lifecycle probe: install -> scan -> autoload ->
+   disable/enable -> uninstall, plus manifest rejection cases.
+   Runs without a db worker because activation only registers commands;
+   invocation paths are covered by sdk_command_probe. *)
+
+let check name value = if not value then failwith name
+
+let error_is prefix result =
+  match result with
+  | Error error -> String.length error >= String.length prefix && String.sub error 0 (String.length prefix) = prefix
+  | Ok _ -> false
+
+let spin ready =
+  let deadline = Unix.gettimeofday () +. 10. in
+  let rec loop () =
+    Host.drain ();
+    if not (ready ()) then begin
+      if Unix.gettimeofday () > deadline then failwith "package probe deadline";
+      Thread.delay 0.001;
+      loop ()
+    end
+  in
+  loop ()
+
+let observe task =
+  let result = ref None in
+  ignore
+    (Ui_task.catch
+       (Ui_task.bind task (fun value -> result := Some (Ok value); Ui_task.resolve ()))
+       (fun error -> result := Some (Error error); Ui_task.resolve ()));
+  result
+
+let await result =
+  spin (fun () -> Option.is_some !result);
+  match Option.get !result with
+  | Ok value -> value
+  | Error error -> raise error
+
+let task pending = await (observe pending)
+
+let read_file path =
+  let ic = open_in_bin path in
+  Fun.protect ~finally:(fun () -> close_in ic)
+    (fun () -> really_input_string ic (in_channel_length ic))
+
+let manifest ?(id = "lifecycle-probe") ?(caps = [ "editor-command"; "editor-read" ]) () =
+  let caps = String.concat "," (List.map (fun c -> "\"" ^ c ^ "\"") caps) in
+  Printf.sprintf
+    {|{"id": "%s", "name": "Lifecycle probe", "version": "0.0.1", "main": "main.mjs", "capabilities": [%s]}|}
+    id caps
+
+let portable_command_keys () =
+  List.map
+    (fun handle -> Plugin_protocol.command_key (Plugin_protocol.command_metadata handle))
+    (Plugin_host.portable_commands ())
+
+let loaded () =
+  match Plugin_packages.find "lifecycle-probe" with
+  | Some package -> package.Plugin_packages.loaded <> None
+  | None -> false
+
+let run command_source read_source url_base =
+  check "owned graph root"
+    (Sys.file_exists (Filename.concat (Sys.getenv "LOGSEQ_ROOT_DIR") ".quickjs-sdk-probe"));
+  let owner = Thread.id (Thread.self ()) in
+  Platform.install_ui_services ~paints_caret:true
+    ~assert_owner:(fun () -> check "owner thread" (Thread.id (Thread.self ()) = owner))
+    ~request_flush:(fun () -> ()) ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers
+    ~files:Ui_dom_native.files;
+  Runtime.read_model := (fun () -> Model.initial);
+  let command_source = read_file command_source in
+
+  (* install validation failures *)
+  check "invalid json rejected"
+    (error_is "manifest:invalid-json"
+       (Plugin_packages.install_files ~manifest_text:"{" ~main_text:command_source));
+  check "unknown capability rejected"
+    (error_is "manifest:unknown-capability"
+       (Plugin_packages.install_files
+          ~manifest_text:(manifest ~caps:[ "write-everything" ] ())
+          ~main_text:command_source));
+  check "unknown key rejected"
+    (error_is "manifest:unknown-keys"
+       (Plugin_packages.install_files
+          ~manifest_text:
+            {|{"id": "lifecycle-probe", "name": "x", "version": "1", "capabilities": ["editor-command"], "sandbox": "off"}|}
+          ~main_text:command_source));
+  check "bad id rejected"
+    (error_is "manifest:invalid-id"
+       (Plugin_packages.install_files
+          ~manifest_text:(manifest ~id:"../evil" ())
+          ~main_text:command_source));
+  check "graph-write without editor-command rejected at load time"
+    (match
+       Plugin_packages.install_files
+         ~manifest_text:(manifest ~caps:[ "graph-write" ] ())
+         ~main_text:command_source
+     with
+     | Error _ -> false
+     | Ok id ->
+         ignore (Plugin_packages.scan ());
+         let result =
+           match Plugin_packages.find id with
+           | Some package -> (match task (Plugin_packages.load_package package) with Ok () -> false | Error _ -> true)
+           | None -> false
+         in
+         Plugin_packages.uninstall id;
+         result);
+
+  (* happy path: install, scan, autoload *)
+  check "install succeeds"
+    (Plugin_packages.install_files ~manifest_text:(manifest ()) ~main_text:command_source
+     = Ok "lifecycle-probe");
+  let scanned = Plugin_packages.scan () in
+  check "scan finds one package" (List.length scanned = 1);
+  check "scan errors empty" (!Plugin_packages.scan_errors = []);
+  check "no errors loading" (task (Plugin_packages.autoload ()) = []);
+  check "package loaded" (loaded ());
+  check "command registered" (List.mem "lifecycle-echo" (portable_command_keys ()));
+
+  (* autoload is idempotent for already-loaded packages *)
+  check "autoload idempotent" (task (Plugin_packages.autoload ()) = []);
+
+  (* disable hot-unloads and persists *)
+  Plugin_packages.set_disabled "lifecycle-probe" true;
+  check "disable unloads" (not (loaded ()));
+  check "commands revoked" (not (List.mem "lifecycle-echo" (portable_command_keys ())));
+  let prefs = read_file (Plugin_packages.prefs_path ()) in
+  check "disabled persisted"
+    (match Js.Json.parseExn prefs with
+     | Js.Json.JObject kvs -> (
+         match List.assoc_opt "disabled" kvs with
+         | Some (Js.Json.JArray ids) -> Array.length ids = 1
+         | _ -> false)
+     | _ -> false);
+  check "autoload skips disabled" (task (Plugin_packages.autoload ()) = [] && not (loaded ()));
+
+  (* re-enable hot-loads without restart *)
+  Plugin_packages.set_disabled "lifecycle-probe" false;
+  spin (fun () -> List.mem "lifecycle-echo" (portable_command_keys ()));
+  check "enable reloads" (loaded ());
+
+  (* read-only package load path *)
+  let read_manifest =
+    Printf.sprintf
+      {|{"id": "read-probe", "name": "Read probe", "version": "0.0.1", "main": "main.mjs", "capabilities": ["graph-read"]}|}
+  in
+  check "read install succeeds"
+    (Plugin_packages.install_files ~manifest_text:read_manifest ~main_text:(read_file read_source)
+     = Ok "read-probe");
+  ignore (Plugin_packages.scan ());
+  check "read package loads" (task (Plugin_packages.autoload ()) = []);
+  (match Plugin_packages.find "read-probe" with
+   | Some package -> check "read package loaded" (package.Plugin_packages.loaded <> None)
+   | None -> failwith "read package missing");
+
+  (* missing main file surfaces as load error, not crash *)
+  check "missing main tolerated"
+    (match
+       Plugin_packages.install_files
+         ~manifest_text:
+           {|{"id": "broken-probe", "name": "Broken", "version": "1", "main": "missing.mjs", "capabilities": ["editor-command"]}|}
+         ~main_text:command_source
+     with
+     | Ok id ->
+         (* install writes the declared main file; remove it to simulate a
+            broken package download *)
+         Sys.remove
+           (Filename.concat
+              (Filename.concat (Plugin_packages.plugins_dir ()) id)
+              "missing.mjs");
+         ignore (Plugin_packages.scan ());
+         let errors = task (Plugin_packages.autoload ()) in
+         Plugin_packages.uninstall id;
+         List.mem_assoc id errors
+     | Error _ -> false);
+
+  (* a directory in place of the main module is a load error, never a
+     boot-breaking exception *)
+  (match
+     Plugin_packages.install_files
+       ~manifest_text:
+         {|{"id": "dir-probe", "name": "Dir", "version": "1", "main": "adir.mjs", "capabilities": ["editor-command"]}|}
+       ~main_text:command_source
+   with
+   | Ok id ->
+       let dir = Filename.concat (Plugin_packages.plugins_dir ()) id in
+       Sys.remove (Filename.concat dir "adir.mjs");
+       Unix.mkdir (Filename.concat dir "adir.mjs") 0o755;
+       ignore (Plugin_packages.scan ());
+       let errors = task (Plugin_packages.autoload ()) in
+       check "directory main surfaces as load error" (List.mem_assoc id errors);
+       Plugin_packages.uninstall id
+   | Error _ -> failwith "dir install should succeed");
+
+  (* install_from_url downloads the two package files and hot-loads *)
+  Plugin_packages.uninstall "lifecycle-probe";
+  (match task (Plugin_packages.install_from_url url_base) with
+   | Ok "lifecycle-probe" -> ()
+   | Ok other -> failwith ("url install wrong id: " ^ other)
+   | Error error -> failwith ("url install: " ^ error));
+  check "url install hot-loads" (List.mem "lifecycle-echo" (portable_command_keys ()));
+  check "url bad base fails closed"
+    (match task (Plugin_packages.install_from_url (url_base ^ "/missing")) with
+     | Error _ -> true
+     | Ok _ -> false);
+
+  (* uninstall removes files and registrations *)
+  Plugin_packages.uninstall "lifecycle-probe";
+  Plugin_packages.uninstall "read-probe";
+  check "commands gone after uninstall"
+    (not (List.mem "lifecycle-echo" (portable_command_keys ())));
+  check "scan empty after uninstall" (Plugin_packages.scan () = []);
+  check "plugin dir removed"
+    (not (Sys.file_exists (Filename.concat (Plugin_packages.plugins_dir ()) "lifecycle-probe")));
+  Printf.printf "package probe ok\n%!"
+
+let () =
+  match Sys.argv with
+  | [| _; command_source; read_source; url_base |] -> run command_source read_source url_base
+  | _ ->
+      prerr_endline "usage: package_probe <command.mjs> <read.mjs> <url-base>";
+      exit 2
