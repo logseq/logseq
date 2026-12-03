@@ -332,9 +332,9 @@ let select_row inst ~uuid ~checked ~shift =
 
 (* The selection target is 32 points; its centered 16-point chrome
    appears while hovered or checked. *)
-let checkbox_control ~jtrigger ~id ~aria_label ~shown ~mixed ~on_toggle : t =
+let checkbox_control ~jtrigger ~id ~aria_label ~visible ~shown ~mixed ~on_toggle : t =
   Ui_parts.float_prop L.Opacity
-    ~value:(reactive (fun shown mixed -> if shown || mixed then 1. else 0.) shown mixed)
+    ~value:(reactive (fun visible mixed -> if visible || mixed then 1. else 0.) visible mixed)
     (Ui_components.with_props
        [Ui_components.Prop.hover_opacity 1.
        ;Ui_components.Prop.indicator_border_color "var(--lx-checkbox-border)"
@@ -355,10 +355,11 @@ let checkbox_el ?(mixed = fun _ -> false) inst ~jtrigger ~id ~aria_label ~shown 
  Lui_elements.scoped (fun ctx ->
   let source = sig_of inst in
   (checkbox_control ~jtrigger ~id:(Signal.constant ctx.ui_scheduler id) ~aria_label
+    ~visible:(Logseq_el.own ctx (Signal.map shown source))
     ~shown:(Logseq_el.own ctx (Signal.map shown source))
     ~mixed:(Logseq_el.own ctx (Signal.map mixed source)) ~on_toggle))
 
-let select_row_control inst item : t =
+let select_row_control ?hovered inst item : t =
  Lui_elements.scoped (fun ctx ->
   let id = Logseq_el.own ctx (Signal.map (fun (uuid, blk) ->
     let dbid = match W.map_get_int blk "db/id" with
@@ -367,9 +368,13 @@ let select_row_control inst item : t =
     dbid ^ "-checkbox") item) in
   let shown = Logseq_el.own ctx (Signal.map2
     (fun (uuid, _) s -> V.table_row_selected s uuid) item (sig_of inst)) in
+  let visible = match hovered with
+    | Some hovered ->
+        Logseq_el.own ctx (Signal.map2 (fun hovered selected -> hovered || selected) hovered shown)
+    | None -> shown in
   let checkbox =
     checkbox_control ~jtrigger:true ~id ~aria_label:(I.t "view.table/select-row")
-      ~shown ~mixed:(Signal.constant ctx.ui_scheduler false)
+      ~visible ~shown ~mixed:(Signal.constant ctx.ui_scheduler false)
       ~on_toggle:(fun checked shift ->
         select_row inst ~uuid:(fst (Signal.get item)) ~checked ~shift) in
   (
@@ -384,9 +389,9 @@ let select_row_control inst item : t =
         [ checkbox ])
     ]))
 
-let select_cell inst ~row_uuid ~blk : t =
+let select_cell ?hovered inst ~row_uuid ~blk : t =
  Lui_elements.scoped (fun ctx ->
-  (select_row_control inst (Signal.constant ctx.ui_scheduler (row_uuid, blk))))
+  (select_row_control ?hovered inst (Signal.constant ctx.ui_scheduler (row_uuid, blk))))
 
 let open_row_sidebar row_uuid =
   Ui_services.dom_dispatch_json "ls:open-right-sidebar"
@@ -2305,6 +2310,9 @@ let gallery_asset_cover inst ~width ~height value : t =
         Asset_dom.gallery_cover ~width ~height entity) (Signal.value resolved)]))
 
 let gallery_card inst (row_uuid, blk) : t =
+ Lui_elements.scoped (fun context ->
+  let hovered = Signal.state context.Lui_ui.ui_scheduler false in
+  let set_hover on = Signal.set hovered on; Runtime.flush () in
   let dimensions (s : V.vstate) = Wr.gallery_dimensions s.V.view_ent in
   let selected (s : V.vstate) = V.table_row_selected s row_uuid in
   let config_equal (a : V.vstate) (b : V.vstate) =
@@ -2316,14 +2324,17 @@ let gallery_card inst (row_uuid, blk) : t =
     ~value:(reactive (fun s -> snd (dimensions s)) (sig_of inst))
   (Ui_parts.string_prop L.BorderColorValue
     ~value:(reactive (fun s -> if selected s then "hsl(var(--primary))"
-      else "hsl(var(--border))") (sig_of inst))
+      else "transparent") (sig_of inst))
   (Ui_parts.string_prop L.StyleClass
     ~value:(reactive (fun s -> "ls-card-item content" ^
       if selected s then " is-selected" else "") (sig_of inst))
+  (Ui_components.with_props
+    [ Ui_components.Prop.hover_border "hsl(var(--border))" ]
   (column ~key:row_uuid ~accessibility_identifier:("gallery-card-" ^ row_uuid)
     ~corner_radius:6 ~border_width:1
-    [ row ~cross:`center ~height:32 [select_cell inst ~row_uuid ~blk]
-    ; reactive ~equal:config_equal (fun s ->
+    ~on_pointer_enter:(fun _ -> set_hover true)
+    ~on_pointer_leave:(fun _ -> set_hover false)
+    [ reactive ~equal:config_equal (fun s ->
         let cover, display = gallery_configuration inst s in
         let width, height = dimensions s in
         let media = match cover with
@@ -2343,7 +2354,14 @@ let gallery_card inst (row_uuid, blk) : t =
                    [gallery_asset_cover inst ~width ~height:(max 32 (height * 3 / 5)) value])
           | None -> [] in
         column ~grow:1. ~min_height:0
-          (media @ [column ~padding:8 ~gap:4 ~min_width:0
+          [ Ui_components.with_props [ Ui_components.Prop.position `relative ]
+              (column ~grow:1. ~min_height:0
+                 (media @ [ Ui_components.with_props
+                     [ Ui_components.Prop.position `absolute
+                     ; Ui_components.Prop.inset_right 8.
+                     ; Ui_components.Prop.inset_top 8. ]
+                     (select_cell ~hovered:(Signal.value hovered) inst ~row_uuid ~blk) ]))
+          ; column ~padding_horizontal:4 ~padding_vertical:6 ~gap:4 ~min_width:0
             (List.filter_map (fun ident ->
               if ident = "block/title" then
                 let title = Wr.prop_text (cell_value blk (title_column ())) in
@@ -2351,7 +2369,10 @@ let gallery_card inst (row_uuid, blk) : t =
                   ~on_press:(fun _ -> Runtime.mark_nav ();
                     Platform.set_location_hash
                       ("#/page/" ^ Ui_services.uri_encode_component row_uuid))
-                  (text ~style_class:"ls-gallery-card-title" ~value:title []))
+                  (Ui_components.with_props
+                     [ Ui_components.Prop.overflow `hidden
+                     ; Ui_components.Prop.text_overflow `ellipsis ]
+                     (text ~white_space:`nowrap ~style_class:"ls-gallery-card-title" ~value:title [])))
               else match List.find_opt (fun c -> c.V.c_id = ident) s.V.columns with
                 | Some ({ V.c_prop = Some property; _ } as column) ->
                     let value = cell_value blk column in
@@ -2370,7 +2391,7 @@ let gallery_card inst (row_uuid, blk) : t =
                         ; class_schema = false } in
                       Some (box ~style_class:"ls-gallery-card-property"
                         [Properties_value.view ~table_view:true ~hover:None pctx row])
-                | _ -> None) display)])) (sig_of inst) ]))))
+                | _ -> None) display) ]) (sig_of inst) ]))))))
 
 (* Chunking bounds each virtual item while FlexWrap adapts the cards to
    the available width. The virtualizer measures each chunk's real height. *)
