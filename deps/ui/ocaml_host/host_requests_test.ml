@@ -12919,6 +12919,10 @@ let () = with_test_entry (fun () ->
             ~scene:(fun () -> Lui_host.scene (host ()))
             ~scale:(fun () -> scale) ~store:(fun () -> Lui_host.store (host ()))) in
           let hooks = {Lui_paint.default_hooks with
+            text_flow=(fun id width ->
+              Text_engine.text_flow (Lazy.force engine) id width);
+            text_flow_ops=(fun context id rect color ->
+              Text_engine.text_flow_ops (Lazy.force engine) context id rect color);
             text_ops=(fun id rect color text ->
               Text_engine.text_ops (Lazy.force engine) id rect color text)} in
           let h = Lui_host.create ~hooks ~layout:(module Lui_layout)
