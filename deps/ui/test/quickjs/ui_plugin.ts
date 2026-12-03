@@ -13,13 +13,23 @@ void logseq.ready(async () => {
     { key: 'probe-shortcut', label: 'Probe shortcut', binding: 'mod+shift+k' },
     () => []
   )
+  const events = logseq.state('none')
+  await logseq.App.onSettingsChanged(() => {
+    events.value = 'settings'
+  })
+  await logseq.App.onThemeModeChanged(() => {
+    events.value = 'theme'
+  })
+  await logseq.App.onGraphChanged(() => {
+    events.value = 'graph'
+  })
   const count = logseq.state(0)
   const text = logseq.state('')
   await logseq.UI.panel({ key: 'main', title: 'UI probe' }, async () => {
     const settings = await logseq.Settings.all()
     return ui.column({ gap: 8 }, [
       ui.text(
-        `count:${count.value} text:${text.value} enabled:${String(settings.enabled)} label:${String(settings.label)}`
+        `count:${count.value} text:${text.value} enabled:${String(settings.enabled)} label:${String(settings.label)} event:${events.value}`
       ),
       ui.button({
         label: 'increment',

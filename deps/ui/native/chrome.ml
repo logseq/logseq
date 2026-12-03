@@ -31,8 +31,8 @@ let leading_controls_width = 64
    group [rtc, home, back/forward, page-menu dots, right-sidebar toggle].
    The native `toolbar` kind renders in-canvas — two stacked placement
    toolbars produced doubled bars/borders — so one plain row is the
-   parity form. rtc/plugin toolbar items keep hidden DOM mounts below
-   so their emitters stay live. *)
+   parity form. the rtc-tx e2e carrier keeps a hidden DOM mount below so its emitters
+   stay live; plugin toolbar items render in the trailing cluster. *)
 
 let icon_btn ~key ?(acc = "") ~icon_name ~label ?shortcut_id ?tip_side ?disabled_signal
     ?foreground_signal ?style_class on_press =
@@ -371,6 +371,7 @@ let topbar (ms : Model.t Signal.signal) : t =
             ; local_graph_sync_button ms
             ; home_item ms
             ; back_and_forward ()
+            ; Left_sidebar_view.plugins_toolbar ms
             ; dots_btn
             ; right_toggle_btn ms ]) ]))
 
@@ -439,7 +440,7 @@ let rtc_indicator (ms : Model.t Signal.signal) : t =
    alive. *)
 let hidden_chrome (ms : Model.t Signal.signal) : t =
   box ~key:"chrome-hidden" ~display:`none
-    [ rtc_indicator ms; Left_sidebar_view.plugins_toolbar ms ]
+    [ rtc_indicator ms ]
 
 (* cljs right_sidebar.cljs: #right-sidebar.cp__right-sidebar.h-screen
    carries .open/.closed; only renders contents while open. The pane

@@ -42,6 +42,7 @@ type settings_entry
 type surface_kind = Panel
 type surface_descriptor
 type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write
+type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed
 type navigation_target =
   | Navigate_page of identity
   | Navigate_block of identity
@@ -80,6 +81,7 @@ type request =
   | Open_sidebar of navigation_target
   | Get_host_info
   | Register_chrome of chrome_descriptor * callback_id
+  | Subscribe_event of event_kind * callback_id
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list
@@ -103,6 +105,7 @@ type reply =
   | Navigation_accepted
   | Host_info of Json.t
   | Chrome_registered
+  | Event_subscribed
   | Properties of Json.t
   | Mutation_applied
   | Block_created of string
@@ -163,6 +166,7 @@ val query_text : query -> string
 val query_inputs : query -> Json.t array
 val property_ident : string -> (property_ident, error) result
 val property_ident_value : property_ident -> string
+val event_kind_of_string : string -> (event_kind, error) result
 val decode_request : operation:int -> Json.t -> (request, error) result
 val insert_options : Json.t -> (insert_options, error) result
 val insertion_position : insert_options -> insertion_position

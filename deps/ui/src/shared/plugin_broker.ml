@@ -38,6 +38,7 @@ type session = {
   mutable registering : bool;
   mutable commands : (command_descriptor * callback_id) list;
   mutable chrome : (chrome_descriptor * callback_id) list;
+  mutable events : (event_kind * callback_id) list;
   mutable surfaces : (surface_descriptor * Plugin_ui.node option) list;
   mutable settings_schema : settings_entry list;
   mutable settings_values : (string * Json.t) list;
@@ -67,6 +68,10 @@ let surface_change_hook = ref (fun () -> ())
 (* None until the app shell installs its router integration; navigation
    requests then fail closed with Unsupported instead of silently
    resolving without effect. *)
+(* fires after a plugin writes one of its own settings — the host
+   wires it to the settings-changed event fan-out *)
+let settings_event_hook : (unit -> unit) ref = ref (fun () -> ())
+
 let navigation_hook = ref None
 
 (* Host projection: graph identity and user preferences plugins are
@@ -84,7 +89,7 @@ let require_owner t session =
 let open_session broker plugin capabilities =
   { broker; plugin; capabilities; closed = false; invocations = [];
     registering = true; commands = []; chrome = []; surfaces = [];
-    settings_schema = []; settings_values = [] }
+    settings_schema = []; settings_values = []; events = [] }
 
 let session_current t session =
   require_owner t session;
@@ -113,6 +118,10 @@ let surface_tree t session ~key =
 let chrome t session =
   require_owner t session;
   if session.closed || session.registering then [] else List.map fst session.chrome
+
+let events t session =
+  require_owner t session;
+  session.events
 
 let chrome_callback t session ~key =
   require_owner t session;
@@ -170,6 +179,7 @@ let required_capabilities = function
   | Mutate _ -> [Graph_write]
   | Datascript_query _ -> [Graph_read; Db_query]
   | Register_editor_command _ | Register_chrome _ -> [Editor_command]
+  | Subscribe_event _ -> []
   | Allocate_callback _ -> []
   | Register_surface _ -> [Editor_command]
   | Set_ui_tree _ -> [Editor_command]
@@ -219,6 +229,15 @@ let service t invocation request =
         else begin
           session.chrome <- session.chrome @ [descriptor, callback];
           Ok Chrome_registered
+        end in
+      Ui_task.resolve result
+  | Subscribe_event (kind, callback) ->
+      let session = invocation.session in
+      let result =
+        if List.exists (fun (existing, _) -> existing = kind) session.events then Error Invalid_request
+        else begin
+          session.events <- session.events @ [kind, callback];
+          Ok Event_subscribed
         end in
       Ui_task.resolve result
   | Allocate_callback callback ->
@@ -280,6 +299,7 @@ let service t invocation request =
              else begin
                session.settings_values <-
                  (key, value) :: List.remove_assoc key session.settings_values;
+               !settings_event_hook ();
                Ok Setting_updated
              end)
   | Navigate target -> (
@@ -333,7 +353,8 @@ let service t invocation request =
           | Get_editing_context | Get_plugin_info | Register_editor_command _ | Mutate _
           | Allocate_callback _ | Register_surface _ | Set_ui_tree _
           | Register_settings_schema _ | Get_settings | Update_setting _
-          | Navigate _ | Open_sidebar _ | Get_host_info | Register_chrome _ -> assert false
+          | Navigate _ | Open_sidebar _ | Get_host_info | Register_chrome _
+           | Subscribe_event _ -> assert false
 
 let dispatch t session invocation request =
   match check t session invocation with

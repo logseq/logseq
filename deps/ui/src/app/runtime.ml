@@ -100,7 +100,14 @@ let editor_popup_open = ref false
 
 let on_sync = Subs_state.on_sync
 let off_sync = Subs_state.off_sync
-let run_sync_subs = Subs_state.run_sync_subs
+(* data-change advisory for plugin event subscriptions — wired by the
+   host; the empty-affected broadcast is a no-change signal and must not
+   fire *)
+let graph_changed_hook : (unit -> unit) ref = ref (fun () -> ())
+
+let run_sync_subs affected =
+  Subs_state.run_sync_subs affected;
+  if affected <> [] then !graph_changed_hook ()
 
 let current_graph_uuid = Subs_state.current_graph_uuid
 let nav_hash = Subs_state.nav_hash

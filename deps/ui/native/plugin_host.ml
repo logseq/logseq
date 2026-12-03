@@ -233,7 +233,7 @@ let set_plugin_disabled _pid _on = report_unavailable "setDisabled"
 let open_settings_pid : string option ref = ref None
 let pending_dialog_tab : string option ref = ref None
 let hook_app (_ : string) (_ : Js.Json.t) (_ : Js.Json.t) = ()
-let fire_theme_mode_changed (_ : string) = ()
+
 let fire_sidebar_visible_changed (_ : bool) = ()
 let fire_current_graph_changed () = ()
 let simple_commands_of_type (_ : string) : (string * string * string) list = []
@@ -300,6 +300,41 @@ let unload_command_plugin plugin =
       Hashtbl.remove command_plugins plugin.id
   | Some _ | None -> ());
   bump ()
+
+(* global fan-out to every live plugin's subscriptions of the kind.
+   Graph events are rate-limited: tx batches land many times per second
+   while typing, but plugins only need an advisory edge to re-query. *)
+let last_graph_fire = ref 0.
+
+let fire_event kind args =
+  let throttle = kind = Plugin_protocol.Event_graph_changed in
+  let now = Unix.gettimeofday () in
+  if throttle && now -. !last_graph_fire < 0.3 then ()
+  else begin
+    if throttle then last_graph_fire := now;
+    Hashtbl.iter (fun id slot ->
+      match !slot with
+      | Some plugin when Plugin_runner.current plugin.runner -> (
+          match Plugin_protocol.plugin_id id with
+          | Error _ -> ()
+          | Ok pid ->
+              let services, reads, _writes = Plugin_read_services.capture_editor ~id:pid in
+              Plugin_runner.fire_event plugin.runner kind ~args services reads)
+      | Some _ | None -> ()) command_plugins
+  end
+
+let fire_theme_mode_changed mode =
+  fire_event Plugin_protocol.Event_theme_changed
+    (Json.Object ["mode", Json.String mode])
+
+let fire_graph_changed () =
+  fire_event Plugin_protocol.Event_graph_changed (Json.Object [])
+
+let fire_settings_changed () =
+  fire_event Plugin_protocol.Event_settings_changed (Json.Object [])
+
+let () = Plugin_broker.settings_event_hook := fire_settings_changed
+let () = Runtime.graph_changed_hook := fire_graph_changed
 
 let portable_commands () =
   Hashtbl.fold (fun id slot result ->
@@ -396,6 +431,51 @@ let invoke_chrome_toolbar ~id ~key =
   | Ok pid ->
       let services, reads, _writes = Plugin_read_services.capture_editor ~id:pid in
       ignore (invoke_chrome ~id ~key services reads)
+
+(* Single-stroke chord match against shortcut-kind contributions,
+   canonicalized exactly like the host keymap (sorted modifiers, ctrl
+   folded to mod). Returns true when a contribution claimed the chord —
+   callers only consult this on strokes the host keymap left dead, so
+   host bindings always win conflicts. *)
+(* stroke_of emits sorted ctrl-folded mods and semantic key names, so
+   the same canonicalization applies to plugin bindings: ctrl and meta
+   both fold to mod (the host keymap unifies them), and literal keys map
+   to the semantic names strokes carry. *)
+let canonical_key_name = function
+  | "[" -> "open-square-bracket"
+  | "]" -> "close-square-bracket"
+  | " " -> "space"
+  | "arrowleft" -> "left"
+  | "arrowright" -> "right"
+  | "arrowup" -> "up"
+  | "arrowdown" -> "down"
+  | key -> key
+
+let canonical_chord_binding b =
+  let fold ms =
+    List.sort compare
+      (List.map (function "ctrl" | "meta" -> "mod" | m -> m) ms)
+  in
+  match List.rev (String.split_on_char '+' b) with
+  | key :: ms -> String.concat "+" (fold ms @ [ canonical_key_name key ])
+  | [] -> b
+
+let fire_shortcut_chord stroke =
+  let hit =
+    List.find_opt
+      (fun item ->
+        Plugin_protocol.chrome_kind_of item.chrome_descriptor = Plugin_protocol.Chrome_shortcut
+        && (match Plugin_protocol.chrome_binding_of item.chrome_descriptor with
+            | Some binding -> canonical_chord_binding binding = stroke
+            | None -> false))
+      (portable_chrome_items ())
+  in
+  match hit with
+  | None -> false
+  | Some item ->
+      invoke_chrome_toolbar ~id:item.chrome_plugin_id
+        ~key:(Plugin_protocol.chrome_key item.chrome_descriptor);
+      true
 
 type portable_surface = {
   surface_id : string;

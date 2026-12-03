@@ -1250,6 +1250,23 @@ let on_global_key ev =
                       chord_seq := single;
                       chord_ms := now
                     end
+                    else if
+                      (* mod+shift+arrow is text selection while editing —
+                         the editor owns it no matter what a plugin bound *)
+                      not (editing
+                           && List.mem "shift"
+                                (String.split_on_char '+' stroke)
+                           && (String.ends_with ~suffix:"+left" stroke
+                               || String.ends_with ~suffix:"+right" stroke
+                               || String.ends_with ~suffix:"+up" stroke
+                               || String.ends_with ~suffix:"+down" stroke))
+                      && Plugin_host.fire_shortcut_chord stroke then begin
+                      (* a plugin shortcut claimed the dead stroke —
+                         host bindings always win because this only runs
+                         when nothing in the host table matched or armed *)
+                      ev.Ui_services.prevent_default ();
+                      ev.Ui_services.stop_immediate ()
+                    end
               end
         end
 

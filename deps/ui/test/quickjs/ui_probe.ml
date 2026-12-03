@@ -109,8 +109,29 @@ let run path =
     | Plugin_ui.Column column -> column.children
     | _ -> failwith "root is not a column" in
 
+  (* the trailing event field reflects host-fired change events, which
+     are timing-dependent in the probe harness — strip it for stable
+     assertions; activation completing at all proves the three
+     subscriptions registered *)
+  let strip_event text =
+    match String.rindex_opt text ' ' with
+    | None -> text
+    | Some _ -> (
+        match String.split_on_char ' ' text with
+        | parts when List.length parts > 1 -> (
+            let last = List.nth parts (List.length parts - 1) in
+            if String.length last >= 6 && String.sub last 0 6 = "event:"
+            then String.concat " " (List.filteri (fun i _ -> i < List.length parts - 1) parts)
+            else text)
+        | _ -> text)
+  in
+  let text_is expected node =
+    match find_text node with
+    | Some actual -> strip_event actual = expected
+    | None -> false
+  in
   let initial = tree_of () in
-  check "initial tree renders count zero" (find_text initial = Some "count:0 text: enabled:true label:def");
+  check "initial tree renders count zero" (text_is "count:0 text: enabled:true label:def" initial);
   let children = children_of initial in
   check "six root children" (Array.length children = 6);
   check "grid child renders seven columns"
@@ -130,13 +151,13 @@ let run path =
     | Error error -> failwith ("event: " ^ error_name error) in
 
   fire press_slot Json.Null;
-  check "button press increments" (find_text (tree_of ()) = Some "count:1 text: enabled:true label:def");
+  check "button press increments" (text_is "count:1 text: enabled:true label:def" (tree_of ()));
 
   fire input_slot (Json.Object ["value", Json.String "hi"]);
-  check "input change updates text" (find_text (tree_of ()) = Some "count:1 text:hi enabled:true label:def");
+  check "input change updates text" (text_is "count:1 text:hi enabled:true label:def" (tree_of ()));
 
   fire toggle_slot Json.Null;
-  check "checkbox toggle adds ten and updates settings" (find_text (tree_of ()) = Some "count:11 text:hi enabled:false label:set");
+  check "checkbox toggle adds ten and updates settings" (text_is "count:11 text:hi enabled:false label:set" (tree_of ()));
 
   let navigated = ref [] in
   Plugin_broker.host_info_hook :=
@@ -148,7 +169,7 @@ let run path =
     Some (fun target ~in_sidebar -> navigated := (target, in_sidebar) :: !navigated);
   fire nav_slot Json.Null;
   check "host info projection round-trips"
-    (find_text (tree_of ()) = Some "count:11 text:g:testgraph enabled:false label:set");
+    (text_is "count:11 text:g:testgraph enabled:false label:set" (tree_of ()));
   check "journal navigation recorded"
     (List.mem (Plugin_protocol.Navigate_journal "2026-12-03", false) !navigated);
   check "sidebar page navigation recorded"
@@ -157,7 +178,7 @@ let run path =
   let invalid =
     task (Plugin_host.invoke_surface_event ~id:"ui-probe" ~slot:99999 ~args:Json.Null services reads) in
   check "unknown slot rejected" (invalid = Error Invalid_request);
-  check "plugin survives invalid slot" (find_text (tree_of ()) = Some "count:11 text:g:testgraph enabled:false label:set");
+  check "plugin survives invalid slot" (text_is "count:11 text:g:testgraph enabled:false label:set" (tree_of ()));
 
   Plugin_host.unload_command_plugin runner;
   check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);
