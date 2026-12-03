@@ -215,10 +215,11 @@ let lp_menu st =
       in
       Ui_components.menu_surface
         (dropdown_menu_view (Ui_components.dropdown_menu ~key:"lp-menu" ~target:(Menu_at (x, if flip then atop else abot))
+           ~width:240
            ~transition:Ui_components.popover_transition
            ~on_dismiss:(fun _ -> Sidebar_state.close_menu st)
            ~style_class:
-             ("ui__dropdown-menu-content w-60 ls-anchor-cx"
+             ("ui__dropdown-menu-content ls-anchor-cx"
              ^ if flip then " ls-anchor-top" else "")
            items))
 ;;
