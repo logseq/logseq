@@ -34,19 +34,34 @@ external post_message : Js.Json.t -> Js.Json.t -> string -> unit = "postMessage"
 
 let instances : (string, instance) Hashtbl.t = Hashtbl.create 4
 
-(* frame windows keyed by plugin id. Kept out of the instance record on
-   purpose: a cross-origin Window cannot sit inside an OCaml option —
-   melange reads a sentinel property off the object when wrapping it,
-   which the browser blocks cross-origin *)
-let sources : (string, Js.Json.t) Hashtbl.t = Hashtbl.create 4
+(* frame windows by plugin id. A cross-origin WindowProxy can never
+   pass through an OCaml option anywhere — melange's some() reads a
+   sentinel property off any object it wraps, which the browser blocks
+   cross-origin — so windows live in a raw js array indexed by small
+   integer handles; only handles and ids cross the OCaml boundary *)
+let source_windows : Js.Json.t Js.Array.t = [%mel.raw "[]"]
+let source_slots : (string, int) Hashtbl.t = Hashtbl.create 4
+
+let bind_source id (source : Js.Json.t) =
+  match Hashtbl.find_opt source_slots id with
+  | Some slot -> Js.Array.unsafe_set source_windows slot source
+  | None ->
+      let slot = Js.Array.length source_windows in
+      ignore (Js.Array.push ~value:source source_windows);
+      Hashtbl.replace source_slots id slot
+
+let unbind_source id = Hashtbl.remove source_slots id
 
 let envelope fields =
   Json.Object (("ns", Json.String "logseq-plugin") :: fields)
 
 let send instance json =
-  match Hashtbl.find_opt sources instance.id with
+  match Hashtbl.find_opt source_slots instance.id with
   | None -> ()
-  | Some source -> post_message source (Sdk_json.to_js json) "*"
+  | Some slot ->
+      post_message
+        (Js.Array.unsafe_get source_windows slot)
+        (Sdk_json.to_js json) "*"
 
 let send_event instance kind args =
   let name =
@@ -167,7 +182,7 @@ let handle_ready (data : Js.Json.t) (source : Js.Json.t) =
       | Some (Json.String "logseq-plugin"), Some (Json.String "ready"), Some (Json.String id) -> (
           match Hashtbl.find_opt instances id with
           | None -> ()
-          | Some _instance -> Hashtbl.replace sources id source)
+          | Some _instance -> bind_source id source)
       | _ -> ())
   | _ -> ()
 
@@ -201,7 +216,7 @@ let name instance = instance.name
 let detach id =
   match Hashtbl.find_opt instances id with
   | None -> ()
-  | Some _instance -> Hashtbl.remove sources id
+  | Some _instance -> unbind_source id
 
 (* ---------- web wiring ---------- *)
 
