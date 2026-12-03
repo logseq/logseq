@@ -1949,6 +1949,13 @@ All Graphs matches master by updating the local actions on a cloud graph row
 when the local copy is added or removed. A mounted macOS host probe verified
 both transitions while the cloud refresh returned HTTP 503.
 
+### Current graph icon in the native switcher
+
+The switcher button shows a cloud icon when the current graph appears in the
+account's cloud graph list, matching master. A mounted macOS host probe
+verified that the icon updates when the list arrives, when switching between
+cloud and local graphs, and when signing out clears the list.
+
 ## 4. Not live-tested
 
 | Surface | Coverage boundary |

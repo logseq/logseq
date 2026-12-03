@@ -991,6 +991,12 @@ let current_graph_context_menu st repo ~x ~y : t =
 (* cljs repo/graphs-selector: icon + graph display name + selector chevron *)
 let graphs_selector st (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
+  let remote_graphs = Graphs_ops.remote_graphs_signal ctx in
+  let graph_icon (m : Model.t) graphs =
+    let remote = List.exists (fun (graph : Graphs_ops.remote_graph) ->
+      m.repo = Some (Graph.full_graph_name graph.name)) graphs in
+    Icons.name_ref (if remote then "cloud" else "topology-star")
+  in
   let context_target = Signal.state ctx.ui_scheduler None in
   let open_context_menu (pointer : P.pointer_detail) =
     let m = Runtime.model () in
@@ -1051,7 +1057,8 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
                           [ Ui_components.with_props
                               [ Ui_components.Prop.margin_right 0
                               ; Ui_components.Prop.opacity 0.7 ]
-                              (icon_ "topology-star") ])
+                              (icon ~name:(reactive graph_icon ms remote_graphs)
+                                 ~point_size:16 ~style_class:"ui__icon" []) ])
                   ; Ui_components.with_props
                       [ Ui_components.Prop.overflow `hidden
                       ; Ui_components.Prop.padding_left 4
