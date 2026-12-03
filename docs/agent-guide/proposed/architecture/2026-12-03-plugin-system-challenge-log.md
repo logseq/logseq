@@ -322,3 +322,30 @@ Lesson: every new wire-visible identifier namespace (surface keys, chrome
 keys, plugin ids) needs an explicit composition rule at every join point —
 the type system does not distinguish them (all plain strings), and three
 independent bugs in one feature all came from confusing them.
+
+## The escaped activation drain — a missing `await` cost hours (2026-12-04)
+
+After merging the bullet-threading branch the ui probe began failing
+deterministically with "surface has no tree": activation completed
+(`invoke end (ok)`) yet zero tree pushes ever reached the broker.
+Multi-hour bisect across the C stub, the wire protocol, the broker and
+the SDK — every single-file revert failed to fix it, and the one apparent
+success (reverting the stub) was noise from a machine contaminated with
+81 zombie db-worker processes. The actual cause was none of those files:
+the *probe plugin itself* had lost the `await` on its `UI.panel(...)`
+registration during a backup/restore cycle, so the surface registration
+and subsequent tree pushes escaped the activation drain — the drain
+finished, the activation context closed, and the late work either never
+reached the host or arrived orphaned. Everything downstream of that was
+silent: no error at the point of the escape, no log when the orphaned
+push was dropped, and `invoke end (ok)` reported health.
+
+Lessons: (1) this is the second time a missing `await` in async view
+code produced a silent activation failure — the SDK/host boundary needs
+to fail loudly when plugin work escapes the drain, because the current
+silence turns a one-line bug into a cross-layer ghost hunt; (2) a bisect
+whose individual reverts all "fail to fix" usually means the culprit
+lives in the one file you keep restoring verbatim from the same backup;
+(3) environmental contamination (zombie daemons holding graph locks)
+invalidates every concurrent experiment — clean the machine before
+bisecting, not after.
