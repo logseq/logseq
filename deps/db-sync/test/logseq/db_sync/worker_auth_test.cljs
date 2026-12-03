@@ -64,13 +64,12 @@
            (-> (p/with-redefs [authorization/verify-jwt
                                (fn [_token _env]
                                  (p/rejected (ex-info "jwks" {})))]
-                 (auth/auth-claims request #js {}))
-               (p/then (fn [_]
-                         (is false "expected rejection when jwks fetch fails")
-                         (done)))
-               (p/catch (fn [error]
-                          (is (= "jwks" (ex-message error)))
-                          (done)))))))
+                 (.then (js/Promise.resolve (auth/auth-claims request #js {}))
+                        (fn [_]
+                          (is false "expected rejection when jwks fetch fails"))
+                        (fn [error]
+                          (is (= "jwks" (ex-message error))))))
+               (p/then (fn [_] (js/queueMicrotask done)))))))
 
 (deftest auth-claims-jwks-error-falls-back-to-unsafe-claims-when-enabled-test
   (async done
