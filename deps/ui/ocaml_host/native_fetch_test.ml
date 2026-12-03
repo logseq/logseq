@@ -18,6 +18,19 @@ let test_native_zip_entry_limit () =
       check "Oversized ZIP entry is rejected before decoding"
         (reason = "Compressed ZIP entry exceeds the 200 MiB limit")
 
+let test_graph_zip_entry_checksum () =
+  Native_embed.with_entry_lock (fun () ->
+    let path = "assets/note.txt" in
+    let zip = Zip.build [path, "note"] in
+    let entry = List.hd (Zip.entries zip) in
+    check "Restore intact ZIP attachment"
+      (await (Importer.zip_entry_data zip entry) = Ok "note");
+    let damaged = Bytes.of_string zip in
+    Bytes.set damaged (entry.e_offset + 30 + String.length path) 'N';
+    match await (Importer.zip_entry_data (Bytes.to_string damaged) entry) with
+    | Error _ -> ()
+    | Ok _ -> check "Reject corrupted ZIP attachment of the same size" false)
+
 let with_server ?(requests=1) respond run =
   let socket=Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
   Unix.bind socket (Unix.ADDR_INET (Unix.inet_addr_loopback,0));Unix.listen socket 4;
@@ -1277,6 +1290,7 @@ let () =
   test_publish_password_retry ();
   test_remote_graph_encryption_default ();
   test_native_zip_entry_limit ();
+  test_graph_zip_entry_checksum ();
   test_remote_graph_cache_after_failed_refresh ();
   test_all_graphs_follows_auth_session ();
   test_all_graphs_refresh_button ();

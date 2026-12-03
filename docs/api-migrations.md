@@ -972,3 +972,7 @@ and web services reject entries whose decoded size differs from that value.
 The desktop service limits each compressed entry to 200 MiB after
 decompression. An oversized database entry fails the restore. An oversized
 attachment is reported as skipped.
+
+Graph restores verify each entry's CRC-32 before writing its contents. A
+checksum mismatch in `db.sqlite` fails the restore. A mismatch in an
+attachment is reported as skipped.

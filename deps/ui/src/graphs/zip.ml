@@ -117,6 +117,7 @@ type zip_entry =
   ; e_method : int
   ; e_csize : int
   ; e_size : int
+  ; e_crc : int32
   ; e_offset : int (* offset of the local file header *)
   }
 
@@ -170,6 +171,7 @@ let entries s : zip_entry list =
           in
           let e =
             { e_method = rd_u16 s (p + 10)
+            ; e_crc = rd_u32 s (p + 16)
             ; e_csize = rd_i32 s (p + 20)
             ; e_size = rd_i32 s (p + 24)
             ; e_offset = rd_i32 s (p + 42)
@@ -184,11 +186,12 @@ let entries s : zip_entry list =
 
 (* compressed payload of an entry — seek its local header and skip the
    name/extra fields, then take e_csize bytes *)
-let raw_data s (e : zip_entry) =
+let raw_data s (e : zip_entry) : string option =
   let p = e.e_offset in
-  if is_sig s p 3 4 then
+  let size = String.length s in
+  if p >= 0 && p <= size - 30 && is_sig s p 3 4 then
     let start = p + 30 + rd_u16 s (p + 26) + rd_u16 s (p + 28) in
-    if start + e.e_csize <= String.length s then
-      String.sub s start e.e_csize
-    else ""
-  else ""
+    if e.e_csize >= 0 && e.e_csize <= size - start then
+      Some (String.sub s start e.e_csize)
+    else None
+  else None

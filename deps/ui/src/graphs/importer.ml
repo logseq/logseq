@@ -429,13 +429,19 @@ let named_zip_asset (entry : Zip.zip_entry) =
   else None
 
 let zip_entry_data buf (e : Zip.zip_entry) : string Js.Promise.t =
-  let raw = Zip.raw_data buf e in
-  if e.Zip.e_method = 0 then Js.Promise.resolve raw
-  else if e.Zip.e_method = 8 then
-    promise_of (Ui_services.files_inflate_raw ~expected_size:e.e_size raw)
-  else
-    Js.Promise.reject
-      (Failure ("unsupported zip method " ^ string_of_int e.Zip.e_method))
+  let* data =
+    match Zip.raw_data buf e with
+    | None -> Js.Promise.reject (Failure "Invalid ZIP entry payload")
+    | Some raw ->
+        (match e.e_method with
+         | 0 when String.length raw = e.e_size -> Js.Promise.resolve raw
+         | 0 -> Js.Promise.reject (Failure "Unexpected stored ZIP entry size")
+         | 8 -> promise_of (Ui_services.files_inflate_raw ~expected_size:e.e_size raw)
+         | method_ ->
+             Js.Promise.reject (Failure ("unsupported zip method " ^ string_of_int method_)))
+  in
+  if Zip.crc32 data = e.e_crc then Js.Promise.resolve data
+  else Js.Promise.reject (Failure "ZIP entry checksum mismatch")
 
 let rec copy_zip_assets repo buf assets copied failed =
   match assets with
