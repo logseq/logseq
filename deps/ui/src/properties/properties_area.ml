@@ -1055,7 +1055,7 @@ let bidi_area (p : Model.page) : t =
    property" button (no .ls-properties-area) *)
 let compact_page_area ~tag_dialog ~scope ~uuid ~db_id ~title ~is_tag : t =
  Lui_elements.scoped (fun context ->
-  let key = (if tag_dialog then "tag-dialog:" else "sb:") ^ uuid in
+  let key = (if tag_dialog then "tag-dialog:" else "sb:") ^ scope ^ ":" ^ uuid in
   let st =
     S.area_state context ~key ~fetch:(fun publish ->
         let* wire =
