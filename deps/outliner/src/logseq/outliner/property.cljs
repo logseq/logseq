@@ -836,6 +836,16 @@
        (when (seq txs)
          (ldb/transact! conn txs {:outliner-op :batch-set-property}))))))
 
+(defn- property-value-empty-placeholder?
+  [value]
+  (= :logseq.property/empty-placeholder (:db/ident value)))
+
+(defn- suppress-default-with-empty-placeholder?
+  "Class-declared properties stay on the node. Retracting them would make the
+   class default visible again, so keep empty-placeholder as the cleared value."
+  [db block property-id]
+  (block-classes-provide-property? db block property-id))
+
 (defn remove-block-property!
   [conn eid property-id]
   (throw-error-if-read-only-property property-id)
@@ -846,33 +856,35 @@
     (when-not (contains? #{:logseq.property.class/extends :logseq.property/status} property-id)
       (validate-batch-deletion-of-property [block] property-id))
     (when block
-      (cond
-        (= :logseq.property/empty-placeholder (:db/ident (get block property-id)))
-        nil
+      (let [value (get block property-id)
+            default-value (:logseq.property/default-value property)
+            suppress-default? (suppress-default-with-empty-placeholder? @conn block property-id)]
+        (cond
+          (and suppress-default?
+               (or (property-value-empty-placeholder? value)
+                   (and default-value (= default-value value))))
+          (when-not (property-value-empty-placeholder? value)
+            (ldb/transact! conn
+                           [{:db/id (:db/id block)
+                             property-id :logseq.property/empty-placeholder}]
+                           tx-meta))
 
-        (= :logseq.property/status property-id)
-        (remove-status! conn [eid] {} tx-meta)
+          (= :logseq.property/status property-id)
+          (remove-status! conn [eid] {} tx-meta)
 
-        (and (:logseq.property/default-value property)
-             (= (:logseq.property/default-value property) (get block property-id)))
-        (ldb/transact! conn
-                       [{:db/id (:db/id block)
-                         property-id :logseq.property/empty-placeholder}]
-                       tx-meta)
+          (and (ldb/class? block) (= property-id :logseq.property.class/extends))
+          (ldb/transact! conn
+                         [[:db/retract (:db/id block) :logseq.property.class/extends]
+                          [:db/add (:db/id block) :logseq.property.class/extends :logseq.class/Root]]
+                         tx-meta)
 
-        (and (ldb/class? block) (= property-id :logseq.property.class/extends))
-        (ldb/transact! conn
-                       [[:db/retract (:db/id block) :logseq.property.class/extends]
-                        [:db/add (:db/id block) :logseq.property.class/extends :logseq.class/Root]]
-                       tx-meta)
+          (contains? db-property/db-attribute-properties property-id)
+          (ldb/transact! conn
+                         [[:db/retract (:db/id block) property-id]]
+                         tx-meta)
 
-        (contains? db-property/db-attribute-properties property-id)
-        (ldb/transact! conn
-                       [[:db/retract (:db/id block) property-id]]
-                       tx-meta)
-
-        :else
-        (batch-remove-property! conn [eid] property-id)))))
+          :else
+          (batch-remove-property! conn [eid] property-id))))))
 
 (defn- set-block-db-attribute!
   [conn block property property-id raw-v tx-v]
