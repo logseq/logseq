@@ -3023,7 +3023,22 @@ let test_export_basic_graph_with_convert_all_tags () =
     (ignored_count "ignored-properties" import_state) "";
   eq "No ignored assets" 0
     (ignored_count "ignored-assets" import_state) "";
-  eq "Ignore .edn for now" 1 (ignored_count "ignored-files" import_state) "";
+  let ignored_files = ignored_entries "ignored-files" import_state in
+  let hidden_paths =
+    List.filter_map
+      (fun entry ->
+        match ignored_reason entry, List.assoc_opt (Keyword "path") entry with
+        | Some "hidden", Some (String path) -> Some path
+        | _ -> None)
+      ignored_files
+    |> List.sort String.compare
+  in
+  Alcotest.(check (list string)) "Report files excluded by the graph configuration"
+    [ "ignored/about.org"; "ignored/icon-page.md" ] hidden_paths;
+  eq "Report the unsupported EDN file" 1
+    (List.length (List.filter
+      (fun entry -> ignored_reason entry = Some "unsupported-file-format")
+      ignored_files)) "";
   (* 2 zotero pdf are external files so not counted here *)
   eq "Imported assets" 7 (List.length !assets) "";
   (* testing "logseq files" *)

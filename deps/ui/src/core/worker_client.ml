@@ -160,6 +160,9 @@ let memory_open repo transit =
 let memory_invoke name args =
   publishing_invoke (load_publishing_api "lui-shims/publishing-db") name args
 
+external finally : 'a Js.Promise.t -> ((unit -> unit)[@mel.uncurry]) -> 'a Js.Promise.t
+  = "finally" [@@mel.send]
+
 (* Desktop graph workers are bound to a graph. The scan uses the in-memory
    endpoint from a short-lived worker even when the graph list is empty. *)
 let invoke_desktop invoke name args =
@@ -174,12 +177,11 @@ let invoke_desktop invoke name args =
     let request =
       Comlink.remote_invoke (Comlink.wrap worker) name (Transit.to_string (Wire.Array args))
     in
-    (let* result = Js.Promise.race [| request; failure |] in
-     Comlink.worker_terminate worker;
-     Js.Promise.resolve (Transit.of_string result))
-    |> Js.Promise.catch (fun error ->
-           Comlink.worker_terminate worker;
-           Js.Promise.reject error)
+    let* result =
+      finally (Js.Promise.race [| request; failure |])
+        (fun () -> Comlink.worker_terminate worker)
+    in
+    Js.Promise.resolve (Transit.of_string result)
 
 let create () =
   if Ui_services.env_publishing () then
