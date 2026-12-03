@@ -12,4 +12,6 @@ let register () =
   Webview_host.register_builtin ~id:"logseq-excalidraw" ~name:"Excalidraw"
     ~entry:"plugins/excalidraw/index.html" capabilities;
   Webview_host.register_builtin ~id:"logseq-tldraw" ~name:"tldraw"
-    ~entry:"plugins/tldraw/index.html" capabilities
+    ~entry:"plugins/tldraw/index.html" capabilities;
+  Plugins_view.webview_section_hook := Some Webview_launcher.section;
+  Page.webview_view_hook := Some Webview_view.view

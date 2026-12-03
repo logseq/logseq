@@ -10,6 +10,11 @@
 open Promise_ext
 open Lui_elements
 
+(* webview islands are web/Electron-only — the native build compiles this
+   file but not the webview modules, so the launcher registers itself
+   through this hook instead of a compile-time dependency *)
+let webview_section_hook : (key:string -> t) option ref = ref None
+
 let t = I18n.t
 
 (* cljs marketplace search: fuzzy title match + description substring;
@@ -644,7 +649,9 @@ let installed_panel ~key ~search ~cat ~search_st ~cat_st =
   column ~key ~style_class:"cp__plugins-installed" ~gap:8
     [ control_tabs ~key:(key ^ "-tabs") ~search_st ~cat_st
         ~nums:(Some (n_plugins, n_themes)) []
-    ; Webview_launcher.section ~key:(key ^ "-webview")
+    ; (match !webview_section_hook with
+       | Some section -> section ~key:(key ^ "-webview")
+       | None -> box ~key:(key ^ "-webview-none") [])
     ; portable_section ~key:(key ^ "-portable")
     ; list_wrap ~key:(key ^ "-list") (List.map installed_card plugins)
     ]
