@@ -202,7 +202,9 @@ and decode_kind budget depth kind obj =
         (match decode_children budget depth obj with
          | Error error -> Error error
          | Ok children ->
-             let columns = (match List.assoc_opt "columns" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
+             let columns = (match List.assoc_opt "columns" obj with
+               | Some (Json.Number n) when Float.floor n = n -> int_of_float n
+               | _ -> 0) in
              if columns < 1 || columns > 24 then Error (Invalid_field "columns")
              else
                let gap = (match List.assoc_opt "gap" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
