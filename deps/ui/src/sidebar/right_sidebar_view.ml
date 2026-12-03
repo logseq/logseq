@@ -832,7 +832,7 @@ let sidebar_item ?search st idx (it : Sidebar_state.item) =
         "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)" ]
     (column ~key:("item-" ^ it.key) ~corner_radius:6 ~margin_bottom:8
     ~min_height:(if it.collapsed then 32 else 100)
-    ~background:"var(--lx-gray-02, var(--color-level-1))"
+    ~background:"var(--ls-sidebar-panel-background, var(--lx-gray-02, var(--color-level-1)))"
     ~style_class:
       ("sidebar-item content color-level item-type-"
        ^ it.kind
