@@ -9,6 +9,8 @@ html[data-theme=light] {
   --accent-foreground: var(--rx-gray-02-hsl);
   --input: var(--rx-gray-05-hsl);
   --secondary: 240 4.8% 95.9%;
+  /* Native equivalent of brightness(0.8) on the hovered glyph. */
+  --ls-sidebar-panel-icon-hover-foreground: #0c1222;
   --kbd-glow-top: transparent;
   --kbd-glow-bottom: rgba(0, 0, 0, 0.10);
 }
@@ -23,6 +25,9 @@ html[data-theme=dark] {
   --card-foreground: 0 0% 95%;
   --secondary: 0 0% 20%;
   --secondary-foreground: 0 0% 98%;
+  /* Native equivalents of brightness(0.8) outside the glyph hover area. */
+  --ls-sidebar-panel-action-foreground: #656565;
+  --ls-sidebar-panel-action-hover-foreground: #c8c8c8;
   --border: 0 0% 16%;
   --muted: 0 0% 15%;
   --popover: 0 0% 7%;
