@@ -925,6 +925,32 @@ let text_flow_ops t ctx id (rect:Lui_scene.rect) fg =
           let own,_=Lui_paint.paint_own ctx store node state (Lui_store.kind store node) rect style 1. in
           own @ List.concat_map paint (Lui_store.child_ids store node) in
         paint range.range_node) (flow_node_rects t layout range)) body.flow_objects in
+    let decorations=List.concat_map (fun range ->
+      if not range.range_visible
+         || range.range_projection.flow_lo=range.range_projection.flow_hi then [] else
+      match Lui_store.string_prop store range.range_node "text-decoration" with
+      | None -> []
+      | Some deco ->
+        let fg=Lui_paint.text_fg ctx store range.range_node in
+        List.concat_map (fun (r:Lui_text.rect) ->
+          let x=rect.x+.r.rx*.scale and y=rect.y+.r.ry*.scale in
+          let width=r.rw*.scale and height=r.rh*.scale in
+          let fill line_y =
+            Lui_scene.Fill
+              { frect=Lui_scene.rect x line_y width 2.;
+                fradii=(0.,0.,0.,0.); fcontinuous=false; fcolor=fg;
+                fpaint=Lui_scene.Solid; fcolor2=fg; fgradient=(0.,0.,0.,0.);
+                fborder=(0.,0.,0.,0.); fborder_color=Lui_scene.color 0 0 0 0;
+                fdashed=false; fwide=0; fopacity=1. }
+          in
+          String.split_on_char ' ' deco
+          |> List.filter_map (fun token ->
+            match String.trim token with
+            | "underline" -> Some (fill (y+.height-.2.))
+            | "line-through" -> Some (fill (y+.height*.0.55))
+            | "overline" -> Some (fill y)
+            | _ -> None))
+          (flow_node_rects t layout range)) body.flow_ranges in
     let first=List.length scene.glyphs in
     Array.iter (fun (line:Lui_text.line_layout) ->
       let baseline = Float.round (rect.y +. line.ll_baseline *. scale) in
@@ -936,7 +962,8 @@ let text_flow_ops t ctx id (rect:Lui_scene.rect) fg =
     let last=List.length scene.glyphs in
     if first=last then backgrounds @ objects else backgrounds @ objects @
       [Glyphs {gstart=first;gend=last;gpaint=Solid;gcolor=fg;gcolor2=fg;
-        ggradient=(0.,0.,0.,0.);gwide2=0;gopacity=1.}]) (shaped_flow_in_rect t id rect)
+        ggradient=(0.,0.,0.,0.);gwide2=0;gopacity=1.}] @ decorations)
+      (shaped_flow_in_rect t id rect)
 
 let text_ops ?ink_at t id r fg s =
   let scene = t.scene () in
