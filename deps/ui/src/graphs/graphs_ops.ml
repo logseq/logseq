@@ -96,7 +96,8 @@ type remote_graph =
   ; uuid : string
   ; e2ee : bool
   ; role : string
-  ; ready : bool }
+  ; ready : bool
+  ; created_at : float option }
 
 let remote_cache : (unit ref * remote_graph list) option ref = ref None
 let remote_views : remote_graph list option Signal.state list ref = ref []
@@ -212,7 +213,8 @@ let list_remote_graphs () =
                  let role =
                    Option.value (Wire.map_get_string g "role") ~default:"" in
                  let ready = Wire.get g "graph-ready-for-use?" <> Some (Wire.Bool false) in
-                 Some {name; uuid = id; e2ee; role; ready}
+                 let created_at = Option.bind (Wire.get g "created-at") Graphs_meta.timestamp_value in
+                 Some {name; uuid = id; e2ee; role; ready; created_at}
              | _ -> None)
            entries in
        set_remote_graphs graphs;

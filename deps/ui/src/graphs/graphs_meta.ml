@@ -25,16 +25,30 @@ let field repo name =
   | Some (_, Wire.Map fields) -> Wire.map_get (Wire.Map fields) name
   | _ -> None
 
-let timestamp repo name =
-  match field repo name with
-  | Some (Wire.Int n) -> Some (float_of_int n)
-  | Some (Wire.Int64 n) -> Some (Int64.to_float n)
-  | Some (Wire.Float f) -> Some f
-  | Some (Wire.Date_ms n) -> Some (Int64.to_float n)
+let timestamp_value = function
+  | Wire.Int n -> Some (float_of_int n)
+  | Wire.Int64 n | Wire.Date_ms n -> Some (Int64.to_float n)
+  | Wire.Float f -> Some f
   | _ -> None
+
+let timestamp repo name = Option.bind (field repo name) timestamp_value
 
 let last_seen repo = timestamp repo "last-seen-at"
 let created_at repo = timestamp repo "created-at"
+
+let activity_dates () =
+  let entries = read () in
+  let dates = Hashtbl.create (List.length entries) in
+  List.iter (function
+    | (Wire.String repo | Wire.Keyword repo), fields when not (Hashtbl.mem dates repo) ->
+        let timestamp key = Option.bind (Wire.map_get fields key) timestamp_value in
+        let date = match timestamp "last-seen-at" with
+          | Some _ as last_seen -> last_seen
+          | None -> timestamp "created-at"
+        in
+        Hashtbl.add dates repo date
+    | _ -> ()) entries;
+  dates
 
 (* merge fields into repo's entry (creates the entry when missing) *)
 let upsert repo fields =

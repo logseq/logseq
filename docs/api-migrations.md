@@ -52,6 +52,13 @@ launch. Local graph startup can finish while that request is pending. For
 example, opening All Graphs during startup uses the pending request for the
 current account.
 
+## All Graphs cloud dates
+
+Owned and shared cloud graphs in All Graphs display and sort by the local
+last-opened date, local creation date, or the Sync server's creation date, in
+that order of precedence. For example, an undownloaded shared graph displays
+its cloud creation date and sorts newest first within Shared graphs.
+
 ## All Graphs upload action availability
 
 All Graphs updates the local upload action when the login session or current
