@@ -310,42 +310,33 @@ let settings_body = members_view ~in_settings:true
    account has one avatar. *)
 let widget (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
-  let model_sig =
-    Logseq_el.own ctx
-      (Signal.map (fun (m : Model.t) -> (m.repo, m.rtc)) ms)
-  in
-  let vis_sig =
-    Logseq_el.own ctx
-      (Signal.map
-         (fun ((repo : string option), (r : Model.rtc option)) ->
-           Rtc_flows.refresh_db_rtc_uuid repo;
-           Rtc_flows.logged_in () && Rtc_flows.rtc_group ()
-           && repo <> None
-           && (!Rtc_flows.db_rtc_uuid <> None || r <> None))
-         model_sig)
-  in
-  (fragment
-     [ if_ ~test:(Logseq_el.own ctx (Signal.map not vis_sig))
-         (box ~key:"collab-off" ~display:`none [])
-     ; if_ ~test:vis_sig
-         (row ~key:"collab" ~gap:4 ~cross:`center
-            [ Ui_components.icon_button ~variant:`ghost ~key:"collab-btn" ~size:`icon
-                ~style_class:"ui__button as-ghost"
-                ~icon:(`app "user-plus")
-                ~label:"rtc collaborators"
-                ~on_press:(fun _ ->
-                  Dialogs_state.open_ "rtc-collaborators")
-                []
-            ; keyed
-                ~source:
-                  (reactive (fun (_, r) ->
-                     match r with
-                     | Some (r : Model.rtc) ->
-                         Rtc_flows.online_collaborators r.rtc_online_users
-                     | None -> [])
-                     model_sig)
-                ~key:(fun (u : Model.rtc_user) -> u.ru_uuid)
-                ~cmp:Stdlib.compare
-                ~mount:(avatar_of ms)
-            ])
-     ]))
+  let auth = Rtc_flows.auth_signal ctx in
+  let resolved_repo = Rtc_flows.resolved_rtc_repo_signal ctx in
+  reactive
+    ~equal:(fun (a, auth_a, resolved_a) (b, auth_b, resolved_b) ->
+      a.Model.repo = b.Model.repo
+      && Option.is_some a.Model.rtc = Option.is_some b.Model.rtc
+      && auth_a = auth_b && resolved_a = resolved_b)
+    (fun model _ resolved ->
+      Rtc_flows.refresh_db_rtc_uuid model.Model.repo;
+      if Rtc_flows.logged_in () && Rtc_flows.rtc_group ()
+         && model.Model.repo <> None
+         && (resolved = model.Model.repo || model.Model.rtc <> None)
+      then row ~key:"collab" ~gap:4 ~cross:`center
+       [ Ui_components.icon_button ~variant:`ghost ~key:"collab-btn" ~size:`icon
+           ~style_class:"ui__button as-ghost"
+           ~icon:(`app "user-plus")
+           ~label:"rtc collaborators"
+           ~on_press:(fun _ -> Dialogs_state.open_ "rtc-collaborators")
+           []
+       ; keyed
+           ~source:(reactive (fun (model : Model.t) ->
+             match model.rtc with
+             | Some r -> Rtc_flows.online_collaborators r.rtc_online_users
+             | None -> []) ms)
+           ~key:(fun (u : Model.rtc_user) -> u.ru_uuid)
+           ~cmp:Stdlib.compare
+           ~mount:(avatar_of ms)
+       ]
+      else box ~key:"collab-off" ~display:`none [])
+    ms auth resolved_repo)

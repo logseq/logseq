@@ -526,6 +526,7 @@ let upload repo =
         failwith "The graph selected for upload is no longer open";
       let* _ = Rtc_ops.sync_app_state (Some repo) in
       let* _ = Rtc_ops.set_sync_config () in
+      let session = Rtc_flows.graph_session () in
       let* w =
         Runtime.invoke1 "thread-api/db-sync-upload-graph" (Wire.String repo)
       in
@@ -535,6 +536,12 @@ let upload repo =
         Js.Promise.resolve ()
       end
       else begin
+        if (Runtime.model ()).Model.repo = Some repo
+           && Option.equal ( == ) session (Rtc_flows.graph_session ())
+        then
+          (match Wire.map_get_string w "graph-id" with
+           | Some uuid when uuid <> "" -> Rtc_flows.remember_uploaded_graph ~repo ~uuid
+           | _ -> ());
         let* _ = list_remote_graphs () in
         Rtc_ops.start repo;
         !on_repos_changed ();
