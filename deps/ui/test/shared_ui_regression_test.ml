@@ -5788,6 +5788,11 @@ let run_views ~registry ~profile ~finish =
   check "An explicit nil custom view suppresses default results"
     (content rows = `Scalar [scalar]
      && content ((Wire.kw "view", Wire.Nil) :: rows) = `Custom Wire.Nil);
+  let scalar_content rows = content [Wire.kw "rows", Wire.Array rows] in
+  let visible_rows = [Wire.String "nil"; Wire.Bool false; Wire.Int 0] in
+  check "Default scalar results skip nil rows and keep nil-only results blank"
+    (scalar_content (Wire.Nil :: visible_rows) = `Scalar visible_rows
+     && scalar_content [Wire.Nil] = `Scalar []);
   check "Loading, blank and failed queries do not display the settled empty state"
     (Views_view.query_content_key {empty_query with loading=true}=`Loading
      && Views_view.query_content_key {empty_query with qsrc=""}=`Blank

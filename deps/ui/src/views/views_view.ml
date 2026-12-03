@@ -239,7 +239,8 @@ let query_content_key (s : V.vstate) =
       | Some message, _ -> `Error message
       | None, Some view -> `Custom view
       | None, None ->
-          if s.V.query_scalar_rows <> [] then `Scalar s.V.query_scalar_rows
+          if s.V.query_scalar_rows <> [] then
+            `Scalar (List.filter (function W.Nil -> false | _ -> true) s.V.query_scalar_rows)
           else if plain_text || s.V.query_rows <> [] || (s.V.loading && s.V.data <> Wr.VEmpty) then `Table
           else if s.V.loading then `Loading
           else `Empty
@@ -253,6 +254,7 @@ let query_content inst (s : V.vstate) : t =
     column ~min_width:0 ~gap:0 (hiccup_els inst view)
   | `Error error ->
     Views_table.error_el ~title:(I.t "query/error") ~content:error
+  | `Scalar [] -> D.nothing
   | `Scalar rows ->
     list
       (List.map
