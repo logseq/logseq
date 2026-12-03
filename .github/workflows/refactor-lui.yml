@@ -247,6 +247,11 @@ jobs:
         working-directory: deps/ui
         run: node _build/default/test/ui_test/test/test_main.js
 
+      - name: Run Linux X11 input smoke
+        run: |
+          sudo apt-get install -y --no-install-recommends xdotool x11-utils
+          xvfb-run -a -s '-screen 0 1600x1000x24' node --test ocaml-e2e/smoke/linux-x11.cjs
+
       - name: dune runtest (deps/ui)
         working-directory: deps/ui
         env:

@@ -58,6 +58,20 @@ let assert_editing_text_eventually (d : E2e_driver.t) expected =
   in
   loop 20
 
+
+let assert_right_sidebar_eventually (d : E2e_driver.t) expected =
+  let rec loop n =
+    let* actual = d.right_sidebar_open () in
+    if actual = expected then Js.Promise.resolve ()
+    else if n <= 0 then (
+      Fest.deep_equal actual expected Fest.expect;
+      Js.Promise.resolve ())
+    else
+      let* () = d.wait_ms 100. in
+      loop (n - 1)
+  in
+  loop 20
+
 let insert_edit_and_readback (d : E2e_driver.t) =
   fresh_page d (fun () ->
       let* () = d.new_blocks [ "alpha" ] in
@@ -166,4 +180,13 @@ let search_opens_created_page (d : E2e_driver.t) =
       let* () = d.search_open page_name in
       let* landed = d.current_page_name () in
       Fest.deep_equal landed page_name Fest.expect;
+      Js.Promise.resolve ())
+
+let right_sidebar_toggles_open_state (d : E2e_driver.t) =
+  fresh_page d (fun () ->
+      let* () = assert_right_sidebar_eventually d false in
+      let* () = d.toggle_right_sidebar () in
+      let* () = assert_right_sidebar_eventually d true in
+      let* () = d.toggle_right_sidebar () in
+      let* () = assert_right_sidebar_eventually d false in
       Js.Promise.resolve ())

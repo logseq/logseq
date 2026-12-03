@@ -287,6 +287,11 @@ let of_fixture fixture =
       let* () = click_id result in
       let* _ = await_page title in
       Js.Promise.resolve ())
+  ; toggle_right_sidebar =
+      (fun () -> click "identifier" (Json.string "rs-toggle"))
+  ; right_sidebar_open = (fun () ->
+      let* snapshot = state () in
+      Js.Promise.resolve (bool snapshot "rightSidebarOpen"))
   ; clipboard_write = Native_fixture.write_clipboard fixture
   ; wait_ms = (fun ms ->
       let* () = Native_fixture.delay ms in

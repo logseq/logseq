@@ -27,6 +27,8 @@ type t =
   ; undo : unit -> unit Js.Promise.t
   ; redo : unit -> unit Js.Promise.t
   ; search_open : string -> unit Js.Promise.t
+  ; toggle_right_sidebar : unit -> unit Js.Promise.t
+  ; right_sidebar_open : unit -> bool Js.Promise.t
   ; clipboard_write : string -> unit Js.Promise.t
   ; wait_ms : float -> unit Js.Promise.t
   }
