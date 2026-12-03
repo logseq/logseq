@@ -43,6 +43,8 @@ type t =
   | Help_toggle
   | Rtc_state of Model.rtc (* rtc-sync-state broadcast *)
   | Rtc_state_clear (* a graph's sync is (re)starting — hide stale state *)
+  | Search_index_notice of string
+    (* explicit user rebuild — repo whose completion should toast *)
   | Search_index_progress of Model.index_progress_event
     (* worker remoteInvoke — header widget *)
   | Search_index_hide of string * string
@@ -90,6 +92,7 @@ let tag (a : t) : string =
   | Help_toggle -> "help-toggle"
   | Rtc_state _ -> "rtc-state"
   | Rtc_state_clear -> "rtc-state-clear"
+  | Search_index_notice _ -> "search-index-notice"
   | Search_index_progress _ -> "search-index-progress"
   | Search_index_hide _ -> "search-index-hide"
   | Rtc_flow_flags _ -> "rtc-flow-flags"

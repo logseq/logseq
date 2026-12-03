@@ -99,6 +99,8 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
         Option.bind (Runtime.model ()).Model.route_page
           (fun p -> p.Model.page_journal_day))
   ; invoke = (fun name args -> task_of (Runtime.invoke name args))
+  ; search_index_notice =
+      (fun repo -> Runtime.send (Action.Search_index_notice repo))
   ; mark_nav = Runtime.mark_nav
   ; nav_hash = Runtime.nav_hash
   ; on_page_loaded = Runtime.on_page_loaded

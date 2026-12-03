@@ -245,6 +245,9 @@ let update (model : t) (action : Action.t) : t =
   | Help_toggle -> { model with help_open = not model.help_open }
   | Rtc_state rtc -> { model with rtc = Some rtc }
   | Rtc_state_clear -> { model with rtc = None }
+  | Search_index_notice repo ->
+      let ib = model.index_build in
+      { model with index_build = { ib with ib_notify_repo = Some repo } }
   | Search_index_progress ev ->
       (* cljs persist_db/browser.cljs thread-api/search-index-build-progress:
          :running shows + tracks, :completed shows at 100% (the event
@@ -281,6 +284,9 @@ let update (model : t) (action : Action.t) : t =
                    ib_visible = true
                  ; ib_running = ev.ip_status = "running"
                  ; ib_progress = max 0 (min 100 ev.ip_progress)
+                 ; ib_notify_repo =
+                     (if ev.ip_status = "completed" then None
+                      else keep.ib_notify_repo)
                  }
              }
          | _ -> model)
