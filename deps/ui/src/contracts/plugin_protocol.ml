@@ -303,6 +303,7 @@ let settings_entry value =
 
 let settings_key entry = entry.settings_key
 let settings_title entry = entry.settings_title
+let settings_type_of entry = entry.settings_type
 let settings_default entry = entry.settings_default
 
 let valid_setting_value entry value =

@@ -533,6 +533,67 @@ let installed_card (pl : Js.Json.t) =
 
 (* ---------- panels ---------- *)
 
+(* portable plugins: one card per running instance with a schema-driven
+   settings editor. Writes go through the same broker path the plugin's
+   own Settings.set uses, so validation and the settings-changed event
+   are identical *)
+let portable_setting_control ~id entry value : t =
+  let open Plugin_protocol in
+  let key = settings_key entry in
+  let title = settings_title entry in
+  let write json = ignore (Plugin_host.write_portable_setting ~id key json) in
+  match settings_type_of entry with
+  | Settings_boolean ->
+      let checked = match value with Json.Bool b -> b | _ -> false in
+      Ui_components.checkbox ~key:("psb-" ^ key) ~label:title ~checked
+        ~on_toggle:(fun next -> write (Json.Bool next)) []
+  | Settings_enum choices ->
+      row ~key:("pse-" ^ key) ~gap:4 ~cross:`center
+        (text ~key:"l" ~value:title ~font_size:"0.875rem" []
+         :: List.map (fun choice ->
+              let current = match value with Json.String s -> s = choice | _ -> false in
+              Ui_components.button ~key:("c-" ^ choice) ~text:choice ~size:`sm
+                ~variant:(if current then `primary else `ghost)
+                ~on_press:(fun () -> write (Json.String choice)) [])
+            choices)
+  | Settings_string | Settings_number ->
+      let current = match value with
+        | Json.String s -> s
+        | Json.Number n -> Printf.sprintf "%g" n
+        | _ -> "" in
+      row ~key:("pss-" ^ key) ~gap:6 ~cross:`center
+        [ text ~key:"l" ~value:title ~font_size:"0.875rem" []
+        ; Ui_components.input ~key:"i" ~text:current
+            ~on_input:(fun text_value ->
+              match settings_type_of entry with
+              | Settings_number -> (
+                  match float_of_string_opt text_value with
+                  | Some n -> write (Json.Number n)
+                  | None -> ())
+              | _ -> write (Json.String text_value))
+            [] ]
+
+let portable_plugin_card ~key info : t =
+  let id = info.Plugin_host.info_id in
+  column ~key ~style_class:"cp__plugins-portable-card" ~gap:6 ~padding:8
+    ([ text ~key:"name" ~value:id ~font_weight:600 ~font_size:"0.875rem" [] ]
+     @ List.map (fun (entry, value) ->
+         portable_setting_control ~id entry value)
+       info.Plugin_host.info_settings)
+
+let portable_section ~key : t =
+  reactive
+    (fun _dirty ->
+      match Plugin_host.portable_plugin_infos () with
+      | [] -> spacer ~key:(key ^ "-none") []
+      | infos ->
+          column ~key:(key ^ "-list") ~gap:8
+            (text ~key:"pp-h" ~value:(t "nav/plugins") ~font_weight:700 []
+             :: List.mapi (fun i info ->
+                  portable_plugin_card ~key:("pp-" ^ string_of_int i) info)
+                infos))
+    (Plugin_host.dirty_value (Signal.scheduler ()))
+
 let installed_panel ~key ~search ~cat ~search_st ~cat_st =
   let plugins =
     Js.Dict.values Plugin_host.installed
@@ -572,6 +633,7 @@ let installed_panel ~key ~search ~cat ~search_st ~cat_st =
   column ~key ~style_class:"cp__plugins-installed" ~gap:8
     [ control_tabs ~key:(key ^ "-tabs") ~search_st ~cat_st
         ~nums:(Some (n_plugins, n_themes)) []
+    ; portable_section ~key:(key ^ "-portable")
     ; list_wrap ~key:(key ^ "-list") (List.map installed_card plugins)
     ]
 

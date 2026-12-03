@@ -118,7 +118,9 @@ let rec render_signaled dispatch tree_s path node =
         ?font_size ?font_weight:style.weight ?foreground:style.color ?font_family
         []
   | Button { label; primary; _ } ->
-      button
+      (* design-system buttons, not bare primitives: plugin chrome must
+         be indistinguishable from host chrome in both themes *)
+      Ui_components.button
         ~text:(reactive (fun tree -> match at_path tree path with
           | Some (Button button) -> button.label | _ -> label) tree_s)
         ~variant:(if primary then `primary else `default)
@@ -126,7 +128,7 @@ let rec render_signaled dispatch tree_s path node =
           fire (function Button button -> Some button.on_press | _ -> None) Json.Null)
         []
   | Text_input { value; placeholder; on_submit; _ } ->
-      input
+      Ui_components.input
         ~text:(reactive (fun tree -> match at_path tree path with
           | Some (Text_input input) -> input.value | _ -> value) tree_s)
         ~placeholder:(reactive (fun tree -> match at_path tree path with
@@ -141,7 +143,7 @@ let rec render_signaled dispatch tree_s path node =
           | None -> None)
         []
   | Checkbox { checked; label; _ } ->
-      checkbox
+      Ui_components.checkbox
         ~label
         ~checked:(reactive (fun tree -> match at_path tree path with
           | Some (Checkbox checkbox) -> checkbox.checked | _ -> checked) tree_s)
@@ -186,19 +188,19 @@ let render dispatch node =
         text ~value:content ?font_size ?font_weight:style.weight
           ?foreground:style.color ?font_family []
     | Button { label; on_press; primary } ->
-        button ~text:label
+        Ui_components.button ~text:label
           ~variant:(if primary then `primary else `default)
           ~on_press:(fun () -> dispatch ~slot:on_press ~args:Json.Null)
           []
     | Text_input { value; placeholder; on_change; on_submit } ->
-        input ~text:value ~placeholder
+        Ui_components.input ~text:value ~placeholder
           ~on_input:(fun value -> dispatch ~slot:on_change ~args:(json_string "value" value))
           ?on_submit:(match on_submit with
             | Some slot -> Some (fun () -> dispatch ~slot ~args:Json.Null)
             | None -> None)
           []
     | Checkbox { checked; label; on_toggle } ->
-        checkbox ~label ~checked
+        Ui_components.checkbox ~label ~checked
           ~on_toggle:(fun checked -> dispatch ~slot:on_toggle ~args:(json_bool "checked" checked))
           []
     | Link { label; url_target } -> link ~url:url_target ~text:label []
