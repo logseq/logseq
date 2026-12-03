@@ -46,12 +46,27 @@ function observe(child) {
 
 async function stop(running, { group = false } = {}) {
   if (!running?.child.pid) return;
+  function signalChild(name) {
+    try {
+      if (!running.status) running.child.kill(name);
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+    }
+  }
   function signal(name) {
     try {
       if (group) process.kill(-running.child.pid, name);
-      else if (!running.status) running.child.kill(name);
+      else signalChild(name);
     } catch (error) {
-      if (error.code !== 'ESRCH') throw error;
+      if (error.code === 'ESRCH') return;
+      // macOS can report EPERM for killpg while the group leader is in the
+      // middle of exiting. The child handle still knows whether the leader is
+      // alive, so try it directly before treating teardown as failed.
+      if (error.code === 'EPERM' && group) {
+        signalChild(name);
+        return;
+      }
+      throw error;
     }
   }
   signal('SIGTERM');
@@ -59,7 +74,10 @@ async function stop(running, { group = false } = {}) {
   // The worker can outlive its host. Keep the final signal scoped to the
   // detached process group created by this fixture.
   if (group || !running.status) signal('SIGKILL');
-  await running.done;
+  await Promise.race([running.done, delay(2000, undefined, { ref: false })]);
+  if (!running.status) {
+    throw new Error(`Native process ${running.child.pid} did not exit during fixture cleanup`);
+  }
 }
 
 async function waitFor(description, deadlineMs, read) {

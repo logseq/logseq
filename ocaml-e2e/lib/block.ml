@@ -167,20 +167,22 @@ let save_block env text =
             in
             Js.Promise.resolve Util.editor_q_first)
   in
-  (* the resolved textarea can die between the mount check and the click —
+  (* the resolved textarea can die between the mount check and the focus —
      re-resolve from live editing state and retry instead of failing on a
-     stale selector *)
+     stale selector. Focus the element directly: LUI renders editable text
+     above the textarea, so a coordinate click can hit the rendered line
+     instead of the editing surface. *)
   let rec click_fill tries =
     let* editor_q = resolve_editor () in
     if tries <= 1 then
-      let* () = Pw.click env editor_q in
+      let* () = Playwright.focus (Pw.q env editor_q) in
       Js.Promise.resolve editor_q
     else
       let* clicked =
         Js.Promise.catch
           (fun _ -> Js.Promise.resolve false)
           (Js.Promise.then_ (fun () -> Js.Promise.resolve true)
-             (Pw.click env editor_q))
+             (Playwright.focus (Pw.q env editor_q)))
       in
       if clicked then Js.Promise.resolve editor_q
       else click_fill (tries - 1)
@@ -189,10 +191,17 @@ let save_block env text =
   let* () = Pw.fill env editor_q text in
   (* a remount mid-fill can drop the text into the dying editor —
      verify the value and refill (bounded) *)
+  (* LUI keeps the committed edit in the app editor buffer; the textarea
+     DOM value itself can stay empty. Read the same live editing buffer the
+     app saves instead of asserting a DOM implementation detail. *)
   let read_value () =
     Js.Promise.catch
       (fun _ -> Js.Promise.resolve "<gone>")
-      (Pw.input_value env editor_q)
+      (Js.Promise.then_
+         (fun value ->
+            Js.Promise.resolve
+              (Option.value ~default:"" (Js.Json.decodeString value)))
+         (Api.ls_api_call env "editor.getEditingBlockContent" [||]))
   in
   let rec verify_fill n =
     let* v = read_value () in
