@@ -2343,8 +2343,12 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
         match state.keyboard_scroll_focus with
         | None -> None
         | Some focus_at_press
-          when key = Lui_window.Input.Space && focused <> 0 && focused <> focus_at_press ->
-            (* Space can activate a control that gained focus after the PDF click. *)
+          when key = Lui_window.Input.Space && focused <> 0
+               && (focused <> focus_at_press
+                   || (not mods.shift && Lui_store.kind store focused = "toggle-button"
+                       && Option.exists Pdf.is_toolbar_action_identifier
+                            (Lui_store.string_prop store focused "accessibility-identifier"))) ->
+            (* Drawing an annotation can leave its mode toggle focused. *)
             None
         | Some _ when Option.is_some state.drag -> Some ()
         | Some _ ->
