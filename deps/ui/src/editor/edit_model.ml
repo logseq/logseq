@@ -729,10 +729,11 @@ let move ?(keep_end_row = false) m d ~extend =
 
 let select ?(upstream = false) m ~anchor ~focus =
   let caret = snap_ref m (clamp_caret m.units m.source focus) ~forward:(focus > anchor) in
+  (* The caller knows the hit row even when the line table is still pending. *)
   { m with
     anchor = Some (snap_ref m (clamp_caret m.units m.source anchor) ~forward:(anchor > focus))
   ; caret
-  ; caret_upstream = upstream && caret = focus && shared_line_end caret m.lines
+  ; caret_upstream = upstream && caret = focus
   ; vertical_goal_x = None
   }
 

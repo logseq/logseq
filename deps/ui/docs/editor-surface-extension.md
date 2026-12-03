@@ -88,9 +88,10 @@ text-input/IME/measurement channel bound to one block editor:
   against the rendered `.ed-r` elements)
 - **events** → OCaml: `key {key, mods, repeat}`, `insert {text}`,
   `delete {kind: backward|forward|word|line}`, `composition {state,
-  text, range}`, `focus`/`blur`, `pointer {offset}` (hit-tested text
-  position for click-to-place-caret and drag-select), `dblclick {offset}`
-  for source-word selection
+  text, range}`, `focus`/`blur`, `pointer {offset, extend?, upstream?}`
+  for click-to-place-caret and drag-select, and `dblclick {offset}` for
+  source-word selection. Windows sends `upstream: true` for a hit at the
+  preceding row's end when two rows share a soft-wrap offset.
 - **commands** OCaml → host: `set-input-focus`, `caret-rect {offset} →
   {x, y, h}`, `selection-rects {first, last} → rects` and
   `line-ranges`/`offset-at {x, y}` — implemented per

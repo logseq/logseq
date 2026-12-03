@@ -215,7 +215,7 @@ let test_shape_gated ~env () =
   let ids0 = List.sort compare (cls_ids h "ed-r") in
   let count0 = DM.node_count (tree h) in
   (* caret into the first plain run, then type *)
-  send h (In (E.Pointer (1, false)));
+  send h (In (E.Pointer { offset = 1; extend = false; upstream = false }));
   send h (In (E.Insert "x"));
   let ids1 = List.sort compare (cls_ids h "ed-r") in
   eqi "node count stable on inner edit" count0
@@ -228,7 +228,7 @@ let test_shape_gated ~env () =
    | None -> check "runs prop republished" false);
   (* caret into the **b** construct reveals the delimiters — same nodes,
      only style-class changes *)
-  send h (In (E.Pointer (5, false)));
+  send h (In (E.Pointer { offset = 5; extend = false; upstream = false }));
   let delims =
     List.filter
       (fun (n : DM.node) ->
@@ -248,7 +248,7 @@ let test_shape_gated ~env () =
   check "frag ids stable through reveal"
     (ids0 = List.sort compare (cls_ids h "ed-r"));
   (* moving the caret back out hides them again *)
-  send h (In (E.Pointer (0, false)));
+  send h (In (E.Pointer { offset = 0; extend = false; upstream = false }));
   check "delims hidden again"
     (List.for_all
        (fun (n : DM.node) ->
@@ -359,8 +359,8 @@ let test_input_mapping () =
   check "routed order"
     (!routed = [ "menu:paste"; "merge"; "indent"; "split" ]);
   (* pointer extend preserves the anchor *)
-  let ms = h m (E.Pointer (0, false)) in
-  let ms = h ms (E.Pointer (2, true)) in
+  let ms = h m (E.Pointer { offset = 0; extend = false; upstream = false }) in
+  let ms = h ms (E.Pointer { offset = 2; extend = true; upstream = false }) in
   check "pointer extend" (ms.M.anchor = Some 0 && ms.M.caret = 2);
   (* composition cancel leaves the buffer *)
   let mc = h m (E.Composition (E.Comp_start, "")) in

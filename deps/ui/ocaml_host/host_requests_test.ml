@@ -13678,6 +13678,42 @@ let () = with_test_entry (fun () ->
         | (_,last)::((first,_)::_ as rest) -> last<=first && disjoint rest
         | _ -> true in
       expect "Wrapped source line ranges must not overlap at hidden delimiters" (disjoint ranges);
+      if Sys.win32 && scale = 1. && width = 338. then begin
+        let source = String.concat " " (List.init 30 (fun _ -> "alphabet")) in
+        let model_state = Option.get !model_cell in
+        Signal.set model_state (Edit_model.create ~units:Edit_model.Bytes source);
+        ignore (Lui_app.flush app); ignore (Lui_host.repaint h);
+        let ctx = Option.get (Host_requests.ed_ctx env "rich-editor-flow") in
+        let surface = Option.get (env.text_flow ctx.groups.(0).group_node) in
+        let lines = surface.surface_layout.lay_lines in
+        let edge = lines.(0).ll_line.stop in
+        check "The pointer fixture must have a shared soft-wrap offset"
+          (edge > 0 && edge = lines.(1).ll_line.start);
+        let tail_x, tail_y, height = Host_requests.caret_rect ~upstream:true env ctx edge in
+        let head_x, head_y, _ = Host_requests.caret_rect env ctx edge in
+        let tail = ctx.ox +. tail_x +. 2., ctx.oy +. tail_y +. height /. 2. in
+        let head = ctx.ox +. head_x -. 2., ctx.oy +. head_y +. height /. 2. in
+        let editor = Option.get (Lui_store.parent store ctx.sink) in
+        let pointer = Host_requests.editor_pointer () in
+        let dispatch input =
+          let actions = Option.get (Host_requests.handle_editor_pointer env pointer ~path:[editor] input) in
+          List.iter (function
+            | Lui_window.Dispatch event -> ignore (Lui_app.dispatch_event app event)
+            | Lui_window.Focus_changed _ -> ()
+            | _ -> failwith "Unexpected editor pointer action") actions;
+          ignore (Lui_app.flush app); ignore (Lui_host.repaint h) in
+        let check_hit label expected_y =
+          let model = Signal.sample (Signal.value model_state) in
+          let _, y, _ = Host_requests.model_caret_rect env ctx model.Edit_model.caret in
+          check label (model.caret = edge && abs_float (y -. expected_y) < 0.01) in
+        let x, y = tail in
+        dispatch (Lui_window.Input.Button_down (x,y,Left,1,Lui_window.Input.mods_none));
+        check_hit "Clicking the soft-wrap tail must keep the caret on its row" tail_y;
+        let x, y = head in
+        dispatch (Lui_window.Input.Move (x,y));
+        check_hit "Dragging to the next row at the same offset must move the caret there" head_y;
+        dispatch (Lui_window.Input.Button_up (x,y,Left,Lui_window.Input.mods_none))
+      end;
       List.iter (fun source ->
         let ending=String.length source in
         let model=Edit_model.select (Edit_model.create ~units:Edit_model.Bytes source)
@@ -16704,7 +16740,8 @@ let () = with_test_entry (fun () ->
     Editor_keys.apply_input click_uuid (Edit_input.Insert "Q");
     check "Input behind a pending vertical move is held before a click"
       ((Option.get (S.editing ())).S.buffer = click_source);
-    Editor_keys.apply_input click_uuid (Edit_input.Pointer (1, false));
+    Editor_keys.apply_input click_uuid
+      (Edit_input.Pointer { offset = 1; extend = false; upstream = false });
     Editor_keys.apply_input click_uuid (Edit_input.Insert "Z");
     for _ = 1 to 5 do
       Unix.sleepf 0.02;

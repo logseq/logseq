@@ -136,6 +136,7 @@ let schema =
     ; Lui_extension.event "blur" []
     ; Lui_extension.event "pointer"
         [ Lui_extension.event_field "offset" Lui_extension.IntScalar true
+        ; Lui_extension.event_field "upstream" Lui_extension.BoolScalar false
         ; Lui_extension.event_field "extend" Lui_extension.BoolScalar
             false
         ]
