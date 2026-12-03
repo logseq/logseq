@@ -25,7 +25,7 @@ jobs:
       - name: Resolve APT package revisions
         id: apt-packages
         run: |
-          packages="pkg-config patchelf libsqlite3-dev libffi-dev libgmp-dev libpango1.0-dev libcairo2-dev libfontconfig1-dev fontconfig fonts-noto-cjk libjpeg-dev libpng-dev liblcms2-dev libwebp-dev libgdk-pixbuf-2.0-0 libheif1 libheif-plugin-libde265 libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev xvfb xauth libwayland-dev wayland-protocols libasound2-dev libpulse-dev libudev-dev"
+          packages="pkg-config patchelf libsqlite3-dev libffi-dev libgmp-dev libpango1.0-dev libcairo2-dev libfontconfig1-dev fontconfig fonts-noto-cjk libjpeg-dev libpng-dev liblcms2-dev libwebp-dev libgdk-pixbuf-2.0-0 libheif1 libheif-plugin-libde265 libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev xvfb xauth xclip libwayland-dev wayland-protocols libasound2-dev libpulse-dev libudev-dev"
           printf '%s\n' $packages > "$RUNNER_TEMP/apt-packages"
           sudo apt-get update
           fingerprint=$(sudo apt-get --print-uris -y install $packages | sort | shasum -a 256 | awk '{print $1}')
@@ -265,9 +265,9 @@ jobs:
       - name: CSS build
         run: pnpm gulp:build
 
-      - name: Build ocaml-e2e shared runner
+      - name: Build ocaml-e2e shared runners
         working-directory: ocaml-e2e
-        run: opam exec -- dune build
+        run: opam exec -- dune build @test/test_node @native/test_native
 
       - name: Install Playwright browser
         run: pnpm exec playwright install --with-deps chromium
@@ -285,6 +285,10 @@ jobs:
       - name: Run shared web editor lane
         working-directory: ocaml-e2e
         run: node --test _build/default/test/test_node/test/test_shared_editor_basic.js
+
+      - name: Run shared Linux native editor lane
+        working-directory: ocaml-e2e
+        run: xvfb-run -a -s '-screen 0 1440x1000x24' node --test _build/default/native/test_native/native/test_shared_editor_native.js
 
       - name: Check bundled image runtimes
         run: |
