@@ -523,10 +523,16 @@ let cm_host inst : Lui_elements.t =
            Ui_services.dom_subscribe_document_event ~scope:ctx.Lui_ui.ui_scope
              ~capture:true "keydown" (fun ev ->
                match ev.Ui_services.key, ev.Ui_services.target with
-               | Some "Escape", Some target
-                 when target.Ui_services.id () = editor_id ->
-                   ev.Ui_services.prevent_default ();
-                   ev.Ui_services.stop_propagation ();
+               | Some "Escape", target ->
+                   (* Native unfocuses the textarea before the shared DOM
+                      keydown runs, so the event target may already have
+                      moved. This scoped listener only exists while the
+                      editor is mounted; flushing its own pending save is
+                      safe even when Escape is routed elsewhere. *)
+                   if Option.exists (fun target -> target.Ui_services.id () = editor_id) target then begin
+                     ev.Ui_services.prevent_default ();
+                     ev.Ui_services.stop_propagation ()
+                   end;
                    flush_save ()
                | _ -> ());
            Ui_components.with_props
