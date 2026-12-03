@@ -15,13 +15,33 @@ app and the experimental native desktop host.
    New operations should be added only when a real shared scenario needs
    them.
 3. **Platform adapters** implement the contract. `lib/e2e_driver_web.ml`
-   adapts the existing Playwright infrastructure. The native adapter will
-   use the host's explicit test-control endpoint once that lands; a small
-   real-input smoke lane remains separate and is not the primary native
-   corpus.
+   adapts the existing Playwright infrastructure. The Linux adapter in
+   `native/e2e_driver_native.ml` uses the SDL host's opt-in protocol v1.
 4. **Lane tests** (`test/test_shared_*.ml`) bind scenarios to a concrete
    adapter. A scenario file should be runnable unchanged by web and native
    lanes.
+
+## Run the Linux native editor lane
+
+Build the [native SDL host and DB worker](../../deps/ui/ocaml_host/README.md)
+first. The lane uses Node.js, Xvfb, xauth, and xclip. From the repository root:
+
+```sh
+opam exec -- dune build --root ocaml-e2e @native/test_native
+xvfb-run -a -s '-screen 0 1440x1000x24' node --test \
+  ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
+```
+
+Set `LOGSEQ_NATIVE_HOST_BIN` or `LOGSEQ_DB_WORKER_BIN` to use binaries from
+another build directory. The fixture starts a separate host and worker with
+a fresh graph and UI state for each scenario. Run it on a private display
+because the paste scenario owns the X11 clipboard via xclip and sends Ctrl+V
+through the host's SDL input path.
+
+The native lane binds the four enabled shared editor cases in
+`native/test_shared_editor_native.ml`. The adapter waits for host quiescence
+after input and polls semantic state when it needs a worker result, such as
+a newly opened page or a saved block title.
 
 ## Rules
 

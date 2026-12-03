@@ -1,0 +1,7 @@
+(melange.emit
+ (target test_native)
+ (alias test_native)
+ (module_systems commonjs)
+ (runtime_deps native_runtime.cjs)
+ (libraries logseq_e2e melange-fest melange.js)
+ (preprocess (pps melange.ppx)))
