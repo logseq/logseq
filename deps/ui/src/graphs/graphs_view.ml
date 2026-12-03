@@ -173,16 +173,18 @@ let remote_row ms (({name; uuid; e2ee; role; ready; _} : Graphs_ops.remote_graph
               ~desc:(I18n.t "graph/leave-confirm-desc")
               ~on_confirm:(fun () ->
                 ignore
-                  (let* ok = Collaborators.leave_graph ~uuid in
-                   if ok then begin
-                     if !Rtc_flows.db_rtc_uuid = Some uuid then Rtc_ops.stop ();
-                     Toast.success (I18n.t "graph/left");
-                     refresh_remote ()
-                   end
-                   else begin
-                     Toast.error (I18n.t "graph/leave-error");
-                     Js.Promise.resolve ()
-                   end)) ()) ]
+                  (Graphs_ops.run_remote_removal
+                    ~remove:(fun () -> Collaborators.leave_graph ~uuid)
+                    ~on_result:(fun ok ->
+                      if ok then begin
+                        if !Rtc_flows.db_rtc_uuid = Some uuid then Rtc_ops.stop ();
+                        Toast.success (I18n.t "graph/left");
+                        refresh_remote ()
+                      end
+                      else begin
+                        Toast.error (I18n.t "graph/leave-error");
+                        Js.Promise.resolve ()
+                      end))) ()) ]
     else []
   in
   let items local =
