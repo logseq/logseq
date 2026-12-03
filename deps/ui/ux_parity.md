@@ -1713,6 +1713,19 @@ from the right edge and with Enter, dismiss with Escape and preserve
 Recent navigation. The native theme generator emits identical output
 with the added CSS rule.
 
+### Page action glyph placement in Favorites and Recent (macOS)
+
+The original padded native view box mapped the Tabler dots to 13.5px
+in the 18px icon slot. After the Web alignment above, the macOS page
+action uses a 12px viewport with its center 1px left and 1px down from
+the center of that slot. The override affects only the native sidebar
+action icon.
+
+At 1280 × 960 and 1×, the pressed glyph's center of coverage in classic
+light moved from (10.01, 4.00) to (9.00, 5.00) in a row-relative 20×11px
+crop. Chromium master measures (8.87, 4.96) and current Chromium Web
+measures (8.84, 5.00).
+
 ### Page action hover visibility in Favorites and Recent (Web)
 
 In freshly opened Chromium pages, moving the pointer from the page

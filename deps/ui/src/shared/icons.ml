@@ -338,10 +338,10 @@ let help_list_marker_icon : Lui_elements.icon = `app help_list_marker_name
    overrides cross the app-icons channel, preserving their precedence
    without expanding and duplicating the complete bundled table. *)
 let app_icon_svgs ?(ext = []) () : (string * string) list =
-  (* Web scales this button to 75%. Pad the viewport around the canonical
-     paths to scale only the native glyph inside its 32px hit target. *)
+  (* Map the 24-unit dots to 12px in the centered 18px native icon slot.
+     The asymmetric padding places them at the Web offset within the row. *)
   let sidebar_page_actions =
-    svg_of_children ~view_box:"-4 -4 32 32" ~size:24. sidebar_page_actions_name
+    svg_of_children ~view_box:"-4 -8 36 36" ~size:24. sidebar_page_actions_name
       (Icon_tabler_data.tabler_children "dots")
   in
   let help_list_marker =
