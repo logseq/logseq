@@ -1267,7 +1267,7 @@ let can_split_optimistically uuid =
 
 let split_at_cursor uuid =
   match (S.editing (), S.find uuid) with
-  | Some e, Some b when e.uuid = uuid && not (awaiting_insert ()) ->
+  | Some e, Some b when e.uuid = uuid ->
       let parent = lazy (S.find_parent uuid) in
       let perf = Sys.getenv_opt "LOGSEQ_PERF" <> None in
       let t_last = ref (if perf then Ui_services.time_now () else 0.) in
