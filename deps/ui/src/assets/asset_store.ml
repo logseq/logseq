@@ -180,18 +180,25 @@ let backup_entries ~repo =
       in
       if not exists then Js.Promise.resolve []
       else
-        let* names = pfs_readdir p dir in
-        let* files = Js.Promise.all (Array.map (fun name ->
-            let path = asset_path repo name in
-            let* stat = pfs_stat p path in
-            if stat##type_ <> "file" then Js.Promise.resolve None
-            else
-              let* data = pfs_read p path in
-              let payload = String.init (Js.Typed_array.Uint8Array.length data)
-                  (fun i -> Char.chr (Js.Typed_array.Uint8Array.unsafe_get data i)) in
-              Js.Promise.resolve (Some ("assets/" ^ name, payload))) names)
+        (* recursive walk: plugin asset files can live in subdirectories
+           (whiteboards/x.excalidraw) and must be included in backups *)
+        let rec collect rel =
+          let full = if rel = "" then dir else asset_path repo rel in
+          let* names = pfs_readdir p full in
+          let* entries = Js.Promise.all (Array.map (fun name ->
+              let child_rel = if rel = "" then name else rel ^ "/" ^ name in
+              let* stat = pfs_stat p (asset_path repo child_rel) in
+              if stat##type_ = "file" then
+                let* data = pfs_read p (asset_path repo child_rel) in
+                let payload = String.init (Js.Typed_array.Uint8Array.length data)
+                    (fun i -> Char.chr (Js.Typed_array.Uint8Array.unsafe_get data i)) in
+                Js.Promise.resolve ["assets/" ^ child_rel, payload]
+              else if stat##type_ = "directory" then collect child_rel
+              else Js.Promise.resolve []) names)
+          in
+          Js.Promise.resolve (List.concat (Array.to_list entries))
         in
-        Js.Promise.resolve (List.filter_map Fun.id (Array.to_list files))
+        collect ""
 
 (* (repo,name) -> object URL, cached so re-renders reuse it; revoked in
    delete_asset *)
