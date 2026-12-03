@@ -241,8 +241,7 @@ let vertical ?(by_paragraph = false) ~conduit ~extend m d =
           let anchor = if extend then Option.value m.anchor ~default:m.caret else off in
           (* A hit at the target row's trailing edge can share the next row's start. *)
           let upstream =
-            Sys.win32 && Sys.backend_type = Sys.Native
-            && (match row with Some (_, hi) -> off = hi | None -> false)
+            match row with Some (_, hi) -> off = hi | None -> false
           in
           Edit_model.set_vertical_goal
             (Edit_model.select ~upstream m ~anchor ~focus:off) goal_x
