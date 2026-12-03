@@ -4095,6 +4095,18 @@ let () =
   in
   let emit_dom_event e =
     match (Sdl.Event.value e).kind with
+    | Sdl.Event.Mouse_button_down button
+      when (match Input.button_of_sdl button.button with
+            | Input.Other n -> n = 4 || n = 5
+            | _ -> false) ->
+      (* Mouse X1/X2 navigation buttons: browsers route them to history
+         back/forward without emitting click events. Post a dedicated
+         platform event instead of a synthetic keyboard event — a
+         key event would be captured as a real Cmd+[ / Cmd+] keystroke
+         by keymap shortcut recording. The press is consumed so no DOM
+         button event fires. *)
+      let name = if Input.button_of_sdl button.button = Input.Other 4 then "nav-back" else "nav-forward" in
+      Native_embed.platform_event (Printf.sprintf "%s\n{}" name)
     | Sdl.Event.Mouse_button_down button ->
       on_dom_button_down ~x:(window_to_layout button.x) ~y:(window_to_layout button.y)
         ~btn:(Input.button_of_sdl button.button) ~clicks:button.clicks
