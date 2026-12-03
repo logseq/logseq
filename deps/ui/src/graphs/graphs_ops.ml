@@ -370,7 +370,15 @@ let remember_open repo =
 let delete_remote_http uuid =
   (let* fetch = Rtc_ops.authenticated_fetch () in
    let* response = fetch ~method_:Fetch.Delete (Rtc_ops.http_base () ^ "/graphs/" ^ uuid) in
-   Js.Promise.resolve (Fetch.Response.ok response))
+   if not (Fetch.Response.ok response) then Js.Promise.resolve false
+   else
+     let* json = Fetch.Response.json response in
+     match Js.Json.classify json with
+     | Js.Json.JSONObject fields ->
+         let graph_id = Option.bind (Js.Dict.get fields "graph-id") Js.Json.decodeString in
+         let deleted = Option.bind (Js.Dict.get fields "deleted") Js.Json.decodeBoolean in
+         Js.Promise.resolve (graph_id = Some uuid && deleted = Some true)
+     | _ -> Js.Promise.resolve false)
   |> Js.Promise.catch (fun error ->
          Ui_services.log_error ("remote graph delete failed", error);
          Js.Promise.resolve false)
