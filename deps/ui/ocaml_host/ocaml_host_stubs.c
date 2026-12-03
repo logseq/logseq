@@ -4548,12 +4548,12 @@ static void logseq_media_configure_video_audio(void *pipeline, void *element,
   void *filter = logseq_gst.gst_bin_get_by_name(pipeline, "logseq-video-audio-filter");
   if (!filter) return;
   /* After a flushing seek, Pulse's clock can be ahead of its ring buffer.
-     Feed it a continuous PCM timeline instead of slaving its clock to the
-     video's system clock. Keep the sink's usual preroll. */
+     Feed it a continuous PCM timeline while video uses the system clock.
+     Let the video sink handle preroll when a seek lands past the audio. */
   void *timeline = logseq_gst.gst_bin_get_by_name(filter, "pulse-timeline");
   if (timeline) {
     if (logseq_media_route_audio_filter(filter, timeline))
-      logseq_gst.g_object_set(element, "sync", 0, NULL);
+      logseq_gst.g_object_set(element, "sync", 0, "async", 0, NULL);
     logseq_gst.gst_object_unref(timeline);
   }
   logseq_gst.gst_object_unref(filter);
