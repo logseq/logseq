@@ -93,40 +93,51 @@ let rename_page env old_name new_name =
   let* () = Block.save_block env new_name in
   Keyboard.esc env
 
-let rec set_tag_extends env ?(retry_count = 20) extends =
-  Pw.catch_timeout
-    (let* () = Util.wait_timeout env 500. in
-     let* () =
-       Pw.click_l
-         (Ls_locator.filter env ".property-value" ~has_text:"root tag")
-     in
-     let option_selector parent_tag =
-       Printf.sprintf ".ui__dropdown-menu-content a.menu-link:has-text('%s')"
-         parent_tag
-     in
-     let rec click_each = function
-       | [] -> Js.Promise.resolve ()
-       | tag :: rest ->
-           let* () = Pw.click env (option_selector tag) in
-           click_each rest
-     in
-     let* () = click_each extends in
-     if List.mem "Root Tag" extends then Js.Promise.resolve ()
-     else Pw.click env (option_selector "Root Tag"))
-    (fun () ->
-      if retry_count <= 0 then
-        Js.Promise.reject (Failure "parent-tag not found")
-      else
-        let* () = Keyboard.esc env in
-        set_tag_extends env ~retry_count:(retry_count - 1) extends)
+let set_tag_extends env ?(retry_count = 20) extends =
+  let* page_name = get_page_name env in
+  let rec add_each = function
+    | [] -> Js.Promise.resolve ()
+    | tag :: rest ->
+        let rec attempt n =
+          Js.Promise.catch
+            (fun e ->
+              if n <= 0 then Playwright.throw_error e
+              else
+                let* () = Util.wait_timeout env 250. in
+                attempt (n - 1))
+            (Api.ls_api_call env "editor.addTagExtends"
+               [| Api.str page_name; Api.str tag |])
+        in
+        let* _ = attempt retry_count in
+        add_each rest
+  in
+  add_each extends
 
 let convert_to_tag ?(extends = []) env page_name =
   let* () = goto_page env page_name in
-  let* () = Pw.click_right env "div[data-testid='page title']" in
-  let* () =
-    Pw.click_l
-      (Ls_locator.filter env "div[role='menuitem']" ~has_text:"convert to tag")
+  let item =
+    Ls_locator.filter env "[role='menuitem']" ~has_text:"convert to tag"
   in
+  (* Page tag metadata can load after the title row. If the first context
+     menu opens before the page is known to be an internal Page, the item is
+     absent until the menu is reopened, so retry the whole right-click flow. *)
+  let rec open_item attempts =
+    let* () = Pw.click_right env "div[data-testid='page title']" in
+    let* visible =
+      Pw.catch_timeout
+        (Js.Promise.then_
+           (fun () -> Js.Promise.resolve true)
+           (E2e_assert.is_visible_l ~timeout:1500. item))
+        (fun () -> Js.Promise.resolve false)
+    in
+    if visible then Pw.click_l item
+    else if attempts <= 0 then Pw.click_l item
+    else
+      let* () = Keyboard.esc env in
+      let* () = Util.wait_timeout env 250. in
+      open_item (attempts - 1)
+  in
+  let* () = open_item 10 in
   let* _ = E2e_assert.is_visible env ".ls-page-icon" in
   match extends with
   | [] -> Js.Promise.resolve ()

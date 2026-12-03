@@ -730,17 +730,17 @@ let () =
     let* () = new_rtc_page env p1 p2 in
     let* () =
       Env.with_page env p1 (fun () ->
-          let* () = Page.new_page env "aaa" in
+          let* _ = Api.ls_api_call env "editor.createPage" [| Api.str "aaa"; Api.obj [] |] in
           let* () = Page.convert_to_tag env "aaa" in
-          let* () = Page.new_page env "bbb" in
+          let* _ = Api.ls_api_call env "editor.createPage" [| Api.str "bbb"; Api.obj [] |] in
           let* () = Page.convert_to_tag env ~extends:[ "aaa" ] "bbb" in
-          let* () = Page.new_page env "ccc" in
+          let* _ = Api.ls_api_call env "editor.createPage" [| Api.str "ccc"; Api.obj [] |] in
           let* () = B.new_block env "" in
           let* () = Util.input_command env "query" in
-          let* () = Pw.click_l (Util.query_last env "button:text('filter')") in
+          let* () = Pw.click_l (Util.query_last env "button:has-text('filter')") in
           let* () = Util.input env "tags" in
-          let* () = Pw.click env "a.menu-link:has-text('tags')" in
-          let* () = Pw.click env "a.menu-link:has-text('bbb')" in
+          let* () = Pw.click env ".lui-popup-portal button:has-text('tags')" in
+          let* () = Pw.click env ".lui-popup-portal button:has-text('bbb')" in
           (* as described in the issue *)
           Util.wait_timeout env 5000.)
     in
