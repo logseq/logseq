@@ -8,6 +8,12 @@ external with_host : (t -> 'a Js.Promise.t) -> 'a Js.Promise.t = "withHost"
 external request : t -> string -> Js.Json.t -> Js.Json.t Js.Promise.t = "request"
 [@@mel.module "./native_runtime.cjs"]
 
+external restart : t -> unit Js.Promise.t = "restart"
+[@@mel.module "./native_runtime.cjs"]
+
+external read_clipboard : unit -> string Js.Promise.t = "readClipboard"
+[@@mel.module "./native_runtime.cjs"]
+
 external write_clipboard : t -> string -> unit Js.Promise.t = "writeClipboard"
 [@@mel.module "./native_runtime.cjs"]
 

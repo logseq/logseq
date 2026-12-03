@@ -90,6 +90,20 @@ let set_text_property env ~name ~value =
   let* () = Playwright.press_sequentially editor value in
   Playwright.locator_press editor "Enter"
 
+let wait_for_toast env message =
+  Pw.wait_for_l (Ls_locator.filter env ".lui-toast.success" ~has_text:message)
+
+let export_current_page_edn env =
+  let* () = Util.search_and_click env "Export page EDN data" in
+  let* () = wait_for_toast env "Copied page's data!" in
+  Pw.eval_js env "navigator.clipboard.readText()"
+
+let import_edn env data =
+  let* () = Util.search_and_click env "Import EDN data" in
+  let* () = Pw.fill env "textarea.ls-prompt-input" data in
+  let* () = Pw.click_l (Playwright.get_by_role ~name:"Import" (Pw.page env) "button") in
+  wait_for_toast env "Import successful!"
+
 let of_env env =
   let tree () =
     let* page_name = Ls_page.get_page_name env in
@@ -104,6 +118,17 @@ let of_env env =
   { E2e_driver.new_page = (fun () -> new_unique_page env)
   ; current_page_name = (fun () -> Ls_page.get_page_name env)
   ; open_page_reference = open_page_reference env
+  ; history_back = (fun () ->
+      let* _ = Playwright.go_back (Pw.page env) in
+      Js.Promise.resolve ())
+  ; history_forward = (fun () ->
+      let* _ = Playwright.go_forward (Pw.page env) in
+      Js.Promise.resolve ())
+  ; restart_app = (fun () ->
+      let* _ = Pw.refresh env in
+      Pw.wait_for env ~timeout:60000. "#search-button")
+  ; export_current_page_edn = (fun () -> export_current_page_edn env)
+  ; import_edn = import_edn env
   ; wait_for_linked_reference = (fun ~block_text ->
       Pw.wait_for_l (Ls_locator.filter env ".references .block-content"
         ~has_text:block_text))

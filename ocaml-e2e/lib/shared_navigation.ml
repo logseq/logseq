@@ -28,3 +28,45 @@ let page_reference_appears_in_linked_references (d : E2e_driver.t) =
   let* () = d.exit_edit () in
   let* () = d.search_open target in
   d.wait_for_linked_reference ~block_text
+
+let wait_for_page (d : E2e_driver.t) expected =
+  let rec poll remaining =
+    let* actual = d.current_page_name () in
+    if actual = expected || remaining = 0 then (
+      Fest.deep_equal actual expected Fest.expect;
+      Js.Promise.resolve ())
+    else
+      let* () = d.wait_ms 100. in
+      poll (remaining - 1)
+  in
+  poll 50
+
+let history_restores_reference_pages (d : E2e_driver.t) =
+  let* () = d.new_page () in
+  let* target = d.current_page_name () in
+  let* () = d.new_blocks [ "History destination" ] in
+  let* () = d.exit_edit () in
+  let* () = d.new_page () in
+  let* source = d.current_page_name () in
+  let reference = "Return to [[" ^ target ^ "]]" in
+  let* () = d.new_blocks [ reference ] in
+  let* () = d.exit_edit () in
+  let* () = d.open_page_reference target in
+  let* () = d.history_back () in
+  let* () = wait_for_page d source in
+  let* () = Shared_editor.assert_tree_eventually d [ E2e_driver.leaf reference ] in
+  let* () = d.history_forward () in
+  let* () = wait_for_page d target in
+  Shared_editor.assert_tree_eventually d [ E2e_driver.leaf "History destination" ]
+
+let saved_page_survives_restart (d : E2e_driver.t) =
+  let* () = d.new_page () in
+  let* page = d.current_page_name () in
+  let contents = [ "Saved before restart"; "A second saved block" ] in
+  let* () = d.new_blocks contents in
+  let* () = d.exit_edit () in
+  let expected = List.map E2e_driver.leaf contents in
+  let* () = Shared_editor.assert_tree_eventually d expected in
+  let* () = d.restart_app () in
+  let* () = d.search_open page in
+  Shared_editor.assert_tree_eventually d expected

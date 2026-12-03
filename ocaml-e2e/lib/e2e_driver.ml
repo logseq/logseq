@@ -15,6 +15,11 @@ type t =
   { new_page : unit -> unit Js.Promise.t
   ; current_page_name : unit -> string Js.Promise.t
   ; open_page_reference : string -> unit Js.Promise.t
+  ; history_back : unit -> unit Js.Promise.t
+  ; history_forward : unit -> unit Js.Promise.t
+  ; restart_app : unit -> unit Js.Promise.t
+  ; export_current_page_edn : unit -> string Js.Promise.t
+  ; import_edn : string -> unit Js.Promise.t
   ; wait_for_linked_reference : block_text:string -> unit Js.Promise.t
   ; set_text_property : name:string -> value:string -> unit Js.Promise.t
   ; wait_for_text_property : value:string -> unit Js.Promise.t
