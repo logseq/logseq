@@ -545,7 +545,7 @@ let portable_setting_control ~id entry value : t =
   match settings_type_of entry with
   | Settings_boolean ->
       let checked = match value with Json.Bool b -> b | _ -> false in
-      Ui_components.checkbox ~key:("psb-" ^ key) ~label:title ~checked
+      Ui_components.checkbox ~key:("psb-" ^ key) ~text:title ~label:title ~checked
         ~on_toggle:(fun next -> write (Json.Bool next)) []
   | Settings_enum choices ->
       row ~key:("pse-" ^ key) ~gap:4 ~cross:`center

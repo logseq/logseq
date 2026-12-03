@@ -336,6 +336,9 @@ let fire_graph_changed () =
   fire_event Plugin_protocol.Event_graph_changed (Json.Object [])
 
 let fire_settings_changed plugin =
+  (* the plugins manager reflects written values through the dirty
+     signal; plugin-side and manager-side writes both come through here *)
+  bump ();
   fire_event ~only:(Plugin_protocol.plugin_id_value plugin)
     Plugin_protocol.Event_settings_changed (Json.Object [])
 
