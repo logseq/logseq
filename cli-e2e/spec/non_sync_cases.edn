@@ -998,9 +998,11 @@
    :tags [:query],
    :extends :non-sync/graph-json-env}
   {:id "query-named-json",
+   :setup
+   ["{{cli}} --root-dir {{root-dir-arg}} --config {{config-path-arg}} --output json upsert page --graph {{graph-arg}} --page 'Recent query page' >/dev/null"],
    :cmds
    ["{{cli}} --root-dir {{root-dir-arg}} --config {{config-path-arg}} --output json query --graph {{graph-arg}} --name recent-updated --inputs '[1]'"],
-   :expect {:exit 0, :stdout-json-paths {[:status] "ok"}},
+   :expect {:exit 0, :stdout-json-paths {[:status] "ok"}, :stdout-contains ["Recent query page"]},
    :covers
    {:commands ["query"],
     :options

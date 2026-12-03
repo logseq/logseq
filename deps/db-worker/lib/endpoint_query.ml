@@ -80,7 +80,6 @@ let rec value_of_form (f : query_form) : value =
 let result_arg (v : value) : query_arg =
   match v with
   | Keyword s -> Arg_scalar (Result_attr s)
-  | Int64 n -> Arg_scalar (Result_entity (Datascript.Util.int64_to_int_exn "entity id" n))
   | v -> Arg_scalar (Result_value v)
 
 (* ---------- handler.cljs helpers ---------- *)
