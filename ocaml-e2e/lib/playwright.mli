@@ -183,6 +183,10 @@ external download_suggested_filename : download -> string
 external download_path : download -> string Js.Promise.t = "path" [@@mel.send]
 external wait_for_function :
   page -> string -> 'a Js.Promise.t = "waitForFunction" [@@mel.send]
+
+(** Return the serializable value from the successful poll. *)
+val wait_for_function_value : page -> string -> 'a Js.Promise.t
+
 external expect : locator -> assertion = "expect"
 [@@mel.module "@playwright/test"]
 external expect_is_visible_opts :

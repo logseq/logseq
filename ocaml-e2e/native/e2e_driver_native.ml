@@ -189,6 +189,24 @@ let of_fixture fixture =
       | Some page when string page "title" = title -> Js.Promise.resolve (Some page)
       | _ -> Js.Promise.resolve None)
   in
+  let wait_for_image_asset () =
+    let block_prefix = "ls-block-" in
+    until "an image asset on the current page" (fun () ->
+      let* current = page () in
+      let blocks = list current "blocks" in
+      let* nodes = tree ~visible:false [] in
+      let ancestor = find_ancestor nodes in
+      let asset_uuid node =
+        let owner = ancestor (identifier_starts_with block_prefix) node in
+        Option.bind (Option.bind owner retained_identifier) (fun identifier ->
+          let prefix_len = String.length block_prefix in
+          let id = String.sub identifier prefix_len (String.length identifier - prefix_len) in
+          if find_block (fun block -> uuid block = Some id) blocks <> None then Some id else None)
+      in
+      Js.Promise.resolve (List.find_map (fun node ->
+        if string node "kind" = "image" && optional node "rect" <> None
+        then asset_uuid node else None) nodes))
+  in
   let open_page_reference title =
     let* reference = until ("page reference " ^ title) (fun () ->
       let* nodes = tree ["kind", Json.string "link"; "text", Json.string title] in
@@ -527,6 +545,8 @@ let of_fixture fixture =
       let* snapshot = state () in
       Js.Promise.resolve (bool snapshot "rightSidebarOpen"))
   ; clipboard_write = Native_fixture.write_clipboard fixture
+  ; clipboard_write_png = (fun ~base64 -> Native_fixture.write_clipboard_png fixture base64)
+  ; wait_for_image_asset
   ; wait_ms = (fun ms ->
       let* () = Native_fixture.delay ms in
       wait ())

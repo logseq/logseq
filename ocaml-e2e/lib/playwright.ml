@@ -14,6 +14,7 @@ type download
 type assertion
 type file_chooser
 type dialog
+type 'a js_handle
 
 external error_name : Js.Promise.error -> string option = "name" [@@mel.get]
 external error_message : Js.Promise.error -> string option = "message"
@@ -462,6 +463,12 @@ external download_path : download -> string Js.Promise.t = "path" [@@mel.send]
 (** [page.waitForFunction "expr"] — polls until the page expression is truthy. *)
 external wait_for_function :
   page -> string -> 'a Js.Promise.t = "waitForFunction" [@@mel.send]
+
+external js_handle_json_value : 'a js_handle -> 'a Js.Promise.t = "jsonValue"
+[@@mel.send]
+
+let wait_for_function_value page expression =
+  Js.Promise.then_ js_handle_json_value (wait_for_function page expression)
 
 (* {2 Assertions from @playwright/test} *)
 

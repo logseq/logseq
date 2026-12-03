@@ -57,6 +57,9 @@ type t =
   ; toggle_right_sidebar : unit -> unit Js.Promise.t
   ; right_sidebar_open : unit -> bool Js.Promise.t
   ; clipboard_write : string -> unit Js.Promise.t
+  ; clipboard_write_png : base64:string -> unit Js.Promise.t
+  ; wait_for_image_asset : unit -> string Js.Promise.t
+    (** Wait for a rendered image asset on the current page and return its block UUID. *)
   ; wait_ms : float -> unit Js.Promise.t
   }
 
