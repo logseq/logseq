@@ -310,6 +310,86 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
                        threading active_chain source)
                      (box ~key:"threading-elbow" ~width:0 ~height:1
                        ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" []))))))
+      ; (* rounded corner joint: the original draws the elbow as one element
+           with border-bottom-left-radius. LUI borders are uniform, so the
+           quarter arc is a full ring clipped by an overflow-hidden container:
+           the ring's center sits at the container's top-right corner, leaving
+           exactly the lower-left quarter — vertical in, horizontal out *)
+        (let depth = List.length initial.ancestors in
+         if depth = 0 then spacer ~key:"elbow-corner-none" []
+         else
+           let radius = 10. in
+           let ring =
+             box ~key:"threading-elbow-ring"
+               ~width:(int_of_float (2. *. radius)) ~height:(int_of_float (2. *. radius))
+               ~corner_radius:(int_of_float radius)
+               ~border_width:1
+               ~border_color:"var(--lx-gray-04-alpha, var(--ls-guideline-color))"
+               []
+           in
+           let positioned_ring =
+             Ui_components.with_props
+               [ Ui_components.Prop.position `absolute
+               ; Ui_components.Prop.inset_top (-. radius) ]
+               ring
+           in
+           let width_ring =
+             Ui_parts.int_prop Lui_protocol.BorderWidth
+               ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
+                 if config.threading_enabled then
+                   max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
+                 else 0) threading)
+               positioned_ring
+           in
+           let colored_ring =
+             Ui_parts.string_prop Lui_protocol.BorderColorValue
+               ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain row ->
+                 let own_uuid = (block_of_row row).block.Model.block_uuid in
+                 let active = config.threading_enabled
+                   && (match own_uuid with Some u -> List.mem u chain | None -> false) in
+                 if active then
+                   Option.value config.threading_color
+                     ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
+                 else "var(--lx-gray-04-alpha, var(--ls-guideline-color))")
+                 threading active_chain source)
+               width_ring
+           in
+           let clip =
+             Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
+               (box ~key:"threading-elbow-corner"
+                 ~width:(int_of_float radius) ~height:(int_of_float radius)
+                 [ colored_ring ])
+           in
+           let sized =
+             Ui_parts.int_prop Lui_protocol.HeightValue
+               ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
+                 if config.threading_enabled then int_of_float radius else 0) threading)
+               (Ui_parts.int_prop Lui_protocol.WidthValue
+                 ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) row ->
+                   if config.threading_enabled && List.length (block_of_row row).ancestors > 0
+                   then int_of_float radius else 0) threading source)
+                 clip)
+           in
+           let placed =
+             Ui_parts.float_prop Lui_protocol.InsetLeft
+               ~value:(reactive (fun row ->
+                 let guides = guides ~library (block_of_row row) in
+                 match List.rev guides with
+                 | innermost :: _ -> float_of_int innermost.inset
+                 | [] -> 0.) source)
+               sized
+           in
+           let topped =
+             Ui_parts.float_prop Lui_protocol.InsetTop
+               ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
+                 if config.threading_enabled then
+                   13. -. radius +. (Option.value config.threading_width ~default:1.) /. 2.
+                 else 0.) threading)
+               placed
+           in
+           Ui_components.with_props
+             [ Ui_components.Prop.position `absolute ]
+             topped)
       ; content ]))))
 
 let view ~state ~library ~header ~footer ?section_minimum_height ?(section_blocks_only = false)
