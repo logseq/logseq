@@ -164,6 +164,26 @@ let max_activation_calls = 256
    base64 payloads included — and is deliberately generous; the host
    store applies its own quota. *)
 let max_asset_bytes = 8 * 1024 * 1024
+
+(* true UTF-8 byte length of the payload. Melange strings are utf-16
+   code units underneath (charCodeAt semantics, and Char.code keeps the
+   full unit), so String.length undercounts non-ascii text. On the
+   native backend the same string is utf-8 bytes, where multibyte input
+   over-counts — conservative for a resource cap, which is the only
+   consumer. *)
+let utf8_byte_length text =
+  let length = String.length text in
+  let rec loop i acc =
+    if i >= length then acc
+    else
+      let c = Char.code text.[i] in
+      if c < 0x80 then loop (i + 1) (acc + 1)
+      else if c < 0x800 then loop (i + 1) (acc + 2)
+      else if c >= 0xd800 && c <= 0xdbff then loop (i + 2) (acc + 4)
+      else loop (i + 1) (acc + 3)
+  in
+  loop 0 0
+
 let ( let* ) = Result.bind
 
 let valid_utf8 text =
@@ -705,8 +725,10 @@ let decode_asset_write value =
   match value with
   | Json.Array [|Json.String path; Json.String encoding; Json.String data|]
     when valid_asset_path path ->
-      if String.length data > max_asset_bytes then Error Resource_limit
-      else if not (valid_utf8 data) then Error Invalid_request
+      (* the payload arrives as decoded text, not bytes — there is no
+         invalid utf-8 to reject at this boundary; the cap is measured
+         in real utf-8 bytes *)
+      if utf8_byte_length data > max_asset_bytes then Error Resource_limit
       else (
         match encoding with
         | "utf8" -> Ok (Write_asset (path, Asset_utf8, data))
