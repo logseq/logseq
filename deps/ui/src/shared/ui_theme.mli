@@ -129,6 +129,8 @@ val stylesheet_owned_var : string -> bool
 (** Renderer semantic color names use the same application custom properties. *)
 val semantic_color_var : string -> string option
 
+val application_foreground : string
+
 val faded_link_opacity : float
 
 (** Global CSS palette declarations for a mode and built-in accent.

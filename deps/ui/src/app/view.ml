@@ -23,9 +23,7 @@ let view _context model_source _send : t =
      ~value:(reactive (fun _ -> font_family ~apple:(Lui_ui.host ctx = Lui_protocol.SwiftUIHost) ()) (Settings_state.signal ()))
      (Ui_components.with_props
         [
-          Ui_components.Prop.foreground
-            "var(--lx-gray-12, var(--ls-primary-text-color, \
-             hsl(var(--foreground))))";
+          Ui_components.Prop.foreground Ui_theme.application_foreground;
           Ui_components.Prop.background
             "var(--lx-gray-01, var(--ls-primary-background-color, hsl(var(--background))))";
           Ui_components.Prop.font_size "var(--ls-page-text-size)";

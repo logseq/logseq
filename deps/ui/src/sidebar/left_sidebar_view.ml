@@ -739,6 +739,8 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
         ~data_attrs:[("style", "transform:scale(0.75);font-size:0.875rem")]
         (Ui_components.dropdown_menu ~key:"sidebar-page-actions-menu"
             ~width:240
+            (* The popup owns its foreground independently of the trigger cell. *)
+            ?foreground:(if native then Some Ui_theme.application_foreground else None)
             ~target:(Menu_anchor {side=`below; align=`center; offset=menu_offset})
             ~on_dismiss:(fun _ -> ()) page_menu_items)
     in
@@ -812,7 +814,13 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
             ; Ui_components.Prop.inset_right 4. ]
           (row ~key:"sidebar-page-actions" ~cross:`center
               ~style_class:"sidebar-page-actions-slot"
-              [ box ~width:32 ~height:32 [page_action] ])
+              [ Ui_components.with_props
+                  (if native then
+                     [ Ui_components.Prop.foreground sidebar_foreground
+                     ; Ui_components.Prop.hover_foreground
+                         "hsl(var(--secondary-foreground))" ]
+                   else [])
+                  (box ~width:32 ~height:32 [page_action]) ])
         ]))
 
 (* cljs sidebar-content-group: .bd renders only when the group supplies a

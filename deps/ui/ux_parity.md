@@ -1799,9 +1799,15 @@ opacity. The popup pixels are identical before and after, and the
 Favorites and Recent passed pointer and Enter activation and Escape
 dismissal. Recent navigation and Open in sidebar opened the expected page.
 Current Chromium Web and Chromium master expose the same computed opacity
-values in all four themes. Their glyph coverage and state-specific
-foregrounds can yield different pixels, particularly on title hover in
-the dark themes.
+values in all four themes. The two browsers retain their own glyph coverage.
+
+The native trigger now inherits the sidebar title foreground from its
+32×32px cell and uses the secondary foreground while that cell is hovered.
+In classic dark this replaces RGB (164, 181, 182) with (242, 242, 242)
+on title hover and (250, 250, 250) on direct hover and press, matching
+Chromium master's computed colors. The popup explicitly keeps the
+application foreground. Its pixels match the baseline when opened and
+when hovering a menu item.
 
 ### Favorites drop feedback and persisted order
 
