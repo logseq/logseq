@@ -7,6 +7,7 @@
             [frontend.components.property :as property-component]
             [frontend.components.property.value :as property-value]
             [frontend.db.hooks :as db-hooks]
+            [frontend.util :as util]
             [goog.object :as gobj]
             [logseq.shui.hooks :as hooks]))
 
@@ -208,3 +209,24 @@
                                                     :block/tags [tag hidden]}))]
         (is (string/includes? markup "Visible tag"))
         (is (not (string/includes? markup "Hidden tag")))))))
+
+(deftest below-block-pill-space-activates-choice-checkbox-jtrigger-test
+  (let [clicked* (atom 0)
+        trigger (js-obj "click" (fn [] (swap! clicked* inc)))
+        pill (js-obj "querySelector"
+                     (fn [selector]
+                       (cond
+                         (= selector ".bottom-property-content .jtrigger")
+                         trigger
+
+                         (= selector ".bottom-property-content [data-popup-active]")
+                         nil)))
+        event (js-obj "key" " "
+                      "preventDefault" (fn [])
+                      "stopPropagation" (fn [])
+                      "currentTarget" pill)]
+    (with-redefs [util/ekey (fn [_] " ")
+                  util/stop (fn [_e])]
+      (#'block/handle-bottom-pill-key-down! event)
+      (is (= 1 @clicked*)
+          "Space on a below-block pill must click the inner .jtrigger checkbox."))))

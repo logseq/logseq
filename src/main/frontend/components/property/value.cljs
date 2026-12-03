@@ -368,11 +368,18 @@
       (and (empty-placeholder-value? value)
            (built-in-closed-choice-property? property))))
 
+(defn- choice-checkbox-choices
+  "Same scoped closed-value set the choice picker uses."
+  [block property]
+  (db-property/scoped-closed-values
+   property block
+   {:values (:property/closed-values property)}))
+
 (defn- choice-checkbox-state
   "Checked/unchecked mapping for a closed choice. Positioned chips load the
   current value as a shallow ref without this attribute (db-test#1576); recover
-  it from the property's closed values by db/id."
-  [property value]
+  it from the property's scoped closed values by db/id."
+  [block property value]
   (let [direct (:logseq.property/choice-checkbox-state value)]
     (if (boolean? direct)
       direct
@@ -380,24 +387,29 @@
         (when-let [choice (some (fn [choice]
                                   (when (= value-id (:db/id choice))
                                     choice))
-                                (:property/closed-values property))]
+                                (choice-checkbox-choices block property))]
           (:logseq.property/choice-checkbox-state choice))))))
 
 (defn- checkbox-mapped-choice
-  [property checked?]
+  [block property checked?]
   (some (fn [choice]
           (when (= checked? (:logseq.property/choice-checkbox-state choice))
             choice))
-        (:property/closed-values property)))
+        (choice-checkbox-choices block property)))
 
 (defn- choice-checkbox-display?
+  "Only replace the picker when both mapped states exist in the scoped choice
+  set. A one-sided mapping cannot toggle, and an out-of-scope opposite choice
+  must stay a picker."
   [block property value]
   (and (some (fn [owner]
                (-> (set (map :db/id (:logseq.property/checkbox-display-properties owner)))
                    (contains? (:db/id property))))
              (conj (:block/tags block) block))
        (seq (:property/closed-values property))
-       (boolean? (choice-checkbox-state property value))))
+       (boolean? (choice-checkbox-state block property value))
+       (some? (checkbox-mapped-choice block property true))
+       (some? (checkbox-mapped-choice block property false))))
 
 (defn direct-value-picker-type?
   [type]
@@ -2590,11 +2602,11 @@
       (if (and select-type?'
                (not (and (not closed-values?) (contains? #{:date :datetime} type))))
         (if (choice-checkbox-display? block property value*)
-          (let [checked? (choice-checkbox-state property value*)]
+          (let [checked? (choice-checkbox-state block property value*)]
             (shui/checkbox {:checked checked?
-                            :class "mt-1"
+                            :class "jtrigger mt-1"
                             :on-checked-change (fn [value]
-                                                 (when-let [choice (checkbox-mapped-choice property value)]
+                                                 (when-let [choice (checkbox-mapped-choice block property value)]
                                                    (db-property-handler/set-block-property! (:db/id block) (:db/ident property) (:db/id choice))))}))
           (single-value-select block property select-value
                                select-opts
