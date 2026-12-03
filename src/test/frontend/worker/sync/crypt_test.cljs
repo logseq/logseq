@@ -237,6 +237,44 @@
                           (is false (str e))))
                (p/finally done)))))
 
+(deftest electron-e2ee-password-cache-does-not-affect-cli-cache-test
+  (async done
+    (let [state-prev @worker-state/*state
+          owner (atom :cli)
+          secrets (atom {})
+          cli-token "cli-refresh-token"
+          electron-token "electron-refresh-token"
+          password "graph-password"]
+      (swap! worker-state/*state assoc :auth/refresh-token electron-token)
+      (-> (p/with-redefs [platform/current (fn [] {:env {:runtime :node :owner-source @owner}})
+                          platform/read-text! (fn [_platform _path]
+                                                (p/resolved (js/JSON.stringify #js {:refresh-token cli-token})))
+                          platform/save-secret-text! (fn [_platform key text]
+                                                       (swap! secrets assoc key text)
+                                                       (p/resolved nil))
+                          platform/read-secret-text (fn [_platform key]
+                                                      (p/resolved (get @secrets key)))
+                          platform/delete-secret-text! (fn [_platform key]
+                                                         (swap! secrets dissoc key)
+                                                         (p/resolved nil))]
+            (p/let [_ (#'sync-crypt/<save-e2ee-password password)
+                    _ (reset! owner :electron)
+                    _ (#'sync-crypt/<save-e2ee-password password)
+                    electron-password (#'sync-crypt/<read-e2ee-password electron-token)
+                    _ (reset! owner :cli)
+                    cli-password (#'sync-crypt/<read-e2ee-password cli-token)
+                    _ (reset! owner :electron)
+                    _ (#'sync-crypt/<clear-e2ee-password!)
+                    electron-text (#'sync-crypt/<read-e2ee-password-text electron-token)
+                    _ (reset! owner :cli)
+                    cli-password-after-clear (#'sync-crypt/<read-e2ee-password cli-token)]
+              (is (= password electron-password cli-password cli-password-after-clear))
+              (is (nil? electron-text))))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally (fn []
+                       (reset! worker-state/*state state-prev)
+                       (done)))))))
+
 (deftest electron-reuses-the-cached-e2ee-password-for-different-graphs
   (async done
     (let [state-prev @worker-state/*state
@@ -408,7 +446,7 @@
                (p/then (fn [password]
                          (is (= "decrypted-password" password))
                          (is (= 1 (count @secret-calls)))
-                         (is (= "logseq-encrypted-password" (:key (first @secret-calls))))
+                         (is (= "logseq-electron-encrypted-password" (:key (first @secret-calls))))
                          (is (empty? @file-calls))))
                (p/catch (fn [e]
                           (is false (str e))))
