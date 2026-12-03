@@ -16121,6 +16121,45 @@ fn demo(mut x: u8, y: u8) -> u8 {
 let () =
   let module State = Codemirror_ml_state in
   let module Highlight = Native_code_highlight in
+  let rust = {|// 😀 ..= stays in this comment
+fn count(n: usize) -> usize {
+    let inclusive = 0..=n;
+    let through = ..=n;
+    let exclusive = 0..n;
+    let text = "..=";
+    let is_small = match n {
+        0..=3 => true,
+        _ => false,
+    };
+    inclusive.count() + (is_small as usize)
+}|} in
+  let expected =
+    ["// 😀 ..= stays in this comment", "comment";
+     "=", "operator"; "0", "number"; "=", "operator";
+     "=", "operator"; "=", "operator";
+     "=", "operator"; "0", "number";
+     "=", "operator"; {|"..="|}, "string";
+     "=", "operator"; "0", "number"; "=", "operator"; "3", "number";
+     "=>", "operator"; "=>", "operator"] in
+  List.iter (fun (language, source) ->
+    let state = State.Editor_state.create
+        ~doc:(State.Change_set.String (State.Utf16.of_utf8 source))
+        ~extensions:(Highlight.extension language) () in
+    let tree = Codemirror_ml_language.Language.syntax_tree state in
+    let styles = Highlight.spans tree source |> Array.to_list
+      |> List.filter_map (fun (span : Highlight.span) ->
+          let token = String.sub source span.first (span.last - span.first) in
+          match token with
+          | "=" | "=>" | "0" | "3" | "." | ".." | "..=" | {|"..="|}
+          | "// 😀 ..= stays in this comment" -> Some (token, span.style)
+          | _ -> None) in
+    check ("Rust inclusive range foreground in " ^ language) (styles = expected))
+    ["Rust", rust; "Markdown", "```rust\n" ^ rust ^ "\n```"];
+  print_endline "native Rust inclusive range highlighting: OK"
+
+let () =
+  let module State = Codemirror_ml_state in
+  let module Highlight = Native_code_highlight in
   let source =
     "#![doc = include_str!(\"README.md\")]\n\
      fn fail() -> ! { panic!(); }\n\
