@@ -180,6 +180,28 @@ let run path =
   check "unknown slot rejected" (invalid = Error Invalid_request);
   check "plugin survives invalid slot" (text_is "count:11 text:g:testgraph enabled:false label:set" (tree_of ()));
 
+  (* host-side settings write — the plugins manager path: the write must
+     land in the session AND deliver the settings-changed event, whose
+     handler re-reads settings and re-renders *)
+  let find_event_text node =
+    match find_text node with
+    | None -> "missing"
+    | Some text -> text in
+  (match Plugin_runner.write_setting runner.Plugin_host.runner "label" (Json.String "host") with
+   | Ok _ -> ()
+   | Error error -> failwith ("host write: " ^ error_name error));
+  (* the first settings edge (from the plugin-side toggle) is already in
+     the tree, so presence of the kind proves nothing — wait for the host
+     value itself, which can only appear after the event round-trip *)
+  let host_value_visible () =
+    match find_event_text (tree_of ()) with
+    | text -> (
+        match String.split_on_char ' ' text with
+        | parts -> List.exists (fun part -> part = "label:host") parts) in
+  spin host_value_visible;
+  check "host-side settings write re-renders with fresh values" (host_value_visible ());
+  check "host-side value visible" (text_is "count:11 text:g:testgraph enabled:false label:host" (tree_of ()));
+
   Plugin_host.unload_command_plugin runner;
   check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);
   print_endline "ui probe ok"

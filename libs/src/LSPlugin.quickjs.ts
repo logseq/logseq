@@ -814,10 +814,17 @@ export const ui = surface({
   button(props: {
     label: unknown
     onPress: UiEventHandler
-    primary?: unknown
+    variant?: unknown
   }): UiTree {
-    checkedKeys(props as UiProps, ['label', 'onPress', 'primary'], 'button')
+    checkedKeys(props as UiProps, ['label', 'onPress', 'variant'], 'button')
     if (typeof props.onPress !== 'function') failure('Invalid_request')
+    /* state refs unwrap at serialization time, so only validate plain
+       strings here; resolved values are still validated host-side */
+    if (
+      typeof props.variant === 'string' &&
+      !['default', 'primary', 'outline', 'ghost', 'destructive'].includes(props.variant)
+    )
+      failure('Invalid_request')
     return frozenNode('button', props as UiProps)
   },
   input(props: {

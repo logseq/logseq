@@ -40,6 +40,8 @@ val session_current : t -> session -> bool
 val activate_commands : t -> session -> (unit, Plugin_protocol.error) result
 val commands : t -> session -> Plugin_protocol.command_descriptor list
 val chrome : t -> session -> Plugin_protocol.chrome_descriptor list
+val settings_snapshot : t -> session -> (Plugin_protocol.settings_entry * Json.t) list
+val write_setting_host : t -> session -> string -> Json.t -> (Plugin_protocol.reply, Plugin_protocol.error) result
 val events : t -> session -> (Plugin_protocol.event_kind * Plugin_protocol.callback_id) list
 val chrome_callback : t -> session -> key:string -> (Plugin_protocol.callback_id, Plugin_protocol.error) result
 val command_callback : t -> session -> key:string ->

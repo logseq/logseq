@@ -45,6 +45,8 @@ let invoking runner = current runner && runner.busy
 let commands runner = Plugin_broker.commands runner.broker runner.session
 let surfaces runner = Plugin_broker.surfaces runner.broker runner.session
 let chrome runner = Plugin_broker.chrome runner.broker runner.session
+let settings_snapshot runner = Plugin_broker.settings_snapshot runner.broker runner.session
+let write_setting runner key value = Plugin_broker.write_setting_host runner.broker runner.session key value
 
 let owned runner task =
   Ui_task.create ~cancel:(fun () -> close runner; Ui_task.cancel task)

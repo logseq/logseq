@@ -190,14 +190,15 @@ let key_tag (k : Wire.t) =
   | Wire.Keyword t :: _ | Wire.String t :: _ -> Some t
   | _ -> None
 
-(* plugin data-change advisory — wired by the host; fires only for
-   batches that actually changed data (non-empty affected keys). The hook
-   lives here rather than in callers so every broadcast path (deferred
-   op responses, worker broadcasts, direct applies) notifies. *)
+(* plugin data-change advisory — wired by the host. Fires on every
+   broadcast: affected=[] means the keys are UNKNOWN, not that nothing
+   changed (sync subs run unfiltered in exactly that case), so gating
+   on non-empty keys would suppress the common case. Spurious edges are
+   harmless — the signal is advisory and rate-limited downstream. *)
 let graph_changed_hook : (unit -> unit) ref = ref (fun () -> ())
 
 let run_sync_subs (affected : Wire.t list) =
-  if affected <> [] then !graph_changed_hook ();
+  !graph_changed_hook ();
   let tags = List.filter_map key_tag affected in
   let hits w =
     w.w_all

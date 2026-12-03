@@ -195,6 +195,42 @@ let required_capabilities = function
   | Navigate _ | Open_sidebar _ -> []
   | Get_host_info -> []
 
+(* shared write path for plugin settings — used both by the runtime
+   dispatch and by host-side settings UI editing *)
+let write_setting session key value =
+  match List.find_opt (fun entry -> settings_key entry = key) session.settings_schema with
+  | None -> Error Invalid_request
+  | Some entry ->
+      if not (valid_setting_value entry value) then Error Invalid_request
+      else begin
+        session.settings_values <-
+          (key, value) :: List.remove_assoc key session.settings_values;
+        !settings_event_hook session.plugin;
+        Ok Setting_updated
+      end
+
+(* resolved settings for host UI: every schema key with its effective
+   value (written value or declared default) *)
+let settings_snapshot t session =
+  require_owner t session;
+  List.filter_map (fun entry ->
+    let key = settings_key entry in
+    match List.assoc_opt key session.settings_values with
+    | Some value -> Some (entry, value)
+    | None -> (
+        match settings_default entry with
+        | Some value -> Some (entry, value)
+        (* schema entries without a default still render: the manager UI
+           must expose a control for every declared setting, otherwise an
+           unset setting is unreachable *)
+        | None -> Some (entry, Json.Null)))
+    session.settings_schema
+
+let write_setting_host t session key value =
+  require_owner t session;
+  write_setting session key value
+
+
 let service t invocation request =
   let map task f = Ui_task.bind task (fun result -> Ui_task.resolve (Result.map f result)) in
   match request with
@@ -292,18 +328,7 @@ let service t invocation request =
         session.settings_schema in
       Ui_task.resolve (Ok (Settings (Json.Object resolved)))
   | Update_setting (key, value) ->
-      let session = invocation.session in
-      Ui_task.resolve
-        (match List.find_opt (fun entry -> settings_key entry = key) session.settings_schema with
-         | None -> Error Invalid_request
-         | Some entry ->
-             if not (valid_setting_value entry value) then Error Invalid_request
-             else begin
-               session.settings_values <-
-                 (key, value) :: List.remove_assoc key session.settings_values;
-               !settings_event_hook session.plugin;
-               Ok Setting_updated
-             end)
+      Ui_task.resolve (write_setting invocation.session key value)
   | Navigate target -> (
       match !navigation_hook with
       | Some hook ->

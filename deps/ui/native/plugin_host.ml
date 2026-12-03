@@ -336,6 +336,9 @@ let fire_graph_changed () =
   fire_event Plugin_protocol.Event_graph_changed (Json.Object [])
 
 let fire_settings_changed plugin =
+  (* the plugins manager reflects written values through the dirty
+     signal; plugin-side and manager-side writes both come through here *)
+  bump ();
   fire_event ~only:(Plugin_protocol.plugin_id_value plugin)
     Plugin_protocol.Event_settings_changed (Json.Object [])
 
@@ -430,6 +433,29 @@ let invoke_command ?writes handle services reads =
               if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin;
               resolve result; Ui_task.resolve ()))
             (fun error -> unload_command_plugin plugin; reject error; Ui_task.resolve ())))
+
+(* portable plugin management surface: every live instance with its
+   settings schema and effective values, for the plugins view *)
+type portable_plugin_info = {
+  info_id : string;
+  info_settings : (Plugin_protocol.settings_entry * Json.t) list;
+}
+
+let portable_plugin_infos () =
+  let result = ref [] in
+  Plugin_runner.iter_instances (fun id runner ->
+    if Plugin_runner.current runner then
+      result := { info_id = id; info_settings = Plugin_runner.settings_snapshot runner } :: !result);
+  List.rev !result
+
+let write_portable_setting ~id key value =
+  let outcome = ref None in
+  Plugin_runner.iter_instances (fun instance_id runner ->
+    if instance_id = id && Plugin_runner.current runner then
+      outcome := Some (Plugin_runner.write_setting runner key value));
+  match !outcome with
+  | Some result -> (match result with Ok _ -> true | Error _ -> false)
+  | None -> false
 
 let invoke_chrome_toolbar ~id ~key =
   match Plugin_protocol.plugin_id id with

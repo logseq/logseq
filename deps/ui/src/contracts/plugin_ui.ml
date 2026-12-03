@@ -27,9 +27,11 @@ type text_style = {
    re-associates slots with the owning runtime when dispatching events. *)
 type callback_ref = int
 
+type button_variant = Default | Primary | Outline | Ghost | Destructive
+
 type node =
   | Text of { content : string; style : text_style }
-  | Button of { label : string; on_press : callback_ref; primary : bool }
+  | Button of { label : string; on_press : callback_ref; variant : button_variant }
   | Text_input of {
       value : string;
       placeholder : string;
@@ -190,10 +192,21 @@ and decode_kind budget depth kind obj =
               | Some c when not (valid_color c) -> Error (Invalid_color c)
               | _ -> Ok (Text { content; style })))
   | "button" ->
-      finish [ "label"; "onPress"; "primary" ]
+      finish [ "label"; "onPress"; "variant" ]
         (match get_string "label" obj, get_callback "onPress" obj with
-         | Some label, Ok (Some on_press) ->
-             Ok (Button { label; on_press; primary = (match List.assoc_opt "primary" obj with Some (Json.Bool b) -> b | _ -> false) })
+         | Some label, Ok (Some on_press) -> (
+             let variant = match List.assoc_opt "variant" obj with
+               | None -> Some Default
+               | Some (Json.String "default") -> Some Default
+               | Some (Json.String "primary") -> Some Primary
+               | Some (Json.String "outline") -> Some Outline
+               | Some (Json.String "ghost") -> Some Ghost
+               | Some (Json.String "destructive") -> Some Destructive
+               | Some _ -> None
+             in
+             match variant with
+             | Some variant -> Ok (Button { label; on_press; variant })
+             | None -> Error (Invalid_field "variant"))
          | Some _, Ok None -> Error (Invalid_field "onPress")
          | Some _, Error error -> Error error
          | None, _ -> Error (Invalid_field "label"))

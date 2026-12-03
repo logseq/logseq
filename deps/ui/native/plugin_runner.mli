@@ -13,6 +13,8 @@ val invoke : ?writes:Plugin_broker.write_services -> t -> key:string -> Plugin_b
   (Plugin_protocol.program, Plugin_protocol.error) result Ui_task.t
 val invoke_chrome : ?writes:Plugin_broker.write_services -> t -> key:string -> Plugin_broker.services -> Plugin_broker.read_services ->
   (Plugin_protocol.program, Plugin_protocol.error) result Ui_task.t
+val settings_snapshot : t -> (Plugin_protocol.settings_entry * Json.t) list
+val write_setting : t -> string -> Json.t -> (Plugin_protocol.reply, Plugin_protocol.error) result
 val iter_instances : (string -> t -> unit) -> unit
 val fire_event : t -> Plugin_protocol.event_kind -> args:Json.t -> Plugin_broker.services -> Plugin_broker.read_services -> unit
 val invoke_event : ?writes:Plugin_broker.write_services -> t -> slot:int -> args:Json.t -> Plugin_broker.services -> Plugin_broker.read_services ->

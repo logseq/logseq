@@ -14,14 +14,20 @@ void logseq.ready(async () => {
     () => []
   )
   const events = logseq.state('none')
+  /* a repeating kind must still re-render: append a sequence number so
+     consecutive same-kind events never collapse into a no-op write */
+  let sequence = 0
   await logseq.App.onSettingsChanged(() => {
-    events.value = 'settings'
+    sequence += 1
+    events.value = 'settings' + String(sequence)
   })
   await logseq.App.onThemeModeChanged(() => {
-    events.value = 'theme'
+    sequence += 1
+    events.value = 'theme' + String(sequence)
   })
   await logseq.App.onGraphChanged(() => {
-    events.value = 'graph'
+    sequence += 1
+    events.value = 'graph' + String(sequence)
   })
   const count = logseq.state(0)
   const text = logseq.state('')

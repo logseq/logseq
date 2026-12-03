@@ -155,6 +155,7 @@ val surface_key : surface_descriptor -> string
 val surface_title : surface_descriptor -> string
 val settings_key : settings_entry -> string
 val settings_title : settings_entry -> string
+val settings_type_of : settings_entry -> settings_type
 val settings_default : settings_entry -> Json.t option
 val valid_setting_value : settings_entry -> Json.t -> bool
 val owns_callback : owner:int -> callback_id -> bool
