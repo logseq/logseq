@@ -1175,7 +1175,10 @@ let clipboard_files () =
                     ; "data-b64", JString (Platform_native.base64_encode png) ]))
 
 let () =
-  let test_control = Host_test_control.start ~linux:(Host_platform.platform_code = 4) in
+  let test_control =
+    Host_test_control.start
+      ~supported:(Host_platform.platform_code = 4 || Host_platform.is_macos)
+  in
   let test_events = Queue.create () in
   Ui_dom_native.install_raw_inflater Host_requests.inflate_zip_entry;
   if Host_image.supports_publish_variants then

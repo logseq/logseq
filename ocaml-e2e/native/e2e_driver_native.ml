@@ -1,4 +1,4 @@
-(** Linux SDL implementation of the shared editor driver, over protocol v1. *)
+(** SDL implementation of the shared editor driver, over protocol v1. *)
 
 open Fest.Promise
 module Json = Js.Json
@@ -89,7 +89,8 @@ let key_chord chord =
         | key -> key
       in
       let modifiers = List.rev_map (function
-        | "Control" | "Ctrl" | "ControlOrMeta" -> "Ctrl"
+        | "Control" | "Ctrl" -> "Ctrl"
+        | "ControlOrMeta" -> if Config.mac then "Meta" else "Ctrl"
         | ("Shift" | "Alt" | "Meta") as modifier -> modifier
         | modifier -> invalid_arg ("Unsupported native key modifier: " ^ modifier)) modifiers
       in
@@ -527,10 +528,10 @@ let of_fixture fixture =
       let* page = page () in
       Js.Promise.resolve (List.map block_node (list page "blocks")))
   ; select_blocks
-  ; copy = (fun () -> press_key "Ctrl+C")
-  ; paste = (fun () -> press_key "Ctrl+V")
-  ; undo = (fun () -> press_key "Ctrl+Z")
-  ; redo = (fun () -> press_key "Ctrl+Y")
+  ; copy = (fun () -> press_key "ControlOrMeta+C")
+  ; paste = (fun () -> press_key "ControlOrMeta+V")
+  ; undo = (fun () -> press_key "ControlOrMeta+Z")
+  ; redo = (fun () -> press_key "ControlOrMeta+Y")
   ; search_open = (fun title ->
       let* () = search title in
       let* result = find_search_result title in

@@ -1,4 +1,4 @@
-(* Linux-only test transport. The host loop owns all requests and replies. *)
+(* Unix-socket test transport. The host loop owns all requests and replies. *)
 
 type selector = Id of int | Kind of string | Identifier of string
               | Label of string | Text of string | Parent_block_uuid of string
@@ -78,11 +78,11 @@ type stage =
 type connection = { fd : Unix.file_descr; mutable stage : stage; mutable deadline : float }
 type t = { listener : Unix.file_descr; mutable client : connection option; input : bytes }
 
-let start ~linux =
+let start ~supported =
   match Sys.getenv_opt "LOGSEQ_NATIVE_TEST_DIR" with
   | None -> None
   | Some dir ->
-      if not linux then failwith "Native test control is available on Linux";
+      if not supported then failwith "Native test control is available on Linux and macOS";
       let check_private path =
         if Filename.is_relative path || Unix.realpath path <> path then
           failwith ("Expected a canonical absolute test directory: " ^ path);

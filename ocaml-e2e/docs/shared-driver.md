@@ -15,7 +15,7 @@ app and the experimental native desktop host.
    New operations should be added only when a real shared scenario needs
    them.
 3. **Platform adapters** implement the contract. `lib/e2e_driver_web.ml`
-   adapts the existing Playwright infrastructure. The Linux adapter in
+   adapts the existing Playwright infrastructure. The native adapter in
    `native/e2e_driver_native.ml` uses the SDL host's opt-in protocol v1.
 4. **Lane tests** (`test/test_shared_*.ml`) bind scenarios to a concrete
    adapter. A scenario file should be runnable unchanged by web and native
@@ -44,6 +44,78 @@ The adapter waits for host quiescence after input and polls semantic state
 when it needs a worker result, such as a newly opened page, a saved block
 title, a query result, or a reloaded asset.
 
+## macOS starter lane
+
+This opt-in lane reuses protocol v1 over the same private Unix socket,
+the isolated graph fixture, and the existing editor scenarios.
+It requires an interactive macOS desktop session on a disposable test
+account. Native startup can restore credentials from the account's
+Keychain, which is outside the fixture's filesystem roots.
+
+On a configured macOS build machine, first run
+`pnpm install --frozen-lockfile` from the repository root in a fresh
+worktree. The native bundle scripts import root dependencies such as
+`postcss`; `NODE_PATH` does not make those ESM imports resolve. Then run
+`python3 deps/ui/ocaml_host/build.py` from the repository root to build the
+[ad hoc-signed app bundle](../../deps/ui/ocaml_host/README.md#packaging)
+with its matching worker. Set `NATIVE_APP` to that bundle's absolute path
+and run:
+
+```sh
+opam exec -- dune build --root ocaml-e2e @native/test_native
+LOGSEQ_NATIVE_HOST_BIN="$NATIVE_APP/Contents/MacOS/LogseqNative" \
+LOGSEQ_DB_WORKER_BIN="$NATIVE_APP/Contents/Resources/logseq-db-worker" \
+LUI_GPU=metal node --test \
+  --test-name-pattern='^shared-(insert-edit-and-readback|enter-creates-sibling-blocks|backspace-merges-at-block-start)$' \
+  ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
+```
+
+The macOS starter lane has been validated on an interactive macOS desktop:
+startup, private socket access, all three assertions, and host/worker
+cleanup passed. The lane covers injected SDL input and block readback.
+System clipboard cases still use an X11 fixture. Real input, IME, native
+menus, and accessibility need a separate macOS smoke run on the signed
+bundle.
+
+## Windows lane prerequisites
+
+OCaml supports `Unix.PF_UNIX` on Windows 10 version 1803 and later,
+starting with OCaml 4.14. The blocker for reusing the socket directly is
+the current Node client. On Windows, Node 22 routes
+`net.createConnection(path)` through libuv's named-pipe backend. That path
+calls `CreateFileW` for pipe IPC and cannot connect to the host's Winsock
+AF_UNIX socket. An AF_UNIX lane would need a Winsock-capable client or
+bridge. The v1 JSON framing and SDL input dispatch can be reused.
+
+A Windows listener must enforce ownership and ACLs for the fixture
+directory, its `root`, `graphs` and `state` children, and the socket.
+OCaml's Windows `getuid` returns a constant, so the current POSIX owner and
+mode checks cannot establish Windows isolation. Verify that a different
+unprivileged Windows account cannot connect. The launcher also needs to
+contain and stop the owned host and worker on normal exit, restart, and
+failure, for example with a Job Object.
+
+The Windows lane is disabled. Build the experimental Windows native host
+and worker with `deps/ui/ocaml_host/build.py`. Verify connectivity,
+isolation, and cleanup before running the same three editor scenarios on
+an interactive Windows desktop. Clipboard setup and real input/UI
+Automation smoke coverage require separate Windows work. The existing
+Windows release job packages Electron with a native DB worker.
+
+## Native RTC readiness
+
+The native desktop initializes the RTC flows and the native worker
+implements sync. The existing Web RTC tests use the local db-sync adapter
+and a browser init script to set the server URL and test session.
+Native startup restores credentials through the OS credential store.
+The native fixture has no isolated account provisioning or two-client
+sync fixture. A native RTC lane needs a supported way to give two
+disposable profiles test credentials, point both at the local server,
+and observe a change made in one host arriving in the other. Web RTC
+remains the end-to-end sync lane for validated browser coverage; see the
+next section. Do not add a native RTC lane until the native path is
+validated on the host.
+
 ## Run the Linux X11 input smoke
 
 Build the [native SDL host and DB worker](../../deps/ui/ocaml_host/README.md)
@@ -63,6 +135,65 @@ Protocol v1 supplies target discovery, quiescence,
 and the final assertion that the editor closed and the page contains
 exactly two sibling blocks. This command runs independently of the shared
 editor scenarios.
+
+## Run the Web RTC shard
+
+The Ubuntu `refactor/lui` workflow runs `test_rtc_extra_part2.js#1/4`
+(`issue-683-paste-large-block-test`). It creates a synced graph in
+Chromium, pastes a large block, waits for the other Chromium client to
+apply the transaction, and validates both graphs. The runner uses a fresh
+local db-sync server and the test account on each invocation.
+
+Build the Web app and DB worker as in the Ubuntu workflow and serve
+`static/` on port 3002 with `node scripts/serve-static.mjs 3002`. Then
+run the following from the repository root with Java 21 and the Clojure CLI:
+
+```sh
+pnpm exec playwright install --with-deps chromium
+pnpm --dir deps/db-sync install --ignore-workspace --frozen-lockfile
+pnpm --dir deps/db-sync build:node-adapter
+opam exec -- dune build --root ocaml-e2e @test/test_node
+cd ocaml-e2e
+node parallel-runner.mjs --rtc-retries 0 --timeout 120 \
+  --only-shard 'test_rtc_extra_part2.js#1/4'
+```
+
+The fixtures create graphs via All graphs and the LUI sync and encryption
+checkboxes. They wait for the active graph's cloud indicator to report
+`on idle`, and read transaction numbers from the hidden
+`[data-testid="rtc-tx"]` element. These observations come from the same
+LUI sync state. The idle timeout log includes the cloud classes, transaction
+readout, browser connectivity and recent messages.
+
+### Remaining Web RTC shards
+
+The diagnostic run used four RTC workers, no retries, a 90-second fast
+timeout, and a 105-second slow timeout:
+
+```sh
+DEBUG=pw:api node parallel-runner.mjs --include-slow --rtc-concurrency 4 \
+  --rtc-retries 0 --timeout 90 --slow-timeout 105 test_rtc_
+```
+
+One of the 13 pinned tasks passed in that run (`test_rtc_extra_part2.js#1/4`).
+The other rows below record the last observed failure or timeout. The basic
+shard subsequently passed in isolation after moving validation before
+remote graph deletion.
+
+| Pinned task | Result | Last observed step |
+| --- | --- | --- |
+| `test_rtc_basic.js` | Pass in isolation | Previously waited for idle after deleting the remote graph. Both clients now validate before cleanup. |
+| `test_rtc_extra.js#1/6` | 90s timeout | A LUI `.ed-line` span intercepts the click on the long-title editor textarea. |
+| `test_rtc_extra.js#2/6` | Failed | Waits for the mounted block's `.property-k` text `rtc-live-property`. |
+| `test_rtc_extra.js#3/6` | 90s timeout | A LUI `.ed-line` span intercepts the textarea click during the outliner conflict case. |
+| `test_rtc_extra.js#4/6` | Failed | Waits for the `(Dev) RTC Stop` command palette result. |
+| `test_rtc_extra.js#5/6` | 90s timeout | A LUI `.ed-line` span intercepts the textarea click in the property case. |
+| `test_rtc_extra.js#6/6` | 90s timeout | A LUI `.ed-line` span intercepts the textarea click in the outliner case. |
+| `test_rtc_extra.js#slow:rtc-task-blocks-test` | 105s timeout | Waits for `.ui__popover-content` in the task editor. |
+| `test_rtc_extra_part2.js#2/4` | 90s timeout | A LUI `.ed-line` span intercepts the textarea click in the multiple-block paste case. |
+| `test_rtc_extra_part2.js#3/4` | Failed | Waits for the `convert to tag` page menu item. |
+| `test_rtc_extra_part2.js#4/4` | 90s timeout | Waits for `.ui__popover-content` in the asset case. |
+| `test_rtc_extra_part2.js#slow:online-two-clients-u` | 105s timeout | LUI `.ed-line` spans intercept textarea clicks in both clients during the undo/redo stress case. |
 
 ## Rules
 

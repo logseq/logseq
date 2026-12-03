@@ -49,6 +49,11 @@ let ls_api_call env api_keyword args =
   in
   Pw.eval_js env estr
 
+let editing_uuid env =
+  Js.Promise.then_
+    (fun value -> Js.Promise.resolve (Js.Json.decodeString value))
+    (ls_api_call env "editor.checkEditing" [||])
+
 (** JSON-field access on values returned by [ls_api_call], the [(get x k)]
     pattern. The return type is untyped like the JS object itself. *)
 (* API results use [null] for missing values (bean/->js of nil), so the

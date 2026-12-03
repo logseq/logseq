@@ -1,6 +1,6 @@
 const { execFile, spawn } = require('node:child_process');
 const { constants, accessSync, closeSync, mkdirSync, mkdtempSync,
-  openSync, readFileSync, readdirSync, rmSync } = require('node:fs');
+  openSync, readFileSync, readdirSync, realpathSync, rmSync } = require('node:fs');
 const { createConnection } = require('node:net');
 const { join, resolve } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -46,12 +46,27 @@ function observe(child) {
 
 async function stop(running, { group = false } = {}) {
   if (!running?.child.pid) return;
+  function signalChild(name) {
+    try {
+      if (!running.status) running.child.kill(name);
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+    }
+  }
   function signal(name) {
     try {
       if (group) process.kill(-running.child.pid, name);
-      else if (!running.status) running.child.kill(name);
+      else signalChild(name);
     } catch (error) {
-      if (error.code !== 'ESRCH') throw error;
+      if (error.code === 'ESRCH') return;
+      // macOS can report EPERM for killpg while the group leader is in the
+      // middle of exiting. The child handle still knows whether the leader is
+      // alive, so try it directly before treating teardown as failed.
+      if (error.code === 'EPERM' && group) {
+        signalChild(name);
+        return;
+      }
+      throw error;
     }
   }
   signal('SIGTERM');
@@ -59,7 +74,10 @@ async function stop(running, { group = false } = {}) {
   // The worker can outlive its host. Keep the final signal scoped to the
   // detached process group created by this fixture.
   if (group || !running.status) signal('SIGKILL');
-  await running.done;
+  await Promise.race([running.done, delay(2000, undefined, { ref: false })]);
+  if (!running.status) {
+    throw new Error(`Native process ${running.child.pid} did not exit during fixture cleanup`);
+  }
 }
 
 async function waitFor(description, deadlineMs, read) {
@@ -72,7 +90,14 @@ async function waitFor(description, deadlineMs, read) {
   throw new Error(`Timed out waiting for ${description}`);
 }
 
+function requireX11Clipboard() {
+  if (process.platform !== 'linux') {
+    throw new Error('Native E2E clipboard requires the Linux X11 lane');
+  }
+}
+
 async function readClipboardData(target) {
+  requireX11Clipboard();
   const { stdout } = await runFile('xclip', ['-selection', 'clipboard', '-out', '-t', target],
     { timeout: 500, encoding: 'buffer' });
   return stdout;
@@ -83,6 +108,7 @@ async function readClipboard() {
 }
 
 async function writeClipboardData(fixture, target, data) {
+  requireX11Clipboard();
   await stop(fixture.clipboard);
   // Protocol v1 injects Ctrl+V through SDL. A foreground X11 selection
   // owner supplies the clipboard contents until the host requests them.
@@ -121,16 +147,34 @@ function printLogs(dir) {
   }
 }
 
-async function withHost(run) {
-  if (process.platform !== 'linux' || !process.env.DISPLAY) {
-    throw new Error('The native E2E lane requires Linux and an X11 display (use xvfb-run)');
+function platformLaunch() {
+  switch (process.platform) {
+    case 'linux':
+      if (!process.env.DISPLAY) {
+        throw new Error('The Linux native E2E lane requires an X11 display (use xvfb-run)');
+      }
+      return {
+        hostBin: process.env.LOGSEQ_NATIVE_HOST_BIN ?? 'deps/ui/_build/default/ocaml_host/logseq_native.exe',
+        hostEnv: { SDL_VIDEODRIVER: 'x11', LUI_GPU: 'cpu' },
+      };
+    case 'darwin':
+      if (!process.env.LOGSEQ_NATIVE_HOST_BIN || !process.env.LOGSEQ_DB_WORKER_BIN) {
+        throw new Error('Set LOGSEQ_NATIVE_HOST_BIN and LOGSEQ_DB_WORKER_BIN to the binaries inside the macOS native app bundle');
+      }
+      return { hostBin: process.env.LOGSEQ_NATIVE_HOST_BIN, hostEnv: {} };
+    default:
+      throw new Error(`No native E2E transport for ${process.platform}; use Linux or macOS`);
   }
-  const hostBin = resolve(process.env.LOGSEQ_NATIVE_HOST_BIN ??
-    'deps/ui/_build/default/ocaml_host/logseq_native.exe');
+}
+
+async function withHost(run) {
+  const launch = platformLaunch();
+  const hostBin = resolve(launch.hostBin);
   const workerBin = resolve(process.env.LOGSEQ_DB_WORKER_BIN ??
     'deps/db-worker/_build/default/bin/main.exe');
   for (const binary of [hostBin, workerBin]) accessSync(binary, constants.X_OK);
-  const dir = mkdtempSync('/tmp/ls-e2e-');
+  // Keep the socket path short and canonical. macOS /tmp is a symlink.
+  const dir = mkdtempSync(join(realpathSync('/tmp'), 'ls-e2e-'));
   const fixture = { socketPath: join(dir, 'control.sock'), clipboard: null, restart: null };
   let host;
   async function start() {
@@ -148,8 +192,7 @@ async function withHost(run) {
           LOGSEQ_NAV_STATE: '',
           LOGSEQ_DB_WORKER_BIN: workerBin,
           LOGSEQ_NO_LOGIN_DAEMON: '1',
-          SDL_VIDEODRIVER: 'x11',
-          LUI_GPU: 'cpu',
+          ...launch.hostEnv,
         },
       }));
       fixture.hostPid = host.child.pid;

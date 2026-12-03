@@ -291,6 +291,37 @@ jobs:
         working-directory: ocaml-e2e
         run: node --test _build/default/test/test_node/test/test_shared_editor_basic.js
 
+      - name: Set up Java for db-sync
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: '21'
+
+      - name: Set up Clojure for db-sync
+        uses: DeLaGuardo/setup-clojure@13.5
+        with:
+          cli: '1.12.4.1618'
+
+      - name: Build the local db-sync server
+        working-directory: deps/db-sync
+        run: |
+          pnpm install --ignore-workspace --frozen-lockfile
+          pnpm build:node-adapter
+
+      - name: Run Web RTC large-paste shard
+        working-directory: ocaml-e2e
+        run: |
+          node parallel-runner.mjs --rtc-retries 0 --timeout 120 \
+            --only-shard 'test_rtc_extra_part2.js#1/4' --log-dir "$RUNNER_TEMP/web-rtc"
+
+      - name: Upload Web RTC logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-rtc-logs
+          path: ${{ runner.temp }}/web-rtc
+          if-no-files-found: ignore
+
       - name: Run shared Linux native editor lane
         run: xvfb-run -a -s '-screen 0 1440x1000x24' node --test ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
 
@@ -480,6 +511,18 @@ jobs:
 
       - name: Build experimental native release
         run: python3 deps/ui/ocaml_host/build.py
+
+      - name: Build shared native E2E runner
+        working-directory: ocaml-e2e
+        run: opam exec -- dune build @native/test_native
+
+      - name: Run shared macOS native editor lane
+        run: |
+          LOGSEQ_NATIVE_HOST_BIN="$PWD/deps/ui/_build/native-experimental/LogseqNative.app/Contents/MacOS/LogseqNative" \
+          LOGSEQ_DB_WORKER_BIN="$PWD/deps/ui/_build/native-experimental/LogseqNative.app/Contents/Resources/logseq-db-worker" \
+          LUI_GPU=metal node --test \
+            --test-name-pattern='^shared-(insert-edit-and-readback|enter-creates-sibling-blocks|backspace-merges-at-block-start)$' \
+            ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
 
       - name: Archive native application
         run: ditto -c -k --sequesterRsrc --keepParent deps/ui/_build/native-experimental/LogseqNative.app deps/ui/_build/native-experimental/LogseqNative-macos-arm64.zip

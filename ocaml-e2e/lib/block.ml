@@ -167,20 +167,22 @@ let save_block env text =
             in
             Js.Promise.resolve Util.editor_q_first)
   in
-  (* the resolved textarea can die between the mount check and the click —
+  (* the resolved textarea can die between the mount check and the focus —
      re-resolve from live editing state and retry instead of failing on a
-     stale selector *)
+     stale selector. Focus the element directly: LUI renders editable text
+     above the textarea, so a coordinate click can hit the rendered line
+     instead of the editing surface. *)
   let rec click_fill tries =
     let* editor_q = resolve_editor () in
     if tries <= 1 then
-      let* () = Pw.click env editor_q in
+      let* () = Playwright.focus (Pw.q env editor_q) in
       Js.Promise.resolve editor_q
     else
       let* clicked =
         Js.Promise.catch
           (fun _ -> Js.Promise.resolve false)
           (Js.Promise.then_ (fun () -> Js.Promise.resolve true)
-             (Pw.click env editor_q))
+             (Playwright.focus (Pw.q env editor_q)))
       in
       if clicked then Js.Promise.resolve editor_q
       else click_fill (tries - 1)
@@ -189,10 +191,17 @@ let save_block env text =
   let* () = Pw.fill env editor_q text in
   (* a remount mid-fill can drop the text into the dying editor —
      verify the value and refill (bounded) *)
+  (* LUI keeps the committed edit in the app editor buffer; the textarea
+     DOM value itself can stay empty. Read the same live editing buffer the
+     app saves instead of asserting a DOM implementation detail. *)
   let read_value () =
     Js.Promise.catch
       (fun _ -> Js.Promise.resolve "<gone>")
-      (Pw.input_value env editor_q)
+      (Js.Promise.then_
+         (fun value ->
+            Js.Promise.resolve
+              (Option.value ~default:"" (Js.Json.decodeString value)))
+         (Api.ls_api_call env "editor.getEditingBlockContent" [||]))
   in
   let rec verify_fill n =
     let* v = read_value () in
@@ -344,17 +353,16 @@ let focus_new_block env ~previous_editor_id ?expected () =
               let* dump =
                 Pw.eval_js env
                   (Printf.sprintf
-                     "(() => { const u = '%s'; \
+                     "(async () => { const u = '%s'; \
                       const rows = \
                       [...document.querySelectorAll('.ls-block[blockid]')]\
                       .map(b => b.getAttribute('blockid') + ':' + \
                       ((b.querySelector('.block-title-wrap')||{})\
                       .textContent||'').slice(0,24)); \
-                      const st = \
-                      logseq.api.get_state_from_store('editor/block'); \
+                      const editing = await logseq.api.check_editing(); \
                       return JSON.stringify({targetInDom: \
                       !!document.querySelector('.ls-block[blockid=\"'+u+'\"]'), \
-                      editingUuid: st && st.uuid ? st.uuid : null, \
+                      editingUuid: editing || null, \
                       domBlocks: rows.slice(-25)}); })()"
                      uuid)
               in
@@ -454,11 +462,10 @@ let rec new_block_go ?(attempts = 3) env title =
        logseq.api.get_next_sibling_block('%s'); const b = await \
        logseq.api.get_block('%s', {includeChildren: true}); const ch = b \
        && b.children || []; const fc = ch.length ? (ch[0].uuid || ch[0]) \
-       : null; const st = \
-       logseq.api.get_state_from_store('editor/block'); const eb = st && \
-       st.uuid ? await logseq.api.get_block(st.uuid) : null; const et = eb \
+       : null; const editing = await logseq.api.check_editing(); \
+       const eb = editing ? await logseq.api.get_block(editing) : null; const et = eb \
        ? (eb.title || eb.content || '') : null; return \
-       JSON.stringify({r: r && r.uuid, c: fc, e: st && st.uuid, et: et}); \
+       JSON.stringify({r: r && r.uuid, c: fc, e: editing, et: et}); \
        })()"
       last_uuid last_uuid
   in
@@ -537,9 +544,8 @@ let rec new_block_go ?(attempts = 3) env title =
               (fun _ -> Js.Promise.resolve Js.null)
               (Pw.eval_js env
                  (Printf.sprintf
-                    "(async () => { const st = \
-                     logseq.api.get_state_from_store('editor/block'); \
-                     return JSON.stringify({e: st && st.uuid, last: '%s', \
+                    "(async () => { const editing = await logseq.api.check_editing(); \
+                     return JSON.stringify({e: editing, last: '%s', \
                      prev: %s, dom: \
                      document.querySelectorAll('.ls-block[blockid]').length, \
                      ta: \
@@ -734,10 +740,10 @@ let rec new_block_go ?(attempts = 3) env title =
                  (Pw.eval_js env
                     (Printf.sprintf
                        "(async () => { const b = await \
-                        logseq.api.get_block('%s'); const st = \
-                        logseq.api.get_state_from_store('editor/block'); \
-                        return JSON.stringify({blk: b, edit: st && \
-                        st.uuid, hash: location.hash, blocks: \
+                        logseq.api.get_block('%s'); \
+                        const editing = await logseq.api.check_editing(); \
+                        return JSON.stringify({blk: b, edit: editing, \
+                        hash: location.hash, blocks: \
                         document.querySelectorAll(\
                         '.ls-block[blockid]').length, tas: \
                         document.querySelectorAll(\

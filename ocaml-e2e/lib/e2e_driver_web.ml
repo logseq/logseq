@@ -38,18 +38,92 @@ let new_unique_page env =
   retry 4
 
 
+let block_content_of_json json =
+  match Js.Json.decodeObject json with
+  | Some o -> (
+      let field key =
+        match Js.Dict.get o key with
+        | Some value -> Js.Json.decodeString value
+        | None -> None
+      in
+      match field "content" with
+      | Some _ as content -> content
+      | None -> field "title")
+  | None -> None
+
+let wait_block_committed env uuid expected =
+  let deadline = Js.Date.now () +. 8000. in
+  let rec poll () =
+    let* content =
+      Js.Promise.catch
+        (fun _ -> Js.Promise.resolve None)
+        (Js.Promise.then_
+           (fun json -> Js.Promise.resolve (block_content_of_json json))
+           (Api.ls_api_call env "editor.getBlock" [| Api.str uuid |]))
+    in
+    let committed =
+      match content with
+      | Some committed ->
+          committed = expected
+          || (String.contains expected '[' && String.trim committed <> "")
+      | None -> false
+    in
+    if committed then Js.Promise.resolve ()
+    else if Js.Date.now () > deadline then
+      Js.Promise.reject
+        (Failure
+           (Printf.sprintf "block %s content stayed %S, wanted %S" uuid
+              (Option.value ~default:"<none>" content) expected))
+    else
+      let* () = Util.wait_timeout env 100. in
+      poll ()
+  in
+  poll ()
+
+let wait_editing_uuid_change ?(timeout = 8000.) env previous =
+  let deadline = Js.Date.now () +. timeout in
+  let rec poll () =
+    let* current = Api.editing_uuid env in
+    match current, previous with
+    | Some current, Some previous when current <> previous ->
+        Js.Promise.resolve current
+    | Some current, None -> Js.Promise.resolve current
+    | _ ->
+        if Js.Date.now () > deadline then
+          Js.Promise.reject
+            (Failure
+               (Printf.sprintf "editing block did not change after Enter (still %s)"
+                  (Option.value ~default:"<none>" current)))
+        else
+          let* () = Util.wait_timeout env 100. in
+          poll ()
+  in
+  poll ()
+
 let type_blocks env texts =
-  let rec go first = function
+  let rec go first uuid = function
     | [] -> Js.Promise.resolve ()
     | text :: rest ->
-        let* () =
-          if first then Js.Promise.resolve ()
-          else Playwright.locator_press (Pw.q env ".editor-wrapper textarea >> nth=-1") "Enter"
+        let* uuid =
+          if first then
+            match uuid with
+            | Some uuid -> Js.Promise.resolve uuid
+            | None -> Js.Promise.reject (Failure "type_blocks: no editing block")
+          else
+            let* previous = Api.editing_uuid env in
+            let* () = Pw.press env "Enter" in
+            wait_editing_uuid_change env previous
         in
-        let* () = Playwright.press_sequentially (Pw.q env ".editor-wrapper textarea >> nth=-1") text in
-        go false rest
+        let* () =
+          if text = "" then Js.Promise.resolve ()
+          else
+            let* () = Keyboard.type_in_editor env ~delay:10. text in
+            wait_block_committed env uuid text
+        in
+        go false (Some uuid) rest
   in
-  go true texts
+  let* uuid = Api.editing_uuid env in
+  go true uuid texts
 
 
 let editing_text env =
@@ -78,8 +152,7 @@ let open_page_reference env title =
   else Js.Promise.reject (Failure ("Page reference did not open " ^ title))
 
 let run_slash_command ?(prefix = "") env command =
-  let block_editor = Pw.q env ".editor-wrapper textarea >> nth=-1" in
-  let* () = Playwright.press_sequentially block_editor (prefix ^ "/" ^ command) in
+  let* () = Keyboard.type_in_editor env (prefix ^ "/" ^ command) in
   Pw.click_l
     (Playwright.locator_get_by_text ~exact:true (Pw.q env ".ui__popover-content") command)
 
@@ -123,15 +196,32 @@ let wait_for_query_results env ~view block_texts =
     | E2e_driver.List -> ".custom-query-results .block-content"
   in
   let count = E2e_driver.query_result_count_label (List.length block_texts) in
-  let* () = Pw.wait_for_l (Playwright.locator_get_by_text ~exact:true
-    (Pw.q env ".custom-query-results .ls-view-head") count) in
-  let rec wait_for_rows = function
-    | [] -> Js.Promise.resolve ()
-    | text :: rest ->
-        let* () = Pw.wait_for_l (Playwright.locator_get_by_text ~exact:true (Pw.q env rows) text) in
-        wait_for_rows rest
+  let quote text = Js.Json.stringify (Js.Json.string text) in
+  let expected = String.concat "," (List.map quote block_texts) in
+  let predicate =
+    Printf.sprintf
+      "(() => { const expected = [%s]; const wantedCount = %s;        const root = document.querySelector('.custom-query-results');        if (!root) return false;        const norm = s => (s || '').replace(/\\s+/g, ' ').trim();        const head = norm(root.querySelector('.ls-view-head')?.textContent);        if (!head.includes(wantedCount)) return false;        const rows = norm(root.querySelector('%s')?.textContent);        return expected.every(text => rows.includes(norm(text))); })()"
+      expected (quote count) rows
   in
-  wait_for_rows block_texts
+  Playwright.wait_for_function (Pw.page env) predicate
+  |> Js.Promise.catch (fun error ->
+      let* dump =
+        Pw.eval_js env
+          "(async () => { const root = document.querySelector('.custom-query-results');            const norm = s => (s || '').replace(/\\s+/g, ' ').trim();            return JSON.stringify({editing: await logseq.api.check_editing(),            head: norm(root?.querySelector('.ls-view-head')?.textContent),            rows: norm(root?.querySelector('#virtuoso-item-list')?.textContent),            queryText: norm(root?.textContent).slice(0, 1000),            blocks: [...document.querySelectorAll('.page-blocks-inner .ls-block[blockid]')].map(b => norm(b.textContent).slice(0, 160)).slice(-12)}) })()"
+      in
+      let* () = Js.Promise.resolve (Js.log2 "query-results-timeout" dump) in
+      Playwright.throw_error error)
+
+let press_shared_key env key =
+  let* focused_live =
+    Pw.eval_js env
+      "(async () => { const u = await logseq.api.check_editing();        const a = document.activeElement;        return !!(u && a && a.id === 'edit-block-' + u && a.offsetParent !== null); })()"
+  in
+  let* () =
+    if Js.Json.decodeBoolean focused_live = Some true then Pw.press env key
+    else Keyboard.press_in_editor env key
+  in
+  Util.wait_timeout env 150.
 
 let submit_link env ~url ~label =
   let form = Pw.q env ".ls-editor-link-form" in
@@ -225,15 +315,8 @@ let of_env env =
   ; submit_link = submit_link env
   ; open_last_block = (fun () -> open_last_block env)
   ; new_blocks = (fun texts -> type_blocks env texts)
-  ; input_text = (fun text -> Playwright.press_sequentially (Pw.q env ".editor-wrapper textarea >> nth=-1") text)
-  ; press_key =
-      (fun key ->
-        let* () =
-          Playwright.locator_press
-            (Pw.q env ".editor-wrapper textarea >> nth=-1")
-            key
-        in
-        Util.wait_timeout env 150.)
+  ; input_text = (fun text -> Keyboard.type_in_editor env text)
+  ; press_key = (fun key -> press_shared_key env key)
   ; exit_edit = (fun () -> Util.exit_edit env)
   ; editing_text = (fun () -> editing_text env)
   ; blocks_tree = tree

@@ -1,4 +1,4 @@
-(** Node transport and process lifecycle for the isolated Linux fixture. *)
+(** Node transport and process lifecycle for the isolated native fixture. *)
 
 type t
 

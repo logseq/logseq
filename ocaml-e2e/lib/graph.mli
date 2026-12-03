@@ -8,8 +8,6 @@ val e2ee_password_submit : string
 val cloud_ready_indicator : string
 val new_graph_dialog : string
 val new_graph_submit : string
-val rtc_sync_toggle : string
-val rtc_graph_e2ee_toggle : string
 val e2ee_password_poll_ms : float
 val e2ee_password_prompt_grace_ms : float
 val input_e2ee_password : Env.t -> 'a Js.Promise.t

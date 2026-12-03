@@ -54,12 +54,7 @@ let editor_mode ?uuid env =
      visible. *)
   let deadline = Js.Date.now () +. 45000. in
   let rec go () =
-    let* u =
-      Pw.eval_js env
-        "(() => { const st = logseq.api.get_state_from_store('editor/block'); \
-         return st && st.uuid ? st.uuid : null; })()"
-      |> Js.Promise.then_ (fun u -> Js.Promise.resolve (Js.Nullable.toOption u))
-    in
+    let* u = Api.editing_uuid env in
     let* ok =
       match u with
       | Some uuid ->
@@ -89,7 +84,7 @@ let editor_mode ?uuid env =
       | None ->
           let* dump =
             Pw.eval_js env
-              "(() => JSON.stringify({editing: logseq.api.get_state_from_store('editor/block'), url: location.hash, blocks: document.querySelectorAll('.ls-block').length, textareas: document.querySelectorAll('.editor-wrapper textarea').length, errorBoundary: !!document.querySelector('.error-boundary, [class*=error]'), body: document.body?.innerText?.slice(0,120)}))()"
+              "(async () => JSON.stringify({editing: await logseq.api.check_editing(), url: location.hash, blocks: document.querySelectorAll('.ls-block').length, textareas: document.querySelectorAll('.editor-wrapper textarea').length, errorBoundary: !!document.querySelector('.error-boundary, [class*=error]'), body: document.body?.innerText?.slice(0,120)}))()"
           in
           let* () = Js.Promise.resolve (Js.log2 "[editor-mode-dbg]" dump) in
           (* editing state is gone entirely (remote remount cleared it)

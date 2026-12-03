@@ -1,4 +1,4 @@
-(** The enabled shared editor scenarios run here against the Linux SDL host. *)
+(** The shared editor scenarios run here against the SDL host. *)
 
 let shared_test name scenario =
   Fest.Promise.test name (fun () ->
