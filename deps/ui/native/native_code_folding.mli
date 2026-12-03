@@ -2,7 +2,7 @@ type t
 (** A display projection of a CodeMirror document. The source is unchanged.
     Each visible folded range is replaced with one ellipsis. *)
 
-val project : string -> unit Codemirror_ml_state.Range_set.t -> t option
+val project : string -> (int * int) list -> t option
 (** Convert UTF-16 fold ranges to a UTF-8 display projection. *)
 
 val compose : t -> string -> first:int -> last:int -> inserted:int -> t option

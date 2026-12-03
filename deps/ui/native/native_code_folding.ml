@@ -1,5 +1,3 @@
-module State = Codemirror_ml_state
-
 type replacement = {
   source_start : int;
   source_end : int;
@@ -35,37 +33,32 @@ let create text ranges =
   Buffer.add_substring output text !previous (String.length text - !previous);
   { text = Buffer.contents output; replacements = Array.of_list replacements }
 
-let project text folded =
-  if State.Range_set.is_empty folded then None
-  else
-    let ranges = ref [] in
-    State.Range_set.between folded ~from:0 ~to_:(State.Range_set.length folded)
-      (fun first last _ -> ranges := (first, last) :: !ranges; true);
-    (* Fold ranges are in UTF-16. Resolve all endpoints in source order
-       before merging overlapping ranges, including nested folds. *)
-    let endpoints = List.concat_map (fun (first, last) -> [first; last]) !ranges
-      |> List.sort_uniq Int.compare in
-    let bytes = Hashtbl.create (List.length endpoints) in
-    let byte = ref 0 and unit = ref 0 in
-    let rec byte_at offset =
-      if !unit < offset && !byte < String.length text then begin
-        let scalar = String.get_utf_8_uchar text !byte in
-        let width = if Uchar.to_int (Uchar.utf_decode_uchar scalar) > 0xffff then 2 else 1 in
-        if !unit + width <= offset then begin
-          unit := !unit + width;
-          byte := !byte + Uchar.utf_decode_length scalar;
-          byte_at offset
-        end
+let project text ranges =
+  (* Fold ranges are in UTF-16. Resolve all endpoints in source order
+     before merging overlapping ranges, including nested folds. *)
+  let endpoints = List.concat_map (fun (first, last) -> [first; last]) ranges
+    |> List.sort_uniq Int.compare in
+  let bytes = Hashtbl.create (List.length endpoints) in
+  let byte = ref 0 and unit = ref 0 in
+  let rec byte_at offset =
+    if !unit < offset && !byte < String.length text then begin
+      let scalar = String.get_utf_8_uchar text !byte in
+      let width = if Uchar.to_int (Uchar.utf_decode_uchar scalar) > 0xffff then 2 else 1 in
+      if !unit + width <= offset then begin
+        unit := !unit + width;
+        byte := !byte + Uchar.utf_decode_length scalar;
+        byte_at offset
       end
-    in
-    List.iter (fun offset ->
-      byte_at offset;
-      Hashtbl.add bytes offset !byte) endpoints;
-    let ranges = List.sort compare !ranges
-      |> List.filter_map (fun (first, last) ->
-        let first = Hashtbl.find bytes first and last = Hashtbl.find bytes last in
-        if first < last then Some (first, last) else None) in
-    match ranges with [] -> None | _ -> Some (create text ranges)
+    end
+  in
+  List.iter (fun offset ->
+    byte_at offset;
+    Hashtbl.add bytes offset !byte) endpoints;
+  let ranges = List.sort compare ranges
+    |> List.filter_map (fun (first, last) ->
+      let first = Hashtbl.find bytes first and last = Hashtbl.find bytes last in
+      if first < last then Some (first, last) else None) in
+  match ranges with [] -> None | _ -> Some (create text ranges)
 
 let compose projection text ~first ~last ~inserted =
   let delta = inserted - (last - first) in

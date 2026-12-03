@@ -363,8 +363,13 @@
 
   module String = struct
     let toLowerCase value =
-      let module Utf16 = Codemirror_ml_state.Utf16 in
-      Utf16.of_utf8 value |> Codemirror_unicode.Case.to_lowercase |> Utf16.to_utf8
+      let module Unicode = Codemirror_unicode in
+      let text = match Unicode.Utf16.of_utf8 value with
+        | Ok text -> text
+        | Error _ -> invalid_arg "Utf16.of_utf8" in
+      match Unicode.Utf16.to_utf8 (Unicode.Case.to_lowercase text) with
+      | Ok text -> text
+      | Error _ -> invalid_arg "Utf16.to_utf8"
     let toUpperCase = String.uppercase_ascii
     let length = String.length
     let get s i = String.get s i

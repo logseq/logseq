@@ -92,10 +92,27 @@
  (libraries logseq_ocaml_host_platform)
  (enabled_if (or (= %{system} macosx) (= %{system} linux) (= %{os_type} Win32))))
 
+(library
+ (name logseq_native_code_dynlink)
+ (wrapped false)
+ (modules native_code_dynlink)
+ (libraries dynlink codemirror-ml.unicode)
+ (enabled_if (= %{system} macosx)))
+
+(library
+ (name logseq_native_code_loader)
+ (wrapped false)
+ (modules code_editor_loader)
+ (libraries
+  (select code_editor_loader.ml from
+   (logseq_native_code_dynlink -> code_editor_loader.macos.ml)
+   (logseq_native_code_runtime -> code_editor_loader.static.ml))))
+
 (executable
  (name logseq_native)
  (modules logseq_native host_test_control)
  (libraries logseq_native_host_services logseq_ui_native logseq_ocaml_host_platform logseq_native_entry logseq_native_interaction logseq_renderer_metrics
+   logseq_native_code_loader
    lui
    lui.store
    lui.scene
@@ -123,6 +140,7 @@
    yojson
    unix
    threads.posix)
+ (link_deps (glob_files ../native/code_editor/logseq_code_editor.cmxs))
  (modes native)
  (enabled_if (or (= %{system} macosx) (= %{system} linux) (= %{os_type} Win32))))
 
@@ -142,7 +160,8 @@
  (action
   (setenv LOGSEQ_ICON_DATA %{dep:../assets/tabler-children.json}
    (run %{test})))
- (libraries logseq_native_host_services logseq_native_entry logseq_native_interaction))
+ (libraries logseq_native_host_services logseq_native_entry logseq_native_interaction
+   logseq_native_code_runtime))
 
 (test
  (name native_fetch_test)

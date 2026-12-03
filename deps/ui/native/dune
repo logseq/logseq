@@ -303,22 +303,11 @@
    lui.scene
    lui.store
    lui.window
-   codemirror-ml.native
-   codemirror-ml.state
-   codemirror-ml.view
-   codemirror-ml.commands
-   codemirror-ml.autocomplete
-   codemirror-ml.language
-   codemirror-ml.merge
-   codemirror-ml.language_data.builtin
-   logseq-native-modes
-   codemirror-ml.lezer_common
-   codemirror-ml.lezer_highlight
-   codemirror-ml.regexp.native
    logseq_ui_contracts
    logseq_ui_native_services
    logseq_ui_shared
    logseq_plugin_quickjs
+   codemirror-ml.unicode
    ocaml-signal
    melange-transit-core
    melange-transit-native

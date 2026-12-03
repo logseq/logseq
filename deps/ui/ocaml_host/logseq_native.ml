@@ -1363,6 +1363,7 @@ let () =
   let exe_dir = Filename.dirname
     (if Host_platform.is_macos then Unix.realpath Sys.executable_name
      else Sys.executable_name) in
+  Native_code_backend.set_loader (fun () -> Code_editor_loader.load ~exe_dir);
   let bundled = Filename.concat exe_dir "../Resources/fonts" in
   let in_tree = Filename.concat exe_dir "../../../assets/fonts" in
   (if Host_platform.is_macos then [bundled; in_tree]
@@ -2298,8 +2299,15 @@ let () =
   let layout_capture_path = Sys.getenv_opt "LOGSEQ_NATIVE_LAYOUT_CAPTURE" in
   let layout_trace = Option.map open_out_bin (Sys.getenv_opt "LOGSEQ_NATIVE_LAYOUT_TRACE") in
   let layout_moves = ref None and layout_rebuilt = ref false in
+  let layout_engine = ref None in
   let module Timed_layout = struct
     include Lui_layout
+
+    let create () =
+      let layout = Lui_layout.create () in
+      layout_engine := Some layout;
+      layout
+
     let take_rect_changes t =
       let moved = Lui_layout.take_rect_changes t in
       layout_moves := Some moved;
@@ -5178,17 +5186,22 @@ let () =
             | _ -> ())
          | None -> ());
         if not !component_input && not key_pre_dispatched then emit_dom_event e
-        end
+        end;
+        (* Count mailbox work when it drains and Cocoa exposures when they paint. *)
+        match event.kind with
+        | Sdl.Event.User code when use_cocoa && code = Bridge.wakeup_event_code -> 0
+        | Sdl.Event.Window (Exposed, _, _) when use_cocoa -> 0
+        | _ -> 1
     in
     let rec drain n =
       if Sdl.poll_event (Some e) then begin
-        handle_event ~injected:false e;
-        drain (n + 1)
+        let activity = handle_event ~injected:false e in
+        drain (n + activity)
       end else
         match Queue.take_opt test_events with
         | Some event ->
-            handle_event ~injected:true event;
-            drain (n + 1)
+            let activity = handle_event ~injected:true event in
+            drain (n + activity)
         | None -> n in
     let n = drain 0 in
     (match !pending_composition_cancel with
@@ -5460,7 +5473,7 @@ let () =
     else None
   in
   let linux_code_snapshot id ~editable
-      ({ text; anchor; head; _ } : Logseq_codemirror.Textarea.snapshot) =
+      ({ text; anchor; head; _ } : Native_code_backend.accessibility_snapshot) =
     let line_starts, bounds = linux_editor_geometry id text in
     Lui_ax_linux.{ text; anchor; caret = head; editable; line_starts; bounds }
   in
@@ -5473,7 +5486,7 @@ let () =
           let edit = Logseq_codemirror.accessibility_edit ui store id before in
           let replace from_ to_ insert =
             let caret = from_ + String.length insert in
-            edit ~edit:{ Logseq_codemirror.Textarea.from = from_; to_; insert }
+            edit ~edit:{ Lui_event_payloads.from_; to_; insert }
               ~anchor:caret ~head:caret ()
           in
           let next =
@@ -6216,8 +6229,9 @@ let () =
      and the blocking wait only kicks in after sustained quiet. *)
   let last_rev = ref 0 and last_busy = ref (perf_s ()) in
   let last_compacted_heap_words = ref 0 in
-  let last_idle_heap_check = ref Float.neg_infinity in
-  let heap_growth_limit = 12 * 1024 * 1024 / (Sys.word_size / 8) in
+  let idle_paint_trimmed = ref false in
+  let last_idle_heap_check = ref (Float.neg_infinity, false) in
+  let heap_growth_limit = 8 * 1024 * 1024 / (Sys.word_size / 8) in
   let metrics_log = Option.map open_out (Sys.getenv_opt "LOGSEQ_NATIVE_METRICS") in
   let last_metrics_export = ref (perf_s ()) in
   let previous_loop = ref None in
@@ -6353,16 +6367,22 @@ let () =
     Host_interaction.advance_frame ui host ~now:started
       ~reduced_motion:(Native_window.reduced_motion ());
     let w,h = Sdl.get_window_size !win in
-    if (w, h) <> !window_size then
-      apply_actions (handle_input (Input.Resize (w, h)));
-    if memory_replay || Native_window.presentable (Sdl.get_window_id !win) then begin
-      paint_frame ();
-      (* When SDL still resizes the drawable, retain the drain to limit
-         size races. Otherwise waiting would block AppKit's tracking loop. *)
-      if not stabilize_metal_resize then Option.iter Lui_metal.present metal
+    let resized = (w, h) <> !window_size || (use_cocoa && drawable () <> !window_pixels) in
+    if resized then apply_actions (handle_input (Input.Resize (w, h)));
+    let can_paint = memory_replay || Native_window.presentable (Sdl.get_window_id !win) in
+    (* Cocoa keeps the presented IOSurface layers across window exposures. *)
+    let reuse_backing = can_paint && use_cocoa && !frame > 0 && not resized
+      && not continuous_replay && not !host_req_repaint && not (Ui.want_frame ui host) in
+    if not reuse_backing then begin
+      if can_paint then begin
+        if use_cocoa then last_busy := started;
+        paint_frame ();
+        (* When SDL still resizes the drawable, retain the drain to limit
+           size races. Otherwise waiting would block AppKit's tracking loop. *)
+        if not stabilize_metal_resize then Option.iter Lui_metal.present metal
+      end else host_req_repaint := true;
+      Renderer_metrics.record_phase metrics Active_frame ((perf_s () -. started) *. 1000.)
     end
-    else host_req_repaint := true;
-    Renderer_metrics.record_phase metrics Active_frame ((perf_s () -. started) *. 1000.)
   in
   (* On Wayland, SDL can emit Exposed during an xdg_surface configure.
      Rendering there could commit a new-sized buffer before SDL acks it. *)
@@ -6794,19 +6814,21 @@ let () =
     (match input_change with
      | Some id -> Lui_host.note_paint host id; host_req_repaint := true
      | None -> ());
-    (let now = perf_s () in
-     let caret_key = Host_requests.editor_caret_key () in
-     if caret_key <> !caret_last_key then begin
-       caret_last_key := caret_key;
-       caret_blink_on := true;
-       if Option.is_some caret_key then host_req_repaint := true;
-       caret_blink_deadline := now +. 0.5
-     end
-     else if Option.is_some caret_key && now >= !caret_blink_deadline then begin
-       caret_blink_on := not !caret_blink_on;
-       host_req_repaint := true;
-       caret_blink_deadline := now +. 0.5
-     end);
+    let caret_blinked =
+      let now = perf_s () in
+      let caret_key = Host_requests.editor_caret_key () in
+      if caret_key <> !caret_last_key then begin
+        caret_last_key := caret_key;
+        caret_blink_on := true;
+        if Option.is_some caret_key then host_req_repaint := true;
+        caret_blink_deadline := now +. 0.5;
+        false
+      end else if Option.is_some caret_key && now >= !caret_blink_deadline then begin
+        caret_blink_on := not !caret_blink_on;
+        host_req_repaint := true;
+        caret_blink_deadline := now +. 0.5;
+        true
+      end else false in
     let can_present = Native_window.presentable (Sdl.get_window_id !win) in
     let image_dirty = ref false in
     let image_deadline = Host_images.tick images ~now:(perf_s ())
@@ -6833,7 +6855,13 @@ let () =
     let before_paint = if trace_frame then perf_s () else 0. in
     if input_frame_due then begin
       if media_dirty then List.iter (Lui_host.note_paint host) media_ids;
-      paint_frame ();
+      (* The retained scene already contains the body for a caret-only frame. *)
+      if use_cocoa && !frame > 0 && caret_blinked && not ordinary_dirty
+         && Option.is_none input_change && not !image_dirty && not continuous_replay
+         && not (Ui.want_frame ui host) then begin
+        host_req_repaint := false;
+        ignore (renderer_live.Lui_host.render (Lui_host.scene host))
+      end else paint_frame ();
       if presentation.Host_interaction.pending then input_present_retry := true;
       (* A caret blink must not keep the loop in its post-input fast poll. *)
       if ordinary_dirty then last_busy := t0;
@@ -6958,19 +6986,37 @@ let () =
            visible so an idle accessibility action can present its update. *)
         if not can_present then Option.iter Lui_metal.trim metal;
         let idle_for = now -. !last_busy in
-        if idle_for >= 10. && Option.is_none !caret_last_key then begin
-          Option.iter Lui_raster.Tile_renderer.trim cocoa_tiles;
-          let first_compaction = !last_compacted_heap_words = 0 in
-          if use_cocoa && !last_idle_heap_check <> !last_busy
+        if idle_for >= 10. then begin
+          let editing = Option.is_some !caret_last_key in
+          if not editing then Option.iter Lui_raster.Tile_renderer.trim cocoa_tiles;
+          (* Reclaim the heap between blinks. Keep the editor's paint caches
+             warm until the first idle period without an active caret. *)
+          let idle_state = !last_busy, editing in
+          let first_compaction = !last_compacted_heap_words = 0
+            || (not editing && not !idle_paint_trimmed) in
+          if use_cocoa && !last_idle_heap_check <> idle_state
              && idle_for >= (if first_compaction then 15. else 20.) then begin
-            last_idle_heap_check := !last_busy;
+            last_idle_heap_check := idle_state;
             let heap_words = (Gc.quick_stat ()).heap_words in
             if (first_compaction || heap_words - !last_compacted_heap_words >= heap_growth_limit)
                && Native_embed.with_entry_lock (fun () ->
-                  Option.exists (fun app ->
+                  let ready = Option.exists (fun app ->
                     let model : Model.t = Lui_app.model app in
                     model.phase = Model.Ready && Option.is_some model.repo)
-                    !Native_embed.current_app) then begin
+                    !Native_embed.current_app in
+                  if ready then begin
+                    Hashtbl.reset Native_embed.shallow_cache;
+                    Hashtbl.reset Native_embed.subtree_cache
+                  end;
+                  ready) then begin
+              if not editing then begin
+                Host_platform.Text.Cache.clear text_engine.layouts;
+                Hashtbl.reset text_engine.flow_bodies;
+                Hashtbl.reset measure_memo;
+                Lui_layout.discard_mirror (Option.get !layout_engine);
+                Lui_host.invalidate_paint host;
+                idle_paint_trimmed := true
+              end;
               (* Reclaim major heap capacity after staging or sustained activity. *)
               Daemon_client.boot_mark "compact idle heap";
               Gc.compact ();
