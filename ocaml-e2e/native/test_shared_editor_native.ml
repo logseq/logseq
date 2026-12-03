@@ -25,3 +25,15 @@ let () = shared_test "shared-block-description-survives-navigation"
 
 let () = shared_test "shared-tagged-block-appears-in-tag-objects"
   Shared_properties.tagged_block_appears_in_tag_objects
+
+let () = shared_test "shared-query-updates-after-block-edit"
+  Shared_queries.query_updates_after_block_edit
+
+let () = shared_test "shared-query-view-switch-keeps-match"
+  Shared_queries.query_view_switch_keeps_match
+
+let () = shared_test "shared-underline-saves-formatted-text"
+  Shared_commands.underline_saves_formatted_text
+
+let () = shared_test "shared-link-form-saves-label-and-url"
+  Shared_commands.link_form_saves_label_and_url

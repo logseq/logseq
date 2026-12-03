@@ -25,16 +25,35 @@ let parent_id node =
   Option.map (fun value -> int_of_float (require "parent" (Json.decodeNumber value)))
     (optional node "parent")
 
+let retained_identifier node =
+  Option.bind (optional node "identifier") Json.decodeString
+
+let identifier_starts_with prefix node =
+  Option.exists (String.starts_with ~prefix) (retained_identifier node)
+
+let find_ancestor nodes =
+  let by_id = Hashtbl.create (List.length nodes) in
+  List.iter (fun node -> Hashtbl.add by_id (int node "id") node) nodes;
+  let rec find matches node =
+    match Option.bind (parent_id node) (Hashtbl.find_opt by_id) with
+    | Some parent when matches parent -> Some parent
+    | Some parent -> find matches parent
+    | None -> None
+  in
+  find
+
+let is_table_body node = retained_identifier node = Some "virtuoso-item-list"
+
 let uuid json = Option.map (fun value -> require "uuid" (Json.decodeString value)) (optional json "uuid")
 
 let rec block_node json =
   E2e_driver.node (string json "title") (List.map block_node (list json "children"))
 
-let rec find_block id blocks =
+let rec find_block matches blocks =
   List.find_map (fun block ->
-      if uuid block = Some id
+      if matches block
       then Some block
-      else find_block id (list block "children")) blocks
+      else find_block matches (list block "children")) blocks
 
 let rec last_block blocks =
   match List.rev blocks with
@@ -197,21 +216,28 @@ let of_fixture fixture =
       Js.Promise.resolve (if List.exists (fun node -> bool node "focused") nodes
         then Some () else None))
   in
+  let click_unique description target =
+    let* choice = until description (fun () ->
+      let* nodes = tree target in
+      Js.Promise.resolve (match nodes with [node] -> Some node | _ -> None))
+    in
+    click_id choice
+  in
+  let click_text text =
+    click_unique ("visible text " ^ text) ["kind", Json.string "text"; "text", Json.string text]
+  in
+  let run_slash_command ?(prefix = "") command =
+    let* _ = await_editor () in
+    let* () = type_text (prefix ^ "/") in
+    let* () = type_text command in
+    click_text command
+  in
   let set_text_property ~name ~value =
     let* editor = await_editor () in
-    let pick_text text =
-      let* choice = until ("property picker item " ^ text) (fun () ->
-        let* nodes = tree ["kind", Json.string "text"; "text", Json.string text] in
-        Js.Promise.resolve (match nodes with [node] -> Some node | _ -> None))
-      in
-      click_id choice
-    in
-    let* () = type_text " /" in
-    let* () = type_text "Add property" in
-    let* () = pick_text "Add property" in
+    let* () = run_slash_command ~prefix:" " "Add property" in
     let* () = await_focused_input ~kind:"text-field" "property picker input focus" in
     let* () = type_text name in
-    let* () = pick_text name in
+    let* () = click_text name in
     let* _ = await_editor ~after:(string editor "uuid") () in
     let* () = type_text value in
     press_key "Enter"
@@ -224,23 +250,72 @@ let of_fixture fixture =
   let wait_for_tagged_object ~block_text =
     until ("tagged object " ^ block_text) (fun () ->
       let* nodes = tree ~visible:false [] in
-      let by_id = Hashtbl.create (List.length nodes) in
-      List.iter (fun node -> Hashtbl.add by_id (int node "id") node) nodes;
+      let ancestor = find_ancestor nodes in
       (* The same block can also appear in Linked References. *)
-      let rec in_table node =
-        if Option.bind (optional node "identifier") Json.decodeString = Some "virtuoso-item-list"
-        then true
-        else
-          Option.bind (parent_id node) (Hashtbl.find_opt by_id)
-          |> Option.exists in_table
-      in
       let matches node =
         optional node "rect" <> None
         && Option.exists (fun text -> String.trim text = block_text)
           (Option.bind (optional node "text") Json.decodeString)
-        && in_table node
+        && Option.is_some (ancestor is_table_body node)
       in
       Js.Promise.resolve (if List.exists matches nodes then Some () else None))
+  in
+  let add_query_text_filter text =
+    let* filter = until "query builder Filter button" (fun () ->
+      let* nodes = tree ["kind", Json.string "button"; "label", Json.string "Filter"] in
+      Js.Promise.resolve (List.find_opt (identifier_starts_with "qba-") nodes))
+    in
+    let* () = click_id filter in
+    let* () = click_text "Full text search" in
+    let* () = click_unique "query text filter input"
+      ["identifier", Json.string "query-builder-search"] in
+    let* () = type_text text in
+    press_key "Enter"
+  in
+  let set_query_view view =
+    let* () = click_unique "query View Type button"
+      ["kind", Json.string "button"; "label", Json.string "View Type"] in
+    click_text (E2e_driver.query_view_label view)
+  in
+  let wait_for_query_results ~view block_texts =
+    let count = E2e_driver.query_result_count_label (List.length block_texts) in
+    let description = E2e_driver.query_view_label view ^ " query results: "
+      ^ String.concat ", " block_texts in
+    until description (fun () ->
+      let* nodes = tree ~visible:false [] in
+      let ancestor = find_ancestor nodes in
+      (* The result may also be visible in the main outliner. Scope the
+         match to the block that owns the query toolbar. *)
+      let query_block = List.find_map (fun node ->
+        if identifier_starts_with "vtype-" node then
+          ancestor (identifier_starts_with "ls-block-") node
+        else None) nodes in
+      let in_query node =
+        optional node "rect" <> None
+        && Option.exists (fun owner ->
+          Option.is_some (ancestor (fun node -> int node "id" = int owner "id") node))
+          query_block
+      in
+      let in_view node =
+        let in_table = Option.is_some (ancestor is_table_body node) in
+        match view with
+        | E2e_driver.Table -> in_table
+        | E2e_driver.List ->
+            Option.is_some (ancestor (identifier_starts_with "block-content-") node)
+            && not in_table
+      in
+      let query_nodes = List.filter in_query nodes in
+      let has_text text node = Option.bind (optional node "text") Json.decodeString = Some text in
+      let has_count = List.exists (has_text count) query_nodes in
+      let has_result text = List.exists (fun node -> has_text text node && in_view node) query_nodes in
+      Js.Promise.resolve (if has_count && List.for_all has_result block_texts then Some () else None))
+  in
+  let submit_link ~url ~label =
+    let* () = await_focused_input ~kind:"input" "link URL input focus" in
+    let* () = type_text url in
+    let* () = press_key "Tab" in
+    let* () = type_text label in
+    click_unique "link Submit button" ["kind", Json.string "button"; "text", Json.string "Submit"]
   in
   let search title =
     let* () = click "identifier" (Json.string "search-button") in
@@ -281,6 +356,15 @@ let of_fixture fixture =
     in
     Js.Promise.resolve ()
   in
+  let open_block ~block_text =
+    let* page = page () in
+    let block = require ("block titled " ^ block_text)
+      (find_block (fun block -> string block "title" = block_text) (list page "blocks")) in
+    let uuid = string block "uuid" in
+    let* () = click "identifier" (Json.string ("block-content-" ^ uuid)) in
+    let* _ = await_editor ~uuid () in
+    Js.Promise.resolve ()
+  in
   let input_text text =
     let* _ = await_editor () in
     if text = "" then Js.Promise.resolve () else type_text text
@@ -309,7 +393,8 @@ let of_fixture fixture =
       let saved = match optional snapshot "editing", optional current "page" with
         | Some editor, Some page ->
             let title = string editor "text" in
-            (match find_block (string editor "uuid") (list page "blocks") with
+            let id = string editor "uuid" in
+            (match find_block (fun block -> uuid block = Some id) (list page "blocks") with
              | Some block -> string block "title" = title
              | None -> title = "")
         | _ -> true
@@ -338,6 +423,12 @@ let of_fixture fixture =
   ; set_text_property
   ; wait_for_text_property
   ; wait_for_tagged_object
+  ; open_block
+  ; add_query_text_filter
+  ; set_query_view
+  ; wait_for_query_results
+  ; run_slash_command = (fun command -> run_slash_command command)
+  ; submit_link
   ; open_last_block
   ; new_blocks
   ; input_text

@@ -11,6 +11,13 @@ type block_node =
   ; children : block_node list
   }
 
+type query_view = Table | List
+
+let query_view_label = function Table -> "Table View" | List -> "List View"
+
+let query_result_count_label count =
+  Printf.sprintf "Live query (%d)" count
+
 type t =
   { new_page : unit -> unit Js.Promise.t
   ; current_page_name : unit -> string Js.Promise.t
@@ -19,6 +26,12 @@ type t =
   ; set_text_property : name:string -> value:string -> unit Js.Promise.t
   ; wait_for_text_property : value:string -> unit Js.Promise.t
   ; wait_for_tagged_object : block_text:string -> unit Js.Promise.t
+  ; open_block : block_text:string -> unit Js.Promise.t
+  ; add_query_text_filter : string -> unit Js.Promise.t
+  ; set_query_view : query_view -> unit Js.Promise.t
+  ; wait_for_query_results : view:query_view -> string list -> unit Js.Promise.t
+  ; run_slash_command : string -> unit Js.Promise.t
+  ; submit_link : url:string -> label:string -> unit Js.Promise.t
   ; open_last_block : unit -> unit Js.Promise.t
   ; new_blocks : string list -> unit Js.Promise.t
   ; input_text : string -> unit Js.Promise.t
