@@ -179,3 +179,24 @@ protocol additions: a new op carrying a callback MUST update the
 stub's `callback_arg` chain in the same commit, and the long-term fix
 is a table keyed by operation rather than a ternary chain (left as-is
 for now since only three ops carry callbacks).
+
+## Startup autoload raced reducer settling; plugins never appeared (2026-12-03)
+
+First real-device test of hello-panel in the native mac app: with a
+clean single-plugin install the panel never appeared, but inserting
+inert command-only plugins whose ids sort before it — purely delaying
+its activation — made it work. Autoload ran in the Boot.run completion
+chain, but the reducer absorbs `Boot_graph_ready` through the flush
+pipeline, so activation could snapshot the editing context before the
+model carried the open repo. Because coherence is snapshot equality,
+`repo = None` at capture vs `Some _` later makes every read permanently
+stale: the async view threw during the initial render, activation
+failed, and the package sat in load-error state invisible to the user.
+
+Fix: autoload is gated on `(Runtime.model()).Model.repo <> None`,
+re-checked at every UI flush (constant in a live app) instead of
+relying on boot-chain ordering. Challenge note: the probe harness sets
+`Runtime.read_model` to a static initial model and never exercises this
+settling window — only real-device testing caught it. A probe-level
+regression test would need a synthetic model that starts repo-less and
+transitions mid-flight; recorded as a testing-gap follow-up.
