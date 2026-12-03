@@ -690,50 +690,72 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
          | None -> p.Model.page_title)
   in
   let origin = ref None and dragged = ref false in
+  let drag_unsubscribes = ref [] in
+  let clear_drag_listeners () =
+    List.iter (fun unsubscribe -> unsubscribe ()) !drag_unsubscribes;
+    drag_unsubscribes := []
+  in
+  let drag_move_at x y =
+    match !origin, p.Model.page_uuid with
+    | Some (_, start_x, start_y), Some source
+      when !dragged
+           || Float.abs (x -. start_x) +. Float.abs (y -. start_y) >= 6. ->
+        dragged := true;
+        Sidebar_state.favorite_drop_at st ~source x y
+    | _ -> ()
+  in
+  let finish_drag_at x y shift =
+    (match !origin, p.Model.page_uuid with
+     | Some (repo, _, start_y), Some source when !dragged ->
+         Sidebar_state.favorite_drop_at st ~source x y;
+         let sidebar_width =
+           float_of_int
+             (Sidebar_state.left_inner_width
+                (Runtime.signal_get st.Sidebar_state.left_width)
+                (Runtime.signal_get st.Sidebar_state.viewport_w))
+         in
+         let row_target, over_row =
+           match Runtime.signal_get st.Sidebar_state.favorite_drop with
+           | Some drop ->
+               (drop.Sidebar_state.drop_target, drop.Sidebar_state.drop_hit <> None)
+           | None -> (None, false)
+         in
+         let inside_sidebar = x <= sidebar_width in
+         let to_end =
+           inside_sidebar && y > start_y && not over_row
+         in
+         let commit_preview = inside_sidebar && row_target <> None in
+         Sidebar_state.finish_favorite_drag st ~repo ~source ~to_end
+           ~commit_preview
+     | Some (repo, _, _), _ when not !dragged && Runtime.repo () = repo ->
+         go_page shift
+     | _ -> ());
+    origin := None;
+    clear_drag_listeners ()
+  in
+  let cancel_drag () =
+    origin := None;
+    clear_drag_listeners ();
+    Runtime.signal_set st.Sidebar_state.favorite_drop None
+  in
   let drag_down (d : pointer_detail) =
     if not recent && d.button = 0 then begin
-        dragged := false;
-        origin := Some (Runtime.repo (), d.x, d.y)
-    end in
-  let drag_move (d : pointer_detail) =
-        (match !origin, p.Model.page_uuid with
-         | (Some (_, x, y), Some source)
-           when !dragged || Float.abs (d.x -. x) +. Float.abs (d.y -. y) >= 6. ->
-             dragged := true;
-             Sidebar_state.favorite_drop_at st ~source d.x d.y
-         | _ -> ()) in
-  let drag_up (d : pointer_detail) =
-    if not recent && d.button = 0 then begin
-        (match !origin, p.Model.page_uuid with
-         | Some (repo, _, start_y), Some source when !dragged ->
-             Sidebar_state.favorite_drop_at st ~source d.x d.y;
-             let sidebar_width =
-               float_of_int
-                 (Sidebar_state.left_inner_width
-                    (Runtime.signal_get st.Sidebar_state.left_width)
-                    (Runtime.signal_get st.Sidebar_state.viewport_w))
-             in
-             let row_target, over_row =
-               match Runtime.signal_get st.Sidebar_state.favorite_drop with
-               | Some drop ->
-                   (drop.Sidebar_state.drop_target, drop.Sidebar_state.drop_hit <> None)
-               | None -> (None, false)
-             in
-             let inside_sidebar = d.x <= sidebar_width in
-             let to_end =
-               inside_sidebar && d.y > start_y && not over_row
-             in
-             let commit_preview = inside_sidebar && row_target <> None in
-             Sidebar_state.finish_favorite_drag st ~repo ~source ~to_end
-               ~commit_preview
-         | Some (repo, _, _), _ when not !dragged && Runtime.repo () = repo ->
-             go_page (d.modifiers land 2 <> 0)
-         | _ -> ());
-        origin := None
-    end in
-  let drag_cancel _ =
-    origin := None;
-    Runtime.signal_set st.Sidebar_state.favorite_drop None in
+      clear_drag_listeners ();
+      dragged := false;
+      origin := Some (Runtime.repo (), d.x, d.y);
+      let subscribe name handler =
+        (Ui_services.get ()).dom.subscribe_window_event name handler
+      in
+      drag_unsubscribes :=
+        [ subscribe "pointermove" (fun ev -> drag_move_at ev.x ev.y)
+        ; subscribe "pointerup" (fun ev ->
+            if ev.Ui_services.button = 0 then
+              finish_drag_at ev.x ev.y ev.shift)
+        ; subscribe "pointercancel" (fun _ -> cancel_drag ())
+        ]
+    end
+  in
+  let drag_cancel _ = cancel_drag () in
   let lp_ref =
     match p.Model.page_uuid with
     | Some u -> u
@@ -773,6 +795,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
     else trigger
   in
   Lui_elements.scoped (fun ctx ->
+  Signal.on_unmount ctx.Lui_ui.ui_scope cancel_drag;
   let hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
   let on_hover value =
     if native then Some (fun _ -> Signal.set hovered value) else None
@@ -804,8 +827,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
             ~data_attrs:
               [ ("data-lp-ref", lp_ref)
               ; ("data-lp-recent", if recent then "1" else "0") ]
-            ~on_pointer_down:drag_down ~on_pointer_move:drag_move
-            ~on_pointer_up:drag_up ~on_pointer_cancel:drag_cancel
+            ~on_pointer_down:drag_down ~on_pointer_cancel:drag_cancel
             [ row ~cross:`center ~main:`space_between
            ~style_class:"link-item group"
            ~background:(reactive (function
@@ -859,7 +881,7 @@ let sidebar_page_key (p : Model.page) =
   , p.Model.page_title
   , Model.page_node_icon p )
 
-let content_group st ~key ~class_ ~label ~items_sig ~li_class ~ul_class
+let content_group_with_drag st ~key ~class_ ~label ~items_sig ~li_class ~ul_class
     ~favorite_drag ~always_bd ~recent =
   let collapsed = Sidebar_state.group_collapsed_sig st class_ in
   let cls_sig =
@@ -963,8 +985,13 @@ let content_group st ~key ~class_ ~label ~items_sig ~li_class ~ul_class
            ]
        ])
 
+let content_group st ~key ~class_ ~label ~items_sig ~li_class ~ul_class
+    ~always_bd ~recent =
+  content_group_with_drag st ~key ~class_ ~label ~items_sig ~li_class ~ul_class
+    ~favorite_drag:None ~always_bd ~recent
+
 let favorites_group st =
-  content_group st ~key:"fav" ~class_:"favorites" ~label:(t "sidebar.left/favorites")
+  content_group_with_drag st ~key:"fav" ~class_:"favorites" ~label:(t "sidebar.left/favorites")
     ~items_sig:(Signal.value st.Sidebar_state.favorites)
     ~favorite_drag:(Some (Signal.value st.Sidebar_state.favorite_drop))
     ~ul_class:"favorites" ~always_bd:false
@@ -974,7 +1001,6 @@ let recents_group st =
   content_group st ~key:"recent" ~class_:"recent"
     ~label:(t "sidebar.left/recent-pages")
     ~items_sig:(Signal.value st.Sidebar_state.recents)
-    ~favorite_drag:None
     ~ul_class:"" ~always_bd:true
     ~li_class:"recent-item" ~recent:true
 
