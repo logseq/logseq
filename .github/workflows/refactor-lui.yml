@@ -265,6 +265,27 @@ jobs:
       - name: CSS build
         run: pnpm gulp:build
 
+      - name: Build ocaml-e2e shared runner
+        working-directory: ocaml-e2e
+        run: opam exec -- dune build
+
+      - name: Install Playwright browser
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Serve app build for shared E2E
+        run: |
+          nohup node scripts/serve-static.mjs 3002 > "$RUNNER_TEMP/static-server.log" 2>&1 &
+          for i in $(seq 1 30); do
+            curl -sf -o /dev/null http://localhost:3002/ && exit 0 || sleep 1
+          done
+          echo "app server failed to start" >&2
+          cat "$RUNNER_TEMP/static-server.log" >&2
+          exit 1
+
+      - name: Run shared web editor lane
+        working-directory: ocaml-e2e
+        run: node --test _build/default/test/test_node/test/test_shared_editor_basic.js
+
       - name: Check bundled image runtimes
         run: |
           output="$RUNNER_TEMP/logseq-native-package"
