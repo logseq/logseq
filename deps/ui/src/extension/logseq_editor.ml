@@ -299,6 +299,7 @@ type ed_state =
   { mutable block_id : string
   ; mutable runs : run_span array
   ; mutable caret_off : int
+  ; mutable caret_upstream : bool
   ; mutable composing : bool
   ; mutable on_mousedown : (Js.Json.t -> unit) option
   ; mutable dragging : bool
@@ -321,7 +322,7 @@ let state_of el =
   match Js.Undefined.toOption (state_get el) with
   | Some s -> s
   | None ->
-      { block_id = ""; runs = [||]; caret_off = 0; composing = false
+      { block_id = ""; runs = [||]; caret_off = 0; caret_upstream = false; composing = false
       ; on_mousedown = None; dragging = false; on_mousemove = None
       ; on_mouseup = None; on_dblclick = None; drag_off = -1
       ; input_rect = None; run_snapshot = None
@@ -411,7 +412,7 @@ type frect = { fx : float; fy : float; fh : float }
 
 (* rect of [fel]'s first text child at unit offset [u16]; [u16] = model
    offset - frag lo, already a DOM code-unit offset *)
-let frag_rect fel u16 =
+let frag_rect ?(upstream = false) fel u16 =
   let tn = j_first_child fel in
   if js_nullish tn then None
   else (
@@ -431,11 +432,11 @@ let frag_rect fel u16 =
       (* At a soft wrap Chromium returns both the previous row's end
          and the next row's start. Forward affinity lands on the row
          whose first character follows this offset. *)
-      let r = rl_at rl (rl_len rl - 1) in
+      let r = rl_at rl (if upstream then 0 else rl_len rl - 1) in
       Some { fx = rect_left r; fy = rect_top r; fh = rect_height r }
     else None)
 
-let caret_rect_el el (off : int) : frect option =
+let caret_rect_el ?(upstream = false) el (off : int) : frect option =
   let st = state_of el in
   let els = run_els el in
   let try_idx i =
@@ -464,7 +465,7 @@ let caret_rect_el el (off : int) : frect option =
           if tag = "z" then 0
           else min (off - a) (String.length (j_text_content fel))
         in
-        match frag_rect fel u16 with
+        match frag_rect ~upstream fel u16 with
         | None when tag = "z" ->
             (* The final landing pad also measures an empty buffer or
                trailing newline without using a multiline span's box. *)
@@ -961,6 +962,8 @@ let set_property el name v =
       set_attr el "id" ("edit-block-" ^ s)
   | "caret", IntValue n ->
       st.caret_off <- n
+  | "caret-upstream", BoolValue upstream ->
+      st.caret_upstream <- upstream
   | "runs", StringValue s ->
       st.runs <- parse_runs s;
       st.run_snapshot <- None
@@ -1014,7 +1017,7 @@ let conduit block_id : Edit_input.conduit option =
       in
       Some
         { Edit_input.caret_rect =
-            (fun ?upstream:_ off ->
+            (fun ?(upstream = false) off ->
               Option.map
                 (fun r ->
                   let ox, oy = origin () in
@@ -1023,7 +1026,7 @@ let conduit block_id : Edit_input.conduit option =
                   ; w = 0
                   ; h = int_of_float r.fh
                   })
-                (caret_rect_el el off))
+                (caret_rect_el ~upstream el off))
         ; selection_rects =
             (fun (first,last) ->
               match source_range_el el first last with
@@ -1088,7 +1091,7 @@ let popup_pos block_id : (float * float * float) option =
       let st = state_of el in
       Option.map
         (fun r -> (r.fx -. 20., r.fy +. r.fh -. 3., r.fy))
-        (caret_rect_el el st.caret_off)
+        (caret_rect_el ~upstream:st.caret_upstream el st.caret_off)
 
 (* bounding rect of the block-editor container — popup clamp anchor.
    Returns (left, top, right, bottom) viewport px *)
