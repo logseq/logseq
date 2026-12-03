@@ -193,3 +193,19 @@ Remaining before `chrome_wired := true`:
 2. flip `Plugin_broker.chrome_wired := true` in native_embed init.
 3. probe assertion update if needed + device verification with the
    journals-calendar today button and prev/next-day hotkeys.
+
+
+### shortcut wiring investigation leads (2026-12-03)
+
+Keymap anatomy for the plugin shortcut work:
+`deps/ui/src/settings/keymap_data.ml` holds the catalog (items_json has
+a literal empty `["c","Plugins"]` category — the intended slot) and
+`defaults_json` mapping command-id -> bindings. Chord dispatch lives in
+`editor_keys.ml` around the "cljs shortcut dispatch for chords already
+bound in commands_data" comment (line ~414), using
+`Shortcut_key.of_event`/`normalize` (src/shared/shortcut_key.ml).
+Plugin wiring shape: collect `Chrome_shortcut` contributions from
+`Plugin_host.portable_chrome_items`, and in the global chord dispatch
+(after built-in lookup misses) match the normalized chord against
+contribution bindings, firing `invoke_chrome`. Host bindings win on
+conflict — the lookup order provides that naturally.
