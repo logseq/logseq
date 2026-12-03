@@ -7331,6 +7331,14 @@ let () =
           let first_caret = Lui_text.caret_rect search_layout 0 in
           expect "Keymap search caret must include its border and icon slot"
             (search_text_x +. first_caret.rx -. search_region.x = 58.);
+          let placeholder = I18n.t "keymap/search-placeholder" in
+          let focused_layout =
+            Text_engine.input_layout keymap_engine search search_region placeholder
+          in
+          let caret = Text_engine.input_caret keymap_engine focused_layout 0 in
+          expect "Focused Keymap search must leave room for the full text line"
+            (caret.y >= focused_layout.inner.y
+             && caret.y +. caret.h <= focused_layout.inner.y +. focused_layout.inner.h);
           expect "The search icon must not intercept its field's hit target"
             (List.mem search
                (W.hit_path store (A.rects surface) ~x:(search_region.x +. 24.)

@@ -917,7 +917,7 @@ let search_row ~key ?(height = 26) ?(font_size = "0.8125rem") ?(pad_left = 28)
     (row ~key ~cross:`center ~gap:0 ~min_width:0 ?on_appear ?on_focus_within
        ([
           input_opacity (with_props
-            ([ Prop.font_size font_size; Prop.padding_left pad_left ]
+            ([ Prop.font_size font_size; Prop.padding_left pad_left; Prop.padding_vertical 0 ]
             @ Option.to_list (Option.map Prop.line_height line_height)
             @ Option.to_list (Option.map Prop.focus_within_background focus_background)
             @ Option.to_list (Option.map Prop.padding_right pad_right)
