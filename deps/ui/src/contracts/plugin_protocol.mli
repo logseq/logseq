@@ -39,7 +39,7 @@ type mutation =
 type log_level = Log_debug | Log_info | Log_warn | Log_error
 type settings_type = Settings_boolean | Settings_number | Settings_string | Settings_enum of string list
 type settings_entry
-type surface_kind = Panel
+type surface_kind = Panel | Popup
 type surface_descriptor
 type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets
 type asset_encoding = Asset_utf8 | Asset_base64
@@ -75,6 +75,7 @@ type request =
   | Allocate_callback of callback_id
   | Register_surface of surface_descriptor
   | Set_ui_tree of string * Json.t
+  | Set_surface_visible of string * bool
   | Register_settings_schema of settings_entry list
   | Get_settings
   | Update_setting of string * Json.t
@@ -164,6 +165,7 @@ val valid_asset_dir : string -> bool
 val max_asset_bytes : int
 val surface_descriptor : Json.t -> (surface_descriptor, error) result
 val surface_key : surface_descriptor -> string
+val surface_kind_of : surface_descriptor -> surface_kind
 val surface_title : surface_descriptor -> string
 val settings_key : settings_entry -> string
 val settings_title : settings_entry -> string

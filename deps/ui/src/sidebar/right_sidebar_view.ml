@@ -895,11 +895,56 @@ let plugin_surface_panel surface_s =
               [ Plugin_surface_view.render_signaled dispatch tree_s [] tree ]))
     ]
 
+let plugin_popup_overlay ctx =
+  let open Lui_elements in
+  let visible_s = Plugin_host.popup_visible_value ctx.Lui_ui.ui_scheduler in
+  keyed
+    ~source:(reactive
+      (fun visible _dirty ->
+        match visible with
+        | None -> []
+        | Some (id, key, chrome_key) ->
+            List.filter_map (fun (surface : Plugin_host.portable_surface) ->
+              if surface.Plugin_host.surface_id = id
+                 && Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor = key
+              then Some ((id, key, chrome_key), surface)
+              else None)
+              (Plugin_host.portable_surfaces ()))
+      visible_s
+      (Plugin_host.dirty_value ctx.Lui_ui.ui_scheduler))
+    ~key:(fun ((id, key, _), _) -> id ^ "/" ^ key)
+    ~cmp:String.compare
+    ~mount:(fun entry ->
+      Lui_elements.scoped (fun scope_ctx ->
+        let (id, _key, chrome_key), _surface = Signal.get entry in
+        (* anchored below the toolbar button that opened it — same
+           placement as the original v-calendar popup; the popover
+           dismisses on outside clicks *)
+        Ui_components.with_props
+          [Ui_components.Prop.shadow "0 10px 15px -3px rgb(0 0 0 / 0.2), 0 4px 6px -4px rgb(0 0 0 / 0.2)"]
+          (popover ~key:"plugin-popup" ~style_class:"cp__plugin-popup"
+            ~role:`dialog
+            ~target:(match Plugin_host.popup_anchor_target id chrome_key with
+              | Some target ->
+                  Anchor { side = `below; source = Target target;
+                    align = `end_; offset = 4.; align_offset = 0. }
+              | None -> Cover)
+            ~width:300 ~padding:8 ~border_width:1
+            ~border_color:"var(--ls-border-color, hsl(var(--border)))"
+            ~corner_radius:8
+            ~background:"var(--ls-primary-background-color, hsl(var(--background)))"
+            ~on_dismiss:(fun _ -> Plugin_host.close_popup ())
+            [ plugin_surface_panel
+                (Logseq_el.own scope_ctx (Signal.map (fun (_, surface) -> surface) entry)) ])))
+
 let plugin_surfaces ctx =
   let open Lui_elements in
   keyed
     ~source:(reactive
-      (fun _dirty -> Plugin_host.portable_surfaces ())
+      (fun _dirty ->
+        List.filter (fun (surface : Plugin_host.portable_surface) ->
+          Plugin_protocol.surface_kind_of surface.Plugin_host.surface_descriptor = Plugin_protocol.Panel)
+          (Plugin_host.portable_surfaces ()))
       (Plugin_host.dirty_value ctx.Lui_ui.ui_scheduler))
     ~key:(fun (surface : Plugin_host.portable_surface) ->
       surface.Plugin_host.surface_id ^ "/" ^

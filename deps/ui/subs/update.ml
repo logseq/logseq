@@ -126,6 +126,7 @@ let update (model : t) (action : Action.t) : t =
       ; context_revision = next_context_revision model }
   | Repos_loaded repos -> { model with repos }
   | Page_loaded page ->
+      Subs_state.last_route_page := Some page;
       { model with
         route_page = Some page
       ; page_missing = false
