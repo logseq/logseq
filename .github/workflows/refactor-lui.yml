@@ -518,6 +518,15 @@ jobs:
 
       - name: Run shared macOS native editor lane
         run: |
+          # SDL3_LIBRARY is a build-time locator for the homebrew SDL3.
+          # The release bundle embeds its own SDL3 under Frameworks, but
+          # lui_media dlopens the SDL3_LIBRARY override first when it is
+          # set — loading the homebrew copy next to the bundled one.
+          # macOS does not dedupe distinct copies, so every Objective-C
+          # SDL3 class registers twice and the host dies later with
+          # spurious casting failures ("Accessibility requires a Cocoa
+          # content view"). The lane must exercise the bundled runtime.
+          unset SDL3_LIBRARY
           LOGSEQ_NATIVE_HOST_BIN="$PWD/deps/ui/_build/native-experimental/LogseqNative.app/Contents/MacOS/LogseqNative" \
           LOGSEQ_DB_WORKER_BIN="$PWD/deps/ui/_build/native-experimental/LogseqNative.app/Contents/Resources/logseq-db-worker" \
           LUI_GPU=metal node --test \
