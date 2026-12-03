@@ -344,13 +344,29 @@ let media_url src =
   | Some _ ->
       Option.value (file_url_to_assets_url src) ~default:src
   | _ -> src
-(* Import UTF-8 byte data, such as Dicts_gen.en. UI source literals use
-   {js|...|js}; DOM and worker text must never pass through this decoder. *)
-let decode_utf8_bytes : string -> string =
-  [%mel.raw
-    "function (s) { var u8 = new Uint8Array(s.length); for (var i = 0; i < \
-     s.length; i++) u8[i] = s.charCodeAt(i) & 0xff; return new \
-     TextDecoder().decode(u8) }"]
+(* ZIP data and generated dictionaries use byte strings, while DOM and
+   worker text on the web uses UTF-16 strings. *)
+type text_encoder
+type text_decoder
+
+external text_encoder : unit -> text_encoder = "TextEncoder" [@@mel.new]
+external encode_text : text_encoder -> string -> Js.Typed_array.Uint8Array.t =
+  "encode" [@@mel.send]
+
+let encode_utf8_bytes text =
+  let bytes = encode_text (text_encoder ()) text in
+  String.init (Js.Typed_array.Uint8Array.length bytes) (fun i ->
+    Char.chr (Js.Typed_array.Uint8Array.unsafe_get bytes i))
+
+external text_decoder : string -> < ignoreBOM : bool > Js.t -> text_decoder =
+  "TextDecoder" [@@mel.new]
+external decode_text : text_decoder -> Js.Typed_array.Uint8Array.t -> string =
+  "decode" [@@mel.send]
+
+let decode_utf8_bytes ?(preserve_bom = false) bytes =
+  let data = Js.Typed_array.Uint8Array.fromLength (String.length bytes) in
+  String.iteri (fun i c -> Js.Typed_array.Uint8Array.unsafe_set data i (Char.code c)) bytes;
+  decode_text (text_decoder "utf-8" [%mel.obj { ignoreBOM = preserve_bom }]) data
 
 external js_get : Js.Json.t -> string -> Js.Json.t = "" [@@mel.get_index]
 

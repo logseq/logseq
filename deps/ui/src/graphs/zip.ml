@@ -39,19 +39,28 @@ let u32 b (n : int32) =
   Buffer.add_char b
     (Char.chr (Int32.to_int (Int32.logand (Int32.shift_right_logical n 24) 0xFFl)))
 
-type entry = { name : string; data : string; crc : int32; offset : int }
+type entry = { name : string; data : string; crc : int32; offset : int; flags : int }
+
+let filename_flags name =
+  (* ZIP general-purpose bit 11 identifies a UTF-8 filename. *)
+  if String.exists (fun ch -> Char.code ch >= 0x80) name
+     && String.is_valid_utf_8 name
+  then 0x0800
+  else 0
 
 let build (files : (string * string) list) : string =
   let body = Buffer.create 4096 in
   let entries =
     List.map
       (fun (name, data) ->
+        let name = Platform.encode_utf8_bytes name in
         let offset = Buffer.length body in
         let crc = crc32 data in
+        let flags = filename_flags name in
         (* local file header *)
         u32 body 0x04034b50l;
         u16 body 20;
-        u16 body 0;
+        u16 body flags;
         u16 body 0;
         u16 body 0;
         u16 body 0;
@@ -62,7 +71,7 @@ let build (files : (string * string) list) : string =
         u16 body 0;
         Buffer.add_string body name;
         Buffer.add_string body data;
-        { name; data; crc; offset })
+        { name; data; crc; offset; flags })
       files
   in
   let cd = Buffer.create 1024 in
@@ -71,7 +80,7 @@ let build (files : (string * string) list) : string =
       u32 cd 0x02014b50l;
       u16 cd 20;
       u16 cd 20;
-      u16 cd 0;
+      u16 cd e.flags;
       u16 cd 0;
       u16 cd 0;
       u16 cd 0;
@@ -150,11 +159,20 @@ let entries s : zip_entry list =
         if p + 46 > n || not (is_sig s p 1 2) then List.rev acc
         else
           let nlen = rd_u16 s (p + 28) in
+          let name = String.sub s (p + 46) nlen in
+          let name =
+            if rd_u16 s (p + 8) land 0x0800 <> 0 then begin
+              if not (String.is_valid_utf_8 name) then
+                failwith "Invalid UTF-8 ZIP entry name";
+              Platform.decode_utf8_bytes ~preserve_bom:true name
+            end
+            else name
+          in
           let e =
             { e_method = rd_u16 s (p + 10)
             ; e_csize = rd_i32 s (p + 20)
             ; e_offset = rd_i32 s (p + 42)
-            ; e_name = String.sub s (p + 46) nlen
+            ; e_name = name
             }
           in
           loop

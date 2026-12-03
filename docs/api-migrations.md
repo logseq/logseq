@@ -14,6 +14,17 @@ comparison uses Unicode lowercase semantics in the browser and native host.
 For example, a shared cloud graph named `Équipe` reserves the name `équipe`
 even before a local copy is downloaded.
 
+## Unicode filenames in graph ZIP exports
+
+Graph ZIP backups and Markdown exports mark non-ASCII UTF-8 entry names in
+both ZIP headers. Standard extractors preserve filenames such as
+`assets/附件.png` and `笔记.md`. On the web, Markdown ZIP payloads are also
+encoded as UTF-8, and restoring a backup decodes UTF-8 archive names before
+writing local assets.
+
+Restoring a backup with an invalid UTF-8 filename marked as UTF-8 fails
+before importing the database or writing attachments.
+
 ## Collaborator list refresh
 
 The Collaborators dialog and settings pane keep loaded members visible while
