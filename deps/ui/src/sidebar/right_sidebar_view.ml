@@ -202,7 +202,7 @@ let breadcrumb crumbs =
          :: List.rev (loop [] rest))
 
 let search_title query =
-  if String.trim query = "" then t "search/blank-input" else query
+  if Cmdk_state.query_is_blank query then t "search/blank-input" else query
 
 let item_title ?search (it : Sidebar_state.item) =
   match it.breadcrumb, it.kind with

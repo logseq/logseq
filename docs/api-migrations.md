@@ -1,5 +1,19 @@
 # Plugin API Migrations
 
+## Demo graph removal
+
+The All Graphs menu updates its Delete local graph action for Demo as the
+local graph list changes. Adding another local graph enables the action, and
+removing the last other local graph disables it, even while the menu is open.
+
+## Graph name conflicts
+
+Creating or importing a graph checks name conflicts against local graphs,
+in-progress imports, and known cloud graphs for the signed-in account. The
+comparison uses Unicode lowercase semantics in the browser and native host.
+For example, a shared cloud graph named `Équipe` reserves the name `équipe`
+even before a local copy is downloaded.
+
 ## Unicode filenames in graph ZIP exports
 
 Graph ZIP backups and Markdown exports mark non-ASCII UTF-8 entry names in
@@ -10,14 +24,6 @@ writing local assets.
 
 Restoring a backup with an invalid UTF-8 filename marked as UTF-8 fails
 before importing the database or writing attachments.
-
-## Graph name conflicts
-
-Creating or importing a graph checks name conflicts against local graphs,
-in-progress imports, and known cloud graphs for the signed-in account. The
-comparison uses Unicode lowercase semantics in the browser and native host.
-For example, a shared cloud graph named `Équipe` reserves the name `équipe`
-even before a local copy is downloaded.
 
 ## Collaborator list refresh
 

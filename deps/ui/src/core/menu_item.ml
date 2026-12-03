@@ -60,14 +60,14 @@ let separator ?(mv = 4) ?(mh = -4) ~key () =
    dropdown-menu pairing used by the graphs rows and the collaborators
    member rows. [items] = (extra class, label, disabled, on_click); the
    dropdown anchors below the button (its previous sibling in the row). *)
-let dots_menu ~key ?(menu_cls = "") ?(compact = false) items : t =
+let dots_menu ~key ?(menu_cls = "") ?(compact = false) ?(disabled_signals = []) items : t =
  Lui_elements.scoped (fun ctx ->
   let open_ = Signal.state ctx.Lui_ui.ui_scheduler false in
   let close () = Runtime.signal_set open_ false in
   let item i (cls, label, disabled, on_click) =
     Ui_components.dropdown_menu_item ~key:(Printf.sprintf "%s-mi-%d" key i)
       ?style_class:(if cls = "" then None else Some cls)
-      ~text:label ~disabled
+      ~text:label ~disabled ?disabled_signal:(List.assoc_opt cls disabled_signals)
       ~on_press:(fun _ ->
         close ();
         on_click ())

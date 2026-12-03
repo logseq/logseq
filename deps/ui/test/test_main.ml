@@ -2039,15 +2039,19 @@ let test_cmdk_sidebar_recents ~finish =
         | "thread-api/get-recent-pages", [Wire.String "cmdk-fixture"; Wire.List ids] ->
             Wire.Array (List.filter_map (function Wire.Int id -> Some (page id) | _ -> None) ids)
         | _ -> Wire.Nil)) } in
-  let st = C.make_sidebar (Signal.scheduler ()) services "" in
+  let input = {js|   |js} in
+  let st = C.make_sidebar (Signal.scheduler ()) services input in
   let recents () =
     match List.find_opt (fun (g : C.group) -> g.gid = C.G_recently_updated) (C.get st).groups with
     | Some group -> List.map (fun (it : C.item) -> it.act) group.gitems
     | None -> []
   in
   ignore (Ui_services.timers_timeout (fun () ->
-    check "Blank sidebar search shows recently updated pages"
-      (recents () = [C.Open_page "recent-42"]);
+    check "Whitespace-only sidebar search keeps its query and shows recent pages"
+      ((C.get st).input = input
+       && recents () = [C.Open_page "recent-42"]
+       && not (List.exists (fun (g : C.group) -> g.gid = C.G_create)
+                 (C.get st).groups));
     C.on_input st "Nonblank search";
     recent_ids := [43; 42];
     ignore (C.clear_or_close st);

@@ -2787,6 +2787,18 @@ let () =
       if handled then invalidate_component_paint ();
       handled
   in
+  let selection_bar_owns_escape key mods =
+    key = Input.Escape
+    && not (mods.Input.ctrl || mods.Input.meta || mods.Input.alt || mods.Input.shift)
+    && Editor_state.selection_active ()
+    && Editor_state.ready ()
+    && (Editor_state.value ()).Editor_state.action_bar
+    && (let overlay = Ui.overlay_top ui in
+        overlay <> 0
+        && Lui_query.kind_name store overlay = "popover"
+        && Lui_query.data_attr store overlay "data-keep-selection" = Some "true")
+    && not (Selection_bar.child_layer_open ())
+  in
   let handle_input input =
     (match input with
      | Input.Button_down (_, _, Input.Left, _, _) ->
@@ -2845,6 +2857,13 @@ let () =
         | _ -> []
       end else
       match input with
+      | Input.Key_down (key, mods, false) when selection_bar_owns_escape key mods ->
+          (* The selection action bar is app-controlled chrome, not a modal
+             overlay: unmodified Escape belongs to the outliner document
+             handler so the first press hides the bar and the next clears
+             the selection. Reserve repeats with that same physical press. *)
+          Hashtbl.replace overlay_key_releases key ();
+          []
       | Input.Key_down _ when Keyboard_capture.active () -> []
       | Input.Text_input _ when Keyboard_capture.active () ->
           component_input := true; []
