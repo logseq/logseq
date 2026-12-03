@@ -399,10 +399,10 @@ let finish_deleted_graph repo =
            Js.Promise.resolve ())
   in
   let* () = drained in
+  Graphs_meta.drop repo;
   Runtime.send
     (Action.Repos_loaded (List.filter (fun r -> r <> repo) (repos ())));
   !on_repos_changed ();
-  Graphs_meta.drop repo;
   match (Runtime.model ()).Model.repo = Some repo, (repos ()) with
   | true, next :: _ ->
       Toast.success (T.removed_redirecting (short_name repo) (short_name next));
