@@ -87,10 +87,6 @@ let short_name repo =
 
 let importing_file_graphs : (string, unit) Hashtbl.t = Hashtbl.create 4
 
-let already_exists name =
-  let repo = Graph.full_graph_name name in
-  Hashtbl.mem importing_file_graphs repo || List.mem repo (repos ())
-
 type remote_graph =
   { name : string
   ; uuid : string
@@ -124,6 +120,13 @@ let cached_remote_graphs () =
   | _ -> None
 
 let remote_graphs () = Option.value ~default:[] (cached_remote_graphs ())
+
+let already_exists name =
+  let repo = Fuzzy.lowercase (Graph.full_graph_name name) in
+  let matches candidate = Fuzzy.lowercase candidate = repo in
+  List.exists matches (repos ())
+  || Seq.exists matches (Hashtbl.to_seq_keys importing_file_graphs)
+  || List.exists (fun graph -> matches (Graph.full_graph_name graph.name)) (remote_graphs ())
 
 let publish_remote_graphs () =
   let graphs = cached_remote_graphs () in

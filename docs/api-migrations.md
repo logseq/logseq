@@ -1,5 +1,12 @@
 # Plugin API Migrations
 
+## Graph name conflicts
+
+Creating or importing a graph checks name conflicts against local graphs,
+in-progress imports, and known cloud graphs for the signed-in account. The
+comparison ignores case. For example, a shared cloud graph named `Équipe`
+reserves the name `équipe` even before a local copy is downloaded.
+
 ## Collaborator avatar email privacy
 
 The collaborator avatar's accessible email label now honors the graph's
