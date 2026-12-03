@@ -521,7 +521,7 @@ module Host_media = struct
           if volume_width = 0 then float volume_reserve *. s else 0.
         in
         if available >= reserve then reserve, None
-        else if available >= min_clock_width && bar.y -. frame.y >= raised_h
+        else if bar.y -. frame.y >= raised_h
              && leading +. raised_w +. raised_volume_width <= bar.w then
           0., Some (rect (bar.x +. leading) (bar.y -. raised_h) raised_w raised_h)
         else 0., None
