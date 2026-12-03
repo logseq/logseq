@@ -353,9 +353,9 @@ let open_choice_menu sel items =
    handles ISO / "Sep 30, 2026" style input and Dates.parse_natural
    covers the common natural-language phrases, else the warning toast *)
 let parse_nlp_date s =
-  match Dates.parse s with
+  match Dates.parse_natural s with
   | Some d -> Some d
-  | None -> Dates.parse_natural s
+  | None -> Dates.parse s
 
 let nlp_commit p =
   if accept_popup p then
