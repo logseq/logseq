@@ -2958,8 +2958,40 @@ let test_clearing_past_deadline_drops_journal_ref_from_rebuild () =
              ())))
 
 
+let test_page_to_block_repoints_descendants () =
+  let conn = Db_test_util.create_pipeline_conn_with_blocks
+    ~pages_and_blocks:Db_test_util.
+      [ { page = { default_page with pg_title = Some "Alpha" }; blocks = [] }
+      ; { page = { default_page with pg_title = Some "Beta" }
+        ; blocks =
+            [ { default_block with b_title = Some "First"
+              ; b_children = [ { default_block with b_title = Some "Second" } ] } ] } ]
+    ()
+  in
+  let alpha = Option.get (Db_test_util.find_page_by_title (db_of conn) "Alpha") in
+  let beta = Option.get (Db_test_util.find_page_by_title (db_of conn) "Beta") in
+  let first = Option.get (Db_test_util.find_block_by_content (db_of conn) "First") in
+  let second = Option.get (Db_test_util.find_block_by_content (db_of conn) "Second") in
+  let current id = Option.get (entity (db_of conn) (Entity_id id)) in
+  let ref_id attr block = Option.map (fun e -> e.id) (Ldb.ref_ent block attr) in
+  with_transact_pipeline (fun () ->
+      move_blocks_bang conn [ beta ] alpha ();
+      check "nested page initially owns both descendants"
+        (Ldb.internal_page (current beta.id)
+         && List.for_all (fun id -> ref_id "block/page" (current id) = Some beta.id)
+              [ first.id; second.id ]);
+      Outliner_property.delete_property_value conn (Wire.Int beta.id) "block/tags"
+        (Wire.Keyword "logseq.class/Page");
+      let blocks = List.map current [ beta.id; first.id; second.id ] in
+      check "the former page is now an ordinary block" (not (Ldb.is_page (current beta.id)));
+      Alcotest.(check (list (option int))) "demotion preserves the outline structure"
+        [ Some alpha.id; Some beta.id; Some first.id ] (List.map (ref_id "block/parent") blocks);
+      Alcotest.(check (list (option int))) "demotion repoints each block to the containing page"
+        [ Some alpha.id; Some alpha.id; Some alpha.id ] (List.map (ref_id "block/page") blocks))
+
 let cases : unit Alcotest.test_case list =
-  [ Alcotest.test_case "nested-insert-keeps-parent-revision-test" `Quick test_nested_insert_keeps_parent_revision_test;
+  [ Alcotest.test_case "page-to-block-repoints-descendants" `Quick test_page_to_block_repoints_descendants;
+    Alcotest.test_case "nested-insert-keeps-parent-revision-test" `Quick test_nested_insert_keeps_parent_revision_test;
     Alcotest.test_case "sibling-reorder-keeps-parent-revision-test" `Quick test_sibling_reorder_keeps_parent_revision_test;
     Alcotest.test_case "nested-move-keeps-old-and-new-parent-revisions-test" `Quick test_nested_move_keeps_old_and_new_parent_revisions_test;
     Alcotest.test_case "nested-delete-keeps-surviving-parent-revision-test" `Quick test_nested_delete_keeps_surviving_parent_revision_test;

@@ -596,7 +596,7 @@ let toggle_page_and_block (db : db) (report : tx_report) : tx_op list =
         if page_tag_update || move_to_library || move_under_page then
           let block_before = entity report.db_before (Entity_id id) in
           let block_after = entity report.db_after (Entity_id id) in
-          let children_page_tx () =
+          let children_page_tx page_id =
             List.filter_map
               (fun child_id ->
                 match
@@ -606,7 +606,7 @@ let toggle_page_and_block (db : db) (report : tx_report) : tx_op list =
                     Some
                       (Block_map.to_tx_op db
                          [ "db/id", Int64 (Int64.of_int child_id)
-                         ; "block/page", Int64 (Int64.of_int id) ])
+                         ; "block/page", Int64 (Int64.of_int page_id) ])
                 | _ -> None)
               (Ldb.get_block_full_children_ids report.db_after id)
           in
@@ -624,7 +624,7 @@ let toggle_page_and_block (db : db) (report : tx_report) : tx_op list =
                           |> Option.value ~default:""))
                   ; "block/tags", Keyword "logseq.class/Page" ]
                 :: retract_attr id "block/page"
-                :: children_page_tx ()
+                :: children_page_tx id
               else if move_under_page && Ldb.internal_page ba then
                 (* page moved under another page — register the
                    topmost namespace root in Library *)
@@ -662,7 +662,7 @@ let toggle_page_and_block (db : db) (report : tx_report) : tx_op list =
                 in
                 to_page_tx
                 @ move_parent_to_library_tx block_parent
-                @ children_page_tx ()
+                @ children_page_tx id
               end
               else if (not d.added)
                       && (match block_before with
@@ -686,8 +686,9 @@ let toggle_page_and_block (db : db) (report : tx_report) : tx_op list =
                     in
                     (match find_parent_page parent with
                      | Some pp ->
-                         [ retract_attr id "block/name"
-                         ; add id "block/page" (Int64 (Int64.of_int pp.id)) ]
+                         retract_attr id "block/name"
+                         :: add id "block/page" (Int64 (Int64.of_int pp.id))
+                         :: children_page_tx pp.id
                      | None -> [])
                 | None -> []
               end
