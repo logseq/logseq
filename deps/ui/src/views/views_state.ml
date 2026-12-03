@@ -93,6 +93,7 @@ type vstate =
   ; query_builder_revision : int
   ; query_block_uuid : string
         (* logseq.property/query value block uuid — query writes target it *)
+  ; query_page_title : string option (* page containing the query block *)
   ; query_has_settings : bool (* owner Model has the built-in Query tag *)
   ; query_editor_open : bool (* raw-source CodeMirror visible *)
   ; props_loaded : bool
@@ -190,6 +191,7 @@ let empty_vstate () : vstate =
   ; qsrc = ""
   ; query_builder_revision = 0
   ; query_block_uuid = ""
+  ; query_page_title = None
   ; query_has_settings = false
   ; query_editor_open = false
   ; props_loaded = false
