@@ -95,10 +95,55 @@ let of_fixture fixture =
   let type_text text = send "type" ["text", Json.string text] in
   let click field value = send "click" ["target", obj [field, value]] in
   let click_id node = click "id" (Json.number (float_of_int (int node "id"))) in
-  let find_text text =
-    until ("the retained text " ^ text) (fun () ->
-      let* nodes = tree ["text", Json.string text] in
-      Js.Promise.resolve (match nodes with [node] -> Some node | _ -> None))
+  let find_search_result title =
+    until ("search result " ^ title) (fun () ->
+      let* nodes = tree ~visible:false [] in
+      let by_id = Hashtbl.create (List.length nodes) in
+      let children = Hashtbl.create 32 in
+      let parent_id node =
+        Option.map (fun value -> int_of_float (require "parent" (Json.decodeNumber value)))
+          (optional node "parent")
+      in
+      List.iter (fun node ->
+        Hashtbl.add by_id (int node "id") node;
+        match parent_id node with
+        | Some parent when string node "kind" = "text" ->
+          let siblings = Option.value (Hashtbl.find_opt children parent) ~default:[] in
+          Hashtbl.replace children parent (node :: siblings)
+        | _ -> ()) nodes;
+      let parent node = Option.bind (parent_id node) (Hashtbl.find_opt by_id) in
+      let rec within kind node =
+        match parent node with
+        | None -> None
+        | Some parent when string parent "kind" = kind -> Some parent
+        | Some parent -> within kind parent
+      in
+      let visible node = optional node "rect" <> None in
+      let text node =
+        Option.bind (optional node "text") Json.decodeString
+        |> Option.value ~default:""
+      in
+      (* Search highlights split a title into siblings. Match their combined
+         text inside the result scroller, then click a visible fragment. *)
+      Js.Promise.resolve (List.find_map (fun node ->
+        if string node "kind" <> "text" then None
+        else
+          match within "scroll" node with
+          | Some scroller when within "dialog" scroller <> None ->
+              (match Hashtbl.find_opt children (int node "id") with
+               | Some reversed_fragments ->
+                   let fragments = List.rev reversed_fragments in
+                   if String.concat "" (List.map text fragments) = title
+                   then List.find_opt visible fragments else None
+               | None ->
+                   let is_fragment =
+                     match parent node with
+                     | Some parent -> string parent "kind" = "text"
+                     | None -> false
+                   in
+                   if not is_fragment && text node = title && visible node
+                   then Some node else None)
+          | _ -> None) nodes))
   in
   let await_editor ?uuid ?after () =
     until "the focused block editor" (fun () ->
@@ -144,7 +189,7 @@ let of_fixture fixture =
     in
     let title = "page " ^ Native_fixture.random_uuid () in
     let* () = search title in
-    let* result = find_text (Printf.sprintf "Create page called '%s'" title) in
+    let* result = find_search_result (Printf.sprintf "Create page called '%s'" title) in
     let* () = click_id result in
     let* _ = await_page title in
     let* _ = await_editor () in
@@ -238,7 +283,7 @@ let of_fixture fixture =
   ; redo = (fun () -> press_key "Ctrl+Y")
   ; search_open = (fun title ->
       let* () = search title in
-      let* result = find_text title in
+      let* result = find_search_result title in
       let* () = click_id result in
       let* _ = await_page title in
       Js.Promise.resolve ())

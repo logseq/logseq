@@ -38,7 +38,7 @@ a fresh graph and UI state for each scenario. Run it on a private display
 because the paste scenario owns the X11 clipboard via xclip and sends Ctrl+V
 through the host's SDL input path.
 
-The native lane binds the four enabled shared editor cases in
+The native lane binds the nine enabled shared editor cases in
 `native/test_shared_editor_native.ml`. The adapter waits for host quiescence
 after input and polls semantic state when it needs a worker result, such as
 a newly opened page or a saved block title.
