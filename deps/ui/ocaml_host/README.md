@@ -195,6 +195,78 @@ scheme that SDL reports at startup and while the app runs.
 Windows stores UI state under `%LOCALAPPDATA%\Logseq` and also accepts
 `LOGSEQ_UI_STATE_DIR`.
 
+## Linux semantic test control
+
+Set `LOGSEQ_NATIVE_TEST_DIR` to enable the native host's test endpoint.
+Use a fresh, short absolute path owned by the running user with mode 0700.
+The host requires `LOGSEQ_ROOT_DIR`, `LOGSEQ_GRAPHS_DIR` and
+`LOGSEQ_UI_STATE_DIR` to point to that directory's `root`, `graphs` and
+`state` children, respectively. Those directories must also be owned by
+the running user with mode 0700. Use canonical paths and disposable data.
+The host binds a mode-0600 Unix socket named `control.sock` in the test
+directory. Startup fails if a socket already occupies that path.
+Child windows use the same isolated profile. The socket belongs to the
+host process started with the opt-in.
+
+After building the host and worker, run this from the repository root in
+an X11 session. For a private display, run the shell under
+`xvfb-run -a -s "-screen 0 1280x900x24"`.
+
+```sh
+test_dir=$(mktemp -d /tmp/ls-e2e.XXXXXX)
+mkdir -m 700 "$test_dir"/root "$test_dir"/graphs "$test_dir"/state
+LOGSEQ_NATIVE_TEST_DIR="$test_dir" \
+  LOGSEQ_ROOT_DIR="$test_dir"/root \
+  LOGSEQ_GRAPHS_DIR="$test_dir"/graphs \
+  LOGSEQ_UI_STATE_DIR="$test_dir"/state \
+  LOGSEQ_DB_WORKER_BIN="$PWD/deps/db-worker/_build/default/bin/main.exe" \
+  SDL_VIDEODRIVER=x11 LUI_GPU=cpu deps/ui/_build/default/ocaml_host/logseq_native.exe &
+node deps/ui/ocaml_host/native_test_control_smoke.mjs "$test_dir"/control.sock
+```
+
+On a fresh profile the app creates its Demo graph and opens the journal.
+The client opens a blank block editor, types text, checks the UTF-8
+caret offset, closes the editor and waits for the block title to appear
+in the journal model. Close the app and stop its disposable DB worker
+before removing the test directory.
+
+### Protocol v1
+
+Use one newline-terminated JSON request per connection. The host writes
+one JSON line and closes the connection. Requests are limited to 65536
+bytes before the newline. Send requests sequentially. Every request
+carries `"v":1` and `"op"`. Replies are
+`{"v":1,"ok":true,"result":{...}}` or
+`{"v":1,"ok":false,"error":{"code":"...","message":"..."}}`.
+
+| Operation | Request fields | Result |
+| --- | --- | --- |
+| `tree` | Optional `target` and `visible` boolean | `frame` and `nodes` in retained preorder. Nodes report `id`, `parent`, `kind`, `identifier`, `label`, `text`, `parentBlockUuid`, `focused`, and `rect`. |
+| `state` | None | `frame`, `phase`, `repo`, `route` path, current `page`, loaded `journals`, `rightSidebarOpen`, selected block UUIDs in `selected`, and `editing`. Pages carry `uuid`, `title` and recursive `blocks`. Blocks carry `uuid`, `title` and `children`. |
+| `click`, `activate` | `target` | `frame` at enqueue. Both send a primary click at the visible center of a unique node in the current hit path. |
+| `type` | `text` with committed UTF-8 text | `frame` at enqueue. |
+| `key` | SDL scancode name in `key`, optional `modifiers` array of `Ctrl`, `Shift`, `Alt`, `Meta` | `frame` at enqueue. Examples of key names include `Return`, `Escape`, `Left` and `A`. |
+| `wait` | Optional `afterFrame` and `timeoutMs` (default 5000, maximum 10000) | `frame` after the host has rendered and the event and render loop has been quiet for at least 50 ms. If supplied, `afterFrame` requires a strictly newer frame. |
+
+A target is an object with exact-match fields drawn from `id`, `kind`,
+`identifier`, `label`, `text` and `parentBlockUuid`. All supplied fields
+must match. Identifiers and labels are the retained accessibility properties.
+`parentBlockUuid` identifies the parent of a journal's add-block control.
+Node IDs are valid only for the current mount. A `rect` gives the
+viewport- and scroll-clipped bounds in window-relative device pixels
+(`x`, `y`, `width`, `height`), or null for a node without visible
+bounds. Block editing state contains `uuid`, `scope`, `text`, `caret`
+and `anchor`. Offsets count UTF-8 bytes. A null anchor means the
+selection is collapsed.
+
+Input enters the native host at the decoded SDL event boundary and uses
+the same hit testing, focus and input dispatch as window events. The
+endpoint covers committed text, key presses and a primary click. IME
+composition, raw pointer gestures and embedded WebKit input still use
+platform automation. `wait` is a host render/mailbox barrier. For worker
+effects, poll the expected semantic state with a deadline. Explicit
+worker transaction barriers and graph-wide validation are outside v1.
+
 ## macOS accessibility
 
 The SDL content view exposes the retained LUI accessibility tree to AppKit

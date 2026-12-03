@@ -1,0 +1,251 @@
+(* Linux-only test transport. The host loop owns all requests and replies. *)
+
+type selector = Id of int | Kind of string | Identifier of string
+              | Label of string | Text of string | Parent_block_uuid of string
+
+type command =
+  | Tree of selector list * bool
+  | State
+  | Click of selector list
+  | Type of string
+  | Keypress of string * string list
+  | Wait of int option * float
+
+exception Request_error of string * string
+
+let fail code message = raise (Request_error (code, message))
+let invalid message = fail "invalid_request" message
+
+let fields = function `Assoc fields -> fields | _ -> invalid "Expected an object"
+
+let string = function
+  | `String s when String.is_valid_utf_8 s && not (String.contains s '\000') -> s
+  | _ -> invalid "Expected a NUL-free UTF-8 string"
+
+let nonnegative = function
+  | `Int i when i >= 0 -> i
+  | _ -> invalid "Expected a nonnegative integer"
+
+let selectors json =
+  List.map (fun (name, value) -> match name with
+    | "id" -> Id (nonnegative value)
+    | "kind" -> Kind (string value)
+    | "identifier" -> Identifier (string value)
+    | "label" -> Label (string value)
+    | "text" -> Text (string value)
+    | "parentBlockUuid" -> Parent_block_uuid (string value)
+    | _ -> invalid ("Unknown selector: " ^ name)) (fields json)
+
+let parse line =
+  let json = try Yojson.Safe.from_string line
+    with Yojson.Json_error _ -> invalid "Malformed JSON" in
+  let field name = List.assoc_opt name (fields json) in
+  let required name = match field name with
+    | Some value -> value
+    | None -> invalid ("Missing field: " ^ name) in
+  if field "v" <> Some (`Int 1) then fail "unsupported_version" "Expected v = 1";
+  match string (required "op") with
+  | "tree" ->
+      let target = Option.fold ~none:[] ~some:selectors (field "target") in
+      let visible = match field "visible" with
+        | None | Some (`Bool false) -> false
+        | Some (`Bool true) -> true
+        | Some _ -> invalid "Expected a boolean visible field" in
+      Tree (target, visible)
+  | "state" -> State
+  | "click" | "activate" ->
+      let target = selectors (required "target") in
+      if target = [] then invalid "A click requires a selector";
+      Click target
+  | "type" -> Type (string (required "text"))
+  | "key" ->
+      let modifiers = match field "modifiers" with
+        | None -> []
+        | Some (`List values) -> List.map string values
+        | Some _ -> invalid "Expected an array of modifiers" in
+      Keypress (string (required "key"), modifiers)
+  | "wait" ->
+      let timeout = Option.fold ~none:5000 ~some:nonnegative (field "timeoutMs") in
+      if timeout < 1 || timeout > 10000 then invalid "timeoutMs must be 1 through 10000";
+      Wait (Option.map nonnegative (field "afterFrame"), float timeout /. 1000.)
+  | op -> invalid ("Unknown operation: " ^ op)
+
+type stage =
+  | Reading of Buffer.t
+  | Running of command * float
+  | Writing of string * int
+
+type connection = { fd : Unix.file_descr; mutable stage : stage; mutable deadline : float }
+type t = { listener : Unix.file_descr; mutable client : connection option; input : bytes }
+
+let start ~linux =
+  match Sys.getenv_opt "LOGSEQ_NATIVE_TEST_DIR" with
+  | None -> None
+  | Some dir ->
+      if not linux then failwith "Native test control is available on Linux";
+      let check_private path =
+        if Filename.is_relative path || Unix.realpath path <> path then
+          failwith ("Expected a canonical absolute test directory: " ^ path);
+        let stat = Unix.lstat path in
+        if stat.st_kind <> Unix.S_DIR || stat.st_uid <> Unix.getuid ()
+           || stat.st_perm land 0o777 <> 0o700 then
+          failwith ("Expected an owned mode-0700 test directory: " ^ path) in
+      check_private dir;
+      List.iter (fun (variable, leaf) ->
+        let path = Filename.concat dir leaf in
+        if Sys.getenv_opt variable <> Some path then
+          failwith (variable ^ " must point to " ^ path ^ " in test mode");
+        check_private path)
+        ["LOGSEQ_ROOT_DIR", "root"; "LOGSEQ_GRAPHS_DIR", "graphs";
+         "LOGSEQ_UI_STATE_DIR", "state"];
+      let path = Filename.concat dir "control.sock" in
+      let listener = Unix.socket ~cloexec:true Unix.PF_UNIX Unix.SOCK_STREAM 0 in
+      (try Unix.bind listener (Unix.ADDR_UNIX path)
+       with exn -> Unix.close listener; raise exn);
+      let cleanup () = Unix.close listener; Unix.unlink path in
+      (try
+         Unix.chmod path 0o600;
+         Unix.set_nonblock listener;
+         Unix.listen listener 4
+       with exn -> cleanup (); raise exn);
+      (* Disconnected clients can race writes. This applies only to test runs. *)
+      Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
+      at_exit cleanup;
+      (* Descendant windows keep the isolated profile and leave the
+         control socket with the explicitly enabled host. *)
+      Unix.unsetenv "LOGSEQ_NATIVE_TEST_DIR";
+      Some { listener; client = None; input = Bytes.create 4096 }
+
+let close server client =
+  server.client <- None;
+  Unix.close client.fd
+
+let reply client now fields =
+  let json = Yojson.Safe.to_string (`Assoc (("v", `Int 1) :: fields)) in
+  client.stage <- Writing (json ^ "\n", 0);
+  client.deadline <- now +. 2.
+
+let error client now code message =
+  reply client now [
+    "ok", `Bool false;
+    "error", `Assoc ["code", `String code; "message", `String message]]
+
+let would_block = function Unix.EAGAIN | Unix.EWOULDBLOCK | Unix.EINTR -> true | _ -> false
+
+let tick server ~now ~run =
+  (match server.client with
+   | Some _ -> ()
+   | None ->
+       try
+         let fd, _ = Unix.accept ~cloexec:true server.listener in
+         Unix.set_nonblock fd;
+         server.client <- Some { fd; stage = Reading (Buffer.create 256); deadline = now +. 2. }
+       with Unix.Unix_error (code, _, _) when would_block code || code = Unix.ECONNABORTED -> ());
+  Option.iter (fun client ->
+    let rec advance () =
+      match client.stage with
+      | Reading buffer ->
+          if now >= client.deadline then close server client
+          else begin
+            let count = Unix.read client.fd server.input 0 (Bytes.length server.input) in
+            if count = 0 then close server client
+            else begin
+              let rec find_end i =
+                if i = count || Bytes.get server.input i = '\n' then i else find_end (i + 1) in
+              let line_end = find_end 0 in
+              if Buffer.length buffer + line_end > 65_536 then
+                invalid "Request exceeds 65536 bytes";
+              Buffer.add_subbytes buffer server.input 0 line_end;
+              if line_end < count then begin
+                if line_end <> count - 1 then invalid "Send one request per connection";
+                let cmd = parse (Buffer.contents buffer) in
+                let timeout = match cmd with Wait (_, timeout) -> timeout | _ -> 0. in
+                client.stage <- Running (cmd, now +. timeout);
+                advance ()
+              end
+            end
+          end
+      | Running (cmd, deadline) ->
+          (match run cmd with
+           | Some result -> reply client now ["ok", `Bool true; "result", result]; advance ()
+           | None when now >= deadline ->
+               error client now "timeout" "Host did not become idle"; advance ()
+           | None -> ())
+      | Writing (data, offset) ->
+          if now >= client.deadline then close server client
+          else begin
+            let sent = Unix.single_write_substring client.fd data offset (String.length data - offset) in
+            if offset + sent = String.length data then close server client
+            else client.stage <- Writing (data, offset + sent)
+          end in
+    try
+      (try advance () with Request_error (code, message) -> error client now code message)
+    with
+    | Unix.Unix_error (code, _, _) when would_block code -> ()
+    | Unix.Unix_error ((Unix.EPIPE | Unix.ECONNRESET), _, _) -> close server client)
+    server.client
+
+let json_option encode = function None -> `Null | Some value -> encode value
+let json_int value = `Int value
+let json_string value = `String value
+
+let parent_block_uuid store id =
+  Option.bind (Lui_store.string_prop store id "data-attrs") (fun attrs ->
+    List.assoc_opt "data-parentblockid" (Lui_protocol.data_attrs_decode attrs))
+
+let matches store target id =
+  let prop name value = Lui_store.string_prop store id name = Some value in
+  List.for_all (function
+    | Id value -> id = value
+    | Kind value -> Lui_store.kind store id = value
+    | Identifier value -> prop "accessibility-identifier" value
+    | Label value -> prop "accessibility-label" value
+    | Text value -> prop "text" value
+    | Parent_block_uuid value -> parent_block_uuid store id = Some value) target
+
+let tree store ~visible_rect ~focused ~frame target visible =
+  let nodes = Lui_store.preorder store |> List.filter_map (fun id ->
+    if not (matches store target id) then None else
+    let rect = visible_rect id in
+    if visible && Option.is_none rect then None else
+    let prop name = json_option json_string (Lui_store.string_prop store id name) in
+    Some (`Assoc [
+      "id", `Int id;
+      "parent", json_option json_int (Lui_store.parent store id);
+      "kind", `String (Lui_store.kind store id);
+      "identifier", prop "accessibility-identifier";
+      "label", prop "accessibility-label";
+      "text", prop "text";
+      "parentBlockUuid", json_option json_string (parent_block_uuid store id);
+      "focused", `Bool (focused = id);
+      "rect", json_option (fun (r : Lui_scene.rect) ->
+        `Assoc ["x", `Float r.x; "y", `Float r.y; "width", `Float r.w; "height", `Float r.h])
+        rect ])) in
+  `Assoc ["frame", `Int frame; "nodes", `List nodes]
+
+let rec block (item : Model.block) : Yojson.Safe.t =
+  `Assoc [
+    "uuid", json_option json_string item.block_uuid;
+    "title", `String item.block_title;
+    "children", `List (List.map block item.block_children)]
+
+let page (page : Model.page) =
+  `Assoc [
+    "uuid", json_option json_string page.page_uuid;
+    "title", `String page.page_title;
+    "blocks", `List (List.map block page.page_blocks)]
+
+let state (model : Model.t) ~route ~frame =
+  let editing = json_option (fun (e : Editor_state.editing) -> `Assoc [
+    "uuid", `String e.uuid; "scope", `String e.scope;
+    "text", `String e.buffer; "caret", `Int e.model.caret;
+    "anchor", json_option json_int e.model.anchor]) (Editor_state.editing ()) in
+  let phase = match model.phase with Booting -> "booting" | Ready -> "ready" | Failed _ -> "failed" in
+  `Assoc [
+    "frame", `Int frame; "phase", `String phase;
+    "repo", json_option json_string model.repo; "route", `String route;
+    "page", json_option page model.route_page;
+    "journals", `List (List.map page model.journals);
+    "rightSidebarOpen", `Bool model.right_sidebar_open;
+    "selected", `List (List.map json_string (Editor_state.String_set.elements (Editor_state.selected ())));
+    "editing", editing]

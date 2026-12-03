@@ -94,7 +94,7 @@
 
 (executable
  (name logseq_native)
- (modules logseq_native)
+ (modules logseq_native host_test_control)
  (libraries logseq_native_host_services logseq_ui_native logseq_ocaml_host_platform logseq_native_entry logseq_native_interaction logseq_renderer_metrics
    lui
    lui.store
@@ -120,6 +120,7 @@
    lui.theme
    lui.sdl3
    ocaml-signal
+   yojson
    unix
    threads.posix)
  (modes native)
