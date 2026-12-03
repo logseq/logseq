@@ -882,7 +882,13 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
     S.open_palette ~move:true st;
     { Svs.prevent = true; stop = true }
   end else if v.S.open_ then
-    match ev.Svs.key with
+    let key =
+      match ev.Svs.key with
+      | "n" when ev.Svs.ctrl -> "ArrowDown"
+      | "p" when ev.Svs.ctrl -> "ArrowUp"
+      | key -> key
+    in
+    match key with
     | "Escape" ->
         if S.clear_or_close st then (
           if not (S.get st).S.open_ then focus_body_after_close st;
@@ -907,12 +913,6 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
         if mod_key then
           Option.iter (fun gid -> S.toggle_expand st gid false) (S.hl_group st)
         else S.move_hl st (-1);
-        { Svs.prevent = true; stop = true }
-    | "n" when ev.Svs.ctrl ->
-        S.move_hl st 1;
-        { Svs.prevent = true; stop = true }
-    | "p" when ev.Svs.ctrl ->
-        S.move_hl st (-1);
         { Svs.prevent = true; stop = true }
     | "Enter" ->
         (* cljs consume-open-search-sidebar-keydown! binds mod+enter
