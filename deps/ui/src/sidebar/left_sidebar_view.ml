@@ -696,27 +696,36 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
         origin := Some (Runtime.repo (), d.x, d.y)
     end in
   let drag_move (d : pointer_detail) =
-        (match !origin with
-         | Some (_, x, y) when !dragged || Float.abs (d.x -. x) +. Float.abs (d.y -. y) >= 6. ->
+        (match !origin, p.Model.page_uuid with
+         | (Some (_, x, y), Some source)
+           when !dragged || Float.abs (d.x -. x) +. Float.abs (d.y -. y) >= 6. ->
              dragged := true;
-             Sidebar_state.favorite_drop_at st d.x d.y
+             Sidebar_state.favorite_drop_at st ~source d.x d.y
          | _ -> ()) in
   let drag_up (d : pointer_detail) =
     if not recent && d.button = 0 then begin
         (match !origin, p.Model.page_uuid with
          | Some (repo, _, start_y), Some source when !dragged ->
-             Sidebar_state.favorite_drop_at st d.x d.y;
+             Sidebar_state.favorite_drop_at st ~source d.x d.y;
              let sidebar_width =
                float_of_int
                  (Sidebar_state.left_inner_width
                     (Runtime.signal_get st.Sidebar_state.left_width)
                     (Runtime.signal_get st.Sidebar_state.viewport_w))
              in
-             let to_end =
-               d.x <= sidebar_width && d.y > start_y
-               && Runtime.signal_get st.Sidebar_state.favorite_drop = None
+             let row_target, over_row =
+               match Runtime.signal_get st.Sidebar_state.favorite_drop with
+               | Some drop ->
+                   (drop.Sidebar_state.drop_target, drop.Sidebar_state.drop_hit <> None)
+               | None -> (None, false)
              in
+             let inside_sidebar = d.x <= sidebar_width in
+             let to_end =
+               inside_sidebar && d.y > start_y && not over_row
+             in
+             let commit_preview = inside_sidebar && row_target <> None in
              Sidebar_state.finish_favorite_drag st ~repo ~source ~to_end
+               ~commit_preview
          | Some (repo, _, _), _ when not !dragged && Runtime.repo () = repo ->
              go_page (d.modifiers land 2 <> 0)
          | _ -> ());
@@ -800,7 +809,8 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
             [ row ~cross:`center ~main:`space_between
            ~style_class:"link-item group"
            ~background:(reactive (function
-               | Some uuid when p.Model.page_uuid = Some uuid ->
+               | Some {Sidebar_state.drop_target = Some uuid; _}
+                 when p.Model.page_uuid = Some uuid ->
                    "var(--lx-accent-04, var(--ls-tertiary-background-color))"
                | _ -> "transparent") (Signal.value st.Sidebar_state.favorite_drop))
            ~height:32 ~padding_horizontal:8 ~corner_radius:6
@@ -840,10 +850,17 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
 (* cljs sidebar-content-group: .bd renders only when the group supplies a
    child — favorites passes a child only when non-empty, recent always
    passes a ul (so an empty Recent still shows .bd > ul.text-sm).
-   has-children rides on the items signal via class_signal; the inner
-   reactive stays because the bd subtree's shape changes with the list *)
+   has-children rides on the items signal via class_signal. Keyed rows
+   preserve node identity while Favorites reorder during drag. *)
+(* Include visible presentation in the key so renames/icon changes remount
+   the row, while the stable uuid preserves node identity during reorder. *)
+let sidebar_page_key (p : Model.page) =
+  ( Option.value p.Model.page_uuid ~default:p.Model.page_title
+  , p.Model.page_title
+  , Model.page_node_icon p )
+
 let content_group st ~key ~class_ ~label ~items_sig ~li_class ~ul_class
-    ~always_bd ~recent =
+    ~favorite_drag ~always_bd ~recent =
   let collapsed = Sidebar_state.group_collapsed_sig st class_ in
   let cls_sig =
     Signal.map2
@@ -915,34 +932,41 @@ let content_group st ~key ~class_ ~label ~items_sig ~li_class ~ul_class
                                      else "chevron-down")))
                               collapsed
                          ] ]))
-           ; if_ ~test:(reactive (fun groups -> not (List.mem class_ groups))
-                         (Signal.value st.Sidebar_state.groups_collapsed))
-             (reactive
-               (fun ps ->
-                 if ps = [] && not always_bd then Logseq_el.nothing
-                 else
-                   box ~key:(key ^ "-bd") ~style_class:"bd"
-                     ~data_attrs:[ ("style", "overflow-y:auto") ]
-                     [ (list ~key:(key ^ "-ul") ~style_class:ul_class
-                         ~data_attrs:
-                           [ ( "style"
-                             , "list-style:none;padding:0;margin:0;\
-                                font-size:0.875rem" ) ]
-                         (List.map
-                            (fun p ->
-                              page_item_el st p ~li_class ~recent
-                                ~key:
-                                  (key ^ "-"
-                                   ^ Option.value p.Model.page_uuid
-                                       ~default:p.Model.page_title))
-                            ps)) ])
-               items_sig)
+           ; if_ ~test:(reactive (fun groups ps ->
+                 (not (List.mem class_ groups)) && (always_bd || ps <> []))
+                 (Signal.value st.Sidebar_state.groups_collapsed) items_sig)
+               (let items_source =
+                  match favorite_drag with
+                  | Some drag_sig ->
+                      Signal.map2
+                        (fun ps drop ->
+                          Sidebar_state.favorite_visual_pages ps drop)
+                        items_sig drag_sig
+                  | None -> items_sig
+                in
+                box ~key:(key ^ "-bd") ~style_class:"bd"
+                  ~data_attrs:[ ("style", "overflow-y:auto") ]
+                  [ (list ~key:(key ^ "-ul") ~style_class:ul_class
+                      ~data_attrs:
+                        [ ( "style"
+                          , "list-style:none;padding:0;margin:0;\
+                            font-size:0.875rem" ) ]
+                      [ keyed ~source:items_source
+                          ~key:sidebar_page_key ~cmp:Stdlib.compare
+                          ~mount:(fun page_sig ->
+                            let p = Signal.get page_sig in
+                            page_item_el st p ~li_class ~recent
+                              ~key:
+                                (key ^ "-"
+                                 ^ Option.value p.Model.page_uuid
+                                     ~default:p.Model.page_title)) ]) ])
            ]
        ])
 
 let favorites_group st =
   content_group st ~key:"fav" ~class_:"favorites" ~label:(t "sidebar.left/favorites")
     ~items_sig:(Signal.value st.Sidebar_state.favorites)
+    ~favorite_drag:(Some (Signal.value st.Sidebar_state.favorite_drop))
     ~ul_class:"favorites" ~always_bd:false
     ~li_class:"favorite-item" ~recent:false
 
@@ -950,6 +974,7 @@ let recents_group st =
   content_group st ~key:"recent" ~class_:"recent"
     ~label:(t "sidebar.left/recent-pages")
     ~items_sig:(Signal.value st.Sidebar_state.recents)
+    ~favorite_drag:None
     ~ul_class:"" ~always_bd:true
     ~li_class:"recent-item" ~recent:true
 
