@@ -256,13 +256,19 @@ let apply_outliner_ops args : Wire.t Db_worker_effect.t =
        | Some (Wire.Array xs) | Some (Wire.List xs) -> xs
        | _ -> []
      in
+     let created_block_uuids =
+       match Cljs_map.get opts "cli/created-block-uuids" with
+       | Some (Wire.Array uuids) -> uuids
+       | _ -> []
+     in
      let operation_opts =
        Cljs_map.dissoc_list opts
          [ "affected-block-uuids"; "editor-row-uuids"; "pending-editor-info"
-         ; "return-updated-blocks?" ]
+         ; "return-updated-blocks?"; "cli/created-block-uuids" ]
      in
      let apply_started_at = perf_time_ms () in
      let operation_result = Outliner_op.apply_ops conn ops operation_opts in
+     let db_after = Conn.db conn in
      let applied_at = perf_time_ms () in
      let delta = Db_listener.take_outliner_op_delta perf_id in
      let listener_perf = Db_listener.take_outliner_op_perf perf_id in
@@ -272,7 +278,7 @@ let apply_outliner_ops args : Wire.t Db_worker_effect.t =
        else
          match !Sync_deps.canonical_blocks_fn with
          | Some f -> (
-             match f (Conn.db conn) editor_row_uuids with
+             match f db_after editor_row_uuids with
              | Wire.Map kvs -> (
                  (* {:blocks {uuid row}} -> rows for the requested uuids *)
                  match
@@ -294,6 +300,16 @@ let apply_outliner_ops args : Wire.t Db_worker_effect.t =
      in
      let response =
        [ (Wire.keyword "result", operation_result) ]
+       |> (fun m ->
+          if created_block_uuids = [] then m
+          else
+            let ids = List.map (fun uuid ->
+                match Datascript.entid db_after "block/uuid"
+                    (Ds_wire.value_of_transit uuid) with
+                | Some id -> Wire.Int id
+                | None -> Wire.Nil) created_block_uuids
+            in
+            (Wire.keyword "cli/created-block-ids", Wire.Array ids) :: m)
        |> (fun m ->
           match delta with
           | Some d -> m @ [ (Wire.keyword "delta", d) ]

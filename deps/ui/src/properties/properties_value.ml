@@ -332,11 +332,14 @@ let reference_keys value =
    search-blocks (cljs property-value-select-node). on_pick gets the
    chosen entity's db/id. *)
 let node_items_source ~block ~block_uuid ~prop ~on_pick =
+  let choice_value row = Option.value (D.getf row "value") ~default:row in
   let to_item v =
-    match D.entity_id_of v with
+    let value = choice_value v in
+    match D.entity_id_of value with
     | Some id ->
+        let title = Option.value (D.gets v "label") ~default:(D.ref_title value) in
         Some (Sel.item ~key:("entity-" ^ string_of_int id) ~has_header:true
-          (D.ref_title v) (fun () -> on_pick id))
+          title (fun () -> on_pick id))
     | None -> None
   in
   let items_of w = List.filter_map to_item (W.elems w) in
@@ -386,7 +389,8 @@ let node_items_source ~block ~block_uuid ~prop ~on_pick =
           else (Hashtbl.add seen key (); true)) items
   in
   let option_key value =
-    Option.map (fun id -> "entity-" ^ string_of_int id) (D.entity_id_of value)
+    Option.map (fun id -> "entity-" ^ string_of_int id)
+      (D.entity_id_of (choice_value value))
   in
   let dedupe_options options =
     let seen = Hashtbl.create (List.length options) in
@@ -398,10 +402,11 @@ let node_items_source ~block ~block_uuid ~prop ~on_pick =
           else (Hashtbl.add seen key (); true)) options
   in
   let property_value_content entity =
-    match D.getf entity "block/title" with
-    | Some (W.Nil | W.Bool false) | None ->
-        Option.value (D.getf entity "logseq.property/value") ~default:W.Nil
-    | Some content -> content
+    match D.getf entity "label", D.getf (choice_value entity) "block/title" with
+    | Some (W.String _ as label), _ -> label
+    | _, (Some (W.Nil | W.Bool false) | None) ->
+        Option.value (D.getf (choice_value entity) "logseq.property/value") ~default:W.Nil
+    | _, Some content -> content
   in
   let sort_options selected_keys options =
     let selected option =
@@ -437,6 +442,9 @@ let node_items_source ~block ~block_uuid ~prop ~on_pick =
         in
         let options = if classes_only then dedupe_options options else options in
         if not classes_only then
+          let selected = Option.fold ~none:[] ~some:W.elems (D.getf data "selected-nodes") in
+          let selected_keys = List.filter_map option_key selected @ selected_keys in
+          let options = if selected = [] then options else dedupe_options (selected @ options) in
           Js.Promise.resolve (List.filter_map to_item (sort_options selected_keys options))
         else
           let page_entity, page = page_item data in

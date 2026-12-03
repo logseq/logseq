@@ -702,9 +702,12 @@ let sanitize_tx ?(drop_missing_retract_ops = false)
   in
   let missing_retract_eids =
     Int_set.diff descendant_retract_eids preserved_eids
-    |> Int_set.elements |> List.sort compare
+    |> Int_set.elements
+    |> Db_transact.detached_ids db (List.map Ds_wire.transit_of_value tx_data)
   in
-  let dead_eids = Int_set.union retract_eids descendant_retract_eids in
+  let dead_eids =
+    List.fold_left (fun ids eid -> Int_set.add eid ids) retract_eids missing_retract_eids
+  in
   tx_data
   @ List.map
       (fun eid -> Vector [ Keyword "db/retractEntity"; Ref eid ])

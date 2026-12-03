@@ -61,45 +61,20 @@ let remove_block_path_refs (db : db) : Wire.t list =
 let missing_internal_page_parent_orders (db : db) : Wire.t list =
   List.map wire_map (Db_order.missing_internal_page_parent_order_tx db)
 
-module Journal_updates = Map.Make (Int)
-
 let repair_journal_titles_and_names db =
   let formatter = Ldb.journal_title_format db in
-  let proposed =
-    Seq.fold_left
-      (fun updates (d : datom) ->
-        match d.v, Ldb.ent_of_id db d.e with
-        | Int64 day, Some page when Ldb.is_journal page ->
-            let title = Ldb.journal_title_of_day (Int64.to_int day) formatter in
-            Journal_updates.add d.e (title, Ldb.page_name_sanity_lc title) updates
-        | _ -> updates)
-      Journal_updates.empty (datoms db Avet ~a:"block/journal-day" ())
-  in
-  let rec available updates =
-    let filtered =
-      Journal_updates.filter
-        (fun eid (_, name) ->
-          Seq.for_all
-            (fun (d : datom) ->
-              d.e = eid ||
-              (match Journal_updates.find_opt d.e updates with
-               | Some (_, other_name) -> name <> other_name
-               | None -> false))
-            (datoms db Avet ~a:"block/name" ~v:(String name) ()))
-        updates
-    in
-    if Journal_updates.cardinal filtered = Journal_updates.cardinal updates
-    then filtered else available filtered
-  in
-  Journal_updates.to_seq (available proposed)
-  |> Seq.flat_map (fun (eid, (title, name)) ->
-    ["block/title", title; "block/name", name]
-    |> List.to_seq
-    |> Seq.filter_map (fun (attr, value) ->
-      let v = String value in
-      match Seq.uncons (datoms db Eavt ~e:eid ~a:attr ()) with
-      | Some ((d : datom), _) when d.v = v -> None
-      | _ -> Some (Ds_wire.transit_of_tx_op (Add (Entity_id eid, attr, v)))))
+  datoms db Avet ~a:"block/journal-day" ()
+  |> Seq.flat_map (fun (d : datom) ->
+         match d.v, Ldb.ent_of_id db d.e with
+         | Int64 day, Some page when Ldb.is_journal page ->
+             let title = Ldb.journal_title_of_day (Int64.to_int day) formatter in
+             [ "block/title", title; "block/name", Ldb.page_name_sanity_lc title ]
+             |> List.to_seq
+             |> Seq.filter_map (fun (attr, value) ->
+                    let v = String value in
+                    if Ldb.value page attr = Some v then None
+                    else Some (Ds_wire.transit_of_tx_op (Add (Entity_id d.e, attr, v))))
+         | _ -> Seq.empty)
   |> List.of_seq
 
 (* db-migrate/remove-position-property-from-url-properties *)
@@ -336,6 +311,10 @@ let schema_version_updates : (string * update_spec) list =
       [ "block/scheduled"; "block/deadline"; "block/marker"; "block/priority"
       ; "block/properties-text-values"; "block/invalid-properties" ] ()
   ; "65.36", update
+      ~fix:("repair-journal-titles-and-names", repair_journal_titles_and_names) ()
+  ; "65.37", update
+      ~fix:("repair-journal-titles-and-names", repair_journal_titles_and_names) ()
+  ; "65.38", update
       ~fix:("repair-journal-titles-and-names", repair_journal_titles_and_names) () ]
 
 (* cljs (sqlite-create-graph/build-db-initial-data config-content) restricted
@@ -396,10 +375,20 @@ let seed_initial_data () : Block_map.t list =
      @ build_favorites_page ()
      @ build_recycle_page ())
 
-(* db-migrate/ensure-built-in-data-exists! *)
-let ensure_built_in_data_exists (conn : conn) : tx_report option =
+let repair_built_in_data ~preserved_properties (conn : conn) : tx_report option =
   let db = Conn.db conn in
   let uuids : (string, string) Hashtbl.t = Hashtbl.create 7 in
+  (* Skip seed writes for properties already present before their upgrade,
+     including UUID-only seed maps. Remap references to their stored UUID. *)
+  let preserved_uuids = Hashtbl.create 7 in
+  List.iter
+    (fun (ident, existing) ->
+      let seed_uuid = Common_uuid.gen_uuid "db-ident-block-uuid" ident in
+      Hashtbl.replace preserved_uuids seed_uuid ();
+      match Ldb.value existing "block/uuid" with
+      | Some (Uuid uuid) -> Hashtbl.replace uuids seed_uuid uuid
+      | _ -> ())
+    preserved_properties;
   let ent_to_map (e : entity) : (attr * value) list =
     List.of_seq (datoms db Eavt ~e:e.id ())
     |> List.fold_left
@@ -500,6 +489,9 @@ let ensure_built_in_data_exists (conn : conn) : tx_report option =
   in
   let data =
     seed_initial_data ()
+    |> List.filter (fun m ->
+           not (Option.exists (Hashtbl.mem preserved_uuids)
+                  (Block_map.uuid_attr m "block/uuid")))
     |> List.filter_map keep_item
     |> List.map
          (fun (m : Block_map.t) ->
@@ -562,6 +554,9 @@ let ensure_built_in_data_exists (conn : conn) : tx_report option =
          conn
          (List.map (Sqlite_create_graph.entity_tx db) data')) )
 
+(* db-migrate/ensure-built-in-data-exists! *)
+let ensure_built_in_data_exists conn = repair_built_in_data ~preserved_properties:[] conn
+
 (* db-migrate/upgrade-version! *)
 let upgrade_version (conn : conn) (version : string) (update : update_spec) :
     tx_report option =
@@ -569,11 +564,14 @@ let upgrade_version (conn : conn) (version : string) (update : update_spec) :
   let db = Conn.db conn in
   let new_properties =
     Builtin_data.built_in_properties
-    (* cljs asserts on an existing property but the asserted string is
-       always truthy, so nothing is ever removed — all selected
-       properties are rebuilt regardless. *)
     |> List.filter (fun (b : Builtin_data.builtin_property) ->
-           List.mem b.Builtin_data.ident update.u_properties)
+           let ident = b.Builtin_data.ident in
+           List.mem ident update.u_properties
+           && (match Ldb.ent_of_ref db (Ident ident) with
+               | None -> true
+               | Some _ ->
+                   Worker_log.warn "db-migrate/property-already-exists" [ "property", ident ];
+                   false))
     |> Sqlite_create_graph.build_properties
     |> List.map (fun m ->
            wire_map (Sqlite_create_graph.mark_block_as_built_in m))
@@ -703,10 +701,16 @@ let migrate ?(target_version = Db_schema.version) (conn : conn) :
        @'s right operand first, so the call must be sequenced explicitly
        (cljs runs it after the upgrade doseq). *)
     try
+      let preserved_properties =
+        List.concat_map (fun (_, update) -> update.u_properties) updates
+        |> List.sort_uniq String.compare
+        |> List.filter_map (fun ident ->
+               Option.map (fun existing -> ident, existing) (Ldb.ent_of_ref db (Ident ident)))
+      in
       let reports =
         List.map (fun (v_str, u) -> upgrade_version conn v_str u) updates
       in
-      let reports = reports @ [ ensure_built_in_data_exists conn ] in
+      let reports = reports @ [ repair_built_in_data ~preserved_properties conn ] in
       Some
         { from_version = version_in_db
         ; to_version = target_version

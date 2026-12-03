@@ -393,8 +393,8 @@
  :command.editor/toggle-open-blocks "Toggle open blocks (collapse or expand all blocks)"
  :command.editor/undo "Undo"
  :command.editor/up "Move cursor up / Select up"
- :command.editor/zoom-in "Zoom in editing block / Forwards otherwise"
- :command.editor/zoom-out "Zoom out editing block / Backwards otherwise"
+ :command.editor/zoom-in "Zoom in editing block"
+ :command.editor/zoom-out "Zoom out editing block"
 
  :command.go/all-graphs "Go to all graphs"
  :command.go/all-pages "Go to all pages"
@@ -1063,8 +1063,8 @@
  :import/report-validation-errors "Invalid blocks"
  :import/scan-empty "Nothing needs attention — the folder looks fully importable."
  :import/scan-failed "Scanning the folder failed"
- :import/scan-org-notice (fn [count] (str count " Org file(s) will be imported as Markdown"))
- :import/scan-summary (fn [pages blocks journals] (str "Found " pages " pages, " blocks " blocks and " journals " journals"))
+ :import/scan-org-notice "{1} Org file(s) will be imported as Markdown"
+ :import/scan-summary "Found {1} pages, {2} blocks and {3} journals"
  :import/scan-title "Import preview"
  :import/scanning "Analyzing folder"
  :import/select-edn-or-json "Please choose an EDN or a JSON file."

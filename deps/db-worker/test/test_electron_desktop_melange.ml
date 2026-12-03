@@ -45,6 +45,39 @@
 
 module E = Db_worker_effect
 
+let () =
+  Fest.test "local API requires a configured Bearer token" (fun () ->
+      let open Datascript in
+      let path = Electron_configs.cfg_path in
+      let dir = Electron_configs.cfg_root in
+      Electron_configs.Fs_extra.ensureDirSync dir;
+      let original =
+        if Node.Fs.existsSync path then Some (Node.Fs.readFileAsUtf8Sync path)
+        else None
+      in
+      let accepts header =
+        try Electron_server.validate_auth_token header; true
+        with _ -> false
+      in
+      let results =
+        [ Nil, [ "Bearer fixture-token", false ]
+        ; Vector [], [ "Bearer fixture-token", false ]
+        ; Vector [ String "fixture-token"; Map [ Keyword "value", String "other-token" ] ],
+          [ "fixture-token", false; "Basic fixture-token", false
+          ; "Bearer wrong-token", false; "Bearer ", false
+          ; "Bearer fixture-token ", false
+          ; "Bearer fixture-token", true; "bearer\tother-token", true ] ]
+        |> List.concat_map (fun (tokens, headers) ->
+            Electron_configs.set_item "server/tokens" tokens;
+            List.map (fun (header, expected) ->
+                accepts (Js.Json.string header), expected) headers)
+      in
+      (match original with
+       | Some body -> Node.Fs.writeFileAsUtf8Sync path body
+       | None -> Node.Fs.unlinkSync path);
+      List.iter (fun (actual, expected) ->
+          Fest.expect |> Fest.deep_equal actual expected) results)
+
 (* ---------- externals ---------- *)
 
 external tmpdir : unit -> string = "tmpdir" [@@mel.module "os"]

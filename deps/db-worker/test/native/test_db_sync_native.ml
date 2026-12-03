@@ -10941,6 +10941,133 @@ let test_apply_remote_txs_delete_parent_with_child_no_local () =
           check "unrelated child kept"
             (ent_by_block_uuid db child1_uuid <> None)))
 
+let test_historical_nil_refs_recovered_on_rebase () =
+  let conn, _, _, _, _, _ = setup_parent_child () in
+  let db = Datascript.db conn in
+  let first = fresh_uuid () and second = fresh_uuid () and removed = fresh_uuid () in
+  let page_ref uuid = Db_content.page_ref uuid in
+  let title = String.concat " " (List.map page_ref [ first; second; removed ]) in
+  let recorded_ref uuid title =
+    wire_map [ "block/uuid", Wire.Uuid uuid; "block/title", Wire.String title ]
+  in
+  let metadata =
+    Wire.Array
+      [ recorded_ref first "First"
+      ; recorded_ref second "Second"
+      ; recorded_ref removed "Removed" ]
+  in
+  let block =
+    wire_map
+      [ "block/uuid", Wire.Uuid (fresh_uuid ())
+      ; "block/title", Wire.String title
+      ; "block/refs", Wire.Set [ Wire.Nil; block_uuid_lookup (Wire.Uuid removed) ]
+      ; Outliner_op_construct.rebase_refs_key, metadata ]
+  in
+  let rewrite = Outliner_op_construct.rewrite_block_title_with_retracted_refs db in
+  let canonical =
+    block
+    |> Outliner_op_construct.sanitize_block_payload db
+    |> Outliner_op_construct.sanitize_block_payload db
+  in
+  let recovered = rewrite canonical in
+  check "canonicalization keeps original reference metadata"
+    (Wire.get Outliner_op_construct.rebase_refs_key canonical = Some metadata);
+  check "both recovered links stay while the explicitly deleted link is unlinked"
+    (Wire.get "block/title" recovered
+     = Some (Wire.String (String.concat " " [ page_ref first; page_ref second; "Removed" ])));
+  let recovered_uuids =
+    match Wire.get "block/refs" recovered with
+    | None -> []
+    | Some refs ->
+        List.filter_map (Wire.get "block/uuid") (Wire.as_seq refs)
+  in
+  check "both missing targets are materialized from the historical metadata"
+    (List.mem (Wire.Uuid first) recovered_uuids
+     && List.mem (Wire.Uuid second) recovered_uuids);
+  let malformed =
+    Cljs_map.dissoc_list block [ Outliner_op_construct.rebase_refs_key ]
+  in
+  check "nil refs with no reference metadata are rejected"
+    (try ignore (rewrite malformed); false with Dispatcher.Exn_info _ -> true)
+
+let test_first_collaboration_attribution_requires_ref () =
+  preserve_state (fun () ->
+      let conn, _, _, child, _, _ = setup_parent_child () in
+      let user_uuid = fresh_uuid () in
+      let payload =
+        Printf.sprintf {|{"sub":"%s","cognito:username":"collaborator"}|} user_uuid
+      in
+      set_id_token ("e30." ^ b64url_encode payload ^ ".sig");
+      let attribute db tx =
+        let report = Datascript.with_tx db tx in
+        let ops =
+          Worker_pipeline.add_created_by_ref_hook report.db_before report.db_after
+            report.tx_data report.tx_meta
+        in
+        Datascript.db_with ops report.db_after
+      in
+      let db =
+        attribute (Datascript.db conn)
+          [ Add (Entity_id child.id, "block/title", String "updated title") ]
+      in
+      check "existing title edit creates no user page"
+        (ent_by_block_uuid db user_uuid = None);
+      let block_uuid = fresh_uuid () in
+      let db =
+        attribute db
+          [ Add (Temp_id "first-attributed-block", "block/uuid", Uuid block_uuid) ]
+      in
+      let block = Option.get (ent_by_block_uuid db block_uuid) in
+      check "new block links to the new user page"
+        (Option.map ent_block_uuid (Ldb.ref_ent block "logseq.property/created-by-ref")
+         = Some user_uuid))
+
+let test_local_fallback_delete_preserves_moved_subtree () =
+  let conn, _, parent, moved, left_behind, _ = setup_parent_child () in
+  let grandchild_uuid = fresh_uuid () in
+  let page = Option.get (Ldb.ref_ent parent "block/page") in
+  let destination_uuid = fresh_uuid () in
+  let destination = Wire.String "destination" in
+  let temp = Wire.String "grandchild" in
+  raw_transact_string conn
+    [ db_add destination "block/uuid" (Wire.Uuid destination_uuid)
+    ; db_add destination "block/name" (Wire.String "destination")
+    ; db_add destination "block/title" (Wire.String "destination")
+    ; db_add destination "block/created-at" (Wire.Int 1)
+    ; db_add destination "block/updated-at" (Wire.Int 1)
+    ; db_add temp "block/uuid" (Wire.Uuid grandchild_uuid)
+    ; db_add temp "block/title" (Wire.String "grandchild")
+    ; db_add temp "block/order" (Wire.String "a0")
+    ; db_add temp "block/created-at" (Wire.Int 1)
+    ; db_add temp "block/updated-at" (Wire.Int 1)
+    ; db_add temp "block/parent" (Wire.Int moved.id)
+    ; db_add temp "block/page" (Wire.Int page.id) ];
+  let tx =
+    [ db_retract_entity (Wire.Int parent.id)
+    ; db_add (Wire.Int moved.id) "block/parent"
+        (block_uuid_lookup (Wire.Uuid destination_uuid)) ]
+  in
+  ignore
+    (Sync_replay.replay_canonical_outliner_op conn
+       (Wire.Array
+          [ kw "transact"
+          ; Wire.Array [ Wire.Array tx; Wire.Map [] ] ])
+       None);
+  let db = Datascript.db conn in
+  let moved = Ldb.ent_of_id db moved.id in
+  let grandchild = ent_by_block_uuid db grandchild_uuid in
+  let target_uuid attr entity =
+    Option.map ent_block_uuid (Option.bind entity (fun ent -> Ldb.ref_ent ent attr))
+  in
+  check "moved child retains its title"
+    (Option.bind moved (fun ent -> Ldb.string_value ent "block/title") = Some "child 1");
+  check "moved child has new parent"
+    (target_uuid "block/parent" moved = Some destination_uuid);
+  check "moved subtree follows the new page"
+    (List.map (target_uuid "block/page") [ moved; grandchild ]
+     = [ Some destination_uuid; Some destination_uuid ]);
+  check "descendant left behind is deleted" (Ldb.ent_of_id db left_behind.id = None)
+
 (* cljs delete-expansion-includes-generated-property-value-children-test *)
 let test_delete_expansion_includes_generated_pvalue_children () =
   preserve_state (fun () ->
@@ -16426,6 +16553,15 @@ let () =
         ; Alcotest.test_case
             "apply-remote-txs-delete-parent-with-child-no-local" `Quick
             test_apply_remote_txs_delete_parent_with_child_no_local
+        ; Alcotest.test_case
+            "historical-nil-refs-recovered-on-rebase" `Quick
+            test_historical_nil_refs_recovered_on_rebase
+        ; Alcotest.test_case
+            "first-collaboration-attribution-requires-ref" `Quick
+            test_first_collaboration_attribution_requires_ref
+        ; Alcotest.test_case
+            "local-fallback-delete-preserves-moved-subtree" `Quick
+            test_local_fallback_delete_preserves_moved_subtree
         ; Alcotest.test_case
             "delete-expansion-includes-generated-pvalue-children" `Quick
             test_delete_expansion_includes_generated_pvalue_children

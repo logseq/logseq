@@ -17,6 +17,27 @@ let gzip_bytes (payload : string) : bool =
 let http_base () : string option =
   Sync_auth.http_base_url (Worker_state.db_sync_config ())
 
+let snapshot_stream_url ~base ~graph_id url =
+  let stream_path = "/sync/" ^ graph_id ^ "/snapshot/stream" in
+  let without_fragment =
+    match Common_util.split_first "#" url with
+    | Some (target, _) -> target
+    | None -> url
+  in
+  let origin_and_path, query =
+    match Common_util.split_first "?" without_fragment with
+    | Some (target, query) when query <> "" -> (target, "?" ^ query)
+    | Some (target, _) -> (target, "")
+    | None -> (without_fragment, "")
+  in
+  match Common_path.url_parse origin_and_path with
+  | Some { protocol; host; pathname }
+    when (String.lowercase_ascii protocol = "https:"
+          || String.lowercase_ascii protocol = "http:")
+         && host <> "" && pathname = stream_path ->
+      base ^ stream_path ^ query
+  | _ -> url
+
 (* ---------- import state ---------- *)
 
 let import_temp_dir repo =
@@ -662,7 +683,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
            (base ^ "/sync/" ^ graph_id ^ "/snapshot/download")
            ~response_schema:"sync/snapshot-download" ()
          >>= fun snapshot_resp ->
-         let remote_tx =
+         let metadata_tx =
            match Wire.get "t" snapshot_resp with
            | Some (Wire.Int t) when t >= 0 -> t
            | Some (Wire.Int64 t) when t >= 0L && t <= Int64.of_int max_int ->
@@ -675,6 +696,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                     ; Wire.Keyword "remote-tx"
                     , Option.value v ~default:Wire.Nil ])
          in
+         let remote_tx = ref metadata_tx in
          (if graph_e2ee then begin
             stage := "prepare-e2ee";
             Sync_deps.require "fetch_graph_aes_key_for_download"
@@ -686,7 +708,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
          stage := "fetch-snapshot-stream";
          let url =
            match Wire.get "url" snapshot_resp with
-           | Some (Wire.String u) -> u
+           | Some (Wire.String u) -> snapshot_stream_url ~base ~graph_id u
            | _ ->
                raise
                  (Sync_util.ex_info "snapshot download missing url"
@@ -700,13 +722,12 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
            ; headers = Sync_util.auth_headers ()
            ; body = None }
            (fun status headers read ->
-              let gzip_encoded =
-                List.exists
-                  (fun (k, v) ->
-                     String.lowercase_ascii k = "content-encoding"
-                     && v = "gzip")
+              let header name =
+                List.find_map (fun (key, value) ->
+                    if String.lowercase_ascii key = name then Some value else None)
                   headers
               in
+              let gzip_encoded = header "content-encoding" = Some "gzip" in
               rtc_download_log
                 (Wire.Map
                    [ Wire.Keyword "sub-type"
@@ -714,11 +735,30 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                    ; Wire.Keyword "graph-uuid", Wire.String graph_id
                    ; Wire.Keyword "message"
                    , Wire.String "Start downloading graph snapshot" ]);
-              if status < 200 || status >= 300 then
-                raise
+              (if status < 200 || status >= 300 then
+                Db_worker_effect.error
                   (Sync_util.ex_info "snapshot download failed"
                      [ Wire.Keyword "repo", Wire.String repo
-                     ; Wire.Keyword "status", Wire.Int status ]);
+                     ; Wire.Keyword "status", Wire.Int status ])
+              else
+                match header "x-snapshot-t" with
+                | None -> Db_worker_effect.pure metadata_tx
+                | Some value ->
+                    let position =
+                      if value <> "" && String.for_all (function '0' .. '9' -> true | _ -> false) value
+                      then int_of_string_opt value
+                      else None
+                    in
+                    (match position with
+                     | Some t -> Db_worker_effect.pure t
+                     | None ->
+                         Db_worker_effect.error
+                           (Sync_util.ex_info
+                              "invalid snapshot stream journal position"
+                              [ Wire.Keyword "repo", Wire.String repo
+                              ; Wire.Keyword "remote-tx", Wire.String value ])))
+              >>= fun position ->
+              remote_tx := position;
               let ensure_import () : string Db_worker_effect.t =
                 match !import_id_cell with
                 | Some id -> Db_worker_effect.pure id
@@ -739,11 +779,6 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
               in
               stage := "stream-snapshot";
               let read =
-                let header name =
-                  List.find_map (fun (key, value) ->
-                    if String.lowercase_ascii key = name then Some value else None)
-                    headers
-                in
                 match header "content-encoding",
                       Option.bind (header "content-length") int_of_string_opt with
                 | (None | Some "identity"), Some total when total > 0 ->
@@ -781,7 +816,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
          (match !import_id_cell with
           | Some import_id ->
               stage := "finalize-import";
-              finalize_import repo graph_id remote_tx import_id
+              finalize_import repo graph_id !remote_tx import_id
           | None when fresh ->
               Db_worker_effect.error (Failure "Graph snapshot contains no rows")
           | None -> Db_worker_effect.pure ())
@@ -807,7 +842,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
            (Wire.Map
               [ Wire.Keyword "repo", Wire.String repo
               ; Wire.Keyword "graph-id", Wire.String graph_id
-              ; Wire.Keyword "remote-tx", Wire.Int remote_tx
+              ; Wire.Keyword "remote-tx", Wire.Int !remote_tx
               ; Wire.Keyword "graph-e2ee?", Wire.Bool graph_e2ee ]))
         (fun e ->
            Db_worker_effect.catch

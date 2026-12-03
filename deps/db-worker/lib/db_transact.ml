@@ -311,36 +311,6 @@ let block_subtree_entities (root : entity) : entity list =
   in
   go [ root ] Int_set.empty []
 
-(* delete-blocks/expand-delete-blocks-tx *)
-let expand_delete_blocks_tx db (txs : Wire.t list) (tx_meta : tx_meta)
-    : Wire.t list =
-  let outliner_op =
-    match List.assoc_opt "outliner-op" tx_meta with
-    | Some (Keyword k) -> Some k
-    | _ -> None
-  in
-  (* remote txs arrive with the authoring client's subtree expansion
-     already baked into tx-data — the server ingests those items
-     verbatim (its transact carries no outliner-op meta). Re-expanding
-     on the pull path against this conn's tree state would append
-     retractEntities the journal never carried whenever the puller's
-     view of the subtree differs (e.g. it created a descendant early
-     via its own upload) *)
-  let remote_apply =
-    List.assoc_opt "transact-remote?" tx_meta = Some (Bool true)
-  in
-  if outliner_op = Some "delete-blocks" && not remote_apply then
-    let subtree_tx =
-      retracted_entities db txs
-      |> List.filter block_entity
-      |> List.map block_subtree_entities
-      |> List.concat
-      |> List.map (fun e -> vec [ kw "db/retractEntity"; Wire.Int e.id ])
-    in
-    (* cljs (distinct (concat txs subtree-tx)) *)
-    Common_util.distinct_by (fun x -> x) (txs @ subtree_tx)
-  else txs
-
 (* delete-blocks/replace-ref-with-deleted-block-title *)
 let replace_ref_with_deleted_block_title (block : entity)
     (raw_title : string) : string =
@@ -760,6 +730,33 @@ let tx_ops_of_tx_data (db : db) (tx_data : Wire.t list) : tx_op list =
            | None -> Datascript.parse_tx_data_string (tx_edn [ item ]))
        | _ -> Datascript.parse_tx_data_string (tx_edn [ item ]))
     tx_data
+
+let detached_ids db txs candidate_ids =
+  let parent_op = function
+    | Wire.Map _ as item -> Wire.get "block/parent" item <> None
+    | Wire.Array (Wire.Keyword op :: _ :: Wire.Keyword "block/parent" :: _)
+    | Wire.List (Wire.Keyword op :: _ :: Wire.Keyword "block/parent" :: _) ->
+        List.mem op [ "db/add"; "db/retract"; "db/cas"; "db.fn/cas"; "db/retractAttribute" ]
+    | _ -> false
+  in
+  if candidate_ids = [] || not (List.exists parent_op txs) then candidate_ids
+  else Delete_blocks.detached_ids db (tx_ops_of_tx_data db txs) candidate_ids
+
+let expand_delete_blocks_tx db (txs : Wire.t list) (tx_meta : tx_meta) =
+  (* Remote journal entries already contain the server's delete expansion. *)
+  if List.assoc_opt "outliner-op" tx_meta = Some (Keyword "delete-blocks")
+     && List.assoc_opt "transact-remote?" tx_meta <> Some (Bool true)
+  then
+    let subtree_tx =
+      retracted_entities db txs
+      |> List.filter block_entity
+      |> List.concat_map block_subtree_entities
+      |> List.map (fun e -> e.id)
+      |> detached_ids db txs
+      |> List.map (fun id -> vec [ kw "db/retractEntity"; Wire.Int id ])
+    in
+    Common_util.distinct_by (fun x -> x) (txs @ subtree_tx)
+  else txs
 
 let transact (conn : conn) (tx_data : Wire.t list) (tx_meta : tx_meta)
     : tx_report option =

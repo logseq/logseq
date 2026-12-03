@@ -2076,7 +2076,7 @@ let test_save_block_undo_restores_orphaned_page_ref () =
   with_worker_conns (fun () ->
       Undo_redo.clear_history test_repo;
       let conn = conn () in
-      let _page_uuid, _parent_uuid, block_uuid = seed_page_parent_child () in
+      let page_uuid, _parent_uuid, block_uuid = seed_page_parent_child () in
       let project_uuid = Uuid_gen.uuid () in
       let date_uuid = "00000001-2026-1116-0000-000000000000" in
       let create_page title uuid =
@@ -2145,6 +2145,12 @@ let test_save_block_undo_restores_orphaned_page_ref () =
         (ent_at_uuid (db_of conn) intermediate_uuid <> None);
       check "intermediate page reference resolves"
         (refs_resolve intermediate_uuid);
+      let intermediate = Option.get (ent_at_uuid (db_of conn) intermediate_uuid) in
+      let author = Option.get (ent_at_uuid (db_of conn) page_uuid) in
+      (* Seed the attribution the worker hook adds for a signed-in user. *)
+      ignore (Datascript.transact_conn_string conn
+        (Printf.sprintf "[[:db/add %d :logseq.property/created-by-ref %d]]"
+           intermediate.id author.id));
       save_reference ("[[" ^ date_uuid ^ "]]") (cursor 2) (cursor 3);
       check "date source is canonical" (title () = "[[" ^ date_uuid ^ "]]");
       check "date page reference resolves" (refs_resolve date_uuid);

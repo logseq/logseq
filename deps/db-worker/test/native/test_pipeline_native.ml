@@ -68,12 +68,6 @@ let raw_block_title (db : db) (block : entity option) : string option =
        | { v; _ } :: _ -> (match v with String s -> Some s | _ -> None)
        | [] -> None)
 
-(* cljs default-journal-page-name *)
-let default_journal_page_name (journal_day : int) : string =
-  Ldb.journal_title_of_day journal_day
-    Date_time_util.default_journal_title_formatter
-  |> Ldb.page_name_sanity_lc
-
 (* cljs (fn [] (register pipeline) (f) (finally register identity)) *)
 let with_transact_pipeline (f : unit -> 'a) : 'a =
   Db_tx.transact_pipeline_fn := Some Worker_pipeline.transact_pipeline;
@@ -1268,8 +1262,7 @@ let test_save_date_alias_preserves_existing_journal () =
     (Ldb.string_value journal_after "block/name"
      = Ldb.string_value journal "block/name")
 
-(* ---------- create-journal-page-name-uses-default-formatter-test ---- *)
-let test_create_journal_page_name_uses_default_formatter_test () =
+let test_create_journal_page_name_uses_current_formatter () =
   let conn = Db_test_util.create_pipeline_conn () in
   ignore
     (Datascript.transact_conn conn
@@ -1292,14 +1285,10 @@ let test_create_journal_page_name_uses_default_formatter_test () =
             let expected_title =
               Ldb.journal_title_of_day day "yyyy-MM-dd EEEE"
             in
-            let expected_name =
-              Ldb.journal_title_of_day day
-                Date_time_util.default_journal_title_formatter
-              |> Ldb.page_name_sanity_lc
-            in
+            let expected_name = Ldb.page_name_sanity_lc expected_title in
             check "create-journal title uses configured format"
               (ent_title page = Some expected_title);
-            check "create-journal name uses default format"
+            check "create-journal name uses configured format"
               (Ldb.string_value page "block/name" = Some expected_name)
         | None -> check "create-journal title uses configured format" false)
    | None -> check "create-journal title uses configured format" false)
@@ -1392,7 +1381,7 @@ let test_apply_template_tomorrow_dynamic_variable_creates_missing_journal_ref_te
   let expected_tomorrow_title =
     Ldb.journal_title_of_day tomorrow journal_title_format
   in
-  let expected_tomorrow_name = default_journal_page_name tomorrow in
+  let expected_tomorrow_name = Ldb.page_name_sanity_lc expected_tomorrow_title in
   let conn =
     Db_test_util.create_pipeline_conn_with_blocks
       ~pages_and_blocks:
@@ -1639,7 +1628,7 @@ let test_tag_template_insertion_creates_missing_journal_ref_test () =
   let expected_tomorrow_title =
     Ldb.journal_title_of_day tomorrow journal_title_format
   in
-  let expected_tomorrow_name = default_journal_page_name tomorrow in
+  let expected_tomorrow_name = Ldb.page_name_sanity_lc expected_tomorrow_title in
   let conn =
     Db_test_util.create_pipeline_conn_with_blocks
       ~pages_and_blocks:
@@ -2958,8 +2947,40 @@ let test_clearing_past_deadline_drops_journal_ref_from_rebuild () =
              ())))
 
 
+let test_page_to_block_repoints_descendants () =
+  let conn = Db_test_util.create_pipeline_conn_with_blocks
+    ~pages_and_blocks:Db_test_util.
+      [ { page = { default_page with pg_title = Some "Alpha" }; blocks = [] }
+      ; { page = { default_page with pg_title = Some "Beta" }
+        ; blocks =
+            [ { default_block with b_title = Some "First"
+              ; b_children = [ { default_block with b_title = Some "Second" } ] } ] } ]
+    ()
+  in
+  let alpha = Option.get (Db_test_util.find_page_by_title (db_of conn) "Alpha") in
+  let beta = Option.get (Db_test_util.find_page_by_title (db_of conn) "Beta") in
+  let first = Option.get (Db_test_util.find_block_by_content (db_of conn) "First") in
+  let second = Option.get (Db_test_util.find_block_by_content (db_of conn) "Second") in
+  let current id = Option.get (entity (db_of conn) (Entity_id id)) in
+  let ref_id attr block = Option.map (fun e -> e.id) (Ldb.ref_ent block attr) in
+  with_transact_pipeline (fun () ->
+      move_blocks_bang conn [ beta ] alpha ();
+      check "nested page initially owns both descendants"
+        (Ldb.internal_page (current beta.id)
+         && List.for_all (fun id -> ref_id "block/page" (current id) = Some beta.id)
+              [ first.id; second.id ]);
+      Outliner_property.delete_property_value conn (Wire.Int beta.id) "block/tags"
+        (Wire.Keyword "logseq.class/Page");
+      let blocks = List.map current [ beta.id; first.id; second.id ] in
+      check "the former page is now an ordinary block" (not (Ldb.is_page (current beta.id)));
+      Alcotest.(check (list (option int))) "demotion preserves the outline structure"
+        [ Some alpha.id; Some beta.id; Some first.id ] (List.map (ref_id "block/parent") blocks);
+      Alcotest.(check (list (option int))) "demotion repoints each block to the containing page"
+        [ Some alpha.id; Some alpha.id; Some alpha.id ] (List.map (ref_id "block/page") blocks))
+
 let cases : unit Alcotest.test_case list =
-  [ Alcotest.test_case "nested-insert-keeps-parent-revision-test" `Quick test_nested_insert_keeps_parent_revision_test;
+  [ Alcotest.test_case "page-to-block-repoints-descendants" `Quick test_page_to_block_repoints_descendants;
+    Alcotest.test_case "nested-insert-keeps-parent-revision-test" `Quick test_nested_insert_keeps_parent_revision_test;
     Alcotest.test_case "sibling-reorder-keeps-parent-revision-test" `Quick test_sibling_reorder_keeps_parent_revision_test;
     Alcotest.test_case "nested-move-keeps-old-and-new-parent-revisions-test" `Quick test_nested_move_keeps_old_and_new_parent_revisions_test;
     Alcotest.test_case "nested-delete-keeps-surviving-parent-revision-test" `Quick test_nested_delete_keeps_surviving_parent_revision_test;
@@ -2989,7 +3010,7 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "journal-name-title-updates-throw-in-transact-pipeline-test" `Quick test_journal_name_title_updates_throw_in_transact_pipeline_test;
     Alcotest.test_case "legacy-journal-reference-does-not-update-protected-attributes-test" `Quick test_legacy_journal_reference_does_not_update_protected_attributes_test;
     Alcotest.test_case "save-date-alias-preserves-existing-journal" `Quick test_save_date_alias_preserves_existing_journal;
-    Alcotest.test_case "create-journal-page-name-uses-default-formatter-test" `Quick test_create_journal_page_name_uses_default_formatter_test;
+    Alcotest.test_case "create-journal-page-name-uses-current-formatter" `Quick test_create_journal_page_name_uses_current_formatter;
     Alcotest.test_case "apply-template-today-dynamic-variable-persists-journal-ref-test" `Quick test_apply_template_today_dynamic_variable_persists_journal_ref_test;
     Alcotest.test_case "apply-template-tomorrow-dynamic-variable-creates-missing-journal-ref-test" `Quick test_apply_template_tomorrow_dynamic_variable_creates_missing_journal_ref_test;
     Alcotest.test_case "built-in-tag-must-not-convert-page-child-block-to-class-test" `Quick test_built_in_tag_must_not_convert_page_child_block_to_class_test;

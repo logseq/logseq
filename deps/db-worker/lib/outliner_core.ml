@@ -3658,29 +3658,16 @@ let indent_outdent_blocks (conn : conn) (blocks : entity list) (indent : bool)
                        move_blocks conn blocks' left opts'
                          (move_opts_map opts')))
         else
+          let parent_id = Option.map (fun p -> p.id) parent in
+          let blocks' =
+            List.take_while
+              (fun b ->
+                Option.map (fun p -> p.id) (Ldb.ref_ent b "block/parent")
+                = parent_id)
+              top_level
+          in
           match parent_original with
           | Some parent_original ->
-              let parent_parent =
-                match parent with
-                | Some p -> Ldb.ref_ent p "block/parent"
-                | None -> None
-              in
-              (* cljs take-while: stops at the first block whose
-                 (:block/parent) id equals parent's parent's — nil parent
-                 vs nil parent-parent also stops the take. *)
-              let rec take_while acc l =
-                match l with
-                | b :: rest ->
-                    let stop =
-                      match Ldb.ref_ent b "block/parent", parent_parent with
-                      | Some bp, Some pp -> bp.id = pp.id
-                      | None, None -> true
-                      | _ -> false
-                    in
-                    if stop then List.rev acc else take_while (b :: acc) rest
-                | [] -> List.rev acc
-              in
-              let blocks' = take_while [] top_level in
               let opts' = { opts with sibling = true; indent = false } in
               move_blocks conn blocks' parent_original opts'
                 (move_opts_map opts')
@@ -3688,20 +3675,6 @@ let indent_outdent_blocks (conn : conn) (blocks : entity list) (indent : bool)
               match parent with
               | None -> None
               | Some parent ->
-                  let parent_parent = Ldb.ref_ent parent "block/parent" in
-                  let rec take_while acc l =
-                    match l with
-                    | b :: rest ->
-                        let stop =
-                          match Ldb.ref_ent b "block/parent", parent_parent with
-                          | Some bp, Some pp -> bp.id = pp.id
-                          | None, None -> true
-                          | _ -> false
-                        in
-                        if stop then List.rev acc else take_while (b :: acc) rest
-                    | [] -> List.rev acc
-                  in
-                  let blocks' = take_while [] top_level in
                   let opts' = { opts with sibling = true } in
                   let result =
                     move_blocks conn blocks' parent opts'

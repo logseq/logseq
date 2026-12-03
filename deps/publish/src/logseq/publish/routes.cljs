@@ -17,12 +17,44 @@
 ;; Should this be used?
 ;; (def tabler-extension-css (resource/inline "css/tabler-extension.css"))
 
-(defn- request-password
+(def ^:private unlock-form-limit (* 16 1024))
+
+(defn- password-fits-unlock-form?
+  [password]
+  (and (<= (count password) unlock-form-limit)
+       (<= (count (str (js/URLSearchParams. #js {:password password})))
+           unlock-form-limit)))
+
+(defn- <read-unlock-form
   [request]
-  (let [url (js/URL. (.-url request))
-        query (.get (.-searchParams url) "password")
-        header (.get (.-headers request) "x-publish-password")]
-    (or header query)))
+  (p/let [body (when-let [stream (.-body request)]
+                (let [reader (.getReader stream)
+                      buffer (js/Uint8Array. unlock-form-limit)]
+                  (letfn [(<read [offset]
+                            (p/let [read-result (.read reader)]
+                              (if (.-done read-result)
+                                (.decode publish-common/text-decoder (.subarray buffer 0 offset))
+                                (let [data (.-value read-result)
+                                      end (+ offset (.-byteLength data))]
+                                  (if (> end unlock-form-limit)
+                                    (p/let [_ (.cancel reader)] nil)
+                                    (do
+                                      (.set buffer data offset)
+                                      (<read end)))))))]
+                    (<read 0))))]
+    (when (some? body)
+      (.get (js/URLSearchParams. body) "password"))))
+
+(defn- <request-password
+  [request]
+  (if (= "POST" (.-method request))
+    (let [content-type (.get (.-headers request) "content-type")]
+      (when (= "application/x-www-form-urlencoded" (first (string/split (or content-type "") #";")))
+        (<read-unlock-form request)))
+    (let [url (js/URL. (.-url request))
+          query (.get (.-searchParams url) "password")
+          header (.get (.-headers request) "x-publish-password")]
+      (or header query))))
 
 (defn- fetch-page-password-hash
   [graph-uuid page-uuid env]
@@ -45,10 +77,10 @@
   (p/let [stored-hash (fetch-page-password-hash graph-uuid page-uuid env)]
     (if (string/blank? stored-hash)
       {:allowed? true :provided? false}
-      (let [provided (request-password request)]
+      (p/let [provided (<request-password request)]
         (if (string? provided)
           (p/let [valid? (publish-common/verify-password provided stored-hash)]
-            {:allowed? valid? :provided? true})
+            {:allowed? valid? :provided? true :protected? true})
           {:allowed? false :provided? false})))))
 
 (defn- auth-claims
@@ -95,6 +127,10 @@
               (cond
                 (not (publish-common/valid-meta? meta))
                 (publish-common/bad-request "missing publish metadata")
+
+                (and (string? page-password) (not (password-fits-unlock-form? page-password)))
+                (publish-common/json-response {:error "page password is too long"
+                                               :code "password-too-long"} 400)
 
                 :else
                 ;; NOTE: DO stubs from (.get do-ns do-id) are thenable under the
@@ -448,6 +484,31 @@
         graph-uuid (nth parts 2 nil)]
     (handle-list-graph-pages-by-uuid graph-uuid env)))
 
+(defn- storage-error [response]
+  (if (= 404 (.-status response))
+    (publish-common/not-found)
+    (publish-common/json-response {:error "publish storage request failed"} (.-status response))))
+
+(defn- delete-page-by-ids
+  [env claims graph-uuid page-uuid]
+  (let [^js do-ns (aget env "PUBLISH_META_DO")
+        page-id (.idFromName do-ns (str graph-uuid ":" page-uuid))
+        page-stub (.get do-ns page-id)
+        index-id (.idFromName do-ns "index")
+        index-stub (.get do-ns index-id)
+        url (str "https://publish/pages/" graph-uuid "/" page-uuid)]
+    (p/let [metadata (.fetch index-stub url #js {:method "GET"})]
+      (if-not (.-ok metadata)
+        (storage-error metadata)
+        (p/let [page (.json metadata)
+                owner (aget page "owner_sub")]
+          (if (or (string/blank? owner) (not= owner (aget claims "sub")))
+            (publish-common/forbidden)
+            (p/let [removed (.fetch page-stub url #js {:method "DELETE"})]
+              (if (.-ok removed)
+                (.fetch index-stub url #js {:method "DELETE"})
+                (storage-error removed)))))))))
+
 (defn handle-delete-page [request env]
   (let [url (js/URL. (.-url request))
         parts (string/split (.-pathname url) #"/")
@@ -458,28 +519,23 @@
       (p/let [{:keys [claims]} (auth-claims request env)]
         (if (nil? claims)
           (publish-common/unauthorized)
-          (let [^js do-ns (aget env "PUBLISH_META_DO")
-                page-id (.idFromName do-ns (str graph-uuid ":" page-uuid))
-                page-stub (.get do-ns page-id)
-                index-id (.idFromName do-ns "index")
-                index-stub (.get do-ns index-id)]
-            (p/let [meta-resp (.fetch index-stub (str "https://publish/pages/" graph-uuid "/" page-uuid)
-                                      #js {:method "GET"})]
-              (if-not (.-ok meta-resp)
-                (publish-common/not-found)
-                (p/let [meta (.json meta-resp)
-                        owner-sub (aget meta "owner_sub")
-                        subject (aget claims "sub")]
-                  (if (or (string/blank? owner-sub)
-                          (not= owner-sub subject))
-                    (publish-common/forbidden)
-                    (p/let [page-resp (.fetch page-stub (str "https://publish/pages/" graph-uuid "/" page-uuid)
-                                              #js {:method "DELETE"})
-                            index-resp (.fetch index-stub (str "https://publish/pages/" graph-uuid "/" page-uuid)
-                                               #js {:method "DELETE"})]
-                      (if (or (not (.-ok page-resp)) (not (.-ok index-resp)))
-                        (publish-common/not-found)
-                        (publish-common/json-response {:ok true} 200)))))))))))))
+          (delete-page-by-ids env claims graph-uuid page-uuid))))))
+
+(defn- <with-short-page [env short-id handle-page]
+  (if (string/blank? short-id)
+    (publish-common/bad-request "missing short id")
+    (let [^js do-ns (aget env "PUBLISH_META_DO")
+          index (.get do-ns (.idFromName do-ns "index"))]
+      (p/let [response (.fetch index (str "https://publish/short/" short-id) #js {:method "GET"})]
+        (if-not (.-ok response)
+          (storage-error response)
+          (p/let [data (.json response)
+                  row (aget data "page")
+                  graph-id (some-> row (aget "graph_uuid"))
+                  page-id (some-> row (aget "page_uuid"))]
+            (if (or (string/blank? graph-id) (string/blank? page-id))
+              (publish-common/not-found)
+              (handle-page graph-id page-id))))))))
 
 (defn handle-delete-graph [request env]
   (let [url (js/URL. (.-url request))
@@ -521,11 +577,10 @@
                         (publish-common/not-found)
                         (publish-common/json-response {:ok true} 200)))))))))))))
 
-(defn handle-page-html [request env]
+(defn- handle-page-html [request env graph-uuid page-uuid]
   (let [url (js/URL. (.-url request))
-        parts (string/split (.-pathname url) #"/")
-        graph-uuid (nth parts 2 nil)
-        page-uuid (nth parts 3 nil)]
+        private-headers #js {"cache-control" "private, no-store"
+                             "referrer-policy" "no-referrer"}]
     (if (or (nil? graph-uuid) (nil? page-uuid))
       (publish-common/bad-request "missing graph uuid or page uuid")
       (let [^js do-ns (aget env "PUBLISH_META_DO")
@@ -563,16 +618,18 @@
                  #js {:headers (publish-common/merge-headers
                                 #js {"content-type" "text/html; charset=utf-8"}
                                 (publish-common/cors-headers))})))
-            (p/let [{:keys [allowed? provided?]} (check-page-password request graph-uuid page-uuid env)]
+            (p/let [{:keys [allowed? provided? protected?]} (check-page-password request graph-uuid page-uuid env)]
               (if-not allowed?
-                (js/Response.
-                 (publish-render/render-password-html graph-uuid page-uuid provided?)
-                 #js {:status 401
-                      :headers (publish-common/merge-headers
-                                #js {"content-type" "text/html; charset=utf-8"}
-                                (publish-common/cors-headers))})
+                (let [headers (publish-common/merge-headers private-headers (publish-common/cors-headers))]
+                  (.set headers "content-type" "text/html; charset=utf-8")
+                  (js/Response.
+                   (publish-render/render-password-html graph-uuid (.-pathname url) provided?)
+                   #js {:status 401 :headers headers}))
                 (p/let [meta (.json meta-resp)
-                        etag (aget meta "content_hash")
+                        cacheable? (and (not protected?)
+                                        (= "GET" (.-method request))
+                                        (nil? (.get (.-searchParams url) "password")))
+                        etag (when cacheable? (aget meta "content_hash"))
                         if-none-match (publish-common/normalize-etag (.get (.-headers request) "if-none-match"))
                         refs-resp (.fetch index-stub (str "https://publish/pages/" graph-uuid "/" page-uuid "/refs"))
                         refs-json (when (and refs-resp (.-ok refs-resp))
@@ -597,21 +654,16 @@
                       (p/let [buffer (.arrayBuffer object)
                               transit (.decode publish-common/text-decoder buffer)]
                         (let [headers (publish-common/merge-headers
-                                       #js {"content-type" "text/html; charset=utf-8"
-                                            "cache-control" "public, max-age=300, must-revalidate"}
+                                       (if cacheable?
+                                         #js {"cache-control" "public, max-age=300, must-revalidate"}
+                                         private-headers)
                                        (publish-common/cors-headers))]
+                          (.set headers "content-type" "text/html; charset=utf-8")
                           (when etag
                             (.set headers "etag" etag))
                           (js/Response.
                            (publish-render/render-page-html transit page-uuid refs-json tagged-nodes)
                            #js {:headers headers}))))))))))))))
-
-(defn- rewrite-request-path
-  [request new-path]
-  (let [request-url (js/URL. (.-url request))
-        new-url (js/URL. (str (.-origin request-url) new-path))]
-    (set! (.-search new-url) (.-search request-url))
-    (js/Request. (str new-url) request)))
 
 (defn ^:large-vars/cleanup-todo handle-fetch [request env]
   (let [url (js/URL. (.-url request))
@@ -653,8 +705,9 @@
                            "cache-control" "public, max-age=31536000, immutable"}
                       (publish-common/cors-headers))})
 
-      (and (string/starts-with? path "/page/") (= method "GET"))
-      (handle-page-html request env)
+      (and (string/starts-with? path "/page/") (contains? #{"GET" "POST"} method))
+      (let [parts (string/split path #"/")]
+        (handle-page-html request env (nth parts 2 nil) (nth parts 3 nil)))
 
       (and (= path "/assets") (= method "POST"))
       (publish-assets/handle-post-asset request env)
@@ -716,29 +769,17 @@
                     (js/Response. (.-body object)
                                   #js {:headers headers}))))))))
 
-      (and (or (string/starts-with? path "/p/")
-               (string/starts-with? path "/s/"))
-           (= method "GET"))
-      (let [parts (string/split path #"/")
-            short-id (nth parts 2 nil)]
-        (if (string/blank? short-id)
-          (publish-common/bad-request "missing short id")
-          (let [^js do-ns (aget env "PUBLISH_META_DO")
-                do-id (.idFromName do-ns "index")
-                do-stub (.get do-ns do-id)]
-            (p/let [resp (.fetch do-stub (str "https://publish/short/" short-id)
-                                 #js {:method "GET"})]
-              (if-not (.-ok resp)
-                (publish-common/not-found)
-                (p/let [data (.json resp)
-                        row (aget data "page")]
-                  (if-not row
-                    (publish-common/not-found)
-                    (let [graph-uuid (aget row "graph_uuid")
-                          page-uuid (aget row "page_uuid")
-                          page-path (str "/page/" graph-uuid "/" page-uuid)
-                          page-request (rewrite-request-path request page-path)]
-                      (handle-page-html page-request env)))))))))
+      (and (or (string/starts-with? path "/p/") (string/starts-with? path "/s/"))
+           (contains? #{"GET" "POST" "DELETE"} method))
+      (let [short-id (subs path 3)]
+        (if (= method "DELETE")
+          (p/let [{:keys [claims]} (auth-claims request env)]
+            (if claims
+              (<with-short-page env short-id #(delete-page-by-ids env claims %1 %2))
+              (publish-common/unauthorized)))
+          (<with-short-page env short-id
+                            (fn [graph-id page-id]
+                              (handle-page-html request env graph-id page-id)))))
 
       (and (string/starts-with? path "/u/") (= method "GET"))
       (let [parts (string/split path #"/")
@@ -779,6 +820,7 @@
       :else
       (js/Response.
        (publish-render/render-404-html)
-       #js {:headers (publish-common/merge-headers
+       #js {:status 404
+            :headers (publish-common/merge-headers
                       #js {"content-type" "text/html; charset=utf-8"}
                       (publish-common/cors-headers))}))))

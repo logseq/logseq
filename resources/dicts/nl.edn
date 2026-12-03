@@ -314,8 +314,8 @@
  :command.editor/toggle-open-blocks "Toggle open blocks (open of dichtklappen van alle blokken)"
  :command.editor/undo "Ongedaan maken"
  :command.editor/up "Verplaats cursor omhoog / Selecteer omhoog"
- :command.editor/zoom-in "Zoom in bewerkingsblok / Vooruit anders"
- :command.editor/zoom-out "Zoom uit bewerkingsblok / Achteruit anders"
+ :command.editor/zoom-in "Zoom in op het blok dat je bewerkt"
+ :command.editor/zoom-out "Zoom uit vanaf het blok dat je bewerkt"
 
  :command.go/all-graphs "Alle grafieken"
  :command.go/all-pages "Ga naar alle pagina's"
@@ -574,6 +574,7 @@
  :export/debug-transit-desc "Exporteert naar een .transit-bestand om naar ons te sturen voor foutopsporing. Gevoelige gegevens worden verwijderd uit het geëxporteerde bestand."
  :export/debug-transit-file "Debug-transitbestand exporteren"
  :export/edn-desc "Exporteert naar een leesbaar en bewerkbaar .edn-bestand. Gebruik dit niet als primaire back-up."
+ :export/error-unexpected "Er is een onverwachte fout opgetreden bij het exporteren. Zie de JavaScript-console voor details."
  :export/exporting "Exporteren"
  :export/finalizing "Afronden"
  :export/format-text "Tekst"
@@ -1646,6 +1647,7 @@
  :sidebar.right/resize-handle "Scheidingslijn"
  :sidebar.right/toggle "Rechter zijbalk in-/uitschakelen"
 
+ :storage/invalid-data-writing "Ongeldige gegevensschrijving."
  :storage/sqlitedb-error "SQLiteDB-fout: {1}"
  :storage/sqlitedb-import-error "SQLiteDB-importfout: {1}"
  :storage/sqlitedb-save-error "SQLiteDB-opslagfout: {1}"

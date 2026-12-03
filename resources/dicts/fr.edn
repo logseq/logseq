@@ -314,8 +314,8 @@
  :command.editor/toggle-open-blocks "Réduire ou étendre les blocs"
  :command.editor/undo "Annuler"
  :command.editor/up "Déplacer le curseur vers le haut / Sélectionner au-dessus"
- :command.editor/zoom-in "Zoomer"
- :command.editor/zoom-out "Dézoomer"
+ :command.editor/zoom-in "Zoomer sur le bloc en cours d’édition"
+ :command.editor/zoom-out "Dézoomer depuis le bloc en cours d’édition"
 
  :command.go/all-graphs "Aller vers tous les graphes"
  :command.go/all-pages "Aller vers toutes les pages"
@@ -574,6 +574,7 @@
  :export/debug-transit-desc "Exporte vers un fichier .transit à nous envoyer pour le débogage. Les données sensibles seront supprimées du fichier exporté."
  :export/debug-transit-file "Exporter le fichier transit de débogage"
  :export/edn-desc "Exporte vers un fichier .edn lisible et modifiable. Ne vous fiez pas à ceci comme sauvegarde principale."
+ :export/error-unexpected "Une erreur inattendue s'est produite lors de l'export. Consultez la console JavaScript pour plus de détails."
  :export/exporting "Exportation"
  :export/finalizing "Finalisation"
  :export/format-text "Texte"
@@ -1646,6 +1647,7 @@
  :sidebar.right/resize-handle "Poignée de redimensionnement de la barre latérale droite"
  :sidebar.right/toggle "Activer le panneau latéral droit"
 
+ :storage/invalid-data-writing "Écriture de données invalide."
  :storage/sqlitedb-error "Erreur SQLiteDB : {1}"
  :storage/sqlitedb-import-error "Erreur d'importation SQLiteDB : {1}"
  :storage/sqlitedb-save-error "Erreur de sauvegarde SQLiteDB : {1}"

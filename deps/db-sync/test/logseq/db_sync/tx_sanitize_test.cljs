@@ -69,6 +69,18 @@
     (is (= [2 2 2] (mapv #(-> (d/entity @conn %) :block/page :db/id) [3 4 5])))
     (is (nil? (d/entity @conn 1)))))
 
+(deftest sanitize-delete-preserves-moved-subtree-test
+  (let [conn (hierarchy-conn)]
+    (d/transact! conn [{:db/id 6 :block/uuid (random-uuid)
+                        :block/parent 3 :block/page 1}])
+    (let [tx [[:db/retractEntity 3] [:db/add 4 :block/parent 2]]
+          sanitized (tx-sanitize/sanitize-tx @conn tx {:retract-touched-descendants? true})
+          db (:db-after (d/with @conn sanitized))]
+      (is (= [2 2] (mapv #(-> (d/entity db %) :block/page :db/id) [4 5])))
+      (is (= 2 (-> (d/entity db 4) :block/parent :db/id)))
+      (is (nil? (d/entity db 3)))
+      (is (nil? (d/entity db 6))))))
+
 (deftest sanitize-tx-preserves-page-anchors-and-retracted-children-test
   (let [conn (hierarchy-conn)]
     (d/transact! conn [{:db/id 6 :db/ident :user.property/example :block/parent 3}

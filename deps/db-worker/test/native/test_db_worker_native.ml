@@ -984,8 +984,7 @@ let test_db_sync_delegate_import_ops () =
       check "rehydrate-large-titles nil"
         (invoke "thread-api/db-sync-rehydrate-large-titles"
            [ Wire.String repo; Wire.String graph_id ] = Wire.Nil);
-      (* download-graph-by-id: fetch_json + stream hooks, empty stream
-         -> no import, returns the result map *)
+      (* Simulate an edit between fetching metadata and opening the stream. *)
       Worker_state.set_db_sync_config
         (Wire.Map
            [ kw "http-base", Wire.String "https://sync.example.test" ]);
@@ -1002,10 +1001,26 @@ let test_db_sync_delegate_import_ops () =
                      [ kw "t", Wire.Int 77
                      ; kw "url", Wire.String "https://snapshot.example.test" ])
             | _ -> Db_worker_effect.pure Wire.Nil);
+      let stream_rows =
+        List.map
+          (function
+            | Wire.Array [ addr; content ] -> Wire.Array [ addr; content; Wire.Nil ]
+            | row -> row)
+          rows
+      in
+      let sent = ref false in
       Sync_deps.http_send_stream :=
         Some
           (fun _req on_response ->
-             on_response 200 [] (fun () -> Db_worker_effect.pure None));
+             on_response 200 [ "X-Snapshot-T", "79" ] (fun () ->
+                 if !sent then Db_worker_effect.pure None
+                 else begin
+                   sent := true;
+                   let payload = Db_sync_snapshot.encode_rows (Wire.Array stream_rows) in
+                   let frame = Bytes.create 4 in
+                   Bytes.set_int32_be frame 0 (Int32.of_int (String.length payload));
+                   Db_worker_effect.pure (Some (Bytes.to_string frame ^ payload))
+                 end));
       Worker_state.merge_state
         (Wire.Map [ kw "auth/id-token", Wire.String "tok" ]);
       (match
@@ -1016,9 +1031,11 @@ let test_db_sync_delegate_import_ops () =
            check "download result map"
              (Wire.get "repo" w = Some (Wire.String repo)
               && Wire.get "graph-id" w = Some (Wire.String graph_id)
-              && Wire.get "remote-tx" w = Some (Wire.Int 77)
+              && Wire.get "remote-tx" w = Some (Wire.Int 79)
               && Wire.get "graph-e2ee?" w = Some (Wire.Bool false))
        | _ -> check "download returned map" false);
+      check "download persists the stream journal position"
+        (Sync_client_op.get_local_tx repo = Some 79);
       Worker_state.merge_state
         (Wire.Map [ kw "auth/id-token", Wire.Nil ]))
 

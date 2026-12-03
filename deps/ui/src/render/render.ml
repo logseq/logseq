@@ -446,7 +446,7 @@ let src_eval_el ~(code : string) ~(uuid : string) : t =
 (* cljs cards-block?: logseq.class/Cards tag adds a "Practice" ghost
    button next to the title that opens the flashcards modal
    ([:modal/show-cards (:db/id block)] -> ls:open-cards {eid}) *)
-let practice_el ~eid =
+let practice_button ~eid =
   Ui_components.button ~key:"pr" ~variant:`ghost ~size:`sm
     ~label:(I18n.t "block/practice-cards")
     ~text:(I18n.t "block/practice")
@@ -456,6 +456,15 @@ let practice_el ~eid =
          | Some id -> Json.Object [ ("eid", Json.Number (Float.of_int id)) ]
          | None -> Json.Null))
     []
+
+let practice_el ~eid =
+  Lui_elements.scoped (fun _ ->
+    match !Runtime.model_source with
+    | Some model ->
+        if_ ~test:(reactive Model.flashcards_enabled model) (practice_button ~eid)
+    | None ->
+        if Model.flashcards_enabled (Runtime.model ()) then practice_button ~eid
+        else spacer [])
 
 let is_query_block (b : Model.block) =
   List.mem "logseq.class/Query" b.Model.block_tag_idents

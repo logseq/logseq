@@ -527,15 +527,14 @@ let due_count_badge () =
     (Cards_state.Due_count.signal ())
 
 (* active nav per route — cljs sidebar-navigations-loaded *)
-let nav_items ~sched ~active_route (checked, tag_uuids) =
+let nav_items ~sched ~active_route ~flashcards (checked, tag_uuids) =
   List.filter_map
     (fun nav ->
       match nav with
       | "flashcards" -> (
           (* cljs: hidden unless :feature/enable-flashcards?, and a
              due-count pill rides the item *)
-          let on = Settings_state.config_bool "feature/enable-flashcards?" ~default:true in
-          if not on then None
+          if not flashcards then None
           else
             Some
               (nav_link ~sched ~key:"nl-flashcards" ~class_:"flashcards-nav"
@@ -664,6 +663,7 @@ let nav_group ms st =
                                 (Router.go_to_journals_target ()))))
                        ())
                     :: nav_items ~sched:ctx.Lui_ui.ui_scheduler ~active_route:route
+                         ~flashcards:(Model.flashcards_enabled model)
                          (checked, tag_uuids)
                   ))
                 ms (Signal.value st.Sidebar_state.nav_checked) (Signal.value st.nav_tag_uuids)

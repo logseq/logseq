@@ -45,8 +45,8 @@ try {
   const query = page.locator(".ls-block").filter({has: page.locator(".block-content", {hasText: /^Published query$/})}).first();
   await query.locator(".custom-query-results").getByText("Linked page content", {exact:true}).first().waitFor();
   const emptyQuery = page.locator(".ls-block").filter({has: page.locator(".block-content", {hasText: /^Empty published query$/})}).first();
-  await emptyQuery.locator(".custom-query-results .query-result").waitFor();
-  assert.equal(await emptyQuery.locator(".custom-query-results .ls-table-row").count(), 0);
+  await emptyQuery.getByText("No matched result", {exact:true}).waitFor();
+  assert.equal(await emptyQuery.locator(".ls-table-row").count(), 0);
   assert.equal(await page.locator(".katex").count() > 0, true);
   assert.equal(await page.getByText("Private content must not ship", { exact: false }).count(), 0);
   assert.equal(await page.locator("html").getAttribute("data-theme"), "dark", "Exported theme is restored");

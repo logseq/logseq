@@ -314,8 +314,8 @@
  :command.editor/toggle-open-blocks "Hidupkan/matikan blok terbuka (perluas atau perkecil semua blok)"
  :command.editor/undo "Batal"
  :command.editor/up "Geser kursor ke atas / Pilih ke atas"
- :command.editor/zoom-in "Perbesar blok yang sedang disunting / Maju sebaliknya"
- :command.editor/zoom-out "Perkecil blok yang sedang disunting / Mundur sebaliknya"
+ :command.editor/zoom-in "Perbesar tampilan blok yang sedang disunting"
+ :command.editor/zoom-out "Perkecil tampilan blok yang sedang disunting"
 
  :command.go/all-graphs "Buka semua grafik"
  :command.go/all-pages "Buka semua halaman"
@@ -574,6 +574,7 @@
  :export/debug-transit-desc "Mengekspor ke file .transit untuk dikirimkan kepada kami untuk debugging. Data sensitif akan dihapus dari file yang diekspor."
  :export/debug-transit-file "Ekspor file debug transit"
  :export/edn-desc "Mengekspor ke file .edn yang dapat dibaca dan diedit. Jangan mengandalkan ini sebagai cadangan utama."
+ :export/error-unexpected "Kesalahan tak terduga terjadi selama ekspor. Lihat konsol JavaScript untuk detailnya."
  :export/exporting "Mengekspor"
  :export/finalizing "Menyelesaikan"
  :export/format-text "Teks"
@@ -1646,6 +1647,7 @@
  :sidebar.right/resize-handle "Pengatur ukuran bilah sisi kanan"
  :sidebar.right/toggle "Beralih ke bilah sisi kanan"
 
+ :storage/invalid-data-writing "Penulisan data tidak valid."
  :storage/sqlitedb-error "Kesalahan SQLiteDB: {1}"
  :storage/sqlitedb-import-error "Kesalahan impor SQLiteDB: {1}"
  :storage/sqlitedb-save-error "Kesalahan penyimpanan SQLiteDB: {1}"

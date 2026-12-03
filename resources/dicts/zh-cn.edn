@@ -391,8 +391,8 @@
  :command.editor/toggle-open-blocks "切换折叠/展开所有块（非编辑状态）"
  :command.editor/undo "撤销"
  :command.editor/up "向上移动光标 / 向上选择"
- :command.editor/zoom-in "聚焦"
- :command.editor/zoom-out "退出聚焦"
+ :command.editor/zoom-in "聚焦当前编辑的块"
+ :command.editor/zoom-out "退出当前编辑块的聚焦视图"
 
  :command.go/all-graphs "所有图谱"
  :command.go/all-pages "全部页面"
@@ -1058,8 +1058,8 @@
  :import/report-validation-errors "无效块"
  :import/scan-empty "没有发现需要跳过的内容，可以全部导入。"
  :import/scan-failed "扫描文件夹失败"
- :import/scan-org-notice (fn [count] (str count " 个 Org 文件将按 Markdown 导入"))
- :import/scan-summary (fn [pages blocks journals] (str "将导入 " pages " 个页面、" blocks " 个块、" journals " 条日志"))
+ :import/scan-org-notice "{1} 个 Org 文件将按 Markdown 导入"
+ :import/scan-summary "将导入 {1} 个页面、{2} 个块、{3} 条日志"
  :import/scan-title "导入预览"
  :import/scanning "正在分析文件夹"
  :import/select-edn-or-json "请选择一个 EDN 或 JSON 文件。"

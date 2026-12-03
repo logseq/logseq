@@ -1899,6 +1899,7 @@ let test_positioned_node_property_preserves_selector_and_icon_contract () =
   let assignment = block_by_content db "Assignment" in
   let person = ident_ent_exn db "user.class/Person" in
   let person_uuid = uuid_of person in
+  let unrelated = block_by_content db "Unrelated" in
   ignore
     (Datascript.transact_conn_string conn
        (Printf.sprintf
@@ -1906,8 +1907,8 @@ let test_positioned_node_property_preserves_selector_and_icon_contract () =
           \  :logseq.property/classes [%d]}\n\
           [:db/add [:db/ident :user.property/owner] :logseq.property/icon\n\
           \  {:type :tabler-icon :id \"user\"}]\n\
-          {:db/id %d :block/tx-id 1}]"
-          person.id assignment.id));
+          {:db/id %d :block/tx-id 1 :user.property/owner %d}]"
+          person.id assignment.id unrelated.id));
   let db = db_of conn in
   let block = canonical_block db (ent_of_ref_exn db (Entity_id assignment.id)) in
   let property =
@@ -1942,6 +1943,13 @@ let test_positioned_node_property_preserves_selector_and_icon_contract () =
           (Option.value (wg selector "initial-choices")
              ~default:(Wire.Array [])))
      = [ "Alice" ]);
+  check "selected nodes include existing values outside the allowed class"
+    (List.filter_map
+       (fun row -> wstr (wg row "label"))
+       (wseq
+          (Option.value (wg selector "selected-nodes")
+             ~default:(Wire.Array [])))
+     = [ "Unrelated" ]);
   check "configured icon survives"
     (match wg property "logseq.property/icon" with
      | Some icon ->
@@ -2865,10 +2873,27 @@ let test_pull_default_value_property_rejects_virtual_closed_values_attr () =
           = Some (Wire.Keyword "logseq.property/default-value"))
    | None -> check "wildcard pull loads default-value" false)
 
+let test_class_options_realize_alias_titles () =
+  let conn = create_conn () in
+  ignore (Datascript.transact_conn_string conn
+    "[{:db/id -1 :block/name \"milestone\" :block/title \"Milestone\"}
+      {:db/ident :user.class/Project :block/title \"Project\"
+       :block/tags [:logseq.class/Tag] :block/alias [-1]}]");
+  let classes = Endpoint_property.get_all_classes_maps (db_of conn)
+      ~except_root_class:true ~except_private_tags:true
+      ~except_extends_hidden_tags:false in
+  let source = List.find_opt (fun c -> map_ident c = Some "user.class/Project") classes in
+  let aliases = Option.bind source (fun c -> wg c "block/alias") in
+  check "class completion includes the alias title"
+    (Option.map (fun rows -> List.filter_map map_title (wseq rows)) aliases
+     = Some ["Milestone"])
+
 let property_cases =
   [ Alcotest.test_case
       "property-node-selector-data-prepares-class-options-and-initial-choices"
       `Quick test_property_node_selector_data
+  ; Alcotest.test_case "class-options-realize-alias-titles"
+      `Quick test_class_options_realize_alias_titles
   ; Alcotest.test_case
       "display-properties-hides-hide-by-default-properties-on-nodes" `Quick
       test_display_properties_hides_hide_by_default
@@ -2982,7 +3007,50 @@ let test_apply_outliner_ops_returns_stored_delta_and_canonical_editor_rows () =
         ; "entity-updated-block-uuids"; "render-invalidated-block-uuids"
         ; "structural-parent-uuids"; "updated-blocks" ])
 
+let test_scan_plain_folder () =
+  let mk_file path content =
+    kwm [ "path", Wire.String path; "file/content", Wire.String content ]
+  in
+  let list_graphs () = await (Dispatcher.invoke "thread-api/list-db" []) in
+  let graphs = list_graphs () in
+  let result =
+    await (Dispatcher.invoke "thread-api/scan-file-graph"
+      [ Wire.Nil
+      ; Wire.Array
+          [ mk_file "notes.md" "- First note"
+          ; mk_file "org-notes.org" "* An Org note"
+          ; mk_file "journals/2025_01_02.md" "- A journal entry" ]
+      ; Wire.Map [] ])
+  in
+  check "scan includes the Markdown and Org pages"
+    (wg result "page-count" = Some (Wire.Int 3));
+  check "scan counts imported journal pages"
+    (wg result "journal-count" = Some (Wire.Int 1));
+  check "scan includes the Org file count"
+    (wg result "org-file-count" = Some (Wire.Int 1));
+  check "scan includes imported blocks"
+    (match wg result "block-count" with Some (Wire.Int n) -> n >= 3 | _ -> false);
+  check "scan creates no graph" (list_graphs () = graphs);
+  let configured_result =
+    await (Dispatcher.invoke "thread-api/scan-file-graph"
+      [ mk_file "logseq/config.edn" "{:hidden [\"/private\"]}"
+      ; Wire.Array
+          [ mk_file "notes.md" "- First note"
+          ; mk_file "private/hidden.md" "- Private note"
+          ; mk_file "unhandled.txt" "Unsupported document" ]
+      ; Wire.Map [] ])
+  in
+  check "scan reports hidden and unsupported files"
+    (match wg configured_result "ignored-files-detail" with
+     | Some (Wire.Array items) ->
+         List.map (fun item -> wg item "path", wg item "reason") items |> List.sort compare
+         = [ Some (Wire.String "private/hidden.md"), Some (kw "hidden")
+           ; Some (Wire.String "unhandled.txt"), Some (kw "unsupported-file-format") ]
+     | _ -> false)
+
 let transaction_cases =
   [ Alcotest.test_case
       "apply-outliner-ops-returns-stored-delta-and-canonical-editor-rows-test"
-      `Quick test_apply_outliner_ops_returns_stored_delta_and_canonical_editor_rows ]
+      `Quick test_apply_outliner_ops_returns_stored_delta_and_canonical_editor_rows
+  ; Alcotest.test_case "scan plain Markdown and Org without a graph"
+      `Quick test_scan_plain_folder ]

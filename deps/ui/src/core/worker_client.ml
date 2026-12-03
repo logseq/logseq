@@ -160,6 +160,29 @@ let memory_open repo transit =
 let memory_invoke name args =
   publishing_invoke (load_publishing_api "lui-shims/publishing-db") name args
 
+external finally : 'a Js.Promise.t -> ((unit -> unit)[@mel.uncurry]) -> 'a Js.Promise.t
+  = "finally" [@@mel.send]
+
+(* Desktop graph workers are bound to a graph. The scan uses the in-memory
+   endpoint from a short-lived worker even when the graph list is empty. *)
+let invoke_desktop invoke name args =
+  if name <> "thread-api/scan-file-graph" then invoke name args
+  else
+    let worker = Comlink.new_module_worker "js/db-worker.js" (Comlink.module_worker_opts ()) in
+    let failure = Js.Promise.make (fun ~resolve:_ ~reject ->
+        let fail _ = reject (Failure "Directory scan worker failed") [@u] in
+        Comlink.set_onerror worker fail;
+        Comlink.set_onmessageerror worker fail)
+    in
+    let request =
+      Comlink.remote_invoke (Comlink.wrap worker) name (Transit.to_string (Wire.Array args))
+    in
+    let* result =
+      finally (Js.Promise.race [| request; failure |])
+        (fun () -> Comlink.worker_terminate worker)
+    in
+    Js.Promise.resolve (Transit.of_string result)
+
 let create () =
   if Ui_services.env_publishing () then
     { invoke_fn = (fun name args ->
@@ -172,7 +195,7 @@ let create () =
   if Lui_web_desktop.available () then (
     let transport = Desktop_client.create_transport () in
     let client = {
-      invoke_fn = (fun name args -> Desktop_client.invoke transport name args);
+      invoke_fn = invoke_desktop (Desktop_client.invoke transport);
       on_message = (fun _ _ -> ()); dead = transport.Desktop_client.dead } in
     transport.sink <- (fun kind payload -> client.on_message kind payload);
     Desktop_client.start_events transport ~on_failure:(fun () -> !notify_worker_failure ());
@@ -180,7 +203,7 @@ let create () =
   else if Daemon_client.is_electron () then (
     let tr = Daemon_client.create_transport () in
     let t =
-      { invoke_fn = (fun name args -> Daemon_client.invoke tr name args)
+      { invoke_fn = invoke_desktop (Daemon_client.invoke tr)
       ; on_message = (fun _ _ -> ())
       ; dead = tr.Daemon_client.dead
       }

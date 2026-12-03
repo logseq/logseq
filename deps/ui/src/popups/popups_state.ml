@@ -25,7 +25,7 @@ type item_action =
   | Switch of ac_kind (* reopen as another autocomplete *)
   | Editor_cmd of string (* ls:editor-command {command, block, from, to} *)
   | Embed_target of int (* selected entity id *)
-  | Tag_apply of string (* existing entity — cljs tag-on-chosen-handler *)
+  | Tag_apply of string * int (* canonical title and class id *)
   | Tag_create of string (* "New tag" row — always creates a class *)
   | Template_apply of string (* template block uuid — apply-template op *)
   | Run_query of bool (* cljs editor/run-query-command; arg = advanced? *)
@@ -206,6 +206,14 @@ type view =
   ; pv : pv option
   }
 
+type tag_choice =
+  { label : string
+  ; title : string
+  ; class_id : int
+  ; flashcard_class : bool
+  ; icon : string option
+  }
+
 type t =
   { vs : view Signal.state
   ; gen : int ref (* stale-response guard *)
@@ -215,9 +223,8 @@ type t =
   ; cache_repo : string option ref
   ; titles : string list ref
   ; page_exact_titles : string list ref (* parentless internal pages/journals *)
-  ; tag_titles : (string * string option) list ref
-    (* class/tag entities for the # popup: (title, tabler icon) *)
-  ; tag_page_class : (string * string option) list ref
+  ; tag_titles : tag_choice list ref
+  ; tag_page_class : tag_choice list ref
     (* cljs get-matched-classes: Page is only a # candidate while a
        non-page block is being edited AND the query is non-empty. Empty
        `#` uses get-all-classes with private tags excluded (no Page). *)
@@ -853,9 +860,9 @@ let node_search_text item =
 
 let page_items_for t kind q =
   let q = if kind = Page_ref then String.trim q else q in
-  let act_of ~created title =
+  let act_of title =
     match kind with
-    | Tag_search -> if created then Tag_create title else Tag_apply title
+    | Tag_search -> Tag_create title
     | Page_embed -> Emit ("{{embed [[" ^ title ^ "]]}}", 0)
     | _ -> Emit ("[[" ^ title ^ "]]", 0)
   in
@@ -863,13 +870,13 @@ let page_items_for t kind q =
     (* cljs get-node-icon: plain pages get the file icon in an
        icon-cp-container; pages have no parent → no breadcrumb row *)
     mk_item ~key:("page:" ^ title) ~label:title ~node:true
-      ~node_icon:("file", true) (act_of ~created:false title)
+      ~node_icon:("file", true) (act_of title)
   in
-  let wrap_tag (title, icon) =
+  let wrap_tag choice =
     (* db-tag rows skip the h-5 icon slot; the entity icon wraps the
        title instead, and tags always have a parent → breadcrumb row *)
-    mk_item ~key:("page:" ^ title) ~label:title ~node:true
-      ?title_icon:icon ~breadcrumb:"" (Tag_apply title)
+    mk_item ~key:("tag:" ^ string_of_int choice.class_id) ~label:choice.label ~node:true
+      ?title_icon:choice.icon ~breadcrumb:"" (Tag_apply (choice.title, choice.class_id))
   in
   let matched =
     match kind with
@@ -877,11 +884,23 @@ let page_items_for t kind q =
         (* cljs search-pages blank q: all classes (private excluded, no
            Page). Non-empty q: get-matched-classes fuzzy (limit 20), and
            a non-page block edit also fuzzies the Page class. *)
-        if q = "" then List.map wrap_tag !(t.tag_titles)
-        else
-          Fuzzy.fuzzy_search ~extract:fst ~limit:20
-            (!(t.tag_titles) @ !(t.tag_page_class)) q
+        let show_flashcards = Model.flashcards_enabled (Runtime.model ()) in
+        let visible choices =
+          if show_flashcards then choices
+          else List.filter (fun choice -> not choice.flashcard_class) choices
+        in
+        if q = "" then
+          List.filter (fun choice -> choice.label = choice.title) (visible !(t.tag_titles))
           |> List.map wrap_tag
+        else
+          let choices = visible !(t.tag_titles) @ !(t.tag_page_class) in
+          let seen = Hashtbl.create 20 in
+          Fuzzy.fuzzy_search ~extract:(fun choice -> choice.label)
+            ~limit:(List.length choices) choices q
+          |> List.filter (fun choice ->
+                 if Hashtbl.mem seen choice.class_id then false
+                 else (Hashtbl.add seen choice.class_id (); true))
+          |> take 20 |> List.map wrap_tag
     | Page_ref ->
         (* cljs page-search-aux: blank [[ lists the first 10 nlp date
            pages; non-empty queries fuzzy the full nlp set (plus async
@@ -927,7 +946,7 @@ let page_items_for t kind q =
       in
       (* cljs node-render: new-tag/new-page rows show a bare plus icon *)
       mk_item ~key:("new:" ^ q) ~label ~node:true
-        ~node_icon:("plus", false) (act_of ~created:true q)
+        ~node_icon:("plus", false) (act_of q)
       :: xs
     else xs
   in
@@ -1256,10 +1275,16 @@ let class_titles_of rows =
               xs
         | _ -> []
       in
-      (match title with
-       | Some t -> [ (t, icon) ]
-       | None -> [])
-      @ List.map (fun a -> (a, None)) aliases)
+      match title, Wire.map_get_int row "db/id" with
+      | Some title, Some class_id ->
+          let flashcard_class =
+            match Wire.get row "db/ident" with
+            | Some (Wire.Keyword ("logseq.class/Card" | "logseq.class/Cards")) -> true
+            | _ -> false
+          in
+          let choice = { label = title; title; icon; class_id; flashcard_class } in
+          choice :: List.map (fun label -> { choice with label }) aliases
+      | _ -> [])
     rows
 
 let load_tag_titles t =
@@ -1300,7 +1325,7 @@ let load_tag_titles t =
        if session = !(t.session) && graph = repo () then (
        t.tag_titles := titles;
        t.tag_exact_titles :=
-         List.map fst (class_titles_of rows2);
+         List.map (fun choice -> choice.label) (class_titles_of rows2);
        t.tag_page_class :=
          if editing_block then
            let page_class =
@@ -1801,24 +1826,11 @@ let inline_tag_text ac title =
    keep "#title" inline (existing page) or attach the tag as a class via
    block/tags (existing class or a new "New tag" class). The "New tag"
    row always takes the class path even when a plain page exists. *)
-let apply_tag t ac ~create ~inline title =
+let apply_tag t ac ~existing ~inline title =
   match Editor_state.editing () with
   | Some editing when editing.uuid = ac.auuid ->
       let buuid = editing.uuid in
       let repo_v = repo () in
-      let gen = !(t.gen) and session = !(t.session) in
-      let awaiting_lookup () =
-        gen = !(t.gen) && session = !(t.session) && repo_v = repo ()
-        && ac_current ac
-        && match Editor_state.editing () with
-           | Some current ->
-               current.epoch == editing.epoch
-               && current.model.version = editing.model.version
-               && current.model.caret = editing.model.caret
-               && current.model.anchor = editing.model.anchor
-               && not (Edit_model.composing current.model)
-           | None -> false
-      in
       let attach_tag dbid =
         let ops =
           [ Outliner_ops.set_block_property buuid "block/tags" (Wire.Int dbid) ]
@@ -1872,65 +1884,27 @@ let apply_tag t ac ~create ~inline title =
               end
           | None -> ()
       in
-      let create_and_tag () =
-        insert ();
-        close_ac t;
-        if not (tag_in_ref ()) then
-          ignore
-            (let* _ =
-               Runtime.invoke3 "thread-api/apply-outliner-ops"
-                 (Wire.String repo_v)
-                 (Wire.Array [ Outliner_ops.create_class title ])
-                 (Wire.Map [])
-             in
-             if repo_v <> repo () then Js.Promise.resolve ()
-             else
-             let* e =
-               Runtime.invoke2 "thread-api/get-case-page"
-                 (Wire.String repo_v) (Wire.String title)
-             in
-             (match Wire.map_get_int e "db/id" with
-              | Some dbid -> attach_tag dbid
-              | None -> ());
-             Js.Promise.resolve ())
-      in
-      if create then create_and_tag ()
-      else
-        ignore
-          (let* w =
-            Runtime.invoke2 "thread-api/get-case-page" (Wire.String repo_v)
-              (Wire.String title)
-          in
-          if not (awaiting_lookup ()) then Js.Promise.resolve ()
-          else match w with
-          | Wire.Map _ -> (
-              match Wire.map_get_int w "db/id" with
-              | None -> Js.Promise.resolve ()
-              | Some dbid ->
-                  (match Wire.get w "db/ident" with
-                   | Some _ ->
-                       insert ();
-                       close_ac t;
-                       if not (tag_in_ref ()) then attach_tag dbid;
-                       Js.Promise.resolve ()
-                   | None ->
-                       (* cljs tag-on-chosen-handler: a plain page
-                          chosen in the hashtag search is converted
-                          to a class, then attached via block/tags *)
-                       insert ();
-                       close_ac t;
-                       if tag_in_ref () then Js.Promise.resolve ()
-                       else
-                         let* _ =
-                           Runtime.invoke2
-                             "thread-api/convert-page-to-tag"
-                             (Wire.String repo_v) (Wire.Int dbid)
-                         in
-                         attach_tag dbid;
-                         Js.Promise.resolve ()))
-          | _ ->
-              create_and_tag ();
-              Js.Promise.resolve ())
+      insert ();
+      close_ac t;
+      if not (tag_in_ref ()) then (
+        match existing with
+        | Some class_id -> attach_tag class_id
+        | None ->
+            ignore
+              (let* _ =
+                 Runtime.invoke3 "thread-api/apply-outliner-ops"
+                   (Wire.String repo_v)
+                   (Wire.Array [ Outliner_ops.create_class title ])
+                   (Wire.Map [])
+               in
+               if repo_v <> repo () then Js.Promise.resolve ()
+               else
+                 let* e =
+                   Runtime.invoke2 "thread-api/get-case-page"
+                     (Wire.String repo_v) (Wire.String title)
+                 in
+                 Option.iter attach_tag (Wire.map_get_int e "db/id");
+                 Js.Promise.resolve ()))
   | _ -> ()
 
 let apply_template t ac uuid =
@@ -2770,8 +2744,8 @@ let apply_item t ac ~meta it =
         pid tag
   | Run_query advanced -> run_query t ac ~advanced
 
-  | Tag_apply title -> apply_tag t ac ~create:false ~inline:meta title
-  | Tag_create title -> apply_tag t ac ~create:true ~inline:meta title
+  | Tag_apply (title, class_id) -> apply_tag t ac ~existing:(Some class_id) ~inline:meta title
+  | Tag_create title -> apply_tag t ac ~existing:None ~inline:meta title
   | Template_apply uuid -> apply_template t ac uuid
   | Noop -> close_ac t
 ;;
@@ -3031,7 +3005,7 @@ let dev_entries () =
 (* cljs state/enable-flashcards? — the :feature/enable-flashcards?
    config flag (default on) gates the make-a-flashcard menu items *)
 let flashcards_enabled () =
-  Settings_state.config_bool "feature/enable-flashcards?" ~default:true
+  Model.flashcards_enabled (Runtime.model ())
 
 (* cljs base-ui auto-side: stay below while the space under the
    anchor exceeds 280px, flip above only when the top side wins by

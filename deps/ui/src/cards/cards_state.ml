@@ -437,7 +437,7 @@ let add_cards_block st =
              Sidebar_state.navigate_to_page title);
            Js.Promise.resolve ())
 
-let open_modal st eid_opt =
+let open_enabled_modal st eid_opt =
   restart st;
   Render_inline.cloze_reveal_all := false;
   (* Clear due/all before opening so stale all_cards cannot paint
@@ -495,6 +495,9 @@ let () =
         |> ignore
 
 let update_due_count () = !refresh_due_count ()
+
+let open_modal st eid_opt =
+  if Model.flashcards_enabled (Runtime.model ()) then open_enabled_modal st eid_opt
 
 let open_cards eid_opt =
   match !st_ref with

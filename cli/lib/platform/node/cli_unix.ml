@@ -28,6 +28,7 @@ module Lifecycle = struct
     script:string ->
     owner:string ->
     createEmpty:bool ->
+    revision:string ->
     ?env:string Js.Dict.t ->
     unit ->
     start_options = ""
@@ -93,16 +94,15 @@ end
 let start_graph_runtime ~root_dir ~repo ~script ~owner_source ~create_empty_db
     ~generation =
   let storage = Lifecycle.storage root_dir in
-  Lifecycle.retire storage Lifecycle.revision repo
-  |> Js.Promise.then_ (fun _ ->
-      Lifecycle.start
-        (Lifecycle.start_options ?generation ~storage ~repo ~script
-           ~owner:owner_source ~createEmpty:create_empty_db
-           ~env:
-             (Js.Dict.fromList
-                [ "LOGSEQ_BUILD_REVISION", Lifecycle.revision
-                ; "LOGSEQ_BUILD_TIME", Lifecycle.build_time ])
-           ()))
+  Lifecycle.start
+    (Lifecycle.start_options ?generation ~storage ~repo ~script
+       ~owner:owner_source ~createEmpty:create_empty_db
+       ~revision:Lifecycle.revision
+       ~env:
+         (Js.Dict.fromList
+            [ "LOGSEQ_BUILD_REVISION", Lifecycle.revision
+            ; "LOGSEQ_BUILD_TIME", Lifecycle.build_time ])
+       ())
   |> Lifecycle.of_promise
   |> Cli_effect.map (Result.map Js.Json.stringify)
 

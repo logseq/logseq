@@ -314,52 +314,27 @@ let resolve_real_api_method (s : Js.Json.t) : string option =
       else Some (String.trim s)
   | None -> None
 
-(* str/replace — literal replace-all *)
-let replace_all (s : string) ~(sub : string) ~(by : string) : string =
-  let sub_len = String.length sub in
-  if sub_len = 0 then s
-  else
-    let b = Buffer.create (String.length s) in
-    let rec loop i =
-      if i + sub_len <= String.length s
-         && String.sub s i sub_len = sub
-      then (
-        Buffer.add_string b by;
-        loop (i + sub_len))
-      else if i < String.length s then (
-        Buffer.add_char b s.[i];
-        loop (i + 1))
-    in
-    loop 0;
-    Buffer.contents b
+let bearer_header = Js.Re.fromStringWithFlags {|^Bearer[ \t]+(\S+)$|} ~flags:"i"
 
 (* validate-auth-token *)
-let validate_auth_token (token : Js.Json.t) : unit =
-  let token =
-    match Js.Json.decodeString token with
-    | Some t -> replace_all t ~sub:"Bearer " ~by:""
-    | None -> ""
+let validate_auth_token (authorization : Js.Json.t) : unit =
+  let token = Option.bind (Js.Json.decodeString authorization) (fun header ->
+      Option.bind (Js.Re.exec ~str:header bearer_header) (fun result ->
+          Js.Nullable.toOption (Js.Re.captures result).(1)))
   in
-  match Electron_configs.get_item "server/tokens" with
-  | Datascript.Nil -> ()
-  | valid_tokens -> (
-      let items =
-        match valid_tokens with
-        | Datascript.List l | Datascript.Vector l | Datascript.Set l ->
-            l
-        | _ -> []
-      in
-      let matches (v : Datascript.value) : bool =
-        match v with
-        | Datascript.String s -> String.equal s token
-        | Datascript.Map _ as m -> (
-            match Clj_value.map_get m "value" with
-            | Datascript.String s -> String.equal s token
-            | _ -> false)
-        | _ -> false
-      in
-      if String.trim token = "" || not (List.exists matches items) then
-        Js.Exn.raiseError "Access Denied!")
+  let items =
+    match Electron_configs.get_item "server/tokens" with
+    | Datascript.List items | Datascript.Vector items | Datascript.Set items -> items
+    | _ -> []
+  in
+  let matches token = function
+    | Datascript.String value -> String.equal value token
+    | Datascript.Map _ as item ->
+        Clj_value.map_get item "value" = Datascript.String token
+    | _ -> false
+  in
+  if not (Option.fold ~none:false ~some:(fun token -> List.exists (matches token) items) token)
+  then Js.Exn.raiseError "Access Denied!"
 
 (* api-pre-handler! *)
 let api_pre_handler (req : Fastify.request) (rep : Fastify.reply)

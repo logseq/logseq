@@ -2402,20 +2402,23 @@ let test_create_journal () =
   check "New journal only has Journal tag"
     (tag_idents page = [ "logseq.class/Journal" ])
 
-(* (deftest create-journal-keeps-default-block-name-with-custom-title-format ...) *)
-let test_create_journal_keeps_default_block_name () =
+let test_create_journal_name_uses_current_formatter () =
   let conn = create_conn_with_blocks () in
   ignore
     (Datascript.transact_conn_string conn
        "[[:db/add :logseq.class/Journal :logseq.property.journal/title-format \"yyyy-MM-dd EEEE\"]]");
+  let imported =
+    Option.get (Gp_block.page_name_to_map "Dec 16th, 2024" (db_of conn) true
+                  (Some "yyyy-MM-dd EEEE") ())
+  in
+  check "Imported journal name follows configured formatter"
+    (Block_map.string_attr imported "block/name" = Some "2024-12-16 monday");
   let _, page_uuid = create_page conn "Dec 16th, 2024" () in
   let page = entity_by_uuid_exn conn (Option.get page_uuid) in
   check "Journal title follows configured formatter"
     (ent_title page = Some "2024-12-16 Monday");
-  check
-    "Journal block/name remains the default formatter, independent of \
-     title format"
-    (Ldb.string_value page "block/name" = Some "dec 16th, 2024")
+  check "Journal name follows configured formatter"
+    (Ldb.string_value page "block/name" = Some "2024-12-16 monday")
 
 (* (deftest create-slash-formatted-journal-does-not-create-namespace-pages ...) *)
 let test_create_slash_formatted_journal_no_namespace () =
@@ -2622,7 +2625,7 @@ let page_cases : unit Alcotest.test_case list =
     Alcotest.test_case "delete-class-page-hard-retracts-page-tree" `Quick test_delete_class_page_hard_retracts_page_tree;
     Alcotest.test_case "delete-property-page-hard-retracts-page-tree" `Quick test_delete_property_page_hard_retracts_page_tree;
     Alcotest.test_case "create-journal" `Quick test_create_journal;
-    Alcotest.test_case "create-journal-keeps-default-block-name-with-custom-title-format" `Quick test_create_journal_keeps_default_block_name;
+    Alcotest.test_case "create-journal-name-uses-current-formatter" `Quick test_create_journal_name_uses_current_formatter;
     Alcotest.test_case "create-slash-formatted-journal-does-not-create-namespace-pages" `Quick test_create_slash_formatted_journal_no_namespace ]
 
 let cases : unit Alcotest.test_case list =
@@ -2716,9 +2719,39 @@ let test_apply_outdent_modes () =
        = Some (if logical then parent.id else selected.id))
   ) [ false; true ]
 
+let test_outdent_mixed_depth_selection () =
+  let block ?(children = []) title =
+    { default_block with b_title = Some title; b_children = children }
+  in
+  List.iter
+    (fun logical ->
+      let conn = create_conn_with_blocks
+        ~pages_and_blocks:
+          [ { page = { default_page with pg_title = Some "Outline" }
+            ; blocks =
+                [ block ~children:[ block "a1"; block ~children:[ block "a2x" ] "a2" ] "a"
+                ; block "b"; block "c"; block "d" ] } ] ()
+      in
+      let selected = List.map (fun name -> Wire.Uuid (uuid_of (find_block conn name))) [ "a2x"; "b" ] in
+      let opts = Wire.Map [ Wire.Keyword "logical-outdenting?", Wire.Bool logical ] in
+      apply_ops conn
+        [ Wire.List [ Wire.Keyword "indent-outdent-blocks"
+            ; Wire.List [ Wire.List selected; Wire.Bool false; opts ] ] ];
+      let children (parent : entity) =
+        Ldb.sort_by_order (Ldb.ref_ents parent "block/_parent")
+        |> List.filter_map ent_title
+      in
+      let mode = if logical then "logical outdent" else "direct outdent" in
+      Alcotest.(check (list string)) (mode ^ " keeps page-level siblings")
+        [ "a"; "b"; "c"; "d" ] (children (Option.get (find_page conn "Outline")));
+      Alcotest.(check (list string)) (mode ^ " moves the deeply nested block up once")
+        [ "a1"; "a2"; "a2x" ] (children (find_block conn "a")))
+    [ false; true ]
+
 (* op_test.cljs *)
 let op_cases : unit Alcotest.test_case list =
-  [ Alcotest.test_case "apply-outdent-modes" `Quick test_apply_outdent_modes
+  [ Alcotest.test_case "outdent-mixed-depth-selection" `Quick test_outdent_mixed_depth_selection
+  ; Alcotest.test_case "apply-outdent-modes" `Quick test_apply_outdent_modes
   ; Alcotest.test_case "insert-blocks-preserves-existing-reference-ids" `Quick test_insert_blocks_preserves_existing_reference_ids;
     Alcotest.test_case "toggle-reaction-op" `Quick test_toggle_reaction_op;
     Alcotest.test_case "collapse-expand-blocks-op" `Quick test_collapse_expand_blocks_op;

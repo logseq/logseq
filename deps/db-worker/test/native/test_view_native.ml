@@ -129,4 +129,19 @@ let () =
     [ ( "view_test",
         [ Alcotest.test_case
             "view-filter-data-prepares-operators-and-normalized-values"
-            `Quick test_view_filter_data ] ) ]
+            `Quick test_view_filter_data
+        ; Alcotest.test_case "view-filter-operator-change-keeps-empty" `Quick
+            (fun () ->
+               let db = Datascript.db (create_conn ()) in
+               List.iter
+                 (fun operator ->
+                    let data =
+                      Endpoint_view.view_filter_data db
+                        (Wire.Map
+                           [ kw "operator", kw operator
+                           ; kw "value", kw "empty" ])
+                    in
+                    check ("Empty is preserved for " ^ operator)
+                      (wire_get "value-after-operator-change" (kvs_of data)
+                       = Some (kw "empty")))
+                 [ "is"; "is-not" ]) ] ) ]

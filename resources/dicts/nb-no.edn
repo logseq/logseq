@@ -314,8 +314,8 @@
  :command.editor/toggle-open-blocks "Veksle åpne blokker (slå sammen eller utvid alle blokker)"
  :command.editor/undo "Angre"
  :command.editor/up "Flytt markøren opp / Velg opp"
- :command.editor/zoom-in "Zoom inn / Fremover"
- :command.editor/zoom-out "Zoom ut / Tilbake"
+ :command.editor/zoom-in "Zoom inn på blokken som redigeres"
+ :command.editor/zoom-out "Zoom ut fra blokken som redigeres"
 
  :command.go/all-graphs "Alle grafer"
  :command.go/all-pages "Gå til alle sider"
@@ -574,6 +574,7 @@
  :export/debug-transit-desc "Eksporterer til en .transit-fil for feilsøking. Sensitive data vil bli fjernet fra den eksporterte filen."
  :export/debug-transit-file "Eksporter debug transit-fil"
  :export/edn-desc "Eksporterer til en lesbar og redigerbar .edn-fil. Ikke bruk dette som primær sikkerhetskopi."
+ :export/error-unexpected "Det oppstod en uventet feil under eksport. Se JavaScript-konsollen for detaljer."
  :export/exporting "Eksporterer"
  :export/finalizing "Fullfører"
  :export/format-text "Tekst"
@@ -1646,6 +1647,7 @@
  :sidebar.right/resize-handle "Skillelinje"
  :sidebar.right/toggle "Slå av/på høyre sidepanel"
 
+ :storage/invalid-data-writing "Ugyldig dataskriving."
  :storage/sqlitedb-error "SQLiteDB-feil: {1}"
  :storage/sqlitedb-import-error "SQLiteDB import feil: {1}"
  :storage/sqlitedb-save-error "SQLiteDB-lagringsfeil: {1}"

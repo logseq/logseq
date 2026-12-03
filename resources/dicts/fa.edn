@@ -314,8 +314,8 @@
  :command.editor/toggle-open-blocks "تغییر بلوک‌های باز"
  :command.editor/undo "واگرد"
  :command.editor/up "بالا"
- :command.editor/zoom-in "بزرگ‌نمایی"
- :command.editor/zoom-out "کوچک‌نمایی"
+ :command.editor/zoom-in "تمرکز روی بلوک در حال ویرایش"
+ :command.editor/zoom-out "خروج از حالت تمرکز روی بلوک در حال ویرایش"
 
  :command.go/all-graphs "همه گراف‌ها"
  :command.go/all-pages "همه صفحات"
@@ -574,6 +574,7 @@
  :export/debug-transit-desc "به فایل .transit برای ارسال به ما جهت اشکال‌زدایی صادر می‌کند. هرگونه داده حساس در فایل صادر شده حذف خواهد شد."
  :export/debug-transit-file "صدور فایل transit اشکال‌زدایی"
  :export/edn-desc "به فایل .edn قابل خواندن و ویرایش صادر می‌کند. به عنوان پشتیبان اصلی به آن تکیه نکنید."
+ :export/error-unexpected "خطای غیرمنتظره‌ای هنگام صادرات رخ داد. برای جزئیات کنسول جاوااسکریپت را ببینید."
  :export/exporting "در حال صدور"
  :export/finalizing "نهایی‌سازی"
  :export/format-text "متن"
@@ -1646,6 +1647,7 @@
  :sidebar.right/resize-handle "جداکننده"
  :sidebar.right/toggle "تغییر نوار کناری راست"
 
+ :storage/invalid-data-writing "نوشتن داده نامعتبر."
  :storage/sqlitedb-error "خطای SQLiteDB: {1}"
  :storage/sqlitedb-import-error "خطای وارد کردن SQLiteDB: {1}"
  :storage/sqlitedb-save-error "خطای ذخیره SQLiteDB: {1}"

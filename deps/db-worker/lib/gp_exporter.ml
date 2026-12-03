@@ -6716,51 +6716,37 @@ type partitioned_files =
   { pf_files : BM.t list
   ; pf_logseq_files : BM.t list
   ; pf_asset_files : BM.t list
-  ; pf_doc_files : BM.t list }
+  ; pf_doc_files : BM.t list
+  ; pf_ignored_files : BM.t list }
 
 let partition_graph_files (raw_files : BM.t list) (config : (attr * value) list)
     (rpath_key : string) : partitioned_files =
-  let files =
-    Common_config.remove_hidden_files raw_files config
-      (fun f ->
-        Option.value ~default:""
-          (match getv f rpath_key with
-           | Some (String s) -> Some s
-           | _ -> None))
-  in
-  let normalized_rpath (f : BM.t) : string option =
-    match getv f rpath_key with
-    | Some (String s) -> Some (Gp_node_path.normalize s)
-    | Some _ -> None
-    | None -> None
-  in
-  let is_logseq f =
-    match normalized_rpath f with
-    | Some p -> Common_util.str_starts_with p "logseq/"
-    | None -> false
-  in
-  let is_asset f =
-    match normalized_rpath f with
-    | Some p -> Common_util.str_starts_with p "assets/"
-    | None -> false
-  in
-  let doc_files =
-    List.filter
-      (fun f ->
-        (not (is_logseq f))
-        && (not (is_asset f))
-        &&
-        match get_string f "path" with
-        | Some p ->
-          List.mem (Common_path.file_ext p)
-            [ "md"; "org"; "markdown"; "edn" ]
-        | None -> false)
-      files
+  let path f = Option.value ~default:"" (get_string f rpath_key) in
+  let ignored reason f = [ "path", String (path f); "reason", kw reason ] in
+  let files, hidden = Common_config.partition_hidden_files raw_files config path in
+  let logseq_files, asset_files, doc_files, skipped_files =
+    List.fold_left
+      (fun (logseq, assets, docs, skipped) file ->
+        let normalized = Gp_node_path.normalize (path file) in
+        if Common_util.str_starts_with normalized "logseq/" then
+          file :: logseq, assets, docs, skipped
+        else if Common_util.str_starts_with normalized "assets/" then
+          logseq, file :: assets, docs, skipped
+        else if
+          Option.exists (fun p -> List.mem (Common_path.file_ext p)
+              [ "md"; "org"; "markdown"; "edn" ]) (get_string file "path")
+        then
+          logseq, assets, file :: docs, skipped
+        else
+          logseq, assets, docs, ignored "unsupported-file-format" file :: skipped)
+      ([], [], [], []) files
   in
   { pf_files = files
-  ; pf_logseq_files = List.filter is_logseq files
-  ; pf_asset_files = List.filter is_asset files
-  ; pf_doc_files = doc_files }
+  ; pf_logseq_files = List.rev logseq_files
+  ; pf_asset_files = List.rev asset_files
+  ; pf_doc_files = List.rev doc_files
+  ; pf_ignored_files =
+      List.rev_append skipped_files (List.map (ignored "hidden") hidden) }
 
 (* <export-file-graph-steps *)
 let export_file_graph_steps (conn : conn) (config : (attr * value) list)
@@ -6866,6 +6852,7 @@ let export_file_graph (_repo_or_conn : conn) (conn : conn)
      partition_graph_files raw_files config options.rpath_key
    in
    let doc_options = build_doc_options config options in
+   doc_options.import_state.ignored_files := partitioned.pf_ignored_files;
    export_file_graph_steps conn config partitioned options doc_options
    >>= fun files ->
    Eff.pure
@@ -6915,4 +6902,3 @@ let export_file_graph (_repo_or_conn : conn) (conn : conn)
        ; ("level", kw "error")
        ; ("ex-data", Map [ (kw "error", String (Printexc.to_string e)) ]) ];
      Eff.error e)
-

@@ -66,11 +66,11 @@ let convert_page_if_journal ?(export_to_db_graph : bool option)
           | Some fmt -> Ldb.journal_title_of_day day fmt
           | None -> original_page_name
         in
-        let default_name =
-          Ldb.page_name_sanity_lc
-            (Ldb.journal_title_of_day day Date_time_util.default_journal_title_formatter)
+        let name_title =
+          if export_to_db_graph then original'
+          else Ldb.journal_title_of_day day Date_time_util.default_journal_title_formatter
         in
-        (original', default_name, Some day)
+        (original', Ldb.page_name_sanity_lc name_title, Some day)
       | None -> (original_page_name, page_name, None)
     in
     CPJ.H.add CPJ.tbl key r;
@@ -143,6 +143,8 @@ let page_name_string_to_map (original_page_name : string) db (date_formatter : s
     match journal_day, page_e with
     | Some _, Some e ->
       (match Ldb.value e "block/name" with Some (String n) -> n | _ -> page_name)
+    | Some _, None when db_based || !export_to_db_graph ->
+      Ldb.page_name_sanity_lc original_page_name'
     | _ -> page_name
   in
   let m =

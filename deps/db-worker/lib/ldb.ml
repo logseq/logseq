@@ -207,13 +207,6 @@ let pages_by_name db page_name : datom list =
   List.of_seq
     (datoms db Avet ~a:"block/name" ~v:(String (page_name_sanity_lc page_name)) ())
 
-(* initial-data/get-first-page-by-name — oldest page id. *)
-let first_page_by_name db page_name : entity_id option =
-  pages_by_name db page_name
-  |> List.map (fun d -> d.e)
-  |> List.sort compare
-  |> fun l -> List.nth_opt l 0
-
 (* initial-data/get-first-page-by-title — oldest page? id for :block/title. *)
 let first_page_by_title db page_name : entity_id option =
   datoms db Avet ~a:"block/title" ~v:(String page_name) ()
@@ -249,6 +242,36 @@ let journal_title_of_day (day : int) (fmt : string) : string =
      EEE E + literals); Date_time_util.formatter_of_date is the port. *)
   Date_time_util.formatter_of_date fmt
     (day / 10000, day / 100 mod 100, day mod 100)
+
+(* A custom journal title can collide with an ordinary page name. Keep the
+   ordinary name addressable, while journals still resolve by day or UUID. *)
+let first_page_by_name db page_name : entity_id option =
+  let ids = pages_by_name db page_name |> List.map (fun d -> d.e) |> List.sort compare in
+  match ids with
+  | [] -> None
+  | [ id ] -> Some id
+  | id :: others ->
+      let is_custom_journal =
+        match ent_of_id db id with
+        | Some page when is_journal page ->
+            (match int_value page "block/journal-day" with
+             | Some day ->
+                 let default_name =
+                   journal_title_of_day day Date_time_util.default_journal_title_formatter
+                   |> page_name_sanity_lc
+                 in
+                 page_name_sanity_lc page_name <> default_name
+             | None -> false)
+        | _ -> false
+      in
+      if is_custom_journal then
+        let ordinary_id =
+          List.find_opt
+            (fun id -> Option.exists (fun page -> not (is_journal page)) (ent_of_id db id))
+            others
+        in
+        Some (Option.value ordinary_id ~default:id)
+      else Some id
 
 let journal_title_format db : string =
   match counted_entity db (Ident "logseq.class/Journal") with
@@ -1078,6 +1101,27 @@ let get_first_child db (id : entity_id) : entity option =
            | None, None -> None)
   | None -> None
 
+let page_has_metadata (page : entity) : bool =
+  (* Type tags and automatic authorship are present even on empty pages. *)
+  List.exists
+    (fun tag ->
+      match ident_of tag with
+      | Some ("logseq.class/Page" | "logseq.class/Journal") -> false
+      | _ -> true)
+    (ref_ents page "block/tags")
+  || Seq.exists
+       (fun (d : datom) ->
+         match d.a with
+         | "logseq.property/created-by-ref" -> false
+         | "block/properties" | "block/alias" -> true
+         | attr ->
+             match Schema.split_namespaced_attr attr with
+             | Some ns, _ ->
+                 user_property_namespace ns
+                 || List.mem ns Db_schema.logseq_property_namespaces
+             | None, _ -> false)
+       (datoms page.db Eavt ~e:page.id ())
+
 (* ldb/get-orphaned-pages — pages with no refs left, empty or containing a
    lone placeholder block, not built-in/property/journal-named/hidden. *)
 let get_orphaned_pages db
@@ -1105,7 +1149,7 @@ let get_orphaned_pages db
             && not (List.mem name' built_in_lower)
             && not (is_property page)
             && not (Ns_util.str_contains name' "/" && not (is_journal page))
-            && not (Option.is_some (value page "block/properties"))
+            && not (page_has_metadata page)
           then Some page
           else None
       | _ -> None)

@@ -918,30 +918,87 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
       | None -> None)
   | _, [ tx_data; tx_meta ] ->
       let tx_data =
-        expand_block_retracts_to_descendants db (tx_items_of tx_data)
-      in
-      let tx_data =
         (* verbatim replay datoms carry bare uuid strings in entity
            position — an unresolvable one registers a tempid and
            materializes a uuid-less shell entity. Resolve each ref and
            drop ops whose targets are missing on this conn, same as the
            remote-apply and confirm pipelines do *)
-        tx_data
+        tx_items_of tx_data
         |> List.map (resolve_temp_id db)
         |> drop_missing_block_ref_ops db
+        |> expand_block_retracts_to_descendants db
       in
       (match tx_data with
        | [] -> None
        | _ ->
-           ignore
-             (Db_transact.transact conn tx_data
-                (Ds_wire.tx_meta_of_transit tx_meta));
+           let tx_meta = Ds_wire.tx_meta_of_transit tx_meta in
+           (match Db_transact.transact conn tx_data tx_meta with
+            | Some report ->
+                let fixups = replayed_block_page_fixups report in
+                if fixups <> [] then
+                  ignore (Db_tx.transact_sync conn fixups tx_meta)
+            | None -> ());
            None)
   | _ -> None
 
+and replayed_block_page_fixups ({ db_after; tx_data; _ } : tx_report) =
+  let roots =
+    List.filter_map
+      (fun (d : datom) ->
+         if d.a = "block/parent" || d.a = "block/page" then Some d.e else None)
+      tx_data
+  in
+  let rec collect pending affected =
+    match pending with
+    | [] -> affected
+    | id :: rest when Int_set.mem id affected -> collect rest affected
+    | id :: rest ->
+        (match Ldb.ent_of_id db_after id with
+         | Some ent when not (Delete_blocks.page_anchor ent) ->
+             let pending =
+               Datascript.datoms db_after Avet ~a:"block/parent" ~v:(Ref id) ()
+               |> Seq.fold_left (fun pending (d : datom) -> d.e :: pending) rest
+             in
+             collect pending (Int_set.add id affected)
+         | _ -> collect rest affected)
+  in
+  let affected = collect roots Int_set.empty in
+  let ref_id attr ent =
+    match Ldb.value ent attr with Some (Ref id) -> Some id | _ -> None
+  in
+  let pages = Hashtbl.create 16 in
+  let rec derive visiting id =
+    match Hashtbl.find_opt pages id with
+    | Some page -> page
+    | None when Int_set.mem id visiting -> None
+    | None ->
+        let page =
+          Option.bind (Ldb.ent_of_id db_after id) (fun ent ->
+              Option.bind (Ldb.ref_ent ent "block/parent") (fun parent ->
+                  if Delete_blocks.page_anchor parent then Some parent.id
+                  else
+                    match
+                      if Int_set.mem parent.id affected
+                      then derive (Int_set.add id visiting) parent.id
+                      else None
+                    with
+                    | Some _ as page -> page
+                    | None ->
+                        Some (Option.value (ref_id "block/page" parent) ~default:parent.id)))
+        in
+        Hashtbl.add pages id page;
+        page
+  in
+  Int_set.elements affected
+  |> List.filter_map (fun id ->
+         match derive Int_set.empty id, Ldb.ent_of_id db_after id with
+         | Some page, Some ent when ref_id "block/page" ent <> Some page ->
+             Some (Add (Entity_id id, "block/page", Ref page))
+         | _ -> None)
+
 and expand_block_retracts_to_descendants (db : db) (tx_data : Wire.t list)
     : Wire.t list =
-  let explicit_retracts =
+  let roots =
     List.filter_map
       (fun item ->
          match item with
@@ -953,48 +1010,29 @@ and expand_block_retracts_to_descendants (db : db) (tx_data : Wire.t list)
          | _ -> None)
       tx_data
   in
-  (* cljs block-descendants: (sort-by :block/order (:block/_raw-parent b))
-     — raw children incl. closed-value/created-from-property, order-sorted.
-     visited guards parent cycles (a moved block can temporarily close a
-     loop while an ancestor is selected). *)
-  let visited = Hashtbl.create 16 in
-  let rec descendants (block : entity) : entity list =
-    Ldb.sort_by_order (Ldb.ref_ents block "block/_parent")
-    |> List.concat_map (fun child ->
-           if Hashtbl.mem visited child.id then []
-           else begin
-             Hashtbl.add visited child.id ();
-             child :: descendants child
-           end)
+  let seen = Hashtbl.create 16 in
+  List.iter (fun id -> Hashtbl.replace seen id ()) roots;
+  let rec visit pending candidates =
+    match pending with
+    | [] -> List.rev candidates
+    | id :: rest ->
+        let children =
+          Datascript.datoms db Avet ~a:"block/parent" ~v:(Ref id) ()
+          |> Seq.filter_map (fun (datom : datom) ->
+                 if Hashtbl.mem seen datom.e then None
+                 else begin
+                   Hashtbl.add seen datom.e ();
+                   Some datom.e
+                 end)
+          |> List.of_seq
+        in
+        visit (List.rev_append children rest)
+          (List.rev_append children candidates)
   in
-  let descendants block =
-    Hashtbl.add visited block.id ();
-    descendants block
-  in
-  List.concat_map
-    (fun item ->
-       match item with
-       | Wire.Array [ op; e ] | Wire.List [ op; e ]
-         when op = Wire.keyword "db/retractEntity" || op = Wire.keyword "db.fn/retractEntity" -> (
-           match entity_of_wire_ref db e with
-           | Some root ->
-               descendants root
-               |> List.filter (fun ent ->
-                      not (List.mem ent.id explicit_retracts))
-               |> List.map (fun ent ->
-                      let ref_v =
-                        match
-                          Datascript.entity_attr ent "block/uuid"
-                        with
-                        | Some (One_value (Uuid u)) ->
-                            Wire.Array [ Wire.keyword "block/uuid"; Wire.Uuid u ]
-                        | _ -> Wire.Int ent.id
-                      in
-                      Wire.Array [ Wire.keyword "db/retractEntity"; ref_v ])
-               |> fun ds -> ds @ [ item ]
-           | None -> [ item ])
-       | _ -> [ item ])
-    tx_data
+  let candidates = visit roots [] |> Db_transact.detached_ids db tx_data in
+  tx_data
+  @ List.map (fun id -> Wire.Array [ Wire.keyword "db/retractEntity"; Wire.Int id ])
+      candidates
 
 (* ---- reverse / rebase ---- *)
 
