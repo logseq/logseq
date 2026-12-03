@@ -1102,8 +1102,7 @@ let get_first_child db (id : entity_id) : entity option =
   | None -> None
 
 let page_has_metadata (page : entity) : bool =
-  (* The built-in Page and Journal tags mark the page's type. All other
-     tags and stored properties are data independent of its backlinks. *)
+  (* Type tags and automatic authorship are present even on empty pages. *)
   List.exists
     (fun tag ->
       match ident_of tag with
@@ -1112,14 +1111,15 @@ let page_has_metadata (page : entity) : bool =
     (ref_ents page "block/tags")
   || Seq.exists
        (fun (d : datom) ->
-         d.a = "block/properties"
-         || d.a = "block/alias"
-         ||
-         match Schema.split_namespaced_attr d.a with
-         | Some ns, _ ->
-             user_property_namespace ns
-             || List.mem ns Db_schema.logseq_property_namespaces
-         | None, _ -> false)
+         match d.a with
+         | "logseq.property/created-by-ref" -> false
+         | "block/properties" | "block/alias" -> true
+         | attr ->
+             match Schema.split_namespaced_attr attr with
+             | Some ns, _ ->
+                 user_property_namespace ns
+                 || List.mem ns Db_schema.logseq_property_namespaces
+             | None, _ -> false)
        (datoms page.db Eavt ~e:page.id ())
 
 (* ldb/get-orphaned-pages — pages with no refs left, empty or containing a
