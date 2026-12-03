@@ -52,11 +52,11 @@ let test_graph_delete_requests_use_worker_token_without_local_graph () =
   (* Expired JWT fixture with sub=fixture-member. *)
   let expired_token = "fixture.eyJzdWIiOiJmaXh0dXJlLW1lbWJlciIsImV4cCI6MX0.fixture" in
   let renewed_token = "renewed-fixture-token" in
-  let check_delete message path perform =
+  let check_delete message ~path ~response ~expected perform =
     let respond request headers _ =
       if request = "DELETE " ^ path ^ " HTTP/1.1"
          && List.assoc_opt "authorization" headers = Some ("Bearer " ^ renewed_token)
-      then 200, "", ""
+      then response
       else 401, "", ""
     in
     let result, _ =
@@ -84,13 +84,19 @@ let test_graph_delete_requests_use_worker_token_without_local_graph () =
               ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
             await (perform ()))))
     in
-    check message (result = Ok true)
+    check message (result = Ok expected)
   in
+  let member_path = "/graphs/" ^ uuid ^ "/members/fixture-member" in
   check_delete "A shared graph can be left with the worker-renewed token and no open local graph"
-    ("/graphs/" ^ uuid ^ "/members/fixture-member")
+    ~path:member_path ~response:(200, "Content-Type: application/json\r\n", {|{"ok":true}|})
+    ~expected:true
+    (fun () -> Collaborators.leave_graph ~uuid);
+  check_delete "A successful HTTP status without a member removal acknowledgement does not leave the graph"
+    ~path:member_path ~response:(200, "Content-Type: application/json\r\n", "{}")
+    ~expected:false
     (fun () -> Collaborators.leave_graph ~uuid);
   check_delete "A cloud graph can be deleted with the worker-renewed token and no open local graph"
-    ("/graphs/" ^ uuid)
+    ~path:("/graphs/" ^ uuid) ~response:(200, "", "") ~expected:true
     (fun () -> Graphs_ops.delete_remote_http uuid)
 
 let test_graph_access_token_management_with_expired_login () =
