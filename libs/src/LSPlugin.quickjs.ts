@@ -971,7 +971,10 @@ export const logseq = surface({
       return value as Record<string, Data>
     },
     async get(key: string): Promise<Data> {
-      const all = await (this as { all(): Promise<Record<string, Data>> }).all()
+      const value = await call((host) => host.getSettings())
+      if (!value || typeof value !== 'object' || Array.isArray(value))
+        failure('Invalid_request')
+      const all = value as Record<string, Data>
       return Object.prototype.hasOwnProperty.call(all, key) ? all[key] : null
     },
     set(key: string, value: boolean | number | string): Promise<void> {
