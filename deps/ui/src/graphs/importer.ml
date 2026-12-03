@@ -503,14 +503,19 @@ let restore_sqlite ?default_value database files =
         Js.Promise.resolve imported)
 
 let suggested_graph_name raw =
-  let name = String.trim (Option.value (Platform.decode_graph_dir_name raw) ~default:raw) in
   let prefix = Graph.db_version_prefix in
-  let name =
-    if String.starts_with ~prefix name then
-      String.trim (String.sub name (String.length prefix) (String.length name - String.length prefix))
-    else name
+  let usable_name name =
+    let name = String.trim name in
+    let name =
+      if String.starts_with ~prefix name then
+        String.trim (String.sub name (String.length prefix) (String.length name - String.length prefix))
+      else name
+    in
+    if name = "" || Graphs_ops.invalid_name name then None else Some name
   in
-  if name = "" then None else Some name
+  match Option.bind (Platform.decode_graph_dir_name raw) usable_name with
+  | Some _ as name -> name
+  | None -> usable_name raw
 
 let pick_existing_graph ~directory =
   let accept = if directory then ".sqlite" else ".sqlite,.zip" in

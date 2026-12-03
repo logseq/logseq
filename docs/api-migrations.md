@@ -27,7 +27,8 @@ SQLite backup. It uses the SQLite filename stem when the picker does not
 provide a folder name and the archive filename stem for ZIP backups.
 Encoded storage names and the leading `logseq_db_` prefix are decoded for
 display. For example, `~C3~89quipe/db.sqlite` and `logseq_db_Équipe.zip` both
-suggest `Équipe`.
+suggest `Équipe`. A filename like `Notes~2FArchive.zip` keeps its literal
+`~2F` because a slash would make the suggested graph name invalid.
 
 ## Unicode filenames in graph ZIP exports
 
