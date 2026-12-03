@@ -5739,10 +5739,10 @@ let () =
     | _ ->
       let fitting_changes = take_fitting_visibility_changes () in
       let ax_modal =
-        if Option.is_some ax_bridge && Ui.overlay_top ui <> 0
-        then Ui.modal_scope ui store
-        else None
+        if Ui.overlay_top ui = 0 then None else Ui.modal_scope ui store
       in
+      let visibility_changed =
+        List.rev_append (modal_visibility_changes ax_modal) fitting_changes in
       let changed = match ax_bridge, ax_window with
         | Some (bridge, _), _ ->
           (* AX stores screen coordinates. A window move or display change
@@ -5754,27 +5754,31 @@ let () =
           end;
           let menu = Ui.open_menu ui in
           let previous_menu, previous_panels = !ax_open_menu in
-          let visibility_changed =
+          let menu_changes =
             if menu = previous_menu then []
             else
               let panels = owned_menu_ancestors menu [] in
               ax_open_menu := menu, panels;
               List.rev_append previous_panels panels
           in
-          let modal_changes = modal_visibility_changes ax_modal in
           let changed = publish_accessibility (fun () ->
-            Lui_ax.sync ~visibility_changed:(List.rev_append modal_changes
-              (List.rev_append fitting_changes visibility_changed))
-              bridge) in
+            Lui_ax.sync ~visibility_changed:(List.rev_append menu_changes
+              visibility_changed) bridge) in
           List.iter (fun id ->
             if Option.is_none (Lui_a11y.find a11y id) then
               Hashtbl.remove published_ax_frames id) changed;
           changed
-        | None, Some bridge -> Lui_ax_windows.sync ~visibility_changed:fitting_changes bridge
+        | None, Some bridge -> Lui_ax_windows.sync ~visibility_changed bridge
         | None, None -> [] in
       let focus =
         let id = Ui.focused ui in
         if id <> 0 && Option.is_some (Lui_a11y.find a11y id) then Some id else None
+      in
+      (* Report the dialog as focused until keyboard focus enters a control. *)
+      let ax_focus =
+        match focus, ax_modal with
+        | None, Some id when Option.is_some (Lui_a11y.find a11y id) -> Some id
+        | _ -> focus
       in
       let editor = Option.bind focus (fun id ->
         Option.bind (editor_block id) (fun bid ->
@@ -5878,12 +5882,6 @@ let () =
                let anchor = Option.value model.anchor ~default:model.caret in
                id, Lui_ax.{ text = model.source; anchor; caret = model.caret;
                             editable = model.composition = None }) editor);
-          (* AppKit can identify the dialog before keyboard focus enters it. *)
-          let ax_focus =
-            match focus, ax_modal with
-            | None, Some id when Option.is_some (Lui_a11y.find a11y id) -> Some id
-            | _ -> focus
-          in
           if ax_focus <> Lui_a11y.focused a11y then
             match ax_focus with
             | Some id -> Lui_ax.set_focused bridge id
@@ -5894,8 +5892,8 @@ let () =
              let anchor = Option.value model.anchor ~default:model.caret in
              id, Lui_ax_windows.{ text = model.source; anchor; caret = model.caret;
                                   editable = model.composition = None }) editor);
-        if focus <> Lui_a11y.focused a11y then
-          match focus with
+        if ax_focus <> Lui_a11y.focused a11y then
+          match ax_focus with
           | Some id -> Lui_ax_windows.set_focused bridge id
           | None -> Lui_ax_windows.clear_focused bridge) ax_window
   in

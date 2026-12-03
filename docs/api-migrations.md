@@ -194,7 +194,12 @@ expose the AppKit `AXShowMenu` action.
 For example, VoiceOver's Control+Option+Shift+M opens the same block menu as
 right-clicking a rendered page reference.
 
-## Linux modal accessibility
+## Linux and Windows modal accessibility
+
+While a native SDL modal is open on Windows, the UI Automation tree exposes
+the active dialog and its owned popovers. Background controls return after
+dismissal. If no control has keyboard focus on entry, UI Automation reports
+focus on the dialog. In Settings, the first Tab still moves focus to General.
 
 While a native SDL modal is open, the Linux AT-SPI tree exposes the active
 dialog and its owned popovers. Background controls return after dismissal.
