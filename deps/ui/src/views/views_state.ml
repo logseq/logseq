@@ -132,6 +132,7 @@ type inst =
   ; collapse_scope : string
   ; virtualize : bool
   ; kind : inst_kind
+  ; query_host_page_title : string option
   ; feature : feature
   ; owner : W.t (* [:views] resource owner lookup *)
   ; st : vstate Signal.state
@@ -219,6 +220,7 @@ let make_with_state ?staging_current ~sched ~kind ~feature ~owner state : inst =
   ; collapse_scope = fresh_collapse_scope ()
   ; virtualize = true
   ; kind
+  ; query_host_page_title = None
   ; feature
   ; owner
   ; st = Signal.state sched state

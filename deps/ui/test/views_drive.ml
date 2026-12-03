@@ -774,13 +774,13 @@ let plain_text_queries (h : (_, _) Shared_scenarios_views.host) ~finish =
             (if source<>"" && error=None then has_headers () else not (has_headers ()));
           let finish_case () =
             ignore (Lui_app.dispose mounted.S.app);
-            let key = Runtime.repo (),uuid in
+            let key = Runtime.repo (), uuid, None in
             Option.iter Views_builder.drop_tree (Hashtbl.find_opt Views_view.query_insts key);
             Hashtbl.remove Views_view.query_insts key;
             run rest
           in
           if source="" then begin
-            let inst = Hashtbl.find Views_view.query_insts (Runtime.repo (),uuid) in
+            let inst = Hashtbl.find Views_view.query_insts (Runtime.repo (), uuid, None) in
             (Views_state.ops ()).o_refresh_src inst "Search seed parity";
             h.after 40 (fun () ->
               S.flush mounted;
@@ -817,11 +817,11 @@ let positive_query_views (h : (_, _) Shared_scenarios_views.host) ~finish =
         ~kind:(Views_state.KQuery {block_uuid=uuid}) ~owner:(W.Uuid uuid)) () in
     Runtime.app_flush := (fun () -> S.flush mounted);
     mounted in
-  let inst () = Hashtbl.find Views_view.query_insts (Runtime.repo (),uuid) in
+  let inst () = Hashtbl.find Views_view.query_insts (Runtime.repo (), uuid, None) in
   let dispose mounted =
     ignore (Lui_app.dispose mounted.S.app);
     Views_builder.drop_tree (inst ());
-    Hashtbl.remove Views_view.query_insts (Runtime.repo (),uuid) in
+    Hashtbl.remove Views_view.query_insts (Runtime.repo (), uuid, None) in
   let check_rows mounted label =
     S.flush mounted;
     let state = Views_state.get (inst ()) in

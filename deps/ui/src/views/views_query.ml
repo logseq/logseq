@@ -243,7 +243,10 @@ let run ?page_title ?(built_in=false) ?source inst f =
       let page_title =
         match page_title with
         | Some _ -> page_title
-        | None -> state.V.query_page_title
+        | None ->
+            (match inst.V.query_host_page_title with
+             | Some _ as title -> title
+             | None -> state.V.query_page_title)
       in
       let gen = V.new_fetch inst in
       let finish ?results update =

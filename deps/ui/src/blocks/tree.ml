@@ -590,7 +590,7 @@ let block_bg_css = function
 let query_owner (b : Model.block) =
   if Render.is_query_block b || Render.is_cards_block b then b.block_uuid else None
 
-let content_el ?query_function ?highlight ~scope ~editable uuid (b : Model.block) : t =
+let content_el ?page_title ?query_function ?highlight ~scope ~editable uuid (b : Model.block) : t =
   (* style width:100% — cljs parity (block.cljs): gives the inline element a
      nonzero box so empty blocks stay clickable. cursor:text in the style
      string is ignored by the native host; the cursor prop is what it
@@ -653,7 +653,7 @@ let content_el ?query_function ?highlight ~scope ~editable uuid (b : Model.block
                                   b)
                            ]
                        | Some `inline_flex ->
-                           [ Views_view.query_title_el ~block_uuid:uuid
+                           [ Views_view.query_title_on_page ~page_title ~block_uuid:uuid
                                ~title:
                                  (if String.trim b.Model.block_title = "" then None
                                   else
@@ -680,7 +680,7 @@ let content_el ?query_function ?highlight ~scope ~editable uuid (b : Model.block
 
 let editor_el ?(cls = "") uuid scope : t = Editor_surface.mount ~cls uuid scope
 
-let content_wrapper ?query_function ?highlight ~scope ~editable uuid (b : Model.block) : t =
+let content_wrapper ?page_title ?query_function ?highlight ~scope ~editable uuid (b : Model.block) : t =
   (* cljs puts .block-content-wrapper only around display content;
      the editor replaces it directly under .block-row. Native hit testing
      reads data-blockid/data-edit-scope from block-content itself, so the
@@ -689,7 +689,7 @@ let content_wrapper ?query_function ?highlight ~scope ~editable uuid (b : Model.
     Jump_state.target ~enabled:editable ~key:"content"
       ~owner:(Jump_state.owner ~scope ~container:uuid)
       ~activate:(fun () -> Editor_actions.enter_edit ~scope uuid (-1))
-      (content_el ?query_function ?highlight ~scope ~editable uuid b)
+      (content_el ?page_title ?query_function ?highlight ~scope ~editable uuid b)
   in
   if Ui_services.env_paints_caret () then target
   else
@@ -728,7 +728,7 @@ let asset_transfer uuid =
                  | None -> spinner ~size:`sm []) ])
       current_progress)
 
-let content_or_editor ?query_function ?highlight ~editable ~editing uuid scope (b : Model.block) : t =
+let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing uuid scope (b : Model.block) : t =
   (* cljs unmounts .block-content while editing and removes the editor
      entirely in normal mode — .block-title-wrap must be absent for the
      edited block or e2e counts a stale title *)
@@ -751,7 +751,7 @@ let content_or_editor ?query_function ?highlight ~editable ~editing uuid scope (
               if editing && editable && Editor_state.is_raw_code uuid then
                 editor_el uuid scope
               else
-                content_wrapper ?query_function ?highlight ~scope ~editable uuid b
+                content_wrapper ?page_title ?query_function ?highlight ~scope ~editable uuid b
           | _ ->
               if editing && editable then
                 (* cljs styles the editor textarea uniline-block.hN —
@@ -764,7 +764,7 @@ let content_or_editor ?query_function ?highlight ~editable ~editing uuid scope (
                   | None -> ""
                 in
                 editor_el ~cls uuid scope
-              else content_wrapper ?query_function ?highlight ~scope ~editable uuid b))
+              else content_wrapper ?page_title ?query_function ?highlight ~scope ~editable uuid b))
     editing
 
 (* -- tags chips (components/block.cljs tags-cp): sibling of the content
@@ -1039,7 +1039,7 @@ let rec block_row
 
 (* The title/editor row; properties, query results and children follow
    in the block shell. *)
-and row_main ?extras ?inherited_query ?(flat = false) ~editable ~library scope (b : Model.block) : t =
+and row_main ?page_title ?extras ?inherited_query ?(flat = false) ~editable ~library scope (b : Model.block) : t =
  Lui_elements.scoped (fun ctx ->
   let uuid = Option.value b.block_uuid ~default:"" in
   let editing = editing_occurrence ctx ~scope uuid in
@@ -1097,8 +1097,8 @@ and row_main ?extras ?inherited_query ?(flat = false) ~editable ~library scope (
           else
             let owner = match query_owner b with Some _ as owner -> owner | None -> inherited_query in
             let query_function = Option.map (fun owner context expression ->
-              Views_view.watch_function context ~owner expression) owner in
-            content_or_editor ?query_function
+              Views_view.watch_function ?page_title context ~owner expression) owner in
+            content_or_editor ?page_title ?query_function
               ~editable ~editing uuid
               scope b)
        ]
@@ -1203,7 +1203,7 @@ and row_el ?extras ~depth ~editable ~virtualize scope ~(library : bool)
 (* keyed-row variant of row_el: the .ls-block shell is a stable node
    (keyed reconcile needs a node per item) and the content inside it is
    rebuilt only when the row's own block record changes *)
-and row_sig ?extras ?depth_signal ~inherited_query ?(flat = false) ~depth ~editable ~library ~virtualize scope
+and row_sig ?page_title ?extras ?depth_signal ~inherited_query ?(flat = false) ~depth ~editable ~library ~virtualize scope
     (bs : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let b0 = Signal.get bs in
@@ -1265,7 +1265,7 @@ and row_sig ?extras ?depth_signal ~inherited_query ?(flat = false) ~depth ~edita
           (fun ((a : Model.block), ga, ia, qa) ((b : Model.block), gb, ib, qb) ->
           a == b && ga = gb && qa = qb && not (gen_bumped a ia ib))
         (fun ((b : Model.block), _g, _i, inherited_query) ->
-          row_main ?extras ?inherited_query ~flat ~editable ~library scope b)
+          row_main ?page_title ?extras ?inherited_query ~flat ~editable ~library scope b)
         (Logseq_el.own ctx
            (Signal.map2 (fun (b, g, i) inherited_query -> (b, g, i, inherited_query))
               render_inputs inherited_query))
@@ -1288,7 +1288,7 @@ and row_sig ?extras ?depth_signal ~inherited_query ?(flat = false) ~depth ~edita
         (reactive (fun (b : Model.block) ->
            column
              ((if Render.is_query_block b || Render.is_cards_block b then
-                 [Render.query_below_el (Option.get b.block_uuid)] else [])
+                 [Render.query_below_el ?page_title (Option.get b.block_uuid)] else [])
               @ (match extras with None -> []
                  | Some extras -> Option.to_list (extras.below_block b)))) bs)
     ]
@@ -1328,7 +1328,7 @@ and row_children ?extras ~inherited_query ~depth ~editable ~library ~virtualize 
 
 and block_row_sig
     ?(depth = 0) ?(scope = "main") ?(editable = true) ?(library = false)
-    ?(virtualize = false) ?depth_signal ?(flat = false) ?extras ?inherited_query
+    ?(virtualize = false) ?depth_signal ?(flat = false) ?page_title ?extras ?inherited_query
     (bs : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   S.ensure ctx;
@@ -1342,7 +1342,7 @@ and block_row_sig
        if b.Model.block_is_comments_area then
          comments_row ?depth_signal ~flat ~scope ~depth ~editable ~library bs
        else
-         row_sig ?extras ?depth_signal ~inherited_query ~flat ~depth
+         row_sig ?page_title ?extras ?depth_signal ~inherited_query ~flat ~depth
            ~editable:(editable && not (Ui_services.env_publishing ())) ~library ~virtualize scope bs)
      bs))
 
@@ -1552,6 +1552,6 @@ let () =
 
 (* Named signal arguments let a projected row borrow its live block and
    depth through the reactive prop form without remounting its editor. *)
-let projected_block_row ~extras ~scope ~library ~depth_signal ~inherited_query_signal ~source =
-  block_row_sig ~extras ~scope ~library ~flat:true ~depth_signal
+let projected_block_row ~page_title ~extras ~scope ~library ~depth_signal ~inherited_query_signal ~source =
+  block_row_sig ?page_title ~extras ~scope ~library ~flat:true ~depth_signal
     ~inherited_query:inherited_query_signal source

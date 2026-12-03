@@ -1453,18 +1453,17 @@ let install_ops () =
 
 (* ---------- mount ---------- *)
 
-(* One inst per repo/query block: row saves re-attach the existing source
-   draft and editor. Scoped macros use the same result even when a
-   virtualized outliner unmounts the query's result view. *)
-let query_insts : (string * string, V.inst) Hashtbl.t = Hashtbl.create 8
+(* Keep results for distinct embed host pages separate. Placements with
+   the same context share their source editor and function macro results. *)
+let query_insts : (string * string * string option, V.inst) Hashtbl.t = Hashtbl.create 8
 
 (* Currently-mounted instances are refreshed on sync-db-changes.
    Queries stay registered until their last view unmounts. *)
 let live : (int, V.inst) Hashtbl.t = Hashtbl.create 16
 
-let query_inst ~sched ~kind ~owner block_uuid =
-  let repo = Runtime.repo () in
-  match Hashtbl.find_opt query_insts (repo, block_uuid) with
+let query_inst ?page_title ~sched ~kind ~owner block_uuid =
+  let key = Runtime.repo (), block_uuid, page_title in
+  match Hashtbl.find_opt query_insts key with
   | Some inst ->
       if !(inst.V.data_context_revision) <>
           (Runtime.model ()).Model.context_revision then begin
@@ -1475,9 +1474,10 @@ let query_inst ~sched ~kind ~owner block_uuid =
       (inst, false)
   | None ->
       let inst =
-        V.make ~sched ~kind ~feature:(feature_of_kind kind) ~owner
+        { (V.make ~sched ~kind ~feature:(feature_of_kind kind) ~owner) with
+          V.query_host_page_title = page_title }
       in
-      Hashtbl.replace query_insts (repo, block_uuid) inst;
+      Hashtbl.replace query_insts key inst;
       (* staged, not flushed — V.update flushes, and a flush inside
          the element mount corrupts the pending op stream *)
       Signal.set inst.V.st
@@ -1489,8 +1489,8 @@ let query_inst ~sched ~kind ~owner block_uuid =
         };
       (inst, true)
 
-let watch_function context ~owner expression =
-  let inst, _ = query_inst ~sched:context.Lui_ui.ui_scheduler
+let watch_function ?page_title context ~owner expression =
+  let inst, _ = query_inst ?page_title ~sched:context.Lui_ui.ui_scheduler
       ~kind:(V.KQuery { block_uuid = owner }) ~owner:(W.Uuid owner) owner in
   Views_query.watch_function context inst expression
 
@@ -1499,11 +1499,11 @@ let query_title_owners : (int, int) Hashtbl.t = Hashtbl.create 8
 (* cljs block-title-aux: a class-Query block's title row carries the
    query builder (or "Untitled query" for advanced queries) when the
    title is blank, followed by the query-setting button *)
-let query_title_el ~block_uuid ~(title : t option) : t =
+let query_title_on_page ~page_title ~block_uuid ~(title : t option) : t =
  Lui_elements.scoped (fun ctx ->
   let kind = V.KQuery { block_uuid } in
   let inst, _ =
-    query_inst ~sched:ctx.Lui_ui.ui_scheduler ~kind
+    query_inst ?page_title ~sched:ctx.Lui_ui.ui_scheduler ~kind
       ~owner:(W.Uuid block_uuid) block_uuid
   in
   let repo = Runtime.repo () and route = Runtime.route () in
@@ -1524,6 +1524,9 @@ let query_title_el ~block_uuid ~(title : t option) : t =
            (sig_of inst))
     ; reactive ~equal:body_eq (query_settings_el inst) (sig_of inst)
     ]))
+
+let query_title_el ~block_uuid ~title =
+  query_title_on_page ~page_title:None ~block_uuid ~title
 
 type prepared =
   { kind : V.inst_kind
@@ -1567,13 +1570,13 @@ let take_prepared ~kind ~owner =
       found
   | _ -> None
 
-let view_with_virtualization ~initial ~virtualize ~kind ~owner : t =
+let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
  Lui_elements.scoped (fun ctx ->
   let sched = ctx.Lui_ui.ui_scheduler in
   let repo = Runtime.repo () in
   let shared_inst, fresh =
     match kind with
-    | V.KQuery { block_uuid } -> query_inst ~sched ~kind ~owner block_uuid
+    | V.KQuery { block_uuid } -> query_inst ?page_title ~sched ~kind ~owner block_uuid
     | _ ->
         let state = match initial with
           | Some prepared -> prepared.state
@@ -1622,13 +1625,19 @@ let view_with_virtualization ~initial ~virtualize ~kind ~owner : t =
 (* Admit result windows only after retained ownership is known. Constructors
    may be detached even inside an already mounted projected row. No result
    subtree is built before this decision, including cached query results. *)
-let view ~kind ~owner : t =
+let attached_view ~page_title ~kind ~owner : t =
  Lui_elements.custom (fun ctx parent ->
   let anchor = Lui_elements.mount ctx ?parent (box ~display:`contents []) in
   Outline_viewport_state.after_attachment ctx (fun () ->
     let virtualize = not (Outline_viewport_state.inside_rows ctx (Some anchor)) in
-    ignore (Lui_elements.mount ctx ~parent:anchor (view_with_virtualization ~initial:None ~virtualize ~kind ~owner)));
+    ignore (Lui_elements.mount ctx ~parent:anchor
+      (view_with_virtualization ~page_title ~initial:None ~virtualize ~kind ~owner)));
   anchor)
+
+let view ~kind ~owner = attached_view ~page_title:None ~kind ~owner
+
+let query_view ?page_title block_uuid =
+  attached_view ~page_title ~kind:(V.KQuery { block_uuid }) ~owner:(W.Uuid block_uuid)
 
 (* Route placements know their row ownership before attachment. *)
 let route_view ~virtualize ~kind ~owner : t =
@@ -1637,12 +1646,13 @@ let route_view ~virtualize ~kind ~owner : t =
   | None -> Lui_elements.mount ctx ?parent (view ~kind ~owner)
   | Some _ as initial ->
       let anchor = Lui_elements.mount ctx ?parent (box ~display:`contents []) in
-      ignore (Lui_elements.mount ctx ~parent:anchor (view_with_virtualization ~initial ~virtualize ~kind ~owner));
+      ignore (Lui_elements.mount ctx ~parent:anchor
+        (view_with_virtualization ~page_title:None ~initial ~virtualize ~kind ~owner));
       anchor)
 
 (* Toggle the raw-source editor of the cached query instance. *)
 let toggle_query_editor ~block_uuid =
-  match Hashtbl.find_opt query_insts (Runtime.repo (), block_uuid) with
+  match Hashtbl.find_opt query_insts (Runtime.repo (), block_uuid, None) with
   | Some inst -> Views_query.toggle_source_editor inst
   | None -> ()
 

@@ -6224,7 +6224,7 @@ let run_views ~registry ~profile ~finish =
   in
   let () =
     let uuid = "00000000-0000-0000-0000-000000000091" in
-    let cache_key = Runtime.repo (),uuid in
+    let cache_key = Runtime.repo (), uuid, None in
     let previous_stack = !Views_popup.stack_st in
     Views_popup.stack_st:=None;
     let title_revision = ref None in
