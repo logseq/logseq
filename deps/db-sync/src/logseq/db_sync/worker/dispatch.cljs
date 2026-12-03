@@ -7,6 +7,7 @@
             [logseq.db-sync.worker.auth :as auth]
             [logseq.db-sync.worker.asset-link :as asset-link]
             [logseq.db-sync.worker.handler.assets :as assets-handler]
+            [logseq.db-sync.worker.handler.discussion-push :as discussion-push]
             [logseq.db-sync.worker.handler.e2ee :as e2ee-handler]
             [logseq.db-sync.worker.handler.index :as index-handler]
             [logseq.db-sync.worker.handler.personal-access-token :as pat-handler]
@@ -23,7 +24,7 @@
          (= expected actual))))
 
 (defn- forward-sync-request
-  [request ^js env graph-id ^js new-url]
+  [request ^js env graph-id ^js new-url account]
   (let [^js namespace (.-LOGSEQ_SYNC_DO env)
         do-id (.idFromName namespace graph-id)
         stub (.get namespace do-id)]
@@ -31,7 +32,11 @@
       (.fetch stub request)
       (do
         (.set (.-searchParams new-url) "graph-id" graph-id)
-        (let [rewritten (platform/request (.toString new-url) request)]
+        (let [rewritten (platform/request (.toString new-url) request)
+              headers (.-headers rewritten)]
+          (.delete headers "x-logseq-sync-account")
+          (when (string? account)
+            (.set headers "x-logseq-sync-account" account))
           (.fetch stub rewritten))))))
 
 (defn- scopes [claims]
@@ -63,7 +68,7 @@
       ;; Overwrite caller-supplied identity before crossing the internal DO boundary.
       (.set (.-headers forwarded) "x-logseq-sync-actor"
             (js/encodeURIComponent (js/JSON.stringify actor)))
-      (forward-sync-request forwarded env graph-id target))))
+      (forward-sync-request forwarded env graph-id target nil))))
 
 (defn- rate-limit-response []
   (js/Response. (js/JSON.stringify #js {:error "rate limit exceeded"})
@@ -204,6 +209,9 @@
          (= path "/openapi.json")
          (http/json-response nil (semantic-routes/openapi-document (or (aget env "COGNITO_ISSUER") "")))
 
+         (= path discussion-push/device-path)
+         (discussion-push/<register request env)
+
          (pat-handler/route? path)
          (pat-handler/handle request env)
 
@@ -262,10 +270,11 @@
              (if (= method "OPTIONS")
                (common/options-response)
                (if (admin-token-valid? request env)
-                 (forward-sync-request request env graph-id new-url)
+                 (forward-sync-request request env graph-id new-url nil)
                  (p/let [access-resp (index-handler/graph-access-response request env graph-id)]
                    (if (.-ok access-resp)
-                     (p/let [response (forward-sync-request request env graph-id new-url)
+                     (p/let [response (forward-sync-request request env graph-id new-url
+                                                              (request-user-id request))
                              _ (when (< (.-status response) 400)
                                  (<safe-touch-activity! request env graph-id))]
                        response)
