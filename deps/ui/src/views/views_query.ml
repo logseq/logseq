@@ -524,7 +524,7 @@ let cm_host inst : Lui_elements.t =
              ~capture:true "keydown" (fun ev ->
                match ev.Ui_services.key, ev.Ui_services.target with
                | Some "Escape", Some target
-                 when target.Ui_services.attr "accessibility-identifier" = Some editor_id ->
+                 when target.Ui_services.id () = editor_id ->
                    ev.Ui_services.prevent_default ();
                    ev.Ui_services.stop_propagation ();
                    flush_save ()
