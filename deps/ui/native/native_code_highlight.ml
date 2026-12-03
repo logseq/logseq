@@ -385,7 +385,7 @@ let spans tree text =
   let spans = ref [] in
   let clojure_comment_end = ref 0 in
   let clojure_call_end = ref 0 in
-  let add_rust_generic_angles start stop =
+  let add_rust_untagged_operators start stop =
     let module Tree = Lezer_common.Tree in
     let module Node = Tree.Syntax_node in
     (* Rust's generic delimiters are untagged; comparison and shift operators
@@ -399,6 +399,12 @@ let spans tree text =
               let node = Tree.resolve_inner ~side:Right tree offset in
               if Node.from node = offset
                  && (Node.name node = "<" || Node.name node = ">") then
+                spans := { first; last = first + 1; style = "operator" } :: !spans;
+              offset + 1
+          | '=' when first >= 2 && text.[first - 2] = '.' && text.[first - 1] = '.' ->
+              (* Lezer omits ..= from the tree. Web colors only the equals sign. *)
+              let node = Tree.resolve_inner ~side:Right tree offset in
+              if Node.name node = "RangeExpression" || Node.name node = "RangePattern" then
                 spans := { first; last = first + 1; style = "operator" } :: !spans;
               offset + 1
           | c when Char.code c < 0x80 -> offset + 1
@@ -619,7 +625,7 @@ let spans tree text =
       let first = max first !clojure_comment_end in
       match style with
       | "clojure-untagged" -> add_clojure_symbols first last
-      | "rust-untagged" -> add_rust_generic_angles first last
+      | "rust-untagged" -> add_rust_untagged_operators first last
       | "meta rust-untagged" -> put_style first last "meta"
       | "rust-punctuation" ->
           (* Lezer shares the arrow tag with ranges and other punctuation. *)
