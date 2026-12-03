@@ -269,14 +269,20 @@ let check_editing _a _b _c _d =
   resolved
     (match Editor_state.editing_uuid () with
      | Some u -> Js.Json.string u
-     | None -> Js.Json.boolean false)
+     | None -> (
+         match Editor_state.get_standalone_uuid () with
+         | Some u -> Js.Json.string u
+         | None -> Js.Json.boolean false))
 
 (* cljs get-editing-block-content *)
 let get_editing_block_content _a _b _c _d =
   resolved
     (match Editor_state.editing_uuid () with
      | Some u -> Js.Json.string (Editor_actions.live_buffer u)
-     | None -> Js.Json.null)
+     | None -> (
+         match Editor_state.get_standalone_buffer () with
+         | Some source -> Js.Json.string source
+         | None -> Js.Json.null))
 
 (* cljs get-editing-cursor-position — {pos} is the caret offset; the
    cljs rect comes from measuring the mounted textarea, which the sdk

@@ -861,7 +861,8 @@ let () =
     let* () = Util.press_seq env "y" in
     let* content = Util.get_edit_content env in
     Fest.deep_equal content (Some (page_name ^ "/badzy")) Fest.expect;
-    let* () = Pw.fill env Util.editor_q (page_name ^ "-fixed") in
+    let* () = K.press_in_editor env "ControlOrMeta+a" in
+    let* () = Util.press_seq env (page_name ^ "-fixed") in
     let* () = Util.exit_edit env in
     let* () = Page.new_page env other_page in
     let* () = Pw.click env "div[data-testid='page title'] .block-title-wrap" in
