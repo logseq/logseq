@@ -325,6 +325,15 @@ let item_drag st (it : Sidebar_state.item) : t =
               ~foreground:"var(--ls-primary-text-color)"
               ~transition:"transform 100ms ease-in" [] ]) ])))
 
+let panel_action_button ~key ~icon ~label ?accessibility_identifier ?style_class
+    ~on_pointer_up ~on_press () =
+  let style = Slot_style.make
+      ~hover_background:"var(--ls-sidebar-panel-action-hover-background, hsl(var(--secondary) / 0.7))" () in
+  Ui_components.icon_button ~key ~style ~variant:`ghost ~size:`icon ~icon:(Icons.name_ref icon)
+    ~main:`center ~cross:`center ~label ?accessibility_identifier ?style_class
+    ~width:32 ~height:32 ~padding:0 ~foreground:"hsl(var(--muted-foreground))"
+    ~on_pointer_up ~on_press []
+
 let item_header ?search st idx (it : Sidebar_state.item) =
   let n = string_of_int idx in
   let background =
@@ -382,23 +391,18 @@ let item_header ?search st idx (it : Sidebar_state.item) =
         [ title ])
     ; row ~key:("ia-" ^ it.key) ~cross:`center
         ~style_class:"item-actions"
-        [ Ui_components.icon_button ~key:("more-" ^ it.key) ~variant:`ghost ~size:`icon ~icon:(Icons.name_ref "dots")
-            ~main:`center ~cross:`center
+        [ panel_action_button ~key:("more-" ^ it.key) ~icon:"dots"
             ~label:(t "sidebar.right/more")
             ~accessibility_identifier:("sbi-more-" ^ it.key)
             ~on_pointer_up:(close_on_middle st it.key)
             ~style_class:"sidebar-item-more"
-            ~width:32 ~height:32 ~padding:0
-            ~foreground:"hsl(var(--muted-foreground))"
             ~on_press:(fun _ -> Sidebar_state.toggle_item_menu st it.key)
-            []
-        ; Ui_components.icon_button ~key:("close-" ^ it.key) ~variant:`ghost ~size:`icon ~icon:(Icons.name_ref "x")
-            ~main:`center ~cross:`center
-            ~label:(t "ui/close") ~width:32 ~height:32 ~padding:0
-            ~foreground:"hsl(var(--muted-foreground))"
+            ()
+        ; panel_action_button ~key:("close-" ^ it.key) ~icon:"x"
+            ~label:(t "ui/close")
             ~on_pointer_up:(close_on_middle st it.key)
             ~on_press:(fun _ -> Sidebar_state.remove_item st it.key)
-            [] ]
+            () ]
     ])
 
 (* cljs onboarding.cljs help pane: .help.cp__sidebar-help-docs is a

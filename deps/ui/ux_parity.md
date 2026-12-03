@@ -1504,6 +1504,16 @@ matching current Web. They previously reached the outer button and
 opened at (945, 80). The icon and label stay at their original positions,
 and right-clicking outside the title row still anchors to the button.
 
+### Right-sidebar panel action hover fill
+
+The More and Close buttons use Chromium master's classic dark ghost-button
+fill. Both reached RGB (0, 65, 82) at the button edge and icon center in
+Chromium Web, signed Cocoa raster, and signed Metal at 1280×960 and 1×.
+The previous fill sampled (20, 59, 77) in Chromium Web, (20, 59, 78) in
+Cocoa raster, and (21, 59, 78) in Metal. The change is scoped to the
+classic dark palette. Both buttons retain their 32×32px bounds and
+More opens at the same position.
+
 ### Right-sidebar panel action glyphs
 
 The Contents header's More and Close controls use centered 18px glyphs
