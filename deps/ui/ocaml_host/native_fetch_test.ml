@@ -95,9 +95,16 @@ let test_graph_delete_requests_use_worker_token_without_local_graph () =
     ~path:member_path ~response:(200, "Content-Type: application/json\r\n", "{}")
     ~expected:false
     (fun () -> Collaborators.leave_graph ~uuid);
-  check_delete "A cloud graph can be deleted with the worker-renewed token and no open local graph"
-    ~path:("/graphs/" ^ uuid) ~response:(200, "", "") ~expected:true
-    (fun () -> Graphs_ops.delete_remote_http uuid)
+  let graph_path = "/graphs/" ^ uuid in
+  let json_headers = "Content-Type: application/json\r\n" in
+  List.iter (fun (body, expected) ->
+    check_delete ("Cloud graph deletion acknowledgement: " ^ body)
+      ~path:graph_path ~response:(200, json_headers, body) ~expected
+      (fun () -> Graphs_ops.delete_remote_http uuid))
+    [ (Printf.sprintf {|{"graph-id":"%s","deleted":true}|} uuid, true)
+    ; (Printf.sprintf {|{"graph-id":"%s","deleted":false}|} uuid, false)
+    ; ({|{"graph-id":"10000000-0000-4000-8000-000000000002","deleted":true}|}, false)
+    ; ("{}", false) ]
 
 let test_graph_access_token_management_with_expired_login () =
   let path = "/api/v1/personal-access-tokens" in

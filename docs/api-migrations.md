@@ -29,6 +29,12 @@ Remove Access and Leave confirm success only when the Sync server acknowledges
 the member deletion with `{"ok":true}`. For example, an HTTP 200 response with
 an empty object displays the action's existing error message.
 
+## Cloud graph deletion acknowledgement
+
+All Graphs confirms a cloud deletion when the Sync server returns the selected
+`graph-id` with `"deleted": true`. For example, a response with `"deleted": false`
+displays the existing deletion error and leaves sync running.
+
 ## All Graphs cloud refresh availability
 
 The cloud Refresh button stays disabled while the current account's cloud
