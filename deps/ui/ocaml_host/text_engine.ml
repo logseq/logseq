@@ -501,16 +501,19 @@ let math_image_source store id =
     Option.bind (Lui_store.string_prop store id "url") Native_katex.resource_of_url
   else None
 
+let inline_span_kind kind =
+  kind = "extension:logseq-span" || kind = "extension:lui-dom-span"
+
 let rec contains_inline_math store id =
   match math_image_source store id with
   | Some (_, false) -> true
-  | _ when Lui_store.kind store id = "extension:logseq-span" ->
+  | _ when inline_span_kind (Lui_store.kind store id) ->
       List.exists (contains_inline_math store) (Lui_store.child_ids store id)
   | _ -> false
 
 let is_title_flow store id =
   Lui_store.string_prop store id "style-class" = Some "block-title-wrap"
-  && Lui_store.kind store id = "extension:logseq-span"
+  && inline_span_kind (Lui_store.kind store id)
 
 let is_flow_root store id =
   Lui_store.string_prop store id "style-class" = Some "ed-line"
@@ -619,7 +622,7 @@ let flow_body t id =
       let content_start=Buffer.length buffer in
       if visible then begin
         if node<>id && (not (List.mem (Lui_store.kind store node)
-          ["text";"row";"column";"stack";"box";"link";"paragraph";"kbd";"extension:logseq-span"])
+          ["text";"row";"column";"stack";"box";"link";"paragraph";"kbd";"extension:logseq-span";"extension:lui-dom-span"])
           || List.exists (fun key -> match num_prop store node key with
              | Some value -> value<>0. | None -> false) edge_keys) then supported:=false;
         let pad = match Lui_store.string_prop store node "style-class" with
