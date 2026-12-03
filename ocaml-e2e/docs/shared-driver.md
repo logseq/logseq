@@ -38,10 +38,11 @@ a fresh graph and UI state for each scenario. Run it on a private display
 because the paste scenario owns the X11 clipboard via xclip and sends Ctrl+V
 through the host's SDL input path.
 
-The native lane binds the nine enabled shared editor cases in
-`native/test_shared_editor_native.ml`. The adapter waits for host quiescence
-after input and polls semantic state when it needs a worker result, such as
-a newly opened page or a saved block title.
+The native lane binds the shared editor, navigation, metadata, query,
+command, exchange, and asset cases in `native/test_shared_editor_native.ml`.
+The adapter waits for host quiescence after input and polls semantic state
+when it needs a worker result, such as a newly opened page, a saved block
+title, a query result, or a reloaded asset.
 
 ## Run the Linux X11 input smoke
 
@@ -86,5 +87,7 @@ editor scenarios.
   clipboard slice.
 - Phase 2: native semantic test-control endpoint and native adapter.
 - Phase 3: maintained real-input smoke lane.
-- Phase 4: expand shared coverage by product area.
+- Phase 4: shared coverage for editor/outliner/clipboard, navigation,
+  sidebar, references, properties, tags, queries/views, commands, assets,
+  persistence, and EDN import/export.
 - Phase 5: RTC and additional native platforms.
