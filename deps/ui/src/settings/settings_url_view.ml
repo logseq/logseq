@@ -230,7 +230,7 @@ let sync_body model =
     ~title:(sync_title ()) ~desc:(T.t "settings.sync-server/url-desc")
     ~placeholder:default_sync_http ~saved_msg:(T.t "settings.sync-server/save-success")
     ~cleared_msg:(T.t "settings.sync-server/clear-success")
-    ~prepare:push_sync_config ~on_saved:(fun () -> ())) model
+    ~prepare:push_sync_config ~on_saved:Rtc_flows.bump_auth) model
 
 let publish_body model =
   (url_editor_body ~key:"publish-server" ~storage_key:"publish-server-url"

@@ -14,6 +14,10 @@ members dialog while the Sync connection is still starting. Uploading the open
 graph also makes the button available as soon as the worker returns its new
 Sync graph ID.
 
+Changing the Sync server also updates toolbar eligibility. For example, the
+button disappears when a user who has Sync access only through a custom server
+resets that server.
+
 ## Native cloud download attachments
 
 Native desktop cloud downloads fetch missing graph attachments after importing
