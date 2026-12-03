@@ -568,7 +568,12 @@ let initialize_unlocked ?prefers_dark platform_code host_code (payload : string)
   let t2 = perf_ms () in
   Graph.boot_trace := Daemon_client.boot_trace;
   (* Load the restored account's cloud list while the first local graph opens. *)
-  ignore (Boot.run ~on_worker_ready:Graphs_ops.ensure_remote_graphs ());
+  ignore
+    (Boot.run ~on_worker_ready:(fun () ->
+       Graphs_ops.ensure_remote_graphs ();
+       (* Hot-load every enabled portable plugin package; per-plugin failures
+          are isolated and surface in the package store, never in boot. *)
+       ignore (Plugin_packages.autoload ())));
   perf_mark "init.boot" t2;
   take_patches ()
 
