@@ -923,7 +923,7 @@ let plugin_popup_overlay ctx =
           (Ui_parts.hit_transparent
           (row ~key:"plugin-popup-anchor" ~cross:`start
             [ spacer ~key:"ppx" ~grow:1. []
-            ; column ~key:"plugin-popup" ~margin_top:36 ~margin_right:8
+            ; column ~key:"plugin-popup" ~margin_top:36 ~margin_right:8 ~width:300
                 ~style_class:"cp__plugin-popup"
                 ~background:"var(--ls-primary-background-color, hsl(var(--background)))"
                 ~corner_radius:8 ~padding:8
