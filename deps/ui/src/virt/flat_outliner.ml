@@ -179,6 +179,7 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
   let rail_radius = if native_controls then Some 2 else None in
   let projected_row page_title =
     Tree.projected_block_row ~page_title ~extras ~scope:initial.scope ~library
+      ~threading ~active_chain
       ~depth:(reactive (fun row -> (block_of_row row).depth) source)
       ~inherited_query:(reactive (fun row ->
         List.find_map (fun ancestor -> Tree.query_owner ancestor.P.ancestor_block)

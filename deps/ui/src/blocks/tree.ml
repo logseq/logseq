@@ -269,7 +269,7 @@ let editing_occurrence ctx ~scope uuid =
 
 (* cljs block-control-icon-size: heading chrome sizes differ, collapsed
    bullets shrink *)
-let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~library uuid
+let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ~scope ~collapse_scope ~library uuid
     (b : Model.block) : t =
  Lui_elements.scoped (fun ctx ->
   Settings_state.ensure ctx;
@@ -508,7 +508,8 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
                             ~size:`sm ~foreground:color
                             ~data_attrs:[ ("data-blockid", uuid) ] []
                       | None ->
-                          Ui_parts.string_prop Lui_protocol.StyleClass
+                          let bullet_el =
+                            Ui_parts.string_prop Lui_protocol.StyleClass
                             ~value:(reactive (fun selection ->
                               if S.is_selected_in_view ~scope uuid selection then
                                 "selected bullet"
@@ -519,7 +520,23 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ~scope ~collapse_scope ~li
                                  cs (Signal.value (Settings_state.state ())))
                                ~data_attrs:
                                  [ ("data-blockid", uuid) ]
-                         ()))
+                         ())
+                          in
+                          (* threading bullet highlight: on the active path the
+                             bullet itself takes the thread color (the original
+                             does this through :focus-within on the block) *)
+                          (match threading, active_chain with
+                           | Some threading, Some active_chain ->
+                               Ui_parts.string_prop Lui_protocol.BackgroundValue
+                                 ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain ->
+                                   let active = config.threading_enabled && List.mem uuid chain in
+                                   if active then
+                                     Option.value config.threading_color
+                                       ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
+                                   else Ui_components.block_bullet_color)
+                                   threading active_chain)
+                                 bullet_el
+                           | _ -> bullet_el))
                 ]))
   in
   (* Native ignores the browser's relative top offset. Paired margins
@@ -1038,7 +1055,7 @@ let rec block_row
 
 (* The title/editor row; properties, query results and children follow
    in the block shell. *)
-and row_main ?page_title ?extras ?inherited_query ?(flat = false) ~editable ~library scope (b : Model.block) : t =
+and row_main ?page_title ?extras ?inherited_query ?(flat = false) ~editable ~library ?threading ?active_chain scope (b : Model.block) : t =
  Lui_elements.scoped (fun ctx ->
   let uuid = Option.value b.block_uuid ~default:"" in
   let editing = editing_occurrence ctx ~scope uuid in
@@ -1149,12 +1166,12 @@ and row_main ?page_title ?extras ?inherited_query ?(flat = false) ~editable ~lib
           ((match block_heading_lvl b with
             | Some lvl -> [ ("data-has-heading", string_of_int lvl) ]
             | None -> []))
-        [ control_wrap ?hover:row_hover ~editing ~scope ~collapse_scope:scope ~library uuid b
+        [ control_wrap ?hover:row_hover ~editing ?threading ?active_chain ~scope ~collapse_scope:scope ~library uuid b
         ; column ~key:("col-" ^ key) ~grow:1. ~min_width:0
             (content @ reactions)
         ]))
 
-and row_el ?extras ~depth ~editable ~virtualize scope ~(library : bool)
+and row_el ?extras ~depth ~editable ~virtualize ?threading ?active_chain scope ~(library : bool)
     (b : Model.block) : t =
 
   let uuid = Option.value b.block_uuid ~default:"" in
@@ -1182,7 +1199,7 @@ and row_el ?extras ~depth ~editable ~virtualize scope ~(library : bool)
           only visible while the fill shows *)
        ~corner_radius:4
        ~data_attrs_signal:(row_attrs_sig ~scope ~depth ~editable uuid b)
-    ([ row_main ?extras ~editable ~library scope b
+    ([ row_main ?extras ~editable ~library ?threading ?active_chain scope b
     ; (* .ls-block-content-indent: block properties area + block-below
          pills, sibling of .block-main-container *)
       Properties_area.block_area ~scope ~uuid
@@ -1202,7 +1219,7 @@ and row_el ?extras ~depth ~editable ~virtualize scope ~(library : bool)
 (* keyed-row variant of row_el: the .ls-block shell is a stable node
    (keyed reconcile needs a node per item) and the content inside it is
    rebuilt only when the row's own block record changes *)
-and row_sig ?page_title ?extras ?depth_signal ~inherited_query ?(flat = false) ~depth ~editable ~library ~virtualize scope
+and row_sig ?page_title ?extras ?depth_signal ~inherited_query ?(flat = false) ~depth ~editable ~library ~virtualize ?threading ?active_chain scope
     (bs : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let b0 = Signal.get bs in
@@ -1264,7 +1281,7 @@ and row_sig ?page_title ?extras ?depth_signal ~inherited_query ?(flat = false) ~
           (fun ((a : Model.block), ga, ia, qa) ((b : Model.block), gb, ib, qb) ->
           a == b && ga = gb && qa = qb && not (gen_bumped a ia ib))
         (fun ((b : Model.block), _g, _i, inherited_query) ->
-          row_main ?page_title ?extras ?inherited_query ~flat ~editable ~library scope b)
+          row_main ?page_title ?extras ?inherited_query ~flat ~editable ~library ?threading ?active_chain scope b)
         (Logseq_el.own ctx
            (Signal.map2 (fun (b, g, i) inherited_query -> (b, g, i, inherited_query))
               render_inputs inherited_query))
@@ -1328,6 +1345,7 @@ and row_children ?extras ~inherited_query ~depth ~editable ~library ~virtualize 
 and block_row_sig
     ?(depth = 0) ?(scope = "main") ?(editable = true) ?(library = false)
     ?(virtualize = false) ?depth_signal ?(flat = false) ?page_title ?extras ?inherited_query
+    ?threading ?active_chain
     (bs : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   S.ensure ctx;
@@ -1342,7 +1360,7 @@ and block_row_sig
          comments_row ?depth_signal ~flat ~scope ~depth ~editable ~library bs
        else
          row_sig ?page_title ?extras ?depth_signal ~inherited_query ~flat ~depth
-           ~editable:(editable && not (Ui_services.env_publishing ())) ~library ~virtualize scope bs)
+           ~editable:(editable && not (Ui_services.env_publishing ())) ~library ~virtualize ?threading ?active_chain scope bs)
      bs))
 
 (* rough rendered height of an unmounted subtree — cljs
@@ -1551,6 +1569,6 @@ let () =
 
 (* Named signal arguments let a projected row borrow its live block and
    depth through the reactive prop form without remounting its editor. *)
-let projected_block_row ~page_title ~extras ~scope ~library ~depth_signal ~inherited_query_signal ~source =
+let projected_block_row ~page_title ~extras ~scope ~library ~depth_signal ~inherited_query_signal ~threading ~active_chain ~source =
   block_row_sig ?page_title ~extras ~scope ~library ~flat:true ~depth_signal
-    ~inherited_query:inherited_query_signal source
+    ~inherited_query:inherited_query_signal ~threading ~active_chain source
