@@ -158,7 +158,7 @@ let graph_row repo (ms : Model.t Signal.signal) : t =
 
 (* cljs remote row — e2e: (.last (w/-query "div[data-testid='logseq_db_<n>']
    span:has-text('<n>')")) clicks the remote row to download+switch *)
-let remote_row ms ({name; uuid; e2ee; role; ready} : Graphs_ops.remote_graph) : t =
+let remote_row ms (({name; uuid; e2ee; role; ready; _} : Graphs_ops.remote_graph), date) : t =
  Lui_elements.scoped (fun ctx ->
   let local_repo = Graph.full_graph_name name in
   let has_local_copy model = List.mem local_repo model.Model.repos in
@@ -206,22 +206,16 @@ let remote_row ms ({name; uuid; e2ee; role; ready} : Graphs_ops.remote_graph) : 
                ~refresh:(fun () -> ignore (refresh_remote ())) ) ]
        else leave_item)
   in
-  let last_opened local =
-    if not local then Logseq_el.nothing
-    else
-      match
-        (match Graphs_ops.meta_last_seen local_repo with
-         | Some _ as time -> time
-         | None -> Graphs_meta.created_at local_repo)
-      with
-      | None -> Logseq_el.nothing
-      | Some ms ->
-          box ~min_height:24
-              [ text ~key:("rrs-" ^ uuid) ~as_:`Small ~font_size:"0.8em"
-                  ~line_height:"normal"
-                  ~foreground:"hsl(var(--muted-foreground))"
-                  ~value:(T.last_opened_at (Ui_services.time_fmt_date ms))
-                  [] ]
+  let last_opened =
+    match date with
+    | None -> Logseq_el.nothing
+    | Some ms ->
+        box ~min_height:24
+          [ text ~key:("rrs-" ^ uuid) ~as_:`Small ~font_size:"0.8em"
+              ~line_height:"normal"
+              ~foreground:"hsl(var(--muted-foreground))"
+              ~value:(T.last_opened_at (Ui_services.time_fmt_date ms))
+              [] ]
   in
   (row ~key:("rr-" ^ uuid) ~main:`space_between ~cross:`center
     ~margin_bottom:8
@@ -254,7 +248,7 @@ let remote_row ms ({name; uuid; e2ee; role; ready} : Graphs_ops.remote_graph) : 
                     text ~value:(T.t "graph/downloading") []
                 | _ -> Logseq_el.nothing) transfer
             ]
-        ; reactive last_opened local
+        ; last_opened
         ]
     ; column ~key:("rrc-" ^ uuid) ~style_class:"controls"
         [ reactive (fun local ->
@@ -296,9 +290,27 @@ let remote_section ms loading graphs : t =
     ]))
 
 let remote_sections ms loading remote_sig =
-  reactive (fun graphs ->
-    let owned, shared = List.partition (fun (graph : Graphs_ops.remote_graph) ->
-        graph.role = "manager") graphs in
+  reactive ~equal:(fun (graphs_a, a) (graphs_b, b) ->
+      graphs_a = graphs_b && a.Model.repos = b.Model.repos && a.Model.repo = b.Model.repo)
+    (fun graphs _ ->
+    let local_dates = Graphs_meta.activity_dates () in
+    let duplicate_names = Hashtbl.create (List.length graphs) in
+    List.iter (fun (graph : Graphs_ops.remote_graph) ->
+      Hashtbl.replace duplicate_names graph.name
+        (Hashtbl.mem duplicate_names graph.name)) graphs;
+    let dated = List.map (fun (graph : Graphs_ops.remote_graph) ->
+      let repo = Graph.full_graph_name graph.name in
+      let date = match Hashtbl.find_opt local_dates repo with
+        | Some (uuid, (Some _ as date))
+          when not (Hashtbl.find duplicate_names graph.name) || uuid = Some graph.uuid ->
+            date
+        | _ -> graph.created_at
+      in
+      graph, date) graphs
+      |> List.stable_sort (fun (_, a) (_, b) -> compare b a)
+    in
+    let owned, shared = List.partition (fun ((graph : Graphs_ops.remote_graph), _) ->
+        graph.role = "manager") dated in
     column
       ((if owned = [] then [] else [remote_section ms loading owned])
        @ if shared = [] then [] else
@@ -306,7 +318,7 @@ let remote_sections ms loading remote_sig =
                (divider ~margin_top:32 []
                 :: section_heading ~key:"sh" ~value:(T.t "graph/shared-graphs")
                 :: List.map (remote_row ms) shared) ]))
-    remote_sig
+    remote_sig ms
 
 let view (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->

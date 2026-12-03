@@ -1768,7 +1768,8 @@ let run_views ~registry ~profile ~finish =
     ignore (Lui_app.dispose recent.S.app);
     Ui_services.storage_set "id-token" "test-token";
     Graphs_ops.set_remote_graphs
-      [{name = "Recent"; uuid = "remote-uuid"; e2ee = false; role = "manager"; ready = true}];
+      [{name = "Recent"; uuid = "remote-uuid"; e2ee = false; role = "manager";
+        ready = true; created_at = None}];
     check "Eligible remote graphs can show recent controls"
       (Chrome.recent_controls_visible model);
     Rtc_flows.db_rtc_repo := model.repo;
@@ -6856,8 +6857,8 @@ let run_views ~registry ~profile ~finish =
   let graph_rows=mount (fun models -> Lui_elements.column
     [Graphs_view.graph_row "logseq_db_Layout fixture" models;
      Graphs_view.remote_row models
-       {name = "Remote fixture"; uuid = "layout-fixture"; e2ee = false;
-        role = "manager"; ready = true}]) in
+       ({name = "Remote fixture"; uuid = "layout-fixture"; e2ee = false;
+         role = "manager"; ready = true; created_at = None}, None)]) in
   Graphs_meta.write metadata;
   List.iter (fun label ->
     let name=List.find (fun n -> M.string_prop n "text"=Some label) (nodes graph_rows) in

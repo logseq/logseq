@@ -1527,6 +1527,18 @@ bounds include pixels with a summed RGB distance greater than 36 from the
 idle button background. Both bounds match Chromium master. The More menu
 opens and dismisses with Escape, and Close removes the panel.
 
+Chromium master applies a brightness filter on the 18px icon wrapper's
+hover area independently of the 32px button. Current Chromium Web now
+matches the filter of both controls in classic and blue. Brightness is
+80% over the icon in light mode and outside the icon in dark mode.
+In classic dark at idle, the solid glyph pixels move from RGB
+(126, 126, 126) to (101, 101, 101), matching master. The classic dark
+hover fill still differs because master uses a separate ghost button
+background override. The signed Cocoa raster and Metal hosts use the
+same foreground when hovering the button's edge and icon center.
+More opens from the button edge, icon center, and keyboard in current
+Web. Escape dismisses the menu, and Close removes the panel.
+
 ### Right-sidebar panel title hover and press
 
 The title button keeps its background transparent and its content fully

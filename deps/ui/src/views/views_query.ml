@@ -136,10 +136,16 @@ let spec_of ?page_title ?(built_in=false) cfg block_uuid = function
             | Some v -> pairs @ [ (W.kw "rules", v) ]
             | None -> pairs
           in
+          let declaration key =
+            match W.get m key with
+            | Some (W.Nil | W.Bool false) -> None
+            | value -> value
+          in
+          let transform = declaration "result-transform" in
           (* keyword transform that config.edn cannot resolve is an error
              in cljs ("Missing query result transform") *)
           let rt =
-            match W.get m "result-transform" with
+            match transform with
             | Some v ->
                 Option.map
                   (fun resolved ->
@@ -148,14 +154,14 @@ let spec_of ?page_title ?(built_in=false) cfg block_uuid = function
                   (edn_spec_value cfg "query/result-transforms" v)
             | None -> None
           in
-          (match W.get m "result-transform", rt with
+          (match transform, rt with
            | Some _, None -> Error "Missing query result transform"
            | _ ->
                let pairs =
                  match rt with Some p -> pairs @ [ p ] | None -> pairs
                in
                let pairs =
-                 match W.get m "view" with
+                 match declaration "view" with
                  | Some v -> (
                      match edn_spec_value cfg "query/views" v with
                      | Some resolved ->
