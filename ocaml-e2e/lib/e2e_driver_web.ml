@@ -65,6 +65,18 @@ let open_last_block env =
   in
   Pw.wait_for env ~timeout:5000. ".editor-wrapper textarea"
 
+let open_page_reference env title =
+  let title_text = Js.Json.stringify (Js.Json.string title) in
+  let reference =
+    Pw.q env
+      (".page-blocks-inner .page-reference a.page-ref[data-uuid]:has(:text-is("
+       ^ title_text ^ "))")
+  in
+  let* () = Pw.click_l reference in
+  let* landed = Ls_page.wait_page_name env title in
+  if landed = title then Js.Promise.resolve ()
+  else Js.Promise.reject (Failure ("Page reference did not open " ^ title))
+
 let of_env env =
   let tree () =
     let* page_name = Ls_page.get_page_name env in
@@ -78,6 +90,7 @@ let of_env env =
   in
   { E2e_driver.new_page = (fun () -> new_unique_page env)
   ; current_page_name = (fun () -> Ls_page.get_page_name env)
+  ; open_page_reference = open_page_reference env
   ; open_last_block = (fun () -> open_last_block env)
   ; new_blocks = (fun texts -> type_blocks env texts)
   ; input_text = (fun text -> Playwright.press_sequentially (Pw.q env ".editor-wrapper textarea >> nth=-1") text)

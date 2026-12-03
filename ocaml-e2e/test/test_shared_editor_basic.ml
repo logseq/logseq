@@ -9,6 +9,7 @@ let shared_test name scenario =
       Fixtures.with_page_open (fun env ->
           scenario (E2e_driver_web.of_env env)))
 
+let () = shared_test "shared-page-reference-opens-target" Shared_navigation.page_reference_opens_target
 let () = shared_test "shared-insert-edit-and-readback" Shared_editor.insert_edit_and_readback
 let () = shared_test "shared-enter-creates-sibling-blocks" Shared_editor.enter_creates_sibling_blocks
 let () = shared_test "shared-backspace-merges-at-block-start" Shared_editor.backspace_merges_at_block_start

@@ -170,6 +170,15 @@ let of_fixture fixture =
       | Some page when string page "title" = title -> Js.Promise.resolve (Some page)
       | _ -> Js.Promise.resolve None)
   in
+  let open_page_reference title =
+    let* reference = until ("page reference " ^ title) (fun () ->
+      let* nodes = tree ["kind", Json.string "link"; "text", Json.string title] in
+      Js.Promise.resolve (match nodes with [node] -> Some node | _ -> None))
+    in
+    let* () = click_id reference in
+    let* _ = await_page title in
+    Js.Promise.resolve ()
+  in
   let search title =
     let* () = click "identifier" (Json.string "search-button") in
     let* () = until "search input focus" (fun () ->
@@ -265,6 +274,7 @@ let of_fixture fixture =
   ; current_page_name = (fun () ->
       let* page = page () in
       Js.Promise.resolve (string page "title"))
+  ; open_page_reference
   ; open_last_block
   ; new_blocks
   ; input_text
