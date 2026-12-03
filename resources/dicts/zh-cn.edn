@@ -1993,6 +1993,7 @@
  :sync/download-error "无法下载图谱。请查看日志以了解详情。"
  :sync/download-in-progress-warning "已有图谱正在下载。请等待下载完成后再试。"
  :sync/download-interrupted-error "图谱下载未完成。请重新下载。"
+ :sync/download-schema-version-error "此云图谱的数据库版本未知，或与当前 Logseq 版本不兼容。"
  :sync/download-target-exists-warning "本地已存在同名图谱。"
  :sync/downloading "下载中..."
  :sync/downloading-graph "正在下载 {1}……"

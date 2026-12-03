@@ -179,17 +179,18 @@ let prepare_rsa_keys () =
 (* cljs <rtc-download-graph! — resolves false on failure so callers
    can abort the download -> switch -> start chain like the cljs
    rejected-promise path did *)
-let download repo uuid e2ee =
+let download ~schema_version repo uuid e2ee =
   (* the header indicator still shows the last broadcast (which may be an
      idle state from a conn being replaced); drop it so "cloud on idle"
      only reappears once the new graph's conn reports *)
   Worker_events.reset_rtc ();
   Runtime.send Action.Rtc_state_clear;
   Runtime.flush ();
+  let schema = Option.fold ~none:Wire.Nil ~some:(fun version -> Wire.String version) schema_version in
   (let* w =
      Runtime.invoke "ui/download-remote-graph"
        [ Wire.String repo; Wire.String uuid; Wire.Bool e2ee
-       ; sync_app_state_payload (Some repo); db_sync_config () ]
+       ; sync_app_state_payload (Some repo); db_sync_config (); schema ]
    in
    if Rtc_error.is_error w then begin
      let codes = Rtc_error.codes_of w in
@@ -197,6 +198,10 @@ let download repo uuid e2ee =
        Toast.warning (I18n.t "sync/download-in-progress-warning")
      else if List.mem "graph-download-target-exists" codes then
        Toast.warning (I18n.t "sync/download-target-exists-warning")
+     else if List.mem "graph-schema-version-mismatch" codes then begin
+       Ui_services.log_error ("Incompatible cloud graph schema", w);
+       Toast.error (I18n.t "sync/download-schema-version-error")
+     end
      else if not (Rtc_error.report w) then begin
        Ui_services.log_error ("download-graph-by-id failed", w);
        let interrupted =

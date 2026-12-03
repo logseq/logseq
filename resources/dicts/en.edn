@@ -2000,6 +2000,7 @@
  :sync/download-error "Couldn't download the graph. Check the logs for details."
  :sync/download-in-progress-warning "A graph is already downloading. Wait for it to finish before trying again."
  :sync/download-interrupted-error "The graph download stopped before it finished. Try downloading again."
+ :sync/download-schema-version-error "This cloud graph’s database version is unavailable or incompatible with this version of Logseq."
  :sync/download-target-exists-warning "A local graph with this name already exists."
  :sync/downloading "Downloading..."
  :sync/downloading-graph "Downloading {1} ..."

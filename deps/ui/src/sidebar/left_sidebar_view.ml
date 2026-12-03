@@ -284,7 +284,7 @@ let repos_menu_content st refresh_button (m : Model.t) transfer remote_graphs : 
         end)
       ()
   in
-  let remote_item ({name; uuid; e2ee; _} as graph : Graphs_ops.remote_graph) =
+  let remote_item ({name; uuid; _} as graph : Graphs_ops.remote_graph) =
     let status = remote_status graph in
     let label = graph_label name status in
     Menu_item.el ~key:("rr-" ^ uuid) ~cls:Menu_item.graphs_cls ~label
@@ -292,7 +292,7 @@ let repos_menu_content st refresh_button (m : Model.t) transfer remote_graphs : 
       ~icon:(remote_icon graph)
       ~on_click:(fun () ->
         close ();
-        ignore (Graphs_ops.download_remote ~name ~uuid ~e2ee))
+        ignore (Graphs_ops.download_remote graph))
       ()
   in
   let action key label icn act =

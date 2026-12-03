@@ -91,6 +91,20 @@ The native desktop download daemon renews the Logseq Sync login when needed befo
 requesting a graph snapshot. If renewal fails, the download releases the
 target so it can be retried after the user signs in again.
 
+## Cloud graph download schema version
+
+Both graph download entry points pass the selected cloud graph's schema
+version to the worker. The snapshot request proceeds only when the major
+version matches the worker's schema. For example, a 65.36 worker can
+download a graph listed as 65.38, while a graph listed as 66.0 or without a
+version shows a download error.
+
+`ui/download-remote-graph` takes the schema version string or `nil` after
+the sync configuration. The UI transports forward it as the fifth argument
+to `thread-api/db-sync-download-graph-by-id`, following the existing
+`fresh?` argument. Existing worker calls with three or four arguments use
+the original download behavior.
+
 ## Graph access token authentication
 
 Listing, creating, and revoking graph access tokens in Settings now renews

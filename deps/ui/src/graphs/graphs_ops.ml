@@ -93,6 +93,7 @@ type remote_graph =
   ; e2ee : bool
   ; role : string
   ; ready : bool
+  ; schema_version : string option
   ; created_at : float option }
 
 let remote_cache : (unit ref * remote_graph list) option ref = ref None
@@ -250,8 +251,9 @@ let list_remote_graphs () =
                  let role =
                    Option.value (Wire.map_get_string g "role") ~default:"" in
                  let ready = Wire.get g "graph-ready-for-use?" <> Some (Wire.Bool false) in
+                 let schema_version = Wire.map_get_string g "schema-version" in
                  let created_at = Option.bind (Wire.get g "created-at") Graphs_meta.timestamp_value in
-                 Some {name; uuid = id; e2ee; role; ready; created_at}
+                 Some {name; uuid = id; e2ee; role; ready; schema_version; created_at}
              | _ -> None)
            entries in
        set_remote_graphs graphs;
@@ -370,7 +372,7 @@ let create_remote name e2ee =
    download (e.g. wrong e2ee password — toasted inside
    Rtc_ops.download) aborts the chain; the cljs rejected promise did
    the same *)
-let download_remote ~name ~uuid ~e2ee =
+let download_remote ({name; uuid; e2ee; schema_version; _} : remote_graph) =
   let repo = Graph.full_graph_name name in
   with_transfer (Downloading uuid)
     ~on_error:(fun error ->
@@ -378,7 +380,7 @@ let download_remote ~name ~uuid ~e2ee =
       Toast.error (T.t "sync/download-error"))
     (fun () ->
       let* ok = Editor_actions.after_pending_input (fun () ->
-          Rtc_ops.download repo uuid e2ee) in
+          Rtc_ops.download ~schema_version repo uuid e2ee) in
       if not ok then Js.Promise.resolve ()
       else begin
         add_repo repo;

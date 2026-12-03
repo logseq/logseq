@@ -115,10 +115,11 @@ let invoke t name args =
   match name, args with
   (* The SDL transport alone holds a staging reservation. *)
   | "ui/finish-file-graph-import", _ -> Js.Promise.resolve Wire.Nil
-  | "ui/download-remote-graph", [ repo; uuid; e2ee; app_state; config ] ->
+  | "ui/download-remote-graph", [ repo; uuid; e2ee; app_state; config; schema ] ->
       let* _ = t.invoke_fn "thread-api/sync-app-state" [ app_state ] in
       let* _ = t.invoke_fn "thread-api/set-db-sync-config" [ config ] in
-      t.invoke_fn "thread-api/db-sync-download-graph-by-id" [ repo; uuid; e2ee ]
+      t.invoke_fn "thread-api/db-sync-download-graph-by-id"
+        [ repo; uuid; e2ee; Wire.Bool false; schema ]
   | _ -> t.invoke_fn name args
 
 let invoke1 t name a = invoke t name [ a ]
