@@ -251,12 +251,20 @@ let parse_natural ?(now = date_now ()) (s : string) : t option =
   let today0 =
     make ~year:today_f.year ~month:today_f.month ~day:today_f.day ()
   in
+  (* month/year shifts clamp the day to the target month like the
+     calendar grid navigation — the raw JS-overflow shift would roll
+     e.g. Jan 31 + 1 month into March *)
+  let shift_clamped unit n =
+    let target = fields (if unit = "month" then shift_month today0 n else shift_year today0 n) in
+    make ~year:target.year ~month:target.month
+      ~day:(min today_f.day (days_in_month ~y:target.year ~m:target.month)) ()
+  in
   let unit_delta unit n =
     match unit with
     | "day" | "days" -> Some (shift_day today0 n)
     | "week" | "weeks" -> Some (shift_day today0 (7 * n))
-    | "month" | "months" -> Some (shift_month today0 n)
-    | "year" | "years" -> Some (shift_year today0 n)
+    | "month" | "months" -> Some (shift_clamped "month" n)
+    | "year" | "years" -> Some (shift_clamped "year" n)
     | _ -> None
   in
   let month_day () =
@@ -305,8 +313,10 @@ let parse_natural ?(now = date_now ()) (s : string) : t option =
   | [ "last"; "month" ] -> Some (shift_month today0 (-1))
   | [ "next"; "year" ] -> Some (shift_year today0 1)
   | [ "last"; "year" ] -> Some (shift_year today0 (-1))
-  | [ "this"; "week" ] | [ "this"; "month" ] | [ "this"; "year" ] ->
-      Some today0
+  | [ "this"; "week" ] -> Some (shift_day today0 (-today_f.wday))
+  | [ "this"; "month" ] ->
+      Some (make ~year:today_f.year ~month:today_f.month ~day:1 ())
+  | [ "this"; "year" ] -> Some (make ~year:today_f.year ~month:1 ~day:1 ())
   | [ modif ; w ]
     when modif = "next" || modif = "last" || modif = "this" -> (
       match weekday_of w with
