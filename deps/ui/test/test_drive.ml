@@ -2656,6 +2656,37 @@ let test_title_refs_class_identity () =
   |> Js.Promise.then_ (fun () -> Runtime.worker := previous_worker; Js.Promise.resolve ())
   |> Js.Promise.catch (fun _ -> Runtime.worker := previous_worker; operation)
 
+external test_published_globals : string Js.Nullable.t Js.Dict.t = "globalThis"
+
+let test_empty_published_home (host : Edit_flow_test.host) =
+  let original = host.snapshot () in
+  let original_worker = !Runtime.worker in
+  let original_config = !Sdk_config.published_config in
+  let original_hash = Ui_services.nav_hash () in
+  let original_published = Js.Dict.get test_published_globals "logseq_db" in
+  let restore () =
+    Js.Dict.set test_published_globals "logseq_db"
+      (Option.value original_published ~default:Js.Nullable.null);
+    Sdk_config.published_config := original_config;
+    Runtime.worker := original_worker;
+    Ui_services.nav_set_hash original_hash;
+    host.restore original
+  in
+  Js.Dict.set test_published_globals "logseq_db" (Js.Nullable.return "fixture");
+  Sdk_config.published_config := Some (Wire.Map []);
+  let worker = Option.get original_worker in
+  Runtime.worker := Some { worker with invoke_fn = (fun name args ->
+    if name = "thread-api/get-latest-journals" then Js.Promise.resolve (Wire.Array [])
+    else worker.invoke_fn name args) };
+  Ui_services.nav_set_hash "";
+  let navigation = Router.navigate Model.Home in
+  let result = Js.Promise.then_ (fun () ->
+      check "Published home without journals opens All Pages"
+        (Runtime.route () = Model.All_pages);
+      restore ();
+      Js.Promise.resolve ()) navigation in
+  Js.Promise.catch (fun _ -> restore (); result) result
+
 let run ~finish =
   test_fsrs_timestamp_roundtrip ~check;
   ignore (Fake_worker.install worker_handler);
@@ -2740,6 +2771,7 @@ let run ~finish =
                       Runtime.read_model := (fun () -> Lui_app.model (s ()).S.app);
                       let operation =
                         try Edit_flow_test.async_stage host
+                            |> Js.Promise.then_ (fun () -> test_empty_published_home host)
                         with error -> cleanup (); raise error
                       in
                       let settled =

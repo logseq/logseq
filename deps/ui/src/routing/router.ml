@@ -754,6 +754,9 @@ let navigate requested =
     Outliner_ops.check_loader_result wire;
     if not (current ()) then Js.Promise.resolve () else
     let summaries = journal_summaries wire in
+    if requested = Model.Home && summaries = [] && Ui_services.env_publishing () then
+      commit_static Model.All_pages None
+    else
     let views = !prepare_views ~current route summaries in
     let* pages = Js.Promise.all (Array.of_list
         (List.map (hydrate_journal ~source_repo ~current ~publish_collapsed) summaries)) in
