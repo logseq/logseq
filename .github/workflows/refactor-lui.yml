@@ -256,14 +256,14 @@ jobs:
           fc-match --format '%{family} | %{file}\n' 'sans:charset=4e2d'
           xvfb-run -a opam exec -- dune runtest
 
+      - name: CSS build
+        run: pnpm gulp:build
+
       - name: db-worker bundle
         run: pnpm db-worker:build
 
       - name: Web bundle (vite)
         run: pnpm ui:build
-
-      - name: CSS build
-        run: pnpm gulp:build
 
       - name: Build ocaml-e2e shared runners
         working-directory: ocaml-e2e
