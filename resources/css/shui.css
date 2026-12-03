@@ -85,6 +85,7 @@ html[data-theme=dark] {
   &[data-color=logseq] {
     --lx-calendar-today-background: hsl(196 100% 15%);
     --ls-menu-muted: 192 100% 13%;
+    --ls-sidebar-panel-action-hover-background: var(--rx-logseq-01);
 
     @apply bg-[#002b36];
 
