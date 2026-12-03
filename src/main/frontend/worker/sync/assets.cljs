@@ -439,29 +439,29 @@
   [repo asset-uuid {:keys [current-client-f enqueue-asset-task-f broadcast-rtc-state!-f]}]
   (when-let [client (current-client-f repo)]
     (when-let [graph-id (:graph-id client)]
-      (enqueue-asset-task-f
-       client
-       #(when-let [conn (worker-state/get-datascript-conn repo)]
-          (when-let [ent (d/entity @conn [:block/uuid asset-uuid])]
-            (let [asset-type (:logseq.property.asset/type ent)
-                  asset-id (str asset-uuid)
-                  should-download? (and (seq asset-type)
-                                        (:logseq.property.asset/remote-metadata ent))]
-              (-> (p/let [meta (when should-download?
-                                 (platform/asset-stat (platform/current)
-                                                      repo
-                                                      (asset-file-name asset-id asset-type)))
-                          missing-local? (and should-download? (nil? meta))
-                          _ (when missing-local?
-                              (download-remote-asset! repo graph-id asset-uuid asset-type))
-                          _ (when missing-local?
-                              (client-op/remove-asset-op repo asset-uuid))
-                          _ (when missing-local?
-                              (broadcast-rtc-state!-f client))]
-                    nil)
-                  (p/catch (fn [e]
-                             (log-request-asset-download-failed! repo asset-uuid e)
-                             (p/rejected e)))))))))))
+      (some-> (enqueue-asset-task-f
+               client
+               #(when-let [conn (worker-state/get-datascript-conn repo)]
+                  (when-let [ent (d/entity @conn [:block/uuid asset-uuid])]
+                    (let [asset-type (:logseq.property.asset/type ent)
+                          asset-id (str asset-uuid)
+                          should-download? (and (seq asset-type)
+                                                (:logseq.property.asset/remote-metadata ent))]
+                      (p/let [meta (when should-download?
+                                     (platform/asset-stat (platform/current)
+                                                          repo
+                                                          (asset-file-name asset-id asset-type)))
+                              missing-local? (and should-download? (nil? meta))
+                              _ (when missing-local?
+                                  (download-remote-asset! repo graph-id asset-uuid asset-type))
+                              _ (when missing-local?
+                                  (client-op/remove-asset-op repo asset-uuid))
+                              _ (when missing-local?
+                                  (broadcast-rtc-state!-f client))]
+                        nil)))))
+              (p/catch (fn [error]
+                         (log-request-asset-download-failed! repo asset-uuid error)
+                         (throw error)))))))
 
 (defn- remote-asset-download-candidates
   [db]

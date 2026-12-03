@@ -764,7 +764,7 @@
                                              :presence-updated)
                   db-sync/request-asset-download! (fn [repo asset-uuid]
                                                     (swap! calls conj [:request-asset-download repo asset-uuid])
-                                                    :asset-requested)
+                                                    (p/deferred))
                   db-sync/download-missing-assets! (fn [repo graph-id]
                                                      (swap! calls conj [:download-missing-assets repo graph-id])
                                                      nil)
@@ -807,7 +807,7 @@
     (is (= :started ((get-thread-api :thread-api/db-sync-start) repo)))
     (is (= :stopped ((get-thread-api :thread-api/db-sync-stop))))
     (is (= :presence-updated ((get-thread-api :thread-api/db-sync-update-presence) block)))
-    (is (= :asset-requested ((get-thread-api :thread-api/db-sync-request-asset-download) repo asset)))
+    (is (nil? ((get-thread-api :thread-api/db-sync-request-asset-download) repo asset)))
     (is (nil? ((get-thread-api :thread-api/db-sync-download-missing-assets) repo graph-id)))
     (is (= :granted ((get-thread-api :thread-api/db-sync-grant-graph-access) repo graph-id email)))
     (is (= (:ensure-keys results) ((get-thread-api :thread-api/db-sync-ensure-user-rsa-keys) opts)))
