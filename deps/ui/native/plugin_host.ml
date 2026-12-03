@@ -306,21 +306,26 @@ let unload_command_plugin plugin =
    while typing, but plugins only need an advisory edge to re-query. *)
 let last_graph_fire = ref 0.
 
-let fire_event kind args =
+let fire_event ?only kind args =
   let throttle = kind = Plugin_protocol.Event_graph_changed in
   let now = Unix.gettimeofday () in
   if throttle && now -. !last_graph_fire < 0.3 then ()
   else begin
     if throttle then last_graph_fire := now;
-    Hashtbl.iter (fun id slot ->
-      match !slot with
-      | Some plugin when Plugin_runner.current plugin.runner -> (
+    (* deferred delivery: events fire from inside broadcast and dispatch
+       paths, where invoking a plugin synchronously would reenter the
+       invocation machinery mid-cycle. The timer queues behind the
+       in-flight work and the runner's FIFO preserves ordering from
+       there *)
+    ignore (Host.set_timeout (fun () ->
+      Plugin_runner.iter_instances (fun id runner ->
+        let targeted = match only with None -> true | Some keep -> id = keep in
+        if targeted && Plugin_runner.current runner then
           match Plugin_protocol.plugin_id id with
           | Error _ -> ()
           | Ok pid ->
               let services, reads, _writes = Plugin_read_services.capture_editor ~id:pid in
-              Plugin_runner.fire_event plugin.runner kind ~args services reads)
-      | Some _ | None -> ()) command_plugins
+              Plugin_runner.fire_event runner kind ~args services reads)) 0)
   end
 
 let fire_theme_mode_changed mode =
@@ -330,8 +335,9 @@ let fire_theme_mode_changed mode =
 let fire_graph_changed () =
   fire_event Plugin_protocol.Event_graph_changed (Json.Object [])
 
-let fire_settings_changed () =
-  fire_event Plugin_protocol.Event_settings_changed (Json.Object [])
+let fire_settings_changed plugin =
+  fire_event ~only:(Plugin_protocol.plugin_id_value plugin)
+    Plugin_protocol.Event_settings_changed (Json.Object [])
 
 let () = Plugin_broker.settings_event_hook := fire_settings_changed
 let () = Runtime.graph_changed_hook := fire_graph_changed

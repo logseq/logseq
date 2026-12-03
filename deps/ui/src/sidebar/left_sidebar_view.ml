@@ -982,39 +982,37 @@ let plugins_toolbar (ms : Model.t Signal.signal) : t =
       with
       | false, false, [] -> spacer ~key:"pm-none" []
       | _ ->
+          (* same chrome button component and sizing as every other
+             topbar trailing icon — plugin UI must be indistinguishable
+             from host UI *)
+          let chrome_icon_button ~key ~icon_name ~label on_press =
+            Ui_components.icon_button ~key ~label ~icon:(Icons.name_ref icon_name)
+              ~variant:`ghost ~size:`icon ~width:32 ~height:32
+              ~main:`center ~cross:`center
+              ~accessibility_identifier:("plugin-toolbar-" ^ key)
+              ~on_press:(fun _ -> on_press ())
+              []
+          in
           let portable_button item =
             let key =
               Plugin_protocol.chrome_key item.Plugin_host.chrome_descriptor
             in
-            Ui_parts.pressable
-              ~on_press:(fun _ ->
+            chrome_icon_button ~key
+              ~icon_name:(match Plugin_protocol.chrome_icon_of item.Plugin_host.chrome_descriptor with
+                | Some name -> name
+                | None -> "puzzle")
+              ~label:(Plugin_protocol.chrome_label_of item.Plugin_host.chrome_descriptor)
+              (fun () ->
                 Plugin_host.invoke_chrome_toolbar
                   ~id:item.Plugin_host.chrome_plugin_id ~key)
-              (row ~key:("pc-" ^ item.Plugin_host.chrome_plugin_id ^ "-" ^ key)
-                 ~cross:`center ~style_class:"toolbar-plugins-manager"
-                 [ box ~key:("pc-trigger-" ^ key)
-                     ~style_class:"toolbar-plugins-manager-trigger"
-                     [ icon_
-                         (match
-                            Plugin_protocol.chrome_icon_of
-                              item.Plugin_host.chrome_descriptor
-                          with
-                          | Some name -> name
-                          | None -> "puzzle") ] ])
           in
-          box ~key:"ui-items" ~style_class:"ui-items-container"
-            [ box ~key:"ui-items-wrap"
-                (List.map portable_button portable_toolbar
-                 @ [ Ui_parts.pressable
-                       ~on_press:(fun _ ->
-                         Runtime.signal_set st.Sidebar_state.open_menu
-                           "plugins";
-                         Plugin_host.inject_toolbar_ui ())
-                       (row ~key:"pm" ~cross:`center
-                          ~style_class:"toolbar-plugins-manager"
-                          [ box ~key:"pm-trigger"
-                              ~style_class:"toolbar-plugins-manager-trigger"
-                              [ icon_ "puzzle" ] ]) ]) ])
+          row ~key:"ui-items" ~cross:`center
+            (List.map portable_button portable_toolbar
+             @ [ chrome_icon_button ~key:"plugins-manager" ~icon_name:"puzzle"
+                   ~label:(I18n.t "nav/plugins")
+                   (fun () ->
+                     Runtime.signal_set st.Sidebar_state.open_menu "plugins";
+                     Plugin_host.inject_toolbar_ui ()) ]))
     (Plugin_host.dirty_value owner)
 
 (* ---------- root ---------- *)

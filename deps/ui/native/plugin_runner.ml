@@ -1,13 +1,29 @@
 open Plugin_protocol
 
 type t = {
+  id : string;
   runtime : Quickjs_runtime.t;
   broker : Plugin_broker.t;
   session : Plugin_broker.session;
   mutable timer : int option;
   mutable busy : bool;
   mutable closed : bool;
+  mutable queued_events :
+    (int * Json.t * Plugin_broker.write_services option * Plugin_broker.services * Plugin_broker.read_services
+     * ((program, error) result -> unit)) list;
 }
+
+(* every live runner, keyed by plugin id — read-only and command plugins
+   alike, so host event fan-out reaches subscriptions regardless of how
+   the plugin was loaded *)
+let instances : (string, t) Hashtbl.t = Hashtbl.create 8
+
+let iter_instances f = Hashtbl.iter f instances
+
+(* events arriving while the runtime is busy queue instead of dropping:
+   a plugin writing its own settings must still receive its
+   settings-changed edge once the in-flight invocation completes *)
+let flush_queued_ref : (t -> unit) ref = ref (fun _ -> ())
 
 let stop_timer runner =
   Option.iter Host.clear_timeout runner.timer;
@@ -18,6 +34,9 @@ let close runner =
   if not runner.closed then begin
     runner.closed <- true;
     stop_timer runner;
+    (match Hashtbl.find_opt instances runner.id with
+     | Some live when live == runner -> Hashtbl.remove instances runner.id
+     | _ -> ());
     Quickjs_runtime.close runner.runtime
   end
 
@@ -50,6 +69,10 @@ let perform ?event_args runner ~read_only invocation callback =
         pending := false;
         runner.busy <- false;
         stop_timer runner;
+        (* deferred: invoking the next queued event synchronously here
+           would start a new pump cycle while the runtime is still
+           unwinding this one *)
+        ignore (Host.set_timeout (fun () -> !flush_queued_ref runner) 0);
         (match result with Error _ -> close runner | Ok _ -> ());
         resolve result;
         Ui_task.resolve ()) in
@@ -75,7 +98,14 @@ let start ~commands ~id ~grants ~source =
   match Quickjs_runtime.create broker session with
   | Error error -> Plugin_broker.close_session broker session; Ui_task.resolve (Error error)
   | Ok runtime ->
-      let runner = { runtime; broker; session; timer = None; busy = false; closed = false } in
+      let id_string = Plugin_protocol.plugin_id_value id in
+      let runner =
+        { id = id_string; runtime; broker; session; timer = None; busy = false; closed = false; queued_events = [] }
+      in
+      (match Hashtbl.find_opt instances id_string with
+       | Some stale when not (current stale) -> Hashtbl.remove instances id_string
+       | _ -> ());
+      Hashtbl.replace instances id_string runner;
       match Quickjs_runtime.load runtime ~source with
       | Error error -> close runner; Ui_task.resolve (Error error)
       | Ok callback ->
@@ -115,23 +145,69 @@ let invoke_chrome ?writes runner ~key services reads =
         let invocation = Plugin_broker.begin_invocation ~reads ?writes runner.broker runner.session services in
         perform runner ~read_only:false invocation callback
 
+let invoke_event_now ?writes runner ~slot ~args services reads =
+  match Quickjs_runtime.event_callback runner.runtime slot with
+  | Error error -> Ui_task.resolve (Error error)
+  | Ok callback ->
+      let invocation = Plugin_broker.begin_invocation ~reads ?writes runner.broker runner.session services in
+      perform ~event_args:args runner ~read_only:false invocation callback
+
 let invoke_event ?writes runner ~slot ~args services reads =
   (Ui_services.get ()).assert_owner ();
   if not (current runner) then Ui_task.resolve (Error Cancelled)
-  else if runner.busy then Ui_task.resolve (Error Invalid_request)
-  else
-    match Quickjs_runtime.event_callback runner.runtime slot with
-    | Error error -> Ui_task.resolve (Error error)
-    | Ok callback ->
-        let invocation = Plugin_broker.begin_invocation ~reads ?writes runner.broker runner.session services in
-        perform ~event_args:args runner ~read_only:false invocation callback
+  else if runner.busy || runner.queued_events <> [] then
+    (* event invocations never drop on contention: they queue FIFO and
+       resolve when the flush reaches them — user-driven surface events
+       keep their order behind advisory change events *)
+    Ui_task.create (fun ~resolve ~reject:_ ->
+      runner.queued_events <-
+        runner.queued_events @ [slot, args, writes, services, reads, resolve])
+  else invoke_event_now ?writes runner ~slot ~args services reads
 
 let fire_event runner kind ~args services reads =
   (* fire-and-forget fan-out to the plugin's own subscriptions of this
-     kind; a busy runtime drops the event rather than queueing — events
-     are advisory change signals, the next one re-reads the world *)
+     kind. Graph edges are a continuous signal — one is always followed
+     by another data change — so they drop under contention instead of
+     queueing; settings/theme edges are rare state transitions and rely
+     on invoke_event's FIFO queue so they never drop *)
   List.iter (fun (subscribed, callback) ->
-    if subscribed = kind then
-      ignore (invoke_event runner ~slot:(Plugin_protocol.callback_slot callback) ~args services reads))
+    if subscribed = kind then begin
+      let slot = Plugin_protocol.callback_slot callback in
+      let contended = runner.busy || runner.queued_events <> [] in
+      if not (contended && kind = Event_graph_changed) then
+        ignore (invoke_event runner ~slot ~args services reads)
+    end)
     (Plugin_broker.events runner.broker runner.session)
+
+(* one at a time: each invocation re-arms busy, and its completion
+   flushes the next *)
+(* one at a time: each invocation re-arms busy, and its completion
+   flushes the next *)
+let () =
+  flush_queued_ref := fun runner ->
+    (* several flush timers can be pending at once (completion plus the
+       pre-perform error reflush); without the busy guard a second flush
+       would overlap the invocation the first one started and QuickJS
+       rejects the reentry, killing the plugin. A skipped flush is never
+       stranded: the in-flight invocation's completion schedules the
+       next one *)
+    if runner.busy then ()
+    else match runner.queued_events with
+    | [] -> ()
+    | (slot, args, writes, services, reads, resolve) :: rest ->
+        runner.queued_events <- rest;
+        if not (current runner) then resolve (Error Cancelled)
+        else
+          (* direct path: the queue check in invoke_event would append
+             the entry straight back whenever anything else is queued,
+             rotating the queue forever without executing anything *)
+          ignore (Ui_task.bind (invoke_event_now ?writes runner ~slot ~args services reads)
+            (fun result ->
+              resolve result;
+              (* an invocation rejected before performing (stale slot)
+                 never re-arms busy and never triggers the completion
+                 flush — keep the queue draining here *)
+              if not runner.busy then
+                ignore (Host.set_timeout (fun () -> !flush_queued_ref runner) 0);
+              Ui_task.resolve ()))
 
