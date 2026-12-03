@@ -527,15 +527,24 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ~
                              does this through :focus-within on the block) *)
                           (match threading, active_chain with
                            | Some threading, Some active_chain ->
-                               Ui_parts.string_prop Lui_protocol.BackgroundValue
+                               let color_of config chain =
+                                 let active = config.Plugin_protocol.threading_enabled && List.mem uuid chain in
+                                 if active then
+                                   Option.value config.Plugin_protocol.threading_color
+                                     ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
+                                 else Ui_components.block_bullet_color
+                               in
+                               Ui_parts.string_prop Lui_protocol.BorderColorValue
                                  ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain ->
-                                   let active = config.threading_enabled && List.mem uuid chain in
-                                   if active then
-                                     Option.value config.threading_color
-                                       ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
-                                   else Ui_components.block_bullet_color)
+                                   (* the original ring follows the bullet color: gray when idle,
+                                      thread color on the active path *)
+                                   if config.Plugin_protocol.threading_enabled && List.mem uuid chain then
+                                     color_of config chain
+                                   else Ui_components.block_bullet_ring)
                                    threading active_chain)
-                                 bullet_el
+                                 (Ui_parts.string_prop Lui_protocol.BackgroundValue
+                                   ~value:(reactive color_of threading active_chain)
+                                   bullet_el)
                            | _ -> bullet_el))
                 ]))
   in

@@ -69,6 +69,7 @@ let block_bullet ?key ?(font_size = 16.) ?(opacity = 0.8) ?opacity_signal
   let size = int_of_float (Float.round (font_size *. 0.4)) in
   box ?key ~style_class:"bullet" ~width:size ~height:size ~corner_radius:999
     ~opacity ?opacity_signal ~background:block_bullet_color
+    ~border_width:1 ~border_color:block_bullet_ring
     ~transition:"transform 0.2s" ?data_attrs []
 
 (* Application form colors belong to the shared view layer. Constructor
