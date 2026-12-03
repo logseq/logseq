@@ -137,6 +137,7 @@ let () =
         (Pw.q env2 ".references .ls-block .block-title-wrap")
     in
     Fest.deep_equal (Array.to_list refs) [ block_title ] Fest.expect;
-    (* cleanup *)
-    let* () = Graph.remove_remote_graph env2 graph_name in
-    Rtc.validate_graphs_in_2_envs env1 env2)
+    (* Removing the remote graph stops sync, so validate while both
+       clients are still connected. *)
+    let* () = Rtc.validate_graphs_in_2_envs env1 env2 in
+    Graph.remove_remote_graph env2 graph_name)

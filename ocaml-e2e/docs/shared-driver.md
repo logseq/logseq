@@ -111,10 +111,10 @@ Native startup restores credentials through the OS credential store.
 The native fixture has no isolated account provisioning or two-client
 sync fixture. A native RTC lane needs a supported way to give two
 disposable profiles test credentials, point both at the local server,
-and observe a change made in one host arriving in the other. Web RTC is
-intended to remain the end-to-end sync lane once its LUI fixture migration
-lands; see the next section. Do not add a native RTC lane until the native
-path is validated on the host.
+and observe a change made in one host arriving in the other. Web RTC
+remains the end-to-end sync lane for validated browser coverage; see the
+next section. Do not add a native RTC lane until the native path is
+validated on the host.
 
 ## Run the Linux X11 input smoke
 
@@ -136,72 +136,64 @@ and the final assertion that the editor closed and the page contains
 exactly two sibling blocks. This command runs independently of the shared
 editor scenarios.
 
-## Web RTC coverage on refactor/lui
+## Run the Web RTC shard
 
-The [refactor/lui Ubuntu job](../../.github/workflows/refactor-lui.yml)
-builds the OCaml web tests and runs the shared editor suite. The
-[OCaml E2E workflow](../../.github/workflows/ocaml-e2e.yml) in this tree
-defines a local db-sync RTC shard with push and pull request triggers
-for `master`. The workflow is absent from `master`, which has a separate
-Clojure browser RTC workflow.
+The Ubuntu `refactor/lui` workflow runs `test_rtc_extra_part2.js#1/4`
+(`issue-683-paste-large-block-test`). It creates a synced graph in
+Chromium, pastes a large block, waits for the other Chromium client to
+apply the transaction, and validates both graphs. The runner uses a fresh
+local db-sync server and the test account on each invocation.
 
-The pinned plan selects all 13 existing Web RTC scenarios, including
-the two slow scenarios. All three RTC test modules use
-[`Graph.new_graph`](../lib/graph.ml) to create their synchronized graph.
-The LUI web run fails during that setup. Some shards repeatedly wait for
-an `Add a DB graph` search result. In shards that get past the search,
-the fixture times out on `h2:text("Create a new graph")`. LUI renders
-the dialog title as a `div` with `role="heading"` and `aria-level="2"`.
-
-Opening the dialog through the All graphs page can create a graph
-against local db-sync (`POST /graphs` returns HTTP 200). The fixture
-also depends on the old checkbox markup and SDK state access.
-
-- The sync and encryption controls render as labels wrapping checkbox
-  inputs. The fixture expects `button#rtc-sync` and
-  `button#rtc-graph-e2ee`.
-- [Graph setup](../lib/graph.ml) and the [RTC wait helpers](../lib/rtc.ml)
-  read the old in-memory `rtc/state` and `network/online?` keys
-  synchronously through `logseq.api.get_state_from_store`. The
-  [LUI implementation](../../deps/ui/src/sdk/plugin_host.ml) reads
-  persisted storage. It returns a Promise that resolves to `null` for
-  both keys, including after creating a cloud graph. This prevents the
-  existing idle and transaction waits from observing sync progress.
-
-The RTC lane can be enabled on `refactor/lui` once the existing Web RTC
-fixtures can create a sync graph and observe its transaction and idle
-state. The Ubuntu job already supplies the static build, compiled tests,
-and Chromium. The additional CI steps are Java and Clojure setup, the
-db-sync adapter install and build, and the existing runner invocation.
-
-### Reproduce locally
-
-Use Node.js 22, Java 21, Clojure CLI, and the usual web build dependencies.
-Run these commands from the repository root.
+Build the Web app and DB worker as in the Ubuntu workflow and serve
+`static/` on port 3002 with `node scripts/serve-static.mjs 3002`. Then
+run the following from the repository root with Java 21 and the Clojure CLI:
 
 ```sh
-pnpm gulp:build && pnpm db-worker:build && pnpm ui:build
-pnpm exec playwright install chromium
-export PATH="$(npm root -g)/npm/bin/node-gyp-bin:$PATH"
+pnpm exec playwright install --with-deps chromium
 pnpm --dir deps/db-sync install --ignore-workspace --frozen-lockfile
-pnpm --dir deps/db-sync run build:node-adapter
+pnpm --dir deps/db-sync build:node-adapter
 opam exec -- dune build --root ocaml-e2e @test/test_node
-node scripts/serve-static.mjs 3002
+cd ocaml-e2e
+node parallel-runner.mjs --rtc-retries 0 --timeout 120 \
+  --only-shard 'test_rtc_extra_part2.js#1/4'
 ```
 
-Run the test runner in a separate terminal from the repository root.
+The fixtures create graphs via All graphs and the LUI sync and encryption
+checkboxes. They wait for the active graph's cloud indicator to report
+`on idle`, and read transaction numbers from the hidden
+`[data-testid="rtc-tx"]` element. These observations come from the same
+LUI sync state. The idle timeout log includes the cloud classes, transaction
+readout, browser connectivity and recent messages.
+
+### Remaining Web RTC shards
+
+The diagnostic run used four RTC workers, no retries, a 90-second fast
+timeout, and a 105-second slow timeout:
 
 ```sh
-cd ocaml-e2e
-E2E_LOCAL_SYNC=1 node parallel-runner.mjs --include-slow --rtc-concurrency 4 test_rtc_
+DEBUG=pw:api node parallel-runner.mjs --include-slow --rtc-concurrency 4 \
+  --rtc-retries 0 --timeout 90 --slow-timeout 105 test_rtc_
 ```
 
-The runner starts and seeds the local server on port 8787. It writes
-the server log and per-shard logs under `ocaml-e2e/.parallel-logs/`.
-For a bounded diagnostic run, add
-`--rtc-retries 0 --timeout 60 --slow-timeout 60` before the filter.
-With these flags, 11 shards failed during graph setup and 2 stopped at
-the 60-second limit while searching for `Add a DB graph`.
+One of the 13 pinned tasks passed in that run (`test_rtc_extra_part2.js#1/4`).
+The other rows below record the last observed failure or timeout. The basic
+shard subsequently passed in isolation after moving validation before
+remote graph deletion.
+
+| Pinned task | Result | Last observed step |
+| --- | --- | --- |
+| `test_rtc_basic.js` | Pass in isolation | Previously waited for idle after deleting the remote graph. Both clients now validate before cleanup. |
+| `test_rtc_extra.js#1/6` | 90s timeout | A LUI `.ed-line` span intercepts the click on the long-title editor textarea. |
+| `test_rtc_extra.js#2/6` | Failed | Waits for the mounted block's `.property-k` text `rtc-live-property`. |
+| `test_rtc_extra.js#3/6` | 90s timeout | A LUI `.ed-line` span intercepts the textarea click during the outliner conflict case. |
+| `test_rtc_extra.js#4/6` | Failed | Waits for the `(Dev) RTC Stop` command palette result. |
+| `test_rtc_extra.js#5/6` | 90s timeout | A LUI `.ed-line` span intercepts the textarea click in the property case. |
+| `test_rtc_extra.js#6/6` | 90s timeout | A LUI `.ed-line` span intercepts the textarea click in the outliner case. |
+| `test_rtc_extra.js#slow:rtc-task-blocks-test` | 105s timeout | Waits for `.ui__popover-content` in the task editor. |
+| `test_rtc_extra_part2.js#2/4` | 90s timeout | A LUI `.ed-line` span intercepts the textarea click in the multiple-block paste case. |
+| `test_rtc_extra_part2.js#3/4` | Failed | Waits for the `convert to tag` page menu item. |
+| `test_rtc_extra_part2.js#4/4` | 90s timeout | Waits for `.ui__popover-content` in the asset case. |
+| `test_rtc_extra_part2.js#slow:online-two-clients-u` | 105s timeout | LUI `.ed-line` spans intercept textarea clicks in both clients during the undo/redo stress case. |
 
 ## Rules
 

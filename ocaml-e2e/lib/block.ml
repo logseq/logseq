@@ -344,17 +344,16 @@ let focus_new_block env ~previous_editor_id ?expected () =
               let* dump =
                 Pw.eval_js env
                   (Printf.sprintf
-                     "(() => { const u = '%s'; \
+                     "(async () => { const u = '%s'; \
                       const rows = \
                       [...document.querySelectorAll('.ls-block[blockid]')]\
                       .map(b => b.getAttribute('blockid') + ':' + \
                       ((b.querySelector('.block-title-wrap')||{})\
                       .textContent||'').slice(0,24)); \
-                      const st = \
-                      logseq.api.get_state_from_store('editor/block'); \
+                      const editing = await logseq.api.check_editing(); \
                       return JSON.stringify({targetInDom: \
                       !!document.querySelector('.ls-block[blockid=\"'+u+'\"]'), \
-                      editingUuid: st && st.uuid ? st.uuid : null, \
+                      editingUuid: editing || null, \
                       domBlocks: rows.slice(-25)}); })()"
                      uuid)
               in
@@ -454,11 +453,10 @@ let rec new_block_go ?(attempts = 3) env title =
        logseq.api.get_next_sibling_block('%s'); const b = await \
        logseq.api.get_block('%s', {includeChildren: true}); const ch = b \
        && b.children || []; const fc = ch.length ? (ch[0].uuid || ch[0]) \
-       : null; const st = \
-       logseq.api.get_state_from_store('editor/block'); const eb = st && \
-       st.uuid ? await logseq.api.get_block(st.uuid) : null; const et = eb \
+       : null; const editing = await logseq.api.check_editing(); \
+       const eb = editing ? await logseq.api.get_block(editing) : null; const et = eb \
        ? (eb.title || eb.content || '') : null; return \
-       JSON.stringify({r: r && r.uuid, c: fc, e: st && st.uuid, et: et}); \
+       JSON.stringify({r: r && r.uuid, c: fc, e: editing, et: et}); \
        })()"
       last_uuid last_uuid
   in
@@ -537,9 +535,8 @@ let rec new_block_go ?(attempts = 3) env title =
               (fun _ -> Js.Promise.resolve Js.null)
               (Pw.eval_js env
                  (Printf.sprintf
-                    "(async () => { const st = \
-                     logseq.api.get_state_from_store('editor/block'); \
-                     return JSON.stringify({e: st && st.uuid, last: '%s', \
+                    "(async () => { const editing = await logseq.api.check_editing(); \
+                     return JSON.stringify({e: editing, last: '%s', \
                      prev: %s, dom: \
                      document.querySelectorAll('.ls-block[blockid]').length, \
                      ta: \
@@ -734,10 +731,10 @@ let rec new_block_go ?(attempts = 3) env title =
                  (Pw.eval_js env
                     (Printf.sprintf
                        "(async () => { const b = await \
-                        logseq.api.get_block('%s'); const st = \
-                        logseq.api.get_state_from_store('editor/block'); \
-                        return JSON.stringify({blk: b, edit: st && \
-                        st.uuid, hash: location.hash, blocks: \
+                        logseq.api.get_block('%s'); \
+                        const editing = await logseq.api.check_editing(); \
+                        return JSON.stringify({blk: b, edit: editing, \
+                        hash: location.hash, blocks: \
                         document.querySelectorAll(\
                         '.ls-block[blockid]').length, tas: \
                         document.querySelectorAll(\

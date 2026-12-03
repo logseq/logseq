@@ -8,7 +8,7 @@ let () =
     "maybe-input-e2ee-password-skips-when-cloud-ready-test" (fun () ->
     let wait_calls = ref 0 in
     let input_calls = ref 0 in
-    let visible q = Js.Promise.resolve (q = "button.cloud.on.idle") in
+    let visible q = Js.Promise.resolve (q = Graph.cloud_ready_indicator) in
     let wait_timeout _ms =
       incr wait_calls;
       Js.Promise.resolve ()
@@ -32,9 +32,7 @@ let () =
     let input_calls = ref 0 in
     let visible q =
       Js.Promise.resolve
-        (if q = ".e2ee-password-modal-content" then !ticks >= 2
-         else if q = "button.cloud.on.idle" then false
-         else false)
+        (q = Graph.e2ee_password_modal && !ticks >= 2)
     in
     let wait_timeout _ms =
       incr ticks;
@@ -60,9 +58,8 @@ let () =
     let input_calls = ref 0 in
     let visible q =
       Js.Promise.resolve
-        (if q = ".e2ee-password-modal-content" then !ticks >= 2
-         else if q = "button.cloud.on.idle" then true
-         else false)
+        (q = Graph.cloud_ready_indicator
+         || (q = Graph.e2ee_password_modal && !ticks >= 2))
     in
     let wait_timeout _ms =
       incr ticks;

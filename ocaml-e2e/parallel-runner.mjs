@@ -22,6 +22,7 @@
  *       --slow-mo MS      E2E_SLOW_MO for spawned tests (default: env or 30)
  *       --timeout SEC     per-file timeout (default: 1200)
  *       --shard FILE=N    split FILE into N name-pattern shards (repeatable)
+ *       --only-shard FILE#ID  run one exact shard from the pinned plan
  *       --shard-auto S    auto-shard files whose estimated duration > S secs
  *                         (default: 45; estimates from --timings / newest
  *                         timings.json / built-in table; 0 = off)
@@ -110,6 +111,7 @@ const opt = {
   listOnly: false,
   logDir: null,
   shards: {}, // file -> N
+  onlyShard: null,
   shardAuto: 45, // seconds; 0 = off
   timings: "auto", // "auto" = newest .parallel-logs/*/timings.json
   // Pinned shard composition: when this file exists the run uses it
@@ -133,7 +135,13 @@ for (let i = 0; i < args.length; i++) {
     const [f, n] = take().split("=");
     opt.shards[f.endsWith(".js") ? f : `${f}.js`] = +n;
   } else if (a === "--shard-auto") opt.shardAuto = +take();
-  else if (a === "--timings") opt.timings = take();
+  else if (a === "--only-shard") {
+    opt.onlyShard = take();
+    if (!opt.onlyShard?.includes("#")) {
+      console.error("--only-shard requires FILE#ID from the pinned shard plan");
+      process.exit(2);
+    }
+  } else if (a === "--timings") opt.timings = take();
   else if (a === "--plan") {
     const p = take();
     opt.plan = p === "none" ? null : p;
@@ -362,8 +370,10 @@ const logDir =
   opt.logDir ?? path.join(HERE, ".parallel-logs", new Date().toISOString().replace(/[:.]/g, "-"));
 fs.mkdirSync(logDir, { recursive: true });
 
+const taskLabel = (t) => t.shard ? `${t.file}#${t.shard}` : t.file;
+
 async function runFile(t) {
-  const label = t.shard ? `${t.file}#${t.shard}` : t.file;
+  const label = taskLabel(t);
   const log = path.join(
     logDir,
     t.file.replace(
@@ -483,6 +493,10 @@ function savePlan(file, tasks) {
 }
 
 async function main() {
+  if (opt.onlyShard && (opt.regenPlan || !opt.plan || !fs.existsSync(opt.plan))) {
+    console.error("--only-shard requires an existing pinned shard plan");
+    process.exit(2);
+  }
   if (!fs.existsSync(TEST_DIR)) {
     console.error(`test dir missing: ${TEST_DIR}\nrun \`dune build\` in ocaml-e2e first`);
     process.exit(2);
@@ -507,6 +521,13 @@ async function main() {
     allTasks = discover();
     if (opt.plan) savePlan(opt.plan, allTasks);
   }
+  if (opt.onlyShard) {
+    allTasks = allTasks.filter((t) => taskLabel(t) === opt.onlyShard);
+    if (allTasks.length !== 1) {
+      console.error(`expected one match in the pinned plan for ${opt.onlyShard}`);
+      process.exit(2);
+    }
+  }
   const skipped = opt.includeSlow ? [] : allTasks.filter((t) => t.slow);
   const tasks = allTasks.filter((t) => !t.slow || opt.includeSlow);
   if (!tasks.length) {
@@ -522,7 +543,7 @@ async function main() {
   if (opt.listOnly) {
     for (const t of tasks)
       console.log(
-        `  ${t.rtc ? "[rtc]" : "     "} ${t.file}${t.shard ? `#${t.shard}` : ""}` +
+        `  ${t.rtc ? "[rtc]" : "     "} ${taskLabel(t)}` +
           (t.estSecs != null ? `  (~${t.estSecs.toFixed(0)}s)` : ""),
       );
     for (const t of skipped)

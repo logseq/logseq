@@ -41,15 +41,7 @@ let get_editor env =
          (fun () -> Js.Promise.resolve (Some editor))
          (Playwright.focus editor))
 
-let editing_uuid env =
-  Pw.eval_js env
-    "(() => { const st = logseq.api.get_state_from_store('editor/block'); \
-     return st && st.uuid ? st.uuid : null; })()"
-  |> Js.Promise.then_ (fun u -> Js.Promise.resolve (Js.Nullable.toOption u))
-
-let editing_uuid_js =
-  "(() => { const st = logseq.api.get_state_from_store('editor/block'); \
-   return st && st.uuid ? st.uuid : null; })()"
+let editing_uuid = Api.editing_uuid
 
 (* Polls the app's own editing state and returns the live editor's uuid
    (the id of its textarea is 'edit-block-' ^ uuid). A stale/dying editor
@@ -58,8 +50,8 @@ let editing_uuid_js =
 let wait_editing_uuid env =
   let deadline = Js.Date.now () +. 15000. in
   let rec loop () =
-    let* u = Pw.eval_js env editing_uuid_js in
-    match Js.Nullable.toOption u with
+    let* u = editing_uuid env in
+    match u with
     | Some uuid ->
         let* mounted =
           Pw.count env ("#edit-block-" ^ uuid)
@@ -170,8 +162,8 @@ let exit_edit env =
             keep clearing: a remount can re-set it right after a clear. *)
          let deadline = Js.Date.now () +. 15000. in
          let rec clear_state () =
-           let* e = Pw.eval_js env editing_uuid_js in
-           match Js.Nullable.toOption e with
+           let* e = editing_uuid env in
+           match e with
            | None -> Js.Promise.resolve ()
            | Some _ ->
                if Js.Date.now () > deadline then Js.Promise.resolve ()
@@ -206,8 +198,9 @@ let exit_edit env =
            else if Js.Date.now () > dom_deadline then
              let* (dbg : string) =
                Pw.eval_js env
-                 "(() => { const ts = [...document.querySelectorAll(\"[data-testid='block editor'], [datatestid='block editor']\")].filter(e => e.offsetParent); \
-                  return JSON.stringify(ts.map(t => ({id: t.id, cls: t.className, inWrapper: !!t.closest('.editor-wrapper'), inModal: !!t.closest('#cards-modal'), host: t.closest('.ls-block')?.getAttribute('blockid'), editing: !!logseq.api.get_state_from_store('editor/block')}))) })()"
+                 "(async () => { const editing = await logseq.api.check_editing(); \
+                  const ts = [...document.querySelectorAll(\"[data-testid='block editor'], [datatestid='block editor']\")].filter(e => e.offsetParent); \
+                  return JSON.stringify({editing, textareas: ts.map(t => ({id: t.id, cls: t.className, inWrapper: !!t.closest('.editor-wrapper'), inModal: !!t.closest('#cards-modal'), host: t.closest('.ls-block')?.getAttribute('blockid')}))}) })()"
              in
              Js.Promise.reject
                (Failure
@@ -530,9 +523,8 @@ let get_text env selector =
    last visible; a stale textarea can hold focus or sit at nth=0 and
    shadow the real editor's value. *)
 let edit_content_js =
-  "(() => { \
-   const st = logseq.api.get_state_from_store('editor/block'); \
-   const u = st && st.uuid; \
+  "(async () => { \
+   const u = await logseq.api.check_editing(); \
    if (u) { const ts = [...document.querySelectorAll('#edit-block-' + CSS.escape(u))] \
    .filter(t => t.offsetParent !== null); \
    if (ts.length) return ts[ts.length - 1].value; } \

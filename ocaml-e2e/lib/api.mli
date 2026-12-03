@@ -2,6 +2,7 @@ val to_snake_case : string -> string
 external json_stringify : 'a -> string = "stringify" [@@mel.scope "JSON"]
 external json_parse : string -> 'a = "parse" [@@mel.scope "JSON"]
 val ls_api_call : Env.t -> string -> 'a -> 'b Js.Promise.t
+val editing_uuid : Env.t -> string option Js.Promise.t
 external get_index : 'a -> string -> 'b Js.Nullable.t = "" [@@mel.get_index]
 external nullable : 'a -> 'a Js.Nullable.t = "%identity"
 val get : 'a -> string -> 'b Js.Nullable.t

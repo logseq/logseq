@@ -21,10 +21,9 @@ let press_all env ?delay keys = Pw.press_all env ?delay keys
    and can hold DOM focus, so ':focus'/'nth' targeting can hit a dead
    textarea and swallow the keypress entirely. *)
 let live_editor_js =
-  "(() => { \
+  "(async () => { \
    document.querySelectorAll('[data-e2e-live]').forEach(t => t.removeAttribute('data-e2e-live')); \
-   const st = logseq.api.get_state_from_store('editor/block'); \
-   const u = st && st.uuid; \
+   const u = await logseq.api.check_editing(); \
    if (u) { \
    const ts = [...document.querySelectorAll('#edit-block-' + CSS.escape(u))] \
    .filter(t => t.offsetParent !== null); \
@@ -83,8 +82,8 @@ let type_in_editor env ?(delay = 0.) text =
 (** Live-editor value readback — the textarea whose id matches the app's
     editing block, null when the editor is unmounted mid-remount. *)
 let live_editor_value_js =
-  "(() => { const st = logseq.api.get_state_from_store('editor/block'); \
-   const u = st && st.uuid; if (!u) return null; \
+  "(async () => { const u = await logseq.api.check_editing(); \
+   if (!u) return null; \
    const ts = [...document.querySelectorAll('#edit-block-' + CSS.escape(u))] \
    .filter(t => t.offsetParent !== null); \
    if (!ts.length) return null; \
