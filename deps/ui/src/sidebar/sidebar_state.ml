@@ -943,7 +943,7 @@ let move_item st key destination =
         | [] -> [ item ]
         | first :: tail -> first :: insert (index - 1) tail
       in
-      set_items st (insert destination rest)
+      set_items ~save_item_order:true st (insert destination rest)
 
 let toggle_collapsed st key =
   set_items st

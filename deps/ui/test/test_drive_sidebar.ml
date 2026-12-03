@@ -192,6 +192,9 @@ let pointer_reorder ~finish () =
   let previous_get : string -> Js.Json.t = Stub_dom.get_field document "getElementById" in
   let order () = List.map (fun (item : Sidebar_state.item) -> item.key)
     (Runtime.signal_get state.items) in
+  let stored_order () =
+    Sidebar_state.saved_sidebar_items (Sidebar_state.saved_right_sidebar ())
+    |> List.filter_map (fun wire -> Wire.map_get_string wire "key") in
   Stub_dom.set_field document "getElementById" (fun id ->
     match List.find_index (fun key -> id = "sbi-" ^ key) (order ()) with
     | None -> previous_get id
@@ -228,6 +231,8 @@ let pointer_reorder ~finish () =
     dispatch "sidebar-panel-header-2" (fun node -> Lui_protocol.NavigationKey (node, "ArrowUp", true));
     check "sidebar keyboard reorder remains available"
       (order () = ["pointer-b"; "pointer-a"; "pointer-c"]);
+    check "sidebar reorder persists item order"
+      (stored_order () = order ());
     dispatch "sidebar-panel-header-1" (fun node -> Lui_protocol.PointerUp (node, detail ~button:1 210.));
     check "sidebar middle-click closes the selected panel"
       (order () = ["pointer-b"; "pointer-c"]);
