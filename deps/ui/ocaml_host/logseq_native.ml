@@ -913,16 +913,19 @@ module Host_media = struct
                    && Asset_dom.local_desktop_media_source source
                    && (state.handle >= 0 || Option.is_some state.video_player)
                    && not (show_media_error state) ->
+      let set requested =
+        let volume = Float.min 1. (Float.max 0. requested) in
+        if (volume > 0. || not state.muted) && set_video_volume state volume then begin
+          state.volume <- volume;
+          state.muted <- false;
+          media_log "media video volume id=%d level=%g" id volume
+        end
+      in
       (match action with
        | `Read -> ()
        | `Toggle -> ignore (toggle_mute id state)
-       | `Set requested ->
-         let volume = Float.min 1. (Float.max 0. requested) in
-         if (volume > 0. || not state.muted) && set_video_volume state volume then begin
-           state.volume <- volume;
-           state.muted <- false;
-           media_log "media video volume id=%d level=%g" id volume
-         end);
+       | `Set requested -> set requested
+       | `Adjust delta -> set ((if state.muted then 0. else state.volume) +. delta));
       Some (state.volume, state.muted)
     | _ -> None
 
@@ -1098,7 +1101,7 @@ module Host_media = struct
         commit_picture_click ();
         before_press path;
         volume_drag := Some id;
-        let focus = focus_control path in
+        let focus = focus_control ~timeline:false path in
         Some (focus @ volume_actions id x)
       | _ ->
       match find path with
@@ -1114,9 +1117,9 @@ module Host_media = struct
         | Some (id, state) when not (show_media_error state) ->
           let bar, button, progress, clock = controls id state surface in
           let dx = x *. scale and dy = y *. scale in
-          let focus () =
+          let focus ?(timeline = false) () =
             if Lui_store.bool_prop store surface "fullscreen-control"
-            then focus_control path
+            then focus_control ~timeline path
             else []
           in
           if hit_picture state surface bar clock dx dy && accepts_input surface then begin
@@ -1131,7 +1134,7 @@ module Host_media = struct
             end
             else if dy >= bar.y && dx >= progress.x && dx <= progress.x +. progress.w
                     && progress.w > 0. then begin
-              let actions = focus () in
+              let actions = focus ~timeline:true () in
               let ratio = (dx -. progress.x) /. progress.w in
               if Host_platform.is_macos then begin
                 refresh_state id state;
@@ -2271,7 +2274,13 @@ let () =
     else
       Option.iter on_muted (Host_media.mute_control id source action));
   Asset_dom.on_native_video_rate := Host_media.video_rate_control;
-  Asset_dom.on_native_video_volume := Host_media.video_volume_control;
+  (* The painted timeline and picture share a transport focus node. Remember
+     a timeline press until the transport is refocused or loses focus. *)
+  let video_timeline_focus = ref None in
+  Asset_dom.on_native_video_volume := (fun id source action ->
+    match action with
+    | `Adjust _ when !video_timeline_focus = Some (Ui.focused ui) -> None
+    | _ -> Host_media.video_volume_control id source action);
   Asset_dom.local_media_failed := (fun id source ->
     Host_webviews.local_media_failed webviews id source || Host_media.local_media_failed id source);
   Lui_paint.register_extension ~identifier:"logseq-iframe"
@@ -2756,11 +2765,12 @@ let () =
     | Some host -> Lui_host.invalidate_paint host; host_req_repaint := true
     | None -> ()
   in
-  let focus_media_control path =
+  let focus_media_control ~timeline path =
     match Lui_query.focus_target store path with
     | Some id when (Host_media.native_video_transport store id || Host_media.volume_slider store id)
                    && Ui.accepts_accessibility_input ui store id ->
       let moved = id <> Ui.focused ui in
+      video_timeline_focus := if timeline then Some id else None;
       Ui.set_focused ui store id;
       if moved then [ Focus_changed id ] else []
     | _ -> []
@@ -3172,6 +3182,7 @@ let () =
       Lui_host.invalidate_paint host;
       push_window_size ()
     | Focus_changed id ->
+      if !video_timeline_focus <> Some id then video_timeline_focus := None;
       Dom_ext.note_active_node id;
       focused_text_input id
     | Ime_rect r -> set_ime_rect r
