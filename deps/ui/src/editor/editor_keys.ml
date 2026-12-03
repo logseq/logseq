@@ -2014,7 +2014,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
               && String.length inserted > 0
               && inserted.[String.length inserted - 1] = ' ' -> (
            match S.find uuid with
-           | Some block when not (A.ordered_block block) ->
+           | Some block when not (A.ordered_block block || Outliner_ops.is_source_block block) ->
                A.update_model uuid (fun m ->
                  Edit_model.select ~anchor:0 ~focus:0
                    (Edit_model.set_source m ""));
