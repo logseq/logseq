@@ -1179,11 +1179,15 @@ let favorite_order_end ~source uuids =
   else uuids
 
 let favorite_pages_in_order pages uuids =
+  let by_uuid = Hashtbl.create (List.length pages) in
+  List.iter
+    (fun (p : Model.page) ->
+      match p.Model.page_uuid with
+      | Some uuid -> Hashtbl.replace by_uuid uuid p
+      | None -> ())
+    pages;
   let ordered =
-    List.filter_map
-      (fun uuid ->
-        List.find_opt (fun (p : Model.page) -> p.Model.page_uuid = Some uuid) pages)
-      uuids
+    List.filter_map (fun uuid -> Hashtbl.find_opt by_uuid uuid) uuids
   in
   if List.length ordered = List.length pages then ordered else pages
 
