@@ -155,7 +155,18 @@ let asset_of_file ~upload ~idx f =
       | Some (uuid, t) ->
           if Editor_actions.asset_upload_current upload then
             Toast.warning (I18n.asset_already_exists t uuid);
-          Js.Promise.resolve None
+          (* cljs existing-asset-ref-block: duplicate uploads still insert a
+             reference block pointing at the already stored asset. *)
+          let block_id =
+            match idx = 0, upload.upload_empty with
+            | true, true -> upload.upload_target
+            | _ -> Ui_services.env_random_uuid ()
+          in
+          Js.Promise.resolve
+            (Some
+               (W.Map
+                  [ W.String "block/uuid", W.Uuid block_id
+                  ; W.String "block/title", W.String ("[[" ^ uuid ^ "]]") ]))
       | None ->
           Editor_actions.check_asset_upload upload;
           let block_id =
@@ -615,6 +626,8 @@ let audio_exts =
 
 let video_exts = [ "mp4"; "webm"; "mov"; "flv"; "avi"; "mkv" ]
 
+let is_media ext = is_image ext || List.mem ext audio_exts || List.mem ext video_exts
+
 let external_http_media_url source =
   match Webapi.Url.make source with
   | exception _ -> None
@@ -786,7 +799,4 @@ let gallery_cover ~width ~height (value : W.t) : t =
 (* Inline references reuse the asset renderers through a boot-time hook. *)
 let install () =
   Render_inline.inline_asset_renderer :=
-    Some (fun uuid b ->
-        match b.Model.block_asset_type with
-        | Some ext when is_image ext -> image_block uuid b
-        | _ -> file_block uuid b)
+    Some (fun uuid b -> content_view uuid b)

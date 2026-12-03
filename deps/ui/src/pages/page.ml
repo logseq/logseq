@@ -190,7 +190,10 @@ let title_editor (page : Model.page) : t =
   in
   let click = (Runtime.model ()).Model.title_edit_click in
   let placing_click = ref (Option.is_some click) in
-  Signal.on_dispose ctx.Lui_ui.ui_scope (fun () -> placing_click := false);
+  S.set_standalone_editor (Some (uuid, page.Model.page_title));
+  Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
+    placing_click := false;
+    S.set_standalone_editor None);
   let place_click () =
     match click with
     | Some (x, y) when !placing_click ->
@@ -269,6 +272,8 @@ let title_editor (page : Model.page) : t =
             discard ~select ();
             Js.Promise.resolve None
   in
+  Ui_services.dom_subscribe_document_event ~scope ~capture:true
+    "ls:exit-editing" (fun _ -> ignore (commit ()));
   (* Enter/Escape both exit selecting the title block (cljs parity);
      built-in pages discard via [commit] without renaming. Blur exits
      without the selection. *)
@@ -288,6 +293,7 @@ let title_editor (page : Model.page) : t =
     let m' = apply conduit m in
     if m' != m then begin
       Signal.update model_st (fun _ -> m');
+      S.set_standalone_editor (Some (uuid, m'.Edit_model.source));
       (* Flush before measuring the updated text and selection. *)
       Runtime.flush ()
     end;

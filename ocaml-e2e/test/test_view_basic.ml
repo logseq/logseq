@@ -350,7 +350,7 @@ let () =
     let* _ = E2e_assert.is_visible_l five_row in
     let* () = Pw.click_l (view_action_button env "filter") in
     let* () =
-      Pw.click_l (has_text env "File Size" ".cp__select-results a")
+      Pw.click_l (has_text env "File Size" ".cp__select-results .ls-view-select-option")
     in
     let zero_choice = Playwright.locator_last (Util.get_by_text env "0" true) in
     let* _ = E2e_assert.is_visible_l zero_choice in
@@ -392,7 +392,7 @@ let () =
     in
     let* () = Pw.click_l (view_action_button env "filter") in
     let* () =
-      Pw.click_l (has_text env "Status" ".cp__select-results a")
+      Pw.click_l (has_text env "Status" ".cp__select-results .ls-view-select-option")
     in
     let* _ =
       E2e_assert.is_visible env ".cp__select-input[placeholder='Status']"

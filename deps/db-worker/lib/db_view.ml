@@ -50,6 +50,7 @@ let dedupe_ids (ids : entity_id list) : entity_id list =
 (* reference/entid — ref datom values are already entids *)
 let entid : value -> entity_id option = function
   | Ref id -> Some id
+  | Int64 id -> Datascript.Util.int64_to_int id
   | _ -> None
 
 (* reference/datom-v *)
@@ -79,10 +80,13 @@ let get_block_alias_ids db (eid : entity_id) : entity_id list =
       (fun (d : datom) -> entid d.v)
       (List.of_seq (datoms db Eavt ~e:eid ~a:"block/alias" ()))
   in
-  let backward =
+  let backward_at v =
     List.map
       (fun (d : datom) -> d.e)
-      (List.of_seq (datoms db Avet ~a:"block/alias" ~v:(Ref eid) ()))
+      (List.of_seq (datoms db Avet ~a:"block/alias" ~v ()))
+  in
+  let backward =
+    backward_at (Ref eid) @ backward_at (Int64 (Int64.of_int eid))
   in
   dedupe_ids (forward @ backward)
 

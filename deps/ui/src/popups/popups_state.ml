@@ -209,6 +209,7 @@ type view =
 type tag_choice =
   { label : string
   ; title : string
+  ; alias : string option
   ; class_id : int
   ; flashcard_class : bool
   ; icon : string option
@@ -895,7 +896,13 @@ let page_items_for t kind q =
         else
           let choices = visible !(t.tag_titles) @ !(t.tag_page_class) in
           let seen = Hashtbl.create 20 in
-          Fuzzy.fuzzy_search ~extract:(fun choice -> choice.label)
+          Fuzzy.fuzzy_search
+            ~extract:(fun choice ->
+              String.trim
+                (choice.title
+                 ^ (match choice.alias with
+                    | Some alias -> " " ^ alias
+                    | None -> "")))
             ~limit:(List.length choices) choices q
           |> List.filter (fun choice ->
                  if Hashtbl.mem seen choice.class_id then false
@@ -1282,8 +1289,16 @@ let class_titles_of rows =
             | Some (Wire.Keyword ("logseq.class/Card" | "logseq.class/Cards")) -> true
             | _ -> false
           in
-          let choice = { label = title; title; icon; class_id; flashcard_class } in
-          choice :: List.map (fun label -> { choice with label }) aliases
+          let choice =
+            { label = title; title; alias = None; icon; class_id; flashcard_class }
+          in
+          choice
+          :: List.map
+               (fun alias ->
+                  { choice with
+                    label = title ^ " -> alias: " ^ alias
+                  ; alias = Some alias })
+               aliases
       | _ -> [])
     rows
 
@@ -1325,7 +1340,11 @@ let load_tag_titles t =
        if session = !(t.session) && graph = repo () then (
        t.tag_titles := titles;
        t.tag_exact_titles :=
-         List.map (fun choice -> choice.label) (class_titles_of rows2);
+         List.concat_map
+           (fun choice ->
+              choice.title
+              :: (match choice.alias with Some alias -> [ alias ] | None -> []))
+           (class_titles_of rows2);
        t.tag_page_class :=
          if editing_block then
            let page_class =

@@ -558,6 +558,9 @@ let video_extension ext =
   List.mem (String.lowercase_ascii ext)
     [ "mp4"; "webm"; "mov"; "flv"; "avi"; "mkv" ]
 
+let is_media ext =
+  image_extension ext || audio_extension ext || video_extension ext
+
 let media_width (b : Model.block) video =
   Option.value b.Model.block_asset_resize ~default:(if video then 480 else 320)
 

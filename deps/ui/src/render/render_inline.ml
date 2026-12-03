@@ -2298,8 +2298,7 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
   (reactive
     (fun { title; is_page; is_math; asset; hl_page } ->
       match asset with
-      | Some b
-        when Option.fold ~none:false ~some:is_inline_media b.Model.block_asset_type ->
+      | Some b when b.Model.block_asset_type <> None ->
           (match !inline_asset_renderer with
            | Some render -> render uuid b
            | None -> invalid_arg "Inline asset renderer is not installed")
