@@ -317,6 +317,45 @@ let portable_chrome () =
         Plugin_runner.chrome plugin.runner @ result
     | Some _ | None -> result) command_plugins []
 
+type portable_chrome_item = {
+  chrome_plugin_id : string;
+  chrome_descriptor : Plugin_protocol.chrome_descriptor;
+}
+
+(* Toolbar/shortcut items carry their owning plugin id so a press can
+   resolve the live instance — descriptors alone lose that link once
+   several plugins contribute the same kind. *)
+let portable_chrome_items () =
+  Hashtbl.fold (fun id slot result ->
+    match !slot with
+    | Some plugin when Plugin_runner.current plugin.runner ->
+        List.map (fun chrome_descriptor -> { chrome_plugin_id = id; chrome_descriptor })
+          (Plugin_runner.chrome plugin.runner) @ result
+    | Some _ | None -> result) command_plugins []
+
+let chrome_instance id =
+  match Hashtbl.find_opt command_plugins id with
+  | Some slot -> (
+      match !slot with
+      | Some plugin when Plugin_runner.current plugin.runner -> Some plugin
+      | Some _ | None -> None)
+  | None -> None
+
+let invoke_chrome ?writes ~id ~key services reads =
+  match chrome_instance id with
+  | None -> Ui_task.resolve (Error Plugin_protocol.Cancelled)
+  | Some plugin ->
+      let invocation = Plugin_runner.invoke_chrome ?writes plugin.runner ~key services reads in
+      Ui_task.create ~cancel:(fun () ->
+        Ui_task.cancel invocation;
+        if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin)
+        (fun ~resolve ~reject ->
+          ignore (Ui_task.catch
+            (Ui_task.bind invocation (fun result ->
+              if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin;
+              resolve result; Ui_task.resolve ()))
+            (fun error -> unload_command_plugin plugin; reject error; Ui_task.resolve ())))
+
 let command_instance handle =
   let id = Plugin_protocol.plugin_id_value (Plugin_protocol.command_plugin handle) in
   match Hashtbl.find_opt command_plugins id with
