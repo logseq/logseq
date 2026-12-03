@@ -283,6 +283,14 @@ let page_ast_resolver db ~(ctx : Export_file.context) (page_name : string)
            content_to_ast ~content
        | _ -> [])
 
+
+(* Resolver bundle shared by single-block and whole-graph markdown export. *)
+let export_resolvers db ~(ctx : Export_file.context) ~open_blocks_only
+    : Export_common_impl.resolvers =
+  { block_ast = block_ast_resolver db ~ctx
+  ; block_children_ast = block_children_ast_resolver db ~ctx ~open_blocks_only
+  ; page_ast = page_ast_resolver db ~ctx }
+
 (* cljs export-blocks-as-format — :markdown -> export-text/export-helper;
    anything else throws the same ex-info. *)
 let export_blocks_as_format (db : db) (root_block_uuids_or_page_uuid : value)
@@ -310,11 +318,7 @@ let export_blocks_as_format (db : db) (root_block_uuids_or_page_uuid : value)
   let content = Clj_value.map_get export_data "content" in
   let format_v = Clj_value.map_get export_data "format" in
   let ctx = context_of_value content_config_v in
-  let resolvers : Export_common_impl.resolvers =
-    { block_ast = block_ast_resolver db ~ctx
-    ; block_children_ast = block_children_ast_resolver db ~ctx ~open_blocks_only
-    ; page_ast = page_ast_resolver db ~ctx }
-  in
+  let resolvers = export_resolvers db ~ctx ~open_blocks_only in
   (match format_type with
    | Keyword "markdown" ->
        Export_text_impl.export_helper ~resolvers
@@ -335,3 +339,19 @@ let export_blocks_as_format (db : db) (root_block_uuids_or_page_uuid : value)
                 , Wire.String
                     "Use :thread-api/export-get-blocks-data and format outside \
                      the DB worker." ) ] )))
+
+
+(* cljs export-files-as-markdown over every page returned by
+   get-all-page->content. The first pass renders each page tree; the
+   second pass runs the same markdown export-helper pipeline as master,
+   including its final newline/canonical formatting. *)
+let export_all_markdown_files (db : db) (options_v : value) :
+    (string * string) list =
+  let ctx = context_of_value options_v in
+  let resolvers = export_resolvers db ~ctx ~open_blocks_only:false in
+  get_all_page_content db options_v
+  |> List.map (fun (title, content) ->
+      let title = Option.value ~default:"" title in
+      ( title ^ ".md"
+      , Export_text_impl.export_helper ~resolvers ~content
+          ~format:"markdown" ~options:Nil ))

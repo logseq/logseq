@@ -86,6 +86,28 @@ let () =
   Dispatcher.register "thread-api/export-get-all-page->content"
     export_get_all_page_content
 
+(* :thread-api/export-get-all-markdown-files [repo options] — whole-graph
+   markdown files after master's export-helper post-processing. *)
+let export_get_all_markdown_files args =
+  let repo = repo_of args in
+  let options_v = value_arg args 1 in
+  match Worker_state.datascript_conn repo with
+  | None -> Db_worker_effect.pure Wire.Nil
+  | Some conn ->
+      let files =
+        Worker_export.export_all_markdown_files (Datascript.db conn) options_v
+      in
+      Db_worker_effect.pure
+        (Wire.Array
+           (List.map
+              (fun (path, content) ->
+                Wire.Array [ Wire.String path; Wire.String content ])
+              files))
+
+let () =
+  Dispatcher.register "thread-api/export-get-all-markdown-files"
+    export_get_all_markdown_files
+
 (* :thread-api/export-get-blocks-data [repo root-block-uuids-or-page-uuid opts content-config] *)
 let export_get_blocks_data args =
   let repo = repo_of args in
