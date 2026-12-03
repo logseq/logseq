@@ -37,6 +37,9 @@ type session = {
   mutable invocations : invocation list;
   mutable registering : bool;
   mutable commands : (command_descriptor * callback_id) list;
+  mutable surfaces : (surface_descriptor * Plugin_ui.node option) list;
+  mutable settings_schema : settings_entry list;
+  mutable settings_values : (string * Json.t) list;
 }
 and invocation = {
   session : session;
@@ -50,12 +53,18 @@ and invocation = {
 }
 
 let create () = { identity = ref () }
+
+(* host-installed notification fired after a surface tree is replaced;
+   the shared layer cannot depend on the host signal system, so the host
+   registers a bump here *)
+let surface_change_hook = ref (fun () -> ())
 let require_owner t session =
   if t.identity != session.broker.identity then invalid_arg "Foreign plugin session"
 
 let open_session broker plugin capabilities =
   { broker; plugin; capabilities; closed = false; invocations = [];
-    registering = true; commands = [] }
+    registering = true; commands = []; surfaces = [];
+    settings_schema = []; settings_values = [] }
 
 let session_current t session =
   require_owner t session;
@@ -70,6 +79,16 @@ let activate_commands t session =
 let commands t session =
   require_owner t session;
   if session.closed || session.registering then [] else List.map fst session.commands
+
+let surfaces t session =
+  require_owner t session;
+  if session.closed || session.registering then [] else session.surfaces
+
+let surface_tree t session ~key =
+  require_owner t session;
+  match List.find_opt (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces with
+  | Some (_, tree) -> tree
+  | None -> None
 
 let command_callback t session ~key =
   require_owner t session;
@@ -118,6 +137,11 @@ let required_capabilities = function
   | Mutate _ -> [Graph_write]
   | Datascript_query _ -> [Graph_read; Db_query]
   | Register_editor_command _ -> [Editor_command]
+  | Allocate_callback _ -> []
+  | Register_surface _ -> [Editor_command]
+  | Set_ui_tree _ -> [Editor_command]
+  | Register_settings_schema _ -> []
+  | Get_settings | Update_setting _ -> []
 
 let service t invocation request =
   let map task f = Ui_task.bind task (fun result -> Ui_task.resolve (Result.map f result)) in
@@ -144,6 +168,67 @@ let service t invocation request =
           Ok Editor_command_registered
         end in
       Ui_task.resolve result
+  | Allocate_callback callback ->
+      Ui_task.resolve (Ok (Callback_allocated (callback_slot callback)))
+  | Register_surface descriptor ->
+      let session = invocation.session in
+      let result =
+        if not session.registering then Error Unsupported
+        else if List.exists (fun (existing, _) ->
+                  surface_key existing = surface_key descriptor) session.surfaces then Error Invalid_request
+        else begin
+          session.surfaces <- session.surfaces @ [ descriptor, None ];
+          Ok Surface_registered
+        end in
+      Ui_task.resolve result
+  | Set_ui_tree (key, tree) ->
+      let session = invocation.session in
+      Ui_task.resolve
+        (match List.find_opt (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces with
+         | None -> Error Invalid_request
+         | Some (_, _) -> (
+             match Plugin_ui.decode tree with
+             | Error _ -> Error Invalid_request
+             | Ok node ->
+                 session.surfaces <-
+                   List.map (fun (d, current) ->
+                     if surface_key d = key then (d, Some node) else (d, current)) session.surfaces;
+                 !surface_change_hook ();
+                 Ok Ui_tree_updated))
+  | Register_settings_schema schema ->
+      let session = invocation.session in
+      let result =
+        if not session.registering then Error Unsupported
+        else if session.settings_schema <> [] then Error Invalid_request
+        else begin
+          session.settings_schema <- schema;
+          Ok Settings_schema_registered
+        end in
+      Ui_task.resolve result
+  | Get_settings ->
+      let session = invocation.session in
+      let resolved = List.filter_map (fun entry ->
+        let key = settings_key entry in
+        match List.assoc_opt key session.settings_values with
+        | Some value -> Some (key, value)
+        | None -> (
+            match settings_default entry with
+            | Some value -> Some (key, value)
+            | None -> None))
+        session.settings_schema in
+      Ui_task.resolve (Ok (Settings (Json.Object resolved)))
+  | Update_setting (key, value) ->
+      let session = invocation.session in
+      Ui_task.resolve
+        (match List.find_opt (fun entry -> settings_key entry = key) session.settings_schema with
+         | None -> Error Invalid_request
+         | Some entry ->
+             if not (valid_setting_value entry value) then Error Invalid_request
+             else begin
+               session.settings_values <-
+                 (key, value) :: List.remove_assoc key session.settings_values;
+               Ok Setting_updated
+             end)
   | request ->
       match invocation.reads with
       | None -> Ui_task.resolve (Error Unsupported)
@@ -176,7 +261,9 @@ let service t invocation request =
               invocation.diagnostic_bytes <- invocation.diagnostic_bytes + String.length text;
               if invocation.diagnostic_bytes > 8192 then Ui_task.resolve (Error Resource_limit)
               else map (reads.log level text) (fun () -> Logged)
-          | Get_editing_context | Get_plugin_info | Register_editor_command _ | Mutate _ -> assert false
+          | Get_editing_context | Get_plugin_info | Register_editor_command _ | Mutate _
+          | Allocate_callback _ | Register_surface _ | Set_ui_tree _
+          | Register_settings_schema _ | Get_settings | Update_setting _ -> assert false
 
 let dispatch t session invocation request =
   match check t session invocation with

@@ -5,6 +5,7 @@ type event = Waiting | Host_request of int * int * Json.t | Finished of Json.t |
 external native_create : int array -> handle = "logseq_quickjs_create"
 external native_load : handle -> string -> int = "logseq_quickjs_load"
 external native_start : handle -> int -> int = "logseq_quickjs_start"
+external native_start_event : handle -> int -> Json.t -> int = "logseq_quickjs_start_event"
 external native_has_callback : handle -> int -> bool = "logseq_quickjs_has_callback"
 external native_poll : handle -> event = "logseq_quickjs_poll"
 external native_complete : handle -> int -> bool -> Json.t -> unit = "logseq_quickjs_complete"
@@ -72,7 +73,7 @@ let load t ~source =
     | 0 -> t.loaded <- true; Ok (callback_id ~owner:t.owner)
     | code -> let error = error_of_code (code - 1) in close t; Error error
 
-let invoke ~read_only t invocation callback =
+let invoke ?event_args ~read_only t invocation callback =
   if t.closed then Ui_task.resolve (Error Cancelled)
   else if not t.loaded || not (owns_callback ~owner:t.owner callback) then
     Ui_task.resolve (Error Invalid_request)
@@ -89,29 +90,53 @@ let invoke ~read_only t invocation callback =
               let call = { invocation; read_only; resolve; jobs = [] } in
               current := Some call;
               t.active <- Some call;
-              match native_start t.handle (callback_slot callback) with
+              let started =
+                match event_args with
+                | None -> native_start t.handle (callback_slot callback)
+                | Some args -> native_start_event t.handle (callback_slot callback) args
+              in
+              match started with
               | 0 -> ()
               | code ->
                   finish t call (Error (error_of_code (code - 1)));
                   close t)
 
-let invoke_command = invoke ~read_only:false
+let invoke_command t invocation callback = invoke ~read_only:false t invocation callback
+
+let event_callback t slot =
+  if t.closed then Error Cancelled
+  else command_callback_id ~owner:t.owner ~slot
+
+let invoke_event t invocation callback args =
+  invoke ~read_only:false ~event_args:args t invocation callback
 
 let invoke_read_only t invocation callback =
   Ui_task.bind (invoke ~read_only:true t invocation callback)
     (fun result -> Ui_task.resolve (Result.map (fun _ -> ()) result))
 
 let serve t call request operation payload =
+  let valid_slot payload_slot =
+    Float.is_finite payload_slot && Float.floor payload_slot = payload_slot
+    && payload_slot >= 1. && payload_slot <= 1024.
+    && native_has_callback t.handle (int_of_float payload_slot)
+  in
   let decoded =
-    if operation <> 9 then decode_request ~operation payload
-    else match payload with
-      | Json.Array [|descriptor; Json.Number slot|]
-        when Float.is_finite slot && Float.floor slot = slot && slot >= 1. && slot <= 32.
-             && native_has_callback t.handle (int_of_float slot) ->
+    if operation = 9 then
+      match payload with
+      | Json.Array [|descriptor; Json.Number slot|] when valid_slot slot ->
           Result.bind (command_descriptor descriptor) (fun descriptor ->
             Result.map (fun callback -> Register_editor_command (descriptor, callback))
               (command_callback_id ~owner:t.owner ~slot:(int_of_float slot)))
-      | _ -> Error Invalid_request in
+      | _ -> Error Invalid_request
+    else if operation = 35 then
+      match payload with
+      | Json.Array [|Json.Number slot|] when valid_slot slot -> (
+          match command_callback_id ~owner:t.owner ~slot:(int_of_float slot) with
+          | Ok callback -> Ok (Allocate_callback callback)
+          | Error error -> Error error)
+      | _ -> Error Invalid_request
+    else decode_request ~operation payload
+  in
   let task = match decoded with
     | Ok decoded -> Plugin_broker.dispatch t.broker t.session call.invocation decoded
     | Error error -> Ui_task.resolve (Error error) in

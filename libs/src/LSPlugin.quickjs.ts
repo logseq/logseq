@@ -178,7 +178,32 @@ export interface QuickjsHost {
     descriptor: EditorCommandDescriptor,
     handler: (host: QuickjsHost) => Promise<EditorCommandProgram>
   ): Promise<void>
+  allocateCallback(
+    handler: (host: QuickjsHost, args: Data) => Promise<EditorCommandProgram>
+  ): Promise<{ slot: number }>
+  registerSurface(descriptor: UiSurfaceDescriptor): Promise<void>
+  setUiTree(key: string, tree: Data): Promise<void>
+  useSettingsSchema(schema: Data[]): Promise<void>
+  getSettings(): Promise<Data>
+  updateSetting(key: string, value: Data): Promise<void>
 }
+
+export interface SettingSchemaEntry {
+  readonly key: string
+  readonly type: 'boolean' | 'number' | 'string' | 'enum'
+  readonly title?: string
+  readonly description?: string
+  readonly default?: boolean | number | string
+  readonly choices?: readonly string[]
+}
+
+export interface UiSurfaceDescriptor {
+  readonly key: string
+  readonly title: string
+}
+
+export type UiEventHandler = (args: Data) => unknown
+export type UiTree = { readonly type: string; readonly [key: string]: unknown }
 
 export class PluginError extends Error {
   constructor(readonly code: ErrorCode) {
@@ -590,6 +615,76 @@ function datascriptQuery<T = Data>(
   ) as Promise<T>
 }
 
+const uiCallbackSlots = new Map<UiEventHandler, Promise<number>>()
+
+function allocateUiCallback(fn: UiEventHandler): Promise<number> {
+  const existing = uiCallbackSlots.get(fn)
+  if (existing) return existing
+  const allocated = call((host) =>
+    host.allocateCallback((current, args) =>
+      withHost(current, async () => {
+        await fn(args == null ? null : args)
+        return []
+      })
+    )
+  ).then((reply) => {
+    if (
+      !reply ||
+      typeof reply !== 'object' ||
+      typeof reply.slot !== 'number' ||
+      !Number.isInteger(reply.slot) ||
+      reply.slot < 1
+    )
+      failure('Invalid_request')
+    return reply.slot
+  })
+  uiCallbackSlots.set(fn, allocated)
+  return allocated
+}
+
+async function serializeUiTree(node: unknown, depth: number): Promise<Data> {
+  if (depth > 64) failure('Resource_limit')
+  if (typeof node === 'function')
+    return { slot: await allocateUiCallback(node as UiEventHandler) }
+  if (node === null || typeof node === 'boolean') return node
+  if (typeof node === 'string') {
+    if (bytes(node) > 65536) failure('Resource_limit')
+    return node
+  }
+  if (typeof node === 'number') {
+    if (!Number.isFinite(node)) failure('Invalid_request')
+    return node
+  }
+  if (Array.isArray(node)) {
+    if (node.length > 512) failure('Resource_limit')
+    const out: Data[] = []
+    for (const item of node) out.push(await serializeUiTree(item, depth + 1))
+    return out
+  }
+  if (typeof node === 'object') {
+    const prototype = Object.getPrototypeOf(node)
+    if (prototype !== Object.prototype && prototype !== null)
+      failure('Invalid_request')
+    const out: { [key: string]: Data } = Object.create(null)
+    for (const key of Object.keys(node as object)) {
+      if (bytes(key) > 128) failure('Resource_limit')
+      out[key] = await serializeUiTree(
+        (node as { [key: string]: unknown })[key],
+        depth + 1
+      )
+    }
+    return out
+  }
+  failure('Invalid_request')
+}
+
+function surfaceKey(value: string): string {
+  if (typeof value !== 'string' || !/^[a-zA-Z0-9_.-]+$/.test(value))
+    failure('Invalid_request')
+  if (bytes(value) > 64) failure('Resource_limit')
+  return value
+}
+
 export const logseq = surface({
   ready,
   get baseInfo(): Readonly<PortablePluginInfo> {
@@ -847,6 +942,79 @@ export const logseq = surface({
   DB: surface({
     q: datascriptQuery,
     datascriptQuery,
+  }),
+  useSettingsSchema(entries: readonly SettingSchemaEntry[]): Promise<void> {
+    if (!activating) return Promise.reject(new PluginError('Unsupported'))
+    if (!Array.isArray(entries) || entries.length > 64) failure('Invalid_request')
+    const schema = entries.map((entry) => {
+      const copy = data(entry)
+      if (
+        !copy ||
+        typeof copy !== 'object' ||
+        Array.isArray(copy) ||
+        typeof copy.key !== 'string' ||
+        !/^[a-zA-Z0-9_.-]+$/.test(copy.key) ||
+        !['boolean', 'number', 'string', 'enum'].includes(String(copy.type))
+      )
+        failure('Invalid_request')
+      if (copy.type === 'enum' && !Array.isArray(copy.choices))
+        failure('Invalid_request')
+      return copy
+    })
+    return call((host) => host.useSettingsSchema(schema as Data[]))
+  },
+  Settings: surface({
+    async all(): Promise<Record<string, Data>> {
+      const value = await call((host) => host.getSettings())
+      if (!value || typeof value !== 'object' || Array.isArray(value))
+        failure('Invalid_request')
+      return value as Record<string, Data>
+    },
+    async get(key: string): Promise<Data> {
+      const value = await call((host) => host.getSettings())
+      if (!value || typeof value !== 'object' || Array.isArray(value))
+        failure('Invalid_request')
+      const all = value as Record<string, Data>
+      return Object.prototype.hasOwnProperty.call(all, key) ? all[key] : null
+    },
+    set(key: string, value: boolean | number | string): Promise<void> {
+      if (typeof key !== 'string' || !/^[a-zA-Z0-9_.-]+$/.test(key))
+        failure('Invalid_request')
+      const copy = data(value)
+      if (
+        typeof copy !== 'boolean' &&
+        typeof copy !== 'number' &&
+        typeof copy !== 'string'
+      )
+        failure('Unsupported')
+      return call((host) => host.updateSetting(key, copy))
+    },
+  }),
+  UI: surface({
+    registerPanel(descriptor: UiSurfaceDescriptor): Promise<void> {
+      if (!activating) return Promise.reject(new PluginError('Unsupported'))
+      const copy = data(descriptor)
+      if (
+        !copy ||
+        typeof copy !== 'object' ||
+        Array.isArray(copy) ||
+        Object.keys(copy).length !== 2 ||
+        typeof copy.key !== 'string' ||
+        typeof copy.title !== 'string' ||
+        !/^[a-zA-Z0-9_.-]+$/.test(copy.key) ||
+        !copy.title.length
+      )
+        failure('Invalid_request')
+      if (bytes(copy.key) > 64 || bytes(copy.title) > 128)
+        failure('Resource_limit')
+      const surface = { key: copy.key, title: copy.title }
+      return call((host) => host.registerSurface(surface))
+    },
+    async setTree(key: string, tree: UiTree): Promise<void> {
+      const surface = surfaceKey(key)
+      const serialized = await serializeUiTree(tree, 0)
+      return call((host) => host.setUiTree(surface, serialized))
+    },
   }),
   Commands: surface({
     registerEditorCommand(

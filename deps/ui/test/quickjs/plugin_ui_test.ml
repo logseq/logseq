@@ -12,7 +12,7 @@ let check_decode name json expected_ok =
 let obj kvs = Json.Object kvs
 let str s = Json.String s
 let num n = Json.Number n
-let cb owner slot = obj ["owner", num owner; "slot", num slot]
+let cb slot = obj ["slot", num slot]
 
 let () =
   check_decode "simple text"
@@ -24,11 +24,11 @@ let () =
   check_decode "unknown keys rejected"
     (obj ["type", str "text"; "content", str "x"; "style", str "evil"]) false;
   check_decode "button with callback"
-    (obj ["type", str "button"; "label", str "go"; "onPress", cb 1. 2.]) true;
+    (obj ["type", str "button"; "label", str "go"; "onPress", cb 2.]) true;
   check_decode "button without callback rejected"
     (obj ["type", str "button"; "label", str "go"]) false;
   check_decode "button slot zero rejected"
-    (obj ["type", str "button"; "label", str "go"; "onPress", cb 1. 0.]) false;
+    (obj ["type", str "button"; "label", str "go"; "onPress", cb 0.]) false;
   check_decode "button malformed callback"
     (obj ["type", str "button"; "label", str "go"; "onPress", str "hack"]) false;
   check_decode "nested column row"
@@ -51,7 +51,7 @@ let () =
   check_decode "text-input change required"
     (obj ["type", str "text-input"]) false;
   check_decode "text-input full"
-    (obj ["type", str "text-input"; "value", str "v"; "onChange", cb 1. 3.; "onSubmit", cb 1. 4.]) true;
+    (obj ["type", str "text-input"; "value", str "v"; "onChange", cb 3.; "onSubmit", cb 4.]) true;
   check_decode "progress bounds"
     (obj ["type", str "progress"; "value", num 1.5]) false;
   check_decode "progress valid"

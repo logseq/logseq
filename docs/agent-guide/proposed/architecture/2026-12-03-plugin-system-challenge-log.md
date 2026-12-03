@@ -49,6 +49,73 @@ Fix: the lifecycle probe builds a real `empty_read_plugin.ts` fixture through
 the same webpack pipeline as shipping plugins. Documented because it means
 dev/test tooling cannot shortcut the bundling step when validating packages.
 
+#### 2026-12-03 Callback slots share the invocation call budget
+
+Symptom: the QuickJS stub sized its callback stash with `MAX_CALLS` (32), the
+same constant that budgets host calls per invocation. UI trees re-allocate a
+slot for every event handler, so a plugin re-rendering a panel with a handful
+of buttons would have exhausted all 32 slots within a few user interactions
+and then failed closed with `resource-limit`. Found while wiring the
+declarative UI event path, before it could bite a real plugin.
+
+Root cause: two unrelated budgets (per-invocation host calls, lifetime event
+handler allocations) shared one constant because the first callback-using
+feature (editor commands) allocates exactly one slot per command.
+
+Fix: split into `MAX_CALLS` (unchanged, per-invocation) and `MAX_CALLBACKS`
+(1024, lifetime slots per runtime), mirrored in the runtime slot validation.
+The SDK additionally deduplicates allocations by function identity so
+re-renders that pass the same handler closure reuse its slot instead of
+leaking — plugins that allocate fresh closures per render can still exhaust
+the table, which is a documented SDK constraint rather than a silent crash.
+
+#### 2026-12-03 LUI vocabulary lookup is compiler-driven
+
+Symptom: the first draft of the plugin surface renderer used constructor
+parameters that do not exist (`scroll ~label`, `spacer ~value`, button
+variant `` `accent ``) because the underlying LUI widget signatures differ
+from what the contract vocabulary names suggest.
+
+Root cause: the plugin UI contract names concepts (scroll region, spacer
+size, primary button) while LUI constructors expose mechanism (grow factors,
+width/height ints, a closed variant type). No type-level correspondence
+exists between the two vocabularies beyond the renderer itself.
+
+Fix: renderer compiles against the real signatures; the mapping is
+intentionally lossy in one direction only (contract concepts never expose
+raw mechanism, so portability is preserved). Noted because every future
+contract vocabulary addition needs the same compile-checked mapping pass,
+and the contract test suite cannot catch a renderer that drops a property
+on the floor — only the per-plugin visual verification can.
+
+#### 2026-12-03 Push-model re-renders remount focused inputs
+
+Symptom: a panel that re-pushes its tree in response to input events
+remounted the entire panel subtree on every keystroke, so the text input
+lost focus after each character. Found by Devin Review on the first
+sidebar mounting revision — reproducible with any plugin whose
+`onChange` handler echoes the value back through `setTree` (the natural
+controlled-input pattern).
+
+Root cause: the first renderer mapped the whole tree to widgets inside a
+single children-position `reactive`, which remounts the subtree on every
+update. Controlled inputs make this pathological because every keystroke
+round-trips through the plugin runtime and back.
+
+Fix: two-level keyed mounting in the sidebar and a fingerprint/lens split
+in the renderer. The outer key is the stable surface identity; the inner
+key is a structural fingerprint of the tree covering node kinds, child
+counts, and every prop the platform cannot update in place. Props with
+signal-capable LUI variants (text content, button text, input value and
+placeholder, checkbox state, progress) are excluded from the fingerprint
+and instead lensed by child-index path into the surface signal as
+reactive props. A re-render that only changes values therefore writes
+props in place — focus survives — while a shape or style change remounts
+just that panel. The fingerprint function is the load-bearing invariant
+here: any future vocabulary addition must classify every new prop as
+lensed or structural, and forgetting a static prop silently reintroduces
+stale-render bugs that no type error will catch.
+
 ## Alternatives considered
 
 ### Pull request descriptions

@@ -848,6 +848,67 @@ let sidebar_item ?search st idx (it : Sidebar_state.item) =
         ; item_menu_host st it ])
     ])
 
+(* ---------- plugin surfaces ---------- *)
+
+(* Portable plugin panels: validated declarative trees pushed by plugins
+   through the broker, rendered here as host-owned widgets. Mounting is
+   two-level keyed: the outer key is the stable surface identity, the
+   inner key is the tree structural fingerprint — a re-render that only
+   changes values updates reactive props in place (a focused input keeps
+   focus), while a shape change remounts just this panel. *)
+let plugin_surface_panel surface_s =
+  let open Lui_elements in
+  let surface = Signal.get surface_s in
+  let key = surface.Plugin_host.surface_id ^ "/" ^
+    Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor in
+  let dispatch ~slot ~args =
+    match Plugin_protocol.plugin_id surface.Plugin_host.surface_id with
+    | Error _ -> ()
+    | Ok id ->
+        let services, reads, writes = Plugin_read_services.capture_editor ~id in
+        ignore
+          (Plugin_host.invoke_surface_event ~writes ~id:surface.Plugin_host.surface_id
+             ~slot ~args services reads) in
+  column ~key:("plugin-surface-" ^ key) ~corner_radius:6 ~margin_bottom:8
+    ~background:"var(--ls-sidebar-panel-background, var(--lx-gray-02, var(--color-level-1)))"
+    ~style_class:"sidebar-item content color-level item-type-plugin"
+    ~accessibility_identifier:("sbi-plugin-" ^ key)
+    [ row ~key:("psh-" ^ key) ~padding_horizontal:12 ~padding_vertical:8
+        ~cross:`center
+        [ text ~role:`headline
+            ~value:(Plugin_protocol.surface_title surface.Plugin_host.surface_descriptor) [] ]
+    ; keyed
+        ~source:(reactive
+          (fun current ->
+             match current.Plugin_host.surface_tree with
+             | Some tree -> [ Plugin_surface_view.fingerprint_string tree, tree ]
+             | None -> [])
+          surface_s)
+        ~key:(fun (fingerprint, _) -> fingerprint)
+        ~cmp:String.compare
+        ~mount:(fun entry ->
+          Lui_elements.scoped (fun ctx ->
+            let _, tree = Signal.get entry in
+            let tree_s = Logseq_el.own ctx
+              (Signal.map (fun (_, tree) -> tree) entry) in
+            box ~key:("psb-" ^ key) ~padding_horizontal:12 ~padding_vertical:4
+              [ Plugin_surface_view.render_signaled dispatch tree_s [] tree ]))
+    ]
+
+let plugin_surfaces ctx =
+  let open Lui_elements in
+  keyed
+    ~source:(reactive
+      (fun _dirty -> Plugin_host.portable_surfaces ())
+      (Plugin_host.dirty_value ctx.Lui_ui.ui_scheduler))
+    ~key:(fun (surface : Plugin_host.portable_surface) ->
+      surface.Plugin_host.surface_id ^ "/" ^
+      Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor)
+    ~cmp:String.compare
+    ~mount:(fun surface_s -> column ~key:"plugin-surface-mount"
+      ~padding_horizontal:8 ~margin_left:4
+      [ plugin_surface_panel surface_s ])
+
 (* ---------- inner ---------- *)
 
 (* reactive MinWidth = the dock's expanded width in px — while the
@@ -893,7 +954,7 @@ let inner st ms ~cap_dock_width =
                         (fun (_, (item : Sidebar_state.item)) -> item.title) entry)) ctx)
                     else None in
                   (reactive (fun (idx, it) -> sidebar_item ?search st idx it) entry)))
-            ]) ]
+            ; Lui_elements.scoped (fun ctx -> plugin_surfaces ctx) ]) ]
     ])
 
 let render ?(cap_dock_width=false) (ms : Model.t Signal.signal) : t =

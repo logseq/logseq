@@ -24,6 +24,7 @@ let close runner =
 let current runner = not runner.closed && Plugin_broker.session_current runner.broker runner.session
 let invoking runner = current runner && runner.busy
 let commands runner = Plugin_broker.commands runner.broker runner.session
+let surfaces runner = Plugin_broker.surfaces runner.broker runner.session
 
 let owned runner task =
   Ui_task.create ~cancel:(fun () -> close runner; Ui_task.cancel task)
@@ -32,13 +33,15 @@ let owned runner task =
         (Ui_task.bind task (fun result -> resolve result; Ui_task.resolve ()))
         (fun error -> reject error; Ui_task.resolve ())))
 
-let perform runner ~read_only invocation callback =
+let perform ?event_args runner ~read_only invocation callback =
   runner.busy <- true;
   let activation =
     if read_only then Ui_task.bind
       (Quickjs_runtime.invoke_read_only runner.runtime invocation callback)
       (fun result -> Ui_task.resolve (Result.bind result (fun () -> program [])))
-    else Quickjs_runtime.invoke_command runner.runtime invocation callback in
+    else match event_args with
+    | Some args -> Quickjs_runtime.invoke_event runner.runtime invocation callback args
+    | None -> Quickjs_runtime.invoke_command runner.runtime invocation callback in
   let pending = ref true in
   Ui_task.create ~cancel:(fun () -> close runner)
     (fun ~resolve ~reject:_ ->
@@ -100,3 +103,14 @@ let invoke ?writes runner ~key services reads =
     | Ok callback ->
         let invocation = Plugin_broker.begin_invocation ~reads ?writes runner.broker runner.session services in
         perform runner ~read_only:false invocation callback
+
+let invoke_event ?writes runner ~slot ~args services reads =
+  (Ui_services.get ()).assert_owner ();
+  if not (current runner) then Ui_task.resolve (Error Cancelled)
+  else if runner.busy then Ui_task.resolve (Error Invalid_request)
+  else
+    match Quickjs_runtime.event_callback runner.runtime slot with
+    | Error error -> Ui_task.resolve (Error error)
+    | Ok callback ->
+        let invocation = Plugin_broker.begin_invocation ~reads ?writes runner.broker runner.session services in
+        perform ~event_args:args runner ~read_only:false invocation callback
