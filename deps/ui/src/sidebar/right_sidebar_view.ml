@@ -329,10 +329,33 @@ let panel_action_button ~key ~icon ~label ?accessibility_identifier ?style_class
     ~on_pointer_up ~on_press () =
   let style = Slot_style.make
       ~hover_background:"var(--ls-sidebar-panel-action-hover-background, hsl(var(--secondary) / 0.7))" () in
-  Ui_components.icon_button ~key ~style ~variant:`ghost ~size:`icon ~icon:(Icons.name_ref icon)
-    ~main:`center ~cross:`center ~label ?accessibility_identifier ?style_class
-    ~width:32 ~height:32 ~padding:0 ~foreground:"hsl(var(--muted-foreground))"
-    ~on_pointer_up ~on_press []
+  if not (Ui_services.env_native_block_controls ()) then
+    Ui_components.icon_button ~key ~style ~variant:`ghost ~size:`icon ~icon:(Icons.name_ref icon)
+      ~main:`center ~cross:`center ~label ?accessibility_identifier ?style_class
+      ~width:32 ~height:32 ~padding:0 ~foreground:"hsl(var(--muted-foreground))"
+      ~on_pointer_up ~on_press []
+  else
+    Lui_elements.scoped (fun ctx ->
+      let button_hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
+      let icon_hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
+      (* The 18px icon has its own hover feedback inside the 32px button. *)
+      let glyph = Lui_elements.icon ~name:(Icons.name_ref icon)
+          ~point_size:18 ~width:18 ~height:18
+          ~foreground:(reactive (fun button_hovered icon_hovered ->
+            if icon_hovered then
+              "var(--ls-sidebar-panel-icon-hover-foreground, hsl(var(--secondary-foreground)))"
+            else if button_hovered then
+              "var(--ls-sidebar-panel-action-hover-foreground, hsl(var(--secondary-foreground)))"
+            else
+              "var(--ls-sidebar-panel-action-foreground, hsl(var(--muted-foreground)))")
+            (Signal.value button_hovered) (Signal.value icon_hovered))
+          ~on_pointer_enter:(fun () -> Signal.set icon_hovered true)
+          ~on_pointer_leave:(fun () -> Signal.set icon_hovered false) [] in
+      Ui_components.button ~text:"" ~label ~style ~key ~variant:`ghost ~main:`center ~cross:`center
+        ?accessibility_identifier ?style_class ~width:32 ~height:32 ~padding:0
+        ~on_pointer_enter:(fun _ -> Signal.set button_hovered true)
+        ~on_pointer_leave:(fun _ -> Signal.set button_hovered false)
+        ~on_pointer_up ~on_press [glyph])
 
 let item_header ?search st idx (it : Sidebar_state.item) =
   let n = string_of_int idx in
