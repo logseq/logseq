@@ -10941,6 +10941,38 @@ let test_apply_remote_txs_delete_parent_with_child_no_local () =
           check "unrelated child kept"
             (ent_by_block_uuid db child1_uuid <> None)))
 
+let test_first_collaboration_attribution_requires_ref () =
+  preserve_state (fun () ->
+      let conn, _, _, child, _, _ = setup_parent_child () in
+      let user_uuid = fresh_uuid () in
+      let payload =
+        Printf.sprintf {|{"sub":"%s","cognito:username":"collaborator"}|} user_uuid
+      in
+      set_id_token ("e30." ^ b64url_encode payload ^ ".sig");
+      let attribute db tx =
+        let report = Datascript.with_tx db tx in
+        let ops =
+          Worker_pipeline.add_created_by_ref_hook report.db_before report.db_after
+            report.tx_data report.tx_meta
+        in
+        Datascript.db_with ops report.db_after
+      in
+      let db =
+        attribute (Datascript.db conn)
+          [ Add (Entity_id child.id, "block/title", String "updated title") ]
+      in
+      check "existing title edit creates no user page"
+        (ent_by_block_uuid db user_uuid = None);
+      let block_uuid = fresh_uuid () in
+      let db =
+        attribute db
+          [ Add (Temp_id "first-attributed-block", "block/uuid", Uuid block_uuid) ]
+      in
+      let block = Option.get (ent_by_block_uuid db block_uuid) in
+      check "new block links to the new user page"
+        (Option.map ent_block_uuid (Ldb.ref_ent block "logseq.property/created-by-ref")
+         = Some user_uuid))
+
 let test_local_fallback_delete_preserves_moved_subtree () =
   let conn, _, parent, moved, left_behind, _ = setup_parent_child () in
   let grandchild_uuid = fresh_uuid () in
@@ -16472,6 +16504,9 @@ let () =
         ; Alcotest.test_case
             "apply-remote-txs-delete-parent-with-child-no-local" `Quick
             test_apply_remote_txs_delete_parent_with_child_no_local
+        ; Alcotest.test_case
+            "first-collaboration-attribution-requires-ref" `Quick
+            test_first_collaboration_attribution_requires_ref
         ; Alcotest.test_case
             "local-fallback-delete-preserves-moved-subtree" `Quick
             test_local_fallback_delete_preserves_moved_subtree

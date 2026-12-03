@@ -954,13 +954,13 @@ let add_created_by_ref_hook (db_before : db) (db_after : db)
               else None)
             tx_data
         in
-        (match created_by_ent with
-         | None ->
+        (match created_by_ent, adds with
+         | None, _ :: _ ->
              Block_map.to_tx_op db_after
                (("db/id", Ref_to (Temp_id "created-by-id"))
                 :: gen_created_by_block claims)
              :: adds
-         | Some _ -> adds)
+         | _ -> adds)
 
 (* ---------- revert-disallowed-changes ---------- *)
 
