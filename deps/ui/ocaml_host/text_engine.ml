@@ -504,10 +504,26 @@ let math_image_source store id =
 let inline_span_kind kind =
   kind = "extension:logseq-span" || kind = "extension:lui-dom-span"
 
+let inline_dom_container_kind kind =
+  let prefix = "extension:lui-dom-" in
+  let prefix_length = String.length prefix in
+  if String.length kind > prefix_length
+     && String.sub kind 0 prefix_length = prefix then
+    let tag = String.sub kind prefix_length (String.length kind - prefix_length) in
+    List.mem tag
+      [ "a"; "abbr"; "b"; "bdi"; "bdo"; "cite"; "code"; "data"; "del"
+      ; "dfn"; "em"; "i"; "ins"; "kbd"; "mark"; "q"; "rp"; "rt"; "ruby"
+      ; "s"; "samp"; "small"; "strong"; "sub"; "sup"; "time"; "u"; "var"
+      ; "wbr" ]
+  else false
+
+let inline_container_kind kind =
+  inline_span_kind kind || inline_dom_container_kind kind
+
 let rec contains_inline_math store id =
   match math_image_source store id with
   | Some (_, false) -> true
-  | _ when inline_span_kind (Lui_store.kind store id) ->
+  | _ when inline_container_kind (Lui_store.kind store id) ->
       List.exists (contains_inline_math store) (Lui_store.child_ids store id)
   | _ -> false
 
@@ -622,7 +638,8 @@ let flow_body t id =
       let content_start=Buffer.length buffer in
       if visible then begin
         if node<>id && (not (List.mem (Lui_store.kind store node)
-          ["text";"row";"column";"stack";"box";"link";"paragraph";"kbd";"extension:logseq-span";"extension:lui-dom-span"])
+          ["text";"row";"column";"stack";"box";"link";"paragraph";"kbd"]
+          || inline_container_kind (Lui_store.kind store node))
           || List.exists (fun key -> match num_prop store node key with
              | Some value -> value<>0. | None -> false) edge_keys) then supported:=false;
         let pad = match Lui_store.string_prop store node "style-class" with
