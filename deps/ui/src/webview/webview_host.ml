@@ -52,6 +52,19 @@ let bind_source id (source : Js.Json.t) =
 
 let unbind_source id = Hashtbl.remove source_slots id
 
+(* strict object identity without touching any property — a cross-origin
+   WindowProxy throws on any member access, so this must compile to a
+   bare === comparison *)
+let same_object : Js.Json.t -> Js.Json.t -> bool =
+  [%mel.raw "function (a, b) { return a === b; }"]
+
+let bound_source_matches id (source : Js.Json.t) =
+  match Hashtbl.find_opt source_slots id with
+  | None -> false
+  | Some slot ->
+      slot < Js.Array.length source_windows
+      && same_object (Js.Array.unsafe_get source_windows slot) source
+
 let envelope fields =
   Json.Object (("ns", Json.String "logseq-plugin") :: fields)
 
@@ -138,7 +151,7 @@ let serve instance ~id op payload =
    plugin id inside the envelope must match a registered instance — the
    source check on "ready" then pins the transport for all later
    traffic. *)
-let handle_incoming (data : Js.Json.t) =
+let handle_incoming (data : Js.Json.t) (source : Js.Json.t) =
   match Sdk_json.of_js data with
   | Json.Object fields -> (
       let get_string key =
@@ -153,6 +166,10 @@ let handle_incoming (data : Js.Json.t) =
           | Some plugin -> (
               match Hashtbl.find_opt instances plugin with
               | None -> ()
+              | Some instance when not (bound_source_matches plugin source) ->
+                  (* the envelope claims a plugin id but did not come from
+                     the frame that plugin bound on ready — drop it *)
+                  ignore instance
               | Some instance -> (
                   let number key =
                     match List.assoc_opt key fields with
@@ -236,7 +253,7 @@ let install_message_listener () =
   add_window_listener "message" (fun event ->
     let data = event_data event in
     if is_ready_envelope data then handle_ready data (event_source event)
-    else handle_incoming data)
+    else handle_incoming data (event_source event))
 
 (* ---------- asset services (web lightning-fs) ---------- *)
 
