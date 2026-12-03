@@ -141,23 +141,26 @@ let initials name =
   else if String.length s >= 2 then String.uppercase_ascii (String.sub s 0 2)
   else String.uppercase_ascii s
 
+(* cljs email-util defaults to masking unless the graph opts out. *)
+let mask_emails config =
+  Wire.get config "ui/mask-email?" <> Some (Wire.Bool false)
+
 (* cljs avatar.cljs user-avatar: rounded initials chip tinted by
    uuid-color (the app-region:no-drag attr has no component equivalent;
    avatars are text-only so far) *)
-let avatar_of (usig : Model.rtc_user Signal.signal) : t =
+let avatar_of ms (usig : Model.rtc_user Signal.signal) : t =
   let u = Signal.get usig in
-  Lui_elements.avatar ~key:u.ru_uuid ~width:20 ~height:20
+  Ui_parts.string_prop Lui_protocol.AccessibilityLabel
+    ~value:(reactive (fun (m : Model.t) (u : Model.rtc_user) ->
+      match u.ru_email with
+      | None -> ""
+      | Some email -> if mask_emails m.graph_config then Page_menu.mask_email email else email)
+      ms usig)
+    (Lui_elements.avatar ~key:u.ru_uuid ~width:20 ~height:20
      ~background:(uuid_color u.ru_uuid)
-    ~text:(reactive (fun u -> initials u.Model.ru_name) usig)
-    ~label:(Option.value u.ru_email ~default:"") []
+     ~text:(reactive (fun u -> initials u.Model.ru_name) usig) [])
 
 (* ---------- members panel (dialog body) ---------- *)
-
-(* cljs settings-rtc-members masks via :ui/mask-email? (default true) *)
-let mask_emails () =
-  match Wire.get (Runtime.model ()).Model.graph_config "ui/mask-email?" with
-  | Some (Wire.Bool false) -> false
-  | _ -> true
 
 let member_row ~manager ~uuid (m : member) ~refresh : t =
   row ~key:("mr-" ^ m.m_uuid) ~cross:`center ~gap:8
@@ -165,7 +168,7 @@ let member_row ~manager ~uuid (m : member) ~refresh : t =
     @ (match m.m_email with
        | Some e ->
            let shown =
-             if mask_emails () then Page_menu.mask_email e else e
+             if mask_emails (Runtime.model ()).Model.graph_config then Page_menu.mask_email e else e
            in
            [ text ~key:("mre-" ^ m.m_uuid) ~as_:`Small
                ~foreground:"var(--ls-secondary-text-color)"
@@ -340,6 +343,6 @@ let widget (ms : Model.t Signal.signal) : t =
                      model_sig)
                 ~key:(fun (u : Model.rtc_user) -> u.ru_uuid)
                 ~cmp:Stdlib.compare
-                ~mount:avatar_of
+                ~mount:(avatar_of ms)
             ])
      ]))
