@@ -1914,7 +1914,11 @@ and run_command st repo (cid : string) =
       st.svs.Svs.export_data "block" (List.nth_opt (target_uuids st) 0)
   | "misc/export-page-data" ->
       close st;
-      st.svs.Svs.export_data "page" (st.svs.Svs.route_page_uuid ())
+      let page_uuid =
+        if st.svs.Svs.route_is_block_zoom () then None
+        else st.svs.Svs.route_page_uuid ()
+      in
+      st.svs.Svs.export_data "page" page_uuid
   | "misc/export-graph-ontology-data" ->
       close st; st.svs.Svs.export_data "graph-ontology" None
   | "misc/import-edn-data" -> close st; st.svs.Svs.import_data ()
