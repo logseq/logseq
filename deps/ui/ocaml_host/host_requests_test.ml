@@ -14238,7 +14238,7 @@ let () = with_test_entry (fun () ->
     let app = Lui_app.create_with_extensions (A.backend surface (profile MacOS GenericHost)) registry
       {Model.initial with repo=Some "class-fixture";route=Model.Page "class-page";
         route_page=Some page} Update.apply
-      (fun _ model _ -> Page.blocks_area ~scope:"main" ~library:false ~puuid:"class-page" model) in
+      (fun _ model _ -> Page.page_view_ms model) in
     Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
       Runtime.read_model:=(fun () -> Lui_app.model app);
       Runtime.app_flush:=(fun () -> ignore (Lui_app.flush app));
