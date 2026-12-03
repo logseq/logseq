@@ -2431,19 +2431,32 @@ let handle_input store ~scale ~rect_of ~hit_path input =
         || Lui_store.string_prop store id "accessibility-identifier"
            = Some (Pdf.toolbar_action_identifier "settings")
       in
-      if not (List.exists in_panel path) then
-        ignore (current_viewer store (fun id attrs ->
-          if attrs.panel = "" then None else
-          let frame = rect_of id in
-          let is_trigger =
-            List.mem id path
-            && match hit_button (pdf_context scale frame) attrs frame dx dy with
-               | Some (name, _) -> is_panel_trigger name
-               | _ -> false
-          in
-          if not is_trigger then emit_fields id attrs "pdf-panel-outside" [];
-          Some ()));
-      match find_pdf x y with
+      let dismissed_settings_in_viewer =
+        if List.exists in_panel path then false
+        else
+          current_viewer store (fun id attrs ->
+            if attrs.panel = "" then None else
+            let in_viewer = List.mem id path in
+            let settings_open = attrs.panel = "settings" in
+            let frame = rect_of id in
+            let is_trigger =
+              in_viewer
+              && match hit_button (pdf_context scale frame) attrs frame dx dy with
+                 | Some ("settings", _) -> true
+                 | Some (name, _) -> not settings_open && is_panel_trigger name
+                 | _ -> false
+            in
+            if is_trigger then Some false
+            else begin
+              emit_fields id attrs "pdf-panel-outside" [];
+              Some (settings_open && in_viewer)
+            end)
+          |> Option.value ~default:false
+      in
+      (* A press that only dismisses Settings must not arm a PDF drag or
+         toolbar action for the matching release. *)
+      if dismissed_settings_in_viewer then true
+      else match find_pdf x y with
       | None -> false
       | Some id -> (
           match attrs_of store id with
