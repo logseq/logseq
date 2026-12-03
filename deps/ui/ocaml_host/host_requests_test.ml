@@ -2980,7 +2980,7 @@ let check_pdf_page_shortcuts () =
     let home = 74 and end_key = 77 in
     state.scroll_y <- 0.;
     let before_click = press arrow_down "ArrowDown" 0 in
-    ignore (Pdf.handle_pointer_press ~hit_path:(fun () -> [id]));
+    ignore (Pdf.handle_pointer_press ~focused:0 ~hit_path:(fun () -> [id]));
     state.scroll_y <- 0.;
     let clicked_arrow = press arrow_down "ArrowDown" 0 in
     let arrow_scroll = state.scroll_y in
@@ -2995,12 +2995,26 @@ let check_pdf_page_shortcuts () =
     let clicked_home = press home "Home" 0 in
     let at_top = state.anchor_page = 1 && state.scroll_y = 0.
       && state.scroll_page = Some 1 in
+    let space = 44 and shift = 0x0001 in
+    let button = 6 in
+    List.iter (Lui_store.apply_op store)
+      [CreateNode (button, Button); InsertChild (1, button, 3)];
+    Lui_window.Ui.set_focused ui store table;
+    ignore (Pdf.handle_pointer_press ~focused:table ~hit_path:(fun () -> [id]));
+    let clicked_space = press space " " 0 in
+    let space_scroll = state.scroll_y in
+    let clicked_shift_space = press space " " shift in
+    let shift_space_scroll = state.scroll_y in
+    Lui_window.Ui.set_focused ui store button;
+    let focused_space = press space " " 0 in
+    let focused_space_scroll = state.scroll_y in
+    Lui_window.Ui.set_focused ui store 0;
     state.drag <- Some Pdf.{ node = id; area = false; x0 = 0.; y0 = 0.; x1 = 0.; y1 = 0. };
     state.scroll_y <- 0.;
     let drag_arrow = press arrow_down "ArrowDown" 0 in
     let drag_scroll = state.scroll_y in
     state.drag <- None;
-    ignore (Pdf.handle_pointer_press ~hit_path:(fun () -> []));
+    ignore (Pdf.handle_pointer_press ~focused:0 ~hit_path:(fun () -> []));
     state.scroll_y <- 0.;
     let outside_arrow = press arrow_down "ArrowDown" 0 in
     let outside_scroll = state.scroll_y in
@@ -3033,6 +3047,10 @@ let check_pdf_page_shortcuts () =
       ; "A modal must prevent PDF page navigation behind it", under_dialog = no_page
       ; "PDF Home and End should scroll to the document boundaries and update the page",
         fst clicked_end && at_bottom && fst clicked_home && at_top
+      ; "Space should scroll the clicked PDF unless a different control gained focus",
+        fst clicked_space && Float.abs (space_scroll -. page_scroll) < 0.5
+        && fst clicked_shift_space && shift_space_scroll = 0.
+        && focused_space = no_page && focused_space_scroll = 0.
       ; "PDF keyboard scrolling should start only after clicking inside the viewer",
         before_click = no_page && outside_arrow = no_page
         && fst clicked_arrow && Float.abs (arrow_scroll -. 40.) < 0.5

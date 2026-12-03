@@ -91,7 +91,7 @@ type viewer_state = {
   mutable anchor_page : int;
   mutable scroll_x : float;
   mutable scroll_y : float;
-  mutable keyboard_scroll_armed : bool;
+  mutable keyboard_scroll_focus : int option;
   mutable drag : drag option;
   mutable menu : menu option;
   mutable selection : text_selection option;
@@ -271,7 +271,7 @@ let state_for id attrs =
         | exception _ -> attrs.page, None in
       let state =
         { anchor_page = min attrs.page page_count; scroll_x = 0.; scroll_y = 0.;
-          keyboard_scroll_armed = false;
+          keyboard_scroll_focus = None;
           drag = None; menu = None; selection = None; settings_open = false; key; page_count;
           document; shortcut_keys = Keymap_data.chord ();
           page_request = attrs.page_request; scroll_page = None; page_sizes = Hashtbl.create 16;
@@ -2482,14 +2482,20 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
       ((Lui_window.Input.Arrow_up | Lui_window.Input.Arrow_down
        | Lui_window.Input.Arrow_left | Lui_window.Input.Arrow_right
        | Lui_window.Input.Page_up | Lui_window.Input.Page_down
-       | Lui_window.Input.Home | Lui_window.Input.End) as key,
+       | Lui_window.Input.Home | Lui_window.Input.End | Lui_window.Input.Space) as key,
        mods, _)
-    when not (mods.ctrl || mods.alt || mods.meta || mods.shift) && not editable ->
+    when not (mods.ctrl || mods.alt || mods.meta) && not editable
+         && (not mods.shift || key = Lui_window.Input.Space) ->
       handle (fun id attrs ->
         let state = Hashtbl.find states id in
-        if not state.keyboard_scroll_armed then None
-        else if Option.is_some state.drag then Some ()
-        else begin
+        match state.keyboard_scroll_focus with
+        | None -> None
+        | Some focus_at_press
+          when key = Lui_window.Input.Space && focused <> 0 && focused <> focus_at_press ->
+            (* Space can activate a control that gained focus after the PDF click. *)
+            None
+        | Some _ when Option.is_some state.drag -> Some ()
+        | Some _ ->
           let frame = rect_of id in
           let geom = geometry (pdf_context scale frame) attrs frame in
           let line = 40. *. geom.device_scale in
@@ -2504,11 +2510,11 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
             | Lui_window.Input.Page_down -> 0., `By page
             | Lui_window.Input.Home -> 0., `Start
             | Lui_window.Input.End -> 0., `End
+            | Lui_window.Input.Space -> 0., `By (if mods.shift then -. page else page)
             | _ -> 0., `By 0.
           in
           scroll_document id attrs state geom ~dx vertical;
-          Some ()
-        end)
+          Some ())
   | Lui_window.Input.Key_down (Lui_window.Input.Escape, _, false) when in_panel ->
       handle (fun id attrs ->
         emit_fields id attrs "pdf-panel-escape" [];
@@ -2547,11 +2553,11 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
         | _ -> None)
   | _ -> false
 
-let handle_pointer_press ~hit_path =
+let handle_pointer_press ~focused ~hit_path =
   let path = hit_path () in
   let dismissed = ref false in
   Hashtbl.iter (fun id state ->
-    state.keyboard_scroll_armed <- List.mem id path;
+    state.keyboard_scroll_focus <- if List.mem id path then Some focused else None;
     if (Option.is_some state.menu || Option.is_some state.selection)
        && not (List.mem id path) then begin
       state.menu <- None;
