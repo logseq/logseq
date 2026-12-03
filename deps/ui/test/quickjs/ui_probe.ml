@@ -120,7 +120,7 @@ let run path =
 
   let navigated = ref [] in
   Plugin_broker.navigation_hook :=
-    (fun target ~in_sidebar -> navigated := (target, in_sidebar) :: !navigated);
+    Some (fun target ~in_sidebar -> navigated := (target, in_sidebar) :: !navigated);
   fire nav_slot Json.Null;
   check "journal navigation recorded"
     (List.mem (Plugin_protocol.Navigate_journal "2026-12-03", false) !navigated);

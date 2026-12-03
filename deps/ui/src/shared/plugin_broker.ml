@@ -63,7 +63,10 @@ let surface_change_hook = ref (fun () -> ())
    host router, so the host registers a handler here. The bool is true
    when the target should open in the right sidebar instead of the main
    view. *)
-let navigation_hook = ref (fun _target ~in_sidebar:_ -> ())
+(* None until the app shell installs its router integration; navigation
+   requests then fail closed with Unsupported instead of silently
+   resolving without effect. *)
+let navigation_hook = ref None
 let require_owner t session =
   if t.identity != session.broker.identity then invalid_arg "Foreign plugin session"
 
@@ -236,12 +239,18 @@ let service t invocation request =
                  (key, value) :: List.remove_assoc key session.settings_values;
                Ok Setting_updated
              end)
-  | Navigate target ->
-      !navigation_hook target ~in_sidebar:false;
-      Ui_task.resolve (Ok Navigation_accepted)
-  | Open_sidebar target ->
-      !navigation_hook target ~in_sidebar:true;
-      Ui_task.resolve (Ok Navigation_accepted)
+  | Navigate target -> (
+      match !navigation_hook with
+      | Some hook ->
+          hook target ~in_sidebar:false;
+          Ui_task.resolve (Ok Navigation_accepted)
+      | None -> Ui_task.resolve (Error Unsupported))
+  | Open_sidebar target -> (
+      match !navigation_hook with
+      | Some hook ->
+          hook target ~in_sidebar:true;
+          Ui_task.resolve (Ok Navigation_accepted)
+      | None -> Ui_task.resolve (Error Unsupported))
   | request ->
       match invocation.reads with
       | None -> Ui_task.resolve (Error Unsupported)

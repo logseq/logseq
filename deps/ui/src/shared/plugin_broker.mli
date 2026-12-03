@@ -67,7 +67,7 @@ val get_page_linked_references : t -> session -> invocation -> Plugin_protocol.i
 val accept_program : t -> session -> invocation -> Plugin_protocol.program ->
   (Plugin_protocol.program, Plugin_protocol.error) result
 val surface_change_hook : (unit -> unit) ref
-val navigation_hook : (Plugin_protocol.navigation_target -> in_sidebar:bool -> unit) ref
+val navigation_hook : (Plugin_protocol.navigation_target -> in_sidebar:bool -> unit) option ref
 val surfaces : t -> session -> (Plugin_protocol.surface_descriptor * Plugin_ui.node option) list
 val surface_tree : t -> session -> key:string -> Plugin_ui.node option
 val cancel : t -> invocation -> unit
