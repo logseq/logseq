@@ -266,6 +266,8 @@ text editing shortcuts back to that field.
 After clicking the PDF surface, Home and End scroll to the top or bottom of
 the document. The existing `pdf-scroll-page` event reports any change in the
 visible reading page.
+Space and Shift+Space scroll the PDF down or up by the same amount as
+PageDown or PageUp. A control that gains focus after the PDF click keeps Space.
 
 On macOS, a space in a PDF search query can match a line break within a page.
 For example, searching for `total due` highlights both words when one line
