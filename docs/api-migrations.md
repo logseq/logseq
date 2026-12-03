@@ -42,6 +42,11 @@ list is loading. For example, opening All Graphs with cached cloud rows
 keeps Refresh disabled until the automatic request finishes, including
 when the request fails.
 
+Confirming a cloud deletion or leaving a shared graph uses the same loading
+state. For example, Refresh stays disabled while the server processes the
+removal and becomes available again after the removal and any follow-up list
+request settle.
+
 The graph switcher uses the same loading state for the current account.
 Opening it while a cloud list request is pending shows its loading indicator
 and skips the redundant request. Refresh becomes available again when the

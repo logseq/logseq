@@ -146,6 +146,48 @@ let reconcile_remote_session () =
 
 let () = Rtc_flows.on_auth_changed := (fun () -> ignore (reconcile_remote_session ()))
 
+let with_remote_loading session ~on_error run =
+  let pending =
+    match !remote_requests with
+    | Some (_, pending) -> incr pending; pending
+    | None ->
+        let pending = ref 1 in
+        remote_requests := Some (session, pending);
+        set_remote_loading true;
+        pending
+  in
+  let request = try run () with error -> Js.Promise.reject error in
+  let finish () =
+    decr pending;
+    match !remote_requests with
+    | Some (_, current) when current == pending && !pending = 0 ->
+        remote_requests := None;
+        set_remote_loading false
+    | _ -> ()
+  in
+  let* outcome =
+    (let* value = request in Js.Promise.resolve (Ok value))
+    |> Js.Promise.catch (fun error -> Js.Promise.resolve (Error error))
+  in
+  finish ();
+  match outcome with
+  | Ok value -> Js.Promise.resolve value
+  | Error error -> on_error error
+
+let run_remote_removal ~remove ~on_result =
+  match reconcile_remote_session () with
+  | None -> Js.Promise.resolve ()
+  | Some session ->
+      let report removed =
+        if same_session session (reconcile_remote_session ()) then on_result removed
+        else Js.Promise.resolve ()
+      in
+      with_remote_loading session
+        ~on_error:(fun error ->
+          Ui_services.log_error ("Cloud graph removal failed", error);
+          report false)
+        (fun () -> let* removed = remove () in report removed)
+
 let set_remote_graphs graphs =
   remote_cache := Option.map (fun session -> session, graphs) (Rtc_flows.graph_session ());
   publish_remote_graphs ();
@@ -176,20 +218,12 @@ let list_remote_graphs () =
   | None -> Js.Promise.resolve []
   | Some session ->
     let session_current () = same_session session (reconcile_remote_session ()) in
-    let pending =
-      match !remote_requests with
-      | Some (_, pending) -> incr pending; pending
-      | None ->
-          let pending = ref 1 in
-          remote_requests := Some (session, pending);
-          set_remote_loading true;
-          pending
+    let on_error error =
+      Ui_services.log_error ("list-remote-graphs failed", error);
+      Js.Promise.resolve (if session_current () then remote_graphs () else [])
     in
-    let request =
-      try Rtc_ops.list_remote_graphs () with error -> Js.Promise.reject error
-    in
-    let* graphs =
-      (let* w = request in
+    with_remote_loading session ~on_error @@ fun () ->
+    let* w = Rtc_ops.list_remote_graphs () in
        if not (session_current ()) then Js.Promise.resolve [] else
        let entries =
          match w with
@@ -218,18 +252,7 @@ let list_remote_graphs () =
              | _ -> None)
            entries in
        set_remote_graphs graphs;
-       Js.Promise.resolve graphs)
-      |> Js.Promise.catch (fun error ->
-           Ui_services.log_error ("list-remote-graphs failed", error);
-           Js.Promise.resolve (if session_current () then remote_graphs () else []))
-    in
-    decr pending;
-    (match !remote_requests with
-     | Some (_, current) when current == pending && !pending = 0 ->
-         remote_requests := None;
-         set_remote_loading false
-     | _ -> ());
-    Js.Promise.resolve graphs
+       Js.Promise.resolve graphs
 
 let ensure_remote_graphs () =
   if Rtc_flows.logged_in () && Option.is_none (cached_remote_graphs ())
@@ -473,13 +496,15 @@ let ask_delete_remote ~name ~uuid ~refresh =
     ~title:(T.delete_remote_confirm name)
     ~desc:(T.t "graph/delete-warning")
     ~on_confirm:(fun () ->
-      ignore (let* deleted = delete_remote_http uuid in
-        if deleted then begin
-          if !Rtc_flows.db_rtc_uuid = Some uuid then Rtc_ops.stop ();
-          refresh ()
-        end
-        else Toast.error (T.t "graph/delete-remote-server-error");
-        Js.Promise.resolve ()))
+      ignore (run_remote_removal
+        ~remove:(fun () -> delete_remote_http uuid)
+        ~on_result:(fun deleted ->
+          if deleted then begin
+            if !Rtc_flows.db_rtc_uuid = Some uuid then Rtc_ops.stop ();
+            refresh ()
+          end
+          else Toast.error (T.t "graph/delete-remote-server-error");
+          Js.Promise.resolve ())))
     ()
 
 (* cljs sync.cljs <rtc-upload-graph!: sync-auth-state ->
