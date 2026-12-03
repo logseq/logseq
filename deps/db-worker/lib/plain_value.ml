@@ -14,6 +14,20 @@ let has_key k pairs = Option.is_some (map_get k pairs)
 
 let assoc k v pairs = (Wire.keyword k, v) :: List.remove_assoc (Wire.keyword k) pairs
 
+(* entity-plus/get-block-title: db-graph entities expose titles with
+   stored page id-refs rewritten recursively; raw-title remains stored. *)
+let display_title db (e : entity) fallback =
+  if Sqlite_util.db_based_graph db && not (Ldb.is_journal e) then
+    match Ldb.string_value e "block/title" with
+    | Some title ->
+        Db_content.recur_replace_uuid_in_block_title
+          ~replace_block_refs:false ~title e
+    | None ->
+        (match fallback with
+         | String s -> Some s
+         | _ -> Db_content.block_title e)
+  else Db_content.block_title e
+
 (* class-extends-summaries — ancestor class idents for renderer card
    detection (Card + structured children) *)
 let class_extends_summaries (e : entity) : Wire.t list =
@@ -77,8 +91,13 @@ let ref_value_summary db (eid : entity_id) : Wire.t =
       let m =
         match raw_title with
         | Some v ->
-            field "block/title" (Ds_wire.transit_of_value v)
-            :: assoc "block/raw-title" (Ds_wire.transit_of_value v) m
+            let display_title = display_title db e v in
+            let m =
+              match display_title with
+              | Some title -> assoc "block/title" (Wire.String title) m
+              | None -> m
+            in
+            field "block/raw-title" (Ds_wire.transit_of_value v) :: m
         | None -> m
       in
       let m =
@@ -405,7 +424,12 @@ let entity_forward_map ?(properties : attr list option)
   let m =
     match raw_title with
     | Some v ->
-        let m = assoc "block/title" (Ds_wire.transit_of_value v) m in
+        let display_title = display_title db e v in
+        let m =
+          match display_title with
+          | Some title -> assoc "block/title" (Wire.String title) m
+          | None -> m
+        in
         assoc "block/raw-title" (Ds_wire.transit_of_value v) m
     | None -> m
   in
