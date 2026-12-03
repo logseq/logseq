@@ -605,8 +605,8 @@ let invoke_chrome_toolbar ~id ~key =
   match Plugin_protocol.plugin_id id with
   | Error _ -> ()
   | Ok pid ->
-      let services, reads, _writes = Plugin_read_services.capture_editor ~id:pid in
-      ignore (invoke_chrome ~id ~key services reads)
+      let services, reads, writes = Plugin_read_services.capture_editor ~id:pid in
+      ignore (invoke_chrome ~writes ~id ~key services reads)
 
 let invoke_chrome_toolbar_click ~id ~key =
   toggle_popup id key;
