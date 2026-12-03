@@ -1532,10 +1532,15 @@ hover area independently of the 32px button. Current Chromium Web now
 matches the filter of both controls in classic and blue. Brightness is
 80% over the icon in light mode and outside the icon in dark mode.
 In classic dark at idle, the solid glyph pixels move from RGB
-(126, 126, 126) to (101, 101, 101), matching master. Signed Cocoa
-raster and Metal now resolve the same theme-dependent glyph colors
-using the 18px icon's own hover state. Previously the icon painted
-the button's hover color over the entire 32×32px hit area.
+(126, 126, 126) to (101, 101, 101) in Web, matching master.
+Signed Cocoa raster and Metal use the same theme-dependent feedback
+with separate hover states for the glyph and the button. In both
+dark palettes the native Close samples go from (126, 126, 126) to
+(101, 101, 101) at idle and from (250, 250, 250) to (200, 200, 200)
+at the button edge. In both light palettes direct icon hover goes
+from (15, 23, 42) to (12, 18, 34). All three samples match Chromium
+master. The sampled More center remains within five channel values
+of master across idle, edge, icon, and pressed states.
 More opens from the button edge, icon center, and keyboard in current
 Web. Escape dismisses the menu, and Close removes the panel.
 
