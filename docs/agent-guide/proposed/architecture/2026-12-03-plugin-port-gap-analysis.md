@@ -151,3 +151,31 @@ Host-side additions needed for full parity, in order:
 3. plugin event subscriptions (settings:changed, journal created,
    theme changed) — not yet in the protocol at all;
 4. vocabulary: emphasized/accent cell variant for today highlight.
+
+
+## Chrome wiring implementation plan (2026-12-03, pre-implementation)
+
+Protocol, broker storage and SDK registration for toolbar/shortcut
+contributions are done; `Plugin_broker.chrome_wired` stays false until
+the native shell consumes them. Wiring steps:
+
+1. Broker enumeration: add a session-list accessor (or fold into
+   `surface_change_hook` consumers) so the shell can collect
+   `chrome : t -> session -> chrome_descriptor list` across all live
+   sessions, re-collecting whenever the hook fires.
+2. Toolbar: render one icon button per toolbar contribution in the app
+   top bar (icon names validated lowercase-alnum-dash map onto the
+   existing `Icons` vocabulary; unknown icons fall back to a labeled
+   button). Press resolves `chrome_callback` and fires it through the
+   owning runner's event invocation — same path as editor commands.
+3. Shortcuts: register `binding` strings in the native keymap at
+   contribution time, scoped to the plugin; firing resolves the same
+   callback. Conflicts with existing keys lose (host wins) and the
+   registration is rejected at activation — the broker already rejects
+   duplicate keys within a session; cross-session/host collision
+   handling goes in the shell layer.
+4. Only then `chrome_wired := true`, so activations that register
+   chrome stop failing with Unsupported.
+5. Probe coverage: ui_probe already asserts registration plumbing with
+   the flag forced on; the shell path is verified on-device with the
+   journals-calendar today button + prev/next day hotkeys.
