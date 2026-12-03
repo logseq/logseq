@@ -56,8 +56,10 @@ current account.
 
 Owned and shared cloud graphs in All Graphs display and sort by the local
 last-opened date, local creation date, or the Sync server's creation date, in
-that order of precedence. For example, an undownloaded shared graph displays
-its cloud creation date and sorts newest first within Shared graphs.
+that order of precedence. When multiple cloud graphs share a name, only the
+row matching the local graph's remembered ID inherits its local date. For
+example, an undownloaded shared graph with the same name as a downloaded
+owned graph displays its own cloud creation date.
 
 ## All Graphs upload action availability
 

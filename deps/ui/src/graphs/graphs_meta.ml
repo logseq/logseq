@@ -46,7 +46,8 @@ let activity_dates () =
           | Some _ as last_seen -> last_seen
           | None -> timestamp "created-at"
         in
-        Hashtbl.add dates repo date
+        let uuid = Option.bind (Wire.map_get fields "graph-uuid") Wire.as_uuid in
+        Hashtbl.add dates repo (uuid, date)
     | _ -> ()) entries;
   dates
 

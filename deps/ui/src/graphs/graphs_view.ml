@@ -294,10 +294,16 @@ let remote_sections ms loading remote_sig =
       graphs_a = graphs_b && a.Model.repos = b.Model.repos && a.Model.repo = b.Model.repo)
     (fun graphs _ ->
     let local_dates = Graphs_meta.activity_dates () in
+    let duplicate_names = Hashtbl.create (List.length graphs) in
+    List.iter (fun (graph : Graphs_ops.remote_graph) ->
+      Hashtbl.replace duplicate_names graph.name
+        (Hashtbl.mem duplicate_names graph.name)) graphs;
     let dated = List.map (fun (graph : Graphs_ops.remote_graph) ->
       let repo = Graph.full_graph_name graph.name in
       let date = match Hashtbl.find_opt local_dates repo with
-        | Some (Some _ as date) -> date
+        | Some (uuid, (Some _ as date))
+          when not (Hashtbl.find duplicate_names graph.name) || uuid = Some graph.uuid ->
+            date
         | _ -> graph.created_at
       in
       graph, date) graphs
