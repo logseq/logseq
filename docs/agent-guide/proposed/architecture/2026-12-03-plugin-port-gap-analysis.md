@@ -1,0 +1,101 @@
+# Reference Plugin Port Gap Analysis
+
+## Problem
+
+The ADR commits to porting the top DB plugins to the portable runtime, but
+"port" here means reimplementation against the portable SDK — none of the
+top plugins can run as-is, because every one of them drives DOM iframes.
+Without a per-plugin gap analysis the porting work has no sequencing: each
+plugin needs host capabilities that may not exist yet, and the order in
+which those capabilities are built determines how many plugins unblock.
+
+## Proposal
+
+Record what each reference plugin actually uses, grouped into host
+capabilities, and port in an order that front-loads the capabilities
+shared by the most plugins. This document is the living queue; update it
+as capabilities land and as per-plugin analysis completes.
+
+### journals-calendar (269k downloads, #1) — analysis complete
+
+Source: xyhp915/logseq-journals-calendar @ master (Vue + v-calendar).
+
+API surface used:
+
+| capability | status in portable runtime |
+| --- | --- |
+| `DB.datascriptQuery` (journal-day range) | available |
+| `Editor.getPage` / `createPage` / `getCurrentPage` | available, but `createPage` rejects `journal: true` — journal creation semantics missing |
+| settings schema + `settings:changed` (10 keys incl. hotkeys, colors) | missing — the single most-used plugin API (99-102 of 149 DB plugins) |
+| toolbar `registerUIItem` with icon | missing — chrome contribution point |
+| `registerCommandShortcut` (3 hotkeys) | missing — keybinding contribution |
+| `App.getUserConfigs` (date format, language, theme mode) | missing — host preference projection |
+| `App.getCurrentGraph` / graph type detection | missing — graph info projection |
+| `App.pushState` page navigation | missing — navigation intent |
+| `Editor.openInRightSidebar` | missing — navigation intent |
+| theme mode / graph change / today-journal events | missing — app event subscriptions |
+| month calendar grid with per-day dots, today highlight, week numbers | missing — vocabulary widget (see below) |
+
+Key design finding: the calendar grid is not a custom visualization — it
+is a generic month-view date picker with markers. The right port is a
+semantic `calendar` vocabulary widget owned by the host (attributes:
+marked dates, today highlight, first-day-of-week, week numbers; events:
+`onSelect`, `onMoveMonth`), not a canvas surface. The canvas surface
+remains necessary for mark-map style mind maps but not for this plugin.
+
+### Capability build order (by share across the 149 scanned DB plugins)
+
+1. **settings** — schema declaration, typed storage, change events,
+   host-rendered settings UI (99-102 plugins; blocks every real port)
+2. **navigation intents** — `pushState`, open-in-right-sidebar,
+   journal creation semantics (needed by journals-calendar, tags,
+   agenda, almost every graph plugin)
+3. **host preference + graph info projections** — user configs, theme
+   mode, graph type (nearly universal)
+4. **chrome contributions** — toolbar items, command shortcuts,
+   command palette (62-64 plugins)
+5. **app event subscriptions** — graph change, theme change, route
+   change (the reactive lifeline of every dashboard-style plugin)
+6. **vocabulary widgets** — calendar first (journals-calendar), then
+   list/table selection models, then the canvas drawing surface
+   (mark-map, heatmaps)
+
+### Top-10 port queue (DB plugins by downloads)
+
+1. logseq-journals-calendar (269582) — analysis above
+2. logseq-tabs (211249) — host-chrome modification, out of portable
+   scope by design; candidate for a dedicated host tab-extension point
+   or explicit non-support
+3. logseq-mark-map (126558) — needs canvas surface
+4. logseq-tags (124850)
+5. logseq-pdf-export-plugin (106695) — needs document export surface;
+   possibly a host feature rather than a plugin
+6. logseq-plugin-gpt3-openai (84893) — needs network access capability
+   (fetch through host with per-plugin consent)
+7. logseq-link-preview (60107) — needs network + hover overlay surface
+8. logseq-kanban-plugin (59129) — needs list/board vocabulary widgets
+   with drag-drop semantics
+
+(themes port separately: night-owl, transparent, iawriter — all tiny,
+pure token mappings once the semantic theme format exists)
+
+## Alternatives considered
+
+### Canvas-first instead of semantic widgets
+
+Giving plugins a drawing surface first would unblock more plugins per
+host feature, at the cost of every plugin reimplementing focus,
+accessibility, localization, and platform look — the exact failure mode
+(the SDK producing ugly, buggy UI by default) this system is supposed to
+eliminate. Semantic widgets first; canvas only for genuinely custom
+visualizations.
+
+## Acceptance criteria
+
+- Every ported reference plugin lists the capabilities it consumed here,
+  and every capability built is justified by at least one queued plugin.
+
+## Risks
+
+- The download ranking is a snapshot; re-scan if the queue is revisited
+  after a long pause.
