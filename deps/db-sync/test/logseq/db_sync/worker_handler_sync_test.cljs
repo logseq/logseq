@@ -1756,29 +1756,46 @@
               self #js {:sql sql :conn conn :schema-ready true
                         :env #js {"DB_SYNC_SNAPSHOT_STREAM_GZIP" "false"}}
               block-id (random-uuid)
-              entry {:tx-id (random-uuid) :outliner-op :save-block
-                     :tx (protocol/tx->transit [{:block/uuid block-id :block/title "Snapshot content"}])}
-              accepted (with-redefs [ws/broadcast! (fn [& _] nil)]
-                         (sync-handler/handle-tx-batch! self nil [entry] 0))
+              apply! (fn [t title]
+                       (apply-batch-with-t!
+                        self t [{:tx-id (random-uuid) :outliner-op :save-block
+                                 :tx (protocol/tx->transit [{:block/uuid block-id :block/title title}])}]))
+              accepted (apply! 0 "Before download")
               {:keys [request]} (request-url)]
-          (-> (p/let [legacy-pull (sync-handler/handle-http self (js/Request. "http://localhost/sync/graph-1/pull?since=0"))
-                      legacy-body (json-body legacy-pull)
-                      response (sync-handler/handle-http self request)
-                      body (json-body response)
-                      snapshot-response (sync-handler/handle-http self (js/Request. (:url body)))
-                      payload (.arrayBuffer snapshot-response)
-                      rows (snapshot/finalize-framed-buffer (js/Uint8Array. payload))]
-                (is (= 200 (.-status response)))
-                (is (= 1 (:t accepted) (:t body)))
-                (is (= 1 (:t legacy-body)))
-                (is (= "stream/graph-1.snapshot" (:key body)))
-                (is (= 200 (.-status snapshot-response)))
-                (is (empty? (:txs (sync-handler/pull-response self (:t body))))
-                    "A new download starts after the snapshot's journal position")
-                (is (= (#'sync-handler/fetch-snapshot-kvs-rows sql -1 10000) rows))
-                (is (= "Snapshot content" (:block/title (d/entity @conn [:block/uuid block-id])))))
-              (p/catch (fn [error] (is false (str error))))
-              (p/finally done)))))))
+          (p/with-redefs [sync-handler/snapshot-download-batch-size 1
+                          sync-handler/kvs-collection-interval 1]
+            (-> (p/let [response (sync-handler/handle-http self request)
+                        body (json-body response)
+                        at-stream-start (apply! 1 "Snapshot content")
+                        snapshot-response (sync-handler/handle-http self (js/Request. (:url body)))
+                        headers (.-headers snapshot-response)
+                        snapshot-t (js/Number (.get headers "x-snapshot-t"))
+                        newer (apply! 2 "After stream started")
+                        payload (.arrayBuffer snapshot-response)
+                        rows (snapshot/finalize-framed-buffer (js/Uint8Array. payload))
+                        followup (sync-handler/handle-http self (js/Request. (:url body)))
+                        _ (.arrayBuffer followup)
+                        count-after-readers (-> (common/sql-exec sql "select count(*) as n from kvs")
+                                                common/get-sql-rows first .-n)]
+                  (is (= 200 (.-status response) (.-status snapshot-response)))
+                  (is (= 1 (:t accepted) (:t body)))
+                  (is (= "stream/graph-1.snapshot" (:key body)))
+                  (is (= 2 (:t at-stream-start) snapshot-t))
+                  (is (= 3 (:t newer)))
+                  (is (= (count rows) (js/Number (.get headers "x-snapshot-row-count"))))
+                  (is (= 1 (count (:txs (sync-handler/pull-response self snapshot-t)))))
+                  (is (= "After stream started" (:block/title (d/entity @conn [:block/uuid block-id]))))
+                  (is (= count-after-readers
+                         (js/Number (.get (.-headers followup) "x-snapshot-row-count"))))
+                  (with-memory-sql
+                    (fn [downloaded-sql]
+                      (storage/init-schema! downloaded-sql)
+                      (#'sync-handler/import-snapshot-rows! downloaded-sql "kvs" rows)
+                      (is (= "Snapshot content"
+                             (:block/title
+                              (d/entity @(storage/open-conn downloaded-sql) [:block/uuid block-id])))))))
+                (p/catch (fn [error] (is false (str error))))
+                (p/finally done))))))))
 
 (deftest snapshot-download-uses-gzip-encoding-when-compression-supported-test
   (async done
@@ -1857,9 +1874,9 @@
            (aset js/globalThis
                  "CompressionStream"
                  (passthrough-compression-stream-constructor))
-           (-> (p/with-redefs [sync-handler/fetch-snapshot-kvs-rows (fn [_sql last-addr _limit]
-                                                                      (if (neg? last-addr) rows []))
-                               sync-handler/snapshot-row-count (fn [_sql] (count rows))]
+           (-> (p/with-redefs [storage/snapshot-index (fn [_sql]
+                                                       {:metadata-rows [(first rows)] :node-addresses [2]})
+                               storage/snapshot-node-rows (fn [_sql _addresses] [(second rows)])]
                  (p/let [resp (sync-handler/handle-http self request)
                          encoding (.get (.-headers resp) "content-encoding")
                          content-type (.get (.-headers resp) "content-type")
@@ -1898,9 +1915,9 @@
                          :schema-ready true
                          :sql sql}
                {:keys [request]} (request-url "/sync/graph-1/snapshot/stream?graph-id=graph-1")]
-           (-> (p/with-redefs [sync-handler/fetch-snapshot-kvs-rows (fn [_sql last-addr _limit]
-                                                                      (if (neg? last-addr) rows []))
-                               sync-handler/snapshot-row-count (fn [_sql] (count rows))]
+           (-> (p/with-redefs [storage/snapshot-index (fn [_sql]
+                                                       {:metadata-rows [(first rows)] :node-addresses [2]})
+                               storage/snapshot-node-rows (fn [_sql _addresses] [(second rows)])]
                  (p/let [resp (sync-handler/handle-http self request)
                          encoding (.get (.-headers resp) "content-encoding")
                          content-type (.get (.-headers resp) "content-type")
