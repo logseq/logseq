@@ -111,6 +111,9 @@ let start ~linux =
       (* Disconnected clients can race writes. This applies only to test runs. *)
       Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
       at_exit cleanup;
+      (* Descendant windows keep the isolated profile and leave the
+         control socket with the explicitly enabled host. *)
+      Unix.unsetenv "LOGSEQ_NATIVE_TEST_DIR";
       Some { listener; client = None; input = Bytes.create 4096 }
 
 let close server client =
