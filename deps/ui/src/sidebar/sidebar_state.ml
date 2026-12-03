@@ -1234,7 +1234,7 @@ let favorite_drop_at st ~source x y =
   let next =
     match target with
     | Some target when target = source ->
-        { current with drop_hit = Some target; drop_target = None }
+        { current with drop_hit = Some target }
     | Some target ->
         if current.drop_placement = Some target then
           { current with drop_hit = Some target; drop_target = Some target }
