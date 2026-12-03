@@ -306,7 +306,7 @@ let unload_command_plugin plugin =
    while typing, but plugins only need an advisory edge to re-query. *)
 let last_graph_fire = ref 0.
 
-let fire_event kind args =
+let fire_event ?only kind args =
   let throttle = kind = Plugin_protocol.Event_graph_changed in
   let now = Unix.gettimeofday () in
   if throttle && now -. !last_graph_fire < 0.3 then ()
@@ -319,7 +319,8 @@ let fire_event kind args =
        there *)
     ignore (Host.set_timeout (fun () ->
       Plugin_runner.iter_instances (fun id runner ->
-        if Plugin_runner.current runner then
+        let targeted = match only with None -> true | Some keep -> id = keep in
+        if targeted && Plugin_runner.current runner then
           match Plugin_protocol.plugin_id id with
           | Error _ -> ()
           | Ok pid ->
@@ -334,8 +335,9 @@ let fire_theme_mode_changed mode =
 let fire_graph_changed () =
   fire_event Plugin_protocol.Event_graph_changed (Json.Object [])
 
-let fire_settings_changed () =
-  fire_event Plugin_protocol.Event_settings_changed (Json.Object [])
+let fire_settings_changed plugin =
+  fire_event ~only:(Plugin_protocol.plugin_id_value plugin)
+    Plugin_protocol.Event_settings_changed (Json.Object [])
 
 let () = Plugin_broker.settings_event_hook := fire_settings_changed
 let () = Runtime.graph_changed_hook := fire_graph_changed

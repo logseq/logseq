@@ -9,7 +9,7 @@ type t = {
   mutable busy : bool;
   mutable closed : bool;
   mutable queued_events :
-    (int * Json.t * Plugin_broker.services * Plugin_broker.read_services
+    (int * Json.t * Plugin_broker.write_services option * Plugin_broker.services * Plugin_broker.read_services
      * ((program, error) result -> unit)) list;
 }
 
@@ -161,7 +161,7 @@ let invoke_event ?writes runner ~slot ~args services reads =
        keep their order behind advisory change events *)
     Ui_task.create (fun ~resolve ~reject:_ ->
       runner.queued_events <-
-        runner.queued_events @ [slot, args, services, reads, resolve])
+        runner.queued_events @ [slot, args, writes, services, reads, resolve])
   else invoke_event_now ?writes runner ~slot ~args services reads
 
 let fire_event runner kind ~args services reads =
@@ -185,16 +185,23 @@ let fire_event runner kind ~args services reads =
    flushes the next *)
 let () =
   flush_queued_ref := fun runner ->
-    match runner.queued_events with
+    (* several flush timers can be pending at once (completion plus the
+       pre-perform error reflush); without the busy guard a second flush
+       would overlap the invocation the first one started and QuickJS
+       rejects the reentry, killing the plugin. A skipped flush is never
+       stranded: the in-flight invocation's completion schedules the
+       next one *)
+    if runner.busy then ()
+    else match runner.queued_events with
     | [] -> ()
-    | (slot, args, services, reads, resolve) :: rest ->
+    | (slot, args, writes, services, reads, resolve) :: rest ->
         runner.queued_events <- rest;
         if not (current runner) then resolve (Error Cancelled)
         else
           (* direct path: the queue check in invoke_event would append
              the entry straight back whenever anything else is queued,
              rotating the queue forever without executing anything *)
-          ignore (Ui_task.bind (invoke_event_now runner ~slot ~args services reads)
+          ignore (Ui_task.bind (invoke_event_now ?writes runner ~slot ~args services reads)
             (fun result ->
               resolve result;
               (* an invocation rejected before performing (stale slot)

@@ -68,9 +68,11 @@ let surface_change_hook = ref (fun () -> ())
 (* None until the app shell installs its router integration; navigation
    requests then fail closed with Unsupported instead of silently
    resolving without effect. *)
-(* fires after a plugin writes one of its own settings — the host
-   wires it to the settings-changed event fan-out *)
-let settings_event_hook : (unit -> unit) ref = ref (fun () -> ())
+(* fires after a plugin writes one of its own settings, carrying the
+   writer's identity — the host wires it to the settings-changed event
+   fan-out, which must reach only that plugin: other plugins' settings
+   did not change *)
+let settings_event_hook : (plugin_id -> unit) ref = ref (fun _ -> ())
 
 let navigation_hook = ref None
 
@@ -299,7 +301,7 @@ let service t invocation request =
              else begin
                session.settings_values <-
                  (key, value) :: List.remove_assoc key session.settings_values;
-               !settings_event_hook ();
+               !settings_event_hook session.plugin;
                Ok Setting_updated
              end)
   | Navigate target -> (
