@@ -530,7 +530,12 @@ let new_property_btn (ctx : V.ctx) ~for_class ~owner_title : t =
   row ~gap:0 ~style_class:"ls-new-property"
     ~margin_top:(if for_class then 0 else 8)
     [ (Lui_elements.custom (fun context parent ->
-        Lui_elements.mount context ?parent (Properties_dialog.trigger ~key:(Printf.sprintf "new-property-%d" (Option.get parent))
+        (* The trigger key is the popover's identity. Deriving it from
+           the host node id makes every async panel refresh look like a
+           different trigger and tears down a just-opened picker before
+           it can paint. *)
+        let trigger_key = "new-property-" ^ ctx.owner_key in
+        Lui_elements.mount context ?parent (Properties_dialog.trigger ~key:trigger_key
           ~remove:false
           ~target:(fun () -> Some
             { Properties_dialog.uuid = ctx.block_uuid
@@ -1050,7 +1055,7 @@ let bidi_area (p : Model.page) : t =
    property" button (no .ls-properties-area) *)
 let compact_page_area ~tag_dialog ~scope ~uuid ~db_id ~title ~is_tag : t =
  Lui_elements.scoped (fun context ->
-  let key = (if tag_dialog then "tag-dialog:" else "sb:") ^ uuid in
+  let key = (if tag_dialog then "tag-dialog:" else "sb:") ^ scope ^ ":" ^ uuid in
   let st =
     S.area_state context ~key ~fetch:(fun publish ->
         let* wire =

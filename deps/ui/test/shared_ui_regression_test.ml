@@ -1337,7 +1337,8 @@ let mounted_property_value_refresh ~profile =
           publish {Properties_state.empty_area_data with rows= !source};
           Js.Promise.resolve ())
       in
-      states := List.map subscribe [Properties_area.block_key owner; Properties_area.page_key owner];
+      states := List.map subscribe [Properties_area.block_key owner; Properties_area.page_key owner;
+        "sb:sidebar-page-x:" ^ owner];
       Lui_elements.column []) () in
   let titles () =
     List.map (fun state ->
@@ -1353,14 +1354,14 @@ let mounted_property_value_refresh ~profile =
     ignore (Lui_app.dispose session.S.app)) (fun () ->
     Stub_dom.set_field window "setTimeout" (fun callback _ ->
       Queue.add callback timers; Queue.length timers);
-    check "Mounted property areas show the prior value" (titles () = [["Prior value"]; ["Prior value"]]);
+    check "Mounted property areas show the prior value" (titles () = [["Prior value"]; ["Prior value"]; ["Prior value"]]);
     source := rows "Committed value";
     let changed uuid = [Wire.Array [Wire.kw "entity"; Wire.Uuid uuid]] in
     Properties_state.refresh_affected (changed "00000000-0000-4000-8000-000000000034");
     Properties_state.refresh_affected (changed value_uuid);
     while not (Queue.is_empty timers) do Queue.take timers () done;
     check "Mounted property areas refresh when a displayed value block changes"
-      (titles () = [["Committed value"]; ["Committed value"]]))
+      (titles () = [["Committed value"]; ["Committed value"]; ["Committed value"]]))
 
 let bottom_pills ~profile =
   let previous_flush = !Runtime.app_flush in
@@ -2229,21 +2230,31 @@ let run_views ~registry ~profile ~finish =
   Runtime.worker := Some {Worker_client.invoke_fn=(fun _ _ ->
     Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()));
     on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
-  let property_ctx : Properties_value.ctx =
-    {owner_key="inline-property";block_uuid="inline-property-owner";block_id=Some 123;refresh=(fun () -> ());
+  let property_ctx index : Properties_value.ctx =
+    {owner_key=Printf.sprintf "inline-property-%d" index;
+     block_uuid="inline-property-owner";block_id=Some 123;refresh=(fun () -> ());
      jump_owner=Jump_state.owner ~scope:"main" ~container:"inline-property-owner";
      is_page=true;class_schema=false} in
+  let window : Js.Json.t = Stub_dom.get_field Stub_dom.global "window" in
+  let previous_timeout : Js.Json.t = Stub_dom.get_field window "setTimeout" in
+  let pending_timers = ref [] in
+  Stub_dom.set_field window "setTimeout" (fun f _ ->
+    pending_timers := f :: !pending_timers;
+    List.length !pending_timers);
   let inline_properties = mount (fun _ -> Lui_elements.column
-    [Properties_area.new_property_btn property_ctx ~for_class:false ~owner_title:"Owner";
-     Properties_area.new_property_btn property_ctx ~for_class:true ~owner_title:"Owner";
-     Properties_area.new_property_btn property_ctx ~for_class:false ~owner_title:"Owner"]) in
+    [Lui_elements.column
+       [Properties_area.new_property_btn (property_ctx 0) ~for_class:false ~owner_title:"Owner";
+        Properties_area.new_property_btn (property_ctx 1) ~for_class:true ~owner_title:"Owner";
+        Properties_area.new_property_btn (property_ctx 2) ~for_class:false ~owner_title:"Owner"];
+     Properties_dialog.view]) in
   let restore_inline () =
-    ignore (Lui_app.dispose inline_properties.S.app);
     Properties_dialog.current:=previous_property;
     Properties_dialog.current_sig:=previous_property_signal;
-    Runtime.worker:=previous_worker in
+    Runtime.worker:=previous_worker;
+    Stub_dom.set_field window "setTimeout" previous_timeout in
   (let buttons = List.filter (fun n -> n.M.kind="button") (nodes inline_properties) in
     let popups () = List.filter (fun n -> n.M.kind="popover") (nodes inline_properties) in
+    let trigger_key index = Printf.sprintf "new-property-inline-property-%d" index in
     List.iteri (fun index button ->
       S.press inline_properties button.M.id;
       check "inline Add property uses its known owner without a worker round trip"
@@ -2253,18 +2264,25 @@ let run_views ~registry ~profile ~finish =
          | None -> false);
       check "inline Add property opens exactly one anchored popup" (List.length (popups ())=1);
       check "inline Add property popup belongs to the clicked occurrence"
-        (match popups () with [popup] -> popup.M.parent=button.M.parent | _ -> false);
+        (match popups () with
+         | [popup] -> M.string_prop popup "anchor-target"=Some (trigger_key index)
+         | _ -> false);
       S.press inline_properties button.M.id;
       check "pressing the same Add property button closes its workflow"
         (not (Properties_dialog.is_open ()) && popups ()=[])) buttons;
     S.press inline_properties (List.nth buttons 0).M.id;
     S.press inline_properties (List.nth buttons 2).M.id;
     check "another occurrence of the same block replaces the popup owner"
-      (match popups () with [popup] -> popup.M.parent=(List.nth buttons 2).M.parent | _ -> false);
+      (match popups () with
+       | [popup] -> M.string_prop popup "anchor-target"=Some (trigger_key 2)
+       | _ -> false);
     (match popups () with [popup] -> S.dismiss inline_properties popup.M.id | _ -> ());
     check "dismissing the inline popup closes its workflow" (not (Properties_dialog.is_open ()));
     S.press inline_properties (List.hd buttons).M.id;
     ignore (Lui_app.dispose inline_properties.S.app);
+    let ready = List.rev !pending_timers in
+    pending_timers := [];
+    List.iter (fun f -> f ()) ready;
     check "disposing an inline Add property owner closes its workflow" (not (Properties_dialog.is_open ())));
   restore_inline ();
   let previous_stack = !Views_popup.stack_st in
