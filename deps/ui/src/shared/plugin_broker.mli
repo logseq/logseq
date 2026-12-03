@@ -71,6 +71,7 @@ val accept_program : t -> session -> invocation -> Plugin_protocol.program ->
 val surface_change_hook : (unit -> unit) ref
 val navigation_hook : (Plugin_protocol.navigation_target -> in_sidebar:bool -> unit) option ref
 val host_info_hook : (unit -> Json.t) option ref
+val chrome_wired : bool ref
 val surfaces : t -> session -> (Plugin_protocol.surface_descriptor * Plugin_ui.node option) list
 val surface_tree : t -> session -> key:string -> Plugin_ui.node option
 val cancel : t -> invocation -> unit

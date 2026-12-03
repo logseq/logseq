@@ -73,6 +73,11 @@ let navigation_hook = ref None
    allowed to see. The shell installs this with its live state; requests
    fail closed with Unsupported before that. *)
 let host_info_hook = ref None
+
+(* Set by the shell once it actually renders/consumes chrome
+   contributions. Registration fails closed with Unsupported before
+   that — a successful registration must never be a silent dead end. *)
+let chrome_wired = ref false
 let require_owner t session =
   if t.identity != session.broker.identity then invalid_arg "Foreign plugin session"
 
@@ -202,6 +207,7 @@ let service t invocation request =
       let session = invocation.session in
       let result =
         if not session.registering then Error Unsupported
+        else if not !chrome_wired then Error Unsupported
         else if List.exists (fun (existing, _) -> chrome_key existing = chrome_key descriptor)
                   session.chrome then Error Invalid_request
         else if List.length session.chrome >= max_calls then Error Resource_limit

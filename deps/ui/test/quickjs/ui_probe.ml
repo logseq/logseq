@@ -75,6 +75,7 @@ let run path =
   let id = success (plugin_id "ui-probe") in
   let source = source path in
   let grants = [Editor_read; Editor_command; Graph_read] in
+  Plugin_broker.chrome_wired := true;
   let runner = task (Plugin_host.load_command_plugin ~id ~grants ~source) |> success in
 
   let surfaces = Plugin_host.portable_surfaces () in
