@@ -396,10 +396,20 @@ let seed_initial_data () : Block_map.t list =
      @ build_favorites_page ()
      @ build_recycle_page ())
 
-(* db-migrate/ensure-built-in-data-exists! *)
-let ensure_built_in_data_exists (conn : conn) : tx_report option =
+let repair_built_in_data ~preserved_properties (conn : conn) : tx_report option =
   let db = Conn.db conn in
   let uuids : (string, string) Hashtbl.t = Hashtbl.create 7 in
+  (* Skip seed writes for properties already present before their upgrade,
+     including UUID-only seed maps. Remap references to their stored UUID. *)
+  let preserved_uuids = Hashtbl.create 7 in
+  List.iter
+    (fun (ident, existing) ->
+      let seed_uuid = Common_uuid.gen_uuid "db-ident-block-uuid" ident in
+      Hashtbl.replace preserved_uuids seed_uuid ();
+      match Ldb.value existing "block/uuid" with
+      | Some (Uuid uuid) -> Hashtbl.replace uuids seed_uuid uuid
+      | _ -> ())
+    preserved_properties;
   let ent_to_map (e : entity) : (attr * value) list =
     List.of_seq (datoms db Eavt ~e:e.id ())
     |> List.fold_left
@@ -500,6 +510,9 @@ let ensure_built_in_data_exists (conn : conn) : tx_report option =
   in
   let data =
     seed_initial_data ()
+    |> List.filter (fun m ->
+           not (Option.exists (Hashtbl.mem preserved_uuids)
+                  (Block_map.uuid_attr m "block/uuid")))
     |> List.filter_map keep_item
     |> List.map
          (fun (m : Block_map.t) ->
@@ -562,6 +575,9 @@ let ensure_built_in_data_exists (conn : conn) : tx_report option =
          conn
          (List.map (Sqlite_create_graph.entity_tx db) data')) )
 
+(* db-migrate/ensure-built-in-data-exists! *)
+let ensure_built_in_data_exists conn = repair_built_in_data ~preserved_properties:[] conn
+
 (* db-migrate/upgrade-version! *)
 let upgrade_version (conn : conn) (version : string) (update : update_spec) :
     tx_report option =
@@ -569,11 +585,14 @@ let upgrade_version (conn : conn) (version : string) (update : update_spec) :
   let db = Conn.db conn in
   let new_properties =
     Builtin_data.built_in_properties
-    (* cljs asserts on an existing property but the asserted string is
-       always truthy, so nothing is ever removed — all selected
-       properties are rebuilt regardless. *)
     |> List.filter (fun (b : Builtin_data.builtin_property) ->
-           List.mem b.Builtin_data.ident update.u_properties)
+           let ident = b.Builtin_data.ident in
+           List.mem ident update.u_properties
+           && (match Ldb.ent_of_ref db (Ident ident) with
+               | None -> true
+               | Some _ ->
+                   Worker_log.warn "db-migrate/property-already-exists" [ "property", ident ];
+                   false))
     |> Sqlite_create_graph.build_properties
     |> List.map (fun m ->
            wire_map (Sqlite_create_graph.mark_block_as_built_in m))
@@ -703,10 +722,16 @@ let migrate ?(target_version = Db_schema.version) (conn : conn) :
        @'s right operand first, so the call must be sequenced explicitly
        (cljs runs it after the upgrade doseq). *)
     try
+      let preserved_properties =
+        List.concat_map (fun (_, update) -> update.u_properties) updates
+        |> List.sort_uniq String.compare
+        |> List.filter_map (fun ident ->
+               Option.map (fun existing -> ident, existing) (Ldb.ent_of_ref db (Ident ident)))
+      in
       let reports =
         List.map (fun (v_str, u) -> upgrade_version conn v_str u) updates
       in
-      let reports = reports @ [ ensure_built_in_data_exists conn ] in
+      let reports = reports @ [ repair_built_in_data ~preserved_properties conn ] in
       Some
         { from_version = version_in_db
         ; to_version = target_version

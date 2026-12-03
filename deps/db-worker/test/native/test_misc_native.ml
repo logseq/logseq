@@ -682,6 +682,27 @@ let test_migrate_65_30_adds_assignee_property () =
   | Some r -> check "65-30: upgrade ran" (r.upgrade_reports <> [])
   | None -> check "65-30: upgrade ran" false
 
+let test_migrate_65_30_preserves_existing_assignee_property () =
+  let conn = Db_test_util.create_conn_bare () in
+  ignore (Datascript.transact_conn_string conn
+    "[[:db/add \"v\" :db/ident :logseq.kv/schema-version]
+      [:db/add \"v\" :kv/value {:major 65 :minor 29}]
+      {:db/ident :logseq.property/assignee
+       :block/uuid #uuid \"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\"
+       :block/title \"Custom assignee title\"
+       :block/created-at 1234567890
+       :block/order \"zzzz\"}]");
+  let get_property () = Option.get (entity (db_of conn) (Ident "logseq.property/assignee")) in
+  let before = get_property () in
+  let target_version = { Db_schema.sv_major = 65; sv_minor = Some 30 } in
+  check "upgrade runs" (Db_migrate.migrate ~target_version conn <> None);
+  check "schema advances" (kv_version (db_of conn) "logseq.kv/schema-version" = Some (65, 30));
+  let after = get_property () in
+  check "property entity is preserved" (after.id = before.id);
+  List.iter (fun attr -> check (attr ^ " is preserved") (Ldb.value after attr = Ldb.value before attr))
+    [ "block/uuid"; "block/title"; "block/created-at"; "block/order" ];
+  check "upgrade rerun is a no-op" (Db_migrate.migrate ~target_version conn = None)
+
 let test_migrate_65_31_adds_agent_session_id_property () =
   let conn = Db_test_util.create_conn_bare () in
   ignore
@@ -959,6 +980,8 @@ let migrate_cases : unit Alcotest.test_case list =
       test_migrate_65_27_with_missing_comments_built_ins_does_not_crash
   ; Alcotest.test_case "migrate-65-30-adds-assignee-property" `Quick
       test_migrate_65_30_adds_assignee_property
+  ; Alcotest.test_case "migrate-65-30-preserves-existing-assignee-property" `Quick
+      test_migrate_65_30_preserves_existing_assignee_property
   ; Alcotest.test_case "migrate-65-31-adds-agent-session-id-property"
       `Quick test_migrate_65_31_adds_agent_session_id_property
   ; Alcotest.test_case
