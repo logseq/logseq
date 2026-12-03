@@ -15760,7 +15760,7 @@ let () =
     let tree = Codemirror_ml_language.Language.syntax_tree state in
     let colors = Highlight.spans tree source
       |> Array.to_list
-      |> List.filter_map (fun (span : Highlight.span) ->
+      |> List.filter_map (fun (span : Native_code_backend.highlight_span) ->
           if span.style = "atom" then
             Some (span.first, String.sub source span.first (span.last - span.first))
           else None) in
@@ -15789,7 +15789,7 @@ let () =
     let tree = Codemirror_ml_language.Language.syntax_tree state in
     let styles = Highlight.spans tree source
       |> Array.to_list
-      |> List.filter_map (fun (span : Highlight.span) ->
+      |> List.filter_map (fun (span : Native_code_backend.highlight_span) ->
           let token = String.sub source span.first (span.last - span.first) in
           if List.mem_assoc token expected || span.style = "variable-2" then
             Some (token, span.style)
@@ -15819,7 +15819,7 @@ identity(Id) -> {Id, "-spec", ?MODULE}.|} in
     let tree = Codemirror_ml_language.Language.syntax_tree state in
     let styles = Highlight.spans tree source
       |> Array.to_list
-      |> List.filter_map (fun (span : Highlight.span) ->
+      |> List.filter_map (fun (span : Native_code_backend.highlight_span) ->
           let token = String.sub source span.first (span.last - span.first) in
           if List.mem_assoc token expected || span.style = "def" then
             Some (token, span.style)
@@ -15891,9 +15891,9 @@ let () =
     let tree = Codemirror_ml_language.Language.syntax_tree state in
     let spans = Highlight.spans tree source |> Array.to_list in
     check ("Go delimiters use the default foreground in " ^ language)
-      (List.for_all (fun (span : Highlight.span) -> span.style <> "bracket") spans);
+      (List.for_all (fun (span : Native_code_backend.highlight_span) -> span.style <> "bracket") spans);
     let styles = spans
-      |> List.filter_map (fun (span : Highlight.span) ->
+      |> List.filter_map (fun (span : Native_code_backend.highlight_span) ->
           let token = String.sub source span.first (span.last - span.first) in
           if List.mem_assoc token expected then Some (token, span.style) else None) in
     check ("Go identifier highlighting in " ^ language) (styles = expected))
@@ -15922,7 +15922,7 @@ func sum(xs []int) int {
         ~extensions:(Highlight.extension language) () in
     let tree = Codemirror_ml_language.Language.syntax_tree state in
     let styles = Highlight.spans tree source |> Array.to_list
-      |> List.filter_map (fun (span : Highlight.span) ->
+      |> List.filter_map (fun (span : Native_code_backend.highlight_span) ->
           match span.style with
           | "operator" | "string" | "comment" ->
               Some (String.sub source span.first (span.last - span.first), span.style)
@@ -15956,7 +15956,7 @@ func log(out io.Writer, values ...any) {
         ~extensions:(Highlight.extension language) () in
     let tree = Codemirror_ml_language.Language.syntax_tree state in
     let styles = Highlight.spans tree source |> Array.to_list
-      |> List.filter_map (fun (span : Highlight.span) ->
+      |> List.filter_map (fun (span : Native_code_backend.highlight_span) ->
           let token = String.sub source span.first (span.last - span.first) in
           match token with
           | "." | "..." | "*" | ":" | "1.25" | ".5"
@@ -15988,7 +15988,7 @@ func (n *Node) link(out **Node, other *Node) *Node {
         ~extensions:(Highlight.extension language) () in
     let tree = Codemirror_ml_language.Language.syntax_tree state in
     let styles = Highlight.spans tree source |> Array.to_list
-      |> List.filter_map (fun (span : Highlight.span) ->
+      |> List.filter_map (fun (span : Native_code_backend.highlight_span) ->
           let token = String.sub source span.first (span.last - span.first) in
           if String.contains token '*' then Some (token, span.style) else None) in
     check ("Go pointer star foreground in " ^ language) (styles = expected))
@@ -16059,7 +16059,7 @@ let () =
     let tree = Codemirror_ml_language.Language.syntax_tree state in
     let styles = Highlight.spans tree source
       |> Array.to_list
-      |> List.filter_map (fun (span : Highlight.span) ->
+      |> List.filter_map (fun (span : Native_code_backend.highlight_span) ->
           let token = String.sub source span.first (span.last - span.first) in
           if List.mem_assoc token expected then
             Some (token, span.style)
@@ -16083,7 +16083,7 @@ let () =
     let tree = Codemirror_ml_language.Language.syntax_tree state in
     let styles = Highlight.spans tree source
       |> Array.to_list
-      |> List.filter_map (fun (span : Highlight.span) ->
+      |> List.filter_map (fun (span : Native_code_backend.highlight_span) ->
           let token = String.sub source span.first (span.last - span.first) in
           if List.mem_assoc token expected || span.style = "string-2" then
             Some (token, span.style)
@@ -16136,7 +16136,7 @@ pub fn bump(mut n: i32, out: &mut i32) {
         ~extensions:(Highlight.extension language) () in
     let tree = Codemirror_ml_language.Language.syntax_tree state in
     let styles = Highlight.spans tree source |> Array.to_list
-      |> List.filter_map (fun (span : Highlight.span) ->
+      |> List.filter_map (fun (span : Native_code_backend.highlight_span) ->
           match String.sub source span.first (span.last - span.first) with
           | "mut" | "pub" | "// 😀 mut in a comment" | {|"mut"|} -> Some span.style
           | _ -> None) in
@@ -16167,7 +16167,7 @@ fn demo(mut x: u8, y: u8) -> u8 {
         ~extensions:(Highlight.extension language) () in
     let tree = Codemirror_ml_language.Language.syntax_tree state in
     let styles = Highlight.spans tree source |> Array.to_list
-      |> List.filter_map (fun (span : Highlight.span) ->
+      |> List.filter_map (fun (span : Native_code_backend.highlight_span) ->
           match span.style with
           | "operator" | "comment" ->
               Some (String.sub source span.first (span.last - span.first), span.style)
@@ -16205,7 +16205,7 @@ fn count(n: usize) -> usize {
         ~extensions:(Highlight.extension language) () in
     let tree = Codemirror_ml_language.Language.syntax_tree state in
     let styles = Highlight.spans tree source |> Array.to_list
-      |> List.filter_map (fun (span : Highlight.span) ->
+      |> List.filter_map (fun (span : Native_code_backend.highlight_span) ->
           let token = String.sub source span.first (span.last - span.first) in
           match token with
           | "=" | "=>" | "0" | "3" | "." | ".." | "..=" | {|"..="|}
@@ -16272,7 +16272,7 @@ let () =
     String.iteri (fun index -> function
       | '(' | ')' | '[' | ']' | '{' | '}' ->
           let byte = String.length prefix + String.length before + index in
-          let style = List.find_map (fun (span : Highlight.span) ->
+          let style = List.find_map (fun (span : Native_code_backend.highlight_span) ->
             if span.first <= byte && byte < span.last then Some span.style else None) spans in
           let expected = if index < attribute_end then Some "meta" else None in
           check (Printf.sprintf "Rust delimiter ink at byte %d in %s" byte language)
@@ -16301,7 +16301,7 @@ fn collect<T: Clone>(value: T) -> Vec<Option<T>> {
     let tree = Codemirror_ml_language.Language.syntax_tree state in
     let spans = Highlight.spans tree source in
     let ink_at byte =
-      Array.find_map (fun (span : Highlight.span) ->
+      Array.find_map (fun (span : Native_code_backend.highlight_span) ->
         if span.first <= byte && byte < span.last then Some span.style else None) spans
     in
     let styles = ref [] in
@@ -16343,7 +16343,7 @@ fn pick<'a>(text: &'a str, fallback: &'static str) -> &'a str {
         ~extensions:(Highlight.extension language) () in
     let tree = Codemirror_ml_language.Language.syntax_tree state in
     let styles = Highlight.spans tree source |> Array.to_list
-      |> List.filter_map (fun (span : Highlight.span) ->
+      |> List.filter_map (fun (span : Native_code_backend.highlight_span) ->
           let token = String.sub source span.first (span.last - span.first) in
           match span.style with
           | "comment" | "string" | "string-2" -> Some (token, span.style)
@@ -16376,7 +16376,7 @@ fn demo<'a>(text: &'a str) {
         ~extensions:(Highlight.extension language) () in
     let tree = Codemirror_ml_language.Language.syntax_tree state in
     let styles = Highlight.spans tree source |> Array.to_list
-      |> List.filter_map (fun (span : Highlight.span) ->
+      |> List.filter_map (fun (span : Native_code_backend.highlight_span) ->
           match span.style with
           | "string" | "string-2" | "comment" ->
               Some (String.sub source span.first (span.last - span.first), span.style)
@@ -16405,7 +16405,7 @@ let () =
     let tree = Codemirror_ml_language.Language.syntax_tree state in
     let styles = Highlight.spans tree source
       |> Array.to_list
-      |> List.filter_map (fun (span : Highlight.span) ->
+      |> List.filter_map (fun (span : Native_code_backend.highlight_span) ->
           let token = String.sub source span.first (span.last - span.first) in
           if List.mem_assoc token expected then Some (token, span.style) else None) in
     check ("Rust field and method ink in " ^ language ^ ": "
@@ -16440,7 +16440,7 @@ fn demo() {
     let tree = Codemirror_ml_language.Language.syntax_tree state in
     let styles = Highlight.spans tree source
       |> Array.to_list
-      |> List.filter_map (fun (span : Highlight.span) ->
+      |> List.filter_map (fun (span : Native_code_backend.highlight_span) ->
           let token = String.sub source span.first (span.last - span.first) in
           if List.mem_assoc token expected then Some (token, span.style) else None) in
     check ("Rust path highlighting in " ^ language ^ ": "
@@ -16466,7 +16466,7 @@ let () =
     let tree = Codemirror_ml_language.Language.syntax_tree state in
     let styles = Highlight.spans tree source
       |> Array.to_list
-      |> List.filter_map (fun (span : Highlight.span) ->
+      |> List.filter_map (fun (span : Native_code_backend.highlight_span) ->
           let token = String.sub source span.first (span.last - span.first) in
           if List.mem_assoc token expected || span.style = "variable-2" then
             Some (token, span.style)
