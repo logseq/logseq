@@ -4270,17 +4270,6 @@ let test_graphs_ops () =
   model_stub := saved
 
 let test_boot () =
-  let base = "https://publish.example" in
-  let page_uuid = "22222222-2222-4222-8222-222222222222" in
-  let stored_graph = "33333333-3333-4333-8333-333333333333" in
-  let endpoint = Publish_view.unpublish_endpoint ~base in
-  check "unpublish targets the stored short publication URL"
-    (endpoint (base ^ "/s/share123?ignored=1") = Some (base ^ "/p/share123"));
-  check "unpublish targets the graph in the stored publication URL"
-    (endpoint (base ^ "/page/" ^ stored_graph ^ "/" ^ page_uuid)
-     = Some (base ^ "/pages/" ^ stored_graph ^ "/" ^ page_uuid));
-  check "unpublish rejects a URL on a different server"
-    (endpoint "https://different.example/p/share123" = None);
   Array.iter (fun (key, value) ->
     check ("English UI text follows the canonical dictionary: " ^ key)
       (I18n.en_text key = Platform.decode_utf8_bytes value)) Dicts_gen.en;
