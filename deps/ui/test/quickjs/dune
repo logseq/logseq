@@ -21,3 +21,9 @@
  (modules package_probe)
  (modes native)
  (libraries logseq_ui_native unix threads.posix))
+
+(test
+ (name plugin_ui_test)
+ (modules plugin_ui_test)
+ (modes native)
+ (libraries logseq_ui_contracts))
