@@ -2865,10 +2865,27 @@ let test_pull_default_value_property_rejects_virtual_closed_values_attr () =
           = Some (Wire.Keyword "logseq.property/default-value"))
    | None -> check "wildcard pull loads default-value" false)
 
+let test_class_options_realize_alias_titles () =
+  let conn = create_conn () in
+  ignore (Datascript.transact_conn_string conn
+    "[{:db/id -1 :block/name \"milestone\" :block/title \"Milestone\"}
+      {:db/ident :user.class/Project :block/title \"Project\"
+       :block/tags [:logseq.class/Tag] :block/alias [-1]}]");
+  let classes = Endpoint_property.get_all_classes_maps (db_of conn)
+      ~except_root_class:true ~except_private_tags:true
+      ~except_extends_hidden_tags:false in
+  let source = List.find_opt (fun c -> map_ident c = Some "user.class/Project") classes in
+  let aliases = Option.bind source (fun c -> wg c "block/alias") in
+  check "class completion includes the alias title"
+    (Option.map (fun rows -> List.filter_map map_title (wseq rows)) aliases
+     = Some ["Milestone"])
+
 let property_cases =
   [ Alcotest.test_case
       "property-node-selector-data-prepares-class-options-and-initial-choices"
       `Quick test_property_node_selector_data
+  ; Alcotest.test_case "class-options-realize-alias-titles"
+      `Quick test_class_options_realize_alias_titles
   ; Alcotest.test_case
       "display-properties-hides-hide-by-default-properties-on-nodes" `Quick
       test_display_properties_hides_hide_by_default

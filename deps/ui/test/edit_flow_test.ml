@@ -4197,6 +4197,48 @@ let test_slash_cancellation_titles (h : host) =
   in
   next [true,""; false,""; true,"prefix "; false,"prefix "]
 
+let test_tag_alias_completion (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "" ];
+  install_worker ~repo:h.repo h;
+  let previous_popup = !Popups_state.active in
+  let popup = Popups_state.make (Signal.scheduler ()) in
+  let converted = ref false in
+  let alias =
+    W.Map [ W.kw "db/id", W.Int 99; W.kw "block/title", W.String "Milestone" ]
+  in
+  let class_row =
+    W.Map
+      [ W.kw "db/id", W.Int 42; W.kw "db/ident", W.kw "user.class/Project"
+      ; W.kw "block/title", W.String "Project"
+      ; W.kw "block/alias", W.List [ alias ] ]
+  in
+  ignore (Fake_worker.install (fun name args ->
+    match name with
+    | "thread-api/get-all-classes" -> W.List [class_row]
+    | "thread-api/get-case-page" -> alias
+    | "thread-api/convert-page-to-tag" -> converted := true; W.Nil
+    | _ -> worker_handler h name args));
+  set_editing ~uuid:"b1" ~buffer:"#Mile" ~caret:5 ~base:"";
+  Popups_state.open_ac ~tpos:0 ~autopair:false popup Popups_state.Tag_search;
+  let* () = h.wait_ms 25 in
+  (match (Popups_state.get popup).Popups_state.ac with
+   | Some ac ->
+       Popups_state.ac_update popup ac "Mile";
+       let ac = Option.get (Popups_state.get popup).Popups_state.ac in
+       (match List.find_opt (fun item -> item.Popups_state.ai_label = "Milestone") ac.items with
+        | Some item -> Popups_state.apply_item popup ac ~meta:false item
+        | None -> check "hashtag suggestions match an alias title" false)
+   | None -> check "hashtag suggestions open for the editing block" false);
+  let* () = h.wait_ms 25 in
+  check "choosing a tag alias attaches its source class"
+    (List.mem (Ops.set_block_property "b1" "block/tags" (W.Int 42)) !ops);
+  check "choosing a tag alias keeps the alias page intact" (not !converted);
+  Popups_state.close_ac popup;
+  Popups_state.active := previous_popup;
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let run (_h : host) =
   test_measure_deferred ();
   test_stale_line_ranges ()
@@ -4218,6 +4260,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_pending_save_order h in
   let* () = test_suggestion_selection_commits_pending_save h in
   let* () = test_node_reference_suggestions h in
+  let* () = test_tag_alias_completion h in
   let* () = test_query_selection_conversion h in
   let* () = test_query_navigation_conversion h in
   let* () = test_youtube_timestamp_selection h in

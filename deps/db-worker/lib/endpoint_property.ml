@@ -91,7 +91,20 @@ let get_all_class_entities db ~except_root_class ~except_private_tags
 
 let get_all_classes_maps db ~except_root_class ~except_private_tags
     ~except_extends_hidden_tags : Wire.t list =
-  List.map Ds_wire.entity_map_wire
+  List.map
+    (fun (cls : entity) ->
+       let row = Ds_wire.entity_map_wire cls in
+       match Ldb.ref_ents cls "block/alias" with
+       | [] -> row
+       | aliases ->
+           let summaries =
+             List.map
+               (fun alias ->
+                  select_keys_wire [ "db/id"; "block/uuid"; "block/title" ]
+                    (Ds_wire.entity_map_wire alias))
+               aliases
+           in
+           wire_assoc "block/alias" (Wire.Array summaries) row)
     (get_all_class_entities db ~except_root_class ~except_private_tags
        ~except_extends_hidden_tags)
 

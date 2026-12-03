@@ -3638,8 +3638,11 @@ let test_popups_state () =
   check "unmatched page query offers New page"
     (let items = Popups_state.page_items_for popup Popups_state.Page_ref "Exist" in
      List.exists (fun it -> it.Popups_state.ai_key = "new:Exist") items);
-  popup.Popups_state.tag_titles := [ ("MyTag", None); ("Task", None) ];
-  popup.Popups_state.tag_page_class := [ ("Page", None) ];
+  let tag_choice title class_id =
+    Popups_state.{ label = title; title; class_id; icon = None }
+  in
+  popup.Popups_state.tag_titles := [ tag_choice "MyTag" 1; tag_choice "Task" 2 ];
+  popup.Popups_state.tag_page_class := [ tag_choice "Page" 3 ];
   check "empty tag query excludes Page class"
     (let items = Popups_state.page_items_for popup Popups_state.Tag_search "" in
      not (List.exists (fun it -> it.Popups_state.ai_label = "Page") items)
@@ -3730,10 +3733,12 @@ let test_popups_state () =
   check "class_titles"
     (Popups_state.class_titles_of
        [ wmap
-           [ "block/title", Wire.String "Cls"
+           [ "db/id", Wire.Int 42; "block/title", Wire.String "Cls"
            ; "logseq.property/icon", wmap [ "id", Wire.String "ico" ]
            ; "block/alias", Wire.List [ wmap [ "block/title", Wire.String "Al" ] ] ] ]
-     = [ ("Cls", Some "ico"); ("Al", None) ]);
+     = Popups_state.
+         [ { label = "Cls"; title = "Cls"; class_id = 42; icon = Some "ico" }
+         ; { label = "Al"; title = "Cls"; class_id = 42; icon = Some "ico" } ]);
   check "class_titles no title"
     (Popups_state.class_titles_of [ wmap [ "x", Wire.Int 1 ] ] = []);
   (* detail_obj *)
