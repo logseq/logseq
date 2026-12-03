@@ -502,6 +502,21 @@ let restore_sqlite ?default_value database files =
         if failed > 0 then Toast.warning (T.import_assets_skipped failed);
         Js.Promise.resolve imported)
 
+let suggested_graph_name raw =
+  let prefix = Graph.db_version_prefix in
+  let usable_name name =
+    let name = String.trim name in
+    let name =
+      if String.starts_with ~prefix name then
+        String.trim (String.sub name (String.length prefix) (String.length name - String.length prefix))
+      else name
+    in
+    if name = "" || Graphs_ops.invalid_name name then None else Some name
+  in
+  match Option.bind (Platform.decode_graph_dir_name raw) usable_name with
+  | Some _ as name -> name
+  | None -> usable_name raw
+
 let pick_existing_graph ~directory =
   let accept = if directory then ".sqlite" else ".sqlite,.zip" in
   Ui_services.files_pick_files ~accept ~directory (function
@@ -510,16 +525,17 @@ let pick_existing_graph ~directory =
             file.file_relative_path = Some "db.sqlite") files with
          | None -> Toast.error (T.t "graph.add-existing/missing-db-error")
          | Some database ->
-             restore_sqlite ?default_value:database.file_parent_name database files)
+             let default_value = Option.bind database.file_parent_name suggested_graph_name in
+             restore_sqlite ?default_value database files)
     | (file : Ui_services.file) :: assets ->
-        let default_value = Filename.remove_extension file.file_name in
+        let stem = Filename.remove_extension file.file_name in
         (match String.lowercase_ascii (Filename.extension file.file_name) with
         | ".sqlite" ->
-            let default_value = if file.file_name = "db.sqlite" then
-              Option.value file.file_parent_name ~default:default_value
-              else default_value in
-            restore_sqlite ~default_value file assets
-        | ".zip" -> ask_name_and_run ~default_value (fun repo -> import_sqlite_zip repo file)
+            let raw = Option.value file.file_parent_name ~default:stem in
+            restore_sqlite ?default_value:(suggested_graph_name raw) file assets
+        | ".zip" ->
+            ask_name_and_run ?default_value:(suggested_graph_name stem)
+              (fun repo -> import_sqlite_zip repo file)
         | _ -> Toast.error (T.t "graph.add-existing/unsupported-error"))
     | [] -> ())
 

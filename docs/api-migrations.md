@@ -20,6 +20,16 @@ comparison uses Unicode lowercase semantics in the browser and native host.
 For example, a shared cloud graph named `Équipe` reserves the name `équipe`
 even before a local copy is downloaded.
 
+## Existing graph name suggestions
+
+Add Existing Graph suggests the selected folder's name for a folder or
+SQLite backup. It uses the SQLite filename stem when the picker does not
+provide a folder name and the archive filename stem for ZIP backups.
+Encoded storage names and the leading `logseq_db_` prefix are decoded for
+display. For example, `~C3~89quipe/db.sqlite` and `logseq_db_Équipe.zip` both
+suggest `Équipe`. A filename like `Notes~2FArchive.zip` keeps its literal
+`~2F` because a slash would make the suggested graph name invalid.
+
 ## Unicode filenames in graph ZIP exports
 
 Graph ZIP backups and Markdown exports mark non-ASCII UTF-8 entry names in
