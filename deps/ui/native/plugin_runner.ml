@@ -25,6 +25,7 @@ let current runner = not runner.closed && Plugin_broker.session_current runner.b
 let invoking runner = current runner && runner.busy
 let commands runner = Plugin_broker.commands runner.broker runner.session
 let surfaces runner = Plugin_broker.surfaces runner.broker runner.session
+let chrome runner = Plugin_broker.chrome runner.broker runner.session
 
 let owned runner task =
   Ui_task.create ~cancel:(fun () -> close runner; Ui_task.cancel task)

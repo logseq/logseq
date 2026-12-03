@@ -1,6 +1,8 @@
 type plugin_id
 type callback_id
 type command_descriptor
+type chrome_kind = Chrome_toolbar | Chrome_shortcut
+type chrome_descriptor
 type command_handle
 type editing_context
 type entity
@@ -77,6 +79,7 @@ type request =
   | Navigate of navigation_target
   | Open_sidebar of navigation_target
   | Get_host_info
+  | Register_chrome of chrome_descriptor * callback_id
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list
@@ -99,6 +102,7 @@ type reply =
   | Setting_updated
   | Navigation_accepted
   | Host_info of Json.t
+  | Chrome_registered
   | Properties of Json.t
   | Mutation_applied
   | Block_created of string
@@ -128,6 +132,13 @@ val callback_id : owner:int -> callback_id
 val command_callback_id : owner:int -> slot:int -> (callback_id, error) result
 val callback_slot : callback_id -> int
 val command_descriptor : Json.t -> (command_descriptor, error) result
+val chrome_descriptor : Json.t -> (chrome_descriptor, error) result
+val chrome_key : chrome_descriptor -> string
+val chrome_kind_name : chrome_kind -> string
+val chrome_kind_of : chrome_descriptor -> chrome_kind
+val chrome_label_of : chrome_descriptor -> string
+val chrome_binding_of : chrome_descriptor -> string option
+val chrome_icon_of : chrome_descriptor -> string option
 val command_key : command_descriptor -> string
 val command_label : command_descriptor -> string
 val command_handle : id:plugin_id -> generation:int -> command_descriptor -> command_handle

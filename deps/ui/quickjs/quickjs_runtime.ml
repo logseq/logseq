@@ -128,6 +128,13 @@ let serve t call request operation payload =
             Result.map (fun callback -> Register_editor_command (descriptor, callback))
               (command_callback_id ~owner:t.owner ~slot:(int_of_float slot)))
       | _ -> Error Invalid_request
+    else if operation = 44 then
+      match payload with
+      | Json.Array [|descriptor; Json.Number slot|] when valid_slot slot ->
+          Result.bind (chrome_descriptor descriptor) (fun descriptor ->
+            Result.map (fun callback -> Register_chrome (descriptor, callback))
+              (command_callback_id ~owner:t.owner ~slot:(int_of_float slot)))
+      | _ -> Error Invalid_request
     else if operation = 35 then
       match payload with
       | Json.Array [|Json.Number slot|] when valid_slot slot -> (

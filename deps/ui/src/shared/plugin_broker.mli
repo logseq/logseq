@@ -39,6 +39,8 @@ val open_session : t -> Plugin_protocol.plugin_id -> Plugin_protocol.capability 
 val session_current : t -> session -> bool
 val activate_commands : t -> session -> (unit, Plugin_protocol.error) result
 val commands : t -> session -> Plugin_protocol.command_descriptor list
+val chrome : t -> session -> Plugin_protocol.chrome_descriptor list
+val chrome_callback : t -> session -> key:string -> (Plugin_protocol.callback_id, Plugin_protocol.error) result
 val command_callback : t -> session -> key:string ->
   (Plugin_protocol.callback_id, Plugin_protocol.error) result
 val begin_invocation : ?reads:read_services -> ?writes:write_services -> t -> session -> services -> invocation
@@ -69,6 +71,7 @@ val accept_program : t -> session -> invocation -> Plugin_protocol.program ->
 val surface_change_hook : (unit -> unit) ref
 val navigation_hook : (Plugin_protocol.navigation_target -> in_sidebar:bool -> unit) option ref
 val host_info_hook : (unit -> Json.t) option ref
+val chrome_wired : bool ref
 val surfaces : t -> session -> (Plugin_protocol.surface_descriptor * Plugin_ui.node option) list
 val surface_tree : t -> session -> key:string -> Plugin_ui.node option
 val cancel : t -> invocation -> unit

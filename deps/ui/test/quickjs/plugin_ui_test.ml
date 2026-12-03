@@ -31,6 +31,19 @@ let () =
     (obj ["type", str "button"; "label", str "go"; "onPress", cb 0.]) false;
   check_decode "button malformed callback"
     (obj ["type", str "button"; "label", str "go"; "onPress", str "hack"]) false;
+  check_decode "grid with columns"
+    (obj ["type", str "grid"; "columns", Json.Number 7.;
+       "children", Json.Array [|obj ["type", str "text"; "content", str "d"]|]])
+    true;
+  check_decode "grid rejects fractional columns"
+    (obj ["type", str "grid"; "columns", Json.Number 24.9; "children", Json.Array [||]])
+    false;
+  check_decode "grid rejects zero columns"
+    (obj ["type", str "grid"; "columns", Json.Number 0.; "children", Json.Array [||]])
+    false;
+  check_decode "grid rejects 25 columns"
+    (obj ["type", str "grid"; "columns", Json.Number 25.; "children", Json.Array [||]])
+    false;
   check_decode "nested column row"
     (obj ["type", str "column"; "children", Json.Array [|
        obj ["type", str "row"; "children", Json.Array [|
