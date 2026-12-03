@@ -189,3 +189,166 @@ let short_date_of_ts (t : t) =
     else ""
   in
   Printf.sprintf "%s %d, %d" month f.day f.year
+
+(* Natural-language date parsing — a pragmatic subset of chrono-node
+   covering the common datepicker inputs. Weekday phrases resolve
+   relative to today: a bare weekday is its next occurrence counting
+   today, "next <weekday>" skips today, "last <weekday>" is the most
+   recent past occurrence. Month-name dates without a year roll forward
+   to the next occurrence when already past. Returns a local-midnight
+   [t], or None for input outside these patterns. *)
+let parse_natural ?(week_starts_on = 0) ?(now = date_now ()) (s : string) : t option =
+  let len = String.length s in
+  let buf = Buffer.create len in
+  String.iter
+    (fun c ->
+      match c with
+      | ',' | '.' -> Buffer.add_char buf ' '
+      | c -> Buffer.add_char buf (Char.lowercase_ascii c))
+    s;
+  let words =
+    Buffer.contents buf |> String.split_on_char ' '
+    |> List.filter (fun w -> w <> "")
+  in
+  let int_of_word w =
+    let n = String.length w in
+    let core =
+      if n > 2 then
+        let suf = String.sub w (n - 2) 2 in
+        if suf = "st" || suf = "nd" || suf = "rd" || suf = "th" then
+          String.sub w 0 (n - 2)
+        else w
+      else w
+    in
+    int_of_string_opt core
+  in
+  let weekday_of = function
+    | "sunday" | "sun" -> Some 0
+    | "monday" | "mon" -> Some 1
+    | "tuesday" | "tue" | "tues" -> Some 2
+    | "wednesday" | "wed" -> Some 3
+    | "thursday" | "thu" | "thur" | "thurs" -> Some 4
+    | "friday" | "fri" -> Some 5
+    | "saturday" | "sat" -> Some 6
+    | _ -> None
+  in
+  let month_of = function
+    | "january" | "jan" -> Some 1
+    | "february" | "feb" -> Some 2
+    | "march" | "mar" -> Some 3
+    | "april" | "apr" -> Some 4
+    | "may" -> Some 5
+    | "june" | "jun" -> Some 6
+    | "july" | "jul" -> Some 7
+    | "august" | "aug" -> Some 8
+    | "september" | "sep" | "sept" -> Some 9
+    | "october" | "oct" -> Some 10
+    | "november" | "nov" -> Some 11
+    | "december" | "dec" -> Some 12
+    | _ -> None
+  in
+  let today_f = fields now in
+  let today0 =
+    make ~year:today_f.year ~month:today_f.month ~day:today_f.day ()
+  in
+  (* month/year shifts clamp the day to the target month like the
+     calendar grid navigation — the raw JS-overflow shift would roll
+     e.g. Jan 31 + 1 month into March *)
+  let shift_clamped unit n =
+    let target = fields (if unit = "month" then shift_month today0 n else shift_year today0 n) in
+    make ~year:target.year ~month:target.month
+      ~day:(min today_f.day (days_in_month ~y:target.year ~m:target.month)) ()
+  in
+  let unit_delta unit n =
+    match unit with
+    | "day" | "days" -> Some (shift_day today0 n)
+    | "week" | "weeks" -> Some (shift_day today0 (7 * n))
+    | "month" | "months" -> Some (shift_clamped "month" n)
+    | "year" | "years" -> Some (shift_clamped "year" n)
+    | _ -> None
+  in
+  let month_day () =
+    (* a month word, a day number, and an optional year in any order,
+       ignoring filler words like "of" *)
+    let month = ref None and day = ref None and year = ref None in
+    let extra = ref false in
+    List.iter
+      (fun w ->
+        match month_of w with
+        | Some m when !month = None -> month := Some m
+        | _ -> (
+            match int_of_word w with
+            | Some n when n >= 1 && n <= 31 && !day = None -> day := Some n
+            | Some n when n >= 1000 && !year = None -> year := Some n
+            | _ when w = "of" || w = "the" -> ()
+            | _ -> extra := true))
+      words;
+    match !month, !day with
+    | Some m, Some d when not !extra ->
+        let y =
+          match !year with
+          | Some y -> y
+          | None ->
+              let candidate = today_f.year in
+              if
+                m < today_f.month
+                || (m = today_f.month && d < today_f.day)
+              then candidate + 1
+              else candidate
+        in
+        if d <= days_in_month ~y ~m then
+          Some (make ~year:y ~month:m ~day:d ())
+        else None
+    | _ -> None
+  in
+  match words with
+  | [ "today" ] | [ "now" ] | [ "tonight" ] -> Some today0
+  | [ "tomorrow" ] -> Some (shift_day today0 1)
+  | [ "day"; "after"; "tomorrow" ] -> Some (shift_day today0 2)
+  | [ "yesterday" ] -> Some (shift_day today0 (-1))
+  | [ "day"; "before"; "yesterday" ] -> Some (shift_day today0 (-2))
+  | [ "next"; "week" ] -> Some (shift_day today0 7)
+  | [ "last"; "week" ] -> Some (shift_day today0 (-7))
+  | [ "next"; "month" ] -> Some (shift_month today0 1)
+  | [ "last"; "month" ] -> Some (shift_month today0 (-1))
+  | [ "next"; "year" ] -> Some (shift_year today0 1)
+  | [ "last"; "year" ] -> Some (shift_year today0 (-1))
+  | [ "this"; "week" ] ->
+      Some
+        (shift_day today0 (-(weekday_offset ~week_starts_on today_f.wday)))
+  | [ "this"; "month" ] ->
+      Some (make ~year:today_f.year ~month:today_f.month ~day:1 ())
+  | [ "this"; "year" ] -> Some (make ~year:today_f.year ~month:1 ~day:1 ())
+  | [ modif ; w ]
+    when modif = "next" || modif = "last" || modif = "this" -> (
+      match weekday_of w with
+      | Some target ->
+          let fwd = (target - today_f.wday + 7) mod 7 in
+          let delta =
+            match modif with
+            | "next" -> if fwd = 0 then 7 else fwd
+            | "last" ->
+                let back = (today_f.wday - target + 7) mod 7 in
+                -(if back = 0 then 7 else back)
+            | _ -> fwd
+          in
+          Some (shift_day today0 delta)
+      | None -> month_day ())
+  | [ w ] -> (
+      match weekday_of w with
+      | Some target ->
+          Some (shift_day today0 ((target - today_f.wday + 7) mod 7))
+      | None -> month_day ())
+  | [ "in"; n ; unit ] -> (
+      match int_of_word n with
+      | Some n -> unit_delta unit n
+      | None -> None)
+  | [ n ; unit ; "from"; "now" ] | [ n ; unit ; "later" ] -> (
+      match int_of_word n with
+      | Some n -> unit_delta unit n
+      | None -> None)
+  | [ n ; unit ; "ago" ] -> (
+      match int_of_word n with
+      | Some n -> unit_delta unit (-n)
+      | None -> None)
+  | _ -> month_day ()
