@@ -504,21 +504,31 @@ let math_image_source store id =
 let inline_span_kind kind =
   kind = "extension:logseq-span" || kind = "extension:lui-dom-span"
 
-let inline_dom_container_kind kind =
-  let prefix = "extension:lui-dom-" in
-  let prefix_length = String.length prefix in
-  if String.length kind > prefix_length
-     && String.sub kind 0 prefix_length = prefix then
-    let tag = String.sub kind prefix_length (String.length kind - prefix_length) in
-    List.mem tag
-      [ "a"; "abbr"; "b"; "bdi"; "bdo"; "cite"; "code"; "data"; "del"
-      ; "dfn"; "em"; "i"; "ins"; "kbd"; "mark"; "q"; "rp"; "rt"; "ruby"
-      ; "s"; "samp"; "small"; "strong"; "sub"; "sup"; "time"; "u"; "var"
-      ; "wbr" ]
-  else false
+let inline_extension_container_kind kind =
+  let tag_of_prefix prefix =
+    let prefix_length = String.length prefix in
+    if String.length kind > prefix_length
+       && String.sub kind 0 prefix_length = prefix then
+      Some (String.sub kind prefix_length (String.length kind - prefix_length))
+    else None
+  in
+  match tag_of_prefix "extension:logseq-" with
+  | Some tag ->
+      List.mem tag
+        [ "span"; "a"; "b"; "i"; "em"; "strong"; "code"; "small"; "kbd"; "u"
+        ; "mark"; "del"; "ins"; "sub"; "sup"; "tspan"; "label"; "em-emoji" ]
+  | None -> (
+      match tag_of_prefix "extension:lui-dom-" with
+      | Some tag ->
+          List.mem tag
+            [ "span"; "a"; "abbr"; "b"; "bdi"; "bdo"; "cite"; "code"; "data"
+            ; "del"; "dfn"; "em"; "i"; "ins"; "kbd"; "mark"; "q"; "rp"; "rt"
+            ; "ruby"; "s"; "samp"; "small"; "strong"; "sub"; "sup"; "time"
+            ; "u"; "var"; "wbr" ]
+      | None -> false)
 
 let inline_container_kind kind =
-  inline_span_kind kind || inline_dom_container_kind kind
+  inline_span_kind kind || inline_extension_container_kind kind
 
 let rec contains_inline_math store id =
   match math_image_source store id with
