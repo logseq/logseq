@@ -2787,10 +2787,8 @@ let () =
       if handled then invalidate_component_paint ();
       handled
   in
-  let selection_bar_owns_escape key mods =
-    key = Input.Escape
-    && not (mods.Input.ctrl || mods.Input.meta || mods.Input.alt || mods.Input.shift)
-    && Editor_state.selection_active ()
+  let selection_bar_chrome_active () =
+    Editor_state.selection_active ()
     && Editor_state.ready ()
     && (Editor_state.value ()).Editor_state.action_bar
     && (let overlay = Ui.overlay_top ui in
@@ -2798,6 +2796,16 @@ let () =
         && Lui_query.kind_name store overlay = "popover"
         && Lui_query.data_attr store overlay "data-keep-selection" = Some "true")
     && not (Selection_bar.child_layer_open ())
+  in
+  let selection_bar_owns_escape key mods =
+    key = Input.Escape
+    && not (mods.Input.ctrl || mods.Input.meta || mods.Input.alt || mods.Input.shift)
+    && selection_bar_chrome_active ()
+  in
+  let selection_bar_owns_tab key mods =
+    key = Input.Tab
+    && not (mods.Input.ctrl || mods.Input.meta || mods.Input.alt)
+    && selection_bar_chrome_active ()
   in
   let handle_input input =
     (match input with
@@ -3817,10 +3825,13 @@ let () =
     else
       match key with
       | Input.Tab ->
-        (* Outliner Tab shortcuts can prevent focus traversal. Overlays
-           otherwise keep their own focus order; the custom block context
-           menu owns Tab itself in every case. *)
-        Ui.overlay_top ui = 0 || block_context_menu_key_target ()
+        (* Outliner Tab shortcuts can prevent focus traversal. The
+           selection action bar is document chrome rather than a modal
+           overlay, so it keeps the outliner binding; other overlays keep
+           their own focus order, and the custom block context menu owns
+           Tab itself in every case. *)
+        Ui.overlay_top ui = 0 || selection_bar_owns_tab key mods
+        || block_context_menu_key_target ()
       | Input.Arrow_left | Input.Arrow_right ->
         (* Horizontal submenu navigation belongs to the shared menu state;
            keep vertical movement on the native focus machine so closed-menu
