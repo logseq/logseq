@@ -2716,9 +2716,39 @@ let test_apply_outdent_modes () =
        = Some (if logical then parent.id else selected.id))
   ) [ false; true ]
 
+let test_outdent_mixed_depth_selection () =
+  let block ?(children = []) title =
+    { default_block with b_title = Some title; b_children = children }
+  in
+  List.iter
+    (fun logical ->
+      let conn = create_conn_with_blocks
+        ~pages_and_blocks:
+          [ { page = { default_page with pg_title = Some "Outline" }
+            ; blocks =
+                [ block ~children:[ block "a1"; block ~children:[ block "a2x" ] "a2" ] "a"
+                ; block "b"; block "c"; block "d" ] } ] ()
+      in
+      let selected = List.map (fun name -> Wire.Uuid (uuid_of (find_block conn name))) [ "a2x"; "b" ] in
+      let opts = Wire.Map [ Wire.Keyword "logical-outdenting?", Wire.Bool logical ] in
+      apply_ops conn
+        [ Wire.List [ Wire.Keyword "indent-outdent-blocks"
+            ; Wire.List [ Wire.List selected; Wire.Bool false; opts ] ] ];
+      let children (parent : entity) =
+        Ldb.sort_by_order (Ldb.ref_ents parent "block/_parent")
+        |> List.filter_map ent_title
+      in
+      let mode = if logical then "logical outdent" else "direct outdent" in
+      Alcotest.(check (list string)) (mode ^ " keeps page-level siblings")
+        [ "a"; "b"; "c"; "d" ] (children (Option.get (find_page conn "Outline")));
+      Alcotest.(check (list string)) (mode ^ " moves the deeply nested block up once")
+        [ "a1"; "a2"; "a2x" ] (children (find_block conn "a")))
+    [ false; true ]
+
 (* op_test.cljs *)
 let op_cases : unit Alcotest.test_case list =
-  [ Alcotest.test_case "apply-outdent-modes" `Quick test_apply_outdent_modes
+  [ Alcotest.test_case "outdent-mixed-depth-selection" `Quick test_outdent_mixed_depth_selection
+  ; Alcotest.test_case "apply-outdent-modes" `Quick test_apply_outdent_modes
   ; Alcotest.test_case "insert-blocks-preserves-existing-reference-ids" `Quick test_insert_blocks_preserves_existing_reference_ids;
     Alcotest.test_case "toggle-reaction-op" `Quick test_toggle_reaction_op;
     Alcotest.test_case "collapse-expand-blocks-op" `Quick test_collapse_expand_blocks_op;
