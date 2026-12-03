@@ -1,0 +1,136 @@
+(** Pure state machine for one Bot session. The listener keeps one instance per
+    graph, Bot page and top-level Journal block. All human descendants of that
+    block feed the same instance and reuse its Codex thread.
+
+    The listener dispatches events serially within each instance and runs
+    effects asynchronously. It continues observing graph changes while Codex
+    runs. An active instance never blocks another instance from starting,
+    steering or publishing. *)
+
+type key = {
+  graph : string;
+  bot_page : string;
+  root : string;
+}
+(** [bot_page] and [root] are block UUIDs. *)
+
+type thread_id = string
+type turn_id
+(** Identifies one logical Journal turn through publication. *)
+
+type run_id
+(** Identifies one Codex run. A logical turn may use more than one run in the
+    same thread if Codex finishes before a steer can reach it. *)
+
+type revision = int64
+(** Increases within a session whenever its effective human input changes. *)
+
+type input = {
+  revision : revision;
+  outline_edn : string;
+  human_blocks : string list;
+  legacy_digest : string;
+}
+(** Complete effective input for the root and its human descendants. Excludes
+    Bot-authored content and empty placeholder leaves. Human replies nested
+    under a Bot reply still count. IDs in [human_blocks] are block UUIDs.
+    Reaction writes and Bot replies do not advance [revision]. *)
+
+type reply = { conclusion : string; details : string list; tasks : string list }
+type turn_result = {
+  reply : reply option;
+  memory : string list;
+  memory_revision : string;
+  response_id : string;
+  memory_id : string;
+}
+
+type publication =
+  | Committed of revision
+  | Input_changed of input
+  | Root_unavailable
+
+type input_event =
+  | Observed of input
+      (** Ignore observations older than or equal to the latest revision. A
+          newer revision starts an idle session or steers its active run. *)
+  | Thread_bound of run_id * thread_id
+      (** The adapter is ready to start work with this thread. Checkpoint this
+          event before sending the turn request. Later runs reuse the thread. *)
+  | Finished of { run : run_id; applied : revision; result : turn_result }
+      (** [applied] identifies the input actually included in the result.
+          If it predates the latest input, discard the result and continue the
+          same logical turn on the same thread using the latest input. *)
+  | Failed of run_id * revision
+      (** A failed run may be replaced if it never reached the latest input. *)
+  | Start_deferred of run_id
+      (** The root left the eligible set before external work started. *)
+  | Acknowledged of string list
+  | Publication_finished of run_id * publication
+      (** [Input_changed] continues the same logical turn. [Committed] closes
+          it and records the graph revision at its cutoff. Input ordered
+          after the commit can start a new logical turn.
+          [Root_unavailable] pauses publication until the root is eligible. *)
+
+type output_instruction =
+  | Start of {
+      turn : turn_id;
+      run : run_id;
+      thread : thread_id option;
+      input : input;
+    }
+      (** Start a Codex run. Create the session's thread only on its first run.
+          A session has at most one active run. *)
+  | Steer of { run : run_id; input : input }
+      (** Send the latest outline to the active Codex turn immediately.
+          The adapter retains the newest pending steer while the turn starts.
+          If the turn ends before the steer is applied, its [Finished] event
+          reports the input it actually used. *)
+  | Acknowledge of string list
+      (** Add an idempotent eyes reaction to newly observed human block UUIDs.
+          Completion of this effect does not gate starting or steering. *)
+  | Publish of {
+      turn : turn_id;
+      run : run_id;
+      expected : input;
+      result : turn_result;
+    }
+      (** Append the reply and its tasks under the root only if the effective
+          graph input still matches [expected] and the root remains routed to
+          this Bot. Check and append atomically. If the input has changed,
+          report [Input_changed] and leave the graph untouched. Publish
+          memory updates in the same transaction when the memory page has
+          not changed. An empty reply still checks freshness before
+          committing the turn. *)
+
+(** Only events for the active run and its outstanding publication can change
+    that turn. Observations during publication update the latest input. The
+    publication result determines whether that input continues the current
+    turn or starts the next one. The graph commit defines the cutoff for
+    input visible to the listener. *)
+
+type t
+type snapshot
+type config = snapshot
+type init_error = Invalid_snapshot
+
+include Stm_spec_melange.S
+  with type t := t
+   and type config := config
+   and type init_error := init_error
+   and type input_event := input_event
+   and type output_instruction := output_instruction
+
+val empty : key -> snapshot
+val snapshot : t -> snapshot
+val key : t -> key
+
+val recovery : snapshot -> input_event list * output_instruction list
+(** On listener restart, resume starts that never reached the model, and
+    recover durable publication and reaction effects. An interrupted model
+    turn is never replayed automatically. *)
+
+val encode : snapshot -> Melange_edn_melange.any
+val decode :
+  key -> legacy_inputs:string list -> Melange_edn_melange.any ->
+  (snapshot, init_error) result

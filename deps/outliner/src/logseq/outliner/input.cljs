@@ -16,7 +16,8 @@
   ::parse-options {:doc "Graph configuration for raw editor input parsing."}
   :logseq.outliner/save-block-input {:doc "Saves raw editor input after resolving it in the transaction."}
   :logseq.outliner/insert-blocks-input {:doc "Inserts raw editor blocks after resolving them in the transaction."}
-  :logseq.outliner/preview-ops {:doc "Evaluates an operation batch without committing graph changes."})
+  :logseq.outliner/preview-ops {:doc "Evaluates an operation batch without committing graph changes."}
+  :logseq.outliner/commit-at-revision {:doc "Commits an operation batch if the database revision matches."})
 
 (defn- ref-summary
   [ref]
@@ -187,6 +188,10 @@
   forecasting downstream transaction hooks. Raw content is normalized before
   semantic history is captured.
 
+  A sole `:logseq.outliner/commit-at-revision` request applies its batch only
+  if the current database revision matches. Returns true on commit and false
+  on conflict. The comparison and the write run in the same worker call.
+
   | Option | Meaning |
   | --- | --- |
   | `::parse-options` | Graph and reference configuration for [[logseq.graph-parser.db-input/parse-block-input]]. |
@@ -195,7 +200,16 @@
   Other options follow [[logseq.outliner.op/operation-options]]."
   [conn ops options]
   (assert (sequential? ops) ops)
-  (if (= :logseq.outliner/preview-ops (ffirst ops))
+  (case (ffirst ops)
+    :logseq.outliner/commit-at-revision
+    (let [[[op [revision batch]]] ops]
+      (assert (= [[op [revision batch]]] ops) ops)
+      (assert (and (integer? revision) (sequential? batch)) ops)
+      (if (= revision (:max-tx @conn))
+        (do (when (seq batch) (apply-ops! conn batch options)) true)
+        false))
+
+    :logseq.outliner/preview-ops
     (do
       (assert (and (= 1 (count ops))
                    (= 2 (count (first ops)))
@@ -203,6 +217,7 @@
                    (= 1 (count (second (first ops))))
                    (sequential? (first (second (first ops))))) ops)
       (plan-ops! conn (first (second (first ops))) options))
+
     (do
       (outliner-op/validate-ops! (mapv canonical-shape ops))
       (doseq [[op args] ops]

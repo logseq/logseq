@@ -9,29 +9,62 @@ let unicode_text codepoints =
   Vec.string_concat ""
     (Vec.map Js.String.fromCodePoint (Vec.of_array codepoints))
 
+let bot_key =
+  Bot_session.{ graph = "test-graph"; bot_page = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    root = "11111111-1111-4111-8111-111111111111" }
+
+let bot_input revision outline_edn =
+  Bot_session.{ revision; outline_edn; human_blocks = [bot_key.root];
+    legacy_digest = Digest.to_hex (Digest.string outline_edn) }
+
+let bot_thread = "22222222-2222-4222-8222-222222222222"
+
+let bot_result =
+  Bot_session.{ reply = None; memory = []; memory_revision = "memory";
+    response_id = "33333333-3333-4333-8333-333333333333";
+    memory_id = "44444444-4444-4444-8444-444444444444" }
+
 let () =
   test "Journal bot resumes edits after restarting without replaying a published turn"
     (fun () ->
       let directory = temp_dir "logseq-cli-bot-restart-" in
       Fun.protect ~finally:(fun () -> remove_tree directory) (fun () ->
-          let store = Bot_store.{ directory; authored_directory = directory } in
-          let root = "11111111-1111-4111-8111-111111111111" in
-          let session = "22222222-2222-4222-8222-222222222222" in
-          let open Bot_state in
-          let result =
-            { session; reply = None; memory = []; memory_revision = "memory";
-              response_id = "33333333-3333-4333-8333-333333333333";
-              memory_id = "44444444-4444-4444-8444-444444444444" }
-          in
-          let state = Bot_store.load store root in
-          let running = (step state (Observed "original")).next in
-          let ready = (step running (Completed result)).next in
-          Bot_store.save store root (step ready Published).next;
-          let restored = Bot_store.load store root in
-          match ((step restored (Observed "original")).effects,
-                 (step restored (Observed "edited")).effects) with
-          | [], [ Execute (Some id) ] when id = session -> ()
-          | _ -> fail_test "Expected no replay and one resumed turn for the edit"))
+          let store = Bot_store.{ directory } in
+          let open Bot_session in
+          let state = initial (empty bot_key) |> Result.get_ok in
+          let started = step state (Observed (bot_input 1L "original")) in
+          match started.effects with
+          | Start { run; _ } :: _ ->
+              let running = (step started.next (Thread_bound (run, bot_thread))).next in
+              let ready = (step running (Finished { run; applied = 1L; result = bot_result })).next in
+              let published = (step ready (Publication_finished (run, Committed 2L))).next in
+              Bot_store.save store bot_key (snapshot published);
+              let restored = Bot_store.load store bot_key |> Option.get |> initial |> Result.get_ok in
+              (match ((step restored (Observed (bot_input 3L "original"))).effects,
+                      (step restored (Observed (bot_input 4L "edited"))).effects) with
+              | [], [ Start { thread = Some id; _ } ] when id = bot_thread -> ()
+              | _ -> fail_test "Expected no replay and one resumed turn for the edit")
+          | _ -> fail_test "Expected a new turn"));
+
+  test "Journal bot steers an active run and discards an older result"
+    (fun () ->
+      let open Bot_session in
+      let state = initial (empty bot_key) |> Result.get_ok in
+      let started = step state (Observed (bot_input 1L "original")) in
+      match started.effects with
+      | Start { run; turn; _ } :: _ ->
+          let running = (step started.next (Thread_bound (run, bot_thread))).next in
+          let updated = bot_input 2L "original with follow-up" in
+          let steered = step running (Observed updated) in
+          (match steered.effects with
+          | [ Steer { run = active_run; input } ] when active_run = run && input = updated ->
+              let finished = step steered.next (Finished { run; applied = 1L; result = bot_result }) in
+              (match finished.effects with
+              | [ Start { thread = Some id; turn = continued; input; _ } ]
+                when id = bot_thread && continued = turn && input = updated -> ()
+              | _ -> fail_test "Expected the original turn to continue before publishing")
+          | _ -> fail_test "Expected the new input to steer the active run")
+      | _ -> fail_test "Expected a new turn")
 
 let () =
   test "json output renders transit quoted uuid as string" (fun () ->

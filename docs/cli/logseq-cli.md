@@ -183,13 +183,13 @@ Utility commands:
 
 ### Journal bots
 
-Install the Codex CLI and sign in, then start one listener for each bot you want to run.
+Install a Codex CLI version that supports App Server and `turn/steer`, sign in, then start one listener for each bot you want to run.
 
 ```bash
 logseq bot listen --graph work --bot review --workspace ~/projects/release
 ```
 
-Reference the bot page with `[[review]]` in a top-level block in today's Journal. The listener processes qualifying blocks on startup and reuses each block's session when you edit the block or its children. It appends important results as child blocks. A block referencing the bot page can start work automatically in the configured workspace. If you omit `--workspace`, the listener creates a workspace in that bot's graph-local state directory.
+Reference the bot page with `[[review]]` in a top-level block in today's Journal. The listener processes qualifying blocks on startup. Each top-level block runs in its own session, and sessions run concurrently. Edits and new child blocks steer the current turn until its reply is written. Later changes continue in the same session. The listener appends important results as child blocks. A block referencing the bot page can start work automatically in the configured workspace. If you omit `--workspace`, the listener creates a workspace in that bot's graph-local state directory.
 
 The listener reads `[[bot-memory/review]]` each turn. You can edit that page directly. The listener appends new memory entries and skips an append when the page changed during the turn. When a turn is interrupted, edit the Journal block to continue the session.
 

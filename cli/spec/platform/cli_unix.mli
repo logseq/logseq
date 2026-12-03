@@ -36,10 +36,16 @@ val close : file_descr -> unit
 val run_process_capture :
   string -> string Rrbvec.t -> string array -> process_result
 
-val run_process_with_input :
-  cwd:string -> input:string -> env:string array ->
-  on_stdout:(string -> unit) -> string -> string Rrbvec.t ->
-  process_result Cli_effect.t
+type process = {
+  write : string -> unit;
+  close_input : unit -> unit;
+  stop : unit -> unit;
+  finished : int Cli_effect.t;
+}
+
+val start_process :
+  cwd:string -> env:string array -> on_stdout:(string -> unit) ->
+  string -> string Rrbvec.t -> process
 
 val kill : int -> int -> unit
 val open_url : string -> bool

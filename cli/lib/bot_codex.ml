@@ -20,7 +20,7 @@ let prompt ~outline ~memory previous =
       (if previous then "Continue the conversation using the current outline. Act on changes only."
        else "Handle the request and its follow-ups together.");
       "Use the memory as context. Carry out work in the workspace when the request calls for it.";
-      "Your final message must be one JSON object with keys conclusion, details, tasks, memory.";
+      "Your final message must be one JSON object with keys revision, conclusion, details, tasks, memory.";
       "Use a short string for conclusion and arrays of strings for details, tasks and memory.";
       "Keep only material outcomes. Include follow-up tasks only when the user needs to track them.";
       "Link relevant Logseq pages or blocks using [[UUID]] from the outline or its :block/refs.";
@@ -31,18 +31,6 @@ let prompt ~outline ~memory previous =
       outline;
       "BOT MEMORY (EDN)";
       memory ]
-
-let session_id event =
-  match Json_util.string_field event "type" with
-  | Some "thread.started" -> Json_util.string_field event "thread_id"
-  | _ -> None
-
-let message event =
-  match (Json_util.string_field event "type", Json_util.object_field event "item") with
-  | Some "item.completed", Some item
-    when Json_util.string_field item "type" = Some "agent_message" ->
-      Json_util.string_field item "text"
-  | _ -> None
 
 let parse_event line =
   if String.trim line = "" then None
@@ -91,54 +79,177 @@ let decode_response text =
           (conclusion :: details @ tasks @ memory)
   then failwith "The Codex result is too large for a journal reply";
   let reply =
-    if conclusion <> "" then Some Bot_state.{ conclusion; details; tasks }
+    if conclusion <> "" then Some Bot_session.{ conclusion; details; tasks }
     else if details <> [] || tasks <> [] then failwith "The reply needs a conclusion"
     else None
   in
-  (reply, memory)
+  let revision = Json_util.string_field object_ "revision" |> Option.get |> Int64.of_string in
+  (revision, reply, memory)
 
-let run ~workspace ~session ~on_session ~outline ~memory =
-  let args =
-    [ "--sandbox"; "workspace-write"; "--ask-for-approval"; "never";
-      "exec" ]
-    @ (match session with None -> [] | Some _ -> [ "resume" ])
-    @ [ "--json"; "--skip-git-repo-check" ]
-    @ (match session with None -> [] | Some id -> [ id ])
-    @ [ "-" ]
+type outcome = Bot_session.revision * Bot_session.reply option * string list
+type run = {
+  steer : Bot_session.input -> unit;
+  stop : unit -> unit;
+  completed : (outcome, Bot_session.revision * string) result Cli_effect.t;
+}
+
+let json fields =
+  Js.Json.object_ (Js.Dict.fromList fields)
+
+let str = Js.Json.string
+let text_input text =
+  Js.Json.array [| json [ "type", str "text"; "text", str text ] |]
+
+let versioned_input (input : Bot_session.input) text =
+  text_input
+    (Printf.sprintf "Set \"revision\" in your final JSON to \"%Ld\". Use the revision of the newest outline you have incorporated in the result.\n%s"
+       input.revision text)
+
+let output_schema =
+  Js.Json.parseExn
+    {|{"type":"object","properties":{"revision":{"type":"string"},"conclusion":{"type":"string"},"details":{"type":"array","items":{"type":"string"}},"tasks":{"type":"array","items":{"type":"string"}},"memory":{"type":"array","items":{"type":"string"}}},"required":["revision","conclusion","details","tasks","memory"],"additionalProperties":false}|}
+
+let start ~workspace ~thread ~on_thread ~memory (input : Bot_session.input) =
+  let resumed = Option.is_some thread in
+  let on_event = ref ignore in
+  let final_message = ref None in
+  let on_stdout, finish_stdout =
+    stream_lines ~on_line:(fun line -> Option.iter !on_event (parse_event line))
+      ~on_oversized:(fun () -> final_message := None)
   in
-  let started = ref None in
-  let final_message = ref (Error "Codex did not return a final message") in
-  let on_line line =
-    parse_event line |> Option.iter (fun event ->
-      if !started = None then
-        session_id event |> Option.iter (fun id -> started := Some id; on_session id);
-      message event |> Option.iter (fun text -> final_message := Ok text))
+  let process =
+    Cli_unix.start_process ~cwd:workspace ~env:(environment ()) ~on_stdout
+      (executable ()) (Vec.of_list [ "app-server"; "--listen"; "stdio://" ])
   in
-  let on_oversized () =
-    (* The skipped event could be a newer agent message. *)
-    final_message := Error "Codex returned an oversized event without a subsequent final message"
+  let transmit fields = process.write (Js.Json.stringify (json fields) ^ "\n") in
+  let pending = Hashtbl.create 4 in
+  let next_request = ref 0 in
+  let request method_ params callback =
+    incr next_request;
+    Hashtbl.add pending !next_request callback;
+    transmit [ "method", str method_; "params", json params;
+               "id", Js.Json.number (Float.of_int !next_request) ]
   in
-  let on_stdout, finish_stdout = stream_lines ~on_line ~on_oversized in
-  Cli_unix.run_process_with_input ~cwd:workspace
-    ~input:(prompt ~outline ~memory (Option.is_some session)) ~env:(environment ())
-    ~on_stdout (executable ()) (Vec.of_list args)
-  >>= fun result ->
-  if result.status <> 0 then
-    failwith
-      ("Codex exited with status " ^ string_of_int result.status
-       ^ (if !started = None then ". Check that Codex CLI is installed and signed in" else ""))
-  else (
-    finish_stdout ();
-    let session =
-      match (!started, session) with
-      | Some id, (None | Some _) when Option.fold ~none:true ~some:(String.equal id) session -> id
-      | None, _ -> failwith "Codex did not report a session ID"
-      | _ -> failwith "Codex returned a different session ID"
-    in
-    let text =
-      match !final_message with
-      | Ok text -> text
-      | Error reason -> failwith reason
-    in
-    let reply, memory = decode_response text in
-    Cli_effect.pure (session, reply, memory))
+  let require_result method_ callback event =
+    match Json_util.object_field event "result" with
+    | Some result -> callback result
+    | None ->
+        let reason =
+          Json_util.nested_string_field event "error" "message"
+          |> Option.value ~default:"Invalid response"
+        in
+        failwith (method_ ^ ": " ^ reason)
+  in
+  let thread_id = ref None in
+  let turn_id = ref None in
+  let latest = ref input in
+  let sent = ref input.revision in
+  let turn_input = ref input.revision in
+  let sent_revisions = Hashtbl.create 4 in
+  let steering = ref false in
+  let outcome = ref None in
+  let rec pump () =
+    match (!thread_id, !turn_id) with
+    | Some thread, Some turn when !outcome = None && not !steering && !latest.revision > !sent ->
+        let input = !latest in
+        steering := true;
+        sent := input.revision;
+        Hashtbl.add sent_revisions input.revision ();
+        request "turn/steer"
+          [ "threadId", str thread; "expectedTurnId", str turn;
+            "input", versioned_input input
+              ("The user updated the request during this turn. Use this full outline as the latest request. Adjust work already in progress.\n"
+              ^ input.outline_edn) ]
+          (fun _ ->
+            (* If the turn ended before the steer arrived, its final revision
+               will be older and the reducer will continue on the same thread. *)
+            steering := false;
+            pump ())
+    | _ -> ()
+  in
+  let start_turn thread =
+    let input = !latest in
+    turn_input := input.revision;
+    sent := input.revision;
+    Hashtbl.add sent_revisions input.revision ();
+    request "turn/start"
+      [ "threadId", str thread;
+        "input", versioned_input input
+          (prompt ~outline:input.outline_edn ~memory resumed);
+        "outputSchema", output_schema ]
+      (require_result "turn/start" (fun result ->
+        turn_id := Json_util.nested_string_field result "turn" "id";
+        if !turn_id = None then failwith "Codex did not return a turn ID";
+        pump ()))
+  in
+  let notify event =
+    match (Json_util.string_field event "method", Json_util.object_field event "params") with
+    | Some method_, Some params when !outcome = None && !thread_id <> None
+                                    && Json_util.string_field params "threadId" = !thread_id ->
+        (match method_ with
+        | "item/completed" when !turn_id = None || Json_util.string_field params "turnId" = !turn_id ->
+            (match Json_util.object_field params "item" with
+            | Some item when Json_util.string_field item "type" = Some "agentMessage" ->
+                final_message := Json_util.string_field item "text"
+            | _ -> ())
+        | "turn/completed" when !turn_id = None
+                              || Json_util.nested_string_field params "turn" "id" = !turn_id ->
+            let completed =
+              match Json_util.nested_string_field params "turn" "status" with
+              | Some "completed" ->
+                  (try
+                    let ((revision, _, _) as result) = decode_response (Option.get !final_message) in
+                    if Hashtbl.mem sent_revisions revision then Ok result
+                    else Error "Codex returned an unknown input revision"
+                   with _ -> Error "Codex did not return a valid final reply")
+              | _ -> Error "Codex did not complete the turn"
+            in
+            outcome := Some completed;
+            process.close_input ()
+        | _ -> ())
+    | _ -> ()
+  in
+  on_event := (fun event ->
+    match Json_util.number_field event "id", Json_util.string_field event "method" with
+    | _, None when !outcome <> None -> ()
+    | Some id, None ->
+        let id = int_of_float id in
+        Option.iter (fun callback -> Hashtbl.remove pending id; callback event) (Hashtbl.find_opt pending id)
+    | _, Some _ when Json_util.field event "id" = None -> notify event
+    | _, Some _ ->
+        transmit [ "id", Option.get (Json_util.field event "id");
+                   "error", json [ "code", Js.Json.number (-32601.);
+                                    "message", str "Unsupported by the Journal listener" ] ]
+    | _ -> ());
+  request "initialize" [ "clientInfo", json [ "name", str "logseq-journal"; "version", str "1" ] ]
+    (require_result "initialize" (fun _ ->
+      transmit [ "method", str "initialized" ];
+      let base = [ "cwd", str workspace; "sandbox", str "workspace-write"; "approvalPolicy", str "never" ] in
+      let method_, params =
+        match thread with
+        | None -> ("thread/start", base)
+        | Some id -> ("thread/resume", ("threadId", str id) :: base)
+      in
+      request method_ params (require_result method_ (fun result ->
+        let id =
+          Json_util.nested_string_field result "thread" "id"
+          |> Option.get
+        in
+        if Option.exists (( <> ) id) thread then failwith "Codex returned a different thread ID";
+        on_thread id;
+        thread_id := Some id;
+        start_turn id))));
+  let completed =
+    Cli_effect.catch
+      (process.finished >>= fun status ->
+       finish_stdout ();
+       match !outcome with
+       | Some (Ok result) -> Cli_effect.pure (Ok result)
+       | Some (Error reason) -> Cli_effect.pure (Error (!turn_input, reason))
+       | None ->
+           Cli_effect.pure (Error (!sent, Printf.sprintf
+             "Codex App Server exited with status %d. Check the installed Codex version and sign-in" status)))
+      (fun exn -> Cli_effect.pure (Error (!sent, Printexc.to_string exn)))
+  in
+  { steer = (fun input -> if input.Bot_session.revision > !latest.revision then (latest := input; pump ()));
+    stop = process.stop; completed }

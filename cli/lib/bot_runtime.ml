@@ -1,5 +1,8 @@
 open Cli_effect.Infix
 
+module Session = Bot_session
+module Manager = Bot_session_manager
+
 type t = {
   repo : Cli_primitive.repo;
   name : string;
@@ -7,136 +10,199 @@ type t = {
   workspace : string;
 }
 
-let revision text = Digest.string text |> Digest.to_hex
+let digest text = Digest.string text |> Digest.to_hex
 let memory_name bot = "bot-memory/" ^ bot.name
 let warn bot message = prerr_endline ("[bot " ^ bot.name ^ "] " ^ message)
 
-let publish_memory bot config bot_page (result : Bot_state.turn_result) =
+let input revision (root : Bot_graph.node) =
+  let outline = [ { root with children = Bot_graph.journal_input root.children } ] in
+  Session.{ revision; outline_edn = Bot_graph.outline ~include_references:true outline;
+    human_blocks = Bot_graph.input_uuids outline;
+    legacy_digest = digest (Bot_graph.outline outline) }
+
+let publication_ops bot config bot_page ~root (result : Session.turn_result) =
+  let reply_ops =
+    match result.reply with
+    | None -> Vec.empty
+    | Some reply ->
+        Bot_graph.append_ops ~bot_page ~target:root ~uuid:result.response_id
+          ~title:reply.conclusion ~children:reply.details ~tasks:reply.tasks
+  in
   match result.memory with
-  | [] -> Cli_effect.pure ()
+  | [] -> Cli_effect.pure (reply_ops, false)
   | title :: children ->
-      Bot_graph.exists config bot.repo result.memory_id >>= function
-      | true -> Cli_effect.pure ()
-      | false ->
-          let name = memory_name bot in
-          Bot_graph.memory config bot.repo bot.name >>= fun (page, _) ->
-          (match page with
-          | Some _ -> Cli_effect.pure ()
+      Bot_graph.memory config bot.repo bot.name >>= fun (page, nodes) ->
+      if digest (Bot_graph.outline nodes) <> result.memory_revision then
+        Cli_effect.pure (reply_ops, true)
+      else
+        let target, page_ops =
+          match page with
+          | Some (page : Bot_graph.page) -> (page.uuid, Vec.empty)
           | None ->
-              Cli_effect.map ignore
-                (Add.create_page config bot.repo name (Add.generate_uuid ())))
-          >>= fun () ->
-          Bot_graph.memory config bot.repo bot.name >>= fun (page, current) ->
-          if revision (Bot_graph.outline current) <> result.memory_revision then (
-            warn bot ("Memory changed during the turn. Preserved [[" ^ name ^ "]].");
-            Cli_effect.pure ())
+              let uuid = Add.generate_uuid () in
+              (uuid, Vec.singleton (Add.create_page_op (memory_name bot) uuid))
+        in
+        let memory_ops =
+          Bot_graph.append_ops ~bot_page ~target ~uuid:result.memory_id
+            ~title ~children ~tasks:[]
+        in
+        Cli_effect.pure (Vec.append reply_ops (Vec.append page_ops memory_ops), false)
+
+let rec publish bot config bot_page ~root ~(expected : Session.input) (result : Session.turn_result) =
+  let repo = bot.repo in
+  (* A stable worker revision covers every query used to check the outline.
+     The final write compares that same revision in the worker. *)
+  Bot_graph.revision config repo >>= fun revision ->
+  let already_committed =
+    if Option.is_some result.reply then Bot_graph.creation_revision config repo result.response_id
+    else if result.memory <> [] then Bot_graph.creation_revision config repo result.memory_id
+    else Cli_effect.pure None
+  in
+  already_committed >>= function
+  | Some revision -> Cli_effect.pure (Session.Committed revision)
+  | None ->
+      Bot_graph.journal config repo ~bot_page >>= fun roots ->
+      let current = List.find_opt (fun (node : Bot_graph.node) -> node.uuid = root) roots in
+      let current = Option.map (input revision) current in
+      (match current with
+      | Some current when current.outline_edn = expected.outline_edn ->
+          publication_ops bot config bot_page ~root result >>= fun (ops, memory_changed) ->
+          Bot_graph.commit config repo ~revision ops >>= fun committed ->
+          if committed then (
+            if memory_changed then
+              warn bot ("Memory changed during the turn. Preserved [[" ^ memory_name bot ^ "]].");
+            Cli_effect.pure (Session.Committed revision))
+          else publish bot config bot_page ~root ~expected result
+      | _ ->
+          Bot_graph.revision config repo >>= fun observed ->
+          if observed <> revision then publish bot config bot_page ~root ~expected result
           else
-            let page : Bot_graph.page = Option.get page in
-            Bot_graph.append config bot.repo ~bot_page ~remember_authored:(Bot_store.remember_authored bot.store)
-              ~target:page.uuid ~uuid:result.memory_id
-              ~title ~children ~tasks:[]
+            match current with
+            | Some current -> Cli_effect.pure (Session.Input_changed current)
+            | None -> Cli_effect.pure Session.Root_unavailable)
 
-let publish bot config bot_page uuid result =
-  Bot_graph.references_bot_page config bot.repo ~bot_page uuid >>= function
-  | false -> Cli_effect.pure false
-  | true ->
-      (match result.Bot_state.reply with
-      | None -> Cli_effect.pure ()
-      | Some reply ->
-          Bot_graph.append config bot.repo ~bot_page ~remember_authored:(Bot_store.remember_authored bot.store)
-            ~target:uuid ~uuid:result.response_id
-            ~title:reply.conclusion ~children:reply.details ~tasks:reply.tasks)
-      >>= fun () ->
-      publish_memory bot config bot_page result >>= fun () -> Cli_effect.pure true
+type active_run = {
+  session : Manager.session;
+  run : Session.run_id;
+  mutable input : Session.input;
+  mutable codex : Bot_codex.run option;
+}
 
-let process bot config bot_page root =
-  let uuid = root.Bot_graph.uuid in
-  let authored = Bot_store.authored bot.store in
-  let state = ref (Bot_store.load bot.store uuid) in
-  let send event =
-    let transition = Bot_state.step !state event in
-    if transition.next != !state then Bot_store.save bot.store uuid transition.next;
-    state := transition.next;
-    transition.effects
-  in
-  (match (Bot_state.snapshot !state).phase with
-  | Running _ ->
-      ignore (send Interrupted);
-      warn bot ("Interrupted turn for " ^ uuid ^ ". Edit the block to continue.")
-  | _ -> ());
-  let observe (root : Bot_graph.node) =
-    let outline =
-      [ { root with Bot_graph.children = Bot_graph.journal_input ~authored root.children } ]
-    in
-    (outline, Bot_state.Observed (revision (Bot_graph.outline outline)))
-  in
-  let publish_ready result =
-    publish bot config bot_page uuid result >>= fun published ->
-    if published then ignore (send Published);
-    Cli_effect.pure ()
-  in
-  let execute outline nodes event =
-    match send event with
-    | [] -> Cli_effect.pure ()
-    | [ Bot_state.Execute session ] ->
-        let memory_revision = revision (Bot_graph.outline nodes) in
-        let memory = Bot_graph.outline ~include_references:true nodes in
-        let outline = Bot_graph.outline ~include_references:true outline in
-        let on_session id = ignore (send (Started id)) in
-        Cli_effect.catch
-          (Cli_effect.pure () >>= fun () ->
-           Bot_codex.run ~workspace:bot.workspace ~session ~on_session ~outline ~memory
-           >>= fun result -> Cli_effect.pure (Ok result))
-          (fun exn -> Cli_effect.pure (Error exn))
-        >>= (function
-          | Error exn ->
-              ignore (send Failed);
-              warn bot (uuid ^ " " ^ Printexc.to_string exn ^ ". Edit the block to retry.");
-              Cli_effect.pure ()
-          | Ok (session, reply, updates) ->
-              let result =
-                Bot_state.{ session; reply; memory = updates;
-                  memory_revision; response_id = Add.generate_uuid ();
-                  memory_id = Add.generate_uuid () }
-              in
-              match send (Completed result) with
-              | [ Bot_state.Publish result ] -> publish_ready result
-              | _ -> failwith "Unexpected completed Journal bot transition")
-    | _ -> failwith "Unexpected observed Journal bot transition"
-  in
-  let outline, event = observe root in
-  match (Bot_state.step !state event).effects with
-    | [] ->
-        if not (Bot_store.inputs_recorded bot.store uuid) then
-          Bot_store.save_inputs bot.store uuid
-            (Bot_store.Input_ids.of_list (Bot_graph.input_uuids outline));
-        Cli_effect.pure ()
-    | [ Bot_state.Publish result ] -> publish_ready result
-    | [ Bot_state.Execute _ ] ->
-        Bot_graph.memory config bot.repo bot.name >>= fun (_, nodes) ->
-        Bot_graph.journal config bot.repo ~bot_page >>= fun roots ->
-        (match List.find_opt (fun root -> root.Bot_graph.uuid = uuid) roots with
-        | None -> Cli_effect.pure ()
-        | Some root ->
-            let outline, event = observe root in
-            (match (Bot_state.step !state event).effects with
-            | [ Bot_state.Execute _ ] ->
-                let module Ids = Bot_store.Input_ids in
-                let seen = Option.value ~default:Ids.empty (Bot_store.load_inputs bot.store uuid) in
-                let current = Ids.of_list (Bot_graph.input_uuids outline) in
-                let unseen = Ids.diff current seen in
-                Bot_graph.acknowledge config bot.repo ~bot_page (Ids.elements unseen) >>= fun () ->
-                if not (Ids.is_empty unseen) then
-                  Bot_store.save_inputs bot.store uuid (Ids.union seen unseen);
-                execute outline nodes event
-            | _ -> Cli_effect.pure ()))
-    | _ -> failwith "Unexpected Journal bot transition"
-
-let watch bot config bot_page =
+let watch bot config (bot_page : Bot_graph.page) =
+  let scope = Manager.{ graph = Cli_primitive.string_of_repo bot.repo; bot_page = bot_page.uuid } in
+  let manager = ref (Result.get_ok (Manager.initial scope)) in
+  let active = Hashtbl.create 8 in
+  let watching = ref true in
   let dirty = ref true in
   let next_scan = ref 0. in
+  let sequence = ref 0 in
   let stop_watching = ref (fun () -> Cli_effect.pure ()) in
   let next_subscription = ref 0. in
+  let rec send event =
+    if !watching then (
+      let transition = Manager.step !manager event in
+      manager := transition.next;
+      List.iter dispatch transition.effects)
+  and dispatch = function
+    | Manager.Open_session session ->
+        let result =
+          try
+            match Bot_store.load bot.store session.key with
+            | None -> Manager.New
+            | Some snapshot -> Manager.Restored { snapshot; outcomes = [] }
+          with exn -> Manager.Open_failed (Printexc.to_string exn)
+        in
+        send (Manager.Session_opened { session; result })
+    | Manager.Dispatch { session; checkpoint; effects } ->
+        (match Bot_store.save bot.store session.key checkpoint with
+        | () -> List.iter (execute session) effects
+        | exception exn ->
+            send (Manager.Session_blocked { session; reason = Printexc.to_string exn }))
+    | Manager.Report_failure { key; reason } ->
+        let running = Hashtbl.find_opt active key.root in
+        Hashtbl.remove active key.root;
+        Option.iter (fun slot -> Option.iter (fun run -> run.Bot_codex.stop ()) slot.codex) running;
+        warn bot (key.root ^ " " ^ reason ^ ". Retrying the session in 5 seconds.");
+        Cli_effect.on_any (Cli_effect.sleep 5_000.)
+          (fun () -> send (Manager.Retry_session key.root)) ignore
+  and execute (session : Manager.session) instruction =
+    let root = session.key.root in
+    let event event = send (Manager.Session_event { session; event }) in
+    let block exn = send (Manager.Session_blocked { session; reason = Printexc.to_string exn }) in
+    match instruction with
+    | Session.Steer { run; input } ->
+        (match Hashtbl.find_opt active root with
+        | Some slot when slot.session = session && slot.run = run ->
+            slot.input <- input;
+            Option.iter (fun codex -> codex.Bot_codex.steer input) slot.codex
+        | _ -> ())
+    | Session.Acknowledge ids ->
+        let rec acknowledge () =
+          if !watching && Manager.is_open !manager session then
+            Cli_effect.on_any
+              (Cli_effect.pure () >>= fun () -> Bot_graph.acknowledge config bot.repo ~bot_page ids)
+              (fun () -> event (Session.Acknowledged ids))
+              (fun exn ->
+                warn bot (root ^ " could not acknowledge input. " ^ Printexc.to_string exn);
+                Cli_effect.on_any (Cli_effect.sleep 5_000.) acknowledge ignore)
+        in
+        acknowledge ()
+    | Session.Publish { run; expected; result; _ } ->
+        Cli_effect.on_any (Cli_effect.pure () >>= fun () ->
+          publish bot config bot_page ~root ~expected result)
+          (fun outcome -> event (Session.Publication_finished (run, outcome)))
+          block
+    | Session.Start { run; thread; input; _ } ->
+        let slot = { session; run; input; codex = None } in
+        Hashtbl.replace active root slot;
+        let current () =
+          !watching
+          && Option.exists (fun active_slot -> active_slot == slot) (Hashtbl.find_opt active root)
+        in
+        let finish outcome =
+          if current () then (
+            Hashtbl.remove active root;
+            event outcome)
+        in
+        let launch () =
+          Bot_graph.memory config bot.repo bot.name >>= fun (_, nodes) ->
+          if not (current ()) then Cli_effect.pure ()
+          else if not (Manager.is_eligible !manager session) then (
+            finish (Session.Start_deferred run);
+            Cli_effect.pure ())
+          else
+            let memory_revision = digest (Bot_graph.outline nodes) in
+            let on_thread id =
+              if not (current ()) then failwith "Bot session was closed"
+              else if not (Manager.is_eligible !manager session) then (
+                finish (Session.Start_deferred run);
+                failwith "Bot root is no longer eligible");
+              event (Session.Thread_bound (run, id));
+              if not (current ()) then failwith "Could not checkpoint the Bot thread"
+            in
+            let codex = Bot_codex.start ~workspace:bot.workspace ~thread ~on_thread
+              ~memory:(Bot_graph.outline ~include_references:true nodes) slot.input
+            in
+            slot.codex <- Some codex;
+            codex.completed >>= fun outcome ->
+            (match outcome with
+            | Ok (applied, reply, memory) ->
+                let result =
+                  Session.{ reply; memory; memory_revision;
+                    response_id = Add.generate_uuid (); memory_id = Add.generate_uuid () }
+                in
+                finish (Session.Finished { run; applied; result })
+            | Error (applied, reason) when current () ->
+                warn bot (root ^ " " ^ reason ^ ". Edit the block to retry.");
+                finish (Session.Failed (run, applied))
+            | Error _ -> ());
+            Cli_effect.pure ()
+        in
+        Cli_effect.on_any (Cli_effect.pure () >>= launch) ignore (fun exn ->
+          if current () then (
+            finish (Session.Start_deferred run);
+            block exn))
+  in
   let on_event kind _ =
     if Edn_util.keyword_to_string kind = "sync-db-changes" then dirty := true;
     Cli_effect.pure ()
@@ -159,25 +225,33 @@ let watch bot config bot_page =
     (if !dirty || now >= !next_scan then (
        dirty := false;
        next_scan := now +. 5_000.;
+       Bot_graph.revision config bot.repo >>= fun revision ->
        Bot_graph.journal config bot.repo ~bot_page >>= fun roots ->
-       let roots =
-         List.filter
-           (fun (node : Bot_graph.node) ->
-              not (node.bot_authored || Bot_store.authored bot.store node.uuid))
-           roots
-       in
-       Cli_effect.map ignore (Cli_effect.map_s (process bot config bot_page) (Vec.of_list roots)))
+       Bot_graph.revision config bot.repo >>= fun observed ->
+       if observed <> revision then dirty := true
+       else (
+         incr sequence;
+         let roots = List.map (fun (root : Bot_graph.node) ->
+           Manager.{ root = root.uuid; input = input revision root }) roots
+         in
+         send (Manager.Journal_observed { sequence = !sequence; roots }));
+       Cli_effect.pure ())
      else Cli_effect.pure ())
     >>= fun () -> Cli_effect.sleep 250.
   in
   let rec loop () =
-    (* Start each poll after the previous one settles so a long-lived listener
-       does not build a chain of pending effects. *)
-    let step = Cli_effect.pure () >>= poll in
-    Cli_effect.on_any step (fun () -> loop ()) (Cli_effect.wakeup resolver)
+    Cli_effect.on_any (Cli_effect.pure () >>= poll) (fun () -> loop ()) (Cli_effect.wakeup resolver)
   in
   loop ();
-  Cli_effect.finally (finished >>= Cli_effect.error) (fun () -> !stop_watching ())
+  Cli_effect.finally (finished >>= Cli_effect.error) (fun () ->
+    watching := false;
+    let runners =
+      Hashtbl.to_seq_values active |> List.of_seq |> List.filter_map (fun slot -> slot.codex)
+    in
+    List.iter (fun runner -> runner.Bot_codex.stop ()) runners;
+    Cli_effect.both (!stop_watching ())
+      (Cli_effect.all (Vec.of_list (List.map (fun runner -> runner.Bot_codex.completed) runners)))
+    |> Cli_effect.map ignore)
 
 let listen cli_config bot =
   let finished, resolver = Cli_effect.wait () in

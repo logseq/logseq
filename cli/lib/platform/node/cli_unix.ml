@@ -4,6 +4,12 @@ type open_flag = O_RDWR
 type file_descr = int
 type stats = { st_size : int; st_mtime : float }
 type process_result = { status : int; stdout : string; stderr : string }
+type process = {
+  write : string -> unit;
+  close_input : unit -> unit;
+  stop : unit -> unit;
+  finished : int Cli_effect.t;
+}
 type mkdir_result = Created | Already_exists
 type lifecycle_error = { code : string; message : string }
 
@@ -229,7 +235,8 @@ module Child_process = struct
   external on_data : stream -> string -> (string -> unit) -> unit = "on"
   [@@mel.send]
   external set_encoding : stream -> string -> unit = "setEncoding" [@@mel.send]
-  external end_input : stream -> string -> unit = "end" [@@mel.send]
+  external write : stream -> string -> bool = "write" [@@mel.send]
+  external end_input : stream -> unit = "end" [@@mel.send]
   external kill : child -> string -> bool = "kill" [@@mel.send]
 end
 
@@ -438,36 +445,31 @@ let run_process_capture command args env =
     stderr;
   }
 
-let run_process_with_input ~cwd ~input ~env ~on_stdout command args =
+let start_process ~cwd ~env ~on_stdout command args =
   let open Child_process in
   let pending, resolver = Cli_effect.wait () in
   let child =
     spawn command (Rrbvec.to_array args)
       (spawn_options ~cwd ~env:(copy_env ~inherit_parent:false env) ~shell:false ())
   in
-  let stdout_buffer = Buffer.create 4096 in
-  let stderr_buffer = Buffer.create 256 in
   let failure = ref None in
   let record_failure exn =
     if Option.is_none !failure then failure := Some exn
   in
-  let collect stream buffer on_chunk =
+  let stop () = ignore (kill child "SIGKILL") in
+  let collect stream on_chunk =
     set_encoding stream "utf8";
     on_data stream "data" (fun chunk ->
         if Option.is_none !failure then (
-          (* Stream every chunk and keep only a diagnostic excerpt. *)
-          let remaining = 65_536 - Buffer.length buffer in
-          if remaining > 0 then
-            Buffer.add_substring buffer chunk 0 (min remaining (String.length chunk));
           try on_chunk chunk with exn ->
             record_failure exn;
-            ignore (kill child "SIGKILL")))
+            stop ()))
   in
   let timer =
     Js.Global.setTimeout
       ~f:(fun () ->
         record_failure (Failure "Worker exceeded its time limit");
-        ignore (kill child "SIGKILL"))
+        stop ())
       1_800_000
   in
   on_error child "error" (fun _ ->
@@ -477,21 +479,18 @@ let run_process_with_input ~cwd ~input ~env ~on_stdout command args =
       match !failure with
       | Some exn -> Cli_effect.wakeup resolver (Error exn)
       | None ->
-          Cli_effect.wakeup resolver
-            (Ok {
-              status = Option.value ~default:1 (Js.Nullable.toOption code);
-              stdout = Buffer.contents stdout_buffer;
-              stderr = Buffer.contents stderr_buffer;
-            }));
-  collect (output child) stdout_buffer on_stdout;
-  collect (errors child) stderr_buffer ignore;
+          Cli_effect.wakeup resolver (Ok (Option.value ~default:1 (Js.Nullable.toOption code))));
+  collect (output child) on_stdout;
+  collect (errors child) ignore;
   let input_stream = stdin child in
   stream_error input_stream "error" (fun _ ->
-      record_failure (Failure "Could not send input to the worker"));
-  end_input input_stream input;
-  Cli_effect.bind pending (function
-    | Ok result -> Cli_effect.pure result
-    | Error exn -> Cli_effect.error exn)
+      record_failure (Failure "Could not send input to the worker");
+      stop ());
+  { write = (fun text -> ignore (write input_stream text));
+    close_input = (fun () -> end_input input_stream); stop;
+    finished = Cli_effect.bind pending (function
+      | Ok status -> Cli_effect.pure status
+      | Error exn -> Cli_effect.error exn) }
 
 let kill pid signal =
   try Process.kill pid signal

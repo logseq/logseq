@@ -38,6 +38,7 @@ let lookup_named_page config repo ~name ~class_ident =
   query config repo
     "[:find [(pull ?p [:db/id :block/uuid]) ...] :in $ ?name ?ident :where
       [?p :block/name ?name] [?p :block/tags ?class] [?class :db/ident ?ident]
+      (not [?p :block/parent _])
       (not [?p :logseq.property/deleted-at _])]"
     [ Edn_util.string name; kw class_ident ]
   >>= fun result ->
@@ -67,15 +68,20 @@ let register_page config repo name =
       in
       Add.apply_outliner_ops config repo (Vec.singleton op))
   >>= fun tag ->
-  ensure ~name ~class_ident:"logseq.class/Page"
-    (fun () -> Add.create_page config repo name (Add.generate_uuid ()))
-  >>= fun bot ->
   query config repo
-    "[:find [?p ...] :in $ ?p ?tag :where [?p :block/tags ?tag]]"
-    [ Edn_util.int64 bot.id; Edn_util.int64 tag.id ]
+    "[:find [(pull ?p [:db/id :block/uuid]) ...] :in $ ?name ?tag :where
+      [?p :block/name ?name] [?p :block/tags ?tag]
+      [?p :block/tags :logseq.class/Page]
+      (not [?p :block/parent _])
+      (not [?p :logseq.property/deleted-at _])]"
+    [ Edn_util.string name; Edn_util.int64 tag.id ]
   >>= fun result ->
-  if values result <> [] then Cli_effect.pure bot
-  else
+  match values result with
+  | [ value ] -> Cli_effect.pure (page value)
+  | [] ->
+    ensure ~name ~class_ident:"logseq.class/Page"
+      (fun () -> Add.create_page config repo name (Add.generate_uuid ()))
+    >>= fun bot ->
     let op =
       Edn_util.vector
         [ kw "batch-set-property";
@@ -84,6 +90,7 @@ let register_page config repo name =
               Edn_util.int64 tag.id; Edn_util.map [] ] ]
     in
     Cli_effect.map (fun _ -> bot) (Add.apply_outliner_ops config repo (Vec.singleton op))
+  | _ -> failwith ("More than one registered Bot page matches " ^ name)
 
 module Bot_ids = Set.Make (Int64)
 
@@ -141,25 +148,19 @@ let journal config repo ~(bot_page : page) =
   | None -> Cli_effect.pure []
   | Some today ->
       bot_page_ids config repo >>= fun bot_pages ->
+      let bot_pages = Bot_ids.add bot_page.id bot_pages in
       Cli_effect.map
         (List.filter (fun node ->
-             Option.exists
+             not node.bot_authored && Option.exists
                (fun refs ->
                  List.exists (fun ref_ -> Edn_util.get_string ref_ "block/uuid" = Some bot_page.uuid)
                    (values refs))
                (Edn_util.get node.raw "block/refs")))
         (children ~bot_pages config repo today)
 
-let references_bot_page config repo ~bot_page uuid =
-  Cli_effect.map
-    (fun result -> values result <> [])
-    (query config repo
-       "[:find [?b ...] :in $ ?uuid ?bot :where
-         [?b :block/uuid ?uuid] [?b :block/refs ?bot]
-         [?b :block/parent ?p] [?p :block/journal-day _]
-         (not [?b :logseq.property/deleted-at _])
-         (not [?p :logseq.property/deleted-at _])]"
-       [ Edn_util.uuid uuid; Edn_util.int64 bot_page.id ])
+let revision config repo =
+  query config repo "[:find ?rev . :in $ :where [(get $ :max-tx) ?rev]]" []
+  |> Cli_effect.map (fun result -> Option.get (Edn_util.as_int64 result))
 
 let memory config repo name =
   query config repo
@@ -193,11 +194,11 @@ let is_empty_leaf node =
             | None -> false)
           (Option.get (Edn_util.as_map node.raw)))
 
-let rec journal_input ~authored nodes =
+let rec journal_input nodes =
   List.concat_map
     (fun node ->
-      let children = journal_input ~authored node.children in
-      if node.bot_authored || authored node.uuid then children
+      let children = journal_input node.children in
+      if node.bot_authored then children
       else
         let node = { node with children } in
         if is_empty_leaf node then [] else [ node ])
@@ -231,11 +232,10 @@ let input_uuids nodes =
   let rec collect ids node = List.fold_left collect (node.uuid :: ids) node.children in
   List.fold_left collect [] nodes
 
-let exists config repo uuid =
-  Cli_effect.map
-    (fun value -> Option.is_some (Edn_util.get_int64 value "db/id"))
-    (Add.pull_entity config repo Add.created_id_selector
-       (Add.block_uuid_lookup uuid))
+let creation_revision config repo uuid =
+  query config repo "[:find ?tx . :in $ ?uuid :where [?b :block/uuid ?uuid ?tx]]"
+    [ Edn_util.uuid uuid ]
+  |> Cli_effect.map Edn_util.as_int64
 
 let reaction_uuid ~(bot_page : page) target =
   let hash = Digest.to_hex (Digest.string ("journal-bot:eyes:" ^ bot_page.uuid ^ ":" ^ target)) in
@@ -283,18 +283,14 @@ let acknowledge config repo ~bot_page uuids =
         in
         Cli_effect.map ignore (Add.apply_outliner_ops config repo (Vec.singleton op))
 
-let append config repo ~bot_page ~remember_authored ~target ~uuid ~title ~children ~tasks =
-  exists config repo uuid >>= function
-  | true -> Cli_effect.pure ()
-  | false ->
+let append_ops ~bot_page ~target ~uuid ~title ~children ~tasks =
       let block title = Block.make ~uuid:(Add.generate_uuid ()) ~title () in
       let task_blocks = Vec.of_list (List.map block tasks) in
       let children = Vec.append (Vec.of_list (List.map block children)) task_blocks in
       let root = Block.make ~uuid ~title ~children () in
       let blocks =
         Add.flatten_blocks (Vec.singleton root)
-        |> Vec.map (fun block ->
-               remember_authored (Option.get block.Block.uuid);
+        |> Vec.map (fun (block : Block.t) ->
                let creator = Property.{
                  key = Key_ident (Edn_util.keyword_t "logseq.property/created-by-ref");
                  value = Edn_util.int64 bot_page.id;
@@ -312,8 +308,12 @@ let append config repo ~bot_page ~remember_authored ~target ~uuid ~title ~childr
       let status = Add.normalize_status "todo" in
       let task_uuids = Vec.map (fun t -> Option.get t.Block.uuid) task_blocks in
       let task_ops = Add.metadata_ops task_uuids status Vec.empty Vec.empty in
-      let ops = Vec.push_front task_ops insert in
-      Add.apply_outliner_ops config repo ops >>= fun _ ->
-      exists config repo uuid >>= function
-      | true -> Cli_effect.pure ()
-      | false -> failwith "The worker did not append the bot block"
+      Vec.push_front task_ops insert
+
+let commit config repo ~revision ops =
+  let guard = Edn_util.vector
+    [ kw "logseq.outliner/commit-at-revision";
+      Edn_util.vector [ Edn_util.int64 revision; Edn_util.vector_vec ops ] ]
+  in
+  Add.apply_outliner_ops config repo (Vec.singleton guard)
+  |> Cli_effect.map (fun result -> Option.get (Edn_util.get_bool result "result"))
