@@ -347,14 +347,19 @@ let sanitize_block_payload db ?(created_uuids : Wire.t list = [])
   match block with
   | Wire.Map entries ->
       let refs =
-        sanitize_block_refs db
-          (match mget "block/refs" block with
-           | Some w -> Wire.as_seq w
-           | None -> [])
+        match mget rebase_refs_key block with
+        | Some recorded -> Wire.as_seq recorded
+        | None ->
+            sanitize_block_refs db
+              (match mget "block/refs" block with
+               | Some w -> Wire.as_seq w
+               | None -> [])
       in
       let created_ref_uuids =
-        if created_uuids = [] || refs = [] then []
-        else
+        match mget rebase_created_refs_key block with
+        | Some recorded -> Wire.as_seq recorded
+        | None when created_uuids = [] || refs = [] -> []
+        | None ->
           let created_tbl = Hashtbl.create (List.length created_uuids) in
           List.iter (fun u -> Hashtbl.replace created_tbl u ()) created_uuids;
           distinct
@@ -478,11 +483,43 @@ let rewrite_block_title_with_retracted_refs (db : db) (block : Wire.t)
          | None -> false)
       refs
   in
+  let block_refs =
+    Option.fold ~none:[] ~some:Wire.as_seq (mget "block/refs" block)
+  in
+  let nil_refs = List.mem Wire.Nil block_refs in
+  let uuid_lookup uuid = Wire.Array [ Wire.keyword "block/uuid"; uuid ] in
+  let block =
+    if not nil_refs then block
+    else begin
+      if refs = []
+         || not (List.for_all (fun r ->
+              match mget "block/uuid" r with Some (Wire.Uuid _) -> true | _ -> false) refs)
+         || not (List.for_all (fun r ->
+              match mget "block/title" r with Some (Wire.String _) -> true | _ -> false)
+              missing_refs)
+      then
+        raise (Dispatcher.Exn_info
+                 ("Cannot recover nil block refs without reference metadata",
+                  [ Wire.keyword "block/uuid",
+                    Option.value ~default:Wire.Nil (mget "block/uuid" block) ]));
+      let recovered =
+        List.filter_map (fun r -> Option.map uuid_lookup (mget "block/uuid" r)) refs
+      in
+      Cljs_map.assoc block "block/refs"
+        (Wire.Set (distinct (List.filter ((<>) Wire.Nil) block_refs @ recovered)))
+    end
+  in
+  let explicit_refs = Hashtbl.create (List.length block_refs) in
+  List.iter (fun r -> Hashtbl.replace explicit_refs r ()) block_refs;
+  let created_refs = Hashtbl.create (List.length created_ref_uuids) in
+  List.iter (fun uuid -> Hashtbl.replace created_refs uuid ()) created_ref_uuids;
   let retracted_refs =
     List.filter
       (fun block ->
          match mget "block/uuid" block with
-         | Some u -> not (List.mem u created_ref_uuids)
+         | Some u ->
+             not (Hashtbl.mem created_refs u)
+             && (not nil_refs || Hashtbl.mem explicit_refs (uuid_lookup u))
          | None -> true)
       missing_refs
   in
@@ -496,15 +533,16 @@ let rewrite_block_title_with_retracted_refs (db : db) (block : Wire.t)
        | Some w -> Wire.as_seq w
        | None -> [])
   in
-  let missing_ref_by_lookup = get_missing_ref_by_lookup missing_refs tag_lookups in
+  let missing_ref_by_lookup =
+    get_missing_ref_by_lookup missing_refs tag_lookups |> List.to_seq |> Hashtbl.of_seq
+  in
   let rewrite_retracted_refs (v : Wire.t) : Wire.t =
     let items = Wire.as_seq v in
     Wire.Array
       (List.map
          (fun block_ref ->
-            match List.find_opt (fun (lookup, _) -> lookup = block_ref)
-                    missing_ref_by_lookup with
-            | Some (_, entity_map) -> entity_map
+            match Hashtbl.find_opt missing_ref_by_lookup block_ref with
+            | Some entity_map -> entity_map
             | None -> block_ref)
          items)
   in
@@ -519,7 +557,7 @@ let rewrite_block_title_with_retracted_refs (db : db) (block : Wire.t)
                  (content_id_ref_to_page_wire title retracted_refs))
         | _ -> block
     in
-    if missing_ref_by_lookup = [] then block
+    if Hashtbl.length missing_ref_by_lookup = 0 then block
     else
       let block =
         Cljs_map.assoc block "block/refs"

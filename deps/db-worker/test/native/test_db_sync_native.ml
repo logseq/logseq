@@ -10941,6 +10941,55 @@ let test_apply_remote_txs_delete_parent_with_child_no_local () =
           check "unrelated child kept"
             (ent_by_block_uuid db child1_uuid <> None)))
 
+let test_historical_nil_refs_recovered_on_rebase () =
+  let conn, _, _, _, _, _ = setup_parent_child () in
+  let db = Datascript.db conn in
+  let first = fresh_uuid () and second = fresh_uuid () and removed = fresh_uuid () in
+  let page_ref uuid = Db_content.page_ref uuid in
+  let title = String.concat " " (List.map page_ref [ first; second; removed ]) in
+  let recorded_ref uuid title =
+    wire_map [ "block/uuid", Wire.Uuid uuid; "block/title", Wire.String title ]
+  in
+  let metadata =
+    Wire.Array
+      [ recorded_ref first "First"
+      ; recorded_ref second "Second"
+      ; recorded_ref removed "Removed" ]
+  in
+  let block =
+    wire_map
+      [ "block/uuid", Wire.Uuid (fresh_uuid ())
+      ; "block/title", Wire.String title
+      ; "block/refs", Wire.Set [ Wire.Nil; block_uuid_lookup (Wire.Uuid removed) ]
+      ; Outliner_op_construct.rebase_refs_key, metadata ]
+  in
+  let rewrite = Outliner_op_construct.rewrite_block_title_with_retracted_refs db in
+  let canonical =
+    block
+    |> Outliner_op_construct.sanitize_block_payload db
+    |> Outliner_op_construct.sanitize_block_payload db
+  in
+  let recovered = rewrite canonical in
+  check "canonicalization keeps original reference metadata"
+    (Wire.get Outliner_op_construct.rebase_refs_key canonical = Some metadata);
+  check "both recovered links stay while the explicitly deleted link is unlinked"
+    (Wire.get "block/title" recovered
+     = Some (Wire.String (String.concat " " [ page_ref first; page_ref second; "Removed" ])));
+  let recovered_uuids =
+    match Wire.get "block/refs" recovered with
+    | None -> []
+    | Some refs ->
+        List.filter_map (Wire.get "block/uuid") (Wire.as_seq refs)
+  in
+  check "both missing targets are materialized from the historical metadata"
+    (List.mem (Wire.Uuid first) recovered_uuids
+     && List.mem (Wire.Uuid second) recovered_uuids);
+  let malformed =
+    Cljs_map.dissoc_list block [ Outliner_op_construct.rebase_refs_key ]
+  in
+  check "nil refs with no reference metadata are rejected"
+    (try ignore (rewrite malformed); false with Dispatcher.Exn_info _ -> true)
+
 let test_first_collaboration_attribution_requires_ref () =
   preserve_state (fun () ->
       let conn, _, _, child, _, _ = setup_parent_child () in
@@ -16504,6 +16553,9 @@ let () =
         ; Alcotest.test_case
             "apply-remote-txs-delete-parent-with-child-no-local" `Quick
             test_apply_remote_txs_delete_parent_with_child_no_local
+        ; Alcotest.test_case
+            "historical-nil-refs-recovered-on-rebase" `Quick
+            test_historical_nil_refs_recovered_on_rebase
         ; Alcotest.test_case
             "first-collaboration-attribution-requires-ref" `Quick
             test_first_collaboration_attribution_requires_ref
