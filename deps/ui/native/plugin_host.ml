@@ -569,7 +569,12 @@ let popup_anchor_target id chrome_key =
         | None -> None) in
   match key with
   | Some key -> Some ("plugin-toolbar-" ^ id ^ "-" ^ key)
-  | None -> None
+  | None ->
+      (* a plugin without a toolbar contribution anchors to the
+         plugins-manager button — always present in the topbar — so the
+         popup stays a dismissible anchored popover instead of
+         degrading to a modal cover *)
+      Some "plugin-toolbar-plugins-manager"
 
 
 let invoke_chrome_toolbar ~id ~key =
