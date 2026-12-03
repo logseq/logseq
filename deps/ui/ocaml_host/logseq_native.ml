@@ -6124,6 +6124,7 @@ let () =
   log "logseq_native: %dx%d drawable (scale %.2f), renderer=%s, icons=%d"
     dw dh scale (!renderer_cell).Lui_host.name (Host_icons.count ());
   let frame = ref 0 in
+  let test_last_activity = ref (0, 0.) in
   let run_test_command ~idle =
     let open Host_test_control in
     let enqueue kind =
@@ -6928,8 +6929,13 @@ let () =
     (match test_control with
      | None -> ()
      | Some control ->
-         let idle = !frame > 0 && can_present && not dirty && not presentation.pending
-           && not (Atomic.get Bridge.pending_wakeup) && now -. !last_busy >= 0.05 in
+         let previous_frame, last_activity = !test_last_activity in
+         let busy = !frame <> previous_frame || !last_busy >= t0 || dirty || retry
+           || presentation.pending || Atomic.get Bridge.pending_wakeup || not can_present in
+         (* Count quiet time from the end of the work, including paints
+            triggered by an expose callback between loop iterations. *)
+         if busy then test_last_activity := (!frame, now);
+         let idle = !frame > 0 && not busy && now -. last_activity >= 0.05 in
          Host_test_control.tick control ~now ~run:(run_test_command ~idle));
     match Renderer_metrics.idle_timeout ~dirty:(dirty || present_interaction) ~now ~last_busy:!last_busy with
     | Some timeout ->
