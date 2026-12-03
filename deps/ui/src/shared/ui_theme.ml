@@ -231,6 +231,9 @@ let semantic_color_vars =
 
 let semantic_color_var name = List.assoc_opt name semantic_color_vars
 
+let application_foreground =
+  "var(--lx-gray-12, var(--ls-primary-text-color, hsl(var(--foreground))))"
+
 let faded_link_opacity = 0.8
 
 (* canonical-only tokens: elevation/overlay, status colors, component
