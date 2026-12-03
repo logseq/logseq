@@ -6,6 +6,12 @@ The collaborator avatar's accessible email label now honors the graph's
 `:ui/mask-email?` setting. The label is masked by default and updates when the
 setting changes. For example, `:ui/mask-email? false` exposes the full address.
 
+## Collaborator button availability
+
+The header shows the Collaborators button as soon as the worker reports a Sync
+graph ID for the current graph. For example, a signed-in user can open the
+members dialog while the Sync connection is still starting.
+
 ## Native cloud download attachments
 
 Native desktop cloud downloads fetch missing graph attachments after importing

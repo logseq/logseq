@@ -220,27 +220,60 @@ let rtc_group () =
    model emission retries until the worker lands the kv row *)
 let db_rtc_uuid : string option ref = ref None
 let db_rtc_repo : string option ref = ref None
+let db_rtc_request = ref None
+let resolved_rtc_repo_views : string option Signal.state list ref = ref []
+
+let resolved_rtc_repo () =
+  Option.bind !db_rtc_uuid (fun _ -> !db_rtc_repo)
+
+let resolved_rtc_repo_signal (ctx : Lui_ui.ui_context) =
+  let state = Signal.state ctx.ui_scheduler (resolved_rtc_repo ()) in
+  resolved_rtc_repo_views := state :: !resolved_rtc_repo_views;
+  Signal.on_dispose ctx.ui_scope (fun () ->
+    resolved_rtc_repo_views := List.filter (fun view -> view != state) !resolved_rtc_repo_views);
+  Signal.value state
+
+let publish_rtc_repo () =
+  let repo = resolved_rtc_repo () in
+  List.iter (fun state -> Signal.set state repo) !resolved_rtc_repo_views;
+  Runtime.flush ()
 
 let refresh_db_rtc_uuid (repo : string option) =
-  (* every consumer gates on logged_in + rtc_group; outside that the
-     uuid is never read, so an unresolved uuid would otherwise refetch
-     on every model emission forever *)
-  if logged_in () && rtc_group () then
-    match repo with
-    | Some r when !db_rtc_repo <> Some r || !db_rtc_uuid = None -> begin
+  match repo, graph_session (), !Runtime.worker with
+  | Some r, Some session, Some _
+    when rtc_group () && (!db_rtc_repo <> repo || !db_rtc_uuid = None) ->
+      let pending =
+        match !db_rtc_request with
+        | Some (requested_repo, owner) -> requested_repo = r && owner == session
+        | None -> false in
+      if not pending then begin
+        let request = Some (r, session) in
+        db_rtc_request := request;
+        let changed_repo = !db_rtc_repo <> repo in
         db_rtc_repo := Some r;
         db_rtc_uuid := None;
+        if changed_repo then publish_rtc_repo ();
+        let finish uuid =
+          (* A reply can arrive after a graph or account switch. *)
+          if !db_rtc_request == request then begin
+            db_rtc_request := None;
+            if (Runtime.model ()).Model.repo = repo
+               && Option.equal ( == ) (graph_session ()) (Some session) then begin
+              db_rtc_uuid := uuid;
+              publish_rtc_repo ()
+            end
+          end;
+          Js.Promise.resolve () in
         ignore
           (let open Promise_ext in
-          let* w =
+          (let* w =
             Runtime.invoke1 "thread-api/get-rtc-graph-uuid"
               (Wire.String r)
           in
-          db_rtc_uuid := Wire.as_uuid w;
-          Runtime.flush ();
-          Js.Promise.resolve ())
+          finish (Wire.as_uuid w))
+          |> Js.Promise.catch (fun _ -> finish None))
       end
-    | _ -> ()
+  | _ -> ()
 
 (* -- rtc-log + type projections (cljs rtc-log / rtc-download-log /
    rtc-upload-log / rtc-misc-log): latest entry per class. The cljs
