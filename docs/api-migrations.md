@@ -8,6 +8,12 @@ comparison uses Unicode lowercase semantics in the browser and native host.
 For example, a shared cloud graph named `Équipe` reserves the name `équipe`
 even before a local copy is downloaded.
 
+## Collaborator list refresh
+
+The Collaborators dialog and settings pane keep loaded members visible while
+refreshing after an invitation or removal. If the refresh fails, Refresh
+retries the list request without repeating the invitation or removal.
+
 ## Collaborator avatar email privacy
 
 The collaborator avatar's accessible email label now honors the graph's

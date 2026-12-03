@@ -210,19 +210,23 @@ let is_manager members =
 
 let members_view ~in_settings : t =
   Lui_elements.scoped (fun ctx ->
-    let members_st = Signal.state ctx.ui_scheduler Ui_effect.Loading in
+    let members_st = Signal.state ctx.ui_scheduler None in
+    let status_st = Signal.state ctx.ui_scheduler `Loading in
     let email_st = Signal.state ctx.ui_scheduler "" in
     let inviting_st = Signal.state ctx.ui_scheduler false in
     let invite_disabled = Logseq_el.own ctx
         (Signal.map2 (fun email inviting -> String.trim email = "" || inviting)
            (Signal.value email_st) (Signal.value inviting_st)) in
     let repo = Runtime.repo () in
+    let refresh_request = Ui_effect.request () in
     let run promise ~ok ~error =
       Ui_effect.task ~scope:ctx.ui_scope (Subs_state.task_of_promise promise)
         ~ok ~error
     in
     let refresh () =
-      Runtime.signal_set members_st Ui_effect.Loading;
+      let ticket = Ui_effect.issue refresh_request in
+      Runtime.signal_set status_st
+        (if Runtime.signal_get members_st = None then `Loading else `Idle);
       let request =
         let* result = Runtime.invoke1 "thread-api/get-rtc-graph-uuid" (Wire.String repo) in
         match Wire.as_uuid result with
@@ -232,10 +236,15 @@ let members_view ~in_settings : t =
             Js.Promise.resolve (uuid, members)
       in
       run request
-        ~ok:(fun result -> Runtime.signal_set members_st (Ui_effect.Ready result))
+        ~ok:(fun result ->
+          if Ui_effect.is_current refresh_request ticket then begin
+            Runtime.signal_set members_st (Some result);
+            Runtime.signal_set status_st `Idle
+          end)
         ~error:(fun error ->
           Ui_services.log_error ("Could not load collaborators", error);
-          Runtime.signal_set members_st (Ui_effect.Failed error))
+          if Ui_effect.is_current refresh_request ticket then
+            Runtime.signal_set status_st `Failed)
     in
     let submit uuid =
       let email = String.trim (Runtime.signal_get email_st) in
@@ -262,15 +271,8 @@ let members_view ~in_settings : t =
       end
     in
     let members_section = function
-      | Ui_effect.Loading ->
-          text ~value:(T.t "ui/loading") []
-      | Ui_effect.Failed _ ->
-          column ~gap:8
-            [ text ~value:(T.t "sync/something-wrong") []
-            ; Ui_components.button ~variant:`outline ~text:(T.t "ui/refresh")
-                ~on_press:(fun _ -> refresh ()) []
-            ]
-      | Ui_effect.Ready (uuid, members) ->
+      | None -> fragment []
+      | Some (uuid, members) ->
           let manager = is_manager members in
           column ~gap:4
             (List.map (fun m -> member_row ~manager ~uuid m ~refresh) members
@@ -291,6 +293,16 @@ let members_view ~in_settings : t =
                  ]
                else [])
     in
+    let status_section = function
+      | `Idle -> fragment []
+      | `Loading -> text ~value:(T.t "ui/loading") []
+      | `Failed ->
+          column ~gap:8
+            [ text ~value:(T.t "sync/something-wrong") []
+            ; Ui_components.button ~variant:`outline ~text:(T.t "ui/refresh")
+                ~on_press:(fun _ -> refresh ()) []
+            ]
+    in
     refresh ();
     column ~key:"collab" ~padding:(if in_settings then 0 else 8)
       ((if in_settings then [] else
@@ -299,7 +311,9 @@ let members_view ~in_settings : t =
        @ [ column ~key:"collab-w" ~style_class:"panel-wrap" ~margin_bottom:32
              ?max_width:(if in_settings then Some 592 else None)
              ~margin_top:16
-             [ reactive members_section (Signal.value members_st) ] ]))
+             [ reactive members_section (Signal.value members_st)
+             ; reactive status_section (Signal.value status_st)
+             ] ]))
 
 let body (_ms : Model.t Signal.signal) = members_view ~in_settings:false
 let settings_body = members_view ~in_settings:true
