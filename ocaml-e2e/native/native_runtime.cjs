@@ -72,25 +72,41 @@ async function waitFor(description, deadlineMs, read) {
   throw new Error(`Timed out waiting for ${description}`);
 }
 
-async function writeClipboard(fixture, text) {
+async function readClipboardData(target) {
+  const { stdout } = await runFile('xclip', ['-selection', 'clipboard', '-out', '-t', target],
+    { timeout: 500, encoding: 'buffer' });
+  return stdout;
+}
+
+async function readClipboard() {
+  return (await readClipboardData('UTF8_STRING')).toString('utf8');
+}
+
+async function writeClipboardData(fixture, target, data) {
   await stop(fixture.clipboard);
   // Protocol v1 injects Ctrl+V through SDL. A foreground X11 selection
   // owner supplies the clipboard contents until the host requests them.
-  const clipboard = observe(spawn('xclip', ['-selection', 'clipboard', '-quiet', '-in'],
+  const clipboard = observe(spawn('xclip', ['-selection', 'clipboard', '-quiet', '-in', '-t', target],
     { stdio: ['pipe', 'ignore', 'ignore'] }));
   fixture.clipboard = clipboard;
   clipboard.child.stdin.on('error', () => {}); // Report an early child exit below.
-  clipboard.child.stdin.end(text, 'utf8');
+  clipboard.child.stdin.end(data);
   await waitFor('X11 clipboard ownership', 2500, async () => {
     if (clipboard.status) throw new Error(`xclip: ${clipboard.status}`);
     try {
-      const { stdout } = await runFile('xclip', ['-selection', 'clipboard', '-out'],
-        { timeout: 500, encoding: 'utf8' });
-      return stdout === text;
+      return (await readClipboardData(target)).equals(data);
     } catch {
       return false;
     }
   });
+}
+
+function writeClipboard(fixture, text) {
+  return writeClipboardData(fixture, 'UTF8_STRING', Buffer.from(text, 'utf8'));
+}
+
+function writeClipboardPng(fixture, base64) {
+  return writeClipboardData(fixture, 'image/png', Buffer.from(base64, 'base64'));
 }
 
 function printLogs(dir) {
@@ -115,31 +131,31 @@ async function withHost(run) {
     'deps/db-worker/_build/default/bin/main.exe');
   for (const binary of [hostBin, workerBin]) accessSync(binary, constants.X_OK);
   const dir = mkdtempSync('/tmp/ls-e2e-');
-  const fixture = { socketPath: join(dir, 'control.sock'), clipboard: null };
+  const fixture = { socketPath: join(dir, 'control.sock'), clipboard: null, restart: null };
   let host;
-  let logFd;
-  try {
-    for (const leaf of ['root', 'graphs', 'state']) mkdirSync(join(dir, leaf), { mode: 0o700 });
-    logFd = openSync(join(dir, 'host.log'), 'w', 0o600);
-    host = observe(spawn(hostBin, [], {
-      detached: true,
-      stdio: ['ignore', logFd, logFd],
-      env: {
-        ...process.env,
-        LOGSEQ_NATIVE_TEST_DIR: dir,
-        LOGSEQ_ROOT_DIR: join(dir, 'root'),
-        LOGSEQ_GRAPHS_DIR: join(dir, 'graphs'),
-        LOGSEQ_UI_STATE_DIR: join(dir, 'state'),
-        LOGSEQ_NAV_STATE: '',
-        LOGSEQ_DB_WORKER_BIN: workerBin,
-        LOGSEQ_NO_LOGIN_DAEMON: '1',
-        SDL_VIDEODRIVER: 'x11',
-        LUI_GPU: 'cpu',
-      },
-    }));
-    fixture.hostPid = host.child.pid;
-    closeSync(logFd);
-    logFd = undefined;
+  async function start() {
+    const logFd = openSync(join(dir, 'host.log'), 'a', 0o600);
+    try {
+      host = observe(spawn(hostBin, [], {
+        detached: true,
+        stdio: ['ignore', logFd, logFd],
+        env: {
+          ...process.env,
+          LOGSEQ_NATIVE_TEST_DIR: dir,
+          LOGSEQ_ROOT_DIR: join(dir, 'root'),
+          LOGSEQ_GRAPHS_DIR: join(dir, 'graphs'),
+          LOGSEQ_UI_STATE_DIR: join(dir, 'state'),
+          LOGSEQ_NAV_STATE: '',
+          LOGSEQ_DB_WORKER_BIN: workerBin,
+          LOGSEQ_NO_LOGIN_DAEMON: '1',
+          SDL_VIDEODRIVER: 'x11',
+          LUI_GPU: 'cpu',
+        },
+      }));
+      fixture.hostPid = host.child.pid;
+    } finally {
+      closeSync(logFd);
+    }
     await waitFor('the native control socket', 15_000, async () => {
       if (host.status) throw new Error(`Native host: ${host.status}`);
       try {
@@ -149,6 +165,20 @@ async function withHost(run) {
         throw error;
       }
     });
+  }
+  fixture.restart = async () => {
+    await stop(host, { group: true });
+    rmSync(fixture.socketPath, { force: true });
+    await start();
+    await waitFor('native app boot after restart', 15_000, async () => {
+      const { phase, repo } = await request(fixture, 'state', {});
+      if (phase === 'failed') throw new Error('Native app boot failed after restart');
+      return phase === 'ready' && repo;
+    });
+  };
+  try {
+    for (const leaf of ['root', 'graphs', 'state']) mkdirSync(join(dir, leaf), { mode: 0o700 });
+    await start();
     return await run(fixture);
   } catch (error) {
     if (host) {
@@ -160,7 +190,6 @@ async function withHost(run) {
     }
     throw error;
   } finally {
-    if (logFd !== undefined) closeSync(logFd);
     try {
       await stop(fixture.clipboard);
     } finally {
@@ -170,4 +199,6 @@ async function withHost(run) {
   }
 }
 
-module.exports = { request, withHost, writeClipboard };
+module.exports = {
+  request, restart: fixture => fixture.restart(), withHost, readClipboard, writeClipboard, writeClipboardPng,
+};
