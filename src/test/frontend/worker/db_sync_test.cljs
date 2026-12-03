@@ -3023,7 +3023,7 @@
                                                                       #js [#js [1 "content" nil]]
                                                                       #js []))
                                        sync-upload/<snapshot-upload-body (fn [rows] (p/resolved {:body rows :encoding nil}))
-                                       sync-temp-sqlite/cleanup-temp-sqlite! (fn [_temp] nil)
+                                       sync-temp-sqlite/<cleanup-temp-sqlite! (fn [_temp] nil)
                                        worker-util/post-message (fn [& _] nil)]
                          (sync-upload/upload-graph! test-repo))
                        (p/then (fn [_]
@@ -8066,7 +8066,7 @@
                  installed-pools (atom [])
                  test-platform {:env {:runtime :node
                                       :owner-source :test}
-                                :storage {:install-opfs-pool (fn [sqlite* pool-name]
+                                :storage {:install-temp-pool (fn [sqlite* pool-name]
                                                                (swap! installed-pools conj {:sqlite sqlite*
                                                                                             :pool-name pool-name})
                                                                pool)

@@ -174,6 +174,7 @@
 (defn- skip-search-sync?
   [tx-meta]
   (or (:from-disk? tx-meta)
+      (:sync-download-graph? tx-meta)
       (:logseq.graph-parser.exporter/imported-data? tx-meta)
       (:logseq.db.sqlite.export/imported-data? tx-meta)))
 

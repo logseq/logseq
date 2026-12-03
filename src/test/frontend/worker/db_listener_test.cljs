@@ -82,6 +82,7 @@
 (deftest db-listener-skips-search-sync-for-imported-data-test
   (doseq [tx-meta [{:logseq.graph-parser.exporter/imported-data? true}
                    {:logseq.db.sqlite.export/imported-data? true}
+                   {:sync-download-graph? true}
                    {:from-disk? true}]]
     (let [calls (atom 0)]
       (with-redefs [search/sync-search-indice
