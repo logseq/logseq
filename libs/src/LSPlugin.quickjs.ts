@@ -814,10 +814,15 @@ export const ui = surface({
   button(props: {
     label: unknown
     onPress: UiEventHandler
-    primary?: unknown
+    variant?: unknown
   }): UiTree {
-    checkedKeys(props as UiProps, ['label', 'onPress', 'primary'], 'button')
+    checkedKeys(props as UiProps, ['label', 'onPress', 'variant'], 'button')
     if (typeof props.onPress !== 'function') failure('Invalid_request')
+    if (
+      props.variant !== undefined &&
+      !['default', 'primary', 'outline', 'ghost', 'destructive'].includes(props.variant as string)
+    )
+      failure('Invalid_request')
     return frozenNode('button', props as UiProps)
   },
   input(props: {

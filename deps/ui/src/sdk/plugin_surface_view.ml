@@ -23,6 +23,13 @@ let json_bool key value = Json.Object [key, Json.Bool value]
    cannot be updated in place. Lensed props (text content/foreground,
    button text, input text/placeholder, checkbox text/checked state,
    progress value) are excluded — they flow through signals instead. *)
+let lui_variant = function
+  | Plugin_ui.Default -> `default
+  | Primary -> `primary
+  | Outline -> `outline
+  | Ghost -> `ghost
+  | Destructive -> `destructive
+
 let rec fingerprint node buffer =
   let open Plugin_ui in
   let str s = Buffer.add_string buffer s in
@@ -38,7 +45,10 @@ let rec fingerprint node buffer =
       opt num style.weight; chr ',';
       opt color style.color; chr ',';
       str (if style.mono then "1" else "0")
-  | Button { primary; _ } -> chr 'B'; str (if primary then "1" else "0")
+  | Button { variant; _ } ->
+      chr 'B'; chr (match variant with
+        | Plugin_ui.Default -> 'd' | Primary -> 'p' | Outline -> 'o'
+        | Ghost -> 'g' | Destructive -> 'x')
   | Text_input { on_submit; _ } ->
       chr 'I'; str (match on_submit with Some _ -> "1" | None -> "0")
   | Checkbox { label; _ } -> chr 'C'; num (String.length label); chr ':'; str label
@@ -117,13 +127,13 @@ let rec render_signaled dispatch tree_s path node =
           | Some (Text text) -> text.content | _ -> content) tree_s)
         ?font_size ?font_weight:style.weight ?foreground:style.color ?font_family
         []
-  | Button { label; primary; _ } ->
+  | Button { label; variant; _ } ->
       (* design-system buttons, not bare primitives: plugin chrome must
          be indistinguishable from host chrome in both themes *)
       Ui_components.button
         ~text:(reactive (fun tree -> match at_path tree path with
           | Some (Button button) -> button.label | _ -> label) tree_s)
-        ~variant:(if primary then `primary else `default)
+        ~variant:(lui_variant variant)
         ~on_press:(fun () ->
           fire (function Button button -> Some button.on_press | _ -> None) Json.Null)
         []
@@ -187,9 +197,9 @@ let render dispatch node =
         let font_family = if style.mono then Some "monospace" else None in
         text ~value:content ?font_size ?font_weight:style.weight
           ?foreground:style.color ?font_family []
-    | Button { label; on_press; primary } ->
+    | Button { label; on_press; variant } ->
         Ui_components.button ~text:label
-          ~variant:(if primary then `primary else `default)
+          ~variant:(lui_variant variant)
           ~on_press:(fun () -> dispatch ~slot:on_press ~args:Json.Null)
           []
     | Text_input { value; placeholder; on_change; on_submit } ->
