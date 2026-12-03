@@ -13,6 +13,7 @@
             [frontend.worker.sync.crypt :as sync-crypt]
             [frontend.worker.sync.download :as sync-download]
             [frontend.worker.sync.log-and-state :as rtc-log-and-state]
+            [frontend.worker.sync.temp-sqlite :as sync-temp-sqlite]
             [logseq.db.frontend.schema :as db-schema]
             [promesa.core :as p]))
 
@@ -406,6 +407,55 @@
                       (p/catch (fn [error]
                                  (is false (str error))))
                       (p/finally (fn [] (done)))))))))))
+
+(deftest cancelled-import-closes-a-pool-that-is-still-opening
+  (async done
+    (let [state @#'sync-download/*import-state
+          previous @state
+          started (p/deferred)
+          opening (p/deferred)
+          calls (atom [])]
+      (reset! state {:repo test-repo :graph-id "graph" :import-id "import"})
+      (-> (p/with-redefs [sync-temp-sqlite/<create-temp-sqlite-db! (fn [& _]
+                                                                    (p/resolve! started nil)
+                                                                    opening)
+                          platform/current (constantly {})
+                          platform/remove-storage-pool! (fn [_ pool]
+                                                           (swap! calls conj pool)
+                                                           (p/resolved nil))
+                          sync-download/import-rows-batch! (fn [& _]
+                                                            (swap! calls conj :written))]
+            (let [result (capture-outcome #(sync-download/import-rows-chunk! [] "graph" "import"))]
+              (p/let [_ started]
+                (let [cleanup (sync-download/close-import-state-for-repo! test-repo)]
+                  (p/resolve! opening {:db #js {:close #(swap! calls conj :closed)}
+                                       :pool :removed})
+                  (p/let [_ cleanup
+                          outcome result]
+                    (is (= :db-sync/stale-import (some-> outcome :error ex-data :type)))
+                    (is (= [:closed :removed] @calls))
+                    (is (nil? @state)))))))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally (fn []
+                       (reset! state previous)
+                       (done)))))))
+
+(deftest temp-sqlite-open-failure-removes-allocated-pool
+  (async done
+    (restoring-worker-state
+     (fn []
+       (let [removed (atom [])
+             open-error (ex-info "simulated SQLite open failure" {})]
+         (-> (p/with-redefs [platform/install-temp-storage-pool (fn [& _] (p/resolved :pool))
+                             platform/sqlite-open (fn [& _] (p/rejected open-error))
+                             platform/remove-storage-pool! (fn [_ pool]
+                                                              (swap! removed conj pool)
+                                                              (p/resolved nil))]
+               (p/let [outcome (capture-outcome sync-temp-sqlite/<create-temp-sqlite-db!)]
+                 (is (identical? open-error (:error outcome)))
+                 (is (= [:pool] @removed))))
+             (p/catch (fn [error] (is false (str error))))
+             (p/finally done)))))))
 
 (deftest db-sync-import-finalize-cleans-temp-pool-on-success-test
   (async done

@@ -2,6 +2,7 @@
   (:require [cljs.test :refer [deftest is async]]
             [clojure.string :as string]
             [frontend.config :as config]
+            [frontend.db.persist :as db-persist]
             [frontend.handler.db-based.sync :as db-sync]
             [frontend.persist-db :as persist-db]
             [frontend.handler.repo :as repo-handler]
@@ -751,6 +752,35 @@
                (p/catch (fn [error]
                           (is false (str error))
                           (finish-async-test! done)))))))
+
+(deftest failed-desktop-download-removes-only-the-created-graph-and-reopens-current-graph
+  (async done
+    (let [calls (atom [])
+          download-error (ex-info "invalid-e2ee-password" {})]
+      (-> (p/with-redefs [db-sync/http-base (constantly "http://base")
+                          user-handler/<ensure-id&access-token! #(p/resolved true)
+                          util/electron? (constantly true)
+                          persist-db/<open-and-fetch-schema (fn [_repo {:keys [on-created]}]
+                                                             (on-created {:generation "download-generation"})
+                                                             (p/resolved {:schema {}}))
+                          db-persist/delete-graph! (fn [repo ownership]
+                                                     (swap! calls conj [:delete repo ownership])
+                                                     (p/resolved nil))
+                          state/<invoke-db-worker (fn [op & _]
+                                                    (if (= op :thread-api/db-sync-download-graph-by-id)
+                                                      (p/rejected download-error)
+                                                      (p/resolved nil)))
+                          state/get-current-repo (constantly "logseq_db_existing")
+                          state/pub-event! (fn [event] (swap! calls conj event))
+                          state/set-state! (fn [& _] nil)]
+            (-> (db-sync/<rtc-download-graph! "download" "graph-1" true)
+                (p/then (fn [_] (is false "Expected download failure")))
+                (p/catch (fn [error]
+                           (is (identical? download-error error))
+                           (is (= [[:delete "logseq_db_download" {:generation "download-generation"}]
+                                   [:graph/switch "logseq_db_existing"]]
+                                  (rest @calls)))))))
+          (p/finally (fn [] (finish-async-test! done)))))))
 
 (deftest rtc-download-graph-skips-runtime-rebind-outside-electron-test
   (async done
