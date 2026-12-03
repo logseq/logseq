@@ -442,7 +442,7 @@ let watch_function context inst expression =
 
 (* -- query source editor (fake CodeMirror contract) --
    .ls-query-setting toggles a .CodeMirror > pre.CodeMirror-line[contenteditable]
-   inside the shell; Esc commits the raw source to the value block title. *)
+   inside the shell; Esc flushes an edit waiting for autosave. *)
 
 (* persist the raw source on the hidden value block — never on the
    tagged parent. The first refresh_block may still be in flight when
@@ -500,23 +500,27 @@ let cm_host inst : Lui_elements.t =
          eval immediately on input (the spec carries the source; it does
          not wait for the save to land) and persist on a debounce *)
       let autosave = Ui_services.timers_debounce 300 in
+      let pending_save = ref None in
+      let flush_save () =
+        match !pending_save with
+        | Some src ->
+            pending_save := None;
+            save_src inst src
+        | None -> ()
+      in
       (Logseq_codemirror.cm ~key:"cm" ~source_role:"query" ~value:cur
         ~style_class:"CodeMirror"
         ~on_event:(fun ~name ~value ~key ->
           match (name, key) with
           | "input", _ ->
               let src = Option.value value ~default:"" |> String.trim in
+              pending_save := Some src;
               (V.ops ()).V.o_refresh_src inst src;
-              autosave (fun () -> save_src inst src)
+              autosave flush_save
           | "key", Some "Escape" ->
-              let src = Option.value value ~default:"" |> String.trim in
-              (* cljs keeps the editor open after Esc commits; the next
-                 tx broadcast re-renders the shell anyway. The eval
-                 already ran on input — only re-run it if the text
-                 changed since, and always persist the final source. *)
-              if src <> Option.value !(inst.V.pending_query_source) ~default:(V.get inst).V.qsrc then
-                (V.ops ()).V.o_refresh_src inst src;
-              save_src inst src
+              (* Another placement may have saved since this editor's last
+                 input. Only a local edit waiting for autosave can be flushed. *)
+              flush_save ()
           | _ -> ())
         ())))))
 
