@@ -87,6 +87,10 @@ html[data-theme=light] {
 html[data-theme=dark] {
   background-color: #161616;
 
+  body {
+    --ls-sidebar-panel-background: var(--lx-gray-03, var(--ls-secondary-background-color, var(--rx-gray-03)));
+  }
+
   &[data-color=logseq] {
     --lx-calendar-today-background: hsl(196 100% 15%);
     --ls-menu-muted: 192 100% 13%;
