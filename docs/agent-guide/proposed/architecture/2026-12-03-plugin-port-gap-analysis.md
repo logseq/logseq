@@ -118,3 +118,36 @@ Capability build order vs. what landed:
    the month view from existing vocabulary, so no bespoke calendar
    widget was needed. journals-calendar is ported against grid +
    datascriptQuery + navigation intents in logseq/plugin-demos.
+
+
+## journals-calendar parity inventory (from the original source, 2026-12-03)
+
+The original plugin is a floating-popup v-calendar driven by ten
+settings. Feature-by-feature parity requirements for the portable port:
+
+| original feature | portable status | gap |
+| --- | --- | --- |
+| month grid with weekday headers | done (grid vocabulary) | — |
+| dots on days with journal pages | partial (text marker `•`) | needs cell-level emphasis, not text hacks |
+| today highlight ring | missing | vocabulary needs a highlighted/accent cell variant |
+| month navigation re-querying the visible range | done | — |
+| click day -> open journal, creating missing pages | done (title-route navigation) | — |
+| firstDayOfWeek setting (1-7) | missing | settings schema supports it; port must implement |
+| showWeekNumbers / ISO week numbers | missing | grid column of week numbers |
+| prev/next day journal hotkeys | missing | chrome shortcut contributions wired in shell |
+| toolbar today button | missing | chrome toolbar contributions wired in shell |
+| theme-aware colors (dark/light) | missing | host info needs theme mode; vocabulary needs themed emphasis |
+| custom container background colors | out of scope | per-plugin custom colors conflict with semantic-token theming; deliberately dropped |
+| keepOpenOnSelect / popup close semantics | out of scope | panel surfaces do not auto-close; popup surfaces are a separate surface kind if ever needed |
+| locale-aware first day / language | partial | host info projection needs preferredLanguage/dateFormat from graph config |
+
+Host-side additions needed for full parity, in order:
+1. theme mode + user config projection in `host_info` (dateFormat,
+   preferredLanguage, dark/light) — the graph config Wire is already in
+   the model;
+2. chrome contribution consumers in the native shell (toolbar item in
+   the top bar, shortcut registration in the keymap) — protocol and
+   broker are done, `chrome_wired` is still false;
+3. plugin event subscriptions (settings:changed, journal created,
+   theme changed) — not yet in the protocol at all;
+4. vocabulary: emphasized/accent cell variant for today highlight.
