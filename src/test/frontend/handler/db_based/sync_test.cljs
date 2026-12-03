@@ -726,9 +726,10 @@
                           (is false (str error))
                           (finish-async-test! done)))))))
 
-(deftest rtc-download-graph-downloads-missing-assets-on-electron-test
+(deftest rtc-download-graph-downloads-missing-assets-in-background-on-electron-test
   (async done
-         (let [worker-calls (atom [])]
+         (let [worker-calls (atom [])
+               asset-download (p/deferred)]
            (-> (p/with-redefs [db-sync/http-base (fn [] "http://base")
                                user-handler/<ensure-id&access-token! (fn []
                                                                        (p/resolved true))
@@ -737,21 +738,25 @@
                                                              (p/resolved {:schema {}}))
                                state/<invoke-db-worker (fn [& args]
                                                          (swap! worker-calls conj args)
-                                                         (p/resolved :ok))
+                                                         (if (= :thread-api/db-sync-download-missing-assets (first args))
+                                                           asset-download
+                                                           (p/resolved :ok)))
                                state/pub-event! (fn [& _] nil)
                                state/set-state! (fn [& _] nil)]
-                 (db-sync/<rtc-download-graph! "db1" "graph-1" false))
-               (p/then (fn [_]
+                 (p/timeout (db-sync/<rtc-download-graph! "db1" "graph-1" false) 1000))
+               (p/then (fn [downloaded?]
+                         (is (true? downloaded?))
                          (is (= [:thread-api/sync-app-state
                                  :thread-api/db-sync-download-graph-by-id
                                  :thread-api/db-sync-download-missing-assets]
                                 (mapv first @worker-calls)))
                          (is (= ["logseq_db_db1" "graph-1"]
-                                (rest (nth @worker-calls 2))))
-                         (finish-async-test! done)))
+                                (rest (nth @worker-calls 2))))))
                (p/catch (fn [error]
-                          (is false (str error))
-                          (finish-async-test! done)))))))
+                          (is false (str error))))
+               (p/finally (fn []
+                            (p/resolve! asset-download nil)
+                            (finish-async-test! done)))))))
 
 (deftest failed-desktop-download-removes-only-the-created-graph-and-reopens-current-graph
   (async done
