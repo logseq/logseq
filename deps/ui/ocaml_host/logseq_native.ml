@@ -4677,7 +4677,7 @@ let () =
      drivers exercise the exact OS input path without touching the
      user's cursor, focus, or keyboard. Mouse coords are window-local
      points; keys carry SDL scancode/keycode/keymod.
-     Lines: key|keydown|keyup <sc> <kc> <mod> · text <utf8> ·
+     Lines: key|keydown|keyup <sc> <mod> · text <utf8> ·
             move|click|rclick|ldown|lup|rdown|rup|dbl <x> <y> · wheel <dx> <dy> *)
   let input_fifo_queue = Queue.create ()
   and input_fifo_lock = Mutex.create () in
@@ -4769,10 +4769,10 @@ let () =
     | "key" :: [s; m] ->
         let s, m = int_of_string s, int_of_string m in
         step (`key (true, s, m)); step (`key (false, s, m))
-    | ("keydown" | "keyup") :: [s; m] ->
-        let s, m = int_of_string s, int_of_string m in
-        step (`key (true, s, m));
-        if String.sub line 0 5 = "keyup" then step (`key (false, s, m))
+    | "keydown" :: [s; m] ->
+        step (`key (true, int_of_string s, int_of_string m))
+    | "keyup" :: [s; m] ->
+        step (`key (false, int_of_string s, int_of_string m))
     | "text" :: rest -> step (`text (String.concat " " rest))
     | "move" :: [x; y] -> step (`move (float_of_string x, float_of_string y))
     | ("click" | "rclick" | "dbl") :: [x; y] ->
