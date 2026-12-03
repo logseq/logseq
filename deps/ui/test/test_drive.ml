@@ -2687,6 +2687,43 @@ let test_empty_published_home (host : Edit_flow_test.host) =
       Js.Promise.resolve ()) navigation in
   Js.Promise.catch (fun _ -> restore (); result) result
 
+let test_directory_import_preview (host : Edit_flow_test.host) =
+  let read () = Ui_task.resolve "- A note" in
+  let file path : Ui_services.file =
+    { file_name = Filename.basename path; file_parent_name = Some "Notes"
+    ; file_size = 8.; file_relative_path = Some path; file_last_modified = None
+    ; file_text = read; file_binary = read }
+  in
+  let original_worker = !Runtime.worker in
+  let worker = Option.get original_worker in
+  let requests = ref [] in
+  Runtime.worker := Some { worker with invoke_fn = (fun name args ->
+    if name = "thread-api/scan-file-graph" then begin
+      requests := args :: !requests;
+      Js.Promise.resolve (Wire.Map
+        [ Wire.kw "page-count", Wire.Int 1; Wire.kw "block-count", Wire.Int 1
+        ; Wire.kw "journal-count", Wire.Int 0; Wire.kw "org-file-count", Wire.Int 0 ])
+    end else worker.invoke_fn name args) };
+  let task =
+    Importer.run_files "import-file-graph" [file "notes.md"; file ".git/config"];
+    Js.Promise.then_ (fun () ->
+        let dialogs = Dialogs_state.value () in
+        check "Directory import scans a plain folder before asking to create a graph"
+          (match !requests with
+           | [[Wire.Nil; Wire.Array [_]; Wire.Map []]] -> dialogs.prompt = None
+           | _ -> false);
+        check "Import preview shows ignored paths"
+          (Option.exists (fun (preview : Dialogs_state.confirm) ->
+              I18n.contains preview.details ".git/config") dialogs.confirm);
+        Dialogs_state.close_confirm ();
+        check "Canceling the directory preview leaves graph creation unopened"
+          ((Dialogs_state.value ()).prompt = None);
+        Dialogs_state.close_prompt ();
+        Runtime.worker := original_worker;
+        Js.Promise.resolve ()) (host.wait_ms 30)
+  in
+  Js.Promise.catch (fun _ -> Runtime.worker := original_worker; task) task
+
 let run ~finish =
   test_fsrs_timestamp_roundtrip ~check;
   ignore (Fake_worker.install worker_handler);
@@ -2772,6 +2809,7 @@ let run ~finish =
                       let operation =
                         try Edit_flow_test.async_stage host
                             |> Js.Promise.then_ (fun () -> test_empty_published_home host)
+                            |> Js.Promise.then_ (fun () -> test_directory_import_preview host)
                         with error -> cleanup (); raise error
                       in
                       let settled =

@@ -17,16 +17,19 @@ let hidden (path : string) (patterns : string list) : bool =
 
 (* remove-hidden-files — [files] are maps with a path entry; [get_path_fn]
    extracts it, mirroring the cljs arg *)
-let remove_hidden_files (files : 'a list) (config : (attr * value) list)
-    (get_path_fn : 'a -> string) : 'a list =
+let partition_hidden_files (files : 'a list) (config : (attr * value) list)
+    (get_path_fn : 'a -> string) : 'a list * 'a list =
   match List.assoc_opt "hidden" config with
   | Some v ->
     let patterns =
       List.filter_map Clj_value.string_of_kwish (Clj_value.coll_items v)
     in
-    if patterns = [] then files
-    else List.filter (fun f -> not (hidden (get_path_fn f) patterns)) files
-  | None -> files
+    if patterns = [] then files, []
+    else List.partition (fun f -> not (hidden (get_path_fn f) patterns)) files
+  | None -> files, []
+
+let remove_hidden_files files config get_path =
+  fst (partition_hidden_files files config get_path)
 
 let app_name = "logseq"
 let asset_protocol = "assets://"

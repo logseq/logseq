@@ -127,7 +127,7 @@ let read_import_asset_payload (file : BM.t) : string option Eff.t =
 
 (* <read-and-copy-import-asset — payload -> checksum + edn-handler ->
    assets[asset-name] + asset write unless pdf-annotation *)
-let read_and_copy_import_asset (repo : string) (file : BM.t)
+let read_and_copy_import_asset (repo : string option) (file : BM.t)
     (assets : (string, BM.t) Hashtbl.t)
     (buffer_handler : string -> (BM.t -> BM.t) * bool) : unit Eff.t =
   read_import_asset_payload file
@@ -165,11 +165,11 @@ let read_and_copy_import_asset (repo : string) (file : BM.t)
     (match asset_name with
      | Some name -> Hashtbl.replace assets name asset_data
      | None -> Hashtbl.replace assets "" asset_data);
-    if not pdf_annotation then
-      Asset_store.write_bytes ~repo
-        ~name:(Sync_assets.asset_file_name asset_id asset_type)
-        payload
-    else Eff.pure ()
+    match repo with
+    | Some repo when not pdf_annotation ->
+        Asset_store.write_bytes ~repo
+          ~name:(Sync_assets.asset_file_name asset_id asset_type) payload
+    | _ -> Eff.pure ()
 
 (* set-import-ui-state! — node posts to the host event-fn; browser goes
    through invoke-main-thread (invoke_remote is stubbed, so it degrades
@@ -193,6 +193,17 @@ let set_import_ui_state (path : string list) (v : Datascript.value) : unit =
 (* ---- options assembly ---- *)
 
 let wire_bm (w : Wire.t) : BM.t = BM.of_transit w
+
+let import_config = function
+  | Wire.Nil ->
+      [ "path", String "logseq/config.edn"
+      ; "file/content", String "{:preferred-format :markdown}" ]
+  | file -> wire_bm file
+
+let import_files = function
+  | Wire.Array files | Wire.List files -> List.map wire_bm files
+  | Wire.Nil -> []
+  | _ -> invalid_arg "File graph import expects a list of files"
 
 let decode_user_options (m : BM.t) : Gp_exporter.user_options =
   let open Gp_exporter in
@@ -229,7 +240,7 @@ let decode_user_options (m : BM.t) : Gp_exporter.user_options =
 
 (* opts (a transit map) -> Gp_exporter.options; notify_user accumulates
    notifications into the ref. *)
-let options_of_opts (repo : string) (opts : BM.t)
+let options_of_opts (repo : string option) (opts : BM.t)
     (notifications : BM.t list ref) : Gp_exporter.options =
   let base = Gp_exporter.default_options () in
   let getv k = BM.attr_value opts k in
@@ -304,7 +315,7 @@ let compact_error_notification (n : BM.t) : Wire.t =
         | Some v -> Ds_wire.transit_of_value v
         | None -> Wire.Nil ) ]
 
-let compact_import_result (result : BM.t) (notifications : BM.t list)
+let compact_import_result ?(preview = false) (result : BM.t) (notifications : BM.t list)
     (validation : Wire.t) : Wire.t =
   let import_state =
     match BM.attr_value result "import-state" with
@@ -378,15 +389,23 @@ let compact_import_result (result : BM.t) (notifications : BM.t list)
            | _ -> false)
          files)
   in
+  let details =
+    if preview then
+      [ "ignored-files-detail", Wire.Array (List.map Ds_wire.transit_of_value ignored_files)
+      ; "ignored-assets-detail", Wire.Array (List.map Ds_wire.transit_of_value ignored_assets)
+      ; "ignored-properties-detail", Wire.Array (List.map Ds_wire.transit_of_value ignored_props)
+      ; "validation-errors-detail", Wire.Array validation_errors ]
+    else []
+  in
   Wire.kw_map
-    [ ("org-file-count", Wire.Int org_file_count)
+    ([ ("org-file-count", Wire.Int org_file_count)
     ; ("ignored-files-count", Wire.Int (List.length ignored_files))
     ; ("ignored-assets-count", Wire.Int (List.length ignored_assets))
     ; ("ignored-properties-count", Wire.Int (List.length ignored_props))
     ; ("validation-error-count", Wire.Int (List.length validation_errors))
     ; ( "notifications"
       , Wire.Array
-          (List.map compact_error_notification error_notifications) ) ]
+          (List.map compact_error_notification error_notifications) ) ] @ details)
 
 let import_issue_count (compact : (string * Wire.t) list) : int =
   List.fold_left
@@ -511,16 +530,11 @@ let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
      | Some conn ->
        let run_id = Uuid_gen.uuid () in
        let notifications = ref [] in
-       let config_file = wire_bm config_file_t in
-       let files =
-         match files_t with
-         | Wire.Array fs | Wire.List fs -> List.map wire_bm fs
-         | Wire.Nil -> []
-         | _ -> []
-       in
+       let config_file = import_config config_file_t in
+       let files = import_files files_t in
        let opts = wire_bm opts_t in
        let options =
-         let options = options_of_opts repo opts notifications in
+         let options = options_of_opts (Some repo) opts notifications in
          { options with Gp_exporter.import_cancelled = (fun () -> import_is_cancelled repo) }
        in
        mark_import_active repo;
@@ -542,6 +556,35 @@ let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
          (fun () -> clear_import_state repo; Eff.pure ()))
   | _ -> invalid_arg "import-file-graph expects (repo config-file files opts)"
 
+let scan_file_graph = function
+  | [ config_file; files; opts ] ->
+      let config_file = import_config config_file in
+      let files = import_files files in
+      let notifications = ref [] in
+      let options = options_of_opts None (wire_bm opts) notifications in
+      let options = { options with set_ui_state = (fun _ _ -> ()) } in
+      let conn = Sqlite_export.create_conn () in
+      let initial_max_eid = (db conn).max_eid in
+      Eff.finally
+        (Gp_exporter.export_file_graph conn conn config_file files options
+         >>= fun result ->
+         let imported = db conn in
+         let count attr =
+           datoms imported Aevt ~a:attr ()
+           |> Seq.fold_left (fun n datum -> if datum.e > initial_max_eid then n + 1 else n) 0
+         in
+         let validation = Worker_db_validate.validate_db ~fix:false conn in
+         let report =
+           compact_import_result ~preview:true result (List.rev !notifications) validation
+           |> fun report -> Cljs_map.assoc report "page-count" (Wire.Int (count "block/name"))
+           |> fun report -> Cljs_map.assoc report "journal-count" (Wire.Int (count "block/journal-day"))
+           |> fun report -> Cljs_map.assoc report "block-count" (Wire.Int (count "block/page"))
+         in
+         Eff.pure report)
+        (fun () -> Db_tx.release_flags conn; Eff.pure ())
+  | _ -> invalid_arg "scan-file-graph expects (config-file files opts)"
+
 let () =
   Dispatcher.register "thread-api/import-file-graph" import_file_graph;
+  Dispatcher.register "thread-api/scan-file-graph" scan_file_graph;
   Dispatcher.register "thread-api/cancel-import-file-graph" cancel_import_file_graph

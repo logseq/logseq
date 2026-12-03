@@ -257,98 +257,101 @@ let import_terminal result =
   then Import_warning
   else Import_failure
 
-let run_file_graph_import repo files =
+let prepare_file_graph_import ~invalid_config files =
+  let seen = Hashtbl.create (List.length files) in
+  let ignored, accepted =
+    List.fold_left (fun (ignored, accepted) file ->
+        let path = import_path file in
+        if ignored_import_path path then path :: ignored, accepted
+        else if Hashtbl.mem seen path then import_error ("Duplicate import file: " ^ path)
+        else begin
+          Hashtbl.add seen path ();
+          ignored, (path, file) :: accepted
+        end)
+      ([], []) files
+  in
+  let configs, entries =
+    List.partition (fun (path, _) -> path = "logseq/config.edn") (List.rev accepted)
+  in
+  let* config =
+    match configs with
+    | [] -> Js.Promise.resolve Wire.Nil
+    | [config] ->
+        let* config = file_item config in
+        let valid = match Wire.map_get_string config "file/content" with
+          | Some content -> (try match Edn.parse_exact content with
+              | Wire.Map _ -> true | _ -> false with _ -> false)
+          | None -> false
+        in
+        if not valid then begin
+          invalid_config := true;
+          import_error "Invalid logseq/config.edn"
+        end;
+        Js.Promise.resolve config
+    | _ -> import_error "Duplicate logseq/config.edn"
+  in
+  let rec read_files acc = function
+    | [] -> Js.Promise.resolve (Wire.Array (List.rev acc))
+    | file :: rest ->
+        let* item = file_item file in
+        read_files (item :: acc) rest
+  in
+  let* entries = read_files [] entries in
+  Js.Promise.resolve (config, entries, List.rev ignored)
+
+let run_file_graph_import repo config files =
   let previous_repo = (Runtime.model ()).Model.repo in
   let attaching = ref false in
-  let invalid_config = ref false in
   let partial = ref false in
-  let stage = ref "prepare files" in
+  let stage = ref "check graph name" in
   let run =
     let* () = Js.Promise.resolve () in
-    let seen = Hashtbl.create (List.length files) in
-    let files =
-      List.filter_map (fun file ->
-          let path = import_path file in
-          if ignored_import_path path then None
-          else if Hashtbl.mem seen path then import_error ("Duplicate import file: " ^ path)
-          else begin
-            Hashtbl.add seen path ();
-            Some (path, file)
-          end) files
+    if Hashtbl.mem import_cancellations repo then import_error "Import cancelled";
+    let* repos = Graph.list_graphs () in
+    if List.mem repo repos then import_error "Target graph already exists";
+    stage := "create graph";
+    attaching := true;
+    let* _ = Graph.create_graph ~background:true (Graphs_ops.short_name repo) in
+    if Hashtbl.mem import_cancellations repo then
+      import_error "Import cancelled";
+    stage := "import worker files";
+    let* result =
+      Runtime.invoke "thread-api/import-file-graph"
+        [ Wire.String repo; config; files; Wire.Map [] ]
     in
-    match List.partition (fun (path, _) -> path = "logseq/config.edn") files with
-    | [ config ], rest ->
-        stage := "read config";
-        let* config = file_item config in
-        (match Wire.get config "file/content" with
-         | Some (Wire.String source) ->
-             (try ignore (Edn.parse_exact source)
-              with _ ->
-                invalid_config := true;
-                import_error "Invalid logseq/config.edn")
-         | _ ->
-             invalid_config := true;
-             import_error "Missing logseq/config.edn content");
-        let rec read_files acc = function
-          | [] -> Js.Promise.resolve (List.rev acc)
-          | ((path, _) as file) :: rest ->
-              if Hashtbl.mem import_cancellations repo then
-                import_error "Import cancelled";
-              stage := "read " ^ path;
-              let* item = file_item file in
-              read_files (item :: acc) rest
-        in
-        let* files = read_files [] rest in
-        stage := "check graph name";
-        let* repos = Graph.list_graphs () in
-        if List.mem repo repos then import_error "Target graph already exists";
-        stage := "create graph";
-        attaching := true;
-        let* _ = Graph.create_graph ~background:true (Graphs_ops.short_name repo) in
-        if Hashtbl.mem import_cancellations repo then
-          import_error "Import cancelled";
-        stage := "import worker files";
-        let* result =
-          Runtime.invoke "thread-api/import-file-graph"
-            [ Wire.String repo; config; Wire.Array files; Wire.Map [] ]
-        in
-        (match import_terminal result with
-         | Import_success -> ()
-         | Import_warning ->
-             partial := true;
-             Toast.warning (T.t "import/partial-import-warning")
-         | Import_failure ->
-             let status map =
-               match Option.bind (Wire.get map "status") Wire.as_keyword with
-               | Some status -> status
-               | None -> "missing"
-             in
-             Ui_services.log_error_message
-               (Printf.sprintf "directory import terminal: status=%s persisted=%b issues=%s validation=%s"
-                  (status result) (Wire.get result "persisted?" = Some (Wire.Bool true))
-                  (match Wire.map_get_int result "issue-count" with
-                   | Some n -> string_of_int n | None -> "missing")
-                  (match Wire.get result "validation" with
-                   | Some validation -> status validation | None -> "missing"));
-             import_error "Directory import did not complete");
-        attaching := false;
-        (* A persisted graph must be visible even if navigation is interrupted. *)
-        stage := "publish imported graph";
-        let* _ = Runtime.invoke1 "ui/finish-file-graph-import" (Wire.String repo) in
-        let* _ = Graphs_ops.refresh () in
-        stage := "restore imported graph";
-        let* () = Graphs_ops.navigate_journal repo in
-        Js.Promise.resolve (not !partial)
-    | _ ->
-        Toast.error (T.t "import/logseq-config-missing");
-        Js.Promise.resolve false
+    (match import_terminal result with
+     | Import_success -> ()
+     | Import_warning ->
+         partial := true;
+         Toast.warning (T.t "import/partial-import-warning")
+     | Import_failure ->
+         let status map =
+           match Option.bind (Wire.get map "status") Wire.as_keyword with
+           | Some status -> status
+           | None -> "missing"
+         in
+         Ui_services.log_error_message
+           (Printf.sprintf "directory import terminal: status=%s persisted=%b issues=%s validation=%s"
+              (status result) (Wire.get result "persisted?" = Some (Wire.Bool true))
+              (match Wire.map_get_int result "issue-count" with
+               | Some n -> string_of_int n | None -> "missing")
+              (match Wire.get result "validation" with
+               | Some validation -> status validation | None -> "missing"));
+         import_error "Directory import did not complete");
+    attaching := false;
+    (* A persisted graph must be visible even if navigation is interrupted. *)
+    stage := "publish imported graph";
+    let* _ = Runtime.invoke1 "ui/finish-file-graph-import" (Wire.String repo) in
+    let* _ = Graphs_ops.refresh () in
+    stage := "restore imported graph";
+    let* () = Graphs_ops.navigate_journal repo in
+    Js.Promise.resolve (not !partial)
   in
   run |> Js.Promise.catch (fun _error ->
       let cancelled = Hashtbl.mem import_cancellations repo in
       if not cancelled then begin
         Ui_services.log_error_message ("directory import failed during " ^ !stage);
-        if !invalid_config then Toast.error (T.t "import/invalid-edn-file")
-        else Toast.error (T.t "import/import-error")
+        Toast.error (T.t "import/import-error")
       end;
       let cleanup =
         if !attaching then
@@ -371,7 +374,7 @@ let run_file_graph_import repo files =
         | _ -> Js.Promise.resolve false
       else Js.Promise.resolve false)
 
-let import_file_graph repo files =
+let import_file_graph repo config files =
   let importing_file_graphs = Graphs_ops.importing_file_graphs in
   if Hashtbl.mem importing_file_graphs repo then begin
     Toast.error (T.already_exists (Graphs_ops.short_name repo));
@@ -384,7 +387,7 @@ let import_file_graph repo files =
       Hashtbl.remove import_cancellations repo;
       clear_active_import repo
     in
-    (let* result = run_file_graph_import repo files in
+    (let* result = run_file_graph_import repo config files in
      release ();
      Js.Promise.resolve result)
     |> Js.Promise.catch (fun error ->
@@ -539,6 +542,107 @@ let suggested_graph_name raw =
   | Some _ as name -> name
   | None -> usable_name raw
 
+let directory_preview_details report ignored =
+  let entries key =
+    match Wire.get report key with Some (Wire.Array items) -> items | _ -> []
+  in
+  let file_entry item =
+    let path = Wire.map_get_string item "path" in
+    let reason =
+      match Option.bind (Wire.get item "reason") Wire.as_keyword with
+      | Some "hidden" -> Some (T.t "import.reason/hidden")
+      | Some "unsupported-file-format" -> Some (T.t "import.reason/unsupported-file-format")
+      | Some "export-failed" -> Some (T.t "import.reason/export-failed")
+      | Some "whiteboard-not-supported" -> Some (T.t "import.reason/whiteboard-not-supported")
+      | Some "missing-asset-data" -> Some (T.t "import.reason/missing-asset-data")
+      | Some "asset-links-not-updated" -> Some (T.t "import.reason/asset-links-not-updated")
+      | Some reason -> Some reason
+      | None -> Wire.map_get_string item "reason"
+    in
+    match path, reason with
+    | Some path, Some reason -> path ^ " · " ^ reason
+    | Some value, None | None, Some value -> value
+    | None, None -> Edn.to_string item
+  in
+  let section label = function
+    | [] -> None
+    | lines -> Some (String.concat "\n" (label :: lines))
+  in
+  let ignored_files = List.map file_entry (entries "ignored-files-detail") in
+  let client_reason = T.t "import.reason/skipped-by-file-picker" in
+  let sections =
+    List.filter_map Fun.id
+      [ section (T.t "import/report-ignored-files")
+          (List.map (fun path -> path ^ " · " ^ client_reason) ignored @ ignored_files)
+      ; section (T.t "import/report-ignored-assets")
+          (List.map file_entry (entries "ignored-assets-detail"))
+      ; section (T.t "import/report-ignored-properties")
+          (List.map (fun item -> Option.value (Wire.map_get_string item "property")
+                       ~default:(Edn.to_string item))
+             (entries "ignored-properties-detail"))
+      ; section (T.t "import/report-validation-errors")
+          (List.map Edn.to_string (entries "validation-errors-detail"))
+      ; section (T.t "import/report-errors")
+          (List.map (fun item -> Option.value (Wire.map_get_string item "msg")
+                       ~default:(Edn.to_string item))
+             (entries "notifications")) ]
+  in
+  match sections with [] -> T.t "import/scan-empty" | _ -> String.concat "\n\n" sections
+
+let scanning_directory = ref false
+
+let preview_file_graph (first : Ui_services.file) files =
+  if not !scanning_directory then begin
+    scanning_directory := true;
+    let scanning_key = "import-directory-scan" in
+    let invalid_config = ref false in
+    Toast.show ~kind:"info" ~key:scanning_key ~duration:0 (T.t "import/scanning");
+    let stop_scanning () =
+      scanning_directory := false;
+      Runtime.send (Action.Toast_dismiss_key scanning_key);
+      Runtime.flush ()
+    in
+    ignore
+      ((let* () = Js.Promise.resolve () in
+        let* config, entries, ignored = prepare_file_graph_import ~invalid_config files in
+        let* report =
+          Runtime.invoke "thread-api/scan-file-graph" [config; entries; Wire.Map []]
+        in
+        Outliner_ops.check_loader_result report;
+        if Wire.map_get_int report "page-count" = None then
+          import_error "Directory scan returned no page count";
+        let count key = Option.value (Wire.map_get_int report key) ~default:0 in
+        let summary =
+          T.tf "import/scan-summary"
+            (List.map (fun key -> string_of_int (count key))
+               ["page-count"; "block-count"; "journal-count"])
+        in
+        let org_count = count "org-file-count" in
+        let desc =
+          String.concat "\n"
+            (summary
+             :: (if config = Wire.Nil then [T.t "import/plain-markdown-notice"] else [])
+             @ (if org_count > 0 then
+                  [T.t1 "import/scan-org-notice" (string_of_int org_count)]
+                else []))
+        in
+        let default_value = Option.bind first.file_parent_name suggested_graph_name in
+        stop_scanning ();
+        Dialogs_state.ask ~title:(T.t "import/scan-title") ~desc
+          ~details:(directory_preview_details report ignored) ~autofocus_confirm:false
+          ~on_confirm:(fun () ->
+            ask_name_and_run ~restored:true ?default_value (fun repo ->
+                import_file_graph repo config entries)) ();
+        Js.Promise.resolve ())
+       |> Js.Promise.catch (fun error ->
+           stop_scanning ();
+           Ui_services.log_error ("Directory preview failed", error);
+           Toast.error
+             (if !invalid_config then T.t "import/invalid-edn-file"
+              else T.t "import/scan-failed");
+           Js.Promise.resolve ()))
+  end
+
 let pick_existing_graph ~directory =
   let accept = if directory then ".sqlite" else ".sqlite,.zip" in
   Ui_services.files_pick_files ~accept ~directory (function
@@ -593,9 +697,8 @@ let run_files kind files =
       ask_name_and_run (fun repo -> import_sqlite_db repo f)
   | "import-db-edn", f :: _ ->
       ask_name_and_run (fun repo -> import_edn repo f)
-  | "import-file-graph", _ :: _ ->
-      ask_name_and_run ~restored:true (fun repo ->
-          import_file_graph repo files)
+  | "import-file-graph", first :: _ ->
+      preview_file_graph first files
   | "import-sqlite-zip", f :: _ ->
       ask_name_and_run (fun repo ->
           import_sqlite_zip repo f)

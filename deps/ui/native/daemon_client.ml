@@ -1216,6 +1216,7 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
   | None, "thread-api/db-sync-list-remote-graphs", [_; _] ->
       if t.base_url = "" || not (graph_db_exists t.repo) then post_account_request t name args
       else post_invoke t.base_url name args
+  | None, "thread-api/scan-file-graph", _ -> post_account_request t name args
   | None, "thread-api/list-db", _ -> list_graphs t
   | None, "thread-api/import-db-binary", [Wire.String repo; Wire.Binary _] ->
       import_db_binary t repo args

@@ -127,6 +127,11 @@ let run_account_auth keys_root =
                         | "thread-api/db-sync-list-remote-graphs") as name)
         ; Wire.Array args ] when not interactive ->
         E.timeout (Dispatcher.invoke name args) 10000.
+    | Wire.Array
+        [ Wire.String ("thread-api/scan-file-graph" as name); Wire.Array args ]
+      when not interactive ->
+        Worker_core.invoke name (Transit_codec.to_string (Wire.Array args))
+        |> E.map Transit_codec.of_string
     | _ -> E.pure Wire.Nil
   in
   let rec serve () =

@@ -3007,7 +3007,50 @@ let test_apply_outliner_ops_returns_stored_delta_and_canonical_editor_rows () =
         ; "entity-updated-block-uuids"; "render-invalidated-block-uuids"
         ; "structural-parent-uuids"; "updated-blocks" ])
 
+let test_scan_plain_folder () =
+  let mk_file path content =
+    kwm [ "path", Wire.String path; "file/content", Wire.String content ]
+  in
+  let list_graphs () = await (Dispatcher.invoke "thread-api/list-db" []) in
+  let graphs = list_graphs () in
+  let result =
+    await (Dispatcher.invoke "thread-api/scan-file-graph"
+      [ Wire.Nil
+      ; Wire.Array
+          [ mk_file "notes.md" "- First note"
+          ; mk_file "org-notes.org" "* An Org note"
+          ; mk_file "journals/2025_01_02.md" "- A journal entry" ]
+      ; Wire.Map [] ])
+  in
+  check "scan includes the Markdown and Org pages"
+    (wg result "page-count" = Some (Wire.Int 3));
+  check "scan counts imported journal pages"
+    (wg result "journal-count" = Some (Wire.Int 1));
+  check "scan includes the Org file count"
+    (wg result "org-file-count" = Some (Wire.Int 1));
+  check "scan includes imported blocks"
+    (match wg result "block-count" with Some (Wire.Int n) -> n >= 3 | _ -> false);
+  check "scan creates no graph" (list_graphs () = graphs);
+  let configured_result =
+    await (Dispatcher.invoke "thread-api/scan-file-graph"
+      [ mk_file "logseq/config.edn" "{:hidden [\"/private\"]}"
+      ; Wire.Array
+          [ mk_file "notes.md" "- First note"
+          ; mk_file "private/hidden.md" "- Private note"
+          ; mk_file "unhandled.txt" "Unsupported document" ]
+      ; Wire.Map [] ])
+  in
+  check "scan reports hidden and unsupported files"
+    (match wg configured_result "ignored-files-detail" with
+     | Some (Wire.Array items) ->
+         List.map (fun item -> wg item "path", wg item "reason") items |> List.sort compare
+         = [ Some (Wire.String "private/hidden.md"), Some (kw "hidden")
+           ; Some (Wire.String "unhandled.txt"), Some (kw "unsupported-file-format") ]
+     | _ -> false)
+
 let transaction_cases =
   [ Alcotest.test_case
       "apply-outliner-ops-returns-stored-delta-and-canonical-editor-rows-test"
-      `Quick test_apply_outliner_ops_returns_stored_delta_and_canonical_editor_rows ]
+      `Quick test_apply_outliner_ops_returns_stored_delta_and_canonical_editor_rows
+  ; Alcotest.test_case "scan plain Markdown and Org without a graph"
+      `Quick test_scan_plain_folder ]

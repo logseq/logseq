@@ -1058,8 +1058,8 @@
  :import/report-validation-errors "无效块"
  :import/scan-empty "没有发现需要跳过的内容，可以全部导入。"
  :import/scan-failed "扫描文件夹失败"
- :import/scan-org-notice (fn [count] (str count " 个 Org 文件将按 Markdown 导入"))
- :import/scan-summary (fn [pages blocks journals] (str "将导入 " pages " 个页面、" blocks " 个块、" journals " 条日志"))
+ :import/scan-org-notice "{1} 个 Org 文件将按 Markdown 导入"
+ :import/scan-summary "将导入 {1} 个页面、{2} 个块、{3} 条日志"
  :import/scan-title "导入预览"
  :import/scanning "正在分析文件夹"
  :import/select-edn-or-json "请选择一个 EDN 或 JSON 文件。"

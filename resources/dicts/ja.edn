@@ -982,8 +982,8 @@
  :import/report-validation-errors "無効なブロック"
  :import/scan-empty "対応が必要な項目はありません。このフォルダはすべてインポートできそうです。"
  :import/scan-failed "フォルダのスキャンに失敗しました"
- :import/scan-org-notice (fn [count] (str count "個のorgファイルをMarkdownとしてインポートします"))
- :import/scan-summary (fn [pages blocks journals] (str pages "ページ、" blocks "ブロック、" journals "件の日誌が見つかりました"))
+ :import/scan-org-notice "{1}個のorgファイルをMarkdownとしてインポートします"
+ :import/scan-summary "{1}ページ、{2}ブロック、{3}件の日誌が見つかりました"
  :import/scan-title "インポートのプレビュー"
  :import/scanning "フォルダを分析中"
  :import/select-edn-or-json "EDNまたはJSONファイルを選択してください。"
