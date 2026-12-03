@@ -1152,28 +1152,30 @@ let test_enter_split (h : host) =
    | _ -> check "enter re-targets focus" false);
   Editor_keys.apply_input "b1" (EI.Key (EM.key_ev "Enter", false));
   Editor_keys.apply_input e.S.uuid (EI.Key (EM.key_ev "Enter", false));
-  check "Enter during an unconfirmed insertion leaves exactly one new block"
-    (current_titles () = ["ab"; "cd"] && (editing_now ()).S.uuid = e.S.uuid);
+  check "every rapid Enter adds one ordered block"
+    (current_titles () = ["ab"; ""; ""; "cd"]
+     && (editing_now ()).S.uuid <> e.S.uuid
+     && (editing_now ()).S.buffer = "");
   Editor_keys.apply_input "b1" (EI.Key (EM.key_ev "Backspace", false));
   check "Backspace in the old sink preserves an untouched pending insertion"
-    (current_titles () = ["ab"; "cd"] && (editing_now ()).S.uuid = e.S.uuid);
+    (current_titles () = ["ab"; ""; ""; "cd"]);
   Editor_keys.apply_input "b1" (EI.Insert "x");
   Editor_keys.apply_input "b1" (EI.Key (EM.key_ev "Backspace", false));
   check "Backspace in the old sink can still erase text typed during an insertion"
-    ((editing_now ()).S.buffer = "cd" && (editing_now ()).S.model.EM.caret = 0);
+    ((editing_now ()).S.buffer = "" && (editing_now ()).S.model.EM.caret = 0);
   let* () = settle h 40 in
-  check "enter emitted exactly one insert"
-    (List.filter ((=) "insert-blocks") (op_names ()) = ["insert-blocks"]);
+  check "each rapid Enter emitted one insert"
+    (List.length (List.filter ((=) "insert-blocks") (op_names ())) = 3);
   h.sync_page ();
-  check "enter ordering survives refresh"
-    (current_titles () = [ "ab"; "cd" ]);
-  check "editing stays on new block" ((editing_now ()).S.uuid = e.S.uuid);
-  (* repeated Enter at caret 0 of the new block inserts an empty
-     sibling above without losing the suffix *)
-  Editor_keys.apply_input e.S.uuid (EI.Key (EM.key_ev "Enter", false));
+  check "rapid enter ordering survives refresh"
+    (current_titles () = [ "ab"; ""; ""; "cd" ]);
+  check "editing stays on latest new block" ((editing_now ()).S.buffer = "");
+  (* Enter still splits normally after the ordered insertion batch settles. *)
+  let settled = editing_now () in
+  Editor_keys.apply_input settled.S.uuid (EI.Key (EM.key_ev "Enter", false));
   let e2 = editing_now () in
-  check "second enter makes empty sibling" (e2.S.buffer = "");
-  check "second enter ordering" (current_titles () = [ "ab"; ""; "cd" ]);
+  check "settled enter makes empty sibling" (e2.S.buffer = "");
+  check "settled enter ordering" (current_titles () = [ "ab"; ""; ""; ""; "cd" ]);
   let* () = settle h 40 in
   h.sync_page ();
   reset_editor ();
