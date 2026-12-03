@@ -2406,28 +2406,63 @@ let render_gallery inst (s : V.vstate) : t =
     | x :: xs when k = 4 -> rows (List.rev cur :: acc) [ x ] 1 xs
     | x :: xs -> rows acc (x :: cur) (k + 1) xs
   in
-  let shown = flat_items (windowed inst s) in
-  let row_els =
+  let ws = windowed inst s in
+  let grid ~key_prefix items =
     List.mapi
       (fun i cards ->
-        row ~key:("gr" ^ string_of_int i) ~gap:8 ~flex_wrap:`wrap
+        row ~key:(key_prefix ^ "-gr" ^ string_of_int i) ~gap:8 ~flex_wrap:`wrap
           (List.map (gallery_card inst) cards))
-      (rows [] [] 0 shown)
+      (rows [] [] 0 items)
   in
   let paginate = more_view_rows inst s in
-  let body = Lui_elements.custom (fun ctx parent ->
-    let attrs =
-      if paginate then ["data-virt-count", string_of_int (List.length row_els)] else [] in
-    let node =
-      Lui_elements.mount ctx ?parent (if inst.V.virtualize then
-         virtual_list ~key:"gal-window" ~grow:1. ~gap:8
-           ~item_extent:(float_of_int (snd (Wr.gallery_dimensions s.V.view_ent) + 8))
-           ~overscan:1 ~data_attrs:attrs row_els
-       else column ~key:"gal-window" ~grow:1. ~gap:8 ~data_attrs:attrs row_els) in
-    if paginate && inst.V.virtualize then
-      Platform.register_dom_handler node ~events:"virt-end" (fun _ _ ->
-          (V.ops ()).V.o_load_more inst);
-    node) in
+  let load_more_tail =
+    Lui_elements.custom (fun tail_ctx tail_parent ->
+      let key = Lui_ui.owner_name tail_ctx
+        ("gallery-page-" ^ string_of_int inst.V.id ^ "-" ^ string_of_int s.fetch_limit) in
+      Lui_elements.mount tail_ctx ?parent:tail_parent
+        (Lazy_children.lazy_children ~key ~uuid:key ~min_height:1.
+          ~render:(fun () -> Lui_elements.scoped (fun context ->
+            ignore (Lui_ui.after context 0. (fun () -> (V.ops ()).V.o_load_more inst));
+            (spacer ~height:1 [])))))
+  in
+  let gallery_group key gv uuids =
+    column ~key ~gap:0
+      [ box ~margin_top:8 ~margin_bottom:8 [ table_group_heading inst ws gv ]
+      ; column ~gap:8 (grid ~key_prefix:(key ^ "-cards") (List.map (row_item_of ws) uuids)) ]
+  in
+  let grouped_groups =
+    match ws.V.data with
+    | Wr.VGrouped gs ->
+        Some (List.mapi (fun i g ->
+          gallery_group ("gg" ^ string_of_int i) g.Wr.gv g.Wr.grows) gs)
+    | Wr.VGroupedList gs ->
+        Some (List.mapi (fun i g ->
+          let uuids = List.concat_map snd g.Wr.glparts in
+          gallery_group ("ggl" ^ string_of_int i) g.Wr.glv uuids) gs)
+    | _ -> None
+  in
+  let body =
+    match grouped_groups with
+    | Some groups ->
+        column ~key:"gal-groups" ~grow:1. ~gap:8
+          ~data_attrs:[ ("style", "border-top:1px solid hsl(var(--border));padding-top:8px") ]
+          (groups @ if paginate then [ load_more_tail ] else [])
+    | None ->
+        let row_els = grid ~key_prefix:"gal" (flat_items ws) in
+        Lui_elements.custom (fun ctx parent ->
+          let attrs =
+            if paginate then ["data-virt-count", string_of_int (List.length row_els)] else [] in
+          let node =
+            Lui_elements.mount ctx ?parent (if inst.V.virtualize then
+               virtual_list ~key:"gal-window" ~grow:1. ~gap:8
+                 ~item_extent:(float_of_int (snd (Wr.gallery_dimensions s.V.view_ent) + 8))
+                 ~overscan:1 ~data_attrs:attrs row_els
+             else column ~key:"gal-window" ~grow:1. ~gap:8 ~data_attrs:attrs row_els) in
+          if paginate && inst.V.virtualize then
+            Platform.register_dom_handler node ~events:"virt-end" (fun _ _ ->
+                (V.ops ()).V.o_load_more inst);
+          node)
+  in
   Lui_elements.mount ctx ?parent (column ~gap:8 ~min_width:0 ~min_height:0 ~grow:1.
     [action_bar inst; body]))
 
