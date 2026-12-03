@@ -179,3 +179,17 @@ the native shell consumes them. Wiring steps:
 5. Probe coverage: ui_probe already asserts registration plumbing with
    the flag forced on; the shell path is verified on-device with the
    journals-calendar today button + prev/next day hotkeys.
+
+
+### chrome wiring progress checkpoint (2026-12-03)
+
+Done: broker storage/callback resolution, `Plugin_runner.invoke_chrome`,
+host-layer enumeration (`portable_chrome_items`) + `invoke_chrome_toolbar`,
+toolbar buttons rendering in `plugins_toolbar` (left sidebar chrome).
+
+Remaining before `chrome_wired := true`:
+1. shortcut-kind registration in the native keymap (mod+shift+x style
+   bindings dispatching `invoke_chrome`); host keymap conflicts lose.
+2. flip `Plugin_broker.chrome_wired := true` in native_embed init.
+3. probe assertion update if needed + device verification with the
+   journals-calendar today button and prev/next-day hotkeys.
