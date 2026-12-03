@@ -27,6 +27,8 @@ type t =
   ; restart_app : unit -> unit Js.Promise.t
   ; export_current_page_edn : unit -> string Js.Promise.t
   ; import_edn : string -> unit Js.Promise.t
+  ; insert_block_reference : block_text:string -> unit Js.Promise.t
+  ; wait_for_block_reference : block_text:string -> unit Js.Promise.t
   ; wait_for_linked_reference : block_text:string -> unit Js.Promise.t
   ; set_text_property : name:string -> value:string -> unit Js.Promise.t
   ; wait_for_text_property : value:string -> unit Js.Promise.t
@@ -50,6 +52,8 @@ type t =
   ; undo : unit -> unit Js.Promise.t
   ; redo : unit -> unit Js.Promise.t
   ; search_open : string -> unit Js.Promise.t
+  ; search_open_in_right_sidebar : string -> unit Js.Promise.t
+  ; wait_for_right_sidebar_block : block_text:string -> unit Js.Promise.t
   ; toggle_right_sidebar : unit -> unit Js.Promise.t
   ; right_sidebar_open : unit -> bool Js.Promise.t
   ; clipboard_write : string -> unit Js.Promise.t

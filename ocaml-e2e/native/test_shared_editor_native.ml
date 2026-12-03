@@ -41,3 +41,9 @@ let () = shared_test "shared-underline-saves-formatted-text"
 
 let () = shared_test "shared-link-form-saves-label-and-url"
   Shared_commands.link_form_saves_label_and_url
+
+let () = shared_test "shared-block-reference-updates-after-source-edit"
+  Shared_navigation.block_reference_updates_after_source_edit
+
+let () = shared_test "shared-right-sidebar-page-updates-after-edit"
+  Shared_navigation.right_sidebar_page_updates_after_edit

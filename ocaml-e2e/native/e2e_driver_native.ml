@@ -232,6 +232,29 @@ let of_fixture fixture =
     let* () = type_text command in
     click_text command
   in
+  let find_scoped_node description matches scope =
+    until description (fun () ->
+      let* nodes = tree ~visible:false [] in
+      let ancestor = find_ancestor nodes in
+      Js.Promise.resolve (List.find_opt (fun node ->
+        optional node "rect" <> None && matches node && Option.is_some (ancestor scope node))
+        nodes))
+  in
+  let has_text text node = Option.bind (optional node "text") Json.decodeString = Some text in
+  let insert_block_reference ~block_text =
+    let* () = type_text "[" in
+    let* () = type_text "[" in
+    let* () = type_text block_text in
+    let* result = find_scoped_node ("Node reference result " ^ block_text)
+      (has_text block_text)
+      (identifier_starts_with "ac-") in
+    click_id result
+  in
+  let wait_for_block_reference ~block_text =
+    let* _ = find_scoped_node ("rendered block reference " ^ block_text)
+      (has_text block_text) (fun node -> string node "kind" = "link") in
+    Js.Promise.resolve ()
+  in
   let set_text_property ~name ~value =
     let* editor = await_editor () in
     let* () = run_slash_command ~prefix:" " "Add property" in
@@ -347,6 +370,16 @@ let of_fixture fixture =
     in
     wait_for_text "Import successful!"
   in
+  let search_open_in_right_sidebar title =
+    let* () = search title in
+    let* _ = find_search_result title in
+    press_key "Shift+Enter"
+  in
+  let wait_for_right_sidebar_block ~block_text =
+    let* _ = find_scoped_node ("right sidebar block " ^ block_text)
+      (has_text block_text) (identifier_starts_with "sidebar-panel-content-") in
+    Js.Promise.resolve ()
+  in
   let new_page () =
     let* () = until "native app boot" (fun () ->
       let* snapshot = state () in
@@ -386,7 +419,10 @@ let of_fixture fixture =
     let block = require ("block titled " ^ block_text)
       (find_block (fun block -> string block "title" = block_text) (list page "blocks")) in
     let uuid = string block "uuid" in
-    let* () = click "identifier" (Json.string ("block-content-" ^ uuid)) in
+    let* node = find_scoped_node ("main outliner block " ^ block_text)
+      (fun node -> retained_identifier node = Some ("block-content-" ^ uuid))
+      (fun node -> retained_identifier node = Some "main-content-container") in
+    let* () = click_id node in
     let* _ = await_editor ~uuid () in
     Js.Promise.resolve ()
   in
@@ -449,6 +485,8 @@ let of_fixture fixture =
   ; restart_app = (fun () -> Native_fixture.restart fixture)
   ; export_current_page_edn
   ; import_edn
+  ; insert_block_reference
+  ; wait_for_block_reference
   ; wait_for_linked_reference
   ; set_text_property
   ; wait_for_text_property
@@ -483,6 +521,8 @@ let of_fixture fixture =
       Js.Promise.resolve ())
   ; toggle_right_sidebar =
       (fun () -> click "identifier" (Json.string "rs-toggle"))
+  ; search_open_in_right_sidebar
+  ; wait_for_right_sidebar_block
   ; right_sidebar_open = (fun () ->
       let* snapshot = state () in
       Js.Promise.resolve (bool snapshot "rightSidebarOpen"))
