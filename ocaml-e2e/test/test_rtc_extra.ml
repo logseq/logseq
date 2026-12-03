@@ -529,6 +529,23 @@ let () =
     let p2 = Env.page env2 in
     let* () = new_rtc_page env1 p1 p2 in
     let prefix = "rtc-page-test-" in
+    let append_block content =
+      Js.Promise.then_
+        (fun _ -> Js.Promise.resolve ())
+        (Api.ls_api_call env "editor.appendBlockInPage" [| Api.str content |])
+    in
+    let rename_page_api old_name new_name =
+      let* page =
+        Api.ls_api_call env "editor.getPage" [| Api.str old_name |]
+      in
+      match Api.get_string page "uuid" with
+      | Some uuid ->
+          Js.Promise.then_
+            (fun _ -> Js.Promise.resolve ())
+            (Api.ls_api_call env "editor.renamePage"
+               [| Api.str uuid; Api.str new_name |])
+      | None -> Js.Promise.reject (Failure ("page not found: " ^ old_name))
+    in
     (* create same name page in different clients while offline *)
     let* () =
       with_stop_restart_rtc env [ p1; p2 ]
@@ -536,14 +553,14 @@ let () =
           , fun () ->
               let* _ =
                 Rtc.with_wait_tx_updated env (fun () ->
-                    B.new_block env "pw1-done-1")
+                    append_block "pw1-done-1")
               in
               Js.Promise.resolve () )
         ; ( p2
           , fun () ->
               let* _ =
                 Rtc.with_wait_tx_updated env (fun () ->
-                    B.new_block env "pw2-done-1")
+                    append_block "pw2-done-1")
               in
               Js.Promise.resolve () ) ]
         (fun () ->
@@ -579,20 +596,22 @@ let () =
           , fun () ->
               let* _ =
                 Rtc.with_wait_tx_updated env (fun () ->
-                    B.new_block env "pw1-done-2")
+                    append_block "pw1-done-2")
               in
               Js.Promise.resolve () )
         ; ( p2
           , fun () ->
               let* _ =
                 Rtc.with_wait_tx_updated env (fun () ->
-                    B.new_block env "pw2-done-2")
+                    append_block "pw2-done-2")
               in
               Js.Promise.resolve () ) ]
         (fun () ->
           let* () =
             Env.with_page env p1 (fun () ->
-                B.new_blocks env (List.init 5 (fun i -> "block-" ^ string_of_int i)))
+                iter_seq
+                  (fun title -> append_block title)
+                  (List.init 5 (fun i -> "block-" ^ string_of_int i)))
           in
           Env.with_page env p2 (fun () -> Page.delete_page env page_name))
     in
@@ -609,23 +628,23 @@ let () =
           , fun () ->
               let* _ =
                 Rtc.with_wait_tx_updated env (fun () ->
-                    B.new_block env "pw1-done-3")
+                    append_block "pw1-done-3")
               in
               Js.Promise.resolve () )
         ; ( p2
           , fun () ->
               let* _ =
                 Rtc.with_wait_tx_updated env (fun () ->
-                    B.new_block env "pw2-done-3")
+                    append_block "pw2-done-3")
               in
               Js.Promise.resolve () ) ]
         (fun () ->
           let* () =
             Env.with_page env p1 (fun () ->
-                Page.rename_page env page_name (page_name ^ "-rename1"))
+                rename_page_api page_name (page_name ^ "-rename1"))
           in
           Env.with_page env p2 (fun () ->
-              Page.rename_page env page_name (page_name ^ "-rename2")))
+              rename_page_api page_name (page_name ^ "-rename2")))
     in
     validate_2 env p1 p2)
 

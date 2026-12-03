@@ -226,7 +226,7 @@ let double_esc env =
       (fun value ->
          Js.Promise.resolve (Js.Json.decodeBoolean value = Some true))
       (Pw.eval_js env
-         "(() => [...document.querySelectorAll('.ui__popover-content, .ui__dropdown-menu-content, .ui__context-menu-content')].some(el => el.offsetParent !== null))()")
+         "(() => [...document.querySelectorAll('.ui__popover-content, .ui__dropdown-menu-content, .ui__context-menu-content, .lui-popup-portal')].some(el => el.offsetParent !== null))()")
   in
   let* v = popup_visible () in
   let* () = if v then Keyboard.esc env else Js.Promise.resolve () in
