@@ -239,3 +239,66 @@ uuid — for a date with no journal page yet the lookup returns nothing
 and the click silently did nothing. Fixed by routing main-pane journal
 intents through the title route, which materializes journal pages on
 the fly (the same path the app's own journal navigation uses).
+
+## Event delivery had zero end-to-end coverage and hid behind a fixture artifact (2026-12-04)
+
+The ui probe stripped the trailing `event:` segment for stable assertions, so host-fired change events were never actually verified end to end. When a host-side settings write test was finally added, it appeared to fail — but the cause was a fixture artifact: the settings-changed handler wrote the same string (`settings`) the state ref already held, and the reactive runtime collapses equal writes, so no re-render happened. The tree already contained `event:settings` from an earlier plugin-side write, making the probe positive-looking while proving nothing. Fixture events now carry a sequence suffix and the probe waits for the host-written value itself. Lesson carried forward: reactive state equality collapse is invisible in test design; assertions must key on values that can only appear after the full round-trip.
+
+## Crashed plugins vanished with no diagnostics (2026-12-04)
+
+A failing invocation closed the QuickJS runtime silently: the panel, toolbar items, and the manager row all disappeared with no trace in any log. Device testing of rapid month switching reproduced this as "the plugin is just gone". Two gaps compounded it: the instance registry evicted closed runners, so even postmortem inspection was impossible, and no error was recorded anywhere. Runners now keep their last error, closed instances stay registered (deliberate unloads still forget), the manager shows `crashed: <error>` instead of an empty list, and every crash prints `[plugin:<id>] runtime closed: <error>` to stderr.
+
+## Settings were never persisted (2026-12-04)
+
+Session settings lived only in memory: a restart reverted every plugin setting to schema defaults. Device verification caught this only because the manager happened to be reopened after a restart. Persistence is now broker-mediated with platform hooks: the broker owns load-on-open and persist-on-write semantics, the native host writes one JSON object per plugin into the package store directory.
+
+## Device-verified: Resource_limit kills runtimes under real interaction (2026-12-04)
+
+Rapid month navigation (10 clicks) and even plain startup both intermittently
+closed the calendar runtime with `Resource_limit`. Two compounding causes:
+
+- The 1s wall-clock deadline counts host round-trips the plugin cannot
+  control. During startup the db-worker is busy indexing, and each query
+  response inside the activation chain eats the same budget — a slow worker
+  turn alone can consume it. The deadline is now 10s wall; the 0.1s CPU
+  execution budget remains the actual runaway-plugin guard.
+- Event delivery captured editing state for every instance on every
+  broadcast regardless of subscriptions, on the invoking thread. During
+  batch writes that extra work pushed command invocations over the wall
+  budget. Capture is now gated on actual subscription.
+
+Diagnostic lesson: the crash was invisible until crash visibility landed —
+the plugin simply vanished. `last_error` on the instance plus the stderr
+line turned a mystery into a one-line repro.
+
+## Visual parity: accessibility labels are not visible text (2026-12-04)
+
+The button contract documents `label` as accessibility text, but the
+renderer passed it as the visible label unconditionally, so composed
+buttons (icon + children) rendered the label overlapping their content —
+`< previous month` instead of a chevron, `day N` struck through the day
+digit. Visible content is now exactly one of children / icon / label.
+
+## Device-verified: the dirty-cell reset that froze every plugin surface (2026-12-04)
+
+The "settings wedge": after changing a setting in the plugins manager,
+the running calendar never re-rendered again — yet stderr tracing showed
+invocations completing `ok` and changed trees reaching the host broker.
+Three rounds of device instrumentation (invoke lifecycle, then tree-push
+content hashes — after fixing `Hashtbl.hash` sampling only a structure
+prefix) proved the fault was downstream of delivery entirely.
+
+Root cause: the native `plugin_host` dirty signal was re-created on
+every `dirty_signal` call, overwriting the single reference. Opening the
+plugins manager calls it, so the bump path then wrote increments to a
+fresh cell while the sidebar's keyed surfaces stayed subscribed to the
+orphaned one — every plugin surface froze from that point, for tree
+pushes of any kind, until restart. It was never about settings: opening
+the manager alone triggered it. The melange SDK host already used the
+memoized `State_cell` pattern; the native host now shares it.
+
+Diagnostic lessons: (1) when the runtime looks healthy, suspect the
+render/reconciler seam and instrument content, not just control flow;
+(2) verify your instrumentation on known-changing data first — the
+broken hash wasted one full device round-trip producing consistent
+nonsense.

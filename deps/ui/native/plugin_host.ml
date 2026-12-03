@@ -22,20 +22,20 @@ let getf (o : Js.Json.t) (k : string) : Js.Json.t =
 let jstr o k = Option.value ~default:"" (Js.Json.decodeString (getf o k))
 let jbool o k = Option.value ~default:false (Js.Json.decodeBoolean (getf o k))
 
-let dirty : int Signal.state option ref = ref None
+module Dirty = State_cell.Make (struct
+  type t = int
+  let name = "plugin_host dirty"
+end)
 
+(* one cell per scheduler, memoized: re-creating the cell on every call
+   overwrote the reference, so opening the plugins manager reset it —
+   bumps then wrote to a cell the sidebar never subscribed to, freezing
+   every plugin surface until restart *)
 let dirty_signal (owner : Signal.scheduler) : int Signal.signal =
-  let st = Signal.state owner 0 in
-  dirty := Some st;
-  Signal.value st
+  Signal.value (Dirty.get_or_init owner 0)
 
 let dirty_value (owner : Signal.scheduler) : int Signal.signal =
-  match !dirty with
-  | Some st -> Signal.value st
-  | None ->
-      let st = Signal.state owner 0 in
-      dirty := Some st;
-      Signal.value st
+  dirty_signal owner
 let toolbar_items () : ui_item list = []
 let has_installed_plugins () = false
 let diagnostic_plugins () : (string * string) list = []
@@ -64,7 +64,7 @@ let meth _o method_ _args : Js.Json.t = invalid_arg (unavailable method_)
 let installed : Js.Json.t Js.Dict.t = Js.Dict.empty ()
 
 let bump () =
-  match !dirty with
+  match !(Dirty.st) with
   | Some s -> Runtime.signal_set s (Runtime.signal_get s + 1)
   | None -> ()
 
@@ -305,11 +305,23 @@ let unload_command_plugin plugin =
    Graph events are rate-limited: tx batches land many times per second
    while typing, but plugins only need an advisory edge to re-query. *)
 let last_graph_fire = ref 0.
+(* trailing-edge guard: intermediate graph edges may drop for rate
+   limiting, but the final state of a burst must always deliver —
+   otherwise the plugin's view of the graph stays stale until some
+   unrelated later edit happens to fire *)
+let graph_trailing_pending = ref false
 
-let fire_event ?only kind args =
+let rec fire_event ?only kind args =
   let throttle = kind = Plugin_protocol.Event_graph_changed in
   let now = Unix.gettimeofday () in
-  if throttle && now -. !last_graph_fire < 0.3 then ()
+  if throttle && now -. !last_graph_fire < 0.3 then begin
+    if not !graph_trailing_pending then begin
+      graph_trailing_pending := true;
+      ignore (Host.set_timeout (fun () ->
+        graph_trailing_pending := false;
+        fire_event Plugin_protocol.Event_graph_changed (Json.Object [])) 300)
+    end
+  end
   else begin
     if throttle then last_graph_fire := now;
     (* deferred delivery: events fire from inside broadcast and dispatch
@@ -320,7 +332,13 @@ let fire_event ?only kind args =
     ignore (Host.set_timeout (fun () ->
       Plugin_runner.iter_instances (fun id runner ->
         let targeted = match only with None -> true | Some keep -> id = keep in
-        if targeted && Plugin_runner.current runner then
+        (* capture only when the plugin actually subscribes: capture_editor
+           snapshots editing state on the invoking thread, and doing that
+           per-instance-per-broadcast during a deadline-sensitive command
+           invocation was enough to push batch writes over the wall clock
+           budget *)
+        if targeted && Plugin_runner.current runner
+           && Plugin_runner.has_subscription runner kind then
           match Plugin_protocol.plugin_id id with
           | Error _ -> ()
           | Ok pid ->
@@ -343,6 +361,7 @@ let fire_settings_changed plugin =
     Plugin_protocol.Event_settings_changed (Json.Object [])
 
 let () = Plugin_broker.settings_event_hook := fire_settings_changed
+let () = Plugin_runner.close_hook_ref := (fun _runner -> bump ())
 let () = Runtime.graph_changed_hook := fire_graph_changed
 
 let portable_commands () =
@@ -439,13 +458,20 @@ let invoke_command ?writes handle services reads =
 type portable_plugin_info = {
   info_id : string;
   info_settings : (Plugin_protocol.settings_entry * Json.t) list;
+  info_alive : bool;
+  info_error : Plugin_protocol.error option;
 }
 
 let portable_plugin_infos () =
+  (* crashed instances stay visible with their error: a plugin that
+     vanished from the manager with no explanation was the worst
+     debugging experience in device testing *)
   let result = ref [] in
   Plugin_runner.iter_instances (fun id runner ->
-    if Plugin_runner.current runner then
-      result := { info_id = id; info_settings = Plugin_runner.settings_snapshot runner } :: !result);
+    result := { info_id = id
+              ; info_settings = Plugin_runner.settings_snapshot runner
+              ; info_alive = Plugin_runner.current runner
+              ; info_error = Plugin_runner.last_error runner } :: !result);
   List.rev !result
 
 let write_portable_setting ~id key value =

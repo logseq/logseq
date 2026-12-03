@@ -19,6 +19,7 @@ type text_style = {
   weight : int option; (* 100..900 *)
   color : color option;
   mono : bool;
+  align : string option; (* "start" | "center" | "end" — default host start *)
 }
 
 (* Event targets are opaque callback slot references. Ownership is not
@@ -31,7 +32,13 @@ type button_variant = Default | Primary | Outline | Ghost | Destructive
 
 type node =
   | Text of { content : string; style : text_style }
-  | Button of { label : string; on_press : callback_ref; variant : button_variant }
+  | Button of {
+      label : string;
+      on_press : callback_ref;
+      variant : button_variant;
+      icon : string option;
+      children : node array;
+    }
   | Text_input of {
       value : string;
       placeholder : string;
@@ -40,8 +47,8 @@ type node =
     }
   | Checkbox of { checked : bool; label : string; on_toggle : callback_ref }
   | Link of { label : string; url_target : string }
-  | Column of { gap : int; padding : int; children : node array }
-  | Row of { gap : int; padding : int; children : node array }
+  | Column of { gap : int; padding : int; cross : string option; children : node array }
+  | Row of { gap : int; padding : int; cross : string option; children : node array }
   | Grid of { columns : int; gap : int; padding : int; children : node array }
   | Scroll of { child : node }
   | Divider
@@ -168,6 +175,11 @@ and decode_children budget depth obj =
          | Ok _ -> Ok (Array.of_list (List.rev !acc)))
   | _ -> Error (Invalid_field "children")
 
+and decode_children_opt budget depth obj =
+  match List.assoc_opt "children" obj with
+  | None -> Ok [||]
+  | Some _ -> decode_children budget depth obj
+
 and decode_kind budget depth kind obj =
   let finish allowed node_result =
     match unknown_keys ("type" :: allowed) obj with
@@ -176,7 +188,7 @@ and decode_kind budget depth kind obj =
   in
   match kind with
   | "text" ->
-      finish [ "content"; "size"; "weight"; "color"; "mono" ]
+      finish [ "content"; "size"; "weight"; "color"; "mono"; "align" ]
         (match get_string "content" obj with
          | None -> Error (Invalid_field "content")
          | Some content ->
@@ -186,13 +198,16 @@ and decode_kind budget depth kind obj =
                  weight = (match List.assoc_opt "weight" obj with Some (Json.Number n) -> Some (int_of_float n) | _ -> None);
                  color = (match List.assoc_opt "color" obj with Some (Json.String c) -> Some c | _ -> None);
                  mono = (match List.assoc_opt "mono" obj with Some (Json.Bool b) -> b | _ -> false);
+               align = (match List.assoc_opt "align" obj with
+                 | Some (Json.String ("start" | "center" | "end" as a)) -> Some a
+                 | _ -> None);
                }
              in
              (match style.color with
               | Some c when not (valid_color c) -> Error (Invalid_color c)
               | _ -> Ok (Text { content; style })))
   | "button" ->
-      finish [ "label"; "onPress"; "variant" ]
+      finish [ "label"; "onPress"; "variant"; "icon"; "children" ]
         (match get_string "label" obj, get_callback "onPress" obj with
          | Some label, Ok (Some on_press) -> (
              let variant = match List.assoc_opt "variant" obj with
@@ -204,9 +219,19 @@ and decode_kind budget depth kind obj =
                | Some (Json.String "destructive") -> Some Destructive
                | Some _ -> None
              in
-             match variant with
-             | Some variant -> Ok (Button { label; on_press; variant })
-             | None -> Error (Invalid_field "variant"))
+             let icon = match List.assoc_opt "icon" obj with
+               | None -> Some None
+               | Some (Json.String name)
+                 when String.length name <= 64
+                   && String.for_all (function 'a' .. 'z' | '0' .. '9' | '-' -> true | _ -> false) name ->
+                   Some (Some name)
+               | Some _ -> None
+             in
+             match variant, icon, decode_children_opt budget depth obj with
+             | Some variant, Some icon, Ok children ->
+                 Ok (Button { label; on_press; variant; icon; children })
+             | Some _, Some _, Error error -> Error error
+             | _ -> Error (Invalid_field "variant"))
          | Some _, Ok None -> Error (Invalid_field "onPress")
          | Some _, Error error -> Error error
          | None, _ -> Error (Invalid_field "label"))
@@ -224,14 +249,17 @@ and decode_kind budget depth kind obj =
                let padding = (match List.assoc_opt "padding" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
                Ok (Grid { columns; gap; padding; children }))
   | "column" | "row" ->
-      finish [ "gap"; "padding"; "children" ]
+      finish [ "gap"; "padding"; "cross"; "children" ]
         (match decode_children budget depth obj with
          | Error error -> Error error
          | Ok children ->
              let gap = (match List.assoc_opt "gap" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
              let padding = (match List.assoc_opt "padding" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
-             if kind = "column" then Ok (Column { gap; padding; children })
-             else Ok (Row { gap; padding; children }))
+             let cross = (match List.assoc_opt "cross" obj with
+               | Some (Json.String ("start" | "center" | "end" as c)) -> Some c
+               | _ -> None) in
+             if kind = "column" then Ok (Column { gap; padding; cross; children })
+             else Ok (Row { gap; padding; cross; children }))
   | "divider" -> finish [] (Ok Divider)
   | "spacer" ->
       finish [ "size" ]

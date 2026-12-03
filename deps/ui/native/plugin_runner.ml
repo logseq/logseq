@@ -2,6 +2,7 @@ open Plugin_protocol
 
 type t = {
   id : string;
+  mutable last_error : Plugin_protocol.error option;
   runtime : Quickjs_runtime.t;
   broker : Plugin_broker.t;
   session : Plugin_broker.session;
@@ -20,23 +21,43 @@ let instances : (string, t) Hashtbl.t = Hashtbl.create 8
 
 let iter_instances f = Hashtbl.iter f instances
 
+(* deliberate unloads forget the instance entirely; crash-close keeps it
+   so the manager can surface the error *)
+let forget_instance runner =
+  match Hashtbl.find_opt instances runner.id with
+  | Some live when live == runner -> Hashtbl.remove instances runner.id
+  | _ -> ()
+
 (* events arriving while the runtime is busy queue instead of dropping:
    a plugin writing its own settings must still receive its
    settings-changed edge once the in-flight invocation completes *)
 let flush_queued_ref : (t -> unit) ref = ref (fun _ -> ())
 
+(* host wiring point: the manager refreshes when a runtime closes so
+   crash states appear without reopening the dialog *)
+let close_hook_ref : (t -> unit) ref = ref (fun _ -> ())
+
 let stop_timer runner =
   Option.iter Host.clear_timeout runner.timer;
   runner.timer <- None
+
+(* a failing invocation closes the runtime — keep the error so the
+   manager UI and logs can say why instead of the plugin vanishing *)
+let crash runner error =
+  if not runner.closed then begin
+    runner.last_error <- Some error;
+    Printf.eprintf "[plugin:%s] runtime closed: %s\n%!" runner.id (error_name error)
+  end
 
 let close runner =
   (Ui_services.get ()).assert_owner ();
   if not runner.closed then begin
     runner.closed <- true;
+    !close_hook_ref runner;
     stop_timer runner;
-    (match Hashtbl.find_opt instances runner.id with
-     | Some live when live == runner -> Hashtbl.remove instances runner.id
-     | _ -> ());
+    (* the instance stays in the registry after close: the manager shows
+       crashed plugins with their error instead of them vanishing, and a
+       reload replaces the entry anyway *)
     Quickjs_runtime.close runner.runtime
   end
 
@@ -47,6 +68,7 @@ let surfaces runner = Plugin_broker.surfaces runner.broker runner.session
 let chrome runner = Plugin_broker.chrome runner.broker runner.session
 let settings_snapshot runner = Plugin_broker.settings_snapshot runner.broker runner.session
 let write_setting runner key value = Plugin_broker.write_setting_host runner.broker runner.session key value
+let last_error runner = runner.last_error
 
 let owned runner task =
   Ui_task.create ~cancel:(fun () -> close runner; Ui_task.cancel task)
@@ -57,6 +79,8 @@ let owned runner task =
 
 let perform ?event_args runner ~read_only invocation callback =
   runner.busy <- true;
+  Printf.eprintf "[plugin:%s] invoke start (queued=%d)\n%!" runner.id
+    (List.length runner.queued_events);
   let activation =
     if read_only then Ui_task.bind
       (Quickjs_runtime.invoke_read_only runner.runtime invocation callback)
@@ -70,12 +94,16 @@ let perform ?event_args runner ~read_only invocation callback =
       let observer = Ui_task.bind activation (fun result ->
         pending := false;
         runner.busy <- false;
+        Printf.eprintf "[plugin:%s] invoke end (%s)\n%!" runner.id
+          (match result with Ok _ -> "ok" | Error error -> error_name error);
         stop_timer runner;
         (* deferred: invoking the next queued event synchronously here
            would start a new pump cycle while the runtime is still
            unwinding this one *)
         ignore (Host.set_timeout (fun () -> !flush_queued_ref runner) 0);
-        (match result with Error _ -> close runner | Ok _ -> ());
+        (match result with
+         | Error error -> crash runner error; close runner
+         | Ok _ -> ());
         resolve result;
         Ui_task.resolve ()) in
       ignore (Ui_task.catch observer (fun error ->
@@ -102,7 +130,7 @@ let start ~commands ~id ~grants ~source =
   | Ok runtime ->
       let id_string = Plugin_protocol.plugin_id_value id in
       let runner =
-        { id = id_string; runtime; broker; session; timer = None; busy = false; closed = false; queued_events = [] }
+        { id = id_string; last_error = None; runtime; broker; session; timer = None; busy = false; closed = false; queued_events = [] }
       in
       (match Hashtbl.find_opt instances id_string with
        | Some stale when not (current stale) -> Hashtbl.remove instances id_string
@@ -116,7 +144,9 @@ let start ~commands ~id ~grants ~source =
           owned runner (Ui_task.bind (perform runner ~read_only:true invocation callback) (fun result ->
             let result = Result.bind result (fun _ ->
               if commands then Plugin_broker.activate_commands broker session else Ok ()) in
-            (match result with Error _ -> close runner | Ok () -> ());
+            (match result with
+             | Error error -> crash runner error; close runner
+             | Ok () -> ());
             Ui_task.resolve (Result.map (fun () -> runner) result)))
 
 let start_read ~id ~grants ~source =
@@ -162,9 +192,15 @@ let invoke_event ?writes runner ~slot ~args services reads =
        resolve when the flush reaches them — user-driven surface events
        keep their order behind advisory change events *)
     Ui_task.create (fun ~resolve ~reject:_ ->
+      Printf.eprintf "[plugin:%s] event queued (slot=%d depth=%d)\n%!" runner.id slot
+        (List.length runner.queued_events + 1);
       runner.queued_events <-
         runner.queued_events @ [slot, args, writes, services, reads, resolve])
   else invoke_event_now ?writes runner ~slot ~args services reads
+
+let has_subscription runner kind =
+  List.exists (fun (subscribed, _) -> subscribed = kind)
+    (Plugin_broker.events runner.broker runner.session)
 
 let fire_event runner kind ~args services reads =
   (* fire-and-forget fan-out to the plugin's own subscriptions of this
@@ -176,7 +212,15 @@ let fire_event runner kind ~args services reads =
     if subscribed = kind then begin
       let slot = Plugin_protocol.callback_slot callback in
       let contended = runner.busy || runner.queued_events <> [] in
-      if not (contended && kind = Event_graph_changed) then
+      (* graph edges coalesce instead of dropping: at most one queued
+         entry per subscription — the signal is advisory and the latest
+         state matters, never the count. Dropping outright (the previous
+         behavior) could lose the FINAL edge of a burst, leaving the
+         panel stale until an unrelated later edit *)
+      let already_queued =
+        kind = Event_graph_changed
+        && List.exists (fun (queued_slot, _, _, _, _, _) -> queued_slot = slot) runner.queued_events in
+      if not (contended && kind = Event_graph_changed && already_queued) then
         ignore (invoke_event runner ~slot ~args services reads)
     end)
     (Plugin_broker.events runner.broker runner.session)

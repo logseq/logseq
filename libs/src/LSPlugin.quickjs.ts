@@ -805,18 +805,20 @@ function frozenNode(kind: string, props: UiProps): UiTree {
 
 export const ui = surface({
   text(
-    props: string | { content: unknown; size?: unknown; weight?: unknown; color?: unknown; mono?: unknown }
+    props: string | { content: unknown; size?: unknown; weight?: unknown; color?: unknown; mono?: unknown; align?: unknown }
   ): UiTree {
     if (typeof props === 'string') return frozenNode('text', { content: props })
-    checkedKeys(props as UiProps, ['content', 'size', 'weight', 'color', 'mono'], 'text')
+    checkedKeys(props as UiProps, ['content', 'size', 'weight', 'color', 'mono', 'align'], 'text')
     return frozenNode('text', props as UiProps)
   },
   button(props: {
     label: unknown
     onPress: UiEventHandler
     variant?: unknown
+    icon?: unknown
+    children?: unknown[]
   }): UiTree {
-    checkedKeys(props as UiProps, ['label', 'onPress', 'variant'], 'button')
+    checkedKeys(props as UiProps, ['label', 'onPress', 'variant', 'icon', 'children'], 'button')
     if (typeof props.onPress !== 'function') failure('Invalid_request')
     /* state refs unwrap at serialization time, so only validate plain
        strings here; resolved values are still validated host-side */
@@ -852,12 +854,12 @@ export const ui = surface({
   },
   column(props: { gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('column', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'children'], 'column')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'children'], 'column')
     return frozenNode('column', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
   row(props: { gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('row', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'children'], 'row')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'children'], 'row')
     return frozenNode('row', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
   grid(props: { columns: unknown; gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {

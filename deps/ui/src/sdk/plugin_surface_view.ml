@@ -23,6 +23,17 @@ let json_bool key value = Json.Object [key, Json.Bool value]
    cannot be updated in place. Lensed props (text content/foreground,
    button text, input text/placeholder, checkbox text/checked state,
    progress value) are excluded — they flow through signals instead. *)
+let text_align_of = function
+  | Some "center" -> Some `center
+  | Some "end" -> Some `end_
+  | _ -> None
+
+let cross_align_of = function
+  | Some "center" -> Some `center
+  | Some "end" -> Some `end_
+  | Some "start" -> Some `start
+  | _ -> None
+
 let lui_variant = function
   | Plugin_ui.Default -> `default
   | Primary -> `primary
@@ -44,11 +55,15 @@ let rec fingerprint node buffer =
       opt flt style.size; chr ',';
       opt num style.weight; chr ',';
       opt color style.color; chr ',';
-      str (if style.mono then "1" else "0")
-  | Button { variant; _ } ->
+      str (if style.mono then "1" else "0"); chr ',';
+      opt str style.align
+  | Button { variant; icon; children; _ } ->
       chr 'B'; chr (match variant with
         | Plugin_ui.Default -> 'd' | Primary -> 'p' | Outline -> 'o'
-        | Ghost -> 'g' | Destructive -> 'x')
+        | Ghost -> 'g' | Destructive -> 'x');
+      (match icon with None -> chr '-' | Some name -> num (String.length name); chr ':'; str name);
+      num (Array.length children);
+      Array.iter (fun child -> chr ';'; fingerprint child buffer) children
   | Text_input { on_submit; _ } ->
       chr 'I'; str (match on_submit with Some _ -> "1" | None -> "0")
   | Checkbox { label; _ } -> chr 'C'; num (String.length label); chr ':'; str label
@@ -56,12 +71,14 @@ let rec fingerprint node buffer =
       chr 'L';
       num (String.length label); chr ':'; str label;
       num (String.length url_target); chr ':'; str url_target
-  | Column { gap; padding; children } ->
+  | Column { gap; padding; cross; children } ->
       chr 'M'; num gap; chr ','; num padding; chr ',';
+      opt str cross; chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
-  | Row { gap; padding; children } ->
+  | Row { gap; padding; cross; children } ->
       chr 'R'; num gap; chr ','; num padding; chr ',';
+      opt str cross; chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
   | Grid { columns; gap; padding; children } ->
@@ -95,6 +112,8 @@ let rec at_path root path =
           at_path row.children.(index) rest
       | Grid grid when index >= 0 && index < Array.length grid.children ->
           at_path grid.children.(index) rest
+      | Button button when index >= 0 && index < Array.length button.children ->
+          at_path button.children.(index) rest
       | Scroll scroll when index = 0 -> at_path scroll.child rest
       | _ -> None)
 
@@ -126,17 +145,27 @@ let rec render_signaled dispatch tree_s path node =
         ~value:(reactive (fun tree -> match at_path tree path with
           | Some (Text text) -> text.content | _ -> content) tree_s)
         ?font_size ?font_weight:style.weight ?foreground:style.color ?font_family
+        ?text_alignment:(text_align_of style.align)
         []
-  | Button { label; variant; _ } ->
+  | Button { label; variant; icon; children; _ } ->
       (* design-system buttons, not bare primitives: plugin chrome must
          be indistinguishable from host chrome in both themes *)
+      let visible_text =
+        (* the label is accessibility text, not visible content: visible
+           content is the children when composed, the icon when iconic,
+           and the label only for plain text buttons *)
+        if Array.length children > 0 || icon <> None then ""
+        else label in
       Ui_components.button
-        ~text:(reactive (fun tree -> match at_path tree path with
-          | Some (Button button) -> button.label | _ -> label) tree_s)
+        ~text:visible_text
         ~variant:(lui_variant variant)
+        ~label
+        ?icon:(Option.map (fun name -> `app name) icon)
+        ~text_alignment:`center
         ~on_press:(fun () ->
           fire (function Button button -> Some button.on_press | _ -> None) Json.Null)
-        []
+        (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [index]) child)
+           (Array.to_list children))
   | Text_input { value; placeholder; on_submit; _ } ->
       Ui_components.input
         ~text:(reactive (fun tree -> match at_path tree path with
@@ -162,12 +191,12 @@ let rec render_signaled dispatch tree_s path node =
             (json_bool "checked" checked))
         []
   | Link { label; url_target } -> link ~url:url_target ~text:label []
-  | Column { gap; padding; children } ->
-      column ~gap ~padding
+  | Column { gap; padding; cross; children } ->
+      column ~gap ~padding ?cross:(cross_align_of cross)
         (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [index]) child)
            (Array.to_list children))
-  | Row { gap; padding; children } ->
-      row ~gap ~padding
+  | Row { gap; padding; cross; children } ->
+      row ~gap ~padding ?cross:(cross_align_of cross)
         (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [index]) child)
            (Array.to_list children))
   | Grid { columns; gap; padding; children } ->
@@ -196,12 +225,17 @@ let render dispatch node =
         let font_size = Option.map (fun n -> string_of_int (int_of_float n) ^ "px") style.size in
         let font_family = if style.mono then Some "monospace" else None in
         text ~value:content ?font_size ?font_weight:style.weight
-          ?foreground:style.color ?font_family []
-    | Button { label; on_press; variant } ->
-        Ui_components.button ~text:label
+          ?foreground:style.color ?font_family
+          ?text_alignment:(text_align_of style.align) []
+    | Button { label; on_press; variant; icon; children; _ } ->
+        Ui_components.button
+          ~text:(if Array.length children > 0 || icon <> None then "" else label)
           ~variant:(lui_variant variant)
+          ~label
+          ?icon:(Option.map (fun name -> `app name) icon)
+          ~text_alignment:`center
           ~on_press:(fun () -> dispatch ~slot:on_press ~args:Json.Null)
-          []
+          (List.map static (Array.to_list children))
     | Text_input { value; placeholder; on_change; on_submit } ->
         Ui_components.input ~text:value ~placeholder
           ~on_input:(fun value -> dispatch ~slot:on_change ~args:(json_string "value" value))
@@ -214,10 +248,10 @@ let render dispatch node =
           ~on_toggle:(fun checked -> dispatch ~slot:on_toggle ~args:(json_bool "checked" checked))
           []
     | Link { label; url_target } -> link ~url:url_target ~text:label []
-    | Column { gap; padding; children } ->
-        column ~gap ~padding (List.map static (Array.to_list children))
-    | Row { gap; padding; children } ->
-        row ~gap ~padding (List.map static (Array.to_list children))
+    | Column { gap; padding; cross; children } ->
+        column ~gap ~padding ?cross:(cross_align_of cross) (List.map static (Array.to_list children))
+    | Row { gap; padding; cross; children } ->
+        row ~gap ~padding ?cross:(cross_align_of cross) (List.map static (Array.to_list children))
     | Grid { columns; gap; padding; children } ->
         grid ~columns ~gap ~padding (List.map static (Array.to_list children))
     | Scroll { child } -> scroll [static child]

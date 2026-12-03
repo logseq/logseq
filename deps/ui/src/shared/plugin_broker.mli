@@ -73,6 +73,8 @@ val accept_program : t -> session -> invocation -> Plugin_protocol.program ->
   (Plugin_protocol.program, Plugin_protocol.error) result
 val surface_change_hook : (unit -> unit) ref
 val settings_event_hook : (Plugin_protocol.plugin_id -> unit) ref
+val settings_load_hook : (Plugin_protocol.plugin_id -> (string * Json.t) list) ref
+val settings_persist_hook : (Plugin_protocol.plugin_id -> (string * Json.t) list -> unit) ref
 val navigation_hook : (Plugin_protocol.navigation_target -> in_sidebar:bool -> unit) option ref
 val host_info_hook : (unit -> Json.t) option ref
 val chrome_wired : bool ref
