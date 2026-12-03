@@ -428,12 +428,11 @@ let named_zip_asset (entry : Zip.zip_entry) =
     Some (Filename.basename path, entry)
   else None
 
-(* STORE passes through; DEFLATE inflates via DecompressionStream *)
 let zip_entry_data buf (e : Zip.zip_entry) : string Js.Promise.t =
   let raw = Zip.raw_data buf e in
   if e.Zip.e_method = 0 then Js.Promise.resolve raw
   else if e.Zip.e_method = 8 then
-    promise_of (Ui_services.files_inflate_raw raw)
+    promise_of (Ui_services.files_inflate_raw ~expected_size:e.e_size raw)
   else
     Js.Promise.reject
       (Failure ("unsupported zip method " ^ string_of_int e.Zip.e_method))

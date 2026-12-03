@@ -110,13 +110,13 @@ let build (files : (string * string) list) : string =
 
 (* Minimal ZIP reader (STORE + raw-DEFLATE extraction) — enough for the
    sqlite-zip graph import: central-directory parse + local-header seeks.
-   DEFLATE payloads (method 8) are inflated by the caller via
-   DecompressionStream; the reader itself stays pure OCaml. *)
+   DEFLATE payloads (method 8) are inflated by the caller. *)
 
 type zip_entry =
   { e_name : string
   ; e_method : int
   ; e_csize : int
+  ; e_size : int
   ; e_offset : int (* offset of the local file header *)
   }
 
@@ -171,6 +171,7 @@ let entries s : zip_entry list =
           let e =
             { e_method = rd_u16 s (p + 10)
             ; e_csize = rd_i32 s (p + 20)
+            ; e_size = rd_i32 s (p + 24)
             ; e_offset = rd_i32 s (p + 42)
             ; e_name = name
             }

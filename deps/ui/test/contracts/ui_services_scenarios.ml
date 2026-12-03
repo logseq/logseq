@@ -366,7 +366,7 @@ let run () =
         { Ui_services.pick_files = (fun ?accept:_ ?multiple:_ ?directory:_ _ -> ())
         ; download_text = (fun ~filename:_ ~mime:_ _ -> ())
         ; download_binary = (fun ~filename:_ ~mime:_ _ -> ())
-        ; inflate_raw = (fun _ -> Ui_task.resolve "")
+        ; inflate_raw = (fun ~expected_size:_ _ -> Ui_task.resolve "")
         ; dir_picker_supported = (fun () -> false)
         ; show_dir_picker = (fun () -> failwith "web-only")
         }

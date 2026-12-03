@@ -1175,6 +1175,7 @@ let clipboard_files () =
                     ; "data-b64", JString (Platform_native.base64_encode png) ]))
 
 let () =
+  Ui_dom_native.install_raw_inflater Host_requests.inflate_zip_entry;
   if Host_image.supports_publish_variants then
     Asset_store.install_image_variant_encoder Host_image.publish_variant_with_width;
   if Host_platform.platform_code = 4 then

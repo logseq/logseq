@@ -191,7 +191,7 @@ type files = {
     -> unit;
   download_text : filename:string -> mime:string -> string -> unit;
   download_binary : filename:string -> mime:string -> string -> unit;
-  inflate_raw : string -> string Ui_task.t;
+  inflate_raw : expected_size:int -> string -> string Ui_task.t;
   dir_picker_supported : unit -> bool;
   show_dir_picker : unit -> fs_dir Ui_task.t;
 }
@@ -468,6 +468,6 @@ val files_pick_files :
 val files_download_text : filename:string -> mime:string -> string -> unit
 val files_download_binary :
   filename:string -> mime:string -> string -> unit
-val files_inflate_raw : string -> string Ui_task.t
+val files_inflate_raw : expected_size:int -> string -> string Ui_task.t
 val files_dir_picker_supported : unit -> bool
 val files_show_dir_picker : unit -> fs_dir Ui_task.t
