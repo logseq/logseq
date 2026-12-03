@@ -69,7 +69,9 @@ let bump () =
   | None -> ()
 
 module Popup_visible = State_cell.Make (struct
-  type t = (string * string) option  (* plugin id, surface key *)
+  (* plugin id, surface key, chrome contribution key that opened it —
+     the anchor target is the toolbar button for that contribution *)
+  type t = (string * string * string option) option
   let name = "plugin popup visible"
 end)
 
@@ -92,8 +94,17 @@ let () =
     | None -> ()
     | Some cell ->
         let id = Plugin_protocol.plugin_id_value plugin in
-        Runtime.signal_set cell (if visible then Some (id, key) else None);
-        bump ())
+        if visible then begin
+          Runtime.signal_set cell (Some (id, key, None));
+          bump ()
+        end else
+          (* hide only closes the popup it names — clearing
+             unconditionally would close whatever happens to be open *)
+          (match Runtime.signal_get cell with
+           | Some (open_id, open_key, _) when open_id = id && open_key = key ->
+               Runtime.signal_set cell None;
+               bump ()
+           | _ -> ()))
 
 (* Minimal HTTPS fetch through the platform curl binary — the daemon's
    HTTP client is localhost-only and the switch has no TLS stack, so
@@ -509,7 +520,7 @@ let write_portable_setting ~id key value =
   | None -> false
 
 
-let toggle_popup id =
+let toggle_popup id chrome_key =
   match !(Popup_visible.st) with
   | None -> ()
   | Some cell ->
@@ -532,10 +543,34 @@ let toggle_popup id =
            let current = Signal.get_state cell in
            Runtime.signal_set cell
              (match current with
-              | Some (open_id, open_key) when open_id = id && open_key = key -> None
-              | _ -> Some (id, key));
+              | Some (open_id, open_key, _) when open_id = id && open_key = key -> None
+              | _ -> Some (id, key, Some chrome_key));
            bump ()
        | _ -> ())
+
+let popup_anchor_target id chrome_key =
+  (* the toolbar button that opened the popup when known; otherwise the
+     plugin's first toolbar contribution — popup plugins realistically
+     always have one *)
+  let key =
+    match chrome_key with
+    | Some key -> Some key
+    | None -> (
+        match Hashtbl.find_opt command_plugins id with
+        | Some slot -> (
+            match !slot with
+            | Some plugin ->
+                Plugin_runner.chrome plugin.runner
+                |> List.filter_map (fun descriptor ->
+                  if Plugin_protocol.chrome_kind_of descriptor = Plugin_protocol.Chrome_toolbar
+                  then Some (Plugin_protocol.chrome_key descriptor) else None)
+                |> (fun keys -> (match keys with key :: _ -> Some key | [] -> None))
+            | None -> None)
+        | None -> None) in
+  match key with
+  | Some key -> Some ("plugin-toolbar-" ^ id ^ "-" ^ key)
+  | None -> None
+
 
 let invoke_chrome_toolbar ~id ~key =
   match Plugin_protocol.plugin_id id with
@@ -545,7 +580,7 @@ let invoke_chrome_toolbar ~id ~key =
       ignore (invoke_chrome ~id ~key services reads)
 
 let invoke_chrome_toolbar_click ~id ~key =
-  toggle_popup id;
+  toggle_popup id key;
   invoke_chrome_toolbar ~id ~key
 
 (* Single-stroke chord match against shortcut-kind contributions,
