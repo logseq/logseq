@@ -402,10 +402,27 @@ let invoke_chrome_toolbar ~id ~key =
    folded to mod). Returns true when a contribution claimed the chord —
    callers only consult this on strokes the host keymap left dead, so
    host bindings always win conflicts. *)
+(* stroke_of emits sorted ctrl-folded mods and semantic key names, so
+   the same canonicalization applies to plugin bindings: ctrl and meta
+   both fold to mod (the host keymap unifies them), and literal keys map
+   to the semantic names strokes carry. *)
+let canonical_key_name = function
+  | "[" -> "open-square-bracket"
+  | "]" -> "close-square-bracket"
+  | " " -> "space"
+  | "arrowleft" -> "left"
+  | "arrowright" -> "right"
+  | "arrowup" -> "up"
+  | "arrowdown" -> "down"
+  | key -> key
+
 let canonical_chord_binding b =
-  let fold ms = List.sort compare (List.map (function "ctrl" -> "mod" | m -> m) ms) in
+  let fold ms =
+    List.sort compare
+      (List.map (function "ctrl" | "meta" -> "mod" | m -> m) ms)
+  in
   match List.rev (String.split_on_char '+' b) with
-  | key :: ms -> String.concat "+" (fold ms @ [key])
+  | key :: ms -> String.concat "+" (fold ms @ [ canonical_key_name key ])
   | [] -> b
 
 let fire_shortcut_chord stroke =
