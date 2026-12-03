@@ -90,6 +90,11 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; repo = (fun () -> (Runtime.model ()).Model.repo)
   ; route_is_page =
       (fun () -> (Runtime.model ()).Model.route_page <> None)
+  ; route_is_block_zoom =
+      (fun () ->
+        match (Runtime.model ()).Model.route with
+        | Model.Block_zoom _ -> true
+        | _ -> false)
   ; route_page_uuid =
       (fun () ->
         Option.bind (Runtime.model ()).Model.route_page

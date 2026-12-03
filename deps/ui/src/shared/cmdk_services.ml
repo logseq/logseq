@@ -91,6 +91,7 @@ type t =
     (* -- model reads --------------------------------------------------- *)
   ; repo : unit -> string option
   ; route_is_page : unit -> bool (* Page | Block_zoom route *)
+  ; route_is_block_zoom : unit -> bool
   ; route_page_uuid : unit -> string option
   ; route_page_journal_day : unit -> int option
     (* -- worker -------------------------------------------------------- *)

@@ -79,15 +79,18 @@ let page_items (p : Model.page) =
     | _ -> []
   in
   let export_page =
-    item "exp-page" (I18n.t "export/page") (fun () ->
-        Runtime.send (Action.Page_menu_set None);
-        (match p.page_uuid with
-         | Some u ->
-             (* cljs export-blocks gets [page-uuid] as the selection —
-                top-level-uuids is always non-empty, hiding the PNG tab *)
-             Export_state.arm u p.page_db_id ~has_top_level:true
-         | None -> ());
-        Sidebar_state.open_dialog "export-page")
+    match (Runtime.model ()).Model.route with
+    | Model.Block_zoom _ -> []
+    | _ ->
+        [ item "exp-page" (I18n.t "export/page") (fun () ->
+              Runtime.send (Action.Page_menu_set None);
+              (match p.page_uuid with
+               | Some u ->
+                   (* cljs export-blocks gets [page-uuid] as the selection —
+                      top-level-uuids is always non-empty, hiding the PNG tab *)
+                   Export_state.arm u p.page_db_id ~has_top_level:true
+               | None -> ());
+              Sidebar_state.open_dialog "export-page") ]
   in
   let publish_page = match Ui_services.env_publishing (), p.page_uuid with
     | false, Some uuid ->
@@ -148,7 +151,7 @@ let page_items (p : Model.page) =
       [item "copy-url" (I18n.t "page/copy-url") (fun () ->
         Runtime.send (Action.Page_menu_set None); Page_ops.copy_url p.page_uuid)] else [] in
   let public = if Platform.desktop then Option.to_list (Option.map public_item p.page_uuid) else [] in
-  fav @ copy_url @ del @ [ export_page ] @ publish_page @ public @ convert @ dev
+  fav @ copy_url @ del @ export_page @ publish_page @ public @ convert @ dev
   @ plugin_items
 
 (* Keep separators and the first/last non-separator graphemes intact. *)
