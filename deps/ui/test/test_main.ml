@@ -3261,6 +3261,16 @@ let test_views_query () =
          (Wire.get spec "kind" = Some (Wire.Keyword "datalog"));
        check "spec datalog inputs" (Wire.get spec "inputs" <> None)
    | Error _ -> check "spec datalog" false);
+  check "Datalog specs omit disabled view and result transform declarations"
+    (List.for_all (fun disabled ->
+       let source = Views_query.parse_src
+         ("{:query [:find ?e :where [?e :block/title ?t]]"
+          ^ " :view " ^ disabled ^ " :result-transform " ^ disabled ^ "}") in
+       match Views_query.spec_of (Wire.Map []) "b1" source with
+       | Ok spec ->
+           Wire.get spec "view-edn" = None && Wire.get spec "result-transform-edn" = None
+       | Error _ -> false)
+       [ "nil"; "false" ]);
   check "spec datalog missing query"
     (Result.is_error
        (Views_query.spec_of (Wire.Map []) "b1"
